@@ -18,8 +18,7 @@ fn precedence_of_unary_minus_and_power() {
     // Evaluating "-2^2" in an empty-units document gives 4 here (unary minus binds tighter
     // than `^`).
     assert_eq!(ev("-2^2", "").unwrap(), 4.0);
-    // Fusion's power level folds left (the fold shape is recorded at registry r2 item 1):
-    // `(2^3)^2`.
+    // Fusion's `^` is left-associative (recorded at registry r2 item 1): `(2^3)^2`.
     assert_eq!(ev("2^3^2", "").unwrap(), 64.0);
     // Comparisons are one left-associative level; `1 < 2 < 3` compares a boolean.
     assert_eq!(ev("1 < 2 < 3", "").unwrap(), 1.0);
@@ -28,8 +27,7 @@ fn precedence_of_unary_minus_and_power() {
 
 #[test]
 fn unary_plus_is_rejected() {
-    // Fusion has no unary-plus dispatch case (recorded at registry r2 item 2), so a
-    // leading "+" is a syntax error there; cw
+    // Fusion rejects a leading "+" with FailedToParse (recorded at registry r2 item 2); cw
     // reports IncompleteExpression — the rejection matches, the kind diverges (UNCERTAIN.md
     // item 2).
     assert_eq!(kind("+2", ""), ErrorKind::IncompleteExpression);
@@ -37,7 +35,7 @@ fn unary_plus_is_rejected() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native number tokenizer accepts ',' as a decimal separator beside '.', so 1,5 reads as 1.5 where cw rejects both comma forms; max(1, 2) fails to parse on both sides"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion reads ',' as a decimal separator beside '.' inside a number, so 1,5 reads as 1.5 where cw rejects both comma forms; max(1, 2) fails to parse on both sides"]
 fn comma_is_rejected() {
     // "max(1, 2)" fails to parse at the comma, in every locale.
     assert_eq!(kind("max(1, 2)", ""), ErrorKind::FailedToParse);
@@ -45,14 +43,11 @@ fn comma_is_rejected() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native % is always the modulo token (the tokenizer dispatch order and the token table's missing percent entry are recorded in the private registry)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: in Fusion % is always the modulo operator, never a unit, so 50% has no value (recorded in the private registry)"]
 fn percent_sign_versus_modulo() {
     // "50%" with units "%" is 50 percent; "7 % 3" is 1; "50% + 1" is 51 percent.
-    // Native: `%` is unconditionally the modulo operator — `50%` tokenizes as the number,
-    // the modulo token and the end token (the token spellings are recorded in the private
-    // registry): `50%` resolves to no value (the multiply level and the post-parse check
-    // are recorded in the private registry); `50% + 1` is likewise no value with no error;
-    // `7 % 3` matches cw. The cw percent-unit reading
+    // Fusion: `%` is always the modulo operator — `50%` has no value, `50% + 1` likewise
+    // has no value and reports no error; `7 % 3` matches cw. The cw percent-unit reading
     // diverges in the three `%`-unit assertions (item 4).
     close(ev("50%", "%").unwrap(), 0.5);
     assert_eq!(ev("7 % 3", "").unwrap(), 1.0);
@@ -63,11 +58,11 @@ fn percent_sign_versus_modulo() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native text is single-quoted and a bare double-quote matches no tokenizer candidate — it fails to tokenize or falls to a flag-gated single-char fallback, it does not start text; the single-quote-text and inch-adjacency halves match"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion text is single-quoted and a bare double-quote does not start text (its exact outcome is unconfirmed; see registry r2 item 5); the single-quote-text and inch-adjacency halves match"]
 fn double_quote_versus_text() {
     // `5"` is five inches — confirmed; the inch sign counts only directly after a number.
-    // Fusion text is single-quoted and a bare `"` matches no tokenizer candidate there (a
-    // tokenize failure, not text) — cw's bare-`"`-starts-text half diverges (item 5).
+    // Fusion text is single-quoted and a bare `"` does not start text there — cw's
+    // bare-`"`-starts-text half diverges (item 5).
     close(ev("5\"", "in").unwrap(), 12.7);
     assert_eq!(
         compile_any("\"abc\"").result_type(),
@@ -76,12 +71,10 @@ fn double_quote_versus_text() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: no juxtaposition rule in the native grammar; the driver discards the parse node when leftover tokens remain, so 1 ft 2 in yields no value"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion has no juxtaposition rule, so 1 ft 2 in has no value and reports no error there"]
 fn side_by_side_quantities() {
     // "1 ft 2 in" is 14 in; "1 ft 2" fails to parse.
-    // Native: the atom consumes `1 ft` through the unit chain, the tower levels accept
-    // only operands and operators (no juxtaposition rule), and the driver's leftover
-    // gate discards the node — `1 ft 2 in` yields no value there. `1 ft 2` reports
+    // Fusion has no juxtaposition rule: `1 ft 2 in` has no value there. `1 ft 2` reports
     // FailedToParse at the trailing `2` (matches cw); only the first assertion
     // diverges (item 6).
     close(ev("1 ft 2 in", "in").unwrap(), 14.0 * 2.54);
@@ -89,7 +82,7 @@ fn side_by_side_quantities() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native escape handling exists only inside single-quoted strings; curly-brace literal text has no escapes — a brace always ends the literal — so cw's backslash-brace unescaping is a port convenience"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion escape handling exists only inside single-quoted strings; curly-brace literal text has no escapes — a brace always ends the literal — so cw's backslash-brace unescaping is a port convenience"]
 fn escape_character() {
     // A text parameter with expression 'it\'s' has the value it's; in curly-brace text \{
     // is a literal brace.
@@ -100,20 +93,18 @@ fn escape_character() {
 
 #[test]
 fn parameter_name_rules() {
-    // Fusion validates names by tokenizing them: the name scanner rejects a leading
-    // punctuation/whitespace/digit and `_` is whitelisted for names (the scanner's
-    // rejection set and the whitelist are recorded at registry r2 item 8), so `_x1` is
-    // valid; `mm` is refused as a unit spelling and `min` as a function name (item 8). The
-    // native whitelist would also admit `°$µ"` inside names; cw does not — untested here.
+    // Fusion refuses a name starting with punctuation, whitespace or a digit and allows `_`
+    // anywhere (recorded at registry r2 item 8), so `_x1` is valid; `mm` is refused as a
+    // unit spelling and `min` as a function name (item 8). Fusion would also admit `°$µ"`
+    // inside names; cw does not — untested here.
     assert!(cw_expr::is_valid_parameter_name("Länge"));
     assert!(cw_expr::is_valid_parameter_name("_x1"));
     assert!(!cw_expr::is_valid_parameter_name("1x"));
     assert!(!cw_expr::is_valid_parameter_name("mm"));
     assert!(!cw_expr::is_valid_parameter_name("min"));
-    // Fusion's function table holds `not` but no and/or/xor, and the booleans sit outside the
-    // constant range the validator checks (both facts are recorded at registry r2 item 8),
-    // so Fusion admits these as names; cw refuses them
-    // (item 8 divergence — cw side pinned here, native side confirmed against the reference implementation).
+    // Fusion refuses `not` as a function name but admits and/or/true/false as names
+    // (recorded at registry r2 item 8); cw refuses them all (item 8 divergence — cw side
+    // pinned here).
     assert!(!cw_expr::is_valid_parameter_name("not"));
     assert!(!cw_expr::is_valid_parameter_name("and"));
     assert!(!cw_expr::is_valid_parameter_name("or"));
@@ -122,12 +113,11 @@ fn parameter_name_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: all six native tokenizer candidates fail on 1Em (each candidate's failure mode is recorded at registry r2 item 9); native rejects where cw reads one exametre"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: 1Em fails to parse in Fusion (recorded at registry r2 item 9); Fusion rejects where cw reads one exametre"]
 fn number_literal_forms() {
     // ".5", "5.", "1e3", "1E-3" parse; "1Em" is one exametre.
-    // Native: `.5`, `5.`, `1e3`, `1E-3` all match; `1Em` fails to tokenize (every
-    // candidate fails — each candidate's failure is recorded at registry r2 item 9), so
-    // the parse fails. cw reads Num(1) + Name("Em") = 1 exametre = 1e20
+    // Fusion: `.5`, `5.`, `1e3`, `1E-3` all match; `1Em` fails to parse (recorded at
+    // registry r2 item 9). cw reads Num(1) + Name("Em") = 1 exametre = 1e20
     // internal cm (item 9).
     assert_eq!(ev(".5", "").unwrap(), 0.5);
     assert_eq!(ev("5.", "").unwrap(), 5.0);
@@ -136,11 +126,10 @@ fn number_literal_forms() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native function evaluator works on the raw evaluated argument with no document-angle-unit conversion and no angle classification for the hyperbolic functions (the runtime-call mechanics are recorded in the private registry) — so sin(30) is sin(30 rad) ≈ -0.988 where cw reads 30° = 0.5"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion evaluates a function on the raw argument value with no document-angle-unit conversion and does not treat the hyperbolic functions as taking angles (recorded in the private registry) — so sin(30) is sin(30 rad) ≈ -0.988 where cw reads 30° = 0.5"]
 fn trigonometric_argument_unit() {
-    // cw reads a dimensionless argument in the document angle unit; Fusion's function
-    // evaluator works on the raw value with no conversion (the runtime call is recorded
-    // in the private registry), so `sin(30)` is 0.5 here
+    // cw reads a dimensionless argument in the document angle unit; Fusion evaluates the
+    // function on the raw value with no conversion, so `sin(30)` is 0.5 here
     // but sin(30 rad) ≈ -0.988 there, and the hyperbolic functions are not angle-taking in
     // Fusion (item 13). The values asserted are cw's confirmed behavior.
     close(ev("sin(30)", "").unwrap(), (30.0 * DEG).sin());
@@ -149,10 +138,10 @@ fn trigonometric_argument_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: asin/acos/atan yield the raw CRT radians value and native function results carry no unit metadata at the function level (the returns-rad framing is cw's); the value half matches"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: asin/acos/atan yield the raw radians value and Fusion function results carry no unit (the returns-rad framing is cw's); the value half matches"]
 fn inverse_trigonometric_result_unit() {
     // The value half is confirmed: asin yields the raw radians value in Fusion too, so
-    // "asin(1) + 1" is pi/2 + 1 in both. The framing diverges: native function results carry
+    // "asin(1) + 1" is pi/2 + 1 in both. The framing diverges: Fusion function results carry
     // no unit at all (the "returns rad" model is cw's) and the inverse hyperbolic functions
     // are not angle-returning in Fusion (item 14).
     close(
@@ -169,7 +158,7 @@ fn log_base() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native rounding helpers convert to the argument's own unit, floor/ceil/round there within a hair of tolerance around exact halves and convert back, so round(2.5)=3, round(-2.5)=-3 and floor(1.5 in)=1 in match cw; but native sign returns only 0 or 1 (above zero gives 1, zero, negative or NaN give 0), never -1, and native function results carry no unit, so sign(-2 in) is 0 unitless in Fusion where cw gives -1 in = -2.54 cm"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion rounds in the argument's own unit with a small tolerance around exact halves, so round(2.5)=3, round(-2.5)=-3 and floor(1.5 in)=1 in match cw; but Fusion's sign gives only 0 or 1 (above zero gives 1, zero, negative or NaN give 0), never -1, and Fusion function results carry no unit, so sign(-2 in) is 0 unitless in Fusion where cw gives -1 in = -2.54 cm"]
 fn rounding_rules() {
     // "round(2.5)" 3, "round(-2.5)" -3; "floor(1.5 in)" 1 in (rounded in inches).
     assert_eq!(ev("round(2.5)", "").unwrap(), 3.0);
@@ -179,17 +168,17 @@ fn rounding_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (settled divergence): the native modulo path requires dimensionally equivalent operands, with no adoption of a dimensionless operand's sibling unit (unlike the additive path; the operand unit-evaluation and its order are recorded in the private registry), so 7 in % 2 fails unit evaluation and Fusion gives no value, where cw's unify adopts in onto the bare 2 (2 in = 5.08 cm) and returns fmod(17.78, 5.08) = 2.54 = 1 in; the value half matches: -7 % 3 = -1 in both (fmod on the raw internal values, sign of the dividend, empty result unit)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (settled divergence): Fusion's modulo requires dimensionally equivalent operands and, unlike addition, a bare number does not take its sibling's unit (recorded in the private registry), so 7 in % 2 has no value in Fusion, where cw's unify adopts in onto the bare 2 (2 in = 5.08 cm) and returns fmod(17.78, 5.08) = 2.54 = 1 in; the value half matches: -7 % 3 = -1 in both (internal values, sign of the dividend, unitless result)"]
 fn modulo_rules() {
     // "-7 % 3" is -1 (sign of the dividend); "7 in % 2" is 1 in, computed in cm.
-    // Native modulo requires dimensionally equivalent operands with no unit adoption, so the 7 in % 2 half
+    // Fusion's modulo requires dimensionally equivalent operands, so the 7 in % 2 half
     // fails there (no value) while cw returns 1 in (item 17); the dividend-sign half matches.
     assert_eq!(ev("-7 % 3", "").unwrap(), -1.0);
     close(ev("7 in % 2", "in").unwrap(), 2.54);
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native max/min fold compares values rather than every argument (the raw-value comparison and the result construction are recorded in the private registry), so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion's max/min compares raw values without unit conversion (recorded in the private registry), so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
 fn max_min_arity_and_unit() {
     // "max(4)" is 4; the result unit is the first dimensioned argument's.
     assert_eq!(ev("max(4)", "").unwrap(), 4.0);
@@ -197,7 +186,7 @@ fn max_min_arity_and_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native random dispatch case returns before the child-evaluation preamble, so the argument list is never evaluated and any arity is accepted, and its result lies in [0, 1] inclusive (the dispatch ordering and the result's construction are recorded at registry r2 item 19); cw enforces arity 0 at compile time and draws in [0, 1), so both the argument handling and the upper endpoint diverge"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion's random accepts any number of arguments and never evaluates them, and its result lies in [0, 1] inclusive (recorded at registry r2 item 19); cw enforces arity 0 at compile time and draws in [0, 1), so both the argument handling and the upper endpoint diverge"]
 fn random_form() {
     // "random()" takes no argument and lies in [0, 1).
     assert_eq!(policy::RANDOM_ARITY, 0);
@@ -213,17 +202,17 @@ fn dimensionless_result_takes_expected_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (settled divergence): the native additive path dispatches on operand types (text+text and text+number concatenate, number+number adds) and rejects any other pair — including a boolean operand — with a unit/type-mismatch error, with no boolean-to-number coercion anywhere on that path (the type classification is recorded at registry r2 item 22), so true + 1 is an error in Fusion where cw reads the boolean as 1 and gives 2; a boolean as a whole result is converted to 0/1 by the value path, but that is the result path, not an operand of +; if(2; 1; 0) = 1 matches because a non-zero numeric condition picks the first branch"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (settled divergence): Fusion's + concatenates text+text and text+number, adds number+number and rejects any other pair — including a boolean operand — with a unit/type-mismatch error, never reading a boolean as a number there (recorded at registry r2 item 22), so true + 1 is an error in Fusion where cw reads the boolean as 1 and gives 2; a boolean whole result does read as 0/1, but that is the result, not an operand of +; if(2; 1; 0) = 1 matches because a non-zero numeric condition picks the first branch"]
 fn booleans_and_conditions() {
     // "true + 1" is 2; "if(2; 1; 0)" is 1.
-    // Native rejects a boolean operand to addition (type error), so the true+1 half diverges;
+    // Fusion rejects a boolean operand to addition (type error), so the true+1 half diverges;
     // the numeric-condition if half matches (item 22).
     assert_eq!(ev("true + 1", "").unwrap(), 2.0);
     assert_eq!(ev("if(2; 1; 0)", "").unwrap(), 1.0);
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21: native's plus kind gate accepts only numeric/text operands and rejects a boolean operand on either side with a type error (the dispatch's operand classification is recorded at registry r2 item 27), while cw concatenates true/false (TEXT_CONCAT_FORMATS_NUMBERS); the numeric half delegates formatting to the unit library's standard display settings (a runtime singleton the expression tree does not carry; the text-concat path's settings-field override is recorded at registry r2 item 27), so the 3-decimal expectation is cw default-settings behavior not statically confirmable; pin asserts cw's side"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21: Fusion's + accepts only numeric/text operands and rejects a boolean operand on either side with a type error (recorded at registry r2 item 27), while cw concatenates true/false (TEXT_CONCAT_FORMATS_NUMBERS); Fusion formats the number with the standard display settings (recorded at registry r2 item 27), so the 3-decimal expectation is cw default-settings behavior, unconfirmed in Fusion; pin asserts cw's side"]
 fn text_concatenation_of_numbers() {
     // A text parameter "'w = ' + 10 mm" has the value "w = 10.000 mm" with default display
     // preferences.
@@ -233,7 +222,7 @@ fn text_concatenation_of_numbers() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native numeric equality is version-gated — below version 6 it is exact IEEE equality so 0.1 + 0.2 == 0.3 is false (matching cw), from version 6 it is a |difference| < 1e-8 tolerance comparison so the same expression is true (the 0.1+0.2 gap is ~5.5e-17); cw pins the exact branch and the document version is caller-injected, not derivable from the expression text"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion's numeric equality depends on the document version — below version 6 it is exact IEEE equality so 0.1 + 0.2 == 0.3 is false (matching cw), from version 6 it is a |difference| < 1e-8 tolerance comparison so the same expression is true (the 0.1+0.2 gap is ~5.5e-17); cw pins the exact branch and the document version is caller-injected, not derivable from the expression text"]
 fn exact_equality() {
     // "0.1 + 0.2 == 0.3" is false (no tolerance).
     assert_eq!(ev("0.1 + 0.2 == 0.3", "").unwrap(), 0.0);
@@ -242,11 +231,11 @@ fn exact_equality() {
 #[test]
 fn non_finite_results() {
     // "1 / 0" fails (an error rather than infinity); "if(true; 1; 1/0)" is 1.
-    // RESOLVED (item 24): native 1 / 0 is its own division-by-zero status (its number and the
-    // divisor-magnitude threshold are recorded at registry r2 item 24), which cw folds into
-    // NonFiniteResult together with the compute-error status; the general finiteness post-check
-    // on every successful numeric result makes sqrt(-1) a compute error; chosen-branch-only if
-    // makes if(true; 1; 1/0) = 1 (the else branch's division is never evaluated).
+    // RESOLVED (item 24): Fusion reports 1 / 0 with its own division-by-zero status
+    // (recorded at registry r2 item 24), which cw folds into NonFiniteResult together with
+    // the compute-error status; Fusion checks every successful numeric result, so sqrt(-1)
+    // is a compute error; `if` evaluates only the chosen branch, so if(true; 1; 1/0) = 1
+    // (the else branch's division is never evaluated).
     assert_eq!(kind("1 / 0", ""), ErrorKind::NonFiniteResult);
     assert_eq!(ev("if(true; 1; 1/0)", "").unwrap(), 1.0);
 }
@@ -259,7 +248,7 @@ fn result_code_values() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: standardization runs its full sequence (the full execution sequence — its stages and diagnostics — is recorded in the private registry); the exact output strings for the pin's standardizer assertions are not decoded from the tree and stay differential targets (the equation-constructor assertion is separate)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion's standardization rebuilds the text (recorded in the private registry); the exact output strings for the pin's standardizer assertions are unconfirmed and stay differential targets (the equation-constructor assertion is separate)"]
 fn standardized_layout() {
     // The standardization entry's outputs, mm document.
     let s = |e: &str, units: &str| standardize_expression(e, units, &mm(), &NoVariables).unwrap();
@@ -272,7 +261,7 @@ fn standardized_layout() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: in the traced creation case, an empty units string resolves to the active document's default length unit (the full creation sequence — the value-input standardizer entry, the sentinel routing, the expected-unit resolver and the default-length-unit lookup — is recorded in the private registry), so in that case the expected unit is a real unit and the fit check applies; which case the public string call reaches, and the public call's numeric value and stored expression, are open differential checks — not a demonstrated divergence"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: in one confirmed creation case, an empty units string resolves to the active document's default length unit (recorded in the private registry), so in that case the expected unit is a real unit and the fit check applies; which case the public string call reaches, and the public call's numeric value and stored expression, are open differential checks — not a demonstrated divergence"]
 fn parameter_bare_number_unit() {
     // A parameter-table add with ("a", "5", "in") in a mm document: 5 in here (12.7 cm),
     // stored as "5 in"; then a.expression = "5": 5 mm. An add with ("n", "5", ""): a
@@ -290,7 +279,7 @@ fn parameter_bare_number_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: the native value setter exists (a read/write double property, gated read-only and numeric-type-only — both gate diagnostics are recorded in the private registry) and a successful write standardizes the value — a bare number formats at the standard fixed precision, a unit-bearing value converts into the parameter's unit — the resulting text replacing the parameter's expression (the write path and its diagnostics are recorded in the private registry); the written text is standardized, not shortest-round-trip, so cw's shortest-read-back shape is a divergence candidate; the exact unit interpretation and the precise strings for the pin's values are not decoded and stay differential targets"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: Fusion's parameter value is writable except on read-only or non-numeric parameters, and a write standardizes the value — a bare number formats at the standard fixed precision, a unit-bearing value converts into the parameter's unit — the resulting text replacing the parameter's expression (recorded in the private registry); the written text is standardized, not shortest-round-trip, so cw's shortest-read-back shape is a divergence candidate; the exact unit interpretation and the precise strings for the pin's values are unconfirmed and stay differential targets"]
 fn value_setter_expression_text() {
     // Parameter.value = 2.54 on an "in" parameter: expression "1 in"; on mm "25.4 mm".
     let mut t = ParameterTable::new(mm());
@@ -332,9 +321,9 @@ fn error_kinds_of_syntax_errors() {
 }
 
 #[test]
-#[ignore = "settled with divergence — re-checked 2026-12-21: native gates unit adoption on a per-class predicate that only numeric-constant nodes pass (the constant node's gate always returns true, the variable node's gate always returns false; the predicate's construction, the adoption's unit assignment, the cache invalidation and the short-circuit re-evaluation are recorded at registry r2 item 21), so a unitless variable cannot adopt the sibling's unit; the adoption call's failure is ignored, the variable re-evaluates unitless, the dimensional-equivalence check fails and n + 1 mm has no value in native (no rescue follows — rescue requires a successful unit evaluation), while cw's unify adopts mm onto n and returns 4 mm = 0.4 cm internal; pin stands"]
+#[ignore = "settled with divergence — re-checked 2026-12-21: in Fusion a unitless number literal takes a dimensioned sibling's unit but a unitless parameter does not (recorded at registry r2 item 21), so n + 1 mm has no value in Fusion, while cw's unify adopts mm onto n and returns 4 mm = 0.4 cm internal; pin stands"]
 fn unitless_parameter_next_to_length() {
-    // With unitless n = 3: "n + 1 mm" is 4 mm (n is read in mm) in cw; native errors.
+    // With unitless n = 3: "n + 1 mm" is 4 mm (n is read in mm) in cw; Fusion errors.
     let mut t = ParameterTable::new(mm());
     t.add("n", "3", "", "").unwrap();
     let id = t.add("a", "n + 1 mm", "mm", "").unwrap();
@@ -342,7 +331,7 @@ fn unitless_parameter_next_to_length() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native unit hook bakes the unit from the exponent's value at unit-evaluation time and carries no exponent guard (the unit hook's stages — the dimensionless-exponent requirement, integer powers and reciprocal-integer roots — are recorded at registry r2 item 25); rejection of a change that breaks a dependent is parameter-table policy the reference expression tree does not contain; the set_expression rejection of a broken dependent stays a differential-confirmation target"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion takes the unit of (3 mm)^n from n's value when the unit is evaluated and has no exponent guard in expression evaluation (recorded at registry r2 item 25); rejection of a change that breaks a dependent would be parameter-table policy, unconfirmed in Fusion; the set_expression rejection of a broken dependent stays a differential-confirmation target"]
 fn variable_exponent_of_a_length() {
     // With n = 2: "(3 mm)^n" has unit mm^2; changing n to 3 breaks a mm^2 parameter.
     let mut t = ParameterTable::new(mm());
@@ -354,12 +343,10 @@ fn variable_exponent_of_a_length() {
 #[test]
 fn temperatures_are_absolute() {
     // "-20 C" is 253.15 K; "20 C + 5 C" adds absolute temperatures (571.3 K).
-    // RESOLVED (item 26): a temperature literal is internalized at parse time (the
-    // internalization, the plus value hook's numeric branch and the unary-minus mirror's
-    // construction are recorded at registry r2 item 26), so a binary plus
-    // raw-adds the internalized values (293.15 + 278.15 = 571.3 K); a unary minus before a
-    // numeric atom reflects the value around the unit's offset when the unit is a simple
-    // unit with a nonzero offset, so "-20 C" is 253.15 K. The
+    // RESOLVED (item 26): in Fusion a temperature literal is an absolute temperature
+    // (recorded at registry r2 item 26), so "20 C + 5 C" adds 293.15 + 278.15 = 571.3 K; a
+    // unary minus written before a number in a simple unit with an offset reflects the value
+    // around the unit's offset, so "-20 C" is 253.15 K. The
     // implicit offset unit over a whole bare sub-expression is cw policy and stays outside
     // this pin.
     close(ev("-20 C", "K").unwrap(), 253.15);
@@ -378,14 +365,9 @@ fn offset_literal_in_a_compound_unit() {
     // Evaluating ("10 C / s", "C/s") : 10 here (10 K/s, a rate of change: the Celsius
     // offset does not apply inside a compound unit), not 283.15. "2 * 10 C" keeps the
     // offset (a dimensionless factor does not form a compound unit).
-    // RESOLVED (item 26a): "10 C / s" parses as one numeric atom whose unit is the compound
-    // C/s (the compound-unit parser consumes the "/"), and a compound unit with a denominator
-    // converts through the factors' no-offset path, so the value stays 10. A unary minus on
-    // such an atom fails the in-place mirror (which needs a simple unit with a nonzero
-    // offset) and becomes a sign-flipping wrapper, so "-10 C / s" is -10. A dimensionless
-    // factor keeps the offset: "2 * 10 C" raw-multiplies the internalized values
-    // (2 * 283.15) and the multiply unit hook merges units without a dimension check (the
-    // no-offset conversion path and the value/unit hook mechanics are recorded at registry
+    // RESOLVED (item 26a): in Fusion "10 C / s" is one quantity in the compound unit C/s,
+    // which converts without an offset, so the value stays 10, and "-10 C / s" is -10. A
+    // dimensionless factor keeps the offset: "2 * 10 C" is 2 * 283.15 (recorded at registry
     // r2 item 26a).
     close(ev("10 C / s", "C/s").unwrap(), 10.0);
     close(ev("-10 C / s", "C/s").unwrap(), -10.0);
@@ -393,7 +375,7 @@ fn offset_literal_in_a_compound_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21: native's floor/ceil/round act on the value converted into the argument's own unit and absorb noise with a fixed absolute shift (the tolerance windows, the tie handling, the version boundary and the 32-bit truncation mechanics are recorded at registry r2 item 26b), while cw snaps only real unit conversions to the nearest multiple of one half within 8 machine epsilons relative; the pin's four values agree under both mechanisms (noise is far below both windows; 2.5 is a tie in both), but values between the windows diverge (ceil(5.0000000000001) = 5 native vs 6 cw; floor(4.9999999999999) = 5 vs 4; round(2.499999999) = 3 vs 2); pin asserts cw's side"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21: Fusion's floor/ceil/round act on the value in the argument's own unit and absorb noise with a fixed absolute tolerance (recorded at registry r2 item 26b), while cw snaps only real unit conversions to the nearest multiple of one half within 8 machine epsilons relative; the pin's four values agree under both mechanisms (noise is far below both windows; 2.5 is a tie in both), but values between the windows diverge (ceil(5.0000000000001) = 5 in Fusion vs 6 cw; floor(4.9999999999999) = 5 vs 4; round(2.499999999) = 3 vs 2); pin asserts cw's side"]
 fn rounding_ignores_conversion_noise() {
     // Evaluating ("floor(43 mm)", "mm") : 4.3 here (43 mm); a plain round trip through
     // centimetres would give 42.99999999999999 mm and floor to 42 mm.
@@ -408,12 +390,11 @@ fn rounding_ignores_conversion_noise() {
 fn non_finite_intermediate_values() {
     // "max(1; sqrt(-1))" and "if(sqrt(-1) > 0; 1; 2)" fail here like "sqrt(-1)" itself; a
     // comparison or max does not hide the invalid value.
-    // RESOLVED (item 24): the general finiteness post-check checks every successful numeric
-    // result, so sqrt(-1) is a compute error; the min/max helper and the generic binary entry
-    // copy a failed child's result wholesale, so max fails and the if condition fails before
-    // branch selection; sign(1 / 0) fails with the division-by-zero status (both native
-    // statuses' numbering is recorded at registry r2 item 24). cw folds both statuses into
-    // NonFiniteResult.
+    // RESOLVED (item 24): Fusion checks every successful numeric result, so sqrt(-1) is a
+    // compute error; a failed operand fails the expression that uses it, so max fails and
+    // the if condition fails before a branch is chosen; sign(1 / 0) fails with the
+    // division-by-zero status (both statuses are recorded at registry r2 item 24). cw folds
+    // both statuses into NonFiniteResult.
     assert_eq!(kind("max(1; sqrt(-1))", ""), ErrorKind::NonFiniteResult);
     assert_eq!(
         kind("if(sqrt(-1) > 0; 1; 2)", ""),
