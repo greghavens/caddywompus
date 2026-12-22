@@ -223,7 +223,7 @@ fn body_from_mesh(mesh: PolygonMesh, bytes: &[u8]) -> MeshBody {
     } else {
         header
     });
-    *body.mesh_mut() = mesh;
+    body.set_mesh(mesh);
     body
 }
 
