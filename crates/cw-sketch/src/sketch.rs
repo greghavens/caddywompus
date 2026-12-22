@@ -1310,7 +1310,11 @@ impl Sketch {
         // an attachment that cannot follow or a broken constraint fails the whole call.
         let translation = is_pure_translation(transform);
         let plan = if translation {
-            self.plan_drag(&edits, transform)?
+            // A blocked drag leaves the sketch as it is.
+            match self.plan_drag(&edits, transform)? {
+                Some(plan) => plan,
+                None => return Ok(()),
+            }
         } else {
             self.plan_transform(&edits, transform)?
         };
