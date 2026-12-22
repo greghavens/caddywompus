@@ -3,7 +3,7 @@
 //! # Layout
 //!
 //! - [`cpu`]: the reference implementation (rayon + autovectorized loops). Every other backend
-//!   must mirror it; expression order matches `cw-math` cell for cell.
+//!   must mirror it; its transforms, products and vector kernels match `cw-math` cell for cell.
 //! - [`gpu`]: CubeCL kernels (CUDA and wgpu/Vulkan) mirroring [`cpu`], behind the `cuda` and
 //!   `wgpu` cargo features.
 //! - [`backend`]: device probing ([`probe`]) and selection ([`select`], [`Target`],
@@ -15,8 +15,8 @@
 //!
 //! Points and vectors are packed `[x, y, z]` triples (`3n` f64s for `n` of them); 4×4 matrices
 //! are row-major (`m[row * 4 + col]`), column-vector convention, translation in the last
-//! column; 3×3 matrices are 2D homogeneous, row-major. A point transform divides by the
-//! homogeneous coordinate `w` when `w != 1`; a vector transform uses the linear part only.
+//! column; 3×3 matrices are 2D homogeneous, row-major. A point transform multiplies by the
+//! reciprocal of the homogeneous coordinate `w`; a vector transform uses the linear part only.
 //! Inversion is the cofactor inverse; a matrix is singular when `|det| <= 1e-12` or the
 //! determinant is not finite (see [`cpu::SINGULAR_DETERMINANT_TOLERANCE`]).
 //!
