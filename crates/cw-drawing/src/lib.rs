@@ -21,6 +21,7 @@ pub mod error;
 pub mod export;
 pub mod geometry2d;
 pub mod image;
+pub mod layout;
 pub mod model;
 pub mod palette;
 pub mod pdf;
