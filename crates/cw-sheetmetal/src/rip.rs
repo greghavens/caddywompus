@@ -7,57 +7,45 @@
 //! topological start (`setBetweenPoints`). The input has no getters (§9.2); the
 //! type is Undefined until one of the `set*` methods is called (§9.1).
 //!
-//! Set-time checks (§9.2): the three setters reject null arguments in the order
-//! below. The geometric
-//! checks they also run (the face/edge must be a sheet-metal top face, an edge
-//! must have exactly two faces, both between-points inputs must lie on the same
-//! body and the same top face and not on the same edge) need real geometry and
-//! are not evaluable standalone — they are documented at each setter and left
-//! unmodeled (UNCERTAIN SM-35).
+//! Set-time checks (§9.2): the three setters refuse null arguments first, then check
+//! their entities against the design the input was made for: a face rip needs a face of
+//! the sheet's top or bottom; an along-edge rip an edge between exactly two such faces;
+//! a between-points rip two endpoints that lie where a top or bottom face meets a side,
+//! on one body, not on one edge, sharing a top or bottom face.
 //!
 //! Storage residue (§9.2, stored-slot semantics): each `setBetweenPoints` call
 //! writes only the slots of the entity kinds it was given — the vertex branch
 //! stores the vertex slot only, the edge branch stores the edge slot and the
 //! matching offset **only when the offset is non-null** — and no slot is ever
-//! cleared across calls. Calling the setter twice with different kinds for one
-//! point therefore leaves both slots set, and `add` then raises
-//! `AMBIGUOUS_FIRST_POINT_MSG` / `AMBIGUOUS_SECOND_POINT_MSG`.
+//! cleared across calls; the geometric checks run after the slots are written.
+//! Calling the setter twice with different kinds for one point therefore leaves both
+//! slots set, and `add` then refuses the input as ambiguous. An edge endpoint without
+//! an offset sits at the edge's start.
 //!
-//! The `add` path dispatches on the stored type and re-checks the
-//! stored entities in this order: type unset → "Rip type has not been
-//! set."; face null → `INVALID_FACE_MSG`; edge null → `INVALID_EDGE_MSG`; gap null →
-//! `INVALID_GAP_DISTANCE_MSG`; per between-points point, both slots null → "Invalid
-//! first/second point" and both slots set → "Ambiguous first/second point".
-//! The path-resolution and body checks along the way (shared-face path empty →
-//! "The input points do not lie on same sheet metal top face." family, point
-//! bodies differing → "Invalid target body") are geometric and unmodeled
-//! (UNCERTAIN SM-35); a compute failure would surface as "Failed to create Rip: "
-//! plus the status (code 3), and the standalone model has no compute.
+//! The `add` path dispatches on the stored type and re-checks the stored entities in
+//! this order: type unset; face missing; edge missing; gap missing; for a
+//! between-points rip the shared face found at set time, then per point both slots
+//! empty or both set, then the points' bodies. A failing compute fails `add` with
+//! code 3.
 //!
 //! The feature-side redefine methods (§9.3) run this gate order: the
-//! history-based gate ("This is currently supported just with history based
-//! model", code 3), the edit gate (`CANNOT_BE_EDITED_MSG`, code 3), the
-//! input retrieval (whose internal failure "InternalValidationError :
-//! ripFeatureInput", code 2, is unrepresentable — the standalone feature always
-//! carries its own input), then the nullable arguments are passed to the input
-//! setter, whose checks throw here; a successful apply re-executes the feature.
-//! The edit gate is the roll-back gate: the feature must be rolled back to.
+//! history-based gate (code 3), the edit gate (`CANNOT_BE_EDITED_MSG`, code 3), then
+//! the setter's checks on the rebuilt definition, against the bodies before the
+//! feature; a successful apply re-executes the feature. A redefinition rebuilds each
+//! endpoint: a vertex endpoint has no offset, an edge endpoint takes the given offset,
+//! else the one it had as an edge, else 0.
 //!
 //! The definitions (§9.4) are modeled as one struct with typed getters that fail with
-//! the "This rip feature is not an {along edge,between points,face} rip"
-//! guard on another type (mirroring the hem definitions, UNCERTAIN SM-30 for
-//! hems; the same reading applies here). The offset getters restate the §9.2
-//! clamping rule: an out-of-range offset resolves to the corresponding vertex;
-//! §22.1 measured that each offset getter is null precisely for its own vertex
-//! endpoint. Whether switching an endpoint between vertex and edge creates or
-//! deletes the offset parameter is unresolved (U-38, UNCERTAIN SM-34).
+//! a type guard on another type (as the hem definitions do). The offset getters read
+//! null for a vertex endpoint (§22.1) and for an edge endpoint added without an
+//! offset; an offset outside the edge resolves to the nearer end at compute.
 //!
 //! Units: lengths (the gap, the offsets) in cm (§1.5).
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
-use crate::body::{EdgeRef, FaceRef, VertexRef};
+use crate::body::{BodyKey, EdgeRef, FaceKind, FaceRef, SheetBody, VertexRef};
 use cw_features::ValueInput;
 use cw_math::Point3;
 
@@ -75,10 +63,8 @@ const INVALID_EDGE_ARG_MSG: &str = "an along-edge rip needs an edge";
 const INVALID_GAP_ARG_MSG: &str = "a rip needs a gap";
 /// §9.2: the null-first-point message of `setBetweenPoints`.
 const INVALID_POINT_ONE_ARG_MSG: &str = "a between-points rip needs its first point";
-/// §9.2: the wrong-type messages of `setBetweenPoints`. The typed model cannot hold
-/// a wrong-typed entity, so only the null-second-point path reaches the second
-/// message (no dedicated null-second message is known — the second point is not
-/// null-checked before use; UNCERTAIN SM-33).
+/// §9.2: `setBetweenPoints` refuses a missing second point with the second point's
+/// type message (the typed model cannot hold an entity of another type).
 const INVALID_POINT_TWO_TYPE_MSG: &str =
     "a between-points rip needs its second point, a vertex or an edge";
 /// §9 add path: the unset-type message.
@@ -93,12 +79,21 @@ const AMBIGUOUS_FIRST_POINT_MSG: &str = "the first point was given both as a ver
 const INVALID_SECOND_POINT_MSG: &str = "the second point is neither a vertex nor an edge";
 const AMBIGUOUS_SECOND_POINT_MSG: &str =
     "the second point was given both as a vertex and as an edge";
-/// §9.2: an edge endpoint needs its offset (the distance from the edge's topological
-/// start); checked at `add` and on every redefinition (code 3).
-const POINT_ONE_OFFSET_REQUIRED_MSG: &str =
-    "a first point on an edge needs its offset along the edge";
-const POINT_TWO_OFFSET_REQUIRED_MSG: &str =
-    "a second point on an edge needs its offset along the edge";
+/// §9.2: the set-time geometric refusals (code 3).
+const FACE_NOT_TOP_MSG: &str = "a face rip needs a face of the sheet's top or bottom, not a side";
+const EDGE_NOT_TWO_FACES_MSG: &str = "an along-edge rip needs an edge between exactly two faces";
+const EDGE_NOT_BETWEEN_TOP_FACES_MSG: &str =
+    "an along-edge rip needs an edge between two faces of the sheet's top or bottom";
+const POINT_ONE_NOT_ON_OUTLINE_MSG: &str =
+    "the first point must lie where a face of the sheet's top or bottom meets a side";
+const POINT_TWO_NOT_ON_OUTLINE_MSG: &str =
+    "the second point must lie where a face of the sheet's top or bottom meets a side";
+const POINTS_ON_TWO_BODIES_MSG: &str = "the two points must lie on one body";
+const POINTS_SHARE_EDGE_MSG: &str = "the two points must not lie on one edge";
+const POINTS_NO_SHARED_FACE_MSG: &str =
+    "the two points must lie on one face of the sheet's top or bottom";
+/// §9.2: a face or edge that is not on a body of the design (an internal check, code 2).
+const ENTITY_NOT_IN_DESIGN: &str = "the rip entity is not on a body of the design";
 /// §9.3: the redefine gate messages (shared by all three methods: history, edit).
 const HISTORY_BASED_MSG: &str = "this member needs a design that keeps its history";
 const CANNOT_BE_EDITED_MSG: &str = "roll the timeline back to just before this rip to edit it";
@@ -134,10 +129,8 @@ impl RipId {
     }
 }
 
-/// §9.2: a between-points endpoint — a BRepVertex or a BRepEdge (`core::Base`
-/// in the API). The typed model cannot hold any other entity type, so the
-/// setter's "Invalid …Entity type" checks are reachable only through the modeled
-/// null-second-point path (UNCERTAIN SM-33).
+/// §9.2: a between-points endpoint — a BRepVertex or a BRepEdge. The typed model
+/// cannot hold any other entity type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RipPointEntity {
     /// A BRepVertex endpoint.
@@ -145,6 +138,108 @@ pub enum RipPointEntity {
     /// A BRepEdge endpoint; the matching offset is the physical distance from
     /// the edge's topological start (§9.2).
     Edge(EdgeRef),
+}
+
+/// Whether `face` is a face of the sheet's top or bottom (flat or bent), not a side face.
+fn is_top_face(body: &SheetBody, face: FaceRef) -> bool {
+    matches!(
+        body.face_kind(face),
+        Some(FaceKind::Reference | FaceKind::Opposite | FaceKind::BendInner | FaceKind::BendOuter)
+    )
+}
+
+/// The body an endpoint lies on.
+const fn point_body(point: RipPointEntity) -> BodyKey {
+    match point {
+        RipPointEntity::Edge(edge) => edge.body(),
+        RipPointEntity::Vertex(vertex) => vertex.body(),
+    }
+}
+
+/// The edges at an endpoint: its edge, or every edge of its vertex.
+fn point_edges(body: &SheetBody, point: RipPointEntity) -> Vec<EdgeRef> {
+    match point {
+        RipPointEntity::Edge(edge) => vec![edge],
+        RipPointEntity::Vertex(vertex) => body
+            .edges()
+            .into_iter()
+            .filter(|&e| {
+                body.edge_vertices(e)
+                    .is_some_and(|(a, b)| a == vertex || b == vertex)
+            })
+            .collect(),
+    }
+}
+
+/// `setByFace`'s geometric check: the face is on a body of the design (code 2 otherwise)
+/// and is a face of the sheet's top or bottom.
+fn check_rip_face(bodies: &BodySet, face: FaceRef) -> Result<(), SheetMetalError> {
+    let body = bodies
+        .body_of_face(face)
+        .ok_or(SheetMetalError::InternalValidation(ENTITY_NOT_IN_DESIGN))?;
+    if !is_top_face(body, face) {
+        return Err(SheetMetalError::BadApi(FACE_NOT_TOP_MSG));
+    }
+    Ok(())
+}
+
+/// `setAlongEdge`'s geometric check: the edge is on a body of the design (code 2
+/// otherwise), has exactly two faces, and both are faces of the sheet's top or bottom.
+fn check_rip_edge(bodies: &BodySet, edge: EdgeRef) -> Result<(), SheetMetalError> {
+    let body = bodies
+        .body_of_edge(edge)
+        .ok_or(SheetMetalError::InternalValidation(ENTITY_NOT_IN_DESIGN))?;
+    let faces = body.edge_faces(edge);
+    if faces.len() != 2 {
+        return Err(SheetMetalError::BadApi(EDGE_NOT_TWO_FACES_MSG));
+    }
+    if !faces.iter().all(|&face| is_top_face(body, face)) {
+        return Err(SheetMetalError::BadApi(EDGE_NOT_BETWEEN_TOP_FACES_MSG));
+    }
+    Ok(())
+}
+
+/// `setBetweenPoints`'s geometric checks, in order: point one lies where a top or bottom
+/// face meets a side face (the faces of its edge, or of every edge at its vertex); both
+/// points are on one body; point two lies where a top or bottom face meets a side; the
+/// points do not share an edge; and they share a top or bottom face, which is returned.
+fn check_rip_points(
+    bodies: &BodySet,
+    one: RipPointEntity,
+    two: RipPointEntity,
+) -> Result<FaceRef, SheetMetalError> {
+    let at_outline = |point: RipPointEntity, message: &'static str| {
+        let body = bodies
+            .get(point_body(point))
+            .ok_or(SheetMetalError::BadApi(message))?;
+        let edges = point_edges(body, point);
+        let faces: Vec<FaceRef> = edges.iter().flat_map(|&e| body.edge_faces(e)).collect();
+        let mut top: Vec<FaceRef> = Vec::new();
+        for &face in &faces {
+            if is_top_face(body, face) && !top.contains(&face) {
+                top.push(face);
+            }
+        }
+        let side = faces
+            .iter()
+            .any(|&face| body.face_kind(face) == Some(FaceKind::Side));
+        if top.is_empty() || !side {
+            return Err(SheetMetalError::BadApi(message));
+        }
+        Ok((edges, top))
+    };
+    let (edges_one, top_one) = at_outline(one, POINT_ONE_NOT_ON_OUTLINE_MSG)?;
+    if point_body(one) != point_body(two) {
+        return Err(SheetMetalError::BadApi(POINTS_ON_TWO_BODIES_MSG));
+    }
+    let (edges_two, top_two) = at_outline(two, POINT_TWO_NOT_ON_OUTLINE_MSG)?;
+    if edges_one.iter().any(|edge| edges_two.contains(edge)) {
+        return Err(SheetMetalError::BadApi(POINTS_SHARE_EDGE_MSG));
+    }
+    top_one
+        .into_iter()
+        .find(|face| top_two.contains(face))
+        .ok_or(SheetMetalError::BadApi(POINTS_NO_SHARED_FACE_MSG))
 }
 
 // ---------------------------------------------------------------------------
@@ -156,7 +251,7 @@ pub enum RipPointEntity {
 ///
 /// The input has no getters. The stored fields are per-kind slots: they are
 /// written per setter call and **never cleared** across calls, which is what
-/// makes the add path's "Ambiguous first/second point" checks reachable.
+/// makes the add path's ambiguous-point checks reachable.
 #[derive(Clone, Debug)]
 pub struct RipFeatureInput {
     rip_type: RipFeatureDefinitionTypes,
@@ -169,6 +264,10 @@ pub struct RipFeatureInput {
     point_two_vertex: Option<VertexRef>,
     offset_one: Option<ValueInput>,
     offset_two: Option<ValueInput>,
+    /// The design the input was made for; its entities are checked against it.
+    timeline: Option<Timeline>,
+    /// The top or bottom face both between-points endpoints share, found at set time.
+    shared_face: Option<FaceRef>,
 }
 
 impl Default for RipFeatureInput {
@@ -193,6 +292,8 @@ impl RipFeatureInput {
             point_two_vertex: None,
             offset_one: None,
             offset_two: None,
+            timeline: None,
+            shared_face: None,
         }
     }
 
@@ -205,15 +306,16 @@ impl RipFeatureInput {
     /// `setByFace(face)` (§9.2): the face rip removes the whole sheet-metal
     /// face.
     ///
-    /// Order: a null face throws `INVALID_FACE_ARG_MSG` (code 3); the
-    /// internal face/body resolutions throw code-2 internal-validation errors
-    /// (unrepresentable here); a face that is not a sheet-metal top face throws
-    /// "Input face is not a sheet metal top face." (code 3) — geometric, not
-    /// evaluable standalone (UNCERTAIN SM-35). On success the face is stored and
-    /// the type becomes Face.
+    /// Order: a null face is refused (code 3); a face on no body of the design is an
+    /// internal failure (code 2); a side face is refused (code 3). On success the face
+    /// is stored and the type becomes Face. An input made outside a design skips the
+    /// geometric checks.
     pub fn set_by_face(&mut self, face: Option<FaceRef>) -> Result<bool, SheetMetalError> {
         api(|| {
             let face = face.ok_or(SheetMetalError::BadApi(INVALID_FACE_ARG_MSG))?;
+            if let Some(timeline) = &self.timeline {
+                timeline.with_bodies(|bodies| check_rip_face(bodies, face))?;
+            }
             self.face = Some(face);
             self.rip_type = RipFeatureDefinitionTypes::Face;
             Ok(true)
@@ -223,12 +325,10 @@ impl RipFeatureInput {
     /// `setAlongEdge(edge, gapDistance)` (§9.2): rips along the edge with the
     /// given gap width (a length).
     ///
-    /// Order: a null edge throws `INVALID_EDGE_ARG_MSG` (code 3), a
-    /// null gap throws `INVALID_GAP_ARG_MSG` (code 3); the edge must
-    /// have exactly two faces and lie between two sheet-metal top faces
-    /// (geometric literals `INVALID_EDGE_MSG` / "Input edge is not a between two
-    /// sheet metal top faces.", not evaluable standalone — UNCERTAIN SM-35). On
-    /// success the edge and gap are stored and the type becomes AlongEdge.
+    /// Order: a null edge, then a null gap are refused (code 3); an edge on no body of
+    /// the design is an internal failure (code 2); the edge must have exactly two faces,
+    /// both of the sheet's top or bottom (code 3). On success the edge and gap are stored
+    /// and the type becomes AlongEdge.
     pub fn set_along_edge(
         &mut self,
         edge: Option<EdgeRef>,
@@ -237,6 +337,9 @@ impl RipFeatureInput {
         api(|| {
             let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_ARG_MSG))?;
             let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
+            if let Some(timeline) = &self.timeline {
+                timeline.with_bodies(|bodies| check_rip_edge(bodies, edge))?;
+            }
             self.edge = Some(edge);
             self.gap = Some(gap);
             self.rip_type = RipFeatureDefinitionTypes::AlongEdge;
@@ -246,27 +349,17 @@ impl RipFeatureInput {
 
     /// `setBetweenPoints(pointOneEntity, pointTwoEntity, gapDistance,
     /// pointOneOffset, pointTwoOffset)` (§9.2). Each point is a BRepVertex or a
-    /// BRepEdge; when it is an edge, the matching offset **must** be given —
-    /// the offset is the physical distance from the edge's topological start,
-    /// and a negative offset or one longer than the edge snaps to the matching
-    /// end vertex (the snap happens at compute; the stored value is not
-    /// clamped — UNCERTAIN SM-34).
+    /// BRepEdge; for an edge the offset is the distance from the edge's start, and may
+    /// be left out (the point is then the edge's start). An offset outside the edge
+    /// resolves to the nearer end at compute; the stored value is not clamped.
     ///
-    /// Order: a null point one throws "Invalid pointOneEntity
-    /// argument" (code 3), a null gap throws `INVALID_GAP_ARG_MSG`
-    /// (code 3), then the entity-type checks ("Invalid pointOneEntity type" /
-    /// `INVALID_POINT_TWO_TYPE_MSG`, code 3). Fusion has **no** dedicated null
-    /// check for point two; the modeled
-    /// rejection uses the second type message (UNCERTAIN SM-33).
-    ///
-    /// Storage residue: the vertex branch stores the vertex slot only; the edge
-    /// branch stores the edge slot and the matching offset only when the offset
-    /// is non-null. Slots are never cleared, so calling this twice with
-    /// different kinds for one point leaves both slots set (the add path then
-    /// raises "Ambiguous first/second point"). The geometric validation that
-    /// runs before the type is stored (same body, same top face, not the same
-    /// edge, point between a top face and a side face) is not evaluable
-    /// standalone (UNCERTAIN SM-35).
+    /// Order: a null point one, then a null gap, then a null point two are refused
+    /// (code 3). Then the slots are written (the vertex branch stores the vertex slot
+    /// only; the edge branch the edge slot and the offset when one is given; slots are
+    /// never cleared, so two calls with different kinds for one point leave both set
+    /// and add refuses the input as ambiguous). Then, against the input's design, the
+    /// geometric checks of [`check_rip_points`] (code 3); the shared face they find is
+    /// kept for add.
     pub fn set_between_points(
         &mut self,
         point_one: Option<RipPointEntity>,
@@ -278,8 +371,6 @@ impl RipFeatureInput {
         api(|| {
             let point_one = point_one.ok_or(SheetMetalError::BadApi(INVALID_POINT_ONE_ARG_MSG))?;
             let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
-            // Point two: Fusion has no dedicated null check; the modeled
-            // rejection carries the second type message (UNCERTAIN SM-33).
             let point_two = point_two.ok_or(SheetMetalError::BadApi(INVALID_POINT_TWO_TYPE_MSG))?;
 
             match point_one {
@@ -309,6 +400,15 @@ impl RipFeatureInput {
             }
             self.gap = Some(gap);
             self.rip_type = RipFeatureDefinitionTypes::BetweenPoints;
+            // The geometric checks run after the slots are written: a call that fails
+            // here leaves them overwritten.
+            self.shared_face = None;
+            if let Some(timeline) = &self.timeline {
+                self.shared_face = Some(
+                    timeline
+                        .with_bodies(|bodies| check_rip_points(bodies, point_one, point_two))?,
+                );
+            }
             Ok(true)
         })
     }
@@ -351,19 +451,36 @@ impl RipData {
         }
     }
 
-    /// §9.2: an endpoint that resolves to an edge needs its offset (the resolver prefers
-    /// the edge slot when both slots are set).
-    fn check_edge_offsets(&self) -> Result<(), SheetMetalError> {
-        if self.rip_type != RipFeatureDefinitionTypes::BetweenPoints {
-            return Ok(());
+    /// Rebuilds endpoint one (`first`) or two as `point`: a vertex endpoint drops its edge
+    /// and offset; an edge endpoint drops its vertex and takes `offset`, else the offset
+    /// it had as an edge, else 0 (the edge's start).
+    fn set_endpoint(&mut self, first: bool, point: RipPointEntity, offset: Option<ValueInput>) {
+        let (edge, vertex, stored) = if first {
+            (
+                &mut self.point_one_edge,
+                &mut self.point_one_vertex,
+                &mut self.offset_one,
+            )
+        } else {
+            (
+                &mut self.point_two_edge,
+                &mut self.point_two_vertex,
+                &mut self.offset_two,
+            )
+        };
+        match point {
+            RipPointEntity::Vertex(v) => {
+                *vertex = Some(v);
+                *edge = None;
+                *stored = None;
+            }
+            RipPointEntity::Edge(e) => {
+                let kept = if edge.is_some() { stored.take() } else { None };
+                *edge = Some(e);
+                *vertex = None;
+                *stored = Some(offset.or(kept).unwrap_or(ValueInput::Real(0.0)));
+            }
         }
-        if self.point_one_edge.is_some() && self.offset_one.is_none() {
-            return Err(SheetMetalError::BadApi(POINT_ONE_OFFSET_REQUIRED_MSG));
-        }
-        if self.point_two_edge.is_some() && self.offset_two.is_none() {
-            return Err(SheetMetalError::BadApi(POINT_TWO_OFFSET_REQUIRED_MSG));
-        }
-        Ok(())
     }
 
     /// The type gate shared by the typed members: the definition of another
@@ -408,22 +525,22 @@ struct RipRecord {
 
 impl RipRecord {
     /// The edit pattern of an existing rip: the history-based gate, the roll-back gate
-    /// (§9.3 `CANNOT_BE_EDITED_MSG`), then `edit` on a candidate copy, which must
-    /// leave every edge endpoint with its offset (§9.2) before it is written.
+    /// (§9.3 `CANNOT_BE_EDITED_MSG`), then `edit` on a candidate copy against the bodies
+    /// before the feature; the candidate is written only when `edit` succeeds.
     fn edit<R>(
         record: &RefCell<Self>,
-        edit: impl FnOnce(&mut RipData) -> Result<R, SheetMetalError>,
+        edit: impl FnOnce(&mut RipData, &BodySet) -> Result<R, SheetMetalError>,
     ) -> Result<R, SheetMetalError> {
-        {
+        let timeline = {
             let current = record.borrow();
             if !current.history_based {
                 return Err(SheetMetalError::BadApi(HISTORY_BASED_MSG));
             }
             current.timeline.edit_gate(CANNOT_BE_EDITED_MSG)?;
-        }
+            current.timeline.timeline()
+        };
         let mut candidate = record.borrow().data.clone();
-        let result = edit(&mut candidate)?;
-        candidate.check_edge_offsets()?;
+        let result = timeline.with_bodies(|bodies| edit(&mut candidate, bodies))?;
         record.borrow_mut().data = candidate;
         Ok(result)
     }
@@ -451,9 +568,11 @@ fn endpoint_point(
                 .body_of_edge(edge)
                 .and_then(|body| body.edge_ends(edge))
                 .ok_or_else(missing)?;
-            let offset = offset
-                .and_then(|value| evaluate(value, "cm"))
-                .ok_or_else(missing)?;
+            // An edge endpoint without an offset sits at the edge's start.
+            let offset = match offset {
+                Some(value) => evaluate(value, "cm").ok_or_else(missing)?,
+                None => 0.0,
+            };
             let length = (b - a).length();
             let s = offset.clamp(0.0, length);
             Ok(a + (b - a) * (s / length))
@@ -545,19 +664,17 @@ impl ComputeStep for RipStep {
 /// feature's record — every handle of the same feature reads and edits the same state.
 ///
 /// The three definition subclasses are modeled as one handle: the typed getters
-/// below fail with the "This rip feature is not an … rip" guard when the
-/// feature is of another type (mirroring [`crate::hem::HemDefinition`]). The
-/// stored slots follow the input's residue semantics — they are written per
-/// edit and never cleared. The setters edit an existing feature: the gates of the
-/// redefine methods apply (history-based, then the roll-back gate, code 3).
+/// below fail with a type guard (code 3) when the feature is of another type (mirroring [`crate::hem::HemDefinition`]). The
+/// endpoint setters rebuild their endpoint (see [`RipDefinition::set_point_one_entity`]).
+/// The setters edit an existing feature: the gates of the redefine methods apply
+/// (history-based, then the roll-back gate, code 3).
 ///
 /// The `gapDistance` member exists on the along-edge and between-points
 /// definitions (§9.4); the getter reads the stored value for those types and `None`
 /// on a face feature — also after a redefinition to a face rip, whose stored gap slot
-/// survives but is not the face definition's. The offset getters restate the clamping
-/// rule of §9.2 and return `None` precisely when their own endpoint is a vertex (§22.1)
-/// or the feature is not a between-points rip; the endpoint-switching questions are
-/// U-38 (UNCERTAIN SM-34).
+/// survives but is not the face definition's. The offset getters return `None` when
+/// their own endpoint is a vertex (§22.1), has no offset, or the feature is not a
+/// between-points rip.
 #[derive(Clone, Debug)]
 pub struct RipDefinition {
     record: Rc<RefCell<RipRecord>>,
@@ -568,12 +685,32 @@ impl RipDefinition {
         std::cell::Ref::map(self.record.borrow(), |record| &record.data)
     }
 
-    fn edit(&self, edit: impl FnOnce(&mut RipData)) -> Result<bool, SheetMetalError> {
+    fn edit(
+        &self,
+        edit: impl FnOnce(&mut RipData, &BodySet) -> Result<(), SheetMetalError>,
+    ) -> Result<bool, SheetMetalError> {
         api(|| {
-            RipRecord::edit(&self.record, |data| {
-                edit(data);
+            RipRecord::edit(&self.record, |data, bodies| {
+                edit(data, bodies)?;
                 Ok(true)
             })
+        })
+    }
+
+    /// The between-points definition setters: the rip must be a between-points rip, the
+    /// endpoint is rebuilt (an edge keeps the offset it had as an edge, else sits at the
+    /// edge's start) and both endpoints pass the set-time checks again.
+    fn set_endpoint(&self, first: bool, entity: RipPointEntity) -> Result<bool, SheetMetalError> {
+        self.edit(|data, bodies| {
+            data.require_type(
+                RipFeatureDefinitionTypes::BetweenPoints,
+                NOT_A_BETWEEN_POINTS_RIP_MSG,
+            )?;
+            data.set_endpoint(first, entity, None);
+            let one = RipData::resolve_point(data.point_one_edge, data.point_one_vertex)?;
+            let two = RipData::resolve_point(data.point_two_edge, data.point_two_vertex)?;
+            check_rip_points(bodies, one, two)?;
+            Ok(())
         })
     }
 
@@ -600,9 +737,13 @@ impl RipDefinition {
     /// mirroring the hem `hemEdge` setter.
     ///
     /// # Errors
-    /// The history-based or roll-back gate (code 3).
+    /// The history-based or roll-back gate, or the face check of `setByFace` (code 3).
     pub fn set_rip_face(&self, face: FaceRef) -> Result<bool, SheetMetalError> {
-        self.edit(|data| data.face = Some(face))
+        self.edit(|data, bodies| {
+            check_rip_face(bodies, face)?;
+            data.face = Some(face);
+            Ok(())
+        })
     }
 
     /// `ripEdge` (§9.4, AlongEdgeRipFeatureDefinition): get.
@@ -625,7 +766,11 @@ impl RipDefinition {
     /// # Errors
     /// The history-based or roll-back gate (code 3).
     pub fn set_rip_edge(&self, edge: EdgeRef) -> Result<bool, SheetMetalError> {
-        self.edit(|data| data.edge = Some(edge))
+        self.edit(|data, bodies| {
+            check_rip_edge(bodies, edge)?;
+            data.edge = Some(edge);
+            Ok(())
+        })
     }
 
     /// `gapDistance` (§9.4): get — the stored value on an along-edge or between-points
@@ -657,19 +802,15 @@ impl RipDefinition {
         })
     }
 
-    /// `pointOneEntity(value)` (§9.4): set — writes the entity's own slot only
-    /// (the vertex branch stores the vertex slot, the edge branch the edge
-    /// slot); the other slot and the offsets are untouched. An edge endpoint left
-    /// without an offset fails (§9.2) and nothing changes. Whether the definition edit
-    /// creates/deletes the offset parameter is U-38 (UNCERTAIN SM-34).
+    /// `pointOneEntity(value)` (§9.4): set — the rip must be a between-points rip; the
+    /// endpoint is rebuilt: a vertex drops the edge and its offset, an edge drops the
+    /// vertex and keeps the offset it had as an edge, else sits at the edge's start
+    /// (offset 0). Both endpoints then pass the set-time checks again.
     ///
     /// # Errors
-    /// The redefine gates, or the missing-offset message (code 3).
+    /// The redefine gates, the type guard or a set-time check (code 3).
     pub fn set_point_one_entity(&self, entity: RipPointEntity) -> Result<bool, SheetMetalError> {
-        self.edit(|data| match entity {
-            RipPointEntity::Vertex(vertex) => data.point_one_vertex = Some(vertex),
-            RipPointEntity::Edge(edge) => data.point_one_edge = Some(edge),
-        })
+        self.set_endpoint(true, entity)
     }
 
     /// `pointTwoEntity` (§9.4): get.
@@ -690,17 +831,14 @@ impl RipDefinition {
     /// `pointTwoEntity(value)` (§9.4): set — like [`RipDefinition::set_point_one_entity`].
     ///
     /// # Errors
-    /// The redefine gates, or the missing-offset message (code 3).
+    /// The redefine gates, the type guard or a set-time check (code 3).
     pub fn set_point_two_entity(&self, entity: RipPointEntity) -> Result<bool, SheetMetalError> {
-        self.edit(|data| match entity {
-            RipPointEntity::Vertex(vertex) => data.point_two_vertex = Some(vertex),
-            RipPointEntity::Edge(edge) => data.point_two_edge = Some(edge),
-        })
+        self.set_endpoint(false, entity)
     }
 
     /// `pointOneOffset` (§9.4): get — null when the feature is not a between-points rip
-    /// or point one is a vertex (§22.1); the stored value otherwise (the §9.2 snap rule
-    /// applies at compute; the stored value is not clamped — UNCERTAIN SM-34).
+    /// or point one is a vertex (§22.1); the stored value otherwise, not clamped (an
+    /// offset outside the edge resolves to the nearer end at compute).
     #[must_use]
     pub fn point_one_offset(&self) -> Option<ValueInput> {
         let data = self.data();
@@ -730,12 +868,9 @@ impl RipDefinition {
 /// The redefine methods run this gate order: the history-based gate, the edit gate
 /// (`CANNOT_BE_EDITED_MSG`, code 3 — the feature must be rolled back to:
 /// [`RipFeature::timeline_object`] → `roll_to(true)`), the input retrieval, then the
-/// nullable arguments through the input setter's checks; the redefined rip must leave
-/// every edge endpoint with its offset (§9.2). A failed call changes nothing. The
-/// history-based state is stored (a modeling hook: every feature here sits in a
-/// timeline). The input-retrieval failure ("InternalValidationError :
-/// ripFeatureInput", code 2) is unrepresentable — the feature always carries its own
-/// input.
+/// nullable arguments through the input setter's checks against the bodies before the
+/// feature. A failed call changes nothing. Every feature here sits in a timeline, so it
+/// is history-based.
 #[derive(Clone, Debug)]
 pub struct RipFeature {
     record: Rc<RefCell<RipRecord>>,
@@ -800,8 +935,9 @@ impl RipFeature {
     /// The gates or the input setter's literal (code 3).
     pub fn set_by_face(&self, face: Option<FaceRef>) -> Result<bool, SheetMetalError> {
         api(|| {
-            RipRecord::edit(&self.record, |data| {
+            RipRecord::edit(&self.record, |data, bodies| {
                 let face = face.ok_or(SheetMetalError::BadApi(INVALID_FACE_ARG_MSG))?;
+                check_rip_face(bodies, face)?;
                 data.face = Some(face);
                 data.rip_type = RipFeatureDefinitionTypes::Face;
                 Ok(true)
@@ -820,9 +956,10 @@ impl RipFeature {
         gap: Option<ValueInput>,
     ) -> Result<bool, SheetMetalError> {
         api(|| {
-            RipRecord::edit(&self.record, |data| {
+            RipRecord::edit(&self.record, |data, bodies| {
                 let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_ARG_MSG))?;
                 let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
+                check_rip_edge(bodies, edge)?;
                 data.edge = Some(edge);
                 data.gap = Some(gap);
                 data.rip_type = RipFeatureDefinitionTypes::AlongEdge;
@@ -848,32 +985,17 @@ impl RipFeature {
         point_two_offset: Option<ValueInput>,
     ) -> Result<bool, SheetMetalError> {
         api(|| {
-            RipRecord::edit(&self.record, |data| {
+            RipRecord::edit(&self.record, |data, bodies| {
                 let point_one =
                     point_one.ok_or(SheetMetalError::BadApi(INVALID_POINT_ONE_ARG_MSG))?;
                 let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
                 let point_two =
                     point_two.ok_or(SheetMetalError::BadApi(INVALID_POINT_TWO_TYPE_MSG))?;
-                match point_one {
-                    RipPointEntity::Vertex(vertex) => data.point_one_vertex = Some(vertex),
-                    RipPointEntity::Edge(edge) => {
-                        data.point_one_edge = Some(edge);
-                        if let Some(offset) = point_one_offset {
-                            data.offset_one = Some(offset);
-                        }
-                    }
-                }
-                match point_two {
-                    RipPointEntity::Vertex(vertex) => data.point_two_vertex = Some(vertex),
-                    RipPointEntity::Edge(edge) => {
-                        data.point_two_edge = Some(edge);
-                        if let Some(offset) = point_two_offset {
-                            data.offset_two = Some(offset);
-                        }
-                    }
-                }
+                data.set_endpoint(true, point_one, point_one_offset);
+                data.set_endpoint(false, point_two, point_two_offset);
                 data.gap = Some(gap);
                 data.rip_type = RipFeatureDefinitionTypes::BetweenPoints;
+                check_rip_points(bodies, point_one, point_two)?;
                 Ok(true)
             })
         })
@@ -942,22 +1064,19 @@ impl RipFeatures {
     /// until one of the `set*` methods is called.
     #[must_use]
     pub fn create_rip_feature_input(&self) -> RipFeatureInput {
-        RipFeatureInput::new()
+        let mut input = RipFeatureInput::new();
+        input.timeline = Some(self.timeline.clone());
+        input
     }
 
     /// `add(input)` (§9.1): creates the rip feature from the input.
     ///
     /// The collection's own null-input check (`INVALID_ARGUMENT_INPUT_MSG`, code 3)
     /// is unrepresentable — the typed API passes the input by value. The
-    /// execute path runs first the unrepresentable context
-    /// checks (target base feature, component/asset/asset-adapter resolution,
-    /// the direct-modeling-mode refusal "Sheet metal operations unsupported in
-    /// direct modeling mode"), then the type dispatch and the stored-entity
-    /// checks in the order above, then (§9.2) an edge endpoint without its offset,
-    /// then the geometric path/body checks (unmodeled, UNCERTAIN SM-35) and the
-    /// compute (no compute standalone; a failure would surface as "Failed to
-    /// create Rip: " plus the status, code 3). The feature goes into the timeline at
-    /// the marker.
+    /// type dispatch and the stored-entity checks run in the order of the module docs
+    /// (an input made outside a design has its between-points checks run against this
+    /// collection's design here), then the compute; a failing compute fails add with
+    /// code 3. The feature goes into the timeline at the marker.
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the first failing literal (code 3).
@@ -982,8 +1101,31 @@ impl RipFeatures {
                         .ok_or(SheetMetalError::BadApi(INVALID_GAP_DISTANCE_MSG))?;
                 }
                 RipFeatureDefinitionTypes::BetweenPoints => {
-                    // The shared-face path check precedes the point checks; it is
-                    // geometric and unmodeled (UNCERTAIN SM-35).
+                    // The shared top or bottom face found at set time comes first; an
+                    // input made outside a design is checked against this one now.
+                    let shared_face = match (&input.timeline, input.shared_face) {
+                        (Some(_), face) => face,
+                        (None, _) => {
+                            let one = RipData::resolve_point(
+                                input.point_one_edge,
+                                input.point_one_vertex,
+                            );
+                            let two = RipData::resolve_point(
+                                input.point_two_edge,
+                                input.point_two_vertex,
+                            );
+                            match (one, two) {
+                                (Ok(one), Ok(two)) => Some(
+                                    self.timeline
+                                        .with_bodies(|bodies| check_rip_points(bodies, one, two))?,
+                                ),
+                                _ => None,
+                            }
+                        }
+                    };
+                    if shared_face.is_none() {
+                        return Err(SheetMetalError::BadApi(POINTS_NO_SHARED_FACE_MSG));
+                    }
                     match (input.point_one_vertex, input.point_one_edge) {
                         (None, None) => {
                             return Err(SheetMetalError::BadApi(INVALID_FIRST_POINT_MSG));
@@ -1002,8 +1144,14 @@ impl RipFeatures {
                         }
                         _ => {}
                     }
-                    // The "point bodies differ" check ("Invalid target body") is
-                    // geometric and unmodeled (UNCERTAIN SM-35).
+                    let body_of = |edge: Option<EdgeRef>, vertex: Option<VertexRef>| {
+                        edge.map(|e| e.body()).or(vertex.map(|v| v.body()))
+                    };
+                    if body_of(input.point_one_edge, input.point_one_vertex)
+                        != body_of(input.point_two_edge, input.point_two_vertex)
+                    {
+                        return Err(SheetMetalError::BadApi(POINTS_ON_TWO_BODIES_MSG));
+                    }
                     input
                         .gap
                         .as_ref()
@@ -1011,7 +1159,6 @@ impl RipFeatures {
                 }
             }
             let data = RipData::from_input(&input);
-            data.check_edge_offsets()?;
             let step = Rc::new(RipStep {
                 record: OnceCell::new(),
                 initial: data.clone(),
@@ -1174,8 +1321,7 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err.message(), INVALID_GAP_ARG_MSG);
-        // No dedicated null-point-two message is known; the modeled rejection
-        // carries the second type message (UNCERTAIN SM-33).
+        // A missing second point carries the second point's type message.
         let err = input
             .set_between_points(
                 Some(RipPointEntity::Vertex(crate::testing::loose_vertex(1))),
@@ -1352,10 +1498,12 @@ mod tests {
     #[test]
     fn between_points_needs_a_shared_face() {
         // A point on the reference side and one on the opposite side share no face.
+        // The set call refuses them (code 3) after writing its slots, and add refuses the
+        // input for the same reason.
         let timeline = crate::testing::plate();
         let mut features = RipFeatures::with_timeline(&timeline);
-        let mut input = RipFeatureInput::new();
-        input
+        let mut input = features.create_rip_feature_input();
+        let err = input
             .set_between_points(
                 Some(RipPointEntity::Vertex(crate::testing::vertex(
                     &timeline,
@@ -1369,9 +1517,11 @@ mod tests {
                 None,
                 None,
             )
-            .unwrap();
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), POINTS_NO_SHARED_FACE_MSG);
         let err = features.add(input).unwrap_err();
-        assert_eq!(err.message(), failure::RIP_POINTS_ON_DIFFERENT_FACES);
+        assert_eq!(err.message(), POINTS_NO_SHARED_FACE_MSG);
         assert_eq!(features.count(), 0);
     }
 
@@ -1410,12 +1560,17 @@ mod tests {
         // §9.2 residue: the slots are never cleared, so switching one point
         // from a vertex to an edge leaves both slots set and the add path
         // raises the ambiguity message.
-        let mut input = RipFeatureInput::new();
+        let timeline = crate::testing::plate();
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let (near, _) = plate_edges(&timeline);
+        let origin = crate::testing::vertex(&timeline, [0.0, 0.0, 0.0]);
+        let corner = crate::testing::vertex(&timeline, [10.0, 6.0, 0.0]);
+        let mut input = features.create_rip_feature_input();
         assert!(
             input
                 .set_between_points(
-                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(1))),
-                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
+                    Some(RipPointEntity::Vertex(origin)),
+                    Some(RipPointEntity::Vertex(corner)),
                     Some(gap()),
                     None,
                     None
@@ -1425,15 +1580,14 @@ mod tests {
         assert!(
             input
                 .set_between_points(
-                    Some(RipPointEntity::Edge(crate::testing::loose_edge(5))),
-                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(3))),
+                    Some(RipPointEntity::Edge(near)),
+                    Some(RipPointEntity::Vertex(corner)),
                     Some(gap()),
                     Some(real(1.0)),
                     None
                 )
                 .unwrap()
         );
-        let mut features = RipFeatures::new();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), AMBIGUOUS_FIRST_POINT_MSG);
@@ -1592,65 +1746,74 @@ mod tests {
     }
 
     #[test]
-    fn edge_endpoints_need_their_offsets() {
-        // §9.2: an edge endpoint needs its offset. A between-points rip with an edge
-        // endpoint and no offset fails at add (code 3); a redefinition that leaves an
-        // edge endpoint without one fails and changes nothing.
+    fn edge_endpoints_without_an_offset_sit_at_the_edge_start() {
+        // §9.2: an edge endpoint's offset may be left out; the point is then the edge's
+        // start. Add keeps no offset; a definition edit that turns a vertex endpoint into
+        // an edge one puts it at offset 0, and turning it back drops the offset.
         let timeline = crate::testing::plate();
-        let (near, far) = plate_edges(&timeline);
-        let origin = crate::testing::vertex(&timeline, [0.0, 0.0, 0.0]);
-        let corner = crate::testing::vertex(&timeline, [10.0, 6.0, 0.0]);
-        let mut input = RipFeatureInput::new();
+        let (near, _) = plate_edges(&timeline);
+        let start = crate::testing::body(&timeline).edge_ends(near).unwrap().0;
+        // The corner diagonally across from the edge's start.
+        let across = crate::testing::vertex(&timeline, [10.0 - start.x, 6.0, 0.0]);
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let mut input = features.create_rip_feature_input();
         input
             .set_between_points(
                 Some(RipPointEntity::Edge(near)),
-                Some(RipPointEntity::Vertex(corner)),
+                Some(RipPointEntity::Vertex(across)),
                 Some(gap()),
                 None,
                 None,
             )
             .unwrap();
-        let mut features = RipFeatures::with_timeline(&timeline);
-        let err = features.add(input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), POINT_ONE_OFFSET_REQUIRED_MSG);
-        let mut input = RipFeatureInput::new();
+        let feature = features.add(input).unwrap();
+        assert!(feature.definition().point_one_offset().is_none());
+        // The same cut as an explicit offset of 0.
+        let other = crate::testing::plate();
+        let (other_near, _) = plate_edges(&other);
+        let mut other_features = RipFeatures::with_timeline(&other);
+        let mut input = other_features.create_rip_feature_input();
         input
             .set_between_points(
-                Some(RipPointEntity::Vertex(origin)),
-                Some(RipPointEntity::Edge(far)),
+                Some(RipPointEntity::Edge(other_near)),
+                Some(RipPointEntity::Vertex(crate::testing::vertex(
+                    &other,
+                    [10.0 - start.x, 6.0, 0.0],
+                ))),
                 Some(gap()),
-                None,
+                Some(real(0.0)),
                 None,
             )
             .unwrap();
-        assert_eq!(
-            features.add(input).unwrap_err().message(),
-            POINT_TWO_OFFSET_REQUIRED_MSG
-        );
-        assert_eq!(features.count(), 0);
-        // Redefinition.
+        other_features.add(input).unwrap();
+        assert_eq!(timeline.bodies().len(), other.bodies().len());
+        for (a, b) in timeline.bodies().iter().zip(other.bodies().iter()) {
+            assert!((a.flat_area() - b.flat_area()).abs() < 1e-9);
+        }
+        // Definition edits: vertex → edge gives offset 0, edge → vertex drops it.
+        let timeline = crate::testing::plate();
+        let mut features = RipFeatures::with_timeline(&timeline);
         let feature = features.add(vertex_vertex_input(&timeline)).unwrap();
         feature.timeline_object().roll_to(true);
-        let err = feature
-            .redefine_to_between_points(
-                Some(RipPointEntity::Vertex(origin)),
-                Some(RipPointEntity::Edge(far)),
-                Some(gap()),
-                None,
-                None,
-            )
-            .unwrap_err();
-        assert_eq!(err.message(), POINT_TWO_OFFSET_REQUIRED_MSG);
-        assert_eq!(
-            feature.definition().point_two_entity().unwrap(),
-            RipPointEntity::Vertex(corner)
+        let origin = crate::testing::vertex(&timeline, [0.0, 0.0, 0.0]);
+        let far = crate::testing::far_bottom_edge(&timeline);
+        assert!(
+            feature
+                .definition()
+                .set_point_two_entity(RipPointEntity::Edge(far))
+                .unwrap()
         );
-        let err = feature
-            .definition()
-            .set_point_one_entity(RipPointEntity::Edge(near))
-            .unwrap_err();
-        assert_eq!(err.message(), POINT_ONE_OFFSET_REQUIRED_MSG);
+        assert_eq!(feature.definition().point_two_offset(), Some(real(0.0)));
+        assert!(
+            feature
+                .definition()
+                .set_point_two_entity(RipPointEntity::Vertex(crate::testing::vertex(
+                    &timeline,
+                    [10.0, 6.0, 0.0]
+                )))
+                .unwrap()
+        );
+        assert!(feature.definition().point_two_offset().is_none());
         assert_eq!(
             feature.definition().point_one_entity().unwrap(),
             RipPointEntity::Vertex(origin)
@@ -1673,12 +1836,13 @@ mod tests {
 
         let timeline = crate::testing::flanged_plate();
         let mut features = RipFeatures::with_timeline(&timeline);
-        let (near, far) = plate_edges(&timeline);
-        let mut input = RipFeatureInput::new();
+        let (near, _) = plate_edges(&timeline);
+        let right = crate::testing::edge(&timeline, [10.0, 0.0, 0.0], [10.0, 6.0, 0.0]);
+        let mut input = features.create_rip_feature_input();
         input
             .set_between_points(
                 Some(RipPointEntity::Edge(near)),
-                Some(RipPointEntity::Edge(far)),
+                Some(RipPointEntity::Edge(right)),
                 Some(gap()),
                 Some(real(1.0)),
                 Some(real(2.0)),
@@ -1713,5 +1877,91 @@ mod tests {
         feature.timeline_object().roll_to(true);
         assert!(feature.definition().set_rip_edge(other).unwrap());
         assert_eq!(feature.definition().rip_edge().unwrap(), other);
+    }
+
+    #[test]
+    fn the_set_calls_check_their_entities_against_the_design() {
+        let timeline = crate::testing::flanged_plate();
+        let features = RipFeatures::with_timeline(&timeline);
+        let mut input = features.create_rip_feature_input();
+        // A side face is no face of the sheet's top or bottom; a face of no body of the
+        // design is an internal failure (code 2). Nothing is stored.
+        let side = crate::testing::faces_of(&timeline, FaceKind::Side)[0];
+        let err = input.set_by_face(Some(side)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), FACE_NOT_TOP_MSG);
+        let err = input
+            .set_by_face(Some(crate::testing::loose_face(0)))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+        assert_eq!(input.rip_type(), RipFeatureDefinitionTypes::Undefined);
+        // A thickness edge lies between two side faces.
+        let thickness = crate::testing::edge(&timeline, [10.0, 0.0, 0.0], [10.0, 0.0, 0.25]);
+        let err = input
+            .set_along_edge(Some(thickness), Some(gap()))
+            .unwrap_err();
+        assert_eq!(err.message(), EDGE_NOT_BETWEEN_TOP_FACES_MSG);
+        // The edge where the plate meets the bend has no side face: no rip endpoint.
+        let tangent = bend_edge(&timeline);
+        let (near, _) = plate_edges(&timeline);
+        let err = input
+            .set_between_points(
+                Some(RipPointEntity::Edge(tangent)),
+                Some(RipPointEntity::Edge(near)),
+                Some(gap()),
+                None,
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err.message(), POINT_ONE_NOT_ON_OUTLINE_MSG);
+        // The slots were written before the check failed.
+        assert_eq!(input.rip_type(), RipFeatureDefinitionTypes::BetweenPoints);
+        // Two vertices of one edge share it.
+        let err = input
+            .set_between_points(
+                Some(RipPointEntity::Vertex(crate::testing::vertex(
+                    &timeline,
+                    [0.0, 0.0, 0.0],
+                ))),
+                Some(RipPointEntity::Vertex(crate::testing::vertex(
+                    &timeline,
+                    [10.0, 0.0, 0.0],
+                ))),
+                Some(gap()),
+                None,
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err.message(), POINTS_SHARE_EDGE_MSG);
+        // Points on two bodies.
+        let timeline = Timeline::new();
+        let (one, two) = crate::testing::join_pair(&timeline, 0.0);
+        let features = RipFeatures::with_timeline(&timeline);
+        let mut input = features.create_rip_feature_input();
+        let err = input
+            .set_between_points(
+                Some(RipPointEntity::Edge(one)),
+                Some(RipPointEntity::Edge(two)),
+                Some(gap()),
+                None,
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err.message(), POINTS_ON_TWO_BODIES_MSG);
+    }
+
+    #[test]
+    fn the_endpoint_setters_need_a_between_points_rip() {
+        let timeline = crate::testing::flanged_plate();
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let feature = features.add(along_edge_input(&timeline)).unwrap();
+        feature.timeline_object().roll_to(true);
+        let (near, _) = plate_edges(&timeline);
+        let err = feature
+            .definition()
+            .set_point_one_entity(RipPointEntity::Edge(near))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), NOT_A_BETWEEN_POINTS_RIP_MSG);
     }
 }
