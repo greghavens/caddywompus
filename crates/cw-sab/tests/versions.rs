@@ -84,7 +84,7 @@ fn writer_header_fields_follow_the_target_kernel() {
         serialized_fields("ASM 232.8.1.65535 NT", true),
         (23200, 3, 80.0)
     );
-    // The recovered corpus kernel: Fusion saves with minor 0, so 229.10 writes 22900.
+    // The sample corpus kernel: Fusion saves with minor 0, so 229.10 writes 22900.
     assert_eq!(
         serialized_fields("ASM 229.10.0.65535 NT", false),
         (22900, 2, 10.0)
