@@ -387,23 +387,24 @@ that state what to compare against Fusion.
     <name>" interpolation patterns; null/foreign entries are unrepresentable in Rust (owned
     values). Pinned by `offset_rejection_strings_unconfirmed` (ignored, `offsets.rs`).
 
-35. **§6.4 projection/inclusion/intersection result flags are the working assumption.**
-    §6.4's working assumption: linked results of project, project2(isLinked=true), include,
-    intersectWithSketchPlane and projectCutEdges carry `isReference=true`, `isLinked=true`,
-    `referencedEntity` giving the source; the actual per-creator flag values, the
-    mixed-batch behaviour and the returned-entity order are U-21/U-22. The crate models the
-    linked flags as `is_reference = is_projected = true` (the stored `is_projected` flag is
-    the crate's `isLinked` stand-in; `referencedEntity` is unrepresentable — no source
-    entity table), projected copies carry empty `point_refs`, and a batch is validated
-    whole before any entity is created (atomic). `project2(isLinked=false)` produces fresh
-    flags (independent curves) — the resulting `isLinked`/`isReference` values are U-21.
-    Returned entities follow input order. Pinned by `project2_flag_values_unconfirmed`
-    (ignored, `helpers.rs`).
+35. **§6.4 projection/inclusion/intersection result flags.** §6.4's working assumption:
+    linked results of project, project2(isLinked=true), include, intersectWithSketchPlane
+    and projectCutEdges carry `isReference=true`, `isLinked=true`, `referencedEntity`
+    giving the source. U-21 is resolved (§22.1): the result flags follow the linking
+    boolean — both false on project2 with linking disabled. The crate models the flags as
+    `is_reference = is_projected = is_linked` (the stored `is_projected` flag is the
+    crate's `isLinked` stand-in; `referencedEntity` is unrepresentable — no source entity
+    table), projected copies carry empty `point_refs`, and a batch is validated whole
+    before any entity is created (atomic). An empty project2 raises code 3 (§22.3).
+    Returned entities follow input order for single-result-per-input calls; the order of
+    multi-result inputs and the include/intersect flag values are U-22. Pinned by
+    `project2_multi_result_order_unconfirmed` (ignored, `helpers.rs`).
 
 36. **project2/include reject SketchText.** §6.4 lists the sketch-side inputs as sketch
-    **curves and points** ("whether SketchText is accepted is U-21"). The crate rejects a
-    text entry with code 3 (`project_unsupported_entity`). Pinned by
-    `project_text_acceptance_unconfirmed` (ignored, `helpers.rs`).
+    **curves and points** ("whether SketchText is accepted is U-21" — unrecorded beyond
+    the flag resolution). The crate rejects a text entry with code 3
+    (`project_unsupported_entity`). Pinned by `project_text_acceptance_unconfirmed`
+    (ignored, `helpers.rs`).
 
 37. **project2 rejects non-planar non-line curves.** Points and lines flatten onto the
     sketch plane (z = 0 — projection of a point/line is exact). Every other curve variant

@@ -66,26 +66,31 @@ impl Sketch {
     /// inputs onto the sketch X-Y plane. Points flatten to z = 0; lines project their two
     /// endpoints; every other curve variant must already be in the sketch plane (its
     /// `is2d` test) and is copied verbatim — §6.4 records no flattening behaviour for
-    /// tilted splines/circles, and the crate's rejection is registered, item 37. With
-    /// `is_linked = true` the results carry the working assumption's linked flags
-    /// (`is_reference` and `is_projected`); with `false` they are independent (fresh
-    /// flags) — the resulting flag values are U-21 and registered, item 35.
+    /// tilted splines/circles, and the crate's rejection is registered, item 37. The
+    /// result flags follow the `is_linked` boolean — U-21 resolved (§22.1): both
+    /// `isReference` and `isLinked` are false on project2 with linking disabled, and
+    /// both carry the working assumption's linked flags when enabled (item 35).
     /// Validation is whole-batch and atomic: every entry is resolved and planned before
-    /// any entity is created, so a bad entry leaves the sketch untouched (the mixed-batch
-    /// behaviour is U-21/U-22, item 35).
+    /// any entity is created, so a bad entry leaves the sketch untouched. An empty input
+    /// raises code 3 (§22.3: "Empty project2 raises code 3"; U-3 partial). The
+    /// mixed-batch behaviour is U-22.
     pub fn project2(
         &mut self,
         entities: &[EntityId],
         is_linked: bool,
     ) -> Result<Vec<EntityId>, SketchError> {
+        if entities.is_empty() {
+            return Err(SketchError::InvalidParameter("entities"));
+        }
         let plan = self.plan_projection(entities, ProjectionMode::Flatten, is_linked)?;
         Ok(self.commit_projection(&plan))
     }
 
     /// §6.4 `include(Base entity)`: copies the sketch-side geometry into the sketch **in
     /// place, in 3D, without projecting** — every variant is copied verbatim, planar or
-    /// not. The working assumption's linked flags apply (`is_reference` and
-    /// `is_projected`); the values are U-21 and registered, item 35.
+    /// not. The working assumption applies (`is_reference` and `is_projected` true —
+    /// `isReference` is "true for projected or included geometry", §7); an empty batch
+    /// is unrecorded and the crate accepts it as empty. Item 35 registers the values.
     pub fn include(&mut self, entities: &[EntityId]) -> Result<Vec<EntityId>, SketchError> {
         let plan = self.plan_projection(entities, ProjectionMode::InPlace, true)?;
         Ok(self.commit_projection(&plan))
@@ -388,10 +393,13 @@ mod tests {
     }
 
     #[test]
-    fn project2_empty_batch_is_empty_ok() {
+    fn project2_empty_batch_raises_code_3() {
         let mut s = sketch_at(Matrix4::IDENTITY);
-        let ids = s.project2(&[], true).expect("empty batch");
-        assert!(ids.is_empty());
+        let count = s.entity_count();
+        let err = s.project2(&[], true).unwrap_err();
+        // §22.3: "Empty project2 raises code 3" (U-3 partial).
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), count);
     }
 
     #[test]
@@ -511,10 +519,10 @@ mod tests {
 
     #[ignore = "needs differential confirmation"]
     #[test]
-    fn project2_flag_values_unconfirmed() {
-        // U-21/U-22 (item 35): compare against Fusion the flag values of
-        // project2(isLinked=false), include and intersectWithSketchPlane results, and
-        // the source linkage the working assumption predicts.
+    fn project2_multi_result_order_unconfirmed() {
+        // U-22 (item 35): single-result-per-input order is recorded (§§22.1/22.4); the
+        // order of multi-result inputs (e.g. a curve contributing several entities) and
+        // the include/intersect flag values are not.
     }
 
     #[ignore = "needs differential confirmation"]
