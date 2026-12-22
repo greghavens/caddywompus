@@ -450,7 +450,7 @@ fn entity_tokens_resolve() {
 }
 
 /// Item 16 (model choice): handles of entities an edit keeps stay valid;
-/// handles of entities an undo removes no longer resolve (code 2).
+/// handles of entities an undo removes report a deleted object (code 4).
 #[test]
 fn handles_after_edit_and_undo() {
     let mut collection = collection();
@@ -477,7 +477,7 @@ fn handles_after_edit_and_undo() {
     let manager = collection.manager();
     assert_eq!(
         code(manager.get_related_entities(&new_edges[..1], RelationshipType::Grow, None)),
-        GenericErrorCode::InternalValidationError
+        GenericErrorCode::UnderlyingObjectDeletedError
     );
     assert!(
         manager
