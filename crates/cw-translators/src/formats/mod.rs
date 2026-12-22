@@ -3,6 +3,7 @@
 pub mod cad;
 pub mod construct;
 pub mod drawing;
+pub mod dxf;
 pub mod exchange;
 pub mod export2d;
 pub mod iges;
