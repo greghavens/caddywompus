@@ -1,10 +1,11 @@
 # cw-math: behaviour confirmed against Fusion (register)
 
 Each item below is a choice this crate made where Fusion's exact behaviour had to be confirmed.
-All 26 items were resolved in a static reading pass (December 2026) against the decompiled
-evidence tree: the API-layer module, the script wrapper module, the kernel library, the
-sphere-related modules and the bounding-box type module. Module names, addresses and internal symbol
-names live in the review registry; this register keeps the behavioural contracts.
+All 26 items were resolved in a static reading pass (December 2026) against the evidence
+recorded in the review registry: the API-layer module, the script wrapper module, the kernel
+library, the sphere-related modules and the bounding-box type module. Module names, addresses
+and internal symbol names live in the review registry; this register keeps the behavioural
+contracts.
 
 Status vocabulary:
 
@@ -27,10 +28,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 1. **The global geometric tolerance is never changed at run time.** Equal point `1e-10` cm,
    equal vector `1e-12`. Where: `Tolerance::GLOBAL`. Test: `global_tolerance_is_never_changed`.
-   CONFIRMED. The reference tolerance constructor sets the equal-point tolerance to `1e-10`
-   and the equal-vector tolerance to `1e-12`; its accessors read them back; point equality is
-   sum-of-squared-differences <= the equal-point tolerance squared and vector equality uses the
-   equal-vector rule. No runtime mutation of the global tolerance appears in the kernel bodies.
+   CONFIRMED. The reference equal-point tolerance is `1e-10` and the equal-vector tolerance is
+   `1e-12`; point equality is sum-of-squared-differences <= the equal-point tolerance squared
+   and vector equality uses the equal-vector rule. The constructor/accessor evidence and the
+   no-runtime-mutation evidence live in the review registry.
 
 ## Points and vectors
 

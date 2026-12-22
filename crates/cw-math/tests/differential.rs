@@ -1,8 +1,9 @@
 //! Regression tests for the behaviours recorded in `UNCERTAIN.md`.
 //!
-//! Each test was resolved against the decompiled Fusion bodies (December 2026 pass): most are
-//! confirmed or confirmed-divergent (model kept) and run un-pinned. The tests that remain
-//! `#[ignore]` cover items the static evidence could not answer (UNCERTAIN.md items 20, 21, 26).
+//! Each test was resolved against the reference evidence recorded in the review registry
+//! (December 2026 pass): most are confirmed or confirmed-divergent (model kept) and run
+//! un-pinned. The tests that remain `#[ignore]` cover items the static evidence could not
+//! answer (UNCERTAIN.md items 20, 21, 26).
 
 mod common;
 
@@ -18,9 +19,9 @@ use cw_math::{
 
 #[test]
 fn global_tolerance_is_never_changed() {
-    // Confirmed: the reference tolerance ctor sets the equal-point tolerance to 1e-10 and the
-    // equal-vector tolerance to 1e-12; point equality is sum-of-squares <= the equal-point
-    // tolerance squared. Item 1.
+    // Confirmed: the reference equal-point tolerance is 1e-10 and the equal-vector tolerance
+    // is 1e-12; point equality is sum-of-squares <= the equal-point tolerance squared (ctor
+    // and accessor evidence in the review registry). Item 1.
     assert!(Point3::ORIGIN.is_equal_to(Point3::new(0.9e-10, 0.0, 0.0)));
     assert!(!Point3::ORIGIN.is_equal_to(Point3::new(1.1e-10, 0.0, 0.0)));
     assert!(Vector3::ZERO.is_equal_to(Vector3::new(0.9e-12, 0.0, 0.0)));
