@@ -1110,13 +1110,10 @@ mod tests {
         assert_eq!(nearest.evaluate(0.5), 7.0);
     }
 
-    /// U-63 (item 10): settled (2026-12-21): `BeamNetworkData`'s stored record
-    /// (the record layout and accessors
-    /// recorded in the registry); the storage checks are recorded in the registry. No explicit odd-length
-    /// rejection appears in the recorded constructors or accessors, and the stored segments
-    /// are consistent with left-to-right pair reading where a trailing odd index
-    /// is left unpaired; the pair iteration's consumer and location are recorded in the
-    /// registry. See UNCERTAIN.md item 10.
+    /// U-63 (item 10): settled (2026-12-21): `BeamNetworkData`'s stored record and
+    /// its storage checks are known. The original has no explicit odd-length rejection, and the stored
+    /// segments are consistent with left-to-right pair reading where a trailing odd index
+    /// is left unpaired. See UNCERTAIN.md item 10.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_odd_beams() {
