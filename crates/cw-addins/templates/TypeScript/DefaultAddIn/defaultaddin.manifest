@@ -1,11 +1,11 @@
 {
 	"product":	"Fusion",
 	"type":	"addin",
-	"author":	"",
+	"author":	"Your name",
 	"description":	{
 		"":	""
 	},
-	"version":	"",
+	"version":	"0.0.1",
 	"runOnStartup":	false,
 	"supportedOS":	"windows|mac",
 	"editEnabled":	true,
