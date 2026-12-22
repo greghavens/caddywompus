@@ -400,6 +400,8 @@ pub enum Op {
     Construction(crate::construction::record::ConstructionOp),
     /// An analysis operation.
     Analysis(crate::analyses::AnalysisOp),
+    /// A material, appearance or rule assignment.
+    Asset(crate::assets::AssetOp),
     /// A configuration-table operation.
     Config(crate::configurations::apply::ConfigOp),
     /// A contact-set operation.
