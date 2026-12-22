@@ -516,6 +516,21 @@ pub fn add_curves_raw(
     add_curves(path, source, options)
 }
 
+/// The start and end points of the path's traversal, when every entity has
+/// registered geometry with end points and the chain connects; `None` for a
+/// handle-only path.
+pub(crate) fn path_end_points(path: &Path) -> Option<(Point3, Point3)> {
+    let curves = path
+        .entities()
+        .iter()
+        .map(|entity| registered_geometry(entity).and_then(|g| curve_endpoints(g.curve())))
+        .collect::<Option<Vec<_>>>()?;
+    if curves.is_empty() {
+        return None;
+    }
+    oriented_traversal(&curves).map(|(_, start, end)| (start, end))
+}
+
 /// Settles the traversal-orientation flags (§6.2 `isOpposedToEntity`) and the
 /// closure flag (§6.1 `isClosed`) of `path` from the registered geometry:
 /// every entity, entity 0 included, is oriented by the one oriented traversal
