@@ -1350,7 +1350,7 @@ impl Sketch {
             match p {
                 SplinePointArg::Raw(raw) => {
                     if !is_finite(raw.x) || !is_finite(raw.y) || !is_finite(raw.z) {
-                        return Err(SketchError::InvalidParameter("in controlPoints"));
+                        return Err(SketchError::InvalidParameter("control_points_entry"));
                     }
                     control_points.push(*raw);
                 }
@@ -1360,10 +1360,10 @@ impl Sketch {
                     {
                         control_points.push(point.geometry());
                     }
-                    _ => return Err(SketchError::InvalidParameter("in controlPoints")),
+                    _ => return Err(SketchError::InvalidParameter("control_points_entry")),
                 },
                 SplinePointArg::Other => {
-                    return Err(SketchError::InvalidParameter("in controlPoints"));
+                    return Err(SketchError::InvalidParameter("control_points_entry"));
                 }
             }
         }
@@ -1399,7 +1399,7 @@ impl Sketch {
     /// null collection fails code 3 `InvalidParameter("fitPoints")`, which a slice cannot
     /// express; an empty slice takes the same length-error path an empty collection does. A
     /// null/invalid entry in a collection of two or more fails code 3
-    /// `InvalidParameter("in fitPoints")`.
+    /// `InvalidParameter("fit_points_entry")`.
     ///
     /// A foreign handle fails the internal sketch check with code 2
     /// (`InternalValidation("fit_point_foreign")`).
@@ -1418,7 +1418,7 @@ impl Sketch {
             match p {
                 SplinePointArg::Raw(raw) => {
                     if !is_finite(raw.x) || !is_finite(raw.y) || !is_finite(raw.z) {
-                        return Err(SketchError::InvalidParameter("in fitPoints"));
+                        return Err(SketchError::InvalidParameter("fit_points_entry"));
                     }
                     points.push(*raw);
                 }
@@ -1432,7 +1432,9 @@ impl Sketch {
                         return Err(SketchError::InternalValidation("fit_point_foreign"));
                     }
                 },
-                SplinePointArg::Other => return Err(SketchError::InvalidParameter("in fitPoints")),
+                SplinePointArg::Other => {
+                    return Err(SketchError::InvalidParameter("fit_points_entry"));
+                }
             }
         }
         let degree = 3u32;
