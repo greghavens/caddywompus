@@ -133,7 +133,9 @@ impl OpenDocument {
     fn new(id: DocId, doc: Document, scene: SceneOrientation) -> Self {
         let root = doc.design().root_component_key();
         let creation_id = doc.design().component_id(root).unwrap_or_default();
-        let name = doc.path().map_or_else(|| DEFAULT_DOCUMENT_NAME.to_owned(), file_name);
+        let name = doc
+            .path()
+            .map_or_else(|| DEFAULT_DOCUMENT_NAME.to_owned(), file_name);
         let camera = Camera::new_design(&scene, 1.0);
         Self {
             id,
@@ -244,7 +246,12 @@ impl OpenDocument {
             let step = match self.steps.last() {
                 Some(s) if s.end == top => self.steps.pop().unwrap_or_else(|| unreachable!()),
                 _ => Step {
-                    label: self.design().undo_labels().last().cloned().unwrap_or_default(),
+                    label: self
+                        .design()
+                        .undo_labels()
+                        .last()
+                        .cloned()
+                        .unwrap_or_default(),
                     count: 1,
                     end: top,
                 },
@@ -312,7 +319,10 @@ impl CommandHost for OpenDocument {
     }
 
     fn input_settings(&self) -> (cw_units::UnitContext, cw_units::DisplaySettings) {
-        (self.design().unit_context(), cw_units::DisplaySettings::default())
+        (
+            self.design().unit_context(),
+            cw_units::DisplaySettings::default(),
+        )
     }
 }
 
@@ -432,8 +442,10 @@ impl Documents {
                 ]);
             }
             (Some(o), None) => {
-                self.notices
-                    .extend([DocumentNotice::Deactivating(o), DocumentNotice::Deactivated(o)]);
+                self.notices.extend([
+                    DocumentNotice::Deactivating(o),
+                    DocumentNotice::Deactivated(o),
+                ]);
             }
             (None, Some(n)) => {
                 self.notices
@@ -476,15 +488,20 @@ impl Documents {
     pub fn open(&mut self, path: &Path) -> AppResult<(DocId, bool)> {
         api(|| {
             if !path.is_file() {
-                return Err(AppError::new(ErrorCode::DocumentNotFound, "the file does not exist"));
+                return Err(AppError::new(
+                    ErrorCode::DocumentNotFound,
+                    "the file does not exist",
+                ));
             }
             if let Some(d) = self.docs.iter().find(|d| d.doc.path() == Some(path)) {
                 let id = d.id;
                 self.switch_to(Some(id));
                 return Ok((id, false));
             }
-            self.notices.push(DocumentNotice::Opening(path.to_path_buf()));
-            self.notices.push(DocumentNotice::Opening(path.to_path_buf()));
+            self.notices
+                .push(DocumentNotice::Opening(path.to_path_buf()));
+            self.notices
+                .push(DocumentNotice::Opening(path.to_path_buf()));
             let is_f3d = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));
@@ -520,7 +537,9 @@ impl Documents {
                 .get(id)
                 .ok_or_else(|| AppError::deleted("the document is closed"))?;
             if !d.is_saved() {
-                return Err(AppError::bad_call("the document was never saved; save it as a file first"));
+                return Err(AppError::bad_call(
+                    "the document was never saved; save it as a file first",
+                ));
             }
             if !d.is_modified() {
                 return Ok(true);
@@ -528,7 +547,9 @@ impl Documents {
             if self.fire_saving(id) {
                 return Err(AppError::bad_call("the save was cancelled"));
             }
-            let d = self.get_mut(id).ok_or_else(|| AppError::deleted("the document is closed"))?;
+            let d = self
+                .get_mut(id)
+                .ok_or_else(|| AppError::deleted("the document is closed"))?;
             d.doc.save(description)?;
             self.notices.push(DocumentNotice::Saved(id));
             Ok(true)
@@ -550,7 +571,9 @@ impl Documents {
             if self.fire_saving(id) {
                 return Err(AppError::bad_call("the save was cancelled"));
             }
-            let d = self.get_mut(id).ok_or_else(|| AppError::deleted("the document is closed"))?;
+            let d = self
+                .get_mut(id)
+                .ok_or_else(|| AppError::deleted("the document is closed"))?;
             let is_f3d = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));
@@ -681,7 +704,9 @@ mod tests {
 
     fn edit(d: &mut OpenDocument) {
         let name = format!("len{}", d.design().user_parameters().len());
-        d.design_mut().add_user_parameter(&name, &cw_design::ValueInput::Real(1.0), "cm", "").unwrap();
+        d.design_mut()
+            .add_user_parameter(&name, &cw_design::ValueInput::Real(1.0), "cm", "")
+            .unwrap();
     }
 
     #[test]
@@ -713,7 +738,10 @@ mod tests {
         assert_eq!(docs.get(b).unwrap().name(), DEFAULT_DOCUMENT_NAME);
         assert_eq!(docs.active_id(), Some(b));
         assert!(!docs.get(a).unwrap().creation_id().is_empty());
-        assert_ne!(docs.get(a).unwrap().creation_id(), docs.get(b).unwrap().creation_id());
+        assert_ne!(
+            docs.get(a).unwrap().creation_id(),
+            docs.get(b).unwrap().creation_id()
+        );
         assert!(docs.get_mut(a).unwrap().set_name("").is_err());
         assert!(docs.get_mut(a).unwrap().set_name("Bracket").unwrap());
         assert_eq!(docs.get(a).unwrap().name(), "Bracket");
@@ -733,7 +761,10 @@ mod tests {
         assert!(docs.get(a).unwrap().is_modified());
         docs.take_notices();
         assert!(docs.save_as(a, &path, "first").unwrap());
-        assert_eq!(docs.take_notices(), [DocumentNotice::Saving(a), DocumentNotice::Saved(a)]);
+        assert_eq!(
+            docs.take_notices(),
+            [DocumentNotice::Saving(a), DocumentNotice::Saved(a)]
+        );
         assert_eq!(docs.get(a).unwrap().name(), "flow");
         assert!(!docs.get(a).unwrap().is_modified());
         assert!(docs.get_mut(a).unwrap().set_name("x").is_err());
@@ -746,7 +777,8 @@ mod tests {
             asked: 0,
         };
         // Unmodified: closes without asking; the last document leaves a new design.
-        docs.close(a, true, &mut answers, &Design::new_parametric).unwrap();
+        docs.close(a, true, &mut answers, &Design::new_parametric)
+            .unwrap();
         assert_eq!(answers.asked, 0);
         assert_eq!(docs.count(), 1);
         assert_eq!(docs.active().unwrap().name(), DEFAULT_DOCUMENT_NAME);
@@ -767,16 +799,26 @@ mod tests {
         assert_eq!(last_error().0, 200);
         // Modified + cancel keeps it open with code 3.
         edit(docs.get_mut(b).unwrap());
-        assert!(docs.close(b, true, &mut answers, &Design::new_parametric).is_err());
+        assert!(
+            docs.close(b, true, &mut answers, &Design::new_parametric)
+                .is_err()
+        );
         assert_eq!(last_error().0, 3);
         assert!(docs.get(b).is_some());
         // Save from the prompt saves in place, then closes.
         answers.choice = SaveChoice::Save;
-        docs.close(b, true, &mut answers, &Design::new_parametric).unwrap();
+        docs.close(b, true, &mut answers, &Design::new_parametric)
+            .unwrap();
         assert!(docs.get(b).is_none());
         let (c, _) = docs.open(&path).unwrap();
         let c_doc = docs.get(c).unwrap();
-        assert!(c_doc.design().user_parameter_by_name(Some("len0")).unwrap().is_some());
+        assert!(
+            c_doc
+                .design()
+                .user_parameter_by_name(Some("len0"))
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(c_doc.doc.versions().unwrap().len(), 2);
     }
 
@@ -792,20 +834,27 @@ mod tests {
             asked: 0,
         };
         // Cancelling the file dialog cancels the close.
-        assert!(docs.close(a, true, &mut answers, &Design::new_parametric).is_err());
+        assert!(
+            docs.close(a, true, &mut answers, &Design::new_parametric)
+                .is_err()
+        );
         answers.path = Some(path.clone());
-        let saved = docs.close(a, true, &mut answers, &Design::new_parametric).unwrap();
+        let saved = docs
+            .close(a, true, &mut answers, &Design::new_parametric)
+            .unwrap();
         assert_eq!(saved, Some(path.clone()));
         assert!(path.is_file());
         let b = docs.active_id().unwrap();
         edit(docs.get_mut(b).unwrap());
         answers.choice = SaveChoice::DontSave;
-        docs.close(b, true, &mut answers, &Design::new_parametric).unwrap();
+        docs.close(b, true, &mut answers, &Design::new_parametric)
+            .unwrap();
         // close(false) discards without asking.
         let c = docs.active_id().unwrap();
         edit(docs.get_mut(c).unwrap());
         let asked = answers.asked;
-        docs.close(c, false, &mut answers, &Design::new_parametric).unwrap();
+        docs.close(c, false, &mut answers, &Design::new_parametric)
+            .unwrap();
         assert_eq!(answers.asked, asked);
     }
 
@@ -816,10 +865,14 @@ mod tests {
         let d = docs.get_mut(a).unwrap();
         let mark = d.mark();
         edit(d);
-        d.design_mut().add_user_parameter("len_q", &cw_design::ValueInput::Real(2.0), "cm", "").unwrap();
+        d.design_mut()
+            .add_user_parameter("len_q", &cw_design::ValueInput::Real(2.0), "cm", "")
+            .unwrap();
         d.commit_since(mark, "Two parameters");
         // An edit outside a command is a step of its own.
-        d.design_mut().add_user_parameter("len_r", &cw_design::ValueInput::Real(3.0), "cm", "").unwrap();
+        d.design_mut()
+            .add_user_parameter("len_r", &cw_design::ValueInput::Real(3.0), "cm", "")
+            .unwrap();
         assert_eq!(d.design().user_parameters().len(), 3);
         assert!(d.undo().unwrap());
         assert_eq!(d.design().user_parameters().len(), 2);
@@ -833,7 +886,9 @@ mod tests {
         assert_eq!(d.undo_label().as_deref(), Some("Two parameters"));
         // New work clears redo.
         let m = d.mark();
-        d.design_mut().add_user_parameter("len_s", &cw_design::ValueInput::Real(4.0), "cm", "").unwrap();
+        d.design_mut()
+            .add_user_parameter("len_s", &cw_design::ValueInput::Real(4.0), "cm", "")
+            .unwrap();
         d.commit_since(m, "One more");
         assert!(!d.redo().unwrap());
         // A preview rolled back leaves nothing.
@@ -844,7 +899,9 @@ mod tests {
     }
 
     fn edit_named(d: &mut OpenDocument, name: &str) {
-        d.design_mut().add_user_parameter(name, &cw_design::ValueInput::Real(1.0), "cm", "").unwrap();
+        d.design_mut()
+            .add_user_parameter(name, &cw_design::ValueInput::Real(1.0), "cm", "")
+            .unwrap();
     }
 
     #[test]
@@ -859,7 +916,8 @@ mod tests {
             path: None,
             asked: 0,
         };
-        docs.close(a, false, &mut answers, &Design::new_parametric).unwrap();
+        docs.close(a, false, &mut answers, &Design::new_parametric)
+            .unwrap();
         let (b, _) = docs.open(&path).unwrap();
         assert_eq!(docs.get(b).unwrap().workspace, RENDER_WORKSPACE);
         docs.set_workspace(b, DEFAULT_WORKSPACE);
