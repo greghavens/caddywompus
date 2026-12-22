@@ -130,7 +130,9 @@ fn face_mesh(topo: &Topology, face: FaceId, reversed: bool) -> Option<Mesh> {
             // The common hole or boss side: two closed circles.
             if loops.len() == 2 && loops.iter().all(|l| is_closed(l)) {
                 let ring = |l: &[Point3]| -> Option<(f64, Vector3)> {
-                    let c = l.iter().fold(Vector3::ZERO, |s, p| s + (*p - Point3::ORIGIN))
+                    let c = l
+                        .iter()
+                        .fold(Vector3::ZERO, |s, p| s + (*p - Point3::ORIGIN))
                         * (1.0 / l.len() as f64);
                     let h = (Point3::ORIGIN + c - origin).dot(axis);
                     Some((h, c))
@@ -173,9 +175,7 @@ fn param_mesh(surface: &Surface, loops: &[Vec<Point3>]) -> Option<Mesh> {
     let all: Vec<[f64; 2]> = uv.into_iter().flatten().collect();
     let at = |k: usize| -> Option<Point3> {
         let q = all.get(k)?;
-        surface
-            .point_at(cw_math::Point2::new(q[0], q[1]))
-            .ok()
+        surface.point_at(cw_math::Point2::new(q[0], q[1])).ok()
     };
     let mut out = Vec::with_capacity(tris.len());
     for [a, b, c] in tris {
