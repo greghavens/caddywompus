@@ -74,9 +74,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 7. **`get_cell`/`set_cell` out of range** fail with an index error. Test:
    `matrix_cell_out_of_range`.
-   CONFIRMED-DIVERGENT. Fusion never range-checks a cell: neither the argument wrappers nor the
-   cell setter performs a bounds check (wrapper behavior and indexing mechanics in the review
-   registry). cw-math keeps `IndexOutOfRange` as the safe-Rust equivalent — it rejects
+   CONFIRMED-DIVERGENT. Fusion never range-checks a cell: no layer of the call chain performs
+   a bounds check (per-layer attribution and indexing mechanics in the review registry).
+   cw-math keeps `IndexOutOfRange` as the safe-Rust equivalent — it rejects
    out-of-range cell indices.
 
 8. **`matrix_cells_equal`** compares cell by cell with the equal-vector tolerance (`|Δ| <= 1e-12`).
@@ -93,10 +93,11 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    `SINGULAR_DETERMINANT_TOLERANCE`, `is_singular_determinant`. Test:
    `matrix_singular_threshold`.
    CONFIRMED-DIVERGENT. Fusion never rejects a singular matrix: the reference invert copies all
-   16 result cells (inf/NaN included) and returns true; the kernel inverse applies a
-   closed-form path with no singularity check, and a different path applies otherwise (branch
-   conditions, pivot behavior and guard value in the review registry); the reference singular
-   test is not a determinant test (its predicate is in the review registry). cw-math's absolute
+   16 result cells (inf/NaN included) and returns true; the kernel inverse selects between two
+   internal paths, one with no singularity check and one with guards (closed-form
+   identification, branch conditions, pivot behavior and guard value in the review registry);
+   the reference singular test is not a determinant test (its predicate is in the review
+   registry). cw-math's absolute
    `|det| <= 1e-12` rejection is stricter; kept (the cw-compute consumers keep compiling
    unchanged).
 
