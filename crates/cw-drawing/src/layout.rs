@@ -1522,7 +1522,6 @@ mod tests {
                 Point3::new(20.0, 0.0, 1.0),
                 2.0,
             )
-            .unwrap()
             .unwrap();
         // A plus sign of two 0.5 mm bars as wide and tall as the disc (4 cm).
         let bar = |l: f64, w: f64| {
@@ -1601,7 +1600,6 @@ mod tests {
                             Point3::new(42.0, 2.0, 1.0),
                             2.0,
                         )
-                        .unwrap()
                         .unwrap(),
                 ))
                 .with_body(ModelBody::new("h", "Bars", bar(4.0, 0.05)))
