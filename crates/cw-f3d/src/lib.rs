@@ -95,6 +95,7 @@ pub mod codec;
 pub mod design;
 pub mod document;
 pub mod error;
+pub mod f3z;
 pub mod manifest;
 pub mod meta;
 pub mod prefix;
