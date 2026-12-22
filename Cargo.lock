@@ -2266,6 +2266,7 @@ dependencies = [
  "cw-math",
  "cw-mesh",
  "cw-nurbs",
+ "cw-sab",
  "cw-sheetmetal",
  "cw-topology",
  "cw-zip",

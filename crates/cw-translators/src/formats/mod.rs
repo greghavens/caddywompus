@@ -1,5 +1,6 @@
 //! The format engines (translators-and-derivatives.md §6, ui-commands-file-io.md §10).
 
+pub mod acis;
 pub mod cad;
 pub mod construct;
 pub mod drawing;

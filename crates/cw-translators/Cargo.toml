@@ -11,6 +11,8 @@ cw-geom = { path = "../cw-geom" }
 cw-nurbs = { path = "../cw-nurbs" }
 cw-topology = { path = "../cw-topology" }
 cw-brep = { path = "../cw-brep" }
+# ACIS binary (SAB) token streams for the SAT/SMT translator and DWG solids.
+cw-sab = { path = "../cw-sab" }
 # Mesh bodies and the STL/OBJ/3MF readers the mesh producers reuse.
 cw-mesh = { path = "../cw-mesh" }
 # Flat-pattern bodies for the Export2D flat-pattern writer.
