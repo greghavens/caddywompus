@@ -7,7 +7,7 @@
 //! null-array and null-offset rejections map to the empty-vector and unevaluable-expression
 //! failures below (a Rust `Vec`/`ValueInput` cannot be null).
 //!
-//! Sign convention verified against the sketch feature map evidence:
+//! Sign convention checked against the spec's evidence:
 //! - positive offset = right of the flow direction, negative = left (§13.1); the flow runs
 //!   from curve 1 to curve 2 in the chain order (§13.1).
 //! - for a line the right-of-flow direction is the flow direction rotated −90° about the
@@ -388,8 +388,8 @@ fn distance_to_chain(p: Point3, curves: &[SketchCurve]) -> Option<f64> {
 
 /// The side of the chain `direction_point` indicates, as a sign on the crate's per-curve
 /// positive direction (§13.1: a line offsets along right-of-flow, an arc/circle radially
-/// outward). The feature map records the selection only as "the side indicated by
-/// `directionPoint`" (item 48): the crate reads it off the first curve's flow — a
+/// outward). The spec records the selection only as the side `directionPoint`
+/// indicates (item 48): the crate reads it off the first curve's flow — a
 /// connected chain's flow is dominated by its seed curve. `None` when the first curve is
 /// one the crate cannot orient (unsupported variant, or a zero-length line whose
 /// right-of-flow vanishes).
@@ -1338,8 +1338,8 @@ mod tests {
     #[test]
     #[ignore = "needs differential confirmation"]
     fn retired_offset_side_unconfirmed() {
-        // Item 48: the feature map records the side only as "the side indicated by
-        // directionPoint" (§6.5@738). The crate reads it off the first curve's flow;
+        // Item 48: the spec records the side only as the side directionPoint
+        // indicates (§6.5@738). The crate reads it off the first curve's flow;
         // the multi-curve-chain and arc/circle radial generalisations are unverified.
         // This pin records the crate's choice on a circle: a direction point farther
         // than the radius is outward (positive, radius grows).
