@@ -149,4 +149,14 @@ mod tests {
         assert!(require_non_negative(f64::NAN, "t").is_err());
         assert!(require_non_negative(f64::INFINITY, "t").is_ok());
     }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn pin_message_wording_is_ours() {
+        // U-RND-MSG: the last-error message is the diagnostic as written here, word for word;
+        // the original wording would replace these strings once captured.
+        let failed: ApiResult<()> = call(|| Err(ApiError::deleted("the light was deleted")));
+        assert_eq!(failed.unwrap_err().code_value(), 4);
+        assert_eq!(get_last_error().message(), "the light was deleted");
+    }
 }
