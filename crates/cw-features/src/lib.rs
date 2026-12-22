@@ -261,6 +261,7 @@ pub use volumetric::{
     VolumetricModelFeatureInput, VolumetricModelFeatures, VolumetricModelState,
     VolumetricModelToMeshFeature, VolumetricModelToMeshFeatureInput, VolumetricModelToMeshFeatures,
     VolumetricModelToMeshState, add_volumetric_custom, add_volumetric_model,
-    add_volumetric_model_to_mesh, record_boundary_body, record_volumetric_model,
+    add_volumetric_model_to_mesh, forget_boundary_body, forget_volumetric_model,
+    record_boundary_body, record_volumetric_model,
 };
 pub use web::{RibWebExtentTypes, WebFeature, WebFeatureInput, WebFeatures, WebState, add_web};
