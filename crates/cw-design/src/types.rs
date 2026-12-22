@@ -467,6 +467,8 @@ pub enum EntryKind {
     Ground,
     /// A construction plane, axis or point feature.
     Construction(crate::construction::ConstructionKind),
+    /// A user coordinate system feature.
+    UserCoordinateSystem,
 }
 
 /// An entity passed to the bulk members (`setLightBulbOn`, `setSuppressed`).
