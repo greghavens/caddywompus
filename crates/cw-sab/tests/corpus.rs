@@ -104,9 +104,7 @@ fn check_member(m: &Member, totals: &mut Totals) {
     );
     // Ground truth (every recovered member, kernel 229.10): revision 1. The writer stores the
     // writing kernel's save file-format version in flags bits 1-7, so the value tracks the
-    // writing kernel rather than a fixed constant (the write-site sequencing, flags
-    // construction and field placement are in the registry); the reader's use of it is
-    // registry-recorded.
+    // writing kernel rather than a fixed constant.
     // Scoped to the recovered kernel: a valid member from another kernel may carry another
     // revision without failing the lossless round trip.
     if recovered_kernel {
@@ -122,9 +120,8 @@ fn check_member(m: &Member, totals: &mut Totals) {
     assert_eq!(h.resabs, FUSION_RESABS, "{}", m.name);
     assert_eq!(h.resnor, FUSION_RESNOR, "{}", m.name);
     // Ground truth (kernel 229.10): the recovered history bodies (.smbh) store 100.0 and the
-    // recovered ordinary bodies (.smb) store 10.0. Registry-backed relationships (the native
-    // save-path sites are recorded in the registry): history bodies store the writing kernel's
-    // minor version × 10.0 and ordinary bodies 10.0.
+    // recovered ordinary bodies (.smb) store 10.0. Checked relationships: history bodies
+    // store the writing kernel's minor version × 10.0 and ordinary bodies 10.0.
     // `history_units`'s rule (`227.2.x`→20.0, else→30.0) gives 30.0 for this kernel and is
     // not the stored contract.
     // Scoped to the recovered kernel: a valid member from another kernel may store another
