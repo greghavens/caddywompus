@@ -162,7 +162,9 @@ pub enum Token<'a> {
     Char(u8),
     /// Tag 0x03: a signed 2-byte integer in the stream's byte order.
     Short(i16),
-    /// Tag 0x04: a signed integer, sign-extended from the stream's width.
+    /// Tag 0x04: a signed integer of the stream's width. Its value must fit 32 bits even on
+    /// 8-byte streams: the kernel refuses to read a wider one, so the reader and writer refuse it
+    /// too ([`Token::Int64`] carries 64-bit values).
     Int(i64),
     /// Tag 0x05: a single-precision value.
     Float(f32),
@@ -172,7 +174,8 @@ pub enum Token<'a> {
     Str(Str<'a>),
     /// Tag 0x0A (`true`) or 0x0B (`false`).
     Bool(bool),
-    /// Tag 0x0C: a pointer, the index of a record, or -1 for null; sign-extended.
+    /// Tag 0x0C: a pointer, the index of a record, or negative for null; 32-bit like
+    /// [`Token::Int`].
     Pointer(i64),
     /// Tag 0x0D: an identifier (entity type name or its last part).
     Ident(&'a [u8]),
@@ -192,7 +195,7 @@ pub enum Token<'a> {
     Position([f64; 3]),
     /// Tag 0x14: a vector.
     Vector([f64; 3]),
-    /// Tag 0x15: an enumeration value, sign-extended from the stream's width.
+    /// Tag 0x15: an enumeration value, 32-bit like [`Token::Int`].
     Enum(i64),
     /// Tag 0x16: a position in parameter space, two doubles.
     ParamPosition([f64; 2]),
