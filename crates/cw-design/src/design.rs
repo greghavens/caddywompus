@@ -2454,6 +2454,9 @@ impl Design {
                     .ok_or_else(|| DesignError::bad_call("null value"))?;
                 let text = self.params().param(p.index).is_some_and(is_text);
                 let edit = match v {
+                    ValueInput::Expression(e) if !text => {
+                        ParamEdit::Expression(self.checked_batch_expression(p.index, e)?)
+                    }
                     ValueInput::Expression(e) => ParamEdit::Expression(e.clone()),
                     ValueInput::Real(r) if text => ParamEdit::Text(format!("{r}")),
                     ValueInput::Real(r) => ParamEdit::Value(*r),
@@ -2468,6 +2471,39 @@ impl Design {
             self.commit("modify parameters", true, vec![Op::ModifyParameters(edits)])?;
             Ok(true)
         })
+    }
+
+    /// The up-front check of one numeric expression edit of a batch, before anything changes:
+    /// with a unit text, the text is standardized in that unit (parsed and evaluated; a
+    /// failure is an expression error, 6); with an empty unit text it passes unchanged. The
+    /// resulting text is then evaluated in the unit (no expected unit when it is empty; a
+    /// failure is a bad call, 3). Returns the resulting text.
+    fn checked_batch_expression(&self, index: u64, text: &str) -> DesignResult<String> {
+        let units = self.params().unit_text(index).unwrap_or_default();
+        let context = self.state.units.context();
+        let table = self.params().table();
+        let expected = if units.is_empty() {
+            cw_expr::Expected::Any
+        } else {
+            cw_expr::expected_from_units(&units, &context)
+                .map_err(|e| DesignError::new(ErrorCode::Expression, e.to_string()))?
+        };
+        let opts = cw_expr::CompileOptions {
+            context,
+            expected,
+            ..cw_expr::CompileOptions::default()
+        };
+        let standardized = if units.is_empty() {
+            text.to_owned()
+        } else {
+            cw_expr::Expression::compile(text, &opts, table)
+                .and_then(|e| e.evaluate_value(table).map(|_| e.standardized()))
+                .map_err(|e| DesignError::new(ErrorCode::Expression, e.to_string()))?
+        };
+        cw_expr::Expression::compile(&standardized, &opts, table)
+            .and_then(|e| e.evaluate_value(table))
+            .map_err(|e| DesignError::bad_call(e.to_string()))?;
+        Ok(standardized)
     }
 
     /// Commits operations built by another module of the crate (CSV import).
