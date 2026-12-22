@@ -93,10 +93,12 @@ pub enum Op {
     SetVisibility(VisibilityFlag, bool),
     /// Set every object-visibility filter.
     SetAllVisible(bool),
-    /// Turn the adaptive ground plane on or off.
-    SetAdaptiveGround(bool),
-    /// Move the ground plane by a relative offset (cm); adaptive turns off.
-    OffsetGround(f64),
+    /// Turn the adaptive ground plane on: the stored offset returns to 0.
+    SetAdaptiveGround,
+    /// Move the ground plane by a relative offset (cm), added in single precision; any
+    /// offset other than 0 leaves adaptive mode. Stored as the bit pattern of the single
+    /// precision value, so infinities and NaN survive the history's text form.
+    OffsetGround(#[serde(with = "f32_bits")] f32),
     /// Add a feature of a class (by class index) with its parameter roles and their
     /// initial expressions.
     AddFeature {
@@ -188,4 +190,18 @@ pub enum Op {
     SetParameterFavorite(u64, bool),
     /// Delete a parameter.
     DeleteParameter(u64),
+}
+
+/// Serializes an `f32` as its bit pattern.
+mod f32_bits {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub fn serialize<S: Serializer>(value: &f32, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(value.to_bits())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+        u32::deserialize(deserializer).map(f32::from_bits)
+    }
 }
