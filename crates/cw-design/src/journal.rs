@@ -397,6 +397,8 @@ pub enum Op {
     Analysis(crate::analyses::AnalysisOp),
     /// A contact-set operation.
     Contact(crate::assemblies::contact::ContactOp),
+    /// A joint-origin, joint, rigid-group, motion-link or tangent-relationship operation.
+    Assembly(crate::assemblies::record::AssemblyOp),
 }
 
 /// Serializes an `f32` as its bit pattern.
