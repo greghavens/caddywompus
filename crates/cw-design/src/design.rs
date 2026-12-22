@@ -1736,9 +1736,23 @@ impl Design {
                     _ => Err(DesignError::bad_call("the entity has no light bulb")),
                 }
             }
-            Entity::Parameter(_) | Entity::Body(_) | Entity::BrowserGroup(_) => {
-                Err(DesignError::bad_call("the entity has no light bulb"))
+            Entity::Body(b) => {
+                if b.design != self.state.uid
+                    || !self
+                        .state
+                        .member_live(crate::journal::GroupMember::Body(b.source, b.ordinal))
+                {
+                    return Err(DesignError::bad_call("the body no longer exists"));
+                }
+                Ok(BulbTarget::Body(b.source, b.ordinal))
             }
+            Entity::BrowserGroup(g) => {
+                if g.design != self.state.uid || !self.state.group_live(g.index) {
+                    return Err(DesignError::bad_call("the group no longer exists"));
+                }
+                Ok(BulbTarget::Group(g.index))
+            }
+            Entity::Parameter(_) => Err(DesignError::bad_call("the entity has no light bulb")),
         }
     }
 

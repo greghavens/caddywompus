@@ -370,6 +370,7 @@ impl Document {
             &read(JOURNAL_SECTION)?,
             &read(STATE_SECTION)?,
         )?;
+        design.set_root_name_from(path);
         design.deliver(&[DesignEvent::DocumentOpened]);
         let saved = Some(design.history().to_vec());
         Ok(Self {
@@ -423,11 +424,30 @@ impl Document {
                 Container::create(path).map_err(|e| c3d_error("cannot create the file", &e))?;
             self.container = Some(container);
             self.path = Some(path.to_path_buf());
+            self.design.set_root_name_from(path);
             self.write(message)
         })
     }
 
     fn write(&mut self, message: &str) -> DesignResult<usize> {
+        // New external components go to their own design files first: a new file in
+        // the component's folder, or a new version of the file written before.
+        for (file, design) in self.design.external_components()? {
+            let mut doc = if file.exists() {
+                let mut doc = Self::open(&file)?;
+                doc.design = design;
+                doc
+            } else {
+                let mut doc = Self::new(design);
+                doc.container = Some(
+                    Container::create(&file)
+                        .map_err(|e| c3d_error("cannot create the file", &e))?,
+                );
+                doc.path = Some(file.clone());
+                doc
+            };
+            doc.write(message)?;
+        }
         let payload = encode(&self.design)?;
         let c = self
             .container

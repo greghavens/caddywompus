@@ -694,10 +694,11 @@ impl State {
         out
     }
 
-    /// Whether a body is shown in its component: its own light bulb and the component's
-    /// bodies folder light bulb.
+    /// Whether a body is shown in its component: its own light bulb, the light bulb of
+    /// every browser group enclosing it and the component's bodies folder light bulb.
     pub fn body_shown(&self, source: u64, ordinal: u32, component: u64) -> bool {
         self.body_bulb(source, ordinal)
+            && self.enclosing_groups_on(crate::journal::GroupMember::Body(source, ordinal))
             && self
                 .components
                 .get(&component)

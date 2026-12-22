@@ -319,18 +319,6 @@ impl State {
         )
     }
 
-    /// The placement of a path in its context without the override of the path itself:
-    /// the parent path's placement times the last occurrence's own placement.
-    pub fn natural_transform(&self, path: &[u64]) -> Option<Transform> {
-        let (leaf, parent) = path.split_last()?;
-        let base = if parent.is_empty() {
-            IDENTITY
-        } else {
-            self.path_transform(parent)?
-        };
-        Some(matrix::multiply(&base, &self.local_transform(*leaf)?))
-    }
-
     /// The placement of a path in its context: the parent path's placement times the
     /// last occurrence's placement relative to it.
     ///
