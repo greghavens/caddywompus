@@ -9,12 +9,13 @@
 use std::io::Cursor;
 
 use cw_zip::{
-    DosDateTime, Inflater, Method, SeekArchive, WriterOptions, ZipArchive, ZipError, ZipWriter,
+    Clock, DosDateTime, Inflater, Method, SeekArchive, WriterOptions, ZipArchive, ZipError,
+    ZipWriter,
 };
 
 fn options() -> WriterOptions {
     WriterOptions {
-        modified: DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap(),
+        clock: Clock::Fixed(DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap()),
         ..WriterOptions::default()
     }
 }
