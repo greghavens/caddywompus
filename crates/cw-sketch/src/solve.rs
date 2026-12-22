@@ -1,0 +1,609 @@
+//! Local solving for the constraint creators and the dimension value setter. Creating a
+//! constraint or driving a dimension moves geometry to satisfy it; the rules are the
+//! measured ones (§22.5): the first entity stays where it is and the second one moves —
+//! parallel and perpendicular rotate the second line about its midpoint keeping its
+//! length, equal keeps the second line's start and sets its length, horizontal and vertical
+//! keep the line's midpoint and length. A move is planned in full, the curves sharing a
+//! moved point follow it (`edit_plan`), and every existing constraint and driving dimension
+//! on the moved entities is checked against the planned geometry; a conflict rejects the
+//! whole operation with code 3 and leaves the sketch — including earlier accepted edits —
+//! as it was.
+
+use cw_geom::Ellipse3D;
+use cw_math::{Matrix4, Point3, Vector3};
+
+use crate::constraints::GeometricConstraint;
+use crate::dimensions::{DimensionId, DimensionKind, DimensionOrientations, point_line_distance};
+use crate::edit_plan::EditPlan;
+use crate::entity::{CurveGeometry, EntityId, SketchCurve, SketchEntity, SketchLine};
+use crate::error::SketchError;
+use crate::sketch::{Sketch, scale_about_point, transform_curve};
+
+/// The tolerance a solved or re-checked relation must meet (lengths in cm, angles as the
+/// sine or cosine of the deviation).
+const SOLVE_TOL: f64 = 1e-9;
+
+/// The tolerance within which a sketch point is taken to sit on a curve's defining point.
+const FEATURE_TOL: f64 = 1e-6;
+
+fn conflict() -> SketchError {
+    SketchError::InvalidGeometry("constraint_conflict")
+}
+
+/// The defining points of a curve in a fixed order (line ends; arc centre and ends; circle
+/// and ellipse centre; elliptical-arc centre and ends; control and fit points), used to
+/// carry the sketch points that sit on them through a reshape.
+fn features(g: &CurveGeometry) -> Vec<Point3> {
+    match g {
+        CurveGeometry::Line(l) => vec![l.start(), l.end()],
+        CurveGeometry::Arc(a) => vec![a.center(), a.start_point(), a.end_point()],
+        CurveGeometry::Circle(c) => vec![c.center()],
+        CurveGeometry::Ellipse(e) => vec![e.center()],
+        CurveGeometry::EllipticalArc(e) => {
+            let m = e.major_axis();
+            let minor = e.normal().cross(m).normalized();
+            let at = |t: f64| {
+                e.center() + m * (e.major_radius() * t.cos()) + minor * (e.minor_radius() * t.sin())
+            };
+            vec![e.center(), at(e.start_angle()), at(e.start_angle() + e.sweep())]
+        }
+        CurveGeometry::Conic { control_points, .. }
+        | CurveGeometry::ControlPointSpline { control_points, .. } => control_points.clone(),
+        CurveGeometry::FittedSpline { fit_points, .. } => fit_points.clone(),
+        CurveGeometry::FixedSpline {
+            control_points,
+            fit_points,
+            ..
+        } => control_points.iter().chain(fit_points).copied().collect(),
+    }
+}
+
+/// The line through the midpoint of `line`, with the same length, along `dir` (unit).
+fn line_along(line: &SketchLine, dir: Vector3) -> SketchLine {
+    let mid = line.start() + line.direction() * 0.5;
+    let half = line.direction().length() / 2.0;
+    SketchLine::new(mid - dir * half, mid + dir * half)
+}
+
+/// `target` (unit) or its opposite, whichever is nearer the direction of `line`.
+fn aligned(target: Vector3, line: &SketchLine) -> Vector3 {
+    if target.dot(line.direction()) < 0.0 {
+        -target
+    } else {
+        target
+    }
+}
+
+/// The unit in-plane perpendicular of `d` (sketch +Z × d).
+fn perp(d: Vector3) -> Vector3 {
+    Vector3::Z.cross(d).normalized()
+}
+
+/// The sine of the angle between two directions.
+fn sin_between(a: Vector3, b: Vector3) -> f64 {
+    a.cross(b).length() / (a.length() * b.length())
+}
+
+/// The centre of a circle, arc, ellipse or elliptical arc.
+fn centre_of(g: &CurveGeometry) -> Option<Point3> {
+    match g {
+        CurveGeometry::Arc(a) => Some(a.center()),
+        CurveGeometry::Circle(c) => Some(c.center()),
+        CurveGeometry::Ellipse(e) => Some(e.center()),
+        CurveGeometry::EllipticalArc(e) => Some(e.center()),
+        _ => None,
+    }
+}
+
+/// The radius of a circle or arc.
+fn radius_of(g: &CurveGeometry) -> Option<f64> {
+    match g {
+        CurveGeometry::Arc(a) => Some(a.radius()),
+        CurveGeometry::Circle(c) => Some(c.radius()),
+        _ => None,
+    }
+}
+
+impl Sketch {
+    /// The curve `id` as the plan leaves it.
+    fn planned_curve(&self, plan: &EditPlan, id: EntityId) -> Option<SketchCurve> {
+        match plan.current(self, id) {
+            Some(SketchEntity::Curve(c)) => Some(c.clone()),
+            _ => None,
+        }
+    }
+
+    /// The line `id` as the plan leaves it.
+    fn planned_line(&self, plan: &EditPlan, id: EntityId) -> Option<SketchLine> {
+        match self.planned_curve(plan, id)?.curve {
+            CurveGeometry::Line(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// The point `id` as the plan leaves it.
+    fn planned_point(&self, plan: &EditPlan, id: EntityId) -> Option<Point3> {
+        match plan.current(self, id) {
+            Some(SketchEntity::Point(p)) => Some(p.point),
+            _ => None,
+        }
+    }
+
+    /// Plan new geometry for the curve `id`: the sketch points sitting on its defining
+    /// points follow them. A fixed curve refuses to change.
+    fn plan_reshape(
+        &self,
+        plan: &mut EditPlan,
+        id: EntityId,
+        geometry: CurveGeometry,
+    ) -> Result<(), SketchError> {
+        let curve = self.planned_curve(plan, id).ok_or(conflict())?;
+        if curve.is_fixed {
+            return Err(SketchError::EditInput("blocked_by_fixed"));
+        }
+        let old = features(&curve.curve);
+        let new = features(&geometry);
+        if old.len() == new.len() {
+            for r in &curve.point_refs {
+                let Some(p) = self.planned_point(plan, *r) else {
+                    continue;
+                };
+                let nearest = old
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (i, f.distance_to(p)))
+                    .min_by(|x, y| x.1.total_cmp(&y.1));
+                if let Some((i, d)) = nearest
+                    && d <= FEATURE_TOL
+                    && new[i].distance_to(p) > 0.0
+                {
+                    plan.move_point(self, *r, new[i])?;
+                }
+            }
+        }
+        let mut reshaped = curve;
+        reshaped.curve = geometry;
+        plan.set(SketchEntity::Curve(reshaped));
+        Ok(())
+    }
+
+    /// Plan a rigid transform of the curve `id` (its points follow).
+    fn plan_curve_transform(
+        &self,
+        plan: &mut EditPlan,
+        id: EntityId,
+        m: &Matrix4,
+    ) -> Result<(), SketchError> {
+        let curve = self.planned_curve(plan, id).ok_or(conflict())?;
+        let geometry = transform_curve(&curve.curve, m)?;
+        self.plan_reshape(plan, id, geometry)
+    }
+
+    /// Plan the point `id` at `to`.
+    fn plan_point(&self, plan: &mut EditPlan, id: EntityId, to: Point3) -> Result<(), SketchError> {
+        plan.move_point(self, id, to)
+    }
+
+    /// Is the constraint satisfied by the planned geometry? `None` when the crate does not
+    /// evaluate this kind.
+    fn constraint_holds(&self, plan: &EditPlan, c: &GeometricConstraint) -> Option<bool> {
+        match c {
+            GeometricConstraint::Parallel { first, second } => {
+                let (a, b) = (self.planned_line(plan, *first)?, self.planned_line(plan, *second)?);
+                Some(sin_between(a.direction(), b.direction()) <= SOLVE_TOL)
+            }
+            GeometricConstraint::Perpendicular { first, second } => {
+                let a = self.planned_line(plan, *first)?;
+                let b = self.planned_curve(plan, *second)?;
+                match &b.curve {
+                    CurveGeometry::Line(l) => {
+                        let cos = a.direction().dot(l.direction())
+                            / (a.direction().length() * l.direction().length());
+                        Some(cos.abs() <= SOLVE_TOL)
+                    }
+                    g => Some(point_line_distance(centre_of(g)?, &a) <= SOLVE_TOL),
+                }
+            }
+            GeometricConstraint::Equal { first, second } => {
+                let (a, b) = (
+                    self.planned_curve(plan, *first)?,
+                    self.planned_curve(plan, *second)?,
+                );
+                match (&a.curve, &b.curve) {
+                    (CurveGeometry::Line(x), CurveGeometry::Line(y)) => Some(
+                        (x.direction().length() - y.direction().length()).abs() <= SOLVE_TOL,
+                    ),
+                    (x, y) => Some((radius_of(x)? - radius_of(y)?).abs() <= SOLVE_TOL),
+                }
+            }
+            GeometricConstraint::Horizontal { line } => {
+                let l = self.planned_line(plan, *line)?;
+                Some(sin_between(l.direction(), Vector3::X) <= SOLVE_TOL)
+            }
+            GeometricConstraint::Vertical { line } => {
+                let l = self.planned_line(plan, *line)?;
+                Some(sin_between(l.direction(), Vector3::Y) <= SOLVE_TOL)
+            }
+            GeometricConstraint::Collinear { first, second } => {
+                let (a, b) = (self.planned_line(plan, *first)?, self.planned_line(plan, *second)?);
+                Some(
+                    point_line_distance(b.start(), &a) <= SOLVE_TOL
+                        && point_line_distance(b.end(), &a) <= SOLVE_TOL,
+                )
+            }
+            GeometricConstraint::Concentric { first, second } => {
+                let a = centre_of(&self.planned_curve(plan, *first)?.curve)?;
+                let b = centre_of(&self.planned_curve(plan, *second)?.curve)?;
+                Some(a.distance_to(b) <= SOLVE_TOL)
+            }
+            _ => None,
+        }
+    }
+
+    /// Plan the geometry change that satisfies `c` (the second entity moves).
+    fn plan_satisfy(&self, plan: &mut EditPlan, c: &GeometricConstraint) -> Result<(), SketchError> {
+        match c {
+            GeometricConstraint::Parallel { first, second } => {
+                let a = self.planned_line(plan, *first).ok_or(conflict())?;
+                let b = self.planned_line(plan, *second).ok_or(conflict())?;
+                let dir = aligned(a.direction().normalized(), &b);
+                self.plan_reshape(plan, *second, CurveGeometry::Line(line_along(&b, dir)))
+            }
+            GeometricConstraint::Perpendicular { first, second } => {
+                let a = self.planned_line(plan, *first).ok_or(conflict())?;
+                let b = self.planned_curve(plan, *second).ok_or(conflict())?;
+                match &b.curve {
+                    CurveGeometry::Line(l) => {
+                        let dir = aligned(perp(a.direction()), l);
+                        self.plan_reshape(plan, *second, CurveGeometry::Line(line_along(l, dir)))
+                    }
+                    g => {
+                        // A line perpendicular to a circular or elliptical curve passes
+                        // through its centre: the curve moves onto the line.
+                        let centre = centre_of(g).ok_or(conflict())?;
+                        let d = a.direction().normalized();
+                        let foot = a.start() + d * (centre - a.start()).dot(d);
+                        self.plan_curve_transform(
+                            plan,
+                            *second,
+                            &Matrix4::from_translation(foot - centre),
+                        )
+                    }
+                }
+            }
+            GeometricConstraint::Equal { first, second } => {
+                let a = self.planned_curve(plan, *first).ok_or(conflict())?;
+                let b = self.planned_curve(plan, *second).ok_or(conflict())?;
+                match (&a.curve, &b.curve) {
+                    (CurveGeometry::Line(x), CurveGeometry::Line(y)) => {
+                        if y.is_zero_length() {
+                            return Err(conflict());
+                        }
+                        let end = y.start() + y.direction().normalized() * x.direction().length();
+                        self.plan_reshape(
+                            plan,
+                            *second,
+                            CurveGeometry::Line(SketchLine::new(y.start(), end)),
+                        )
+                    }
+                    (x, y) => {
+                        let (ra, rb) = (radius_of(x).ok_or(conflict())?, radius_of(y).ok_or(conflict())?);
+                        let centre = centre_of(y).ok_or(conflict())?;
+                        let geometry = transform_curve(y, &scale_about_point(centre, ra / rb))?;
+                        self.plan_reshape(plan, *second, geometry)
+                    }
+                }
+            }
+            GeometricConstraint::Horizontal { line } | GeometricConstraint::Vertical { line } => {
+                let l = self.planned_line(plan, *line).ok_or(conflict())?;
+                let axis = if matches!(c, GeometricConstraint::Horizontal { .. }) {
+                    Vector3::X
+                } else {
+                    Vector3::Y
+                };
+                self.plan_reshape(plan, *line, CurveGeometry::Line(line_along(&l, aligned(axis, &l))))
+            }
+            GeometricConstraint::Collinear { first, second } => {
+                let a = self.planned_line(plan, *first).ok_or(conflict())?;
+                let b = self.planned_line(plan, *second).ok_or(conflict())?;
+                let d = aligned(a.direction().normalized(), &b);
+                let turned = line_along(&b, d);
+                let mid = turned.start() + turned.direction() * 0.5;
+                let ad = a.direction().normalized();
+                let foot = a.start() + ad * (mid - a.start()).dot(ad);
+                let shift = foot - mid;
+                self.plan_reshape(
+                    plan,
+                    *second,
+                    CurveGeometry::Line(SketchLine::new(turned.start() + shift, turned.end() + shift)),
+                )
+            }
+            GeometricConstraint::Concentric { first, second } => {
+                let a = centre_of(&self.planned_curve(plan, *first).ok_or(conflict())?.curve)
+                    .ok_or(conflict())?;
+                let b = centre_of(&self.planned_curve(plan, *second).ok_or(conflict())?.curve)
+                    .ok_or(conflict())?;
+                self.plan_curve_transform(plan, *second, &Matrix4::from_translation(a - b))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The value a dimension measures on the planned geometry; `None` for kinds the crate
+    /// does not re-measure.
+    pub(crate) fn measure_dimension(&self, plan: &EditPlan, kind: &DimensionKind) -> Option<f64> {
+        match kind {
+            DimensionKind::Linear {
+                entity_one,
+                entity_two,
+                orientation,
+            } => {
+                let (p1, p2) = (
+                    self.planned_point(plan, *entity_one)?,
+                    self.planned_point(plan, *entity_two)?,
+                );
+                Some(match orientation {
+                    DimensionOrientations::Aligned => p1.distance_to(p2),
+                    DimensionOrientations::Horizontal => (p2.x - p1.x).abs(),
+                    DimensionOrientations::Vertical => (p2.y - p1.y).abs(),
+                })
+            }
+            DimensionKind::Offset { line, entity_two }
+            | DimensionKind::LinearDiameter {
+                line,
+                entity_two,
+            } => {
+                let l = self.planned_line(plan, *line)?;
+                let p = match plan.current(self, *entity_two)? {
+                    SketchEntity::Point(p) => p.point,
+                    SketchEntity::Curve(c) => match &c.curve {
+                        CurveGeometry::Line(o) => o.start(),
+                        _ => return None,
+                    },
+                    SketchEntity::Text(_) => return None,
+                };
+                let d = point_line_distance(p, &l);
+                Some(if matches!(kind, DimensionKind::LinearDiameter { .. }) {
+                    2.0 * d
+                } else {
+                    d
+                })
+            }
+            DimensionKind::Angular { line_one, line_two } => {
+                let (a, b) = (
+                    self.planned_line(plan, *line_one)?,
+                    self.planned_line(plan, *line_two)?,
+                );
+                Some(a.direction().angle_to(b.direction()))
+            }
+            DimensionKind::Diameter { entity } => {
+                Some(2.0 * radius_of(&self.planned_curve(plan, *entity)?.curve)?)
+            }
+            DimensionKind::Radial { entity } => {
+                radius_of(&self.planned_curve(plan, *entity)?.curve)
+            }
+            DimensionKind::EllipseMajorRadius { ellipse } => {
+                Some(self.planned_curve(plan, *ellipse)?.ellipse_radii()?.0)
+            }
+            DimensionKind::EllipseMinorRadius { ellipse } => {
+                Some(self.planned_curve(plan, *ellipse)?.ellipse_radii()?.1)
+            }
+            DimensionKind::ConcentricCircle {
+                circle_one,
+                circle_two,
+            } => {
+                let r1 = radius_of(&self.planned_curve(plan, *circle_one)?.curve)?;
+                let r2 = radius_of(&self.planned_curve(plan, *circle_two)?.curve)?;
+                Some((r2 - r1).abs())
+            }
+            DimensionKind::TangentDistance { .. } | DimensionKind::OffsetCurves { .. } => None,
+        }
+    }
+
+    /// Check every constraint (plus `extra`) and every driving dimension that involves an
+    /// entity the plan changes. `value_override` replaces the stored value of one dimension
+    /// (the one being driven).
+    fn verify_plan(
+        &self,
+        plan: &EditPlan,
+        extra: Option<&GeometricConstraint>,
+        value_override: Option<(DimensionId, f64)>,
+    ) -> Result<(), SketchError> {
+        let touched: Vec<EntityId> = plan.ids().collect();
+        for c in self.constraints.iter().chain(extra) {
+            if c.entities().iter().any(|e| touched.contains(e))
+                && self.constraint_holds(plan, c) == Some(false)
+            {
+                return Err(conflict());
+            }
+        }
+        for d in &self.dimensions {
+            if !d.is_driving() || !touched.iter().any(|e| d.kind().references(*e)) {
+                continue;
+            }
+            let wanted = match value_override {
+                Some((id, v)) if id == d.id() => v,
+                _ => d.value(),
+            };
+            if let Some(measured) = self.measure_dimension(plan, d.kind())
+                && (measured - wanted).abs() > SOLVE_TOL * wanted.abs().max(1.0)
+            {
+                return Err(conflict());
+            }
+        }
+        Ok(())
+    }
+
+    /// Add a constraint, moving geometry to satisfy it first (module rules). A conflict
+    /// with an existing constraint or driving dimension rejects it with code 3, changing
+    /// nothing.
+    pub(crate) fn add_solved_constraint(
+        &mut self,
+        c: GeometricConstraint,
+    ) -> Result<GeometricConstraint, SketchError> {
+        let mut plan = EditPlan::default();
+        if self.constraint_holds(&plan, &c) != Some(true) {
+            self.plan_satisfy(&mut plan, &c)?;
+            self.reattach(&mut plan, None)?;
+        }
+        if self.constraint_holds(&plan, &c) == Some(false) {
+            return Err(conflict());
+        }
+        self.verify_plan(&plan, Some(&c), None)?;
+        self.commit_plan(plan);
+        self.constraints.push(c.clone());
+        Ok(c)
+    }
+
+    /// Drive the dimension `id` to `value`: the second entity moves (module rules), the
+    /// result is checked against the other constraints and driving dimensions, and only
+    /// then are the geometry and the value stored. Kinds the crate cannot drive fail code 3
+    /// (`dimension_not_drivable`).
+    pub(crate) fn drive_dimension(
+        &mut self,
+        id: DimensionId,
+        kind: &DimensionKind,
+        value: f64,
+    ) -> Result<(), SketchError> {
+        let mut plan = EditPlan::default();
+        let not_drivable = SketchError::InvalidGeometry("dimension_not_drivable");
+        match kind {
+            DimensionKind::Linear {
+                entity_one,
+                entity_two,
+                orientation,
+            } => {
+                let p1 = self.planned_point(&plan, *entity_one).ok_or(not_drivable.clone())?;
+                let p2 = self.planned_point(&plan, *entity_two).ok_or(not_drivable.clone())?;
+                let to = match orientation {
+                    DimensionOrientations::Aligned => {
+                        let d = p2 - p1;
+                        if d.length() <= SOLVE_TOL {
+                            return Err(not_drivable);
+                        }
+                        p1 + d.normalized() * value
+                    }
+                    DimensionOrientations::Horizontal => {
+                        let s = if p2.x < p1.x { -1.0 } else { 1.0 };
+                        Point3::new(p1.x + s * value, p2.y, p2.z)
+                    }
+                    DimensionOrientations::Vertical => {
+                        let s = if p2.y < p1.y { -1.0 } else { 1.0 };
+                        Point3::new(p2.x, p1.y + s * value, p2.z)
+                    }
+                };
+                self.plan_point(&mut plan, *entity_two, to)?;
+            }
+            DimensionKind::Offset { line, entity_two }
+            | DimensionKind::LinearDiameter {
+                line,
+                entity_two,
+            } => {
+                let l = self.planned_line(&plan, *line).ok_or(conflict())?;
+                let wanted = if matches!(kind, DimensionKind::LinearDiameter { .. }) {
+                    value / 2.0
+                } else {
+                    value
+                };
+                let n = perp(l.direction());
+                let reference = match plan.current(self, *entity_two) {
+                    Some(SketchEntity::Point(p)) => p.point,
+                    Some(SketchEntity::Curve(c)) => match &c.curve {
+                        CurveGeometry::Line(o) => o.start(),
+                        _ => return Err(not_drivable),
+                    },
+                    _ => return Err(not_drivable),
+                };
+                let signed = (reference - l.start()).dot(n);
+                let side = if signed < 0.0 { -1.0 } else { 1.0 };
+                let shift = n * (side * wanted - signed);
+                match plan.current(self, *entity_two) {
+                    Some(SketchEntity::Point(_)) => {
+                        self.plan_point(&mut plan, *entity_two, reference + shift)?;
+                    }
+                    _ => self.plan_curve_transform(
+                        &mut plan,
+                        *entity_two,
+                        &Matrix4::from_translation(shift),
+                    )?,
+                }
+            }
+            DimensionKind::Angular { line_one, line_two } => {
+                let a = self.planned_line(&plan, *line_one).ok_or(conflict())?;
+                let b = self.planned_line(&plan, *line_two).ok_or(conflict())?;
+                let da = a.direction().normalized();
+                let turn = if da.cross(b.direction()).z < 0.0 { -1.0 } else { 1.0 };
+                let dir = da * value.cos() + perp(da) * (turn * value.sin());
+                self.plan_reshape(&mut plan, *line_two, CurveGeometry::Line(line_along(&b, dir)))?;
+            }
+            DimensionKind::Diameter { entity } | DimensionKind::Radial { entity } => {
+                let curve = self.planned_curve(&plan, *entity).ok_or(conflict())?;
+                let r = radius_of(&curve.curve).ok_or(not_drivable.clone())?;
+                let wanted = if matches!(kind, DimensionKind::Diameter { .. }) {
+                    value / 2.0
+                } else {
+                    value
+                };
+                let centre = centre_of(&curve.curve).ok_or(conflict())?;
+                let geometry = transform_curve(&curve.curve, &scale_about_point(centre, wanted / r))?;
+                self.plan_reshape(&mut plan, *entity, geometry)?;
+            }
+            DimensionKind::EllipseMajorRadius { ellipse } | DimensionKind::EllipseMinorRadius { ellipse } => {
+                let curve = self.planned_curve(&plan, *ellipse).ok_or(conflict())?;
+                let CurveGeometry::Ellipse(e) = &curve.curve else {
+                    return Err(not_drivable);
+                };
+                let axis = curve.ellipse_major_axis().ok_or(conflict())?;
+                let (mut major, mut minor) = curve.ellipse_radii().ok_or(conflict())?;
+                if matches!(kind, DimensionKind::EllipseMajorRadius { .. }) {
+                    major = value;
+                } else {
+                    minor = value;
+                }
+                let swapped = minor > major;
+                let (stored_axis, a, b) = if swapped {
+                    (e.normal().cross(axis).normalized(), minor, major)
+                } else {
+                    (axis, major, minor)
+                };
+                let rebuilt = Ellipse3D::create(e.center(), e.normal(), stored_axis, a, b)
+                    .map_err(|_| SketchError::InvalidArgument("dimensionValue"))?;
+                self.plan_reshape(&mut plan, *ellipse, CurveGeometry::Ellipse(rebuilt))?;
+                if let Some(SketchEntity::Curve(c)) = plan.planned(*ellipse).cloned() {
+                    let mut c = c;
+                    c.ellipse_axes_swapped = swapped;
+                    plan.set(SketchEntity::Curve(c));
+                }
+            }
+            DimensionKind::ConcentricCircle {
+                circle_one,
+                circle_two,
+            } => {
+                let r1 = radius_of(&self.planned_curve(&plan, *circle_one).ok_or(conflict())?.curve)
+                    .ok_or(not_drivable.clone())?;
+                let two = self.planned_curve(&plan, *circle_two).ok_or(conflict())?;
+                let r2 = radius_of(&two.curve).ok_or(not_drivable.clone())?;
+                let side = if r2 < r1 { -1.0 } else { 1.0 };
+                let wanted = r1 + side * value;
+                if wanted <= 0.0 {
+                    return Err(SketchError::InvalidArgument("dimensionValue"));
+                }
+                let centre = centre_of(&two.curve).ok_or(conflict())?;
+                let geometry = transform_curve(&two.curve, &scale_about_point(centre, wanted / r2))?;
+                self.plan_reshape(&mut plan, *circle_two, geometry)?;
+            }
+            DimensionKind::TangentDistance { .. } | DimensionKind::OffsetCurves { .. } => {
+                return Err(not_drivable);
+            }
+        }
+        self.reattach(&mut plan, None)?;
+        if let Some(measured) = self.measure_dimension(&plan, kind)
+            && (measured - value).abs() > SOLVE_TOL * value.abs().max(1.0)
+        {
+            return Err(conflict());
+        }
+        self.verify_plan(&plan, None, Some((id, value)))?;
+        self.commit_plan(plan);
+        Ok(())
+    }
+}
