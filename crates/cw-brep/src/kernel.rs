@@ -1341,10 +1341,15 @@ fn point_in_polygon_2d(p: (f64, f64), polygon: &[(f64, f64)]) -> bool {
 /// boundary edge or a degenerate loop is outside the planar engine's class
 /// and fails as an engine error. The operand is closed when it has faces and
 /// every shell is closed: only a closed operand has an inside.
-fn extract_operand(topo: &Topology) -> Result<Operand, BRepError> {
+fn extract_operand(body: &BRepBody) -> Result<Operand, BRepError> {
+    let topo = body.topology();
     let mut faces = Vec::new();
     for (fi, face) in topo.parts().faces.iter().enumerate() {
         let plane = match face.surface {
+            // A reversed face bounds the material on the other side of its plane.
+            Surface::Plane(plane) if body.slot_is_param_reversed(FaceId::new(fi as u32)) => {
+                Plane::create(plane.origin(), -plane.unit_normal())?
+            }
             Surface::Plane(plane) => plane,
             _ => {
                 return Err(BRepError::internal(format!(
@@ -2305,7 +2310,11 @@ fn drop_collinear_vertices(faces: &mut [ResultFace]) {
 /// vertex left between two collinear edges is removed so the edges merge.
 /// The result is rebuilt with shells grouped by edge sharing and lumps by
 /// containment.
-fn boolean_impl(target: &Topology, tool: &Topology, op: BooleanOp) -> Result<Topology, BRepError> {
+fn planar_boolean(
+    target: &BRepBody,
+    tool: &BRepBody,
+    op: BooleanOp,
+) -> Result<Topology, BRepError> {
     let x = extract_operand(target)?;
     let y = extract_operand(tool)?;
     let operands = [&x, &y];
@@ -2607,20 +2616,48 @@ fn rebuild_topology(kept: &[ResultFace]) -> Result<Topology, BRepError> {
     Ok(topo)
 }
 
-/// §8 `booleanOperation` with `BooleanType::Difference`: the target's pieces
-/// outside the tool, plus the tool's pieces inside the target with flipped
-/// normals.
-pub fn boolean_subtract(target: &Topology, tool: &Topology) -> Result<Topology, BRepError> {
+/// The engine for an operand pair: the prism engine when a face is a cylinder and both
+/// operands are prismatic along its axis, the planar engine otherwise.
+fn boolean_impl(
+    target: &BRepBody,
+    tool: &BRepBody,
+    op: BooleanOp,
+) -> Result<crate::prism::Outcome, BRepError> {
+    if crate::prism::applies(target, tool) {
+        let op = match op {
+            BooleanOp::Subtract => crate::prism::Op::Subtract,
+            BooleanOp::Intersect => crate::prism::Op::Intersect,
+            BooleanOp::Union => crate::prism::Op::Union,
+        };
+        return crate::prism::boolean(target, tool, op);
+    }
+    Ok(crate::prism::Outcome {
+        topology: planar_boolean(target, tool, op)?,
+        reversed: Vec::new(),
+    })
+}
+
+/// §8 `booleanOperation` with `BooleanType::Difference`: the target without the tool.
+pub fn boolean_subtract(
+    target: &BRepBody,
+    tool: &BRepBody,
+) -> Result<crate::prism::Outcome, BRepError> {
     boolean_impl(target, tool, BooleanOp::Subtract)
 }
 
 /// §8 `booleanOperation` with `BooleanType::Intersection`.
-pub fn boolean_intersect(target: &Topology, tool: &Topology) -> Result<Topology, BRepError> {
+pub fn boolean_intersect(
+    target: &BRepBody,
+    tool: &BRepBody,
+) -> Result<crate::prism::Outcome, BRepError> {
     boolean_impl(target, tool, BooleanOp::Intersect)
 }
 
 /// §8 `booleanOperation` with `BooleanType::Union`.
-pub fn boolean_union(target: &Topology, tool: &Topology) -> Result<Topology, BRepError> {
+pub fn boolean_union(
+    target: &BRepBody,
+    tool: &BRepBody,
+) -> Result<crate::prism::Outcome, BRepError> {
     boolean_impl(target, tool, BooleanOp::Union)
 }
 
@@ -4318,8 +4355,8 @@ pub fn imprint_overlap_bodies(
             "imprint failed: an operand has no faces to imprint",
         ));
     }
-    let x = extract_operand(one.topology())?;
-    let y = extract_operand(two.topology())?;
+    let x = extract_operand(&one)?;
+    let y = extract_operand(&two)?;
 
     // The coincident face pairs, and each face's partners.
     let mut partners_one: Vec<Vec<&OperandFace>> = vec![Vec::new(); x.faces.len()];
@@ -5329,11 +5366,11 @@ fn outline_loops(projected: Vec<(Curve3D, bool)>) -> Result<Vec<Vec<Curve3D>>, B
 mod tests {
     use super::*;
 
-    /// An axis-aligned box topology: extents `size` centred on `center`.
-    fn box_topology(center: Point3, size: (f64, f64, f64)) -> Topology {
+    /// An axis-aligned box: extents `size` centred on `center`.
+    fn box_topology(center: Point3, size: (f64, f64, f64)) -> BRepBody {
         let obb = OrientedBoundingBox3::new(center, Vector3::X, Vector3::Y, size.0, size.1, size.2)
             .expect("valid box");
-        build_box(&obb).expect("the box builds").topology().clone()
+        build_box(&obb).expect("the box builds")
     }
 
     /// The recorded §16.1a probe: intersecting the 2×4×6 box at the origin
@@ -5345,7 +5382,9 @@ mod tests {
     fn disjoint_boxes_intersect_is_empty() {
         let target = box_topology(Point3::ORIGIN, (2.0, 4.0, 6.0));
         let tool = box_topology(Point3::new(10.0, 0.0, 0.0), (2.0, 4.0, 6.0));
-        let out = boolean_intersect(&target, &tool).expect("disjoint boxes are valid operands");
+        let out = boolean_intersect(&target, &tool)
+            .expect("disjoint boxes are valid operands")
+            .topology;
         assert_eq!(out.parts().bodies.len(), 1);
         assert_eq!(out.parts().lumps.len(), 1);
         assert_eq!(out.parts().shells.len(), 0);
@@ -5361,7 +5400,9 @@ mod tests {
     fn overlap_boxes_intersect_is_the_overlap_box() {
         let target = box_topology(Point3::ORIGIN, (2.0, 4.0, 6.0));
         let tool = box_topology(Point3::new(1.0, 1.0, 1.0), (2.0, 4.0, 6.0));
-        let out = boolean_intersect(&target, &tool).expect("the operands are valid");
+        let out = boolean_intersect(&target, &tool)
+            .expect("the operands are valid")
+            .topology;
         assert!(
             cw_topology::validity::check(&out).is_empty(),
             "the result must be a valid topology"
@@ -5393,7 +5434,9 @@ mod tests {
     fn overlap_boxes_subtract_keeps_the_expected_pieces() {
         let target = box_topology(Point3::ORIGIN, (2.0, 4.0, 6.0));
         let tool = box_topology(Point3::new(1.0, 1.0, 1.0), (2.0, 4.0, 6.0));
-        let out = boolean_subtract(&target, &tool).expect("the operands are valid");
+        let out = boolean_subtract(&target, &tool)
+            .expect("the operands are valid")
+            .topology;
         assert!(
             cw_topology::validity::check(&out).is_empty(),
             "the result must be a valid topology"
@@ -5414,7 +5457,9 @@ mod tests {
     fn overlap_boxes_union_keeps_the_expected_pieces() {
         let target = box_topology(Point3::ORIGIN, (2.0, 4.0, 6.0));
         let tool = box_topology(Point3::new(1.0, 1.0, 1.0), (2.0, 4.0, 6.0));
-        let out = boolean_union(&target, &tool).expect("the operands are valid");
+        let out = boolean_union(&target, &tool)
+            .expect("the operands are valid")
+            .topology;
         assert!(
             cw_topology::validity::check(&out).is_empty(),
             "the result must be a valid topology"

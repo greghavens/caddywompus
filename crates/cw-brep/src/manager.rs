@@ -13,7 +13,7 @@
 use std::path::Path;
 
 use cw_geom::{Curve3D, Plane};
-use cw_math::{BoundingBox3, Matrix4, Point3, Vector3};
+use cw_math::{Matrix4, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId};
 
 use crate::bbox::OrientedBoundingBox3D;
@@ -192,26 +192,16 @@ impl TemporaryBRepManager {
         let mut tool_copy = kernel::copy_body(tool_body);
         kernel::transform_body(&mut tool_copy, &tool_body.assembly_transform())?;
         let result = match boolean_type {
-            BooleanType::Difference => {
-                kernel::boolean_subtract(target_body.topology(), tool_copy.topology())?
-            }
-            BooleanType::Intersection => {
-                kernel::boolean_intersect(tool_copy.topology(), target_body.topology())?
-            }
-            BooleanType::Union => {
-                kernel::boolean_union(target_body.topology(), tool_copy.topology())?
-            }
+            BooleanType::Difference => kernel::boolean_subtract(target_body, &tool_copy)?,
+            BooleanType::Intersection => kernel::boolean_intersect(&tool_copy, target_body)?,
+            BooleanType::Union => kernel::boolean_union(target_body, &tool_copy)?,
         };
-        target_body.replace_topology(result);
-        let points: Vec<Point3> = target_body
-            .topology()
-            .parts()
-            .vertices
-            .iter()
-            .map(|v| v.point)
-            .collect();
-        target_body
-            .set_bounding_box(BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY));
+        target_body.replace_topology(result.topology);
+        for face in result.reversed {
+            target_body.mark_param_reversed(face);
+        }
+        let extent = crate::extent::body_extent(target_body);
+        target_body.set_bounding_box(extent);
         Ok(true)
     }
 
@@ -673,7 +663,7 @@ mod tests {
     use crate::bbox::OrientedBoundingBox3D;
     use crate::builder::BRepBodyDefinition;
     use cw_geom::{Circle3D, Curve3D, InfiniteLine3D, Line3D, Plane, Surface};
-    use cw_math::{Point3, Vector3};
+    use cw_math::{BoundingBox3, Point3, Vector3};
     use cw_nurbs::NurbsCurve3;
     use cw_topology::{EdgeId, FaceId, LoopId, Topology, TopologyError, VertexId};
 
