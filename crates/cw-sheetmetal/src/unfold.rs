@@ -55,8 +55,8 @@
 //! [`unfold_split_candidates`], [`unfold_effective_bend_faces`],
 //! [`refold_unfold_birthday`] and [`refold_validate_inputs`].
 //!
-//! Naming by the flange/hem convention (first plain `Unfold`/`Refold`, nth
-//! `Unfold{n}`/`Refold{n}`) — unmeasured (UNCERTAIN SM-44). The standard
+//! Unfolds and refolds are numbered on their own counters from 1 (`Unfold{n}`,
+//! `Refold{n}`). The standard
 //! feature members (`nativeObject`, `createForAssemblyContext`) are not
 //! modeled, mirroring the crate's other feature types. The UI facts
 //! `CommandsInsideUnfold` and `UnfoldInsideOtherGroup` (§13.4) are command
@@ -68,7 +68,9 @@ use std::rc::{Rc, Weak};
 use crate::body::{BodyKey, FaceKind, FaceRef, SheetBody};
 use crate::error::{SheetMetalError, failure};
 use crate::geometry;
-use crate::timeline::{BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, Timeline, TimelineObject};
+use crate::timeline::{
+    BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
+};
 use crate::value::api;
 
 /// A null stationary face (the factory and the input's setter).
@@ -566,7 +568,6 @@ fn expand_selection(bodies: &BodySet, faces: &[FaceRef]) -> Result<Vec<FaceRef>,
 #[derive(Debug, Default)]
 pub struct UnfoldFeatures {
     records: Rc<RefCell<Vec<Rc<RefCell<UnfoldRecord>>>>>,
-    count: u32,
     timeline: Timeline,
 }
 
@@ -670,12 +671,10 @@ impl UnfoldFeatures {
                 initial: (stationary, bend_faces.clone(), input.is_unfold_all_bends),
             });
             let timeline = self.timeline.add_step(step.clone())?;
-            self.count += 1;
-            let name = if self.count <= 1 {
-                "Unfold".to_owned()
-            } else {
-                format!("Unfold{}", self.count)
-            };
+            let name = format!(
+                "Unfold{}",
+                self.timeline.take_name_number(NameClass::Unfold)
+            );
             let record = Rc::new(RefCell::new(UnfoldRecord {
                 id: UnfoldId::new(self.records.borrow().len() as u32),
                 name,
@@ -822,7 +821,6 @@ impl RefoldFeature {
 #[derive(Debug, Default)]
 pub struct RefoldFeatures {
     records: Rc<RefCell<Vec<Rc<RefoldRecord>>>>,
-    count: u32,
     timeline: Timeline,
 }
 
@@ -917,12 +915,10 @@ impl RefoldFeatures {
                 unfold: Rc::downgrade(&unfold.record),
             });
             let timeline = self.timeline.add_step(step)?;
-            self.count += 1;
-            let name = if self.count <= 1 {
-                "Refold".to_owned()
-            } else {
-                format!("Refold{}", self.count)
-            };
+            let name = format!(
+                "Refold{}",
+                self.timeline.take_name_number(NameClass::Refold)
+            );
             let id = RefoldId::new(self.records.borrow().len() as u32);
             unfold.record.borrow_mut().refold_pairing = Some(id);
             let record = Rc::new(RefoldRecord {
@@ -1121,12 +1117,12 @@ mod tests {
     #[test]
     fn the_second_unfold_and_refold_take_numbered_names() {
         let (timeline, mut unfolds, first) = unfolded();
-        assert_eq!(first.name(), "Unfold");
+        assert_eq!(first.name(), "Unfold1");
         let mut refolds = RefoldFeatures::with_timeline(&timeline);
         let refold = refolds
             .add(refolds.create_input(Some(&first)).unwrap())
             .unwrap();
-        assert_eq!(refold.name(), "Refold");
+        assert_eq!(refold.name(), "Refold1");
         let mut input = unfolds.create_input(Some(top_face(&timeline))).unwrap();
         input.set_is_unfold_all_bends(true);
         let second = unfolds.add(input).unwrap();
