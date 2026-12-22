@@ -47,6 +47,11 @@ pub trait ControlPoint: EuclideanPoint + Default + Send + Sync + sealed::Sealed 
 
     /// The homogeneous point `h` transformed by the full (possibly projective) matrix `m`.
     fn transform_homogeneous(h: Homogeneous, m: &Self::Matrix) -> Homogeneous;
+
+    /// The Cartesian point `c` (`z` ignored in 2D) mapped by `m`, divided by the last row:
+    /// each row is summed as `((y·m₁ + x·m₀) + z·m₂) + m₃` and the result multiplied by the
+    /// reciprocal of the last row's sum.
+    fn transform_projective(c: [f64; 3], m: &Self::Matrix) -> [f64; 3];
 }
 
 impl ControlPoint for Point2 {
@@ -87,6 +92,12 @@ impl ControlPoint for Point2 {
         let row = |r: usize| a[3 * r] * v[0] + a[3 * r + 1] * v[1] + a[3 * r + 2] * v[2];
         [row(0), row(1), 0.0, row(2)]
     }
+    fn transform_projective(c: [f64; 3], m: &Matrix3) -> [f64; 3] {
+        let a = m.as_array();
+        let row = |r: usize| (c[1] * a[3 * r + 1] + c[0] * a[3 * r]) + a[3 * r + 2];
+        let inv = 1.0 / row(2);
+        [row(0) * inv, row(1) * inv, 0.0]
+    }
 }
 
 impl ControlPoint for Point3 {
@@ -125,6 +136,14 @@ impl ControlPoint for Point3 {
         let a = m.as_array();
         let row = |r: usize| (0..4).map(|c| a[4 * r + c] * h[c]).sum::<f64>();
         [row(0), row(1), row(2), row(3)]
+    }
+    fn transform_projective(c: [f64; 3], m: &Matrix4) -> [f64; 3] {
+        let a = m.as_array();
+        let row = |r: usize| {
+            ((c[1] * a[4 * r + 1] + c[0] * a[4 * r]) + c[2] * a[4 * r + 2]) + a[4 * r + 3]
+        };
+        let inv = 1.0 / row(3);
+        [row(0) * inv, row(1) * inv, row(2) * inv]
     }
 }
 
