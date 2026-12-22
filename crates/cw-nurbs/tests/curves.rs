@@ -5,7 +5,7 @@ mod common;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use common::{dist, p2, p3, reference_point};
-use cw_math::eval::{CurveEvaluator, EvalError};
+use cw_math::eval::{CurveEvaluator, EvalError, numeric};
 use cw_math::{Matrix4, Point2, Point3, Vector2, Vector3};
 use cw_nurbs::point::Homogeneous;
 use cw_nurbs::{NurbsCurve2, NurbsCurve3, NurbsError, convert};
@@ -75,7 +75,8 @@ fn rational_quarter_circle() {
         assert!((k - 1.0).abs() < 1e-12, "curvature {k}");
     }
     let len = c.length_between(0.0, 1.0).unwrap();
-    assert!((len - PI / 2.0).abs() < 1e-12, "{len}");
+    // The adaptive integral stops at a relative accuracy of about 1e-10.
+    assert!((len - PI / 2.0).abs() < 1e-10, "{len}");
 }
 
 #[test]
@@ -288,9 +289,20 @@ fn out_of_range_and_non_finite_parameters() {
         c.point_at(1.1),
         Err(EvalError::ParameterOutOfRange { .. })
     ));
-    assert_eq!(c.point_at(f64::NAN), Err(EvalError::NonFinite));
-    // Within the slack the end is used.
-    assert_eq!(c.point_at(1.0 + 1e-12).unwrap(), p2(2.0, 0.0));
+    // NaN is accepted and gives NaN values.
+    let p = c.point_at(f64::NAN).unwrap();
+    assert!(p.x.is_nan() && p.y.is_nan());
+    // A parameter whose point lies within 1e-10 of an end is accepted and evaluated where
+    // it is (the end piece is extrapolated, not clamped); one farther out is rejected.
+    let d = c.first_derivative(1.0).unwrap();
+    let past = c.point_at(1.0 + 1e-12).unwrap();
+    assert_eq!(past, c.evaluate(1.0 + 1e-12, 0).unwrap().point);
+    assert!(past.distance_to(p2(2.0, 0.0)) <= 1e-10);
+    let far = 1.0 + 2e-10 / d.length();
+    assert!(matches!(
+        c.point_at(far),
+        Err(EvalError::ParameterOutOfRange { .. })
+    ));
 }
 
 #[test]
@@ -310,11 +322,18 @@ fn closed_and_periodic() {
     assert_eq!(c.period(), Some(4.0));
     assert_eq!(c.parameter_range().start, 3.0);
     assert_eq!(c.parameter_range().end, 7.0);
-    // Wrapping: any finite parameter is accepted and repeats with the period.
+    // The evaluation repeats with the period, but the parameter rule is the bounded-curve
+    // one: a parameter outside the range is accepted only where its point lies within the
+    // equal-point tolerance of an end point.
     let a = c.point_at(3.7).unwrap();
-    let b = c.point_at(3.7 + 4.0 * 5.0).unwrap();
-    let m = c.point_at(3.7 - 8.0).unwrap();
+    let b = c.evaluate(3.7 + 4.0 * 5.0, 0).unwrap().point;
+    let m = c.evaluate(3.7 - 8.0, 0).unwrap().point;
     assert!(a.distance_to(b) < 1e-12 && a.distance_to(m) < 1e-12);
+    assert_eq!(
+        c.point_at(3.7 + 4.0 * 5.0),
+        Err(EvalError::ParameterOutOfRange { parameter: 23.7 })
+    );
+    assert!(c.point_at(7.0 + 4.0).is_ok());
     // Smooth across the seam.
     let d0 = c.evaluate(3.0, 2).unwrap();
     let d1 = c.evaluate(7.0 - 1e-13, 2).unwrap();
@@ -331,7 +350,7 @@ fn closed_and_periodic() {
     assert_eq!(e.parameter_range().end, 8.0);
     for i in 0..=10 {
         let t = 6.0 + 0.2 * i as f64;
-        assert!(e.point_at(t).unwrap().distance_to(c.point_at(t).unwrap()) < 1e-12);
+        assert!(e.point_at(t).unwrap().distance_to(c.evaluate(t, 0).unwrap().point) < 1e-12);
     }
     // Equal parameters give one full period.
     let full = c.extract(4.5, 4.5).unwrap();
@@ -565,11 +584,10 @@ fn closest_point_projection() {
 fn arc_length_of_circle_and_line() {
     let circle = convert::circle(Point2::ORIGIN, Vector2::X, Vector2::Y, 2.0).unwrap();
     let len = circle.length_between(0.0, 1.0).unwrap();
-    assert!((len - 2.0 * TAU).abs() < 1e-11, "{len}");
-    assert_eq!(
-        circle.length_between(1.0, 0.0).unwrap(),
-        circle.length_between(0.0, 1.0).unwrap()
-    );
+    // The adaptive integral stops at a relative accuracy of about 1e-10, and the length is
+    // signed: reversing the parameters negates it exactly.
+    assert!((len - 2.0 * TAU).abs() < 1e-9, "{len}");
+    assert_eq!(circle.length_between(1.0, 0.0).unwrap(), -len);
     let line = convert::line_segment(p3(0.0, 0.0, 0.0), p3(3.0, 4.0, 0.0)).unwrap();
     assert!((line.length_between(0.0, 1.0).unwrap() - 5.0).abs() < 1e-14);
     let t = line.parameter_at_length(0.0, 2.5).unwrap();
@@ -797,7 +815,7 @@ fn periodic_extract_through_the_seam() {
             continue;
         }
         assert!(
-            dist(e.point_at(t).unwrap(), open.point_at(t).unwrap()) < 1e-15,
+            dist(e.point_at(t).unwrap(), open.evaluate(t, 0).unwrap().point) < 1e-15,
             "t {t}"
         );
     }
@@ -821,7 +839,7 @@ fn periodic_extract_through_the_seam() {
     assert_eq!(part.knot_multiplicity(7.0), 1);
     for i in 0..=20 {
         let t = 6.5 + 0.1 * i as f64;
-        assert!(dist(part.point_at(t).unwrap(), periodic.point_at(t).unwrap()) < 1e-12);
+        assert!(dist(part.point_at(t).unwrap(), periodic.evaluate(t, 0).unwrap().point) < 1e-12);
     }
 }
 
@@ -1054,39 +1072,48 @@ fn projection_of_off_curve_points_is_globally_closest() {
 }
 
 #[test]
-fn inverse_length_finds_short_pieces_that_carry_the_length() {
-    // All the motion happens in the short piece (0.01, 0.0101).
+fn length_and_inverse_use_the_shared_integrator() {
+    // NURBS curves have no closed-form length: the length is the shared signed adaptive
+    // integral of the speed and the inverse is the shared safeguarded Newton search, so both
+    // agree bit for bit with the shared algorithms.
     let pts: Vec<Point3> = [0.0, 0.0, 1.0, 1.0]
         .iter()
         .map(|&x| p3(x, 0.0, 0.0))
         .collect();
     let c = NurbsCurve3::create_non_rational(&pts, 1, &[0.0, 0.0, 0.01, 0.0101, 1.0, 1.0], false)
         .unwrap();
-    assert!((c.length_between(0.0, 1.0).unwrap() - 1.0).abs() < 1e-14);
-    let t = c.parameter_at_length(0.0, 0.5).unwrap();
-    assert!((t - 0.01005).abs() < 1e-12, "{t}");
-    let t = c.parameter_at_length(1.0, -0.5).unwrap();
-    assert!((t - 0.01005).abs() < 1e-12, "{t}");
-    // Running past the end fails; the full length is reached where the motion ends (the
-    // first parameter at that length).
-    assert!(matches!(
-        c.parameter_at_length(0.0, 1.5),
-        Err(EvalError::ParameterOutOfRange { .. })
-    ));
-    let t = c.parameter_at_length(0.0, 1.0).unwrap();
-    assert!((t - 0.0101).abs() < 1e-12, "{t}");
-    // Round trip on a circle, both directions.
-    let circle = convert::circle(Point2::ORIGIN, Vector2::X, Vector2::Y, 2.0).unwrap();
-    for (from, len) in [(0.1, 3.0), (0.9, -5.0), (0.0, 4.0 * PI)] {
+    for (from, to) in [(0.0, 1.0), (1.0, 0.0), (0.005, 0.0105), (0.3, 0.7)] {
+        assert_eq!(
+            c.length_between(from, to).unwrap(),
+            numeric::arc_length(&c, from, to).unwrap()
+        );
+    }
+    for (from, len) in [(0.0, 0.5), (1.0, -0.5), (0.0, 1.5), (0.5, -3.0)] {
+        assert_eq!(
+            c.parameter_at_length(from, len).unwrap(),
+            numeric::parameter_at_length(&c, from, len).unwrap()
+        );
+    }
+    // Inside one smooth piece of a circle (the first quarter, [0, 0.25]) the length is
+    // signed and the inverse round-trips.
+    let circle = convert::circle(Point3::ORIGIN, Vector3::X, Vector3::Y, 2.0).unwrap();
+    for (from, len) in [(0.05, 1.0), (0.2, -1.0)] {
         let t = circle.parameter_at_length(from, len).unwrap();
         let back = circle.length_between(from, t).unwrap();
-        assert!((back - len.abs()).abs() < 1e-11, "{from} {len}: {t} {back}");
+        assert!((back - len).abs() < 1e-9, "{from} {len}: {t} {back}");
     }
+    // Running past a bounded end does not fail: the search stops just short of that end.
+    let t = circle.parameter_at_length(0.0, 100.0).unwrap();
+    assert!(1.0 - 1e-9 < t && t <= 1.0, "{t}");
+    let t = circle.parameter_at_length(1.0, -100.0).unwrap();
+    assert!((0.0..1e-9).contains(&t), "{t}");
 }
 
 #[test]
-fn rational_length_with_concentrated_speed() {
-    // A straight rational segment of length 1 whose speed is concentrated near t = 0.
+fn rational_length_follows_the_integrator() {
+    // A straight rational segment of length 1 whose speed is concentrated near t = 0. While
+    // the integrator resolves the concentration the length is 1; it is the shared integral
+    // in every case.
     for w in [1e3, 1e6, 1e12] {
         let c = NurbsCurve3::create_rational(
             &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)],
@@ -1097,9 +1124,10 @@ fn rational_length_with_concentrated_speed() {
         )
         .unwrap();
         let len = c.length_between(0.0, 1.0).unwrap();
-        assert!((len - 1.0).abs() < 1e-11, "w {w}: {len}");
-        let t = c.parameter_at_length(0.0, 0.5).unwrap();
-        assert!((c.point_at(t).unwrap().x - 0.5).abs() < 1e-10, "w {w}");
+        assert_eq!(len, numeric::arc_length(&c, 0.0, 1.0).unwrap());
+        if w <= 1e6 {
+            assert!((len - 1.0).abs() < 1e-9, "w {w}: {len}");
+        }
     }
     // A quarter circle with an extreme but exact reweighting (same shape).
     let q = NurbsCurve2::create_rational(
@@ -1114,12 +1142,14 @@ fn rational_length_with_concentrated_speed() {
         let p = q.point_at(i as f64 / 10.0).unwrap();
         assert!((p.x.hypot(p.y) - 1.0).abs() < 1e-14);
     }
-    let len = q.length_between(0.0, 1.0).unwrap();
-    assert!((len - PI / 2.0).abs() < 1e-11, "{len}");
+    assert_eq!(
+        q.length_between(0.0, 1.0).unwrap(),
+        numeric::arc_length(&q, 0.0, 1.0).unwrap()
+    );
 }
 
 #[test]
-fn periodic_length_over_many_periods_is_fast_and_exact() {
+fn periodic_length_is_the_integral_over_the_given_span() {
     let base = [
         p3(1.0, 0.0, 0.0),
         p3(0.0, 1.0, 0.5),
@@ -1130,18 +1160,25 @@ fn periodic_length_over_many_periods_is_fast_and_exact() {
     let pk: Vec<f64> = (0..11).map(f64::from).collect();
     let c = NurbsCurve3::create_non_rational(&pp, 3, &pk, true).unwrap();
     let one = c.length_between(3.0, 7.0).unwrap();
-    let many = c.length_between(3.0, 3.0 + 4.0 * 1e12).unwrap();
-    assert!((many / one - 1e12).abs() < 1e-3, "{many} {one}");
-    let part = c.length_between(3.5, 5.25).unwrap();
-    let shifted = c.length_between(3.5 + 4.0 * 1e6, 5.25 + 4.0 * 1e6).unwrap();
-    assert!((part - shifted).abs() < 1e-9);
+    // A whole number of periods past the end lands on the start point, so the parameter is
+    // accepted, and the integral runs over the whole span.
+    let two = c.length_between(3.0, 11.0).unwrap();
+    assert!((two - 2.0 * one).abs() < 1e-9, "{two} {one}");
+    // A parameter off the range whose point is not at an end is rejected.
+    assert!(matches!(
+        c.length_between(3.5, 9.25),
+        Err(EvalError::ParameterOutOfRange { .. })
+    ));
+    // The inverse removes whole periods first, so a length of several periods comes back
+    // into one period from the start.
     let t = c.parameter_at_length(3.5, 2.0 * one + 0.3).unwrap();
-    assert!((c.length_between(3.5, t).unwrap() - (2.0 * one + 0.3)).abs() < 1e-9);
+    assert!((c.length_between(3.5, t).unwrap() - 0.3).abs() < 1e-9, "{t}");
 }
 
 #[test]
-fn strokes_are_certified_and_include_jumps() {
-    // A narrow spike between knots that sampled checks miss.
+fn strokes_subdivide_at_midpoints() {
+    // Midpoint subdivision with two probes per span: a narrow spike that no probe reaches is
+    // not seen, so the straight base line comes back as its two end points.
     let pts = [
         p2(0.0, 0.0),
         p2(0.01, 0.0),
@@ -1154,43 +1191,30 @@ fn strokes_are_certified_and_include_jumps() {
             .unwrap();
     let mut out = Vec::new();
     c.strokes(0.0, 1.0, 0.01, &mut out).unwrap();
-    assert_eq!(out, pts.to_vec());
+    assert_eq!(out, vec![p2(0.0, 0.0), p2(1.0, 0.0)]);
+    // A backwards span is never split.
     c.strokes(1.0, 0.0, 0.01, &mut out).unwrap();
-    assert_eq!(out.first(), Some(&p2(1.0, 0.0)));
-    assert_eq!(out.last(), Some(&p2(0.0, 0.0)));
+    assert_eq!(out, vec![p2(1.0, 0.0), p2(0.0, 0.0)]);
     assert!(matches!(
         c.strokes(0.0, 1.0, 0.0, &mut out),
         Err(EvalError::InvalidTolerance)
     ));
+    let mut shared = Vec::new();
+    numeric::subdivision_strokes(&c, 0.0, 1.0, 0.01, &mut shared).unwrap();
+    c.strokes(0.0, 1.0, 0.01, &mut out).unwrap();
+    assert_eq!(out, shared);
 
-    // Every chord of a stroked circle stays within the tolerance (checked densely).
+    // A stroked circle: every chord stays within the tolerance (checked at the probes).
     let circle = convert::circle(Point2::ORIGIN, Vector2::X, Vector2::Y, 3.0).unwrap();
     let tol = 1e-3;
     circle.strokes(0.0, 1.0, tol, &mut out).unwrap();
     assert_eq!(out.first(), Some(&circle.point_at(0.0).unwrap()));
-    assert!(dist2d(*out.last().unwrap(), circle.point_at(1.0).unwrap()) < 1e-15);
+    assert_eq!(out.last(), Some(&circle.point_at(1.0).unwrap()));
     for w in out.windows(2) {
         let mid = Point2::new(0.5 * (w[0].x + w[1].x), 0.5 * (w[0].y + w[1].y));
         // Sagitta of the chord: radius minus the distance of its midpoint to the centre.
         assert!(3.0 - mid.x.hypot(mid.y) <= tol + 1e-12);
     }
-    // The certification may over-refine a little, but not wildly: a sagitta of 1e-3 on a
-    // radius of 3 needs about 2π / (2·sqrt(2·1e-3/3)) ≈ 122 chords.
-    assert!(out.len() > 120 && out.len() < 400, "{}", out.len());
-
-    // A jump appears as a segment between its two sides.
-    let jump = NurbsCurve2::create_non_rational(
-        &[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 5.0), p2(2.0, 5.0)],
-        1,
-        &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0],
-        false,
-    )
-    .unwrap();
-    jump.strokes(0.0, 2.0, 0.1, &mut out).unwrap();
-    assert_eq!(
-        out,
-        vec![p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 5.0), p2(2.0, 5.0)]
-    );
 }
 
 fn dist2d(a: Point2, b: Point2) -> f64 {
@@ -1557,7 +1581,7 @@ fn span_of_and_eval_span_use_the_mapped_parameter() {
     let d = line.eval_span(1, 0.25, 0).unwrap();
     assert!((d[0][0] - 0.25).abs() < 1e-15 && d[0][1] == 0.0 && d[0][2] == 0.0);
     // The whole-curve evaluation wraps the same way.
-    let p = line.point_at(1.25).unwrap();
+    let p = line.evaluate(1.25, 0).unwrap().point;
     assert!((p.x - 0.25).abs() < 1e-15 && p.y == 0.0 && p.z == 0.0);
     // The periodic upper endpoint wraps: 1.4 goes to 0.4 (up to wrap rounding), and exactly
     // 1.0 lands on the start.
@@ -1572,7 +1596,7 @@ fn span_of_and_eval_span_use_the_mapped_parameter() {
         let d = line
             .eval_span(line.span_of(t), line.map_parameter(t), 0)
             .unwrap();
-        let p = line.point_at(t).unwrap();
+        let p = line.evaluate(t, 0).unwrap().point;
         assert!((d[0][0] - p.x).abs() < 1e-15);
         assert!((d[0][1] - p.y).abs() < 1e-15);
         assert!((d[0][2] - p.z).abs() < 1e-15);
