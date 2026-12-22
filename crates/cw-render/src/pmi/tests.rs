@@ -473,6 +473,55 @@ fn hole_note_folder_members_convert_only_as_a_folder() {
 }
 
 #[test]
+fn refused_conversion_and_insert_leave_the_collection_unchanged() {
+    let settings = iso();
+    let mut all = PmiAnnotations::default();
+    // A reference without referenced entities cannot be converted.
+    let bare = all
+        .insert(
+            PmiAnnotation::imported("T", PmiType::Flatness, ImportedPmi::Graphical, vec![]),
+            None,
+        )
+        .unwrap();
+    let n = all
+        .insert(
+            PmiAnnotation::imported(
+                "N",
+                PmiType::Note,
+                ImportedPmi::Note {
+                    note: "x".into(),
+                    reference: Some(bare),
+                },
+                vec![],
+            ),
+            None,
+        )
+        .unwrap();
+    let before: Vec<(PmiId, String)> = snapshot(&all);
+    assert_eq!(
+        all.convert_imported(&HOST, &settings, n)
+            .unwrap_err()
+            .code_value(),
+        3
+    );
+    // A non-folder parent is refused without consuming an id.
+    let refused = all.insert(
+        PmiAnnotation::imported("C", PmiType::Note, ImportedPmi::Graphical, vec![]),
+        Some(bare),
+    );
+    assert_eq!(refused.unwrap_err().code_value(), 3);
+    let after: Vec<(PmiId, String)> = snapshot(&all);
+    assert_eq!(before, after);
+    let next = all
+        .insert(
+            PmiAnnotation::imported("D", PmiType::Note, ImportedPmi::Graphical, vec![]),
+            None,
+        )
+        .unwrap();
+    assert_eq!(next, PmiId(n.0 + 1));
+}
+
+#[test]
 #[ignore = "needs differential confirmation"]
 fn pin_settings_defaults_and_display_snapshot() {
     // U-PMI-15: document defaults. U-PMI-19: display settings copy the document values at
@@ -642,4 +691,13 @@ fn pin_iso286_cells() {
     assert!(close(iso286::shaft_lower_tolerance("h6", 6.0), -0.008));
     assert!(iso286::is_valid_hole_tolerance("H7", 25.0));
     assert!(!iso286::is_valid_hole_tolerance("Q7", 25.0));
+}
+
+fn snapshot(all: &PmiAnnotations) -> Vec<(PmiId, String)> {
+    (0..all.count())
+        .map(|i| {
+            let id = all.item(None, i32::try_from(i).unwrap()).unwrap();
+            (id, all.get(id).unwrap().name().to_owned())
+        })
+        .collect()
 }
