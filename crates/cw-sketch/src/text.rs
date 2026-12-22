@@ -663,25 +663,27 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn text_rejection_message_strings_unconfirmed() {
-        // UNCERTAIN item 51: the code-3 rejections are recorded (§9.2); the crate words the
-        // messages itself, naming the rejected argument. This pin records the crate's
-        // current messages.
+    fn text_rejections_report_code_3_and_keep_the_input() {
+        // UNCERTAIN item 51: the code-3 rejections are recorded (§9.2); the rejected
+        // member and the unchanged input are asserted, not the crate's wording.
         let origin = Point3::new(0.0, 0.0, 0.0);
         let err = SketchTextInput::create_input("t", 0.0, origin).expect_err("h");
-        assert_eq!(err.message(), "height has an unacceptable value");
+        assert!(matches!(err, SketchError::InvalidArgument("height")));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
         let mut input = SketchTextInput::create_input("t", 1.0, origin).expect("input");
+        input.set_angle(0.25).expect("angle");
         let err = input.set_angle(-0.1).expect_err("angle");
-        assert_eq!(err.message(), "angle has an unacceptable value");
+        assert!(matches!(err, SketchError::InvalidArgument("angle")));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(input.angle(), 0.25);
+        assert_eq!(input.height(), Some(1.0));
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn multi_line_point_rejection_message_unconfirmed() {
-        // UNCERTAIN item 52: setAsMultiLine's code-3 rejections are recorded (§9.2) but
-        // the alignment tolerance is not; the crate uses its own sentence-case
-        // InvalidGeometry message and an f64::EPSILON axis-alignment test.
+    fn multi_line_point_rejection_reports_code_3_and_keeps_the_input() {
+        // UNCERTAIN item 52: setAsMultiLine's code-3 rejections are recorded (§9.2); the
+        // alignment tolerance is not, and the crate uses an f64::EPSILON axis-alignment
+        // test. A rejected call leaves the input without a definition.
         let mut input = SketchTextInput::create_input3("t", ValueInput::Real(1.0)).expect("in");
         let err = input
             .set_as_multi_line(
@@ -693,10 +695,11 @@ mod tests {
             )
             .expect_err("aligned");
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        assert_eq!(
-            err.message(),
-            "the text box corner or diagonal point is not usable"
-        );
+        assert!(matches!(
+            err,
+            SketchError::InvalidGeometry("invalid_text_box_point")
+        ));
+        assert!(input.definition().is_none());
     }
 
     #[test]
@@ -706,13 +709,11 @@ mod tests {
         // definition; the createInput2 form's identical behaviour is extrapolated (§9.1
         // requires a setAs* for it).
         let mut s = Sketch::new("Text", M4::IDENTITY);
+        let before = s.entity_count();
         let input = SketchTextInput::create_input2("t", 1.0).expect("input");
         let err = s.add_text(input).expect_err("no definition");
         assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
-        assert_eq!(
-            err.message(),
-            "internal check failed: the text input has no definition"
-        );
+        assert_eq!(s.entity_count(), before);
     }
 
     #[test]
