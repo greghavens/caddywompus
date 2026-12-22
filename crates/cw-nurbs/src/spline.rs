@@ -15,7 +15,7 @@
 
 use crate::basis::knot_multiplicity;
 use crate::curve::KNOT_TOLERANCE;
-use crate::point::{Homogeneous, blend, norm4, scale, sub};
+use crate::point::{Homogeneous, blend, scale};
 
 /// A homogeneous B-spline: degree, knot vector and weighted control points.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,9 +28,6 @@ pub(crate) struct Spline {
 impl Spline {
     /// Parameter range `[knots[degree], knots[n]]`.
     #[inline]
-    pub fn domain(&self) -> (f64, f64) {
-        (self.knots[self.degree], self.knots[self.cps.len()])
-    }
 
     /// Index of the last knot `<= u` (with at least one knot after it).
     fn last_index_le(&self, u: f64) -> usize {
@@ -82,126 +79,7 @@ impl Spline {
         r
     }
 
-    /// Tries to remove the knot `u` up to `num` times, keeping the curve within `tol`
-    /// (homogeneous distance, scaled for rational curves). Returns the number of removals
-    /// (Piegl & Tiller A5.8).
-    pub fn remove_knot(&mut self, u: f64, num: usize, tol: f64) -> usize {
-        let p = self.degree;
-        let s = knot_multiplicity(&self.knots, u);
-        if s == 0 || num == 0 {
-            return 0;
-        }
-        let n = self.cps.len() - 1;
-        // Only interior knots can be removed.
-        if !(u > self.knots[p] && u < self.knots[n + 1]) {
-            return 0;
-        }
-        // r: index of the last occurrence of u. Removing at most s times keeps every index
-        // below in range.
-        let r = self.knots.partition_point(|&k| k <= u) - 1;
-        let num = num.min(s);
-        let ord = p + 1;
-        let tol = self.removal_tolerance(tol);
-        let fout = (2 * r - s - p) / 2;
-        let mut last = r as isize - s as isize;
-        let mut first = r as isize - p as isize;
-        let knots = &self.knots;
-        let pw = &mut self.cps;
-        let mut temp = vec![[0.0f64; 4]; 2 * p + 3];
-        let mut t = 0usize;
-        while t < num {
-            let off = first - 1;
-            temp[0] = pw[off as usize];
-            temp[(last + 1 - off) as usize] = pw[(last + 1) as usize];
-            let (mut i, mut j) = (first, last);
-            let (mut ii, mut jj) = (1isize, last - off);
-            while j - i > t as isize {
-                let (iu, ju) = (i as usize, j as usize);
-                let alfi = (u - knots[iu]) / (knots[iu + ord + t] - knots[iu]);
-                let alfj = (u - knots[ju - t]) / (knots[ju + ord] - knots[ju - t]);
-                temp[ii as usize] = scale(
-                    1.0 / alfi,
-                    sub(pw[iu], scale(1.0 - alfi, temp[(ii - 1) as usize])),
-                );
-                temp[jj as usize] = scale(
-                    1.0 / (1.0 - alfj),
-                    sub(pw[ju], scale(alfj, temp[(jj + 1) as usize])),
-                );
-                i += 1;
-                ii += 1;
-                j -= 1;
-                jj -= 1;
-            }
-            let removable = if j - i < t as isize {
-                norm4(sub(temp[(ii - 1) as usize], temp[(jj + 1) as usize])) <= tol
-            } else {
-                let iu = i as usize;
-                let alfi = (u - knots[iu]) / (knots[iu + ord + t] - knots[iu]);
-                let cand = blend(
-                    alfi,
-                    temp[(ii + t as isize + 1) as usize],
-                    temp[(ii - 1) as usize],
-                );
-                norm4(sub(pw[iu], cand)) <= tol
-            };
-            if !removable {
-                break;
-            }
-            let (mut i, mut j) = (first, last);
-            while j - i > t as isize {
-                pw[i as usize] = temp[(i - off) as usize];
-                pw[j as usize] = temp[(j - off) as usize];
-                i += 1;
-                j -= 1;
-            }
-            first -= 1;
-            last += 1;
-            t += 1;
-        }
-        if t == 0 {
-            return 0;
-        }
-        let m = self.knots.len() - 1;
-        for k in r + 1..=m {
-            self.knots[k - t] = self.knots[k];
-        }
-        self.knots.truncate(m + 1 - t);
-        let mut j = fout;
-        let mut i = j;
-        for k in 1..t {
-            if k % 2 == 1 {
-                i += 1;
-            } else {
-                j -= 1;
-            }
-        }
-        for k in i + 1..=n {
-            self.cps[j] = self.cps[k];
-            j += 1;
-        }
-        self.cps.truncate(n + 1 - t);
-        t
-    }
 
-    /// Tolerance for knot removal in homogeneous space: `tol` for non-rational splines,
-    /// `tol · wmin / (1 + |P|max)` for rational ones (Piegl & Tiller, eq. 5.30).
-    fn removal_tolerance(&self, tol: f64) -> f64 {
-        let mut wmin = f64::INFINITY;
-        let mut wmax = f64::NEG_INFINITY;
-        let mut pmax: f64 = 0.0;
-        for h in &self.cps {
-            wmin = wmin.min(h[3]);
-            wmax = wmax.max(h[3]);
-            let inv = 1.0 / h[3];
-            let len = ((h[0] * inv).powi(2) + (h[1] * inv).powi(2) + (h[2] * inv).powi(2)).sqrt();
-            pmax = pmax.max(len);
-        }
-        if wmin == 1.0 && wmax == 1.0 {
-            tol
-        } else {
-            tol * wmin / (1.0 + pmax)
-        }
-    }
 
     /// The same spline with every homogeneous control point multiplied by `s > 0` (the
     /// geometry is unchanged).
@@ -731,23 +609,6 @@ impl Spline {
         let first = s.cps[0];
         s.cps.push(first);
         s
-    }
-    /// Splits at a knot of multiplicity `degree + 1` whose first copy is at index `i`: the
-    /// part before it (knots up to the last copy) and the part after it (knots from the first
-    /// copy).
-    pub fn split_at_knot(&self, i: usize) -> (Spline, Spline) {
-        let p = self.degree;
-        let left = Spline {
-            degree: p,
-            knots: self.knots[..=i + p].to_vec(),
-            cps: self.cps[..i].to_vec(),
-        };
-        let right = Spline {
-            degree: p,
-            knots: self.knots[i..].to_vec(),
-            cps: self.cps[i..].to_vec(),
-        };
-        (left, right)
     }
 }
 
