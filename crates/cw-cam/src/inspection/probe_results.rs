@@ -323,7 +323,7 @@ impl Builder {
     fn add_feature(&mut self, code: &RecordCode, kind: FeatureKind) {
         self.push(ResultBody::Feature {
             code: code.clone(),
-            kind,
+            kind: Box::new(kind),
         });
     }
 
