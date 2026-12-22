@@ -76,6 +76,24 @@ pub struct Design {
     /// Colours taken from the cycle for components that store none, by component.
     pub(crate) lazy_colors:
         std::cell::RefCell<std::collections::BTreeMap<u64, crate::types::Color>>,
+    /// `isFirstComponentGroundToParent` of the product preferences in effect.
+    pub(crate) first_ground_to_parent: bool,
+}
+
+impl Design {
+    /// Applies the product preferences that govern new design objects.
+    pub fn set_product_preferences(&mut self, preferences: &crate::preferences::ProductPreferences) {
+        self.first_ground_to_parent = preferences.is_first_component_ground_to_parent;
+    }
+
+    /// Whether a new component's first occurrence placed in `parent` is grounded to its
+    /// parent: the preference is on, the occurrence will be the only one `parent` holds,
+    /// and the component is an ordinary (not a referenced) one.
+    pub(crate) fn new_ground_to_parent(&self, parent: u64, kind: &NewComponentKind) -> bool {
+        self.first_ground_to_parent
+            && !matches!(kind, NewComponentKind::Reference { .. })
+            && self.state.child_occurrences(parent).is_empty()
+    }
 }
 
 impl fmt::Debug for Design {
@@ -138,6 +156,8 @@ impl Design {
             catalog: Box::new(DefaultCatalog),
             events: EventBus::default(),
             lazy_colors: std::cell::RefCell::default(),
+            first_ground_to_parent: crate::preferences::ProductPreferences::default()
+                .is_first_component_ground_to_parent,
         };
         design.set_root_id(crate::document::random_guid());
         design
@@ -802,6 +822,7 @@ impl Design {
                     id: Some(crate::document::random_guid()),
                     kind: NewComponentKind::Local,
                     color: Some(crate::components::next_cycle_color()),
+                    ground_to_parent: self.new_ground_to_parent(self.state.active_component(), &NewComponentKind::Local),
                 }],
             )?;
             Ok(self.state.occurrence_key(before))
