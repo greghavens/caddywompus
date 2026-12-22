@@ -513,11 +513,19 @@ impl CageFace {
 pub(crate) struct RecordPool {
     free: std::collections::BTreeSet<u32>,
     len: u32,
+    /// Whether new numbers are appended past the end instead of taking the
+    /// lowest free one.
+    appending: bool,
 }
 
 impl RecordPool {
-    /// Takes the lowest free number, or the next one past the end.
+    /// Takes the lowest free number, or the next one past the end (always
+    /// the next one past the end while appending).
     pub(crate) fn take(&mut self) -> u32 {
+        if self.appending {
+            self.len += 1;
+            return self.len - 1;
+        }
         if let Some(&n) = self.free.iter().next() {
             self.free.remove(&n);
             n
@@ -568,6 +576,22 @@ pub(crate) struct Records {
     pub vertices: RecordPool,
     pub links: RecordPool,
     pub grips: RecordPool,
+}
+
+impl Records {
+    /// Switches every pool between taking the lowest free number (the
+    /// default) and appending past the end of the table.
+    pub(crate) fn set_appending(&mut self, appending: bool) {
+        for pool in [
+            &mut self.faces,
+            &mut self.edges,
+            &mut self.vertices,
+            &mut self.links,
+            &mut self.grips,
+        ] {
+            pool.appending = appending;
+        }
+    }
 }
 
 /// The radial symmetry a revolved primitive carries (§5.4 symmetry records):
@@ -1191,6 +1215,12 @@ impl Cage {
             flags: 0,
         }));
         index
+    }
+
+    /// Switches the record pools between taking the lowest free number and
+    /// appending past the end of each table.
+    pub(crate) fn set_appending(&mut self, appending: bool) {
+        self.records.set_appending(appending);
     }
 
     /// Gives an edge of a freshly built cage its link numbers; the builder
