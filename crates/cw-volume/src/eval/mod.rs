@@ -1043,7 +1043,7 @@ mod tests {
 
     /// UNCERTAIN register item 5: the noise, falloff, sine-wave, coordinate-mapper,
     /// smooth-minimum, function, operator and referenced-geometry nodes. Settled
-    /// (2026-12-21, decompiled) for four families, all diverging from the crate's
+    /// (2026-12-21) for four families, all diverging from the crate's
     /// reference maths: Perlin is gradient noise (normalised sin-hash gradients,
     /// cubic fade 3t^2-2t^3, cell = stride·2^−i, octave
     /// weight (2·persistence)^i; defaults stride 0.5,
@@ -1065,7 +1065,7 @@ mod tests {
     /// evaluates to nothing via a validity gate) where the crate normalises, applies
     /// +shift and switches to cos — the pin's values use unit directions and shift 0,
     /// so they hold under both conventions. Open: the six smooth-min bodies (located,
-    /// not transcribed), SphereUVW, TransformCoords (the dump's companion
+    /// not transcribed), SphereUVW, TransformCoords (the companion
     /// coordinate-mapper name recorded in the registry), FalloffMapping and BinaryOperatorScalar (bodies not
     /// traced), and ReferencedGeometrySDF (resolves in the geometry kernel). The crate
     /// implements the reference maths pinned by the tests above; compare each value
