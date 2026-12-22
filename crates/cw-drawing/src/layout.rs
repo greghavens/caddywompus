@@ -485,7 +485,11 @@ impl Drawing {
             return Ok(None);
         };
         let (area, occupied) = self.sheet_free_space(sheet)?;
-        let offset = |t: NestTargetTypes| {
+        // The target is taken in the whole area first, then in each free rectangle, largest
+        // first; then the corners the same way.
+        let mut frames = vec![area];
+        frames.extend(free_rectangles(&area, &occupied));
+        let offset = |t: NestTargetTypes, area: &Rect| {
             use NestTargetTypes as T;
             let dx = match t {
                 T::UpperLeft | T::LowerLeft => area.0.x - glo.x,
