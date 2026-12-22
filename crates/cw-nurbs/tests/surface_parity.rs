@@ -283,6 +283,33 @@ fn a_cone_apex_takes_the_first_order_limit_normal() {
 }
 
 #[test]
+fn without_a_collapsed_boundary_the_slower_one_gives_the_limit_normal() {
+    // S = (u + v − uv, uv, uv): at (0, 0) Su = Sv = (1, 0, 0). The tie between the two
+    // boundary derivatives goes to the V = 0 boundary.
+    let s = bilinear(&[
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 1.0),
+    ]);
+    let c = 0.7071067811865475;
+    assert_eq!(
+        s.normal_at_parameter(Point2::new(0.0, 0.0)).unwrap(),
+        Vector3::new(0.0, c, -c)
+    );
+    // With Su = (2, 0, 0) the U = 0 boundary (|Sv|² = 1 < 4) gives it.
+    let s = bilinear(&[
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(2.0, 0.0, 0.0),
+        p3(1.0, 1.0, 1.0),
+    ]);
+    let n = s.normal_at_parameter(Point2::new(0.0, 0.0)).unwrap();
+    assert_eq!(n, Vector3::new(-0.0, -c, c));
+    assert!(n.x.is_sign_negative());
+}
+
+#[test]
 fn near_equal_knots_merge_and_count_together() {
     let pts: Vec<Point3> = (0..4)
         .flat_map(|i| (0..2).map(move |j| p3(f64::from(i), f64::from(j), 0.0)))
