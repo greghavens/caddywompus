@@ -1043,9 +1043,9 @@ mod tests {
     }
 
     #[test]
+    fn item_by_name_and_default_name() {
         // The display name is "SurfaceOffset" with the per-class running
         // number appended.
-        // per-class running number appends to "Offset".
         let mut comp = Component::new();
         let input = OffsetFeatures::create_input(
             faces(),
