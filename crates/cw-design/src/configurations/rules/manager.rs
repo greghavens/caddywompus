@@ -107,19 +107,25 @@ pub struct RulesResult {
     pub issues: Vec<RulesIssue>,
 }
 
-/// What a column is to the rule validator.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ColumnRole {
-    /// A column a set block may target.
-    Settable,
-    /// A column a rule may read but not set (feature-aspect and property columns).
-    ReadOnly,
+/// What the rules see of a column: the kind of its values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ColumnLeaf {
+    /// Numbers (internal units).
+    Number,
+    /// Texts.
+    Text,
+    /// Yes/no values.
+    Boolean,
+    /// One of a list of option keys.
+    Dropdown(Vec<String>),
 }
 
 /// The columns the validator knows, by id.
 pub trait ColumnCatalog {
-    /// The role of a column id, `None` when the design has no such column.
-    fn column_role(&self, column_id: &str) -> Option<ColumnRole>;
+    /// The kind of a column the rules support; `None` otherwise.
+    fn column_leaf(&self, column_id: &str) -> Option<ColumnLeaf>;
+    /// Whether the design has the column at all (supported or not).
+    fn has_column(&self, column_id: &str) -> bool;
 }
 
 /// The rule store of a configured design.
@@ -196,10 +202,179 @@ pub fn rule_block_ids(rule: &Rule) -> Vec<String> {
     out
 }
 
-/// Validates and filters one column block in place: an unknown column, an Unknown
-/// operator or a missing value turns the block into an unconfigured placeholder; a set
-/// block on a read-only column is `COLUMN_NOT_SUPPORTED`; an empty expression value is
-/// rejected.
+/// Keeps the option values a dropdown column offers: `(value, dropped, emptied)`.
+fn filter_options(leaf: &ColumnLeaf, value: RuleValue) -> (Option<RuleValue>, Vec<String>, bool) {
+    let ColumnLeaf::Dropdown(options) = leaf else {
+        return (Some(value), Vec::new(), false);
+    };
+    if options.is_empty() {
+        return (Some(value), Vec::new(), false);
+    }
+    match value {
+        RuleValue::String(s) => {
+            if options.contains(&s) {
+                (Some(RuleValue::String(s)), Vec::new(), false)
+            } else {
+                (None, vec![s], true)
+            }
+        }
+        RuleValue::StringList(l) => {
+            let (kept, dropped): (Vec<String>, Vec<String>) =
+                l.into_iter().partition(|x| options.contains(x));
+            if dropped.is_empty() {
+                (Some(RuleValue::StringList(kept)), dropped, false)
+            } else if kept.is_empty() {
+                (None, dropped, true)
+            } else {
+                (Some(RuleValue::StringList(kept)), dropped, false)
+            }
+        }
+        other => (Some(other), Vec::new(), false),
+    }
+}
+
+/// Whether a value matches a column kind for equality (`Ybe`).
+fn value_matches(leaf: &ColumnLeaf, v: &RuleValue) -> bool {
+    match v {
+        RuleValue::StringList(_) => matches!(leaf, ColumnLeaf::Dropdown(_)),
+        RuleValue::Number(_) => *leaf == ColumnLeaf::Number,
+        RuleValue::Boolean(_) => *leaf == ColumnLeaf::Boolean,
+        RuleValue::String(_) => matches!(leaf, ColumnLeaf::Dropdown(_) | ColumnLeaf::Text),
+        _ => false,
+    }
+}
+
+/// The operator and value check of a set block; `Err` with the reason.
+fn check_set(leaf: &ColumnLeaf, op_code: &str, value: Option<&RuleValue>) -> Result<(), String> {
+    let number = *leaf == ColumnLeaf::Number;
+    let only_numbers = |name: &str| format!("operator {name} applies to number columns only");
+    match SetOperator::from_wire(op_code) {
+        SetOperator::Equals => match value {
+            None | Some(RuleValue::Number(_)) if value.is_none() || number => Ok(()),
+            Some(v) if value_matches(leaf, v) => Ok(()),
+            _ => Err("the value does not match the column".to_owned()),
+        },
+        SetOperator::AnyOf => {
+            if !number {
+                return Err(only_numbers("ANY_OF"));
+            }
+            match value {
+                None | Some(RuleValue::NumberSelection(_)) => Ok(()),
+                _ => Err("ANY_OF needs a list of numbers".to_owned()),
+            }
+        }
+        op @ (SetOperator::Minimum | SetOperator::Maximum) => {
+            if !number {
+                return Err(only_numbers(op.wire().unwrap_or_default()));
+            }
+            match value {
+                None | Some(RuleValue::Number(_)) => Ok(()),
+                _ => Err("the operator needs a number".to_owned()),
+            }
+        }
+        SetOperator::Range => {
+            if !number {
+                return Err(only_numbers("RANGE"));
+            }
+            match value {
+                None => Ok(()),
+                Some(RuleValue::SetRange(r)) => {
+                    if !(r.has_min() || r.has_max() || r.has_increment()) {
+                        Err("RANGE needs a minimum, a maximum or an increment".to_owned())
+                    } else if r.has_min() && r.has_max() && r.min() > r.max() {
+                        Err("RANGE needs the minimum below the maximum".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                }
+                _ => Err("RANGE needs a range".to_owned()),
+            }
+        }
+        SetOperator::NotEquals => {
+            if matches!(leaf, ColumnLeaf::Number | ColumnLeaf::Text) {
+                return Err("NOT_EQUALS cannot set number or text columns".to_owned());
+            }
+            match value {
+                None => Ok(()),
+                Some(v) if value_matches(leaf, v) => Ok(()),
+                _ => Err("the value does not match the column".to_owned()),
+            }
+        }
+        SetOperator::Unknown => Err(format!("unknown operator {op_code} for set blocks")),
+    }
+}
+
+/// The operator and value check of a get block; `Err` with the reason.
+fn check_get(leaf: &ColumnLeaf, op_code: &str, value: Option<&RuleValue>) -> Result<(), String> {
+    use super::model::GetOperator as G;
+    let number = *leaf == ColumnLeaf::Number;
+    match G::from_wire(op_code) {
+        G::Equals | G::NotEquals => match value {
+            None => Ok(()),
+            Some(RuleValue::Number(_)) if number => Ok(()),
+            Some(v) if value_matches(leaf, v) => Ok(()),
+            _ => Err("the value does not match the column".to_owned()),
+        },
+        G::AnyOf | G::NoneOf => {
+            if !number {
+                return Err("the operator applies to number columns only".to_owned());
+            }
+            match value {
+                None | Some(RuleValue::NumberSelection(_)) => Ok(()),
+                _ => Err("the operator needs a list of numbers".to_owned()),
+            }
+        }
+        G::GreaterThan | G::GreaterThanOrEqual | G::LessThan | G::LessThanOrEqual => {
+            if !number {
+                return Err("the operator applies to number columns only".to_owned());
+            }
+            match value {
+                None | Some(RuleValue::Number(_)) => Ok(()),
+                _ => Err("the operator needs a number".to_owned()),
+            }
+        }
+        G::Range => {
+            if !number {
+                return Err("RANGE applies to number columns only".to_owned());
+            }
+            match value {
+                None => Ok(()),
+                Some(RuleValue::GetRange(r)) => {
+                    if r.has_min()
+                        && r.has_max()
+                        && r.min_expression().is_empty()
+                        && r.max_expression().is_empty()
+                        && r.min() > r.max()
+                    {
+                        Err("RANGE needs the minimum below the maximum".to_owned())
+                    } else if !r.min_expression().is_empty() || !r.max_expression().is_empty() {
+                        Err("the column does not take expressions".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                }
+                _ => Err("RANGE needs a range".to_owned()),
+            }
+        }
+        G::Contains | G::NotContains => {
+            if *leaf != ColumnLeaf::Text {
+                return Err("the operator applies to text columns only".to_owned());
+            }
+            match value {
+                None | Some(RuleValue::String(_)) => Ok(()),
+                _ => Err("the operator needs a text".to_owned()),
+            }
+        }
+        G::Unknown => Err(format!("unknown operator {op_code} for get blocks")),
+    }
+}
+
+/// Validates and filters one column block in place. A block on a column the rules do
+/// not know becomes an empty placeholder (`VALIDATION_FAILED`, or `COLUMN_NOT_SUPPORTED`
+/// for a column of an unsupported kind); option values a dropdown column does not offer
+/// are dropped (`VALUE_DROPPED`, or `VALIDATION_FAILED` and a placeholder when none is
+/// left); an operator or value that does not suit the column empties the block too. A
+/// block without an operator is kept as it is.
 fn validate_column_block(
     b: &mut ColumnBlock,
     set: bool,
@@ -207,41 +382,55 @@ fn validate_column_block(
     columns: &dyn ColumnCatalog,
     issues: &mut Vec<RulesIssue>,
 ) {
-    let role = columns.column_role(&b.column_id);
-    let known_op = if set {
-        b.set_operator() != SetOperator::Unknown
-    } else {
-        b.get_operator() != super::model::GetOperator::Unknown
-    };
-    let mut problem = None;
-    if role.is_none() {
-        problem = Some((
-            "VALIDATION_FAILED",
-            format!("unknown column '{}'", b.column_id),
-        ));
-    } else if set && role == Some(ColumnRole::ReadOnly) {
-        problem = Some((
-            "COLUMN_NOT_SUPPORTED",
-            format!("column '{}' cannot be set by a rule", b.column_id),
-        ));
-    } else if !known_op {
-        problem = Some(("VALIDATION_FAILED", "the operator is not set".to_owned()));
-    } else if b.value.is_none() {
-        problem = Some(("VALIDATION_FAILED", "the value is not set".to_owned()));
-    } else if matches!(&b.value, Some(RuleValue::Expression(e)) if e.trim().is_empty()) {
-        problem = Some(("VALIDATION_FAILED", "the expression is empty".to_owned()));
-    }
-    if let Some((code, message)) = problem {
+    let column = b.column_id.clone();
+    let fail = |b: &mut ColumnBlock, issues: &mut Vec<RulesIssue>, code: &str, message: String| {
         let mut issue = RulesIssue::new(code, path.to_owned(), message);
-        issue.column_id.clone_from(&b.column_id);
+        issue.column_id.clone_from(&column);
         issues.push(issue);
-        // The placeholder keeps the column but drops what made it unusable.
-        if code == "COLUMN_NOT_SUPPORTED" || !known_op {
-            b.op_code.clear();
+        b.column_id.clear();
+        b.op_code.clear();
+        b.value = None;
+    };
+    let Some(leaf) = columns.column_leaf(&b.column_id) else {
+        if columns.has_column(&b.column_id) {
+            fail(b, issues, "COLUMN_NOT_SUPPORTED", format!("column {column} is not supported for rules"));
+        } else {
+            fail(b, issues, "VALIDATION_FAILED", format!("column {column} not found"));
         }
-        if matches!(&b.value, Some(RuleValue::Expression(e)) if e.trim().is_empty()) {
-            b.value = None;
+        return;
+    };
+    if let Some(v) = b.value.take() {
+        let (kept, dropped, emptied) = filter_options(&leaf, v);
+        if emptied {
+            fail(
+                b,
+                issues,
+                "VALIDATION_FAILED",
+                format!("no applicable value remained for column {column} (removed: {})", dropped.join(", ")),
+            );
+            return;
         }
+        for d in dropped {
+            let mut issue = RulesIssue::new(
+                "VALUE_DROPPED",
+                path.to_owned(),
+                format!("value {d} does not apply to column {column} and was removed"),
+            );
+            issue.column_id.clone_from(&column);
+            issues.push(issue);
+        }
+        b.value = kept;
+    }
+    if b.op_code.is_empty() {
+        return;
+    }
+    let checked = if set {
+        check_set(&leaf, &b.op_code, b.value.as_ref())
+    } else {
+        check_get(&leaf, &b.op_code, b.value.as_ref())
+    };
+    if let Err(message) = checked {
+        fail(b, issues, "VALIDATION_FAILED", message);
     }
 }
 
@@ -709,12 +898,11 @@ mod tests {
 
     struct Cols;
     impl ColumnCatalog for Cols {
-        fn column_role(&self, id: &str) -> Option<ColumnRole> {
-            match id {
-                "p" | "q" => Some(ColumnRole::Settable),
-                "prop" => Some(ColumnRole::ReadOnly),
-                _ => None,
-            }
+        fn column_leaf(&self, id: &str) -> Option<ColumnLeaf> {
+            matches!(id, "p" | "q").then_some(ColumnLeaf::Number)
+        }
+        fn has_column(&self, id: &str) -> bool {
+            matches!(id, "p" | "q" | "prop")
         }
     }
 
