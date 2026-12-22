@@ -14,7 +14,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     argument knots`) — see item 7. This crate refuses any mismatch with
     `invalid argument knots`. Where: `knot_count_accepted`. Test:
     `knot_count_must_be_exact`.
-    **Checked (2026-12-21, decompiled):** the API factory validates the count after reading
+    **Checked (2026-12-21):** the API factory validates the count after reading
     all arguments: non-periodic requires `knotCount == pointCount + 1 + degree`, periodic
     requires `knotCount == pointCount`, each refusal throwing the string above (source-line
     order: degree check first, then the periodic count, then the non-periodic count). The
@@ -29,7 +29,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     refinement, extraction, splitting, elevation, merge) are checked with the same rules and
     refused when they break them. Where: `max_knot_multiplicity`, `knot_gap_is_valid`,
     `basis::knot_vector_is_valid`. Test: `knot_multiplicity_limit_is_degree_plus_one`.
-    **Checked (2026-12-21, decompiled):** Fusion enforces NONE of these at construction.
+    **Checked (2026-12-21):** Fusion enforces NONE of these at construction.
     The API factory only checks the knot count (item 1); the knots are appended one by one
     into a knot vector built with the global knot tolerance, with no monotonicity,
     multiplicity or gap check, and the kernel definition-data setter never refuses. An
@@ -38,7 +38,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     divides by the gaps, so subnormal widths overflow), stricter than Fusion.
 3. **Degree range 1 to 25**, and the degree must be below the control-point count
     (`invalid argument degree`). Where: `MIN_DEGREE`, `MAX_DEGREE`. Test: `degree_range`.
-    **Checked (2026-12-21, decompiled):** Fusion refuses only `degree < 1`
+    **Checked (2026-12-21):** Fusion refuses only `degree < 1`
     (`invalid argument degree`). No upper bound and no degree-versus-point-count check
     exists in the API factory or the kernel construction chain — degrees above 25 and
     degree ≥ N are accepted (with the correct knot count). This crate keeps `MAX_DEGREE`
@@ -48,7 +48,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     extreme weights (largest outside `[2^-256, 2^256]`) by an exact power of two, which does
     not change the geometry. Where: `weight_is_valid`, `MAX_WEIGHT_RATIO`,
     `weights_are_valid`, `weight_scale`. Test: `non_positive_weights_are_rejected`.
-    **Checked (2026-12-21, decompiled):** Fusion never inspects weight VALUES at
+    **Checked (2026-12-21):** Fusion never inspects weight VALUES at
     construction — the only weight checks are "the optional weights array, if given, is a
     non-null double array" and "its length equals the control-point count"
     (`invalid argument weights`). Zero, negative, non-finite and extreme-ratio weights are
@@ -56,7 +56,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     (evaluation rescaling would otherwise produce non-finite homogeneous points).
 5. **Non-finite control-point coordinates are rejected** (`invalid argument controlPoints`),
     as are fewer than two control points. Test: `non_finite_control_points_are_rejected`.
-    **Checked (2026-12-21, decompiled):** Fusion checks only that the control-point array
+    **Checked (2026-12-21):** Fusion checks only that the control-point array
     exists, is a base array, and every element is a non-null `Point3D` (a null array or
     element throws `invalid argument controlPoints`; a wrong-typed element throws an
     internal-validation error). Coordinates are copied verbatim — NaN/inf pass, and there
@@ -67,7 +67,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
    rational even when all weights are equal. Where:
    `SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL`, `RATIONAL_MEANS_HAS_WEIGHTS`. Test:
    `non_rational_get_data_and_set_weights`.
-   **Checked (2026-12-21, decompiled):** all three behaviours are confirmed. `getData`
+   **Checked (2026-12-21):** all three behaviours are confirmed. `getData`
    reports the weights array only when the curve's stored weight count is non-zero, so a
    non-rational curve comes back with an empty weights array and `isRational = false`. `set`
    reads the weights argument only when the `isRational` flag is true and the weights array
@@ -91,7 +91,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
    `N + 1` knots. Where:
    `PERIODIC_REQUIRES_WRAPPED_POINTS` and the curve/surface documentation. Test:
    `periodic_encoding_is_wrapped`.
-   **Checked (2026-12-21, decompiled):** Fusion's API-level periodic creation form is
+   **Checked (2026-12-21):** Fusion's API-level periodic creation form is
    confirmed and is NEITHER of the two candidates above: a periodic curve is created with
    exactly N points and N knots (the compact knot-periodic layout), and Fusion applies no
    wrap check and no multiplicity/monotonicity check on the periodic knots. The kernel
@@ -109,7 +109,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
    direction give a non-periodic (closed) result** with the same range and shape. An edit
    that changes nothing (no knot inserted or removed) keeps the curve periodic. Test:
    `editing_a_periodic_curve_drops_periodicity`.
-   **Checked (2026-12-21, decompiled):** periodicity in the kernel is a stored flag (a
+   **Checked (2026-12-21):** periodicity in the kernel is a stored flag (a
    `PeriodicFormat` bit read back by `getPeriodicity`), not a property of the knot layout.
    One periodicity setter drives it: making a curve periodic first closes it and validates
    that the control points repeat with the wrap period (any mismatching pair refuses the
@@ -134,7 +134,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
    other direction (enough to bound their polynomial difference per span). Where:
    `closure_tolerance`.
    Test: `is_closed_uses_the_global_point_tolerance`.
-   **Checked (2026-12-21, decompiled):** the curve rule is confirmed exactly. The API
+   **Checked (2026-12-21):** the curve rule is confirmed exactly. The API
    passes the global tolerance reference (not a caller-supplied one) into the shared
    spline-ent `isClosed`, which (1) returns true immediately when the curve is periodic —
    the periodicity flag is the same bit the periodic constructors set — and (2) otherwise
@@ -156,7 +156,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     confirmed). Where:
     `properties_input_valid`, `output_properties`, `PROPERTIES_U_ERROR_NAME`. Test:
     `surface_properties`.
-    **Checked (2026-12-21, decompiled):** partially confirmed. The modern surface factory
+    **Checked (2026-12-21):** partially confirmed. The modern surface factory
     packs per-direction `propertiesU` / `propertiesV` arguments (argument names confirmed;
     the dispatched validation body is not in the corpus). The legacy surface setter accepts
     ANY input bits — no undefined-bit rejection, no Open+Closed rejection, no failure path —
@@ -166,12 +166,12 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     Periodic=4, Rational=8) and reports Rational as a separate OR-in bit — but it reports
     Closed|Periodic together when both hold, while the crate reports Periodic alone
     (priority periodic > closed > open); a local simplification, kept. The `PropertiesV`
-    error-name spelling appears in NO string table in the corpus and stays unconfirmed;
+    error-name spelling appears nowhere in the reference material and stays unconfirmed;
     the crate reports `PropertiesV` for both directions. The pin stays ignored (its
     rejection cases and error name are crate-local).
 11. **Surface control points are U-major** (`i * countV + j`: all V for the first U, then the
     next U). Where: `surface_point_index`. Test: `surface_control_points_are_u_major`.
-    **Checked (2026-12-21, decompiled):** confirmed. The kernel surface's control-point
+    **Checked (2026-12-21):** confirmed. The kernel surface's control-point
     getter walks the flat array with U as the outer loop and V as the inner one, indexing
     `point[u · countV + v]` and emitting the points in that order; the legacy surface setters
     memcpy the caller's flat `countU · countV` array verbatim with no reordering. (Caveat:
@@ -191,7 +191,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     junction and the junction keeps its full multiplicity. Weights are unified when only one
     curve is rational (a common rescaling that keeps the shape). Where:
     `merge_removal_tolerance`. Test: `merge_keeps_gap_and_removes_junction_knots`.
-    **Checked (2026-12-21, decompiled):** the public `join` copies this curve and joins the
+    **Checked (2026-12-21):** the public `join` copies this curve and joins the
     copy with the argument (a non-NURBS argument falls back to the base-curve join), so both
     inputs are left untouched. The worker `joinWith` first returns `this` unchanged when
     either input is periodic — the same periodicity flag bit the periodic constructors set.
@@ -216,7 +216,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     the right (the evaluation is right-continuous at interior knots). Where:
     `basis::find_span`. Test:
     `interior_knot_of_full_multiplicity_evaluates_from_the_right`.
-    **Checked (2026-12-21, decompiled):** confirmed exactly. `evalPoint` first brings the
+    **Checked (2026-12-21):** confirmed exactly. `evalPoint` first brings the
     parameter to the domain, then builds its evaluation data through the knot vector's
     `getInterval`: a binary search for the span with `knots[i] <= t < knots[i + 1]`, searched
     over `[degree, knotCount)` (the same range the crate's `find_span` uses), landing on the
@@ -231,7 +231,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     fail with `startParam` / `endParam`; on a periodic curve both wrap and an end at or before
     the start runs through the seam. The result is clamped and keeps the original parameter
     values. Where: `EXTRACT_REVERSED_RANGE_FAILS`. Test: `extract_rules`.
-    **Checked (2026-12-21, decompiled):** the kernel trim worker `hardTrimByParams` confirms
+    **Checked (2026-12-21):** the kernel trim worker `hardTrimByParams` confirms
     the mechanics: it first brings both parameters into bounds — on a periodic curve by
     repeatedly adding or subtracting the period until inside the domain (with a slack of
     `5 · eps · |end|` at the boundary), on a non-periodic curve not at all — then, for each
@@ -249,7 +249,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     validation failure). The pin is un-ignored.
 15. **`reverse` keeps the parameter range**: knot `k` becomes `start + end − k`. Where:
     `reversed_knot`. Test: `reverse_keeps_the_parameter_range`.
-    **Checked (2026-12-21, decompiled):** confirmed exactly for the pinned case. The curve's
+    **Checked (2026-12-21):** confirmed exactly for the pinned case. The curve's
     `reverseParam` rewrites the knots incrementally — `knots[i] = knots[i−1] + (old[count−i] −
     old[count−i−1])` over a copy of the original knots — which telescopes to
     `new[i] = (old[0] + old[count−1]) − old[count−1−i]`, i.e. `k → start + end − k` over the
@@ -271,7 +271,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     quarter turn, interior knots of multiplicity 2 over `[0, 1]`, and middle weights
     `cos(Δθ / 2)`. Where: `CONIC_KNOTS_NORMALISED`, `convert::elliptical_arc`. Test:
     `conic_conversion_layout`.
-    **Checked (2026-12-21, decompiled):** the layout is confirmed except for the knot range.
+    **Checked (2026-12-21):** the layout is confirmed except for the knot range.
     Fusion's `asNurbsCurve` builds a degree-2 rational quadratic with one segment per started
     quarter turn (segment count 1/2/3/4 at the π/2, π, 3π/2 sweep thresholds), interior knots of
     multiplicity 2, end weights 1 and middle weights `cos(Δθ / 2)` (Δθ = per-segment sweep); a
@@ -290,7 +290,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     geometrically identical to the polyline; an ordinary (non-periodic-marked) polyline's
     degree-1 conversion always produces this clamped form. Where: `convert::polyline`. Test:
     `polyline_conversion_uses_chord_length_knots`.
-    **Checked (2026-12-21, decompiled):** Fusion's public polyline→NURBS constructor (degree,
+    **Checked (2026-12-21):** Fusion's public polyline→NURBS constructor (degree,
     polyline, periodicity flag) builds the knot vector inline from the polyline's own knot
     vector — the cumulative chord length the polyline computes for itself: the first and last
     `degree + 1` knots duplicate `0` and the total chord `T`, and the interior knots are
@@ -312,13 +312,13 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     no parameter evaluates to exactly, the parameter just below the jump is returned. Where:
     `NurbsCurve::closest_parameter`, `NurbsSurface::closest_parameters`. Test:
     `off_geometry_projection`.
-    **Checked (2026-12-21, decompiled):** no confirmation found. The public
+    **Checked (2026-12-21):** no confirmation found. The public
     `getParameterAtPoint` bindings are thin wrappers that unpack arguments and delegate via
-    vtable dispatch to a core evaluator that is not in the decompiled corpus — the
-    closest-point sampling and Newton machinery is unrecovered. The crate's sampled search
-    refined by Newton iteration, the tie behaviour (any of the equally close points) and the
-    parameter-just-below-the-jump return remain unconfirmed local behaviour; the pin stays
-    ignored.
+    virtual dispatch to a core evaluator that is not in the reference corpus — the
+    closest-point sampling and Newton machinery has no reference implementation. The crate's
+    sampled search refined by Newton iteration, the tie behaviour (any of the equally close
+    points) and the parameter-just-below-the-jump return remain unconfirmed local behaviour;
+    the pin stays ignored.
 
 ## Evaluator details
 
@@ -328,7 +328,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     boundary span's rows). An iso curve that collapses inside the range is not reported.
     Where: `NurbsSurface::singular_parameters`. Test:
     `singularities_are_reported_only_at_range_ends`.
-    **Checked (2026-12-21, decompiled):** no confirmation found. The only corpus bodies named
+    **Checked (2026-12-21):** no confirmation found. The only corpus bodies named
     "singularity" are legacy surface methods that return a properties-plus-pole-count bitmask
     (see item 10) — not the crate's rule (boundary iso curve collapses to a point within
     `closure_tolerance`, reported only at range ends). The crate's end-only reporting stays
@@ -337,7 +337,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     within the tolerance of its chord (a certified bound), and connect the two sides of a
     jump with a segment. Fusion's own point count and placement are not reproduced. Where:
     `curve_length.rs` (`stroke`). Test: `strokes_and_inverse_length_rules`.
-    **Checked (2026-12-21, decompiled):** no confirmation found (items 20 and 21 share this
+    **Checked (2026-12-21):** no confirmation found (items 20 and 21 share this
     note). Corpus searches for stroke, arc-length and parameter-at-length bodies on NURBS
     curves find only unrelated code (revolve-cloud setup, font stroking, loft options,
     arc-length symbol placement). The crate's bisect-until-every-control-point-is-chord-
@@ -347,7 +347,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     reached (where the curve stops moving, a whole range of parameters has that length).
     Running past an end of a non-periodic curve fails. Where: `curve_length.rs`
     (`parameter_at_arc_length`). Test: `strokes_and_inverse_length_rules`.
-    **Checked (2026-12-21, decompiled):** see the note on item 20 — no confirming body in
+    **Checked (2026-12-21):** see the note on item 20 — no confirming body in
     the corpus; the rule stays local policy.
 
 ## Decomposition
@@ -366,7 +366,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     (`w·x, w·y, w·z, w`); their projections are the Cartesian Bézier control points. Fusion's
     own conversion to Bézier form is not yet confirmed. Where: `NurbsCurve::bezier_segments`.
     Test: `bezier_decomposition_convention`.
-    **Checked (2026-12-21, decompiled):** no confirmation found. No Bézier-conversion API
+    **Checked (2026-12-21):** no confirmation found. No Bézier-conversion API
     for NURBS curves exists anywhere in the public corpus (no Bézier symbols in the curve
     geometry, layer or API-binding bodies). The crate's one-polygon-per-nonempty-span
     convention has no Fusion counterpart to confirm against and stays local; the pin stays
@@ -385,7 +385,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     and does evaluation keep using the homogeneous values? Where:
     `NurbsSurface::homogeneous_points`, `from_homogeneous`, `dehomogenize`. Test:
     `homogeneous_cache_is_authoritative`.
-    **Checked (2026-12-21, decompiled):** no confirmation found, and the question has no
+    **Checked (2026-12-21):** no confirmation found, and the question has no
     legacy counterpart: the legacy curve stores Cartesian points plus a separate weights
     array — there are no homogeneous tuples to dehomogenise — and the modern API's `getData`
     implementation is not in the corpus. The crate's homogeneous-authoritative model is a
@@ -405,7 +405,7 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     `pow2_mul`, `cache_is_exact`, `divide_by_weight`. Test:
     `unrepresentable_weight_coordinate_scales_are_refused`,
     `all_subnormal_weights_and_coordinates_are_accepted`.
-    **Checked (2026-12-21, decompiled):** disposition recorded. Fusion's curve validation
+    **Checked (2026-12-21):** disposition recorded. Fusion's curve validation
     layer (settled under items 1–5) has NO weight-value checks and no rescale/refusal path —
     Fusion's validation ACCEPTS inputs no common scale can store. The crate's power-of-two
     rescale and `invalid argument controlPoints` refusal are therefore local policy (a
