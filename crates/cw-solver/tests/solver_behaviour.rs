@@ -114,7 +114,7 @@ fn a_failed_solve_restores_the_poses_and_marks_the_unmet_constraints() {
     let sys = s.system_mut();
     sys.add_body(grounded(0, 0.0, 0.0));
     sys.add_body(grounded(1, 3.0, 4.0));
-    sys.add_body(RigidBody::new(2, 1.0, 1.0, 0.0));
+    sys.add_body(RigidBody::new(2, 2.0, 0.0, 0.0));
     let h = sys.add_constraint(dist(10.0)).unwrap();
     let free = sys.add_constraint(dist_between(0, 2, 2.0)).unwrap();
     let before: Vec<_> = (0..3).map(|i| pose(s.system(), i)).collect();
@@ -131,7 +131,8 @@ fn a_failed_solve_restores_the_poses_and_marks_the_unmet_constraints() {
     assert_eq!(sys.rejected_constraints(), &[h.id]);
     // The status is not reset by a later look at the system.
     assert_eq!(sys.handle(h.id).unwrap().status, ConstraintStatus::Inconsistent);
-    assert_ne!(sys.handle(free.id).unwrap().status, ConstraintStatus::Solved);
+    // A constraint met at the restored pose is not listed.
+    assert_eq!(sys.handle(free.id).unwrap().status, ConstraintStatus::Solved);
 }
 
 #[test]
