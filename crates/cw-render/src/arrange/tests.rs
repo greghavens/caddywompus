@@ -273,7 +273,7 @@ fn add(
 }
 
 fn three_d_input(host: &mut TestHost, parts: &[OccurrencePath]) -> ArrangeFeatureInput {
-    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Box3D);
     for p in parts {
         input.add_component(host, &occ(p)).expect("component");
     }
@@ -285,7 +285,7 @@ fn three_d_input(host: &mut TestHost, parts: &[OccurrencePath]) -> ArrangeFeatur
 
 #[test]
 fn definition_defaults_and_2d_member_rules() {
-    let input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
+    let input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     let d = input.definition();
     assert!(d.is_create_copies());
     assert_eq!(
@@ -297,21 +297,21 @@ fn definition_defaults_and_2d_member_rules() {
     assert!(d.is_part_in_part_allowed().unwrap());
     assert_eq!(d.grain_direction().unwrap(), &real(0.0));
 
-    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
+    // Every member is available: none is withheld behind an entitlement.
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     let d = input.definition_mut();
-    assert_eq!(code(d.set_global_quantity(Some(real(3.0)))), 3);
-    assert_eq!(code(d.set_grain_direction(Some(real(1.0)))), 3);
+    d.set_global_quantity(Some(real(3.0))).unwrap();
+    assert_eq!(d.global_quantity().unwrap(), &real(3.0));
+    d.set_grain_direction(Some(real(1.0))).unwrap();
+    assert_eq!(d.grain_direction().unwrap(), &real(1.0));
     d.set_global_rotation(ArrangeRotationType::NoRotation)
         .unwrap();
-
-    let mut advanced = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
-    let d = advanced.definition_mut();
     assert_eq!(code(d.set_global_quantity(None)), 3);
+    assert_eq!(code(d.set_grain_direction(None)), 3);
     d.set_global_quantity(Some(ValueInput::Expression("4".to_owned())))
         .unwrap();
-    d.set_grain_direction(Some(real(0.5))).unwrap();
 
-    let mut three = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, true);
+    let mut three = ArrangeFeatureInput::new(ArrangeSolverType::Box3D);
     assert_eq!(code(three.definition().global_rotation()), 3);
     assert_eq!(
         code(three.definition_mut().set_is_part_in_part_allowed(false)),
@@ -322,7 +322,7 @@ fn definition_defaults_and_2d_member_rules() {
 #[test]
 fn envelope_setters_fill_their_own_slot_and_every_input_stays_valid() {
     let host = TestHost::new();
-    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, false);
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D);
     // The solver type is not checked: a 2D input accepts a 3D envelope and ignores it.
     let ignored = input
         .set_3d_envelope(&host, &XY, real(1.0), real(1.0), real(1.0))
@@ -357,12 +357,11 @@ fn envelope_setters_fill_their_own_slot_and_every_input_stays_valid() {
         assert_eq!(code(e.profiles_or_faces()), 3);
     }
     assert_eq!(code(input.set_profile_or_face_envelope(&[])), 3);
-    // More than one entry needs the entitlement; the entries themselves are checked by
-    // compute, so a curved face or an edge is accepted here.
-    assert_eq!(
-        code(input.set_profile_or_face_envelope(&[RECT_PROFILE, FLAT_FACE])),
-        3
-    );
+    // Several entries are accepted; the entries themselves are checked by compute, so a
+    // curved face or an edge is accepted here.
+    input
+        .set_profile_or_face_envelope(&[RECT_PROFILE, FLAT_FACE])
+        .unwrap();
     input.set_profile_or_face_envelope(&[ROUND_FACE]).unwrap();
     input.set_profile_or_face_envelope(&[EDGE]).unwrap();
     let second = input.set_profile_or_face_envelope(&[RECT_PROFILE]).unwrap();
@@ -372,20 +371,20 @@ fn envelope_setters_fill_their_own_slot_and_every_input_stays_valid() {
     assert_eq!(input.current_envelope().unwrap().handle(), first);
     input.envelope(first).unwrap();
     // A handle this input never returned (another input has issued more of them).
-    let mut other = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
-    let unknown = (0..6)
+    let mut other = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
+    let unknown = (0..10)
         .map(|_| other.set_profile_or_face_envelope(&[RECT_PROFILE]).unwrap())
         .last()
         .unwrap();
     assert!(!input.is_envelope_valid(unknown));
     assert_eq!(code(input.envelope(unknown)), 3);
-    let mut profile_only = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    let mut profile_only = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     let p = profile_only
         .set_profile_or_face_envelope(&[RECT_PROFILE, FLAT_FACE])
         .unwrap();
     assert_eq!(profile_only.current_envelope().unwrap().handle(), p);
 
-    let mut three = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
+    let mut three = ArrangeFeatureInput::new(ArrangeSolverType::Box3D);
     three
         .set_plane_envelope(&host, &XY, real(1.0), real(1.0))
         .unwrap();
@@ -410,27 +409,22 @@ fn envelope_setters_fill_their_own_slot_and_every_input_stays_valid() {
 }
 
 #[test]
-fn sheet_quantity_and_spacing_need_the_entitlement() {
+fn sheet_quantity_and_spacing_are_always_available() {
     let host = TestHost::new();
-    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     let h = input
         .set_plane_envelope(&host, &XY, real(30.0), real(20.0))
         .unwrap();
     let e = input.envelope_mut(h).unwrap();
-    assert_eq!(code(e.set_quantity(Some(real(2.0)))), 3);
-    e.set_quantity(Some(real(1.0))).unwrap();
+    // Any value is stored; the count is checked by compute.
+    e.set_quantity(Some(real(5.0))).unwrap();
+    assert_eq!(e.quantity().unwrap(), Some(&real(5.0)));
     e.set_quantity(Some(real(0.0))).unwrap();
     e.set_quantity(Some(ValueInput::Expression("3".to_owned())))
         .unwrap();
     assert_eq!(code(e.set_quantity(None)), 3);
-    assert_eq!(code(e.set_envelope_spacing(Some(real(1.0)))), 3);
-    let mut advanced = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
-    let h = advanced
-        .set_plane_envelope(&host, &XY, real(30.0), real(20.0))
-        .unwrap();
-    let e = advanced.envelope_mut(h).unwrap();
-    e.set_quantity(Some(real(5.0))).unwrap();
     e.set_envelope_spacing(Some(real(2.0))).unwrap();
+    assert_eq!(e.envelope_spacing().unwrap(), Some(&real(2.0)));
     assert_eq!(code(e.set_envelope_spacing(None)), 3);
 }
 
@@ -439,7 +433,7 @@ fn components_add_and_setter_rules() {
     let mut host = TestHost::new();
     let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([4.0, 4.0, 2.0]));
     let bare = host.part(2, "Bare", Point3::new(0.0, 0.0, 0.0), None);
-    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     assert_eq!(code(input.add_component(&host, &EDGE)), 3);
     // The input has no feature definition to orient a face with.
     assert_eq!(code(input.add_component(&host, &ROUND_FACE)), 2);
@@ -464,7 +458,9 @@ fn components_add_and_setter_rules() {
     assert_eq!(code(input.arrange_components().item(5)), 3);
 
     let mut c = input.component_mut(i).unwrap();
-    assert_eq!(code(c.set_quantity(3)), 3);
+    c.set_quantity(3).unwrap();
+    assert_eq!(c.get().quantity(), 3);
+    c.set_quantity(-1).unwrap();
     c.set_is_filler(true).unwrap();
     c.set_priority(ArrangePriority::VeryHigh).unwrap();
     c.set_rotation(1.0).unwrap();
@@ -490,20 +486,20 @@ fn components_add_and_setter_rules() {
     let mut c = input.component_mut(j).unwrap();
     assert_eq!(code(c.set_rotation_using_edge(&host, Some(&EDGE))), 3);
 
-    // Move mode refuses a quantity and fillers even with the entitlement.
-    let mut adv = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
-    let i = adv.add_component(&host, &occ(&a)).unwrap().unwrap();
-    let mut c = adv.component_mut(i).unwrap();
+    // Move mode refuses a quantity and fillers.
+    let mut moving = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
+    let i = moving.add_component(&host, &occ(&a)).unwrap().unwrap();
+    let mut c = moving.component_mut(i).unwrap();
     assert_eq!(code(c.set_quantity(-2)), 3);
     c.set_quantity(-1).unwrap();
     c.set_quantity(0).unwrap();
     c.set_quantity(4).unwrap();
-    assert!(!adv.set_is_create_copies(false));
-    let mut c = adv.component_mut(i).unwrap();
+    assert!(!moving.set_is_create_copies(false));
+    let mut c = moving.component_mut(i).unwrap();
     assert_eq!(code(c.set_quantity(2)), 3);
     assert_eq!(code(c.set_is_filler(true)), 3);
 
-    let mut rect = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
+    let mut rect = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D);
     let i = rect.add_component(&host, &occ(&a)).unwrap().unwrap();
     let mut c = rect.component_mut(i).unwrap();
     assert_eq!(code(c.set_rotation(1.0)), 3);
@@ -511,7 +507,7 @@ fn components_add_and_setter_rules() {
     assert_eq!(code(c.set_rotation_using_edge(&host, Some(&EDGE))), 3);
     c.set_priority(ArrangePriority::Low).unwrap();
 
-    let mut three = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, true);
+    let mut three = ArrangeFeatureInput::new(ArrangeSolverType::Box3D);
     let i = three.add_component(&host, &occ(&a)).unwrap().unwrap();
     {
         let c = three.arrange_components().item(i).unwrap();
@@ -569,9 +565,9 @@ fn add_creates_parameters_in_order_and_refuses_bad_inputs() {
     let mut features = ArrangeFeatures::default();
     let mut names = CountingNames::default();
 
-    let empty = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
+    let empty = ArrangeFeatureInput::new(ArrangeSolverType::Box3D);
     assert_eq!(code(add(&mut features, &empty, &mut host, &mut names)), 3);
-    let mut no_parts = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
+    let mut no_parts = ArrangeFeatureInput::new(ArrangeSolverType::Box3D);
     no_parts
         .set_3d_envelope(&host, &XY, real(1.0), real(1.0), real(1.0))
         .unwrap();
@@ -580,7 +576,7 @@ fn add_creates_parameters_in_order_and_refuses_bad_inputs() {
         3
     );
     // A 3D input whose only envelope is a plane envelope has no envelope it uses.
-    let mut plane_only = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
+    let mut plane_only = ArrangeFeatureInput::new(ArrangeSolverType::Box3D);
     plane_only.add_component(&host, &occ(&a)).unwrap();
     plane_only
         .set_plane_envelope(&host, &XY, real(1.0), real(1.0))
@@ -631,7 +627,7 @@ fn add_creates_parameters_in_order_and_refuses_bad_inputs() {
     assert!(features.item_by_name("Arrange9").unwrap().is_none());
     assert!(features.item_by_name("Arrange1").unwrap().is_some());
     // The name counter is shared by every solver type.
-    let mut two = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, false);
+    let mut two = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D);
     two.add_component(&host, &occ(&a)).unwrap();
     two.set_plane_envelope(&host, &XY, real(30.0), real(20.0))
         .unwrap();
@@ -647,7 +643,7 @@ fn two_d_parameters_and_value_domains() {
     let mut features = ArrangeFeatures::default();
     let mut names = CountingNames::default();
 
-    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     input.add_component(&host, &occ(&a)).unwrap();
     let j = input.add_component(&host, &occ(&b)).unwrap().unwrap();
     {
@@ -710,7 +706,7 @@ fn two_d_parameters_and_value_domains() {
     );
 
     // Value domains are compute errors: the feature is added in error and nothing is solved.
-    let mut rect = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
+    let mut rect = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D);
     rect.add_component(&host, &occ(&a)).unwrap();
     rect.set_plane_envelope(&host, &XY, real(30.0), real(20.0))
         .unwrap();
@@ -921,7 +917,7 @@ fn three_d_move_mode_and_envelope_placement() {
     let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([2.0, 2.0, 2.0]));
     let mut features = ArrangeFeatures::default();
     let mut names = CountingNames::default();
-    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Box3D);
     input.add_component(&host, &occ(&a)).unwrap();
     let h = input
         .set_3d_envelope(&host, &RAISED, real(10.0), real(10.0), real(10.0))
@@ -947,7 +943,7 @@ fn rect_input(
     copies: f64,
     sheets: f64,
 ) -> ArrangeFeatureInput {
-    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D);
     input.add_component(host, &occ(part)).unwrap();
     input
         .definition_mut()
@@ -1046,7 +1042,7 @@ fn two_d_flip_and_profile_envelopes() {
     // lifted 1 cm on the other side of the plane.
     assert_eq!(t.translation(), Vector3::new(0.0, 5.0, -1.0));
 
-    let mut profile = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
+    let mut profile = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D);
     profile.add_component(&host, &occ(&a)).unwrap();
     profile
         .set_profile_or_face_envelope(&[TRIANGLE_PROFILE, RECT_PROFILE])
@@ -1062,7 +1058,7 @@ fn two_d_flip_and_profile_envelopes() {
     assert_eq!(f.arrange_statistics(), "");
 
     // The true-shape solver does not require rectangles.
-    let mut shape = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    let mut shape = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     shape.add_component(&host, &occ(&a)).unwrap();
     shape
         .set_profile_or_face_envelope(&[RECT_PROFILE])
@@ -1084,7 +1080,7 @@ fn true_shape_rotation_turns_the_part() {
     let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([4.0, 2.0, 1.0]));
     let mut features = ArrangeFeatures::default();
     let mut names = CountingNames::default();
-    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, false);
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     let c = input.add_component(&host, &occ(&a)).unwrap().unwrap();
     input
         .component_mut(c)
@@ -1185,7 +1181,7 @@ fn rollback_gating_editing_and_recompute() {
 #[test]
 fn arrange_input_defaults() {
     let host = TestHost::new();
-    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     let h = input
         .set_plane_envelope(&host, &XY, real(1.0), real(1.0))
         .unwrap();
@@ -1209,7 +1205,7 @@ fn arrange_input_defaults() {
 fn arrange_setters_accept_what_compute_checks() {
     let mut host = TestHost::new();
     let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([1.0, 1.0, 1.0]));
-    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     input
         .set_3d_envelope(&host, &XY, real(1.0), real(1.0), real(1.0))
         .unwrap();
@@ -1228,7 +1224,7 @@ fn arrange_setters_accept_what_compute_checks() {
     // The only envelope is a 3D one, which a 2D arrangement does not use.
     assert_eq!(code(add(&mut features, &input, &mut host, &mut names)), 3);
     // With every component excluded there is nothing to arrange.
-    let mut none = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
+    let mut none = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D);
     let i = none.add_component(&host, &occ(&a)).unwrap().unwrap();
     none.set_plane_envelope(&host, &XY, real(10.0), real(10.0))
         .unwrap();
@@ -1288,14 +1284,14 @@ fn arrange_statistics_number_writer() {
 fn profile_envelope_entries_are_checked_by_compute() {
     let mut host = TestHost::new();
     let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([1.0, 1.0, 1.0]));
-    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     // A profile whose sketch holds other profiles is accepted by the setter.
     input.set_profile_or_face_envelope(&[SHARED_PROFILE]).unwrap();
     input
         .set_profile_or_face_envelope(&[RECT_PROFILE, FLAT_FACE])
         .unwrap();
     // An edge is accepted by the setter and refused by compute.
-    let mut edge = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
+    let mut edge = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
     edge.add_component(&host, &occ(&a)).unwrap();
     edge.set_profile_or_face_envelope(&[EDGE]).unwrap();
     let mut features = ArrangeFeatures::default();
