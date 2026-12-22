@@ -3986,7 +3986,7 @@ mod tests {
     #[test]
     fn trim_circle_by_a_tangent_is_degenerate() {
         // A tangent line touches the circle once: fewer than two distinct boundaries —
-        // the registered degenerate choice deletes the circle and returns empty.
+        // a single crossing deletes the whole circle and returns empty.
         let mut s = sketch();
         let circle = s
             .add_circle_by_center_radius(Some(raw(0.0, 0.0)), 1.0)
