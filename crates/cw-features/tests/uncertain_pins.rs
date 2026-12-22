@@ -1194,3 +1194,359 @@ fn convert_without_edge_sets_succeeds() {
     // CF-46(c): the old set's parameters are still registered.
     assert_eq!(comp.params().len(), 2);
 }
+
+use cw_features::chamfer::{
+    ChamferCornerTypes, ChamferEdgeSet, ChamferEdgeSets, ChamferFeature, ChamferFeatures,
+    ChamferTypes,
+};
+
+/// CF-47: the compute seam registers the fillet/chamfer gap — neither blend
+/// family computes geometry; the stored state is the settled observable.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn fillet_and_chamfer_have_no_compute() {
+    let mut comp = Component::new();
+    // Chamfer: creation stores the state; no compute result exists.
+    let mut input = ChamferFeatures::create_input2();
+    input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        Vec::new(),
+        ValueInput::Real(1.0),
+        true,
+    );
+    let chamfer_id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    comp.roll_to(chamfer_id).unwrap();
+    assert!(
+        comp.computed(chamfer_id).is_none(),
+        "the compute layer models no chamfer"
+    );
+    // Fillet: the same gap (the fillet lane's state is the settled observable).
+    let mut finput = FilletFeatures::create_input();
+    finput.add_constant_radius_edge_set(Vec::new(), ValueInput::Real(1.0), true);
+    let fillet_id = FilletFeatures::add(&mut comp, &finput).unwrap();
+    assert!(
+        comp.computed(fillet_id).is_none(),
+        "the compute layer models no fillet"
+    );
+}
+
+/// CF-48: the model creates the chamfer even with zero edge sets — §8.1
+/// settles no "no edge sets → code 3" condition for chamfers.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn chamfer_add_without_edge_sets_succeeds() {
+    let mut comp = Component::new();
+    let input = ChamferFeatures::create_input2();
+    let id = ChamferFeatures::add(&mut comp, &input).expect("no settled failure");
+    let state = comp.chamfer_state(id).expect("the state is stored");
+    assert_eq!(state.edge_sets().len(), 0);
+    assert_eq!(comp.params().len(), 0);
+}
+
+/// CF-49: the mixed-set retired-member codes as observed (type getters and
+/// `setEqualDistance`/`edges` setter code 2; the other two setters code 3).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn mixed_set_retired_member_codes() {
+    let mut comp = Component::new();
+    let mut input = ChamferFeatures::create_input2();
+    input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        Vec::new(),
+        ValueInput::Real(1.0),
+        true,
+    );
+    input.chamfer_edge_sets_mut().add_two_distances_edge_set(
+        Vec::new(),
+        ValueInput::Real(0.1),
+        ValueInput::Real(0.3),
+        false,
+        true,
+    );
+    let id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    comp.roll_to(id).unwrap();
+    let feature = ChamferFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(
+        feature.chamfer_type().unwrap_err().code(),
+        FeatureErrorCode::InternalValidationError
+    );
+    assert_eq!(
+        feature.chamfer_type_definition().unwrap_err().code(),
+        FeatureErrorCode::InternalValidationError
+    );
+    assert_eq!(
+        ChamferFeature::set_equal_distance(&mut comp, id, Some(ValueInput::Real(2.0)))
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::InternalValidationError
+    );
+    assert_eq!(
+        ChamferFeature::set_two_distances(
+            &mut comp,
+            id,
+            Some(ValueInput::Real(0.1)),
+            Some(ValueInput::Real(0.3))
+        )
+        .unwrap_err()
+        .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        ChamferFeature::set_distance_and_angle(
+            &mut comp,
+            id,
+            Some(ValueInput::Real(0.2)),
+            Some(ValueInput::Real(0.6))
+        )
+        .unwrap_err()
+        .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        ChamferFeature::set_edges(&mut comp, id, Vec::new())
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::InternalValidationError
+    );
+}
+
+/// CF-50: the legacy `setTo*` setting is stored but ignored at `add` (the edge
+/// sets win), and `setEqualDistance` converts a non-equal-distance chamfer:
+/// one equal-distance set survives with the previous entities, the old
+/// parameters are freed.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn legacy_setting_and_equal_distance_conversion() {
+    let mut comp = Component::new();
+    let mut input = ChamferFeatures::create_input2();
+    input
+        .set_to_two_distances(Some(ValueInput::Real(0.1)), Some(ValueInput::Real(0.3)))
+        .unwrap();
+    input
+        .chamfer_edge_sets_mut()
+        .add_equal_distance_edge_set(vec![], ValueInput::Real(1.0), true);
+    let id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    // The legacy setting left no trace; the edge set alone is stored.
+    assert_eq!(comp.chamfer_state(id).unwrap().edge_sets().len(), 1);
+    assert_eq!(comp.params().len(), 1);
+
+    // The conversion: a two-distances chamfer converts to one equal-distance set.
+    let mut comp2 = Component::new();
+    let mut input2 = ChamferFeatures::create_input2();
+    input2.chamfer_edge_sets_mut().add_two_distances_edge_set(
+        Vec::new(),
+        ValueInput::Real(0.1),
+        ValueInput::Real(0.3),
+        false,
+        true,
+    );
+    let id2 = ChamferFeatures::add(&mut comp2, &input2).unwrap();
+    comp2.roll_to(id2).unwrap();
+    assert!(
+        ChamferFeature::set_equal_distance(&mut comp2, id2, Some(ValueInput::Real(1.5))).unwrap()
+    );
+    let state = comp2.chamfer_state(id2).unwrap();
+    assert_eq!(state.edge_sets().len(), 1);
+    assert_eq!(
+        state.edge_sets()[0].entities().len(),
+        0,
+        "the surviving entities are the previous single set's"
+    );
+    assert_eq!(comp2.params().len(), 1, "the old parameters are freed");
+    let pid = state.edge_sets()[0].distance_param().unwrap();
+    assert_eq!(comp2.param(pid).unwrap().role(), "Distance");
+    assert_eq!(comp2.param(pid).unwrap().expression(), "1.5");
+}
+
+/// CF-51: the per-kind §24.6 role lists as modelled (the inference the RE
+/// capture of the data-layer make function supports).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn edge_set_role_lists_per_kind() {
+    let mut comp = Component::new();
+    let mut input = ChamferFeatures::create_input2();
+    input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        Vec::new(),
+        ValueInput::Real(1.0),
+        true,
+    );
+    input.chamfer_edge_sets_mut().add_two_distances_edge_set(
+        Vec::new(),
+        ValueInput::Real(0.1),
+        ValueInput::Real(0.3),
+        false,
+        true,
+    );
+    input
+        .chamfer_edge_sets_mut()
+        .add_distance_and_angle_edge_set(
+            Vec::new(),
+            ValueInput::Real(0.2),
+            ValueInput::Real(0.6),
+            false,
+            true,
+        );
+    let id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    let state = comp.chamfer_state(id).unwrap();
+    assert_eq!(comp.params().len(), 5, "1 + 2 + 2 parameters");
+
+    let equal = &state.edge_sets()[0];
+    assert_eq!(
+        comp.param(equal.distance_param().unwrap()).unwrap().role(),
+        "Distance"
+    );
+
+    let two = &state.edge_sets()[1];
+    assert_eq!(
+        comp.param(two.distance_one_param().unwrap())
+            .unwrap()
+            .role(),
+        "Distance 1"
+    );
+    assert_eq!(
+        comp.param(two.distance_two_param().unwrap())
+            .unwrap()
+            .role(),
+        "Distance 2"
+    );
+
+    let angle = &state.edge_sets()[2];
+    assert_eq!(
+        comp.param(angle.distance_param().unwrap()).unwrap().role(),
+        "Distance"
+    );
+    assert_eq!(
+        comp.param(angle.angle_param().unwrap()).unwrap().role(),
+        "Rotate Angle"
+    );
+}
+
+/// CF-52: the model removes the last chamfer edge set (the fillet
+/// keep-at-least-one-set guard is a fillet fixture); the set's parameters are
+/// freed with it.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn last_chamfer_set_delete_me() {
+    let mut comp = Component::new();
+    let mut input = ChamferFeatures::create_input2();
+    input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        Vec::new(),
+        ValueInput::Real(1.0),
+        true,
+    );
+    let id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    comp.roll_to(id).unwrap();
+    assert!(ChamferEdgeSet::delete_me(&mut comp, id, 0).unwrap());
+    assert_eq!(comp.chamfer_state(id).unwrap().edge_sets().len(), 0);
+    assert_eq!(
+        comp.params().len(),
+        0,
+        "the parameter is freed with the set"
+    );
+}
+
+/// CF-53: the typed setter round-trips the three settled corner values; the
+/// raw-value range path is not modelled (cornerType is not among §24.7's
+/// range-checked enums).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn corner_type_raw_value_range() {
+    let mut comp = Component::new();
+    let mut input = ChamferFeatures::create_input2();
+    input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        Vec::new(),
+        ValueInput::Real(1.0),
+        true,
+    );
+    let id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    comp.roll_to(id).unwrap();
+    for value in [
+        ChamferCornerTypes::ChamferCornerType,
+        ChamferCornerTypes::MiterCornerType,
+        ChamferCornerTypes::BlendCornertype,
+    ] {
+        ChamferFeature::set_corner_type(&mut comp, id, value).unwrap();
+        assert_eq!(
+            ChamferFeatures::new(&comp).item(0).unwrap().corner_type(),
+            Some(value)
+        );
+    }
+    // The raw-value path (an out-of-range integer) is unrepresentable here;
+    // the oracle decides whether it fails code 3.
+    assert_eq!(ChamferCornerTypes::from_api_value(3), None);
+}
+
+/// CF-54: the model stores no state for a chamfer on a direct component:
+/// `edges` and the type definition report null; `chamfer_type()` and
+/// `is_tangent_chain()` fail code 2 (U-CH4 observed 1 and false).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn non_parametric_chamfer_readbacks() {
+    let mut comp = Component::new_direct();
+    let mut input = ChamferFeatures::create_input2();
+    input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        Vec::new(),
+        ValueInput::Real(1.0),
+        true,
+    );
+    let _id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    let feature = ChamferFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.edges().unwrap(), None);
+    assert!(feature.chamfer_type_definition().unwrap().is_none());
+    assert_eq!(
+        feature.chamfer_type().unwrap_err().code(),
+        FeatureErrorCode::InternalValidationError
+    );
+    assert_eq!(
+        feature.is_tangent_chain().unwrap_err().code(),
+        FeatureErrorCode::InternalValidationError
+    );
+}
+
+/// CF-55: the single-set retired reads as modelled (the `edges` getter reports
+/// the set's entities, `chamfer_type()` the kind's discriminant) and the
+/// getters are ungated (the legacy chain flag reads the stored input flag).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn retired_single_set_reads() {
+    let mut comp = Component::new();
+    let mut input = ChamferFeatures::create_input2();
+    input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        Vec::new(),
+        ValueInput::Real(1.0),
+        true,
+    );
+    let id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    // The getters are ungated: the reads succeed before the roll-back.
+    let feature = ChamferFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.edges().unwrap(), Some(&[][..]));
+    assert_eq!(
+        feature.chamfer_type().unwrap(),
+        ChamferTypes::EqualDistanceChamferType
+    );
+    // The legacy chain flag reads the stored input flag (U-CH2: true).
+    assert!(feature.is_tangent_chain().unwrap());
+    // The feature-side edge-set adders are gated (§8.3 **[RB]**): code 3
+    // before the roll-back, true after.
+    assert_eq!(
+        ChamferEdgeSets::add_equal_distance_edge_set(
+            &mut comp,
+            id,
+            Vec::new(),
+            &ValueInput::Real(2.0),
+            true
+        )
+        .unwrap_err()
+        .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    comp.roll_to(id).unwrap();
+    assert!(
+        ChamferEdgeSets::add_equal_distance_edge_set(
+            &mut comp,
+            id,
+            Vec::new(),
+            &ValueInput::Real(2.0),
+            true
+        )
+        .unwrap()
+    );
+}

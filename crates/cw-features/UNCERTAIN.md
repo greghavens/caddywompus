@@ -461,3 +461,114 @@ input, of the `isRollingBallCorner` readback after a full-round convert, and
 of the `modelParameters` list after a conversion that changes the edge sets.
 **Pin:** `convert_full_round_keeps_default_flag`,
 `convert_without_edge_sets_succeeds`.
+
+### CF-47 — the fillet/chamfer compute gap
+Neither blend family has a compute seam: fillet and chamfer creation records
+the stored state (edge sets, parameters, flags) but no geometry is computed
+for either family — the compute layer models no blends. The fillet.rs
+module comment claimed the compute seam registers this gap in `UNCERTAIN.md`,
+but no such entry existed; this entry is that registration (the dispatch
+permits registering the compute gap). The stored state is the settled API
+observable; what the kernel produces — the blend geometry and the recompute
+health keys (§24.5: the branching-chain, generic-failure, invalid-distance and
+no-edge-found identifiers) — is the open part.
+**Needs:** oracle volume reads for a fillet and a chamfer recompute.
+**Pin:** `fillet_and_chamfer_have_no_compute`.
+
+### CF-48 — chamfer `add` failure paths
+§8.1 settles only "Null on failure" for `ChamferFeatures.add`; unlike the
+fillet §7.1 rule there is no settled "zero edge sets → code 3" condition for
+chamfers. The model creates the feature even with zero edge sets (no
+parameters, empty stored state). Whether the real API rejects an empty input,
+and what other failure paths exist (e.g. a legacy single-type setting without
+edge sets), is unsettled.
+**Needs:** differential confirmation of `add` with an empty input.
+**Pin:** `chamfer_add_without_edge_sets_succeeds`.
+
+### CF-49 — retired members on mixed sets
+The two U-CH1 fixture runs observe different codes per operation: the type
+getters fail code 2; `setEqualDistance` fails code 2; `setTwoDistances` and
+`setDistanceAndAngle` fail code 3; the `edges` setter fails code 2 in one run
+while the `edges` getter failed code 3 without a roll-back. The model takes
+the observed code per operation (mixed reads of the type members fail code 2;
+`setEqualDistance` and the `edges` setter fail code 2; the other two retired
+setters fail code 3; the `edges` getter fails code 3), but one general rule
+across the operations is unsettled — the codes are not consistent between the
+two runs.
+**Needs:** differential confirmation of every retired member on a mixed-set
+chamfer.
+**Pin:** `mixed_set_retired_member_codes`.
+
+### CF-50 — the legacy single-type setting and the equal-distance conversion
+(a) The input's retired `setTo*` methods store a single-type setting; how it
+interacts with `chamferEdgeSets` at `add` is unsettled — the model's creation
+path ignores the stored setting (the edge sets win). (b) `setEqualDistance`
+on an existing feature: §24.7 does not list it as failing on a chamfer of
+another type (unlike the other two retired setters), so the model converts:
+it frees the previous single set's parameters and builds one equal-distance
+set from the surviving entities. The conversion semantics — which entities
+survive, what happens to the old parameters, the readback after the
+conversion — are registered, not settled.
+**Needs:** differential confirmation of `add` with both a legacy setting and
+edge sets, and of the readback after `setEqualDistance` on a non-equal-distance
+chamfer.
+**Pin:** `legacy_setting_and_equal_distance_conversion`.
+
+### CF-51 — the per-kind §24.6 role lists
+§24.6 settles the chamfer role strings (`Distance`, `Distance 1`,
+`Distance 2`, `Rotate Angle` — the last three contain a space exactly as
+shown) but not which set kind uses which. The model's mapping (equal distance
+→ `Distance`; two distances → `Distance 1` then `Distance 2`; distance and
+angle → `Distance` then `Rotate Angle`) is an inference; the reverse-engineered
+capture of the data-layer make function branches on the internal type and
+builds exactly these role lists per type (registry addendum), which supports
+the mapping but is not a committed observation. The parameter order within
+each list follows the §24.6 creation-order convention.
+**Needs:** oracle parameter lists (roles and order) for each of the three
+`add*ChamferEdgeSet` methods.
+**Pin:** `edge_set_role_lists_per_kind`.
+
+### CF-52 — deleting the last chamfer edge set
+The fillet lane's keep-at-least-one-set guard is a fillet fixture (§7.7);
+nothing is settled for chamfers. The model removes any set, including the last
+(one frees its parameters with it, U-GEN4). Whether the real API rejects
+deleting the last set of a chamfer is unsettled.
+**Needs:** differential confirmation of `deleteMe` on the last edge set of a
+chamfer.
+**Pin:** `last_chamfer_set_delete_me`.
+
+### CF-53 — the `cornerType` raw-value path
+`ChamferFeature.cornerType` takes the settled enum (0/1/2), so no range
+failure is representable in the model's typed setter. Whether the raw-value
+path range-checks (an out-of-range value failing code 3) is unsettled —
+`cornerType` is not among the range-checked enums §24.7 enumerates. The model
+validates the typed enum only.
+**Needs:** differential confirmation of a raw-value set with an out-of-range
+corner type.
+**Pin:** `corner_type_raw_value_range`.
+
+### CF-54 — non-parametric chamfer readbacks
+U-CH4 observes a non-parametric two-distance chamfer: the retired
+`chamferType` returned 1, the chain flag read false, and `edges` and the type
+definition read null. The model stores no state for a chamfer on a direct
+component (the §6.3 state pattern): `chamfer_type()` and `is_tangent_chain()`
+fail code 2 there, while `edges()` and `chamfer_type_definition()` report
+null. The null members match the observation; the type getter's value (1 vs
+code 2) and the chain flag (false vs code 2) are registered divergences.
+**Needs:** differential confirmation of the retired members on a
+non-parametric chamfer.
+**Pin:** `non_parametric_chamfer_readbacks`.
+
+### CF-55 — retired single-set reads and the gated getters
+The model's reads on a single-set chamfer — the `edges` getter reports the
+set's entities, `chamfer_type()` reports the kind's discriminant — are
+inferences: U-CH1 observes only mixed sets. The gated-getter behaviour is
+unsettled too (§1.6 notes the crate models gates on setters only): whether
+the `edges`, edge-set `edges` and `isFlipped` getters run the **[RB]** gate is
+open, and the model leaves the getters ungated. The legacy `isTangentChain`
+readback after `add` is likewise unsettled (U-CH1 reads chain true on a
+mixed-set parametric chamfer; U-CH4 reads false on a non-parametric one — the
+model stores the input flag).
+**Needs:** differential confirmation of the single-set retired reads, of the
+gated-getter behaviour, and of the legacy chain-flag readback after `add`.
+**Pin:** `retired_single_set_reads`.
