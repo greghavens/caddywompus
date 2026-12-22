@@ -222,11 +222,21 @@ fn arc_end_off_circle_projection() {
     }
 }
 
-/// Compare: the order of the auxiliary SketchPoints Fusion's `Sketch::mirror` returns after
-/// the direct mirrors (U-88). The crate groups them per source entity, in input order: the
-/// mirror line's endpoints, then the mirror arc's centre.
+fn point_at(s: &Sketch, id: cw_sketch::EntityId) -> Point3 {
+    match s.entity_by_id(id).expect("entity") {
+        SketchEntity::Point(p) => p.geometry(),
+        _ => panic!("not a point"),
+    }
+}
+
+fn close(a: Point3, b: Point3) -> bool {
+    a.distance_to(b) < 1e-9
+}
+
+/// Mirror returns the direct mirrors in input order, then the points it created in creation
+/// order: a line's start and end, an arc's centre, start and end. The mirrored arc runs
+/// counter-clockwise from the mirror of the source's end to the mirror of its start.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn mirror_auxiliary_order() {
     let mut s = sketch();
     let line = s
@@ -248,25 +258,85 @@ fn mirror_auxiliary_order() {
             Some(MirrorLineArg::Line(axis)),
         )
         .unwrap();
-    // Two direct mirrors (input order), then the auxiliary points grouped per source.
-    assert_eq!(out.len(), 5);
-    assert!(matches!(
-        s.entity_by_id(out[0]).unwrap(),
-        SketchEntity::Curve(_)
-    ));
-    assert!(matches!(
-        s.entity_by_id(out[1]).unwrap(),
-        SketchEntity::Curve(_)
-    ));
-    for id in &out[2..] {
-        assert!(matches!(
-            s.entity_by_id(*id).unwrap(),
-            SketchEntity::Point(_)
-        ));
+    assert_eq!(out.len(), 7);
+    let expected = [
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(1.0, 1.0, 0.0),
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(-2.0, 0.0, 0.0),
+        Point3::new(0.0, 2.0, 0.0),
+    ];
+    for (id, p) in out[2..].iter().zip(expected) {
+        assert!(close(point_at(&s, *id), p));
     }
-    // The first mirror's auxiliary points are its point references, in reference order.
     assert_eq!(curve_of(&s, out[0]).point_refs(), &out[2..4]);
-    assert_eq!(curve_of(&s, out[1]).point_refs(), &out[4..5]);
+    // The mirrored arc references its centre, its start (the mirror of the source end) and
+    // its end (the mirror of the source start).
+    assert_eq!(curve_of(&s, out[1]).point_refs(), &[out[4], out[6], out[5]]);
+    match curve_of(&s, out[1]).geometry() {
+        CurveGeometry::Arc(a) => {
+            assert!(close(a.start_point(), Point3::new(0.0, 2.0, 0.0)));
+            assert!(close(a.end_point(), Point3::new(-2.0, 0.0, 0.0)));
+            assert!((a.normal() - Vector3::Z).length() < 1e-12);
+        }
+        _ => panic!("not an arc"),
+    }
+}
+
+/// A source point is mirrored once per call: two lines sharing an end point share its
+/// mirror, and a point input that is also a line end is a direct mirror the line reuses.
+#[test]
+fn mirror_shares_mirrored_points() {
+    let mut s = sketch();
+    let first = s
+        .add_line_by_two_points(Some(raw(-1.0, 0.0)), Some(raw(-2.0, 0.0)))
+        .unwrap();
+    let q = curve_of(&s, first).point_refs()[1];
+    let q_handle = SketchPointHandle::new(s.id(), q, Point3::new(-2.0, 0.0, 0.0));
+    let second = s
+        .add_line_by_two_points(Some(PointArg::Handle(q_handle)), Some(raw(-2.0, 1.0)))
+        .unwrap();
+    let axis = s
+        .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+        .unwrap();
+    let out = s
+        .mirror(
+            &[MirrorInput::Entity(first), MirrorInput::Entity(second)],
+            Some(MirrorLineArg::Line(axis)),
+        )
+        .unwrap();
+    // [L1', L2', P', Q', R'] — Q' once.
+    assert_eq!(out.len(), 5);
+    let expected = [
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(2.0, 0.0, 0.0),
+        Point3::new(2.0, 1.0, 0.0),
+    ];
+    for (id, p) in out[2..].iter().zip(expected) {
+        assert!(close(point_at(&s, *id), p));
+    }
+    assert_eq!(curve_of(&s, out[1]).point_refs()[0], out[3]);
+
+    // A point input is mirrored before the curves: it fills its own slot and the line
+    // reuses it, so the line's other end is the only extra point.
+    let mut s = sketch();
+    let line = s
+        .add_line_by_two_points(Some(raw(-1.0, 0.0)), Some(raw(-2.0, 0.0)))
+        .unwrap();
+    let q = curve_of(&s, line).point_refs()[1];
+    let axis = s
+        .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+        .unwrap();
+    let out = s
+        .mirror(
+            &[MirrorInput::Entity(line), MirrorInput::Entity(q)],
+            Some(MirrorLineArg::Line(axis)),
+        )
+        .unwrap();
+    assert_eq!(out.len(), 3);
+    assert!(close(point_at(&s, out[1]), Point3::new(2.0, 0.0, 0.0)));
+    assert!(close(point_at(&s, out[2]), Point3::new(1.0, 0.0, 0.0)));
+    assert_eq!(curve_of(&s, out[0]).point_refs(), &[out[2], out[1]]);
 }
 
 /// Compare: the order of the collection `SketchCurve::split` returns (U-32). The crate returns
@@ -380,11 +450,10 @@ fn arc_trim_keeps_the_unpicked_quarter() {
     }
 }
 
-/// Compare: the flag values a mirror copy carries (DT). The crate gives copies the
-/// fresh-geometry defaults rather than the source's flags — pinned here on the projected
-/// origin, which the crate creates as invisible, fixed reference geometry.
+/// Mirrored points are always fresh points (mirroring the invisible projected origin gives an
+/// ordinary visible point); mirrored curves copy the source's construction and centerline
+/// flags and are otherwise fresh.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn mirror_copies_get_fresh_flags() {
     let mut s = sketch();
     let origin = s
@@ -412,19 +481,52 @@ fn mirror_copies_get_fresh_flags() {
     assert!(!copy.is_fixed());
     assert!(!copy.is_reference());
     assert!(!copy.is_projected());
-    // The source keeps its own flags.
     let source = match s.entity_by_id(origin).unwrap() {
         SketchEntity::Point(p) => p,
         _ => panic!("not a point"),
     };
     assert!(source.is_projected() && !source.is_visible());
+
+    // Curves: construction and centerline are copied.
+    let mut s = sketch();
+    let construction = s
+        .add_line_by_two_points(Some(raw(1.0, 1.0)), Some(raw(2.0, 1.0)))
+        .unwrap();
+    let centerline = s
+        .add_line_by_two_points(Some(raw(1.0, 2.0)), Some(raw(2.0, 2.0)))
+        .unwrap();
+    s.set_construction_state(
+        &[construction],
+        cw_sketch::sketch::SketchCurveConstructionState::Construction,
+    )
+    .unwrap();
+    s.set_centerline_state(&[centerline], cw_sketch::sketch::SketchLineCenterlineState::Centerline)
+        .unwrap();
+    let out = s
+        .mirror(
+            &[
+                MirrorInput::Entity(construction),
+                MirrorInput::Entity(centerline),
+            ],
+            Some(MirrorLineArg::Projected {
+                point: Point3::ORIGIN,
+                direction: Vector3::Y,
+            }),
+        )
+        .unwrap();
+    assert!(curve_of(&s, out[0]).is_construction());
+    assert!(!curve_of(&s, out[0]).is_centerline());
+    assert!(curve_of(&s, out[1]).is_centerline());
+    assert!(!curve_of(&s, out[1]).is_construction());
+    assert!(!curve_of(&s, out[1]).is_fixed());
+    assert!(curve_of(&s, out[1]).is_visible());
+    assert!(!curve_of(&s, out[1]).is_reference());
 }
 
-/// Compare: where Fusion's mirror symmetry constraints attach for a SketchLine source (the
-/// endpoint SketchPoints). The crate models the pair at entity level — the constraint
-/// references the original curve and its mirror.
+/// Mirror holds a line symmetric through its two end points (one symmetry constraint per
+/// end point pair, none on the curves) and a circle through one curve-level constraint;
+/// each references the mirror line.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn mirror_symmetry_attaches_to_curves() {
     let mut s = sketch();
     let line = s
@@ -439,25 +541,46 @@ fn mirror_symmetry_attaches_to_curves() {
             Some(MirrorLineArg::Line(axis)),
         )
         .unwrap();
-    let symmetry = s
-        .constraints()
-        .iter()
-        .find_map(|c| match c {
-            GeometricConstraint::Symmetry { first, second, .. } => Some((*first, *second)),
-            _ => None,
-        })
-        .expect("symmetry constraint");
-    assert_eq!(symmetry.0, line);
-    assert_eq!(symmetry.1, out[0]);
-    // Entity level, not endpoint-point level: the referenced entities are curves.
-    assert!(matches!(
-        s.entity_by_id(symmetry.0).unwrap(),
-        SketchEntity::Curve(_)
-    ));
-    assert!(matches!(
-        s.entity_by_id(symmetry.1).unwrap(),
-        SketchEntity::Curve(_)
-    ));
+    let ends = curve_of(&s, line).point_refs().to_vec();
+    assert_eq!(
+        s.constraints(),
+        &[
+            GeometricConstraint::Symmetry {
+                first: ends[0],
+                second: out[1],
+                line: axis
+            },
+            GeometricConstraint::Symmetry {
+                first: ends[1],
+                second: out[2],
+                line: axis
+            },
+        ]
+    );
+    assert!(close(point_at(&s, out[1]), Point3::new(1.0, 0.0, 0.0)));
+    assert!(close(point_at(&s, out[2]), Point3::new(1.0, 1.0, 0.0)));
+
+    let mut s = sketch();
+    let circle = s
+        .add_circle_by_center_radius(Some(raw(-3.0, 0.0)), 1.0)
+        .unwrap();
+    let axis = s
+        .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+        .unwrap();
+    let out = s
+        .mirror(
+            &[MirrorInput::Entity(circle)],
+            Some(MirrorLineArg::Line(axis)),
+        )
+        .unwrap();
+    assert_eq!(
+        s.constraints(),
+        &[GeometricConstraint::Symmetry {
+            first: circle,
+            second: out[0],
+            line: axis
+        }]
+    );
 }
 
 /// Fusion's per-check mirror failures (§6.6). Every check fails with code 3 and an empty
