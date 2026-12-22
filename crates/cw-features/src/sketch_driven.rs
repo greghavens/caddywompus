@@ -1,0 +1,15 @@
+//! `sketch_driven.rs`: the shared state table of the sketch-driven families
+//! (M-Z §9.1 Revolve, §9.2 Rib, §9.3 Scale, §9.4 Shell, §9.5 Ruled surface).
+//!
+//! The component keeps one per-feature table for the five families (the
+//! §6.3 state pattern: parametric features only, cleared on delete); each
+//! family module reads its own variant through typed accessors.
+
+use crate::ruled_surface::RuledSurfaceState;
+
+/// The stored state of one sketch-driven feature.
+#[derive(Clone, Debug)]
+pub enum SketchDrivenState {
+    /// A ruled-surface feature (M-Z §9.5).
+    RuledSurface(RuledSurfaceState),
+}
