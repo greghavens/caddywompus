@@ -57,6 +57,10 @@ fn union(rects: &[Rect]) -> Option<Rect> {
 /// Cells along the longer side of a sheet's printable area in the nesting grid.
 pub const NEST_CELLS: f64 = 512.0;
 
+/// Share of the rows (columns) by which a group nested toward a corner may reach past the
+/// middle of the sheet.
+const CORNER_SLACK: f64 = 0.025;
+
 /// The occupied cells of a sheet's printable area, for nesting.
 #[derive(Clone, Debug)]
 struct NestGrid {
@@ -98,6 +102,7 @@ impl NestGrid {
         (i < self.nx && j < self.ny).then_some((i, j))
     }
 
+    #[cfg(test)]
     fn is_used(&self, i: usize, j: usize) -> bool {
         self.used[j * self.nx + i]
     }
@@ -206,49 +211,193 @@ impl NestGrid {
         self.lo + Vector2::new(i as f64 * self.cell, j as f64 * self.cell)
     }
 
-    /// For every cell, the last cell of the run of free cells it lies in and the run's
-    /// length, along rows (`horizontal`) or columns.
-    fn runs(&self, horizontal: bool) -> Vec<(usize, usize)> {
-        let (outer, inner) = if horizontal {
-            (self.ny, self.nx)
-        } else {
-            (self.nx, self.ny)
-        };
-        let at = |o: usize, k: usize| if horizontal { (k, o) } else { (o, k) };
-        let mut out = vec![(0, 0); self.nx * self.ny];
-        for o in 0..outer {
-            let mut k = 0;
-            while k < inner {
-                let (i, j) = at(o, k);
-                if self.is_used(i, j) {
-                    k += 1;
+    /// The grid's free space after dropping every run of free cells too short for a group
+    /// of `rows` x `cols` cells: along each row, a run of free cells (the last column counts
+    /// when free) stays free only when it is longer than `cols + 1`; then, on what is left,
+    /// along each column a run stays free only when it is longer than `rows + 1`. `None`
+    /// when no column run of at least `rows + 1` cells is left.
+    fn empty_spaces(&self, rows: usize, cols: usize) -> Option<Vec<bool>> {
+        let (nx, ny) = (self.nx, self.ny);
+        let mut used = self.used.clone();
+        let mut run: Vec<usize> = Vec::new();
+        for j in 0..ny {
+            run.clear();
+            for i in 0..nx {
+                let free = !used[j * nx + i];
+                if free && i != nx - 1 {
+                    run.push(i);
                     continue;
                 }
-                let start = k;
-                while k < inner && {
-                    let (i, j) = at(o, k);
-                    !self.is_used(i, j)
-                } {
-                    k += 1;
+                if free {
+                    run.push(i);
                 }
-                for m in start..k {
-                    let (i, j) = at(o, m);
-                    out[j * self.nx + i] = (k - 1, k - start);
+                let short = run.len() <= cols + 1;
+                for &k in &run {
+                    used[j * nx + k] = short;
+                }
+                run.clear();
+            }
+        }
+        let mut any = false;
+        for i in 0..nx {
+            run.clear();
+            for j in 0..ny {
+                let free = !used[j * nx + i];
+                if free && j != ny - 1 {
+                    run.push(j);
+                    continue;
+                }
+                if free {
+                    run.push(j);
+                }
+                if run.len() >= rows + 1 {
+                    any = true;
+                }
+                let short = run.len() <= rows + 1;
+                for &k in &run {
+                    used[k * nx + i] = short;
+                }
+                run.clear();
+            }
+        }
+        any.then_some(used)
+    }
+
+    /// The cells where a group of `rows` x `cols` cells can take its lower-left corner on a
+    /// map of free cells: a free cell, not in the last column or row, followed by at least
+    /// `cols` free cells along its row and `rows` free cells up its column (neither run
+    /// reaching the last column or row), whose diagonal cell `rows` up and `cols` across is
+    /// free.
+    fn fit_cells(&self, used: &[bool], rows: usize, cols: usize) -> Vec<bool> {
+        let (nx, ny) = (self.nx, self.ny);
+        let mut across = vec![false; nx * ny];
+        let mut up = vec![false; nx * ny];
+        let mut run: Vec<usize> = Vec::new();
+        for j in 0..ny {
+            run.clear();
+            for i in 0..nx {
+                if !used[j * nx + i] && i != nx - 1 {
+                    if run.len() >= cols {
+                        across[j * nx + run[run.len() - cols]] = true;
+                    }
+                    run.push(i);
+                } else {
+                    run.clear();
                 }
             }
         }
-        out
+        for i in 0..nx {
+            run.clear();
+            for j in 0..ny {
+                if !used[j * nx + i] && j != ny - 1 {
+                    if run.len() >= rows {
+                        up[run[run.len() - rows] * nx + i] = true;
+                    }
+                    run.push(j);
+                } else {
+                    run.clear();
+                }
+            }
+        }
+        let mut fit = vec![false; nx * ny];
+        for j in 0..ny {
+            for i in 0..nx {
+                let k = j * nx + i;
+                let corner_free = j + rows < ny && i + cols < nx && !used[(j + rows) * nx + i + cols];
+                fit[k] = across[k] && up[k] && corner_free;
+            }
+        }
+        fit
     }
 
-    /// The anchor cell of a group `rows` x `cols` cells at a target: an anchor is a free cell,
-    /// not in the last column or row, whose row run of free cells is longer than `cols + 1`
-    /// and reaches `cols` cells to its right, and whose column run is longer than `rows + 1`
-    /// and reaches `rows` cells above it. Corner targets take the first anchor of their scan
-    /// (rows from the target's side, columns from the target's side; rows outer when the
-    /// direction is horizontal, columns outer when vertical). Centred targets scan rows from
-    /// the bottom, columns from the left, and take the anchor whose group centre (anchor plus
-    /// half the rows and columns) is strictly nearest to the centre column at the top row,
-    /// the bottom row or the middle row.
+    /// The first fitting cell in the scan of a corner: rows from the top for the upper
+    /// corners and from the bottom for the lower ones, columns from the left for the left
+    /// corners and from the right for the right ones; rows outer when the direction is
+    /// horizontal, columns outer when vertical.
+    fn first_fit(
+        &self,
+        fit: &[bool],
+        corner: NestTargetTypes,
+        direction: NestDirectionTypes,
+    ) -> Option<(usize, usize)> {
+        use NestTargetTypes as T;
+        let (from_top, from_left) = match corner {
+            T::UpperLeft => (true, true),
+            T::UpperRight => (true, false),
+            T::LowerLeft => (false, true),
+            T::LowerRight => (false, false),
+            T::UpperCenter | T::LowerCenter | T::MiddleCenter => return None,
+        };
+        let rows_in: Vec<usize> = if from_top {
+            (0..self.ny).rev().collect()
+        } else {
+            (0..self.ny).collect()
+        };
+        let cols_in: Vec<usize> = if from_left {
+            (0..self.nx).collect()
+        } else {
+            (0..self.nx).rev().collect()
+        };
+        let ok = |i: usize, j: usize| fit[j * self.nx + i];
+        match direction {
+            NestDirectionTypes::Horizontal => rows_in
+                .iter()
+                .find_map(|&j| cols_in.iter().find(|&&i| ok(i, j)).map(|&i| (i, j))),
+            NestDirectionTypes::Vertical => cols_in
+                .iter()
+                .find_map(|&i| rows_in.iter().find(|&&j| ok(i, j)).map(|&j| (i, j))),
+        }
+    }
+
+    /// Whether a group of `rows` x `cols` cells anchored at `(i, j)` lies toward a corner:
+    /// for the upper corners its top reaches the middle row plus 2.5 % of the rows, for the
+    /// lower corners its anchor row is at most the middle row less 2.5 %; for the left
+    /// corners its anchor column is at most the middle column less 2.5 % of the columns, for
+    /// the right corners its right side reaches the middle column plus 2.5 %.
+    fn toward_corner(
+        &self,
+        (i, j): (usize, usize),
+        rows: usize,
+        cols: usize,
+        corner: NestTargetTypes,
+    ) -> bool {
+        use NestTargetTypes as T;
+        let (upper, left) = match corner {
+            T::UpperLeft => (true, true),
+            T::UpperRight => (true, false),
+            T::LowerLeft => (false, true),
+            T::LowerRight => (false, false),
+            T::UpperCenter | T::LowerCenter | T::MiddleCenter => return true,
+        };
+        let slack = |n: usize| (n as f64 * CORNER_SLACK) as usize;
+        let (mid_r, mid_c) = (self.ny / 2, self.nx / 2);
+        let row_ok = if upper {
+            rows + j >= slack(self.ny) + mid_r
+        } else {
+            j <= mid_r.saturating_sub(slack(self.ny))
+        };
+        let col_ok = if left {
+            i <= mid_c.saturating_sub(slack(self.nx))
+        } else {
+            cols + i >= slack(self.nx) + mid_c
+        };
+        row_ok && col_ok
+    }
+
+    /// The anchor cell of a group `rows` x `cols` cells at a target, on the free space left
+    /// by [`empty_spaces`](Self::empty_spaces) and the cells of
+    /// [`fit_cells`](Self::fit_cells).
+    ///
+    /// A corner target takes the first fitting cell of its scan when the group there lies
+    /// toward the corner; otherwise the other corners are tried in turn (upper-left: upper
+    /// right, lower left, lower right; upper-right: upper left, lower right, lower left;
+    /// lower-left: lower right, upper left, upper right; lower-right: lower left, upper
+    /// right, upper left), each taking its first fitting cell when the group there lies
+    /// toward that corner; when none does, the target corner's first fitting cell is taken
+    /// all the same. Centred targets take the fitting cell whose group centre (the cell plus
+    /// half the rows and half the columns, rounded down) is strictly nearest to the middle
+    /// column at the row above the top row, row 0 or the middle row, scanning rows from the
+    /// bottom and columns from the left.
     fn find(
         &self,
         rows: usize,
@@ -257,58 +406,44 @@ impl NestGrid {
         direction: NestDirectionTypes,
     ) -> Option<(usize, usize)> {
         use NestTargetTypes as T;
-        let h = self.runs(true);
-        let v = self.runs(false);
-        let ok = |i: usize, j: usize| {
-            if i + 1 >= self.nx || j + 1 >= self.ny || self.is_used(i, j) {
-                return false;
-            }
-            let (hend, hlen) = h[j * self.nx + i];
-            let (vend, vlen) = v[j * self.nx + i];
-            hlen > cols + 1 && hend >= i + cols && vlen > rows + 1 && vend >= j + rows
-        };
-        let corner = match target {
-            T::UpperLeft => Some((true, true)),
-            T::UpperRight => Some((true, false)),
-            T::LowerLeft => Some((false, true)),
-            T::LowerRight => Some((false, false)),
+        let used = self.empty_spaces(rows + 1, cols + 1)?;
+        let fit = self.fit_cells(&used, rows, cols);
+        let others = match target {
+            T::UpperLeft => Some([T::UpperRight, T::LowerLeft, T::LowerRight]),
+            T::UpperRight => Some([T::UpperLeft, T::LowerRight, T::LowerLeft]),
+            T::LowerLeft => Some([T::LowerRight, T::UpperLeft, T::UpperRight]),
+            T::LowerRight => Some([T::LowerLeft, T::UpperRight, T::UpperLeft]),
             T::UpperCenter | T::LowerCenter | T::MiddleCenter => None,
         };
-        if let Some((from_top, from_left)) = corner {
-            let rows_in: Vec<usize> = if from_top {
-                (0..self.ny).rev().collect()
-            } else {
-                (0..self.ny).collect()
-            };
-            let cols_in: Vec<usize> = if from_left {
-                (0..self.nx).collect()
-            } else {
-                (0..self.nx).rev().collect()
-            };
-            return match direction {
-                NestDirectionTypes::Horizontal => rows_in
-                    .iter()
-                    .find_map(|&j| cols_in.iter().find(|&&i| ok(i, j)).map(|&i| (i, j))),
-                NestDirectionTypes::Vertical => cols_in
-                    .iter()
-                    .find_map(|&i| rows_in.iter().find(|&&j| ok(i, j)).map(|&j| (i, j))),
-            };
+        if let Some(others) = others {
+            let first = self.first_fit(&fit, target, direction)?;
+            if self.toward_corner(first, rows, cols, target) {
+                return Some(first);
+            }
+            for corner in others {
+                if let Some(at) = self.first_fit(&fit, corner, direction) {
+                    if self.toward_corner(at, rows, cols, corner) {
+                        return Some(at);
+                    }
+                }
+            }
+            return Some(first);
         }
-        let tx = (self.nx / 2) as f64;
+        let tx = (self.nx / 2) as i64;
         let ty = match target {
-            T::UpperCenter => (self.ny - 1) as f64,
-            T::LowerCenter => 0.0,
-            _ => (self.ny / 2) as f64,
+            T::UpperCenter => self.ny as i64,
+            T::LowerCenter => 0,
+            _ => (self.ny / 2) as i64,
         };
         let mut best: Option<((usize, usize), f64)> = None;
         for j in 0..self.ny {
             for i in 0..self.nx {
-                if !ok(i, j) {
+                if !fit[j * self.nx + i] {
                     continue;
                 }
-                let cx = (i + cols / 2) as f64;
-                let cy = (j + rows / 2) as f64;
-                let d = (cx - tx).hypot(cy - ty);
+                let dx = (i + cols / 2) as i64 - tx;
+                let dy = (j + rows / 2) as i64 - ty;
+                let d = ((dx * dx + dy * dy) as f64).sqrt();
                 if best.is_none_or(|(_, b)| d < b) {
                     best = Some(((i, j), d));
                 }
@@ -1534,8 +1669,8 @@ mod tests {
     #[test]
     fn corner_targets_take_the_first_anchor_of_their_scan() {
         // An empty A3 sheet and a group exactly 10 x 10 cells: toward the upper-left corner
-        // its lower-left cell goes to the highest row that leaves the fit margin (the last row
-        // is never an anchor), then the leftmost column.
+        // its lower-left cell goes to the highest row whose window of 10 more cells up the
+        // column stays off the last row, then the leftmost column.
         let (mut d, s) = block_drawing(1.0, 1.0, 1.0);
         empty_sheet(&mut d, s);
         let pad = crate::render::Painter::new(&d).text_height();
@@ -1549,12 +1684,12 @@ mod tests {
         assert_eq!(grid.span(&(lo, hi)), (10, 10));
         assert!(d.nest_sheet_views(s, NestTargetTypes::UpperLeft).unwrap());
         let (lo, _) = group_box(&d, s);
-        assert!(close(lo, Point2::new(0.0, (362 - 1 - 10) as f64 * cell)), "{lo:?}");
-        // Toward the lower-right corner: the bottom row, the rightmost column that keeps the
-        // window off the last column.
+        assert!(close(lo, Point2::new(0.0, (362 - 2 - 10) as f64 * cell)), "{lo:?}");
+        // Toward the lower-right corner: the bottom row, the rightmost column whose window of
+        // 10 more cells along the row stays off the last column.
         assert!(d.nest_sheet_views(s, NestTargetTypes::LowerRight).unwrap());
         let (lo, _) = group_box(&d, s);
-        assert!(close(lo, Point2::new((512 - 1 - 10) as f64 * cell, 0.0)), "{lo:?}");
+        assert!(close(lo, Point2::new((512 - 2 - 10) as f64 * cell, 0.0)), "{lo:?}");
     }
 
     #[test]
