@@ -42,8 +42,8 @@ needed and remove the `#[ignore]`.
    class — circle centres and radii, the sphere origin, plane origins and
    normals, a segment's end point, an infinite line's direction, an arc's start angle, a
    cylinder's radius and a torus's minor radius — checking that each call errors, and names
-   the exact diagnostic message for two only: the circle centre (`invalid argument for
-   center`) and the sphere origin (`argument origin is invalid`); the other eight calls
+   the diagnostic message for two only: the circle centre (`argument center is
+   invalid`) and the sphere origin (`argument origin is invalid`); the other eight calls
    check rejection without the error variant. The arc rejects its start angle with the overload message
    (`ARC2D_OVERLOAD_MESSAGE`), not an argument-named one. The cone half-angle is the
    exception: the cone constructor and `set_half_angle` accept any half-angle including NaN
@@ -80,7 +80,7 @@ needed and remove the `#[ignore]`.
     `circle_reference_direction`, `three_point_circle3d_reference`. Test:
     `circle_parameter_origin`.
 14. **`Line3D.asInfiniteLine` keeps the direction unnormalised** (`end − start`). Confirmed by
-    the public call path (call-path evidence: registry §14 L7): the parameter-1 endpoint — the
+    the public call path: the parameter-1 endpoint — the
     point at parameter 1 is the segment's end point — and the unnormalised direction are the
     observed readings; the spec's normalised direction is the unit-vector getter reading.
     Where: `AS_INFINITE_LINE_NORMALIZES`. Test: `as_infinite_line_direction`.
@@ -244,8 +244,7 @@ ignored pending differential confirmation of that path.
 ## Surface parameter ranges
 
 36. **A fully unbounded `parametricRange` is the degenerate `[0, 0]` box**: Fusion's
-    `parametricRange` is a null box for a fully unbounded surface (confirmed for the plane;
-    call-path evidence: registry r5). `BoundingBox2` cannot represent null, and cw-math's
+    `parametricRange` is a null box for a fully unbounded surface (confirmed for the plane). `BoundingBox2` cannot represent null, and cw-math's
     `fusion_parametric_range` encodes a direction with no finite end as `[0, 0]`, so
     `Plane::parametric_range` returns the degenerate `(ORIGIN, ORIGIN)` box; the unbounded
     flags of `param_anomaly` (`unbounded_u`, `unbounded_v`) carry the information that the
