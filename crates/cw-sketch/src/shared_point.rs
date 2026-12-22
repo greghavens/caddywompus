@@ -9,17 +9,21 @@
 //! The API class derives from `core::Base` and has no proxy members (the §3 table:
 //! SharedPointCoincident has none of the three).
 //!
-//! # Absent: the UI glyph and its delete behaviour
+//! # The glyphs and their delete
 //!
-//! Deleting the glyph in Fusion splits the shared point: control-point splines (and their
-//! control edges) are handled on their own path; for ordinary curves the point is removed
-//! from the coincident bookkeeping, the constraints on the affected geometry are removed,
-//! and one curve gets a fresh end point at the same position (circular and elliptical arcs
-//! are treated specially). Which of the two curves is chosen, and how a point shared by
-//! three or more curves behaves, is not settled (U-89, item 84); the selection computation
-//! itself is UI-level, so the crate models the object, not the delete behaviour.
+//! The public API has no delete for the glyph; deleting it is a UI action, which
+//! [`Sketch::delete_shared_point_glyph`] models. [`Sketch::shared_point_glyphs`] lists the
+//! glyphs of a point the way the UI shows them: for a point used by N ≥ 2 curves, N − 1
+//! glyphs, each pairing the first curve that took the point (`curveOne`) with one of the
+//! others (`curveTwo`), in the order the curves took it. Deleting a glyph detaches
+//! `curveOne` only: it takes a new point at the same position in the slot that held the
+//! shared point (an end, or the centre of an arc), loses its coincident constraints, and
+//! every other curve keeps the original point.
 
-use crate::entity::{SketchCurve, SketchPoint};
+use crate::constraints::GeometricConstraint;
+use crate::entity::{EntityId, SketchCurve, SketchEntity, SketchPoint};
+use crate::error::SketchError;
+use crate::sketch::Sketch;
 
 /// §19's selection-only pseudo-constraint: the shared SketchPoint and the two
 /// highlighted curves. The selection system constructs the glyph where two curves share
@@ -64,10 +68,76 @@ impl SharedPointCoincident {
     }
 }
 
+impl Sketch {
+    /// The shared-point glyphs of the point `point`: with N ≥ 2 curves using it, N − 1
+    /// glyphs `(point, first user, other user)`, one per other user in the order the
+    /// curves took the point. Empty for a point used by fewer than two curves or an id
+    /// that is not a point of this sketch.
+    #[must_use]
+    pub fn shared_point_glyphs(&self, point: EntityId) -> Vec<SharedPointCoincident> {
+        let Some(SketchEntity::Point(p)) = self.entity_by_id(point) else {
+            return Vec::new();
+        };
+        let users: Vec<&SketchCurve> = self
+            .iter()
+            .filter_map(|e| match e {
+                SketchEntity::Curve(c) if c.point_refs.contains(&point) => Some(c),
+                _ => None,
+            })
+            .collect();
+        let Some((anchor, others)) = users.split_first() else {
+            return Vec::new();
+        };
+        others
+            .iter()
+            .map(|other| SharedPointCoincident::new(p.clone(), (*anchor).clone(), (*other).clone()))
+            .collect()
+    }
+
+    /// Delete a shared-point glyph (the UI action): `curveOne` takes a new visible point
+    /// at the shared point's position in the slot that held it and loses the coincident
+    /// constraints on it; `curveTwo` and every other curve keep the original point.
+    /// Returns the new point.
+    ///
+    /// # Errors
+    /// Code 3 [`SketchError::InvalidGeometry`] `"shared_point_glyph_stale"` when the
+    /// glyph's point is no longer a point of this sketch shared by both of its curves;
+    /// nothing changes.
+    pub fn delete_shared_point_glyph(
+        &mut self,
+        glyph: &SharedPointCoincident,
+    ) -> Result<EntityId, SketchError> {
+        let stale = || SketchError::InvalidGeometry("shared_point_glyph_stale");
+        let point = glyph.point().id();
+        let Some(SketchEntity::Point(p)) = self.entity_by_id(point) else {
+            return Err(stale());
+        };
+        let position = p.point;
+        let (one, two) = (glyph.curve_one().id(), glyph.curve_two().id());
+        let shares = |id: EntityId| matches!(self.entity_by_id(id), Some(SketchEntity::Curve(c)) if c.point_refs.contains(&point));
+        if one == two || !shares(one) || !shares(two) {
+            return Err(stale());
+        }
+        let fresh = self.add_raw_point(position);
+        let index = self.entity_index(one).ok_or_else(stale)?;
+        if let SketchEntity::Curve(c) = &mut self.entities[index] {
+            for slot in &mut c.point_refs {
+                if *slot == point {
+                    *slot = fresh;
+                }
+            }
+        }
+        self.constraints.retain(|g| {
+            !matches!(g, GeometricConstraint::Coincident { first, second } if *first == one || *second == one)
+        });
+        Ok(fresh)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{CurveGeometry, CurveKind, SketchEntity, SketchLine};
+    use crate::entity::{CurveGeometry, CurveKind, SketchLine};
     use cw_math::{Matrix4, Point3};
 
     fn sketch() -> crate::sketch::Sketch {
@@ -111,50 +181,99 @@ mod tests {
         assert!(glyph.curve_two().point_refs().contains(&point_id));
     }
 
-    /// Item 84 pin (U-89): the glyph exposes exactly the two highlighted curves; which
-    /// curve a UI delete gives the fresh end point — and how a point shared by
-    /// three or more curves behaves — is not settled (U-89, Partial), so the crate does
-    /// not model the delete.
+    /// A point taken by three lines A, B, C in that order shows the glyphs (A, B) and
+    /// (A, C); deleting (A, C) gives A a fresh point and leaves B and C on the original.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn delete_choice_unconfirmed() {
+    fn deleting_a_glyph_detaches_the_first_curve() {
+        use crate::sketch::PointArg;
         let mut s = sketch();
         let shared = Point3::new(1.0, 1.0, 0.0);
         let point_id = s.add_raw_point(shared);
-        let mut curve_ids = Vec::new();
+        let handle = crate::sketch::SketchPointHandle::new(s.id(), point_id, shared);
+        let mut lines = Vec::new();
         for end in [
             Point3::new(0.0, 0.0, 0.0),
             Point3::new(3.0, 2.0, 0.0),
             Point3::new(2.0, 4.0, 0.0),
         ] {
-            curve_ids.push(s.push_curve(
-                CurveKind::Line,
-                CurveGeometry::Line(SketchLine::new(shared, end)),
-                vec![point_id],
-            ));
+            lines.push(
+                s.add_line_by_two_points(Some(PointArg::Handle(handle)), Some(PointArg::Raw(end)))
+                    .expect("line"),
+            );
         }
-        // The glyph shape: exactly two curves per glyph (§19's curveOne/curveTwo).
-        let point = match s.entity_by_id(point_id).unwrap() {
-            SketchEntity::Point(p) => p.clone(),
-            _ => unreachable!(),
+        let (a, b, c) = (lines[0], lines[1], lines[2]);
+        let glyphs = s.shared_point_glyphs(point_id);
+        let shape: Vec<(EntityId, EntityId, EntityId)> = glyphs
+            .iter()
+            .map(|g| (g.point().id(), g.curve_one().id(), g.curve_two().id()))
+            .collect();
+        assert_eq!(shape, vec![(point_id, a, b), (point_id, a, c)]);
+        s.constraints.push(GeometricConstraint::Coincident {
+            first: point_id,
+            second: a,
+        });
+        let fresh = s.delete_shared_point_glyph(&glyphs[1]).expect("delete");
+        assert_ne!(fresh, point_id);
+        let refs = |s: &crate::sketch::Sketch, id: EntityId| match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => c.point_refs().to_vec(),
+            _ => panic!("curve"),
         };
-        let first = match s.entity_by_id(curve_ids[0]).unwrap() {
-            SketchEntity::Curve(c) => c.clone(),
-            _ => unreachable!(),
+        assert!(refs(&s, a).contains(&fresh));
+        assert!(!refs(&s, a).contains(&point_id));
+        assert!(refs(&s, b).contains(&point_id));
+        assert!(refs(&s, c).contains(&point_id));
+        match s.entity_by_id(fresh) {
+            Some(SketchEntity::Point(p)) => {
+                assert_eq!(p.point, shared);
+                assert!(p.is_visible);
+            }
+            _ => panic!("point"),
+        }
+        assert!(s.constraints.is_empty());
+        // B and C still share the point: one glyph (B, C) remains.
+        let left: Vec<(EntityId, EntityId)> = s
+            .shared_point_glyphs(point_id)
+            .iter()
+            .map(|g| (g.curve_one().id(), g.curve_two().id()))
+            .collect();
+        assert_eq!(left, vec![(b, c)]);
+        // The old glyph no longer applies.
+        assert_eq!(
+            s.delete_shared_point_glyph(&glyphs[0]).unwrap_err(),
+            SketchError::InvalidGeometry("shared_point_glyph_stale")
+        );
+    }
+
+    /// Two arcs sharing a centre: deleting the glyph gives the first arc a new centre.
+    #[test]
+    fn deleting_a_centre_glyph_gives_a_new_centre() {
+        use cw_geom::Arc3D;
+        let mut s = sketch();
+        let centre = Point3::new(2.0, 2.0, 0.0);
+        let centre_id = s.add_raw_point(centre);
+        let arc = |r: f64| {
+            CurveGeometry::Arc(
+                Arc3D::create_by_center(
+                    centre,
+                    cw_math::Vector3::Z,
+                    cw_math::Vector3::X,
+                    r,
+                    0.0,
+                    1.0,
+                )
+                .expect("arc"),
+            )
         };
-        let second = match s.entity_by_id(curve_ids[1]).unwrap() {
-            SketchEntity::Curve(c) => c.clone(),
-            _ => unreachable!(),
+        let one = s.push_curve(CurveKind::Arc, arc(1.0), vec![centre_id]);
+        let two = s.push_curve(CurveKind::Arc, arc(2.0), vec![centre_id]);
+        let glyphs = s.shared_point_glyphs(centre_id);
+        assert_eq!(glyphs.len(), 1);
+        let fresh = s.delete_shared_point_glyph(&glyphs[0]).expect("delete");
+        let refs = |id: EntityId| match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => c.point_refs().to_vec(),
+            _ => panic!("curve"),
         };
-        let glyph = SharedPointCoincident::new(point, first, second);
-        assert_eq!(glyph.curve_one().id(), curve_ids[0]);
-        assert_eq!(glyph.curve_two().id(), curve_ids[1]);
-        // A third curve shares the point but is not part of the glyph; the delete
-        // choice under three-way sharing is the unsettled U-89 behaviour.
-        let third = match s.entity_by_id(curve_ids[2]).unwrap() {
-            SketchEntity::Curve(c) => c.clone(),
-            _ => unreachable!(),
-        };
-        assert!(third.point_refs().contains(&point_id));
+        assert_eq!(refs(one), vec![fresh]);
+        assert_eq!(refs(two), vec![centre_id]);
     }
 }
