@@ -18,7 +18,7 @@ use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntit
 use crate::error::SketchError;
 use crate::sketch::{Sketch, conic_nurbs};
 use crate::solve::features;
-use crate::spline_fit::fitted_curve;
+use crate::spline_fit::fitted_spline_curve;
 use crate::trim::Shape;
 
 /// The distance below which a projected curve collapses to a point, points coincide and a
@@ -244,19 +244,13 @@ fn flatten_curve(curve: &SketchCurve) -> Result<PlannedShape, SketchError> {
                 knots: knots.clone(),
             },
         ),
-        CurveGeometry::FittedSpline { degree, fit_points } => {
+        CurveGeometry::FittedSpline { fit_points, .. } => {
             if fit_points.iter().all(|p| p.z == 0.0) {
-                PlannedShape::Curve(
-                    CurveKind::FittedSpline,
-                    CurveGeometry::FittedSpline {
-                        degree: *degree,
-                        fit_points: fit_points.clone(),
-                    },
-                )
+                PlannedShape::Curve(CurveKind::FittedSpline, curve.curve.clone())
             } else {
-                // The projection of the interpolant: its control points dropped onto the
-                // plane (re-interpolating flattened fit points would change the curve).
-                let n = fitted_curve(fit_points).ok_or_else(projection_failed)?;
+                // The projection of the spline's curve: its control points dropped onto the
+                // plane (re-fitting flattened fit points would change the curve).
+                let n = fitted_spline_curve(&curve.curve).ok_or_else(projection_failed)?;
                 PlannedShape::Curve(
                     CurveKind::ControlPointSpline,
                     CurveGeometry::ControlPointSpline {
