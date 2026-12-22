@@ -1,0 +1,188 @@
+//! The API classes the host registers in the binding type registry, wired from the product
+//! crates.
+//!
+//! The core namespace carries the classes the host itself implements (the application,
+//! script management, collections and the event family). Product namespaces register the
+//! classes their crates define, each with its settled `classType` string; the feature
+//! classes come straight from the feature layer, so a class added there reaches the binding
+//! through this table.
+
+use cw_features::FeatureClass;
+
+use crate::binding::{BASE_CLASS, BindingResult, NAMESPACES, TypeRegistry};
+
+/// Every feature class of the feature layer, in its counter order.
+pub const FEATURE_CLASSES: [FeatureClass; FeatureClass::COUNT] = [
+    FeatureClass::Extrude,
+    FeatureClass::Hole,
+    FeatureClass::Fillet,
+    FeatureClass::Chamfer,
+    FeatureClass::CircularPattern,
+    FeatureClass::Combine,
+    FeatureClass::Draft,
+    FeatureClass::Emboss,
+    FeatureClass::Extend,
+    FeatureClass::Loft,
+    FeatureClass::BoundaryFill,
+    FeatureClass::BaseFeature,
+    FeatureClass::Form,
+    FeatureClass::CopyPasteBodies,
+    FeatureClass::CutPasteBodies,
+    FeatureClass::DeleteFace,
+    FeatureClass::Box,
+    FeatureClass::Cylinder,
+    FeatureClass::Coil,
+    FeatureClass::Thread,
+    FeatureClass::Revolve,
+    FeatureClass::Custom,
+    FeatureClass::Derive,
+    FeatureClass::Sweep,
+    FeatureClass::Pipe,
+    FeatureClass::SplitBody,
+    FeatureClass::SplitFace,
+    FeatureClass::Mirror,
+    FeatureClass::PathPattern,
+    FeatureClass::RectangularPattern,
+    FeatureClass::Move,
+    FeatureClass::Offset,
+    FeatureClass::Patch,
+    FeatureClass::Stitch,
+    FeatureClass::SurfaceDeleteFace,
+    FeatureClass::Thicken,
+    FeatureClass::Trim,
+    FeatureClass::Unstitch,
+    FeatureClass::Untrim,
+    FeatureClass::Web,
+    FeatureClass::VolumetricModel,
+    FeatureClass::VolumetricCustom,
+    FeatureClass::VolumetricModelToMesh,
+    FeatureClass::OffsetFaces,
+    FeatureClass::ReplaceFace,
+    FeatureClass::ReverseNormal,
+    FeatureClass::Remove,
+    FeatureClass::Sphere,
+    FeatureClass::Torus,
+];
+
+/// The core classes the host implements: (class, base, settable properties).
+pub const CORE_CLASSES: [(&str, &str, &[&str]); 14] = [
+    ("cw::core::Application", BASE_CLASS, &[]),
+    ("cw::core::Scripts", BASE_CLASS, &[]),
+    (
+        "cw::core::Script",
+        BASE_CLASS,
+        &["isRunOnStartup", "isVisible", "isFavorite"],
+    ),
+    (
+        "cw::core::ScriptInput",
+        BASE_CLASS,
+        &[
+            "isAddIn",
+            "programmingLanguage",
+            "name",
+            "description",
+            "author",
+            "version",
+            "targetOperatingSystem",
+            "targetFolder",
+            "runOnStartup",
+        ],
+    ),
+    (
+        "cw::core::APIPreferences",
+        BASE_CLASS,
+        &[
+            "defaultScriptLanguage",
+            "defaultAddInLanguage",
+            "defaultPathForScriptsAndAddIns",
+            "debuggingPort",
+            "isDeveloperToolsEnabled",
+        ],
+    ),
+    ("cw::core::ObjectCollection", BASE_CLASS, &[]),
+    ("cw::core::Event", BASE_CLASS, &[]),
+    ("cw::core::CustomEvent", "cw::core::Event", &[]),
+    ("cw::core::ApplicationEvent", "cw::core::Event", &[]),
+    ("cw::core::EventArgs", BASE_CLASS, &[]),
+    ("cw::core::CustomEventArgs", "cw::core::EventArgs", &[]),
+    (
+        "cw::core::ApplicationEventArgs",
+        "cw::core::EventArgs",
+        &[],
+    ),
+    ("cw::core::EventHandler", BASE_CLASS, &[]),
+    (
+        "cw::core::CustomEventHandler",
+        "cw::core::EventHandler",
+        &[],
+    ),
+];
+
+/// The base class of every feature.
+pub const FEATURE_BASE: &str = "cw::fusion::Feature";
+
+/// A registry with every namespace loaded (core first) and every class the host and the
+/// product crates provide.
+pub fn api_registry() -> BindingResult<TypeRegistry> {
+    let mut registry = TypeRegistry::new();
+    for namespace in NAMESPACES {
+        registry.load_namespace(namespace)?;
+    }
+    for (class_type, base, properties) in CORE_CLASSES {
+        registry.register(class_type, base, properties)?;
+    }
+    registry.register(FEATURE_BASE, BASE_CLASS, &["name", "isSuppressed"])?;
+    for class in FEATURE_CLASSES {
+        registry.register(class.class_type(), FEATURE_BASE, &["name", "isSuppressed"])?;
+    }
+    Ok(registry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::binding::Handle;
+
+    #[test]
+    fn feature_table_covers_every_class_once() {
+        let mut seen = [false; FeatureClass::COUNT];
+        for class in FEATURE_CLASSES {
+            assert!(!seen[class.index()], "{class:?} listed twice");
+            seen[class.index()] = true;
+        }
+        assert!(seen.iter().all(|&listed| listed));
+    }
+
+    #[test]
+    fn registry_wraps_features_and_host_classes() {
+        let registry = api_registry().unwrap();
+        assert_eq!(
+            registry.len(),
+            1 + CORE_CLASSES.len() + 1 + FeatureClass::COUNT
+        );
+        let extrude = registry
+            .wrap(
+                Some(&Handle::new(1, FeatureClass::Extrude.class_type())),
+                FEATURE_BASE,
+            )
+            .unwrap();
+        assert_eq!(extrude.class_type, "cw::fusion::ExtrudeFeature");
+        assert!(registry.cast(FEATURE_BASE, Some(&extrude)).is_some());
+        assert!(registry.cast(BASE_CLASS, Some(&extrude)).is_some());
+        assert!(
+            registry
+                .cast("cw::core::Script", Some(&extrude))
+                .is_none()
+        );
+        assert!(registry.is_subclass("cw::core::CustomEvent", "cw::core::Event"));
+        let script = registry
+            .wrap(Some(&Handle::new(2, "cw::core::Script")), BASE_CLASS)
+            .unwrap();
+        assert!(registry.set_attribute(&script, "isFavorite").is_ok());
+        assert!(registry.set_attribute(&script, "name").is_err());
+        assert_eq!(
+            registry.classes_in("fusion").count(),
+            1 + FeatureClass::COUNT
+        );
+    }
+}

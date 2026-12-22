@@ -19,6 +19,7 @@ pub mod hosts;
 pub mod manifest;
 pub mod paths;
 pub mod permissions;
+pub mod products;
 pub mod typescript;
 
 pub use error::{AddinError, AddinResult, ErrorCode, last_error};
