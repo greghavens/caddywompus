@@ -170,7 +170,7 @@ impl Constraint2D {
         matches!(self, Self::DirectionAngle { .. }) && row == 0
     }
 
-    /// Variant name of this constraint, used in transcript records (F8: journal records
+    /// Variant name of this constraint, used in transcript records (journal records
     /// carry the call identity). Exhaustive: adding a variant forces an update here.
     #[must_use]
     pub fn kind_name(&self) -> &'static str {
@@ -238,7 +238,7 @@ impl Constraint2D {
         F: Fn(usize) -> (f64, f64, f64, f64),
     {
         out.resize(row_offset + self.rows(), 0.0);
-        // F6: a missing geometry operand poisons every row with NaN (which the solver's
+        // A missing geometry operand poisons every row with NaN (which the solver's
         // NaN-propagating residual scan turns into a failed solve) instead of panicking on
         // an unwrap. Insertion-time validation keeps well-formed systems off this path;
         // only a directly constructed constraint can reach it. Body indices must be valid
@@ -315,7 +315,7 @@ impl Constraint2D {
                 let (d2x, d2y) = dir(geom.body_b.unwrap(), *dir2);
                 let cross = d1x * d2y - d1y * d2x;
                 let dot = d1x * d2x + d1y * d2y;
-                // F10: wrap the difference into [-π, π) — orientations a full turn apart
+                // Wrap the difference into [-π, π) — orientations a full turn apart
                 // are the same angle, and an unwrapped residual would report a ~2π error
                 // across the branch cut.
                 let a = cross.atan2(dot) - *value;
@@ -515,7 +515,7 @@ mod tests {
 
     #[test]
     fn direction_angle_residual_wraps_across_the_branch_cut() {
-        // F10: orientations a full turn apart are the same angle; the residual must
+        // Orientations a full turn apart are the same angle; the residual must
         // take the short way across the branch cut ([-π, π) representative), not
         // report the ~2π detour.
         let mut bs = bodies();
@@ -643,7 +643,7 @@ mod tests {
 
     #[test]
     fn residuals_poison_rows_on_missing_operands() {
-        // F6: a directly constructed constraint with a missing geometry operand degrades
+        // A directly constructed constraint with a missing geometry operand degrades
         // to NaN rows (a failed solve) instead of panicking on an unwrap.
         let bs = bodies();
         let c = Constraint2D::PointPointDistance {
@@ -787,7 +787,7 @@ mod tests {
 
     #[test]
     fn try_residuals_missing_operand_still_poisons_rows() {
-        // The F6 NaN path survives the safe evaluator: a missing operand is a valid
+        // The NaN path for a missing operand survives the safe evaluator: a missing operand is a valid
         // (poisoned) evaluation, not an invalid index.
         let bs = bodies();
         let c = Constraint2D::PointPointDistance {
