@@ -1,0 +1,548 @@
+//! The Preferences dialog (core-app-ui.md §5.7): a modal window with the category tree on
+//! the left, the page heading above a framed two-column page on the right, and Restore
+//! Defaults, Apply, OK and Cancel along the bottom. Changes go to a working copy; Apply and
+//! OK make them the application's preferences.
+
+use eframe::egui::{self, Align, Layout, RichText, Ui, vec2};
+
+use cw_design::preferences::{AutoLookAtSketch, DefaultDesignTypeOption};
+
+use crate::chrome::BOLD;
+use crate::preferences::Preferences;
+use crate::shell::Shell;
+use crate::theme::font;
+
+/// The category tree: (depth, page).
+pub const CATEGORIES: [(usize, &str); 24] = [
+    (0, "General"),
+    (1, "Design"),
+    (2, "PMI"),
+    (2, "Feature Rule"),
+    (1, "Drawing"),
+    (1, "Electronics"),
+    (1, "Manufacture"),
+    (1, "Simulation"),
+    (1, "API"),
+    (1, "Render"),
+    (0, "Tokens"),
+    (0, "Material"),
+    (0, "Graphics"),
+    (0, "Network"),
+    (0, "Data Collection and Use"),
+    (0, "Unit and Value Display"),
+    (1, "Simulation and Generative Design"),
+    (0, "Default Units"),
+    (1, "Design"),
+    (1, "Manufacture"),
+    (1, "Simulation and Generative Design"),
+    (0, "Preview Features"),
+    (1, "Fusion Insider"),
+    (0, "Compatibility & Troubleshooting"),
+];
+
+/// The pages that need the vendor's cloud services.
+const CLOUD_PAGES: [&str; 4] = [
+    "Tokens",
+    "Network",
+    "Data Collection and Use",
+    "Fusion Insider",
+];
+
+/// The theme choices: (preference value, text). Dark Gray is behind a feature switch in
+/// the reference and not offered.
+pub const THEMES: [(i32, &str); 3] = [
+    (1, "Light Gray"),
+    (2, "Dark Blue"),
+    (4, "Match Device Theme"),
+];
+
+/// The languages in list order, each as "English name | native name".
+pub const LANGUAGES: [&str; 15] = [
+    "German | Deutsch",
+    "English | English",
+    "Spanish | Español",
+    "Czech | Čeština",
+    "French | Français",
+    "Hungarian | Magyar",
+    "Italian | Italiano",
+    "Japanese | 日本語",
+    "Korean | 한국어",
+    "Polish | Polski",
+    "Portuguese (Brazil) | Português (Brasil)",
+    "Russian | Русский",
+    "Chinese (Simplified) | 简体中文",
+    "Chinese (Traditional) | 繁體中文",
+    "Turkish | Türkçe",
+];
+
+/// The mouse setups for pan, zoom and orbit.
+pub const MOUSE_SETUPS: [&str; 6] = [
+    "Fusion",
+    "Alias",
+    "Inventor",
+    "PowerMill",
+    "SOLIDWORKS",
+    "Tinkercad",
+];
+
+/// The view cube sizes the preference offers: (value, text).
+pub const VIEW_CUBE_SIZES: [(i32, &str); 4] =
+    [(0, "Automatic"), (2, "Small"), (3, "Normal"), (4, "Large")];
+
+/// The dialog's state while it is open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrefsDialog {
+    /// The working copy.
+    pub draft: Preferences,
+    /// The chosen page (index into [`CATEGORIES`]).
+    pub page: usize,
+    /// Whether the working copy differs from what was last applied.
+    pub dirty: bool,
+}
+
+impl PrefsDialog {
+    /// The dialog over the current preferences, on the General page.
+    #[must_use]
+    pub fn open(current: &Preferences) -> Self {
+        Self {
+            draft: current.clone(),
+            page: 0,
+            dirty: false,
+        }
+    }
+
+    /// Restore Defaults: the working copy of the shown page's group goes back to defaults.
+    pub fn restore_defaults(&mut self) {
+        let d = Preferences::default();
+        match CATEGORIES[self.page].1 {
+            "Graphics" => self.draft.graphics = d.graphics,
+            "Unit and Value Display" => self.draft.units = d.units,
+            "API" => self.draft.api = d.api,
+            "Compatibility & Troubleshooting" => self.draft.compatibility = d.compatibility,
+            "Network" => self.draft.network = d.network,
+            "Design" => self.draft.design = d.design,
+            _ => self.draft.general = d.general,
+        }
+        self.dirty = true;
+    }
+}
+
+fn row(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui) -> bool) -> bool {
+    ui.label(text);
+    let changed = ui
+        .with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(250.0);
+            add(ui)
+        })
+        .inner;
+    ui.end_row();
+    changed
+}
+
+fn combo(ui: &mut Ui, id: &str, value: &mut i32, items: &[(i32, &str)]) -> bool {
+    let shown = items
+        .iter()
+        .find(|(v, _)| v == value)
+        .map_or("", |(_, t)| *t);
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id)
+        .width(250.0)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (v, t) in items {
+                changed |= ui.selectable_value(value, *v, *t).changed();
+            }
+        });
+    changed
+}
+
+fn indexed<'a>(items: &[&'a str]) -> Vec<(i32, &'a str)> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (i32::try_from(i).unwrap_or(0), *t))
+        .collect()
+}
+
+fn check(ui: &mut Ui, text: &str, on: &mut bool) -> bool {
+    row(ui, text, |ui| ui.checkbox(on, "").changed())
+}
+
+#[allow(clippy::too_many_lines)]
+fn general_page(ui: &mut Ui, p: &mut Preferences, zoom_window_view: &mut bool) -> bool {
+    let g = &mut p.general;
+    let mut c = false;
+    let mut theme = g.user_interface_theme();
+    c |= row(ui, "User Interface Theme", |ui| {
+        combo(ui, "theme", &mut theme, &THEMES)
+    });
+    let _ = g.set_user_interface_theme(theme);
+    let mut lang = g.user_language();
+    c |= row(ui, "User language", |ui| {
+        combo(ui, "language", &mut lang, &indexed(&LANGUAGES))
+    });
+    let _ = g.set_user_language(lang);
+    let mut days = g.offline_cache_period();
+    c |= row(ui, "Offline cache time period (days)", |ui| {
+        ui.add(egui::DragValue::new(&mut days).range(1.0..=30.0))
+            .changed()
+    });
+    let _ = g.set_offline_cache_period(days);
+    c |= check(
+        ui,
+        "Automatic version on close",
+        &mut g.is_automatic_save_on_close_enabled,
+    );
+    c |= check(
+        ui,
+        "Automatic versioning",
+        &mut g.is_automatic_versioning_enabled,
+    );
+    let mut minutes = g.automate_versioning_time_interval();
+    c |= row(ui, "Time interval (min)", |ui| {
+        ui.add_enabled(
+            g.is_automatic_versioning_enabled,
+            egui::DragValue::new(&mut minutes).range(15..=120).speed(5),
+        )
+        .changed()
+    });
+    let _ = g.set_automate_versioning_time_interval(minutes - minutes % 5);
+    let mut backup = g.automatic_recovery_backup_interval();
+    c |= row(ui, "Automatic recovery backup interval (minutes)", |ui| {
+        ui.add(egui::DragValue::new(&mut backup).range(5..=120))
+            .changed()
+    });
+    let _ = g.set_automatic_recovery_backup_interval(backup);
+    let mut orient = g.default_modeling_orientation();
+    c |= row(ui, "Default modeling orientation", |ui| {
+        combo(ui, "orientation", &mut orient, &[(0, "Y up"), (1, "Z up")])
+    });
+    let _ = g.set_default_modeling_orientation(orient);
+    let mut mouse = g.pan_zoom_orbit_shortcuts();
+    c |= row(ui, "Pan, zoom, orbit shortcuts", |ui| {
+        combo(ui, "mouse", &mut mouse, &indexed(&MOUSE_SETUPS))
+    });
+    let _ = g.set_pan_zoom_orbit_shortcuts(mouse);
+    let mut orbit = g.default_orbit();
+    c |= row(ui, "Default Orbit type", |ui| {
+        combo(
+            ui,
+            "orbit",
+            &mut orbit,
+            &[(0, "Constrained Orbit"), (1, "Free Orbit")],
+        )
+    });
+    let _ = g.set_default_orbit(orbit);
+    c |= check(ui, "Zoom Window View", zoom_window_view);
+    c |= check(
+        ui,
+        "Reverse zoom direction",
+        &mut g.is_zoom_direction_reversed,
+    );
+    c |= check(ui, "Enable camera pivot", &mut g.is_camera_pivot_enabled);
+    c |= check(
+        ui,
+        "Use gesture-based view navigation",
+        &mut g.is_gesture_based_view_navigation_used,
+    );
+    c |= check(ui, "Show tooltips", &mut g.are_tooltips_shown);
+    c |= check(ui, "Show command prompt", &mut g.is_command_prompt_shown);
+    c |= check(ui, "Show default measure", &mut g.is_default_measure_shown);
+    c |= check(
+        ui,
+        "Show in-command errors and warnings",
+        &mut g.are_in_command_errors_and_warnings_shown,
+    );
+    c |= check(
+        ui,
+        "Show Fusion Hub notifications",
+        &mut g.are_notifications_shown,
+    );
+    let mut bar = g.selection_bar_hide_behavior();
+    c |= row(ui, "Selection Bar hide behavior", |ui| {
+        combo(
+            ui,
+            "selbar",
+            &mut bar,
+            &[(0, "Immediate mode"), (1, "Selection-based hide")],
+        )
+    });
+    let _ = g.set_selection_bar_hide_behavior(bar);
+    let mut cube = g.view_cube_size();
+    c |= row(ui, "ViewCube size", |ui| {
+        combo(ui, "cube", &mut cube, &VIEW_CUBE_SIZES)
+    });
+    let _ = g.set_view_cube_size(cube);
+    c |= check(
+        ui,
+        "Spacebar repeats last command",
+        &mut g.is_spacebar_repeats_last_command_enabled,
+    );
+    c
+}
+
+fn design_page(ui: &mut Ui, p: &mut Preferences, timeline: &mut (bool, bool, bool, bool)) -> bool {
+    let d = &mut p.design;
+    let mut c = false;
+    let mut mode = d.default_design_type as i32;
+    c |= row(ui, "Default Modeling Mode", |ui| {
+        combo(
+            ui,
+            "mode",
+            &mut mode,
+            &[(2, "Parametric"), (1, "Direct"), (0, "Prompt")],
+        )
+    });
+    d.default_design_type = match mode {
+        0 => DefaultDesignTypeOption::Prompt,
+        1 => DefaultDesignTypeOption::Direct,
+        _ => DefaultDesignTypeOption::Parametric,
+    };
+    let mut look = d.auto_look_at_sketch != AutoLookAtSketch::Off;
+    if check(ui, "Auto look at sketch", &mut look) {
+        c = true;
+        d.auto_look_at_sketch = if look {
+            AutoLookAtSketch::UserCamera
+        } else {
+            AutoLookAtSketch::Off
+        };
+    }
+    c |= check(
+        ui,
+        "Auto project geometry on active sketch plane",
+        &mut d.is_auto_project_geometry,
+    );
+    c |= check(
+        ui,
+        "Edit dimension when created",
+        &mut d.is_dimension_edited_when_created,
+    );
+    c |= check(
+        ui,
+        "Show ghosted result body",
+        &mut d.is_ghosted_result_body_shown,
+    );
+    c |= check(
+        ui,
+        "Auto hide sketch on feature creation",
+        &mut d.is_auto_hide_sketch_on_feature_creation,
+    );
+    c |= check(
+        ui,
+        "Scale entire sketch at first dimension",
+        &mut d.is_sketch_scaled_with_first_dimension,
+    );
+    c |= check(ui, "Allow Component Drag", &mut timeline.0);
+    c |= check(ui, "Show timeline window", &mut timeline.1);
+    c |= check(
+        ui,
+        "Hide All Inactive Features In Timeline",
+        &mut timeline.2,
+    );
+    c |= check(ui, "Component Color Swatch", &mut timeline.3);
+    c
+}
+
+fn graphics_page(ui: &mut Ui, p: &mut Preferences) -> bool {
+    let g = &mut p.graphics;
+    let mut c = false;
+    let mut preset = g.graphics_preset() as i32;
+    c |= row(ui, "Graphics Preset", |ui| {
+        combo(
+            ui,
+            "preset",
+            &mut preset,
+            &[(0, "Performance"), (1, "Quality"), (2, "Custom")],
+        )
+    });
+    let _ = g.set_graphics_preset(preset);
+    let custom = preset == 2;
+    let mut animate = g.settings().is_animate_view_transitions;
+    c |= row(ui, "Animate view transitions", |ui| {
+        ui.add_enabled(custom, egui::Checkbox::new(&mut animate, ""))
+            .changed()
+    });
+    let _ = g.set_is_animate_view_transitions(animate);
+    let mut transparency = g.settings().transparency_effects;
+    c |= row(ui, "Transparency effect", |ui| {
+        ui.add_enabled_ui(custom, |ui| {
+            combo(
+                ui,
+                "transparency",
+                &mut transparency,
+                &[
+                    (0, "Automatic"),
+                    (1, "Better Performance"),
+                    (2, "Better Display"),
+                ],
+            )
+        })
+        .inner
+    });
+    let _ = g.set_transparency_effects(transparency);
+    c
+}
+
+fn units_page(ui: &mut Ui, p: &mut Preferences) -> bool {
+    let u = &mut p.units;
+    let mut c = false;
+    let mut prec = u.general_precision();
+    c |= row(ui, "General precision", |ui| {
+        ui.add(egui::DragValue::new(&mut prec).range(0..=9))
+            .changed()
+    });
+    let _ = u.set_general_precision(prec);
+    let mut ang = u.angular_precision();
+    c |= row(ui, "Angular precision", |ui| {
+        ui.add(egui::DragValue::new(&mut ang).range(0..=9))
+            .changed()
+    });
+    let _ = u.set_angular_precision(ang);
+    c |= check(
+        ui,
+        "Period as decimal point",
+        &mut u.is_period_decimal_point,
+    );
+    c |= check(ui, "Hide trailing zeros", &mut u.are_trailing_zeros_hidden);
+    c
+}
+
+impl Shell {
+    /// Draws the Preferences dialog while it is open.
+    pub(crate) fn preferences_window(&mut self, ctx: &egui::Context) {
+        if !self.show_preferences {
+            self.prefs = None;
+            return;
+        }
+        let mut dialog = self
+            .prefs
+            .take()
+            .unwrap_or_else(|| PrefsDialog::open(&self.app.preferences));
+        let mut timeline = (
+            self.chrome.component_drag,
+            self.chrome.timeline_window,
+            self.chrome.hide_inactive_features,
+            self.chrome.component_color_swatch,
+        );
+        let mut zoom_window_view = self.chrome.zoom_window_view;
+        let (mut ok, mut apply, mut cancel) = (false, false, false);
+        let modal = egui::Modal::new(egui::Id::unique("preferences")).show(ctx, |ui| {
+            ui.set_min_size(vec2(760.0, 560.0));
+            ui.label(RichText::new("Preferences").font(egui::FontId::new(
+                font::MESSAGE_TITLE,
+                egui::FontFamily::Name(BOLD.into()),
+            )));
+            ui.separator();
+            ui.horizontal_top(|ui| {
+                // The category tree, fully expanded.
+                ui.vertical(|ui| {
+                    ui.set_width(230.0);
+                    for (i, (depth, name)) in CATEGORIES.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            #[allow(clippy::cast_precision_loss)]
+                            ui.add_space(*depth as f32 * 16.0);
+                            if ui.selectable_label(dialog.page == i, *name).clicked() {
+                                dialog.page = i;
+                            }
+                        });
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    let name = CATEGORIES[dialog.page].1;
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(name).font(egui::FontId::new(
+                            font::H3,
+                            egui::FontFamily::Name(BOLD.into()),
+                        )));
+                    });
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_min_size(vec2(480.0, 420.0));
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            egui::Grid::new("page").num_columns(2).spacing(vec2(16.0, 8.0)).show(ui, |ui| {
+                                let p = &mut dialog.draft;
+                                let changed = match (dialog.page, name) {
+                                    (0, _) => general_page(ui, p, &mut zoom_window_view),
+                                    (1, _) => design_page(ui, p, &mut timeline),
+                                    (_, "Graphics") => graphics_page(ui, p),
+                                    (_, "Unit and Value Display") => units_page(ui, p),
+                                    (_, n) if CLOUD_PAGES.contains(&n) => {
+                                        ui.label("These settings belong to the vendor's cloud services, which this application does not use.");
+                                        ui.end_row();
+                                        false
+                                    }
+                                    _ => {
+                                        ui.label("This page has no settings yet.");
+                                        ui.end_row();
+                                        false
+                                    }
+                                };
+                                dialog.dirty |= changed;
+                            });
+                        });
+                    });
+                });
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Restore Defaults").clicked() {
+                    dialog.restore_defaults();
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    cancel |= ui.button("Cancel").clicked();
+                    ok |= ui.button("OK").clicked();
+                    apply |= ui.add_enabled(dialog.dirty, egui::Button::new("Apply")).clicked();
+                });
+            });
+        });
+        if modal.should_close() {
+            cancel = true;
+        }
+        if ok || apply {
+            self.app.preferences = dialog.draft.clone();
+            (
+                self.chrome.component_drag,
+                self.chrome.timeline_window,
+                self.chrome.hide_inactive_features,
+                self.chrome.component_color_swatch,
+            ) = timeline;
+            self.chrome.zoom_window_view = zoom_window_view;
+            self.app.apply_preferences();
+            self.chrome.styled = None;
+            dialog.dirty = false;
+            if let Err(e) = self.app.store_user_files() {
+                self.status = format!("Preferences were not saved: {e}");
+            }
+        }
+        if ok || cancel {
+            self.show_preferences = false;
+        } else {
+            self.prefs = Some(dialog);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_defaults_resets_the_shown_group() {
+        let mut d = PrefsDialog::open(&Preferences::default());
+        d.draft.general.is_zoom_direction_reversed = true;
+        d.restore_defaults();
+        assert!(!d.draft.general.is_zoom_direction_reversed);
+        assert!(d.dirty);
+        d.page = CATEGORIES.iter().position(|c| c.1 == "Graphics").unwrap();
+        let _ = d.draft.graphics.set_graphics_preset(0);
+        d.restore_defaults();
+        assert_eq!(d.draft.graphics, Preferences::default().graphics);
+    }
+
+    #[test]
+    fn categories_start_with_general() {
+        assert_eq!(CATEGORIES[0], (0, "General"));
+        assert_eq!(THEMES[2], (4, "Match Device Theme"));
+        assert_eq!(LANGUAGES.len(), 15);
+    }
+}
