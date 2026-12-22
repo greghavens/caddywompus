@@ -935,7 +935,7 @@ mod tests {
         // UNCERTAIN item 11 (U-86, settled): a zero-length `primaryAxis` reaches the core
         // `isPerpendicularTo` test and its code 100 propagates out of
         // `setPlaneSampling` unwrapped — the call site (`isPerpendicularTo`,
-        // virtual-dispatch slot recorded in the registry) has no try/catch. The host runs the axis
+        // core layer) has no try/catch. The host runs the axis
         // normalisation (the copy + normalization path recorded in the registry),
         // so a zero-length copy stays zero-length; the guards pass a
         // zero-length axis (the null/proxy-state guard branching recorded in the registry), so the test
