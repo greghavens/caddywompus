@@ -624,7 +624,7 @@ mod tests {
         // (U-NM1), unlike the M-Z surface utilities.
         assert_eq!(FeatureClass::CopyPasteBodies.index(), 13);
         assert_eq!(FeatureClass::CutPasteBodies.index(), 14);
-        assert_eq!(FeatureClass::COUNT, 49);
+        assert_eq!(FeatureClass::COUNT, 53);
         assert_eq!(
             FeatureClass::CopyPasteBodies.class_type(),
             "adsk::fusion::CopyPasteBody"
