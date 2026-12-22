@@ -111,7 +111,7 @@ mod tests {
 
     #[test]
     fn equal_boundary_is_strict() {
-        checked equality boundary — exactly the tolerance is NOT equal.
+        // Checked equality boundary — exactly the tolerance is NOT equal.
         let t = Tolerances::default();
         let tol = t.linear_tolerance();
         assert!(!t.approx_eq(0.0, tol, false));
@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn multiple_of_boundary_is_strict() {
-        false only when BOTH ends are at least tol away; exactly tol -> false.
+        // False only when BOTH ends are at least tol away; exactly tol -> false.
         // Step 1.0 keeps the fmod remainder exactly representable.
         let t = Tolerances::default();
         let tol = t.linear_tolerance();
@@ -148,7 +148,7 @@ mod tests {
         assert!(t.is_zero_angle(2.0 * pi));
         assert!(t.is_zero_angle(-2.0 * pi));
         assert!(!t.is_zero_angle(pi));
-        is_right_angle_multiple tests multiples of π/2 — 0 and π ARE multiples.
+        // `is_right_angle_multiple` tests multiples of π/2 — 0 and π ARE multiples.
         assert!(t.is_right_angle_multiple(0.0));
         assert!(t.is_right_angle_multiple(pi / 2.0));
         assert!(t.is_right_angle_multiple(pi));
@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn angle_predicates_boundary_is_strict() {
-        exactly the angular tolerance at either end of the period is NOT inside.
+        // Exactly the angular tolerance at either end of the period is NOT inside.
         // The inputs keep the fmod remainder exactly representable.
         let t = Tolerances::default();
         let ang = t.angular_tolerance();
