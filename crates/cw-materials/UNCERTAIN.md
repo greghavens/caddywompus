@@ -411,7 +411,7 @@ opened library name and resolves its data-directory field (the selection rule
 and the field's private role are recorded in the private registry).
 The write phase reads `<dir>/data` into an in-memory VFS (the archive
 copy runs through a shared copy helper), opens `<dir>/data.temp` for writing, and the
-writer processes that tree (the feed from the resolved field and the traversal mechanics
+writer processes that tree (the tree's provenance and the traversal mechanics
 are recorded in the private registry). For each entry named exactly `asset` it
 looks the name
 up in the source TOC table: miss → the entry is silently skipped; hit → it is emitted as
@@ -424,8 +424,8 @@ destination wholesale: copy `/data.temp` over `/data` (overwrite), then remove `
 each copied into an in-memory VFS (the copy helper throws a read-failure exception on
 truncation). The `schema` children of both VFSes are enumerated into a name map (an
 ordered tree); two hardcoded schema-name literals (both inline) are checked (the
-selector roles and the check order are recorded in the private registry). If neither is
-present, the scratch collection goes unread (the discard timing, the per-asset
+selector roles and the check order are recorded in the private registry). The scratch
+collection goes unread (the branch condition, the discard timing, the per-asset
 branch and the scratch-collection structure are recorded in the private registry). Finally
 both `/slib/resource` and `/user` trees are copied between the two config directories by
 two physical file-copy calls — the physical
