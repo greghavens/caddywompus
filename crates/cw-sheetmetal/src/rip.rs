@@ -57,8 +57,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::body::{EdgeRef, FaceRef, VertexRef};
 use cw_features::ValueInput;
-use cw_topology::{EdgeId, FaceId, VertexId};
 
 use crate::enums::RipFeatureDefinitionTypes;
 use crate::error::SheetMetalError;
@@ -137,10 +137,10 @@ impl RipId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RipPointEntity {
     /// A BRepVertex endpoint.
-    Vertex(VertexId),
+    Vertex(VertexRef),
     /// A BRepEdge endpoint; the matching offset is the physical distance from
     /// the edge's topological start (§9.2).
-    Edge(EdgeId),
+    Edge(EdgeRef),
 }
 
 // ---------------------------------------------------------------------------
@@ -156,13 +156,13 @@ pub enum RipPointEntity {
 #[derive(Clone, Debug)]
 pub struct RipFeatureInput {
     rip_type: RipFeatureDefinitionTypes,
-    face: Option<FaceId>,
-    edge: Option<EdgeId>,
+    face: Option<FaceRef>,
+    edge: Option<EdgeRef>,
     gap: Option<ValueInput>,
-    point_one_edge: Option<EdgeId>,
-    point_one_vertex: Option<VertexId>,
-    point_two_edge: Option<EdgeId>,
-    point_two_vertex: Option<VertexId>,
+    point_one_edge: Option<EdgeRef>,
+    point_one_vertex: Option<VertexRef>,
+    point_two_edge: Option<EdgeRef>,
+    point_two_vertex: Option<VertexRef>,
     offset_one: Option<ValueInput>,
     offset_two: Option<ValueInput>,
 }
@@ -207,7 +207,7 @@ impl RipFeatureInput {
     /// "Input face is not a sheet metal top face." (code 3) — geometric, not
     /// evaluable standalone (UNCERTAIN SM-35). On success the face is stored and
     /// the type becomes Face.
-    pub fn set_by_face(&mut self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
+    pub fn set_by_face(&mut self, face: Option<FaceRef>) -> Result<bool, SheetMetalError> {
         api(|| {
             let face = face.ok_or(SheetMetalError::BadApi(INVALID_FACE_ARG_MSG))?;
             self.face = Some(face);
@@ -227,7 +227,7 @@ impl RipFeatureInput {
     /// success the edge and gap are stored and the type becomes AlongEdge.
     pub fn set_along_edge(
         &mut self,
-        edge: Option<EdgeId>,
+        edge: Option<EdgeRef>,
         gap: Option<ValueInput>,
     ) -> Result<bool, SheetMetalError> {
         api(|| {
@@ -319,13 +319,13 @@ impl RipFeatureInput {
 #[derive(Clone, Debug)]
 struct RipData {
     rip_type: RipFeatureDefinitionTypes,
-    face: Option<FaceId>,
-    edge: Option<EdgeId>,
+    face: Option<FaceRef>,
+    edge: Option<EdgeRef>,
     gap: Option<ValueInput>,
-    point_one_edge: Option<EdgeId>,
-    point_one_vertex: Option<VertexId>,
-    point_two_edge: Option<EdgeId>,
-    point_two_vertex: Option<VertexId>,
+    point_one_edge: Option<EdgeRef>,
+    point_one_vertex: Option<VertexRef>,
+    point_two_edge: Option<EdgeRef>,
+    point_two_vertex: Option<VertexRef>,
     offset_one: Option<ValueInput>,
     offset_two: Option<ValueInput>,
 }
@@ -379,8 +379,8 @@ impl RipData {
     /// otherwise, and the code-2 "false" internal failure when both are empty
     /// (unreachable on a successfully created feature).
     fn resolve_point(
-        edge: Option<EdgeId>,
-        vertex: Option<VertexId>,
+        edge: Option<EdgeRef>,
+        vertex: Option<VertexRef>,
     ) -> Result<RipPointEntity, SheetMetalError> {
         if let Some(edge) = edge {
             return Ok(RipPointEntity::Edge(edge));
@@ -471,7 +471,7 @@ impl RipDefinition {
     ///
     /// # Errors
     /// The type guard on another kind.
-    pub fn rip_face(&self) -> Result<FaceId, SheetMetalError> {
+    pub fn rip_face(&self) -> Result<FaceRef, SheetMetalError> {
         api(|| {
             let data = self.data();
             data.require_type(RipFeatureDefinitionTypes::Face, NOT_A_FACE_RIP_MSG)?;
@@ -485,7 +485,7 @@ impl RipDefinition {
     ///
     /// # Errors
     /// The history-based or roll-back gate (code 3).
-    pub fn set_rip_face(&self, face: FaceId) -> Result<bool, SheetMetalError> {
+    pub fn set_rip_face(&self, face: FaceRef) -> Result<bool, SheetMetalError> {
         self.edit(|data| data.face = Some(face))
     }
 
@@ -493,7 +493,7 @@ impl RipDefinition {
     ///
     /// # Errors
     /// The type guard on another kind.
-    pub fn rip_edge(&self) -> Result<EdgeId, SheetMetalError> {
+    pub fn rip_edge(&self) -> Result<EdgeRef, SheetMetalError> {
         api(|| {
             let data = self.data();
             data.require_type(
@@ -508,7 +508,7 @@ impl RipDefinition {
     ///
     /// # Errors
     /// The history-based or roll-back gate (code 3).
-    pub fn set_rip_edge(&self, edge: EdgeId) -> Result<bool, SheetMetalError> {
+    pub fn set_rip_edge(&self, edge: EdgeRef) -> Result<bool, SheetMetalError> {
         self.edit(|data| data.edge = Some(edge))
     }
 
@@ -682,7 +682,7 @@ impl RipFeature {
     ///
     /// # Errors
     /// The gates or the input setter's literal (code 3).
-    pub fn set_by_face(&self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
+    pub fn set_by_face(&self, face: Option<FaceRef>) -> Result<bool, SheetMetalError> {
         api(|| {
             RipRecord::edit(&self.record, |data| {
                 let face = face.ok_or(SheetMetalError::BadApi(INVALID_FACE_ARG_MSG))?;
@@ -700,7 +700,7 @@ impl RipFeature {
     /// The gates or the input setter's literals (code 3).
     pub fn redefine_to_along_edge(
         &self,
-        edge: Option<EdgeId>,
+        edge: Option<EdgeRef>,
         gap: Option<ValueInput>,
     ) -> Result<bool, SheetMetalError> {
         api(|| {
@@ -940,7 +940,7 @@ mod tests {
         let mut input = RipFeatureInput::new();
         assert!(
             input
-                .set_along_edge(Some(EdgeId::new(3)), Some(gap()))
+                .set_along_edge(Some(crate::testing::loose_edge(3)), Some(gap()))
                 .unwrap()
         );
         input
@@ -951,8 +951,8 @@ mod tests {
         assert!(
             input
                 .set_between_points(
-                    Some(RipPointEntity::Vertex(VertexId::new(1))),
-                    Some(RipPointEntity::Vertex(VertexId::new(2))),
+                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(1))),
+                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
                     Some(gap()),
                     None,
                     None
@@ -985,14 +985,14 @@ mod tests {
         let err = input.set_along_edge(None, Some(gap())).unwrap_err();
         assert_eq!(err.message(), "Invalid edge argument");
         let err = input
-            .set_along_edge(Some(EdgeId::new(3)), None)
+            .set_along_edge(Some(crate::testing::loose_edge(3)), None)
             .unwrap_err();
         assert_eq!(err.message(), "Invalid gapDistance argument");
 
         let err = input
             .set_between_points(
                 None,
-                Some(RipPointEntity::Vertex(VertexId::new(2))),
+                Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
                 Some(gap()),
                 None,
                 None,
@@ -1001,8 +1001,8 @@ mod tests {
         assert_eq!(err.message(), "Invalid pointOneEntity argument");
         let err = input
             .set_between_points(
-                Some(RipPointEntity::Vertex(VertexId::new(1))),
-                Some(RipPointEntity::Vertex(VertexId::new(2))),
+                Some(RipPointEntity::Vertex(crate::testing::loose_vertex(1))),
+                Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
                 None,
                 None,
                 None,
@@ -1013,7 +1013,7 @@ mod tests {
         // carries the second type message (UNCERTAIN SM-33).
         let err = input
             .set_between_points(
-                Some(RipPointEntity::Vertex(VertexId::new(1))),
+                Some(RipPointEntity::Vertex(crate::testing::loose_vertex(1))),
                 None,
                 Some(gap()),
                 None,
@@ -1031,7 +1031,10 @@ mod tests {
             feature.definition_type(),
             RipFeatureDefinitionTypes::AlongEdge
         );
-        assert_eq!(feature.definition().rip_edge().unwrap(), EdgeId::new(3));
+        assert_eq!(
+            feature.definition().rip_edge().unwrap(),
+            crate::testing::loose_edge(3)
+        );
         assert_eq!(
             feature.definition().gap_distance(),
             Some(ValueInput::Real(0.2))
@@ -1050,10 +1053,17 @@ mod tests {
     fn face_flow() {
         let mut features = RipFeatures::new();
         let mut input = RipFeatureInput::new();
-        assert!(input.set_by_face(Some(FaceId::new(9))).unwrap());
+        assert!(
+            input
+                .set_by_face(Some(crate::testing::loose_face(9)))
+                .unwrap()
+        );
         let feature = features.add(input).unwrap();
         assert_eq!(feature.definition_type(), RipFeatureDefinitionTypes::Face);
-        assert_eq!(feature.definition().rip_face().unwrap(), FaceId::new(9));
+        assert_eq!(
+            feature.definition().rip_face().unwrap(),
+            crate::testing::loose_face(9)
+        );
         // A face rip never stores a gap; the modeled getter returns None
         // (no message is known for the wrong-class read).
         assert_eq!(feature.definition().gap_distance(), None);
@@ -1067,7 +1077,7 @@ mod tests {
         let feature = features.add(vertex_vertex_input()).unwrap();
         assert_eq!(
             feature.definition().point_one_entity().unwrap(),
-            RipPointEntity::Vertex(VertexId::new(1))
+            RipPointEntity::Vertex(crate::testing::loose_vertex(1))
         );
         assert_eq!(feature.definition().point_one_offset(), None);
         assert_eq!(feature.definition().point_two_offset(), None);
@@ -1077,8 +1087,8 @@ mod tests {
         assert!(
             input
                 .set_between_points(
-                    Some(RipPointEntity::Edge(EdgeId::new(5))),
-                    Some(RipPointEntity::Edge(EdgeId::new(6))),
+                    Some(RipPointEntity::Edge(crate::testing::loose_edge(5))),
+                    Some(RipPointEntity::Edge(crate::testing::loose_edge(6))),
                     Some(gap()),
                     Some(real(1.0)),
                     Some(real(2.0))
@@ -1088,7 +1098,7 @@ mod tests {
         let feature = features.add(input).unwrap();
         assert_eq!(
             feature.definition().point_one_entity().unwrap(),
-            RipPointEntity::Edge(EdgeId::new(5))
+            RipPointEntity::Edge(crate::testing::loose_edge(5))
         );
         assert_eq!(
             feature.definition().point_one_offset(),
@@ -1109,8 +1119,8 @@ mod tests {
         assert!(
             input
                 .set_between_points(
-                    Some(RipPointEntity::Vertex(VertexId::new(1))),
-                    Some(RipPointEntity::Vertex(VertexId::new(2))),
+                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(1))),
+                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
                     Some(gap()),
                     None,
                     None
@@ -1120,8 +1130,8 @@ mod tests {
         assert!(
             input
                 .set_between_points(
-                    Some(RipPointEntity::Edge(EdgeId::new(5))),
-                    Some(RipPointEntity::Vertex(VertexId::new(3))),
+                    Some(RipPointEntity::Edge(crate::testing::loose_edge(5))),
+                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(3))),
                     Some(gap()),
                     Some(real(1.0)),
                     None
@@ -1142,8 +1152,8 @@ mod tests {
         assert!(
             input
                 .set_between_points(
-                    Some(RipPointEntity::Edge(EdgeId::new(5))),
-                    Some(RipPointEntity::Vertex(VertexId::new(2))),
+                    Some(RipPointEntity::Edge(crate::testing::loose_edge(5))),
+                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
                     Some(gap()),
                     Some(real(1.0)),
                     None
@@ -1153,8 +1163,8 @@ mod tests {
         assert!(
             input
                 .set_between_points(
-                    Some(RipPointEntity::Edge(EdgeId::new(5))),
-                    Some(RipPointEntity::Vertex(VertexId::new(2))),
+                    Some(RipPointEntity::Edge(crate::testing::loose_edge(5))),
+                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
                     Some(gap()),
                     None,
                     None
@@ -1175,7 +1185,9 @@ mod tests {
         let mut features = RipFeatures::new();
         let feature = features.add(along_edge_input()).unwrap();
         feature.set_history_based(false);
-        let err = feature.set_by_face(Some(FaceId::new(9))).unwrap_err();
+        let err = feature
+            .set_by_face(Some(crate::testing::loose_face(9)))
+            .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(
             err.message(),
@@ -1185,21 +1197,24 @@ mod tests {
         // At the timeline end the feature is not rolled back to.
         assert!(!feature.can_be_edited());
         let err = feature
-            .redefine_to_along_edge(Some(EdgeId::new(4)), Some(gap()))
+            .redefine_to_along_edge(Some(crate::testing::loose_edge(4)), Some(gap()))
             .unwrap_err();
         assert_eq!(err.message(), "The feature cannot be edited");
         assert!(feature.timeline_object().roll_to(true));
         assert!(feature.can_be_edited());
         assert!(
             feature
-                .redefine_to_along_edge(Some(EdgeId::new(4)), Some(gap()))
+                .redefine_to_along_edge(Some(crate::testing::loose_edge(4)), Some(gap()))
                 .unwrap()
         );
         assert_eq!(
             feature.definition_type(),
             RipFeatureDefinitionTypes::AlongEdge
         );
-        assert_eq!(feature.definition().rip_edge().unwrap(), EdgeId::new(4));
+        assert_eq!(
+            feature.definition().rip_edge().unwrap(),
+            crate::testing::loose_edge(4)
+        );
     }
 
     #[test]
@@ -1212,8 +1227,8 @@ mod tests {
         assert!(
             feature
                 .redefine_to_between_points(
-                    Some(RipPointEntity::Edge(EdgeId::new(7))),
-                    Some(RipPointEntity::Vertex(VertexId::new(2))),
+                    Some(RipPointEntity::Edge(crate::testing::loose_edge(7))),
+                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
                     Some(gap()),
                     Some(real(1.5)),
                     None
@@ -1223,7 +1238,7 @@ mod tests {
         // The vertex slot was never cleared; the resolver prefers the edge.
         assert_eq!(
             feature.definition().point_one_entity().unwrap(),
-            RipPointEntity::Edge(EdgeId::new(7))
+            RipPointEntity::Edge(crate::testing::loose_edge(7))
         );
         assert_eq!(
             feature.definition().point_one_offset(),
@@ -1251,8 +1266,8 @@ mod tests {
         let mut input = RipFeatureInput::new();
         input
             .set_between_points(
-                Some(RipPointEntity::Edge(EdgeId::new(5))),
-                Some(RipPointEntity::Vertex(VertexId::new(2))),
+                Some(RipPointEntity::Edge(crate::testing::loose_edge(5))),
+                Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
                 Some(gap()),
                 None,
                 None,
@@ -1265,8 +1280,8 @@ mod tests {
         let mut input = RipFeatureInput::new();
         input
             .set_between_points(
-                Some(RipPointEntity::Vertex(VertexId::new(1))),
-                Some(RipPointEntity::Edge(EdgeId::new(6))),
+                Some(RipPointEntity::Vertex(crate::testing::loose_vertex(1))),
+                Some(RipPointEntity::Edge(crate::testing::loose_edge(6))),
                 Some(gap()),
                 None,
                 None,
@@ -1282,8 +1297,8 @@ mod tests {
         feature.timeline_object().roll_to(true);
         let err = feature
             .redefine_to_between_points(
-                Some(RipPointEntity::Vertex(VertexId::new(1))),
-                Some(RipPointEntity::Edge(EdgeId::new(6))),
+                Some(RipPointEntity::Vertex(crate::testing::loose_vertex(1))),
+                Some(RipPointEntity::Edge(crate::testing::loose_edge(6))),
                 Some(gap()),
                 None,
                 None,
@@ -1292,16 +1307,16 @@ mod tests {
         assert_eq!(err.message(), POINT_TWO_OFFSET_REQUIRED_MSG);
         assert_eq!(
             feature.definition().point_two_entity().unwrap(),
-            RipPointEntity::Vertex(VertexId::new(2))
+            RipPointEntity::Vertex(crate::testing::loose_vertex(2))
         );
         let err = feature
             .definition()
-            .set_point_one_entity(RipPointEntity::Edge(EdgeId::new(8)))
+            .set_point_one_entity(RipPointEntity::Edge(crate::testing::loose_edge(8)))
             .unwrap_err();
         assert_eq!(err.message(), POINT_ONE_OFFSET_REQUIRED_MSG);
         assert_eq!(
             feature.definition().point_one_entity().unwrap(),
-            RipPointEntity::Vertex(VertexId::new(1))
+            RipPointEntity::Vertex(crate::testing::loose_vertex(1))
         );
     }
 
@@ -1312,13 +1327,17 @@ mod tests {
         let mut features = RipFeatures::new();
         let feature = features.add(along_edge_input()).unwrap();
         feature.timeline_object().roll_to(true);
-        assert!(feature.set_by_face(Some(FaceId::new(9))).unwrap());
+        assert!(
+            feature
+                .set_by_face(Some(crate::testing::loose_face(9)))
+                .unwrap()
+        );
         assert_eq!(feature.definition().gap_distance(), None);
         let mut input = RipFeatureInput::new();
         input
             .set_between_points(
-                Some(RipPointEntity::Edge(EdgeId::new(5))),
-                Some(RipPointEntity::Edge(EdgeId::new(6))),
+                Some(RipPointEntity::Edge(crate::testing::loose_edge(5))),
+                Some(RipPointEntity::Edge(crate::testing::loose_edge(6))),
                 Some(gap()),
                 Some(real(1.0)),
                 Some(real(2.0)),
@@ -1328,7 +1347,7 @@ mod tests {
         feature.timeline_object().roll_to(true);
         assert_eq!(feature.definition().point_one_offset(), Some(real(1.0)));
         feature
-            .redefine_to_along_edge(Some(EdgeId::new(3)), Some(gap()))
+            .redefine_to_along_edge(Some(crate::testing::loose_edge(3)), Some(gap()))
             .unwrap();
         assert_eq!(feature.definition().point_one_offset(), None);
         assert_eq!(feature.definition().point_two_offset(), None);
@@ -1346,12 +1365,23 @@ mod tests {
         let feature = features.add(along_edge_input()).unwrap();
         let err = feature
             .definition()
-            .set_rip_edge(EdgeId::new(4))
+            .set_rip_edge(crate::testing::loose_edge(4))
             .unwrap_err();
         assert_eq!(err.message(), CANNOT_BE_EDITED_MSG);
-        assert_eq!(feature.definition().rip_edge().unwrap(), EdgeId::new(3));
+        assert_eq!(
+            feature.definition().rip_edge().unwrap(),
+            crate::testing::loose_edge(3)
+        );
         feature.timeline_object().roll_to(true);
-        assert!(feature.definition().set_rip_edge(EdgeId::new(4)).unwrap());
-        assert_eq!(feature.definition().rip_edge().unwrap(), EdgeId::new(4));
+        assert!(
+            feature
+                .definition()
+                .set_rip_edge(crate::testing::loose_edge(4))
+                .unwrap()
+        );
+        assert_eq!(
+            feature.definition().rip_edge().unwrap(),
+            crate::testing::loose_edge(4)
+        );
     }
 }
