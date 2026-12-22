@@ -120,6 +120,8 @@ impl SketchError {
                 "centerPoint" => "required argument centerPoint was not supplied",
                 "controlPoints" => "required argument controlPoints was not supplied",
                 "fitPoints" => "required argument fitPoints was not supplied",
+                "sketchCurves" => "required argument sketchCurves was not supplied or is empty",
+                "sketchLines" => "required argument sketchLines was not supplied or is empty",
                 "control_points_entry" => "controlPoints holds a missing or unusable entry",
                 "fit_points_entry" => "fitPoints holds a missing or unusable entry",
                 "firstCurve" => "required argument firstCurve was not supplied",
@@ -404,6 +406,7 @@ impl SketchError {
                 _ => "an argument has an unacceptable value",
             },
             Self::InternalValidation(cond) => match *cond {
+                "state_entry" => "internal check failed: an entry is not a curve of this sketch",
                 // A SketchPoint argument owned by another sketch, for the creators that
                 // report it as an internal check (code 2).
                 "start_point_foreign" => {
