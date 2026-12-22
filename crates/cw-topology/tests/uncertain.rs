@@ -206,7 +206,7 @@ fn touching_loops_are_rejected() {
 /// skips it entirely, even for an inner loop far outside the outer loop;
 /// compare with Fusion's containment behaviour on curved faces.
 #[test]
-#[ignore = "UNCERTAIN: non-planar loop containment (p-curves deferred) — kernel checks in UV; pin stands"]
+#[ignore = "UNCERTAIN: non-planar loop containment (p-curves deferred) — kernel containment on curved faces is classification-dependent; pin stands"]
 fn non_planar_containment_is_skipped() {
     let mut topo = Topology::new();
     let body = topo.add_body();
