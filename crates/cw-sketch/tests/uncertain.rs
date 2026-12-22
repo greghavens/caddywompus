@@ -300,12 +300,11 @@ fn trim_result_order_and_constraint() {
     );
 }
 
-/// Compare: Fusion's trim of an arc target. The crate does not compute arc boundaries, so
-/// the arc is deleted per the no-intersections case and an empty collection is returned
-/// (registered divergence).
+/// Trim of an arc through the public calls: the upper unit semicircle cut by a vertical
+/// line through its apex. Picking the start side removes the start quarter and the arc is
+/// modified in place (case a); the other quarter and the rest of the sketch are kept.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn arc_trim_is_divergence() {
+fn arc_trim_keeps_the_unpicked_quarter() {
     let mut s = sketch();
     let arc = s
         .add_arc_by_center_start_sweep(
@@ -314,12 +313,18 @@ fn arc_trim_is_divergence() {
             std::f64::consts::PI,
         )
         .unwrap();
-    // A line crossing the arc's circle: the boundary computation ignores arc targets.
-    s.add_line_by_two_points(Some(raw(-2.0, 0.0)), Some(raw(2.0, 0.0)))
+    s.add_line_by_two_points(Some(raw(0.0, -2.0)), Some(raw(0.0, 2.0)))
         .unwrap();
-    let out = s.trim(arc, Point3::new(0.0, 1.0, 0.0), true).unwrap();
-    assert!(out.is_empty());
-    assert!(s.entity_by_id(arc).is_none());
+    let out = s.trim(arc, Point3::new(0.7, 0.7, 0.0), true).unwrap();
+    assert_eq!(out, vec![arc]);
+    match curve_of(&s, arc).geometry() {
+        CurveGeometry::Arc(a) => {
+            assert!((a.sweep() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+            assert!(a.start_point().distance_to(Point3::new(0.0, 1.0, 0.0)) < 1e-12);
+            assert!(a.end_point().distance_to(Point3::new(-1.0, 0.0, 0.0)) < 1e-12);
+        }
+        other => panic!("expected an arc, got {other:?}"),
+    }
 }
 
 /// Compare: the flag values a mirror copy carries (DT). The crate gives copies the
