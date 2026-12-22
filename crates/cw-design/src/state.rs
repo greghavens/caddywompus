@@ -880,18 +880,10 @@ impl State {
             .ok_or_else(|| DesignError::internal("unknown feature class"))?;
         let static_roles: Vec<&'static str> = roles.iter().map(|r| intern(r)).collect();
         if !self.parametric() {
-            let fid = self.component.add_feature_with_roles(class, &static_roles);
+            // A direct feature keeps its sizes as plain numbers: it creates no parameter
+            // objects, so it consumes no parameter numbers.
+            let fid = self.component.add_feature_with_roles(class, &[]);
             self.direct_features.push(fid);
-            for pid in self
-                .component
-                .feature(fid)
-                .map(|f| f.parameters().to_vec())
-                .unwrap_or_default()
-            {
-                if let Some(p) = self.component.param(pid) {
-                    self.param_counter = self.param_counter.max(name_number(p.name()));
-                }
-            }
             return Ok(());
         }
         // The feature layer inserts the node at its marker, which sits before the first
