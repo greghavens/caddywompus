@@ -324,7 +324,7 @@ mod tests {
         std::fs::write(root.join("Samples.manifest"), ADDIN).unwrap();
         let kept = program(&root, "Bolt", "py", ADDIN);
         let report = scan_root(&root, LocationType::Samples, "en-US");
-        assert_eq!(report.deleted, [stray.clone()]);
+        assert_eq!(report.deleted, std::slice::from_ref(&stray));
         assert!(!stray.exists());
         assert_eq!(report.found.len(), 1);
         assert_eq!(report.found[0].entry.path(), kept.as_path());
