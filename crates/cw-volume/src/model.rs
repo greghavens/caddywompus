@@ -27,7 +27,7 @@ use cw_math::Matrix4;
 
 use crate::error::VolumeError;
 use crate::graph::{Graph, NodeId};
-use crate::refstore::{ReferenceStore, CustomSDFCallbackEventHandler};
+use crate::refstore::{CustomSDFCallbackEventHandler, ReferenceStore};
 use crate::timeline::{EditContext, FeatureOwner, TimelineMarkerState};
 use crate::types::{GraphOutputNodeTypes, GraphTypes, VolFieldModelType};
 
