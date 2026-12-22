@@ -318,7 +318,10 @@ impl CollisionChecker {
 
     /// Enables or disables an object; false when unknown.
     pub fn enable_object(&mut self, id: i32, enabled: bool) -> bool {
-        self.objects.get_mut(&id).map(|o| o.enabled = enabled).is_some()
+        self.objects
+            .get_mut(&id)
+            .map(|o| o.enabled = enabled)
+            .is_some()
     }
 
     /// Moves an object; the previous placement is kept for dynamic checks.
@@ -464,8 +467,12 @@ impl CollisionChecker {
                         .parts
                         .iter()
                         .min_by(|x, y| {
-                            gap(pa, best_place.0, x, best_place.1)
-                                .total_cmp(&gap(pa, best_place.0, y, best_place.1))
+                            gap(pa, best_place.0, x, best_place.1).total_cmp(&gap(
+                                pa,
+                                best_place.0,
+                                y,
+                                best_place.1,
+                            ))
                         })
                         .copied()
                         .unwrap_or(*pa);
@@ -516,10 +523,18 @@ impl CollisionChecker {
 
     /// Checks only the pairs that involve one object, with the same mode override; returns
     /// that object's events.
-    pub fn check_collision_for_object(&mut self, id: i32, force_static: bool) -> Vec<CollisionEvent> {
+    pub fn check_collision_for_object(
+        &mut self,
+        id: i32,
+        force_static: bool,
+    ) -> Vec<CollisionEvent> {
         let mode = if force_static { 0 } else { self.mode };
         let mut out = Vec::new();
-        for p in self.pairs.iter().filter(|p| p.first == id || p.second == id) {
+        for p in self
+            .pairs
+            .iter()
+            .filter(|p| p.first == id || p.second == id)
+        {
             self.check_pair(p, mode, &mut out);
         }
         out
@@ -659,7 +674,9 @@ mod tests {
         c.move_object(2, [1.3, 0.0, 0.0]);
         assert!(!c.check_collision(true));
         match &c.events()[0] {
-            CollisionEvent::Proximity { zone, threshold, .. } => {
+            CollisionEvent::Proximity {
+                zone, threshold, ..
+            } => {
                 assert_eq!((*zone, *threshold), (1, 0.5));
             }
             e => panic!("unexpected {e:?}"),

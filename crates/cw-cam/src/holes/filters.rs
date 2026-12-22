@@ -244,8 +244,14 @@ impl HoleManagerFilters {
         self.machining_status
             .as_ref()
             .is_none_or(|m| m.passes(h.machining_status()))
-            && self.orientation.as_ref().is_none_or(|o| o.passes(h.orientation()))
-            && self.setups.as_ref().is_none_or(|s| s.passes(&h.setup_ids()))
+            && self
+                .orientation
+                .as_ref()
+                .is_none_or(|o| o.passes(h.orientation()))
+            && self
+                .setups
+                .as_ref()
+                .is_none_or(|s| s.passes(&h.setup_ids()))
     }
 }
 
@@ -280,7 +286,10 @@ impl HoleMachiningFilters {
                 .machinability
                 .as_ref()
                 .is_none_or(|m| m.passes(h.is_machinable()))
-            && self.orientation.as_ref().is_none_or(|o| o.passes(h.orientation()))
+            && self
+                .orientation
+                .as_ref()
+                .is_none_or(|o| o.passes(h.orientation()))
     }
 }
 
@@ -365,14 +374,22 @@ mod tests {
             ..Default::default()
         });
         assert!(f.hole_passes(&hole(S::HoleMachiningStatusMachined, (0.0, 0.0), vec![])));
-        assert!(f.hole_passes(&hole(S::HoleMachiningStatusUserApproved, (0.0, 0.0), vec![])));
+        assert!(f.hole_passes(&hole(
+            S::HoleMachiningStatusUserApproved,
+            (0.0, 0.0),
+            vec![]
+        )));
         assert!(!f.hole_passes(&hole(S::HoleMachiningStatusUnmachined, (0.0, 0.0), vec![])));
         f.setups = Some(SetupFilters {
             included_setups: vec![4],
             are_holes_with_no_setups_included: false,
         });
         assert!(!f.hole_passes(&hole(S::HoleMachiningStatusMachined, (0.0, 0.0), vec![5])));
-        assert!(f.hole_passes(&hole(S::HoleMachiningStatusMachined, (0.0, 0.0), vec![5, 4])));
+        assert!(f.hole_passes(&hole(
+            S::HoleMachiningStatusMachined,
+            (0.0, 0.0),
+            vec![5, 4]
+        )));
         assert!(!f.hole_passes(&hole(S::HoleMachiningStatusMachined, (0.0, 0.0), vec![])));
     }
 
@@ -457,7 +474,10 @@ mod tests {
     #[test]
     fn groups_keep_source_order_and_need_one_passing_hole() {
         let groups = vec![
-            (0usize, vec![hole(S::HoleMachiningStatusMachined, (0.0, 0.0), vec![])]),
+            (
+                0usize,
+                vec![hole(S::HoleMachiningStatusMachined, (0.0, 0.0), vec![])],
+            ),
             (
                 2,
                 vec![
@@ -465,7 +485,10 @@ mod tests {
                     hole(S::HoleMachiningStatusMachined, (0.0, 0.0), vec![]),
                 ],
             ),
-            (1, vec![hole(S::HoleMachiningStatusUnmachined, (0.0, 0.0), vec![])]),
+            (
+                1,
+                vec![hole(S::HoleMachiningStatusUnmachined, (0.0, 0.0), vec![])],
+            ),
         ];
         let mut f = HoleManagerFilters::create();
         f.machining_status = Some(MachiningStatusFilters {

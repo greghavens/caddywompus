@@ -453,7 +453,9 @@ mod tests {
         assert_eq!(o.smoothing_min_angle(), 0.017_453_292_519_943_295);
         let m = o.layer_mappings();
         assert_eq!(m.count(), 11);
-        let ids: Vec<i32> = (0..11).map(|i| m.item(i).unwrap().result_layer_id()).collect();
+        let ids: Vec<i32> = (0..11)
+            .map(|i| m.item(i).unwrap().result_layer_id())
+            .collect();
         assert_eq!(ids, DEFAULT_LAYER_IDS.to_vec());
         assert_eq!(m.item(10).unwrap().dxf_layer_name(), "251");
         assert!(m.item(11).is_none());

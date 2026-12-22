@@ -429,7 +429,6 @@ impl NestingAsset {
         Ok(())
     }
 
-
     /// The value a nest property reports: the linked source while the link is active (study
     /// for [`STUDY_LINKED`] unless study parameters are overridden, the material's nesting
     /// extension for [`MATERIAL_LINKED`] unless material parameters are overridden),
@@ -439,8 +438,7 @@ impl NestingAsset {
         let s = &self.studies[study];
         let n = &s.nests[nest];
         let own = n.props.get(name).copied().unwrap_or(0.0);
-        if MATERIAL_LINKED.contains(&name) && n.props.get("overrideMaterialParams") != Some(&1.0)
-        {
+        if MATERIAL_LINKED.contains(&name) && n.props.get("overrideMaterialParams") != Some(&1.0) {
             if let Some(ext) = self.material(&n.material_id).and_then(|m| m.nesting) {
                 return if name == "frameWidth" {
                     ext.frame_width
@@ -465,7 +463,14 @@ mod tests {
         let mut props = BTreeMap::new();
         let mut settings = BTreeMap::new();
         assert_eq!(
-            write_double(&mut props, &mut settings, false, "MAGNestStudy", "desiredYield", 0.5),
+            write_double(
+                &mut props,
+                &mut settings,
+                false,
+                "MAGNestStudy",
+                "desiredYield",
+                0.5
+            ),
             PropertyWrite::Changed
         );
         assert_eq!(
@@ -484,17 +489,38 @@ mod tests {
         // A difference of exactly 1e-6 is still no change.
         let mut p2 = BTreeMap::from([("frameWidth".to_string(), 0.0)]);
         assert_eq!(
-            write_double(&mut p2, &mut settings, false, "MAGNestFeature", "frameWidth", 1e-6),
+            write_double(
+                &mut p2,
+                &mut settings,
+                false,
+                "MAGNestFeature",
+                "frameWidth",
+                1e-6
+            ),
             PropertyWrite::Unchanged
         );
         assert_eq!(
-            write_double(&mut props, &mut settings, true, "MAGNestStudy", "desiredYield", f64::NAN),
+            write_double(
+                &mut props,
+                &mut settings,
+                true,
+                "MAGNestStudy",
+                "desiredYield",
+                f64::NAN
+            ),
             PropertyWrite::Changed
         );
         assert!(props["desiredYield"].is_nan());
         assert_eq!(settings["MAGNestStudy.desiredYield"], 0.5);
         assert_eq!(
-            write_double(&mut props, &mut settings, false, "MAGNestStudy", "desiredYield", 7.0),
+            write_double(
+                &mut props,
+                &mut settings,
+                false,
+                "MAGNestStudy",
+                "desiredYield",
+                7.0
+            ),
             PropertyWrite::Changed
         );
         assert_eq!(props["desiredYield"], 7.0);

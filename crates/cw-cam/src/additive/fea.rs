@@ -681,25 +681,41 @@ mod tests {
     #[test]
     fn typed_factories_check_their_sets() {
         let b = DeckBuilder::create();
-        assert_eq!(b.create_void_card(C::EndCard.value()).unwrap().name(), "*END");
-        assert_eq!(b.create_void_card(C::PanzipCard.value()).unwrap().string_value(), "");
+        assert_eq!(
+            b.create_void_card(C::EndCard.value()).unwrap().name(),
+            "*END"
+        );
+        assert_eq!(
+            b.create_void_card(C::PanzipCard.value())
+                .unwrap()
+                .string_value(),
+            ""
+        );
         let e = b.create_void_card(C::TitleCard.value()).unwrap_err();
         assert_eq!(e.code, ErrorCode::BadApiCall);
         assert!(e.message.contains("*TITL"));
         assert_eq!(
-            b.create_void_card(C::WarpInputCard.value()).unwrap_err().code,
+            b.create_void_card(C::WarpInputCard.value())
+                .unwrap_err()
+                .code,
             ErrorCode::Unexpected
         );
-        let c = b.create_int_card(C::IncrementOffsetCard.value(), -12).unwrap();
+        let c = b
+            .create_int_card(C::IncrementOffsetCard.value(), -12)
+            .unwrap();
         assert_eq!((c.name(), c.string_value()), ("*IOFF".into(), "-12".into()));
         assert_eq!(
-            b.create_int_card(C::STLToleranceCard.value(), 1).unwrap_err().code,
+            b.create_int_card(C::STLToleranceCard.value(), 1)
+                .unwrap_err()
+                .code,
             ErrorCode::BadApiCall
         );
         let c = b.create_double_card(C::WarpCard.value(), -1.0).unwrap();
         assert_eq!(c.string_value(), "-1.000000");
         assert_eq!(
-            b.create_double_card(C::AdaptivityCard.value(), 1.0).unwrap_err().code,
+            b.create_double_card(C::AdaptivityCard.value(), 1.0)
+                .unwrap_err()
+                .code,
             ErrorCode::BadApiCall
         );
         assert_eq!(
@@ -708,18 +724,24 @@ mod tests {
         );
         let t = b.create_string_card(C::TitleCard.value(), "Run 1").unwrap();
         assert_eq!(t.string_value(), "Run 1");
-        let i = b.create_string_card(C::IncludeCard.value(), "supports.stl").unwrap();
+        let i = b
+            .create_string_card(C::IncludeCard.value(), "supports.stl")
+            .unwrap();
         assert_eq!(i.string_value(), "\"supports.stl\"");
         let a = b
             .create_string_array_card(C::STLsCard.value(), &["a.stl".into(), "b.stl".into()])
             .unwrap();
         assert_eq!(a.string_value(), "\"a.stl\"\n\"b.stl\"");
         assert_eq!(
-            b.create_string_array_card(C::PRMsCard.value(), &[]).unwrap().string_value(),
+            b.create_string_array_card(C::PRMsCard.value(), &[])
+                .unwrap()
+                .string_value(),
             ""
         );
         assert_eq!(
-            b.create_string_array_card(C::TitleCard.value(), &[]).unwrap_err().code,
+            b.create_string_array_card(C::TitleCard.value(), &[])
+                .unwrap_err()
+                .code,
             ErrorCode::BadApiCall
         );
     }
@@ -728,12 +750,17 @@ mod tests {
     fn fixed_layout_factories_join_fields() {
         let b = DeckBuilder::create();
         assert_eq!(
-            b.create_build_plate_z_bounds_card(0.0, -10.5).string_value(),
+            b.create_build_plate_z_bounds_card(0.0, -10.5)
+                .string_value(),
             "0.000000, -10.500000"
         );
-        assert_eq!(b.create_disk_check_card(-1, 0.0).string_value(), "-1, 0.000000");
         assert_eq!(
-            b.create_build_plate_xy_extension_card(5.0, 5.0, 5.0, 5.0).string_value(),
+            b.create_disk_check_card(-1, 0.0).string_value(),
+            "-1, 0.000000"
+        );
+        assert_eq!(
+            b.create_build_plate_xy_extension_card(5.0, 5.0, 5.0, 5.0)
+                .string_value(),
             "5.000000, 5.000000, 5.000000, 5.000000"
         );
         assert_eq!(
@@ -748,7 +775,8 @@ mod tests {
             "3, 0.500000"
         );
         assert_eq!(
-            b.create_solution_parameters_card(20, 1e-4, 2.0).string_value(),
+            b.create_solution_parameters_card(20, 1e-4, 2.0)
+                .string_value(),
             "20, 0.000100, 2.000000"
         );
         let l = b.create_laser_path_generation_card(
@@ -761,7 +789,8 @@ mod tests {
             "*GOLD"
         );
         assert_eq!(
-            b.create_property_scaling_card(0.01, 0.6, 0.001, 1.0).string_value(),
+            b.create_property_scaling_card(0.01, 0.6, 0.001, 1.0)
+                .string_value(),
             "0.010000, 0.600000, 0.001000, 1.000000"
         );
     }
@@ -801,9 +830,18 @@ mod tests {
     fn warp_input_accepts_thermal_and_mechanical_only() {
         let b = DeckBuilder::create();
         let t = b.create_warp_input_card(2).unwrap();
-        assert_eq!((t.name(), t.string_value()), ("*INPU".into(), "pan_thermal".into()));
-        assert_eq!(b.create_warp_input_card(4).unwrap().string_value(), "pan_mechanical");
-        assert_eq!(b.create_warp_input_card(24).unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(
+            (t.name(), t.string_value()),
+            ("*INPU".into(), "pan_thermal".into())
+        );
+        assert_eq!(
+            b.create_warp_input_card(4).unwrap().string_value(),
+            "pan_mechanical"
+        );
+        assert_eq!(
+            b.create_warp_input_card(24).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
     }
 
     #[test]
@@ -823,11 +861,14 @@ mod tests {
         assert_eq!(b.cards()[0].string_value(), "edited");
         assert_eq!(b.cards()[1].string_value(), "x");
         for (text, want) in [("4", 4), ("2", 2), ("24", 24), ("02", 24), ("", 24)] {
-            b.append(Some(&b.create_generic_card("*ANTP", text))).unwrap();
+            b.append(Some(&b.create_generic_card("*ANTP", text)))
+                .unwrap();
             assert_eq!(b.analysis_type(), want, "{text:?}");
         }
-        b.append(Some(&b.create_int_card(C::AnalysisTypeCard.value(), 4).unwrap()))
-            .unwrap();
+        b.append(Some(
+            &b.create_int_card(C::AnalysisTypeCard.value(), 4).unwrap(),
+        ))
+        .unwrap();
         assert_eq!(b.analysis_type(), 4);
     }
 }

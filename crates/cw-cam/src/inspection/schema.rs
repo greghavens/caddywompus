@@ -36,11 +36,12 @@ fn type_matches(name: &str, v: &Value) -> bool {
         "array" => v.is_array(),
         "string" => v.is_string(),
         "number" => v.is_number(),
-        "integer" => v
-            .as_f64()
-            .is_some_and(|f| f.fract() == 0.0 && f.is_finite())
-            || v.is_i64()
-            || v.is_u64(),
+        "integer" => {
+            v.as_f64()
+                .is_some_and(|f| f.fract() == 0.0 && f.is_finite())
+                || v.is_i64()
+                || v.is_u64()
+        }
         _ => false,
     }
 }
@@ -135,7 +136,10 @@ impl Schema {
         if let Some(t) = s.get("type") {
             let ok = match t {
                 Value::String(n) => type_matches(n, v),
-                Value::Array(ns) => ns.iter().filter_map(Value::as_str).any(|n| type_matches(n, v)),
+                Value::Array(ns) => ns
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|n| type_matches(n, v)),
                 _ => true,
             };
             if !ok {
@@ -163,7 +167,12 @@ impl Schema {
             }
         }
         if let Some(Value::Array(one)) = s.get("oneOf") {
-            if one.iter().filter(|sub| self.valid_against(sub, v, depth)).count() != 1 {
+            if one
+                .iter()
+                .filter(|sub| self.valid_against(sub, v, depth))
+                .count()
+                != 1
+            {
                 fail("oneOf", out);
             }
         }
@@ -195,10 +204,16 @@ impl Schema {
         }
         if let Some(text) = v.as_str() {
             let len = text.chars().count() as u64;
-            if s.get("minLength").and_then(Value::as_u64).is_some_and(|m| len < m) {
+            if s.get("minLength")
+                .and_then(Value::as_u64)
+                .is_some_and(|m| len < m)
+            {
                 fail("minLength", out);
             }
-            if s.get("maxLength").and_then(Value::as_u64).is_some_and(|m| len > m) {
+            if s.get("maxLength")
+                .and_then(Value::as_u64)
+                .is_some_and(|m| len > m)
+            {
                 fail("maxLength", out);
             }
             if let Some(p) = s.get("pattern").and_then(Value::as_str) {
@@ -210,10 +225,16 @@ impl Schema {
         }
         if let Some(items) = v.as_array() {
             let n = items.len() as u64;
-            if s.get("minItems").and_then(Value::as_u64).is_some_and(|m| n < m) {
+            if s.get("minItems")
+                .and_then(Value::as_u64)
+                .is_some_and(|m| n < m)
+            {
                 fail("minItems", out);
             }
-            if s.get("maxItems").and_then(Value::as_u64).is_some_and(|m| n > m) {
+            if s.get("maxItems")
+                .and_then(Value::as_u64)
+                .is_some_and(|m| n > m)
+            {
                 fail("maxItems", out);
             }
             if s.get("uniqueItems") == Some(&Value::Bool(true)) {
@@ -244,10 +265,16 @@ impl Schema {
         }
         if let Some(obj) = v.as_object() {
             let n = obj.len() as u64;
-            if s.get("minProperties").and_then(Value::as_u64).is_some_and(|m| n < m) {
+            if s.get("minProperties")
+                .and_then(Value::as_u64)
+                .is_some_and(|m| n < m)
+            {
                 fail("minProperties", out);
             }
-            if s.get("maxProperties").and_then(Value::as_u64).is_some_and(|m| n > m) {
+            if s.get("maxProperties")
+                .and_then(Value::as_u64)
+                .is_some_and(|m| n > m)
+            {
                 fail("maxProperties", out);
             }
             if let Some(Value::Array(req)) = s.get("required") {
@@ -261,7 +288,13 @@ impl Schema {
             if let Some(names) = s.get("propertyNames") {
                 for k in obj.keys() {
                     let key = Value::String(k.clone());
-                    self.check(names, &key, &format!("{path}/{}", escape_pointer(k)), out, depth + 1);
+                    self.check(
+                        names,
+                        &key,
+                        &format!("{path}/{}", escape_pointer(k)),
+                        out,
+                        depth + 1,
+                    );
                 }
             }
             for (k, item) in obj {
@@ -389,7 +422,8 @@ mod tests {
         assert!(!s.is_valid(&json!([4])));
         assert!(!s.is_valid(&json!([0.5])));
         assert!(!s.is_valid(&json!([0, 1, 2, 3])));
-        let t = Schema::from_value(json!({"type": "string", "minLength": 2, "pattern": "^H[0-9]+$"}));
+        let t =
+            Schema::from_value(json!({"type": "string", "minLength": 2, "pattern": "^H[0-9]+$"}));
         assert!(t.is_valid(&json!("H12")));
         assert!(!t.is_valid(&json!("H")));
         assert!(!t.is_valid(&json!("X12")));
