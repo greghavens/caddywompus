@@ -315,6 +315,19 @@ impl Application {
         })
     }
 
+    /// Opens a recovered document as a new, unsaved document named as it was.
+    ///
+    /// # Errors
+    /// The design layer's error when the backup cannot be read.
+    pub fn recover(&mut self, entry: &crate::recovery::RecoveryEntry) -> AppResult<DocId> {
+        api(|| {
+            let doc = crate::recovery::Recovery::load(entry)?;
+            let id = self.documents.add_recovered(doc, &entry.name);
+            self.sync_workspace();
+            Ok(id)
+        })
+    }
+
     fn remember(&mut self, id: DocId) {
         if let Some(d) = self.documents.get(id)
             && let Some(path) = d.doc.path()
