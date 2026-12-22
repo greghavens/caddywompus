@@ -52,9 +52,11 @@ use cw_math::Point3;
 use crate::enums::RipFeatureDefinitionTypes;
 use crate::error::{SheetMetalError, failure};
 use crate::geometry;
-use crate::parameters::ParameterStore;
+use crate::parameters::{
+    Display, Numbers, ParameterStore, Quantity, Scope, SheetMetalParameter, Slot, normalize,
+};
 use crate::timeline::{BodySet, ComputeStep, NameClass, Timeline, TimelineObject};
-use crate::value::{api, evaluate};
+use crate::value::{self, api};
 
 /// §9.2: the null-face message of `setByFace`.
 const INVALID_FACE_ARG_MSG: &str = "a face rip needs a face";
@@ -484,6 +486,45 @@ impl RipData {
         }
     }
 
+    /// The rip values parameters hold, in creation order: no value for a face rip; the
+    /// gap for an along-edge rip; the gap, then the offset of each endpoint that is an
+    /// edge, for a between-points rip.
+    fn slots(&mut self) -> Vec<Slot<'_>> {
+        let mut slots = Vec::new();
+        let length = |role: &'static str, rank: u32, value| Slot {
+            role,
+            ordinal: 0,
+            quantity: Quantity::Length,
+            display: Display::Millimetres,
+            rank: Some(rank),
+            value,
+        };
+        match self.rip_type {
+            RipFeatureDefinitionTypes::Face | RipFeatureDefinitionTypes::Undefined => {}
+            RipFeatureDefinitionTypes::AlongEdge => {
+                if let Some(gap) = self.gap.as_mut() {
+                    slots.push(length("GapSize", 0, gap));
+                }
+            }
+            RipFeatureDefinitionTypes::BetweenPoints => {
+                if let Some(gap) = self.gap.as_mut() {
+                    slots.push(length("GapSize", 0, gap));
+                }
+                if self.point_one_edge.is_some()
+                    && let Some(offset) = self.offset_one.as_mut()
+                {
+                    slots.push(length("Offset1", 1, offset));
+                }
+                if self.point_two_edge.is_some()
+                    && let Some(offset) = self.offset_two.as_mut()
+                {
+                    slots.push(length("Offset2", 2, offset));
+                }
+            }
+        }
+        slots
+    }
+
     /// The type gate shared by the typed members: the definition of another
     /// kind fails with its type-guard message.
     fn require_type(
@@ -522,6 +563,8 @@ struct RipRecord {
     timeline: TimelineObject,
     data: RipData,
     history_based: bool,
+    /// The parameters that hold the gap and the endpoint offsets.
+    numbers: Numbers,
 }
 
 impl RipRecord {
@@ -542,8 +585,19 @@ impl RipRecord {
         };
         let mut candidate = record.borrow().data.clone();
         let result = timeline.with_bodies(|bodies| edit(&mut candidate, bodies))?;
-        record.borrow_mut().data = candidate;
+        let mut current = record.borrow_mut();
+        current.data = candidate;
+        current.reconcile();
         Ok(result)
+    }
+
+    /// Brings the rip's parameters in line with its definition: a redefine keeps the gap's
+    /// parameter, deletes what the new kind does not hold and creates what it adds.
+    fn reconcile(&mut self) {
+        let timeline = self.timeline.timeline();
+        let entry = self.timeline.entry();
+        self.numbers
+            .reconcile(&timeline, entry, self.data.slots());
     }
 }
 
@@ -554,6 +608,7 @@ const DEFAULT_GAP_CM: f64 = 1.0;
 /// edge from its start, an offset outside the edge snapping to the nearer end.
 fn endpoint_point(
     bodies: &BodySet,
+    scope: &Scope,
     edge: Option<EdgeRef>,
     vertex: Option<VertexRef>,
     offset: Option<&ValueInput>,
@@ -571,7 +626,7 @@ fn endpoint_point(
                 .ok_or_else(missing)?;
             // An edge endpoint without an offset sits at the edge's start.
             let offset = match offset {
-                Some(value) => evaluate(value, "cm").ok_or_else(missing)?,
+                Some(value) => scope.evaluate(value, value::LENGTH).ok_or_else(missing)?,
                 None => 0.0,
             };
             let length = (b - a).length();
@@ -600,11 +655,12 @@ impl ComputeStep for RipStep {
             None => self.initial.clone(),
         };
         let missing = || SheetMetalError::Compute(failure::RIP_REFERENCE_LOST);
+        let scope = parameters.scope(None);
         let gap = || -> Result<f64, SheetMetalError> {
             let gap = data
                 .gap
                 .as_ref()
-                .and_then(|value| evaluate(value, "cm"))
+                .and_then(|value| scope.evaluate(value, value::LENGTH))
                 .ok_or_else(missing)?;
             Ok(if gap > 0.0 { gap } else { DEFAULT_GAP_CM })
         };
@@ -630,12 +686,14 @@ impl ComputeStep for RipStep {
                 let gap = gap()?;
                 let a = endpoint_point(
                     bodies,
+                    &scope,
                     data.point_one_edge,
                     data.point_one_vertex,
                     data.offset_one.as_ref(),
                 )?;
                 let b = endpoint_point(
                     bodies,
+                    &scope,
                     data.point_two_edge,
                     data.point_two_vertex,
                     data.offset_two.as_ref(),
@@ -782,14 +840,16 @@ impl RipDefinition {
     /// definition, `None` on a face definition (no message is known for the
     /// wrong-class read).
     #[must_use]
-    pub fn gap_distance(&self) -> Option<ValueInput> {
-        let data = self.data();
-        match data.rip_type {
-            RipFeatureDefinitionTypes::AlongEdge | RipFeatureDefinitionTypes::BetweenPoints => {
-                data.gap.clone()
-            }
-            RipFeatureDefinitionTypes::Face | RipFeatureDefinitionTypes::Undefined => None,
-        }
+    pub fn gap_distance(&self) -> Option<SheetMetalParameter> {
+        self.parameter("GapSize")
+    }
+
+    /// The parameter of `role`, when the rip holds one.
+    fn parameter(&self, role: &'static str) -> Option<SheetMetalParameter> {
+        let record = self.record.borrow();
+        record
+            .numbers
+            .parameter(&record.timeline.timeline(), role, 0)
     }
 
     /// `pointOneEntity` (§9.4, BetweenPointsRipFeatureDefinition): get.
@@ -845,21 +905,15 @@ impl RipDefinition {
     /// or point one is a vertex (§22.1); the stored value otherwise, not clamped (an
     /// offset outside the edge resolves to the nearer end at compute).
     #[must_use]
-    pub fn point_one_offset(&self) -> Option<ValueInput> {
-        let data = self.data();
-        (data.rip_type == RipFeatureDefinitionTypes::BetweenPoints && data.point_one_edge.is_some())
-            .then(|| data.offset_one.clone())
-            .flatten()
+    pub fn point_one_offset(&self) -> Option<SheetMetalParameter> {
+        self.parameter("Offset1")
     }
 
     /// `pointTwoOffset` (§9.4): get — null when the feature is not a between-points rip
     /// or point two is a vertex (§22.1).
     #[must_use]
-    pub fn point_two_offset(&self) -> Option<ValueInput> {
-        let data = self.data();
-        (data.rip_type == RipFeatureDefinitionTypes::BetweenPoints && data.point_two_edge.is_some())
-            .then(|| data.offset_two.clone())
-            .flatten()
+    pub fn point_two_offset(&self) -> Option<SheetMetalParameter> {
+        self.parameter("Offset2")
     }
 }
 
@@ -1163,7 +1217,9 @@ impl RipFeatures {
                         .ok_or(SheetMetalError::BadApi(INVALID_GAP_DISTANCE_MSG))?;
                 }
             }
-            let data = RipData::from_input(&input);
+            let mut data = RipData::from_input(&input);
+            // The rip computes with the values its parameters will hold.
+            normalize(data.slots());
             let step = Rc::new(RipStep {
                 record: OnceCell::new(),
                 initial: data.clone(),
@@ -1176,9 +1232,11 @@ impl RipFeatures {
                 timeline,
                 data,
                 history_based: true,
+                numbers: Numbers::default(),
             }));
             let _ = step.record.set(Rc::downgrade(&record));
             self.records.borrow_mut().push(Rc::clone(&record));
+            record.borrow_mut().reconcile();
             Ok(RipFeature { record })
         })
     }
