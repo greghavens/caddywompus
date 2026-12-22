@@ -19,8 +19,9 @@ use crate::error::ErrorKind;
 pub const UNARY_MINUS_ABOVE_POWER: bool = true;
 
 /// Whether a leading `+` is accepted (and dropped). There is no unary-plus node; when this is
-/// false a unary `+` is a syntax error.
-pub const UNARY_PLUS_ACCEPTED: bool = true;
+/// false a unary `+` is a syntax error. Fusion's atom level has no unary-plus case, so a leading
+/// `+` fails to parse there; this matches that.
+pub const UNARY_PLUS_ACCEPTED: bool = false;
 
 /// Whether `,` is accepted as a function-argument separator. The comma is not a token of the
 /// language, so it is a syntax error; arguments are separated by `;`.

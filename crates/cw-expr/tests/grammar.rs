@@ -51,7 +51,8 @@ fn precedence_and_associativity() {
     assert_eq!(ev_any("2*3^2"), 18.0);
     assert_eq!(ev_any("2^-1"), 0.5);
     assert_eq!(ev_any("--2"), 2.0);
-    assert_eq!(ev_any("+2"), 2.0);
+    // A leading unary plus is a syntax error (Fusion's atom level has no unary-plus case).
+    assert!(parse("+2").is_err());
     assert_eq!(ev_any("3 - -2"), 5.0);
     // Comparisons bind looser than arithmetic, `and` tighter than `or`.
     assert_eq!(ev_any("1 + 1 == 2"), 1.0);

@@ -15,7 +15,13 @@ and each has a test in `tests/uncertain.rs` marked
    `OpNode(accumulator, operand)` (`0x1801_336c0`), so `2^3^2` is `(2^3)^2` = 64. The model
    was flipped to the left fold (parser `pow`) and the test is active, asserting 64.
 2. **Unary plus** is accepted and dropped. `policy::UNARY_PLUS_ACCEPTED`; test
-   `unary_plus_is_dropped`.
+   `unary_plus_is_rejected`.
+   RESOLVED WITH DIVERGENCE: Fusion REJECTS a leading `+`. The atom-level dispatch has no
+   unary-plus case and no grammar level consumes a leading `+`, so no root node is produced
+   and the driver reports FailedToParse without the operator flag. The model was flipped
+   (`UNARY_PLUS_ACCEPTED = false`) and the test is active: cw rejects `+2` and `+ 2 + 3`.
+   The error kinds diverge: cw reports IncompleteExpression (an operator without an operand),
+   Fusion reports plain FailedToParse; the rejection itself matches.
 3. **Comma** is neither an argument separator nor a decimal separator (syntax error).
    `policy::COMMA_ACCEPTED`; test `comma_is_rejected`.
    RESOLVED WITH DIVERGENCE: a lone comma is not a token (the token-type table has no comma

@@ -25,10 +25,12 @@ fn precedence_of_unary_minus_and_power() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn unary_plus_is_dropped() {
-    // "+2" evaluates to 2 (not a syntax error).
-    assert_eq!(ev("+2", "").unwrap(), 2.0);
+fn unary_plus_is_rejected() {
+    // Fusion's atom level has no unary-plus case, so a leading "+" is a syntax error there
+    // (plain FailedToParse, no operator flag); cw reports IncompleteExpression — the
+    // rejection matches, the kind diverges (UNCERTAIN.md item 2).
+    assert_eq!(kind("+2", ""), ErrorKind::IncompleteExpression);
+    assert_eq!(kind("+ 2 + 3", ""), ErrorKind::IncompleteExpression);
 }
 
 #[test]
