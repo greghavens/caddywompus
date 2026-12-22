@@ -394,7 +394,11 @@ const SPACE_MOUSE_DRIVERS: [(i32, &str); 2] = [(1, "Latest"), (0, "Legacy")];
 
 fn compatibility_page(ui: &mut Ui, p: &mut Preferences) -> bool {
     let k = &mut p.compatibility;
-    let mut c = check(ui, "High-DPI Application Scaling", &mut k.is_high_dpi_scaling);
+    let mut c = check(
+        ui,
+        "High-DPI Application Scaling",
+        &mut k.is_high_dpi_scaling,
+    );
     let mut disable = !k.is_accelerated_data_transfer;
     if check(ui, "Disable data transfer acceleration", &mut disable) {
         k.is_accelerated_data_transfer = !disable;
@@ -478,14 +482,7 @@ const CUSTOM_LENGTHS: [cw_units::DistanceUnits; 10] = {
 /// The custom mass units offered, in order.
 const CUSTOM_MASSES: [cw_units::MassUnits; 6] = {
     use cw_units::MassUnits as M;
-    [
-        M::Gram,
-        M::Kilogram,
-        M::Pound,
-        M::Ounce,
-        M::Ton,
-        M::Slug,
-    ]
+    [M::Gram, M::Kilogram, M::Pound, M::Ounce, M::Ton, M::Slug]
 };
 
 fn default_units_design_page(ui: &mut Ui, p: &mut Preferences) -> bool {
@@ -511,8 +508,9 @@ fn default_units_design_page(ui: &mut Ui, p: &mut Preferences) -> bool {
             .collect();
         let items: Vec<(i32, &str)> = lengths.iter().map(|(v, t)| (*v, t.as_str())).collect();
         let mut length = u.distance_display_units() as i32;
-        if row(ui, "Length", |ui| combo(ui, "custom-length", &mut length, &items))
-            && let Some(d) = cw_units::DistanceUnits::from_api(length)
+        if row(ui, "Length", |ui| {
+            combo(ui, "custom-length", &mut length, &items)
+        }) && let Some(d) = cw_units::DistanceUnits::from_api(length)
         {
             u.set_distance_display_units(d);
             c = true;
@@ -573,7 +571,9 @@ fn pmi_page(ui: &mut Ui, p: &mut Preferences) -> bool {
         .collect();
     if row(ui, "Default Standard for PMI", |ui| {
         combo(ui, "pmi-standard", &mut standard, &items)
-    }) && let Some((v, _)) = usize::try_from(standard).ok().and_then(|i| PMI_STANDARDS.get(i))
+    }) && let Some((v, _)) = usize::try_from(standard)
+        .ok()
+        .and_then(|i| PMI_STANDARDS.get(i))
     {
         (*v).clone_into(&mut m.standard);
         c = true;
