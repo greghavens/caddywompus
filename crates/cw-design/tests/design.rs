@@ -325,3 +325,29 @@ fn a_failed_request_leaves_nothing_behind() {
     let b = feature(&mut d, FeatureClass::Extrude, &[]);
     assert_eq!(d.parameter_name(d.entry_parameters(b)[0]).unwrap(), "d3");
 }
+
+#[test]
+fn a_transaction_group_is_one_undo_step_and_an_abort_withdraws_it() {
+    let mut d = Design::new_parametric();
+    let base = d.undo_labels().len();
+    d.begin_transaction("Group");
+    d.add_sketch(None).unwrap();
+    feature(&mut d, FeatureClass::Box, &["1 cm", "1 cm", "1 cm"]);
+    assert!(d.commit_transaction());
+    assert_eq!(d.undo_labels().len(), base + 1);
+    assert_eq!(d.undo_labels().last().map(String::as_str), Some("Group"));
+    assert_eq!(item_names(&d), ["Sketch1", "Box1"]);
+    assert!(d.undo().unwrap());
+    assert!(item_names(&d).is_empty());
+    assert!(d.redo().unwrap());
+    assert_eq!(item_names(&d), ["Sketch1", "Box1"]);
+
+    // An aborted group leaves the design and the redo history as they were.
+    assert!(d.undo().unwrap());
+    d.begin_transaction("Aborted");
+    d.add_sketch(None).unwrap();
+    assert!(d.abort_transaction().unwrap());
+    assert!(item_names(&d).is_empty());
+    assert!(d.redo().unwrap());
+    assert_eq!(item_names(&d), ["Sketch1", "Box1"]);
+}
