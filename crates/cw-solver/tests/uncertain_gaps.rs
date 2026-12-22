@@ -237,15 +237,8 @@ fn pin_missing_creator_families() {
         modelled.len(),
         "the mapping and the palette-side list must partition the modelled inventory"
     );
-
-    // The gap families have no implementation: none of them is a modelled
-    // variant label.
-    for family in GAP_FAMILIES {
-        assert!(
-            !modelled.contains(family),
-            "gap family {family} has landed — update U-CRT-1 and the mapping"
-        );
-    }
+    // The gap families are descriptions, not variant labels: a landed gap family
+    // shows up as a new variant that breaks the partition above, not here.
 }
 
 /// U-CRT-1: ellipse-ellipse radius equality has no representation in the
