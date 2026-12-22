@@ -2475,7 +2475,7 @@ mod tests {
         };
         let curve = body.edge_smooth_geometry(id).expect("an edge curve");
         let range = curve.parameter_range();
-        let mid = curve.eval_mapped(range.start + 0.3 * (range.end - range.start), 0)[0];
+        let mid = curve.eval_at(range.start + 0.3 * (range.end - range.start), 0)[0];
         let on_curve = Point3::new(mid[0], mid[1], mid[2]);
         for mode in [
             DisplayMode::ControlFrameAndSmooth,
