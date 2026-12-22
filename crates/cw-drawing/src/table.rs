@@ -1505,6 +1505,20 @@ impl Drawing {
     }
 }
 
+/// The width of each column (paper mm): its widest text, at least four text heights, plus
+/// the cell padding on both sides.
+fn column_widths(rows: &[Vec<String>], columns: usize, font: &str, th: f64) -> Vec<f64> {
+    (0..columns)
+        .map(|c| {
+            rows.iter()
+                .filter_map(|r| r.get(c))
+                .map(|s| crate::render::text_width_mm(font, false, false, s, th))
+                .fold(4.0 * th, f64::max)
+                + 2.0 * CELL_PAD_MM
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
