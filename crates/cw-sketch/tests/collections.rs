@@ -156,7 +156,7 @@ fn kinds_without_creators_have_empty_collections() {
 #[test]
 fn geometric_constraints_collection() {
     let mut s = sketch();
-    // The midpoint creator submits a midpoint request, so exactly one constraint exists.
+    // The midpoint creator adds a midpoint constraint, so exactly one constraint exists.
     let line = s
         .add_line_by_midpoint(Some(raw(1.0, 0.0)), Some(raw(3.0, 0.0)))
         .unwrap();
