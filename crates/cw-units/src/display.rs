@@ -71,7 +71,7 @@ pub struct DisplaySettings {
 }
 
 impl Default for DisplaySettings {
-    /// The default preferences. The 0..9 precision range is confirmed (recorded in the registry),
+    /// The default preferences. The 0..9 precision range is confirmed,
     /// but no default values are recorded anywhere, so these
     /// values are the port's choice (UNCERTAIN.md item 9).
     fn default() -> Self {
@@ -112,7 +112,7 @@ pub const INTERNAL_VALUE_BARE_DIGITS: usize = 17;
 /// Whether an explicit `precision` argument of `formatValue` also replaces the angular
 /// precision. In this crate the explicit precision replaces only the general precision of the
 /// display settings; angle values are shown with the angular precision
-/// and an explicit precision does not reach angle values (recorded in the registry:
+/// and an explicit precision does not reach angle values (recorded:
 /// formatting pi/4 degrees with general precision 4 and angular precision 1 gives `45.0 deg`,
 /// not `45.000 deg`). Resolved (UNCERTAIN.md item 13). Precision is clamped to [`MAX_PRECISION`], minimum precision to
 /// [`MAX_MINIMUM_PRECISION`], and -1 means "use the preference".
@@ -453,8 +453,8 @@ fn resolve_precision(
 }
 
 /// Whether a value is shown in scientific notation under the settings. The thresholds
-/// (more whole digits than the "above" setting, or a value below `10^-below`) are confirmed
-/// (recorded in the registry), but the scientific display layout was never recorded, so the
+/// (more whole digits than the "above" setting, or a value below `10^-below`) are confirmed,
+/// but the scientific display layout was never recorded, so the
 /// `E+06` rendering below is the port's choice (UNCERTAIN.md item 11).
 #[must_use]
 pub fn uses_scientific(v: f64, settings: &DisplaySettings) -> bool {
