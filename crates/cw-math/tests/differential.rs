@@ -340,7 +340,7 @@ fn tangent_and_curvature_conventions() {
 #[ignore = "UNCERTAIN.md item 20: curve-length call paths unresolved; sign/overrun not recoverable"]
 fn length_sign_and_overrun() {
     // PINNED: the 2D parameter-at-length clamps at bounded ends without error and implies a
-    // signed length; the 3D delegation is unrecoverable. The cw-math contract
+    // signed length; the 3D path is unrecoverable. The cw-math contract
     // (never negative, Err on overrun) likely diverges from Fusion's 2D path. Item 20.
     let h = Helix3 {
         radius: 1.0,
@@ -410,11 +410,11 @@ fn iso_curve_flag_and_support() {
 }
 
 #[test]
-#[ignore = "UNCERTAIN.md item 26: Fusion delegates to the surface's own evaluation; generic degenerate-partials rule not recoverable"]
+#[ignore = "UNCERTAIN.md item 26: the normal comes from the surface's own evaluation; generic degenerate-partials rule not recoverable"]
 fn surface_normal_degeneracy_rule() {
-    // PINNED: Fusion's normal export delegates to the surface's own evaluation — no generic
-    // du x dv tolerance rule observed; the relative-1e-12 rule is a cw-math design choice.
-    // Item 26.
+    // PINNED: Fusion's normal export takes the normal from the surface's own evaluation — no
+    // generic du x dv tolerance rule observed; the relative-1e-12 rule is a cw-math design
+    // choice. Item 26.
     assert_eq!(SURFACE_NORMAL_RELATIVE_TOLERANCE, 1e-12);
     let s = Sphere {
         center: Point3::ORIGIN,

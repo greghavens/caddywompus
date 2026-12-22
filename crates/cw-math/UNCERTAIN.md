@@ -103,8 +103,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 10. **Non-orthogonal coordinate systems** are accepted as given by the coordinate-system
     setter, and the align-coordinate-systems operation uses the general inverse of the "from"
     frame (it fails only when that frame is singular). Test: `non_orthogonal_coordinate_systems`.
-    CONFIRMED-DIVERGENT. The reference coordinate-system setter null-checks its arguments then
-    calls the kernel set-coord-system — no axis validation; the coordinate-system getters
+    CONFIRMED-DIVERGENT. The reference coordinate-system setter null-checks its arguments with
+    no axis validation (validation sequencing in the review registry); the coordinate-system getters
     likewise do no validation; the align-coordinate-systems builder null-checks eight args,
     throws per axis on a zero-length axis, then builds `M = M_to · inverse(M_from)` with the
     general inverse — the same formula as cw-math's `to * from.inverse()`. Divergence: the
@@ -122,9 +122,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 12. **3D rotation with a zero axis** is rejected as an invalid `axis`. Where:
     `Matrix4::rotation`. Test: `rotation_with_zero_axis`.
     CONFIRMED-DIVERGENT. The reference set-to-rotation has NO zero-axis check: the global
-    equal-vector tolerance is confirmed as 1e-12; with a zero axis the quaternion is
-    (cos(θ/2), 0, 0, 0) and the matrix builder assumes a unit quaternion — the result is the
-    EXACT identity rotation, no error. cw-math's `InvalidArgument("axis")` rejection is
+    equal-vector tolerance is confirmed as 1e-12; with a zero axis the intermediate quaternion
+    collapses to a real-only value (intermediate in the review registry) and the matrix builder
+    assumes a unit quaternion — the result is the EXACT identity rotation, no error.
+    cw-math's `InvalidArgument("axis")` rejection is
     stricter; kept.
 
 13. **Anti-parallel rotate-to fallback axis** is the arbitrary perpendicular of `from`
@@ -132,12 +133,13 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     `rotate_to_fallback_uses_unnormalised_from`.
     MECHANISM CONFIRMED (one disposition — not also a divergence), exact axis not recoverable.
     The reference quaternion constructor takes (from, to, hint): for antiparallel vectors the
-    hint is used only if it is not ≈identity and is perpendicular to `from`, else an arbitrary
-    perpendicular of `from` normalised iff its length > 1e-12, then a π rotation about that
-    axis. The perpendicular helper's body is not recoverable from the available evidence
-    (evidence-coverage notes in the review registry). Any perpendicular maps from→to under a
-    π rotation but yields a different full matrix; cw-math's raw-component perpendicular is one
-    consistent choice. Test un-pinned as an active regression of that choice.
+    hint is preferred subject to validity conditions, else an arbitrary perpendicular of
+    `from` normalised iff its length > 1e-12, then a π rotation about that axis (hint-validity
+    branch conditions in the review registry). The perpendicular helper's body is not
+    recoverable from the available evidence (evidence-coverage notes in the review registry).
+    Any perpendicular maps from→to under a π rotation but yields a different full matrix;
+    cw-math's raw-component perpendicular is one consistent choice. Test un-pinned as an
+    active regression of that choice.
 
 14. **Point transform with a projective bottom row** divides by `w` when `w != 1`. Where:
     `Matrix4::transform_point`, `Matrix3::transform_point`. Test:
@@ -156,9 +158,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 16. **3D box `contains`** uses the same exact, boundary-inclusive test as 2D; `intersects` is
     true for touching boxes (both dimensions). Test: `bounding_box_3d_boundaries`.
-    CONFIRMED-DIVERGENT (partially unrecoverable). The reference 3D box contains delegates to
-    the kernel bound-block contains, which is boundary-inclusive but applies an outer tolerance
-    whose value is NOT recoverable (storage and dump-coverage notes in the review registry).
+    CONFIRMED-DIVERGENT (partially unrecoverable). The reference 3D box contains is
+    boundary-inclusive but applies an outer tolerance whose value is NOT recoverable
+    (storage and dump-coverage notes in the review registry).
     The reference intersects returns the negated disjoint test. cw-math's exact
     boundary-inclusive rule corresponds to tolerance 0; kept, with the unrecovered tolerance
     noted.
@@ -192,10 +194,11 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     CONFIRMED-DIVERGENT. The reference single-point body checks the curve's own range test and
     throws; the batch bodies validate every parameter in the batch (the same range test per
     element) and an empty batch never validates. The 2D bodies follow the same pattern. Two
-    scope notes: the cited range check delegates to the curve's own on-curve test — it
-    establishes fail-not-extrapolate but does NOT establish cw-math's relative `1e-10` slack (a
-    cw-math design choice); and the reference throw discards every provided batch method's
-    output, so its batch publishes nothing on failure, while cw-math's `run_batch` writes each
+    scope notes: the cited range check is the curve's own on-curve test (call path in the
+    review registry) — it establishes fail-not-extrapolate but does NOT establish cw-math's
+    relative `1e-10` slack (a cw-math design choice); and the reference throw discards every
+    provided batch method's output, so its batch publishes nothing on failure, while cw-math's
+    `run_batch` writes each
     successful result directly into the caller's slice and stops at the first error — earlier
     writes remain observable (the sentinel-output test pins this contract). Model kept.
 
@@ -292,10 +295,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     exactly zero, gets the limit normal). Where: `surface_normal`,
     `SURFACE_NORMAL_RELATIVE_TOLERANCE`. Test: `surface_normal_degeneracy_rule`.
     PINNED (generic rule not recoverable). What was checked: the reference normal export
-    null-checks the parameter and delegates to the surface's own evaluation —
-    the normal comes from the surface's OWN evaluation, not from a du x dv cross product with a
-    tolerance. The sphere's analytic normal path likely never fails at the poles, but the
-    generic degenerate-partials case is surface-specific and not statically recoverable;
+    null-checks the parameter; the normal comes from the surface's OWN evaluation — not from
+    a du x dv cross product with a tolerance. The sphere's analytic normal path likely never
+    fails at the poles, but the generic degenerate-partials case is surface-specific and not
+    statically recoverable;
     cw-math's relative 1e-12 du x dv rule is a design choice with no observed Fusion
     counterpart. Pin stands.
 
