@@ -207,12 +207,8 @@ impl<'a> Painter<'a> {
     }
 
     pub(crate) fn width(&self, kind: LineWidthTypes) -> f64 {
-        let lw = &self.drawing.settings.line_width_settings;
-        if lw.is_line_width_displayed {
-            lw.line_width(kind)
-        } else {
-            0.0
-        }
+        // Output always carries the weights; the display switch only affects the screen.
+        self.drawing.settings.line_width_settings.line_width(kind)
     }
 
     pub(crate) fn stroke(&self, a: &LineAppearance) -> Stroke {
@@ -237,7 +233,7 @@ impl<'a> Painter<'a> {
     pub(crate) fn text_height(&self) -> f64 {
         let s = &self.drawing.settings;
         s.text_settings
-            .text_height(crate::enums::TextHeightTypes::Small)
+            .text_height(crate::enums::TextHeightTypes::Medium)
             * s.drawing_length_unit_mm()
     }
 
@@ -339,11 +335,7 @@ impl Drawing {
         let s = self.sheet(sheet)?;
         let b = &self.settings.border;
         let border = Stroke {
-            width: if self.settings.line_width_settings.is_line_width_displayed {
-                b.line_width()
-            } else {
-                0.0
-            },
+            width: b.line_width(),
             color: b.color,
             line_type: b.line_type,
             dash_scale: self.settings.line_width_settings.line_type_scale(),
