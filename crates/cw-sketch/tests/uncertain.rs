@@ -30,36 +30,25 @@ fn curve_of(s: &Sketch, id: cw_sketch::EntityId) -> &cw_sketch::SketchCurve {
     }
 }
 
-/// Compare: Fusion's `is2D` reports at z values across its tolerance band. The point epsilon
-/// is checked — a point is 3D when `1e-6 < |z|` (active unit tests in `entity.rs` cover it);
-/// the curve epsilon is a coplanarity test whose exact magnitude is not settled. The crate
-/// uses `IS_2D_CURVE_TOLERANCE = 1.01e-6` (inclusive), anchored on the recorded fixture: a
-/// line is 2D through z = 1.01e-6 and false at z = 1e-5. Compare Fusion's is2D report at each
-/// probe; if any probe differs, update the constant.
+/// is2D uses 1e-6 throughout: a point is 3D when |z| > 1e-6; a line is 2D when its start
+/// point lies within 1e-6 of the sketch plane and its unit direction's z is within 1e-6, so a
+/// line from the origin to (3, 3, z) stays 2D up to z of about 4.24e-6.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn is2d_epsilon() {
-    let zs = [0.0, 1e-6, 1.01e-6, 2e-6, 1e-5];
+    let zs = [0.0, 1e-6, 1.01e-6, 2e-6, 4.2e-6, 4.3e-6, 1e-5];
     let mut s = sketch();
+    let mut lines = Vec::new();
     for &z in &zs {
-        // The fixture's shape: from an in-plane A to (3,3,z); the endpoints retain z.
-        s.add_line_by_two_points(
-            Some(PointArg::Raw(Point3::new(0.0, 0.0, 0.0))),
-            Some(PointArg::Raw(Point3::new(3.0, 3.0, z))),
-        )
-        .unwrap();
+        lines.push(
+            s.add_line_by_two_points(
+                Some(PointArg::Raw(Point3::new(0.0, 0.0, 0.0))),
+                Some(PointArg::Raw(Point3::new(3.0, 3.0, z))),
+            )
+            .unwrap(),
+        );
     }
-    // Each line: 2D through the curve tolerance (inclusive), false above it.
-    let lines: Vec<bool> = s
-        .iter()
-        .filter_map(|e| match e {
-            SketchEntity::Curve(c) => Some(c.is2d()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(lines, vec![true, true, true, false, false]);
-    // The end points' is2D follows the point tolerance (1e-6, checked): only the
-    // z = 1e-6 end is 2D.
+    let flags: Vec<bool> = lines.iter().map(|&id| curve_of(&s, id).is2d()).collect();
+    assert_eq!(flags, vec![true, true, true, true, true, false, false]);
     let ends: Vec<(f64, bool)> = s
         .iter()
         .filter_map(|e| match e {
@@ -69,8 +58,72 @@ fn is2d_epsilon() {
         .collect();
     assert_eq!(
         ends,
-        vec![(1e-6, true), (1.01e-6, false), (2e-6, false), (1e-5, false)]
+        vec![
+            (1e-6, true),
+            (1.01e-6, false),
+            (2e-6, false),
+            (4.2e-6, false),
+            (4.3e-6, false),
+            (1e-5, false)
+        ]
     );
+    // The start point decides the offset test; a short line tilts out sooner.
+    let mut s = sketch();
+    let line = |s: &mut Sketch, a: Point3, b: Point3| {
+        s.add_line_by_two_points(Some(PointArg::Raw(a)), Some(PointArg::Raw(b)))
+            .unwrap()
+    };
+    let low = line(&mut s, Point3::new(0.0, 0.0, 0.9e-6), Point3::new(3.0, 3.0, 0.9e-6));
+    let high = line(&mut s, Point3::new(0.0, 0.0, 1.5e-6), Point3::new(3.0, 3.0, 1.5e-6));
+    let short = line(&mut s, Point3::ORIGIN, Point3::new(0.001, 0.0, 1e-8));
+    assert!(curve_of(&s, low).is2d());
+    assert!(!curve_of(&s, high).is2d());
+    assert!(!curve_of(&s, short).is2d());
+    // Circles: the centre's offset from the sketch plane is tested against 1e-6.
+    let circle = |s: &mut Sketch, z: f64| {
+        s.add_circle_by_center_radius(Some(PointArg::Raw(Point3::new(5.0, 0.0, z))), 1.0)
+            .unwrap()
+    };
+    let on = circle(&mut s, 1e-6);
+    let off = circle(&mut s, 1.1e-6);
+    assert!(curve_of(&s, on).is2d());
+    assert!(!curve_of(&s, off).is2d());
+    // Splines: 2D when every control point is within 1e-6, or the control polygon lies in a
+    // plane through the origin whose normal is within 1e-6 of Z.
+    let spline = |s: &mut Sketch, pts: &[Point3]| {
+        let args: Vec<SplinePointArg<'_>> = pts.iter().map(|p| SplinePointArg::Raw(*p)).collect();
+        s.add_control_point_spline(&args, 3).unwrap()
+    };
+    let flat = spline(
+        &mut s,
+        &[
+            Point3::ORIGIN,
+            Point3::new(1.0, 1.0, 0.5e-6),
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(3.0, 1.0, 0.0),
+        ],
+    );
+    let bent = spline(
+        &mut s,
+        &[
+            Point3::ORIGIN,
+            Point3::new(1.0, 1.0, 2e-6),
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(3.0, 1.0, 0.0),
+        ],
+    );
+    let tilted = spline(
+        &mut s,
+        &[
+            Point3::ORIGIN,
+            Point3::new(10.0, 0.0, 0.0),
+            Point3::new(10.0, 10.0, 5e-6),
+            Point3::new(0.0, 10.0, 5e-6),
+        ],
+    );
+    assert!(curve_of(&s, flat).is2d());
+    assert!(!curve_of(&s, bent).is2d());
+    assert!(curve_of(&s, tilted).is2d());
 }
 
 /// The midpoint constraint target is checked (U-39 resolved): the outcome depends on whether
