@@ -27,6 +27,7 @@ pub mod render;
 pub mod serde_util;
 pub mod settings;
 pub mod sketch;
+pub mod table;
 #[cfg(test)]
 mod test_support;
 pub mod text;
