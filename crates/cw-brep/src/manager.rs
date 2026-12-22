@@ -136,8 +136,8 @@ impl TemporaryBRepManager {
 
     /// `deleteFaces` (§8), the application half: removes the planned faces from the body
     /// in place, without healing — the body becomes open where faces were removed, and the
-    /// edges and vertices survive as free entities. Faces of a persisted body reach the
-    /// kernel call directly: this layer checks neither temporariness nor transient flag.
+    /// edges and vertices survive as free entities. Faces of a persisted body are accepted:
+    /// neither temporariness nor the transient flag is checked.
     ///
     /// # Errors
     /// Never fails at this layer (the removal is total); the `Result` mirrors the API's
