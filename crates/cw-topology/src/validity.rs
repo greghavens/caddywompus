@@ -710,8 +710,18 @@ fn check_degenerate(
 /// projected parameter with the singular parameter substituted, compared
 /// under the global point tolerance). A failed projection or a vertex away
 /// from every singular curve means the surface cannot carry a collapsed trim
-/// there.
+/// there. A cone apex counts too: the cone reports no singular parameter, but
+/// its apex is a point where the generators meet.
 fn point_is_on_singular_locus(surface: &Surface, point: cw_math::Point3) -> bool {
+    let tol_sq = Tolerance::GLOBAL.equal_point * Tolerance::GLOBAL.equal_point;
+    let apex = match surface {
+        Surface::Cone(c) => Some(c.apex()),
+        Surface::EllipticalCone(c) => Some(c.apex()),
+        _ => None,
+    };
+    if apex.is_some_and(|a| a.distance_squared_to(point) <= tol_sq) {
+        return true;
+    }
     let sing_u = surface.singularities_u();
     let sing_v = surface.singularities_v();
     if sing_u.is_empty() && sing_v.is_empty() {
@@ -720,7 +730,6 @@ fn point_is_on_singular_locus(surface: &Surface, point: cw_math::Point3) -> bool
     let Ok(uv) = surface.parameter_at_point(point) else {
         return false;
     };
-    let tol_sq = Tolerance::GLOBAL.equal_point * Tolerance::GLOBAL.equal_point;
     for &s in sing_v.as_slice() {
         if let Ok(p) = surface.point_at(cw_math::Point2::new(uv.x, s))
             && p.distance_squared_to(point) <= tol_sq
