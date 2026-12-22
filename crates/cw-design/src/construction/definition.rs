@@ -205,6 +205,17 @@ impl RefSpec {
     }
 }
 
+/// The zero-angle frame of an angle plane made without a reference: the line direction
+/// and the reference normal when the plane was made. A recompute turns the stored normal
+/// with the line.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AngleFrame {
+    /// The line direction when the plane was made.
+    pub direction: [f64; 3],
+    /// The reference normal when the plane was made.
+    pub normal: [f64; 3],
+}
+
 /// How a construction plane is defined.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PlaneDef {
@@ -226,6 +237,9 @@ pub enum PlaneDef {
         angle: Value,
         /// The reference.
         planar: Option<RefSpec>,
+        /// Without a reference, the zero-angle frame fixed when the plane was made.
+        #[serde(default)]
+        frame: Option<AngleFrame>,
     },
     /// Through the axis of a cylindrical or conical face at an angle to a reference.
     AtAngleOnCurvedFace {
@@ -235,6 +249,9 @@ pub enum PlaneDef {
         angle: Value,
         /// The reference.
         planar: Option<RefSpec>,
+        /// Without a reference, the zero-angle frame fixed when the plane was made.
+        #[serde(default)]
+        frame: Option<AngleFrame>,
     },
     /// Tangent to a cylindrical or conical face.
     Tangent {
@@ -802,6 +819,7 @@ mod tests {
                 linear: first,
                 angle: Value::Real(0.0),
                 planar,
+                frame: None,
             })
             .creation_type()
         };
