@@ -145,6 +145,12 @@ fn stroke_edge(body: &BRepBody, id: EdgeId, s: &FacetSettings) -> Result<Vec<Poi
         } else if t1 <= t0 {
             t1 += period;
         }
+    } else if edge.start == edge.end || p0.distance_to(p1) <= 1e-9 {
+        // A closed edge on a bounded curve (a full arc or a closed spline) runs over the
+        // whole curve: both end points project to the same parameter.
+        let r = curve.parameter_range();
+        t0 = r.start;
+        t1 = r.end;
     } else if t1 < t0 {
         std::mem::swap(&mut t0, &mut t1);
     }
@@ -221,6 +227,50 @@ fn signed_area(verts: &[Vtx], ring: &[usize]) -> f64 {
     a * 0.5
 }
 
+/// The period of a surface along u: its own, or the length of its u range when the
+/// surface closes on itself there (a spline whose first and last parameter lines
+/// coincide, such as the spline form of an elliptic cylinder). Faces on such a surface
+/// cross the closing line like a seam.
+fn period_u(surface: &Surface) -> Option<f64> {
+    surface.period_u().or_else(|| closed_length(surface, true))
+}
+
+/// As [`period_u`], along v.
+fn period_v(surface: &Surface) -> Option<f64> {
+    surface.period_v().or_else(|| closed_length(surface, false))
+}
+
+/// The range length along one direction when the surface's two end lines in that
+/// direction coincide.
+fn closed_length(surface: &Surface, along_u: bool) -> Option<f64> {
+    let (r, other) = if along_u {
+        (surface.u_range(), surface.v_range())
+    } else {
+        (surface.v_range(), surface.u_range())
+    };
+    let finite = |i: cw_math::Interval| i.start.is_finite() && i.end.is_finite() && i.end > i.start;
+    if !finite(r) || !finite(other) {
+        return None;
+    }
+    let mut size: f64 = 0.0;
+    let mut gap: f64 = 0.0;
+    for k in 0..=6 {
+        let o = other.start + (other.end - other.start) * f64::from(k) / 6.0;
+        let at = |t: f64| {
+            let uv = if along_u {
+                Point2::new(t, o)
+            } else {
+                Point2::new(o, t)
+            };
+            surface.evaluate(uv, 0).ok().map(|d| d.point)
+        };
+        let (a, b, m) = (at(r.start)?, at(r.end)?, at((r.start + r.end) / 2.0)?);
+        gap = gap.max(a.distance_to(b));
+        size = size.max(a.distance_to(m));
+    }
+    (size > 0.0 && gap <= 1e-9 * (1.0 + size)).then_some(r.end - r.start)
+}
+
 /// Wraps a parameter into the surface's natural range (periodic) or clamps it.
 fn wrap(t: f64, range: cw_math::Interval, period: Option<f64>) -> f64 {
     match period {
@@ -236,8 +286,8 @@ fn wrap(t: f64, range: cw_math::Interval, period: Option<f64>) -> f64 {
 }
 
 fn eval_surface(surface: &Surface, uv: Point2) -> Option<(Point3, Vector3)> {
-    let u = wrap(uv.x, surface.u_range(), surface.period_u());
-    let v = wrap(uv.y, surface.v_range(), surface.period_v());
+    let u = wrap(uv.x, surface.u_range(), period_u(surface));
+    let v = wrap(uv.y, surface.v_range(), period_v(surface));
     let d = surface.evaluate(Point2::new(u, v), 1).ok()?;
     let n =
         d.du.cross(d.dv)
@@ -312,7 +362,7 @@ fn build_domain(
     s: &FacetSettings,
 ) -> Result<Option<Domain>> {
     let topo = body.topology();
-    let (pu, pv) = (surface.period_u(), surface.period_v());
+    let (pu, pv) = (period_u(surface), period_v(surface));
     let param = |p: Point3| {
         surface
             .parameter_at_point(p)
@@ -883,20 +933,38 @@ impl Refiner<'_> {
         }
     }
 
-    fn needs_split(&self, t: usize) -> bool {
+    /// How triangle `t` has to be split to meet the settings: at the midpoint of an
+    /// interior edge that is too long or whose midpoint is off the surface (splitting the
+    /// edge itself is what makes that converge next to the boundary, where centre
+    /// insertion and flips cannot remove a bad edge), else at its centre when the centre
+    /// is off the surface or the corner normals spread too far.
+    fn split_of(&self, t: usize) -> Option<Split> {
         let [a, b, c] = self.tris[t];
         let (pa, pb, pc) = (self.verts[a].xyz, self.verts[b].xyz, self.verts[c].xyz);
         let s = &self.settings;
         let interior = |x: usize, y: usize| !self.is_constrained(x, y);
+        let edges = [(a, b, pa, pb), (b, c, pb, pc), (c, a, pc, pa)];
         if s.max_edge_length > 0.0 {
-            for (x, y, px, py) in [(a, b, pa, pb), (b, c, pb, pc), (c, a, pc, pa)] {
+            for &(x, y, px, py) in &edges {
                 if interior(x, y) && px.distance_to(py) > s.max_edge_length {
-                    return true;
+                    return Some(Split::Edge(x, y));
                 }
             }
         }
         if self.planar {
-            return false;
+            return None;
+        }
+        for &(x, y, px, py) in &edges {
+            if !interior(x, y) {
+                continue;
+            }
+            let (ux, uy) = (self.verts[x].uv, self.verts[y].uv);
+            let mid = Point2::new((ux.x + uy.x) / 2.0, (ux.y + uy.y) / 2.0);
+            if let Some((q, _)) = eval_surface(self.surface, mid)
+                && q.distance_to(px.midpoint(py)) > s.chord_tolerance
+            {
+                return Some(Split::Edge(x, y));
+            }
         }
         let (ua, ub, uc) = (self.verts[a].uv, self.verts[b].uv, self.verts[c].uv);
         let centre_uv = Point2::new((ua.x + ub.x + uc.x) / 3.0, (ua.y + ub.y + uc.y) / 3.0);
@@ -908,19 +976,7 @@ impl Refiner<'_> {
         if let Some((q, _)) = eval_surface(self.surface, centre_uv)
             && q.distance_to(lin) > s.chord_tolerance
         {
-            return true;
-        }
-        for (x, y, px, py) in [(a, b, pa, pb), (b, c, pb, pc), (c, a, pc, pa)] {
-            if !interior(x, y) {
-                continue;
-            }
-            let (ux, uy) = (self.verts[x].uv, self.verts[y].uv);
-            let mid = Point2::new((ux.x + uy.x) / 2.0, (ux.y + uy.y) / 2.0);
-            if let Some((q, _)) = eval_surface(self.surface, mid)
-                && q.distance_to(px.midpoint(py)) > s.chord_tolerance
-            {
-                return true;
-            }
+            return Some(Split::Centre);
         }
         if s.normal_tolerance > 0.0 {
             let ns = [self.normals[a], self.normals[b], self.normals[c]];
@@ -929,11 +985,82 @@ impl Refiner<'_> {
                     && ns[j].length() > 0.5
                     && ns[i].angle_to(ns[j]) > s.normal_tolerance
                 {
-                    return true;
+                    return Some(Split::Centre);
                 }
             }
         }
-        false
+        None
+    }
+
+    /// Inserts a vertex; returns its index.
+    fn add_vertex(&mut self, uv: Point2) -> Option<usize> {
+        let (xyz, n) = eval_surface(self.surface, uv)?;
+        self.verts.push(Vtx { uv, xyz });
+        self.normals.push(n);
+        Some(self.verts.len() - 1)
+    }
+
+    /// Splits triangle `t` at its centre; returns the triangles to look at again.
+    fn split_centre(&mut self, t: usize) -> Vec<usize> {
+        let [a, b, c] = self.tris[t];
+        let (ua, ub, uc) = (self.verts[a].uv, self.verts[b].uv, self.verts[c].uv);
+        // Skip slivers whose centre does not move anything.
+        if cross(ua, ub, uc).abs() < 1e-20 {
+            return Vec::new();
+        }
+        let uv = Point2::new((ua.x + ub.x + uc.x) / 3.0, (ua.y + ub.y + uc.y) / 3.0);
+        let Some(p) = self.add_vertex(uv) else {
+            return Vec::new();
+        };
+        self.unregister(t);
+        self.tris[t] = [a, b, p];
+        let t2 = self.tris.len();
+        self.tris.push([b, c, p]);
+        let t3 = self.tris.len();
+        self.tris.push([c, a, p]);
+        self.register(t);
+        self.register(t2);
+        self.register(t3);
+        let mut touched = vec![t, t2, t3];
+        self.legalize(vec![(a, b, p), (b, c, p), (c, a, p)], &mut touched);
+        touched
+    }
+
+    /// Splits the interior edge `x`–`y` at its parameter midpoint, and both triangles on
+    /// it; returns the triangles to look at again.
+    fn split_edge(&mut self, x: usize, y: usize) -> Vec<usize> {
+        let (Some(&t1), Some(&t2)) = (self.owner.get(&(x, y)), self.owner.get(&(y, x))) else {
+            return Vec::new();
+        };
+        let third =
+            |tri: [usize; 3], a: usize, b: usize| tri.into_iter().find(|&v| v != a && v != b);
+        let (Some(c), Some(d)) = (third(self.tris[t1], x, y), third(self.tris[t2], x, y)) else {
+            return Vec::new();
+        };
+        let (ux, uy) = (self.verts[x].uv, self.verts[y].uv);
+        let Some(p) = self.add_vertex(Point2::new((ux.x + uy.x) / 2.0, (ux.y + uy.y) / 2.0)) else {
+            return Vec::new();
+        };
+        self.unregister(t1);
+        self.unregister(t2);
+        // t1 runs x→y→c, t2 runs y→x→d.
+        self.tris[t1] = [x, p, c];
+        self.tris[t2] = [y, p, d];
+        let t3 = self.tris.len();
+        self.tris.push([p, y, c]);
+        let t4 = self.tris.len();
+        self.tris.push([p, x, d]);
+        for t in [t1, t2, t3, t4] {
+            self.register(t);
+        }
+        let mut touched = vec![t1, t2, t3, t4];
+        // Each outer edge (a, b) with the new vertex opposite, directed as in its
+        // triangle.
+        self.legalize(
+            vec![(c, x, p), (y, c, p), (d, y, p), (x, d, p)],
+            &mut touched,
+        );
+        touched
     }
 
     fn refine(&mut self) {
@@ -945,39 +1072,26 @@ impl Refiner<'_> {
             if self.verts.len() >= MAX_FACE_POINTS {
                 break;
             }
-            if !self.needs_split(t) {
-                continue;
-            }
-            let [a, b, c] = self.tris[t];
-            let (ua, ub, uc) = (self.verts[a].uv, self.verts[b].uv, self.verts[c].uv);
-            let uv = Point2::new((ua.x + ub.x + uc.x) / 3.0, (ua.y + ub.y + uc.y) / 3.0);
-            let Some((xyz, n)) = eval_surface(self.surface, uv) else {
-                continue;
+            let mut touched = match self.split_of(t) {
+                None => continue,
+                Some(Split::Centre) => self.split_centre(t),
+                Some(Split::Edge(x, y)) => self.split_edge(x, y),
             };
-            // Skip slivers whose centre does not move anything.
-            if cross(ua, ub, uc).abs() < 1e-20 {
-                continue;
-            }
-            let p = self.verts.len();
-            self.verts.push(Vtx { uv, xyz });
-            self.normals.push(n);
-            self.unregister(t);
-            self.tris[t] = [a, b, p];
-            let t2 = self.tris.len();
-            self.tris.push([b, c, p]);
-            let t3 = self.tris.len();
-            self.tris.push([c, a, p]);
-            self.register(t);
-            self.register(t2);
-            self.register(t3);
-            let mut touched = vec![t, t2, t3];
-            self.legalize(vec![(a, b, p), (b, c, p), (c, a, p)], &mut touched);
             // Re-examine every triangle the insertion changed.
             touched.sort_unstable();
             touched.dedup();
             queue.extend(touched);
         }
     }
+}
+
+/// How a triangle is split during refinement.
+#[derive(Clone, Copy, Debug)]
+enum Split {
+    /// At its centre.
+    Centre,
+    /// At the midpoint of the interior edge between the two vertices.
+    Edge(usize, usize),
 }
 
 fn tessellate_face(
@@ -1008,8 +1122,8 @@ fn tessellate_face(
     }
     let centre = Point2::new((umin + umax) / 2.0, (vmin + vmax) / 2.0);
     let wrapped = Point2::new(
-        wrap(centre.x, surface.u_range(), surface.period_u()),
-        wrap(centre.y, surface.v_range(), surface.period_v()),
+        wrap(centre.x, surface.u_range(), period_u(surface)),
+        wrap(centre.y, surface.v_range(), period_v(surface)),
     );
     let scale = surface.evaluate(wrapped, 1).ok().map_or((1.0, 1.0), |d| {
         (d.du.length().max(1e-9), d.dv.length().max(1e-9))
@@ -1106,7 +1220,7 @@ pub fn loop_senses(body: &BRepBody, face: FaceId) -> Result<Vec<bool>> {
         .face(face)
         .ok_or_else(|| TranslatorError::invalid("dangling face"))?;
     let surface = &f.surface;
-    let (pu, pv) = (surface.period_u(), surface.period_v());
+    let (pu, pv) = (period_u(surface), period_v(surface));
     let s = FacetSettings {
         chord_tolerance: 1e-2,
         normal_tolerance: 0.0,
