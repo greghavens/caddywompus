@@ -1,6 +1,6 @@
 //! The topology entities: vertex, edge, co-edge, loop, face, shell, lump, body.
 //!
-//! The fields mirror the B-Rep construction spec (section 6): a co-edge is one
+//! The fields follow the public B-Rep object model: a co-edge is one
 //! face's directed use of an edge (`BRepCoEdge`), a loop is an ordered list of
 //! co-edges bounding a face (`BRepLoop`), a face carries its untrimmed surface
 //! (`BRepFace`) and its shell, a shell carries its faces and its closed/void
@@ -87,7 +87,7 @@ pub struct Face {
     pub surface: Surface,
     /// The shell owning the face.
     pub shell: ShellId,
-    /// The loops of the face in kernel order. The first loop is the outer
+    /// The loops of the face in insertion order. The first loop is the outer
     /// loop; the rest are the inner (hole) loops. A face on a closed
     /// periodic surface can have two loops and no inner loop; which one
     /// reports outer there is unconfirmed (see `UNCERTAIN.md`).
@@ -97,7 +97,7 @@ pub struct Face {
 /// A shell: a connected set of faces (`BRepShell`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shell {
-    /// The faces of the shell, in kernel order.
+    /// The faces of the shell, in insertion order.
     pub faces: Vec<FaceId>,
     /// The lump owning the shell.
     pub lump: LumpId,
@@ -110,7 +110,7 @@ pub struct Shell {
 /// A lump: a maximal connected set of entities (`BRepLump`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lump {
-    /// The shells of the lump, in kernel order.
+    /// The shells of the lump, in insertion order.
     pub shells: Vec<ShellId>,
     /// The body owning the lump.
     pub body: BodyId,
@@ -119,7 +119,7 @@ pub struct Lump {
 /// A body: the top-level entity, owning lumps (`BRepBody`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Body {
-    /// The lumps of the body, in kernel order.
+    /// The lumps of the body, in insertion order.
     pub lumps: Vec<LumpId>,
 }
 
