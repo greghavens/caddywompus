@@ -675,12 +675,13 @@ impl Sketch {
             Some(SketchEntity::Curve(c)) => c,
             _ => return Err(SketchError::InvalidGeometry("unsupported_curve_kind")),
         };
-        let value = match curve.geometry() {
-            CurveGeometry::Ellipse(e) => {
+        // The radii in the sketch's labelling (§22.4: a larger minor radius keeps its label).
+        let value = match (curve.geometry(), curve.ellipse_radii()) {
+            (CurveGeometry::Ellipse(_), Some((major_radius, minor_radius))) => {
                 if major {
-                    e.major_radius()
+                    major_radius
                 } else {
-                    e.minor_radius()
+                    minor_radius
                 }
             }
             _ => {
