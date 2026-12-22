@@ -643,8 +643,8 @@ fn as_nurbs_curve_matches_the_curve() {
         let n = c.as_nurbs_curve().unwrap();
         let (r, rn) = (c.parameter_range(), n.parameter_range());
         // The line's NURBS form spans the segment length rather than the segment's own
-        // `[0, 1]` (Fusion's line→NURBS constructor measures the length into the knots);
-        // every other curve keeps its own parameter range.
+        // `[0, 1]` (degree-1 knots `[0, 0, L, L]`); every other curve keeps its own
+        // parameter range.
         let expected = match c {
             Curve3D::Line(l) => cw_math::Interval::new(0.0, l.length()),
             _ => r,
@@ -691,10 +691,10 @@ fn as_nurbs_curve_matches_the_curve() {
     }
 }
 
-/// Fusion's line→NURBS constructor measures the segment length into the knots:
-/// `[0, 0, L, L]`, degree 1, the two end points as control points — while the segment itself
-/// spans `[0, 1]`, a genuine Fusion asymmetry (probes: line2d (0, 0)→(1, 1) gives
-/// `[0, 0, √2, √2]`, line3d (0, 0, 0)→(1, 1, 1) gives `[0, 0, √3, √3]`).
+/// The line→NURBS form is degree 1 with knots `[0, 0, L, L]` (`L` the segment length) and
+/// the two end points as control points — while the segment itself spans `[0, 1]`, a
+/// genuine Fusion asymmetry (probes: line2d (0, 0)→(1, 1) gives `[0, 0, √2, √2]`, line3d
+/// (0, 0, 0)→(1, 1, 1) gives `[0, 0, √3, √3]`).
 #[test]
 fn line_as_nurbs_curve_spans_the_segment_length() {
     let l2 = Line2D::create(Point2::ORIGIN, Point2::new(1.0, 1.0)).unwrap();
