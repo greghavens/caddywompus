@@ -92,8 +92,8 @@ the reference DOF mode is not captured.
 **Checked 2026-12-21 — error codes (stands):** the crate's 0–4 codes and their
 keys are crate-assigned and not verified against the reference error codes.
 **Unknown (stands):** the reference solve-preference enum; the wire format /
-binary serialization of the typed transcript records (P-F8: how the reference
-serializes a replay record is not verified).
+binary serialization of the typed transcript records (how Fusion would
+serialize such a record is not verified).
 **Modelled:** four status states — three with observed transitions (fresh handle
 `Unsolved`, successful solve `Met`, failed solve `Conflict` via the status
 update solve always runs) and `Ignored` modelled but with NO observed
