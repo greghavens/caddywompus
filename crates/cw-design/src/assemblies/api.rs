@@ -1205,7 +1205,22 @@ impl Design {
                 let custom = d.custom().and_then(|r| super::record::entity_direction(&self.state, r));
                 super::motion::direction_vector(d, f, custom)
             };
-            let vectors: Vec<Option<[f64; 3]>> = dirs.iter().map(|d| vector(d)).collect();
+            let mut vectors: Vec<Option<[f64; 3]>> = dirs.iter().map(|d| vector(d)).collect();
+            // A ball's yaw axis is turned by the pitch, and its roll axis is the pitch
+            // axis turned by the pitch and the yaw.
+            let mut ball_roll = None;
+            if let (MotionSpec::Ball { .. }, Some(_), Some(p), Some(y)) =
+                (&j.motion, f.as_ref(), vectors.first().copied().flatten(), vectors.get(1).copied().flatten())
+            {
+                let v = self.state.joint_values(k.index);
+                let pitch = v.first().copied().unwrap_or(0.0);
+                let yaw = v.get(1).copied().unwrap_or(0.0);
+                let rp = super::align::rotation(p, pitch);
+                let turned_yaw = crate::matrix::apply_point(&rp, y);
+                let both = crate::matrix::multiply(&super::align::rotation(turned_yaw, yaw), &rp);
+                vectors[1] = Some(turned_yaw);
+                ball_roll = Some(crate::matrix::apply_point(&both, p));
+            }
             let mut extra = Vec::new();
             match &j.motion {
                 MotionSpec::Planar { normal, primary } => {
@@ -1221,13 +1236,7 @@ impl Design {
                         extra.push(b);
                     }
                 }
-                MotionSpec::Ball { .. } => {
-                    if let (Some(p), Some(y)) = (vectors[0], vectors[1])
-                        && let Some(r) = crate::properties::solid::unit(crate::properties::solid::cross(p, y))
-                    {
-                        extra.push(r);
-                    }
-                }
+                MotionSpec::Ball { .. } => extra.extend(ball_roll),
                 _ => {}
             }
             Ok(JointMotionView {
