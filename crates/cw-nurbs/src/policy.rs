@@ -129,23 +129,13 @@ pub fn closure_tolerance() -> f64 {
 }
 
 /// Tolerance within which [`merge`](crate::NurbsCurve::merge) removes the junction knot: the
-/// global equal-point tolerance (`1e-10` cm).
+/// global equal-point tolerance (`1e-10` cm). Fusion's `removeKnot` compares the junction's
+/// left and right limit positions within this tolerance (possibly scaled by the tangent
+/// magnitudes) and removes at most one junction copy when they meet.
 #[inline]
 #[must_use]
 pub fn merge_removal_tolerance() -> f64 {
     Tolerance::GLOBAL.equal_point
-}
-
-/// How many times [`merge`](crate::NurbsCurve::merge) tries to remove the junction knot.
-///
-/// The junction starts with multiplicity `degree + 1` (all control points of both curves
-/// kept). This crate removes it as many times as the removal stays within
-/// [`merge_removal_tolerance`], at most `degree + 1` times: once when the ends meet with a
-/// corner, more when the join is smooth. Fusion's exact count is not confirmed.
-#[inline]
-#[must_use]
-pub const fn merge_max_junction_removals(degree: usize) -> usize {
-    degree + 1
 }
 
 /// What `extract` does when `end_param <= start_param` on a non-periodic curve: it fails with

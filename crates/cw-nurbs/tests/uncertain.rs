@@ -173,11 +173,13 @@ fn is_closed_uses_the_global_point_tolerance() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn merge_keeps_gap_and_removes_junction_knots() {
-    // Fusion: merge two lines with a gap of 1 (the result here jumps at the junction: knots
-    // [0, 0, 1, 1, 2, 2], all four points kept); two touching lines at a corner (junction
-    // knot kept once); two collinear touching lines (junction removed completely).
+    // Fusion (`joinWith` + `removeKnot`): merge two lines with a gap of 1 — the result
+    // jumps at the junction: knots [0, 0, 1, 1, 2, 2], all four points kept, and the
+    // junction knot keeps its full multiplicity because the limit positions differ. Two
+    // touching lines at a corner: the limit positions meet, so the junction knot loses
+    // one copy (knots [0, 0, 1, 2, 2]). Two collinear touching lines: at most one copy is
+    // removed per merge, so the junction knot survives once there as well.
     let a = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0)).unwrap();
     let gap = convert::line_segment(p2(1.0, 1.0), p2(2.0, 1.0)).unwrap();
     let m = a.merge(&gap).unwrap();
@@ -189,8 +191,17 @@ fn merge_keeps_gap_and_removes_junction_knots() {
         &[0.0, 0.0, 1.0, 2.0, 2.0]
     );
     let straight = convert::line_segment(p2(1.0, 0.0), p2(2.0, 0.0)).unwrap();
-    assert_eq!(a.merge(&straight).unwrap().knots(), &[0.0, 0.0, 2.0, 2.0]);
-    assert_eq!(policy::merge_max_junction_removals(1), 2);
+    let joined = a.merge(&straight).unwrap();
+    assert_eq!(joined.knots(), &[0.0, 0.0, 1.0, 2.0, 2.0]);
+    assert_eq!(joined.control_point_count(), 3);
+    // A periodic input makes the merge a no-op (Fusion's `joinWith` returns `this`).
+    let base = [p2(1.0, 0.0), p2(0.0, 1.0), p2(-1.0, 0.0), p2(0.0, -1.0)];
+    let pp: Vec<Point2> = (0..7).map(|i| base[i % 4]).collect();
+    let pk: Vec<f64> = (0..11).map(f64::from).collect();
+    let cyc = NurbsCurve2::create_non_rational(&pp, 3, &pk, true).unwrap();
+    let merged = cyc.merge(&a).unwrap();
+    assert!(merged.is_periodic());
+    assert_eq!(merged.knots(), cyc.knots());
 }
 
 #[test]

@@ -161,13 +161,37 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
 
 ## Editing
 
-12. **`merge`**: both curves are clamped and brought to the higher degree; the second
-    curve's knots are shifted so its first knot is the first curve's last knot; all control
-    points are kept, giving a junction knot of multiplicity `degree + 1`, which is then
-    removed as many times as possible (up to `degree + 1`) within `1e-10` cm. Ends that are
-    apart are not moved, so the result jumps at the junction. Where:
-    `merge_removal_tolerance`, `merge_max_junction_removals`. Test:
-    `merge_keeps_gap_and_removes_junction_knots`.
+12. **`merge`** (Fusion's `join`): a periodic input makes the merge a no-op — `this` is
+    returned unchanged. Otherwise both curves are clamped and brought to the higher degree;
+    the second curve's leading `degree + 1` knots are dropped and the rest shifted so its
+    first knot is the first curve's last knot; all control points are kept, giving a junction
+    knot of multiplicity `degree + 1`. The junction knot then loses AT MOST ONE copy, and only
+    when the curves meet there: the left and right limit positions at the junction are
+    compared within `1e-10` cm. Ends that are apart are not moved, so the result jumps at the
+    junction and the junction keeps its full multiplicity. Weights are unified when only one
+    curve is rational (a common rescaling that keeps the shape). Where:
+    `merge_removal_tolerance`. Test: `merge_keeps_gap_and_removes_junction_knots`.
+    **Checked (2026-12-21, decompiled):** the public `join` copies this curve and joins the
+    copy with the argument (a non-NURBS argument falls back to the base-curve join), so both
+    inputs are left untouched. The worker `joinWith` first returns `this` unchanged when
+    either input is periodic — the same periodicity flag bit the periodic constructors set.
+    It then compares this curve's end point with the other's start point within the caller
+    tolerance, but does not enforce the gap and does not move either end. Both curves are
+    hard-trimmed to their domains; the lower degree is elevated (which keeps the end control
+    points); knots are concatenated with the second curve's leading `degree + 1` knots
+    dropped and the rest shifted to meet the first curve's last knot, and all control points
+    are kept (weights appended only when the result is rational). Rationality is unified by
+    giving one curve uniform weights equal to the other's junction weight, or by rescaling
+    one curve's weights by the junction weight ratio — either way a common factor that
+    leaves both shapes unchanged. Then `removeKnot` is called exactly once on the junction
+    knot with the global tolerance: it first reduces the knot's multiplicity to `degree + 1`
+    (a no-op here — the merged junction already has that multiplicity), then removes at most
+    one copy, and only when the junction's left and right limit positions agree within the
+    equal-point tolerance (1e-10, possibly scaled by the tangent magnitudes). So a merge
+    removes 0 or 1 junction copies regardless of degree. The crate now matches: `merge`
+    returns `this` unchanged for a periodic input and otherwise removes at most one junction
+    copy behind an end-point-meets check; the former "remove up to `degree + 1` times" policy
+    (`merge_max_junction_removals`) is removed.
 13. **Evaluation at an interior knot of multiplicity `degree + 1`** (a jump) uses the piece to
     the right. Where: `basis::find_span`. Test:
     `interior_knot_of_full_multiplicity_evaluates_from_the_right`.

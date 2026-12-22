@@ -11,7 +11,7 @@ use crate::point::{
 use crate::policy::{
     EXTRACT_REVERSED_RANGE_FAILS, MAX_DEGREE, MIN_DEGREE, PERIODIC_REQUIRES_WRAPPED_POINTS,
     RATIONAL_MEANS_HAS_WEIGHTS, SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL, closure_tolerance,
-    merge_max_junction_removals, merge_removal_tolerance, reversed_knot, weights_are_valid,
+    merge_removal_tolerance, reversed_knot, weights_are_valid,
 };
 use crate::spline::{Spline, periodic_parts};
 
@@ -712,16 +712,22 @@ impl<P: ControlPoint> NurbsCurve<P> {
     /// Fusion's `merge`: a new curve made of this curve followed by `other`, its start
     /// attached to this curve's end even when the two are apart (callers check the gap).
     ///
-    /// Both curves are clamped and brought to the higher degree; `other`'s knots are shifted
-    /// so its first knot equals this curve's last knot; all knots, control points (and
-    /// weights, when either curve is rational) are appended, giving a junction knot of
-    /// multiplicity `degree + 1`. The junction knot is then removed as often as possible
-    /// within [`merge_removal_tolerance`] (see [`merge_max_junction_removals`]). Ends that are
-    /// apart are not moved: the result jumps at the junction.
+    /// A periodic input makes the merge a no-op (Fusion's `joinWith` returns `this`
+    /// unchanged). Otherwise both curves are clamped and brought to the higher degree;
+    /// `other`'s knots are shifted so its first knot equals this curve's last knot; all
+    /// knots, control points (and weights, when either curve is rational) are appended,
+    /// giving a junction knot of multiplicity `degree + 1`. The junction knot then loses
+    /// at most one copy, and only when the curves meet there: the left and right limit
+    /// positions at the junction (this curve's last and `other`'s first control point)
+    /// are within [`merge_removal_tolerance`]. Ends that are apart are not moved: the
+    /// result jumps at the junction and the junction knot keeps its full multiplicity.
     ///
     /// # Errors
     /// None for valid curves; the `Result` mirrors Fusion's `invalid argument nurbsCurve`.
     pub fn merge(&self, other: &Self) -> Result<Self, NurbsError> {
+        if self.is_periodic() || other.is_periodic() {
+            return Ok(self.clone());
+        }
         let mut a = self.to_clamped().to_spline();
         let mut b = other.to_clamped().to_spline();
         if a.degree < b.degree {
@@ -733,8 +739,10 @@ impl<P: ControlPoint> NurbsCurve<P> {
         // Give the second curve's first control point the weight of the first curve's last
         // one (a common rescaling of its weights, which keeps its shape), so a junction whose
         // ends meet is recognised as removable even when the weights there differ.
-        let wa = a.cps[a.cps.len() - 1][3];
-        let wb = b.cps[0][3];
+        let ea = a.cps[a.cps.len() - 1];
+        let sb = b.cps[0];
+        let wa = ea[3];
+        let wb = sb[3];
         if wa != wb {
             b = b.reweighted(wa / wb);
         }
@@ -754,11 +762,20 @@ impl<P: ControlPoint> NurbsCurve<P> {
             // (distinct knots collapse), or the rescaled weights are out of range.
             return invalid("nurbsCurve");
         }
-        s.remove_knot(
-            junction,
-            merge_max_junction_removals(p),
-            merge_removal_tolerance(),
-        );
+        // Fusion (`removeKnot` after the merge): the junction knot loses at most one copy,
+        // and only when the limit positions at the junction meet — the first curve's last
+        // and the second curve's first control point (degree elevation and the weight
+        // rescaling above leave both in place), compared as Euclidean points. A gap keeps
+        // the junction at full multiplicity: the result jumps there.
+        let tol = merge_removal_tolerance();
+        let ex = [ea[0] / ea[3], ea[1] / ea[3], ea[2] / ea[3]];
+        let sx = [sb[0] / sb[3], sb[1] / sb[3], sb[2] / sb[3]];
+        let d2 = (ex[0] - sx[0]) * (ex[0] - sx[0])
+            + (ex[1] - sx[1]) * (ex[1] - sx[1])
+            + (ex[2] - sx[2]) * (ex[2] - sx[2]);
+        if d2 <= tol * tol {
+            s.remove_knot(junction, 1, tol);
+        }
         Ok(Self::from_spline(
             s,
             self.weights.is_some() || other.weights.is_some(),

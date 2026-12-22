@@ -531,11 +531,12 @@ fn merge_joins_curves() {
     assert_eq!(g.control_point_count(), 6);
     assert_eq!(g.knot_multiplicity(1.0), 3);
     assert_eq!(g.point_at(2.0).unwrap(), p2(6.0, 5.0));
-    // A smooth join is reduced further.
+    // A smooth join loses exactly one junction copy (Fusion's `removeKnot` removes at most
+    // one per merge), leaving multiplicity `degree` there.
     let (l, r) = example_curve().split_at(2.5).unwrap();
     let j = l.merge(&r).unwrap();
-    assert_eq!(j.knot_multiplicity(2.5), 0);
-    assert_eq!(j.control_point_count(), 8);
+    assert_eq!(j.knot_multiplicity(2.5), 2);
+    assert_eq!(j.control_point_count(), 10);
 }
 
 #[test]
@@ -711,11 +712,10 @@ fn unclamped_and_periodic_editing() {
         let s = periodic.parameter_at_point(p).unwrap();
         assert!(dist(periodic.point_at(s).unwrap(), p) < 1e-9);
     }
-    // Merging a periodic curve with a line starts from its clamped form.
+    // Merging a periodic curve is a no-op (Fusion's `joinWith` returns `this` unchanged).
     let line = convert::line_segment(e.end_points().1, p3(3.0, 3.0, 3.0)).unwrap();
     let m = periodic.merge(&line).unwrap();
-    assert_eq!(m.parameter_range().end, 8.0);
-    assert!(dist(m.point_at(8.0).unwrap(), p3(3.0, 3.0, 3.0)) < 1e-12);
+    assert_eq!(m, periodic);
 }
 
 #[test]
@@ -911,10 +911,10 @@ fn merge_joins_rational_curves_with_different_end_weights() {
     let w: Vec<f64> = d.weights.iter().map(|w| w * 3.0).collect();
     let b3 = NurbsCurve3::create_rational(&d.control_points, 3, &d.knots, &w, false).unwrap();
     let m = a.merge(&b3).unwrap();
-    // The split point was not a knot of the original curve, so the junction is removed
-    // completely, as it is when the weights match.
-    assert_eq!(m.knot_multiplicity(0.4), 0);
-    assert_eq!(m.control_point_count(), 4);
+    // The split point was not a knot of the original curve, so the junction meets: one copy
+    // is removed (Fusion removes at most one per merge), leaving multiplicity `degree`.
+    assert_eq!(m.knot_multiplicity(0.4), 3);
+    assert_eq!(m.control_point_count(), 7);
     for i in 0..=20 {
         let t = i as f64 / 20.0;
         // Merged parameters: [0, 0.4] then the second piece shifted to start at 0.4.
