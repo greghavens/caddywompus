@@ -42,7 +42,7 @@
 //! validates its whole input before it writes any storage or adjacency.
 //!
 //! Ordering: the collections iterate live slots in index order. That order is
-//! stable while the body is unchanged. The reference orders its collections by
+//! stable while the body is unchanged. The API collections are ordered by
 //! object identity, which no caller can rely on; compare by geometry.
 
 use std::collections::{BTreeMap, HashMap, HashSet};

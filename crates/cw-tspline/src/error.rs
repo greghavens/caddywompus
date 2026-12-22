@@ -66,8 +66,8 @@ impl TsplineError {
         }
     }
 
-    /// A failure with an explicit code (some refusals carry codes
-    /// other than 3 in the recorded cases).
+    /// A failure with an explicit code (some refusals carry codes other
+    /// than 3).
     pub fn with_code(message: impl Into<String>, code: ErrorCode) -> Self {
         Self {
             message: message.into(),

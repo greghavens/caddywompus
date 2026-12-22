@@ -1,6 +1,6 @@
 //! Behaviour of the public API on the default primitives: error codes,
 //! naming, cage numbering and the TSM text, relationships and the editing
-//! operations, with the values the reference kernel produces.
+//! operations, with their expected values.
 //!
 //! The default box is 2 × 3 × 4 cm with face counts 2, 2, 2 at the identity
 //! frame, so its lattice points are (i, 1.5j, 2k) for i, j, k in 0..2. The
@@ -555,7 +555,7 @@ fn snap_direction_validation() {
 }
 
 // ---------------------------------------------------------------------------
-// Reference behaviour on the default primitives
+// Behaviour on the default primitives
 // ---------------------------------------------------------------------------
 
 /// A box lattice point: x in cm, y in steps of 1.5 cm, z in steps of 2 cm.

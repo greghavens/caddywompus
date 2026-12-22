@@ -6,8 +6,8 @@
 //! topological preconditions **before** writing anything, so a refusal leaves
 //! the cage untouched. A vertex created on an existing edge that does not
 //! become a corner of a face beside it is recorded as a T-junction of that
-//! face. The geometric rules are this crate's model (UNCERTAIN-17b, -18, -20,
-//! -31b); the reference kernel's results are compared against fixtures.
+//! face. Edge insertion follows the T-Spline knot rules: rails split at one
+//! knot offset, and exact mode refines by cubic knot insertion.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
