@@ -62,7 +62,7 @@ use crate::error::{FeatureError, record_feature_error};
 use crate::extent::{
     ExtentDefinition, ExtentEntity, ExtentKindData, GeometryIdentity, PlaneId, ValueInput, Vector3D,
 };
-use crate::extrude::{FeatureOperations, ProfileId, ProfileShape, value_text};
+use crate::extrude::{FeatureOperations, ProfileId, ProfileShape};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::{ModelParameter, ParamId};
 use crate::polyhedral::{POINT_TOL, newell, polygon_centroid, same_point};
@@ -1669,9 +1669,8 @@ fn store_extent(
     match extent {
         RevolveExtentInput::Unset => (RevolveExtentState::Unset, Vec::new()),
         RevolveExtentInput::Angle { symmetric, angle } => {
-            let text = value_text(angle);
-            let along = comp.allocate_param("AlongAngle", &text);
-            let against = symmetric.then(|| comp.allocate_param("AgainstAngle", &text));
+            let along = comp.allocate_value_param("AlongAngle", angle);
+            let against = symmetric.then(|| comp.allocate_value_param("AgainstAngle", angle));
             let mut params = vec![along];
             params.extend(against);
             (
@@ -1684,8 +1683,8 @@ fn store_extent(
             )
         }
         RevolveExtentInput::TwoSidesAngle { one, two } => {
-            let one = comp.allocate_param("AlongAngle", &value_text(one));
-            let two = comp.allocate_param("AgainstAngle", &value_text(two));
+            let one = comp.allocate_value_param("AlongAngle", one);
+            let two = comp.allocate_value_param("AgainstAngle", two);
             (
                 RevolveExtentState::TwoSidesAngle { one, two },
                 vec![one, two],
