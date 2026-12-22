@@ -7,8 +7,9 @@ use cw_math::{Interval, Matrix3, Point2, Tolerance, Vector2};
 use crate::conic::Conic;
 use crate::conic_eval::conic_evaluator;
 use crate::conventions::{
-    arc_angles_are_valid, arc2d_parameter_range, circle_radius, curve_radius_is_valid,
-    degenerate_three_point_diameter, normalize_angle, three_point_arc2d_angles,
+    DegenerateCircle, arc_angles_are_valid, arc2d_parameter_range, circle_radius,
+    circle_radius_flips_reference, curve_radius_is_valid, degenerate_three_point_circle,
+    normalize_angle, three_point_arc2d_angles,
 };
 use crate::error::{GeomError, invalid};
 use crate::types::Curve2DType;
@@ -38,16 +39,12 @@ pub(crate) fn circumcenter2(p1: Point2, p2: Point2, p3: Point2) -> Option<Point2
     (ux.is_finite() && uy.is_finite()).then_some(center)
 }
 
-/// Centre and radius of the circle the three-point factories build: the circumcircle, or for
-/// coincident or collinear points the circle on the diameter
-/// [`degenerate_three_point_diameter`] picks. `None` when all three points coincide.
-pub(crate) fn circle_through2(p1: Point2, p2: Point2, p3: Point2) -> Option<(Point2, f64)> {
-    if let Some(c) = circumcenter2(p1, p2, p3) {
-        return Some((c, c.distance_to(p1)));
-    }
-    let (a, b) = degenerate_three_point_diameter(p1, p2, p3)?;
-    let c = a.midpoint(b);
-    Some((c, c.distance_to(a)))
+/// The degenerate-triple rule of the three-point factories applied to 2D points (placed at
+/// `z = 0`); `None` for a regular triple. See
+/// [`degenerate_three_point_circle`](crate::conventions::degenerate_three_point_circle).
+pub(crate) fn degenerate2(p1: Point2, p2: Point2, p3: Point2) -> Option<DegenerateCircle> {
+    let lift = |p: Point2| cw_math::Point3::new(p.x, p.y, 0.0);
+    degenerate_three_point_circle(lift(p1), lift(p2), lift(p3))
 }
 
 /// A full 2D circle (Fusion's `Circle2D`).
@@ -67,43 +64,48 @@ pub struct Circle2D {
 }
 
 impl Circle2D {
-    /// Creates the circle with the given centre and radius. A zero radius is kept and a
-    /// negative radius is stored as its absolute value (see
-    /// [`circle_radius`](crate::conventions::circle_radius)).
+    /// Creates the circle with the given centre and radius. The radius is never rejected: its
+    /// absolute value is stored (see [`circle_radius`](crate::conventions::circle_radius)), and
+    /// a negative radius starts the parameter at −X instead of +X
+    /// ([`circle_radius_flips_reference`](crate::conventions::circle_radius_flips_reference)).
     ///
     /// # Errors
-    /// `argument center is invalid` for a non-finite centre; `argument radius is invalid` for a
-    /// non-finite radius.
+    /// `argument center is invalid` for a non-finite centre.
     pub fn create_by_center(center: Point2, radius: f64) -> Result<Self, GeomError> {
         if !finite_p2(center) {
             return invalid("argument center is invalid");
         }
-        let Some(radius) = circle_radius(radius) else {
-            return invalid("argument radius is invalid");
+        let reference = if circle_radius_flips_reference(radius) {
+            -Vector2::X
+        } else {
+            Vector2::X
         };
         Ok(Self {
             center,
-            radius,
-            reference: Vector2::X,
+            radius: circle_radius(radius),
+            reference,
             clockwise: false,
         })
     }
 
     /// Creates the circle through three points. Coincident or collinear points still give a
-    /// circle: the one whose diameter
-    /// [`degenerate_three_point_diameter`](crate::conventions::degenerate_three_point_diameter)
-    /// picks.
+    /// circle, by the rule in
+    /// [`degenerate_three_point_circle`](crate::conventions::degenerate_three_point_circle)
+    /// (three coincident points give radius 0 at the first point).
     ///
     /// # Errors
-    /// [`GeomError::CollinearPoints`] when all three points coincide.
+    /// [`GeomError::CollinearPoints`] when a regular triple has no finite circumcircle.
     pub fn create_by_three_points(
         point_one: Point2,
         point_two: Point2,
         point_three: Point2,
     ) -> Result<Self, GeomError> {
-        let (c, r) =
-            circle_through2(point_one, point_two, point_three).ok_or(GeomError::CollinearPoints)?;
-        Self::create_by_center(c, r)
+        if let Some(d) = degenerate2(point_one, point_two, point_three) {
+            return Self::create_by_center(Point2::new(d.center.x, d.center.y), d.radius);
+        }
+        let c =
+            circumcenter2(point_one, point_two, point_three).ok_or(GeomError::CollinearPoints)?;
+        Self::create_by_center(c, c.distance_to(point_one))
     }
 
     /// The curve type.
@@ -139,15 +141,16 @@ impl Circle2D {
         self.radius
     }
 
-    /// Replaces the radius; a negative value is stored as its absolute value.
+    /// Replaces the radius; never rejected. The absolute value is stored, and a negative value
+    /// turns the parameter origin by half a turn.
     ///
     /// # Errors
-    /// `argument value is invalid` for a non-finite radius.
+    /// None in practice; the `Result` keeps the setter shape.
     pub fn set_radius(&mut self, value: f64) -> Result<(), GeomError> {
-        let Some(radius) = circle_radius(value) else {
-            return invalid("argument value is invalid");
-        };
-        self.radius = radius;
+        if circle_radius_flips_reference(value) {
+            self.reference = -self.reference;
+        }
+        self.radius = circle_radius(value);
         Ok(())
     }
 
@@ -179,7 +182,7 @@ impl Circle2D {
         let s = similarity3(matrix)?;
         let center = matrix.transform_point(self.center);
         let radius = self.radius * s.scale;
-        if !(finite_p2(center) && circle_radius(radius).is_some()) {
+        if !finite_p2(center) {
             return invalid(MATRIX_MESSAGE);
         }
         self.center = center;
@@ -279,25 +282,41 @@ impl Arc2D {
     /// angles of the end points are mirrored (negated) before storing; mirroring leaves the
     /// sweep unchanged.
     ///
-    /// Coincident or collinear points still give an arc: the counter-clockwise half of the
-    /// circle on the diameter
-    /// [`degenerate_three_point_diameter`](crate::conventions::degenerate_three_point_diameter)
-    /// picks, from `start_point` to the far end of that diameter.
+    /// Coincident or collinear points still give an arc, on the circle
+    /// [`degenerate_three_point_circle`](crate::conventions::degenerate_three_point_circle)
+    /// picks: a clockwise half turn (stored angles `s` and `s + π`, `s` the mirrored world
+    /// angle of the diameter direction, so `0` and `π` for a diameter along +X) from the far
+    /// end of the diameter back to `start_point`. Three coincident points give a
+    /// counter-clockwise arc of radius 0 at `start_point` with angles `0` and `π`.
     ///
     /// # Errors
-    /// [`ARC2D_OVERLOAD_MESSAGE`] when all three points coincide or the result is not finite.
+    /// [`ARC2D_OVERLOAD_MESSAGE`] when a regular triple has no finite circumcircle or the
+    /// result is not finite.
     pub fn create_by_three_points(
         start_point: Point2,
         point: Point2,
         end_point: Point2,
     ) -> Result<Self, GeomError> {
         let fail = GeomError::InvalidArgument(ARC2D_OVERLOAD_MESSAGE);
-        let Some(c) = circumcenter2(start_point, point, end_point) else {
-            let (c, r) = circle_through2(start_point, point, end_point).ok_or(fail)?;
-            let far = c + (c - start_point);
-            let (s, e) = three_point_arc2d_angles(c, start_point, far);
-            return Self::create_by_center(c, r, s, e, false).map_err(|_| fail);
-        };
+        if let Some(d) = degenerate2(start_point, point, end_point) {
+            let center = Point2::new(d.center.x, d.center.y);
+            if !finite_p2(center) || !d.radius.is_finite() {
+                return Err(fail);
+            }
+            let (start_angle, clockwise) = if d.all_coincident {
+                (0.0, false)
+            } else {
+                (normalize_angle(-d.reference.y.atan2(d.reference.x)), true)
+            };
+            return Ok(Self {
+                center,
+                radius: d.radius,
+                start_angle,
+                end_angle: normalize_angle(start_angle + std::f64::consts::PI),
+                clockwise,
+            });
+        }
+        let c = circumcenter2(start_point, point, end_point).ok_or(fail)?;
         let turn = (point - start_point).cross(end_point - start_point);
         let (s, e) = three_point_arc2d_angles(c, start_point, end_point);
         let (s, e) = if turn < 0.0 {
@@ -538,9 +557,11 @@ mod tests {
         let (dir, k) = c.curvature(0.3).unwrap();
         assert!((k - 0.5).abs() < 1e-15);
         assert!((dir.x + 0.3f64.cos()).abs() < 1e-15);
-        assert_eq!(
-            Circle2D::create_by_center(Point2::ORIGIN, f64::NAN).unwrap_err(),
-            GeomError::InvalidArgument("argument radius is invalid")
+        assert!(
+            Circle2D::create_by_center(Point2::ORIGIN, f64::NAN)
+                .unwrap()
+                .radius()
+                .is_nan()
         );
         let t = Circle2D::create_by_three_points(
             Point2::new(1.0, 0.0),
@@ -550,20 +571,19 @@ mod tests {
         .unwrap();
         assert!(close(t.center(), Point2::ORIGIN));
         assert!((t.radius() - 1.0).abs() < 1e-15);
-        assert_eq!(
-            Circle2D::create_by_three_points(Point2::ORIGIN, Point2::ORIGIN, Point2::ORIGIN)
-                .unwrap_err(),
-            GeomError::CollinearPoints
-        );
-        // Collinear points give the circle on the first two points as diameter.
+        let z = Circle2D::create_by_three_points(Point2::ORIGIN, Point2::ORIGIN, Point2::ORIGIN)
+            .unwrap();
+        assert_eq!(z.get_data(), (Point2::ORIGIN, 0.0));
+        // Distinct collinear points give radius 0.5 from the first point towards the third.
         let d = Circle2D::create_by_three_points(
             Point2::ORIGIN,
             Point2::new(1.0, 1.0),
             Point2::new(2.0, 2.0),
         )
         .unwrap();
-        assert!(close(d.center(), Point2::new(0.5, 0.5)));
-        assert!((d.radius() - 0.5f64.sqrt()).abs() < 1e-15);
+        let h = 0.5 * 0.5f64.sqrt();
+        assert!(close(d.center(), Point2::new(h, h)));
+        assert!((d.radius() - 0.5).abs() < 1e-15);
         let mut pts = Vec::new();
         c.strokes(
             0.0,
