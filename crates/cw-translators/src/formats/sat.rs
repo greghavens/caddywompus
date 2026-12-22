@@ -139,11 +139,11 @@ impl Consumer for SatConsumer {
                 && let Err(e) = TemporaryBRepManager::get().transform(Some(&mut b), Some(ctx.world))
             {
                 events.object(Severity::Error, Some(ctx.node), e.to_string());
-                return ConsumptionReturn::Continue;
+                return ConsumptionReturn::Release;
             }
             self.bodies.push(b);
         }
-        ConsumptionReturn::Continue
+        ConsumptionReturn::Release
     }
 
     fn end_process(&mut self, _u: &Universe, _e: &mut EventManager) -> Result<()> {

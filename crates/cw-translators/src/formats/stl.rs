@@ -179,7 +179,7 @@ impl Consumer for StlConsumer {
         events: &mut EventManager,
     ) -> ConsumptionReturn {
         self.collector.consume(u, ctx, events);
-        ConsumptionReturn::Continue
+        ConsumptionReturn::Release
     }
 
     fn end_process(&mut self, u: &Universe, _events: &mut EventManager) -> Result<()> {

@@ -1262,14 +1262,13 @@ impl Consumer for NeutronConsumer {
                     let k = d.components[parent].occurrences.len() - 1;
                     self.occurrences.insert((parent, ctx.node), k);
                 }
-                // Already converted components are not walked again.
-                if self.seen.insert((child, *target), ()).is_some() {
-                    return ConsumptionReturn::SkipChildren;
-                }
+                // The traversal still visits a component instanced again; its leaves
+                // are converted once (`leaf` keeps a per-component record).
+                self.seen.insert((child, *target), ());
             }
             _ => self.leaf(u, ctx, events),
         }
-        ConsumptionReturn::Continue
+        ConsumptionReturn::Release
     }
 
     fn end_process(&mut self, _u: &Universe, _events: &mut EventManager) -> Result<()> {

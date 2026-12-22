@@ -159,7 +159,7 @@ impl Consumer for ObjConsumer {
         events: &mut EventManager,
     ) -> ConsumptionReturn {
         self.collector.consume(u, ctx, events);
-        ConsumptionReturn::Continue
+        ConsumptionReturn::Release
     }
 
     fn end_process(&mut self, _u: &Universe, _e: &mut EventManager) -> Result<()> {

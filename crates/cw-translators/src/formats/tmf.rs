@@ -408,7 +408,7 @@ impl Consumer for C3mfConsumer {
         events: &mut EventManager,
     ) -> ConsumptionReturn {
         self.collector.consume(u, ctx, events);
-        ConsumptionReturn::Continue
+        ConsumptionReturn::Release
     }
 
     fn end_process(&mut self, u: &Universe, events: &mut EventManager) -> Result<()> {

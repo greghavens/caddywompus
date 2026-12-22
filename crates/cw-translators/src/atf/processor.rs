@@ -8,18 +8,21 @@
 //! 2. the producer loads the universe (`LoadUniverse`);
 //! 3. the consumer starts (`BeginProcess`);
 //! 4. the objects are traversed depth-first from the root: every admitted object is
-//!    passed to `Consume`, containers are closed with `EndContainerObjectConsume`, and an
-//!    object with entity attributes also reaches the attribute overload;
-//! 5. the consumer ends (`EndProcess`).
+//!    passed to `Consume`; an object with entity attributes also reaches the attribute
+//!    overload; for the container-like kinds (see [`ends_container`])
+//!    `EndContainerObjectConsume` follows at once, whatever `Consume` returned — it is
+//!    not deferred until the children are done;
+//! 5. the consumer ends (`EndProcess`), once.
 //!
 //! The filter of [`ProcessorOptions`] decides which objects are forwarded (§2.3). A failed
 //! step makes `process` return false; failure never modifies the source (§2.2 step 12).
 //! Multithreaded and single-threaded runs give identical output (D-TD-2): this
 //! implementation is deterministic and records the flag only.
 //!
-//! The symbolic names of `ConsumptionReturnTypeEnum` and their effect on the traversal are
-//! open (U-TD-3); [`ConsumptionReturn`] gives the values this crate uses, with 1 =
-//! continue as the STEP writer returns for kinds it ignores (§2.4).
+//! The value `Consume` returns does not steer the traversal: it tells the processor
+//! which objects it may release once consumed ([`ConsumptionReturn`]); the released
+//! objects are recorded ([`TranslationProcessor::released`]). Every consumer of the
+//! reference returns 1 for every kind, the kinds it writes included.
 
 use cw_math::Matrix4;
 
@@ -256,15 +259,40 @@ pub trait Producer {
     }
 }
 
-/// `IConsumer::ConsumptionReturnTypeEnum` as used here (U-TD-3).
+/// `IConsumer::ConsumptionReturnTypeEnum`: what the processor may do with an object once
+/// it is consumed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ConsumptionReturn {
-    /// Stop the run; it fails.
-    Abort = 0,
-    /// Continue (the value the STEP writer returns for kinds it ignores).
-    Continue = 1,
-    /// Continue but do not descend into the object's children.
-    SkipChildren = 2,
+    /// 0: the object stays in the processor's tree.
+    Keep,
+    /// 1: the object is done: it is released with those of its children no other parent
+    /// still refers to (the value every consumer returns).
+    Release,
+    /// 2 (any other nonzero value): the object and its whole subtree are released,
+    /// shared children included.
+    ReleaseSubtree,
+    /// No value: the run aborts.
+    Abort,
+}
+
+/// True for the kinds `EndContainerObjectConsume` is sent for, right after their
+/// `Consume`: file, assembly, part, instance, geometric set, sketch, annotation callout,
+/// annotation callout element, assembly feature override and extension geometry.
+#[must_use]
+pub const fn ends_container(kind: ObjectKind) -> bool {
+    matches!(
+        kind,
+        ObjectKind::File
+            | ObjectKind::Assembly
+            | ObjectKind::Part
+            | ObjectKind::Instance
+            | ObjectKind::GeometricSet
+            | ObjectKind::Sketch
+            | ObjectKind::AnnotationCallout
+            | ObjectKind::AnnotationCalloutElement
+            | ObjectKind::AssemblyFeatureOverride
+            | ObjectKind::ExtensionGeometry
+    )
 }
 
 /// What a consumer sees about the object being consumed.
@@ -339,6 +367,7 @@ pub struct TranslationProcessor<'a> {
     listener: Option<&'a mut EventHistoryListener>,
     events: EventManager,
     consumed: Vec<(NodeId, ObjectKind)>,
+    released: Vec<NodeId>,
 }
 
 impl std::fmt::Debug for TranslationProcessor<'_> {
@@ -368,6 +397,7 @@ impl<'a> TranslationProcessor<'a> {
             listener: None,
             events: EventManager::default(),
             consumed: Vec::new(),
+            released: Vec::new(),
         }
     }
 
@@ -397,6 +427,12 @@ impl<'a> TranslationProcessor<'a> {
     #[must_use]
     pub fn events(&self) -> &[AtfEvent] {
         self.events.events()
+    }
+
+    /// The objects the last run released, in release order.
+    #[must_use]
+    pub fn released(&self) -> &[NodeId] {
+        &self.released
     }
 
     /// The objects forwarded to `Consume` in the last run, in order.
@@ -436,12 +472,15 @@ impl<'a> TranslationProcessor<'a> {
             return false;
         }
         let root = universe.root();
+        self.released.clear();
         let mut walker = Walker {
             universe: &universe,
             options: &self.options,
             consumer: &mut *self.consumer,
             events: &mut self.events,
             consumed: &mut self.consumed,
+            released: &mut self.released,
+            parents: parent_counts(&universe),
             aborted: false,
         };
         walker.visit(
@@ -468,10 +507,65 @@ struct Walker<'u, 'c> {
     consumer: &'c mut dyn Consumer,
     events: &'c mut EventManager,
     consumed: &'c mut Vec<(NodeId, ObjectKind)>,
+    released: &'c mut Vec<NodeId>,
+    parents: Vec<usize>,
     aborted: bool,
 }
 
+/// How many parents refer to each node (child lists and instance targets).
+fn parent_counts(u: &Universe) -> Vec<usize> {
+    let mut n = vec![0usize; u.nodes().len()];
+    for node in u.nodes() {
+        if let AtfData::Instance { target, .. } = &node.data
+            && let Some(c) = n.get_mut(*target)
+        {
+            *c += 1;
+        }
+        for &c in node.data.children() {
+            if let Some(x) = n.get_mut(c) {
+                *x += 1;
+            }
+        }
+    }
+    n
+}
+
 impl Walker<'_, '_> {
+    /// Records the release of `id` (not the root) and of its children: with `subtree`
+    /// all of them, otherwise only those no other parent refers to. The views, layers
+    /// and groups directly under the root are never released this way.
+    fn release(&mut self, id: NodeId, subtree: bool) {
+        let root = self.universe.root();
+        if id == root || self.released.contains(&id) {
+            return;
+        }
+        self.released.push(id);
+        let node = self.universe.node(id);
+        let mut children: Vec<NodeId> = node.data.children().to_vec();
+        if let AtfData::Instance { target, .. } = &node.data {
+            children.push(*target);
+        }
+        for c in children {
+            if self.top_level_kept(c) {
+                continue;
+            }
+            if !subtree && self.parents.get(c).copied().unwrap_or(0) > 1 {
+                continue;
+            }
+            self.release(c, subtree);
+        }
+    }
+
+    /// A view, layer or group directly under the root.
+    fn top_level_kept(&self, id: NodeId) -> bool {
+        let root = self.universe.root();
+        self.universe.node(root).data.children().contains(&id)
+            && matches!(
+                self.universe.node(id).kind(),
+                ObjectKind::View | ObjectKind::Layer | ObjectKind::Group
+            )
+    }
+
     fn visit(
         &mut self,
         id: NodeId,
@@ -493,6 +587,10 @@ impl Walker<'_, '_> {
             return;
         }
         if !self.options.admits(kind, solid, visible) {
+            // A rejected object is never consumed and is released as a finished one.
+            if !self.top_level_kept(id) {
+                self.release(id, false);
+            }
             return;
         }
         let world_here = match &node.data {
@@ -512,19 +610,21 @@ impl Walker<'_, '_> {
             self.consumer
                 .consume_attributes(&node.name, &node.attributes);
         }
+        if ends_container(kind) || id == self.universe.root() {
+            self.consumer
+                .end_container(self.universe, &ctx, self.events);
+        }
         match ret {
             ConsumptionReturn::Abort => {
                 self.aborted = true;
                 return;
             }
-            ConsumptionReturn::SkipChildren => {
-                if kind.is_container() {
-                    self.consumer
-                        .end_container(self.universe, &ctx, self.events);
+            ConsumptionReturn::Keep => {}
+            ConsumptionReturn::Release | ConsumptionReturn::ReleaseSubtree => {
+                if !self.top_level_kept(id) {
+                    self.release(id, ret == ConsumptionReturn::ReleaseSubtree);
                 }
-                return;
             }
-            ConsumptionReturn::Continue => {}
         }
         match &node.data {
             AtfData::Instance { target, .. } => {
@@ -543,8 +643,6 @@ impl Walker<'_, '_> {
                     self.visit(c, world_here, visible, instances, containers);
                 }
                 containers.pop();
-                self.consumer
-                    .end_container(self.universe, &ctx, self.events);
             }
             _ => {}
         }
@@ -585,7 +683,7 @@ mod tests {
             _e: &mut EventManager,
         ) -> ConsumptionReturn {
             self.calls.push(format!("consume {}", u.node(c.node).name));
-            ConsumptionReturn::Continue
+            ConsumptionReturn::Release
         }
         fn end_container(&mut self, u: &Universe, c: &ConsumeContext, _e: &mut EventManager) {
             self.calls.push(format!("end {}", u.node(c.node).name));
@@ -655,15 +753,73 @@ mod tests {
             [
                 "begin",
                 "consume root",
+                "end root",
                 "consume inst",
+                "end inst",
                 "consume part",
+                "end part",
                 "consume mesh",
                 "attrs mesh 1",
-                "end part",
-                "end root",
                 "endprocess"
             ]
         );
+    }
+
+    struct Returning(ConsumptionReturn);
+    impl Consumer for Returning {
+        fn consume(
+            &mut self,
+            _u: &Universe,
+            _c: &ConsumeContext,
+            _e: &mut EventManager,
+        ) -> ConsumptionReturn {
+            self.0
+        }
+        fn end_process(&mut self, _u: &Universe, _e: &mut EventManager) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn release_follows_the_return_value_and_sharing() {
+        // root -> inst1 -> part, root -> inst2 -> part: the part is shared.
+        let mut u = sample();
+        let part = 1;
+        u.add_child(
+            u.root(),
+            AtfNode::new(
+                "inst2",
+                AtfData::Instance {
+                    target: part,
+                    transform: Matrix4::IDENTITY,
+                },
+            ),
+        );
+        let run = |ret| {
+            let mut p = Fixed(u.clone());
+            let mut c = Returning(ret);
+            let mut opts = ProcessorOptions::default();
+            opts.set_want_invisible(true);
+            let mut proc =
+                TranslationProcessor::new(HostProductInfo::new("h"), &mut p, &mut c, opts);
+            let ok = proc.process();
+            (ok, proc.released().to_vec(), proc.consumed().len())
+        };
+        // Keep: nothing released; the traversal is the same for every value.
+        let (ok, rel, n) = run(ConsumptionReturn::Keep);
+        assert!(ok && rel.is_empty());
+        // Release: the shared part survives its instances; it goes when it is consumed.
+        let (_, rel, n1) = run(ConsumptionReturn::Release);
+        assert_eq!(n1, n);
+        let first_part = rel.iter().position(|&x| x == part).unwrap();
+        let insts: Vec<usize> = rel.iter().take(first_part).copied().collect();
+        assert!(!insts.is_empty());
+        // Release of the subtree takes the shared part with the first instance.
+        let (_, rel, n2) = run(ConsumptionReturn::ReleaseSubtree);
+        assert_eq!(n2, n);
+        assert_eq!(rel[1], part);
+        // No value aborts the run.
+        assert!(!run(ConsumptionReturn::Abort).0);
     }
 
     #[test]
