@@ -8,11 +8,6 @@
 //! (`compute_hole` reads the minor radius through it). The standalone path creates
 //! a timeline thread feature from a
 //! [`ThreadFeatureInput`](crate::thread::ThreadFeatureInput).
-//!
-//! The settled creation checks that need the body topology (the inside/outside
-//! sense must match the thread gender, the partial length bounds against the
-//! axial length) are not modelled: the face representation is the seam of
-//! `UNCERTAIN.md` CF-28. The non-topology checks are modelled below.
 
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
@@ -39,42 +34,30 @@ pub fn add_thread(
 
 /// The creation checks and the feature creation (§14.3).
 ///
-/// The settled checks that need the body topology (the bound face must be
-/// cylindrical — [`ThreadFeatureInput::new`](crate::thread::ThreadFeatureInput::new)
-/// already rejects those — the inside/outside sense must match the thread gender,
-/// the partial length bounds against the axial length) are not modelled: the face
-/// representation is the seam of `UNCERTAIN.md` CF-28. The modelled checks are:
+/// The checks run in this order:
 ///
 /// - the face list is not empty (code 3);
 /// - the thread info is attached (code 3);
-/// - a stored partial length/offset is not negative (code 3);
+/// - for each face in order: it is cylindrical (code 3); its inside/outside
+///   sense agrees with the thread gender — an internal thread wants inside
+///   faces, an external thread outside faces (code 3); its usable axial length
+///   is positive (code 2); for a partial thread, the offset and then the length
+///   lie within `0 ..= axial length` (code 3);
 /// - a tapered standalone thread: modeled → code 3, cosmetic → straight
 ///   readback (§22.1).
 fn create_thread(
     comp: &mut Component,
     input: &ThreadFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // Check 1: the face list is not empty (the input constructor rejects an
-    // empty list with the same code; the check mirrors it as a guard).
     if input.input_cylindrical_faces().is_empty() {
         return Err(FeatureError::NullArgument("faces"));
     }
-    // Check 2: the thread info is attached.
     let mut info = input
         .thread_info()
         .cloned()
         .ok_or(FeatureError::NullArgument("threadInfo"))?;
-    // Check 3: a stored partial length/offset is not negative.
-    if !input.is_full_length() {
-        let negative = input
-            .thread_length()
-            .ok()
-            .iter()
-            .chain(input.thread_offset().ok().iter())
-            .any(|value| value.as_real().is_some_and(|v| v < 0.0));
-        if negative {
-            return Err(FeatureError::InvalidArgument("thread length/offset"));
-        }
+    for face in input.input_cylindrical_faces() {
+        check_thread_face(face, &info, input)?;
     }
 
     // Check 4: a tapered standalone thread (M–Z §14.2 create table: "Tapered
@@ -116,6 +99,47 @@ fn create_thread(
     write_role_expr(comp, id, "ThreadDepth", input.thread_length().ok().as_ref());
 
     Ok(id)
+}
+
+/// The per-face creation checks of a standalone thread (see [`create_thread`]).
+fn check_thread_face(
+    face: &crate::thread::ThreadFace,
+    info: &ThreadInfo,
+    input: &ThreadFeatureInput,
+) -> Result<(), FeatureError> {
+    const TOL: f64 = 1e-6;
+    if !face.is_cylindrical() {
+        return Err(FeatureError::InvalidArgument(
+            "the thread face must be cylindrical",
+        ));
+    }
+    if face.outside_sense() == info.is_internal() {
+        return Err(FeatureError::InvalidArgument(
+            "the face does not suit the thread: internal threads need hole faces, external threads need outer faces",
+        ));
+    }
+    let axial = face.axial_length_cm();
+    if axial <= 0.0 {
+        return Err(FeatureError::InternalValidation("axial length > 0"));
+    }
+    if !input.is_full_length() {
+        let real = |value: Option<ValueInput>| value.and_then(|v| v.as_real());
+        if let Some(offset) = real(input.thread_offset().ok())
+            && (offset < 0.0 || offset > axial + TOL)
+        {
+            return Err(FeatureError::InvalidArgument(
+                "the thread offset lies outside the face",
+            ));
+        }
+        if let Some(length) = real(input.thread_length().ok())
+            && (length < 0.0 || length > axial + TOL)
+        {
+            return Err(FeatureError::InvalidArgument(
+                "the thread length lies outside the face",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Creates the hidden thread a tapped hole owns (§6.2 `thread`, §14.3).
