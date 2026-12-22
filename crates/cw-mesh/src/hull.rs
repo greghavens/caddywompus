@@ -22,16 +22,14 @@
 //!
 //! Ordering contract (UNCERTAIN-49): the native wrapper records hull vertices
 //! under **explicit sparse ids equal to the GTE input indices** (gaps where
-//! non-hull vertices are), and triangles under sequential ids in hull-mesh
-//! triangle-map iteration order, and the consumer emits vertices in ascending
-//! sparse-id order (widened to `double`) and triangles in hull-mesh
-//! triangle-storage order, remapped through a compact table (registry A18).
-//! The native triangle order is the triangle-map bucket order over
-//! rotation-canonicalized triangle keys (implementation-defined; registry A4);
-//! this port orders triangles by ascending rotation-canonicalized key — the
-//! same key structure, a deterministic stand-in for the bucket order.
-//! Winding (counterclockwise viewed from outside) survives the key
-//! rotation, so it is preserved, not destroyed.
+//! non-hull vertices are), and triangles under sequential ids; the consumer
+//! emits vertices in ascending sparse-id order (widened to `double`) and
+//! triangles in hull-mesh triangle-storage order, remapped through a compact
+//! table (registry A18). The native triangle order is implementation-defined
+//! (registry A4); this port orders triangles by ascending
+//! rotation-canonicalized key — the same key structure, a deterministic
+//! stand-in for the native order. Winding (counterclockwise viewed from
+//! outside) survives the key rotation, so it is preserved, not destroyed.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -180,7 +178,7 @@ pub fn convex_hull_3(points: &[[f32; 3]]) -> ConvexHull {
 
     // Final hull-mesh contents. Vertices: the live triangle vertices,
     // ascending. Triangles: live, ascending rotation-canonicalized key
-    // (native: triangle-map bucket order over the same keys — registry A4).
+    // (native order: implementation-defined — registry A4).
     let mut vertices: Vec<u32> = mesh
         .tris
         .iter()

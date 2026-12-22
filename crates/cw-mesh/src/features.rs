@@ -371,13 +371,11 @@ impl MeshTimeline {
 fn check_feature_edit(timeline: &MeshTimeline, index: usize) -> Result<(), MeshError> {
     if !timeline.is_rolled_back(index) {
         return Err(MeshError::validation_message(
-            "canBeEdited: the timeline marker is not immediately before the feature",
+            "the timeline marker is not immediately before the feature",
         ));
     }
     if timeline.is_suppressed(index) {
-        return Err(MeshError::validation_message(
-            "canBeEdited: the feature is suppressed",
-        ));
+        return Err(MeshError::validation_message("the feature is suppressed"));
     }
     Ok(())
 }
