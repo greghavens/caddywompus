@@ -1,7 +1,7 @@
 //! `CoordinateSystem3D`: a minimal transient value type (origin plus three axes).
 //!
 //! **No ground truth**: the construction feature map does not describe a `CoordinateSystem3D`
-//! member set (it appears only in the dispatch scope), so this is the smallest type that can
+//! member set (the feature map leaves it open), so this is the smallest type that can
 //! carry a placement for the manager's transform paths. The rules below are provisional and
 //! pinned in `UNCERTAIN.md`.
 
