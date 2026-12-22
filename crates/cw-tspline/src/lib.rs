@@ -31,6 +31,7 @@ pub mod manager;
 pub mod ops;
 pub mod relations;
 pub mod symmetry;
+pub mod topology;
 pub mod tsm;
 pub mod tss;
 
@@ -53,6 +54,10 @@ pub use manager::{
 };
 pub use ops::{SnapKind, SnapTarget};
 pub use symmetry::Symmetry;
+pub use topology::{
+    TsplineEdge, TsplineEdges, TsplineFace, TsplineFaces, TsplineGrip, TsplineGrips, TsplineVertex,
+    TsplineVertices,
+};
 pub use tsm::{
     CapType, TsmError, TsmErrorKind, TsmSurface, VertexDirection, decode_cage, encode_cage,
     read_tsm, read_tsm_file, read_tsm_stream, write_tsm,
