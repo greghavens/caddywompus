@@ -108,6 +108,26 @@ feature map (section 12) where an item exists there.
     the exact channel-descriptor mapping of each output type are not settled. The crate names
     output nodes `"output:<TypeName>"` and maps descriptors per section 10.3; test
     `uncertain_output_node_names`.
+    **Mapping half resolved (2026-12-21, decompiled); name half stands.** `outputNode_raw`
+    (18004bfd0 → 180023530) switches the ordinal on the graph selector at +0x60: primary
+    0→boundary_sdf, 1→lattice_density, 2→color, 3→lattice_cellmapping, 4→voltex_density,
+    5→voltex_cellmapping; cell graph 1/6→lattice_cellshape, 4/7→voltex_cellshape — the cell
+    graph also accepts ordinals 1/4, which the crate rejects (its cell graph creates only
+    6/7; the feature map's "primary 0–5, cell 6–7" matches the crate, not the decompiled
+    acceptance). Outside the set → null without an exception; missing channel node → code 2
+    "InternalValidationError : node". The ChannelDescriptor factories (AVKCoreGraph
+    18028f2f0..18028f7a0) give each descriptor a kind tag ("density" = scalar,
+    "lattice_coords" = vector) plus a name; the cell-mapping names are stored truncated at
+    the 15-char inline-string limit ("lattice_cellmap", "voltex_cellmap"). The
+    scalar/vector/colour split matches the kind tags and the output-channel type assertions
+    (boundary/lat-density/tex-density/cell channels → ScalarChannel, color → ColorChannel,
+    lat/tex coords → VectorChannel; the cell graph asserts !boundary/!color/!coords
+    outputs). Name half open: a node's name in Fusion is the optional "name" property
+    (`GraphNode::name()` reads it from the node's property map; the setter fires
+    `onGraphChanged`), `outputNode_raw` never assigns one, and VolumetricXLayer10 contains
+    no built-in name string — whether graph initialisation names the channel nodes is
+    runtime-only; the crate's `"output:<TypeName>"` naming is a local convention with no
+    original counterpart.
 14. **canEvaluateGraph for model type 3.** The decompiled branch checks every channel node for
     `VolFieldModelType::TexturedLattice` and no required-channel presence test runs; the feature
     map only describes the lattice (type 1) and textured (type 2) sets. The crate checks every

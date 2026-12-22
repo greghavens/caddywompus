@@ -275,8 +275,10 @@ impl GraphNode {
     }
 }
 
-/// The hidden channel node type each built-in output type is an instance of. The exact
-/// channel-descriptor mapping of each output type is not settled (UNCERTAIN-13).
+/// The hidden channel node type each built-in output type is an instance of. Settled
+/// (UNCERTAIN-13): the per-ordinal descriptor mapping is confirmed by the decompiled
+/// `outputNode_raw` switch, and the scalar/vector/colour split matches the descriptor
+/// kind tags ("density" = scalar, "lattice_coords" = vector).
 fn channel_node_type_for(output_type: GraphOutputNodeTypes) -> &'static str {
     match output_type.value_type() {
         PinValueType::Scalar => "ScalarChannel",
@@ -1245,11 +1247,23 @@ mod tests {
     }
 
     /// UNCERTAIN-13: the built-in output nodes are instances of the hidden channel node
-    /// types; their names in `GraphNodes` and the exact channel-descriptor mapping of each
-    /// output type are not settled. The crate names them `"output:<TypeName>"` and maps
-    /// scalar/vector/colour outputs to ScalarChannel/VectorChannel/ColorChannel. Compare
-    /// against Fusion: the output nodes' `name` and `nodeType` strings as `GraphNodes`
-    /// reports them, and the channel descriptor (uuid, name) of each output type.
+    /// types. Settled (2026-12-21, decompiled): `outputNode_raw` (0x1800_4bfd0 →
+    /// 0x1800_23530) maps the ordinal to a channel-descriptor factory — primary graph:
+    /// 0→boundary_sdf, 1→lattice_density, 2→color, 3→lattice_cellmapping, 4→voltex_density,
+    /// 5→voltex_cellmapping; cell graph: 1/6→lattice_cellshape, 4/7→voltex_cellshape (the
+    /// cell graph also accepts ordinals 1/4, aliasing them to the cellshape channels — the
+    /// crate's cell graph creates only 6/7). Outside the graph's set → null without an
+    /// exception; a missing channel node throws code 2 ("InternalValidationError : node").
+    /// Each descriptor carries a kind tag ("density" = scalar, "lattice_coords" = vector)
+    /// plus a name; the cell-mapping names are stored truncated at the 15-char
+    /// inline-string limit ("lattice_cellmap", "voltex_cellmap"). The scalar/vector/colour
+    /// split matches the kind tags and the output-channel type assertions. Open part: the
+    /// original's name strings — in Fusion a node's name is the optional "name" property
+    /// (`GraphNode::name()` reads it from the node's property map; the setter fires
+    /// `onGraphChanged`), `outputNode_raw` never assigns one, and VolumetricXLayer10
+    /// contains no built-in name string; whether graph initialisation names the channel
+    /// nodes is runtime-only. The crate's `"output:<TypeName>"` naming is a local
+    /// convention with no original counterpart.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_output_node_names() {
@@ -1260,7 +1274,7 @@ mod tests {
             .unwrap();
         assert_eq!(density.name(), "output:LatticeDensity");
         assert_eq!(density.node_type(), "ScalarChannel");
-        // Open part: the original's name strings and channel-descriptor mapping.
+        // Open part: the original's name strings (the descriptor mapping is settled).
     }
 
     /// UNCERTAIN-14 (settled): the decompiled `canEvaluateGraph_raw` (0x1800_21fc0) checks
