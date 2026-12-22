@@ -5,7 +5,8 @@ mod common;
 
 use common::history::{delta_state_fields, history_stream_fields, write_history_section};
 use cw_sab::{
-    Endian, Format, Header, Item, Magic, SabFile, Section, Str, StrForm, Token, Tokenizer, Writer,
+    Endian, Format, Header, Item, Magic, Restore, SabFile, Section, Str, StrForm, Token, Tokenizer,
+    Writer,
 };
 use proptest::prelude::*;
 
@@ -106,7 +107,11 @@ fn format_and_tokens() -> impl Strategy<Value = (Format, Vec<Raw>)> {
     format().prop_flat_map(|f| (Just(f), prop::collection::vec(raw(f, 0..20), 0..64)))
 }
 
-/// A record: name parts (lower-case, so never a marker name) and field tokens.
+/// Base types the kernel knows, for the last part of generated record names.
+const ROOTS: [&str; 4] = ["attrib", "body", "curve", "vertex"];
+
+/// A record: name parts (lower-case, so never a marker name; the last one a type the kernel
+/// knows) and field tokens.
 #[derive(Debug, Clone)]
 struct RawRecord {
     name: Vec<Vec<u8>>,
@@ -116,11 +121,17 @@ struct RawRecord {
 fn record(f: Format) -> impl Strategy<Value = RawRecord> {
     let part = prop::collection::vec(b'a'..=b'z', 1..12);
     (
-        prop::collection::vec(part, 1..4),
+        (
+            prop::collection::vec(part, 0..3),
+            prop::sample::select(&ROOTS[..]),
+        ),
         // Field tokens: everything but the end-of-record token.
         prop::collection::vec(raw(f, 0..19), 0..12),
     )
-        .prop_map(|(name, fields)| RawRecord { name, fields })
+        .prop_map(|((mut name, root), fields)| {
+            name.push(root.as_bytes().to_vec());
+            RawRecord { name, fields }
+        })
 }
 
 /// A stream: format, entity records, and optionally a history section (one
@@ -258,7 +269,7 @@ proptest! {
         w.end_marker(word).unwrap();
         let bytes = w.into_inner();
 
-        let file = SabFile::parse(&bytes).unwrap();
+        let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
         prop_assert!(file.header().bit_eq(&header));
         prop_assert_eq!(file.has_history_section(), history.is_some());
         prop_assert_eq!(file.entity_record_count(), expected_entities);
@@ -304,6 +315,7 @@ proptest! {
                 Section::Entities => want.fields.iter().map(Raw::token).collect(),
                 Section::HistoryStreams => history_stream_fields(-1, true),
                 Section::DeltaStates => delta_state_fields(0, first, last, true),
+                Section::Unread => unreachable!("read with history"),
             };
             prop_assert_eq!(fields.len(), want_fields.len());
             for (a, b) in fields.iter().zip(&want_fields) {
@@ -352,7 +364,7 @@ proptest! {
     ) {
         let mut data = prefix.to_vec();
         data.extend_from_slice(&rest);
-        if let Ok(file) = SabFile::parse(&data) {
+        if let Ok(file) = SabFile::parse(&data, Restore::FUSION_HISTORY) {
             prop_assert_eq!(file.to_vec().unwrap(), data);
         }
     }
