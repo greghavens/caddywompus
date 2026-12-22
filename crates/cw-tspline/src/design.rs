@@ -262,7 +262,9 @@ impl BodiesContext {
     }
 
     fn names(&self) -> MutexGuard<'_, HashMap<usize, String>> {
-        self.names.lock().expect("the name registry is not poisoned")
+        self.names
+            .lock()
+            .expect("the name registry is not poisoned")
     }
 
     /// The name a body (by serial) gets when it asks for `wanted`: `wanted`
