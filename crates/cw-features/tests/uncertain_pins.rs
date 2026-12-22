@@ -1717,7 +1717,7 @@ fn boundary_fill_default_cell_selection() {
 }
 
 /// CF-61: `applyCellChanges` with nothing pending throws code 3 (the modeled
-/// code for the settled throw site).
+/// code for the settled failure site).
 #[test]
 #[ignore = "needs differential confirmation"]
 fn apply_cell_changes_nothing_pending() {
@@ -1823,7 +1823,7 @@ fn pipe_default_name_key() {
 
 /// CF-66: §12.1's header states distanceTwo is "0 if the path is closed", but
 /// the constructor stores 1.0 and the §22.1 fixtures retained 1; the model
-/// stores 1.0 on the code evidence.
+/// stores 1.0 on the constructor evidence.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn sweep_distance_two_header_conflict() {
@@ -1842,7 +1842,7 @@ fn sweep_distance_two_header_conflict() {
 }
 
 /// CF-67: the constructor writes 1 to the isDirectionFlipped byte (round 1
-/// guessed false); the model stores true on the code evidence.
+/// guessed false); the model stores true on the constructor evidence.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn sweep_direction_flipped_default() {
@@ -2257,8 +2257,8 @@ fn combine_item_by_name_unread() {
 }
 
 /// CF-81: the circular-pattern role-parameter order is unsettled; the model
-/// allocates `countU` (DcPatternBaseData) first, then `TotalAngle`
-/// (DcCircularPatternData).
+/// allocates `countU` (the shared pattern base data) first, then `TotalAngle`
+/// (the circular-pattern data).
 #[test]
 #[ignore = "needs differential confirmation"]
 fn circular_pattern_role_order() {
@@ -2347,7 +2347,7 @@ fn circular_pattern_count_zero_one_kernel() {
 }
 
 /// CF-84: the direct-modeling `resultFeatures` sub-feature collection
-/// (`Na::PatternFeature::allSubFeatures`) is kernel output and not modelled at
+/// (every sub-feature of the pattern) is kernel output and not modelled at
 /// this layer — a direct design reads `None` here.
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -2759,7 +2759,7 @@ fn mirror_plane_planarity_unmodelled() {
 }
 
 /// CF-100: `resultFeatures` reads null for a parametric mirror (resolved round
-/// 3: the shared `PatternFeatureImp::resultFeatures_raw` returns null for every
+/// 3: the shared pattern implementation returns null for every
 /// parametric pattern). For a direct-modeling mirror the header says a new
 /// collection of every sub-feature is returned; the sub-features are kernel
 /// output and are not modelled, so the model also reads null here.
@@ -2901,7 +2901,7 @@ fn path_pattern_value_evaluation() {
 }
 
 /// CF-104: the distance parameter is allocated with the provisional role
-/// `Distance` (§24.6 silent; `DcPathPatternData`'s `rDistance` field is the
+/// `Distance` (§24.6 silent; the persisted path-pattern `rDistance` field is the
 /// best evidence §4.1 gives). The `countU` role is confirmed by the shared
 /// pattern base.
 #[test]
@@ -2989,7 +2989,7 @@ fn path_pattern_role_order() {
 }
 
 /// CF-107: `resultFeatures` reads null for a parametric path pattern
-/// (resolved: the shared `PatternFeatureImp::resultFeatures_raw` returns null
+/// (resolved: the shared pattern implementation returns null
 /// for every parametric pattern). For a direct-modeling path pattern the
 /// sub-feature collection is kernel output and is not modelled, so the model
 /// also reads null here.
@@ -3155,7 +3155,7 @@ fn rectangular_direction_entity_mapping() {
 
 /// CF-111: `directionOne`/`directionTwo` resolve from the direction entities
 /// in world space at the compute layer (the default direction-two rule
-/// `FUN_1804dec90` included). The state carries `Option<Vector3D>` slots the
+/// included). The state carries `Option<Vector3D>` slots the
 /// compute layer fills; the readbacks return null until resolved.
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -3669,7 +3669,7 @@ fn move_point_to_point_point_set() {
     ));
 }
 
-/// CF-129: the direct-design helper's face-sort and `Na::TweakFacesRequest`
+/// CF-129: the direct-design helper's face-sort and tweak-faces request
 /// path is compute layer; the model skips it (the feature record and its
 /// parameters are the same on both design kinds).
 #[test]
@@ -4133,7 +4133,7 @@ fn stitch_default_name_key() {
 
 /// CF-147: §24.6 has no stitch row; the model allocates the tolerance
 /// ModelParameter with the provisional role "stitchingTol" (the §21.2
-/// persisted field name of `DcSurfaceStitchFeature`).
+/// persisted field name of the stitch feature).
 #[test]
 #[ignore = "needs differential confirmation"]
 fn stitch_tolerance_role_provisional() {
@@ -4174,7 +4174,7 @@ fn stitch_operation_filter_unconfirmed() {
         Some(0)
     );
 
-    // An out-of-range operation passes createInput_raw and add untouched.
+    // An out-of-range operation passes the raw createInput and add untouched.
     let mut comp = Component::new();
     let input = StitchFeatures::create_input_raw(
         Some(vec![BodyId::new(0)]),
@@ -4231,7 +4231,7 @@ fn thicken_default_name_key() {
 
 /// CF-151: §24.6 has no thicken row; the model allocates the thickness
 /// ModelParameter with the provisional role "rThickness" (the §21.2 persisted
-/// field name of `DcThickenFeature`).
+/// field name of the thicken feature).
 #[test]
 #[ignore = "needs differential confirmation"]
 fn thicken_thickness_role_provisional() {
@@ -4272,7 +4272,7 @@ fn thicken_operation_filter_unconfirmed() {
         Some(0)
     );
 
-    // An out-of-range operation passes createInput_raw and add untouched.
+    // An out-of-range operation passes the raw createInput and add untouched.
     let mut comp = Component::new();
     let input = ThickenFeatures::create_input_raw(
         Some(vec![FaceId::new(0)]),
@@ -4312,8 +4312,8 @@ fn thicken_add_empty_faces() {
     );
 }
 
-/// CF-154: the §21.1c vtable listing for ThickenFeatureInput names no
-/// targetBaseFeature slot (35/36 missing), but the §21.1 property table lists
+/// CF-154: the §21.1c member listing for ThickenFeatureInput names no
+/// targetBaseFeature member, but the §21.1 property table lists
 /// it RW; the model stores the field.
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -4437,7 +4437,7 @@ fn surface_delete_face_add_empty_faces() {
 }
 
 /// CF-159: §23.3 settles the key as `FeatureCopyPasteBodies`, but the
-/// alternate `FeatureCopyPaste` belongs to `DcPasteInstance::make` — which
+/// alternate `FeatureCopyPaste` belongs to the paste-instance class — which
 /// of the two modeling classes names the API feature's timeline node is not
 /// settled. The model names the feature from the `*Bodies` class.
 #[test]
@@ -4694,8 +4694,7 @@ fn derive_document_reference_unmodelled() {
     assert_eq!(state.source_entities().len(), 1);
     // The mapping calls are modelled (D-B1): the id maps the compute
     // records and the two resolution calls fail with null on an unmapped
-    // entity (getIdMapsFromDeriveComponentFeature /
-    // getReverseIdMapsFromDeriveComponentFeature).
+    // entity (forward and reverse id maps).
 }
 
 /// CF-168: §18 states no empty-list rule for the family (§24.7 lists only
@@ -4748,7 +4747,7 @@ fn derive_input_null_excluded_entities() {
 }
 
 /// CF-171: §24.7 lists "the source document cannot be loaded" as a
-/// feature-getter throw site. The load condition is compute-layer; the state
+/// feature-getter failure site. The load condition is compute-layer; the state
 /// layer returns the stored value unconditionally (ungated readers, §1.6).
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -4766,7 +4765,7 @@ fn derive_load_failure_getters() {
     comp.roll_to(id).unwrap();
 
     // The state layer returns the stored value unconditionally; the
-    // load-failure throw sites are compute-layer.
+    // load-failure sites are compute-layer.
     let feature = DeriveFeatures::new(&comp).item(0).unwrap();
     assert!(feature.source_design().is_some());
     assert_eq!(feature.source_entities().unwrap().len(), 1);
@@ -4872,7 +4871,7 @@ fn form_tspline_members_unmodelled() {
     comp.roll_to(id).unwrap();
 
     // The state layer stores the edit mode only — no T-Spline bodies and no
-    // manipulation manager (the Dc class is DcTSplineFeature 1809c4460 with
+    // manipulation manager (the persisted T-Spline feature carries
     // subDSurfaces/rTSplineToolBody; the kernel is tspline-mesh-volume.md).
     let state = comp.form_state(id).unwrap();
     assert!(!state.is_editing());
@@ -4910,7 +4909,7 @@ fn form_finish_edit_outside_edit_mode() {
 }
 
 /// CF-177: §22.2's `iconFolder` get/set row documents no behaviour and
-/// §24.7 lists no throw site for the setter, while `create` requires a
+/// §24.7 lists no failure site for the setter, while `create` requires a
 /// non-empty folder on a new registration (finding B). The model stores
 /// `Option<String>` and treats a null setter value as clearing the folder.
 #[test]
@@ -5311,12 +5310,12 @@ fn untrim_extension_distance_model_parameter_unmodelled() {
     );
 }
 
-/// CF-191: the `checkTargetBaseFeature` call of `180596770` is not modelled
+/// CF-191: the untrim target-base-feature check is not modelled
 /// at `add` — an untrim with no target and no BaseFeature in the component
 /// is created without a check.
 #[test]
 #[ignore = "needs differential confirmation"]
-fn untrim_target_base_feature_vtable_gap() {
+fn untrim_target_base_feature_member_gap() {
     let mut comp = Component::new();
     // No BaseFeature exists and no target is set: add still succeeds.
     let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
@@ -5420,7 +5419,7 @@ fn web_default_name_key_provisional() {
 }
 
 /// CF-196: the provisional roles — the add path allocates the four
-/// `DcRibFeature`-derived role parameters (thicken `rThickness`/CF-151
+/// rib-feature-derived role parameters (thicken `rThickness`/CF-151
 /// precedent), and `initial_parameter_roles` has no Web arm.
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -5439,7 +5438,7 @@ fn web_parameter_roles_provisional() {
     let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
     let param = view.thickness().expect("the rThickness parameter");
     assert_eq!(param.role(), "rThickness");
-    // The four provisional roles in the DcRibFeature field order (§21.3
+    // The four provisional roles in the persisted rib-feature field order (§21.3
     // lines 1883-1884): rThickness, rDepth, rDraftAngle, rFilletRadius.
     let roles: Vec<String> = comp
         .feature(id)
@@ -5488,13 +5487,13 @@ fn web_chain_grouping_kernel_property() {
     );
 }
 
-/// CF-198: the targetBaseFeature vtable gap (47/48, ≙ RibFeatureInput 49/50)
-/// — a plain stored field with a public input getter/setter; the
-/// `checkTargetBaseFeature` step is not modelled at add (CF-20 store-only
+/// CF-198: the targetBaseFeature member gap (as on RibFeatureInput) — a
+/// plain stored field with a public input getter/setter; the
+/// target-base-feature check is not modelled at add (CF-20 store-only
 /// precedent), so the add succeeds with the reference set.
 #[test]
 #[ignore = "needs differential confirmation"]
-fn web_target_base_feature_vtable_gap() {
+fn web_target_base_feature_member_gap() {
     let mut comp = Component::new();
     let mut input = cw_features::web::WebFeatures::create_input(
         Vec::new(),
@@ -5638,7 +5637,7 @@ fn volumetric_default_name_keys_provisional() {
 }
 
 /// CF-202: the provisional to-mesh roles — the add path allocates the two
-/// `DcVolFieldModelToMesh`-derived role parameters (§21.4 field order) and
+/// to-mesh-derived role parameters (§21.4 field order) and
 /// `initial_parameter_roles` has no volumetric arm.
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -5889,7 +5888,7 @@ fn volumetric_custom_item_by_name_internal() {
 /// 4): `Component::set_parameter_expression` now applies the §1.6 volumetric
 /// exception (the two to-mesh role parameters are rollTo-gated — an active
 /// regression in the lib tests); the raw edit path stays ungated, and whether
-/// the native gated edit corresponds to the raw path or the Component-level
+/// the reference gated edit corresponds to the raw path or the Component-level
 /// path is the open question.
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -5915,8 +5914,7 @@ fn volumetric_gated_parameter_edits_unmodelled() {
 
 /// CF-208: the null-rejection codes are modelled readings — the null
 /// boundaryBody and volumetricModel values are code 2 (the §19 convention,
-/// the boundaryBody setter code-confirmed), the null custom entity code 3
-/// (18004da20).
+/// the boundaryBody setter confirmed), the null custom entity code 3.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn volumetric_null_rejection_codes() {
@@ -6058,7 +6056,7 @@ fn reverse_normal_solid_body_rejection_unmodelled() {
 }
 
 /// CF-213: the Remove type filter for non-body, non-occurrence items runs
-/// below the API layer (helper FUN_1804e9060); the model enforces the two
+/// below the API layer; the model enforces the two
 /// allowed kinds with the item type and leaves the filter an oracle test.
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -6155,7 +6153,7 @@ fn direct_edit_null_rejection_codes() {
         Err(FeatureError::NullArgument("targetFaces"))
     ));
     // The MergeFaces environment failure: code 2 outside the direct-modeling
-    // environment (§3.1 180474bc0).
+    // environment (§3.1).
     assert_eq!(
         cw_features::direct_edit::add_merge_faces(
             &mut Component::new(),
@@ -6286,7 +6284,7 @@ fn draft_emboss_extend_have_no_compute() {
 
 /// CF-216: mirror, move and path-pattern have no compute seam — the transform
 /// request values are settled and modelled, but the entity geometry the
-/// kernels (`SMIMoveFaces`/`SMI_LOCALOPS_MOVE`, `SMIPattern*`) apply them to
+/// kernels (move faces, local-ops move, pattern) apply them to
 /// is handle-only; the path-pattern path evaluation (M-Z §22.1) needs resolved
 /// Path geometry the handle layer does not carry.
 #[test]
@@ -6375,8 +6373,8 @@ fn rectangular_pattern_positions_have_no_compute() {
 
 /// CF-218: the five surface-utility families (stitch, thicken, offset, patch,
 /// surface delete face) have no compute seam — the kernel entry points
-/// (`SMI_STITCH`, `SMI_THICKEN`, `SMI_OFFSET`, `SMI_NPATCH`,
-/// `deleteFacesWithoutHealing`) resolve geometry the handle-only state cannot
+/// (stitch, thicken, offset, n-sided patch,
+/// delete faces without healing) resolve geometry the handle-only state cannot
 /// supply (the CF-76 precedent).
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -6430,7 +6428,7 @@ fn surface_utilities_have_no_compute() {
 
 /// CF-219: delete face has no compute seam — creation records face handles
 /// only (`add_delete_face` takes a plain `Vec<FaceId>`); the healing output
-/// (`DeleteFaceComputeUtil::deleteFaces` = `SMI_REMOVE_AND_REPAIR`) needs
+/// (the remove-and-repair delete) needs
 /// resolved geometry (the CF-47/CF-76 precedent).
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -6449,8 +6447,8 @@ fn delete_face_have_no_compute() {
 }
 
 /// CF-220: unstitch and untrim have no compute seam — untrim computes through
-/// `ParametricSurfaceUntrimRequest` with `SMI_PATCH_HOLE` (ASMREM232, the
-/// entry point the dispatch names); the loops are stored as edge references
+/// the parametric untrim request with a patch-hole operation (the entry point
+/// the dispatch names); the loops are stored as edge references
 /// and the handle-only state cannot supply geometry.
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -6479,8 +6477,8 @@ fn unstitch_untrim_have_no_compute() {
 
 /// CF-221: web has no compute seam — the model records the curve array,
 /// thickness and target-body handle; the web body needs the chain grouping (a
-/// kernel property, CF-197) and resolved geometry (the `SMIRib` wrapper,
-/// `SMI_TWEAK_REBLEND` rib draft, `SMI_OFFSET_PLANAR_WIRE` wire offset).
+/// kernel property, CF-197) and resolved geometry (the rib wrapper,
+/// the tweak-reblend rib draft, the planar-wire offset).
 #[test]
 #[ignore = "needs differential confirmation"]
 fn web_have_no_compute() {
@@ -6503,9 +6501,9 @@ fn web_have_no_compute() {
 /// CF-222: the four direct-edit families with a feature class (OffsetFaces,
 /// ReplaceFace, ReverseNormal, Remove) have no compute seam — the module
 /// records "the request executes (compute layer — not modelled at this
-/// layer)"; the settled kernel entry points (`Ns::SurfaceReverseNormalRequest`,
-/// `Na::SoftDeleteRequest`, `SMI_REPLACE_FACE`, `SMI_LOCALOPS_OFFSET`/
-/// `SMI_LOCALOPS_MOVE`) resolve geometry the handle-only state cannot supply.
+/// layer)"; the settled kernel entry points (reverse normal, soft delete,
+/// replace face, local-ops offset/move) resolve geometry the handle-only
+/// state cannot supply.
 /// (MergeFaces has no feature class, so there is no feature to compute.)
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -6637,8 +6635,8 @@ fn custom_compute_handler_edits_unsettled() {
 
 /// CF-225: whether a registered handler setting only a warning or an error
 /// reaches final health 1 or 2 respectively when the referenced feature also
-/// has unhealthy children is unsettled (U-CU2; §24.5: the feature layer at
-/// 1807a8650 also examines dependent status when there was no error). The
+/// has unhealthy children is unsettled (U-CU2; §24.5: the feature layer
+/// also examines dependent status when there was no error). The
 /// crate models the health as the severity conversion of the feature's own
 /// collected status only: the dependency specs carry no health, and a
 /// dependency's state cannot raise or lower the reported health.
@@ -6759,8 +6757,8 @@ fn derive_add_destination_validation() {
 
 /// CF-227: M-Z §18 leaves the dimension exposure of the Sphere and Torus
 /// primitives UNCERTAIN (probably only through the feature's model
-/// parameters; storage evidence: `DcSpherePrimitive` carries `rRadius`,
-/// `DcTorusPrimitive` carries `rMajor`/`rMinor`). The model allocates no
+/// parameters; storage evidence: the persisted sphere carries `rRadius`,
+/// the persisted torus carries `rMajor`/`rMinor`). The model allocates no
 /// initial parameter roles for the two classes; the fixture path records
 /// the feature with its default name and no parameters.
 #[test]
@@ -6787,8 +6785,8 @@ fn sphere_torus_dimension_exposure_open() {
     // primitive in the UI and listing its parameters.
 }
 
-/// CF-228: M-Z §6.2's `curve` getter (`PathEntity::vfunction25` at
-/// `1804b6160`) first tests a flag of the PathEntity object (offset `0x58`):
+/// CF-228: M-Z §6.2's `curve` getter first tests a flag of the
+/// PathEntity object:
 /// when it is set the getter returns null without recording an error. Which
 /// states set the flag was not traced. The model resolves the registered
 /// geometry for every entity of a settled path; the pin records the oracle
