@@ -11,8 +11,8 @@
 //!   of the printable area where every other sheet item occupies the cells it draws (see
 //!   [`Drawing::nest_sheet_views`]). An entry with no place stays where it is.
 //! * Automatic scale: the views step along the sheet's standard scale list to the largest
-
 //!   scale at which the group still has a place; when it has none, the fit option decides.
+
 use cw_math::{Point2, Vector2};
 
 use crate::drawing::{Drawing, SheetId, ViewId};
