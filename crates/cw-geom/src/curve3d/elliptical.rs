@@ -21,17 +21,17 @@ fn check_ellipse(
     minor_radius: f64,
 ) -> Result<(Vector3, Vector3), GeomError> {
     if !finite_p3(center) {
-        return invalid("invalid argument for center");
+        return invalid("argument center is invalid");
     }
-    let n = unit3(normal, "invalid argument for normal")?;
-    let m = unit3(major_axis, "invalid argument for majorAxis")?;
+    let n = unit3(normal, "argument normal is invalid")?;
+    let m = unit3(major_axis, "argument majorAxis is invalid")?;
     if !n.is_perpendicular_to_with(m, Tolerance::GLOBAL) {
-        return invalid("invalid argument for majorAxis");
+        return invalid("argument majorAxis is invalid");
     }
     match ellipse_radii_are_valid(major_radius, minor_radius) {
         Ok(()) => Ok((n, m)),
-        Err(true) => invalid("invalid argument for majorRadius"),
-        Err(false) => invalid("invalid argument for minorRadius"),
+        Err(true) => invalid("argument majorRadius is invalid"),
+        Err(false) => invalid("argument minorRadius is invalid"),
     }
 }
 
@@ -50,10 +50,10 @@ macro_rules! elliptical3d_common {
             /// Replaces the centre.
             ///
             /// # Errors
-            /// `invalid argument for value` for a non-finite point.
+            /// `argument value is invalid` for a non-finite point.
             pub fn set_center(&mut self, value: Point3) -> Result<(), GeomError> {
                 if !finite_p3(value) {
-                    return invalid("invalid argument for value");
+                    return invalid("argument value is invalid");
                 }
                 self.center = value;
                 Ok(())
@@ -77,12 +77,12 @@ macro_rules! elliptical3d_common {
             /// normal.
             ///
             /// # Errors
-            /// `invalid argument for value` for a zero-length, non-finite or non-perpendicular
+            /// `argument value is invalid` for a zero-length, non-finite or non-perpendicular
             /// vector.
             pub fn set_major_axis(&mut self, value: Vector3) -> Result<(), GeomError> {
-                let m = unit3(value, "invalid argument for value")?;
+                let m = unit3(value, "argument value is invalid")?;
                 if !m.is_perpendicular_to_with(self.normal, Tolerance::GLOBAL) {
-                    return invalid("invalid argument for value");
+                    return invalid("argument value is invalid");
                 }
                 self.major_axis = m;
                 Ok(())
@@ -98,10 +98,10 @@ macro_rules! elliptical3d_common {
             /// Replaces the major radius.
             ///
             /// # Errors
-            /// `invalid argument for value` when the radii would become invalid.
+            /// `argument value is invalid` when the radii would become invalid.
             pub fn set_major_radius(&mut self, value: f64) -> Result<(), GeomError> {
                 if ellipse_radii_are_valid(value, self.minor_radius).is_err() {
-                    return invalid("invalid argument for value");
+                    return invalid("argument value is invalid");
                 }
                 self.major_radius = value;
                 Ok(())
@@ -117,10 +117,10 @@ macro_rules! elliptical3d_common {
             /// Replaces the minor radius.
             ///
             /// # Errors
-            /// `invalid argument for value` when the radii would become invalid.
+            /// `argument value is invalid` when the radii would become invalid.
             pub fn set_minor_radius(&mut self, value: f64) -> Result<(), GeomError> {
                 if ellipse_radii_are_valid(self.major_radius, value).is_err() {
-                    return invalid("invalid argument for value");
+                    return invalid("argument value is invalid");
                 }
                 self.minor_radius = value;
                 Ok(())
@@ -130,7 +130,7 @@ macro_rules! elliptical3d_common {
             /// parameter `t` maps to the new point at `t`), so a mirror flips the normal.
             ///
             /// # Errors
-            /// `invalid argument for matrix` for a non-affine matrix, a non-uniform scale or a
+            /// `argument matrix is invalid` for a non-affine matrix, a non-uniform scale or a
             /// shear, or one whose result is not finite; unchanged on error.
             pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
                 let s = similarity4(matrix)?;
@@ -184,10 +184,10 @@ impl Ellipse3D {
     /// Creates the ellipse. The normal and major axis are normalised.
     ///
     /// # Errors
-    /// `invalid argument for center` (non-finite), `invalid argument for normal` (zero-length or
-    /// non-finite), `invalid argument for majorAxis` (zero-length, non-finite or not perpendicular
-    /// to the normal under the global tolerance), `invalid argument for majorRadius` /
-    /// `invalid argument for minorRadius` (see
+    /// `argument center is invalid` (non-finite), `argument normal is invalid` (zero-length or
+    /// non-finite), `argument majorAxis is invalid` (zero-length, non-finite or not perpendicular
+    /// to the normal under the global tolerance), `argument majorRadius is invalid` /
+    /// `argument minorRadius is invalid` (see
     /// [`ellipse_radii_are_valid`](crate::conventions::ellipse_radii_are_valid)).
     pub fn create(
         center: Point3,
@@ -278,7 +278,7 @@ impl EllipticalArc3D {
     /// Creates the arc.
     ///
     /// # Errors
-    /// As [`Ellipse3D::create`], plus `invalid argument for endAngle` when the angles give no
+    /// As [`Ellipse3D::create`], plus `argument endAngle is invalid` when the angles give no
     /// sweep (equal or non-finite).
     #[allow(clippy::too_many_arguments)]
     pub fn create(
@@ -293,7 +293,7 @@ impl EllipticalArc3D {
         let (normal, major_axis) =
             check_ellipse(center, normal, major_axis, major_radius, minor_radius)?;
         if !arc_angles_are_valid(start_angle, end_angle) {
-            return invalid("invalid argument for endAngle");
+            return invalid("argument endAngle is invalid");
         }
         Ok(Self {
             center,
@@ -323,10 +323,10 @@ impl EllipticalArc3D {
     /// Replaces the start angle.
     ///
     /// # Errors
-    /// `invalid argument for value` when the arc would have no sweep.
+    /// `argument value is invalid` when the arc would have no sweep.
     pub fn set_start_angle(&mut self, value: f64) -> Result<(), GeomError> {
         if !arc_angles_are_valid(value, self.end_angle) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.start_angle = value;
         Ok(())
@@ -342,10 +342,10 @@ impl EllipticalArc3D {
     /// Replaces the end angle.
     ///
     /// # Errors
-    /// `invalid argument for value` when the arc would have no sweep.
+    /// `argument value is invalid` when the arc would have no sweep.
     pub fn set_end_angle(&mut self, value: f64) -> Result<(), GeomError> {
         if !arc_angles_are_valid(self.start_angle, value) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.end_angle = value;
         Ok(())
@@ -434,7 +434,7 @@ mod tests {
         ));
         assert_eq!(
             Ellipse3D::create(Point3::ORIGIN, Vector3::ZERO, Vector3::Y, 2.0, 1.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument for normal")
+            GeomError::InvalidArgument("argument normal is invalid")
         );
         assert_eq!(
             Ellipse3D::create(
@@ -445,7 +445,7 @@ mod tests {
                 1.0
             )
             .unwrap_err(),
-            GeomError::InvalidArgument("invalid argument for majorAxis")
+            GeomError::InvalidArgument("argument majorAxis is invalid")
         );
         let t = e.parameter_at_point(Point3::new(0.0, -7.0, 3.0)).unwrap();
         assert!((t - PI).abs() < 1e-15);
@@ -472,7 +472,7 @@ mod tests {
         assert_eq!(
             EllipticalArc3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, 1.0, 1.0)
                 .unwrap_err(),
-            GeomError::InvalidArgument("invalid argument for endAngle")
+            GeomError::InvalidArgument("argument endAngle is invalid")
         );
         let mut m = a;
         let mut mx = Matrix4::IDENTITY;
