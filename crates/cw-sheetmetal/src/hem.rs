@@ -161,7 +161,8 @@ fn check_bend_position(bend_position: BendPositionTypes) -> Result<(), SheetMeta
     .ok_or(SheetMetalError::BadApi(INVALID_BEND_POSITION_MSG))
 }
 
-/// The null-value check of one hem value argument (§1.10: "null value arguments").
+/// The null-value check of one hem value argument (§1.10): a missing value fails with
+/// `literal` (code 3).
 fn check_value<T>(value: Option<T>, literal: &'static str) -> Result<T, SheetMetalError> {
     value.ok_or(SheetMetalError::BadApi(literal))
 }
