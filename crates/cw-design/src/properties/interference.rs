@@ -5,7 +5,8 @@
 //! context. Every body is compared with every body of a later input, in input order and,
 //! within an input, in body order; a pair whose solids overlap in a volume gives one
 //! result with the overlap as a transient body. Touching bodies (coincident faces with no
-//! common volume) give a result only when the input includes coincident faces.
+//! common volume) give a result only when the input includes coincident faces; those
+//! results follow every overlapping pair.
 
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
@@ -212,28 +213,29 @@ impl Design {
                 }
             }
             let mut out = Vec::new();
+            let mut contacts = Vec::new();
             for (a, pa) in placed.iter().enumerate() {
                 for pb in &placed[a + 1..] {
                     if pa.input == pb.input {
                         continue;
                     }
                     let o = pa.solid.overlap(&pb.solid);
-                    let (body, volume) = if o.volume > 0.0 {
-                        (o.solid, o.volume)
-                    } else if input.coincident_faces && o.contact_area > 0.0 {
-                        (o.contact, 0.0)
-                    } else {
-                        continue;
-                    };
-                    out.push(InterferenceResult {
+                    let result = |body, volume| InterferenceResult {
                         entity_one: pa.entity.clone(),
                         entity_two: pb.entity.clone(),
                         body,
                         volume,
                         is_create_body: true,
-                    });
+                    };
+                    if o.volume > 0.0 {
+                        out.push(result(o.solid, o.volume));
+                    } else if input.coincident_faces && o.contact_area > 0.0 {
+                        contacts.push(result(o.contact, 0.0));
+                    }
                 }
             }
+            // Touching pairs follow every overlapping pair.
+            out.extend(contacts);
             Ok(out)
         })
     }
