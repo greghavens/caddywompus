@@ -311,7 +311,8 @@ fn custom_cells_outside_the_table() {
     let t = d.add_custom_table(s, Some(&input)).unwrap();
     assert_eq!(d.table_row_count(t).unwrap(), 2);
     for (r, c) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-        d.set_custom_table_cell(t, r, c, &format!("{r}{c}")).unwrap();
+        d.set_custom_table_cell(t, r, c, &format!("{r}{c}"))
+            .unwrap();
     }
     // Past the end: accepted and nothing changes.
     assert!(d.set_custom_table_cell(t, 2, 0, "x").unwrap());
