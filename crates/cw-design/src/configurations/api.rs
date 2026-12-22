@@ -977,6 +977,72 @@ impl Design {
         })
     }
 
+    /// `ConfigurationColumns.addFeatureAspectColumn(feature, aspectType)` for a timeline
+    /// feature: thread aspects need a thread feature or tapped hole and clearance aspects
+    /// a clearance hole, with their thread or hole data. Features held by this design
+    /// layer carry no thread or hole data, so every feature is refused; joints go through
+    /// [`Design::add_config_joint_aspect_column`].
+    ///
+    /// # Errors
+    /// Code 3 for a stale entry, a feature without aspect support, or a joint aspect.
+    pub fn add_config_aspect_column(
+        &mut self,
+        k: &ConfigTableKey,
+        feature: crate::types::EntryKey,
+        aspect: FeatureAspect,
+    ) -> DesignResult<ConfigColumnKey> {
+        api(|| {
+            self.config_table(k)?;
+            let i = self.entry_index(feature)?;
+            if aspect.is_joint() || self.state().assemblies.joints.contains_key(&i) {
+                return Err(invalid("joint aspects are added through the joint"));
+            }
+            Err(invalid("the feature has no thread or hole data to configure"))
+        })
+    }
+
+    /// `ConfigurationColumns.addThreadTypeColumns(threadFeature, threadColumns)`.
+    ///
+    /// # Errors
+    /// Code 3 for a selector outside 0–6, a stale entry, or a feature without thread
+    /// data (every feature this design layer holds).
+    pub fn add_config_thread_columns(
+        &mut self,
+        k: &ConfigTableKey,
+        feature: crate::types::EntryKey,
+        selector: i32,
+    ) -> DesignResult<Vec<ConfigColumnKey>> {
+        api(|| {
+            self.config_table(k)?;
+            self.entry_index(feature)?;
+            if !(0..=6).contains(&selector) {
+                return Err(invalid("the thread column selection is not valid"));
+            }
+            Err(invalid("the feature has no thread data to configure"))
+        })
+    }
+
+    /// `ConfigurationColumns.addClearanceTypeColumns(holeFeature, holeClearanceColumns)`.
+    ///
+    /// # Errors
+    /// Code 3 for a selector outside 0–2, a stale entry, or a feature without
+    /// clearance-hole data (every feature this design layer holds).
+    pub fn add_config_clearance_columns(
+        &mut self,
+        k: &ConfigTableKey,
+        feature: crate::types::EntryKey,
+        selector: i32,
+    ) -> DesignResult<Vec<ConfigColumnKey>> {
+        api(|| {
+            self.config_table(k)?;
+            self.entry_index(feature)?;
+            if !(0..=2).contains(&selector) {
+                return Err(invalid("the clearance column selection is not valid"));
+            }
+            Err(invalid("the feature has no clearance-hole data to configure"))
+        })
+    }
+
     /// The snaps a new snap column starts with: one snap holding the joint's current
     /// geometry on that side.
     fn default_snaps(
