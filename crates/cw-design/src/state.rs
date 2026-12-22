@@ -402,6 +402,9 @@ fn param_role_units(role: &str) -> &'static str {
     if let Some(units) = crate::construction::record::role_internal_unit(role) {
         return units;
     }
+    if let Some(units) = crate::assemblies::record::role_unit(role) {
+        return units;
+    }
     match SketchDimensionKind::of_role(role) {
         Some(kind) if kind.is_angle() => "rad",
         Some(_) => "cm",
@@ -1068,7 +1071,7 @@ impl State {
                 let paths: Vec<(Vec<u64>, Transform)> = std::mem::take(&mut self.pending_paths)
                     .into_iter()
                     .collect();
-                self.insert_at_marker(
+                let snapshot = self.insert_at_marker(
                     EntryData::Snapshot {
                         name,
                         captured,
@@ -1076,6 +1079,8 @@ impl State {
                     },
                     &mut events,
                 )?;
+                // Driven joint values are captured with the placements.
+                self.capture_pending_values(snapshot);
                 events.push(DesignEvent::PositionsChanged);
             }
             Op::RevertPendingSnapshot => {
@@ -1083,6 +1088,7 @@ impl State {
                     o.pending = None;
                 }
                 self.pending_paths.clear();
+                self.assemblies.pending_values.clear();
                 events.push(DesignEvent::PositionsChanged);
             }
             Op::SetLightBulbs(items) => {
@@ -1208,6 +1214,7 @@ impl State {
             Op::Construction(c) => self.apply_construction(c, &mut events)?,
             Op::Analysis(a) => self.apply_analysis(a)?,
             Op::Contact(c) => self.apply_contact(c)?,
+            Op::Assembly(a) => self.apply_assembly_op(a, &mut events)?,
             Op::DeleteParameter(index) => {
                 let name = self
                     .params
