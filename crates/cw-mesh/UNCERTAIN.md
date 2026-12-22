@@ -273,7 +273,7 @@ stating what to compare against Fusion.
     only when the input carried a value; the feature getter returns `None`
     otherwise. Decompiled NaFusion10: the convert request context holds
     `numberOfFaces` as an optional parameter-value field behind trivial
-    getters (registry §12 row 15), so unset means "no value carried" and the
+    getters (registry cw-mesh pin table row 15), so unset means "no value carried" and the
     kernel's use of an unset value is Wine-differential parity. Compare: create the
     feature without setting it, read the
     ModelParameter. Isolated in `MeshConvertFeature`; test
@@ -284,7 +284,7 @@ stating what to compare against Fusion.
     feature instead of a parametric convert feature). The crate returns the
     parametric feature regardless of the operation type. Decompiled
     NaFusion10: the operation type rides into the convert request context as
-    a plain int field with no mode branching there (registry §12 row 16), so
+    a plain int field with no mode branching there (registry cw-mesh pin table row 16), so
     the base-feature routing is command/kernel behavior — Wine-differential
     parity target. Compare: differential
     test under Wine. Isolated in `MeshConvertFeatures::add`; test
@@ -292,7 +292,7 @@ stating what to compare against Fusion.
 17. **`boundaryTolerance` unit** (register 35) — **pin stands, ignored**. Open: the unit of
     `boundaryTolerance` (cm or relative). The crate stores the raw value in the
     `ModelParameter` either way. Decompiled NaFusion10: the face-groups request context's `getBoundaryTolerance` is a
-    trivial field accessor storing the raw double (registry §12 row 17), so
+    trivial field accessor storing the raw double (registry cw-mesh pin table row 17), so
     the unit convention is a kernel/consumer question — Wine-differential
     parity target. Compare: check the ModelParameter's unit under
     Wine. Isolated in `MeshGenerateFaceGroupsFeature`; test
@@ -300,7 +300,7 @@ stating what to compare against Fusion.
 18. **Plane Cut trim side when `isFlip=false`** (register 36) — **pin stands, ignored**. Open: which side
     Plane Cut trims when `isFlip` is false. The crate stores the flag and the
     cut plane and reproduces no geometry. Decompiled NaFusion10: the plane-cut request context stores the flip flag and
-    cut-plane path as fields and reproduces no geometry (registry §12 row 18),
+    cut-plane path as fields and reproduces no geometry (registry cw-mesh pin table row 18),
     so the trimmed side is kernel behavior — Wine-differential parity target. Compare: differential test under
     Wine. Isolated in `MeshPlaneCutFeature`; test
     `plane_cut_is_flip_round_trips`.
@@ -309,7 +309,7 @@ stating what to compare against Fusion.
     are not even documented. Open: the values `add` uses when they are unset.
     The crate leaves the feature parameters unset (`None`). Decompiled
     NaFusion10: the reduce request context holds them as optional
-    parameter-value fields behind trivial getters (registry §12 row 19), so
+    parameter-value fields behind trivial getters (registry cw-mesh pin table row 19), so
     unset means "no value carried" and the kernel's use of unset values is
     Wine-differential parity. Compare: create the
     feature without setting them, read the ModelParameters. Isolated in
@@ -320,7 +320,7 @@ stating what to compare against Fusion.
     the returned features. The crate models the direct-mode helper as producing
     **no features** (an empty array), and in parametric mode one feature per
     input body in input order [I]. Decompiled NaFusion10: the remove request context's `editFeature` only returns the
-    cached design-capture pointer (registry §12 row 20), so the direct-mode
+    cached design-capture pointer (registry cw-mesh pin table row 20), so the direct-mode
     failure and feature ordering live in the command/kernel — Wine-differential
     parity target. Compare:
     differential test under Wine.
@@ -331,7 +331,7 @@ stating what to compare against Fusion.
     The header default 0.2 has no unit given (cm assumed from the internal-unit
     rule [I]). The crate stores the value as given — negative accepted, no
     range check. Decompiled NaFusion10: the shell request context's `getThickness` is a trivial field
-    accessor with no sign or range logic (registry §12 row 21), so
+    accessor with no sign or range logic (registry cw-mesh pin table row 21), so
     direction/sign interpretation is kernel behavior — Wine-differential parity
     target. Compare: differential test under Wine. Isolated in
     `MeshShellFeature`; test `shell_thickness_stored_as_given`.
@@ -342,7 +342,7 @@ stating what to compare against Fusion.
     they are unset. The crate leaves the feature parameters unset (`None`).
     Decompiled NaFusion10: the tessellate request context (no `Mesh` prefix on the class)
     holds the four Custom inputs as optional parameter-value fields behind
-    trivial getters (registry §12 row 22), so unset means "no value carried"
+    trivial getters (registry cw-mesh pin table row 22), so unset means "no value carried"
     and the kernel's use of unset values is Wine-differential parity. Compare: create a
     Custom feature without setting them, read the
     ModelParameters. Isolated in `TessellateFeature`; test
@@ -350,7 +350,7 @@ stating what to compare against Fusion.
 23. **Tessellate preset numerics** (register 41) — **pin stands, ignored**. Open: the numeric values
     behind the High/Medium/Low tessellate presets. The crate stores only the
     refinement type; no preset deviation values exist. Decompiled NaFusion10: the tessellate request context stores only the refinement type
-    plus the four optional deviations the caller supplies (registry §12 row 23)
+    plus the four optional deviations the caller supplies (registry cw-mesh pin table row 23)
     — the preset names map to deviation values in the command/UI layer, not in
     this context — so the preset numerics are a Wine-differential parity target. Compare: read the
     feature parameters after creation under Wine. Isolated in
@@ -361,7 +361,7 @@ stating what to compare against Fusion.
     does each of the six behave distinctly, given that the Rebuild comment
     mentions four styles? The crate accepts all six and reads each back.
     Decompiled NaFusion10: the repair request context stores the rebuild value as a field
-    behind trivial getters (registry §12 row 24), so acceptance is settled
+    behind trivial getters (registry cw-mesh pin table row 24), so acceptance is settled
     but the six-way behavioral distinctness is kernel behavior —
     Wine-differential parity target.
     Compare: run Rebuild with all 6 values under Wine. Isolated in

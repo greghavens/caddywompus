@@ -34,7 +34,7 @@
 //!
 //! Not modelled (documented only): `nativeObject()`,
 //! `createForAssemblyContext(occurrence)`, the private vtable placeholder
-//! slots of `MeshFeature` (count: registry D5), and `Feature.bodies`/`faces`
+//! slots of `MeshFeature` (count: registry D10), and `Feature.bodies`/`faces`
 //! returning null on `MeshFeature`. `MeshConvertFeature` derives from
 //! `Feature` directly (§8.4).
 
@@ -660,7 +660,7 @@ impl MeshCombineFeatureInput {
 
 /// The existing `MeshCombineFeature` (§8.2). Derives from `MeshFeature`;
 /// `nativeObject()`, `createForAssemblyContext(occurrence)`, the private
-/// vtable placeholder slots (count: registry D5) and `Feature.bodies`/`faces`
+/// vtable placeholder slots (count: registry D10) and `Feature.bodies`/`faces`
 /// returning null are documented, not modelled.
 ///
 /// Every setter calls the §8.1 item 6 marker gate first. `targetBody` and

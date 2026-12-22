@@ -476,15 +476,15 @@ impl PolygonMesh {
 
     /// The per-node wall thickness, cm (§9.5 `wallThickness`).
     ///
-    /// Produced by the native thickness kernel (registry D6; UNCERTAIN-48,
+    /// Produced by the native thickness kernel (registry D4; UNCERTAIN-48,
     /// resolved 2026-12-22): a local ray kernel fans 20 rays around the
     /// flipped (inward) vertex normal and stores the minimum unsigned
     /// ray-hit distance per vertex (propagated to hit faces' vertices); a
     /// vertex no ray hits keeps FLT_MAX ("infinitely thick"). The returned
     /// array is that per-vertex vector copied verbatim; the X-layer
-    /// hard-codes the float argument to 1.0 (`getWallThickness(body, 1.0,
-    /// &out)`, code 2 on a false result), which feeds coloring/defect
-    /// thresholds only, not the values.
+    /// hard-codes the float argument to 1.0 (code 2 on a false result; the
+    /// native call signature lands in registry D4), which feeds
+    /// coloring/defect thresholds only, not the values.
     #[must_use]
     pub fn wall_thickness(&self) -> &[f32] {
         &self.wall_thickness
@@ -520,8 +520,9 @@ impl PolygonMesh {
     ///
     /// The settled validation: a null `otherMesh` is an error (code 3); the other
     /// mesh must be a mesh-body `PolygonMesh` (a mesh of another implementation
-    /// class is an error, code 2). The comparison itself runs in
-    /// `mmsdk` (not decompiled): a known gap, recorded as such.
+    /// class is an error, code 2). The comparison itself runs in the native
+    /// mesh-comparison library (not decompiled; the library attribution
+    /// lands in registry D11): a known gap, recorded as such.
     ///
     /// # Errors
     /// Code 3 for a null `other`; code 2 for the unreproduced comparison kernel

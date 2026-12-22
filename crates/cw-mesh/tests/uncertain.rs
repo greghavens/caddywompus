@@ -418,7 +418,8 @@ fn polygon_mesh_normals_are_per_node() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 9: ungrouped temp ids stored as given (register 47) — settled
-// 2026-12-22 from mmsdk. Face-group ids are 1-based with 0 for "no group"
+// 2026-12-22 from the native mesh-comparison library (not decompiled;
+// registry D11). Face-group ids are 1-based with 0 for "no group"
 // (native workers assign from 1; the ML-segmentation clear path writes 0).
 // The per-triangle record area is zero-initialized when chunks are created,
 // so ungrouped triangles read 0. Internal group-id validity scans accept only
