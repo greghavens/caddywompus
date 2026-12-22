@@ -20,6 +20,7 @@ pub mod ids;
 pub mod inputs;
 pub mod labels;
 pub mod preferences;
+pub mod prefs_dialog;
 pub mod recent;
 pub mod selection;
 pub mod shell;
