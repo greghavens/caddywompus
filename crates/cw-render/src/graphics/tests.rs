@@ -311,10 +311,11 @@ fn uri_detection() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn unchecked_buffers_and_defaults() {
-    // U-CG-2, U-CG-3, U-CG-5, U-CG-6, U-CG-7: opacity unchecked, no default effect, indices
-    // unchecked at creation, unit line weight and scale, plain text styles.
+    // Opacity is stored as a 32-bit float without a check; a new entity has no colour
+    // effect; vertex indices are not range-checked; a new line set has weight and scale 1,
+    // both stored as 32-bit floats; text styles are separate from the text, which keeps
+    // inline codes verbatim.
     let mut g = CustomGraphicsGroups::new(None);
     let a = g.add();
     g.attributes_mut(a).unwrap().set_opacity(f64::NAN, false);
@@ -326,12 +327,12 @@ fn unchecked_buffers_and_defaults() {
     let Drawable::Mesh(mesh) = g.drawable(m).unwrap() else {
         panic!()
     };
-    assert!(mesh.triangles().is_empty());
+    assert_eq!(mesh.vertex_index_list(), &[0, 1, 9]);
     let l = g.add_lines(a, Some(&coords(3)), &[], false, &[]).unwrap();
     let Drawable::Lines(lines) = g.drawable(l).unwrap() else {
         panic!()
     };
-    assert_eq!((lines.weight, lines.line_style_scale), (1.0, 1.0));
+    assert_eq!((lines.weight, lines.line_style_scale), (1.0f32, 1.0f32));
     let t = g
         .add_text(a, Some("<b>x</b>"), Some("Any"), 1.0, Matrix4::IDENTITY)
         .unwrap();

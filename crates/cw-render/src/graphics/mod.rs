@@ -287,18 +287,18 @@ pub struct Lines {
     /// `isLineStrip`.
     pub is_line_strip: bool,
     line_strip_lengths: Vec<i32>,
-    /// `weight` (px).
-    pub weight: f64,
-    /// `lineStyleScale`.
-    pub line_style_scale: f64,
+    /// `weight` (px), stored as a 32-bit float without a range check.
+    pub weight: f32,
+    /// `lineStyleScale`, stored as a 32-bit float without a range check.
+    pub line_style_scale: f32,
     /// `isScreenSpaceLineStyle`.
     pub is_screen_space_line_style: bool,
     /// `lineStylePattern`.
     pub line_style_pattern: LineStylePattern,
 }
 
-/// Default line weight (px) and style scale (`UNCERTAIN.md` U-CG-6).
-pub const DEFAULT_LINE_WEIGHT: f64 = 1.0;
+/// Line weight (px) of an entity without a line style.
+pub const DEFAULT_LINE_WEIGHT: f32 = 1.0;
 
 impl Lines {
     /// `indexList`.
@@ -457,12 +457,12 @@ impl PointSet {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurveGraphics {
     curve: Curve3D,
-    /// `weight` (px).
-    pub weight: f64,
+    /// `weight` (px), stored as a 32-bit float without a range check.
+    pub weight: f32,
     /// `lineStylePattern`.
     pub line_style_pattern: LineStylePattern,
-    /// `lineStyleScale`.
-    pub line_style_scale: f64,
+    /// `lineStyleScale`, stored as a 32-bit float without a range check.
+    pub line_style_scale: f32,
 }
 
 impl CurveGraphics {
