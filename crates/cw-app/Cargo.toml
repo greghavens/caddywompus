@@ -7,7 +7,9 @@ rust-version.workspace = true
 
 [dependencies]
 cw-design = { path = "../cw-design" }
+cw-expr = { path = "../cw-expr" }
 cw-features = { path = "../cw-features" }
+cw-units = { path = "../cw-units" }
 
 [lints]
 workspace = true
