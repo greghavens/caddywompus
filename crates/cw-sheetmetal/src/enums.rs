@@ -117,7 +117,7 @@ pub enum FlangeFeatureDefinitionTypes {
     Contour = 3,
 }
 
-/// Hem kind (HemFeatureDefinitionTypes, §3). The internal (toolkit) numbering differs;
+/// Hem kind (HemFeatureDefinitionTypes, §3). Design files number the kinds differently;
 /// see [`hem_api_to_internal`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
@@ -465,7 +465,7 @@ pub const fn lofted_facet_control_from_internal(value: u8) -> LoftedFlangeFacetC
     }
 }
 
-/// The internal hem kind of an API hem definition type (§8 internal mapping):
+/// The number a design file stores for an API hem definition type (§8):
 /// Flat 1↔6, Open 2↔1, Rolled 3↔2, Teardrop 4↔4, Rope 5↔5, Double 6↔3.
 #[must_use]
 pub const fn hem_api_to_internal(hem: HemFeatureDefinitionTypes) -> u8 {
@@ -476,7 +476,7 @@ pub const fn hem_api_to_internal(hem: HemFeatureDefinitionTypes) -> u8 {
         HemFeatureDefinitionTypes::Teardrop => 4,
         HemFeatureDefinitionTypes::Rope => 5,
         HemFeatureDefinitionTypes::Double => 3,
-        // Undefined has no internal counterpart; it maps to the Open slot as a placeholder.
+        // Undefined is never stored; it maps to the Open number as a placeholder.
         HemFeatureDefinitionTypes::Undefined => 1,
     }
 }
