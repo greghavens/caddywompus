@@ -29,7 +29,7 @@
 //!   the registry node types.
 //! - [`graph`]: `Graph`, `GraphNodes`, `GraphNode`, `GraphNodePin`, `GraphConnector` and the
 //!   `canEvaluateGraph` recursive input check.
-//! - [`refstore`]: the `NaVF::AvkRefStore` reference store and the custom SDF callback registry.
+//! - [`refstore`]: the `AvkRefStore` reference store and the custom SDF callback registry.
 //! - [`model`]: `VolFieldModel` — the document model tying graphs, reference store, timeline and
 //!   volume type together.
 //! - [`sampler`]: `VolumetricSampler` and the sample types, including the level-set formula.
