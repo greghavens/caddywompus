@@ -324,16 +324,18 @@ macro_rules! vector_common {
                 $P::from(self.as_array())
             }
 
-            /// Replaces the components from a slice of exactly
-            #[doc = concat!(stringify!($N), " values.")]
+            /// Replaces the components from the first
+            #[doc = concat!(stringify!($N), " values of the slice; any further values are ignored.")]
+            /// Unchanged on error.
             ///
             /// # Errors
-            /// `InvalidArgument("coordinates")` when the slice length differs.
+            /// `InvalidArgument("coordinates")` when the slice is shorter than that.
             #[inline]
             pub fn set_with_array(&mut self, coordinates: &[f64]) -> Result<(), MathError> {
                 let a: [f64; $N] = coordinates
-                    .try_into()
-                    .map_err(|_| MathError::InvalidArgument("coordinates"))?;
+                    .get(..$N)
+                    .and_then(|prefix| prefix.try_into().ok())
+                    .ok_or(MathError::InvalidArgument("coordinates"))?;
                 *self = $V::from(a);
                 Ok(())
             }
