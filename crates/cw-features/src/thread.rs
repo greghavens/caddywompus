@@ -25,6 +25,10 @@ use crate::hole_tables::{
 
 const ANGLE_FACTOR: f64 = 0.017453292519943295;
 
+/// The display name of the library the built-in thread tables belong to (the
+/// empty hub-library id).
+pub const SHARED_THREAD_LIBRARY_NAME: &str = "Shared Library";
+
 /// The centimetre factor of a table family's unit (M–Z §14.2).
 const fn unit_factor(unit: &str) -> f64 {
     if unit.eq_ignore_ascii_case("in") {
@@ -134,25 +138,6 @@ fn resolve_family(name: &str, is_tapered: bool) -> Option<usize> {
         }
     }
     ci
-}
-
-/// The family name whose designation table carries the string, within the mode
-/// (`is_tapered` selects the tapered vs straight family set). The hidden-thread
-/// lane resolves a tapped record's designation this way — the tapped record
-/// carries no family key; the first family in table order wins (`UNCERTAIN.md`
-/// CF-37).
-pub(crate) fn family_for_designation(designation: &str, is_tapered: bool) -> Option<&'static str> {
-    THREAD_FAMILIES
-        .iter()
-        .enumerate()
-        .filter(|(_, family)| family.tapered == is_tapered)
-        .find_map(|(index, family)| {
-            sizes_of_family(index)
-                .any(|size| {
-                    designations_of_size(size).any(|d| THREAD_DESIGNS[d].designation == designation)
-                })
-                .then_some(family.name)
-        })
 }
 
 /// The size indices of a family (table order).
@@ -346,10 +331,11 @@ pub struct ThreadInfo {
     pub(crate) thread_class: Option<String>,
     pub(crate) is_internal: bool,
     pub(crate) is_right_handed: bool,
-    /// §22.1 NPT fixture: a cosmetic (non-modeled) tapered thread's attached
-    /// info reports a straight thread. The flag marks that readback so
-    /// [`ThreadInfo::is_tapered`] returns `false`; the mechanism is UNCERTAIN.
-    pub(crate) cosmetic_straight_readback: bool,
+    /// The taper readback of an info attached to a thread feature: `true` only
+    /// when the owning thread belongs to a hole whose tap type is
+    /// `TaperTapped`. `None` for a standalone info, which reports the tapered
+    /// flag of the family it was created in.
+    pub(crate) attached_taper: Option<bool>,
     /// The feature whose info this is (owner); `None` for standalone infos.
     owner: Option<FeatureId>,
 }
@@ -376,7 +362,7 @@ impl ThreadInfo {
             thread_class: None,
             is_internal,
             is_right_handed,
-            cosmetic_straight_readback: false,
+            attached_taper: None,
             owner: None,
         };
         info.lookup(
@@ -387,32 +373,6 @@ impl ThreadInfo {
             thread_class,
         )?;
         Ok(info)
-    }
-
-    /// The info of a tapped hole's thread: the designation's first class of
-    /// the gender. The tapped record names no class, so the hidden thread
-    /// takes the first one the tables list for that designation and gender.
-    pub(crate) fn for_tapped_hole(
-        is_tapered: bool,
-        is_internal: bool,
-        thread_type: &str,
-        thread_designation: &str,
-    ) -> Result<Self, FeatureError> {
-        let class = resolve_family(thread_type, is_tapered)
-            .and_then(|family| find_designation(family, thread_designation))
-            .and_then(|(_, designation)| {
-                entries_of_designation(designation)
-                    .find(|&entry| entry_gender(entry) == gender_bit(is_internal))
-            })
-            .map_or("", |entry| THREAD_ENTRIES[entry].class);
-        Self::create(
-            is_tapered,
-            is_internal,
-            thread_type,
-            thread_designation,
-            class,
-            true,
-        )
     }
 
     /// Runs the table lookup into this info. An unknown family or designation
@@ -586,18 +546,34 @@ impl ThreadInfo {
         }
     }
 
-    /// Whether the thread is tapered. A cosmetic (non-modeled) tapered thread's
-    /// attached info reports a straight thread (§22.1 NPT fixture); the
-    /// `cosmetic_straight_readback` flag models that readback.
+    /// Whether the thread is tapered. A standalone info reports the tapered
+    /// flag it was created with. An info attached to a thread feature derives
+    /// the answer from the thread's owner instead: a thread that belongs to no
+    /// hole reads `false` whatever its family, and a hole's thread reads `true`
+    /// only when the hole's tap type is `TaperTapped`.
     #[must_use]
     pub fn is_tapered(&self) -> bool {
-        if self.cosmetic_straight_readback {
-            return false;
+        if let Some(attached) = self.attached_taper {
+            return attached;
         }
-        match self.resolved {
-            Some(r) => r.family().tapered,
-            None => false,
-        }
+        self.family_is_tapered()
+    }
+
+    /// The tapered flag of the resolved family (`false` when unresolved).
+    pub(crate) fn family_is_tapered(&self) -> bool {
+        self.resolved.is_some_and(|r| r.family().tapered)
+    }
+
+    /// Marks the info as attached to `thread` and derives its taper readback
+    /// from the thread's owner (see [`ThreadInfo::is_tapered`]).
+    pub(crate) fn attach(&mut self, comp: &Component, thread: FeatureId) {
+        self.set_owner(thread);
+        let hole_tapered = comp
+            .thread_state(thread)
+            .and_then(|state| state.hole)
+            .and_then(|hole| comp.hole_state(hole))
+            .is_some_and(|hole| hole.tap_type == crate::hole::HoleTapType::TaperTapped);
+        self.attached_taper = Some(hole_tapered);
     }
 
     /// The taper angle in radians (`taperAngle`); 0.0 for straight threads.
@@ -715,7 +691,6 @@ impl ThreadInfo {
                 thread_class,
             )?;
             self.is_right_handed = is_right_handed;
-            self.cosmetic_straight_readback = false;
             return Ok(true);
         };
         let gate = component
@@ -734,7 +709,7 @@ impl ThreadInfo {
             thread_class,
         )?;
         copy.is_right_handed = is_right_handed;
-        copy.cosmetic_straight_readback = false;
+        copy.attached_taper = None;
         copy.set_owner(owner);
         if let Some(state) = component.thread_state_mut(owner) {
             state.thread_info = copy.clone();
@@ -742,6 +717,7 @@ impl ThreadInfo {
         }
         component.record_undo_label("Redefine thread");
         ThreadFeature::mark_recompute(component, owner);
+        copy.attach(component, owner);
         *self = copy;
         Ok(true)
     }
@@ -1003,14 +979,13 @@ impl ThreadDataQuery {
         vec![String::new()]
     }
 
-    /// The display name of a hub-library id; the empty id yields the public-
-    /// library display name, an unknown id fails with code 3 (§22.1, run
-    /// 20261221T145731Z). The library is not modelled: the empty id returns
-    /// the empty string as a placeholder (the fixture confirms the shape, not
-    /// the string — UNCERTAIN.md CF-41).
+    /// The display name of a hub-library id. The thread tables carry no
+    /// library name, so they all live under the empty id, whose display name
+    /// is the fixed, non-localised [`SHARED_THREAD_LIBRARY_NAME`] in both
+    /// modes. The lookup is exact: any other id fails with code 3.
     pub fn get_hub_library_display_name(&self, id: &str) -> Result<String, FeatureError> {
         if id.is_empty() {
-            Ok(String::new())
+            Ok(SHARED_THREAD_LIBRARY_NAME.to_string())
         } else {
             Err(FeatureError::RequestFailedRuntime(format!(
                 "hub library not found: {id}"
@@ -1177,11 +1152,11 @@ impl<'a> ThreadFeature<'a> {
             .unwrap_or_default()
     }
 
-    /// Whether the thread is tapered (§14.3). Hole-owned and unresolved
-    /// threads report `false`.
+    /// Whether the thread is tapered (§14.3): the attached info's readback, so
+    /// `true` only for the thread of a `TaperTapped` hole.
     #[must_use]
     pub fn is_tapered(&self) -> bool {
-        self.state().is_some_and(|s| s.thread_info.is_tapered())
+        self.thread_info().is_tapered()
     }
 
     /// Renames the feature (gate first).
@@ -1201,7 +1176,7 @@ impl<'a> ThreadFeature<'a> {
         match self.comp.thread_state(self.id) {
             Some(s) => {
                 let mut info = s.thread_info.clone();
-                info.set_owner(self.id);
+                info.attach(self.comp, self.id);
                 info
             }
             None => {
@@ -1215,10 +1190,10 @@ impl<'a> ThreadFeature<'a> {
                     thread_class: None,
                     is_internal: true,
                     is_right_handed: true,
-                    cosmetic_straight_readback: false,
+                    attached_taper: None,
                     owner: None,
                 };
-                info.set_owner(self.id);
+                info.attach(self.comp, self.id);
                 info
             }
         }
@@ -1459,14 +1434,11 @@ pub struct ThreadFeatureInput {
 
 impl ThreadFeatureInput {
     /// A fresh input (§14.3 `createInput(faces, threadInfo)`): faces set, info
-    /// required, defaults as above. The constructor checks only that a face
-    /// argument is present (code 3); the face geometry (cylindrical, inside or
+    /// required, defaults as above. The constructor checks no face: an empty
+    /// list is stored as given, and the face geometry (cylindrical, inside or
     /// outside sense against the thread gender, axial length) is checked when
     /// the feature is added. `createInput` sets ONLY faces and threadInfo.
     pub fn new(faces: Vec<ThreadFace>, thread_info: ThreadInfo) -> Result<Self, FeatureError> {
-        if faces.is_empty() {
-            return Err(FeatureError::NullArgument("faces"));
-        }
         Ok(Self {
             faces,
             thread_info: Some(thread_info),
@@ -1789,8 +1761,7 @@ mod tests {
     fn cosmetic_tapered_add_reads_back_straight() {
         // §22.1, run 20261221T145731Z: a cosmetic thread on the NPT bore
         // succeeded with health 0 but its attached info reported
-        // isTapered=false. The flag generalizes beyond NPT (CF-40); this test
-        // covers the settled NPT fixture.
+        // isTapered=false: a thread that belongs to no hole reads straight.
         let info = ThreadInfo::create(true, true, "NPT", "1/4 - 18 NPT", "", true).unwrap();
         let input = ThreadFeatureInput::new(vec![ThreadFace::new(true, false, 2.0)], info)
             .expect("uniform");
