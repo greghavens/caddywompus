@@ -4923,15 +4923,188 @@ fn path_pattern_empty_path_fails_add_with_code_2() {
 // Item 3c — rectangular pattern (M-Z §4.5): CF-110..CF-119
 // ---------------------------------------------------------------------------
 
-/// CF-110: the model stores the direction entities as id handles
-/// (`RectangularDirectionEntity`) without confirming the kernel mapping — in
-/// particular which construction-axis id type a `ConstructionAxis` direction
-/// entity carries. The kind discriminators and the §4.5 pattern-feature rule
-/// (both direction-entity getters report the same pattern feature) are what
-/// the model settles today.
+/// A pattern feature set as either direction moves into the direction-one
+/// slot and clears direction two; while it is direction one, both
+/// direction-entity getters return it.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn rectangular_direction_entity_mapping() {
+fn rectangular_pattern_feature_direction_takes_the_first_slot() {
+    use cw_features::{
+        Component, RectangularDirectionEntity, RectangularPatternFeatureInput,
+        RectangularPatternFeatures, add_rectangular_pattern,
+    };
+    use cw_topology::EdgeId;
+
+    let mut comp = Component::new();
+    let seed = add_rectangular_pattern(&mut comp, &RectangularPatternFeatureInput::default_input())
+        .unwrap();
+    let pattern = RectangularDirectionEntity::ExistingPattern(seed);
+    let mut input = RectangularPatternFeatureInput::default_input();
+    input.set_direction_two_entity(Some(pattern));
+    assert_eq!(input.direction_one_entity(), Some(pattern));
+    assert_eq!(input.direction_two_entity(), Some(pattern));
+    input
+        .set_direction_one_entity(Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(1))))
+        .unwrap();
+    assert_eq!(input.direction_two_entity(), None);
+    // A pattern set as direction one after an edge direction two clears it.
+    input.set_direction_two_entity(Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(2))));
+    input.set_direction_one_entity(Some(pattern)).unwrap();
+    let id = add_rectangular_pattern(&mut comp, &input).unwrap();
+    assert_eq!(
+        comp.rectangular_pattern_state(id)
+            .unwrap()
+            .direction_two_entity(),
+        None
+    );
+    let feature = RectangularPatternFeatures::new(&comp).item(1).unwrap();
+    assert_eq!(feature.direction_one_entity(), Some(pattern));
+    assert_eq!(feature.direction_two_entity(), Some(pattern));
+}
+
+/// The edges of a registered body whose first co-edge runs along `dir`, or
+/// against it when `either_sense` is set.
+fn box_edges_along(
+    comp: &Component,
+    body: cw_topology::BodyId,
+    dir: Vector3,
+    either_sense: bool,
+) -> Vec<cw_topology::EdgeId> {
+    let topo = comp.body_geometry(body).unwrap().topology();
+    (0..topo.parts().edges.len())
+        .map(|i| cw_topology::EdgeId::new(i as u32))
+        .filter(|e| {
+            let edge = topo.edge(*e).unwrap();
+            let start = topo.vertex(edge.start).unwrap().point;
+            let end = topo.vertex(edge.end).unwrap().point;
+            let forward = topo
+                .coedge(topo.edge_coedges(*e)[0])
+                .unwrap()
+                .forward;
+            let d = if forward { end - start } else { start - end };
+            let d = d * (1.0 / d.length());
+            (d - dir).length() < 1e-9 || (either_sense && (d + dir).length() < 1e-9)
+        })
+        .collect()
+}
+
+/// The pattern directions resolve from registered geometry: an edge reads in
+/// its first co-edge sense, an unset direction two follows the default rule,
+/// a second edge gives direction two, a parallel second edge is replaced by
+/// the perpendicular (−y, x, 0), and `add` stores the vectors. An unset
+/// direction one reads as code 2.
+#[test]
+fn rectangular_pattern_directions_resolve_from_registered_edges() {
+    use cw_features::{
+        PatternDistanceType, RectangularDirectionEntity, RectangularPatternEntity,
+        RectangularPatternFeatureInput, RectangularPatternFeatures, add_rectangular_pattern,
+    };
+    use cw_topology::{BodyId, FaceId};
+
+    let close = |v: cw_features::Vector3D, x: f64, y: f64, z: f64| {
+        (v.x - x).abs() < 1e-9 && (v.y - y).abs() < 1e-9 && (v.z - z).abs() < 1e-9
+    };
+    let mut comp = Component::new();
+    let body = BodyId::new(1);
+    comp.register_body_geometry(body, z_box(0.0, 2.0));
+    let x_edge = box_edges_along(&comp, body, Vector3::new(1.0, 0.0, 0.0), false)[0];
+    let other_x_edge = box_edges_along(&comp, body, Vector3::new(1.0, 0.0, 0.0), true)
+        .into_iter()
+        .find(|e| *e != x_edge)
+        .unwrap();
+    let y_edge = box_edges_along(&comp, body, Vector3::new(0.0, 1.0, 0.0), false)[0];
+
+    let mut input = RectangularPatternFeatures::create_input(
+        vec![RectangularPatternEntity::BRepFace(FaceId::new(0))],
+        RectangularDirectionEntity::BRepEdge(x_edge),
+        ValueInput::Real(3.0),
+        ValueInput::Real(2.0),
+        PatternDistanceType::ExtentPatternDistanceType,
+    )
+    .unwrap();
+    let one = input.direction_one(&comp).unwrap().unwrap();
+    assert!(close(one, 1.0, 0.0, 0.0));
+    let two = input.direction_two(&comp).unwrap().unwrap();
+    assert!((two.x * two.x + two.y * two.y + two.z * two.z - 1.0).abs() < 1e-9);
+    assert!(two.x.abs() < 1e-9, "perpendicular to direction one");
+    let id = add_rectangular_pattern(&mut comp, &input).unwrap();
+    let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.id(), id);
+    assert_eq!(feature.direction_one(), Some(one));
+    assert_eq!(feature.direction_two(), Some(two));
+
+    input.set_direction_two_entity(Some(RectangularDirectionEntity::BRepEdge(y_edge)));
+    assert!(close(input.direction_two(&comp).unwrap().unwrap(), 0.0, 1.0, 0.0));
+    input.set_direction_two_entity(Some(RectangularDirectionEntity::BRepEdge(other_x_edge)));
+    assert!(close(input.direction_two(&comp).unwrap().unwrap(), 0.0, 1.0, 0.0));
+
+    let unset = RectangularPatternFeatureInput::new();
+    let err = unset.direction_one(&comp).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let err = unset.direction_two(&comp).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+}
+
+/// The four rectangular-pattern parameters carry the roles `countU`,
+/// `CountV`, `uSpaceDistance` and `vSpaceDistance`, in that order; the counts
+/// are unitless and the spacings are lengths.
+#[test]
+fn rectangular_pattern_roles_are_counts_then_spacings() {
+    use cw_features::{
+        Component, RectangularPatternFeatureInput, RectangularPatternFeatures,
+        add_rectangular_pattern, role_units,
+    };
+
+    let mut comp = Component::new();
+    add_rectangular_pattern(&mut comp, &RectangularPatternFeatureInput::default_input()).unwrap();
+    let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
+    let roles: Vec<&str> = feature
+        .feature()
+        .unwrap()
+        .parameters()
+        .iter()
+        .filter_map(|pid| comp.param(*pid))
+        .map(|p| p.role())
+        .collect();
+    assert_eq!(
+        roles,
+        vec!["countU", "CountV", "uSpaceDistance", "vSpaceDistance"]
+    );
+    assert_eq!(role_units("countU"), "");
+    assert_eq!(role_units("CountV"), "");
+    assert_eq!(role_units("uSpaceDistance"), "cm");
+    assert_eq!(role_units("vSpaceDistance"), "cm");
+    assert_eq!(feature.quantity_two_param().unwrap().role(), "CountV");
+    assert_eq!(feature.distance_one_param().unwrap().role(), "uSpaceDistance");
+    assert_eq!(feature.distance_two_param().unwrap().role(), "vSpaceDistance");
+}
+
+/// A rectangular pattern is named from the `FeatureRectangularPattern` key,
+/// whose display name is `R-Pattern`: the first one is `R-Pattern1`.
+#[test]
+fn rectangular_pattern_is_named_r_pattern() {
+    use cw_features::{Component, RectangularPatternFeatureInput, add_rectangular_pattern};
+
+    assert_eq!(
+        FeatureClass::RectangularPattern.default_name_key(),
+        "FeatureRectangularPattern"
+    );
+    assert_eq!(FeatureClass::RectangularPattern.default_name(), "R-Pattern");
+    assert_eq!(
+        FeatureClass::RectangularPattern.class_type(),
+        "cw::features::RectangularPatternFeature"
+    );
+    assert!(FeatureClass::RectangularPattern.is_proxyable());
+    let mut comp = Component::new();
+    let id = add_rectangular_pattern(&mut comp, &RectangularPatternFeatureInput::default_input())
+        .unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "R-Pattern1");
+}
+
+/// `setDirectionTwo` always returns true: null values are stored as null, a
+/// pattern entity becomes direction one, a null entity clears direction two,
+/// and `add` gives unset values count 3 and distance 0.
+#[test]
+fn rectangular_set_direction_two_always_succeeds() {
     use cw_features::{
         Component, RectangularDirectionEntity, RectangularPatternEntity,
         RectangularPatternFeatureInput, RectangularPatternFeatures, ValueInput,
@@ -4942,154 +5115,26 @@ fn rectangular_direction_entity_mapping() {
     let mut comp = Component::new();
     let seed = add_rectangular_pattern(&mut comp, &RectangularPatternFeatureInput::default_input())
         .unwrap();
-    // The kind discriminators (§4.5): edge and pattern are constructible
-    // externally; the axis/sketch-line kinds follow the same shape.
-    assert_eq!(
-        RectangularDirectionEntity::BRepEdge(EdgeId::new(0)).kind(),
-        "edge"
-    );
-    assert_eq!(
-        RectangularDirectionEntity::ExistingPattern(seed).kind(),
-        "pattern"
-    );
-    // §4.5: when a pattern feature is direction one, both direction-entity
-    // getters return that same feature — input side and stored state.
-    let input = RectangularPatternFeatures::create_input(
-        vec![RectangularPatternEntity::BRepFace(FaceId::new(0))],
-        RectangularDirectionEntity::ExistingPattern(seed),
-        ValueInput::Real(3.0),
-        ValueInput::Real(2.0),
-        cw_features::PatternDistanceType::ExtentPatternDistanceType,
-    )
-    .unwrap();
-    assert_eq!(
-        input.direction_two_entity(),
-        Some(RectangularDirectionEntity::ExistingPattern(seed))
-    );
-    add_rectangular_pattern(&mut comp, &input).unwrap();
-    let feature = RectangularPatternFeatures::new(&comp).item(1).unwrap();
-    assert_eq!(
-        feature.direction_one_entity(),
-        Some(RectangularDirectionEntity::ExistingPattern(seed))
-    );
-    assert_eq!(
-        feature.direction_two_entity(),
-        Some(RectangularDirectionEntity::ExistingPattern(seed))
-    );
-}
-
-/// CF-111: `directionOne`/`directionTwo` resolve from the direction entities
-/// in world space at the compute layer (the default direction-two rule
-/// included). The state carries `Option<Vector3D>` slots the
-/// compute layer fills; the readbacks return null until resolved.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn rectangular_direction_vectors_unmodelled() {
-    use cw_features::{
-        Component, RectangularPatternEntity, RectangularPatternFeatures, ValueInput,
-        add_rectangular_pattern,
-    };
-    use cw_topology::FaceId;
-
-    let mut comp = Component::new();
-    let input = RectangularPatternFeatures::create_input(
-        vec![RectangularPatternEntity::BRepFace(FaceId::new(0))],
-        cw_features::RectangularDirectionEntity::BRepEdge(cw_topology::EdgeId::new(0)),
-        ValueInput::Real(3.0),
-        ValueInput::Real(2.0),
-        cw_features::PatternDistanceType::ExtentPatternDistanceType,
-    )
-    .unwrap();
-    add_rectangular_pattern(&mut comp, &input).unwrap();
-    let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
-    assert!(feature.direction_one().is_none());
-    assert!(feature.direction_two().is_none());
-}
-
-/// CF-112: `countU`/`countV` are confirmed roles; the two spacing parameters
-/// carry the provisional roles `distanceU`/`distanceV` (§24.6 silent; §22.1
-/// confirms the positions d3–d6 = U count, V count, U spacing, V spacing but
-/// not the names).
-#[test]
-#[ignore = "needs differential confirmation"]
-fn rectangular_spacing_roles_provisional() {
-    use cw_features::{
-        Component, RectangularPatternEntity, RectangularPatternFeatureInput,
-        RectangularPatternFeatures, add_rectangular_pattern, role_units,
-    };
-    use cw_topology::FaceId;
-
-    let mut comp = Component::new();
-    let mut input = RectangularPatternFeatureInput::default_input();
-    input
-        .set_input_entities(Some(vec![RectangularPatternEntity::BRepFace(FaceId::new(
-            0,
-        ))]))
-        .unwrap();
-    add_rectangular_pattern(&mut comp, &input).unwrap();
-    let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
-    let roles: Vec<&str> = feature
-        .feature()
-        .unwrap()
-        .parameters()
-        .iter()
-        .filter_map(|pid| comp.param(*pid))
-        .map(|p| p.role())
-        .collect();
-    assert_eq!(roles, vec!["countU", "countV", "distanceU", "distanceV"]);
-    assert_eq!(role_units("countU"), "");
-    assert_eq!(role_units("countV"), "");
-    assert_eq!(role_units("distanceU"), "cm");
-    assert_eq!(role_units("distanceV"), "cm");
-}
-
-/// CF-113: the §23.3 table has no key for the rectangular pattern; the model
-/// reads `FeatureRectangularPattern` (the Revolve precedent) and the
-/// provisional display string `Rectangular Pattern`.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn rectangular_default_name_key() {
-    assert_eq!(
-        FeatureClass::RectangularPattern.default_name_key(),
-        "FeatureRectangularPattern"
-    );
-    assert_eq!(
-        FeatureClass::RectangularPattern.class_type(),
-        "cw::features::RectangularPatternFeature"
-    );
-    assert_eq!(
-        FeatureClass::RectangularPattern.default_name(),
-        "Rectangular Pattern"
-    );
-    assert!(FeatureClass::RectangularPattern.is_proxyable());
-}
-
-/// CF-114: §4.5 `setDirectionTwo` returns bool; the false path is unsettled.
-/// The model stores the members and returns true; a null entity resets
-/// direction two to the default second direction.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn rectangular_set_direction_two_bool() {
-    use cw_features::{
-        Component, RectangularDirectionEntity, RectangularPatternEntity,
-        RectangularPatternFeatureInput, RectangularPatternFeatures, ValueInput,
-        add_rectangular_pattern,
-    };
-    use cw_topology::{EdgeId, FaceId};
-
     let mut input = RectangularPatternFeatureInput::new();
     assert!(input.set_direction_two(
         Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(0))),
-        ValueInput::Real(2.0),
-        ValueInput::Real(1.0),
+        None,
+        None,
     ));
+    assert_eq!(input.quantity_two(), None);
+    assert_eq!(input.distance_two(), None);
+    let pattern = RectangularDirectionEntity::ExistingPattern(seed);
+    assert!(input.set_direction_two(
+        Some(pattern),
+        Some(ValueInput::Real(2.0)),
+        Some(ValueInput::Real(1.0)),
+    ));
+    assert_eq!(input.direction_one_entity(), Some(pattern));
     assert_eq!(input.quantity_two(), Some(ValueInput::Real(2.0)));
-    assert_eq!(input.distance_two(), Some(ValueInput::Real(1.0)));
-    // A null entity resets direction two to the default (§4.5).
-    assert!(input.set_direction_two(None, ValueInput::Real(2.0), ValueInput::Real(1.0)));
-    assert!(input.direction_two_entity().is_none());
-    // The full add path with the default direction two: count 3, distance 0.
-    let mut comp = Component::new();
+    let mut input = RectangularPatternFeatureInput::new();
+    assert!(input.set_direction_two(None, Some(ValueInput::Real(2.0)), None));
+    assert_eq!(input.direction_two_entity(), None);
+
     let mut input = RectangularPatternFeatureInput::new();
     input
         .set_input_entities(Some(vec![RectangularPatternEntity::BRepFace(FaceId::new(
@@ -5101,30 +5146,24 @@ fn rectangular_set_direction_two_bool() {
         .unwrap();
     input.set_quantity_one(ValueInput::Real(3.0));
     input.set_distance_one(ValueInput::Real(2.0));
-    // quantity_two/distance_two stay unset → the request receives count 3 and
-    // distance 0 (§4.5).
-    add_rectangular_pattern(&mut comp, &input).unwrap();
-    let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
-    let state = comp.rectangular_pattern_state(feature.id()).unwrap();
+    assert!(input.set_direction_two(None, None, None));
+    let id = add_rectangular_pattern(&mut comp, &input).unwrap();
+    let state = comp.rectangular_pattern_state(id).unwrap();
     assert_eq!(state.quantity_two(), 3);
     assert_eq!(state.distance_two(), 0.0);
+    assert_eq!(RectangularPatternFeatures::new(&comp).count(), 2);
 }
 
-/// CF-115: `resultFeatures` is null when parametric (resolved: the shared
-/// implementation returns null for every parametric pattern). For a
-/// direct-modeling rectangular pattern the sub-feature collection is kernel
-/// output and is not modelled, so the model also reads null here.
+/// `resultFeatures` is null for a parametric rectangular pattern and an empty
+/// collection for a direct one (it holds no occurrence features).
 #[test]
-#[ignore = "needs differential confirmation"]
-fn rectangular_result_features_direct() {
+fn rectangular_result_features_null_parametric_empty_direct() {
     use cw_features::{
         Component, RectangularPatternFeatureInput, RectangularPatternFeatures,
         add_rectangular_pattern,
     };
 
     let input = RectangularPatternFeatureInput::default_input();
-
-    // Parametric: null (resolved round 3).
     let mut comp = Component::new();
     add_rectangular_pattern(&mut comp, &input).unwrap();
     assert!(
@@ -5134,16 +5173,14 @@ fn rectangular_result_features_direct() {
             .result_features()
             .is_none()
     );
-
-    // Direct: the modeled readback is also null (sub-features unmodelled).
     let mut direct = Component::new_direct();
     add_rectangular_pattern(&mut direct, &input).unwrap();
-    assert!(
+    assert_eq!(
         RectangularPatternFeatures::new(&direct)
             .item(0)
             .unwrap()
-            .result_features()
-            .is_none()
+            .result_features(),
+        Some(vec![])
     );
 }
 
