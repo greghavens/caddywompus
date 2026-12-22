@@ -11,10 +11,13 @@
 //! A library that cannot be opened is not loaded and the run fails. Closing happens when
 //! the host drops the module, after `stop`.
 
+use std::collections::HashMap;
 use std::ffi::{CString, c_char};
+use std::rc::Rc;
 
 use libloading::Library;
 
+use crate::enums::HostType;
 use crate::hosts::{
     ContextArgument, ModuleLoader, ProgramFailure, ProgramModule, ProgramRuntime, ProgramSpec,
 };
@@ -54,6 +57,15 @@ impl ModuleLoader for NativeLoader {
             _library: library,
         }))
     }
+}
+
+/// The loader map entry for C++ programs, ready to pass to
+/// [`ScriptManager::new`](crate::manager::ScriptManager::new).
+#[must_use]
+pub fn native_loaders() -> HashMap<HostType, Rc<dyn ModuleLoader>> {
+    let mut loaders: HashMap<HostType, Rc<dyn ModuleLoader>> = HashMap::new();
+    loaders.insert(HostType::Cpp, Rc::new(NativeLoader::new()));
+    loaders
 }
 
 /// An open program library and its entry points. The function pointers stay valid while
