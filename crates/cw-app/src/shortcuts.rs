@@ -185,6 +185,34 @@ pub fn key_sequence_text(value: u32) -> String {
     out
 }
 
+/// The stored text of a key value: all lower case, the modifiers first in the order shift,
+/// ctrl, alt, meta, keypad, special keys as lower-case words (`escape`, `return`, `delete`,
+/// `space`, `backtab`) and punctuation as the character itself (`ctrl+,`, `shift+/`).
+#[must_use]
+pub fn stored_key_text(value: u32) -> String {
+    let mut out = String::new();
+    for (bit, name) in [(SHIFT, "shift"), (CTRL, "ctrl"), (ALT, "alt"), (META, "meta"), (KEYPAD, "num")] {
+        if value & bit != 0 {
+            out.push_str(name);
+            out.push('+');
+        }
+    }
+    let key = value & !MODIFIER_MASK;
+    let name = match key {
+        KEY_ESCAPE => "escape".to_owned(),
+        KEY_DELETE => "delete".to_owned(),
+        0x20 => "space".to_owned(),
+        k if (0x0100_0030..=0x0100_0052).contains(&k) => format!("f{}", k - 0x0100_0030 + 1),
+        k if k < 0x7f => char::from_u32(k).map_or_else(String::new, |c| c.to_ascii_lowercase().to_string()),
+        k => NAMED_KEYS
+            .iter()
+            .find(|(_, c)| *c == k)
+            .map_or_else(|| format!("{k:#x}"), |(n, _)| (*n).to_owned()),
+    };
+    out.push_str(&name);
+    out
+}
+
 /// One bound command: id and argument.
 pub type Binding = (String, String);
 
@@ -192,6 +220,8 @@ pub type Binding = (String, String);
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HotKeys {
     keys: BTreeMap<u32, Vec<Binding>>,
+    /// The default key of each binding registered as a default.
+    default_keys: BTreeMap<Binding, u32>,
     /// Shortcuts are ignored while disabled.
     pub disabled: bool,
     /// A shortcut may re-run the command already running.
@@ -388,10 +418,16 @@ impl HotKeys {
             }
             let commands: Vec<Value> = bindings
                 .iter()
-                .map(|(c, a)| json!({ "command_id": c, "command_argument": a }))
+                .map(|b| {
+                    json!({
+                        "command_id": b.0,
+                        "command_argument": b.1,
+                        "isDefault": self.default_keys.get(b) == Some(key),
+                    })
+                })
                 .collect();
             list.push(json!({
-                "hotkey_sequence": key_sequence_text(*key),
+                "hotkey_sequence": stored_key_text(*key),
                 "commands": commands,
             }));
         }
@@ -441,6 +477,23 @@ pub fn default_bindings() -> Vec<DefaultBinding> {
         .collect()
 }
 
+/// The default shortcuts the application binds in code rather than in the table: Undo and
+/// Redo (bound when their definitions are made), the six visual styles on Ctrl+4 to Ctrl+9
+/// (the argument is the `VisualStyles` member name, in enum order), Preferences and New
+/// Design. They are ordinary default bindings once registered.
+pub const CODE_DEFAULTS: [(&str, &str, &str); 10] = [
+    ("UndoCommand", "", "ctrl+z"),
+    ("RedoCommand", "", "ctrl+y"),
+    ("ViewVisualStyleCommand", "ShadedVisualStyle", "ctrl+4"),
+    ("ViewVisualStyleCommand", "ShadedWithHiddenEdgesVisualStyle", "ctrl+5"),
+    ("ViewVisualStyleCommand", "ShadedWithVisibleEdgesOnlyVisualStyle", "ctrl+6"),
+    ("ViewVisualStyleCommand", "WireframeVisualStyle", "ctrl+7"),
+    ("ViewVisualStyleCommand", "WireframeWithHiddenEdgesVisualStyle", "ctrl+8"),
+    ("ViewVisualStyleCommand", "WireframeWithVisibleEdgesOnlyVisualStyle", "ctrl+9"),
+    ("PreferencesCommand", "", "ctrl+,"),
+    ("NewDocumentCommand", "", "shift+ctrl+n"),
+];
+
 /// The order in which modules register their default shortcuts at start-up: the generic
 /// application modules, then the design modules, then the drawing module. Within a module
 /// the table order is kept.
@@ -461,10 +514,22 @@ impl HotKeys {
     pub fn register_default(&mut self, key: u32, command_id: &str, argument: &str) {
         if self.key_of(command_id, argument).is_none() {
             self.register(key, command_id, argument);
+            if let Some(k) = self.key_of(command_id, argument) {
+                self.default_keys
+                    .insert((command_id.to_owned(), argument.to_owned()), k);
+            }
         }
     }
 
-    /// The default shortcut table, registered module by module in start-up order.
+    /// Whether a command holds its default key.
+    #[must_use]
+    pub fn is_default(&self, command_id: &str, argument: &str) -> bool {
+        let b = (command_id.to_owned(), argument.to_owned());
+        self.default_keys.get(&b).is_some_and(|k| self.key_of(command_id, argument) == Some(*k))
+    }
+
+    /// The default shortcut table, registered module by module in start-up order, then the
+    /// [`CODE_DEFAULTS`].
     #[must_use]
     pub fn defaults() -> Self {
         let table = default_bindings();
@@ -474,6 +539,11 @@ impl HotKeys {
                 if let Some(key) = parse_key_sequence(&b.key) {
                     h.register_default(key, &b.command_id, "");
                 }
+            }
+        }
+        for (command, argument, key) in CODE_DEFAULTS {
+            if let Some(key) = parse_key_sequence(key) {
+                h.register_default(key, command, argument);
             }
         }
         h
@@ -670,5 +740,46 @@ mod tests {
             Some("FusionHoleEditCommand")
         );
         assert_eq!(edit_command_for(&table, "NoSuchCommand", &parametric), None);
+    }
+
+    #[test]
+    fn code_defaults_and_stored_text() {
+        let h = HotKeys::defaults();
+        assert_eq!(h.key_of("UndoCommand", ""), Some(CTRL | u32::from(b'Z')));
+        assert_eq!(h.key_of("RedoCommand", ""), Some(CTRL | u32::from(b'Y')));
+        assert_eq!(h.key_of("PreferencesCommand", ""), Some(CTRL | 0x2c));
+        assert_eq!(h.key_of("NewDocumentCommand", ""), Some(SHIFT | CTRL | u32::from(b'N')));
+        assert_eq!(
+            h.bindings(CTRL | u32::from(b'6')),
+            [("ViewVisualStyleCommand".to_owned(), "ShadedWithVisibleEdgesOnlyVisualStyle".to_owned())]
+        );
+        assert!(h.bindings(SHIFT | CTRL | u32::from(b'Z')).is_empty());
+        assert_eq!(h.key_of("CancelCommand", ""), Some(KEY_ESCAPE));
+        assert_eq!(stored_key_text(CTRL | u32::from(b'Z')), "ctrl+z");
+        assert_eq!(stored_key_text(SHIFT | CTRL | u32::from(b'S')), "shift+ctrl+s");
+        assert_eq!(stored_key_text(CTRL | ALT | u32::from(b'C')), "ctrl+alt+c");
+        assert_eq!(stored_key_text(SHIFT | CTRL | 0x0100_0030), "shift+ctrl+f1");
+        assert_eq!(stored_key_text(CTRL | 0x2c), "ctrl+,");
+        assert_eq!(stored_key_text(SHIFT | 0x2f), "shift+/");
+        for k in [KEY_ESCAPE, KEY_RETURN, KEY_DELETE, 0x20, KEY_BACKTAB] {
+            let t = stored_key_text(k);
+            assert_eq!(t, t.to_lowercase());
+            assert_eq!(parse_key_sequence(&t), Some(k));
+        }
+        assert_eq!(stored_key_text(KEY_ESCAPE), "escape");
+        let mut h2 = h.clone();
+        assert!(h2.is_default("UndoCommand", ""));
+        h2.register(CTRL | u32::from(b'U'), "UndoCommand", "");
+        assert!(!h2.is_default("UndoCommand", ""));
+        let v: Value = serde_json::from_str(&h2.write_stored()).unwrap();
+        let list = v["hotkeys"].as_array().unwrap();
+        let undo = list.iter().find(|e| e["hotkey_sequence"] == "ctrl+u").unwrap();
+        assert_eq!(undo["commands"][0]["isDefault"], false);
+        let redo = list.iter().find(|e| e["hotkey_sequence"] == "ctrl+y").unwrap();
+        assert_eq!(redo["commands"][0]["isDefault"], true);
+        let mut back = HotKeys::new();
+        back.read_stored(&h2.write_stored()).unwrap();
+        assert_eq!(back.key_of("UndoCommand", ""), Some(CTRL | u32::from(b'U')));
+        assert_eq!(back.key_of("PreferencesCommand", ""), Some(CTRL | 0x2c));
     }
 }
