@@ -30,6 +30,25 @@ const POINT_EQUALITY_TOL_SQ: f64 = POINT_EQUALITY_TOL * POINT_EQUALITY_TOL;
 /// self-intersection check (64 spans per curve).
 const POLYLINE_SAMPLES: usize = 65;
 
+/// Turns a missing topology entity or a failed construction step into an internal
+/// error (code 2) instead of a panic: the operation fails and its partial result is
+/// dropped.
+trait OrInternal<T> {
+    fn or_internal(self, what: &str) -> Result<T, BRepError>;
+}
+
+impl<T> OrInternal<T> for Option<T> {
+    fn or_internal(self, what: &str) -> Result<T, BRepError> {
+        self.ok_or_else(|| BRepError::internal(format!("kernel invariant failed: {what}")))
+    }
+}
+
+impl<T, E> OrInternal<T> for Result<T, E> {
+    fn or_internal(self, what: &str) -> Result<T, BRepError> {
+        self.map_err(|_| BRepError::internal(format!("kernel invariant failed: {what}")))
+    }
+}
+
 /// The full copy of a body (§8 `copy`). The copy is a new
 /// temporary body; the input is never touched. The transient flags are forced on (a
 /// copied body is temporary whatever the source was), the assembly-context transform
@@ -187,7 +206,7 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
 pub fn build_box(obb: &OrientedBoundingBox3) -> Result<BRepBody, BRepError> {
     let mut topo = Topology::new();
     let body = topo.add_body();
-    let lump = topo.add_lump(body).expect("the body was just added");
+    let lump = topo.add_lump(body).or_internal("the body was just added")?;
     let sheet = if obb.height() > 0.0 {
         add_box_solid(&mut topo, lump, obb)?;
         None
@@ -245,20 +264,22 @@ fn add_box_solid(
         let curve = box_edge_curve(corners[a], corners[b])?;
         edges.push(
             topo.add_edge(curve, verts[a], verts[b])
-                .expect("vertices added"),
+                .or_internal("vertices added")?,
         );
     }
     // The edge between two corners and whether a walk from `a` to `b` follows it.
-    let edge_at = |a: usize, b: usize| -> (EdgeId, bool) {
+    let edge_at = |a: usize, b: usize| -> Result<(EdgeId, bool), BRepError> {
         let (lo, hi) = (a.min(b), a.max(b));
         let i = pairs
             .iter()
             .position(|&(x, y)| x == lo && y == hi)
-            .expect("a box edge");
-        (edges[i], lo == a)
+            .or_internal("a box edge")?;
+        Ok((edges[i], lo == a))
     };
 
-    let shell = topo.add_shell(lump, true).expect("the lump was just added");
+    let shell = topo
+        .add_shell(lump, true)
+        .or_internal("the lump was just added")?;
     let center = obb.center_point();
     let (l, w, h) = (
         obb.length_direction(),
@@ -275,15 +296,15 @@ fn add_box_solid(
         ([1, 3, 7, 5], l, center + l * (0.5 * obb.length())),
     ];
     for (winding, normal, origin) in faces {
-        let plane = Plane::create(origin, normal).expect("a unit normal");
+        let plane = Plane::create(origin, normal).or_internal("a unit normal")?;
         let face = topo
             .add_face(Surface::Plane(plane), shell)
-            .expect("the shell exists");
-        let loop_id = topo.add_loop(face).expect("the face exists");
+            .or_internal("the shell exists")?;
+        let loop_id = topo.add_loop(face).or_internal("the face exists")?;
         for i in 0..4 {
-            let (edge, forward) = edge_at(winding[i], winding[(i + 1) % 4]);
+            let (edge, forward) = edge_at(winding[i], winding[(i + 1) % 4])?;
             topo.add_coedge(edge, loop_id, forward)
-                .expect("the edge and loop exist");
+                .or_internal("the edge and loop exist")?;
         }
     }
     Ok(())
@@ -314,21 +335,22 @@ fn add_box_sheet(
         let curve = Curve3D::Line(Line3D::create(corners[a], corners[b])?);
         edges.push(
             topo.add_edge(curve, verts[i], verts[(i + 1) % 4])
-                .expect("vertices added"),
+                .or_internal("vertices added")?,
         );
     }
     // A sheet is an open shell (§7.2: a sheet body has one lump with one open shell).
     let shell = topo
         .add_shell(lump, false)
-        .expect("the lump was just added");
-    let plane = Plane::create(obb.center_point(), -obb.height_direction()).expect("a unit normal");
+        .or_internal("the lump was just added")?;
+    let plane =
+        Plane::create(obb.center_point(), -obb.height_direction()).or_internal("a unit normal")?;
     let face = topo
         .add_face(Surface::Plane(plane), shell)
-        .expect("the shell exists");
-    let loop_id = topo.add_loop(face).expect("the face exists");
+        .or_internal("the shell exists")?;
+    let loop_id = topo.add_loop(face).or_internal("the face exists")?;
     for edge in edges {
         topo.add_coedge(edge, loop_id, true)
-            .expect("the edge and loop exist");
+            .or_internal("the edge and loop exist")?;
     }
     Ok(face)
 }
@@ -355,10 +377,12 @@ pub fn build_sphere(center: Point3, radius: f64) -> Result<BRepBody, BRepError> 
     let sphere = Sphere::create(center, radius)?;
     let mut topo = Topology::new();
     let body = topo.add_body();
-    let lump = topo.add_lump(body).expect("the body was just added");
-    let shell = topo.add_shell(lump, true).expect("the lump was just added");
+    let lump = topo.add_lump(body).or_internal("the body was just added")?;
+    let shell = topo
+        .add_shell(lump, true)
+        .or_internal("the lump was just added")?;
     topo.add_face(Surface::Sphere(sphere), shell)
-        .expect("the shell exists");
+        .or_internal("the shell exists")?;
     let half = Vector3::new(radius, radius, radius);
     let extent = BoundingBox3::new(center - half, center + half);
     Ok(BRepBody::from_topology(topo, extent))
@@ -393,10 +417,12 @@ pub fn build_torus(
     let torus = Torus::create(center, axis, major_radius, minor_radius)?;
     let mut topo = Topology::new();
     let body = topo.add_body();
-    let lump = topo.add_lump(body).expect("the body was just added");
-    let shell = topo.add_shell(lump, true).expect("the lump was just added");
+    let lump = topo.add_lump(body).or_internal("the body was just added")?;
+    let shell = topo
+        .add_shell(lump, true)
+        .or_internal("the lump was just added")?;
     topo.add_face(Surface::Torus(torus), shell)
-        .expect("the shell exists");
+        .or_internal("the shell exists")?;
     // The support along each world axis: major * s + minor, with s the square root of
     // the squared components perpendicular to the unit axis (no cancellation).
     let (ax, ay, az) = (axis.x, axis.y, axis.z);
@@ -446,9 +472,11 @@ pub fn build_cylinder_or_cone(
     let axis = delta.normalized();
     let mut topo = Topology::new();
     let body = topo.add_body();
-    let lump = topo.add_lump(body).expect("the body was just added");
+    let lump = topo.add_lump(body).or_internal("the body was just added")?;
     // A solid: one lump with one closed exterior shell.
-    let shell = topo.add_shell(lump, true).expect("the lump was just added");
+    let shell = topo
+        .add_shell(lump, true)
+        .or_internal("the lump was just added")?;
 
     // The outward normals of the two end disks.
     let normal_bottom = -axis;
@@ -476,14 +504,14 @@ pub fn build_cylinder_or_cone(
     )?);
     let edge_bottom = topo
         .add_edge(circle_bottom, v_bottom, v_bottom)
-        .expect("the vertex was just added");
+        .or_internal("the vertex was just added")?;
     let edge_top = if pointed {
         // The pole: a zero-length edge with a stand-in curve (the geometry factories
         // reject coincident points, so no real curve exists — the same pattern the
         // topology's own pole tests use).
         let stand_in = Curve3D::Line(Line3D::create(point_two, point_two + axis)?);
         topo.add_edge(stand_in, v_top, v_top)
-            .expect("the vertex was just added")
+            .or_internal("the vertex was just added")?
     } else {
         let circle_top = Curve3D::Circle(Circle3D::create_by_center(
             point_two,
@@ -491,7 +519,7 @@ pub fn build_cylinder_or_cone(
             point_two_radius,
         )?);
         topo.add_edge(circle_top, v_top, v_top)
-            .expect("the vertex was just added")
+            .or_internal("the vertex was just added")?
     };
 
     // The side surface: a cylinder when the radii are equal, a cone otherwise. The
@@ -507,32 +535,32 @@ pub fn build_cylinder_or_cone(
     // The faces in the recorded order: side, bottom, top.
     let side = topo
         .add_face(side_surface, shell)
-        .expect("the shell exists");
-    let side_bottom_loop = topo.add_loop(side).expect("the face exists");
+        .or_internal("the shell exists")?;
+    let side_bottom_loop = topo.add_loop(side).or_internal("the face exists")?;
     topo.add_coedge(edge_bottom, side_bottom_loop, true)
-        .expect("the edge and loop exist");
-    let side_top_loop = topo.add_loop(side).expect("the face exists");
+        .or_internal("the edge and loop exist")?;
+    let side_top_loop = topo.add_loop(side).or_internal("the face exists")?;
     topo.add_coedge(edge_top, side_top_loop, true)
-        .expect("the edge and loop exist");
+        .or_internal("the edge and loop exist")?;
 
     let bottom = topo
         .add_face(
             Surface::Plane(Plane::create(point_one, normal_bottom)?),
             shell,
         )
-        .expect("the shell exists");
-    let bottom_loop = topo.add_loop(bottom).expect("the face exists");
+        .or_internal("the shell exists")?;
+    let bottom_loop = topo.add_loop(bottom).or_internal("the face exists")?;
     // The cap co-edge runs backwards along the shared circle: two faces of a
     // closed shell cross an edge in opposite directions.
     topo.add_coedge(edge_bottom, bottom_loop, false)
-        .expect("the edge and loop exist");
+        .or_internal("the edge and loop exist")?;
     if !pointed {
         let top = topo
             .add_face(Surface::Plane(Plane::create(point_two, normal_top)?), shell)
-            .expect("the shell exists");
-        let top_loop = topo.add_loop(top).expect("the face exists");
+            .or_internal("the shell exists")?;
+        let top_loop = topo.add_loop(top).or_internal("the face exists")?;
         topo.add_coedge(edge_top, top_loop, false)
-            .expect("the edge and loop exist");
+            .or_internal("the edge and loop exist")?;
     }
 
     // The exact extent: the support along each world axis is linear in the axis
@@ -633,9 +661,11 @@ pub fn build_elliptical_cylinder_or_cone(
 
     let mut topo = Topology::new();
     let body = topo.add_body();
-    let lump = topo.add_lump(body).expect("the body was just added");
+    let lump = topo.add_lump(body).or_internal("the body was just added")?;
     // A solid: one lump with one closed exterior shell.
-    let shell = topo.add_shell(lump, true).expect("the lump was just added");
+    let shell = topo
+        .add_shell(lump, true)
+        .or_internal("the lump was just added")?;
 
     // The outward normals of the two end disks.
     let normal_bottom = -axis;
@@ -647,17 +677,17 @@ pub fn build_elliptical_cylinder_or_cone(
     let v_bottom = topo.add_vertex(point_one + big1 * ellipse_bottom.major_axis());
     let edge_bottom = topo
         .add_edge(Curve3D::Ellipse(ellipse_bottom), v_bottom, v_bottom)
-        .expect("the vertex was just added");
+        .or_internal("the vertex was just added")?;
     let edge_top = if pointed {
         let apex = topo.add_vertex(point_two);
         let stand_in = Curve3D::Line(Line3D::create(point_two, point_two + axis)?);
         topo.add_edge(stand_in, apex, apex)
-            .expect("the vertex was just added")
+            .or_internal("the vertex was just added")?
     } else {
         let ellipse_top = Ellipse3D::create(point_two, normal_top, major_dir, big2, small2)?;
         let v_top = topo.add_vertex(point_two + big2 * ellipse_top.major_axis());
         topo.add_edge(Curve3D::Ellipse(ellipse_top), v_top, v_top)
-            .expect("the vertex was just added")
+            .or_internal("the vertex was just added")?
     };
 
     // The side surface: an elliptical cylinder when the end sizes are equal, an
@@ -679,30 +709,30 @@ pub fn build_elliptical_cylinder_or_cone(
     // faces of a closed shell crossing a shared edge require.
     let side = topo
         .add_face(side_surface, shell)
-        .expect("the shell exists");
-    let side_bottom_loop = topo.add_loop(side).expect("the face exists");
+        .or_internal("the shell exists")?;
+    let side_bottom_loop = topo.add_loop(side).or_internal("the face exists")?;
     topo.add_coedge(edge_bottom, side_bottom_loop, true)
-        .expect("the edge and loop exist");
-    let side_top_loop = topo.add_loop(side).expect("the face exists");
+        .or_internal("the edge and loop exist")?;
+    let side_top_loop = topo.add_loop(side).or_internal("the face exists")?;
     topo.add_coedge(edge_top, side_top_loop, true)
-        .expect("the edge and loop exist");
+        .or_internal("the edge and loop exist")?;
 
     let bottom = topo
         .add_face(
             Surface::Plane(Plane::create(point_one, normal_bottom)?),
             shell,
         )
-        .expect("the shell exists");
-    let bottom_loop = topo.add_loop(bottom).expect("the face exists");
+        .or_internal("the shell exists")?;
+    let bottom_loop = topo.add_loop(bottom).or_internal("the face exists")?;
     topo.add_coedge(edge_bottom, bottom_loop, false)
-        .expect("the edge and loop exist");
+        .or_internal("the edge and loop exist")?;
     if !pointed {
         let top = topo
             .add_face(Surface::Plane(Plane::create(point_two, normal_top)?), shell)
-            .expect("the shell exists");
-        let top_loop = topo.add_loop(top).expect("the face exists");
+            .or_internal("the shell exists")?;
+        let top_loop = topo.add_loop(top).or_internal("the face exists")?;
         topo.add_coedge(edge_top, top_loop, false)
-            .expect("the edge and loop exist");
+            .or_internal("the edge and loop exist")?;
     }
 
     // The exact extent: per world axis, the larger of the two end supports. The
@@ -842,7 +872,7 @@ pub fn build_wire_from_curves(
             vertex_at(&mut topo, end)
         };
         topo.add_edge(curve.clone(), v_start, v_end)
-            .expect("the vertices were just added");
+            .or_internal("the vertices were just added")?;
         extent.combine(&curve_extent(curve));
     }
     Ok(BRepBody::from_topology(topo, extent))
@@ -1370,15 +1400,21 @@ fn extract_operand(body: &BRepBody) -> Result<Operand, BRepError> {
         for &loop_id in topo.face_loops(FaceId::new(fi as u32)) {
             let mut poly: Vec<Point3> = Vec::new();
             for &coedge_id in topo.loop_coedges(loop_id) {
-                let coedge = topo.coedge(coedge_id).expect("the co-edge exists");
-                let edge = topo.edge(coedge.edge).expect("the edge exists");
+                let coedge = topo.coedge(coedge_id).or_internal("the co-edge exists")?;
+                let edge = topo.edge(coedge.edge).or_internal("the edge exists")?;
                 if !matches!(edge.curve, Curve3D::Line(_)) {
                     return Err(BRepError::internal(format!(
                         "boolean engine: face {fi} has a non-line boundary edge"
                     )));
                 }
-                let start = topo.vertex(edge.start).expect("the vertex exists").point;
-                let end = topo.vertex(edge.end).expect("the vertex exists").point;
+                let start = topo
+                    .vertex(edge.start)
+                    .or_internal("the vertex exists")?
+                    .point;
+                let end = topo
+                    .vertex(edge.end)
+                    .or_internal("the vertex exists")?
+                    .point;
                 let (a, b) = if coedge.forward {
                     (start, end)
                 } else {
@@ -1393,8 +1429,8 @@ fn extract_operand(body: &BRepBody) -> Result<Operand, BRepError> {
             }
             if poly.len() >= 2
                 && points_equal(
-                    *poly.first().expect("non-empty"),
-                    *poly.last().expect("non-empty"),
+                    *poly.first().or_internal("non-empty")?,
+                    *poly.last().or_internal("non-empty")?,
                 )
             {
                 poly.pop();
@@ -1419,7 +1455,7 @@ fn extract_operand(body: &BRepBody) -> Result<Operand, BRepError> {
                 let ab = cw_topology::planar::signed_area(&loops[b].pts).abs();
                 aa.partial_cmp(&ab).unwrap_or(std::cmp::Ordering::Equal)
             })
-            .expect("at least one loop");
+            .or_internal("at least one loop")?;
         loops.swap(0, outer);
         faces.push(OperandFace { loops, ..frame });
     }
@@ -2445,7 +2481,7 @@ fn rebuild_topology(kept: &[ResultFace]) -> Result<Topology, BRepError> {
                 let (lo, hi) = (va.index().min(vb.index()), va.index().max(vb.index()));
                 match edge_map.get(&(lo, hi)) {
                     Some(&edge) => {
-                        let start = topo.edge(edge).expect("the edge exists").start;
+                        let start = topo.edge(edge).or_internal("the edge exists")?.start;
                         segs.push((edge, start == va));
                     }
                     None => {
@@ -2821,7 +2857,7 @@ pub fn build_helix_wire(
     let v_end = topo.add_vertex(end);
     let extent = curve_extent(&curve);
     topo.add_edge(curve, v_start, v_end)
-        .expect("the vertices were just added");
+        .or_internal("the vertices were just added")?;
     Ok(BRepBody::from_topology(topo, extent))
 }
 
@@ -3185,22 +3221,22 @@ fn collect_planar_wires(bodies: &[BRepBody]) -> Result<Vec<PlanarWire>, BRepErro
             return Err(BRepError::validation("wireBodies"));
         }
         for (_, s, e) in &edge_list {
-            let ra = find_root(&mut parent, position_of(&positions, *s));
-            let rb = find_root(&mut parent, position_of(&positions, *e));
+            let ra = find_root(&mut parent, position_of(&positions, *s)?);
+            let rb = find_root(&mut parent, position_of(&positions, *e)?);
             if ra != rb {
                 parent[rb] = ra;
             }
         }
-        let roots: HashSet<usize> = edge_list
+        let roots = edge_list
             .iter()
-            .map(|(_, s, _)| find_root(&mut parent, position_of(&positions, *s)))
-            .collect();
+            .map(|(_, s, _)| Ok(find_root(&mut parent, position_of(&positions, *s)?)))
+            .collect::<Result<HashSet<usize>, BRepError>>()?;
         if roots.len() != 1 {
             return Err(not_one_closed_wire());
         }
         for (_, s, e) in &edge_list {
-            if adjacency[position_of(&positions, *s)].len() != 2
-                || adjacency[position_of(&positions, *e)].len() != 2
+            if adjacency[position_of(&positions, *s)?].len() != 2
+                || adjacency[position_of(&positions, *e)?].len() != 2
             {
                 return Err(not_one_closed_wire());
             }
@@ -3211,16 +3247,16 @@ fn collect_planar_wires(bodies: &[BRepBody]) -> Result<Vec<PlanarWire>, BRepErro
         let mut used = vec![false; edge_list.len()];
         used[0] = true;
         let mut ordered: Vec<(usize, bool)> = vec![(0, true)];
-        let mut cur = position_of(&positions, edge_list[0].2);
+        let mut cur = position_of(&positions, edge_list[0].2)?;
         while let Some(e) = adjacency[cur].iter().copied().find(|&e| !used[e]) {
             used[e] = true;
             let (s, t) = (edge_list[e].1, edge_list[e].2);
-            if position_of(&positions, s) == cur {
+            if position_of(&positions, s)? == cur {
                 ordered.push((e, true));
-                cur = position_of(&positions, t);
+                cur = position_of(&positions, t)?;
             } else {
                 ordered.push((e, false));
-                cur = position_of(&positions, s);
+                cur = position_of(&positions, s)?;
             }
         }
         if ordered.len() != edge_list.len() {
@@ -3250,7 +3286,7 @@ fn collect_planar_wires(bodies: &[BRepBody]) -> Result<Vec<PlanarWire>, BRepErro
             points.extend(seg);
         }
         if points.len() > 1
-            && points[0].distance_to(*points.last().expect("non-empty")) <= KERNEL_POINT_TOL
+            && points[0].distance_to(*points.last().or_internal("non-empty")?) <= KERNEL_POINT_TOL
         {
             points.pop();
         }
@@ -3290,11 +3326,11 @@ fn position_index(
 /// The local index of `p` among the junction positions registered with the
 /// wire's edges (every position an edge carries is registered by
 /// [`position_index`]).
-fn position_of(positions: &[Point3], p: Point3) -> usize {
+fn position_of(positions: &[Point3], p: Point3) -> Result<usize, BRepError> {
     positions
         .iter()
         .position(|&q| q.distance_to(p) <= KERNEL_POINT_TOL)
-        .expect("the edge's junction position was registered")
+        .or_internal("the edge's junction position was registered")
 }
 
 /// The plane of one closed wire: its centroid and its unit normal by Newell's
@@ -3440,11 +3476,11 @@ pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody
     face_order.sort_by(|&a, &b| depth[b].cmp(&depth[a]).then(a.cmp(&b)));
     let mut topo = Topology::new();
     let body = topo.add_body();
-    let lump = topo.add_lump(body).expect("the body was just added");
+    let lump = topo.add_lump(body).or_internal("the body was just added")?;
     // A sheet is an open shell (§7.2).
     let shell = topo
         .add_shell(lump, false)
-        .expect("the lump was just added");
+        .or_internal("the lump was just added")?;
     let plane = Plane::create(origin, normal).map_err(|_| BRepError::internal("sheet plane"))?;
     let mut faces: Vec<FaceId> = Vec::with_capacity(face_order.len());
     let mut extent = BoundingBox3::EMPTY;
@@ -3512,7 +3548,7 @@ impl Section {
             out.push(curve_endpoints(c)?.0);
         }
         if !self.closed {
-            let last = self.curves.last().expect("a section has curves");
+            let last = self.curves.last().or_internal("a section has curves")?;
             out.push(curve_endpoints(last)?.1);
         }
         Ok(out)
@@ -3702,7 +3738,7 @@ fn joint_fractions(section: &Section) -> Result<(Vec<f64>, Vec<f64>), BRepError>
         acc += l;
         fractions.push(acc / total);
     }
-    *fractions.last_mut().expect("non-empty") = 1.0;
+    *fractions.last_mut().or_internal("non-empty")? = 1.0;
     Ok((fractions, lengths))
 }
 
@@ -4029,7 +4065,10 @@ pub fn ruled_surface(
         }
         let key = (va.index().min(vb.index()), va.index().max(vb.index()));
         let (edge, forward) = match rulings.get(&key) {
-            Some(&edge) => (edge, topo.edge(edge).expect("the edge exists").start == va),
+            Some(&edge) => (
+                edge,
+                topo.edge(edge).or_internal("the edge exists")?.start == va,
+            ),
             None => {
                 let pa = topo.parts().vertices[va.index() as usize].point;
                 let pb = topo.parts().vertices[vb.index() as usize].point;
@@ -4241,9 +4280,10 @@ fn imprint_body(
                     }
                     let key = (va.index().min(vb.index()), va.index().max(vb.index()));
                     let (edge, forward) = match edge_map.get(&key) {
-                        Some(&edge) => {
-                            (edge, topo.edge(edge).expect("the edge exists").start == va)
-                        }
+                        Some(&edge) => (
+                            edge,
+                            topo.edge(edge).or_internal("the edge exists")?.start == va,
+                        ),
                         None => {
                             let pa = topo.parts().vertices[va.index() as usize].point;
                             let pb = topo.parts().vertices[vb.index() as usize].point;
@@ -4293,7 +4333,9 @@ fn face_edge_set(topo: &Topology, face: FaceId) -> HashSet<EdgeId> {
     let mut out = HashSet::new();
     for &loop_id in topo.face_loops(face) {
         for &coedge in topo.loop_coedges(loop_id) {
-            out.insert(topo.coedge(coedge).expect("the co-edge exists").edge);
+            if let Some(c) = topo.coedge(coedge) {
+                out.insert(c.edge);
+            }
         }
     }
     out
@@ -4884,10 +4926,10 @@ fn surface_silhouette_traced(surface: &Surface, view: Vector3) -> Result<Vec<Cur
             let near = open
                 .iter()
                 .copied()
-                .filter(|&c| (chains[c].last().expect("non-empty").0 - u).abs() <= du)
+                .filter(|&c| chains[c].last().is_some_and(|l| (l.0 - u).abs() <= du))
                 .min_by(|&c1, &c2| {
-                    let d1 = (chains[c1].last().expect("non-empty").0 - u).abs();
-                    let d2 = (chains[c2].last().expect("non-empty").0 - u).abs();
+                    let d1 = chains[c1].last().map_or(f64::INFINITY, |l| (l.0 - u).abs());
+                    let d2 = chains[c2].last().map_or(f64::INFINITY, |l| (l.0 - u).abs());
                     d1.total_cmp(&d2)
                 });
             match near {
