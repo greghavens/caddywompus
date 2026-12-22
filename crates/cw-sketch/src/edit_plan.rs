@@ -7,6 +7,8 @@
 //! - a curve whose every defining point moves under the edit's transform is carried by it;
 //! - a line is stretched: the endpoint nearer the moved point's old position takes the new
 //!   position;
+//! - an arc sharing one moved end keeps its centre, takes the moved end's distance as its
+//!   radius, and moves its other end out along its own radius line;
 //! - any other curve kind cannot be reshaped from one moved point here, and a fixed curve
 //!   or a fixed point must not move: both reject the edit (code 3).
 
@@ -547,6 +549,7 @@ impl Sketch {
     ) -> Result<(), SketchError> {
         self.propagate_coincident(plan)?;
         let mut replacements = Vec::new();
+        let mut point_moves: Vec<(EntityId, Point3)> = Vec::new();
         for entity in self.iter() {
             let SketchEntity::Curve(c) = entity else {
                 continue;
@@ -572,6 +575,14 @@ impl Sketch {
                 replacements.push(transform_entity(entity, m)?);
                 continue;
             }
+            if let CurveGeometry::Arc(arc) = &c.curve {
+                let (arc, other) = self.follow_arc(plan, c, arc, &hits)?;
+                replacements.push(arc);
+                if let Some(other) = other {
+                    point_moves.push(other);
+                }
+                continue;
+            }
             let CurveGeometry::Line(line) = &c.curve else {
                 return Err(SketchError::EditInput("attached_curve_conflict"));
             };
@@ -591,7 +602,77 @@ impl Sketch {
         for r in replacements {
             plan.set(r);
         }
+        for (id, to) in point_moves {
+            plan.move_point(self, id, to)?;
+        }
         Ok(())
+    }
+
+    /// An arc that shares one moved end point follows it: its centre stays, its radius
+    /// becomes the moved end's distance from the centre, and its other end moves out along
+    /// its own radius line to the new radius. A moved centre, both ends moved, or another
+    /// curve on the other end (which would have to follow too) rejects the edit. Returns
+    /// the reshaped arc and the move of its other end point.
+    fn follow_arc(
+        &self,
+        plan: &EditPlan,
+        c: &SketchCurve,
+        arc: &Arc3D,
+        hits: &[EntityId],
+    ) -> Result<(SketchEntity, Option<(EntityId, Point3)>), SketchError> {
+        let conflict = || SketchError::EditInput("attached_curve_conflict");
+        let [hit] = hits else {
+            return Err(conflict());
+        };
+        if c.point_refs.first() == Some(hit) {
+            return Err(conflict());
+        }
+        let (old, new) = plan.moved_points[hit];
+        let moved_start = old.distance_to(arc.start_point()) <= old.distance_to(arc.end_point());
+        let centre = arc.center();
+        let radius = new.distance_to(centre);
+        let x = arc.reference_vector();
+        let y = arc.normal().cross(x);
+        let v = new - centre;
+        let angle = v.dot(y).atan2(v.dot(x));
+        let old_end_angle = arc.start_angle() + arc.sweep();
+        let (start, end) = if moved_start {
+            let sweep = (old_end_angle - angle).rem_euclid(std::f64::consts::TAU);
+            (angle, angle + sweep)
+        } else {
+            let sweep = (angle - arc.start_angle()).rem_euclid(std::f64::consts::TAU);
+            (arc.start_angle(), arc.start_angle() + sweep)
+        };
+        if radius.is_nan() || radius <= REF_TOL || end - start <= 0.0 {
+            return Err(conflict());
+        }
+        let reshaped = Arc3D::create_by_center(centre, arc.normal(), x, radius, start, end)
+            .map_err(|_| conflict())?;
+        let other_at = if moved_start {
+            reshaped.end_point()
+        } else {
+            reshaped.start_point()
+        };
+        let old_other = if moved_start {
+            arc.end_point()
+        } else {
+            arc.start_point()
+        };
+        let other = c.point_refs.iter().copied().skip(1).find(|r| {
+            r != hit
+                && matches!(self.entity_by_id(*r),
+                    Some(SketchEntity::Point(q)) if q.point.distance_to(old_other) <= REF_TOL)
+        });
+        if let Some(o) = other
+            && self.iter().any(|e| {
+                matches!(e, SketchEntity::Curve(k) if k.id != c.id && k.point_refs.contains(&o))
+            })
+        {
+            return Err(conflict());
+        }
+        let mut followed = c.clone();
+        followed.curve = CurveGeometry::Arc(reshaped);
+        Ok((SketchEntity::Curve(followed), other.map(|o| (o, other_at))))
     }
 
     /// Commit every planned replacement; path text then takes the new plane of its path.
