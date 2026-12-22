@@ -3,7 +3,7 @@
 //! In RGB mode the stored colour is used as is. In kelvin mode the temperature comes from
 //! the lamp preset (or the stored temperature for the custom preset), is optionally dimmed
 //! by the incandescent colour shift, and is converted to linear RGB through the black-body
-//! spectrum integrated against the CIE 1931 2° colour-matching functions, normalised to
+//! spectrum integrated against the renderer's colour-matching table, normalised to
 //! unit luminance, transformed to linear sRGB/Rec.709 (D65) and encoded with the sRGB
 //! transfer curve in single precision. This colour is internal: the API getters return the
 //! stored preset, temperature and shift, not this result.
@@ -17,51 +17,55 @@ pub const ZERO_KELVIN_REPLACEMENT: f64 = 6500.0;
 /// Exponent of the incandescent dimming shift.
 pub const DIMMING_EXPONENT: f64 = 0.42;
 
-/// CIE 1931 2° standard observer colour-matching functions, 380..780 nm in 10 nm steps
-/// (x̄, ȳ, z̄).
-pub const CIE_1931_2DEG: [[f64; 3]; 41] = [
-    [0.001368, 0.000039, 0.006450],
-    [0.004243, 0.000120, 0.020050],
-    [0.014310, 0.000396, 0.067850],
-    [0.043510, 0.001210, 0.207400],
-    [0.134380, 0.004000, 0.645600],
-    [0.283900, 0.011600, 1.385600],
-    [0.348280, 0.023000, 1.747060],
-    [0.336200, 0.038000, 1.772110],
-    [0.290800, 0.060000, 1.669200],
-    [0.195360, 0.090980, 1.287640],
-    [0.095640, 0.139020, 0.812950],
-    [0.032010, 0.208020, 0.465180],
-    [0.004900, 0.323000, 0.272000],
-    [0.009300, 0.503000, 0.158200],
-    [0.063270, 0.710000, 0.078250],
-    [0.165500, 0.862000, 0.042160],
-    [0.290400, 0.954000, 0.020300],
-    [0.433450, 0.994950, 0.008750],
-    [0.594500, 0.995000, 0.003900],
-    [0.762100, 0.952000, 0.002100],
-    [0.916300, 0.870000, 0.001650],
-    [1.026300, 0.757000, 0.001100],
-    [1.062200, 0.631000, 0.000800],
-    [1.002600, 0.503000, 0.000340],
-    [0.854450, 0.381000, 0.000190],
-    [0.642400, 0.265000, 0.000050],
-    [0.447900, 0.175000, 0.000020],
-    [0.283500, 0.107000, 0.000000],
-    [0.164900, 0.061000, 0.000000],
-    [0.087400, 0.032000, 0.000000],
-    [0.046770, 0.017000, 0.000000],
-    [0.022700, 0.008210, 0.000000],
-    [0.011359, 0.004102, 0.000000],
-    [0.005790, 0.002091, 0.000000],
-    [0.002899, 0.001047, 0.000000],
-    [0.001440, 0.000520, 0.000000],
-    [0.000690, 0.000249, 0.000000],
-    [0.000332, 0.000120, 0.000000],
-    [0.000166, 0.000060, 0.000000],
-    [0.000083, 0.000030, 0.000000],
-    [0.000042, 0.000015, 0.000000],
+/// The renderer's colour-matching table, 380..780 nm in 10 nm steps: (x̄, ȳ, z̄, λ in nm).
+/// Close to the CIE 1931 2° observer, but with its own values (the z̄ column carries a
+/// 1e-9 offset and the red tail differs), so it is kept exactly as the renderer has it.
+pub const COLOUR_MATCHING: [[f64; 4]; 41] = [
+    [0.001368, 3.9e-05, 0.006450001, 380.0],
+    [0.004243, 0.00012, 0.02005001, 390.0],
+    [0.01431, 0.000396, 0.06785001, 400.0],
+    [0.04351, 0.00121, 0.2074, 410.0],
+    [0.13438, 0.004, 0.6456, 420.0],
+    [0.2839, 0.0116, 1.3856, 430.0],
+    [0.34828, 0.023, 1.74706, 440.0],
+    [0.3362, 0.038, 1.77211, 450.0],
+    [0.2908, 0.06, 1.6692, 460.0],
+    [0.19536, 0.09098, 1.28764, 470.0],
+    [0.09564, 0.13902, 0.8129501, 480.0],
+    [0.03201, 0.20802, 0.46518, 490.0],
+    [0.0049, 0.323, 0.272, 500.0],
+    [0.0093, 0.503, 0.1582, 510.0],
+    [0.06327, 0.71, 0.07824999, 520.0],
+    [0.1655, 0.862, 0.04216, 530.0],
+    [0.2904, 0.954, 0.0203, 540.0],
+    [0.4334499, 0.9949501, 0.008749999, 550.0],
+    [0.5945, 0.995, 0.0039, 560.0],
+    [0.7621, 0.952, 0.0021, 570.0],
+    [0.9163, 0.87, 0.001650001, 580.0],
+    [1.0263, 0.757, 0.0011, 590.0],
+    [1.0622, 0.631, 0.0008, 600.0],
+    [1.0026, 0.503, 0.00034, 610.0],
+    [0.8544499, 0.381, 0.00019, 620.0],
+    [0.6424, 0.265, 4.999999e-05, 630.0],
+    [0.4479, 0.175, 2e-05, 640.0],
+    [0.2835, 0.107, 0.0, 650.0],
+    [0.1649, 0.061, 0.0, 660.0],
+    [0.0874, 0.032, 0.0, 670.0],
+    [0.04677, 0.017, 0.0, 680.0],
+    [0.0227, 0.00821, 0.0, 690.0],
+    [0.01135916, 0.004102, 0.0, 700.0],
+    [0.005790346, 0.002091, 0.0, 710.0],
+    [0.002899327, 0.001047, 0.0, 720.0],
+    [0.001439971, 0.00052, 0.0, 730.0],
+    [0.0006900786, 0.0002492, 0.0, 740.0],
+    [0.0003323011, 0.00012, 0.0, 750.0],
+    [0.0001661505, 6e-05, 0.0, 760.0],
+    [8.307527e-05, 3e-05, 0.0, 770.0],
+    [4.150994e-05, 1.499e-05, 0.0, 780.0],
 ];
+
+/// First radiation constant used in the spectral radiance.
+pub const C1: f64 = 119.104_275_908_663_44;
 
 /// XYZ → linear RGB (sRGB/Rec.709 primaries, D65), single precision.
 pub const XYZ_TO_RGB: [[f32; 3]; 3] = [
@@ -76,25 +80,42 @@ pub const PRESET_KELVIN: [f64; 21] = [
     3200.0, 4000.0, 6000.0, 3900.0, 6000.0, 2100.0, 1800.0, 6500.0, 5000.0,
 ];
 
-/// Black-body XYZ of a temperature: Planck's spectral radiance λ⁻⁵ / (exp(c2/(λT)) − 1)
-/// (λ in nm, the first radiation constant omitted because it cancels) weighted by the CIE
-/// table with the trapezoidal rule (end samples halved, step factor omitted).
+/// Planck's spectral radiance at a table wavelength, as the renderer computes it:
+/// `(r⁵·c1) / (exp(r·c2·(1/T)) − 1)` with `r = 1/λ`.
+fn radiance(lambda: f64, inv_t: f64) -> f64 {
+    let r = 1.0 / lambda;
+    (r * r * r * r * r * C1) / ((r * C2_NM_K * inv_t).exp() - 1.0)
+}
+
+/// Black-body XYZ of a temperature (0 K reads as 6500 K): the radiance weighted by the
+/// colour-matching table with the trapezoidal rule (end rows halved), summed in the
+/// renderer's order: rows 1..39 three at a time, x and y as `((a + acc) + b) + c`, z as
+/// `((c + b) + a) + acc`.
 #[must_use]
 pub fn black_body_xyz(kelvin: f64) -> [f64; 3] {
-    let mut xyz = [0.0f64; 3];
-    for (i, cmf) in CIE_1931_2DEG.iter().enumerate() {
-        let lambda = 380.0 + 10.0 * i as f64;
-        let radiance = lambda.powi(-5) / ((C2_NM_K / (lambda * kelvin)).exp() - 1.0);
-        let w = if i == 0 || i == CIE_1931_2DEG.len() - 1 {
-            0.5
-        } else {
-            1.0
-        };
-        for c in 0..3 {
-            xyz[c] += w * radiance * cmf[c];
-        }
+    let t = if kelvin == 0.0 {
+        ZERO_KELVIN_REPLACEMENT
+    } else {
+        kelvin
+    };
+    let inv_t = 1.0 / t;
+    let first = &COLOUR_MATCHING[0];
+    let half = radiance(first[3], inv_t) * 0.5;
+    let (mut x, mut y, mut z) = (half * first[0], half * first[1], half * first[2]);
+    for rows in COLOUR_MATCHING[1..40].chunks_exact(3) {
+        let [a, b, c] = [&rows[0], &rows[1], &rows[2]];
+        let (ra, rb, rc) = (
+            radiance(a[3], inv_t),
+            radiance(b[3], inv_t),
+            radiance(c[3], inv_t),
+        );
+        z = rc * c[2] + rb * b[2] + ra * a[2] + z;
+        x = ra * a[0] + x + rb * b[0] + rc * c[0];
+        y = ra * a[1] + y + rb * b[1] + rc * c[1];
     }
-    xyz
+    let last = &COLOUR_MATCHING[40];
+    let half = radiance(last[3], inv_t) * 0.5;
+    [half * last[0] + x, half * last[1] + y, half * last[2] + z]
 }
 
 /// Linear RGB of a temperature at intensity `intensity` (0 means 1): XYZ normalised so the
@@ -272,12 +293,26 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn colour_matching_table_matches_the_shipped_constants() {
-        // U-RND-REN-CIE: the table above is the standard CIE 1931 2° table at 10 nm; the
-        // original reads its own copy. Pins the current values of two samples until a
-        // capture confirms the shipped constants bit for bit.
-        assert_eq!(CIE_1931_2DEG[0], [0.001368, 0.000039, 0.006450]);
-        assert_eq!(CIE_1931_2DEG[40], [0.000042, 0.000015, 0.0]);
+    fn colour_matching_table_and_matrix_are_the_renderers() {
+        assert_eq!(COLOUR_MATCHING[0], [0.001368, 3.9e-05, 0.006450001, 380.0]);
+        assert_eq!(COLOUR_MATCHING[40], [4.150994e-05, 1.499e-05, 0.0, 780.0]);
+        for (i, row) in COLOUR_MATCHING.iter().enumerate() {
+            assert_eq!(row[3], 380.0 + 10.0 * i as f64);
+        }
+        let bits: Vec<u32> = XYZ_TO_RGB.iter().flatten().map(|v| v.to_bits()).collect();
+        assert_eq!(
+            bits,
+            [
+                0x404f_6402,
+                0xbfc4_c155,
+                0xbeff_3ffb,
+                0xbf78_2129,
+                0x3ff0_2081,
+                0x3d2a_36a0,
+                0x3d63_ef28,
+                0xbe50_f0a6,
+                0x3f87_55f8,
+            ]
+        );
     }
 }
