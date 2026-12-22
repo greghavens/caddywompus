@@ -1,0 +1,127 @@
+//! The neutral body form the ACIS records are written from and read into: a body
+//! flattened to vertex, edge and face arrays with face senses and loop directions
+//! stated explicitly.
+//!
+//! Conventions of the form: a face's material normal is its surface normal when
+//! `same_sense` is true and the opposite otherwise; every loop runs with the face on its
+//! left seen against the material normal (the outer loop counter-clockwise, holes
+//! clockwise).
+
+use cw_geom::{Curve3D, Surface};
+use cw_math::Point3;
+use cw_math::eval::CurveEvaluator;
+
+/// An edge: its curve and the indices of its end vertices. The edge runs from `start`
+/// to `end` along the curve's increasing parameter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct XEdge {
+    /// The curve.
+    pub curve: Curve3D,
+    /// The start vertex.
+    pub start: usize,
+    /// The end vertex.
+    pub end: usize,
+    /// A zero-length pole edge (the curve is a stand-in).
+    pub degenerate: bool,
+}
+
+/// One use of an edge in a loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct XCoedge {
+    /// The edge index.
+    pub edge: usize,
+    /// True when the loop runs along the edge.
+    pub forward: bool,
+}
+
+/// A face.
+#[derive(Clone, Debug, PartialEq)]
+pub struct XFace {
+    /// The surface.
+    pub surface: Surface,
+    /// True when the material normal is the surface normal.
+    pub same_sense: bool,
+    /// The loops, outer first; each runs with the face on its left.
+    pub loops: Vec<Vec<XCoedge>>,
+}
+
+/// A shell.
+#[derive(Clone, Debug, PartialEq)]
+pub struct XShell {
+    /// The faces.
+    pub faces: Vec<XFace>,
+    /// True for a closed shell.
+    pub closed: bool,
+}
+
+/// A body in exchange form.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct XBody {
+    /// The vertex positions.
+    pub vertices: Vec<Point3>,
+    /// The edges.
+    pub edges: Vec<XEdge>,
+    /// The lumps, each a list of shells (the first one outer).
+    pub lumps: Vec<Vec<XShell>>,
+}
+
+impl XBody {
+    /// True when every shell is closed.
+    #[must_use]
+    pub fn is_solid(&self) -> bool {
+        !self.lumps.is_empty() && self.lumps.iter().flatten().all(|s| s.closed)
+    }
+
+    /// The points of a face for sizing a surface patch: its vertices and samples of
+    /// its edges.
+    #[must_use]
+    pub fn face_points(&self, face: &XFace) -> Vec<Point3> {
+        let mut pts = Vec::new();
+        for c in face.loops.iter().flatten() {
+            let e = &self.edges[c.edge];
+            pts.push(self.vertices[e.start]);
+            pts.push(self.vertices[e.end]);
+            if !e.degenerate {
+                pts.extend(sample_edge(e, &self.vertices));
+            }
+        }
+        pts
+    }
+}
+
+/// The curve parameters of an edge's start and end vertex, the end past the start (a
+/// closed edge spans one period); `None` when a vertex is off the curve.
+#[must_use]
+pub fn edge_span(e: &XEdge, vertices: &[Point3]) -> Option<(f64, f64)> {
+    let c = &e.curve;
+    let (p0, p1) = (vertices[e.start], vertices[e.end]);
+    let (Ok(mut t0), Ok(mut t1)) = (c.parameter_at_point(p0), c.parameter_at_point(p1)) else {
+        return None;
+    };
+    if let Some(period) = c.period() {
+        if e.start == e.end {
+            t0 = c.parameter_range().start;
+            t1 = t0 + period;
+        } else if t1 <= t0 {
+            t1 += period;
+        }
+    } else if e.start == e.end {
+        let r = c.parameter_range();
+        (t0, t1) = (r.start, r.end);
+    }
+    Some((t0, t1))
+}
+
+/// Points along an edge between its vertices.
+fn sample_edge(e: &XEdge, vertices: &[Point3]) -> Vec<Point3> {
+    let c = &e.curve;
+    let Some((t0, t1)) = edge_span(e, vertices) else {
+        return Vec::new();
+    };
+    (1..8)
+        .filter_map(|k| {
+            let t = t0 + (t1 - t0) * f64::from(k) / 8.0;
+            c.evaluate(t, 0).ok().map(|d| d.point)
+        })
+        .collect()
+}
