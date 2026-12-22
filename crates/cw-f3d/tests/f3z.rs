@@ -12,7 +12,9 @@ use cw_zip::{Method, WriterOptions, ZipArchive, ZipWriter};
 
 /// A fresh, empty folder for one test.
 fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("f3z").join(name);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("f3z")
+        .join(name);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -83,11 +85,17 @@ fn a_local_open_extracts_beside_the_archive_and_fills_the_reference_folder() {
     // The reference folder holds the whole tree, subfolders included.
     let xref = folder.join(XREF_FOLDER);
     assert_eq!(fs::read(xref.join("A.f3d")).unwrap(), b"root design");
-    assert_eq!(fs::read(xref.join("sub").join("B.f3d")).unwrap(), b"child design");
+    assert_eq!(
+        fs::read(xref.join("sub").join("B.f3d")).unwrap(),
+        b"child design"
+    );
 
     // Opening again uses the next free folder.
     assert_eq!(extraction_folder(&path), dir.join("Pack_2"));
-    assert_eq!(extract_for_open(&path).unwrap(), dir.join("Pack_2").join("A.f3d"));
+    assert_eq!(
+        extract_for_open(&path).unwrap(),
+        dir.join("Pack_2").join("A.f3d")
+    );
 }
 
 #[test]
@@ -145,10 +153,19 @@ fn the_writer_lays_out_root_children_manifest_and_description() {
     assert!(!root.exists());
     let bytes = fs::read(&out).unwrap();
     let zip = ZipArchive::new(&bytes).unwrap();
-    let names: Vec<_> = zip.entries().iter().map(|e| e.decoded_name().into_owned()).collect();
+    let names: Vec<_> = zip
+        .entries()
+        .iter()
+        .map(|e| e.decoded_name().into_owned())
+        .collect();
     assert_eq!(
         names,
-        ["Root.f3d", "parts/Child.f3d", MANIFEST_MEMBER, DESCRIPTION_MEMBER]
+        [
+            "Root.f3d",
+            "parts/Child.f3d",
+            MANIFEST_MEMBER,
+            DESCRIPTION_MEMBER
+        ]
     );
     let read = |n: &str| zip.read(zip.by_name(n).unwrap()).unwrap().into_owned();
     assert_eq!(read("Root.f3d"), b"root design bytes");
