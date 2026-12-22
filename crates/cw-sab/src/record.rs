@@ -200,7 +200,7 @@ impl<'a> Record<'a> {
         }
     }
 
-    /// The field tokens, without the name and the end-of-record token.
+    /// The field tokens, without the name and the byte that ends the record.
     pub fn fields(&self) -> Tokenizer<'a> {
         Tokenizer::new(self.field_bytes(), self.format)
     }
@@ -210,7 +210,8 @@ impl<'a> Record<'a> {
         &self.bytes[self.name_len..self.bytes.len() - 1]
     }
 
-    /// The whole encoded record: name, fields and end-of-record token.
+    /// The whole encoded record: name, fields and the byte that ends it (the end-of-record
+    /// token, or a byte that is no token tag).
     pub const fn bytes(&self) -> &'a [u8] {
         self.bytes
     }
@@ -616,14 +617,15 @@ impl<'a> Items<'a> {
                 start,
             ));
         }
-        // The record ends at its first end-of-record token: the kernel does not check that
-        // subtype blocks balance. Entity pointers are checked against the record count once
-        // the stream has been read.
+        // The record ends at its first end-of-record token, or at a byte that is no token tag
+        // (0x00, or 0x18 and above), which the kernel consumes as the record's end; it does not
+        // check that subtype blocks balance. Entity pointers are checked against the record
+        // count once the stream has been read.
         let data = self.t.data();
         loop {
             let at = self.t.offset();
             match self.t.skip_token()? {
-                Some(tag::END_RECORD) => break,
+                Some(t) if tag::ends_record(t) => break,
                 Some(tag::POINTER) => {
                     let p = int_value(&data[at + 1..self.t.offset()], self.t.format());
                     if self.phase == Phase::Before {
@@ -955,9 +957,9 @@ impl Writer {
     {
         self.type_name(type_name)?;
         for field in fields {
-            if matches!(field, Token::EndRecord) {
+            if tag::ends_record(field.tag()) {
                 return Err(SabError::new(
-                    ErrorKind::Misplaced("end-of-record token among the fields"),
+                    ErrorKind::Misplaced("a token that ends the record among the fields"),
                     self.len(),
                 ));
             }
