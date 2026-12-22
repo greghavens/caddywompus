@@ -442,6 +442,108 @@ fn refine_line(cage: &mut Cage, line: &RailLine) {
 }
 
 // ---------------------------------------------------------------------------
+// Face addition (§6.7)
+// ---------------------------------------------------------------------------
+
+/// How close, per coordinate, a cage vertex must be to a new face's vertex
+/// to be welded to it (cm, boundary included).
+pub(crate) const MERGE_TOLERANCE: f64 = 0.001;
+
+/// Whether two positions are within [`MERGE_TOLERANCE`] in every
+/// coordinate.
+fn within_merge_tolerance(a: Point3, b: Point3) -> bool {
+    (a.x - b.x).abs() <= MERGE_TOLERANCE
+        && (a.y - b.y).abs() <= MERGE_TOLERANCE
+        && (a.z - b.z).abs() <= MERGE_TOLERANCE
+}
+
+/// Adds a face through the given corner positions and merges it into the
+/// cage (§6.7 `addFace`).
+///
+/// The face is built on its own first, from the corners in the given order
+/// (its loop starts at the first corner and is never reversed): one new
+/// vertex per distinct corner position, then one new edge per side and the
+/// face. It is then merged: each existing vertex within [`MERGE_TOLERANCE`]
+/// of a new vertex replaces it. A side whose two ends both became existing
+/// vertices is zipped with the existing border edge between them when that
+/// edge runs the other way in its face, so the two faces share it;
+/// otherwise the side keeps its own edge, beside the existing one. The
+/// replaced vertices and zipped edges leave their record numbers free.
+///
+/// Refused (code 3) when two corners give the same vertex, before anything
+/// is written for that case: the caller rolls the cage back on error.
+pub(crate) fn add_merged_face(cage: &mut Cage, corners: &[Point3]) -> Result<u32, TsplineError> {
+    let existing: Vec<u32> = cage.live_vertex_indices();
+    let existing_edges: HashSet<u32> = cage.live_edge_indices().into_iter().collect();
+    let failed = || refuse("the face could not be created");
+    // The face on its own: one vertex per distinct corner position.
+    let mut built: Vec<u32> = Vec::new();
+    let mut positions: Vec<Point3> = Vec::new();
+    let mut corner_vertex: Vec<u32> = Vec::with_capacity(corners.len());
+    for &p in corners {
+        if let Some(i) = positions.iter().position(|&q| q == p) {
+            corner_vertex.push(built[i]);
+        } else {
+            let v = cage.push_vertex(p);
+            positions.push(p);
+            built.push(v);
+            corner_vertex.push(v);
+        }
+    }
+    // The merge: each new vertex is replaced by the first existing vertex
+    // within the tolerance.
+    let welded: HashMap<u32, u32> = built
+        .iter()
+        .zip(&positions)
+        .filter_map(|(&v, &p)| {
+            existing
+                .iter()
+                .find(|&&e| within_merge_tolerance(cage.position_of(e), p))
+                .map(|&e| (v, e))
+        })
+        .collect();
+    let final_loop: Vec<u32> = corner_vertex
+        .iter()
+        .map(|v| *welded.get(v).unwrap_or(v))
+        .collect();
+    let distinct: HashSet<u32> = final_loop.iter().copied().collect();
+    if distinct.len() != final_loop.len() {
+        return Err(failed());
+    }
+    let n = final_loop.len();
+    let mut edges = Vec::with_capacity(n);
+    let mut zipped = Vec::new();
+    for i in 0..n {
+        let (a, b) = (final_loop[i], final_loop[(i + 1) % n]);
+        let partner = existing_edges.iter().copied().find(|&e| {
+            let edge = cage.raw_edge(e).expect("live");
+            let ends = (edge.start().index(), edge.end().index());
+            (ends == (a, b) || ends == (b, a))
+                && edge.faces().len() == 1
+                && cage.face_walks(edge.faces()[0].index(), b, a)
+        });
+        match partner {
+            Some(e) => {
+                // The side's own edge is made, then dropped by the zip.
+                let (oa, ob) = (corner_vertex[i], corner_vertex[(i + 1) % n]);
+                zipped.push(cage.push_edge(oa, ob));
+                edges.push(e);
+            }
+            None => edges.push(cage.push_edge(a, b)),
+        }
+    }
+    let face = cage.push_face_on(final_loop, edges);
+    for edge in zipped {
+        cage.remove_edge(edge);
+    }
+    let mut replaced: Vec<u32> = welded.keys().copied().collect();
+    replaced.sort_unstable();
+    for vertex in replaced {
+        cage.remove_vertex(vertex);
+    }
+    Ok(face)
+}
+// ---------------------------------------------------------------------------
 // Point insertion (§6.5)
 // ---------------------------------------------------------------------------
 

@@ -24,12 +24,12 @@ use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
 use crate::body::{is_finite_affine, is_valid_unscaled_transform, next_transaction};
 use crate::cage::{CageEdgeId, CageFaceId, CageGripId, CageVertexId};
+use crate::creation::TsplineBodies;
 use crate::design::{BodiesOwner, OccurrenceId};
 use crate::enums::{DisplayMode, FormEdgeInsertionSide, FormInsertionMode, RelationshipType};
 use crate::error::TsplineError;
 use crate::ops::{self, PointLocation, SnapTarget, SubdividePlan};
 use crate::relations::{self, Kind};
-use crate::creation::TsplineBodies;
 use crate::{TsplineBody, ops::Inserted};
 
 /// The owner a manager was taken from (§6.1 `parent`).
