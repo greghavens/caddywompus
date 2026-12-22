@@ -18,11 +18,11 @@
 // - §12.1 (four modes, decided by which inputs are set): path only (profile);
 //   path + guide rail; path + guide surfaces; solid body. The model stores the
 //   inputs; the compute layer derives the mode from them.
-// - §12.1 (input defaults, all code-backed): distanceOne 1.0 (the constructor
+// - §12.1 (input defaults, all settled): distanceOne 1.0 (the constructor
 //   stores `ValueInput.createByReal(1.0)`); distanceTwo — the
 //   header states "0 if the path is closed, otherwise 1.0" but the constructor
 //   stores 1.0 and both §22.1 solid/profile inputs retained 1 for the closed
-//   circle, so the model stores 1.0 (the code evidence wins, the CF-62
+//   circle, so the model stores 1.0 (the constructor evidence wins, the CF-62
 //   precedent); orientation Perpendicular (constructor stores 1); isSolid true
 //   (constructor); guideRail null (set null to remove); isDirectionFlipped
 //   TRUE — the constructor sets both `isChainSelection` and
@@ -286,7 +286,7 @@ pub enum SweepAxisSource {
 /// [`SweepFeatures::create_input`] and [`SweepFeatures::create_input_for_solid`];
 /// [`add_sweep`] commits it.
 ///
-/// Defaults (all code-backed, §12.1): distanceOne 1.0; distanceTwo 1.0 stored
+/// Defaults (all settled, §12.1): distanceOne 1.0; distanceTwo 1.0 stored
 /// (the header's "0 if closed" conflicts — CF-66); orientation Perpendicular;
 /// isSolid true; guideRail null; isDirectionFlipped TRUE (CF-67);
 /// profileScaling Scale; participantBodies empty (unset and empty alike,
