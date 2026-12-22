@@ -331,15 +331,15 @@ impl FeatureError {
         }
     }
 
-    /// The modelled failure-site file and line of the shared implementation the member runs
-    /// in (the collection lookup, the feature gate, the per-class implementation file).
+    /// The failure-site file of this crate that owns the check (the collection lookup in
+    /// `collections.rs`, the rollback and suppression gate in `feature.rs`); line 0 means unset.
     #[must_use]
     pub const fn source(&self) -> (Option<(&'static str, u32)>, Option<u32>) {
         match self {
             Self::BadIndex | Self::EmptySlot | Self::NullName => {
-                (Some(("XLayerFeaturesBase.h", 0)), None)
+                (Some(("collections.rs", 0)), None)
             }
-            Self::NotRolledBack | Self::Suppressed => (Some(("XLayerFeature.cpp", 0)), None),
+            Self::NotRolledBack | Self::Suppressed => (Some(("feature.rs", 0)), None),
             _ => (None, None),
         }
     }
@@ -407,13 +407,13 @@ mod tests {
         log_error_at(
             "Index is outside the collection",
             FeatureErrorCode::BadApiCallError,
-            Some("XLayerFeaturesBase.h"),
+            Some("collections.rs"),
             Some(42),
         );
         let record = get_last_error();
         assert_eq!(record.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(record.message(), "Index is outside the collection");
-        assert_eq!(record.source_file(), Some("XLayerFeaturesBase.h"));
+        assert_eq!(record.source_file(), Some("collections.rs"));
         assert_eq!(record.source_line(), Some(42));
         // A second read returns the same record (the read does not clear it).
         assert_eq!(get_last_error(), record);
@@ -503,7 +503,7 @@ mod tests {
         record_feature_error(&FeatureError::BadIndex);
         let record = get_last_error();
         assert_eq!(record.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(record.source_file(), Some("XLayerFeaturesBase.h"));
+        assert_eq!(record.source_file(), Some("collections.rs"));
     }
 
     #[test]
