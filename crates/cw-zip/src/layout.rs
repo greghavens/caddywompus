@@ -401,14 +401,21 @@ mod tests {
             .collect();
         assert_eq!(
             order,
-            ["S/", "S/d/", "S/B/", "S/A/", "S/d/2", "S/B/1", "S/A/3", "S/A/0"]
+            [
+                "S/", "S/d/", "S/B/", "S/A/", "S/d/2", "S/B/1", "S/A/3", "S/A/0"
+            ]
         );
     }
 
     #[test]
     fn reopened_packages_sort_implied_folders_too() {
         // "T/" and "T/Previews/" exist only through the file names.
-        let names = ["T/Previews/p.png", "T/Breps/b.smb", "T/Manifest.dat", "Manifest.dat"];
+        let names = [
+            "T/Previews/p.png",
+            "T/Breps/b.smb",
+            "T/Manifest.dat",
+            "Manifest.dat",
+        ];
         let order: Vec<&str> = reopened_member_order(&names)
             .into_iter()
             .map(|i| names[i])
