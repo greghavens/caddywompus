@@ -547,11 +547,13 @@ impl<'a> TypedReader<'a> {
         }
     }
 
-    /// A double: tag 0x06 only. From text: the C runtime's conversion. It must be finite.
+    /// A double: tag 0x06 only. From text: the C runtime's conversion. A non-finite value is a
+    /// problem: kept when the restore carries on.
     ///
     /// # Errors
     /// [`ErrorKind::MissingReal`] for any other tag or text that is not a number;
-    /// [`ErrorKind::Inconsistent`] for a non-finite value; [`ErrorKind::UnexpectedEof`].
+    /// [`ErrorKind::Inconsistent`] for a non-finite value when problems stop the restore;
+    /// [`ErrorKind::UnexpectedEof`].
     pub fn double(&mut self) -> Result<f64> {
         let (v, at) = match self.source()? {
             Source::Text => {
@@ -564,7 +566,7 @@ impl<'a> TypedReader<'a> {
             }
             Source::Binary(_, at) => return Err(SabError::new(ErrorKind::MissingReal, at)),
         };
-        if v.is_finite() {
+        if v.is_finite() || self.t.problems().carry_on() {
             Ok(v)
         } else {
             Err(SabError::new(
@@ -581,15 +583,20 @@ impl<'a> TypedReader<'a> {
     /// # Errors
     /// [`ErrorKind::MissingInteger`] for any other tag or text that does not start with a
     /// number; [`ErrorKind::Inconsistent`] for a negative length or one above
-    /// [`MAX_WIDE_LEN`]; [`ErrorKind::UnexpectedEof`]; [`ErrorKind::IntegerOutOfRange`].
+    /// [`MAX_WIDE_LEN`] when problems stop the restore (carrying on, a negative length is
+    /// [`ErrorKind::IdentifierTooLong`] and a large one is read); [`ErrorKind::UnexpectedEof`];
+    /// [`ErrorKind::IntegerOutOfRange`].
     pub fn string(&mut self) -> Result<Str<'a>> {
+        let stop = !self.t.problems().carry_on();
         let check = |len: i64, at: usize| -> Result<usize> {
-            if len < 0 {
+            if len < 0 && !stop {
+                Err(SabError::new(ErrorKind::IdentifierTooLong, at))
+            } else if len < 0 {
                 Err(SabError::new(
                     ErrorKind::Inconsistent("negative string length"),
                     at,
                 ))
-            } else if len > MAX_WIDE_LEN as i64 {
+            } else if stop && len > MAX_WIDE_LEN as i64 {
                 Err(SabError::new(
                     ErrorKind::Inconsistent("string length too large"),
                     at,
