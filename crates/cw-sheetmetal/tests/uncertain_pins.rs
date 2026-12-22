@@ -31,7 +31,7 @@ fn rule_value_expression_checks() {
     // Lower-case `thickness` skips the guard (the check is case-sensitive) and fails at
     // evaluation with "Invalid expression" (0xb5).
     let library = SheetMetalRules::library();
-    let rule = library.item(0).expect("ADSKRule1");
+    let rule = library.item(0).expect("BuiltInRule1");
     let err = rule
         .thickness()
         .set_expression("Thickness / 2")
@@ -97,7 +97,7 @@ fn no_parameter_allocation_model() {
     // allocates no parameter names (no `d1`/`d2`/... registry on rules). A set stores the
     // given text verbatim and the expression getter reads it back unchanged.
     let library = SheetMetalRules::library();
-    let rule = library.item(0).expect("ADSKRule1");
+    let rule = library.item(0).expect("BuiltInRule1");
     rule.thickness().set_expression("3.5 mm").expect("stores");
     assert_eq!(rule.thickness().expression(), "3.5 mm");
     rule.bend_radius().set_expression("1.5 mm").expect("stores");
@@ -112,7 +112,7 @@ fn thickness_refresh_report_text() {
     // "<name> %1% < %2% min" is appended to "Thickness set failed: " by the XLayer caller
     // (code 3, throw line 0xaf). The refresh runs before the whole-rule Round relief check.
     let library = SheetMetalRules::library();
-    let rule = library.item(0).expect("ADSKRule1");
+    let rule = library.item(0).expect("BuiltInRule1");
     // Set-time Thickness minimum: below 1e-6 cm fails with the set-time message.
     let err = rule.thickness().set_value(-1.0).expect_err("below minimum");
     assert!(err.message().starts_with("Thickness set failed: "));
@@ -150,7 +150,7 @@ fn empty_rename_message() {
     let library = SheetMetalRules::library();
     let design = SheetMetalRules::design("TestDesign");
     let rule = design
-        .add_by_copy(&library.item(0).expect("ADSKRule1"), "R")
+        .add_by_copy(&library.item(0).expect("BuiltInRule1"), "R")
         .expect("added");
     let err = rule.set_name("").expect_err("empty fails");
     assert_eq!(err.message(), "Invalid name");
@@ -165,10 +165,10 @@ fn rename_keeps_default_preference() {
     // renaming never updates the stored name. After renaming the active rule the
     // preference still names the old name, so defaultRule reads None.
     let library = SheetMetalRules::library();
-    assert_eq!(library.default_rule().expect("default").name(), "ADSKRule1");
-    let rule = library.item(0).expect("ADSKRule1");
+    assert_eq!(library.default_rule().expect("default").name(), "BuiltInRule1");
+    let rule = library.item(0).expect("BuiltInRule1");
     rule.set_name("Renamed").expect("rename allowed");
-    assert_eq!(library.active_rule_name().as_deref(), Some("ADSKRule1"));
+    assert_eq!(library.active_rule_name().as_deref(), Some("BuiltInRule1"));
     assert!(library.default_rule().is_none());
 }
 
@@ -180,7 +180,7 @@ fn rename_to_self_fails() {
     let library = SheetMetalRules::library();
     let design = SheetMetalRules::design("TestDesign");
     let rule = design
-        .add_by_copy(&library.item(0).expect("ADSKRule1"), "R")
+        .add_by_copy(&library.item(0).expect("BuiltInRule1"), "R")
         .expect("added");
     let err = rule.set_name("R").expect_err("rename-to-self fails");
     assert_eq!(err.message(), "Invalid name, rule already exists");
@@ -198,7 +198,7 @@ fn built_in_names_are_locid_keys() {
     let library = SheetMetalRules::library();
     for index in 0..6 {
         let rule = library.item(index).expect("built-in rule");
-        assert!(rule.name().starts_with("ADSKRule"));
+        assert!(rule.name().starts_with("BuiltInRule"));
         assert!(rule.guid().is_some());
     }
 }
@@ -1565,7 +1565,7 @@ fn linear_method_only() {
 
     // A built-in rule carries the linear method record.
     let library = SheetMetalRules::library();
-    let rule = library.item(0).expect("ADSKRule1");
+    let rule = library.item(0).expect("BuiltInRule1");
     let method = rule.unfold_method().expect("linear method record");
     assert_eq!(method.method_type, LINEAR_UNFOLD_METHOD);
     assert_eq!(method.k_factor, DEFAULT_K_FACTOR);
