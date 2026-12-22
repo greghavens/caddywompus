@@ -1593,11 +1593,13 @@ impl Design {
                 linear: r(linear)?,
                 angle: value(angle),
                 planar: ro(planar)?,
+                frame: None,
             },
             PlaneSetting::AngleOnCurvedFace { face, angle, planar } => PlaneDef::AtAngleOnCurvedFace {
                 face: r(face)?,
                 angle: value(angle),
                 planar: ro(planar)?,
+                frame: None,
             },
             PlaneSetting::Tangent { face, angle, planar } => PlaneDef::Tangent {
                 face: r(face)?,
