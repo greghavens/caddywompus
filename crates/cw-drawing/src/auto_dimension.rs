@@ -911,14 +911,14 @@ impl ViewData {
     }
 
     /// Whether runs along an axis start at its low end.
-    fn from_low(&self, along_x: bool) -> bool {
+    fn runs_upward(&self, along_x: bool) -> bool {
         if along_x { self.left } else { self.bottom }
     }
 
     /// The datum group of an axis: the first group at the datum end over the whole view.
     fn datum(&self, groups: &[Vec<Group>], along_x: bool) -> Option<Group> {
         let all = groups.iter().flatten();
-        if self.from_low(along_x) {
+        if self.runs_upward(along_x) {
             all.min_by(|a, b| a.key.total_cmp(&b.key)).copied()
         } else {
             all.max_by(|a, b| a.key.total_cmp(&b.key)).copied()
@@ -928,7 +928,7 @@ impl ViewData {
     /// A point group's groups in run order (from the datum end).
     fn run(&self, groups: &[Group], along_x: bool) -> Vec<Group> {
         let mut v = groups.to_vec();
-        if !self.from_low(along_x) {
+        if !self.runs_upward(along_x) {
             v.reverse();
         }
         v
@@ -1134,7 +1134,7 @@ impl ViewData {
             } else {
                 self.center().y
             };
-            let low = self.from_low(along_x);
+            let low = self.runs_upward(along_x);
             for pg in self.groups(along_x) {
                 let mut side: Vec<Group> = pg
                     .into_iter()
