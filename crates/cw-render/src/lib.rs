@@ -19,6 +19,11 @@
 //! error carrying a generic error code (2 internal, 3 bad call, ...) and a message, and the
 //! [`error::call`] boundary records it in the shared last-error sink of `cw-features`.
 
+// Time, scale and range checks are written as negated comparisons on purpose: a NaN argument
+// must fail them, which is part of the API contract.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+pub mod animation;
 pub mod enums;
 pub mod error;
 pub mod host;

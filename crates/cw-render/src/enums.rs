@@ -711,7 +711,10 @@ mod tests {
             RecordingMode::OverlappedByHalfSeconds.api_name(),
             "RecordingModeOverlappedByHalfSeconds"
         );
-        assert_eq!(LineStylePattern::Zigzag.api_name(), "zigzagLineStylePattern");
+        assert_eq!(
+            LineStylePattern::Zigzag.api_name(),
+            "zigzagLineStylePattern"
+        );
         assert_eq!(ViewCorner::LowerRight.api_name(), "lowerRightViewCorner");
         assert_eq!(
             PmiSurfaceTextureStandardType::AsmeY1436m1996.api_name(),

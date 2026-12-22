@@ -203,7 +203,7 @@ impl BoundingBlock {
             let mut p = self.base;
             for (bit, edge) in self.edges.iter().enumerate() {
                 if i & (1 << bit) != 0 {
-                    p = p + *edge;
+                    p += *edge;
                 }
             }
             *corner = p;
@@ -401,10 +401,7 @@ mod tests {
     #[test]
     fn uuid_spelling() {
         let bytes: [u8; 16] = core::array::from_fn(|i| (i as u8) * 17);
-        assert_eq!(
-            format_uuid(&bytes),
-            "00112233-4455-6677-8899-aabbccddeeff"
-        );
+        assert_eq!(format_uuid(&bytes), "00112233-4455-6677-8899-aabbccddeeff");
         let a = random_uuid();
         let b = random_uuid();
         assert_eq!(a.len(), 36);
