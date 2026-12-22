@@ -1871,7 +1871,6 @@ mod tests {
                 Point3::new(0.0, 5.0, 0.0),
                 1.0,
             )
-            .unwrap()
             .unwrap();
         let curves = project_bodies(
             &[(cyl.clone(), Matrix4::IDENTITY)],
@@ -1937,7 +1936,6 @@ mod tests {
                 Point3::new(0.0, 2.0, 0.0),
                 1.0,
             )
-            .unwrap()
             .unwrap();
         let iso = Projector::Orthographic(
             ViewFrame::for_orientation(ViewOrientationTypes::IsoTopRight).unwrap(),
