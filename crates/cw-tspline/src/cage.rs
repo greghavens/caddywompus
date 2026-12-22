@@ -1002,7 +1002,7 @@ impl Cage {
             if i == 0 {
                 g.position = position;
             } else {
-                g.position = g.position + delta;
+                g.position += delta;
             }
         }
     }
