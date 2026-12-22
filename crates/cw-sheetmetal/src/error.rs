@@ -182,6 +182,9 @@ pub mod failure {
     /// Corner closure (§10.4 step 4): the determined corner type is neither two- nor
     /// three-bend.
     pub const CORNER_KIND_UNRESOLVED: &str = "corner_kind_unresolved";
+    /// Corner closure: the corner could not be analysed when the feature computed (an edge
+    /// is not on a flat face of a sheet, or its face has no partner across the sheet).
+    pub const CORNER_NOT_ANALYSED: &str = "corner_not_analysed";
     /// Corner closure (§10.4 step 5): a Square two-bend shape uses the Tangent placement.
     pub const CORNER_SQUARE_RELIEF_TANGENT: &str = "corner_square_relief_tangent";
     /// Corner closure (§10.4 step 5): a Round or Square two-bend relief size is below
@@ -192,7 +195,8 @@ pub mod failure {
     pub const CORNER_THREE_BEND_RELIEF_TOO_SMALL: &str = "corner_three_bend_relief_too_small";
     /// Corner closure (§10.3): a stored edge reference no longer resolves.
     pub const CORNER_EDGE_LOST: &str = "corner_edge_lost";
-    /// Corner closure (§10.3, U-71): the recomputed bend type differs from the stored one.
+    /// Corner closure (§10.3): the edges now form another kind of corner than the one the
+    /// feature was made for (a change upstream); the feature keeps its kind.
     pub const CORNER_KIND_CHANGED: &str = "corner_kind_changed";
     /// Corner closure (§10.3): the component has no sheet-metal data.
     pub const CORNER_COMPONENT_NOT_SHEET: &str = "corner_component_not_sheet";
