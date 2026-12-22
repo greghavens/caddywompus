@@ -6,7 +6,9 @@
 //! evaluate in the slot's unit, a proportional distance must lie in [0, 1]) and stores
 //! them; the geometric work happens when the input is added.
 
-use super::definition::{AxisDef, Definition, PlaneDef, PointDef, ProfileSpec, RefSpec, SlotUnit, SnapSpec, Value};
+use super::definition::{
+    AxisDef, Definition, PlaneDef, PointDef, ProfileSpec, RefSpec, SlotUnit, SnapSpec, Value,
+};
 use super::entity::{
     ConstructionEntity, ConstructionKind, EdgeRef, FaceRef, PathDistanceType, PathMember,
     ProfileRef, SketchCurveRef, SketchPointRef, SketchRef, VertexRef,
@@ -264,7 +266,11 @@ pub type ConstructionAxisInput = ConstructionInput<AxisSetting>;
 pub type ConstructionPointInput = ConstructionInput<PointSetting>;
 
 impl<S> ConstructionInput<S> {
-    pub(crate) const fn new(design: u64, component: u64, occurrence: Option<OccurrencePath>) -> Self {
+    pub(crate) const fn new(
+        design: u64,
+        component: u64,
+        occurrence: Option<OccurrencePath>,
+    ) -> Self {
         Self {
             design,
             component,
@@ -361,7 +367,10 @@ impl ConstructionPlaneInput {
     /// Code 3 for a degenerate plane.
     pub fn set_by_plane(&mut self, design: &Design, plane: PlaneFrame) -> DesignResult<bool> {
         api(|| {
-            if !plane.is_finite() || PlaneFrame::from_axes(plane.origin, plane.u_direction, plane.v_direction).is_none() {
+            if !plane.is_finite()
+                || PlaneFrame::from_axes(plane.origin, plane.u_direction, plane.v_direction)
+                    .is_none()
+            {
                 return Err(DesignError::bad_call(m::invalid_argument("plane")));
             }
             self.store(design, PlaneSetting::ByPlane(plane))
@@ -761,7 +770,11 @@ impl ConstructionAxisInput {
     ///
     /// # Errors
     /// Code 3 for a face that is not cylindrical, conical or toroidal.
-    pub fn set_by_circular_face(&mut self, design: &Design, face: &ConstructionEntity) -> DesignResult<bool> {
+    pub fn set_by_circular_face(
+        &mut self,
+        design: &Design,
+        face: &ConstructionEntity,
+    ) -> DesignResult<bool> {
         api(|| {
             design.check_face(face, "circularFace")?;
             if !matches!(
@@ -876,7 +889,11 @@ impl ConstructionAxisInput {
     ///
     /// # Errors
     /// Code 3 for an entity that is neither straight nor circular.
-    pub fn set_by_edge(&mut self, design: &Design, edge: &ConstructionEntity) -> DesignResult<bool> {
+    pub fn set_by_edge(
+        &mut self,
+        design: &Design,
+        edge: &ConstructionEntity,
+    ) -> DesignResult<bool> {
         api(|| {
             design.check_handle(edge, "edgeEntity")?;
             let ok = is_linear(edge)
@@ -923,8 +940,13 @@ impl ConstructionAxisInput {
     ) -> DesignResult<bool> {
         api(|| {
             const METHOD: &str = "ConstructionAxisInput.setByNormalToFaceAtSnapPoint";
-            if !matches!(face, ConstructionEntity::Face(_)) || design.check_handle(face, "face").is_err() {
-                return Err(DesignError::bad_call(m::snap(METHOD, "invalid argument face.")));
+            if !matches!(face, ConstructionEntity::Face(_))
+                || design.check_handle(face, "face").is_err()
+            {
+                return Err(DesignError::bad_call(m::snap(
+                    METHOD,
+                    "invalid argument face.",
+                )));
             }
             let snap = snap_arg(design, snap, METHOD, "snapPoint")?;
             self.store(
@@ -1016,7 +1038,11 @@ impl ConstructionPointInput {
     /// # Errors
     /// Code 3 for an entity that is not a sphere or torus face or a circular edge or
     /// sketch curve.
-    pub fn set_by_center(&mut self, design: &Design, entity: &ConstructionEntity) -> DesignResult<bool> {
+    pub fn set_by_center(
+        &mut self,
+        design: &Design,
+        entity: &ConstructionEntity,
+    ) -> DesignResult<bool> {
         api(|| {
             design.check_handle(entity, "circularEntity")?;
             let ok = match entity {
@@ -1038,7 +1064,11 @@ impl ConstructionPointInput {
     ///
     /// # Errors
     /// Code 3 for an entity that is not a point.
-    pub fn set_by_point(&mut self, design: &Design, point: &ConstructionEntity) -> DesignResult<bool> {
+    pub fn set_by_point(
+        &mut self,
+        design: &Design,
+        point: &ConstructionEntity,
+    ) -> DesignResult<bool> {
         api(|| {
             design.check_point(point, "point")?;
             self.store(design, PointSetting::Point(point.clone()))
@@ -1103,7 +1133,12 @@ impl ConstructionPointInput {
         snap: Option<&ConstructionSnapPoint>,
     ) -> DesignResult<bool> {
         api(|| {
-            let snap = snap_arg(design, snap, "ConstructionPointInput.setBySnapPoint", "snapPoint")?;
+            let snap = snap_arg(
+                design,
+                snap,
+                "ConstructionPointInput.setBySnapPoint",
+                "snapPoint",
+            )?;
             self.store(design, PointSetting::SnapPoint(snap.clone()))
         })
     }
@@ -1188,7 +1223,9 @@ impl Design {
         let ok = match e {
             ConstructionEntity::Plane(f) => f.is_finite(),
             ConstructionEntity::Point(p) => super::geometry::finite(*p),
-            ConstructionEntity::Line(l) => super::geometry::finite(l.origin) && super::geometry::finite(l.direction),
+            ConstructionEntity::Line(l) => {
+                super::geometry::finite(l.origin) && super::geometry::finite(l.direction)
+            }
             ConstructionEntity::Construction(k) => self.construction_key_live(k),
             ConstructionEntity::Face(f) => body_ok(&f.body),
             ConstructionEntity::Edge(edge) => body_ok(&edge.body),
@@ -1197,11 +1234,13 @@ impl Design {
             ConstructionEntity::SketchCurve(c) => sketch_ok(&c.sketch),
             ConstructionEntity::Profile(p) => sketch_ok(&p.sketch),
             ConstructionEntity::Sketch(s) => sketch_ok(&s.sketch),
-            ConstructionEntity::Path(members) => !members.is_empty()
-                && members.iter().all(|m| match m {
-                    PathMember::Edge(edge) => body_ok(&edge.body),
-                    PathMember::SketchCurve(c) => sketch_ok(&c.sketch),
-                }),
+            ConstructionEntity::Path(members) => {
+                !members.is_empty()
+                    && members.iter().all(|m| match m {
+                        PathMember::Edge(edge) => body_ok(&edge.body),
+                        PathMember::SketchCurve(c) => sketch_ok(&c.sketch),
+                    })
+            }
             ConstructionEntity::Other(_) => false,
         };
         if ok { Ok(()) } else { Err(bad()) }
@@ -1220,7 +1259,11 @@ impl Design {
 
     pub(crate) fn check_linear(&self, e: &ConstructionEntity, argument: &str) -> DesignResult<()> {
         self.check_handle(e, argument)?;
-        if matches!(e, ConstructionEntity::Edge(_) | ConstructionEntity::SketchCurve(_)) && !is_linear(e) {
+        if matches!(
+            e,
+            ConstructionEntity::Edge(_) | ConstructionEntity::SketchCurve(_)
+        ) && !is_linear(e)
+        {
             return Err(DesignError::bad_call(m::not_linear(argument)));
         }
         if !is_linear(e) {
@@ -1245,9 +1288,16 @@ impl Design {
         Ok(())
     }
 
-    pub(crate) fn check_curved_face(&self, e: &ConstructionEntity, argument: &str) -> DesignResult<()> {
+    pub(crate) fn check_curved_face(
+        &self,
+        e: &ConstructionEntity,
+        argument: &str,
+    ) -> DesignResult<()> {
         self.check_face(e, argument)?;
-        if !matches!(face_kind(e), Some(SurfaceKind::Cylinder | SurfaceKind::Cone)) {
+        if !matches!(
+            face_kind(e),
+            Some(SurfaceKind::Cylinder | SurfaceKind::Cone)
+        ) {
             return Err(DesignError::bad_call(m::NOT_CYLINDER_OR_CONE));
         }
         Ok(())
@@ -1265,7 +1315,9 @@ impl Design {
     pub(crate) fn check_path(&self, e: &ConstructionEntity) -> DesignResult<()> {
         let ok = matches!(
             e,
-            ConstructionEntity::Edge(_) | ConstructionEntity::SketchCurve(_) | ConstructionEntity::Path(_)
+            ConstructionEntity::Edge(_)
+                | ConstructionEntity::SketchCurve(_)
+                | ConstructionEntity::Path(_)
         );
         if !ok {
             return Err(DesignError::bad_call(m::PATH_KIND));
@@ -1285,7 +1337,11 @@ impl Design {
         self.check_handle(e, "toObject")
     }
 
-    fn check_perpendicular(&self, planar: &ConstructionEntity, reference: Option<&ConstructionEntity>) -> DesignResult<()> {
+    fn check_perpendicular(
+        &self,
+        planar: &ConstructionEntity,
+        reference: Option<&ConstructionEntity>,
+    ) -> DesignResult<()> {
         let curved = match planar {
             ConstructionEntity::Face(f) => match f.surface.kind() {
                 SurfaceKind::Plane => false,
@@ -1305,8 +1361,10 @@ impl Design {
         self.check_handle(planar, "planarEntity")?;
         if let Some(r) = reference {
             self.check_handle(r, "referenceEntity")?;
-            let point = matches!(r, ConstructionEntity::Vertex(_) | ConstructionEntity::SketchPoint(_))
-                || matches!(r, ConstructionEntity::Construction(k) if k.kind == ConstructionKind::Point);
+            let point = matches!(
+                r,
+                ConstructionEntity::Vertex(_) | ConstructionEntity::SketchPoint(_)
+            ) || matches!(r, ConstructionEntity::Construction(k) if k.kind == ConstructionKind::Point);
             let plane = matches!(r, ConstructionEntity::Face(_))
                 || matches!(r, ConstructionEntity::Construction(k) if k.kind == ConstructionKind::Plane);
             if !point && !plane {
@@ -1324,7 +1382,12 @@ impl Design {
 
     /// Checks a value for a slot: a finite real, or an expression that evaluates in the
     /// slot's unit.
-    pub(crate) fn check_value(&self, v: &ValueInput, unit: SlotUnit, argument: &str) -> DesignResult<f64> {
+    pub(crate) fn check_value(
+        &self,
+        v: &ValueInput,
+        unit: SlotUnit,
+        argument: &str,
+    ) -> DesignResult<f64> {
         match v {
             ValueInput::Boolean(_) => Err(DesignError::bad_call(m::BOOLEAN_VALUE)),
             ValueInput::Real(r) => {
@@ -1338,8 +1401,9 @@ impl Design {
                 if e.is_empty() {
                     return Err(DesignError::bad_call(m::EMPTY_EXPRESSION));
                 }
-                super::record::evaluate(&self.state, e, unit)
-                    .map_err(|_| DesignError::bad_call(format!("{} ({argument})", m::DISTANCE_UNITS)))
+                super::record::evaluate(&self.state, e, unit).map_err(|_| {
+                    DesignError::bad_call(format!("{} ({argument})", m::DISTANCE_UNITS))
+                })
             }
         }
     }
@@ -1433,7 +1497,9 @@ impl Design {
                 members
                     .iter()
                     .map(|m| match m {
-                        PathMember::Edge(edge) => self.ref_spec(&ConstructionEntity::Edge(edge.clone())),
+                        PathMember::Edge(edge) => {
+                            self.ref_spec(&ConstructionEntity::Edge(edge.clone()))
+                        }
                         PathMember::SketchCurve(c) => {
                             self.ref_spec(&ConstructionEntity::SketchCurve(c.clone()))
                         }
@@ -1441,7 +1507,9 @@ impl Design {
                     .collect::<DesignResult<Vec<_>>>()?,
             ),
             ConstructionEntity::Other(name) => {
-                return Err(DesignError::bad_call(format!("an object of class {name} cannot be used here")));
+                return Err(DesignError::bad_call(format!(
+                    "an object of class {name} cannot be used here"
+                )));
             }
         })
     }
@@ -1525,12 +1593,20 @@ impl Design {
                 point: *point,
                 context: context.clone(),
             }),
-            RefSpec::SketchPoint { sketch: s, id, point } => ConstructionEntity::SketchPoint(SketchPointRef {
+            RefSpec::SketchPoint {
+                sketch: s,
+                id,
+                point,
+            } => ConstructionEntity::SketchPoint(SketchPointRef {
                 sketch: sketch(*s),
                 id: *id,
                 point: *point,
             }),
-            RefSpec::SketchCurve { sketch: s, id, curve } => ConstructionEntity::SketchCurve(SketchCurveRef {
+            RefSpec::SketchCurve {
+                sketch: s,
+                id,
+                curve,
+            } => ConstructionEntity::SketchCurve(SketchCurveRef {
                 sketch: sketch(*s),
                 id: *id,
                 curve: curve.clone(),
@@ -1608,19 +1684,31 @@ impl Design {
                 planar: r(planar)?,
                 offset: value(offset),
             },
-            PlaneSetting::Angle { linear, angle, planar } => PlaneDef::AtAngle {
+            PlaneSetting::Angle {
+                linear,
+                angle,
+                planar,
+            } => PlaneDef::AtAngle {
                 linear: r(linear)?,
                 angle: value(angle),
                 planar: ro(planar)?,
                 frame: None,
             },
-            PlaneSetting::AngleOnCurvedFace { face, angle, planar } => PlaneDef::AtAngleOnCurvedFace {
+            PlaneSetting::AngleOnCurvedFace {
+                face,
+                angle,
+                planar,
+            } => PlaneDef::AtAngleOnCurvedFace {
                 face: r(face)?,
                 angle: value(angle),
                 planar: ro(planar)?,
                 frame: None,
             },
-            PlaneSetting::Tangent { face, angle, planar } => PlaneDef::Tangent {
+            PlaneSetting::Tangent {
+                face,
+                angle,
+                planar,
+            } => PlaneDef::Tangent {
                 face: r(face)?,
                 angle: value(angle),
                 planar: ro(planar)?,
@@ -1665,7 +1753,11 @@ impl Design {
                 to_object: None,
                 offset: None,
             },
-            PlaneSetting::PathToObject { path, to_object, offset } => PlaneDef::Path {
+            PlaneSetting::PathToObject {
+                path,
+                to_object,
+                offset,
+            } => PlaneDef::Path {
                 path: path_members(r(path)?),
                 distance_type: PathDistanceType::Physical,
                 distance: Value::Real(0.0),
