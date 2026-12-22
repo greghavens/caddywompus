@@ -163,7 +163,7 @@ impl PhysicalMaterialExtensionData {
     /// with a ratio of `12` (both spelled `A12` unframed). The framing and the number
     /// spelling are local conventions; the native key is now recorded (UNCERTAIN.md
     /// U-AL-3): bare concatenation with no separator, a `#` marker for each unspecified
-    /// property, and printf-style number spelling, not the
+    /// property, and its number spelling recorded in the private registry — not the
     /// nlohmann shortest form. This port's framing, Rust `f64` Display spelling and
     /// omission of unspecified properties are the local choices for an internal
     /// fingerprint.

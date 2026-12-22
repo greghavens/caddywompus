@@ -1,6 +1,6 @@
 //! The noncryptographic lookup3-variant checksum used by SPD containers.
 //!
-//! The algorithm the SPD translator applies to every stored segment and to the compressed
+//! The algorithm applied to every stored segment and to the compressed
 //! index, pinned by the observable input/output vectors below
 //! (synthetic lengths covering every tail case, plus the shipped files' recorded checksums).
 //! It is *not* the canonical `hashlittle2` from lookup3.c: the mix is a rotate-based chain over
@@ -15,6 +15,9 @@
 //! little-endian words and apply the accumulator updates, so the result depends
 //! only on the bytes. Finalization runs for every input except the empty one
 //! (pinned by the synthetic vectors below).
+//!
+//! The implementation is a transcription of the native hash routine; the
+//! provenance evidence is held in the private registry.
 
 /// Primary seed supplied at Fusion's hash call sites.
 pub const PRIMARY_SEED: u32 = 33;

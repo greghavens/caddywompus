@@ -38,10 +38,8 @@ Pin: `only_version_1_0_observed_and_low_bits_rejected`.
 
 Resolved 2026-12-22. The only duplicate-name mechanism in the shipped binaries operates
 on the container index, not on asset names: while walking the `<spdindex>` table of
-contents the reader keeps a map of `<spdentry>` names (case-sensitive) and
-on a collision the whole open fails — fatal at the same level as every
-other archive error (incomplete spd header, TOC hash mismatch, truncated TOC, missing
-file). Each binary holds exactly one duplicate-entry string, so no asset-level
+contents the reader compares `<spdentry>` names case-sensitively, and on a collision
+the whole open fails. Each binary holds exactly one duplicate-entry string, so no asset-level
 check exists anywhere: the reader does not enforce uniqueness of asset names inside the
 library document.
 
@@ -55,10 +53,10 @@ names (`SpdError::DuplicateEntry`, the whole `spd::read` fails), asserted by the
 unit test `duplicate_index_entry_names_fail_the_whole_read`;
 `shipped_libraries_have_unique_asset_names` pins the sample-side fact. The document
 layer keeps the keep-but-report behaviour of `Library::duplicates()` — the native reader
-has no asset-level check to mirror, so there is nothing to enforce there. The exact
-catch site above the open call is not visible in the decompiled listing (the exception
-tables are not rendered), but a throw there fails the open regardless of any
-handler above; the end-to-end UI behaviour stays a Wine confirmation item (T-SPD-4).
+has no asset-level check to mirror, so there is nothing to enforce there. A throw during
+the open fails the open regardless of any handler above (the catch-site analysis is
+recorded in the private registry); the end-to-end UI behaviour stays a Wine confirmation
+item (T-SPD-4).
 
 ## U-AL-1 — per-record atom encoding (§3) — RESOLVED
 
@@ -129,17 +127,17 @@ rule the port's `is_value_specified` implements and a test pins) contributes its
 then the unit (unit only when non-empty); otherwise it contributes a placeholder, the
 single character `#`. There is **no separator** between the name, the values and the
 units — the only token in the key is the `#` missing-property marker. The value itself
-is spelled by a printf-style formatter into a bounded buffer — **not** the
-nlohmann shortest round-trip form; a classic precision-based conversion path exists
-but is not used here. A tiny-value clamp compares against a fixed threshold before
-formatting (the decompiler's sign handling is incomplete).
+is spelled into a bounded buffer — **not** the nlohmann shortest round-trip form; the
+native formatter mechanics and the unused precision-based conversion path are recorded
+in the private registry. The pre-format tiny-value clamp is recorded in the private
+registry (the decompiler's sign handling is incomplete).
 
 The port's key is a local change-detection fingerprint (it is not yet compared against a
 native ChangeKey), so three deliberate divergences are documented rather than changed:
 the `<len>:<bytes>` framing (native concatenates bare), the Rust `f64` Display spelling
-(native is printf-style), and unspecified properties contributing nothing (native spends
-a `#` for each). The settled type order and the value-specified rule match the native
-code exactly.
+(native spelling recorded in the private registry), and unspecified properties contributing
+nothing (native spends a `#` for each). The settled type order and the value-specified rule
+match the native code exactly.
 
 ## U-AL-4 — binary assets live outside library.spdc (§4) — mechanism RESOLVED; content location OPEN
 
@@ -157,17 +155,19 @@ missing); the invariant is asserted by the active fixture test
 `binary_property_values_name_binary_table_entries`.
 
 Runtime resolution is settled: URI-typed property values
-are resolved through the platform asset library manager, which is injected externally.
-The URI-property resolvers call the manager first; only values passing a relative-path check
-fall back to the base-prepend resolver,
-which walks up to the `2011` content folder and prepends `<base>/assetlibrary_base.fbm`
-for relative values; the base comes from the manager. The content
+are resolved through the platform asset library manager.
+The URI-property resolvers use the manager-first call order with a relative-path check
+(both recorded in the private registry); values failing the check fall back to the
+base-prepend resolver, which walks up to the `2011` content folder and prepends
+`<base>/assetlibrary_base.fbm` for relative values (the walk-up mechanics are recorded
+in the private registry). The content
 root is built by the texture-library-path getter: `%ALLUSERSPROFILE%` + `Common` +
 `Material Library` + the current material library GUID + an optional `_REDUCEDLIB` suffix,
-joined with `assetlibrary_base.fbm`; the base member defaults to the literal
-`assetlibrary_base.adsklib`. The physical-material schema folder is derived by replacing
-`assetlibrary_base.adsklib` with `PhysicalMaterial.fbm/schema_files` and registered with
-the manager under the fixed GUID `D121259-C03E-4A1D-92D8-59A22B4807AD`.
+joined with `assetlibrary_base.fbm`; the base member is the literal
+`assetlibrary_base.adsklib` (the native defaulting is recorded in the private registry).
+The physical-material schema folder is `PhysicalMaterial.fbm/schema_files`, registered
+with the manager under the fixed GUID `D121259-C03E-4A1D-92D8-59A22B4807AD` (the folder's
+derivation rule is recorded in the private registry).
 
 Open: the exact on-disk location of the texture content. The golden runtime prefix has a
 material library content root (`%ALLUSERSPROFILE%\Common\Material Library\5.0.0\`, with
@@ -214,11 +214,12 @@ Ignored pin: `protein_library_identity_requires_runtime_observation`.
 ## U-AL-6 — shader mode 4 (§6) — RESOLVED
 
 Resolved 2026-12-22. The renderer binary answers this statically. The Prism material dispatch
-reads the stored `interior_model` string and switches on its value: each stored value in
-{0, 1, 2, 3, 4, 5} reaches its lobe-registration case, and any other stored integer
-reaches an invalid-interior-model diagnostic. So the valid domain of `interior_model` is
+reads the stored `interior_model` string and associates each stored value in {0, 1, 2, 3, 4, 5}
+with its lobe set (the dispatch and registration mechanics are recorded in the private
+registry); any other stored integer reaches an invalid-interior-model diagnostic. So the
+valid domain of `interior_model` is
 exactly 0..5, and stored 4 is a valid domain value. The default lobe registration
-registers a parameter set per lobe: `layered_*`, metal (`metal_f0`), `opaque_*`,
+covers `layered_*`, metal (`metal_f0`), `opaque_*`,
 `transparent_*`, `wood_*`, `glazing_*`; `surface_anisotropy`/
 `surface_rotation` are registered unconditionally for every model. The dispatch maps all
 five previously known stored models onto their matching lobes (0→opaque, 1→metal,
@@ -240,9 +241,9 @@ stays open.
 Resolved 2026-12-22. The favourites fallback search walks a fixed list of older identifiers
 compiled into the program; all 21 entries are recorded verbatim from the
 binary: `15050701` plus 20 forty-hex-digit hashes, and `migrator::default_fallback_ids`
-returns them in binary order. The open loop-bound question is settled: the bound has
-no runtime write site, so the
-native loop walks exactly the compiled-in id count; bound == count == 21. The feature map
+returns them in binary order. The open loop-bound question is settled: the native loop walks
+exactly the compiled-in id count; bound == count == 21 (the bound's write-site analysis is
+recorded in the private registry). The feature map
 §9.4 says 20 identifiers; the binary assigns 21 and bounds the loop at 21 — the binary is
 authoritative and the feature map's count is a recorded divergence. The former ignored pin
 is removed (settled evidence); the resolved contract — the search covers the whole
@@ -290,16 +291,16 @@ second-open failure unloads the first and clears the opened-library state.
 The stat check is now decoded in full: it is a type-classified status
 of the stat hook, not a bare "exists": the status word classifies unknown/error (including
 access-denied on a reparse point), not found (a mapped Win32 error family), regular
-file, directory, symlink/mount point (the hook
-reopens the path following the link, so the final status is the target's) and sharing
-violation. All five probe sites require status >= 2. So the original DOES
+file, directory, symlink/mount point (the final status is the target's; the reopen
+mechanics are recorded in the private registry) and sharing violation. All five probe sites
+require status >= 2. So the original DOES
 distinguish exists-from-is-a-directory in the status word, but the pass/fail threshold treats
 file, directory and resolved symlink identically; directory-ness is never required at any
 site, and a sharing violation passes (its status clears the same threshold). The port models
 the "stat ≥ 2" outcome with a single `Env::stat_ok` bool, which is faithful to the
 pass/fail result; the finer distinctions
-(sharing violation passes; access-denied is classified by a separate attribute query;
-symlinks are resolved) are native-only mechanics. The former ignored pin is removed (settled evidence);
+(sharing violation passes; access-denied classification; symlink resolution) are
+native-only mechanics recorded in the private registry. The former ignored pin is removed (settled evidence);
 `texture_probe_decoded_order_holds` is kept as an active regression.
 
 ## U-MIG-5 — fixed log wording beyond the two captured strings (§9.5, T-MIG-1)
@@ -312,25 +313,27 @@ is a T-MIG-1 capture (a captured log under Wine). The templates are verbatim; th
 paths render with the separators of the paths as probed, and only the worker adapter renders
 the Windows form.
 
-Static verification 2026-12-22 against the golden PE: both §9.5 strings are byte-exact at
-their recorded addresses. The full template inventory — the executor/logging-setup
+Static verification 2026-12-22: both §9.5 strings are byte-exact (the verification
+artifact and the recorded addresses are held in the private registry). The full template
+inventory — the executor/logging-setup
 strings (all of them executor/logging-setup, not §9.5 event lines) plus one further
-§9.5-sink template written to the same sink as the Faild line — with every VMA and the
+§9.5-sink template (sink identity held in the private registry) — with every VMA and the
 golden-PE `.rdata` VMA ↔ file offset correspondence is held in the private registry. The
 extra templates do not change the pin's scope — the two verbatim §9.5 templates — and the
 full wording of the remaining §9.5 messages stays a T-MIG-1 capture.
 
-The further §9.5-sink template runs in the `migratelib` branch, followed by wide-string
-work rendering the interpolated value; the emission condition and the exact interpolated
-value stay a T-MIG-1 capture (registry holds the wording, address and call path). The port
+The further §9.5-sink template's branch and wide-string rendering are recorded in the
+private registry; the emission condition and the exact interpolated value stay a T-MIG-1
+capture (registry holds the wording, address and call path). The port
 has no matching step; the pin's scope — two templates reproduced verbatim — is unchanged.
 Pin: `only_two_verbatim_log_lines_are_known` (kept).
 
 ## U-MIG-6 — export chain: gate, filter file location and failure semantics (§9.6) — RESOLVED
 
-Resolved 2026-12-22. The export chain is decoded as four platform operations in order —
+Resolved 2026-12-22. The export chain is decoded as four platform operations —
 load the old pair read-only, create the export pair, copy-and-override for
-every definition whose identifier is in the filter set, commit both — but they run only
+every definition whose identifier is in the filter set, commit both (the native operation
+order is recorded in the private registry) — but they run only
 after a gate that precedes any platform action. The
 gate runs its five steps — history read+parse, manager init, content-root build, filter-file
 read (`<base>/<tag>/ReducedLibraryContent.xml`, where `<tag>` is the history's current tag),
@@ -341,7 +344,8 @@ gate failure produces a silent exit with status 1 before any platform action, wi
 logging (the gate's failure paths are silent — verified in native).
 The texture-probe "preferred optional" rule is a different function over
 working/legacy folders; it does not conflict with the gate. On success the gate's parsed
-history and filter ids feed the command bodies, which do not re-read them. The former ignored pin is removed (settled evidence); the resolved
+history and filter ids feed the command bodies (the no-re-read property is recorded in the
+private registry). The former ignored pin is removed (settled evidence); the resolved
 contract — the gate runs before any action, both Mats folders are required, a missing
 filter exits 1 silently, and the success path drives the four operations and exits 0 — is
 asserted by the active regression `export_gate_reads_filter_and_requires_both_mats`.
@@ -395,14 +399,17 @@ gating, never by comparing or merging versions.
 `migratelib`: the old library's `AssetData/AssetTableOfContents.bin` is read through an
 in-memory archive stack; if it cannot be opened the whole operation
 throws and the dispatcher's fixed failure path returns 1 (§9.2). The per-record loop reads
-five fields per record into a name-keyed ordered map (truncation throws a read-failure
-exception); duplicate names inside the source TOC are skipped. A config scan matches the
-opened library name, keeping the last matching entry's data-directory field.
+five fields per record into a name-keyed table (truncation throws a read-failure
+exception; the record-storage structure is recorded in the private registry); duplicate
+names inside the source TOC are skipped. A config scan matches the
+opened library name, keeping the last matching entry's data-directory field (the field's
+private selection role is recorded in the private registry).
 The write phase reads `<dir>/data` into an in-memory VFS built from that field (the archive
 copy runs through a shared copy helper), opens `<dir>/data.temp` for writing, and the
-writer walks that tree, recursing into directories. For each entry named exactly `asset` it
+writer walks that tree (the directory-traversal mechanics are recorded in the private
+registry). For each entry named exactly `asset` it
 looks the name
-up in the source TOC map: miss → the entry is silently skipped; hit → it is emitted as
+up in the source TOC table: miss → the entry is silently skipped; hit → it is emitted as
 `[length][name][content]` blocks. No content comparison, no newer-wins, no merge of
 divergent versions — name presence is the only gate. The merged output replaces the
 destination wholesale: copy `/data.temp` over `/data` (overwrite), then remove `/data.temp`.
@@ -411,9 +418,10 @@ destination wholesale: copy `/data.temp` over `/data` (overwrite), then remove `
 (argv[3]); the current `/data` is opened read-write (flag 2), the old `/data` read-only,
 each copied into an in-memory VFS (the copy helper throws a read-failure exception on
 truncation). The `schema` children of both VFSes are enumerated into a name map (an
-ordered tree); the hardcoded bitmap-schema name and the bump-map schema name (both inline
-literals) are checked in a fixed order. If neither is present, a per-asset branch collects
-non-matching assets into a scratch tree that is discarded unread at function end. Finally
+ordered tree); two hardcoded schema-name literals (both inline) are checked (the
+selector roles and the check order are recorded in the private registry). If neither is
+present, non-matching assets are collected into a scratch tree that is discarded unread at
+function end (the per-asset branch is recorded in the private registry). Finally
 both `/slib/resource` and `/user` trees are copied between the two config directories by
 two physical file-copy calls — the physical
 cache migration the usage string conditions on "the schema set is the same".
@@ -423,8 +431,9 @@ reads versus writes, and what the matched config entry's data-directory field po
 are lost stack-slot assignments at the call site; the two short literals (six chars and
 one char) are below the decompiler's string-table length floor and only the code section
 was extracted (the one-char literal is never appended on the migratelib path — its
-argument there is the empty string); the create step inside the neither-bitmap-schema
-branch is not fully resolved; migratecache throw paths are assumed to return 1 via the
+argument there is the empty string); the create step inside the neither-schema-matches
+branch is recorded in the private registry as not fully resolved; migratecache throw paths
+are assumed to return 1 via the
 dispatcher's fixed failure line (§9.2) but were not traced per-throw.
 
 The migrator side is unchanged: exactly three arguments, a wait of up to 1,800,000 ms, and

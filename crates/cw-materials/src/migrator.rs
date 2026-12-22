@@ -35,8 +35,9 @@ pub const HISTORY_FILE_NAME: &str = "MaterialLibraryHistory.xml";
 pub const FALLBACK_FIRST_ID: &str = "15050701";
 
 /// Total number of compiled-in fallback identifiers. The binary assigns 21
-/// (`15050701` + 20 hashes). Resolved (UNCERTAIN.md U-MIG-1): the loop bound has
-/// no runtime write site, so the bound equals the id count; the feature
+/// (`15050701` + 20 hashes). Resolved (UNCERTAIN.md U-MIG-1): the native loop walks exactly
+/// the compiled-in id count (the bound's write-site analysis is recorded in the private
+/// registry); the feature
 /// map §9.4 "20" is a recorded divergence, the binary is authoritative.
 pub const FALLBACK_ID_COUNT: usize = 21;
 
@@ -966,7 +967,7 @@ fn in_process(command: &str, base: &Path, paths: &MigratorPaths<'_>, env: &mut d
 
 /// The gate (§9.6). Every step must succeed; the first
 /// failure returns `None`, producing a silent exit with status 1 before any
-/// platform action. The steps, in the original's order:
+/// platform action. The steps:
 ///
 /// 1. read + parse the history file;
 /// 2. initialise the asset-library manager;
@@ -979,7 +980,8 @@ fn in_process(command: &str, base: &Path, paths: &MigratorPaths<'_>, env: &mut d
 ///
 /// Both Mats folders are REQUIRED here — unlike [`texture_probe`], which treats the
 /// preferred folder as optional. On success the gate hands the parsed history and the
-/// filter ids to the command body.
+/// filter ids to the command body (the handoff mechanics are recorded in the private
+/// registry).
 fn gate(
     base: &Path,
     paths: &MigratorPaths<'_>,
