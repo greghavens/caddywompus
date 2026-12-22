@@ -205,6 +205,10 @@ impl PathEntity {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Path {
     entities: Vec<PathEntity>,
+    /// Whether the chain closes on itself (§6.1 `isClosed`). The original computes
+    /// this from the geometry; the model stores it explicitly because the handle
+    /// layer carries no geometry (the pipe's distance rules read it, M-Z §7.1).
+    closed: bool,
 }
 
 impl Path {
@@ -213,13 +217,29 @@ impl Path {
     pub fn new() -> Self {
         Self {
             entities: Vec::new(),
+            closed: false,
         }
     }
 
     /// A path over `entities` in the given order.
     #[must_use]
     pub fn from_entities(entities: Vec<PathEntity>) -> Self {
-        Self { entities }
+        Self {
+            entities,
+            closed: false,
+        }
+    }
+
+    /// A path over `entities` with the closure flag set (§6.1 `isClosed`).
+    #[must_use]
+    pub fn from_entities_closed(entities: Vec<PathEntity>, closed: bool) -> Self {
+        Self { entities, closed }
+    }
+
+    /// Whether the chain closes on itself (§6.1 `isClosed`, read-only in the API).
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.closed
     }
 
     /// The entities in chain order.

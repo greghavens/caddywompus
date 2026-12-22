@@ -40,6 +40,7 @@ use crate::fillet::FilletState;
 use crate::hole::HoleState;
 use crate::loft::LoftState;
 use crate::parameter::{ParamId, ParameterRegistry};
+use crate::pipe::PipeState;
 use crate::rollback::RollBackState;
 use crate::thread::ThreadState;
 
@@ -166,6 +167,9 @@ pub struct Component {
     /// The stored boundary fill state (A-L §15.4), indexed by [`FeatureId`]; `None` for
     /// features that are not boundary fills or that have been deleted.
     boundary_fill_states: Vec<Option<BoundaryFillState>>,
+    /// The stored pipe state (M-Z §7.3), indexed by [`FeatureId`]; `None` for features
+    /// that are not pipes or that have been deleted.
+    pipe_states: Vec<Option<PipeState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -200,6 +204,7 @@ impl Component {
             chamfer_states: Vec::new(),
             loft_states: Vec::new(),
             boundary_fill_states: Vec::new(),
+            pipe_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -726,6 +731,43 @@ impl Component {
         self.boundary_fill_states[idx] = Some(state);
     }
 
+    /// The stored pipe state of a live pipe feature (M-Z §7.3), when it has one.
+    /// Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn pipe_state(&self, id: FeatureId) -> Option<&PipeState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.pipe_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored pipe state of a live pipe feature. Foreign handles
+    /// resolve to nothing here (finding 2).
+    pub fn pipe_state_mut(&mut self, id: FeatureId) -> Option<&mut PipeState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.pipe_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the pipe state of a pipe feature (the pipe `add` path allocates the
+    /// state; the table is parallel to the feature arena, `None` for non-pipes).
+    /// A foreign handle stores nothing here (finding 2).
+    pub fn set_pipe_state(&mut self, id: FeatureId, state: PipeState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.pipe_states.len() <= idx {
+            self.pipe_states.resize(idx + 1, None);
+        }
+        self.pipe_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -988,6 +1030,10 @@ impl Component {
         }
         // The boundary fill table loses the feature with it too (A-L §15.4).
         if let Some(slot) = self.boundary_fill_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The pipe table loses the feature with it too (M-Z §7.3).
+        if let Some(slot) = self.pipe_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

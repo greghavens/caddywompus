@@ -638,3 +638,40 @@ generation, before any selection edit.
 **Needs:** differential confirmation of the last-error code after
 `applyCellChanges` with no pending selection edits.
 **Pin:** `apply_cell_changes_nothing_pending`.
+
+### CF-62 — pipe sectionType default
+§7.1 states Circular as the default; the constructor `0x1804d_0120`
+zero-inits the field the getter `0x1804d_40c0` reads, so the stored value
+reads back Circular (0). The model stores Circular as the default. Whether
+the zero-init is a deliberate default or an incidental object initialization,
+and whether the readback is non-null on a fresh pipe before any setter ran,
+are differential questions.
+**Needs:** differential confirmation of the `sectionType` readback on a
+fresh pipe, before any setter runs.
+**Pin:** `pipe_section_type_default`.
+
+### CF-63 — pipe distanceTwo open-path null
+§7.1 settles the constructor stores 0.0 and that the open-path getter is
+header-stated null, but the open-path getter was not traced. The model keeps
+the stored 0.0 in the state and returns null from the open-path readback.
+**Needs:** differential confirmation of the `distanceTwo` getter on an
+open-path pipe.
+**Pin:** `pipe_distance_two_open_path_null`.
+
+### CF-64 — pipe participantBodies null trigger
+§7.1 says participantBodies "may be null before enough is defined". The
+§22.1 fixtures (items 42/51) measured zero participants for the unset and
+the explicit-empty assignment alike, with identical cuts, so the model
+stores a plain vector (unset and empty alike). The exact "enough defined"
+trigger that would make the getter return null is unsettled.
+**Needs:** differential confirmation of when `participantBodies` returns
+null rather than an empty collection.
+**Pin:** `pipe_participant_bodies_null_trigger`.
+
+### CF-65 — pipe default-name key
+Pipe is not in the §23.3 name-key table. The model follows the Revolve
+precedent: the provisional key "FeaturePipe" and the per-class running
+display name "Pipe1". The key is unsettled.
+**Needs:** differential confirmation of the Pipe default-name key and
+display name.
+**Pin:** `pipe_default_name_key`.

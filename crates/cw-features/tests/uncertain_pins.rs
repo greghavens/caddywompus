@@ -1736,3 +1736,87 @@ fn apply_cell_changes_nothing_pending() {
     let err = BoundaryFillFeature::apply_cell_changes(&mut comp, id).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
+
+/// CF-62: the pipe's `sectionType` reads back Circular on a fresh pipe (the
+/// constructor zero-inits the field the getter reads).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pipe_section_type_default() {
+    use cw_features::pipe::{PipeFeatureInput, PipeFeatures, PipeSectionTypes};
+    use cw_features::{Component, add_pipe};
+
+    let mut comp = Component::new();
+    let mut input = PipeFeatureInput::new();
+    let id = add_pipe(&mut comp, &mut input).unwrap();
+    let pipe = PipeFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(pipe.id(), id);
+    assert_eq!(pipe.section_type(), Some(PipeSectionTypes::Circular));
+}
+
+/// CF-63: the open-path pipe's `distanceTwo` getter reads back null
+/// (header-stated, not traced); the constructor's stored 0.0 stays in the
+/// state.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pipe_distance_two_open_path_null() {
+    use cw_features::pipe::{PipeFeatureInput, PipeFeatures};
+    use cw_features::{Component, add_pipe};
+
+    let mut comp = Component::new();
+    let mut input = PipeFeatureInput::new();
+    let id = add_pipe(&mut comp, &mut input).unwrap();
+    let pipe = PipeFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(pipe.id(), id);
+    // The default path is open: distanceTwo reads back null.
+    assert!(pipe.distance_two().is_none());
+    // distanceOne keeps its 1.0 default.
+    assert_eq!(pipe.distance_one().unwrap().expression(), "1");
+}
+
+/// CF-64: unset and empty participantBodies are alike (zero participants,
+/// identical cuts, §22.1 items 42/51); the model stores a plain vector.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pipe_participant_bodies_null_trigger() {
+    use cw_features::pipe::{PipeFeatureInput, PipeFeatures};
+    use cw_features::{Component, add_pipe};
+
+    let mut comp = Component::new();
+    let mut unset = PipeFeatureInput::new();
+    let id1 = add_pipe(&mut comp, &mut unset).unwrap();
+    let mut empty = PipeFeatureInput::new();
+    empty.set_participant_bodies(vec![]);
+    let id2 = add_pipe(&mut comp, &mut empty).unwrap();
+    // Both read back the empty vector; the null trigger is unsettled.
+    comp.roll_to(id1).unwrap();
+    let b1 = PipeFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .participant_bodies()
+        .unwrap()
+        .to_vec();
+    comp.roll_to(id2).unwrap();
+    let b2 = PipeFeatures::new(&comp)
+        .item(1)
+        .unwrap()
+        .participant_bodies()
+        .unwrap()
+        .to_vec();
+    assert!(b1.is_empty());
+    assert!(b2.is_empty());
+}
+
+/// CF-65: Pipe's default-name key is provisional ("FeaturePipe", the Revolve
+/// precedent); the display name is "Pipe" plus a per-class running number.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pipe_default_name_key() {
+    use cw_features::pipe::PipeFeatureInput;
+    use cw_features::{Component, FeatureClass, add_pipe};
+
+    assert_eq!(FeatureClass::Pipe.default_name_key(), "FeaturePipe");
+    let mut comp = Component::new();
+    let mut input = PipeFeatureInput::new();
+    let id = add_pipe(&mut comp, &mut input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "Pipe1");
+}

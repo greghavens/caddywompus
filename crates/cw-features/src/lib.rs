@@ -57,6 +57,7 @@ pub mod hole_add;
 pub mod hole_tables;
 pub mod loft;
 pub mod parameter;
+pub mod pipe;
 pub mod primitives;
 pub mod rollback;
 pub mod thread;
@@ -111,6 +112,9 @@ pub use loft::{
     LoftSectionsInput, LoftState, Path, PathEntity, SketchCurveId, SketchPointId, add_loft,
 };
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
+pub use pipe::{
+    PipeFeature, PipeFeatureInput, PipeFeatures, PipeSectionTypes, PipeState, add_pipe,
+};
 pub use primitives::{
     BoxFeature, BoxFeatures, CoilFeature, CoilFeatureInput, CoilFeatureSectionPositions,
     CoilFeatureSectionTypes, CoilFeatureTypes, CylinderFeature, CylinderFeatures,
