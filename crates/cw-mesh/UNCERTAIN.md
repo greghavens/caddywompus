@@ -140,9 +140,8 @@ stating what to compare against Fusion.
    **resolved 2026-12-22**. Confirmed from the native chain (registry
    D11): group ids are 1-based and 0 is
    reserved for "no group" — ids are assigned from 1 ("max group id" reports
-   0 when no group exists), the group record area's initialization and the
-   slot-write condition are recorded at registry D11, so an ungrouped
-   triangle reads 0.
+   0 when no group exists), the id-assignment handling is recorded at
+   registry D11, so an ungrouped triangle reads 0.
    The getter emits exactly one entry per live triangle in increasing
    triangle-id order; the layer handling is recorded at
    registry D11. The crate's store-as-given
@@ -220,9 +219,8 @@ stating what to compare against Fusion.
     empty and the file's `vt` lines never reach the geometry. The crate's
     `PolygonMesh` (§9.5) carries positions, normals and faces only — no
     texture-coordinate storage — the faithful encoding of the fresh-import
-    case. Divergences recorded in the registry: the producer-side
-    texture-vertex handling is recorded in the disposition
-    subsection (the data does not reach the geometry on the visible path); and the
+    case. Divergences recorded in the registry: the texture-vertex
+    handling is recorded in the disposition subsection; and the
     `displayMesh`-length half of register 80 stays a Wine-differential item
     outside cw-mesh. Isolated in `readers::obj` / `PolygonMesh`; test
     `obj_texture_coordinates_are_dropped` (active regression — observes body
