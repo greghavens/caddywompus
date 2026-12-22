@@ -20,9 +20,9 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value, json};
 use cw_design::units::DefaultUnitsPreferences;
 use cw_units::{DistanceUnits, MassUnits, UnitSystem};
+use serde_json::{Map, Value, json};
 
 use crate::error::{AppError, AppResult, api};
 
@@ -1164,12 +1164,16 @@ impl PmiPreferences {
         {
             self.size_cm = v;
         }
-        if let Some(v) = m.get("DefaultGeneralNoteSizeOption").and_then(Value::as_i64)
+        if let Some(v) = m
+            .get("DefaultGeneralNoteSizeOption")
+            .and_then(Value::as_i64)
             && (0..=3).contains(&v)
         {
             self.general_note_size = i32::try_from(v).unwrap_or(1);
         }
-        if let Some(v) = m.get("DefaultGeneralNoteCustomSize").and_then(Value::as_f64)
+        if let Some(v) = m
+            .get("DefaultGeneralNoteCustomSize")
+            .and_then(Value::as_f64)
             && (0.0..=1000.0).contains(&v)
         {
             self.custom_general_note_size = v;
@@ -1336,12 +1340,18 @@ impl GridPreferences {
     fn to_json(&self) -> Value {
         let mut m = Map::new();
         m.insert("isAdaptiveGrid".into(), json!(self.adaptive_grid));
-        m.insert("isGridReferenceNumbersShown".into(), json!(self.reference_numbers));
+        m.insert(
+            "isGridReferenceNumbersShown".into(),
+            json!(self.reference_numbers),
+        );
         m.insert("isFixedIncrements".into(), json!(self.fixed_increments));
         m.insert("fixedAngleIncrement".into(), json!(self.angle_increment));
         for (i, k) in GRID_UNIT_KEYS.iter().enumerate() {
             m.insert(format!("fixedGridSpacingIn{k}"), json!(self.spacing[i]));
-            m.insert(format!("fixedGridSubdivisions{k}"), json!(self.subdivisions[i]));
+            m.insert(
+                format!("fixedGridSubdivisions{k}"),
+                json!(self.subdivisions[i]),
+            );
             m.insert(
                 format!("fixedDistanceIncrement{k}"),
                 json!(self.distance_increment[i]),
