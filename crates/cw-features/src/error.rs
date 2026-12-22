@@ -254,7 +254,7 @@ pub enum FeatureError {
     ZeroLengthPerpendicular,
     /// A class-specific error raised by a member outside the zero-length test: the settled
     /// code-100 `ClassSpecificError` carry, e.g. the string `ValueInput` comparison in the
-    /// variable-radius sorted-insert helper (`Xl::ValueInput::realValue_raw` @ `0x1800_d1010`
+    /// variable-radius sorted-insert helper (`Xl::ValueInput::realValue_raw` @ `1800d1010`
     /// raises code 100 and leaves the result at its initial `-1.0`, m-z §16.4). The payload
     /// is the modelled diagnostic.
     ClassSpecificError(&'static str),

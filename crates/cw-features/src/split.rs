@@ -12,17 +12,17 @@
 //   splittingTool, isSplittingToolExtended)`, `add`, `itemByName`.
 //   `splitBodies` is one BRepBody or an ObjectCollection of bodies (solid and
 //   open bodies are both allowed). `splittingTool` is exactly one entity at
-//   the API level; the input setter (0x18053_2c60) and `createInput` only
+//   the API level; the input setter (180532c60) and `createInput` only
 //   null-check (code 3) and accept any other object — type acceptance is
-//   decided in one place, the creation helper 0x18053_1d20, which `add`
-//   (0x18053_3910) and `SplitBodyFeature.setSplittingTool` (0x18053_07b0,
+//   decided in one place, the creation helper 180531d20, which `add`
+//   (180533910) and `SplitBodyFeature.setSplittingTool` (1805307b0,
 //   after the rollTo gate, null tool code 3) both call.
 // - §10.2/§10.3 (the shared classifier): the helper passes the tool through
-//   the splitting-tool classifier 0x18053_b9d0, built by FUN_1805378c0 with an
+//   the splitting-tool classifier 18053b9d0, built by FUN_1805378c0 with an
 //   "allow several tools" flag — false for SplitBody, true for SplitFace
-//   (helper 0x18053_9380). With the flag false an ObjectCollection tool fails
+//   (helper 180539380). With the flag false an ObjectCollection tool fails
 //   with code 3; with it true each item is classified in turn. Each single
-//   entity goes through the per-entity classifier 0x18053_8240, which tests,
+//   entity goes through the per-entity classifier 180538240, which tests,
 //   in order: ConstructionPlane, BRepBody (solid or open), SketchCurve of any
 //   kind, BRepFace; any other object — including Profile and
 //   ConstructionAxis — fails with code 3 ("the splitting tool cannot be
@@ -34,7 +34,7 @@
 //   `set*SplitType` methods change the mode. `splitType` is read-only on both
 //   the input and the feature (SplitFaceSplitTypes: surfaceIntersection=0,
 //   alongVector=1, closestPoint=2). The input's
-//   `setAlongVectorSplitType(directionEntity)` (0x18053_a650) accepts a
+//   `setAlongVectorSplitType(directionEntity)` (18053a650) accepts a
 //   BRepFace, a BRepEdge, a SketchLine, a ConstructionAxis (the header's
 //   "ConstructionLine") and also a ConstructionPlane (which the header does
 //   not mention); any other type, and null, fail with code 3. It does not
@@ -43,20 +43,20 @@
 //   the geometry check the API layer cannot run is unmodelled (CF-73).
 //   Setting it switches the input's split type to 1. The feature-side
 //   `directionEntity` is null unless the type is alongVector.
-//   `SplitFaceFeature.setSplittingTool` (0x18053_6ad0) is HIDDEN, not
+//   `SplitFaceFeature.setSplittingTool` (180536ad0) is HIDDEN, not
 //   officially supported: it takes one entity or an ObjectCollection and is
 //   equivalent to setAsSurfaceIntersectionSplitType.
 // - §21.1d (gating): the SplitBodyFeature members that run the rollTo gate
-//   are `setSplittingTool` 0x18053_07b0 and `splitBodies` 0x18053_0b50; the
-//   SplitFaceFeature members are `facesToSplit` 0x18053_5120,
-//   `setAsAlongVectorSplitType` 0x18053_5ff0, `setAsClosestPointSplitType`
-//   0x18053_6390, `setAsSurfaceIntersectionSplitType` 0x18053_6730 and
-//   `setSplittingTool` 0x18053_6ad0. §10.2/§10.3 additionally attach "needs
+//   are `setSplittingTool` 1805307b0 and `splitBodies` 180530b50; the
+//   SplitFaceFeature members are `facesToSplit` 180535120,
+//   `setAsAlongVectorSplitType` 180535ff0, `setAsClosestPointSplitType`
+//   180536390, `setAsSurfaceIntersectionSplitType` 180536730 and
+//   `setSplittingTool` 180536ad0. §10.2/§10.3 additionally attach "needs
 //   rollTo" to the `splittingTool` getters, which the §21.1d list does not
 //   carry — the model gates them (CF-71). The other readers
 //   (`isSplittingToolExtended`, `splitType`, `directionEntity`) carry no gate
 //   mark and read through as plain Option values.
-// - l.138: the shared `checkTargetBaseFeature` helper (0x18040_3160) runs at
+// - l.138: the shared `checkTargetBaseFeature` helper (180403160) runs at
 //   `add`: the target must be a BaseFeature (code 3 otherwise) and must be
 //   active/in-edit (code 3 otherwise). The edit state itself is not modelled
 //   at this layer (the extrude_add.rs precedent): a live base-feature target
@@ -145,7 +145,7 @@ impl SplitFaceSplitTypes {
 // ---------------------------------------------------------------------------
 
 /// A splitting-tool entity (§10.2/§10.3): the four classes the shared
-/// per-entity classifier (0x18053_8240) accepts — ConstructionPlane, BRepBody
+/// per-entity classifier (180538240) accepts — ConstructionPlane, BRepBody
 /// (solid or open), SketchCurve of any kind, BRepFace — plus Profile and
 /// ConstructionAxis, which the input layer accepts (null check only) and the
 /// classifier then rejects with code 3.
@@ -211,7 +211,7 @@ impl SplitToolSource {
 }
 
 /// The direction entity `setAlongVectorSplitType` accepts (§10.3, round 3
-/// 0x18053_a650): a BRepFace, a BRepEdge, a SketchLine, a ConstructionAxis
+/// 18053a650): a BRepFace, a BRepEdge, a SketchLine, a ConstructionAxis
 /// (the header's "ConstructionLine") or a ConstructionPlane (which the header
 /// does not mention). Null and any other type fail with code 3; the setter
 /// does not check that an edge is straight or a face flat — that is left to
@@ -230,8 +230,8 @@ pub enum SplitFaceDirection {
     ConstructionPlane(PlaneId),
 }
 
-/// The shared splitting-tool classifier (§10.2, 0x18053_b9d0 with the
-/// per-entity 0x18053_8240): entities are sorted into request lists (work
+/// The shared splitting-tool classifier (§10.2, 18053b9d0 with the
+/// per-entity 180538240): entities are sorted into request lists (work
 /// planes, bodies, sketch curves, faces, paths) and any object the classifier
 /// cannot use fails with code 3. `allow_several` is the "allow several tools"
 /// flag: false for SplitBody (an ObjectCollection tool fails with code 3),
@@ -447,7 +447,7 @@ impl<'a> SplitBodyFeature<'a> {
             .ok_or(FeatureError::EmptySlot)
     }
 
-    /// `splitBodies()` (§10.2): gated (§21.1d `0x18053_0b50`) — code 3 when the
+    /// `splitBodies()` (§10.2): gated (§21.1d `180530b50`) — code 3 when the
     /// marker is not immediately before the feature.
     pub fn split_bodies(&self) -> Result<&'a [BodyId], FeatureError> {
         self.comp.rollback_state(self.feature).check()?;
@@ -472,7 +472,7 @@ impl<'a> SplitBodyFeature<'a> {
 }
 
 impl<'a> SplitBodyFeature<'a> {
-    /// `splitBodies(value)` (§10.2): gated (§21.1d `0x18053_0b50`).
+    /// `splitBodies(value)` (§10.2): gated (§21.1d `180530b50`).
     pub fn set_split_bodies(
         comp: &mut Component,
         feature: FeatureId,
@@ -487,7 +487,7 @@ impl<'a> SplitBodyFeature<'a> {
     }
 
     /// `setSplittingTool(tool, isExtended)` (§10.2): gated (§21.1d
-    /// `0x18053_07b0`, after the rollTo gate; null tool code 3). The tool runs
+    /// `1805307b0`, after the rollTo gate; null tool code 3). The tool runs
     /// the shared classifier with the allow-several flag false: an
     /// ObjectCollection tool fails with code 3. The API returns bool; the
     /// model returns Result (the gate throws), the bool's false case is
@@ -768,7 +768,7 @@ impl SplitFaceFeatureInput {
         self.split_type
     }
 
-    /// `setAlongVectorSplitType(directionEntity)` (§10.3, 0x18053_a650):
+    /// `setAlongVectorSplitType(directionEntity)` (§10.3, 18053a650):
     /// accepts the five direction types; setting it switches the split type
     /// to 1. It does not check that an edge is straight or a face flat — that
     /// is left to `add` (CF-73). The API returns bool; the model returns
@@ -934,7 +934,7 @@ impl<'a> SplitFaceFeature<'a> {
             .ok_or(FeatureError::EmptySlot)
     }
 
-    /// `facesToSplit()` (§10.3): gated (§21.1d `0x18053_5120`) — code 3 when
+    /// `facesToSplit()` (§10.3): gated (§21.1d `180535120`) — code 3 when
     /// the marker is not immediately before the feature.
     pub fn faces_to_split(&self) -> Result<&'a [FaceId], FeatureError> {
         self.comp.rollback_state(self.feature).check()?;
@@ -979,7 +979,7 @@ impl<'a> SplitFaceFeature<'a> {
 }
 
 impl<'a> SplitFaceFeature<'a> {
-    /// `facesToSplit(value)` (§10.3): gated (§21.1d `0x18053_5120`).
+    /// `facesToSplit(value)` (§10.3): gated (§21.1d `180535120`).
     pub fn set_faces_to_split(
         comp: &mut Component,
         feature: FeatureId,
@@ -996,7 +996,7 @@ impl<'a> SplitFaceFeature<'a> {
     /// `setSplittingTool(splittingTool, isExtended)` (§10.3): HIDDEN, not
     /// officially supported; takes one entity or an ObjectCollection and is
     /// equivalent to [`set_as_surface_intersection_split_type`](Self::set_as_surface_intersection_split_type).
-    /// Gated (§21.1d `0x18053_6ad0`).
+    /// Gated (§21.1d `180536ad0`).
     pub fn set_splitting_tool(
         comp: &mut Component,
         feature: FeatureId,
@@ -1007,7 +1007,7 @@ impl<'a> SplitFaceFeature<'a> {
     }
 
     /// `setAsSurfaceIntersectionSplitType(tool, isExtended)` (§10.3): gated
-    /// (§21.1d `0x18053_6730`). Stores the tool (shared classifier,
+    /// (§21.1d `180536730`). Stores the tool (shared classifier,
     /// allow-several true), the extended flag and switches the split type to
     /// 0. The API returns bool; the model returns Result (the gate throws).
     pub fn set_as_surface_intersection_split_type(
@@ -1028,7 +1028,7 @@ impl<'a> SplitFaceFeature<'a> {
     }
 
     /// `setAsAlongVectorSplitType(tool, directionEntity)` (§10.3): gated
-    /// (§21.1d `0x18053_5ff0`). Stores the tool (shared classifier,
+    /// (§21.1d `180535ff0`). Stores the tool (shared classifier,
     /// allow-several true), the direction entity and switches the split type
     /// to 1. §10.3 notes the tool is faces or sketch curves in this mode; the
     /// model runs the shared classifier's acceptance rule only (the mode's
@@ -1052,7 +1052,7 @@ impl<'a> SplitFaceFeature<'a> {
     }
 
     /// `setAsClosestPointSplitType(tool)` (§10.3): gated (§21.1d
-    /// `0x18053_6390`). Stores the tool (shared classifier, allow-several true)
+    /// `180536390`). Stores the tool (shared classifier, allow-several true)
     /// and switches the split type to 2. The API returns bool; the model
     /// returns Result.
     pub fn set_as_closest_point_split_type(

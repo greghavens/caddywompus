@@ -24,7 +24,7 @@
 //   **2π rad** (the double 6.283185307179586) while a member is still unset; a set
 //   value is evaluated as an integer parameter (parametric) or straight to an
 //   integer (direct). `isSymmetric` defaults false; its setter stores the value
-//   and then returns **false** even though it succeeded (0x18038_e8f0 — a port must
+//   and then returns **false** even though it succeeded (18038e8f0 — a port must
 //   return false for parity). `patternComputeOption` defaults AdjustPatternCompute
 //   (2, shared pattern-input constructor); the input setter fails with code 3 for
 //   a value above 2. Negative total angle reverses the direction.
@@ -78,7 +78,7 @@ use crate::pattern_elements::PatternElements;
 use crate::sweep::ConstructionAxisId;
 
 /// The default total angle the request builder uses while `totalAngle` is unset:
-/// 2π rad, the double at `0x180a_04730` (§9.2).
+/// 2π rad, the double at `180a04730` (§9.2).
 pub const DEFAULT_TOTAL_ANGLE: f64 = std::f64::consts::TAU;
 
 /// The default element count the request builder uses while `quantity` is unset:
@@ -256,7 +256,7 @@ pub struct CircularPatternFeatureInput {
 impl CircularPatternFeatureInput {
     /// The input constructor: tangent defaults per §9.2 — quantity and totalAngle
     /// unset, isSymmetric false, patternComputeOption AdjustPatternCompute (2,
-    /// shared pattern-input constructor `PatternFeatureInput` @ `0x1804_c8050`).
+    /// shared pattern-input constructor `PatternFeatureInput` @ `1804c8050`).
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -344,7 +344,7 @@ impl CircularPatternFeatureInput {
     }
 
     /// `isSymmetric` (set). Quirk, confirmed in the disassembly
-    /// (`0x18038_e8f0`): the setter stores the value and then returns **false**
+    /// (`18038e8f0`): the setter stores the value and then returns **false**
     /// even though it succeeded (no error is recorded). A port must return false
     /// from this setter for parity.
     pub fn set_is_symmetric(&mut self, symmetric: bool) -> bool {
@@ -911,7 +911,7 @@ fn create_circular_pattern(
     input: &CircularPatternFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
     // The request builder's settled values: a still-unset member falls back to the
-    // builder defaults — count 3, angle 2π (the double at 0x180a_04730).
+    // builder defaults — count 3, angle 2π (the double at 180a04730).
     let quantity = match &input.quantity {
         Some(ValueInput::Real(v)) => {
             // The conversion check (finding 5): the settled integer conversion —
@@ -969,7 +969,7 @@ fn create_circular_pattern(
 }
 
 // ---------------------------------------------------------------------------
-// Compute-time validation (§9.2, DcCircularPattern::compute @ 0x180c_35e10)
+// Compute-time validation (§9.2, DcCircularPattern::compute @ 180c35e10)
 // ---------------------------------------------------------------------------
 
 /// The settled compute result of a circular pattern: the element rotation angles
@@ -1154,7 +1154,7 @@ mod tests {
 
     #[test]
     fn the_is_symmetric_setter_returns_false_even_on_success() {
-        // §9.2 quirk (0x18038_e8f0): the setter stores the value and returns
+        // §9.2 quirk (18038e8f0): the setter stores the value and returns
         // false even though it succeeded.
         let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
         assert!(!input.set_is_symmetric(true));

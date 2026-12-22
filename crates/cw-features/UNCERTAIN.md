@@ -606,8 +606,8 @@ loft feature.
 
 ### CF-59 — boundary-fill cell generation is a placeholder
 §15.2/§15.3 settle the generation protocol (lazy rebuild through the
-cell-source callbacks `0x18036_f550`/`0x18036_f5e0` into the builder
-`0x18036_ea90`; a failed generation on the count path fails code 2) but the
+cell-source callbacks `18036f550`/`18036f5e0` into the builder
+`18036ea90`; a failed generation on the count path fails code 2) but the
 cell geometry itself is the compute layer's selective-boolean request
 (`SMI_SELECTIVE_BOOLEAN`, §15.3, §24.4). The model settles the protocol and
 models each cell as a placeholder: tools that define no closed region fail
@@ -640,8 +640,8 @@ generation, before any selection edit.
 **Pin:** `apply_cell_changes_nothing_pending`.
 
 ### CF-62 — pipe sectionType default
-§7.1 states Circular as the default; the constructor `0x1804d_0120`
-zero-inits the field the getter `0x1804d_40c0` reads, so the stored value
+§7.1 states Circular as the default; the constructor `1804d0120`
+zero-inits the field the getter `1804d40c0` reads, so the stored value
 reads back Circular (0). The model stores Circular as the default. Whether
 the zero-init is a deliberate default or an incidental object initialization,
 and whether the readback is non-null on a fresh pipe before any setter ran,
@@ -678,7 +678,7 @@ display name.
 
 ### CF-66 — sweep distanceTwo header-vs-constructor conflict
 §12.1's header states distanceTwo is "0 if the path is closed, otherwise
-1.0", but the constructor `0x18055_1c70` stores `ValueInput.createByReal(1.0)`
+1.0", but the constructor `180551c70` stores `ValueInput.createByReal(1.0)`
 and the §22.1 solid/profile inputs retained 1 for the closed circle. The
 code evidence wins (the CF-62 precedent): the model stores 1.0. Whether the
 header describes a compute-time adjustment the model does not make is a
@@ -689,7 +689,7 @@ closed-path sweep.
 
 ### CF-67 — sweep isDirectionFlipped default
 The constructor writes 1 to both the `isChainSelection` byte and the
-adjacent `isDirectionFlipped` byte (getter `0x18055_6980`); round 1 guessed
+adjacent `isDirectionFlipped` byte (getter `180556980`); round 1 guessed
 false. The model stores true on the code evidence. The byte layout reading
 and the getter's field are differential questions.
 **Needs:** differential confirmation of the `isDirectionFlipped` default on

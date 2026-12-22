@@ -204,7 +204,7 @@ pub enum FilletEdgeSetKind {
 
 /// The sorted-insert comparison value of a position (`ValueInput`): a real reads as
 /// itself; a string raises the code-100 `ClassSpecificError` (`realValue_raw` @
-/// `0x1800_d1010`, m-z §16.4) and reads as its initial `-1.0`, so it orders ahead of
+/// `1800d1010`, m-z §16.4) and reads as its initial `-1.0`, so it orders ahead of
 /// every real position.
 fn position_order_value(pos: &ValueInput) -> f64 {
     match pos {
@@ -1162,7 +1162,7 @@ impl FilletEdgeSetInputs {
 #[derive(Clone, Debug)]
 pub struct FilletFeatureInput {
     edge_set_inputs: FilletEdgeSetInputs,
-    // U-FI3: default **true** (ctor `0x1804_37160` initializes it to 1).
+    // U-FI3: default **true** (ctor `180437160` initializes it to 1).
     is_rolling_ball_corner: bool,
     // Retired legacy flags (§7.2): isG2 default false, isTangentChain default true.
     legacy_is_g2: bool,

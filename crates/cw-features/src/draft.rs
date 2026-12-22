@@ -13,9 +13,9 @@
 //!   fixed-plane angle mode Relative, moving-parting-line direction Both angles,
 //!   no angle set; the internal draft kind 1 (fixed plane), internal angle mode 1
 //!   (Relative) and internal moving direction 3 (Both angles) report the enums
-//!   above (constructor @ `0x1803_d1b50`).
-//! - Angle storage (§11.2, setters + `FUN_1803_d26a0` @ `0x1803_d2a43`–
-//!   `0x1803_d2f69`): `setSingleAngle` stores the angle as angle one and the
+//!   above (constructor @ `1803d1b50`).
+//! - Angle storage (§11.2, setters + `FUN_1803_d26a0` @ `1803d2a43`–
+//!   `1803d2f69`): `setSingleAngle` stores the angle as angle one and the
 //!   flag; with `isSymmetric` it also stores the same angle as angle two and
 //!   clears the two-angles flag; without it a previously stored angle two is
 //!   **not** cleared. `setTwoAngles` stores both and sets the two-angles flag;
@@ -191,7 +191,7 @@ pub enum DraftPartingCurve {
 /// The `DraftFeatureInput` (§11.2): the factory is
 /// [`DraftFeatures::create_input`]; [`add_draft`] commits it.
 ///
-/// Defaults (§11.2, constructor @ `0x1803_d1b50`): tangent chain on, flip off,
+/// Defaults (§11.2, constructor @ `1803d1b50`): tangent chain on, flip off,
 /// draft type Fixed plane, fixed-plane angle mode Relative, moving-parting-line
 /// direction Both angles, parting-line type Fixed, no angle set, `isSymmetric`
 /// false (U-DR1), the internal two-angles flag false.
@@ -1119,8 +1119,8 @@ impl<'a> DraftFeature<'a> {
 
     /// `setMovingPartingLineDraftFeatureType(partingLineCurves, isChained,
     /// direction, fixedEdges)` [RB] (§11.3): **no angle argument** — the angle
-    /// is preserved through the reconfiguration (§11.3, `0x1803_d0a10` configures
-    /// the rebuilt input via `0x1803_d2250`, updating kind, curves, fixed edges,
+    /// is preserved through the reconfiguration (§11.3, `1803d0a10` configures
+    /// the rebuilt input via `1803d2250`, updating kind, curves, fixed edges,
     /// chaining and direction without writing the angle). Then the
     /// direct-design rejection, then the gate.
     pub fn set_moving_parting_line_draft_feature_type(

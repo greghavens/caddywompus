@@ -15,7 +15,7 @@
 //!   edges, then null distance, then `extendType` out of range (code 3 each).
 //! - §13.2 `ExtendFeatureInput` defaults: `isChainingEnabled` **true**,
 //!   `extendAlignment` **FreeEdges** (0; U-XT1: the constructor
-//!   `Xl::Fusion::ExtendFeatureInput::ExtendFeatureInput` @ `0x1803_e6440`
+//!   `Xl::Fusion::ExtendFeatureInput::ExtendFeatureInput` @ `1803e6440`
 //!   zeroes it and `createInput` does not set it), `extendType`
 //!   **NaturalSurfaceExtendType** (0). `distance` comes from `createInput` (it
 //!   has no default of its own).

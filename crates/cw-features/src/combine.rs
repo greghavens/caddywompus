@@ -11,7 +11,7 @@
 // - §10 (collection): `item`, `count`, `createInput(targetBody, toolBodies)`,
 //   `add(input)`, `itemByName`. `createInput`: a null target body fails with
 //   code 3, then a null tool collection with code 3; the input is built by the
-//   constructor (0x18039_be20: operation 0 = Join, both flags false) and filled
+//   constructor (18039be20: operation 0 = Join, both flags false) and filled
 //   through its own setters (a setter failure inside `createInput` reports
 //   code 2 — unreachable on the raw path: the setters only fail on null, and
 //   the nulls are checked first). `add`: a null input fails with code 3
@@ -94,7 +94,7 @@ use cw_topology::BodyId;
 /// The combine feature input (§10): the factory is
 /// [`CombineFeatures::create_input`]; [`add_combine`] commits it.
 ///
-/// Defaults (all settled, §10): operation Join (the constructor 0x18039_be20
+/// Defaults (all settled, §10): operation Join (the constructor 18039be20
 /// sets operation 0 and both flags false); targetBody/toolBodies from
 /// createInput (the typed default target is the zero-init `BodyId(0)` — the
 /// API's null target fails `createInput` with code 3, `create_input_raw`);
@@ -112,7 +112,7 @@ pub struct CombineFeatureInput {
 impl Default for CombineFeatureInput {
     fn default() -> Self {
         Self {
-            // The constructor zero-inits the fields (§10, 0x18039_be20):
+            // The constructor zero-inits the fields (§10, 18039be20):
             // operation 0 = Join, both flags false. The target body comes from
             // createInput; BodyId(0) is the zero-init value (the pipe CF-62
             // precedent).

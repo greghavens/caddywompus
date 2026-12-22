@@ -4,9 +4,9 @@
 //!
 //! Settled from the disassembly (§15.1–15.4, §24.7, §28):
 //!
-//! - the input constructor `0x18036_be30` sets the operation to 3 (NewBody)
+//! - the input constructor `18036be30` sets the operation to 3 (NewBody)
 //!   and `isRemoveTools` false (U-BF3);
-//! - `createInput(tools, operation)` `0x18037_2520`: null tools fail with
+//! - `createInput(tools, operation)` `180372520`: null tools fail with
 //!   code 3; the operation is stored through the input setter, so an
 //!   operation above 4 makes `createInput` fail with code **2** (not 3),
 //!   returning null (§15.2);
@@ -15,11 +15,11 @@
 //!   (`FUN_18036_cba0`, U-BF3); nothing recomputes at that moment — the cell
 //!   list is rebuilt lazily when `bRepCells` is counted or indexed, so cell
 //!   selections made before changing the tools are lost;
-//! - cell generation `0x18036_ea90` creates the sculpt request and starts the
-//!   transaction (§15.1, `0x18089_b3f0` + first step `0x18089_c240`);
+//! - cell generation `18036ea90` creates the sculpt request and starts the
+//!   transaction (§15.1, `18089b3f0` + first step `18089c240`);
 //!   `add(input)` commits it and creates the feature; `cancel()`
-//!   `0x18036_ca70` ends without committing and returns true even without a
-//!   request; destruction (`0x18036_c420`, `0x18089_b110`) aborts a
+//!   `18036ca70` ends without committing and returns true even without a
+//!   request; destruction (`18036c420`, `18089b110`) aborts a
 //!   still-open transaction;
 //! - `BRepCells.item` with an index at or above the count fails with code 3;
 //!   a missing source object or a null result is code 2 (§15.3);
@@ -122,7 +122,7 @@ impl<T> BRepCell<T> {
 #[derive(Debug)]
 enum BRepCellsSource<'a> {
     /// The input side (§15.2): lazy — counting or indexing rebuilds the cell
-    /// list when the stored count is zero (`0x18036_f550`, `0x18036_f5e0`).
+    /// list when the stored count is zero (`18036f550`, `18036f5e0`).
     Input(&'a mut BoundaryFillFeatureInput),
     /// The feature side (§15.4): the committed cells of a feature whose
     /// marker is immediately before it.
@@ -133,7 +133,7 @@ enum BRepCellsSource<'a> {
 }
 
 /// `BRepCells` (§15.3): `item(index)`, `count`. Reading the collection from an
-/// input wrapper (`0x18036_c960`, `0x18036_bc20`) triggers the lazy generation
+/// input wrapper (`18036c960`, `18036bc20`) triggers the lazy generation
 /// when the stored cell count is zero; from a feature wrapper it reads the
 /// committed cells. There is no `itemByName` (the sub-collection pattern,
 /// §1.2).
@@ -229,11 +229,11 @@ impl<'a> BRepCells<'a> {
 // The pending sculpt request (§15.1)
 // ---------------------------------------------------------------------------
 
-/// The state of the pending sculpt request (§15.1): generation `0x18036_ea90`
-/// creates the request and starts the transaction (`0x18089_b3f0`); `add`
-/// commits it (the shared end routine `0x18089_c1c0` destroys the request
-/// before committing), `cancel()` `0x18036_ca70` aborts it, and destruction
-/// (`0x18036_c420`, `0x18089_b110`) aborts a still-open transaction on the
+/// The state of the pending sculpt request (§15.1): generation `18036ea90`
+/// creates the request and starts the transaction (`18089b3f0`); `add`
+/// commits it (the shared end routine `18089c1c0` destroys the request
+/// before committing), `cancel()` `18036ca70` aborts it, and destruction
+/// (`18036c420`, `18089b110`) aborts a still-open transaction on the
 /// recorded asset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SculptRequest {
@@ -251,7 +251,7 @@ pub enum SculptRequest {
 // ---------------------------------------------------------------------------
 
 /// `BoundaryFillFeatureInput` (§15.2): the settled defaults are the
-/// constructor's `0x18036_be30` (operation 3 NewBody, `isRemoveTools` false,
+/// constructor's `18036be30` (operation 3 NewBody, `isRemoveTools` false,
 /// U-BF3).
 #[derive(Clone, Debug)]
 pub struct BoundaryFillFeatureInput {
@@ -275,7 +275,7 @@ pub struct BoundaryFillFeatureInput {
 }
 
 impl BoundaryFillFeatureInput {
-    /// The constructor `0x18036_be30` (§15.2): operation 3 (NewBody),
+    /// The constructor `18036be30` (§15.2): operation 3 (NewBody),
     /// `isRemoveTools` false, no tools, no cells, no request (U-BF3).
     #[must_use]
     pub fn new() -> Self {
@@ -373,7 +373,7 @@ impl BoundaryFillFeatureInput {
         self.is_remove_tools = remove;
     }
 
-    /// `cancel()` (§15.1, `0x18036_ca70`): cancels a live sculpt request if
+    /// `cancel()` (§15.1, `18036ca70`): cancels a live sculpt request if
     /// present and ends without committing. The normal return is **true even
     /// without a request**.
     pub fn cancel(&mut self) -> bool {
@@ -383,7 +383,7 @@ impl BoundaryFillFeatureInput {
         true
     }
 
-    /// `bRepCells()` (§15.2): the collection wrapper `0x18036_c960`. Cell
+    /// `bRepCells()` (§15.2): the collection wrapper `18036c960`. Cell
     /// generation is lazy: counting or indexing the wrapper rebuilds the list
     /// when the stored cell count is zero (§15.3).
     pub fn b_rep_cells(&mut self) -> BRepCells<'_> {
@@ -413,8 +413,8 @@ impl BoundaryFillFeatureInput {
         }
     }
 
-    /// The lazy builder `0x18036_ea90` (§15.2, §15.3): invoked by the
-    /// cell-source callbacks (`0x18036_f550` count, `0x18036_f5e0` index)
+    /// The lazy builder `18036ea90` (§15.2, §15.3): invoked by the
+    /// cell-source callbacks (`18036f550` count, `18036f5e0` index)
     /// when the stored cell count is zero. A failed generation on the count
     /// path gives code **2** (§15.1).
     ///
@@ -453,7 +453,7 @@ impl Default for BoundaryFillFeatureInput {
 }
 
 impl Drop for BoundaryFillFeatureInput {
-    /// §15.1: destruction (`0x18036_c420`, `0x18089_b110`) destroys any
+    /// §15.1: destruction (`18036c420`, `18089b110`) destroys any
     /// remaining request and aborts a still-open transaction on the recorded
     /// asset. A committed request survives the input; a pending one is
     /// aborted — the feature is never created and the model stays healthy
@@ -917,7 +917,7 @@ mod tests {
         add_boundary_fill(comp, &mut input).unwrap()
     }
 
-    /// §15.2/U-BF3: the constructor defaults are the settled `0x18036_be30`
+    /// §15.2/U-BF3: the constructor defaults are the settled `18036be30`
     /// shape: operation 3 (NewBody), `isRemoveTools` false.
     #[test]
     fn input_defaults_are_the_constructor_settled() {

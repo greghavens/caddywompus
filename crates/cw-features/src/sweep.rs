@@ -19,14 +19,14 @@
 //   path + guide rail; path + guide surfaces; solid body. The model stores the
 //   inputs; the compute layer derives the mode from them.
 // - §12.1 (input defaults, all code-backed): distanceOne 1.0 (constructor
-//   0x18055_1c70 stores `ValueInput.createByReal(1.0)`); distanceTwo — the
+//   180551c70 stores `ValueInput.createByReal(1.0)`); distanceTwo — the
 //   header states "0 if the path is closed, otherwise 1.0" but the constructor
 //   stores 1.0 and both §22.1 solid/profile inputs retained 1 for the closed
 //   circle, so the model stores 1.0 (the code evidence wins, the CF-62
 //   precedent); orientation Perpendicular (constructor stores 1); isSolid true
 //   (constructor); guideRail null (set null to remove); isDirectionFlipped
 //   TRUE — the constructor writes 1 to both the `isChainSelection` byte and
-//   the adjacent `isDirectionFlipped` byte, getter 0x18055_6980 (round 1
+//   the adjacent `isDirectionFlipped` byte, getter 180556980 (round 1
 //   guessed false; the `path` setter's side effects were not traced, CF-67);
 //   profileScaling Scale (constructor stores 0); targetBaseFeature null;
 //   participantBodies all intersected (§22.1 items 42/51 measured zero
@@ -63,7 +63,7 @@
 //   rules on the input setters.
 // - §21.2: DcSweepFeature shares the sweep request base with the pipe
 //   (SMI_SWEEP_BASE); the compute layer's business, scope item 6.
-// - l.138: the shared `checkTargetBaseFeature` helper (0x18040_3160) runs at
+// - l.138: the shared `checkTargetBaseFeature` helper (180403160) runs at
 //   `add`: the target must be a BaseFeature (code 3 otherwise) and must be
 //   active/in-edit (code 3 otherwise). The edit state itself is not modelled
 //   at this layer (the extrude_add.rs precedent): a live base-feature target
@@ -327,7 +327,7 @@ impl Default for SweepFeatureInput {
             operation: FeatureOperations::default(),
             path: Path::new(),
             distance_one: ValueInput::Real(1.0),
-            // The constructor stores 1.0 (0x18055_1c70); the header states
+            // The constructor stores 1.0 (180551c70); the header states
             // "0 if the path is closed" — the conflict is CF-66.
             distance_two: ValueInput::Real(1.0),
             orientation: SweepOrientationTypes::default(),

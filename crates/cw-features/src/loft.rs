@@ -5,7 +5,7 @@
 //!
 //! Settled from the disassembly (§14.1–14.6, §24.6, §24.7, §28):
 //!
-//! - the input constructor `0x1805_aa100` initializes `isSolid` true, `isClosed`
+//! - the input constructor `1805aa100` initializes `isSolid` true, `isClosed`
 //!   false and `isTangentEdgesMerged` true (U-LO3);
 //! - `createInput(operation)` stores the operation through the input setter; an
 //!   operation above 4 makes that setter fail and `createInput` reports code
@@ -905,7 +905,7 @@ impl LoftCenterLineOrRailsInput {
 }
 
 /// `LoftFeatureInput` (§14.2): the settled defaults are the constructor's
-/// `0x1805_aa100` (isSolid true, isClosed false, isTangentEdgesMerged true,
+/// `1805aa100` (isSolid true, isClosed false, isTangentEdgesMerged true,
 /// U-LO3) and the alignment defaults (U-LO5: FreeEdges).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoftFeatureInput {
@@ -934,7 +934,7 @@ pub struct LoftFeatureInput {
 }
 
 impl LoftFeatureInput {
-    /// The constructor `0x1805_aa100` (§14.2, U-LO3): isSolid true, isClosed
+    /// The constructor `1805aa100` (§14.2, U-LO3): isSolid true, isClosed
     /// false, isTangentEdgesMerged true, alignments FreeEdges (U-LO5).
     #[must_use]
     pub fn new() -> Self {
@@ -1738,8 +1738,8 @@ impl<'a> LoftCenterLineOrRails<'a> {
 }
 
 /// `LoftFeature` (§14.6): the feature-side handle. The scalar setters run the
-/// roll-back gate first (**[RB]**, `0x1804_6e3b0`, `0x1804_6e980`,
-/// `0x1804_70de0`, `0x1804_6d150`).
+/// roll-back gate first (**[RB]**, `18046e3b0`, `18046e980`,
+/// `180470de0`, `18046d150`).
 #[derive(Clone, Copy, Debug)]
 pub struct LoftFeature<'a> {
     comp: &'a Component,
