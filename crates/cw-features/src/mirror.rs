@@ -652,8 +652,8 @@ impl<'a> MirrorFeature<'a> {
     /// when parametric** — the shared pattern implementation returns null for
     /// every parametric pattern; the Mirror header wording is wrong. A
     /// direct-modeling mirror returns a new collection of every sub-feature;
-    /// the sub-features are kernel output and are not modelled at this layer, so a direct design also reads
-    /// `None` here (pin, `UNCERTAIN.md`).
+    /// the sub-features are kernel output and are not modelled at this layer,
+    /// so a direct design also reads `None` here (pin, `UNCERTAIN.md`).
     #[must_use]
     pub fn result_features(&self) -> Option<Vec<FeatureId>> {
         None
