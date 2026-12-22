@@ -559,11 +559,27 @@ mod tests {
 
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
-    /// U-81 (item 9): when evaluation picks up an occurrence move, and what happens if the
-    /// occurrence is deleted, are open. The crate reads the occurrence's current transform
-    /// at evaluation time and a removed occurrence is unknown. Compare against Fusion: move
-    /// an occurrence between two evaluations and check when the new transform is picked up,
-    /// then delete the occurrence and check what evaluation does.
+    /// U-81 (item 9): the pickup mechanism is settled; the eval-time behaviour stands.
+    /// Settled (2026-12-21, decompiled): occurrence transforms are not read live at
+    /// evaluation. `DcVolFieldCustomModel::compute` (0x1800_7ab10) revalidates the
+    /// transform-ref list (field 0x2b0) via `updateTransformRef` (0x1800_7d030) — an
+    /// FNV-1a map lookup of the stored old UUID (offsets 0xc8/0xd0), empty path → false —
+    /// then `AvkRefStore::ensureRefFromObjectPath` (0x1800_54820), which requires the path
+    /// leaf to be a live `Ns::Entity` (vtable +0x10 and `PassiveRefBase::isNull`, else a
+    /// nil UUID), revalidated via `AvkRefWrapper::isAvkRefUpToDate`; geometry refs (field
+    /// 0x270) go through `updateGeometryRef`, then `VolFieldModel::onGraphChanged(true,
+    /// false)`. Without a volumetric model: "No volumetric model found. A
+    /// VolumetricModelFeature must precede this feature." Moves are therefore picked up at
+    /// the design-capture recompute boundary, and a deleted occurrence fails the liveness
+    /// check (`getTransformRefForAvkUuid` 0x1800_7b990 yields an empty ObjectPath). The
+    /// transaction path (`setTransformReference` 0x1800_ea550, `onExecute` 0x1800_e8cc0)
+    /// fails a null model ref with "Custom model is not available for transform reference
+    /// update." and throws code 3 on a request error. Open: what evaluation does with a
+    /// nil/stale ref, and the exact timing of a move pickup relative to a given evaluation.
+    /// The crate reads the occurrence's current transform at evaluation time and a removed
+    /// occurrence is unknown. Compare against Fusion: move an occurrence between two
+    /// evaluations and check when the new transform is picked up, then delete the
+    /// occurrence and check what evaluation does.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_transform_reference() {

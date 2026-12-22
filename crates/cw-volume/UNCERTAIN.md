@@ -121,6 +121,25 @@ feature map (section 12) where an item exists there.
 9. **U-81 — transform-reference occurrence semantics.** When evaluation picks up an occurrence
    move, and what happens if the occurrence is deleted, are open; the crate reads the occurrence's
    current transform at evaluation time. Isolated in `model`; test `uncertain_transform_reference`.
+   **Checked (2026-12-21, decompiled): the pickup mechanism is settled; the eval-time behaviour
+   stands open.** Transforms are picked up at the design-capture recompute boundary, not at
+   evaluation: `DcVolFieldCustomModel::compute` (18007ab10) iterates the transform-ref list
+   (field 0x2b0) through `updateTransformRef` (18007d030) — an FNV-1a map lookup of the stored
+   old UUID (offsets 0xc8/0xd0), empty path → false — then `AvkRefStore::ensureRefFromObjectPath`
+   (180054820): the path leaf must be a live `Ns::Entity` (vtable +0x10 and `PassiveRefBase::isNull`,
+   else a nil UUID), revalidated through `AvkRefWrapper::isAvkRefUpToDate`. Geometry refs (field
+   0x270) go through `updateGeometryRef`, then `VolFieldModel::onGraphChanged(true,false)` (or
+   `createAVKContextFromPersistedState` → "Compute Failed." + "[Custom, Compute]"); with no
+   volumetric model: "No volumetric model found. A VolumetricModelFeature must precede this
+   feature." `addTransformRef` (18007a650) tracks a `Na::ET::OccurrenceDataRef` with an
+   `ODRMatchContext`; `getTransformRefForAvkUuid` (18007b990) maps UUID → object path, missing →
+   empty path. The transaction path (`VolFieldNodePropertyUpdateRequest<AvkUuid>::setTransformReference`
+   1800ea550, `onExecute` 1800e8cc0) fails a null model ref with "Custom model is not available
+   for transform reference update." and throws code 3 on a request error; the AVKCoreGraph binder
+   propagates changes by memcmp (vfunction7 1802bc860) with an onDeserialize lambda (vfunction3
+   1802bfdc0). Deletion therefore drops the ref to nil/empty at the next recompute; what
+   evaluation does with a nil ref — and the exact timing of move pickup relative to a given
+   evaluation — is runtime-only. The pin stands.
 10. **U-63 — odd `beams` length.** An odd `beams` length is not rejected by an explicit check;
     the crate accepts it (pairs are read left to right, the trailing index unpaired). Isolated in
     `properties::BeamNetwork` validation; test `uncertain_odd_beams`.
