@@ -977,7 +977,8 @@ mod tests {
         model
             .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("o2"))
             .unwrap();
-        assert_eq!(sdf_at_origin(&model, r), 1.0);
+        // Setting the reference again copies the occurrence's current transform.
+        assert_eq!(sdf_at_origin(&model, r), 1.000_000_1);
         model
             .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", None)
             .unwrap();

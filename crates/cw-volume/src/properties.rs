@@ -1033,7 +1033,7 @@ mod tests {
         let mut m = ControlPointMap::new();
         m.add_point(0.0, 0.0, 0, &ctx()).unwrap();
         assert_eq!(m.item(0).unwrap().id, 0);
-        assert!(m.clear(&ctx()));
+        m.clear(&ctx()).unwrap();
         assert_eq!(m.count(), 0);
         m.add_point(0.0, 0.0, 0, &ctx()).unwrap();
         assert_eq!(m.item(0).unwrap().id, 1);
