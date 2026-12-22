@@ -30,8 +30,8 @@
 //! adjacency.
 //!
 //! Ordering: the collections iterate live slots in index order. That order is
-//! stable while the body is unchanged; whether it matches the reference kernel's
-//! internal order is UNCERTAIN-09.
+//! stable while the body is unchanged; whether it matches the reference
+//! collection order is UNCERTAIN-09.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -207,7 +207,7 @@ impl CageGrip {
     }
 
     /// Whether the grip is linked to adjacent grips. A fresh grip is linked
-    /// (the reference kernel's initial state is not traced).
+    /// (the reference initial state is open).
     #[must_use]
     pub const fn is_linked(&self) -> bool {
         self.is_linked
