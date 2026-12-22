@@ -263,7 +263,7 @@ fn the_archive_method_follows_the_file_extension() {
     for ext in ["f3d", "F3D", "f2d", "f2t", "F2t"] {
         assert_eq!(archive_method_for_extension(ext), Method::Zstd, "{ext}");
     }
-    for ext in ["zip", "adsklib", "f3z", "", "protein"] {
+    for ext in ["zip", "matlib", "f3z", "", "protein"] {
         assert_eq!(archive_method_for_extension(ext), Method::Deflated, "{ext}");
     }
     let mut w = ZipWriter::new(Vec::new(), options());
