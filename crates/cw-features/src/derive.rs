@@ -53,11 +53,14 @@
 //! - §18.1 D-B2: cycles are refused — `add` walks the local derive
 //!   relationship index and refuses a link that would close a cycle, and
 //!   the same-design check runs again at `add` (an input created for one
-//!   destination must not derive into its own source).
+//!   destination must not derive into its own source). The index mirrors
+//!   the live links: `breakLink` removes the severed edge (D-A7), so a
+//!   reverse derive after a break is not refused as a cycle.
 //! - §18.1 D-B4: `breakLink` turns the derived content into base features
 //!   (the model materializes one base feature per included source entity;
 //!   the exact node count and placement are unsettled — U-DV2, CF-166) and
-//!   returns true unless the request reports an error.
+//!   returns true unless the request reports an error. It removes the
+//!   severed graph edge from the local relationship index (D-A7).
 //! - §18.1 D-A3/D-B5: the link stamps the source's highest recorded version
 //!   at `add`; `linkStatus` resolves 2 (no link information — severed or
 //!   unresolvable link), 1 (the linked version is the latest) or 0 (the
@@ -205,6 +208,26 @@ fn record_derive_link(destination: DesignId, source: DesignId) {
         .entry(destination)
         .or_default()
         .push(source);
+}
+
+/// Removes one instance of a local derive relationship (D-A7): breaking a
+/// link severs its graph edge, so a later reverse derive is not refused as
+/// a cycle (D-B2). Each derive feature contributes exactly one entry, so
+/// removing one `source` under `destination` severs exactly this link; any
+/// other feature linking the same source keeps its edge.
+fn remove_derive_link(destination: DesignId, source: DesignId) {
+    let mut links = derive_links_lock();
+    let emptied = if let Some(sources) = links.get_mut(&destination) {
+        if let Some(pos) = sources.iter().position(|&s| s == source) {
+            sources.remove(pos);
+        }
+        sources.is_empty()
+    } else {
+        false
+    };
+    if emptied {
+        links.remove(&destination);
+    }
 }
 
 /// Whether adding a derive in `destination` with source design `source`
@@ -908,7 +931,9 @@ impl<'a> DeriveFeature<'a> {
     /// the fixed one-node-per-body rule is unsupported) and the exact node
     /// count and placement are unsettled (U-DV2, CF-166). The severed link
     /// leaves the source design and the entity lists stored, and
-    /// `linkStatus` resolves to no link information (D-B5).
+    /// `linkStatus` resolves to no link information (D-B5). The local derive
+    /// relationship index edge is removed on the first break (D-A7), so a
+    /// reverse derive after a break is not refused as a cycle (D-B2).
     ///
     /// The handle must name a live Derive feature: the roll-back gate runs
     /// first (a missing handle fails there), then the class check rejects a
@@ -927,22 +952,37 @@ impl<'a> DeriveFeature<'a> {
         // The included entities, collected before the component mutates:
         // materialize one base feature per included source entity (D-B4;
         // the exact count and placement are unsettled — U-DV2, CF-166).
-        let included: Vec<DeriveEntity> = match comp.derive_state(feature) {
-            Some(state) => state
-                .source_entities()
-                .iter()
-                .filter(|entity| !state.excluded_entities().contains(entity))
-                .copied()
-                .collect(),
-            // A live Derive feature always carries state on a parametric
-            // design; the gate rejects a direct one. Defensive.
-            None => return Err(FeatureError::InvalidArgument("feature")),
-        };
+        // The source design and the pre-break flag travel with them: the
+        // graph edge is severed on the first break (D-A7).
+        let (included, source_design, was_broken): (Vec<DeriveEntity>, Option<DesignId>, bool) =
+            match comp.derive_state(feature) {
+                Some(state) => (
+                    state
+                        .source_entities()
+                        .iter()
+                        .filter(|entity| !state.excluded_entities().contains(entity))
+                        .copied()
+                        .collect(),
+                    state.source_design(),
+                    state.link_broken(),
+                ),
+                // A live Derive feature always carries state on a parametric
+                // design; the gate rejects a direct one. Defensive.
+                None => return Err(FeatureError::InvalidArgument("feature")),
+            };
         for _ in included {
             add_base_feature(comp)?;
         }
         if let Some(state) = comp.derive_state_mut(feature) {
             state.mark_link_broken();
+        }
+        // Sever the graph edge on the first break (D-A7): the cycle walk of
+        // D-B2 no longer sees the severed link, so a reverse derive after a
+        // break is not refused as a cycle. A re-break of an already-severed
+        // link leaves the index untouched, so a second feature linking the
+        // same source keeps its edge.
+        if !was_broken && let Some(source) = source_design {
+            remove_derive_link(comp.design_id(), source);
         }
         mark_recompute(comp, feature);
         Ok(true)
@@ -1453,5 +1493,62 @@ mod tests {
         let view = DeriveFeatures::new(&comp).item(0).unwrap();
         assert_eq!(view.get_derived_entity(src), Some(derived));
         assert_eq!(view.get_source_entity(derived), Some(src));
+    }
+
+    #[test]
+    fn break_link_severs_the_graph_edge_so_a_reverse_derive_is_not_a_cycle() {
+        // D-B2/D-A7: while A → B is active the reverse B → A closes a cycle
+        // and is refused; breaking A → B removes its graph edge from the
+        // local relationship index, so the reverse B → A is accepted.
+        let mut comp_a = Component::new();
+        let mut comp_b = Component::new();
+        let (design_a, design_b) = (comp_a.design_id(), comp_b.design_id());
+
+        // A → B: a derive in B whose source is A.
+        let input_ab = DeriveFeatures::create_input(&comp_b, design_a).unwrap();
+        let id_ab = add_derive(&mut comp_b, Some(&input_ab)).unwrap();
+
+        // While the link is active, the reverse B → A closes a cycle.
+        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
+        let err = add_derive(&mut comp_a, Some(&input_ba)).unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument(_)));
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        // Break A → B: the severed edge leaves the index.
+        comp_b.roll_to(id_ab).unwrap();
+        assert!(DeriveFeature::break_link(&mut comp_b, id_ab).unwrap());
+
+        // The reverse B → A is now accepted (no stale edge to close).
+        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
+        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_ok());
+    }
+
+    #[test]
+    fn break_link_removes_only_the_broken_links_edge() {
+        // D-A7: each derive feature contributes one graph edge. Breaking one
+        // leaves the edge of a second feature linking the same source, so the
+        // reverse derive stays refused until the second link breaks too.
+        let mut comp_a = Component::new();
+        let mut comp_b = Component::new();
+        let (design_a, design_b) = (comp_a.design_id(), comp_b.design_id());
+
+        let input1 = DeriveFeatures::create_input(&comp_b, design_a).unwrap();
+        let id1 = add_derive(&mut comp_b, Some(&input1)).unwrap();
+        let input2 = DeriveFeatures::create_input(&comp_b, design_a).unwrap();
+        let id2 = add_derive(&mut comp_b, Some(&input2)).unwrap();
+
+        // Break the first link; the second still links the source, so the
+        // reverse B → A remains a cycle.
+        comp_b.roll_to(id1).unwrap();
+        assert!(DeriveFeature::break_link(&mut comp_b, id1).unwrap());
+        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
+        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_err());
+
+        // Break the second link: the edge is gone and the reverse derive is
+        // accepted.
+        comp_b.roll_to(id2).unwrap();
+        assert!(DeriveFeature::break_link(&mut comp_b, id2).unwrap());
+        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
+        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_ok());
     }
 }
