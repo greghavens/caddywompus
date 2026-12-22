@@ -52,6 +52,7 @@ use cw_math::Point3;
 use crate::enums::RipFeatureDefinitionTypes;
 use crate::error::{SheetMetalError, failure};
 use crate::geometry;
+use crate::parameters::ParameterStore;
 use crate::timeline::{BodySet, ComputeStep, NameClass, Timeline, TimelineObject};
 use crate::value::{api, evaluate};
 
@@ -589,7 +590,11 @@ struct RipStep {
 }
 
 impl ComputeStep for RipStep {
-    fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
+    fn compute(
+        &self,
+        bodies: &mut BodySet,
+        parameters: &ParameterStore,
+    ) -> Result<(), SheetMetalError> {
         let data = match self.record.get().and_then(Weak::upgrade) {
             Some(record) => record.borrow().data.clone(),
             None => self.initial.clone(),
