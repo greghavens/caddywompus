@@ -2,7 +2,6 @@
 
 use cw_math::{EuclideanPoint, Matrix3, Matrix4, Point2, Point3, Vector2, Vector3};
 
-use crate::policy::weight_scale;
 
 /// A homogeneous control point `(w·x, w·y, w·z, w)`. 2D points use `z = 0`.
 pub type Homogeneous = [f64; 4];
@@ -187,61 +186,6 @@ pub(crate) fn scale(s: f64, a: Homogeneous) -> Homogeneous {
     [s * a[0], s * a[1], s * a[2], s * a[3]]
 }
 
-/// Exact power of two `2^j`, down to the smallest subnormal (the subnormal encodings are
-/// the mantissa integers `2^(j + 1074)`).
-#[inline(always)]
-pub(crate) fn pow2(j: i32) -> f64 {
-    if j >= -1022 {
-        f64::from_bits(((1023 + j) as u64) << 52)
-    } else {
-        f64::from_bits(1u64 << (j + 1074))
-    }
-}
-
-/// Most halvings the evaluation headroom retry tries (see [`with_eval_headroom`]). Each
-/// halving buys one factor of two of exponent headroom for the accumulation and the
-/// quotient rule; 64 covers every growth the basis recurrence and the tensor-product
-/// assembly produce for knot gaps down to `2^-64` of the curve scale — far below a gap the
-/// basis recurrence can resolve. An input needing more keeps its non-finite result.
-pub(crate) const MAX_EVAL_RESCUE_HALVINGS: i32 = 64;
-
-/// Evaluates `eval` on the homogeneous cache; while the result is non-finite, retries with
-/// the cache scaled down by exact powers of two (up to [`MAX_EVAL_RESCUE_HALVINGS`] times).
-///
-/// The homogeneous accumulation and the quotient rule are homogeneous of degree one in the
-/// cache, and a power-of-two scale rounds exactly, so scaling the cache by `2^-j` scales
-/// every intermediate by `2^-j`: a rational result — a quotient of two equally scaled
-/// quantities — is scale invariant and is returned as computed, while a non-rational result
-/// is scaled back by `2^j` through `restore`. This gives the derivative accumulation the
-/// exponent headroom the cache scale alone cannot carry: a cache rescued away from an
-/// underflow can hold components whose accumulation overflows while the Cartesian quotient
-/// is finite. When no retry rescues the result, the first (unscaled) result is returned
-/// unchanged, so a genuine overflow keeps its original value.
-pub(crate) fn with_eval_headroom<T>(
-    rational: bool,
-    hw: &[Homogeneous],
-    mut eval: impl FnMut(&[Homogeneous]) -> T,
-    all_finite: impl Fn(&T) -> bool,
-    mut restore: impl FnMut(&mut T, f64),
-) -> T {
-    let first = eval(hw);
-    if all_finite(&first) {
-        return first;
-    }
-    for j in 1..=MAX_EVAL_RESCUE_HALVINGS {
-        let scaled: Vec<Homogeneous> = hw.iter().map(|h| scale(pow2(-j), *h)).collect();
-        let out = eval(&scaled);
-        if all_finite(&out) {
-            let mut out = out;
-            if !rational {
-                restore(&mut out, pow2(j));
-            }
-            return out;
-        }
-    }
-    first
-}
-
 /// `a − b`.
 #[inline(always)]
 pub(crate) fn sub(a: Homogeneous, b: Homogeneous) -> Homogeneous {
@@ -262,133 +206,31 @@ pub(crate) fn norm4(a: Homogeneous) -> f64 {
 }
 
 /// Homogeneous control points `(w·x, w·y, w·z, w)` of `points` with `weights` (all 1 when
-/// `None`). Weights are first multiplied by [`weight_scale`] of the largest weight, an exact
-/// power of two that is 1 for ordinary weights. When a `weight · coordinate` product would
-/// then overflow or flush to zero, a further common power of two is chosen from the weight
-/// and coordinate magnitudes: the scale is halved until every product is finite and every
-/// scaled weight stays positive, and enlarged while that removes products flushed to zero.
-/// The scale is tracked as an integer exponent and applied through [`pow2_mul`], so the
-/// search is not limited to scales representable as `f64` (an all-subnormal cache needs
-/// factors of `2^1074` and more). Homogeneous tuples are scale invariant, so the geometry
-/// is unchanged. Inputs whose coordinate magnitudes span more than the finite range have no
-/// single representable scale; [`cache_is_exact`] detects the flushed products left behind so
-/// the constructors can refuse them.
+/// `None`). Each product is formed once in double precision and kept as it is: a product
+/// that overflows stays infinite and one that underflows stays zero, exactly as a curve
+/// stores its weighted control points.
 pub(crate) fn homogeneous_points<P: ControlPoint>(
     points: &[P],
     weights: Option<&[f64]>,
 ) -> Vec<Homogeneous> {
     match weights {
-        Some(w) => {
-            let max_w = w.iter().fold(0.0f64, |m, &x| m.max(x));
-            // `weight_scale` returns an exact power of two, so its exponent is read off
-            // the bits and the whole search can run on integer exponents.
-            let mut k = (weight_scale(max_w).to_bits() >> 52) as i32 - 1023;
-            let mut hw = scale_points(points, w, k);
-            // Overflow rescue: halve the common scale until every product is finite and
-            // every scaled weight is positive. `2^-1074` is the smallest subnormal; one
-            // further halving would flush the weights to zero.
-            while !cache_is_usable(&hw) && k > -1074 {
-                k -= 1;
-                hw = scale_points(points, w, k);
-            }
-            // Underflow rescue: enlarge the scale while that keeps the cache usable and
-            // removes more tuples whose nonzero coordinate flushed to zero. The search
-            // runs past the largest finite `f64` scale — [`pow2_mul`] keeps the weight
-            // scale exact — and stops at the first scale whose cache is unusable (the
-            // weights themselves overflow there).
-            if cache_is_usable(&hw) {
-                let mut flushed = flushed_count(points, &hw);
-                let mut k2 = k + 1;
-                while flushed > 0 {
-                    let cand = scale_points(points, w, k2);
-                    if !cache_is_usable(&cand) {
-                        break;
-                    }
-                    let f = flushed_count(points, &cand);
-                    if f < flushed {
-                        flushed = f;
-                        hw = cand;
-                    }
-                    k2 += 1;
-                }
-            }
-            hw
-        }
+        Some(w) => points
+            .iter()
+            .zip(w)
+            .map(|(p, &wi)| p.to_homogeneous(wi))
+            .collect(),
         None => points.iter().map(|p| p.to_homogeneous(1.0)).collect(),
     }
 }
 
-/// The homogeneous tuples of `points` with each weight scaled by the exact power
-/// `2^k` (`pow2_mul` keeps the scale exact for exponents beyond the `f64` range).
-fn scale_points<P: ControlPoint>(points: &[P], w: &[f64], k: i32) -> Vec<Homogeneous> {
-    points
-        .iter()
-        .zip(w)
-        .map(|(p, &wi)| p.to_homogeneous(pow2_mul(wi, k)))
-        .collect()
-}
-
-/// `w · 2^k`, exact for every exponent the search uses: for `k ≤ 1023` a single
-/// multiplication by the exact [`pow2`]; past it, one factor of `2^1023` at a time
-/// (each multiplication only shifts the exponent, so no intermediate rounds while
-/// the weights are positive and the total shift stays exact).
-fn pow2_mul(w: f64, k: i32) -> f64 {
-    if k <= 1023 {
-        return w * pow2(k);
-    }
-    let mut w = w;
-    let mut rem = k;
-    while rem > 1023 {
-        w *= f64::from_bits(2046u64 << 52); // 2^1023
-        rem -= 1023;
-    }
-    w * pow2(rem)
-}
-
-/// Whether a homogeneous cache is usable: every stored component is finite and every
-/// scaled weight is positive.
-pub(crate) fn cache_is_usable(hw: &[Homogeneous]) -> bool {
-    hw.iter()
-        .all(|h| h.iter().all(|c| c.is_finite()) && h[3] > 0.0)
-}
-
-/// Whether a homogeneous cache can represent `points`: every stored component is finite,
-/// every scaled weight is positive, and no nonzero coordinate had its `weight · coordinate`
-/// product flushed to zero. The constructors refuse inputs whose cache fails this (a common
-/// power-of-two scale cannot always keep every product in the finite range).
-pub(crate) fn cache_is_exact<P: ControlPoint>(points: &[P], hw: &[Homogeneous]) -> bool {
-    cache_is_usable(hw) && flushed_count(points, hw) == 0
-}
-
-/// Tuples whose nonzero coordinate flushed its `weight · coordinate` product to zero.
-pub(crate) fn flushed_count<P: ControlPoint>(points: &[P], hw: &[Homogeneous]) -> usize {
-    points
-        .iter()
-        .zip(hw)
-        .filter(|(p, h)| {
-            p.xyz()
-                .iter()
-                .zip(&h[..3])
-                .any(|(c, &v)| *c != 0.0 && v == 0.0)
-        })
-        .count()
-}
-
-/// `[x/w, y/w, z/w]`. Multiplies by the reciprocal when it is finite; otherwise (a subnormal
-/// weight makes `1/w` overflow) divides component-wise, which stays finite for the true
-/// quotient that the reciprocal path would lose to `Inf` and `0 * Inf`.
+/// `[x/w, y/w, z/w]`, one division per component.
 #[inline]
 pub(crate) fn divide_by_weight(v: [f64; 3], w: f64) -> [f64; 3] {
-    let inv = 1.0 / w;
-    if inv.is_finite() {
-        [v[0] * inv, v[1] * inv, v[2] * inv]
-    } else {
-        [v[0] / w, v[1] / w, v[2] / w]
-    }
+    [v[0] / w, v[1] / w, v[2] / w]
 }
 
 /// Cartesian point of a homogeneous point: the first three components divided by the weight
-/// (rational) or taken as they are (non-rational, weight exactly 1 by construction).
+/// (rational) or taken as they are (non-rational, weight exactly 1).
 #[inline(always)]
 pub(crate) fn dehomogenize(h: Homogeneous, rational: bool) -> [f64; 3] {
     if rational {
