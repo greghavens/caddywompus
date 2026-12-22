@@ -1094,6 +1094,105 @@ impl ProductUsageData {
     }
 }
 
+/// The PMI preferences (Preferences → General → Design → PMI): the defaults new PMI
+/// takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PmiPreferences {
+    /// Default Standard for PMI: `ISOStandard`, `ASMEStandard` or `InferStandard`; empty
+    /// (the default) picks no standard, which infers it from the units.
+    pub standard: String,
+    /// Use Automatic Size for PMI.
+    pub use_automatic_size: bool,
+    /// Default Size for PMI (cm).
+    pub size_cm: f64,
+    /// Default Size for General Notes: 0 Small, 1 Medium, 2 Large, 3 Custom.
+    pub general_note_size: i32,
+    /// Custom Default Size for General Notes (0 to 1000).
+    pub custom_general_note_size: f64,
+    /// Default Tolerance for PMI (cm).
+    pub tolerance_cm: f64,
+    /// Default Precision for PMI: decimal places, 0 to 9.
+    pub precision: i32,
+    /// Default Leading Zero for PMI.
+    pub leading_zero: bool,
+    /// Default Trailing Zero for PMI.
+    pub trailing_zero: bool,
+}
+
+impl Default for PmiPreferences {
+    fn default() -> Self {
+        Self {
+            standard: String::new(),
+            use_automatic_size: true,
+            size_cm: 0.5,
+            general_note_size: 1,
+            custom_general_note_size: 50.0,
+            tolerance_cm: 0.01,
+            precision: 3,
+            leading_zero: true,
+            trailing_zero: false,
+        }
+    }
+}
+
+impl PmiPreferences {
+    fn to_json(&self) -> Value {
+        json!({
+            "DefaultDrawingStandard": self.standard,
+            "UseAutoAnnotationSize": self.use_automatic_size,
+            "DefaultAnnotationSize": self.size_cm,
+            "DefaultGeneralNoteSizeOption": self.general_note_size,
+            "DefaultGeneralNoteCustomSize": self.custom_general_note_size,
+            "DefaultAnnotationTolerance": self.tolerance_cm,
+            "DefaultAnnotationPrecision": self.precision,
+            "DefaultAnnotationLeadingZero": self.leading_zero,
+            "DefaultAnnotationTrailingZero": self.trailing_zero,
+        })
+    }
+
+    fn read_json(&mut self, m: &Map<String, Value>) {
+        if let Some(v) = m.get("DefaultDrawingStandard").and_then(Value::as_str)
+            && ["", "ISOStandard", "ASMEStandard", "InferStandard"].contains(&v)
+        {
+            v.clone_into(&mut self.standard);
+        }
+        if let Some(v) = get_bool(m, "UseAutoAnnotationSize") {
+            self.use_automatic_size = v;
+        }
+        if let Some(v) = m.get("DefaultAnnotationSize").and_then(Value::as_f64)
+            && v > 0.0
+        {
+            self.size_cm = v;
+        }
+        if let Some(v) = m.get("DefaultGeneralNoteSizeOption").and_then(Value::as_i64)
+            && (0..=3).contains(&v)
+        {
+            self.general_note_size = i32::try_from(v).unwrap_or(1);
+        }
+        if let Some(v) = m.get("DefaultGeneralNoteCustomSize").and_then(Value::as_f64)
+            && (0.0..=1000.0).contains(&v)
+        {
+            self.custom_general_note_size = v;
+        }
+        if let Some(v) = m.get("DefaultAnnotationTolerance").and_then(Value::as_f64)
+            && v >= 0.0
+        {
+            self.tolerance_cm = v;
+        }
+        if let Some(v) = m.get("DefaultAnnotationPrecision").and_then(Value::as_i64)
+            && (0..=9).contains(&v)
+        {
+            self.precision = i32::try_from(v).unwrap_or(3);
+        }
+        if let Some(v) = get_bool(m, "DefaultAnnotationLeadingZero") {
+            self.leading_zero = v;
+        }
+        if let Some(v) = get_bool(m, "DefaultAnnotationTrailingZero") {
+            self.trailing_zero = v;
+        }
+    }
+}
+
 /// `Preferences`: every preference group of the application.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
@@ -1119,6 +1218,8 @@ pub struct Preferences {
     pub default_units: DefaultUnitsPreferences,
     /// The layout grid and move increments.
     pub grid: GridPreferences,
+    /// The PMI defaults.
+    pub pmi: PmiPreferences,
 }
 
 impl Default for Preferences {
@@ -1135,6 +1236,7 @@ impl Default for Preferences {
             design: cw_design::preferences::ProductPreferences::default(),
             default_units: DefaultUnitsPreferences::default(),
             grid: GridPreferences::default(),
+            pmi: PmiPreferences::default(),
         }
     }
 }
@@ -1433,6 +1535,7 @@ impl Preferences {
             },
             "grid": { "isLayoutGridLockEnabled": self.is_layout_grid_lock_enabled },
             "gridSettings": self.grid.to_json(),
+            "pmi": self.pmi.to_json(),
             "defaultUnits": default_units_json(&self.default_units),
             "network": { "networkProxySetting": self.network.proxy_setting },
         })
@@ -1707,6 +1810,7 @@ impl Preferences {
             p.is_layout_grid_lock_enabled
         );
         p.grid.read_json(section("gridSettings"));
+        p.pmi.read_json(section("pmi"));
         if value.get("defaultUnits").is_some() {
             p.default_units = read_default_units(section("defaultUnits"));
         }
