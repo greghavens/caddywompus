@@ -905,13 +905,29 @@ pub struct DxfPair {
     pub value: String,
 }
 
-/// Splits DXF text into its groups. Line ends may be LF or CRLF; a UTF-8 byte-order mark
-/// is skipped; a file of an odd number of lines loses its dangling last line. Text that
-/// is not UTF-8 is read as Latin-1 (the code page of older files).
+/// The sentinel a binary DXF file starts with.
+pub const BINARY_SENTINEL: &[u8; 22] = b"AutoCAD Binary DXF\r\n\x1a\0";
+
+/// Splits a DXF file, text or binary, into its groups.
+///
+/// Text: line ends may be LF or CRLF; a UTF-8 byte-order mark is skipped; a file of an odd
+/// number of lines loses its dangling last line. Text that is not UTF-8 is read as Latin-1
+/// (the code page of older files).
+///
+/// Binary: group codes are two bytes little-endian (one byte, with 255 escaping a two-byte
+/// extended-data code, in files of release 12 and older, told by `$ACADVER`); values are
+/// read by code range: 16-bit integers (60–79, 170–179, 270–289, 370–389, 400–409,
+/// 1060–1070), 32-bit (90–99, 420–459, 1071), 64-bit (160–169), doubles (10–59, 110–149,
+/// 210–239, 460–469, 1010–1059), one-byte booleans (290–299), length-prefixed binary
+/// chunks (310–319, 1004, given back as hexadecimal) and zero-terminated strings (all
+/// others). Numbers are given back in their shortest exact text.
 ///
 /// # Errors
-/// A group code that is not an integer.
+/// A group code that is not an integer, or a binary file cut short.
 pub fn parse_pairs(bytes: &[u8]) -> crate::error::Result<Vec<DxfPair>> {
+    if let Some(body) = bytes.strip_prefix(BINARY_SENTINEL.as_slice()) {
+        return parse_binary_pairs(bytes, body);
+    }
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let text: std::borrow::Cow<str> = match std::str::from_utf8(bytes) {
         Ok(s) => s.into(),
@@ -942,6 +958,89 @@ pub fn parse_pairs(bytes: &[u8]) -> crate::error::Result<Vec<DxfPair>> {
     Ok(out)
 }
 
+fn parse_binary_pairs(whole: &[u8], body: &[u8]) -> crate::error::Result<Vec<DxfPair>> {
+    let short = || crate::error::TranslatorError::parse("binary DXF cut short");
+    // The release decides the group code width.
+    let head = &whole[..whole.len().min(1024)];
+    let version = head
+        .windows(8)
+        .position(|w| w == b"$ACADVER")
+        .and_then(|i| {
+            // Past the name, its terminating zero and the value's group code: one byte
+            // (release 12) or two.
+            let mut k = i + 10;
+            if head.get(k) != Some(&b'A') {
+                k += 1;
+            }
+            head.get(k..k + 6)
+        })
+        .map(|v| String::from_utf8_lossy(v).into_owned())
+        .unwrap_or_else(|| "AC1009".into());
+    let r12 = version.as_str() <= "AC1009";
+    let utf8 = version.as_str() >= "AC1021";
+    let mut out = Vec::new();
+    let mut i = 0;
+    let take = |i: &mut usize, n: usize| -> crate::error::Result<&[u8]> {
+        let v = body.get(*i..*i + n).ok_or_else(short)?;
+        *i += n;
+        Ok(v)
+    };
+    while i < body.len() {
+        let code = if r12 {
+            let c = take(&mut i, 1)?[0];
+            if c == 255 {
+                let b = take(&mut i, 2)?;
+                i32::from(u16::from_le_bytes([b[0], b[1]]))
+            } else {
+                i32::from(c)
+            }
+        } else {
+            let b = take(&mut i, 2)?;
+            i32::from(u16::from_le_bytes([b[0], b[1]]))
+        };
+        let in_ = |ranges: &[(i32, i32)]| ranges.iter().any(|&(a, b)| (a..=b).contains(&code));
+        let value = if (310..=319).contains(&code) || code == 1004 {
+            let n = take(&mut i, 1)?[0] as usize;
+            take(&mut i, n)?
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect()
+        } else if in_(&[
+            (60, 79),
+            (170, 179),
+            (270, 289),
+            (370, 389),
+            (400, 409),
+            (1060, 1070),
+        ]) {
+            let b = take(&mut i, 2)?;
+            i16::from_le_bytes([b[0], b[1]]).to_string()
+        } else if in_(&[(90, 99), (420, 459), (1071, 1071)]) {
+            let b = take(&mut i, 4)?;
+            i32::from_le_bytes([b[0], b[1], b[2], b[3]]).to_string()
+        } else if in_(&[(160, 169)]) {
+            let b = take(&mut i, 8)?;
+            i64::from_le_bytes(b.try_into().map_err(|_| short())?).to_string()
+        } else if in_(&[(10, 59), (110, 149), (210, 239), (460, 469), (1010, 1059)]) {
+            let b = take(&mut i, 8)?;
+            let v = f64::from_le_bytes(b.try_into().map_err(|_| short())?);
+            format!("{v:?}")
+        } else if in_(&[(290, 299)]) {
+            take(&mut i, 1)?[0].to_string()
+        } else {
+            let end = body[i..].iter().position(|&b| b == 0).ok_or_else(short)?;
+            let raw = take(&mut i, end)?;
+            i += 1;
+            match std::str::from_utf8(raw) {
+                Ok(s) if utf8 || raw.is_ascii() => s.to_owned(),
+                _ => raw.iter().map(|&b| char::from(b)).collect(),
+            }
+        };
+        out.push(DxfPair { code, value });
+    }
+    Ok(out)
+}
+
 /// What a DXF read gives besides the database: entity kinds that were met but not taken,
 /// with counts, in order of first meeting.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -968,13 +1067,8 @@ impl DxfReadReport {
 /// polyface meshes are skipped.
 ///
 /// # Errors
-/// Text that is not DXF (no sections), a malformed group, or a binary DXF.
+/// A file that is not DXF (no sections) or a malformed group.
 pub fn read_dxf(bytes: &[u8]) -> crate::error::Result<(CadDatabase, DxfReadReport)> {
-    if bytes.starts_with(b"AutoCAD Binary DXF") {
-        return Err(crate::error::TranslatorError::unsupported(
-            "binary DXF is not read",
-        ));
-    }
     let pairs = parse_pairs(bytes)?;
     if !pairs.iter().any(|p| p.code == 0 && p.value == "SECTION") {
         return Err(crate::error::TranslatorError::parse(
@@ -1045,8 +1139,10 @@ fn sections(pairs: &[DxfPair]) -> Vec<(&str, &[DxfPair])> {
 
 /// Whether a block is a layout's own (model or paper space) rather than a definition.
 fn is_layout_block(name: &str) -> bool {
+    // Release 12 files mark them with `$` instead of `*`.
     let n = name.to_ascii_lowercase();
-    n.starts_with("*model_space") || n.starts_with("*paper_space")
+    n.strip_prefix(['*', '$'])
+        .is_some_and(|n| n.starts_with("model_space") || n.starts_with("paper_space"))
 }
 
 /// The value of the first group with a code in the object starting at `from` (up to the
@@ -1581,7 +1677,47 @@ pub(crate) mod tests {
         assert_eq!(p[2].value, "caf\u{e9}");
         assert!(parse_pairs(b"x\ny\n").is_err());
         assert!(read_dxf(b"  0\nEOF\n").is_err());
+        // A binary file with no sections is not a drawing; one cut short is malformed.
         assert!(read_dxf(b"AutoCAD Binary DXF\r\n\x1a\0").is_err());
+        assert!(parse_pairs(b"AutoCAD Binary DXF\r\n\x1a\0\x0a\x00\x01").is_err());
+        assert!(is_layout_block("$MODEL_SPACE") && is_layout_block("*Paper_Space0"));
+        assert!(!is_layout_block("Model_Space part"));
+    }
+
+    /// The groups of a text DXF as a binary DXF (two-byte codes).
+    fn to_binary(pairs: &[DxfPair]) -> Vec<u8> {
+        let mut out = BINARY_SENTINEL.to_vec();
+        for p in pairs {
+            out.extend_from_slice(&(p.code as u16).to_le_bytes());
+            let c = p.code;
+            let in_ = |a: i32, b: i32| (a..=b).contains(&c);
+            if in_(60, 79) || in_(170, 179) || in_(270, 289) || in_(370, 389) {
+                out.extend_from_slice(&p.value.parse::<i16>().unwrap().to_le_bytes());
+            } else if in_(90, 99) || in_(420, 459) {
+                out.extend_from_slice(&p.value.parse::<i32>().unwrap().to_le_bytes());
+            } else if in_(10, 59) || in_(110, 149) || in_(210, 239) {
+                out.extend_from_slice(&p.value.parse::<f64>().unwrap().to_le_bytes());
+            } else if in_(290, 299) {
+                out.push(p.value.parse::<u8>().unwrap());
+            } else {
+                out.extend_from_slice(p.value.as_bytes());
+                out.push(0);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn binary_dxf_reads_like_text() {
+        let text = write_dxf(&sample(), CadVersion::R2018);
+        let pairs = parse_pairs(text.as_bytes()).unwrap();
+        let bin = to_binary(&pairs);
+        let back = parse_pairs(&bin).unwrap();
+        assert_eq!(back.len(), pairs.len());
+        let (a, _) = read_dxf(text.as_bytes()).unwrap();
+        let (b, report) = read_dxf(&bin).unwrap();
+        assert!(report.skipped.is_empty());
+        assert_eq!(a, b);
     }
 
     #[test]
