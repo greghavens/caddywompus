@@ -927,9 +927,7 @@ fn infinite_line_edge_is_bounded_by_its_vertices() {
     let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
     let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
     let infinite = || {
-        Curve3D::InfiniteLine(
-            InfiniteLine3D::create(p3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0)).unwrap(),
-        )
+        Curve3D::InfiniteLine(InfiniteLine3D::create(p3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0)).unwrap())
     };
     let forward = topo.add_edge(infinite(), v0, v1).unwrap();
     let backward = topo.add_edge(infinite(), v1, v0).unwrap();
