@@ -632,13 +632,6 @@ impl LoftedFlangeFeature {
         )
     }
 
-    /// The stored facet value (the input snapshot the feature was created from plus the
-    /// edits applied through the facet setters).
-    #[must_use]
-    pub fn facet_value(&self) -> Option<ValueInput> {
-        self.record.borrow().facet_value.clone()
-    }
-
     /// The facet setters' shared edit: a null `value` is refused with `message` first, then
     /// the roll-back gate, then the value resolved as add resolves it becomes the stored
     /// value of `control`.
@@ -1066,6 +1059,7 @@ impl ComputeStep for LoftStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::held;
     use cw_features::extrude::{ProfileGeometry, ProfileShape};
     use cw_features::{Component, FeatureErrorCode};
     use cw_math::{Point3, Vector3};
@@ -1217,7 +1211,7 @@ mod tests {
             );
             assert_eq!(input.facet_value(), Some(&given));
             let feature = features.add(input).unwrap();
-            assert_eq!(feature.facet_value(), Some(ValueInput::Real(kept)));
+            assert_eq!(held(feature.facet_control_parameter()), Some(ValueInput::Real(kept)));
         }
         // -0.5 truncates to 0, which builds; -2.7 truncates to -2, a negative count that
         // fails the build, so add fails (code 3) and keeps nothing.
@@ -1422,7 +1416,7 @@ mod tests {
             assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
             assert_eq!(err.message(), *literal);
             // The failed call changes nothing.
-            assert_eq!(feature.facet_value(), Some(ValueInput::Real(8.0)));
+            assert_eq!(held(feature.facet_control_parameter()), Some(ValueInput::Real(8.0)));
         }
         // A present argument edits the type and value; chord tolerance is not
         // truncated.
@@ -1431,7 +1425,7 @@ mod tests {
                 .set_facet_control_by_chord_tolerance(Some(ValueInput::Real(2.5)))
                 .unwrap()
         );
-        assert_eq!(feature.facet_value(), Some(ValueInput::Real(2.5)));
+        assert_eq!(held(feature.facet_control_parameter()), Some(ValueInput::Real(2.5)));
         assert_eq!(
             feature.facet_control(),
             LoftedFlangeFacetControlTypes::ChordTolerance
@@ -1446,8 +1440,9 @@ mod tests {
         // Editing a created feature needs the roll-back (§1.4).
         assert!(feature.timeline_object().roll_to(true));
         let parameter = feature.facet_control_parameter().unwrap();
-        assert_eq!(parameter.value(), 8.0);
-        assert_eq!(parameter.units(), "");
+        assert_eq!(parameter.role(), Some("FacetNumber"));
+        assert_eq!(parameter.expression().as_deref(), Some("8"));
+        assert_eq!(parameter.value(), Some(8.0));
         feature
             .set_forming_type(LoftedFlangeFormingTypes::DieForm)
             .unwrap();
@@ -1591,8 +1586,10 @@ mod tests {
             .set_facet_control_by_facet_number(Some(ValueInput::Real(f64::NAN)))
             .unwrap_err();
         assert_eq!(err.message(), FACET_NUMBER_MSG);
-        assert_eq!(feature.facet_value(), Some(ValueInput::Real(1001.0)));
-        assert_eq!(feature.facet_control_parameter().unwrap().value(), 1001.0);
+        assert_eq!(
+            feature.facet_control_parameter().unwrap().value(),
+            Some(1001.0)
+        );
     }
 
     #[test]
@@ -1606,24 +1603,26 @@ mod tests {
             .set_facet_control_by_facet_distance(Some(ValueInput::Expression("5 mm".to_owned())))
             .unwrap();
         let parameter = feature.facet_control_parameter().unwrap();
-        assert!((parameter.value() - 0.5).abs() < 1e-12);
-        assert_eq!(parameter.units(), "cm");
+        assert_eq!(parameter.role(), Some("FacetDistance"));
+        assert!((parameter.value().unwrap() - 0.5).abs() < 1e-12);
+        // A change of facet control replaces the parameter with one of the new role.
         feature
-            .set_facet_control_by_facet_angle(Some(ValueInput::Expression("90".to_owned())))
+            .set_facet_control_by_facet_angle(Some(ValueInput::Expression("90 deg".to_owned())))
             .unwrap();
+        assert!(!parameter.is_valid());
         let parameter = feature.facet_control_parameter().unwrap();
-        assert!((parameter.value() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((parameter.value().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
         feature
             .set_facet_control_by_facet_number(Some(ValueInput::Expression("7.9".to_owned())))
             .unwrap();
-        assert_eq!(feature.facet_control_parameter().unwrap().value(), 7.0);
+        assert_eq!(feature.facet_control_parameter().unwrap().value(), Some(7.0));
         // An expression that does not evaluate in the role is refused and changes nothing.
         let err = feature
             .set_facet_control_by_facet_distance(Some(ValueInput::Expression("3 deg".to_owned())))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), FACET_DISTANCE_MSG);
-        assert_eq!(feature.facet_control_parameter().unwrap().value(), 7.0);
+        assert_eq!(feature.facet_control_parameter().unwrap().value(), Some(7.0));
     }
 
     #[test]
@@ -1638,7 +1637,7 @@ mod tests {
         let feature = features.add(input).unwrap();
         let override_ = feature.bend_radius_override();
         assert!(!override_.is_temporary());
-        assert_eq!(override_.bend_radius(), Some(ValueInput::Real(0.2)));
+        assert_eq!(held(override_.bend_radius()), Some(ValueInput::Real(0.2)));
         assert!(override_.bend_radius_value().is_none());
     }
 
@@ -1668,7 +1667,7 @@ mod tests {
         }
         assert_eq!(feature.orientation(), FlangeOrientations::SideOne);
         assert_eq!(feature.forming_type(), LoftedFlangeFormingTypes::BrakeForm);
-        assert_eq!(feature.facet_value(), Some(ValueInput::Real(8.0)));
+        assert_eq!(held(feature.facet_control_parameter()), Some(ValueInput::Real(8.0)));
 
         assert!(feature.timeline_object().roll_to(true));
         assert!(
