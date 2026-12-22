@@ -204,6 +204,63 @@ pub(crate) const EMPTY_EXPRESSION: &str = "the value expression is empty";
 /// A non-finite real value.
 pub(crate) const NON_FINITE: &str = "the value must be a finite number";
 
+/// A reference plane of an angle plane that is perpendicular to the axis.
+pub(crate) const ANGLE_REFERENCE_PERPENDICULAR: &str =
+    "the reference plane must not be perpendicular to the axis of the angle";
+/// A reference line of an angle plane that is parallel to the axis.
+pub(crate) const ANGLE_REFERENCE_PARALLEL: &str =
+    "the reference line must not be parallel to the axis of the angle";
+/// A reference point of an angle plane on the axis line.
+pub(crate) const ANGLE_REFERENCE_COLLINEAR: &str =
+    "the reference point must not lie on the axis of the angle";
+/// A reference of an angle plane of an unsupported kind.
+pub(crate) const ANGLE_REFERENCE_KIND: &str = "invalid argument planarEntity: give a plane or planar face, a straight edge or axis, or a point";
+/// A linear argument that is not straight.
+pub(crate) fn not_linear(argument: &str) -> String {
+    format!("the {argument} parameter is not linear")
+}
+/// A face that is neither cylindrical nor conical.
+pub(crate) const NOT_CYLINDER_OR_CONE: &str = "the face must be cylindrical or conical";
+/// A face that is not cylindrical, conical or toroidal.
+pub(crate) const NOT_CIRCULAR_FACE: &str = "the face must be cylindrical, conical or toroidal";
+/// A planar argument that is a curved face.
+pub(crate) fn not_planar(argument: &str) -> String {
+    format!("{argument} is a face that is not planar")
+}
+/// A path argument of an unsupported kind.
+pub(crate) const PATH_KIND: &str = "the path must be an edge, a sketch curve or a path";
+/// A to-object argument of an unsupported kind.
+pub(crate) const TO_OBJECT_KIND: &str =
+    "invalid argument toObject: give a BRepVertex, a ConstructionPoint or a SketchPoint";
+/// The to-object entity cannot be projected onto the path.
+pub(crate) const TO_OBJECT_PROJECT: &str = "the toObject entity could not be projected onto the path";
+/// The planar entity of a perpendicular plane of an unsupported kind.
+pub(crate) const PERPENDICULAR_PLANAR_KIND: &str = "invalid argument planarEntity: give a BRepFace, a ConstructionPlane, a Profile or a Sketch";
+/// A sketch without profiles.
+pub(crate) const SKETCH_NO_PROFILES: &str = "the sketch has no profiles";
+/// The reference entity of a perpendicular plane of an unsupported kind.
+pub(crate) const PERPENDICULAR_REFERENCE_KIND: &str = "invalid argument referenceEntity: give a BRepVertex, a ConstructionPoint, a SketchPoint, a planar BRepFace or a ConstructionPlane";
+/// A plane or face reference with a curved planar entity.
+pub(crate) const PERPENDICULAR_CURVED_REFERENCE: &str = "with a curved face the reference must be a point: give a BRepVertex, a ConstructionPoint or a SketchPoint";
+/// A reference face that is not planar.
+pub(crate) const PERPENDICULAR_REFERENCE_NOT_PLANAR: &str = "the reference face must be planar";
+/// Coincident snap points of an axis.
+pub(crate) const SNAP_COINCIDENT: &str = "the two snap points are at the same place; give two distinct points";
+/// A redefine whose inputs are not valid at the marker.
+pub(crate) const INPUTS_AFTER_ENTITY: &str =
+    "an input of the definition comes after the entity in the timeline";
+/// A redefine of a definition of another class.
+pub(crate) const WRONG_DEFINITION: &str =
+    "the definition is of another kind; redefine it with its own method";
+/// An argument that is not a parametric entity.
+pub(crate) fn must_be_parametric(argument: &str) -> String {
+    format!("the {argument} must be a parametric entity")
+}
+/// A value input that is a boolean.
+pub(crate) const BOOLEAN_VALUE: &str = "a boolean value cannot define a construction value";
+/// A tangent plane whose pick point cannot be found.
+pub(crate) const TANGENT_PICK_POINT: &str = "the point on the face could not be found";
+
 /// A snap-point message: the method name, a colon, a space and the text.
 pub(crate) fn snap(method: &str, text: &str) -> String {
     format!("{method}: {text}")
