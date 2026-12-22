@@ -245,9 +245,10 @@ fn central_tangent<V: CpValue>(points: &[ControlPoint<V>], i: usize) -> V {
 /// - an empty map evaluates to [`CpValue::EMPTY`] (0, or all four channels 0);
 /// - a one-point map, or any `t` ≤ the first parameter, gives the first point's value; any
 ///   `t` ≥ the last parameter gives the last point's value (the ends clamp);
-/// - otherwise the segment is the first one whose right end parameter is ≥ `t` (so `t`
-///   exactly on an interior point uses the segment that ends there and returns that
-///   point's value), and the **left** point's interpolator evaluates it:
+/// - otherwise the segment is the first one whose right end parameter is ≥ `t` (the
+///   native selection rule recorded in the registry; so `t` exactly on an interior point
+///   uses the segment that ends there and returns that point's value), and the **left**
+///   point's interpolator evaluates it:
 ///   - `Linear` interpolates linearly;
 ///   - `Nearest` picks the nearer end, ties to the left (UNCERTAIN-62);
 ///   - `Cubic` and `Smooth` both use the settled Hermite form with central-difference
@@ -1074,7 +1075,7 @@ mod tests {
     /// UNCERTAIN-62 (item 4): the segment evaluator is settled; the per-type maths stands.
     /// Settled (2026-12-21, decompiled): the AVKCoreGraph control-point-map segment
     /// evaluator (the struct name recorded in the registry); also called from two-map
-    /// component evals (dump-line locators recorded in the registry). Structure: empty → 0.0; clamp at both ends (x ≤ first key → first
+    /// component evals (the caller set and dump-line locators recorded in the registry). Structure: empty → 0.0; clamp at both ends (x ≤ first key → first
     /// value; x ≥ last key → last value); the entry-selection rule supplies the
     /// evaluation (the entry scan, record layout and call convention recorded in the
     /// registry). The
@@ -1117,13 +1118,13 @@ mod tests {
         assert_eq!(nearest.evaluate(0.5), 7.0);
     }
 
-    /// U-63 (item 10): settled (2026-12-21, decompiled): `BeamNetworkData` stores the
-    /// segments and the radii (element types, accessors and object offsets recorded in the
-    /// registry); the stored data's null check is recorded in the registry. No explicit odd-length
+    /// U-63 (item 10): settled (2026-12-21, decompiled): `BeamNetworkData`'s stored record
+    /// carries the segment and radius fields (the record layout, element types, accessors and
+    /// object offsets recorded in the registry); the stored data's null check is recorded in the registry. No explicit odd-length
     /// rejection appears in the dumped constructors or accessors, and the stored segments
     /// are consistent with left-to-right pair reading where a trailing odd index
     /// is left unpaired; the pair iteration is located outside the dumped accessors
-    /// (consumer location recorded in the registry). See UNCERTAIN.md item 10.
+    /// (the consumer and its location recorded in the registry). See UNCERTAIN.md item 10.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_odd_beams() {

@@ -393,7 +393,7 @@ impl Graph {
 
     /// `allPossibleNodeTypes`: the type ids offered for `GraphNodes.add`, in registry order
     /// minus the nine hidden ids. The same list for the primary and cell graphs (the order
-    /// is the static registration order locally; the original's hash-map order is U-54).
+    /// is the static registration order locally; the original's map order is U-54).
     #[must_use]
     pub fn all_possible_node_types(&self) -> Vec<&'static str> {
         NodeRegistry::standard().all_possible_node_types()

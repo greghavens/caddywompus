@@ -1049,8 +1049,8 @@ mod tests {
     /// weight (2·persistence)^i; defaults stride 0.5,
     /// persistence 0.35) where the crate runs value noise with a quintic fade, weight
     /// persistence^d and defaults stride 1, persistence 0.5; Voronoi returns raw
-    /// n-th-closest distances (FNumber = selection index over the 27-cell neighbourhood,
-    /// the selection and sqrt-after-selection order recorded in the registry; Manhattan = L1 without sqrt, weight (2p)^i;
+    /// n-th-closest distances (FNumber = selection index over the cell neighbourhood,
+    /// the selection and square-root order recorded in the registry; Manhattan = L1 without sqrt, weight (2p)^i;
     /// persistence default 0.35) where the crate maps distances onto
     /// [-1, 1] and reads FNumber as features per axis; SmoothMinimum selects a body by
     /// the `type` property (six-entry registry recorded in the registry; unknown → first

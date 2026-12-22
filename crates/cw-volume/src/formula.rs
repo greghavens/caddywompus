@@ -212,7 +212,8 @@ impl Function {
 pub struct FormulaEnv {
     variables: Vec<(&'static str, f64)>,
     /// The `rnd` state: a 64-bit LCG stream, seeded from the system random device by default
-    /// (the original seeds a per-thread Mersenne-Twister from the system random device, so
+    /// (the original seeds a per-thread native RNG from the system random device — the RNG
+    /// family recorded in the registry — so
     /// results differ between runs; the exact seeding of the argument-taking `rnd` is
     /// UNCERTAIN-59).
     rnd_state: u64,

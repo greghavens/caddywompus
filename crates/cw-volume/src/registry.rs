@@ -10,7 +10,7 @@
 //! `Texture2dScalar`, `Texture2dVector`, `Texture2dColor`, `Texture3dScalar`, `Texture3dVector`,
 //! `Texture3dColor`, `ScalarChannel`, `VectorChannel`, `ColorChannel`. Removing them leaves
 //! **44** names. The registry **order** of `allPossibleNodeTypes` is the iteration order of
-//! the registry's name-keyed hash map (the hash, bucket
+//! the registry's name-keyed map (the hash, bucket
 //! count and load-time registration order recorded in the registry) (UNCERTAIN-54, narrowed to the order); this
 //! crate keeps registration order and pins the divergence.
 //!
@@ -1041,7 +1041,7 @@ const fn uuid_of(name: &str) -> [u8; 16] {
 pub struct NodeRegistry {
     /// The descriptions in registration order.
     descriptions: Vec<NodeDescription>,
-    /// The name map, keyed by FNV-1a hash (the native registry's name-keyed hash map).
+    /// The name map, keyed by FNV-1a hash (the native registry's name-keyed map).
     by_name: std::collections::HashMap<u64, &'static str>,
 }
 
@@ -1183,11 +1183,11 @@ mod tests {
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
     /// U-54: the order mechanism is settled; the exact sequence stands open. Settled
-    /// (2026-12-21, decompiled): the native registry is a name-keyed hash map (hash constants,
+    /// (2026-12-21, decompiled): the native registry is a name-keyed map (hash constants,
     /// growth guard, the uuid-map seed and the chain-node layout recorded in the registry); a
     /// parallel uuid-keyed map backs a uuid-keyed lookup helper (map layouts recorded in the
     /// registry). Per-node registration record contents (recorded in the registry).
-    /// `allPossibleNodeTypes_raw` iterates the description vector returned by the name lookup
+    /// `allPossibleNodeTypes_raw` iterates the description collection returned by the name lookup
     /// (chain traversal recorded in the registry). The crate
     /// returns the static registration order.
     /// Open: the exact chain order is runtime-only. Compare against Fusion: enumerate `allPossibleNodeTypes` on
@@ -1203,15 +1203,15 @@ mod tests {
         for hidden in HIDDEN_IDS {
             assert!(!names.contains(&hidden));
         }
-        // Open part: the original's hash-map iteration order.
+        // Open part: the original's map iteration order.
     }
 
     /// U-55: the tuples are runtime-only; the inferred names stand. Settled
     /// (2026-12-21, decompiled): registration record contents (record examples recorded in the
     /// registry);
-    /// pins live in the node implementation classes and the TS bridge
-    /// reads the runtime graph node model through the object creator
-    /// (accessor names recorded in the registry), so
+    /// the pin-record location and the TS-bridge read path for the runtime graph
+    /// node model are recorded in the registry
+    /// (accessor names included), so
     /// ordered tuples are not statically enumerable from the dump. The literals
     /// "sdf_a"/"sdf_b" are absent from every string pool — the crate's SmoothMinimum pin
     /// names are a local convention. The old note's addresses do
