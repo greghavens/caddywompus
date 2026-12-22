@@ -183,6 +183,9 @@ pub(crate) struct State {
     /// bodies of a direct design when it becomes parametric). An empty base feature has
     /// none.
     pub held_bodies: HashMap<u64, u32>,
+    /// The health identifiers of the references each entry lost when a supplier was
+    /// deleted, by entry index.
+    pub lost_references: BTreeMap<u64, Vec<&'static str>>,
     pub params: ParamStore,
     /// The last parameter number consumed.
     pub param_counter: u64,
@@ -244,6 +247,18 @@ fn internal_literal(value: f64, role: &str) -> String {
     }
 }
 
+/// The health identifier a consumer reports when the supplier an edge with `bits` points
+/// at is deleted: a lost tool body, a lost sketch profile, or any other lost entity.
+fn lost_reference_identifier(supplier: &EntryData, bits: u16) -> &'static str {
+    if bits & crate::recompute::DEP_TOOL_BODY != 0 {
+        "BODY_REFERENCE_LOST"
+    } else if matches!(supplier, EntryData::Sketch { .. }) {
+        "PROFILE_REFERENCE_LOST"
+    } else {
+        "ENTITY_REFERENCE_LOST"
+    }
+}
+
 /// The role of sketch dimension parameters.
 pub(crate) const SKETCH_DIMENSION_ROLE: &str = "SketchDimension";
 
@@ -295,6 +310,7 @@ impl State {
             direct_features: Vec::new(),
             baked_bodies: 0,
             held_bodies: HashMap::new(),
+            lost_references: BTreeMap::new(),
             param_counter: 0,
             occurrences: BTreeMap::new(),
             deps: Vec::new(),
@@ -1046,6 +1062,7 @@ impl State {
                 self.deps.clear();
                 self.results.clear();
                 self.held_bodies.clear();
+                self.lost_references.clear();
                 self.edited.clear();
                 self.component = Component::new_direct();
                 self.catch_up_counter();
@@ -1376,15 +1393,22 @@ impl State {
                 members.retain(|m| *m != index);
             }
         }
-        let consumers: Vec<u64> = self
+        // The consumers stay; each loses the reference it took from the deleted entry and
+        // recomputes into error health.
+        let lost: Vec<(u64, &'static str)> = self
             .deps
             .iter()
-            .filter(|d| d.supplier == index)
-            .map(|d| d.consumer)
+            .filter(|d| d.supplier == index && d.consumer != index)
+            .map(|d| (d.consumer, lost_reference_identifier(&entry.data, d.bits)))
             .collect();
-        for c in consumers {
+        for (c, identifier) in lost {
+            let list = self.lost_references.entry(c).or_default();
+            if !list.contains(&identifier) {
+                list.push(identifier);
+            }
             self.edited.insert(Node::Entry(c));
         }
+        self.lost_references.remove(&index);
         self.deps
             .retain(|d| d.supplier != index && d.consumer != index);
         self.results.remove(&index);
