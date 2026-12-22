@@ -69,6 +69,31 @@ impl FlangeId {
 // Profile resolution and value evaluation shared by the three inputs
 // ---------------------------------------------------------------------------
 
+/// Refusal: an edge flange needs at least one edge.
+const NO_EDGES_MSG: &str = "an edge flange needs at least one edge";
+/// Refusal: the same edge appears twice in the flange.
+const DUPLICATE_EDGE_MSG: &str = "the same edge appears twice in the flange";
+/// Refusal: a flange that runs up to an object takes a single edge definition.
+const TO_OBJECT_SINGLE_EDGE_MSG: &str =
+    "a flange that runs up to an object takes a single edge definition";
+/// Refusal: a symmetric flange width needs a value.
+const SYMMETRIC_WIDTH_UNSET_MSG: &str = "a symmetric flange width needs a value";
+/// Refusal: a symmetric flange width must be greater than zero.
+const SYMMETRIC_WIDTH_MSG: &str = "a symmetric flange width must be greater than zero";
+/// Refusal: a two-sided flange width needs both distances.
+const TWO_SIDED_UNSET_MSG: &str = "a two-sided flange width needs both distances";
+/// Refusal: both two-sided flange widths must be greater than zero.
+const TWO_SIDED_WIDTH_MSG: &str = "both two-sided flange widths must be greater than zero";
+/// Refusal: a flange set back from both ends needs both offsets.
+const TWO_OFFSETS_UNSET_MSG: &str = "a flange set back from both ends needs both offsets";
+/// Refusal: an active bend radius override needs its radius.
+const RADIUS_OVERRIDE_UNSET_MSG: &str = "an active bend radius override needs its radius";
+/// Refusal: the bend radius override must be greater than zero.
+const RADIUS_OVERRIDE_NOT_POSITIVE_MSG: &str = "the bend radius override must be greater than zero";
+/// Refusal: a base flange needs at least one profile.
+const NO_PROFILES_MSG: &str = "a base flange needs at least one profile";
+/// Refusal: the second distance needs a value.
+const DISTANCE_TWO_NULL_MSG: &str = "the second distance needs a value";
 /// The empty-profiles message of the base and contour factories (code 3).
 const PROFILES_EMPTY_MSG: &str = "profiles must contain at least one profile";
 /// A profile that does not resolve to geometry in the given component (code 3).
@@ -387,7 +412,7 @@ impl ContourFlangeInput {
                 ));
             }
             let Some(value) = value else {
-                return Err(SheetMetalError::BadApi("distanceTwo must not be null"));
+                return Err(SheetMetalError::BadApi(DISTANCE_TWO_NULL_MSG));
             };
             self.distance_two = Some(value);
             Ok(true)
@@ -1503,15 +1528,13 @@ fn positive_width(value: &ValueInput, message: &'static str) -> Result<(), Sheet
 fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
     // The factory accepts an empty edge array; add needs at least one.
     if input.edge_definitions().is_empty() {
-        return Err(SheetMetalError::BadApi("at least one edge must be defined"));
+        return Err(SheetMetalError::BadApi(NO_EDGES_MSG));
     }
     // Duplicate edges survive input creation and fail at add (U-31; §22.1 measured).
     let mut seen: Vec<EdgeRef> = Vec::with_capacity(input.edge_definitions().len());
     for def in input.edge_definitions() {
         if seen.contains(&def.edge()) {
-            return Err(SheetMetalError::BadApi(
-                "duplicate edge in flange edge definitions",
-            ));
+            return Err(SheetMetalError::BadApi(DUPLICATE_EDGE_MSG));
         }
         seen.push(def.edge());
     }
@@ -1532,9 +1555,7 @@ fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
                 ));
             }
             if input.edge_definitions().len() > 1 {
-                return Err(SheetMetalError::BadApi(
-                    "a to-object extent supports only a single edge definition",
-                ));
+                return Err(SheetMetalError::BadApi(TO_OBJECT_SINGLE_EDGE_MSG));
             }
             if let Some(offset) = input.to_entity_offset() {
                 length_of(offset, DISTANCE_NOT_LENGTH_MSG)?;
@@ -1549,27 +1570,21 @@ fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
             FlangeWidthTypes::FullEdge => {}
             FlangeWidthTypes::Symmetric => {
                 let Some(width) = def.width_value() else {
-                    return Err(SheetMetalError::BadApi(
-                        "width must be set for symmetric edge",
-                    ));
+                    return Err(SheetMetalError::BadApi(SYMMETRIC_WIDTH_UNSET_MSG));
                 };
-                positive_width(width, "symmetric width must be positive")?;
+                positive_width(width, SYMMETRIC_WIDTH_MSG)?;
             }
             FlangeWidthTypes::TwoSided => {
                 let (Some(one), Some(two)) = (def.first_value(), def.second_value()) else {
-                    return Err(SheetMetalError::BadApi(
-                        "distances must be set for two-sided edge",
-                    ));
+                    return Err(SheetMetalError::BadApi(TWO_SIDED_UNSET_MSG));
                 };
                 for value in [one, two] {
-                    positive_width(value, "two-sided widths must be positive")?;
+                    positive_width(value, TWO_SIDED_WIDTH_MSG)?;
                 }
             }
             FlangeWidthTypes::TwoOffsets => {
                 let (Some(one), Some(two)) = (def.first_value(), def.second_value()) else {
-                    return Err(SheetMetalError::BadApi(
-                        "offsets must be set for two-offsets edge",
-                    ));
+                    return Err(SheetMetalError::BadApi(TWO_OFFSETS_UNSET_MSG));
                 };
                 for value in [one, two] {
                     length_of(value, EDGE_VALUE_NOT_LENGTH_MSG)?;
@@ -1596,15 +1611,11 @@ fn validate_contour_input(contour: &ContourFlangeInput) -> Result<(), SheetMetal
     let override_ = contour.bend_radius_override();
     if override_.is_overridden() {
         let Some(radius) = override_.bend_radius_value() else {
-            return Err(SheetMetalError::BadApi(
-                "The bend radius override requires a bend radius value",
-            ));
+            return Err(SheetMetalError::BadApi(RADIUS_OVERRIDE_UNSET_MSG));
         };
         let radius = length_of(radius, DISTANCE_NOT_LENGTH_MSG)?;
         if radius <= 0.0 {
-            return Err(SheetMetalError::BadApi(
-                "bendRadiusOverride must be greater than zero",
-            ));
+            return Err(SheetMetalError::BadApi(RADIUS_OVERRIDE_NOT_POSITIVE_MSG));
         }
     }
     Ok(())
@@ -1622,7 +1633,7 @@ fn validate_input(
     match input {
         FlangeFeatureInput::Base(base) => {
             if base.profiles().is_empty() {
-                return Err(SheetMetalError::BadApi("base flange has no profiles"));
+                return Err(SheetMetalError::BadApi(NO_PROFILES_MSG));
             }
         }
         FlangeFeatureInput::Contour(contour) => validate_contour_input(contour)?,
@@ -1800,7 +1811,7 @@ fn edge_flange_step(
     let first = input
         .edge_definitions()
         .first()
-        .ok_or(SheetMetalError::BadApi("at least one edge must be defined"))?
+        .ok_or(SheetMetalError::BadApi(NO_EDGES_MSG))?
         .edge();
     let mut body = bodies
         .take_copy(first.body())
@@ -2222,10 +2233,7 @@ mod tests {
         let err = features
             .add(FlangeFeatureInput::Contour(input))
             .unwrap_err();
-        assert_eq!(
-            err.message(),
-            "bendRadiusOverride must be greater than zero"
-        );
+        assert_eq!(err.message(), RADIUS_OVERRIDE_NOT_POSITIVE_MSG);
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     }
 
@@ -2263,7 +2271,7 @@ mod tests {
                 Some(ValueInput::Real(2.0)),
             )))
             .unwrap_err();
-        assert_eq!(err.message(), "at least one edge must be defined");
+        assert_eq!(err.message(), NO_EDGES_MSG);
 
         // Distance extent without a distance.
         let no_distance = EdgeFlangeInput::new(vec![crate::testing::loose_edge(0)], None);
@@ -2278,7 +2286,7 @@ mod tests {
             Some(ValueInput::Real(2.0)),
         );
         let err = features.add(FlangeFeatureInput::Edge(dup)).unwrap_err();
-        assert_eq!(err.message(), "duplicate edge in flange edge definitions");
+        assert_eq!(err.message(), DUPLICATE_EDGE_MSG);
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
         // To-object extent without setToObjectExtent.
@@ -2297,10 +2305,7 @@ mod tests {
         let err = features
             .add(FlangeFeatureInput::Edge(two_edges))
             .unwrap_err();
-        assert_eq!(
-            err.message(),
-            "a to-object extent supports only a single edge definition"
-        );
+        assert_eq!(err.message(), TO_OBJECT_SINGLE_EDGE_MSG);
     }
 
     #[test]
@@ -2346,7 +2351,7 @@ mod tests {
         );
         let _ = input.add_symmetric_edge(crate::testing::loose_edge(1), ValueInput::Real(-1.0));
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
-        assert_eq!(err.message(), "symmetric width must be positive");
+        assert_eq!(err.message(), SYMMETRIC_WIDTH_MSG);
 
         let mut input = EdgeFlangeInput::new(
             vec![crate::testing::loose_edge(0)],
@@ -2359,7 +2364,7 @@ mod tests {
         );
         let _ = index;
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
-        assert_eq!(err.message(), "two-sided widths must be positive");
+        assert_eq!(err.message(), TWO_SIDED_WIDTH_MSG);
     }
 
     #[test]
@@ -2762,7 +2767,7 @@ mod tests {
             .change_flange_type(feature.id(), FlangeFeatureInput::Edge(empty))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "at least one edge must be defined");
+        assert_eq!(err.message(), NO_EDGES_MSG);
         let mut fold_back = edge_input();
         fold_back.set_angle(ValueInput::Real(std::f64::consts::PI));
         assert!(
