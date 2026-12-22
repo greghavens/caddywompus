@@ -18,3 +18,7 @@
 //! Failures follow the API convention of the rest of the workspace: a member returns an
 //! error carrying a generic error code (2 internal, 3 bad call, ...) and a message, and the
 //! [`error::call`] boundary records it in the shared last-error sink of `cw-features`.
+
+pub mod error;
+
+pub use error::{ApiError, ApiResult, ErrorCode, call};
