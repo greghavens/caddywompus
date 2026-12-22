@@ -20,13 +20,13 @@ use crate::prefix::Prefix;
 use crate::simple::SimpleUnit;
 
 /// Whether unit names are matched case-sensitively. Case matters (`m` milli versus `M` mega,
-/// `K` kelvin versus `k` kilo), so lookups are exact. The decoded reference parses `INCH`
-/// and `FT` but not `MM` (recorded in the registry). This port is fully case-sensitive — a settled
+/// `K` kelvin versus `k` kilo), so lookups are exact. The reference parses `INCH`
+/// and `FT` but not `MM`. This port is fully case-sensitive — a settled
 /// divergence (UNCERTAIN.md item 4).
 pub const UNIT_NAMES_CASE_SENSITIVE: bool = true;
 
 /// Whether plural spellings (`inches`, `meters`) are accepted. They are not — confirmed: the
-/// decoded reference accepts no plural spellings (recorded in the registry; UNCERTAIN.md
+/// reference accepts no plural spellings (UNCERTAIN.md
 /// item 4).
 pub const ACCEPTS_PLURALS: bool = false;
 
@@ -198,9 +198,9 @@ pub fn lookup_spelling(s: &str) -> Option<(SimpleUnit, Spelling)> {
 
 /// Whether a prefix written in the given form may combine with a unit written in the given
 /// spelling: short prefixes go with symbols, long prefixes with spelled-out names. A unit whose
-/// name and symbol are the same string takes either form. In the decoded reference
-/// `kilom` and `kmeter` parse
-/// (recorded in the registry). This port enforces the
+/// name and symbol are the same string takes either form. In the reference
+/// `kilom` and `kmeter` parse.
+/// This port enforces the
 /// binding — a settled divergence (UNCERTAIN.md item 3).
 #[inline]
 #[must_use]
