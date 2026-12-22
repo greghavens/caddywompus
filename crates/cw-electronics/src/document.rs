@@ -278,7 +278,57 @@ impl EcadDesign {
             })
             .collect();
         self.board.classes = self.schematic.classes.clone();
+        self.sync_signals();
         Ok(())
+    }
+
+    /// Makes the board's signals follow the schematic nets: one signal per net that
+    /// connects pins of placed parts, named and classed like the net, holding the
+    /// pads each pin connects to in its device. Copper of signals whose net is gone
+    /// stays with no contacts; contacts follow the nets.
+    fn sync_signals(&mut self) {
+        let mut bound: Vec<crate::copper::ContactRef> = Vec::new();
+        for net in self.schematic.nets().to_vec() {
+            let mut refs = Vec::new();
+            for pin in self.schematic.net_pins(net.id()) {
+                let Some(ip) = self.schematic.pin(pin) else {
+                    continue;
+                };
+                let Some(inst) = self.schematic.instance(ip.instance()) else {
+                    continue;
+                };
+                let Some(el) = self
+                    .board
+                    .elements
+                    .iter()
+                    .find(|e| e.part == Some(inst.part()) && e.module_path.is_empty())
+                else {
+                    continue;
+                };
+                for pad in ip.pad_numbers() {
+                    refs.push((el.id, pad.clone()));
+                }
+            }
+            if refs.is_empty() {
+                continue;
+            }
+            let s = self.board.add_linked_signal(net.name(), net.net_class());
+            if let Some(sig) = self.board.copper.signals.iter_mut().find(|x| x.id == s) {
+                sig.class = net.net_class();
+            }
+            for (element, contact) in refs {
+                bound.push(crate::copper::ContactRef {
+                    signal: s,
+                    element,
+                    contact,
+                    route: crate::enums::RouteConnect::AllRouteConnect,
+                    routetag: String::new(),
+                });
+            }
+        }
+        let live: Vec<crate::ids::ElementId> = self.board.elements.iter().map(|e| e.id).collect();
+        bound.retain(|c| live.contains(&c.element));
+        self.board.copper.contacts = bound;
     }
 }
 
@@ -326,6 +376,66 @@ mod tests {
         let r2 = add(&mut d, "R");
         let e2 = d.board().element_of_part(r2).unwrap();
         assert_ne!((e.x(), e.y()), (e2.x(), e2.y()), "a free spot each");
+    }
+
+    #[test]
+    fn nets_become_signals_with_the_pads_of_their_pins() {
+        let mut d = EcadDesign::new("amp");
+        let r1 = add(&mut d, "R");
+        let r2 = d
+            .edit_schematic(|s| {
+                let sheet = s.sheets()[0].id();
+                let i = s.add_instance_by_ref(sheet, "R", p(0, 2_032_000), &Lib)?;
+                Ok(s.instance(i).map(|x| x.part()))
+            })
+            .unwrap()
+            .unwrap();
+        let pin_at = |d: &EcadDesign, part| {
+            let s = d.schematic();
+            let i = s
+                .instances()
+                .iter()
+                .find(|i| i.part() == part)
+                .unwrap()
+                .id();
+            let pin = s.instance_pins(i)[0];
+            (
+                s.pin_position(pin.id()).unwrap(),
+                pin.pad_numbers()[0].clone(),
+            )
+        };
+        let (a, pad_a) = pin_at(&d, r1);
+        let (b, pad_b) = pin_at(&d, r2);
+        d.edit_schematic(|s| {
+            let sheet = s.sheets()[0].id();
+            s.add_by_path(
+                sheet,
+                &[a, b],
+                "SIG",
+                None,
+                crate::enums::NetMergePolicies::FailOnConflictNetMergePolicy,
+                crate::enums::BendStyles::HorizontalThenVerticalBendStyle,
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+        let board = d.board();
+        let sig = board
+            .copper()
+            .signal_by_name("SIG")
+            .expect("the net's signal");
+        let names: Vec<String> = board
+            .copper()
+            .contact_refs(sig.id())
+            .iter()
+            .map(|c| {
+                let e = board.element(c.element()).unwrap();
+                format!("{}.{}", e.name(), c.contact())
+            })
+            .collect();
+        assert_eq!(names, [format!("R1.{pad_a}"), format!("R2.{pad_b}")]);
+        // Linked boards take no signals of their own.
+        assert!(d.edit_board(|b| b.add_signal("X", None)).is_err());
     }
 
     #[test]

@@ -200,6 +200,7 @@ pub struct Board {
     pub(crate) variant_defs: Vec<BoardVariantDef>,
     pub(crate) design_rules: DesignRules,
     pub(crate) stackup: LayerStackup,
+    pub(crate) copper: crate::copper::Copper,
 }
 
 /// Validates and stores an element name: upper case; not empty, no whitespace, `;`
@@ -238,6 +239,7 @@ impl Board {
             variant_defs: Vec::new(),
             design_rules: DesignRules::new(),
             stackup: LayerStackup::default(),
+            copper: crate::copper::Copper::default(),
         }
     }
 

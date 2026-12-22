@@ -83,6 +83,46 @@ object_id! {
     ElementId,
     /// Id of a drawing frame.
     FrameId,
+    /// Id of a circle.
+    CircleId,
+    /// Id of a rectangle.
+    RectangleId,
+    /// Id of a non-plated hole.
+    HoleId,
+    /// Id of a text.
+    TextId,
+    /// Id of a filled polygon shape.
+    PolyShapeId,
+    /// Id of a polygon cutout.
+    PolyCutoutId,
+    /// Id of a spline.
+    SplineId,
+    /// Id of a dimension.
+    DimensionId,
+    /// Id of a library.
+    LibraryId,
+    /// Id of a library symbol.
+    SymbolId,
+    /// Id of a library package.
+    PackageId,
+    /// Id of a pad (through-hole contact).
+    PadId,
+    /// Id of an SMD contact.
+    SmdId,
+    /// Id of a device set.
+    DeviceSetId,
+    /// Id of a device.
+    DeviceId,
+    /// Id of a gate.
+    GateId,
+    /// Id of a 3D package.
+    Package3dId,
+    /// Id of a board signal.
+    SignalId,
+    /// Id of a via.
+    ViaId,
+    /// Id of a copper pour.
+    PolyPourId,
 }
 
 #[cfg(test)]

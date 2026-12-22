@@ -18,23 +18,33 @@
 //! - [`variant`]: assembly variants;
 //! - [`board`]: elements, board wires and the outline;
 //! - [`frame`]: drawing frames and the frame cell grid (column and row);
+//! - [`primitives`]: wires, circles, rectangles, holes, texts, shapes, splines and
+//!   dimensions of boards, sheets, packages and symbols;
 //! - [`layers`]: layers, grid, net classes and DRC/ERC findings;
-//! - [`stackup`]: design-rule parameters, the layer stack and outline chaining.
+//! - [`stackup`]: design-rule parameters, the layer stack and outline chaining;
+//! - [`library`]: symbols, packages with pads and SMDs, device sets, devices and
+//!   technologies;
+//! - [`attributes`]: meta attributes of libraries, documents and parts, and placed
+//!   attributes.
 
 #![warn(missing_docs)]
 
+pub mod attributes;
 pub mod board;
 pub mod bus;
 pub mod command;
+pub mod copper;
 pub mod document;
 pub mod enums;
 pub mod error;
 pub mod frame;
 pub mod ids;
 pub mod layers;
+pub mod library;
 pub mod module;
 pub mod names;
 pub mod net;
+pub mod primitives;
 pub mod schematic;
 pub mod stackup;
 pub mod units;
