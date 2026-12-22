@@ -1368,7 +1368,7 @@ impl<'d, 'a> SubAsset<'d, 'a> {
     ///
     /// Extraction or body format errors.
     pub fn body(&self, part: &BlobPart<'_>) -> Result<SabFile<'d>> {
-        parse_body(self.blob_data(part)?)
+        parse_body(self.blob_data(part)?, part.kind)
     }
 
     /// Name of the stored small preview member, if present.
