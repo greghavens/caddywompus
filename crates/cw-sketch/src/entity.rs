@@ -110,7 +110,7 @@ fn spline_is_2d(points: &[Point3]) -> bool {
         || control_polygon_is_in_sketch_plane(points)
 }
 
-/// Identifies an entity inside its sketch. Fusion entities carry opaque handles; the crate uses
+/// Identifies an entity inside its sketch. API entities carry opaque handles; the crate uses
 /// dense ids assigned at creation in the order entities enter the sketch. Ids are stable: a
 /// removed entity's id is never reused, so collection indices (which shift on removal) are a
 /// separate concept from entity ids.
@@ -761,7 +761,7 @@ fn matrix_is_identity(m: &Matrix4) -> bool {
     })
 }
 
-/// Any sketch entity. The three Rust types above are the three Fusion families.
+/// Any sketch entity. The three Rust types above are the three API families.
 #[derive(Clone, Debug)]
 pub enum SketchEntity {
     Point(SketchPoint),
@@ -959,7 +959,7 @@ mod tests {
         };
         // Consistent in-plane fixed spline: 2D.
         assert!(fixed(in_plane, in_plane).is2d());
-        // Fusion's spline test inspects control points only, and a fixed spline's
+        // The original's spline test inspects control points only, and a fixed spline's
         // curve is its NURBS: by the convex-hull property, in-plane control points put the
         // whole curve in the plane. Off-plane fit points are inert data (the reference's
         // fixed splines carry no fit points, §8.10), so they cannot make the curve 3D.
