@@ -41,8 +41,7 @@
 //! ripFeatureInput", code 2, is unrepresentable — the standalone feature always
 //! carries its own input), then the nullable arguments are passed to the input
 //! setter, whose checks throw here; a successful apply re-executes the feature.
-//! None of the three states a roll-back requirement (U-1): they apply
-//! immediately in this standalone model.
+//! The edit gate is the roll-back gate: the feature must be rolled back to.
 //!
 //! The definitions (§9.4) are modeled as one struct with typed getters that fail with
 //! the "This rip feature is not an {along edge,between points,face} rip"
@@ -55,11 +54,16 @@
 //!
 //! Units: lengths (the gap, the offsets) in cm (§1.5).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use cw_features::ValueInput;
 use cw_topology::{EdgeId, FaceId, VertexId};
 
 use crate::enums::RipFeatureDefinitionTypes;
 use crate::error::SheetMetalError;
+use crate::timeline::{Timeline, TimelineObject};
+use crate::value::api;
 
 /// §9.2: the null-face message of `setByFace`.
 const INVALID_FACE_ARG_MSG: &str = "Invalid face argument";
@@ -85,6 +89,12 @@ const INVALID_FIRST_POINT_MSG: &str = "Invalid first point";
 const AMBIGUOUS_FIRST_POINT_MSG: &str = "Ambiguous first point";
 const INVALID_SECOND_POINT_MSG: &str = "Invalid second point";
 const AMBIGUOUS_SECOND_POINT_MSG: &str = "Ambiguous second point";
+/// §9.2: an edge endpoint needs its offset (the distance from the edge's topological
+/// start); checked at `add` and on every redefinition (code 3).
+const POINT_ONE_OFFSET_REQUIRED_MSG: &str =
+    "pointOneOffset must be set when pointOneEntity is an edge";
+const POINT_TWO_OFFSET_REQUIRED_MSG: &str =
+    "pointTwoOffset must be set when pointTwoEntity is an edge";
 /// §9.3: the redefine gate messages (shared by all three methods: history, edit).
 const HISTORY_BASED_MSG: &str = "This is currently supported just with history based model";
 const CANNOT_BE_EDITED_MSG: &str = "The feature cannot be edited";
@@ -198,10 +208,12 @@ impl RipFeatureInput {
     /// evaluable standalone (UNCERTAIN SM-35). On success the face is stored and
     /// the type becomes Face.
     pub fn set_by_face(&mut self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
-        let face = face.ok_or(SheetMetalError::BadApi(INVALID_FACE_ARG_MSG))?;
-        self.face = Some(face);
-        self.rip_type = RipFeatureDefinitionTypes::Face;
-        Ok(true)
+        api(|| {
+            let face = face.ok_or(SheetMetalError::BadApi(INVALID_FACE_ARG_MSG))?;
+            self.face = Some(face);
+            self.rip_type = RipFeatureDefinitionTypes::Face;
+            Ok(true)
+        })
     }
 
     /// `setAlongEdge(edge, gapDistance)` (§9.2): rips along the edge with the
@@ -218,12 +230,14 @@ impl RipFeatureInput {
         edge: Option<EdgeId>,
         gap: Option<ValueInput>,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_ARG_MSG))?;
-        let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
-        self.edge = Some(edge);
-        self.gap = Some(gap);
-        self.rip_type = RipFeatureDefinitionTypes::AlongEdge;
-        Ok(true)
+        api(|| {
+            let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_ARG_MSG))?;
+            let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
+            self.edge = Some(edge);
+            self.gap = Some(gap);
+            self.rip_type = RipFeatureDefinitionTypes::AlongEdge;
+            Ok(true)
+        })
     }
 
     /// `setBetweenPoints(pointOneEntity, pointTwoEntity, gapDistance,
@@ -257,40 +271,42 @@ impl RipFeatureInput {
         point_one_offset: Option<ValueInput>,
         point_two_offset: Option<ValueInput>,
     ) -> Result<bool, SheetMetalError> {
-        let point_one = point_one.ok_or(SheetMetalError::BadApi(INVALID_POINT_ONE_ARG_MSG))?;
-        let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
-        // Point two: Fusion has no dedicated null check; the modeled
-        // rejection carries the second type message (UNCERTAIN SM-33).
-        let point_two = point_two.ok_or(SheetMetalError::BadApi(INVALID_POINT_TWO_TYPE_MSG))?;
+        api(|| {
+            let point_one = point_one.ok_or(SheetMetalError::BadApi(INVALID_POINT_ONE_ARG_MSG))?;
+            let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
+            // Point two: Fusion has no dedicated null check; the modeled
+            // rejection carries the second type message (UNCERTAIN SM-33).
+            let point_two = point_two.ok_or(SheetMetalError::BadApi(INVALID_POINT_TWO_TYPE_MSG))?;
 
-        match point_one {
-            RipPointEntity::Vertex(vertex) => {
-                // Vertex branch: the vertex slot only — the edge slot and the
-                // offset are untouched (residue).
-                self.point_one_vertex = Some(vertex);
-            }
-            RipPointEntity::Edge(edge) => {
-                self.point_one_edge = Some(edge);
-                // The offset is stored only when non-null.
-                if let Some(offset) = point_one_offset {
-                    self.offset_one = Some(offset);
+            match point_one {
+                RipPointEntity::Vertex(vertex) => {
+                    // Vertex branch: the vertex slot only — the edge slot and the
+                    // offset are untouched (residue).
+                    self.point_one_vertex = Some(vertex);
+                }
+                RipPointEntity::Edge(edge) => {
+                    self.point_one_edge = Some(edge);
+                    // The offset is stored only when non-null.
+                    if let Some(offset) = point_one_offset {
+                        self.offset_one = Some(offset);
+                    }
                 }
             }
-        }
-        match point_two {
-            RipPointEntity::Vertex(vertex) => {
-                self.point_two_vertex = Some(vertex);
-            }
-            RipPointEntity::Edge(edge) => {
-                self.point_two_edge = Some(edge);
-                if let Some(offset) = point_two_offset {
-                    self.offset_two = Some(offset);
+            match point_two {
+                RipPointEntity::Vertex(vertex) => {
+                    self.point_two_vertex = Some(vertex);
+                }
+                RipPointEntity::Edge(edge) => {
+                    self.point_two_edge = Some(edge);
+                    if let Some(offset) = point_two_offset {
+                        self.offset_two = Some(offset);
+                    }
                 }
             }
-        }
-        self.gap = Some(gap);
-        self.rip_type = RipFeatureDefinitionTypes::BetweenPoints;
-        Ok(true)
+            self.gap = Some(gap);
+            self.rip_type = RipFeatureDefinitionTypes::BetweenPoints;
+            Ok(true)
+        })
     }
 }
 
@@ -298,23 +314,10 @@ impl RipFeatureInput {
 // §9.4 RipDefinition
 // ---------------------------------------------------------------------------
 
-/// [`RipDefinition`]: the rip definition of a created feature (§9.4).
-///
-/// The three definition subclasses are modeled as one struct: the typed getters
-/// below fail with the "This rip feature is not an … rip" guard when the
-/// feature is of another type (mirroring [`crate::hem::HemDefinition`]). The
-/// stored slots follow the input's residue semantics — they are written per
-/// edit and never cleared.
-///
-/// The `gapDistance` member exists on the along-edge and between-points
-/// definitions (§9.4); the modeled getter returns the stored value for those
-/// types and `None` on a face feature (no message is known for the
-/// wrong-class read, and a face rip never stores a gap). The offset getters
-/// restate the clamping rule of §9.2 and return `None` precisely when their own
-/// endpoint is a vertex (§22.1); the endpoint-switching questions are U-38
-/// (UNCERTAIN SM-34).
+/// The stored slots of a created rip. They follow the input's residue semantics — they
+/// are written per edit and never cleared.
 #[derive(Clone, Debug)]
-pub struct RipDefinition {
+struct RipData {
     rip_type: RipFeatureDefinitionTypes,
     face: Option<FaceId>,
     edge: Option<EdgeId>,
@@ -327,9 +330,8 @@ pub struct RipDefinition {
     offset_two: Option<ValueInput>,
 }
 
-impl RipDefinition {
-    /// Builds the definition a successful `add` creates from the input's stored
-    /// slots.
+impl RipData {
+    /// The slots a successful `add` copies from the input.
     fn from_input(input: &RipFeatureInput) -> Self {
         Self {
             rip_type: input.rip_type,
@@ -345,10 +347,19 @@ impl RipDefinition {
         }
     }
 
-    /// The definition kind.
-    #[must_use]
-    pub const fn definition_type(&self) -> RipFeatureDefinitionTypes {
-        self.rip_type
+    /// §9.2: an endpoint that resolves to an edge needs its offset (the resolver prefers
+    /// the edge slot when both slots are set).
+    fn check_edge_offsets(&self) -> Result<(), SheetMetalError> {
+        if self.rip_type != RipFeatureDefinitionTypes::BetweenPoints {
+            return Ok(());
+        }
+        if self.point_one_edge.is_some() && self.offset_one.is_none() {
+            return Err(SheetMetalError::BadApi(POINT_ONE_OFFSET_REQUIRED_MSG));
+        }
+        if self.point_two_edge.is_some() && self.offset_two.is_none() {
+            return Err(SheetMetalError::BadApi(POINT_TWO_OFFSET_REQUIRED_MSG));
+        }
+        Ok(())
     }
 
     /// The type gate shared by the typed members: the definition of another
@@ -363,51 +374,11 @@ impl RipDefinition {
             .ok_or(SheetMetalError::BadApi(msg))
     }
 
-    /// `ripFace` (§9.4, FaceRipFeatureDefinition): get.
-    pub fn rip_face(&self) -> Result<FaceId, SheetMetalError> {
-        self.require_type(RipFeatureDefinitionTypes::Face, NOT_A_FACE_RIP_MSG)?;
-        self.face.ok_or(SheetMetalError::BadApi(INVALID_FACE_MSG))
-    }
-
-    /// `ripFace(value)` (§9.4): set. The typed face cannot be null; the stored
-    /// slot is written unconditionally (the setter's internal-error path is
-    /// unrepresentable, mirroring the hem `hemEdge` setter).
-    pub fn set_rip_face(&mut self, face: FaceId) -> bool {
-        self.face = Some(face);
-        true
-    }
-
-    /// `ripEdge` (§9.4, AlongEdgeRipFeatureDefinition): get.
-    pub fn rip_edge(&self) -> Result<EdgeId, SheetMetalError> {
-        self.require_type(
-            RipFeatureDefinitionTypes::AlongEdge,
-            NOT_AN_ALONG_EDGE_RIP_MSG,
-        )?;
-        self.edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))
-    }
-
-    /// `ripEdge(value)` (§9.4): set — written unconditionally, like
-    /// [`RipDefinition::set_rip_face`].
-    pub fn set_rip_edge(&mut self, edge: EdgeId) -> bool {
-        self.edge = Some(edge);
-        true
-    }
-
-    /// `gapDistance` (§9.4): get. The member exists on the along-edge and
-    /// between-points definitions; the modeled getter returns the stored value
-    /// for those kinds and `None` on a face feature (no message is known
-    /// for the wrong-class read).
-    #[must_use]
-    pub fn gap_distance(&self) -> Option<&ValueInput> {
-        self.gap.as_ref()
-    }
-
     /// The resolver reading of one endpoint: the edge slot wins when both slots
     /// are set (the resolver prefers the edge), the vertex slot
     /// otherwise, and the code-2 "false" internal failure when both are empty
     /// (unreachable on a successfully created feature).
     fn resolve_point(
-        &self,
         edge: Option<EdgeId>,
         vertex: Option<VertexId>,
     ) -> Result<RipPointEntity, SheetMetalError> {
@@ -419,68 +390,217 @@ impl RipDefinition {
         }
         Err(SheetMetalError::InternalValidation(RESOLVER_FALSE_COND))
     }
+}
+
+/// The one record every handle of a created rip shares.
+#[derive(Debug)]
+struct RipRecord {
+    id: RipId,
+    name: String,
+    timeline: TimelineObject,
+    data: RipData,
+    history_based: bool,
+}
+
+impl RipRecord {
+    /// The edit pattern of an existing rip: the history-based gate, the roll-back gate
+    /// (§9.3 "The feature cannot be edited"), then `edit` on a candidate copy, which must
+    /// leave every edge endpoint with its offset (§9.2) before it is written.
+    fn edit<R>(
+        record: &RefCell<Self>,
+        edit: impl FnOnce(&mut RipData) -> Result<R, SheetMetalError>,
+    ) -> Result<R, SheetMetalError> {
+        {
+            let current = record.borrow();
+            if !current.history_based {
+                return Err(SheetMetalError::BadApi(HISTORY_BASED_MSG));
+            }
+            current.timeline.edit_gate(CANNOT_BE_EDITED_MSG)?;
+        }
+        let mut candidate = record.borrow().data.clone();
+        let result = edit(&mut candidate)?;
+        candidate.check_edge_offsets()?;
+        record.borrow_mut().data = candidate;
+        Ok(result)
+    }
+}
+
+/// [`RipDefinition`]: the rip definition of a created feature (§9.4), a handle onto the
+/// feature's record — every handle of the same feature reads and edits the same state.
+///
+/// The three definition subclasses are modeled as one handle: the typed getters
+/// below fail with the "This rip feature is not an … rip" guard when the
+/// feature is of another type (mirroring [`crate::hem::HemDefinition`]). The
+/// stored slots follow the input's residue semantics — they are written per
+/// edit and never cleared. The setters edit an existing feature: the gates of the
+/// redefine methods apply (history-based, then the roll-back gate, code 3).
+///
+/// The `gapDistance` member exists on the along-edge and between-points
+/// definitions (§9.4); the getter reads the stored value for those types and `None`
+/// on a face feature — also after a redefinition to a face rip, whose stored gap slot
+/// survives but is not the face definition's. The offset getters restate the clamping
+/// rule of §9.2 and return `None` precisely when their own endpoint is a vertex (§22.1)
+/// or the feature is not a between-points rip; the endpoint-switching questions are
+/// U-38 (UNCERTAIN SM-34).
+#[derive(Clone, Debug)]
+pub struct RipDefinition {
+    record: Rc<RefCell<RipRecord>>,
+}
+
+impl RipDefinition {
+    fn data(&self) -> std::cell::Ref<'_, RipData> {
+        std::cell::Ref::map(self.record.borrow(), |record| &record.data)
+    }
+
+    fn edit(&self, edit: impl FnOnce(&mut RipData)) -> Result<bool, SheetMetalError> {
+        api(|| {
+            RipRecord::edit(&self.record, |data| {
+                edit(data);
+                Ok(true)
+            })
+        })
+    }
+
+    /// The definition kind.
+    #[must_use]
+    pub fn definition_type(&self) -> RipFeatureDefinitionTypes {
+        self.data().rip_type
+    }
+
+    /// `ripFace` (§9.4, FaceRipFeatureDefinition): get.
+    ///
+    /// # Errors
+    /// The type guard on another kind.
+    pub fn rip_face(&self) -> Result<FaceId, SheetMetalError> {
+        api(|| {
+            let data = self.data();
+            data.require_type(RipFeatureDefinitionTypes::Face, NOT_A_FACE_RIP_MSG)?;
+            data.face.ok_or(SheetMetalError::BadApi(INVALID_FACE_MSG))
+        })
+    }
+
+    /// `ripFace(value)` (§9.4): set — an edit of the feature (the redefine gates). The
+    /// typed face cannot be null; the setter's internal-error path is unrepresentable,
+    /// mirroring the hem `hemEdge` setter.
+    ///
+    /// # Errors
+    /// The history-based or roll-back gate (code 3).
+    pub fn set_rip_face(&self, face: FaceId) -> Result<bool, SheetMetalError> {
+        self.edit(|data| data.face = Some(face))
+    }
+
+    /// `ripEdge` (§9.4, AlongEdgeRipFeatureDefinition): get.
+    ///
+    /// # Errors
+    /// The type guard on another kind.
+    pub fn rip_edge(&self) -> Result<EdgeId, SheetMetalError> {
+        api(|| {
+            let data = self.data();
+            data.require_type(
+                RipFeatureDefinitionTypes::AlongEdge,
+                NOT_AN_ALONG_EDGE_RIP_MSG,
+            )?;
+            data.edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))
+        })
+    }
+
+    /// `ripEdge(value)` (§9.4): set — like [`RipDefinition::set_rip_face`].
+    ///
+    /// # Errors
+    /// The history-based or roll-back gate (code 3).
+    pub fn set_rip_edge(&self, edge: EdgeId) -> Result<bool, SheetMetalError> {
+        self.edit(|data| data.edge = Some(edge))
+    }
+
+    /// `gapDistance` (§9.4): get — the stored value on an along-edge or between-points
+    /// definition, `None` on a face definition (no message is known for the
+    /// wrong-class read).
+    #[must_use]
+    pub fn gap_distance(&self) -> Option<ValueInput> {
+        let data = self.data();
+        match data.rip_type {
+            RipFeatureDefinitionTypes::AlongEdge | RipFeatureDefinitionTypes::BetweenPoints => {
+                data.gap.clone()
+            }
+            RipFeatureDefinitionTypes::Face | RipFeatureDefinitionTypes::Undefined => None,
+        }
+    }
 
     /// `pointOneEntity` (§9.4, BetweenPointsRipFeatureDefinition): get.
+    ///
+    /// # Errors
+    /// The type guard on another kind.
     pub fn point_one_entity(&self) -> Result<RipPointEntity, SheetMetalError> {
-        self.require_type(
-            RipFeatureDefinitionTypes::BetweenPoints,
-            NOT_A_BETWEEN_POINTS_RIP_MSG,
-        )?;
-        self.resolve_point(self.point_one_edge, self.point_one_vertex)
+        api(|| {
+            let data = self.data();
+            data.require_type(
+                RipFeatureDefinitionTypes::BetweenPoints,
+                NOT_A_BETWEEN_POINTS_RIP_MSG,
+            )?;
+            RipData::resolve_point(data.point_one_edge, data.point_one_vertex)
+        })
     }
 
     /// `pointOneEntity(value)` (§9.4): set — writes the entity's own slot only
     /// (the vertex branch stores the vertex slot, the edge branch the edge
-    /// slot); the other slot and the offsets are untouched. Whether the
-    /// definition edit creates/deletes the offset parameter is U-38 (UNCERTAIN
-    /// SM-34).
-    pub fn set_point_one_entity(&mut self, entity: RipPointEntity) -> bool {
-        match entity {
-            RipPointEntity::Vertex(vertex) => self.point_one_vertex = Some(vertex),
-            RipPointEntity::Edge(edge) => self.point_one_edge = Some(edge),
-        }
-        true
+    /// slot); the other slot and the offsets are untouched. An edge endpoint left
+    /// without an offset fails (§9.2) and nothing changes. Whether the definition edit
+    /// creates/deletes the offset parameter is U-38 (UNCERTAIN SM-34).
+    ///
+    /// # Errors
+    /// The redefine gates, or the missing-offset message (code 3).
+    pub fn set_point_one_entity(&self, entity: RipPointEntity) -> Result<bool, SheetMetalError> {
+        self.edit(|data| match entity {
+            RipPointEntity::Vertex(vertex) => data.point_one_vertex = Some(vertex),
+            RipPointEntity::Edge(edge) => data.point_one_edge = Some(edge),
+        })
     }
 
     /// `pointTwoEntity` (§9.4): get.
+    ///
+    /// # Errors
+    /// The type guard on another kind.
     pub fn point_two_entity(&self) -> Result<RipPointEntity, SheetMetalError> {
-        self.require_type(
-            RipFeatureDefinitionTypes::BetweenPoints,
-            NOT_A_BETWEEN_POINTS_RIP_MSG,
-        )?;
-        self.resolve_point(self.point_two_edge, self.point_two_vertex)
+        api(|| {
+            let data = self.data();
+            data.require_type(
+                RipFeatureDefinitionTypes::BetweenPoints,
+                NOT_A_BETWEEN_POINTS_RIP_MSG,
+            )?;
+            RipData::resolve_point(data.point_two_edge, data.point_two_vertex)
+        })
     }
 
     /// `pointTwoEntity(value)` (§9.4): set — like [`RipDefinition::set_point_one_entity`].
-    pub fn set_point_two_entity(&mut self, entity: RipPointEntity) -> bool {
-        match entity {
-            RipPointEntity::Vertex(vertex) => self.point_two_vertex = Some(vertex),
-            RipPointEntity::Edge(edge) => self.point_two_edge = Some(edge),
-        }
-        true
+    ///
+    /// # Errors
+    /// The redefine gates, or the missing-offset message (code 3).
+    pub fn set_point_two_entity(&self, entity: RipPointEntity) -> Result<bool, SheetMetalError> {
+        self.edit(|data| match entity {
+            RipPointEntity::Vertex(vertex) => data.point_two_vertex = Some(vertex),
+            RipPointEntity::Edge(edge) => data.point_two_edge = Some(edge),
+        })
     }
 
-    /// `pointOneOffset` (§9.4): get — null precisely when point one is a vertex
-    /// (§22.1); the stored value otherwise (the §9.2 snap rule applies at
-    /// compute; the stored value is not clamped — UNCERTAIN SM-34).
+    /// `pointOneOffset` (§9.4): get — null when the feature is not a between-points rip
+    /// or point one is a vertex (§22.1); the stored value otherwise (the §9.2 snap rule
+    /// applies at compute; the stored value is not clamped — UNCERTAIN SM-34).
     #[must_use]
-    pub fn point_one_offset(&self) -> Option<&ValueInput> {
-        if self.point_one_edge.is_some() {
-            self.offset_one.as_ref()
-        } else {
-            None
-        }
+    pub fn point_one_offset(&self) -> Option<ValueInput> {
+        let data = self.data();
+        (data.rip_type == RipFeatureDefinitionTypes::BetweenPoints && data.point_one_edge.is_some())
+            .then(|| data.offset_one.clone())
+            .flatten()
     }
 
-    /// `pointTwoOffset` (§9.4): get — null precisely when point two is a vertex
-    /// (§22.1).
+    /// `pointTwoOffset` (§9.4): get — null when the feature is not a between-points rip
+    /// or point two is a vertex (§22.1).
     #[must_use]
-    pub fn point_two_offset(&self) -> Option<&ValueInput> {
-        if self.point_two_edge.is_some() {
-            self.offset_two.as_ref()
-        } else {
-            None
-        }
+    pub fn point_two_offset(&self) -> Option<ValueInput> {
+        let data = self.data();
+        (data.rip_type == RipFeatureDefinitionTypes::BetweenPoints && data.point_two_edge.is_some())
+            .then(|| data.offset_two.clone())
+            .flatten()
     }
 }
 
@@ -488,159 +608,159 @@ impl RipDefinition {
 // §9.3 RipFeature
 // ---------------------------------------------------------------------------
 
-/// [`RipFeature`]: the created rip feature (§9.3).
+/// [`RipFeature`]: the created rip feature (§9.3) — a handle onto the one record the
+/// collection keeps, so `add`, `item`, `itemByName` and every clone see the same state.
 ///
-/// The redefine methods run this gate order (history-based gate, edit
-/// gate, input retrieval, then the nullable arguments through the input
-/// setter's checks). The gate states are derived by Fusion from the timeline
-/// and the edit context; the standalone model stores them so the gate order is
-/// exercisable. The input-retrieval failure ("InternalValidationError :
-/// ripFeatureInput", code 2) is unrepresentable — the feature always carries
-/// its own input. None of the three redefine methods states a roll-back
-/// requirement (U-1): they apply immediately here.
+/// The redefine methods run this gate order: the history-based gate, the edit gate
+/// ("The feature cannot be edited", code 3 — the feature must be rolled back to:
+/// [`RipFeature::timeline_object`] → `roll_to(true)`), the input retrieval, then the
+/// nullable arguments through the input setter's checks; the redefined rip must leave
+/// every edge endpoint with its offset (§9.2). A failed call changes nothing. The
+/// history-based state is stored (a modeling hook: every feature here sits in a
+/// timeline). The input-retrieval failure ("InternalValidationError :
+/// ripFeatureInput", code 2) is unrepresentable — the feature always carries its own
+/// input.
 #[derive(Clone, Debug)]
 pub struct RipFeature {
-    id: RipId,
-    name: String,
-    definition: RipDefinition,
-    history_based: bool,
-    can_be_edited: bool,
+    record: Rc<RefCell<RipRecord>>,
 }
 
 impl RipFeature {
     /// The feature identity.
     #[must_use]
-    pub const fn id(&self) -> RipId {
-        self.id
+    pub fn id(&self) -> RipId {
+        self.record.borrow().id
     }
 
     /// The feature name.
     #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn name(&self) -> String {
+        self.record.borrow().name.clone()
+    }
+
+    /// `timelineObject`: the feature's node in its timeline.
+    #[must_use]
+    pub fn timeline_object(&self) -> TimelineObject {
+        self.record.borrow().timeline.clone()
     }
 
     /// `definitionType` (§9.3): get.
     #[must_use]
-    pub const fn definition_type(&self) -> RipFeatureDefinitionTypes {
-        self.definition.rip_type
+    pub fn definition_type(&self) -> RipFeatureDefinitionTypes {
+        self.record.borrow().data.rip_type
     }
 
-    /// `definition` (§9.3): get — cast it to the matching subclass through the
-    /// typed getters of [`RipDefinition`].
+    /// `definition` (§9.3): get — a handle onto this feature's definition; cast it to
+    /// the matching subclass through the typed getters of [`RipDefinition`].
     #[must_use]
-    pub const fn definition(&self) -> &RipDefinition {
-        &self.definition
-    }
-
-    /// The mutable definition (the definition edits apply immediately in this
-    /// standalone model).
-    pub const fn definition_mut(&mut self) -> &mut RipDefinition {
-        &mut self.definition
-    }
-
-    /// The history-based gate state (Fusion derives it from the feature's
-    /// timeline membership; the standalone model stores it).
-    #[must_use]
-    pub const fn is_history_based(&self) -> bool {
-        self.history_based
-    }
-
-    /// Sets the history-based gate state (modeling hook for the §9.3 gate
-    /// order).
-    pub const fn set_history_based(&mut self, history_based: bool) {
-        self.history_based = history_based;
-    }
-
-    /// The edit gate state (Fusion's internal `canBeEdited`; the standalone
-    /// model stores it).
-    #[must_use]
-    pub const fn can_be_edited(&self) -> bool {
-        self.can_be_edited
-    }
-
-    /// Sets the edit gate state (modeling hook for the §9.3 gate order).
-    pub const fn set_can_be_edited(&mut self, can_be_edited: bool) {
-        self.can_be_edited = can_be_edited;
-    }
-
-    /// The redefine gate order shared by the three methods below
-    /// (history gate, then edit gate).
-    fn check_redefine_gates(&self) -> Result<(), SheetMetalError> {
-        if !self.history_based {
-            return Err(SheetMetalError::BadApi(HISTORY_BASED_MSG));
+    pub fn definition(&self) -> RipDefinition {
+        RipDefinition {
+            record: Rc::clone(&self.record),
         }
-        if !self.can_be_edited {
-            return Err(SheetMetalError::BadApi(CANNOT_BE_EDITED_MSG));
-        }
-        Ok(())
+    }
+
+    /// The history-based gate state (a modeling hook for the §9.3 gate order).
+    #[must_use]
+    pub fn is_history_based(&self) -> bool {
+        self.record.borrow().history_based
+    }
+
+    /// Sets the history-based gate state (modeling hook for the §9.3 gate order).
+    pub fn set_history_based(&self, history_based: bool) {
+        self.record.borrow_mut().history_based = history_based;
+    }
+
+    /// `canBeEdited`: the feature is rolled back to and not suppressed.
+    #[must_use]
+    pub fn can_be_edited(&self) -> bool {
+        self.record.borrow().timeline.can_be_edited()
     }
 
     /// `setByFace(face)` (§9.3): redefines this feature as a face rip — it is
     /// named `setByFace`, not `redefineToFace`. The nullable argument reaches
-    /// the input setter's checks (a null face throws "Invalid face argument");
-    /// a successful apply re-executes the feature (no compute standalone).
-    pub fn set_by_face(&mut self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
-        self.check_redefine_gates()?;
-        let face = face.ok_or(SheetMetalError::BadApi(INVALID_FACE_ARG_MSG))?;
-        self.definition.face = Some(face);
-        self.definition.rip_type = RipFeatureDefinitionTypes::Face;
-        Ok(true)
+    /// the input setter's checks (a null face throws "Invalid face argument").
+    ///
+    /// # Errors
+    /// The gates or the input setter's literal (code 3).
+    pub fn set_by_face(&self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
+        api(|| {
+            RipRecord::edit(&self.record, |data| {
+                let face = face.ok_or(SheetMetalError::BadApi(INVALID_FACE_ARG_MSG))?;
+                data.face = Some(face);
+                data.rip_type = RipFeatureDefinitionTypes::Face;
+                Ok(true)
+            })
+        })
     }
 
     /// `redefineToAlongEdge(edge, gapDistance)` (§9.3): same rules as the input
     /// method (§9.2). A failed call changes nothing.
+    ///
+    /// # Errors
+    /// The gates or the input setter's literals (code 3).
     pub fn redefine_to_along_edge(
-        &mut self,
+        &self,
         edge: Option<EdgeId>,
         gap: Option<ValueInput>,
     ) -> Result<bool, SheetMetalError> {
-        self.check_redefine_gates()?;
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_ARG_MSG))?;
-        let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
-        self.definition.edge = Some(edge);
-        self.definition.gap = Some(gap);
-        self.definition.rip_type = RipFeatureDefinitionTypes::AlongEdge;
-        Ok(true)
+        api(|| {
+            RipRecord::edit(&self.record, |data| {
+                let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_ARG_MSG))?;
+                let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
+                data.edge = Some(edge);
+                data.gap = Some(gap);
+                data.rip_type = RipFeatureDefinitionTypes::AlongEdge;
+                Ok(true)
+            })
+        })
     }
 
     /// `redefineToBetweenPoints(pointOneEntity, pointTwoEntity, gapDistance,
     /// pointOneOffset, pointTwoOffset)` (§9.3): same rules as the input method
     /// (§9.2), including the residue semantics — the applied branches write
-    /// their own slots and never clear the others.
+    /// their own slots and never clear the others — and an edge endpoint needs its
+    /// offset. A failed call changes nothing.
+    ///
+    /// # Errors
+    /// The gates, the input setter's literals or the missing-offset message (code 3).
     pub fn redefine_to_between_points(
-        &mut self,
+        &self,
         point_one: Option<RipPointEntity>,
         point_two: Option<RipPointEntity>,
         gap: Option<ValueInput>,
         point_one_offset: Option<ValueInput>,
         point_two_offset: Option<ValueInput>,
     ) -> Result<bool, SheetMetalError> {
-        self.check_redefine_gates()?;
-        let point_one = point_one.ok_or(SheetMetalError::BadApi(INVALID_POINT_ONE_ARG_MSG))?;
-        let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
-        let point_two = point_two.ok_or(SheetMetalError::BadApi(INVALID_POINT_TWO_TYPE_MSG))?;
-        match point_one {
-            RipPointEntity::Vertex(vertex) => self.definition.point_one_vertex = Some(vertex),
-            RipPointEntity::Edge(edge) => {
-                self.definition.point_one_edge = Some(edge);
-                if let Some(offset) = point_one_offset {
-                    self.definition.offset_one = Some(offset);
+        api(|| {
+            RipRecord::edit(&self.record, |data| {
+                let point_one =
+                    point_one.ok_or(SheetMetalError::BadApi(INVALID_POINT_ONE_ARG_MSG))?;
+                let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
+                let point_two =
+                    point_two.ok_or(SheetMetalError::BadApi(INVALID_POINT_TWO_TYPE_MSG))?;
+                match point_one {
+                    RipPointEntity::Vertex(vertex) => data.point_one_vertex = Some(vertex),
+                    RipPointEntity::Edge(edge) => {
+                        data.point_one_edge = Some(edge);
+                        if let Some(offset) = point_one_offset {
+                            data.offset_one = Some(offset);
+                        }
+                    }
                 }
-            }
-        }
-        match point_two {
-            RipPointEntity::Vertex(vertex) => self.definition.point_two_vertex = Some(vertex),
-            RipPointEntity::Edge(edge) => {
-                self.definition.point_two_edge = Some(edge);
-                if let Some(offset) = point_two_offset {
-                    self.definition.offset_two = Some(offset);
+                match point_two {
+                    RipPointEntity::Vertex(vertex) => data.point_two_vertex = Some(vertex),
+                    RipPointEntity::Edge(edge) => {
+                        data.point_two_edge = Some(edge);
+                        if let Some(offset) = point_two_offset {
+                            data.offset_two = Some(offset);
+                        }
+                    }
                 }
-            }
-        }
-        self.definition.gap = Some(gap);
-        self.definition.rip_type = RipFeatureDefinitionTypes::BetweenPoints;
-        Ok(true)
+                data.gap = Some(gap);
+                data.rip_type = RipFeatureDefinitionTypes::BetweenPoints;
+                Ok(true)
+            })
+        })
     }
 }
 
@@ -649,35 +769,58 @@ impl RipFeature {
 // ---------------------------------------------------------------------------
 
 /// [`RipFeatures`]: the rip collection of a component (§9.1).
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct RipFeatures {
-    features: Vec<RipFeature>,
+    records: Rc<RefCell<Vec<Rc<RefCell<RipRecord>>>>>,
     count: u32,
+    timeline: Timeline,
 }
 
 impl RipFeatures {
-    /// An empty collection.
+    /// An empty collection with a timeline of its own.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// An empty collection whose features go into `timeline`.
+    #[must_use]
+    pub fn with_timeline(timeline: &Timeline) -> Self {
+        Self {
+            timeline: timeline.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// The timeline the collection's features sit in.
+    #[must_use]
+    pub fn timeline(&self) -> Timeline {
+        self.timeline.clone()
+    }
+
     /// `count` (§9.1).
     #[must_use]
-    pub const fn count(&self) -> usize {
-        self.features.len()
+    pub fn count(&self) -> usize {
+        self.records.borrow().len()
     }
 
     /// `item` (§9.1): the feature at `index`, null out of range.
     #[must_use]
-    pub fn item(&self, index: usize) -> Option<&RipFeature> {
-        self.features.get(index)
+    pub fn item(&self, index: usize) -> Option<RipFeature> {
+        let record = Rc::clone(self.records.borrow().get(index)?);
+        Some(RipFeature { record })
     }
 
     /// `itemByName` (§9.1): exact-name match, null when absent.
     #[must_use]
-    pub fn item_by_name(&self, name: &str) -> Option<&RipFeature> {
-        self.features.iter().find(|feature| feature.name == name)
+    pub fn item_by_name(&self, name: &str) -> Option<RipFeature> {
+        let record = self
+            .records
+            .borrow()
+            .iter()
+            .find(|record| record.borrow().name == name)
+            .cloned()?;
+        Some(RipFeature { record })
     }
 
     /// `createRipFeatureInput()` (§9.1): an empty input — its type is Undefined
@@ -695,75 +838,83 @@ impl RipFeatures {
     /// checks (target base feature, component/asset/asset-adapter resolution,
     /// the direct-modeling-mode refusal "Sheet metal operations unsupported in
     /// direct modeling mode"), then the type dispatch and the stored-entity
-    /// checks in the order above (no open questions remain for these),
+    /// checks in the order above, then (§9.2) an edge endpoint without its offset,
     /// then the geometric path/body checks (unmodeled, UNCERTAIN SM-35) and the
     /// compute (no compute standalone; a failure would surface as "Failed to
-    /// create Rip: " plus the status, code 3).
+    /// create Rip: " plus the status, code 3). The feature goes into the timeline at
+    /// the marker.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] with the first failing literal (code 3).
     pub fn add(&mut self, input: RipFeatureInput) -> Result<RipFeature, SheetMetalError> {
-        match input.rip_type {
-            RipFeatureDefinitionTypes::Undefined => {
-                return Err(SheetMetalError::BadApi(RIP_TYPE_NOT_SET_MSG));
-            }
-            RipFeatureDefinitionTypes::Face => {
-                input
-                    .face
-                    .ok_or(SheetMetalError::BadApi(INVALID_FACE_MSG))?;
-            }
-            RipFeatureDefinitionTypes::AlongEdge => {
-                input
-                    .edge
-                    .ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-                input
-                    .gap
-                    .as_ref()
-                    .ok_or(SheetMetalError::BadApi(INVALID_GAP_DISTANCE_MSG))?;
-            }
-            RipFeatureDefinitionTypes::BetweenPoints => {
-                // The shared-face path check precedes the point checks; it is
-                // geometric and unmodeled (UNCERTAIN SM-35).
-                match (input.point_one_vertex, input.point_one_edge) {
-                    (None, None) => {
-                        return Err(SheetMetalError::BadApi(INVALID_FIRST_POINT_MSG));
-                    }
-                    (Some(_), Some(_)) => {
-                        return Err(SheetMetalError::BadApi(AMBIGUOUS_FIRST_POINT_MSG));
-                    }
-                    _ => {}
+        api(|| {
+            match input.rip_type {
+                RipFeatureDefinitionTypes::Undefined => {
+                    return Err(SheetMetalError::BadApi(RIP_TYPE_NOT_SET_MSG));
                 }
-                match (input.point_two_vertex, input.point_two_edge) {
-                    (None, None) => {
-                        return Err(SheetMetalError::BadApi(INVALID_SECOND_POINT_MSG));
-                    }
-                    (Some(_), Some(_)) => {
-                        return Err(SheetMetalError::BadApi(AMBIGUOUS_SECOND_POINT_MSG));
-                    }
-                    _ => {}
+                RipFeatureDefinitionTypes::Face => {
+                    input
+                        .face
+                        .ok_or(SheetMetalError::BadApi(INVALID_FACE_MSG))?;
                 }
-                // The "point bodies differ" check ("Invalid target body") is
-                // geometric and unmodeled (UNCERTAIN SM-35).
-                input
-                    .gap
-                    .as_ref()
-                    .ok_or(SheetMetalError::BadApi(INVALID_GAP_DISTANCE_MSG))?;
+                RipFeatureDefinitionTypes::AlongEdge => {
+                    input
+                        .edge
+                        .ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
+                    input
+                        .gap
+                        .as_ref()
+                        .ok_or(SheetMetalError::BadApi(INVALID_GAP_DISTANCE_MSG))?;
+                }
+                RipFeatureDefinitionTypes::BetweenPoints => {
+                    // The shared-face path check precedes the point checks; it is
+                    // geometric and unmodeled (UNCERTAIN SM-35).
+                    match (input.point_one_vertex, input.point_one_edge) {
+                        (None, None) => {
+                            return Err(SheetMetalError::BadApi(INVALID_FIRST_POINT_MSG));
+                        }
+                        (Some(_), Some(_)) => {
+                            return Err(SheetMetalError::BadApi(AMBIGUOUS_FIRST_POINT_MSG));
+                        }
+                        _ => {}
+                    }
+                    match (input.point_two_vertex, input.point_two_edge) {
+                        (None, None) => {
+                            return Err(SheetMetalError::BadApi(INVALID_SECOND_POINT_MSG));
+                        }
+                        (Some(_), Some(_)) => {
+                            return Err(SheetMetalError::BadApi(AMBIGUOUS_SECOND_POINT_MSG));
+                        }
+                        _ => {}
+                    }
+                    // The "point bodies differ" check ("Invalid target body") is
+                    // geometric and unmodeled (UNCERTAIN SM-35).
+                    input
+                        .gap
+                        .as_ref()
+                        .ok_or(SheetMetalError::BadApi(INVALID_GAP_DISTANCE_MSG))?;
+                }
             }
-        }
-        self.count += 1;
-        // Naming by the flange/hem convention (first plain, nth "Rip{n}") —
-        // unmeasured for rips (UNCERTAIN SM-32).
-        let name = if self.count <= 1 {
-            "Rip".to_owned()
-        } else {
-            format!("Rip{}", self.count)
-        };
-        let feature = RipFeature {
-            id: RipId::new(self.features.len() as u32),
-            name,
-            definition: RipDefinition::from_input(&input),
-            history_based: true,
-            can_be_edited: true,
-        };
-        self.features.push(feature.clone());
-        Ok(feature)
+            let data = RipData::from_input(&input);
+            data.check_edge_offsets()?;
+            self.count += 1;
+            // Naming by the flange/hem convention (first plain, nth "Rip{n}") —
+            // unmeasured for rips (UNCERTAIN SM-32).
+            let name = if self.count <= 1 {
+                "Rip".to_owned()
+            } else {
+                format!("Rip{}", self.count)
+            };
+            let record = Rc::new(RefCell::new(RipRecord {
+                id: RipId::new(self.records.borrow().len() as u32),
+                name,
+                timeline: self.timeline.insert(),
+                data,
+                history_based: true,
+            }));
+            self.records.borrow_mut().push(Rc::clone(&record));
+            Ok(RipFeature { record })
+        })
     }
 }
 
@@ -883,7 +1034,7 @@ mod tests {
         assert_eq!(feature.definition().rip_edge().unwrap(), EdgeId::new(3));
         assert_eq!(
             feature.definition().gap_distance(),
-            Some(&ValueInput::Real(0.2))
+            Some(ValueInput::Real(0.2))
         );
         // Wrong-type guards.
         let err = feature.definition().rip_face().unwrap_err();
@@ -941,11 +1092,11 @@ mod tests {
         );
         assert_eq!(
             feature.definition().point_one_offset(),
-            Some(&ValueInput::Real(1.0))
+            Some(ValueInput::Real(1.0))
         );
         assert_eq!(
             feature.definition().point_two_offset(),
-            Some(&ValueInput::Real(2.0))
+            Some(ValueInput::Real(2.0))
         );
     }
 
@@ -1014,7 +1165,7 @@ mod tests {
         let feature = features.add(input).unwrap();
         assert_eq!(
             feature.definition().point_one_offset(),
-            Some(&ValueInput::Real(1.0))
+            Some(ValueInput::Real(1.0))
         );
     }
 
@@ -1022,7 +1173,7 @@ mod tests {
     fn redefine_gate_order() {
         // §9.3 gate messages: history gate first, then the edit gate.
         let mut features = RipFeatures::new();
-        let mut feature = features.add(along_edge_input()).unwrap();
+        let feature = features.add(along_edge_input()).unwrap();
         feature.set_history_based(false);
         let err = feature.set_by_face(Some(FaceId::new(9))).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -1031,12 +1182,14 @@ mod tests {
             "This is currently supported just with history based model"
         );
         feature.set_history_based(true);
-        feature.set_can_be_edited(false);
+        // At the timeline end the feature is not rolled back to.
+        assert!(!feature.can_be_edited());
         let err = feature
             .redefine_to_along_edge(Some(EdgeId::new(4)), Some(gap()))
             .unwrap_err();
         assert_eq!(err.message(), "The feature cannot be edited");
-        feature.set_can_be_edited(true);
+        assert!(feature.timeline_object().roll_to(true));
+        assert!(feature.can_be_edited());
         assert!(
             feature
                 .redefine_to_along_edge(Some(EdgeId::new(4)), Some(gap()))
@@ -1054,7 +1207,8 @@ mod tests {
         // §9.3 redefine applies the same residue semantics; the resolver
         // reading prefers the edge slot when both are set.
         let mut features = RipFeatures::new();
-        let mut feature = features.add(vertex_vertex_input()).unwrap();
+        let feature = features.add(vertex_vertex_input()).unwrap();
+        assert!(feature.timeline_object().roll_to(true));
         assert!(
             feature
                 .redefine_to_between_points(
@@ -1073,7 +1227,7 @@ mod tests {
         );
         assert_eq!(
             feature.definition().point_one_offset(),
-            Some(&ValueInput::Real(1.5))
+            Some(ValueInput::Real(1.5))
         );
     }
 
@@ -1088,5 +1242,116 @@ mod tests {
         assert_eq!(features.count(), 2);
         assert!(features.item_by_name("Rip2").is_some());
         assert!(features.item_by_name("rip").is_none());
+    }
+    #[test]
+    fn edge_endpoints_need_their_offsets() {
+        // §9.2: an edge endpoint needs its offset. A between-points rip with an edge
+        // endpoint and no offset fails at add (code 3); a redefinition that leaves an
+        // edge endpoint without one fails and changes nothing.
+        let mut input = RipFeatureInput::new();
+        input
+            .set_between_points(
+                Some(RipPointEntity::Edge(EdgeId::new(5))),
+                Some(RipPointEntity::Vertex(VertexId::new(2))),
+                Some(gap()),
+                None,
+                None,
+            )
+            .unwrap();
+        let mut features = RipFeatures::new();
+        let err = features.add(input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), POINT_ONE_OFFSET_REQUIRED_MSG);
+        let mut input = RipFeatureInput::new();
+        input
+            .set_between_points(
+                Some(RipPointEntity::Vertex(VertexId::new(1))),
+                Some(RipPointEntity::Edge(EdgeId::new(6))),
+                Some(gap()),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            features.add(input).unwrap_err().message(),
+            POINT_TWO_OFFSET_REQUIRED_MSG
+        );
+        assert_eq!(features.count(), 0);
+        // Redefinition.
+        let feature = features.add(vertex_vertex_input()).unwrap();
+        feature.timeline_object().roll_to(true);
+        let err = feature
+            .redefine_to_between_points(
+                Some(RipPointEntity::Vertex(VertexId::new(1))),
+                Some(RipPointEntity::Edge(EdgeId::new(6))),
+                Some(gap()),
+                None,
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err.message(), POINT_TWO_OFFSET_REQUIRED_MSG);
+        assert_eq!(
+            feature.definition().point_two_entity().unwrap(),
+            RipPointEntity::Vertex(VertexId::new(2))
+        );
+        let err = feature
+            .definition()
+            .set_point_one_entity(RipPointEntity::Edge(EdgeId::new(8)))
+            .unwrap_err();
+        assert_eq!(err.message(), POINT_ONE_OFFSET_REQUIRED_MSG);
+        assert_eq!(
+            feature.definition().point_one_entity().unwrap(),
+            RipPointEntity::Vertex(VertexId::new(1))
+        );
+    }
+
+    #[test]
+    fn member_access_follows_the_active_definition() {
+        // An along-edge rip redefined as a face rip no longer exposes its gap; a
+        // between-points rip redefined as along-edge no longer exposes its offsets.
+        let mut features = RipFeatures::new();
+        let feature = features.add(along_edge_input()).unwrap();
+        feature.timeline_object().roll_to(true);
+        assert!(feature.set_by_face(Some(FaceId::new(9))).unwrap());
+        assert_eq!(feature.definition().gap_distance(), None);
+        let mut input = RipFeatureInput::new();
+        input
+            .set_between_points(
+                Some(RipPointEntity::Edge(EdgeId::new(5))),
+                Some(RipPointEntity::Edge(EdgeId::new(6))),
+                Some(gap()),
+                Some(real(1.0)),
+                Some(real(2.0)),
+            )
+            .unwrap();
+        let feature = features.add(input).unwrap();
+        feature.timeline_object().roll_to(true);
+        assert_eq!(feature.definition().point_one_offset(), Some(real(1.0)));
+        feature
+            .redefine_to_along_edge(Some(EdgeId::new(3)), Some(gap()))
+            .unwrap();
+        assert_eq!(feature.definition().point_one_offset(), None);
+        assert_eq!(feature.definition().point_two_offset(), None);
+        assert_eq!(feature.definition().gap_distance(), Some(gap()));
+        // The edit is seen through the collection's handle too.
+        assert_eq!(
+            features.item(1).unwrap().definition_type(),
+            RipFeatureDefinitionTypes::AlongEdge
+        );
+    }
+
+    #[test]
+    fn definition_setters_need_the_roll_back() {
+        let mut features = RipFeatures::new();
+        let feature = features.add(along_edge_input()).unwrap();
+        let err = feature
+            .definition()
+            .set_rip_edge(EdgeId::new(4))
+            .unwrap_err();
+        assert_eq!(err.message(), CANNOT_BE_EDITED_MSG);
+        assert_eq!(feature.definition().rip_edge().unwrap(), EdgeId::new(3));
+        feature.timeline_object().roll_to(true);
+        assert!(feature.definition().set_rip_edge(EdgeId::new(4)).unwrap());
+        assert_eq!(feature.definition().rip_edge().unwrap(), EdgeId::new(4));
     }
 }
