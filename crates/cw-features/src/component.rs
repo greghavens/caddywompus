@@ -138,6 +138,16 @@ pub(crate) fn arena_index(len: usize) -> u64 {
 /// The next value of a running-number counter (finding 14): checked, so an exhausted
 /// counter reports exhaustion before the counter is written instead of wrapping and
 /// reissuing a name or number.
+/// The display preferences a new component writes real input values with: two decimals
+/// for lengths and plain numbers, one for angles, trailing zeros shown.
+fn default_display_settings() -> cw_units::DisplaySettings {
+    cw_units::DisplaySettings {
+        general_precision: 2,
+        angular_precision: 1,
+        ..cw_units::DisplaySettings::default()
+    }
+}
+
 pub(crate) fn counter_next(current: u64, what: &str) -> u64 {
     current
         .checked_add(1)
@@ -208,6 +218,11 @@ pub struct Component {
     /// Whether this component has a timeline (a parametric design). A direct design has
     /// none: its features carry no timeline object and `isParametric` is false.
     parametric: bool,
+    /// The document units real input values are written in when they become parameter
+    /// expressions.
+    document_units: UnitContext,
+    /// The display preferences (precision) of those expressions.
+    display_settings: cw_units::DisplaySettings,
     /// The timeline node list (§1.2), in timeline order: features and non-feature
     /// objects alike. A feature's `timeline_slot` indexes into this list; the order is
     /// independent of the creation-order arena. Empty on a direct design.
@@ -425,6 +440,8 @@ impl Component {
             class_counters: [0; FeatureClass::COUNT],
             taken_names: HashSet::new(),
             parametric: true,
+            document_units: UnitContext::for_system(cw_units::UnitSystem::CentimeterGram),
+            display_settings: default_display_settings(),
             timeline: Vec::new(),
             marker: None,
             next_creation_seq: 1,
@@ -3529,6 +3546,61 @@ impl Component {
     /// thicknesses, counterbore/countersink hole parameters, ...).
     pub fn allocate_param(&mut self, role: &'static str, expression: &str) -> ParamId {
         self.params.allocate(role, expression)
+    }
+
+    /// Sets the document units real input values are written in (a millimetre document
+    /// writes −2 cm as `-20.00 mm`).
+    pub fn set_document_units(&mut self, system: cw_units::UnitSystem) {
+        self.document_units = UnitContext::for_system(system);
+    }
+
+    /// Sets the display preferences parameter expressions are written with.
+    pub fn set_display_settings(&mut self, settings: cw_units::DisplaySettings) {
+        self.display_settings = settings;
+    }
+
+    /// The expression text an input value becomes in a parameter of `role`: an expression
+    /// is kept exactly as typed; a real is written in the document's display unit for the
+    /// role with the display precision ([`crate::parameter::format_role_value`]).
+    #[must_use]
+    pub fn value_expression(&self, role: &str, value: &crate::ValueInput) -> String {
+        match value {
+            crate::ValueInput::Expression(text) => text.clone(),
+            crate::ValueInput::Real(v) => crate::parameter::format_role_value(
+                *v,
+                role,
+                &self.document_units,
+                &self.display_settings,
+            ),
+        }
+    }
+
+    /// Allocates a parameter of `role` whose expression is the input value
+    /// ([`Self::value_expression`]).
+    pub fn allocate_value_param(
+        &mut self,
+        role: &'static str,
+        value: &crate::ValueInput,
+    ) -> ParamId {
+        let text = self.value_expression(role, value);
+        self.params.allocate(role, &text)
+    }
+
+    /// Writes an input value into a live parameter as its expression text
+    /// ([`Self::value_expression`] with the parameter's role). A dead handle writes
+    /// nothing.
+    pub fn write_value(&mut self, id: ParamId, value: &crate::ValueInput) {
+        let Some(role) = self
+            .params
+            .get(id)
+            .map(crate::parameter::ModelParameter::role)
+        else {
+            return;
+        };
+        let text = self.value_expression(role, value);
+        if let Some(param) = self.params.get_mut(id) {
+            param.set_expression(&text);
+        }
     }
 
     /// Adds a user parameter with a chosen name; it uses up one number of the shared

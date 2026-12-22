@@ -11,10 +11,9 @@ use cw_features::hole::{
 };
 use cw_features::{
     BaseMember, Component, ExtentDefinition, ExtentDirection, ExtentEntity, ExtentOwner,
-    ExtentRole,
-    FeatureClass, FeatureError, FeatureErrorCode, FeatureId, FeatureList, ModelParameter, ParamId,
-    ParameterRegistry, ValueInput, clear_last_error, get_last_error, record_feature_error,
-    call_member, role_units, unique_name,
+    ExtentRole, FeatureClass, FeatureError, FeatureErrorCode, FeatureId, FeatureList,
+    ModelParameter, ParamId, ParameterRegistry, ValueInput, call_member, clear_last_error,
+    get_last_error, record_feature_error, role_units, unique_name,
 };
 
 /// The message shapes and the last-error retention rule, exercised through the sink.
@@ -245,7 +244,11 @@ fn distance_extent_standalone_getter() {
         params: vec![("AlongDistance", along)],
     };
     assert_eq!(
-        c.extent(one).unwrap().distance(Some(&draft)).unwrap_err().code(),
+        c.extent(one)
+            .unwrap()
+            .distance(Some(&draft))
+            .unwrap_err()
+            .code(),
         FeatureErrorCode::InternalValidationError
     );
 }
@@ -295,7 +298,12 @@ fn through_all_attached_non_extrude() {
         params: Vec::new(),
     };
     clear_last_error();
-    assert!(!c.extent(e).unwrap().through_all_is_positive(Some(&owner)).unwrap());
+    assert!(
+        !c.extent(e)
+            .unwrap()
+            .through_all_is_positive(Some(&owner))
+            .unwrap()
+    );
     let set = c
         .extent_mut(e)
         .unwrap()
@@ -435,11 +443,17 @@ fn to_entity_side_flag_mapping() {
         params: vec![("Side1Offset", side1), ("Side2Offset", side2)],
     };
     assert_eq!(
-        c.extent(one).unwrap().to_entity_offset(Some(&owner)).unwrap(),
+        c.extent(one)
+            .unwrap()
+            .to_entity_offset(Some(&owner))
+            .unwrap(),
         BaseMember::Attached(side1)
     );
     assert_eq!(
-        c.extent(two).unwrap().to_entity_offset(Some(&owner)).unwrap(),
+        c.extent(two)
+            .unwrap()
+            .to_entity_offset(Some(&owner))
+            .unwrap(),
         BaseMember::Attached(side2)
     );
     let hole = TestOwner {
@@ -448,7 +462,10 @@ fn to_entity_side_flag_mapping() {
         params: Vec::new(),
     };
     assert_eq!(
-        c.extent(one).unwrap().to_entity_offset(Some(&hole)).unwrap(),
+        c.extent(one)
+            .unwrap()
+            .to_entity_offset(Some(&hole))
+            .unwrap(),
         BaseMember::Null
     );
 }

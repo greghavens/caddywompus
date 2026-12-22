@@ -808,7 +808,10 @@ mod tests {
         assert_eq!(coils.item(0).unwrap().id(), k1);
 
         // A box collection never sees a cylinder or a coil.
-        assert_eq!(boxes.item(0).unwrap().feature().unwrap().name(), "BoxPrimitive1");
+        assert_eq!(
+            boxes.item(0).unwrap().feature().unwrap().name(),
+            "BoxPrimitive1"
+        );
 
         // itemByName: exact case-sensitive match; null → code 3; unknown → null.
         let box_name = comp.feature(b1).unwrap().name().to_owned();
