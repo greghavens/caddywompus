@@ -2186,27 +2186,30 @@ impl Board {
                 {
                     continue;
                 }
-                let Some(layer) = a.layers.iter().find(|l| b.layers.contains(l)).copied() else {
-                    continue;
-                };
-                let gap = a.shape.gap(&b.shape);
-                let marks = vec![shape_polygon(&a.shape), shape_polygon(&b.shape)];
-                if gap <= 0.0 {
-                    out.push(Finding::new(rule::OVERLAP, layer, marks, String::new()));
+                let shared: Vec<usize> =
+                    a.layers.iter().copied().filter(|l| b.layers.contains(l)).collect();
+                if shared.is_empty() {
                     continue;
                 }
+                let gap = a.shape.gap(&b.shape);
                 let kinds = clearance_rule(&a.kind, &b.kind);
                 let mut need = rule_len(self, kinds, 6.0 * MIL);
                 for s in [a.signal, b.signal] {
                     need = need.max(class_of(s).map_or(0, crate::layers::Class::clearance));
                 }
-                if gap < f64::from(need) {
-                    out.push(Finding::new(
-                        rule::COPPER_CLEARANCE,
-                        layer,
-                        marks,
-                        format!("{gap:.0} < {need}"),
-                    ));
+                // One finding per shared layer: the original checks layer by layer.
+                for layer in shared {
+                    let marks = vec![shape_polygon(&a.shape), shape_polygon(&b.shape)];
+                    if gap <= 0.0 {
+                        out.push(Finding::new(rule::OVERLAP, layer, marks, String::new()));
+                    } else if gap < f64::from(need) {
+                        out.push(Finding::new(
+                            rule::COPPER_CLEARANCE,
+                            layer,
+                            marks,
+                            format!("{gap:.0} < {need}"),
+                        ));
+                    }
                 }
             }
         }
