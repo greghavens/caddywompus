@@ -1286,57 +1286,91 @@ impl Sketch {
     // ------------------------------------------------------------------
 
     /// §8.9 `SketchControlPointSpline::add(ObjectCollection points, int splineDegree)`: the
-    /// spline through the control points, of the given degree (three or five, §8.9.2). The
-    /// degree is taken as `u32`; an unsupported degree is code 3 `InvalidArgument("degree")`.
+    /// spline on the control points, of the given degree (three or five, §8.9.2).
     ///
-    /// A foreign handle in the collection is code 3 (the control-point collection's own check;
-    /// the exact variant is unverified — registered). The count-vs-degree check of the WIP is
-    /// dropped: §22.1 shows both degrees working from two points.
+    /// The checks run in the reference's order, all code 3: an empty collection
+    /// (`InvalidParameter("controlPoints")`), a degree other than 3 or 5
+    /// (`InvalidArgument("degree")`), then each entry (a non-point entry or a SketchPoint that
+    /// is not a point of this sketch → `InvalidParameter("control_points_entry")`). The count
+    /// is not checked against the degree up front: with too few points to build any curve
+    /// (one point) the computation produces nothing and the call fails with the internal
+    /// code 2 (`InternalValidation("spline_not_computed")`). Both degrees work from two
+    /// points (§22.1); with fewer than degree + 1 points the stored curve uses the highest
+    /// degree the points support (n − 1), so the knot vector is always a valid clamped
+    /// one of n + p + 1 entries.
+    ///
+    /// A SketchPoint entry is shared by the spline (its id is the control point); a Point3D
+    /// entry gets a fresh point.
     pub fn add_control_point_spline(
         &mut self,
         points: &[SplinePointArg<'_>],
         spline_degree: u32,
     ) -> Result<EntityId, SketchError> {
-        let _degree = SplineDegrees::try_from(spline_degree)
+        if points.is_empty() {
+            return Err(SketchError::InvalidParameter("controlPoints"));
+        }
+        SplineDegrees::try_from(spline_degree)
             .map_err(|_| SketchError::InvalidArgument("degree"))?;
-        let mut control_points = Vec::with_capacity(points.len());
+        let resolved = self.resolve_spline_points(points, || {
+            SketchError::InvalidParameter("control_points_entry")
+        }, || SketchError::InvalidParameter("control_points_entry"))?;
+        if resolved.len() < 2 {
+            return Err(SketchError::InternalValidation("spline_not_computed"));
+        }
+        let control_points: Vec<Point3> = resolved.iter().map(|(p, _)| *p).collect();
+        let degree = (spline_degree as usize).min(control_points.len() - 1);
+        let knots = uniform_clamped_knots(control_points.len(), degree);
+        let geometry = CurveGeometry::ControlPointSpline {
+            degree: degree as u32,
+            control_points,
+            knots,
+        };
+        let refs = self.spline_point_refs(&resolved);
+        Ok(push(self, CurveKind::ControlPointSpline, geometry, refs))
+    }
+
+    /// Resolve spline point inputs to positions, keeping the id of each SketchPoint entry.
+    /// `bad_entry` is the error of a non-point or non-finite entry, `foreign` that of a
+    /// SketchPoint that is not a live point of this sketch.
+    fn resolve_spline_points(
+        &self,
+        points: &[SplinePointArg<'_>],
+        bad_entry: impl Fn() -> SketchError,
+        foreign: impl Fn() -> SketchError,
+    ) -> Result<Vec<(Point3, Option<EntityId>)>, SketchError> {
+        let mut out = Vec::with_capacity(points.len());
         for p in points {
             match p {
                 SplinePointArg::Raw(raw) => {
                     if !is_finite(raw.x) || !is_finite(raw.y) || !is_finite(raw.z) {
-                        return Err(SketchError::InvalidParameter("control_points_entry"));
+                        return Err(bad_entry());
                     }
-                    control_points.push(*raw);
+                    out.push((*raw, None));
                 }
-                SplinePointArg::Handle(handle) => match self.entities.get(handle.id()) {
+                SplinePointArg::Handle(handle) => match self.entity_by_id(handle.id()) {
                     Some(crate::entity::SketchEntity::Point(point))
                         if handle.sketch() == self.id() =>
                     {
-                        control_points.push(point.geometry());
+                        out.push((point.geometry(), Some(handle.id())));
                     }
-                    _ => return Err(SketchError::InvalidParameter("control_points_entry")),
+                    _ => return Err(foreign()),
                 },
-                SplinePointArg::Other => {
-                    return Err(SketchError::InvalidParameter("control_points_entry"));
-                }
+                SplinePointArg::Other => return Err(bad_entry()),
             }
         }
-        if control_points.len() < 2 {
-            return Err(SketchError::InvalidGeometry("control_points_length"));
-        }
-        let degree = spline_degree as usize;
-        let knots = uniform_clamped_knots(control_points.len(), degree);
-        let geometry = CurveGeometry::ControlPointSpline {
-            degree: spline_degree,
-            control_points: control_points.clone(),
-            knots: knots.clone(),
-        };
-        let refs: Vec<EntityId> = control_points
+        Ok(out)
+    }
+
+    /// The spline's point references: a SketchPoint entry keeps its id, a Point3D entry gets
+    /// a fresh point.
+    fn spline_point_refs(&mut self, resolved: &[(Point3, Option<EntityId>)]) -> Vec<EntityId> {
+        resolved
             .iter()
-            .map(|p| self.add_raw_point(*p))
-            .collect();
-        let id = push(self, CurveKind::ControlPointSpline, geometry, refs);
-        Ok(id)
+            .map(|(p, id)| match id {
+                Some(id) => *id,
+                None => self.add_raw_point(*p),
+            })
+            .collect()
     }
 
     // ------------------------------------------------------------------
@@ -1356,7 +1390,8 @@ impl Sketch {
     /// `InvalidParameter("fit_points_entry")`.
     ///
     /// A foreign handle fails the internal sketch check with code 2
-    /// (`InternalValidation("fit_point_foreign")`).
+    /// (`InternalValidation("fit_point_foreign")`). A SketchPoint entry is shared by the
+    /// spline (its id is the fit point); a Point3D entry gets a fresh point.
     pub fn add_fitted_spline(
         &mut self,
         fit_points: &[SplinePointArg<'_>],
@@ -1367,38 +1402,17 @@ impl Sketch {
         if fit_points.len() < 2 {
             return Err(SketchError::InvalidGeometry("fit_points_length"));
         }
-        let mut points = Vec::with_capacity(fit_points.len());
-        for p in fit_points {
-            match p {
-                SplinePointArg::Raw(raw) => {
-                    if !is_finite(raw.x) || !is_finite(raw.y) || !is_finite(raw.z) {
-                        return Err(SketchError::InvalidParameter("fit_points_entry"));
-                    }
-                    points.push(*raw);
-                }
-                SplinePointArg::Handle(handle) => match self.entities.get(handle.id()) {
-                    Some(crate::entity::SketchEntity::Point(point))
-                        if handle.sketch() == self.id() =>
-                    {
-                        points.push(point.geometry());
-                    }
-                    _ => {
-                        return Err(SketchError::InternalValidation("fit_point_foreign"));
-                    }
-                },
-                SplinePointArg::Other => {
-                    return Err(SketchError::InvalidParameter("fit_points_entry"));
-                }
-            }
-        }
-        let degree = 3u32;
+        let resolved = self.resolve_spline_points(
+            fit_points,
+            || SketchError::InvalidParameter("fit_points_entry"),
+            || SketchError::InternalValidation("fit_point_foreign"),
+        )?;
         let geometry = CurveGeometry::FittedSpline {
-            degree,
-            fit_points: points.clone(),
+            degree: 3,
+            fit_points: resolved.iter().map(|(p, _)| *p).collect(),
         };
-        let refs: Vec<EntityId> = points.iter().map(|p| self.add_raw_point(*p)).collect();
-        let id = push(self, CurveKind::FittedSpline, geometry, refs);
-        Ok(id)
+        let refs = self.spline_point_refs(&resolved);
+        Ok(push(self, CurveKind::FittedSpline, geometry, refs))
     }
 
     // ------------------------------------------------------------------
@@ -1724,13 +1738,15 @@ fn centre_id(sketch: &mut Sketch, arg: PointArg) -> EntityId {
     }
 }
 
-/// The standard clamped-uniform knot vector: `p + 1` zeros, interior knots at i/(n − 1),
-/// `p + 1` ones.
+/// The clamped uniform knot vector of `n` control points at degree `p` (requires
+/// `n ≥ p + 1`): `p + 1` zeros, the `n − p − 1` interior knots `i / (n − p)`, and `p + 1`
+/// ones — `n + p + 1` knots in all.
 fn uniform_clamped_knots(n: usize, p: usize) -> Vec<f64> {
+    let spans = n - p;
     let mut knots = Vec::with_capacity(n + p + 1);
     knots.extend(std::iter::repeat_n(0.0, p + 1));
-    for i in 1..n {
-        knots.push(i as f64 / (n - 1) as f64);
+    for i in 1..spans {
+        knots.push(i as f64 / spans as f64);
     }
     knots.extend(std::iter::repeat_n(1.0, p + 1));
     knots
