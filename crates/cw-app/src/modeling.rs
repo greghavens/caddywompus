@@ -268,7 +268,7 @@ impl Shell {
                     .active()
                     .is_some_and(|d| !d.design().solid_bodies().is_empty());
                 self.feature_dialog = Some(FeatureDialog::Extrude {
-                    distance: "10".to_owned(),
+                    distance: "0".to_owned(),
                     operation: if has_bodies {
                         BodyOperation::Join
                     } else {
@@ -277,9 +277,13 @@ impl Shell {
                 });
             }
             "FusionHoleCommand" => {
+                // The product starts a hole at 0.2 cm for both.
+                let unit = crate::grid_dialogs::active_unit(self).unit();
+                let start = short(unit.from_internal(0.2));
+                self.hole_sized = false;
                 self.feature_dialog = Some(FeatureDialog::Hole {
-                    diameter: "10".to_owned(),
-                    depth: "10".to_owned(),
+                    diameter: start.clone(),
+                    depth: start,
                 });
             }
             _ => {
@@ -441,6 +445,35 @@ impl Shell {
             .collect()
     }
 
+    /// The starting hole size (cm) for the first selected planar face.
+    fn first_hole_size(&mut self) -> Option<f64> {
+        let meshes = self.body_meshes();
+        let rect = self.rect;
+        let doc = self.app.documents.active()?;
+        let picked = doc.selection.iter().find_map(|s| {
+            meshes
+                .faces
+                .iter()
+                .find(|f| f.plane.is_some() && face_id(f.body, f.face) == s.entity.id())
+        })?;
+        let pixels = (rect.height / 10.0).floor();
+        let size = viewport::pixel_size(&doc.camera, rect) * pixels;
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for p in picked.triangles.iter().flatten() {
+            for (i, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+                lo[i] = lo[i].min(v);
+                hi[i] = hi[i].max(v);
+            }
+        }
+        let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
+        Some(if diagonal / 3.0 < size {
+            diagonal / 3.0
+        } else {
+            size
+        })
+    }
+
     /// The selected timeline features.
     fn selected_features(&self) -> Vec<EntryKey> {
         let Some(doc) = self.app.documents.active() else {
@@ -555,6 +588,18 @@ impl Shell {
         }
         let profiles = self.selected_profiles();
         let faces = self.selected_planar_faces();
+        // The product sizes a new hole when its face is first picked: a tenth of the view's
+        // height in pixels at the picked point, at most a third of the face's diagonal; the
+        // depth starts equal to the diameter.
+        if let FeatureDialog::Hole { diameter, depth } = &mut dialog
+            && !self.hole_sized
+            && let Some(size) = self.first_hole_size()
+        {
+            self.hole_sized = true;
+            let unit = crate::grid_dialogs::active_unit(self).unit();
+            *diameter = short(unit.from_internal(size));
+            depth.clone_from(diameter);
+        }
         let features = self.selected_features();
         let axis = self.selected_axis();
         let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
@@ -723,6 +768,14 @@ impl Shell {
             }
         }
     }
+}
+
+/// A value with at most three decimals and no trailing zeros.
+fn short(v: f64) -> String {
+    format!("{v:.3}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
 }
 
 const fn operation_label(op: BodyOperation) -> &'static str {
