@@ -259,8 +259,7 @@ impl Sketch {
                 }
             }
             CurveGeometry::Conic { rho, .. } => CurveGeometry::Conic {
-                nurbs: crate::sketch::conic_nurbs(now[0], now[1], now[2], *rho)
-                    .map_err(|_| SketchError::EditInput("degenerate_transform"))?,
+                nurbs: crate::sketch::conic_nurbs(now[0], now[1], now[2], *rho),
                 rho: *rho,
                 control_points: now,
             },
