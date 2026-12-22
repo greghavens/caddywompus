@@ -1384,7 +1384,7 @@ mod tests {
             GraphOutputNodeTypes::Color,
             c,
         );
-        let (model, s) = seeded(model, &[Point3D::ORIGIN]);
+        let (_model, s) = seeded(model, &[Point3D::ORIGIN]);
         let density = s.evaluate_density().unwrap();
         assert_eq!(density[0].value, SampleValue::Scalar(0.25));
         let color = s.evaluate_color().unwrap();
@@ -1397,7 +1397,7 @@ mod tests {
     #[test]
     fn unconnected_channel_fails_with_code_3() {
         let model = VolFieldModel::new(VolFieldModelType::Textured);
-        let (model, s) = seeded(model, &[Point3D::ORIGIN]);
+        let (_model, s) = seeded(model, &[Point3D::ORIGIN]);
         // evaluateDensity reads the lattice density channel whatever the model type.
         let err = s.evaluate_density().unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
