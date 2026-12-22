@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use flate2::bufread::DeflateDecoder;
 
+use crate::codepages::CodePages;
 use crate::deflate::Inflater;
 use crate::error::{Result, ZipError};
 use crate::format::{
@@ -16,7 +17,7 @@ use crate::format::{
     LOCAL_FLAG_MASK, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, MAX_COMMENT_LEN, Method,
     ZIP64_LOCATOR_LEN, ZIP64_LOCATOR_SIGNATURE, u16_at, u32_at,
 };
-use crate::names::decode_name;
+use crate::names::{decode_name, decode_name_with};
 use crate::zstd::{ZstdInflater, ZstdSource};
 
 /// One central directory entry, borrowing its name, extra field and comment from the archive.
@@ -109,6 +110,13 @@ impl<'a> Entry<'a> {
     #[must_use]
     pub fn decoded_name(&self) -> Cow<'a, str> {
         decode_name(self.name, self.extra, self.flags, self.host_system())
+    }
+
+    /// The member name decoded as [`Self::decoded_name`] does, on a system whose ANSI and OEM
+    /// code pages are `pages`.
+    #[must_use]
+    pub fn decoded_name_with(&self, pages: CodePages) -> Cow<'a, str> {
+        decode_name_with(self.name, self.extra, self.flags, self.host_system(), pages)
     }
 
     /// True for a directory entry (name ending in `/`).
