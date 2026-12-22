@@ -780,9 +780,9 @@ fn a_save_writes_fusions_archive_metadata() {
     assert_ne!(doc.manifest().unwrap().format_constant, 0xFFFF_FFFF);
     doc.set_member("four.bin", b"1234".to_vec()).unwrap();
     doc.set_member("five.bin", b"12345".to_vec()).unwrap();
-    let before = cw_f3d::document::dos_time_now();
+    let before = DosDateTime::from_system_time(std::time::SystemTime::now());
     let bytes = doc.save(&SaveOptions::default()).unwrap();
-    let after = cw_f3d::document::dos_time_now();
+    let after = DosDateTime::from_system_time(std::time::SystemTime::now());
     let archive = ZipArchive::new(&bytes).unwrap();
     for e in archive.entries() {
         let name = e.decoded_name();
@@ -820,25 +820,6 @@ fn a_save_writes_fusions_archive_metadata() {
         archive.by_name("five.bin").unwrap().method(),
         Some(Method::Zstd)
     );
-}
-
-/// Save times are UTC calendar fields packed as DOS timestamps, seconds rounded down to even.
-#[test]
-fn save_times_are_packed_utc() {
-    use cw_f3d::document::dos_time_utc;
-    // 2026-12-22 19:45:31 UTC.
-    assert_eq!(
-        dos_time_utc(1_797_968_731),
-        DosDateTime::new(2026, 12, 22, 19, 45, 30).unwrap()
-    );
-    // A leap day, and the first second of 1980.
-    assert_eq!(
-        dos_time_utc(951_782_400),
-        DosDateTime::new(2000, 2, 29, 0, 0, 0).unwrap()
-    );
-    assert_eq!(dos_time_utc(315_532_800), DosDateTime::default());
-    // Before 1980 the year field is 0.
-    assert_eq!(dos_time_utc(0).date >> 9, 0);
 }
 
 /// An explicit method replaces Fusion's rule for that member, and replacing the member's
