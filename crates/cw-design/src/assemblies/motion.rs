@@ -331,7 +331,11 @@ impl MotionSpec {
 
 /// The unit vector of a direction in a frame; a custom direction uses `custom`.
 #[must_use]
-pub fn direction_vector(d: &Direction, frame: &Frame, custom: Option<[f64; 3]>) -> Option<[f64; 3]> {
+pub fn direction_vector(
+    d: &Direction,
+    frame: &Frame,
+    custom: Option<[f64; 3]>,
+) -> Option<[f64; 3]> {
     match d {
         Direction::X => Some(frame.x),
         Direction::Y => Some(frame.y),
@@ -366,11 +370,7 @@ pub fn rotation_about(axis: [f64; 3], point: [f64; 3], angle: f64) -> Transform 
         [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
         [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
     ];
-    let rp = [
-        dot(r[0], point),
-        dot(r[1], point),
-        dot(r[2], point),
-    ];
+    let rp = [dot(r[0], point), dot(r[1], point), dot(r[2], point)];
     let tr = add(point, scale(rp, -1.0));
     [
         r[0][0], r[0][1], r[0][2], tr[0], //
@@ -428,7 +428,11 @@ mod tests {
 
     #[test]
     fn rotation_about_a_point_keeps_it() {
-        let m = rotation_about([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], std::f64::consts::FRAC_PI_2);
+        let m = rotation_about(
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            std::f64::consts::FRAC_PI_2,
+        );
         let p = matrix::apply_point(&m, [1.0, 0.0, 0.0]);
         assert!((p[0] - 1.0).abs() < 1e-12 && p[1].abs() < 1e-12);
         let q = matrix::apply_point(&m, [2.0, 0.0, 0.0]);
