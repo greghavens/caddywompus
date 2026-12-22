@@ -481,7 +481,7 @@ impl ExtrudeFeatureInput {
     }
 
     /// `setOneSideExtent(extent, direction, taperAngle=null)` (§5.2, order settled in
-    /// §5.4 for the input, `ExtrudeFeatureInput.setOneSideExtent_raw`):
+    /// §5.4 for the input):
     ///
     /// 1. null `extent` → code 3, the input is unchanged;
     /// 2. `SymmetricExtentDirection` → code 3 (the message points the caller to
@@ -578,7 +578,7 @@ impl ExtrudeFeatureInput {
         Ok(true)
     }
 
-    /// The reset of step 3 of the input `setOneSideExtent` (`FUN_1803fc8a0` releases every
+    /// The reset of step 3 of the input `setOneSideExtent` (it releases every
     /// previously stored extent, taper and to-entity object of both sides and clears the
     /// side flags).
     fn reset_extent_state(&mut self) {
@@ -697,10 +697,10 @@ impl ExtrudeFeatureInput {
     /// reset, the entity and `matchShape` are stored, the direction is set to Positive, and
     /// a `ToEntityExtentDefinition` built from the entity is stored as side one (§5.6).
     ///
-    /// When `directionHint` is null, the API calls NsAppUtils `processObject` from the
+    /// When `directionHint` is null, the API probes the model from the
     /// profile's center point along the normal and switches to Negative when the returned
     /// point lies less than 1e-6 along the normal from the center (U-EX6); the hint path
-    /// compares the hint with the profile plane (`FUN_180413130`, exact comparison
+    /// compares the hint with the profile plane (exact comparison:
     /// `UNCERTAIN.md`). This layer stores the hint and the resolved direction the compute
     /// layer re-derives from the geometry; the modeled default direction is Positive.
     pub fn set_one_side_to_extent(
@@ -1261,7 +1261,7 @@ impl<'a> ExtrudeFeature<'a> {
     }
 
     /// `setOneSideExtent(extent, direction, taperAngle=null)` on an existing feature
-    /// (§5.3/§5.4, `XLayerExtrudeFeature.cpp`), in the settled order:
+    /// (§5.3/§5.4), in the settled order:
     ///
     /// 1. a null `extent` fails with code 3;
     /// 2. a `direction` above 2 fails with code 3 (this first check lets
@@ -1269,7 +1269,7 @@ impl<'a> ExtrudeFeature<'a> {
     /// 3. a null `taperAngle` fails with code 3 (on the input a null taper means 0, here it
     ///    is an error, although the header gives it a null default);
     /// 4. a feature with no live parametric extrude behind it (direct design, or a deleted
-    ///    "zombie" feature; `FUN_1803ed880`) makes the call return **false without raising
+    ///    "zombie" feature) makes the call return **false without raising
     ///    an error**;
     /// 5. the roll-back gate (§1.6) applies;
     /// 6. the change is applied by rebuilding an input from the feature and calling the
