@@ -470,10 +470,12 @@ impl Drawing {
     }
 
     /// Where the views of a sheet go when nested with their scale multiplied by `k`: the
-    /// offset that puts the group of padded views at the target, or at the first of the
-    /// corners (upper-left, upper-right, lower-left, lower-right) where every padded view lies
-    /// inside the free area and clear of the occupied rectangles; the target's offset when no
-    /// position fits. The flag tells whether the views fit.
+    /// offset that puts the group of padded views at the target (taken in the whole free
+    /// area, then in each of its [`free_rectangles`], largest first), or else at the first of
+    /// the corners (upper-left, upper-right, lower-left, lower-right, taken the same way)
+    /// where every padded view lies inside the free area and clear of the occupied
+    /// rectangles; the target's offset in the whole area when no position fits. The flag
+    /// tells whether the views fit.
     fn nest_offset(
         &self,
         sheet: SheetId,
