@@ -680,9 +680,9 @@ fn gpu_non_finite_determinants_are_singular_like_cpu() {
     });
 }
 
-/// Non-finite input takes the same branches on the GPU as on the CPU: a vector with a NaN
+/// Non-finite input gives the same cells on the GPU as on the CPU: a vector with a NaN
 /// component passes `normalize` through unchanged, and a point whose homogeneous `w` is NaN or
-/// infinite is divided by it.
+/// infinite is scaled by its reciprocal.
 #[test]
 fn gpu_non_finite_inputs_take_cpu_branches() {
     let nan = f64::NAN;
