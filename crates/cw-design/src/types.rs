@@ -121,6 +121,60 @@ impl DesignIntent {
     }
 }
 
+/// The kind of a sketch dimension. A dimension's model parameter has the role
+/// `<kind name>-<n>`, where `n` is one more than the number of dimensions of the same kind
+/// in the sketch counting the new one (so the first of a kind is `-2`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SketchDimensionKind {
+    /// A linear (distance) dimension.
+    #[default]
+    Linear,
+    /// An angular dimension.
+    Angular,
+    /// A diameter dimension.
+    Diameter,
+    /// A radial dimension.
+    Radial,
+    /// A tangent-distance dimension.
+    Tangent,
+}
+
+impl SketchDimensionKind {
+    /// The kind name the parameter role starts with.
+    #[must_use]
+    pub const fn kind_name(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear Dimension",
+            Self::Angular => "Angular Dimension",
+            Self::Diameter => "Diameter Dimension",
+            Self::Radial => "Radial Dimension",
+            Self::Tangent => "Tangent Dimension",
+        }
+    }
+
+    /// Whether the dimension measures an angle (otherwise a length).
+    #[must_use]
+    pub const fn is_angle(self) -> bool {
+        matches!(self, Self::Angular)
+    }
+
+    /// The kind whose role a parameter role names, if any.
+    #[must_use]
+    pub fn of_role(role: &str) -> Option<Self> {
+        let (name, n) = role.rsplit_once('-')?;
+        n.parse::<u64>().ok()?;
+        [
+            Self::Linear,
+            Self::Angular,
+            Self::Diameter,
+            Self::Radial,
+            Self::Tangent,
+        ]
+        .into_iter()
+        .find(|k| k.kind_name() == name)
+    }
+}
+
 /// `Parameter.valueType` (`ParameterValueTypes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
