@@ -74,8 +74,8 @@ impl StrForm {
     /// fits.
     ///
     /// The recovered corpus only contains strings shorter than 256 bytes, all in the short
-    /// form; the native writer's tag-selection rule is recorded in the registry (UNCERTAIN
-    /// item 4). `None` when `len` exceeds `u32::MAX`.
+    /// form; the kernel's own long-string forms differ from this crate's (UNCERTAIN item 4).
+    /// `None` when `len` exceeds `u32::MAX`.
     pub const fn for_len(len: usize) -> Option<Self> {
         if len <= Self::Short.max_len() {
             Some(Self::Short)
