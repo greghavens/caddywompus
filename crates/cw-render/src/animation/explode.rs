@@ -304,6 +304,7 @@ impl AnimationManager {
                 }
             }
             ExplosionType::Sequential => {
+                // Stable: leaves with equal projections keep the grouped path order.
                 moves.sort_by(|a, b| b.2.total_cmp(&a.2));
                 let step = 1.0 / n as f64;
                 for (i, (leaf, v, _)) in moves.into_iter().enumerate() {
@@ -492,9 +493,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_sequential_ties_keep_input_order() {
-        // U-ANI-23: leaves with equal sort keys keep their input order.
+    fn sequential_ties_keep_the_path_order() {
+        // Leaves with equal projections keep the order of the direction map (occurrence path
+        // order, grouped by direction in first-seen order).
         let mut a = StaticAssembly::new("root");
         let occ = |block| StaticOccurrence {
             name: "p".into(),
