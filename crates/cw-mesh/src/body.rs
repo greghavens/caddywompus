@@ -17,7 +17,7 @@
 
 use crate::enums::MeshUnits;
 use crate::error::MeshError;
-use crate::mesh_data::{PolygonMesh, TriangleMesh, TriangleMeshList};
+use crate::mesh_data::{PolygonFace, PolygonMesh, TriangleMesh, TriangleMeshList};
 use crate::readers::{ImportFormat, add_mesh_file};
 
 /// A mesh body (§3.1, §7.3).
@@ -71,9 +71,27 @@ impl MeshBody {
         &self.mesh
     }
 
-    /// The original imported mesh (mutable).
-    pub fn mesh_mut(&mut self) -> &mut PolygonMesh {
-        &mut self.mesh
+    /// Replaces the original mesh and rebuilds the display meshes from it: the
+    /// list then holds exactly one mesh, the polygon mesh's display form
+    /// ([`PolygonMesh::to_triangle_mesh`]).
+    pub fn set_mesh(&mut self, mesh: PolygonMesh) -> &Self {
+        self.mesh = mesh;
+        self.refresh_display_meshes();
+        self
+    }
+
+    /// Changes the original mesh in place through `edit`, then rebuilds the
+    /// display meshes from it as [`set_mesh`](Self::set_mesh) does.
+    pub fn edit_mesh<R>(&mut self, edit: impl FnOnce(&mut PolygonMesh) -> R) -> R {
+        let result = edit(&mut self.mesh);
+        self.refresh_display_meshes();
+        result
+    }
+
+    fn refresh_display_meshes(&mut self) {
+        let mut list = TriangleMeshList::new();
+        list.add(self.mesh.to_triangle_mesh());
+        self.display_meshes = list;
     }
 
     /// The display meshes (§7.3 `displayMesh`, §9.4).
@@ -339,16 +357,29 @@ impl MeshBodies {
             ));
         }
         // Item 4: coordinates narrowed to f32, interpreted as cm.
-        let mut mesh = TriangleMesh::new();
+        let mut raw = TriangleMesh::new();
         for chunk in coordinates.as_chunks::<3>().0 {
-            mesh.add_node([chunk[0] as f32, chunk[1] as f32, chunk[2] as f32]);
+            raw.add_node([chunk[0] as f32, chunk[1] as f32, chunk[2] as f32]);
         }
-        mesh.extend_node_indices(coordinate_index_list);
-        // Item 2: normals ignored after validation — not passed on.
-        let mesh = mesh.compacted();
+        raw.extend_node_indices(coordinate_index_list);
+        // Item 3: unreferenced nodes dropped, the kept ones in their original
+        // relative order, the connectivity remapped. Item 2: the given normals
+        // are not passed on; the mesh derives its own from the geometry.
+        let compact = raw.compacted();
+        let mut mesh = PolygonMesh::new();
+        for &node in compact.node_coordinates_as_float() {
+            mesh.add_node(node);
+        }
+        // Item 5: floor(indexCount / 3) triangles; a trailing partial triple
+        // is never read.
+        for triple in compact.node_indices().as_chunks::<3>().0 {
+            mesh.add_face(PolygonFace::Triangle(*triple));
+        }
         // Item 6: the returned body is the first body produced by the request.
+        // Its original mesh is the authoritative data; the display mesh is
+        // derived from it.
         let mut body = MeshBody::new("MeshBody");
-        body.display_meshes_mut().add(mesh);
+        body.set_mesh(mesh);
         self.list.add(body.clone());
         Ok(body)
     }
@@ -544,7 +575,8 @@ mod tests {
             .add_by_triangle_mesh_data(&coords, &[0, 1, 2, 0], &[], &[])
             .expect("partial triple accepted");
         let mesh = body.display_meshes().item(0).expect("one mesh");
-        assert_eq!(mesh.node_indices().len(), 4);
+        assert_eq!(mesh.node_indices().len(), 3);
         assert_eq!(mesh.triangle_count(), 1); // truncated on read
+        assert_eq!(body.mesh().triangle_count(), 1);
     }
 }
