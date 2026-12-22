@@ -1577,7 +1577,9 @@ mod tests {
 
     #[test]
     fn the_angles_turn_x_first_then_the_turned_y_then_the_turned_z() {
-        let r = intrinsic_rotation(0.2, 0.4, 0.8);
+        // The reference result of angles 0.2, 0.4 and 0.8 rad, which it kept as 11.5,
+        // 22.9 and 45.8 degrees.
+        let r = intrinsic_rotation(11.5f64.to_radians(), 22.9f64.to_radians(), 45.8f64.to_radians());
         let expected = [
             [0.642_218_318, -0.660_407_589, 0.389_123_950],
             [0.756_603_674, 0.627_552_215, -0.183_654_832],
