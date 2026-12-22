@@ -15,6 +15,7 @@ pub mod dimensions;
 mod edit_plan;
 pub mod entity;
 pub mod error;
+mod fillet;
 pub mod helpers;
 pub mod lists;
 pub mod offsets;
