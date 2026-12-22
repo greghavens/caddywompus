@@ -38,7 +38,7 @@ fn long_operator_chains_fail_cleanly() {
         let s = "1+".repeat(100_000) + "1";
         assert_eq!(kind(&s, ""), ErrorKind::FailedToParse);
         let s = "1 ft ".repeat(100_000);
-        assert_eq!(kind(&s, "ft"), ErrorKind::FailedToParse);
+        assert_eq!(kind(&s, "ft"), ErrorKind::NoResult);
         // The longest accepted chain compiles, evaluates both ways and formats.
         let n = cw_expr::policy::MAX_TREE_DEPTH as usize;
         let s = "1+".repeat(n - 1) + "1";
@@ -53,45 +53,41 @@ fn long_operator_chains_fail_cleanly() {
 }
 
 #[test]
-fn many_max_arguments_stay_on_the_inline_stack() {
-    // 200 arguments: reduced pairwise, so the result is exact and needs no heap stack.
-    let args: Vec<String> = (1..=200).map(|i| i.to_string()).collect();
-    let e = compile_any(&format!("max({})", args.join(";")));
-    assert_eq!(e.evaluate(&NoVariables).unwrap(), 200.0);
-    let e = compile_any(&format!("min({})", args.join(";")));
-    assert_eq!(e.evaluate(&NoVariables).unwrap(), 1.0);
+fn nested_max_stays_on_the_inline_stack() {
+    // max takes exactly two arguments; 100 values need nested calls.
+    let mut s = String::from("1");
+    for i in 2..=100 {
+        s = format!("max({s};{i})");
+    }
+    let e = compile_any(&s);
+    assert_eq!(e.evaluate(&NoVariables).unwrap(), 100.0);
+    assert_eq!(kind("max(1;2;3)", ""), ErrorKind::FailedToParse);
 }
 
 #[test]
 fn unit_power_limits() {
     // A power past the largest representable exponent is a units error, never a panic.
     assert_eq!(
-        kind("1 / (1 cm^-127 * 1 cm^-1)", "internalUnits"),
+        kind("1 cm^127 * 1 cm", "internalUnits"),
         ErrorKind::UnitsDontEval
     );
+    // A unit power is a whole number from 1.
+    assert_eq!(kind("1 cm^-1", ""), ErrorKind::FailedToParse);
     // 150 is not 127: exponents are compared exactly.
     assert_eq!(kind("1 cm^100 * 1 m^50", "cm^127"), ErrorKind::UnitMismatch);
 }
 
 #[test]
 fn square_root_of_mixed_prefixes() {
-    // cm * mm is a square length: the root is a length.
-    close(ev("sqrt(4 cm * 1 mm)", "cm").unwrap(), 0.4f64.sqrt());
-    // m * in has no common unit; the root is still a length (in the document's unit).
-    close(ev("sqrt(1 m * 1 in)", "cm").unwrap(), 254.0f64.sqrt());
+    // A root needs each identical unit, prefix included, a multiple of the root's index:
+    // cm * mm has no square root, nor has m * in.
+    assert_eq!(kind("sqrt(4 cm * 1 mm)", ""), ErrorKind::UnitsDontEval);
+    assert_eq!(kind("sqrt(1 m * 1 in)", ""), ErrorKind::UnitsDontEval);
     assert_eq!(kind("sqrt(1 cm * 1 kg)", ""), ErrorKind::UnitsDontEval);
-    // A compound result with no single default unit is built from the base defaults:
-    // sqrt(1 m * 1 in / s^2) is sqrt(254) cm/s, in mm/s in a millimetre document.
-    close(
-        ev("sqrt(1 m * 1 in / s^2)", "m/s").unwrap(),
-        254.0f64.sqrt(),
-    );
-    let e = compile_any("sqrt(1 m * 1 in / s^2)");
-    assert!(e.unit().unwrap().is_identical(&common::u("mm/s")));
-    close(
-        ev("pow(1 m * 1 in * 1 kg^2; 0.5)", "m*kg").unwrap(),
-        254.0f64.sqrt(),
-    );
+    assert_eq!(kind("sqrt(1 m^3 / 1 m)", ""), ErrorKind::UnitsDontEval);
+    // The copies need not be adjacent.
+    close(ev("sqrt(4 m s m s)", "m*s").unwrap(), 200.0);
+    close(ev("pow(4 m^2 kg^2; 0.5)", "m*kg").unwrap(), 200.0);
 }
 
 #[test]
@@ -124,8 +120,9 @@ fn rounding_on_exact_unit_values() {
     close(ev("round(-2.5 mm)", "mm").unwrap(), -0.3);
     close(ev("floor(2.7 mm)", "mm").unwrap(), 0.2);
     close(ev("ceil(2.1 mm)", "mm").unwrap(), 0.3);
-    // Unitless values are rounded as they are.
-    assert_eq!(ev("floor(2.9999999999999996)", "").unwrap(), 2.0);
+    // Unitless values are rounded as they are, within the fixed tolerance.
+    assert_eq!(ev("floor(2.9999999999999996)", "").unwrap(), 3.0);
+    assert_eq!(ev("floor(2.99999)", "").unwrap(), 2.0);
 }
 
 #[test]
@@ -136,8 +133,8 @@ fn non_finite_intermediates_fail() {
         kind("if(sqrt(-1) > 0; 1; 2)", ""),
         ErrorKind::NonFiniteResult
     );
-    assert_eq!(kind("not(1 / 0)", ""), ErrorKind::NonFiniteResult);
-    assert_eq!(kind("atan(1 / 0)", "rad"), ErrorKind::NonFiniteResult);
+    assert_eq!(kind("not(1 / 0)", ""), ErrorKind::DivisionByZero);
+    assert_eq!(kind("atan(1 / 0)", "rad"), ErrorKind::DivisionByZero);
     // The tree walker agrees.
     let e = compile_any("max(1; sqrt(-1))");
     assert_eq!(
@@ -150,16 +147,22 @@ fn non_finite_intermediates_fail() {
 
 #[test]
 fn three_side_by_side_quantities() {
-    close(ev("1 ft 2 in 3 in", "cm").unwrap(), 43.18);
-    let s = standardize_expression("1ft 2in 3in", "cm", &mm(), &NoVariables).unwrap();
-    assert_eq!(s, "1 ft 2 in 3 in");
+    // Quantities are not added by juxtaposition: two or more leftover tokens leave no
+    // result and no error.
+    assert_eq!(kind("1 ft 2 in 3 in", "cm"), ErrorKind::NoResult);
+    assert_eq!(
+        standardize_expression("1ft 2in 3in", "cm", &mm(), &NoVariables)
+            .unwrap_err()
+            .kind,
+        ErrorKind::NoResult
+    );
 }
 
 #[test]
 fn percent_before_a_logical_operator() {
-    // `%` before `and` / `or` is the percent unit, which is not a condition.
+    // `%` is always modulo, so `and` is its missing right operand.
     let e = ev("50% and true", "").unwrap_err();
-    assert_eq!((e.kind, e.position), (ErrorKind::UnitsDontEval, 0));
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 4));
 }
 
 #[test]
@@ -243,39 +246,48 @@ fn batch_self_reference_and_cycle() {
         .unwrap_err();
     match e {
         ParameterError::Expression(e) => {
-            assert_eq!((e.kind, e.position), (ErrorKind::SameVariableUsed, 4));
+            assert_eq!(
+                (e.kind, e.name.as_deref()),
+                (ErrorKind::SameVariableUsed, Some("a"))
+            );
         }
         other => panic!("{other:?}"),
     }
     let e = t
         .modify(&[(a, ParameterEdit::Expression("b".into()))])
         .unwrap_err();
-    assert_eq!(e.api_code(), 200);
+    assert_eq!(e.api_code(), 3);
     assert_eq!(e.batch_api_code(), 3);
     assert_eq!(t.get(a).unwrap().expression(), "1 mm");
     assert_eq!(t.get(b).unwrap().expression(), "a");
 }
 
 #[test]
-fn batch_rolls_back_when_an_existing_dependent_fails() {
+fn batch_keeps_a_failed_dependent_in_error() {
     let mut t = ParameterTable::new(mm());
     let a = t.add("a", "2", "", "").unwrap();
     let b = t.add("b", "1 / a", "", "").unwrap();
     let c = t.add("c", "5", "mm", "").unwrap();
-    // `a` becomes 0, so the existing `b` no longer evaluates: nothing changes.
-    let e = t
-        .modify(&[
-            (c, ParameterEdit::Expression("7".into())),
-            (a, ParameterEdit::Expression("0".into())),
-        ])
-        .unwrap_err();
-    assert_eq!(e.batch_api_code(), 3);
-    assert_eq!(t.get(a).unwrap().expression(), "2");
-    assert_eq!(t.value(a).unwrap(), 2.0);
+    // `a` becomes 0, so the existing `b` no longer evaluates: the batch is accepted and `b`
+    // keeps its text and last value, in error.
+    t.modify(&[
+        (c, ParameterEdit::Expression("7".into())),
+        (a, ParameterEdit::Expression("0".into())),
+    ])
+    .unwrap();
+    assert_eq!(t.value(a).unwrap(), 0.0);
     assert_eq!(t.get(b).unwrap().expression(), "1 / a");
     assert_eq!(t.value(b).unwrap(), 0.5);
-    assert_eq!(t.get(c).unwrap().expression(), "5 mm");
-    close(t.value(c).unwrap(), 0.5);
+    assert_eq!(
+        t.get(b).unwrap().error().unwrap().kind,
+        ErrorKind::DivisionByZero
+    );
+    assert_eq!(t.get(c).unwrap().expression(), "7 mm");
+    close(t.value(c).unwrap(), 0.7);
+    // It recovers with the next change that makes it evaluate.
+    t.set_expression(a, "4").unwrap();
+    assert!(t.get(b).unwrap().error().is_none());
+    assert_eq!(t.value(b).unwrap(), 0.25);
 }
 
 #[test]
@@ -292,10 +304,10 @@ fn empty_batch_succeeds_and_recomputes() {
 #[test]
 fn failed_rename_changes_nothing() {
     let _rng = lock_rng_test();
-    // `area`'s unit depends on `n`'s value. Moving `n` to 3 in a full recompute (a random
-    // value) makes `area` a volume, which fails to recompile, so `area` keeps its value;
-    // renaming `n` then fails to recompile `area` and must leave every name and expression as
-    // it was.
+    // `area`'s unit depends on `n`'s value. A full recompute that moves `n` to 3 (a random
+    // value) re-evaluates `area`'s stored program (units are not checked again); renaming
+    // `n` recompiles `area`, which no longer fits its unit, so the rename fails and must
+    // leave every name and expression as it was.
     let mut t = ParameterTable::new(mm());
     let mut seed = 0;
     let (n, area) = loop {
@@ -308,19 +320,15 @@ fn failed_rename_changes_nothing() {
         t.delete(n).unwrap();
         seed += 1;
     };
-    loop {
-        let failures = t.recompute_all();
-        if t.value(n).unwrap() == 3.0 {
-            assert_eq!(failures, 1);
-            break;
-        }
+    while t.value(n).unwrap() != 3.0 {
+        assert_eq!(t.recompute_all(), 0);
     }
-    close(t.value(area).unwrap(), 9.0);
+    close(t.value(area).unwrap(), 27.0);
     assert!(t.rename(n, "exponent").is_err());
     assert_eq!(t.id_by_name("n"), Some(n));
     assert_eq!(t.id_by_name("exponent"), None);
     assert_eq!(t.get(n).unwrap().name(), "n");
-    assert_eq!(t.get(area).unwrap().expression(), "(3 cm) ^ n");
+    assert_eq!(t.get(area).unwrap().expression(), "( 3 cm ) ^ n");
 }
 
 #[test]
@@ -346,37 +354,29 @@ fn bare_number_with_a_compound_expected_unit() {
 }
 
 #[test]
-fn parentheses_do_not_change_a_compound_temperature() {
-    // Whatever the offset rule is, writing the literal in parentheses must not change it.
-    close(
-        ev("(10 C) / s", "C/s").unwrap(),
-        ev("10 C / s", "C/s").unwrap(),
-    );
-    close(
-        ev("((10 C)) / s", "C/s").unwrap(),
-        ev("10 C / s", "C/s").unwrap(),
-    );
-    close(
-        ev("(-10 C) / s", "C/s").unwrap(),
-        ev("-10 C / s", "C/s").unwrap(),
-    );
-    close(
-        ev("1 / s * (10 C)", "C/s").unwrap(),
-        ev("1 / s * 10 C", "C/s").unwrap(),
-    );
+fn a_separate_temperature_literal_keeps_its_offset() {
+    // `10 C / s` is one quantity in the compound unit C/s (no offset); a temperature literal
+    // on its own, parentheses around it included, is an absolute temperature.
+    close(ev("10 C / s", "C/s").unwrap(), 10.0);
+    close(ev("(10 C) / s", "C/s").unwrap(), 283.15);
+    close(ev("((10 C)) / s", "C/s").unwrap(), 283.15);
+    close(ev("(-10 C) / s", "C/s").unwrap(), 263.15);
+    close(ev("1 / s * (10 C)", "C/s").unwrap(), 283.15);
 }
 
 #[test]
 fn standardized_text_reads_back_the_same_value() {
     let cases = [
-        ("2 mm ^ 2.0", "mm^2", "(2 mm) ^ 2"),
-        ("-2 mm ^ 2.0", "mm^2", "(-2 mm) ^ 2"),
-        ("2 mm ^ 1e1", "mm^10", "(2 mm) ^ 10"),
-        ("1 ft 2 in ^ 2.0", "in^2", "(1 ft 2 in) ^ 2"),
-        ("7 % 3", "m/s", "7 m / s % (3 m / s)"),
-        ("10 % 4", "1/s", "10 / s % (4 / s)"),
-        ("PI * 2", "mm", "PI * 2 mm"),
-        ("2 * PI", "mm", "2 mm * PI"),
+        ("2 mm ^ 2.0", "mm^2", "2 mm^2"),
+        ("-2 mm ^ 2.0", "mm^2", "-2 mm^2"),
+        ("2 mm ^ 1e1", "mm^10", "2 mm^10"),
+        ("(2 mm) ^ 2.0", "mm^2", "( 2 mm ) ^ 2.0"),
+        ("1' 2\" ^ 2", "in^2", "1'-2\" ^ 2"),
+        ("(1' 2\") ^ 2", "in^2", "( 1'-2\" ) ^ 2"),
+        ("7 % 3", "m/s", "( 7 % 3 ) * 1 m / s"),
+        ("10 % 4", "1/s", "( 10 % 4 ) * 1 / s"),
+        ("PI * 2", "mm", "( PI * 2 ) * 1 mm"),
+        ("2 * PI", "mm", "( 2 * PI ) * 1 mm"),
         ("10 mm^2", "mm^2", "10 mm^2"),
     ];
     for (src, units, want) in cases {
@@ -425,15 +425,22 @@ fn full_recompute_recompiles_a_unit_that_moved_with_a_value() {
 
 #[test]
 fn many_distinct_names_compile_in_linear_time() {
-    // 20000 distinct parameters in one `max`: names, references and dependencies are
-    // collected without quadratic de-duplication.
+    // 20000 distinct parameters in one balanced tree of `max` calls: names, references and
+    // dependencies are collected without quadratic de-duplication.
+    fn balanced(lo: usize, hi: usize) -> String {
+        if hi - lo == 1 {
+            format!("q_{lo}")
+        } else {
+            let mid = (lo + hi) / 2;
+            format!("max({};{})", balanced(lo, mid), balanced(mid, hi))
+        }
+    }
     let mut t = ParameterTable::new(mm());
     let n = 20_000;
     for i in 0..n {
         t.add(&format!("q_{i}"), &format!("{i}"), "mm", "").unwrap();
     }
-    let args: Vec<String> = (0..n).map(|i| format!("q_{i}")).collect();
-    let text = format!("max({})", args.join(";"));
+    let text = balanced(0, n);
     assert_eq!(parse(&text).unwrap().names().len(), n);
     let id = t.add("biggest", &text, "mm", "").unwrap();
     assert_eq!(t.get(id).unwrap().dependencies().len(), n);
