@@ -189,7 +189,8 @@ fn auto_break_constants() {
     assert_eq!(a::MINIMUM_INDIVIDUAL_BREAK_PERCENTAGE, 10.0);
     assert_eq!(a::MINIMUM_TOTAL_BREAK_PERCENTAGE, 25.0);
     assert_eq!(a::FINAL_ASPECT_RATIO, 1.0);
-    assert_eq!(a::break_gap_mm(DrawingStandardTypes::Iso), 6.0);
+    assert_eq!(a::break_gap_mm(DrawingUnitTypes::Millimeter), 6.0);
+    assert!((a::break_gap_mm(DrawingUnitTypes::Inch) - 6.0).abs() < 1e-6);
 }
 
 #[test]
