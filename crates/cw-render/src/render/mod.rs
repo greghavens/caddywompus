@@ -278,32 +278,4 @@ mod tests {
         r.report_progress(5, 12, true);
         assert_eq!(*order.borrow(), vec![1, 2]);
     }
-
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_future_progress_above_one() {
-        // U-REN-22: a host progress above 1 reads as 0.5.
-        let view = FixedView {
-            width: 800,
-            height: 600,
-        };
-        let m = RenderManager::new(
-            &RenderPreferences::factory(),
-            RenderEnvironments::builtin(),
-            Vector3::new(0.0, 0.0, 1.0),
-        );
-        let r = m.rendering(Some(&view)).unwrap();
-        let req = r
-            .start_local_render("", None, std::path::Path::new("x"))
-            .unwrap();
-        let f = RenderFuture::new(1, &req, std::time::Duration::ZERO);
-        let st = rendering::JobStatus {
-            status: "InProgress".into(),
-            progress: Some(1.2),
-        };
-        assert_eq!(
-            f.progress(Some(&st), std::time::Duration::from_secs(60)),
-            Ok(0.5)
-        );
-    }
 }
