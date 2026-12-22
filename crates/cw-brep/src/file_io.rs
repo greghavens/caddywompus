@@ -30,7 +30,8 @@
 //! The record types are the body's topology — `body`, `lump`, `shell`, `face`, `loop`,
 //! `coedge`, `edge`, `vertex` — and its geometry: every curve and surface type of
 //! [`cw_geom`] with the frame it was built in, so a body reads back with the same
-//! geometry, the same topology in the same order and the same double-sided faces.
+//! geometry, the same topology, the same double-sided faces and the same faces running
+//! opposite their surfaces.
 //!
 //! Reading accepts either text extension for either text version, and either binary
 //! extension for either binary version; a text file under a binary extension, or the
@@ -334,7 +335,11 @@ impl<'a> Encoder<'a> {
                     .loops
                     .clone();
                 let double_sided = self.bodies[b].slot_is_double_sided(face_id);
-                let mut f = vec![Field::Int(i64::from(double_sided))];
+                let reversed = self.bodies[b].slot_is_param_reversed(face_id);
+                let mut f = vec![
+                    Field::Int(i64::from(double_sided)),
+                    Field::Int(i64::from(reversed)),
+                ];
                 f.push(self.ptr(Entity::Surface(b, face_id)));
                 f.push(Field::Int(loops.len() as i64));
                 for l in loops {
@@ -973,6 +978,7 @@ struct Decoder<'a> {
     vertices: HashMap<usize, VertexId>,
     edges: HashMap<usize, EdgeId>,
     double_sided: Vec<FaceId>,
+    reversed: Vec<FaceId>,
 }
 
 impl<'a> Decoder<'a> {
@@ -983,6 +989,7 @@ impl<'a> Decoder<'a> {
             vertices: HashMap::new(),
             edges: HashMap::new(),
             double_sided: Vec::new(),
+            reversed: Vec::new(),
         }
     }
 
@@ -1015,11 +1022,14 @@ impl<'a> Decoder<'a> {
             self.vertex(vi)?;
         }
         f.done()?;
-        let extent = crate::extent::topology_extent(&self.topo);
-        let mut body = BRepBody::from_topology(self.topo, extent);
+        let mut body = BRepBody::from_topology(self.topo, cw_math::BoundingBox3::EMPTY);
         for face in self.double_sided {
             body.mark_double_sided(face);
         }
+        for face in self.reversed {
+            body.mark_param_reversed(face);
+        }
+        body.set_bounding_box(crate::extent::body_extent(&body));
         Ok(body)
     }
 
@@ -1051,6 +1061,7 @@ impl<'a> Decoder<'a> {
     fn face(&mut self, i: usize, shell: ShellId) -> Result<(), BRepError> {
         let mut f = Fields::of(self.get(i, "face")?);
         let double_sided = f.flag()?;
+        let reversed = f.flag()?;
         let surface = self.surface(f.ptr()?)?;
         let face = self
             .topo
@@ -1058,6 +1069,9 @@ impl<'a> Decoder<'a> {
             .map_err(|_| unreadable())?;
         if double_sided {
             self.double_sided.push(face);
+        }
+        if reversed {
+            self.reversed.push(face);
         }
         let n_loops = f.count()?;
         for _ in 0..n_loops {
@@ -1397,6 +1411,7 @@ mod tests {
             assert_eq!(fa.loops.len(), fb.loops.len());
             let fid = FaceId::new(i as u32);
             assert_eq!(a.is_double_sided(fid), b.is_double_sided(fid));
+            assert_eq!(a.is_param_reversed(fid), b.is_param_reversed(fid));
             for (&la, &lb) in fa.loops.iter().zip(&fb.loops) {
                 let (ca, cb) = (ta.loop_coedges(la), tb.loop_coedges(lb));
                 assert_eq!(ca.len(), cb.len());
