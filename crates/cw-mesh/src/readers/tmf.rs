@@ -212,6 +212,7 @@ fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
 
     let mut current: Option<ObjectResource> = None;
     let mut has_mesh = false;
+    let mut has_components = false;
     let mut in_mesh = false;
     let mut in_components = false;
     let mut mesh_vertices: Vec<[f64; 3]> = Vec::new();
@@ -232,10 +233,7 @@ fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
                     }
                 }
                 "object" => {
-                    let id = attributes
-                        .iter()
-                        .find(|a| a.name.local_name == "id")
-                        .and_then(|a| a.value.parse::<u32>().ok());
+                    let id = resource_id(&attributes, "id")?;
                     let obj_name = attributes
                         .iter()
                         .find(|a| a.name.local_name == "name")
@@ -252,6 +250,7 @@ fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
                     mesh_triangles.clear();
                     components.clear();
                     has_mesh = false;
+                    has_components = false;
                     in_mesh = false;
                     in_components = false;
                 }
@@ -259,7 +258,10 @@ fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
                     in_mesh = true;
                     has_mesh = true;
                 }
-                "components" if current.is_some() => in_components = true,
+                "components" if current.is_some() => {
+                    in_components = true;
+                    has_components = true;
+                }
                 "vertex" if in_mesh => {
                     let x = attr_f64(&attributes, "x");
                     let y = attr_f64(&attributes, "y");
@@ -275,11 +277,15 @@ fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
                     }
                 }
                 "component" if in_components => {
-                    let objectid = attributes
-                        .iter()
-                        .find(|a| a.name.local_name == "objectid")
-                        .and_then(|a| a.value.parse::<u32>().ok());
+                    let objectid = resource_id(&attributes, "objectid")?;
                     if let Some(id) = objectid {
+                        // A component may only name an object read before it, so a
+                        // self reference or a reference forward in the file fails.
+                        if !objects.contains_key(&id) {
+                            return Err(MeshError::internal(format!(
+                                "3mf: component references object {id}, which is not defined before it"
+                            )));
+                        }
                         let transform = attributes
                             .iter()
                             .find(|a| a.name.local_name == "transform")
@@ -288,10 +294,7 @@ fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
                     }
                 }
                 "item" => {
-                    let objectid = attributes
-                        .iter()
-                        .find(|a| a.name.local_name == "objectid")
-                        .and_then(|a| a.value.parse::<u32>().ok());
+                    let objectid = resource_id(&attributes, "objectid")?;
                     if let Some(id) = objectid {
                         let transform = attributes
                             .iter()
@@ -308,9 +311,15 @@ fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
             Ok(XmlEvent::EndElement { name, .. }) => match name.local_name.as_str() {
                 "object" => {
                     if let Some(mut object) = current.take() {
-                        // The kind follows the content: a `<mesh>` makes a mesh
-                        // object; otherwise the (possibly empty) component list.
-                        object.is_component = !has_mesh;
+                        // The kind follows the content: a `<mesh>` makes a mesh object,
+                        // a `<components>` a components object; both or neither fails.
+                        if has_mesh == has_components {
+                            return Err(MeshError::internal(format!(
+                                "3mf: object {} must hold exactly one of a mesh or components",
+                                object.id
+                            )));
+                        }
+                        object.is_component = has_components;
                         if object.is_component {
                             object.components = std::mem::take(&mut components);
                         } else {
@@ -537,6 +546,22 @@ fn attr_f64(attributes: &[OwnedAttribute], name: &str) -> f64 {
         .find(|a| a.name.local_name == name)
         .and_then(|a| a.value.parse().ok())
         .unwrap_or(0.0)
+}
+
+/// A resource id attribute (`id`, `objectid`): `None` when absent. A present value must be an
+/// unsigned 32-bit integer below `u32::MAX` (4294967294 is the largest accepted id); anything
+/// else fails the import.
+fn resource_id(attributes: &[OwnedAttribute], name: &str) -> Result<Option<u32>, MeshError> {
+    let Some(attr) = attributes.iter().find(|a| a.name.local_name == name) else {
+        return Ok(None);
+    };
+    match attr.value.parse::<u32>() {
+        Ok(id) if id != u32::MAX => Ok(Some(id)),
+        _ => Err(MeshError::internal(format!(
+            "3mf: {name} value {:?} is not a valid resource id",
+            attr.value
+        ))),
+    }
 }
 
 fn attr_u32(attributes: &[OwnedAttribute], name: &str) -> Option<u32> {
@@ -796,16 +821,61 @@ mod tests {
         }
     }
 
-    /// A resource id near `u32::MAX` is a key, not a length: it reads without allocating a
-    /// slot per smaller id.
+    /// A resource id near `u32::MAX` is a key, not a length: the largest accepted id,
+    /// 4294967294, reads without allocating a slot per smaller id.
     #[test]
     fn sparse_resource_id_reads_without_dense_allocation() {
         let model = model_with(
-            &triangle_object("4294967295", ""),
-            r#"<item objectid="4294967295"/>"#,
+            &triangle_object("4294967294", ""),
+            r#"<item objectid="4294967294"/>"#,
         );
         let bodies = read(&make_3mf(&model)).expect("read");
         assert_eq!(bodies.len(), 1);
+    }
+
+    /// Ids equal to `u32::MAX`, beyond it, or malformed fail the whole import (code 2).
+    #[test]
+    fn out_of_range_or_malformed_resource_id_fails_import() {
+        for id in ["4294967295", "4294967296", "", "7x", "-1"] {
+            let model = model_with(&triangle_object(id, ""), r#"<item objectid="1"/>"#);
+            let err = read(&make_3mf(&model)).expect_err(id);
+            assert_eq!(
+                err.code(),
+                cw_geom::ErrorCode::InternalValidationError,
+                "{id:?}"
+            );
+        }
+        let model = model_with(
+            &triangle_object("1", ""),
+            r#"<item objectid="4294967295"/>"#,
+        );
+        assert!(read(&make_3mf(&model)).is_err());
+    }
+
+    /// A component naming an object defined later in the file fails the import (code 2);
+    /// the same component after the object reads.
+    #[test]
+    fn forward_component_reference_fails_import() {
+        let assembly =
+            r#"<object id="2"><components><component objectid="1"/></components></object>"#;
+        let forward = format!("{assembly}{}", triangle_object("1", ""));
+        let model = model_with(&forward, r#"<item objectid="2"/>"#);
+        let err = read(&make_3mf(&model)).expect_err("forward reference");
+        assert_eq!(err.code(), cw_geom::ErrorCode::InternalValidationError);
+        let backward = format!("{}{assembly}", triangle_object("1", ""));
+        let model = model_with(&backward, r#"<item objectid="2"/>"#);
+        assert_eq!(read(&make_3mf(&model)).expect("read").len(), 1);
+    }
+
+    /// An object must hold exactly one of a mesh or components: neither or both fails.
+    #[test]
+    fn object_without_or_with_both_contents_fails_import() {
+        let empty = r#"<object id="1"/>"#;
+        let model = model_with(empty, r#"<item objectid="1"/>"#);
+        assert!(read(&make_3mf(&model)).is_err());
+        let both = r#"<object id="1"><mesh><vertices/><triangles/></mesh><components/></object>"#;
+        let model = model_with(both, r#"<item objectid="1"/>"#);
+        assert!(read(&make_3mf(&model)).is_err());
     }
 
     /// A component cycle fails the whole import (code 2), even when the cyclic object also
