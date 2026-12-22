@@ -10,6 +10,8 @@ pub struct SheetContent {
     pub(crate) views: Vec<View>,
     /// Center marks.
     pub(crate) center_marks: Vec<CenterMark>,
+    /// Text blocks.
+    pub(crate) texts: Vec<crate::text::Text>,
 }
 
 impl SheetContent {
@@ -17,6 +19,12 @@ impl SheetContent {
     #[must_use]
     pub fn views(&self) -> &[View] {
         &self.views
+    }
+
+    /// The text blocks.
+    #[must_use]
+    pub fn texts(&self) -> &[crate::text::Text] {
+        &self.texts
     }
 
     /// The center marks.
@@ -43,6 +51,9 @@ impl crate::drawing::Drawing {
             }
         }
         let map_view = |id: ViewId| views.get(&id).copied().unwrap_or(id);
+        for t in &mut sheet.content.texts {
+            t.id = EntityId(self.next());
+        }
         for m in &mut sheet.content.center_marks {
             m.id = EntityId(self.next());
             m.curve.view = map_view(m.curve.view);
