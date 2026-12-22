@@ -1,46 +1,91 @@
 //! B-spline basis functions and knot-vector utilities.
 //!
-//! All functions here are allocation-free. Basis computations use fixed-size stack buffers:
-//! small ones for degrees up to [`SMALL_DEGREE_LIMIT`] (the common case) and larger ones up to
-//! [`MAX_DEGREE`].
+//! Basis computations use fixed-size stack buffers: small ones for degrees up to
+//! [`SMALL_DEGREE_LIMIT`] (the common case) and larger ones up to [`LARGE_DEGREE_LIMIT`].
+//! Higher degrees (accepted for curves, which have no degree limit) use heap buffers.
 
-use crate::policy::{MAX_DEGREE, knot_count_accepted, knot_gap_is_valid, max_knot_multiplicity};
-
-/// Highest degree evaluated with the small stack buffers. Higher degrees (up to
-/// [`MAX_DEGREE`]) use buffers sized for the maximum degree.
+/// Highest degree evaluated with the small stack buffers.
 pub const SMALL_DEGREE_LIMIT: usize = 7;
+
+/// Highest degree evaluated with the large stack buffers; higher degrees allocate.
+pub const LARGE_DEGREE_LIMIT: usize = 25;
 
 /// Buffer length for the small tier (`SMALL_DEGREE_LIMIT + 1`).
 pub(crate) const SMALL_ORDER: usize = SMALL_DEGREE_LIMIT + 1;
 
-/// Buffer length for the large tier (`MAX_DEGREE + 1`).
-pub(crate) const MAX_ORDER: usize = MAX_DEGREE + 1;
+/// Buffer length for the large tier (`LARGE_DEGREE_LIMIT + 1`).
+pub(crate) const MAX_ORDER: usize = LARGE_DEGREE_LIMIT + 1;
 
-/// Index of the knot span containing `t`: the `s` in `[degree, n − 1]` with
-/// `knots[s] <= t < knots[s + 1]` (`n` = number of control points).
+/// Absolute parameter offset used to choose the knot span at the ends of a curve's range.
+pub const END_SPAN_OFFSET: f64 = 1e-8;
+
+/// The parameter at which a curve picks its knot span for an evaluation at `t`.
 ///
-/// `t` at or beyond the end of the parameter range `knots[n]` gives the last non-empty span,
-/// so the curve is evaluated from the left there. `t` before the start gives `degree`.
-/// Interior knots therefore evaluate from the right (right-continuous), which matters only at a
-/// knot of multiplicity `degree + 1`.
+/// With `a = knots[degree]` and `b = knots[len − 1 − degree]` (the curve's range) and
+/// `δ = min(END_SPAN_OFFSET, (b − a) / 2)`: a parameter at or after `b` picks its span at
+/// `b − δ`, one before `a` picks it at `a + δ`, and every other parameter at itself. When the
+/// offset is lost to rounding (`b − δ == b`), the midpoint between `b` and the last knot
+/// below it is used instead (mirrored at the start). The curve is then evaluated at `t`
+/// itself with the polynomial of that span, so a parameter outside the range extrapolates
+/// the end piece and a final span narrower than `δ` is passed over at the range end.
+#[must_use]
+pub fn curve_span_parameter(degree: usize, knots: &[f64], t: f64) -> f64 {
+    let len = knots.len();
+    if len < 2 * degree + 1 {
+        return t;
+    }
+    let a = knots[degree];
+    let b = knots[len - 1 - degree];
+    let half = (b - a) / 2.0;
+    let delta = if half > END_SPAN_OFFSET {
+        END_SPAN_OFFSET
+    } else {
+        half
+    };
+    if t >= b {
+        let s = b - delta;
+        if s != b {
+            return s;
+        }
+        match knots.iter().rev().find(|&&k| k < b) {
+            Some(&below) => 0.5 * (below + b),
+            None => b,
+        }
+    } else if t < a {
+        let s = a + delta;
+        if s != a {
+            return s;
+        }
+        match knots.iter().find(|&&k| k > a) {
+            Some(&above) => 0.5 * (a + above),
+            None => a,
+        }
+    } else {
+        t
+    }
+}
+
+/// Index of the knot span used for `t`: the `s` in `[degree, n − 1]` with
+/// `knots[s] <= t < knots[s + 1]` (`n` = number of control points), found by bisection.
+///
+/// `t` at or beyond `knots[n]` gives `n − 1`, `t` before `knots[degree]` gives `degree`.
+/// Interior knots therefore select the span to their right. Knot vectors that decrease
+/// still give an index in `[degree, max(degree, n − 1)]`.
 ///
 /// # Panics
-/// When `knots.len() < n + degree + 1` or `n <= degree`.
+/// When `knots.len() <= n` or `knots.len() <= degree`.
 #[inline]
 #[must_use]
 pub fn find_span(degree: usize, knots: &[f64], n: usize, t: f64) -> usize {
-    debug_assert!(n > degree && knots.len() > n + degree);
-    let end = knots[n];
-    if t >= end {
-        let mut s = n - 1;
-        while s > degree && knots[s] >= end {
-            s -= 1;
-        }
-        return s;
+    let (mut lo, mut hi) = (degree, n.max(degree));
+    if hi <= lo {
+        return lo;
     }
-    let (mut lo, mut hi) = (degree, n);
     if t < knots[lo] {
         return lo;
+    }
+    if !(t < knots[hi]) {
+        return hi - 1;
     }
     // Invariant: knots[lo] <= t < knots[hi].
     while hi - lo > 1 {
@@ -53,7 +98,6 @@ pub fn find_span(degree: usize, knots: &[f64], n: usize, t: f64) -> usize {
     }
     lo
 }
-
 /// [`find_span`] that first tries `hint` and the span after it, which makes sorted batch
 /// evaluation close to constant time per parameter.
 #[inline]
@@ -75,6 +119,20 @@ pub fn find_span_hinted(degree: usize, knots: &[f64], n: usize, t: f64, hint: us
 fn basis_core<const K: usize>(degree: usize, knots: &[f64], span: usize, t: f64, out: &mut [f64]) {
     let mut left = [0.0f64; K];
     let mut right = [0.0f64; K];
+    basis_scratch(degree, knots, span, t, out, &mut left, &mut right);
+}
+
+/// The basis recurrence on caller-provided scratch (`left`, `right` longer than `degree`).
+#[inline(always)]
+fn basis_scratch(
+    degree: usize,
+    knots: &[f64],
+    span: usize,
+    t: f64,
+    out: &mut [f64],
+    left: &mut [f64],
+    right: &mut [f64],
+) {
     out[0] = 1.0;
     for j in 1..=degree {
         left[j] = t - knots[span + 1 - j];
@@ -93,14 +151,18 @@ fn basis_core<const K: usize>(degree: usize, knots: &[f64], span: usize, t: f64,
 /// `out[0..=degree]`. They are non-negative and sum to 1 inside the parameter range.
 ///
 /// # Panics
-/// When `degree > MAX_DEGREE`, `out.len() <= degree`, or the knot indices are out of bounds.
+/// When `out.len() <= degree` or the knot indices are out of bounds.
 #[inline]
 pub fn basis_functions(degree: usize, knots: &[f64], span: usize, t: f64, out: &mut [f64]) {
-    assert!(degree <= MAX_DEGREE && out.len() > degree);
+    assert!(out.len() > degree);
     if degree <= SMALL_DEGREE_LIMIT {
         basis_core::<SMALL_ORDER>(degree, knots, span, t, out);
-    } else {
+    } else if degree <= LARGE_DEGREE_LIMIT {
         basis_core::<MAX_ORDER>(degree, knots, span, t, out);
+    } else {
+        let mut left = vec![0.0f64; degree + 1];
+        let mut right = vec![0.0f64; degree + 1];
+        basis_scratch(degree, knots, span, t, out, &mut left, &mut right);
     }
 }
 
@@ -184,12 +246,89 @@ pub(crate) fn ders_core<const K: usize>(
     }
 }
 
+/// [`ders_core`] with heap buffers, for degrees above [`LARGE_DEGREE_LIMIT`].
+fn ders_heap(
+    degree: usize,
+    knots: &[f64],
+    span: usize,
+    t: f64,
+    n: usize,
+    out: &mut [f64],
+    stride: usize,
+) {
+    let p = degree;
+    let mut ndu = vec![vec![0.0f64; p + 1]; p + 1];
+    let mut left = vec![0.0f64; p + 1];
+    let mut right = vec![0.0f64; p + 1];
+    ndu[0][0] = 1.0;
+    for j in 1..=p {
+        left[j] = t - knots[span + 1 - j];
+        right[j] = knots[span + j] - t;
+        let mut saved = 0.0;
+        for r in 0..j {
+            ndu[j][r] = right[r + 1] + left[j - r];
+            let temp = ndu[r][j - 1] / ndu[j][r];
+            ndu[r][j] = saved + right[r + 1] * temp;
+            saved = left[j - r] * temp;
+        }
+        ndu[j][j] = saved;
+    }
+    for j in 0..=p {
+        out[j] = ndu[j][p];
+    }
+    let nn = n.min(p);
+    let mut a = vec![vec![0.0f64; p + 1]; 2];
+    for r in 0..=p {
+        let (mut s1, mut s2) = (0usize, 1usize);
+        a[0][0] = 1.0;
+        for k in 1..=nn {
+            let mut d = 0.0;
+            let rk = r as isize - k as isize;
+            let pk = p - k;
+            if r >= k {
+                let rk = rk as usize;
+                a[s2][0] = a[s1][0] / ndu[pk + 1][rk];
+                d = a[s2][0] * ndu[rk][pk];
+            }
+            let j1: usize = if rk >= -1 { 1 } else { (-rk) as usize };
+            let j2: usize = if r as isize - 1 <= pk as isize {
+                k - 1
+            } else {
+                p - r
+            };
+            for j in j1..=j2 {
+                let idx = (rk + j as isize) as usize;
+                a[s2][j] = (a[s1][j] - a[s1][j - 1]) / ndu[pk + 1][idx];
+                d += a[s2][j] * ndu[idx][pk];
+            }
+            if r <= pk {
+                a[s2][k] = -a[s1][k - 1] / ndu[pk + 1][r];
+                d += a[s2][k] * ndu[r][pk];
+            }
+            out[k * stride + r] = d;
+            std::mem::swap(&mut s1, &mut s2);
+        }
+    }
+    let mut factor = p as f64;
+    for k in 1..=nn {
+        for j in 0..=p {
+            out[k * stride + j] *= factor;
+        }
+        factor *= (p - k) as f64;
+    }
+    for k in nn + 1..=n {
+        for j in 0..=p {
+            out[k * stride + j] = 0.0;
+        }
+    }
+}
+
 /// Basis functions and their derivatives up to order `n` at `t`, written row by row into `out`:
 /// `out[k * (degree + 1) + j]` is the `k`-th derivative of `N[span − degree + j]`. Derivative
 /// orders above `degree` are zero.
 ///
 /// # Panics
-/// When `degree > MAX_DEGREE` or `out.len() < (n + 1) * (degree + 1)`.
+/// When `out.len() < (n + 1) * (degree + 1)`.
 #[inline]
 pub fn basis_function_derivatives(
     degree: usize,
@@ -199,11 +338,28 @@ pub fn basis_function_derivatives(
     n: usize,
     out: &mut [f64],
 ) {
-    assert!(degree <= MAX_DEGREE && out.len() >= (n + 1) * (degree + 1));
+    assert!(out.len() >= (n + 1) * (degree + 1));
+    ders_dispatch(degree, knots, span, t, n, out, degree + 1);
+}
+
+/// [`ders_core`] at the buffer tier that fits `degree` (heap buffers above
+/// [`LARGE_DEGREE_LIMIT`]).
+#[inline]
+pub(crate) fn ders_dispatch(
+    degree: usize,
+    knots: &[f64],
+    span: usize,
+    t: f64,
+    n: usize,
+    out: &mut [f64],
+    stride: usize,
+) {
     if degree <= SMALL_DEGREE_LIMIT {
-        ders_core::<SMALL_ORDER>(degree, knots, span, t, n, out, degree + 1);
+        ders_core::<SMALL_ORDER>(degree, knots, span, t, n, out, stride);
+    } else if degree <= LARGE_DEGREE_LIMIT {
+        ders_core::<MAX_ORDER>(degree, knots, span, t, n, out, stride);
     } else {
-        ders_core::<MAX_ORDER>(degree, knots, span, t, n, out, degree + 1);
+        ders_heap(degree, knots, span, t, n, out, stride);
     }
 }
 
@@ -212,46 +368,6 @@ pub fn basis_function_derivatives(
 #[must_use]
 pub fn knot_multiplicity(knots: &[f64], t: f64) -> usize {
     knots.iter().filter(|&&k| k == t).count()
-}
-
-/// Validates a knot vector for `n` control points of degree `degree`:
-///
-/// - the length is accepted by [`knot_count_accepted`] (exactly `n + degree + 1`);
-/// - every knot is finite;
-/// - the knots never decrease;
-/// - no value repeats more than [`max_knot_multiplicity`] (`degree + 1`) times;
-/// - the parameter range `[knots[degree], knots[n]]` is not empty;
-/// - distinct knots differ by at least the smallest normal number ([`f64::MIN_POSITIVE`]),
-///   and the whole knot span `knots[last] − knots[0]` is finite (see
-///   [`knot_gap_is_valid`]), so the basis recurrence never divides by a subnormal or
-///   infinite width.
-#[must_use]
-pub fn knot_vector_is_valid(knots: &[f64], degree: usize, n: usize) -> bool {
-    if !knot_count_accepted(knots.len(), n + degree + 1) {
-        return false;
-    }
-    if knots.iter().any(|k| !k.is_finite()) {
-        return false;
-    }
-    if !(knots[knots.len() - 1] - knots[0]).is_finite() {
-        return false;
-    }
-    let max_mult = max_knot_multiplicity(degree);
-    let mut run = 1usize;
-    for w in knots.windows(2) {
-        if w[1] < w[0] || !knot_gap_is_valid(w[1] - w[0]) {
-            return false;
-        }
-        if w[1] == w[0] {
-            run += 1;
-            if run > max_mult {
-                return false;
-            }
-        } else {
-            run = 1;
-        }
-    }
-    knots[degree] < knots[n]
 }
 
 /// A clamped uniform knot vector for `n` control points of degree `degree` over `[0, 1]`:
@@ -311,18 +427,17 @@ mod tests {
     }
 
     #[test]
-    fn knot_validation() {
-        assert!(knot_vector_is_valid(&[0.0, 0.0, 1.0, 1.0], 1, 2));
-        assert!(!knot_vector_is_valid(&[0.0, 0.0, 1.0], 1, 2));
-        assert!(!knot_vector_is_valid(&[0.0, 0.0, 1.0, 1.0, 1.0], 1, 2));
-        assert!(!knot_vector_is_valid(&[0.0, 1.0, 0.5, 1.0], 1, 2));
-        assert!(!knot_vector_is_valid(&[0.0, 0.0, 0.0, 1.0], 1, 2));
-        assert!(!knot_vector_is_valid(&[0.0, 0.0, f64::NAN, 1.0], 1, 2));
-        assert!(!knot_vector_is_valid(&[1.0, 1.0, 1.0, 1.0], 1, 2));
-        // Subnormal gaps and an overflowing knot span are rejected.
-        assert!(!knot_vector_is_valid(&[0.0, 0.0, 1e-310, 1e-310], 1, 2));
-        assert!(knot_vector_is_valid(&[0.0, 0.0, 1e-300, 1e-300], 1, 2));
-        assert!(!knot_vector_is_valid(&[-1e308, -1e308, 1e308, 1e308], 1, 2));
+    fn end_spans_and_uniform_knots() {
+        // The range end picks its span 1e-8 before the end, so a narrower last span is
+        // passed over; the start and interior parameters pick their own span.
+        let k = [0.0, 0.0, 1.0, 1.0 + 5e-9, 1.0 + 5e-9];
+        assert_eq!(curve_span_parameter(1, &k, 1.0 + 5e-9), 1.0 + 5e-9 - 1e-8);
+        assert_eq!(find_span(1, &k, 3, curve_span_parameter(1, &k, 1.0 + 5e-9)), 1);
+        assert_eq!(curve_span_parameter(1, &k, 0.0), 0.0);
+        assert_eq!(curve_span_parameter(1, &k, -1.0), 1e-8);
+        // Half the range is used when the range is shorter than twice the offset.
+        let short = [0.0, 0.0, 1e-8, 1e-8];
+        assert_eq!(curve_span_parameter(1, &short, 1e-8), 5e-9);
         assert_eq!(
             clamped_uniform_knots(3, 5),
             vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]
