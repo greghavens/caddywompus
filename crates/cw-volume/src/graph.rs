@@ -1232,8 +1232,8 @@ mod tests {
 
     /// U-56 (item 6): the gate mechanism is settled; the per-node rules stand open.
     /// Settled (2026-12-21): `node_has_good_inputs` runs the property usability
-    /// check (recorded in the registry); a failed check throws code 0x16 = 22, an input UUID absent from the graph throws code
-    /// 0x18 = 24. The recorded bodies do not enumerate each node type's rule, and the
+    /// check; false throws code 22, an input UUID absent from the graph throws code
+    /// 24. Each node type's usability rule is not determined, and the
     /// outcome-22 message literal is not pinned. The crate treats every stored property
     /// value as usable, so `has_valid_properties` is always true and outcome 22 never
     /// fires from the property check. Compare against Fusion: a node whose properties are
