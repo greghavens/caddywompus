@@ -49,8 +49,8 @@ pub struct FacetSettings {
     pub max_edge_length: f64,
 }
 
-/// The chord tolerance used when the settings leave it unset: this fraction of the body's
-/// bounding-box diagonal (this crate's choice; `UNCERTAIN.md`).
+/// The faceter's own chord tolerance, used when the settings leave it unset: this
+/// fraction of the body's bounding-box diagonal.
 pub const DEFAULT_CHORD_FRACTION: f64 = 1.0 / 1000.0;
 
 /// The lower bound of any resolved chord tolerance, cm.
@@ -63,8 +63,12 @@ impl FacetSettings {
     /// Resolves `settings` for a body whose bounding-box diagonal is `diagonal` (cm).
     #[must_use]
     pub fn resolve(settings: &TessellationSettings, diagonal: f64) -> Self {
+        let scaled = |v: f64, relative: bool| if relative { v * diagonal } else { v };
         let chord = if settings.surface_tolerance > 0.0 && settings.surface_tolerance.is_finite() {
-            settings.surface_tolerance
+            scaled(
+                settings.surface_tolerance,
+                settings.surface_tolerance_relative,
+            )
         } else {
             diagonal * DEFAULT_CHORD_FRACTION
         };
@@ -75,8 +79,10 @@ impl FacetSettings {
             } else {
                 0.0
             },
-            max_edge_length: if settings.use_max_edge_length && settings.max_edge_length > 0.0 {
-                settings.max_edge_length
+            max_edge_length: if settings.max_edge_length > 0.0
+                && settings.max_edge_length.is_finite()
+            {
+                scaled(settings.max_edge_length, settings.max_edge_length_relative)
             } else {
                 0.0
             },
@@ -1338,7 +1344,6 @@ mod tests {
         let s = TessellationSettings {
             surface_tolerance: 0.01,
             max_edge_length: 3.0,
-            use_max_edge_length: true,
             ..TessellationSettings::default()
         };
         let mesh = tessellate_body(&body, &s).unwrap();
@@ -1423,6 +1428,36 @@ mod tests {
         for f in bx.faces() {
             assert_eq!(loop_senses(&bx, f).unwrap(), vec![true]);
         }
+    }
+
+    #[test]
+    fn resolve_scales_relative_values_and_ignores_unset_ones() {
+        let unset = FacetSettings::resolve(&TessellationSettings::default(), 10.0);
+        assert_eq!(unset.chord_tolerance, 10.0 * DEFAULT_CHORD_FRACTION);
+        assert_eq!((unset.normal_tolerance, unset.max_edge_length), (0.0, 0.0));
+        let rel = FacetSettings::resolve(
+            &TessellationSettings {
+                surface_tolerance: 0.001,
+                surface_tolerance_relative: true,
+                max_edge_length: 0.5,
+                max_edge_length_relative: true,
+                normal_tolerance: 15.0,
+                ..TessellationSettings::default()
+            },
+            10.0,
+        );
+        assert!((rel.chord_tolerance - 0.01).abs() < 1e-15);
+        assert!((rel.max_edge_length - 5.0).abs() < 1e-15);
+        assert!((rel.normal_tolerance - 15f64.to_radians()).abs() < 1e-15);
+        let abs = FacetSettings::resolve(
+            &TessellationSettings {
+                surface_tolerance: 0.02,
+                max_edge_length: 3.0,
+                ..TessellationSettings::default()
+            },
+            10.0,
+        );
+        assert_eq!((abs.chord_tolerance, abs.max_edge_length), (0.02, 3.0));
     }
 
     #[test]

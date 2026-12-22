@@ -1,31 +1,82 @@
 //! Unit tables of the translation layer.
 //!
-//! - [`AtfUnit`]: the ATF `UnitTypeEnum` codes (translators-and-derivatives.md §3: 8, 11,
-//!   13, 14, 15, 16, 24, 28–35 and 51 are km, m, cm, mm, µm, nm, nautical miles, inches,
-//!   mils, microinches, feet, yards, miles, radians, degrees and ångström). Code 0 has no
-//!   entry in the table (U-TD-5) and decodes to `None`.
+//! - [`AtfUnit`]: the ATF `UnitTypeEnum` codes 1–55 (lengths 1–33 and 51–55, angles 34–35,
+//!   masses 36–43, times 44–50). Code 0 is "no unit" and decodes to `None`.
 //! - [`InsUnits`]: the DXF `$INSUNITS` codes 1–17 with the exact centimetre factors and the
 //!   flag bits of the standalone DXF translator (ui-commands-file-io.md §12).
 //!
-//! Internal lengths are centimetres and angles radians, as everywhere in caddywompus.
+//! Internal lengths are centimetres, angles radians, masses kilograms and times seconds.
 
-/// An ATF `UnitTypeEnum` value (§3).
+/// What a unit measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UnitKind {
+    /// A length.
+    Length,
+    /// A plane angle.
+    Angle,
+    /// A mass.
+    Mass,
+    /// A time.
+    Time,
+}
+
+/// An ATF `UnitTypeEnum` value (1–55).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AtfUnit {
+    /// Yottametre (1).
+    Yottameter,
+    /// Zettametre (2).
+    Zettameter,
+    /// Exametre (3).
+    Exameter,
+    /// Petametre (4).
+    Petameter,
+    /// Terametre (5).
+    Terameter,
+    /// Gigametre (6).
+    Gigameter,
+    /// Megametre (7).
+    Megameter,
     /// Kilometre (8).
     Kilometer,
+    /// Hectometre (9).
+    Hectometer,
+    /// Decametre (10).
+    Decameter,
     /// Metre (11).
     Meter,
+    /// Decimetre (12).
+    Decimeter,
     /// Centimetre (13).
     Centimeter,
     /// Millimetre (14).
     Millimeter,
-    /// Micrometre (15).
+    /// Micrometre (micron) (15).
     Micrometer,
     /// Nanometre (16).
     Nanometer,
+    /// Picometre (17).
+    Picometer,
+    /// Femtometre (18).
+    Femtometer,
+    /// Attometre (19).
+    Attometer,
+    /// Zeptometre (20).
+    Zeptometer,
+    /// Yoctometre (21).
+    Yoctometer,
+    /// Printer's point, 1/72 inch (22).
+    PrinterPoint,
+    /// Printer's pica, 12 points (23).
+    PrinterPica,
     /// Nautical mile (24).
     NauticalMile,
+    /// Astronomical unit (25).
+    AstronomicalUnit,
+    /// Light-year (Julian year) (26).
+    LightYear,
+    /// Parsec (27).
+    Parsec,
     /// Inch (28).
     Inch,
     /// Mil, a thousandth of an inch (29).
@@ -42,20 +93,78 @@ pub enum AtfUnit {
     Radian,
     /// Degree (35).
     Degree,
+    /// Milligram (36).
+    Milligram,
+    /// Gram (37).
+    Gram,
+    /// Kilogram (38).
+    Kilogram,
+    /// Tonne (39).
+    Tonne,
+    /// Pound (40).
+    Pound,
+    /// Ounce (41).
+    Ounce,
+    /// Slug (42).
+    Slug,
+    /// Ton (the US short ton, 2000 pounds) (43).
+    Ton,
+    /// Millisecond (44).
+    Millisecond,
+    /// Second (45).
+    Second,
+    /// Minute (46).
+    Minute,
+    /// Hour (47).
+    Hour,
+    /// Day (48).
+    Day,
+    /// Week (49).
+    Week,
+    /// Year (the Julian year of 365.25 days) (50).
+    Year,
     /// Ångström (51).
     Angstrom,
+    /// US survey inch, 100/3937 m (52).
+    SurveyInch,
+    /// US survey foot, 1200/3937 m (53).
+    SurveyFoot,
+    /// US survey yard, 3600/3937 m (54).
+    SurveyYard,
+    /// US survey mile, 6336000/3937 m (55).
+    SurveyMile,
 }
 
 impl AtfUnit {
     /// Every unit, in code order.
-    pub const ALL: [AtfUnit; 16] = [
+    pub const ALL: [AtfUnit; 55] = [
+        Self::Yottameter,
+        Self::Zettameter,
+        Self::Exameter,
+        Self::Petameter,
+        Self::Terameter,
+        Self::Gigameter,
+        Self::Megameter,
         Self::Kilometer,
+        Self::Hectometer,
+        Self::Decameter,
         Self::Meter,
+        Self::Decimeter,
         Self::Centimeter,
         Self::Millimeter,
         Self::Micrometer,
         Self::Nanometer,
+        Self::Picometer,
+        Self::Femtometer,
+        Self::Attometer,
+        Self::Zeptometer,
+        Self::Yoctometer,
+        Self::PrinterPoint,
+        Self::PrinterPica,
         Self::NauticalMile,
+        Self::AstronomicalUnit,
+        Self::LightYear,
+        Self::Parsec,
         Self::Inch,
         Self::Mil,
         Self::Microinch,
@@ -64,20 +173,59 @@ impl AtfUnit {
         Self::Mile,
         Self::Radian,
         Self::Degree,
+        Self::Milligram,
+        Self::Gram,
+        Self::Kilogram,
+        Self::Tonne,
+        Self::Pound,
+        Self::Ounce,
+        Self::Slug,
+        Self::Ton,
+        Self::Millisecond,
+        Self::Second,
+        Self::Minute,
+        Self::Hour,
+        Self::Day,
+        Self::Week,
+        Self::Year,
         Self::Angstrom,
+        Self::SurveyInch,
+        Self::SurveyFoot,
+        Self::SurveyYard,
+        Self::SurveyMile,
     ];
 
     /// The `UnitTypeEnum` code.
     #[must_use]
     pub const fn code(self) -> i32 {
         match self {
+            Self::Yottameter => 1,
+            Self::Zettameter => 2,
+            Self::Exameter => 3,
+            Self::Petameter => 4,
+            Self::Terameter => 5,
+            Self::Gigameter => 6,
+            Self::Megameter => 7,
             Self::Kilometer => 8,
+            Self::Hectometer => 9,
+            Self::Decameter => 10,
             Self::Meter => 11,
+            Self::Decimeter => 12,
             Self::Centimeter => 13,
             Self::Millimeter => 14,
             Self::Micrometer => 15,
             Self::Nanometer => 16,
+            Self::Picometer => 17,
+            Self::Femtometer => 18,
+            Self::Attometer => 19,
+            Self::Zeptometer => 20,
+            Self::Yoctometer => 21,
+            Self::PrinterPoint => 22,
+            Self::PrinterPica => 23,
             Self::NauticalMile => 24,
+            Self::AstronomicalUnit => 25,
+            Self::LightYear => 26,
+            Self::Parsec => 27,
             Self::Inch => 28,
             Self::Mil => 29,
             Self::Microinch => 30,
@@ -86,47 +234,119 @@ impl AtfUnit {
             Self::Mile => 33,
             Self::Radian => 34,
             Self::Degree => 35,
+            Self::Milligram => 36,
+            Self::Gram => 37,
+            Self::Kilogram => 38,
+            Self::Tonne => 39,
+            Self::Pound => 40,
+            Self::Ounce => 41,
+            Self::Slug => 42,
+            Self::Ton => 43,
+            Self::Millisecond => 44,
+            Self::Second => 45,
+            Self::Minute => 46,
+            Self::Hour => 47,
+            Self::Day => 48,
+            Self::Week => 49,
+            Self::Year => 50,
             Self::Angstrom => 51,
+            Self::SurveyInch => 52,
+            Self::SurveyFoot => 53,
+            Self::SurveyYard => 54,
+            Self::SurveyMile => 55,
         }
     }
 
-    /// The unit of a `UnitTypeEnum` code; `None` for codes without a table entry,
-    /// including 0 (U-TD-5).
+    /// The unit of a `UnitTypeEnum` code; `None` for 0 (no unit) and codes past the table.
     #[must_use]
     pub fn from_code(code: i32) -> Option<Self> {
-        Self::ALL.into_iter().find(|u| u.code() == code)
+        usize::try_from(code)
+            .ok()
+            .filter(|c| (1..=55).contains(c))
+            .map(|c| Self::ALL[c - 1])
     }
 
-    /// True for the length units (everything but radians and degrees).
+    /// What the unit measures.
+    #[must_use]
+    pub const fn kind(self) -> UnitKind {
+        match self.code() {
+            34 | 35 => UnitKind::Angle,
+            36..=43 => UnitKind::Mass,
+            44..=50 => UnitKind::Time,
+            _ => UnitKind::Length,
+        }
+    }
+
+    /// True for the length units.
     #[must_use]
     pub const fn is_length(self) -> bool {
-        !matches!(self, Self::Radian | Self::Degree)
+        matches!(self.kind(), UnitKind::Length)
     }
 
-    /// Centimetres per unit for a length unit; radians per unit for an angle unit.
+    /// The internal value of one unit: centimetres for a length, radians for an angle,
+    /// kilograms for a mass, seconds for a time.
     #[must_use]
     pub const fn internal_factor(self) -> f64 {
         match self {
-            Self::Kilometer => 100_000.0,
+            Self::Yottameter => 1e+26,
+            Self::Zettameter => 1e+23,
+            Self::Exameter => 1e+20,
+            Self::Petameter => 1e+17,
+            Self::Terameter => 100000000000000.0,
+            Self::Gigameter => 100000000000.0,
+            Self::Megameter => 100000000.0,
+            Self::Kilometer => 100000.0,
+            Self::Hectometer => 10000.0,
+            Self::Decameter => 1000.0,
             Self::Meter => 100.0,
+            Self::Decimeter => 10.0,
             Self::Centimeter => 1.0,
             Self::Millimeter => 0.1,
-            Self::Micrometer => 1e-4,
-            Self::Nanometer => 1e-7,
-            Self::NauticalMile => 185_200.0,
+            Self::Micrometer => 0.0001,
+            Self::Nanometer => 1e-07,
+            Self::Picometer => 1e-10,
+            Self::Femtometer => 1e-13,
+            Self::Attometer => 1e-16,
+            Self::Zeptometer => 1e-19,
+            Self::Yoctometer => 1e-22,
+            Self::PrinterPoint => 2.54 / 72.0,
+            Self::PrinterPica => 2.54 / 6.0,
+            Self::NauticalMile => 185200.0,
+            Self::AstronomicalUnit => 14959787070000.0,
+            Self::LightYear => 9.4607304725808e+17,
+            Self::Parsec => 3.0856775814913674e+18,
             Self::Inch => 2.54,
             Self::Mil => 0.00254,
-            Self::Microinch => 2.54e-6,
+            Self::Microinch => 2.54e-06,
             Self::Foot => 30.48,
             Self::Yard => 91.44,
-            Self::Mile => 160_934.4,
+            Self::Mile => 160934.4,
             Self::Radian => 1.0,
             Self::Degree => std::f64::consts::PI / 180.0,
-            Self::Angstrom => 1e-8,
+            Self::Milligram => 1e-06,
+            Self::Gram => 0.001,
+            Self::Kilogram => 1.0,
+            Self::Tonne => 1000.0,
+            Self::Pound => 0.45359237,
+            Self::Ounce => 0.028349523125,
+            Self::Slug => 14.593902937206364,
+            Self::Ton => 907.18474,
+            Self::Millisecond => 0.001,
+            Self::Second => 1.0,
+            Self::Minute => 60.0,
+            Self::Hour => 3600.0,
+            Self::Day => 86400.0,
+            Self::Week => 604800.0,
+            Self::Year => 31557600.0,
+            Self::Angstrom => 1e-08,
+            Self::SurveyInch => 10_000.0 / 3937.0,
+            Self::SurveyFoot => 120_000.0 / 3937.0,
+            Self::SurveyYard => 360_000.0 / 3937.0,
+            Self::SurveyMile => 633_600_000.0 / 3937.0,
         }
     }
 
-    /// The factor that converts a value in `self` to `target` (both lengths or both angles).
+    /// The factor that converts a value in `self` to `target` (of the same kind).
     #[must_use]
     pub fn factor_to(self, target: AtfUnit) -> f64 {
         if self == target {
@@ -241,6 +461,10 @@ impl InsUnits {
             AtfUnit::Angstrom => 11,
             AtfUnit::Nanometer => 12,
             AtfUnit::Micrometer => 13,
+            AtfUnit::Decimeter => 14,
+            AtfUnit::Decameter => 15,
+            AtfUnit::Hectometer => 16,
+            AtfUnit::Gigameter => 17,
             _ => return None,
         }))
     }
@@ -258,6 +482,21 @@ mod tests {
         assert_eq!(AtfUnit::from_code(0), None);
         assert_eq!(AtfUnit::from_code(13), Some(AtfUnit::Centimeter));
         assert_eq!(AtfUnit::from_code(14), Some(AtfUnit::Millimeter));
+        assert_eq!(AtfUnit::from_code(56), None);
+        assert_eq!(AtfUnit::from_code(1), Some(AtfUnit::Yottameter));
+        assert_eq!(AtfUnit::from_code(55), Some(AtfUnit::SurveyMile));
+        assert_eq!(AtfUnit::Pound.kind(), UnitKind::Mass);
+        assert_eq!(AtfUnit::Week.kind(), UnitKind::Time);
+        assert_eq!(AtfUnit::Degree.kind(), UnitKind::Angle);
+        assert!(AtfUnit::SurveyFoot.is_length());
+        assert!((AtfUnit::SurveyFoot.factor_to(AtfUnit::Foot) - 1.000_002).abs() < 1e-9);
+        assert!((AtfUnit::PrinterPica.factor_to(AtfUnit::PrinterPoint) - 12.0).abs() < 1e-12);
+        // Every InsUnits code maps back to an ATF unit with the same factor.
+        for u in AtfUnit::ALL {
+            if let Some(i) = InsUnits::from_atf(u) {
+                assert!((i.cm_factor() - u.internal_factor()).abs() <= 1e-12 * u.internal_factor());
+            }
+        }
         assert!(!AtfUnit::Degree.is_length());
     }
 
