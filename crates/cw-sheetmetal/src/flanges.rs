@@ -1192,7 +1192,7 @@ pub enum FlangeAngleOutcome {
         gap: f64,
     },
     /// The fold-back is not allowed in this datum/position combination. Measured (§22.1):
-    /// angle π fails add with code 3 `SM_COMPUTE_FLANGE_PROFILE`.
+    /// angle π fails add with code 3 `FLANGE_PROFILE_REJECTED`.
     Rejected,
 }
 
@@ -1230,7 +1230,7 @@ pub fn flange_angle_outcome(
 #[must_use]
 pub fn contour_multiedge_check(edge_count: usize, profile_suits: bool) -> Option<&'static str> {
     if edge_count > 1 && !profile_suits {
-        Some(failure::CFLANGE_INVALID_CURVE_FOR_MULTIEDGE_CFJOIN)
+        Some(failure::CONTOUR_PROFILE_UNFIT_FOR_EDGE_CHAIN)
     } else {
         None
     }
@@ -1241,10 +1241,10 @@ pub fn contour_multiedge_check(edge_count: usize, profile_suits: bool) -> Option
 #[must_use]
 pub const fn contour_toolkit_finding(code: i32) -> Option<&'static str> {
     match code {
-        40 => Some(failure::CFLANGE_CLOSE_LOOP),
-        38 => Some(failure::CFLANGE_CURVE_RADIUS_TOO_SMALL),
-        39 => Some(failure::CFLANGE_INVALID_GEOM),
-        36 => Some(failure::CFLANGE_CURVE_NOT_TANGENT),
+        40 => Some(failure::CONTOUR_PROFILE_CLOSED),
+        38 => Some(failure::CONTOUR_ARC_TOO_TIGHT),
+        39 => Some(failure::CONTOUR_CURVE_KIND_UNSUPPORTED),
+        36 => Some(failure::CONTOUR_CURVE_CORNER),
         _ => None,
     }
 }
@@ -1310,7 +1310,7 @@ impl EffectiveRuleValues {
                 .or_else(|| override_.bend_radius());
             self.bend_radius = value
                 .and_then(|value| value::evaluate(value, value::LENGTH))
-                .ok_or(failure::INVALID_BEND_RADIUS)?;
+                .ok_or(failure::BEND_RADIUS_TOO_SMALL)?;
         }
         Ok(())
     }
@@ -1332,13 +1332,13 @@ impl EffectiveRuleValues {
                 .ok_or(failure)
         };
         if let Some(width) = override_.width_value().or_else(|| override_.width()) {
-            self.relief_width = read(Some(width), failure::INVALID_BENDRELIEF_WIDTH)?;
+            self.relief_width = read(Some(width), failure::RELIEF_WIDTH_TOO_SMALL)?;
         }
         if let Some(depth) = override_.depth_value().or_else(|| override_.depth()) {
-            self.relief_depth = read(Some(depth), failure::INVALID_BENDRELIEF_DEPTH)?;
+            self.relief_depth = read(Some(depth), failure::RELIEF_DEPTH_NEGATIVE)?;
         }
         if let Some(remnant) = override_.remnant_value().or_else(|| override_.remnant()) {
-            self.relief_remnant = read(Some(remnant), failure::INVALID_BENDRELIEF_REMNANT)?;
+            self.relief_remnant = read(Some(remnant), failure::RELIEF_REMNANT_NEGATIVE)?;
         }
         Ok(())
     }
@@ -1354,8 +1354,8 @@ impl EffectiveRuleValues {
         }
         self.two_bend_shape = override_.shape();
         if let Some(size) = override_.size_value().or_else(|| override_.size()) {
-            self.two_bend_size =
-                value::evaluate(size, value::LENGTH).ok_or(failure::INVALID_CORNERRELIEF_SIZE)?;
+            self.two_bend_size = value::evaluate(size, value::LENGTH)
+                .ok_or(failure::CORNER_RELIEF_SIZE_TOO_SMALL)?;
         }
         Ok(())
     }
@@ -1372,7 +1372,7 @@ impl EffectiveRuleValues {
         self.three_bend_shape = override_.shape();
         if let Some(radius) = override_.radius_value().or_else(|| override_.radius()) {
             self.three_bend_radius = value::evaluate(radius, value::LENGTH)
-                .ok_or(failure::INVALID_3BENDCORNERRELIEF_RADIUS)?;
+                .ok_or(failure::THREE_BEND_RELIEF_RADIUS_TOO_SMALL)?;
         }
         Ok(())
     }
@@ -1423,27 +1423,27 @@ impl Default for EffectiveRuleValues {
 pub fn validate_rule_overrides(values: &EffectiveRuleValues) -> Option<&'static str> {
     // 1. Bend radius must be ≥ 0.001 cm (0.01 mm); zero is rejected.
     if values.bend_radius < 0.001 {
-        return Some(failure::INVALID_BEND_RADIUS);
+        return Some(failure::BEND_RADIUS_TOO_SMALL);
     }
     // 2. Shape not Tear: relief width ≥ 1e-5 cm and depth ≥ 0. With Tear, neither is
     //    checked.
     if values.relief_shape != BendReliefShapes::Tear {
         if values.relief_width < 1e-5 {
-            return Some(failure::INVALID_BENDRELIEF_WIDTH);
+            return Some(failure::RELIEF_WIDTH_TOO_SMALL);
         }
         if values.relief_depth < 0.0 {
-            return Some(failure::INVALID_BENDRELIEF_DEPTH);
+            return Some(failure::RELIEF_DEPTH_NEGATIVE);
         }
     }
     // 3. Relief remnant must be ≥ 0.
     if values.relief_remnant < 0.0 {
-        return Some(failure::INVALID_BENDRELIEF_REMNANT);
+        return Some(failure::RELIEF_REMNANT_NEGATIVE);
     }
     // 4. Round relief: depth ≥ 0.5 × width.
     if values.relief_shape == BendReliefShapes::Round
         && values.relief_depth < 0.5 * values.relief_width
     {
-        return Some(failure::INVALID_ROUND_BENDRELIEF_DEPTH);
+        return Some(failure::ROUND_RELIEF_TOO_SHALLOW);
     }
     // 5. Two-bend corner relief: Round or Square size ≥ 1e-5 cm. Placement is not checked
     //    here.
@@ -1452,13 +1452,13 @@ pub fn validate_rule_overrides(values: &EffectiveRuleValues) -> Option<&'static 
         TwoBendReliefShapes::Round | TwoBendReliefShapes::Square
     ) && values.two_bend_size < 1e-5
     {
-        return Some(failure::INVALID_CORNERRELIEF_SIZE);
+        return Some(failure::CORNER_RELIEF_SIZE_TOO_SMALL);
     }
     // 6. Three-bend corner relief: RoundWithRadius radius ≥ 1e-5 cm.
     if values.three_bend_shape == ThreeBendReliefShapes::RoundWithRadius
         && values.three_bend_radius < 1e-5
     {
-        return Some(failure::INVALID_3BENDCORNERRELIEF_RADIUS);
+        return Some(failure::THREE_BEND_RELIEF_RADIUS_TOO_SMALL);
     }
     None
 }
@@ -1491,7 +1491,7 @@ fn kind_name(kind: FlangeFeatureDefinitionTypes, count: u32) -> String {
 }
 
 /// The add-time angle test for an edge flange input (§6.11, §22.1 measured: angle π fails
-/// add with code 3 `SM_COMPUTE_FLANGE_PROFILE`). The angle is evaluated first — a real in
+/// add with code 3 `FLANGE_PROFILE_REJECTED`). The angle is evaluated first — a real in
 /// radians, a string with bare numbers in degrees — so `"180 deg"` meets the same test as
 /// π; an angle that does not evaluate fails with code 3.
 fn edge_angle_check(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
@@ -1505,7 +1505,7 @@ fn edge_angle_check(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
     ) {
         FlangeAngleOutcome::Accepted | FlangeAngleOutcome::FoldBackOpenHem { .. } => Ok(()),
         FlangeAngleOutcome::Rejected => {
-            Err(SheetMetalError::BadApi(failure::SM_COMPUTE_FLANGE_PROFILE))
+            Err(SheetMetalError::BadApi(failure::FLANGE_PROFILE_REJECTED))
         }
     }
 }
@@ -2369,13 +2369,13 @@ mod tests {
 
     #[test]
     fn angle_pi_fails_add_with_the_measured_failure() {
-        // §6.11, §22.1 measured: angle π fails add with code 3 SM_COMPUTE_FLANGE_PROFILE;
+        // §6.11, §22.1 measured: angle π fails add with code 3 FLANGE_PROFILE_REJECTED;
         // the next success reuses the failed feature's number (UNCERTAIN SM-21).
         let (timeline, mut features) = on_plate();
         let mut input = plate_edge_input(&timeline);
         input.set_angle(ValueInput::Real(std::f64::consts::PI));
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
-        assert_eq!(err.message(), "SM_COMPUTE_FLANGE_PROFILE");
+        assert_eq!(err.message(), "FLANGE_PROFILE_REJECTED");
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(features.count(), 0);
 
@@ -2439,7 +2439,7 @@ mod tests {
         values.bend_radius = 0.0;
         assert_eq!(
             validate_rule_overrides(&values),
-            Some(failure::INVALID_BEND_RADIUS)
+            Some(failure::BEND_RADIUS_TOO_SMALL)
         );
 
         values.bend_radius = 0.002;
@@ -2447,21 +2447,21 @@ mod tests {
         values.relief_width = 0.0;
         assert_eq!(
             validate_rule_overrides(&values),
-            Some(failure::INVALID_BENDRELIEF_WIDTH)
+            Some(failure::RELIEF_WIDTH_TOO_SMALL)
         );
 
         values.relief_width = 1e-4;
         values.relief_depth = -0.1;
         assert_eq!(
             validate_rule_overrides(&values),
-            Some(failure::INVALID_BENDRELIEF_DEPTH)
+            Some(failure::RELIEF_DEPTH_NEGATIVE)
         );
 
         values.relief_depth = 0.0;
         values.relief_remnant = -1e-6;
         assert_eq!(
             validate_rule_overrides(&values),
-            Some(failure::INVALID_BENDRELIEF_REMNANT)
+            Some(failure::RELIEF_REMNANT_NEGATIVE)
         );
 
         values.relief_remnant = 0.0;
@@ -2470,7 +2470,7 @@ mod tests {
         values.relief_depth = 0.004;
         assert_eq!(
             validate_rule_overrides(&values),
-            Some(failure::INVALID_ROUND_BENDRELIEF_DEPTH)
+            Some(failure::ROUND_RELIEF_TOO_SHALLOW)
         );
 
         values.relief_depth = 0.005;
@@ -2478,7 +2478,7 @@ mod tests {
         values.two_bend_size = 0.0;
         assert_eq!(
             validate_rule_overrides(&values),
-            Some(failure::INVALID_CORNERRELIEF_SIZE)
+            Some(failure::CORNER_RELIEF_SIZE_TOO_SMALL)
         );
 
         values.two_bend_size = 1e-4;
@@ -2486,7 +2486,7 @@ mod tests {
         values.three_bend_radius = 0.0;
         assert_eq!(
             validate_rule_overrides(&values),
-            Some(failure::INVALID_3BENDCORNERRELIEF_RADIUS)
+            Some(failure::THREE_BEND_RELIEF_RADIUS_TOO_SMALL)
         );
 
         values.three_bend_radius = 1e-4;
@@ -2498,24 +2498,24 @@ mod tests {
         // §6.11: toolkit codes 40/38/39/36 map onto the failure identifiers.
         assert_eq!(
             contour_toolkit_finding(40),
-            Some(failure::CFLANGE_CLOSE_LOOP)
+            Some(failure::CONTOUR_PROFILE_CLOSED)
         );
         assert_eq!(
             contour_toolkit_finding(38),
-            Some(failure::CFLANGE_CURVE_RADIUS_TOO_SMALL)
+            Some(failure::CONTOUR_ARC_TOO_TIGHT)
         );
         assert_eq!(
             contour_toolkit_finding(39),
-            Some(failure::CFLANGE_INVALID_GEOM)
+            Some(failure::CONTOUR_CURVE_KIND_UNSUPPORTED)
         );
         assert_eq!(
             contour_toolkit_finding(36),
-            Some(failure::CFLANGE_CURVE_NOT_TANGENT)
+            Some(failure::CONTOUR_CURVE_CORNER)
         );
         assert_eq!(contour_toolkit_finding(0), None);
         assert_eq!(
             contour_multiedge_check(2, false),
-            Some(failure::CFLANGE_INVALID_CURVE_FOR_MULTIEDGE_CFJOIN)
+            Some(failure::CONTOUR_PROFILE_UNFIT_FOR_EDGE_CHAIN)
         );
         assert_eq!(contour_multiedge_check(1, false), None);
         assert_eq!(contour_multiedge_check(2, true), None);
@@ -2646,7 +2646,7 @@ mod tests {
         let mut input = edge_input();
         input.set_angle(ValueInput::Expression("180 deg".to_owned()));
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
-        assert_eq!(err.message(), failure::SM_COMPUTE_FLANGE_PROFILE);
+        assert_eq!(err.message(), failure::FLANGE_PROFILE_REJECTED);
         let mut input = edge_input();
         input.set_angle(ValueInput::Expression("2 cm".to_owned()));
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
@@ -2700,7 +2700,7 @@ mod tests {
             .set_override(Some(ValueInput::Real(0.0005)));
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), failure::INVALID_BEND_RADIUS);
+        assert_eq!(err.message(), failure::BEND_RADIUS_TOO_SMALL);
         // A Round relief override whose depth is below half the width.
         let mut input = edge_input();
         input.bend_relief_override_mut().set_override(
@@ -2710,7 +2710,7 @@ mod tests {
             Some(ValueInput::Real(0.0)),
         );
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
-        assert_eq!(err.message(), failure::INVALID_ROUND_BENDRELIEF_DEPTH);
+        assert_eq!(err.message(), failure::ROUND_RELIEF_TOO_SHALLOW);
         assert_eq!(features.count(), 1);
         // The active rule set on the collection is the one validated against.
         let rule = SheetMetalRule::fail_safe();
