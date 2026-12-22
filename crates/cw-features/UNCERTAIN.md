@@ -392,3 +392,72 @@ gives the string itself and the library is not modelled:
 placeholder. The unknown-id code 3 is fixture-confirmed.
 **Needs:** the real public-library display-name string.
 **Pin:** `empty_hub_id_display_name`.
+
+### CF-42 — the full-round face-set add never fails in the model
+§7.8 gives `FullRoundFilletFaceSets.add` the `areAutomaticSideFaces=true`
+default, which applies only while the one-face-per-side and adjacency
+conditions hold; whether the real path silently falls back to explicit
+selections when they do not, or fails the add, is unsettled. The model stores
+the flag as given and never fails the add (null center face is the only
+`None`). The related open question is whether `addFullRoundFillet` can fail at
+all on an empty or invalid face-set list: the model performs no check beyond
+the (unrepresentable) null input, so an empty full-round input is created
+successfully.
+**Needs:** differential confirmation of a face-set add with
+`areAutomaticSideFaces=true` and non-adjacent or multi-face sides, and of an
+`addFullRoundFillet` with zero face sets.
+**Pin:** `full_round_face_set_add_stores_flag`.
+
+### CF-43 — deleteMe generalization across multi-set fillets and other kinds
+The settled fixture (§7.7, D) covers deleting the feature's **only** edge set:
+code 3, the fillet stays healthy with its one set. The model generalizes: a
+multi-set fillet drops the set at the index and frees its parameters with it
+(names stay burned, U-GEN4). Whether the real edit path frees the parameters
+that way, and what `deleteMe` does on a full-round or rule fillet (which have
+no edge sets at all), is unsettled.
+**Needs:** differential confirmation of a multi-set delete (return value, the
+freed parameter names, health) and of `deleteMe` on the two other kinds.
+**Pin:** `delete_me_multi_set_removes_and_frees_params`.
+
+### CF-44 — the rule fillet has no model-parameter view
+The API exposes the rule fillet's radius and asymmetric offsets as
+`ModelParameter`s, but §24.6 settles no parameter roles for the rule fillet
+(the §24.6 fillet row covers the edge-fillet data only). The model therefore
+allocates no parameters for a rule fillet and stores the radius and offsets as
+`ValueInput`s: the `ModelParameter` view is a registered gap, not a settled
+absence.
+**Needs:** a `modelParameters` dump after a rule-fillet add (U-GEN4/B), to
+learn whether parameters exist and under which roles.
+**Pin:** `rule_fillet_allocates_no_parameters`.
+
+### CF-45 — addMidPosition allocates parameters on the edit path
+Adding a mid position to an existing feature-side variable-radius set makes
+the model allocate the point's `MidRadius` and `MidParams` parameters at edit
+time and push them onto the feature. Whether the real API allocates
+parameters the same way on the edit path (rather than rebuilding the feature's
+parameter set), and what the generated names are, is unsettled. The same
+question covers `deleteMidPosition`, which the model frees with the point.
+**Needs:** differential confirmation of the parameter list after an
+`addMidPosition`/`deleteMidPosition` on an existing fillet.
+**Pin:** `add_mid_position_allocates_two_params`.
+
+### CF-46 — convert gaps: the full-round flag, the no-sets observation and the
+parameter cleanup
+Three `convert` gaps. (a) `FullRoundFilletFeatureInput` exposes no
+`isRollingBallCorner` flag, so a full-round convert (and a full-round add)
+keeps the family default (true, U-FI3); whether the converted feature reports
+a different value is unsettled. (b) The §7.1 "add with zero edge sets gives
+code 3" observation is about `add`; whether `convert` to a plain fillet with
+an input that carries no edge sets fails the same way is unsettled — the
+model applies the settled add-time checks to every converted edge set but
+never rejects a converted fillet for having none. (c) The settled observations
+say nothing about the feature's parameters across a conversion: the model
+replaces the stored state but leaves the previous sets' parameters registered
+on the feature (and in `param_ids`), so a converted feature still reports the
+old parameters alongside any new ones; whether the real edit path frees them
+is unsettled.
+**Needs:** differential confirmation of `convert` with an empty-edge-set
+input, of the `isRollingBallCorner` readback after a full-round convert, and
+of the `modelParameters` list after a conversion that changes the edge sets.
+**Pin:** `convert_full_round_keeps_default_flag`,
+`convert_without_edge_sets_succeeds`.

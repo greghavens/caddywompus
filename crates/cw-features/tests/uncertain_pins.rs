@@ -1050,3 +1050,147 @@ fn empty_hub_id_display_name() {
         .unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
+
+use cw_features::fillet::{
+    FilletConvertInput, FilletEdgeSet, FilletFeature, FilletFeatureTypes, FilletFeatures,
+};
+
+/// CF-42: the full-round face-set add stores the automatic flag as given and
+/// never fails on the side-face conditions; the model performs no other check,
+/// so the empty full-round input is still created.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn full_round_face_set_add_stores_flag() {
+    let mut input = FilletFeatures::create_full_round_fillet_input();
+    let set = input
+        .face_sets_mut()
+        .add(
+            Some(cw_topology::FaceId::new(0)),
+            Vec::new(),
+            Vec::new(),
+            Some(true),
+        )
+        .expect("a null center face is the modelled failure");
+    assert!(set.are_automatic_side_faces());
+    let mut comp = Component::new();
+    FilletFeatures::add_full_round_fillet(&mut comp, &input).expect("no other check");
+    let feature = FilletFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(
+        feature.fillet_feature_type(),
+        Some(FilletFeatureTypes::FullRoundFilletFeatureType)
+    );
+}
+
+/// CF-43: the settled fixture covers deleting the only set (code 3); the
+/// model generalizes it — a multi-set delete removes the set at the index and
+/// frees its parameters with it (U-GEN4 names stay burned).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn delete_me_multi_set_removes_and_frees_params() {
+    let mut comp = Component::new();
+    let mut input = FilletFeatures::create_input();
+    input.add_constant_radius_edge_set(Vec::new(), ValueInput::Real(1.0), true);
+    input.add_constant_radius_edge_set(Vec::new(), ValueInput::Real(2.0), true);
+    let id = FilletFeatures::add(&mut comp, &input).unwrap();
+    // Each constant-radius set owns TangencyWeight + Radius (m-z §24.6).
+    assert_eq!(comp.params().len(), 4);
+    comp.roll_to(id).unwrap();
+    FilletEdgeSet::delete_me(&mut comp, id, 0).expect("a multi-set delete succeeds");
+    assert_eq!(comp.params().len(), 2);
+    let feature = FilletFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.edge_sets().unwrap().count(), 1);
+}
+
+/// CF-44: the rule fillet allocates no parameters — the §24.6 fillet row
+/// settles none for the rule fillet, so the radius stays a ValueInput and the
+/// `ModelParameter` view is the registered gap.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rule_fillet_allocates_no_parameters() {
+    let mut comp = Component::new();
+    let mut input = FilletFeatures::create_rule_fillet_input();
+    input.set_radius(Some(ValueInput::Real(1.0))).unwrap();
+    let id = FilletFeatures::add_rule_fillet(&mut comp, &input).unwrap();
+    assert!(comp.params().is_empty());
+    let feature = FilletFeatures::new(&comp)
+        .item(id.index() as usize)
+        .unwrap();
+    assert_eq!(
+        feature.fillet_feature_type(),
+        Some(FilletFeatureTypes::RuleFilletFeatureType)
+    );
+    assert!(feature.rule_fillet_settings().is_some());
+    assert_eq!(feature.is_rolling_ball_corner(), Some(false));
+}
+
+/// CF-45: adding a mid position to an existing feature-side variable-radius
+/// set allocates the point's MidRadius/MidParams parameters at edit time.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn add_mid_position_allocates_two_params() {
+    let mut comp = Component::new();
+    let mut input = FilletFeatures::create_input();
+    input.edge_set_inputs_mut().add_variable_radius_edge_set(
+        Vec::new(),
+        ValueInput::Real(1.0),
+        ValueInput::Real(2.0),
+        true,
+    );
+    let id = FilletFeatures::add(&mut comp, &input).unwrap();
+    // TangencyWeight + StartRadius + EndRadius, no mid points yet.
+    assert_eq!(comp.params().len(), 3);
+    comp.roll_to(id).unwrap();
+    FilletEdgeSet::add_mid_position(
+        &mut comp,
+        id,
+        0,
+        Some(ValueInput::Real(0.5)),
+        Some(ValueInput::Real(1.5)),
+    )
+    .expect("the edit succeeds");
+    assert_eq!(comp.params().len(), 5);
+}
+
+/// CF-46(a): the full-round input exposes no isRollingBallCorner flag; the
+/// model keeps the family default (true, U-FI3) across a full-round convert.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn convert_full_round_keeps_default_flag() {
+    let mut comp = Component::new();
+    let mut input = FilletFeatures::create_input();
+    input.add_constant_radius_edge_set(Vec::new(), ValueInput::Real(1.0), true);
+    let id = FilletFeatures::add(&mut comp, &input).unwrap();
+    let full_round = FilletFeatures::create_full_round_fillet_input();
+    comp.roll_to(id).unwrap();
+    FilletFeature::convert(&mut comp, id, FilletConvertInput::FullRound(&full_round))
+        .expect("the convert succeeds");
+    let feature = FilletFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(
+        feature.fillet_feature_type(),
+        Some(FilletFeatureTypes::FullRoundFilletFeatureType)
+    );
+    assert_eq!(feature.is_rolling_ball_corner(), Some(true));
+}
+
+/// CF-46(b)/(c): convert never rejects an input without edge sets, and the
+/// previous sets' parameters stay registered on the feature.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn convert_without_edge_sets_succeeds() {
+    let mut comp = Component::new();
+    let mut input = FilletFeatures::create_input();
+    input.add_constant_radius_edge_set(Vec::new(), ValueInput::Real(1.0), true);
+    let id = FilletFeatures::add(&mut comp, &input).unwrap();
+    let empty = FilletFeatures::create_input();
+    comp.roll_to(id).unwrap();
+    FilletFeature::convert(&mut comp, id, FilletConvertInput::Fillet(&empty))
+        .expect("the §7.1 no-sets check is an `add` observation only");
+    let feature = FilletFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(
+        feature.fillet_feature_type(),
+        Some(FilletFeatureTypes::FilletFeatureType)
+    );
+    assert_eq!(feature.edge_sets().unwrap().count(), 0);
+    // CF-46(c): the old set's parameters are still registered.
+    assert_eq!(comp.params().len(), 2);
+}
