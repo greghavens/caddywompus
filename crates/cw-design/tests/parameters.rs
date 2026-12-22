@@ -57,24 +57,25 @@ fn user_parameter_creation() {
     // Boolean-like words are unitless numbers.
     let f = d.add_user_parameter("f", &expr("true"), "", "").unwrap();
     close(d.parameter_value(f).unwrap(), 1.0);
-    // Failures: boolean input, bad name, duplicate, bad expression, unit mismatch.
-    for (name, v, unit) in [
-        ("x", ValueInput::Boolean(true), "mm"),
-        ("1x", expr("1"), "mm"),
-        ("a", expr("1"), "mm"),
-        ("y", expr("1 +"), "mm"),
-        ("z", expr("1 kg"), "mm"),
+    // Failures: boolean input, bad name and duplicate are bad calls (3); with a unit given,
+    // a bad expression and a unit mismatch fail its standardization (6).
+    for (name, v, unit, code) in [
+        ("x", ValueInput::Boolean(true), "mm", 3),
+        ("1x", expr("1"), "mm", 3),
+        ("a", expr("1"), "mm", 3),
+        ("y", expr("1 +"), "mm", 6),
+        ("z", expr("1 kg"), "mm", 6),
     ] {
         assert_eq!(
             d.add_user_parameter(name, &v, unit, "")
                 .unwrap_err()
                 .code()
                 .value(),
-            3,
+            code,
             "{name}"
         );
     }
-    assert_eq!(d.user_parameters().len(), 6);
+    assert_eq!(d.user_parameters().len(), 7);
 }
 
 #[test]
