@@ -44,9 +44,11 @@
 //! edge, ruled over the signed distance. Tangent rulings are
 //! cos a·T + sin a·N (T the outward in-face direction, N the face normal);
 //! Normal rulings sin a·T + cos a·N; Direction rulings cos a·v + sin a·(t × v)
-//! with the wire first oriented against v (counter-clockwise seen from v, a
-//! chain without area starting at the end nearer its bounding box's minimum
-//! corner). A Direction rule without an entity takes the sketch plane normal
+//! with the wire first oriented against v (its sampled area about the centre
+//! of its bounding box not pointing against v; a wire without area starting
+//! at the end nearer the box's minimum corner). A sketch profile reaches the
+//! build as a bare wire, so only the Direction rule can rule it. `add` runs
+//! the build: a failed build fails it with code 3. A Direction rule without an entity takes the sketch plane normal
 //! turned to non-negative Z (+Z for a chain without area). A straight edge
 //! gives a planar strip; a circular edge on a planar face an annulus piece,
 //! a cylinder or a cone. Where consecutive strips leave a gap a rounded
@@ -734,6 +736,28 @@ fn create_ruled_surface(
     }
     comp.check_body_inputs(&bodies)?;
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
+    // The request builds the sheet: a failed build fails add with code 3.
+    let context = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+    let evaluate = |value: &ValueInput, units: &str| match value {
+        ValueInput::Real(v) => Ok(*v),
+        ValueInput::Expression(text) => comp.params().evaluate(text, units, &context),
+    };
+    let request = SheetRequest {
+        profile: &profile,
+        kind: input.ruled_surface_type,
+        direction: input.direction,
+        alternate_face: input.alternate_face,
+        corner_type: input.corner_type,
+        distance: evaluate(&distance, "cm")?,
+        angle: evaluate(&angle, "rad")?,
+    };
+    compute_sheet(comp, &request).map_err(|err| match err {
+        FeatureError::Expression(_) | FeatureError::InvalidArgument(_) => err,
+        other => FeatureError::RequestFailedRuntime(format!(
+            "Failed to create the ruled surface: {}",
+            other.message()
+        )),
+    })?;
 
     if !comp.is_parametric_component() {
         // The direct branch: no timeline node, no state, no parameters.
@@ -1329,50 +1353,76 @@ fn body_is_solid(topo: &Topology) -> bool {
     !shells.is_empty() && shells.iter().all(|s| s.closed)
 }
 
-/// The signed area of the chain about `v` (the chain closed by its chord).
-fn chain_area(edges: &[RuledEdge], v: Vector3) -> f64 {
+/// The wire sampled along its curves (shared points between curves not
+/// repeated).
+fn chain_samples(edges: &[RuledEdge]) -> Vec<Point3> {
     let mut points: Vec<Point3> = Vec::new();
     for e in edges {
-        match e.arc {
-            None => points.push(e.start),
-            Some(a) => {
-                // Sample the arc for the area.
-                for k in 0..16 {
-                    let t = a.sweep * f64::from(k) / 16.0;
-                    points.push(crate::brep_build::rotate_about(
-                        e.start, a.center, a.axis, t,
-                    ));
-                }
+        let steps = match e.arc {
+            None => 1,
+            Some(_) => 100,
+        };
+        for k in 0..steps {
+            let p = match e.arc {
+                None => e.start,
+                Some(a) => crate::brep_build::rotate_about(
+                    e.start,
+                    a.center,
+                    a.axis,
+                    a.sweep * f64::from(k) / f64::from(steps),
+                ),
+            };
+            if points.last().is_none_or(|q| !same_point(*q, p)) {
+                points.push(p);
             }
         }
     }
-    if let Some(last) = edges.last() {
+    if let Some(last) = edges.last()
+        && points.last().is_none_or(|q| !same_point(*q, last.end))
+    {
         points.push(last.end);
     }
-    newell(&points).dot(v) * 0.5
+    points
 }
 
-/// Orients the wire against the direction vector: a chain with area runs
-/// counter-clockwise seen from the tip of `v`; a chain without area starts
-/// at the end nearer the minimum corner of its bounding box.
+/// The corners of the wire's bounding box.
+fn bounding_corners(points: &[Point3]) -> (Point3, Point3) {
+    let mut lo = points[0];
+    let mut hi = points[0];
+    for p in points {
+        lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+        hi = Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+    }
+    (lo, hi)
+}
+
+/// Orients the wire against the direction vector: the signed area of the
+/// sampled wire swept about the centre of its bounding box (consecutive
+/// samples, not closed by the chord) must not point against `v`; a wire
+/// without area starts at the end nearer the minimum corner of its box.
 fn orient_against(edges: Vec<RuledEdge>, v: Vector3) -> Vec<RuledEdge> {
     let reverse = |edges: Vec<RuledEdge>| -> Vec<RuledEdge> {
         edges.into_iter().rev().map(RuledEdge::reversed).collect()
     };
-    let area = chain_area(&edges, v);
-    if area.abs() > POINT_TOL {
-        return if area < 0.0 { reverse(edges) } else { edges };
-    }
-    let (Some(first), Some(last)) = (edges.first(), edges.last()) else {
+    let points = chain_samples(&edges);
+    if points.is_empty() {
         return edges;
-    };
-    let mut lo = first.start;
-    for e in &edges {
-        for p in [e.start, e.end] {
-            lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
-        }
     }
-    if (last.end - lo).length() < (first.start - lo).length() {
+    let (lo, hi) = bounding_corners(&points);
+    let c = Point3::new(
+        (lo.x + hi.x) * 0.5,
+        (lo.y + hi.y) * 0.5,
+        (lo.z + hi.z) * 0.5,
+    );
+    let mut area = Vector3::new(0.0, 0.0, 0.0);
+    for w in points.windows(2) {
+        area += (w[0] - c).cross(w[1] - c);
+    }
+    let along = area.dot(v) * 0.5;
+    if along.abs() > POINT_TOL {
+        return if along < 0.0 { reverse(edges) } else { edges };
+    }
+    if (points[0] - lo).length() > (points[0] - hi).length() {
         reverse(edges)
     } else {
         edges
@@ -1403,8 +1453,9 @@ fn derived_direction(edges: &[RuledEdge], normal: Vector3) -> Vector3 {
 /// Code 2 when the feature has no stored state, a parameter does not
 /// evaluate, an edge is neither straight nor circular on a planar face, or
 /// a curved strip's rulings turn about the edge; code 3 when the distance is
-/// zero, a Tangent or Normal rule has an open sketch profile (no face to
-/// rule from), or a Direction rule with an edge profile has no direction.
+/// zero, a Tangent or Normal rule has a sketch profile (a bare wire, no
+/// face to rule from), or a Direction rule with an edge profile has no
+/// direction.
 pub fn compute_ruled_surface(
     comp: &Component,
     feature: FeatureId,
@@ -1417,29 +1468,62 @@ pub fn compute_ruled_surface(
     let context = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
     let distance = comp.params().value(state.distance, &context)?;
     let angle = comp.params().value(state.angle, &context)?;
+    compute_sheet(
+        comp,
+        &SheetRequest {
+            profile: &state.profile,
+            kind: state.ruled_surface_type,
+            direction: state.direction,
+            alternate_face: state.alternate_face,
+            corner_type: state.corner_type,
+            distance,
+            angle,
+        },
+    )
+}
+
+/// The inputs of one ruled-sheet build.
+struct SheetRequest<'a> {
+    profile: &'a RuledSurfaceProfile,
+    kind: RuledSurfaceTypes,
+    direction: Option<RuledSurfaceDirection>,
+    alternate_face: bool,
+    corner_type: RuledSurfaceCornerTypes,
+    distance: f64,
+    angle: f64,
+}
+
+fn compute_sheet(
+    comp: &Component,
+    request: &SheetRequest<'_>,
+) -> Result<RuledSurfaceComputed, FeatureError> {
+    let (distance, angle) = (request.distance, request.angle);
     if distance.abs() <= POINT_TOL {
         return Err(FeatureError::RequestFailed(
             "a ruled surface needs a nonzero distance",
         ));
     }
-    let (edges, closed, sketch_normal) = match &state.profile {
+    let (edges, closed, sketch_normal) = match request.profile {
         RuledSurfaceProfile::Sketch(pid) => {
             let (edges, closed, normal) = sketch_edges(comp, *pid)?;
             (edges, closed, Some(normal))
         }
         RuledSurfaceProfile::Edges(refs) => {
-            let (edges, closed) = brep_edges(comp, refs, state.alternate_face)?;
+            let (edges, closed) = brep_edges(comp, refs, request.alternate_face)?;
             (edges, closed, None)
         }
     };
-    let (edges, rule) = match state.ruled_surface_type {
+    let (edges, rule) = match request.kind {
         RuledSurfaceTypes::TangentRuledSurfaceType | RuledSurfaceTypes::NormalRuledSurfaceType => {
-            if sketch_normal.is_some() && !closed {
+            // A sketch profile reaches the build as a bare wire: the Tangent
+            // and Normal rules take their rulings from the face next to each
+            // edge, and a wire has none.
+            if sketch_normal.is_some() {
                 return Err(FeatureError::RequestFailed(
-                    "an open sketch profile has no face to rule from: use a direction",
+                    "a sketch profile has no face to rule from: use a direction",
                 ));
             }
-            let rule = if state.ruled_surface_type == RuledSurfaceTypes::TangentRuledSurfaceType {
+            let rule = if request.kind == RuledSurfaceTypes::TangentRuledSurfaceType {
                 Rule::Tangent(angle)
             } else {
                 Rule::Normal(angle)
@@ -1447,7 +1531,7 @@ pub fn compute_ruled_surface(
             (edges, rule)
         }
         RuledSurfaceTypes::DirectionRuledSurfaceType => {
-            let v = match (state.direction, sketch_normal) {
+            let v = match (request.direction, sketch_normal) {
                 (Some(d), _) => {
                     let (v, from_plane) =
                         direction_vector(comp, &d).ok_or(FeatureError::InternalValidation(
@@ -1471,7 +1555,7 @@ pub fn compute_ruled_surface(
             (orient_against(edges, v), Rule::Direction(v, angle))
         }
     };
-    build_ruled_sheet(&edges, rule, closed, distance, state.corner_type)
+    build_ruled_sheet(&edges, rule, closed, distance, request.corner_type)
 }
 
 /// The corner treatment at the joint where edge `a` ends and edge `b`
@@ -2343,13 +2427,26 @@ mod tests {
         })
     }
 
-    fn sketch_ruled(comp: &mut Component, corner: i32) -> RuledSurfaceComputed {
-        let pid = square_profile(comp);
+    /// The boundary of the square patch as an edge profile, in loop order.
+    fn patch_chain(comp: &mut Component) -> RuledSurfaceProfile {
+        let (body, _) = square_patch(comp);
+        let edges = comp.body_geometry(body).unwrap().edges();
+        RuledSurfaceProfile::Edges(
+            edges
+                .into_iter()
+                .map(|edge| BRepEdgeRef { body, edge })
+                .collect(),
+        )
+    }
+
+    /// Tangent strips around the square patch's boundary.
+    fn patch_ruled(comp: &mut Component, corner: i32, angle: f64) -> RuledSurfaceComputed {
+        let profile = patch_chain(comp);
         let mut input = RuledSurfaceFeatures::new(comp)
             .create_input(
-                Some(RuledSurfaceProfile::Sketch(pid)),
+                Some(profile),
                 Some(ValueInput::Real(1.0)),
-                Some(ValueInput::Real(0.0)),
+                Some(ValueInput::Real(angle)),
                 0,
                 None,
             )
@@ -2357,6 +2454,10 @@ mod tests {
         input.set_corner_type(corner).unwrap();
         let id = add_ruled_surface(comp, &input).unwrap();
         compute_ruled_surface(comp, id).unwrap()
+    }
+
+    fn sketch_ruled(comp: &mut Component, corner: i32) -> RuledSurfaceComputed {
+        patch_ruled(comp, corner, 0.0)
     }
 
     #[test]
@@ -2427,7 +2528,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        let id = add_ruled_surface(comp, &input).unwrap();
+        let id = add_ruled_surface(comp, &input)?;
         compute_ruled_surface(comp, id)
     }
 
@@ -2518,9 +2619,13 @@ mod tests {
             computed.topology.parts().faces[0].surface,
             cw_geom::Surface::Cone(_)
         ));
-        // The Tangent rule rules a closed circle's region outward: an annulus.
-        let computed = sketch_sheet(&mut comp, circle(), 0, 0.0).unwrap();
-        assert!((computed.area - std::f64::consts::PI * (9.0 - 4.0)).abs() < 1e-12);
+        // The Tangent rule has no face to rule from on a sketch circle.
+        assert_eq!(
+            sketch_sheet(&mut comp, circle(), 0, 0.0)
+                .unwrap_err()
+                .code(),
+            FeatureErrorCode::BadApiCallError
+        );
     }
 
     #[test]
@@ -2586,18 +2691,22 @@ mod tests {
     }
 
     #[test]
-    fn tangent_and_normal_rules_need_a_face_under_an_open_sketch_profile() {
+    fn tangent_and_normal_rules_need_a_face_under_a_sketch_profile() {
+        // A sketch profile, open or closed, reaches the build as a bare wire:
+        // add fails with code 3.
         let mut comp = Component::new();
         for kind in [0, 1] {
-            let line = ProfileShape::Polygon {
-                points: vec![p(0.0, 0.0, 0.0), p(3.0, 0.0, 0.0)],
-                closed: false,
-            };
-            assert_eq!(
-                sketch_sheet(&mut comp, line, kind, 0.0).unwrap_err().code(),
-                FeatureErrorCode::BadApiCallError
-            );
+            for closed in [false, true] {
+                let shape = ProfileShape::Polygon {
+                    points: vec![p(0.0, 0.0, 0.0), p(3.0, 0.0, 0.0), p(3.0, 2.0, 0.0)],
+                    closed,
+                };
+                let err = sketch_sheet(&mut comp, shape, kind, 0.0).unwrap_err();
+                assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+                assert!(matches!(err, FeatureError::RequestFailedRuntime(_)));
+            }
         }
+        assert_eq!(RuledSurfaceFeatures::new(&comp).count(), 0);
     }
 
     #[test]
@@ -2606,16 +2715,7 @@ mod tests {
         // corner fill is the flat sector between the two rulings.
         let a = 0.4_f64;
         let mut comp = Component::new();
-        let square = ProfileShape::Polygon {
-            points: vec![
-                p(-2.0, -2.0, 0.0),
-                p(2.0, -2.0, 0.0),
-                p(2.0, 2.0, 0.0),
-                p(-2.0, 2.0, 0.0),
-            ],
-            closed: true,
-        };
-        let computed = sketch_sheet(&mut comp, square, 0, a).unwrap();
+        let computed = patch_ruled(&mut comp, 0, a);
         assert_eq!(computed.corner_faces, 4);
         // Two rulings (cos a, 0, sin a) and (0, cos a, sin a) span the angle
         // acos(sin² a).
@@ -2753,15 +2853,44 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_distance_fails_the_compute() {
+    fn a_zero_distance_fails_add() {
         let mut comp = Component::new();
         let (body, edge) = square_patch(&mut comp);
         let mut input = strip_input(&comp, body, edge);
         input.set_distance(Some(ValueInput::Real(0.0))).unwrap();
-        let id = add_ruled_surface(&mut comp, &input).unwrap();
         assert_eq!(
-            compute_ruled_surface(&comp, id).unwrap_err().code(),
+            add_ruled_surface(&mut comp, &input).unwrap_err().code(),
             FeatureErrorCode::BadApiCallError
         );
+    }
+
+    #[test]
+    fn a_direction_rule_orients_an_open_wire_about_its_box_centre() {
+        // An L-shaped open wire (0,0) → (4,0) → (4,3) with v = +Z: about the
+        // centre of its box the wire turns counter-clockwise, so it is kept;
+        // reversed it is turned back. Either way the outward side of an
+        // angled ruling is t × v.
+        let a = 0.3_f64;
+        for points in [
+            vec![p(0.0, 0.0, 0.0), p(4.0, 0.0, 0.0), p(4.0, 3.0, 0.0)],
+            vec![p(4.0, 3.0, 0.0), p(4.0, 0.0, 0.0), p(0.0, 0.0, 0.0)],
+        ] {
+            let mut comp = Component::new();
+            let shape = ProfileShape::Polygon {
+                points,
+                closed: false,
+            };
+            let computed = sketch_sheet(&mut comp, shape, 2, a).unwrap();
+            // Running (0,0) → (4,0), t × v = (0, −1, 0): the first strip
+            // leans toward −y.
+            let ymin = computed
+                .topology
+                .parts()
+                .vertices
+                .iter()
+                .map(|v| v.point.y)
+                .fold(f64::MAX, f64::min);
+            assert!((ymin + a.sin()).abs() < 1e-12);
+        }
     }
 }
