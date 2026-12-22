@@ -52,7 +52,7 @@ pub use lists::{
 };
 pub use offsets::{OffsetConstraint, OffsetConstraintInput};
 pub use patterns::{
-    MAX_PATTERN_AXIS_COUNT, MAX_PATTERN_COPIES, PatternDistanceType, RectangularPatternConstraint,
+    MAX_PATTERN_AXIS_COUNT, PatternDistanceType, RectangularPatternConstraint,
     RectangularPatternConstraintInput, ValueInput,
 };
 pub use profiles::{
