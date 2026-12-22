@@ -19,6 +19,9 @@ pub struct SheetContent {
     /// Dimensions.
     #[serde(default)]
     pub(crate) dimensions: Vec<crate::dimension::Dimension>,
+    /// Automatic dimensions the user deleted: auto-dimension never adds them again.
+    #[serde(default)]
+    pub(crate) deleted_automatic: Vec<crate::dimension::Dimension>,
     /// Tables.
     #[serde(default)]
     pub(crate) tables: Vec<crate::table::Table>,
