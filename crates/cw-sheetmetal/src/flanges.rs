@@ -78,6 +78,14 @@ const DUPLICATE_EDGE_MSG: &str = "the same edge appears twice in the flange";
 /// Refusal: a flange that runs up to an object takes a single edge definition.
 const TO_OBJECT_SINGLE_EDGE_MSG: &str =
     "a flange that runs up to an object takes a single edge definition";
+/// Refusal: the object a flange runs up to is of a kind it cannot run up to.
+const TO_OBJECT_KIND_MSG: &str = "a flange can only run up to a flat face, a construction plane, a vertex or a construction point";
+/// Refusal: the face a flange runs up to is curved.
+const TO_OBJECT_FACE_NOT_FLAT_MSG: &str = "a flange can only run up to a flat face";
+/// Refusal: an edge flange's to-object extent was not set before add.
+const TO_OBJECT_UNSET_MSG: &str = "set the object the flange runs up to before adding it";
+/// Refusal: an edge flange's distance extent was not set before add.
+const DISTANCE_UNSET_MSG: &str = "set the flange distance before adding it";
 /// Refusal: a symmetric flange width needs a value.
 const SYMMETRIC_WIDTH_UNSET_MSG: &str = "a symmetric flange width needs a value";
 /// Refusal: a symmetric flange width must be greater than zero.
@@ -713,6 +721,8 @@ pub struct EdgeFlangeInput {
     bend_relief_override: BendReliefOverride,
     two_bend_corner_override: TwoBendCornerOverride,
     three_bend_corner_override: ThreeBendCornerOverride,
+    /// The design the input was made for; a face target is looked up in it.
+    timeline: Option<Timeline>,
 }
 
 impl EdgeFlangeInput {
@@ -736,6 +746,7 @@ impl EdgeFlangeInput {
             is_flipped: false,
             to_entity: None,
             to_entity_offset: None,
+            timeline: None,
             bend_radius_override: BendRadiusOverride::input(),
             bend_relief_override: BendReliefOverride::input(),
             two_bend_corner_override: TwoBendCornerOverride::input(),
@@ -842,10 +853,17 @@ impl EdgeFlangeInput {
     ) -> Result<bool, SheetMetalError> {
         api(|| {
             if !to_entity.is_accepted() {
-                return Err(SheetMetalError::BadApi(
-                    "setToObjectExtent: toEntity must be a planar BRepFace, a ConstructionPlane, \
-                 a BRepVertex or a ConstructionPoint",
-                ));
+                return Err(SheetMetalError::BadApi(TO_OBJECT_KIND_MSG));
+            }
+            if let (FlangeToEntity::Face(face), Some(timeline)) = (to_entity, &self.timeline) {
+                let curved = timeline.with_bodies(|bodies| {
+                    bodies.body_of_face(face).is_some_and(|body| {
+                        !matches!(body.face_surface(face), Some(cw_geom::Surface::Plane(_)))
+                    })
+                });
+                if curved {
+                    return Err(SheetMetalError::BadApi(TO_OBJECT_FACE_NOT_FLAT_MSG));
+                }
             }
             self.extent = FlangeExtentTypes::ToObject;
             self.distance = None;
@@ -1529,17 +1547,13 @@ fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
     match input.extent_type() {
         FlangeExtentTypes::Distance => {
             let Some(distance) = input.distance() else {
-                return Err(SheetMetalError::BadApi(
-                    " call setDistanceExtent() before add()",
-                ));
+                return Err(SheetMetalError::BadApi(DISTANCE_UNSET_MSG));
             };
             length_of(distance, DISTANCE_NOT_LENGTH_MSG)?;
         }
         FlangeExtentTypes::ToObject => {
             if input.to_entity().is_none() {
-                return Err(SheetMetalError::BadApi(
-                    " call setToObjectExtent() before add()",
-                ));
+                return Err(SheetMetalError::BadApi(TO_OBJECT_UNSET_MSG));
             }
             if input.edge_definitions().len() > 1 {
                 return Err(SheetMetalError::BadApi(TO_OBJECT_SINGLE_EDGE_MSG));
@@ -1988,7 +2002,9 @@ impl FlangeFeatures {
         edges: Vec<EdgeRef>,
         distance: Option<ValueInput>,
     ) -> EdgeFlangeInput {
-        EdgeFlangeInput::new(edges, distance)
+        let mut input = EdgeFlangeInput::new(edges, distance);
+        input.timeline = Some(self.timeline.clone());
+        input
     }
 
     /// `add(input)` (§6.1): validates the input and records the feature; null on failure
@@ -2268,7 +2284,7 @@ mod tests {
         let err = features
             .add(FlangeFeatureInput::Edge(no_distance))
             .unwrap_err();
-        assert_eq!(err.message(), " call setDistanceExtent() before add()");
+        assert_eq!(err.message(), DISTANCE_UNSET_MSG);
 
         // Duplicate edges (measured: both orientations fail at add, code 3).
         let dup = EdgeFlangeInput::new(
@@ -2300,8 +2316,8 @@ mod tests {
 
     #[test]
     fn to_object_extent_kind_gate() {
-        // §6.5: the kind message; the accepted kinds pass the set (planarity is
-        // UNCERTAIN SM-20).
+        // §6.5: the kind message; the accepted kinds pass the set, whatever the offset's
+        // sign.
         let mut input = edge_input();
         let err = input
             .set_to_object_extent(
@@ -2309,11 +2325,7 @@ mod tests {
                 ValueInput::Real(-1.0),
             )
             .unwrap_err();
-        assert_eq!(
-            err.message(),
-            "setToObjectExtent: toEntity must be a planar BRepFace, a ConstructionPlane, \
-             a BRepVertex or a ConstructionPoint"
-        );
+        assert_eq!(err.message(), TO_OBJECT_KIND_MSG);
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert!(
             input
@@ -2329,6 +2341,31 @@ mod tests {
         assert_eq!(input.extent_type(), FlangeExtentTypes::ToObject);
         assert!(input.distance().is_none());
         assert_eq!(input.to_entity_offset(), Some(&ValueInput::Real(-1.0)));
+    }
+
+    #[test]
+    fn a_curved_face_target_is_refused_at_set_time() {
+        let timeline = crate::testing::flanged_plate();
+        let features = FlangeFeatures::with_timeline(&timeline);
+        let mut input = features.create_edge_flange_input(
+            vec![crate::testing::loose_edge(0)],
+            Some(ValueInput::Real(2.0)),
+        );
+        let bend = crate::testing::faces_of(&timeline, crate::body::FaceKind::BendInner)[0];
+        let err = input
+            .set_to_object_extent(FlangeToEntity::Face(bend), ValueInput::Real(0.0))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), TO_OBJECT_FACE_NOT_FLAT_MSG);
+        assert_eq!(input.extent_type(), FlangeExtentTypes::Distance);
+        // A flat face is taken, with a negative offset too.
+        let top = crate::testing::top_face(&timeline);
+        assert!(
+            input
+                .set_to_object_extent(FlangeToEntity::Face(top), ValueInput::Real(-1.0))
+                .unwrap()
+        );
+        assert_eq!(input.extent_type(), FlangeExtentTypes::ToObject);
     }
 
     #[test]
