@@ -921,7 +921,16 @@ impl ScriptManager {
                 ScriptRecord::new(entry.clone(), manifest, LocationType::LINKED, None),
             );
         }
-        let host_type = match self.records.get_mut(&entry) {
+        self.finish_linking(&entry)?;
+        self.save_state();
+        Ok(entry)
+    }
+
+    /// The tail both `addExisting` and `APIDebug.loadScript` share: the record becomes
+    /// linked (overwriting any earlier location) and a Python program gets its editor
+    /// launch file with the debugging-port preference (0 without a UI).
+    fn finish_linking(&mut self, entry: &EntryPath) -> AddinResult<()> {
+        let host_type = match self.records.get_mut(entry) {
             Some(record) => {
                 record.location = LocationType::LINKED;
                 record.host_type
@@ -934,10 +943,55 @@ impl ScriptManager {
             } else {
                 0
             };
-            self.write_launch_config(folder, port);
+            self.write_launch_config(&entry.folder(), port);
         }
-        self.save_state();
+        Ok(())
+    }
+
+    /// `APIDebug.loadScript`: registers the program whose entry file is `entry_file` with
+    /// the kind the command chose. A path already known with that kind is registered again
+    /// (its removed mark is cleared); a known path of the other kind fails. A new path must
+    /// pass the manifest reader, and the manifest's own kind (exactly `script` is a script)
+    /// must match. The record becomes linked either way. The per-user list is not
+    /// rewritten.
+    pub fn load_script(&mut self, entry_file: &Path, kind: ScriptKind) -> AddinResult<EntryPath> {
+        let entry = EntryPath::new(entry_file);
+        if let Some(record) = self.records.get_mut(&entry) {
+            if record.kind() != kind {
+                return Err(AddinError::bad_call(format!(
+                    "{entry} is already known as another kind of program"
+                )));
+            }
+            record.is_removed = false;
+        } else {
+            let in_addin_folder = self.paths.is_in_addin_folder(entry_file);
+            let manifest = Manifest::read(entry_file, &self.settings, in_addin_folder)
+                .map_err(|rejection| AddinError::bad_call(rejection.to_string()))?;
+            if probe_manifest_file(&manifest_path_for(entry_file)) != kind {
+                return Err(AddinError::bad_call(format!(
+                    "the manifest type of {entry} does not match the program"
+                )));
+            }
+            self.records.insert(
+                entry.clone(),
+                ScriptRecord::new(entry.clone(), manifest, LocationType::LINKED, None),
+            );
+        }
+        self.finish_linking(&entry)?;
         Ok(entry)
+    }
+
+    /// `APIDebug.stopScript /unload`: the record leaves the table and its path joins the
+    /// in-memory list of unloaded paths; the per-user list is not rewritten. An unknown
+    /// path is a failure.
+    pub fn unload_script(&mut self, entry: &EntryPath) -> AddinResult<()> {
+        if self.records.remove(entry).is_none() {
+            return Err(AddinError::bad_call(format!(
+                "there is no program at {entry}"
+            )));
+        }
+        self.unloaded.push(entry.clone());
+        Ok(())
     }
 
     /// The Python editor launch template: `<templates>/Python/vscode/launch.json`.
