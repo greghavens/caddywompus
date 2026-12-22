@@ -124,7 +124,8 @@ stating what to compare against Fusion.
    the constructor writes
    the vtables, mesh manager, owning body and face vector but never writes
    the tolerance slot, and the allocator is a bare `malloc` wrapper with no
-   zero-fill, so the native default is indeterminate (fresh-page `0.0` in
+   zero-fill (registry D7), so the native default is indeterminate (fresh-
+   page `0.0` in
    practice, not contractual) and the crate's `None` ("never set") is the
    faithful encoding. The `calculate` contract is settled from the body:
    code 2 for a null body, code 2 for no face to mesh, code 2 on any
@@ -259,11 +260,12 @@ stating what to compare against Fusion.
     range check at set time on any mesh-feature `ValueInput`. Open: whether
     `add` rejects or clamps out-of-range values (the execute helpers are
     disassembly-only). The crate's `add` accepts any finite value and stores it
-    unchanged. Decompiled NaFusion10: the `Mesh*ActionRequestContext` layer
-    is a pure data holder — trivial `ParameterValue<T>` getters, cached
-    `editFeature` returning the design-capture `IDc*Feature*`, constructors
-    that store parameters with no range checks — so the clamp/reject decision
-    is command/kernel behavior and stays a Wine-differential parity target.
+    unchanged. Decompiled NaFusion10: the mesh-feature request-context layer
+    is a pure data holder — trivial parameter-value getters, cached
+    `editFeature` returning design-capture feature pointers, constructors
+    that store parameters with no range checks (registry cw-mesh pin table
+    row 14) — so the clamp/reject decision is command/kernel behavior and
+    stays a Wine-differential parity target.
     Compare: sweep the boundaries under Wine. Isolated in the
     feature inputs' `set_*` methods and `from_input`; test
     `value_inputs_accept_out_of_range_values`.
