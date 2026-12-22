@@ -131,6 +131,9 @@ pub struct OpenDocument {
     pub selection: Selections,
     /// Opened from a recovery backup and not saved since.
     pub recovered: bool,
+    /// The file a recovered copy came from, when it could not be reopened there: its
+    /// first save writes to that file instead of asking.
+    pub recovered_from: Option<std::path::PathBuf>,
     steps: Vec<Step>,
     redo_steps: Vec<Step>,
 }
@@ -169,6 +172,7 @@ impl OpenDocument {
             scene,
             selection: Selections::new(),
             recovered: false,
+            recovered_from: None,
             steps: Vec::new(),
             redo_steps: Vec::new(),
         }

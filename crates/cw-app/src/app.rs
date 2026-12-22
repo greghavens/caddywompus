@@ -334,7 +334,13 @@ impl Application {
                 std::mem::swap(on_file.design_mut(), doc.design_mut());
                 doc = on_file;
             }
+            let reopened = doc.path().is_some();
             let id = self.documents.add_recovered(doc, &entry.name);
+            if !reopened
+                && let Some(d) = self.documents.get_mut(id)
+            {
+                d.recovered_from.clone_from(&entry.original);
+            }
             self.sync_workspace();
             Ok(id)
         })
@@ -373,9 +379,12 @@ impl Application {
                 return self.documents.save(id, description);
             }
             let name = d.name().to_owned();
-            let path = prompter
-                .save_path(&name)
-                .ok_or_else(|| AppError::bad_call("the save was cancelled"))?;
+            let path = match d.recovered_from.clone() {
+                Some(original) => original,
+                None => prompter
+                    .save_path(&name)
+                    .ok_or_else(|| AppError::bad_call("the save was cancelled"))?,
+            };
             self.save_as(id, &path, description)
         })
     }
