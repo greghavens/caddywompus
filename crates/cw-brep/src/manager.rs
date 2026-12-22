@@ -3028,7 +3028,7 @@ mod tests {
             .expect("the band builds");
         assert_eq!(sheet.faces().len(), 1);
         assert_eq!(sheet.edges().len(), 3);
-        assert!(sheet.validate().is_empty());
+        assert!(sheet.validate().is_empty(), "{:?}", sheet.validate());
         let face = sheet.face(sheet.faces()[0]).expect("the face resolves");
         // The area by Gauss–Legendre quadrature over the surface's domain.
         let (nodes, weights) = gauss_legendre_16();
@@ -3052,10 +3052,7 @@ mod tests {
                 }
             }
         }
-        assert!(
-            (area - std::f64::consts::TAU).abs() <= 1e-9,
-            "area {area}"
-        );
+        assert!((area - std::f64::consts::TAU).abs() <= 1e-9, "area {area}");
     }
 
     /// The 16-point Gauss–Legendre nodes and weights on [−1, 1].
