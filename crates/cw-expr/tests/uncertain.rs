@@ -189,7 +189,7 @@ fn modulo_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native max/min fold reduces its arguments (the raw-value comparison and the result construction are recorded in the private registry), so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native max/min fold compares values rather than every argument (the raw-value comparison and the result construction are recorded in the private registry), so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
 fn max_min_arity_and_unit() {
     // "max(4)" is 4; the result unit is the first dimensioned argument's.
     assert_eq!(ev("max(4)", "").unwrap(), 4.0);
@@ -358,7 +358,8 @@ fn temperatures_are_absolute() {
     // internalization, the plus value hook's numeric branch and the unary-minus mirror's
     // construction are recorded at registry r2 item 26), so a binary plus
     // raw-adds the internalized values (293.15 + 278.15 = 571.3 K); a unary minus before a
-    // numeric atom reflects the value around the unit's offset, so "-20 C" is 253.15 K. The
+    // numeric atom reflects the value around the unit's offset when the unit is a simple
+    // unit with a nonzero offset, so "-20 C" is 253.15 K. The
     // implicit offset unit over a whole bare sub-expression is cw policy and stays outside
     // this pin.
     close(ev("-20 C", "K").unwrap(), 253.15);

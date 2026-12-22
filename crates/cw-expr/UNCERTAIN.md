@@ -39,11 +39,10 @@ and each has a test in `tests/uncertain.rs` marked
    factor (the tokenize loop's scanner dispatch priority, the token string table
    and the parser's token acceptance are recorded in the private registry) — so the
    percent reading of `50%` is cw-specific.
-   `50%`: the expression resolves to no value (the multiply level, the post-parse check and
-   the driver's node discard are recorded in the private registry).
-   `50% + 1`: the result is the same no value with no error, not 50 (the right operand's
-   missing node and the post-parse check's condition on the token after the leftover are
-   recorded in the private registry). `7 % 3` is a genuine
+   `50%`: the expression resolves to no value (the evaluation mechanics are recorded in the
+   private registry).
+   `50% + 1`: the result is the same no value with no error, not 50 (the operand and check
+   mechanics are recorded in the private registry). `7 % 3` is a genuine
    modulo and matches: the expression counts as
    fully consumed and the other post-parse path accepts it (the fully-consumed condition is
    recorded in the private registry). `7 % -3` is 7 modulo (−3):
@@ -130,11 +129,10 @@ and each has a test in `tests/uncertain.rs` marked
     (`10 mm^2^2` is still ten square millimetres natively, where cw reports UnitMismatch).
 11. **Standalone unit names** are operands worth one of the unit (`10 m / s`, `mm`). Compiler
     `resolve_name` (parameters are looked up first); test `standalone_units`.
-    RESOLVED: a standalone unit name resolves to a numeric node worth one of the unit (the
-    full resolution order —
-    the name classes in their fixed order and the unit lookup — is recorded in the private
-    registry) — and a fully-consumed expression evaluates (the
-    fully-consumed condition and the evaluation path are recorded in the
+    RESOLVED: a standalone unit name resolves to a value worth one of the unit (the
+    full resolution order is recorded in the private
+    registry) — and the expression evaluates (the
+    evaluation condition and path are recorded in the
     private registry). `mm` alone is 1 mm and `10 m / s` is 10 m/s on both sides (the unit
     chain's `*`/`/` handling inverts denominator factors). The test is active.
 12. **Syntax error kinds.** An operator without operand is an incomplete expression; text that
@@ -240,11 +238,10 @@ and each has a test in `tests/uncertain.rs` marked
     RESOLVED WITH DIVERGENCE (corrects the earlier RESOLVED annotation, which had the gate
     backwards): the additive unit path unit-evaluates both operands and requires both to be
     numbers; when exactly one side is unitless, the unitless side adopts the dimensioned
-    sibling's unit — but the adoption entry point is gated on a predicate (the predicate's
-    per-class construction, the gates'
-    polarity, the adoption's unit assignment, the cache invalidation and the short-circuit
-    re-evaluation are recorded in the private registry). The dimensional-equivalence check passes
-    and the result carries the unified unit — so
+    sibling's unit — but the adoption entry point is predicate-gated (the predicate's
+    construction, the gates'
+    polarity and the adoption path are recorded in the private registry). The result carries
+    the unified unit — so
     `3 + 1 mm` is 4 mm = 0.4 cm internal in both. A unitless variable cannot adopt: the
     adoption fails, so the whole expression fails unit
     evaluation with no value (the failure path's mechanics are recorded in the private
@@ -286,17 +283,15 @@ and each has a test in `tests/uncertain.rs` marked
     child propagates the failed result instead of computing (the propagation's
     mechanics are recorded in the private registry). For `max(1; sqrt(-1))` the min/max
     helper's second-argument failure propagates. For
-    `if(sqrt(-1) > 0; 1; 2)` the comparison inherits the generic binary compute entry and
-    the failed operand propagates; the `if` node evaluates its
-    first child (the condition) and a failed condition propagates, so
-    branch selection (essentially-zero test for a numeric condition,
-    boolean payload otherwise) is reached only for successful conditions (the children's
+    `if(sqrt(-1) > 0; 1; 2)` the comparison fails and
+    the failed operand propagates; a failed condition propagates, so
+    branch selection is reached only for successful conditions (the children's
     checked path and the two evaluation orderings are recorded in the private registry).
     Division by zero is
     its own status (its number and the divisor-magnitude threshold are recorded at registry r2
     item 24), which cw folds together with the compute-error status into the single
     non-finite-result kind, and `sign(1 / 0)` fails with that status propagated through the
-    same first-child check. `if` evaluates only the chosen branch: after selection exactly one
+    same check. `if` evaluates only the chosen branch: after selection exactly one
     child is evaluated, so `if(true; 1; 1/0)` = 1 (the else branch's division by zero is never
     evaluated). Both tests un-ignored.
 25. **Variable exponents of dimensioned values.** `(3 mm)^n` takes its unit from `n`'s value
@@ -328,7 +323,8 @@ and each has a test in `tests/uncertain.rs` marked
     in-place mirror's construction are recorded in the private registry) — so literals are
     absolute temperatures and a binary plus raw-adds the internalized values (293.15 + 278.15
     = 571.3 K). A unary minus before a numeric atom is an offset-specific reflection of the
-    atom's value (the mirror's unit condition, the in-place formula and the
+    atom's value when the unit is a simple unit with a nonzero offset (the mirror's unit
+    condition, the in-place formula and the
     wrapper construction are recorded in the private registry), so "-20
     C" is 253.15 K. The
     evaluation entry returns the internalized value as-is, with no boundary conversion. The
@@ -438,8 +434,8 @@ and each has a test in `tests/uncertain.rs` marked
     no document default (a speed is built from the length and time defaults, a percentage or
     currency keeps the parameter's own unit). `policy::edited_bare_number_unit`; test
     `parameter_bare_number_unit`. RESOLVED IN PART, PIN STANDS: the creation path is decoded —
-    the user-parameters add entry validates the name (an invalid name is
-    rejected before any work) and standardizes the value input (real and string inputs alike);
+    the user-parameters add entry validates the name and standardizes the value input
+    (real and string inputs alike);
     on the parameter side the stored expression is
     parsed with a unit context; a null expected unit (no document
     unit of that type) leaves a bare number unitless
