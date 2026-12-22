@@ -78,7 +78,7 @@ impl Surface {
     /// accepts any matrix that keeps it valid).
     ///
     /// # Errors
-    /// As the variant's `transform_by` (`invalid argument for matrix` for a NURBS surface);
+    /// As the variant's `transform_by` (`argument matrix is invalid` for a NURBS surface);
     /// unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         match self {
