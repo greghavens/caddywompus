@@ -7,8 +7,8 @@
 //!   collections (`item`, `itemByName`, `count`; §1.2): no `createInput`, no `add`.
 //! - [`CoilFeatureInput`] is registered as the class shape only (21.2/U-CO1): no API
 //!   factory creates it — the constructor is crate-internal and `CoilFeatures` has no
-//!   add path — matching the shipped build, where the layer binary registers the
-//!   interface entry for the input but exposes no implementation methods.
+//!   add path — matching the reference, which registers the interface for the
+//!   input but exposes no implementation methods.
 
 use crate::component::Component;
 use crate::error::FeatureError;
@@ -376,7 +376,7 @@ impl CoilFeatureSectionPositions {
 // ---------------------------------------------------------------------------
 
 /// `CoilFeatureInput` (§21.2): the class shape only. **No API factory creates it** (U-CO1:
-/// the shipped build registers the interface entry but exposes no implementation methods,
+/// the reference registers the interface but exposes no implementation methods,
 /// constructors or creators); the constructor below is crate-internal so the shape exists
 /// without an API creation path.
 ///
@@ -424,8 +424,8 @@ pub struct CoilFeatureInput {
 
 impl CoilFeatureInput {
     /// The class-shape constructor (crate-internal: no API factory creates the input,
-    /// 21.2/U-CO1). Nothing in the lib build calls it — the shipped build registers the
-    /// interface entry without exposing implementation methods — so it carries the
+    /// 21.2/U-CO1). Nothing in the lib build calls it — the reference registers the
+    /// interface without exposing implementation methods — so it carries the
     /// dead-code allowance rather than being deleted (the tests pin the shape).
     #[allow(dead_code)]
     pub(crate) fn new(design_parametric: bool) -> Self {
