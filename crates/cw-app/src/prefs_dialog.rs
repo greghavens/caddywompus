@@ -120,6 +120,7 @@ impl PrefsDialog {
             "API" => self.draft.api = d.api,
             "Compatibility & Troubleshooting" => self.draft.compatibility = d.compatibility,
             "Network" => self.draft.network = d.network,
+            "Design" if self.page == 18 => self.draft.default_units = d.default_units,
             "Design" => self.draft.design = d.design,
             _ => self.draft.general = d.general,
         }
@@ -447,6 +448,91 @@ fn compatibility_page(ui: &mut Ui, p: &mut Preferences) -> bool {
     c
 }
 
+/// The Default units for new design choices: (unit system, text).
+const DESIGN_UNIT_SYSTEMS: [(i32, &str); 6] = [
+    (1, "mm"),
+    (2, "cm"),
+    (3, "m"),
+    (4, "in"),
+    (5, "ft"),
+    (0, "Custom"),
+];
+
+/// The custom length units offered, in order.
+const CUSTOM_LENGTHS: [cw_units::DistanceUnits; 10] = {
+    use cw_units::DistanceUnits as D;
+    [
+        D::Millimeter,
+        D::Centimeter,
+        D::Meter,
+        D::Inch,
+        D::Foot,
+        D::Yard,
+        D::Micron,
+        D::Hectometer,
+        D::Mile,
+        D::NauticalMile,
+    ]
+};
+
+/// The custom mass units offered, in order.
+const CUSTOM_MASSES: [cw_units::MassUnits; 6] = {
+    use cw_units::MassUnits as M;
+    [
+        M::Gram,
+        M::Kilogram,
+        M::Pound,
+        M::Ounce,
+        M::Ton,
+        M::Slug,
+    ]
+};
+
+fn default_units_design_page(ui: &mut Ui, p: &mut Preferences) -> bool {
+    let u = &mut p.default_units;
+    let mut c = false;
+    let mut system = u.default_unit_system() as i32;
+    if row(ui, "Default units for new design", |ui| {
+        combo(ui, "design-units", &mut system, &DESIGN_UNIT_SYSTEMS)
+    }) && let Some(sys) = cw_units::UnitSystem::from_api(system)
+    {
+        let custom = (u.distance_display_units(), u.mass_display_units());
+        *u = cw_design::units::DefaultUnitsPreferences::with_system(sys);
+        if sys == cw_units::UnitSystem::Custom {
+            u.set_distance_display_units(custom.0);
+            u.set_mass_display_units(custom.1);
+        }
+        c = true;
+    }
+    if u.default_unit_system() == cw_units::UnitSystem::Custom {
+        let lengths: Vec<(i32, String)> = CUSTOM_LENGTHS
+            .iter()
+            .map(|d| (*d as i32, d.unit().to_string()))
+            .collect();
+        let items: Vec<(i32, &str)> = lengths.iter().map(|(v, t)| (*v, t.as_str())).collect();
+        let mut length = u.distance_display_units() as i32;
+        if row(ui, "Length", |ui| combo(ui, "custom-length", &mut length, &items))
+            && let Some(d) = cw_units::DistanceUnits::from_api(length)
+        {
+            u.set_distance_display_units(d);
+            c = true;
+        }
+        let masses: Vec<(i32, String)> = CUSTOM_MASSES
+            .iter()
+            .map(|m| (*m as i32, m.unit().to_string()))
+            .collect();
+        let items: Vec<(i32, &str)> = masses.iter().map(|(v, t)| (*v, t.as_str())).collect();
+        let mut mass = u.mass_display_units() as i32;
+        if row(ui, "Mass", |ui| combo(ui, "custom-mass", &mut mass, &items))
+            && let Some(m) = cw_units::MassUnits::from_api(mass)
+        {
+            u.set_mass_display_units(m);
+            c = true;
+        }
+    }
+    c
+}
+
 fn api_page(ui: &mut Ui, p: &mut Preferences) -> bool {
     let a = &mut p.api;
     let mut c = check(ui, "Developer Tools", &mut a.is_developer_tools_enabled);
@@ -546,6 +632,7 @@ impl Shell {
                                     (_, "Unit and Value Display") => units_page(ui, p),
                                     (_, "Compatibility & Troubleshooting") => compatibility_page(ui, p),
                                     (_, "API") => api_page(ui, p),
+                                    (18, _) => default_units_design_page(ui, p),
                                     (_, n) if CLOUD_PAGES.contains(&n) => {
                                         ui.label("These settings belong to the vendor's cloud services, which this application does not use.");
                                         ui.end_row();
