@@ -460,3 +460,168 @@ fn occurrence_parameter_lookups_single_forward_batch_inverse() {
 fn geometry_evaluator_has_no_area() {
     assert!(xy_plane().area().is_err());
 }
+
+const MAJOR: f64 = 5.0;
+const MINOR: f64 = 1.0;
+
+fn torus_surface() -> Surface {
+    Surface::Torus(cw_geom::Torus::create(Point3::ORIGIN, Vector3::Z, MAJOR, MINOR).expect("torus"))
+}
+
+/// A full circle edge definition with its seam vertex at `center + radius·reference`.
+fn circle_edge(
+    def: &BRepBodyDefinition,
+    center: Point3,
+    normal: Vector3,
+    radius: f64,
+) -> cw_brep::BRepEdgeDefinition {
+    let circle = Circle3D::create_by_center(center, normal, radius).expect("circle");
+    let seam =
+        def.create_vertex_definition(center + circle.reference_vector().normalized() * radius);
+    def.create_edge_definition_by_curve(seam.clone(), seam, Curve3D::Circle(circle))
+}
+
+/// A torus face with the given loops, each a list of (edge, opposed) uses.
+fn torus_face(
+    def: &BRepBodyDefinition,
+    loops: Vec<Vec<(cw_brep::BRepEdgeDefinition, bool)>>,
+) -> BRepBody {
+    let face = def
+        .lump_definitions()
+        .add()
+        .shell_definitions()
+        .add()
+        .face_definitions()
+        .add(torus_surface(), false);
+    for uses in loops {
+        let lp = face.loop_definitions().add();
+        for (edge, opposed) in uses {
+            lp.b_rep_co_edge_definitions().add(edge, opposed);
+        }
+    }
+    def.create_body().expect("the torus face builds")
+}
+
+fn torus_area(body: &BRepBody) -> f64 {
+    body.face_evaluator(first_face(body))
+        .expect("evaluator")
+        .area()
+        .expect("area")
+}
+
+/// The outer half of the tube, between the parallels at z = ±r: 2π²Rr + 4πr².
+#[test]
+fn torus_band_between_parallels() {
+    let def = BRepBodyDefinition::create();
+    let top = circle_edge(&def, Point3::new(0.0, 0.0, MINOR), -Vector3::Z, MAJOR);
+    let bottom = circle_edge(&def, Point3::new(0.0, 0.0, -MINOR), Vector3::Z, MAJOR);
+    let body = torus_face(&def, vec![vec![(top, false)], vec![(bottom, false)]]);
+    let area = torus_area(&body);
+    let want = 2.0 * PI * PI * MAJOR * MINOR + 4.0 * PI * MINOR * MINOR;
+    assert!(close(area, want), "area {area}, want {want}");
+    assert!((want - 111.262415).abs() < 1e-6);
+}
+
+/// The half of the torus between the meridians at angles 0 and π: 2π²Rr.
+#[test]
+fn torus_band_between_meridians() {
+    let def = BRepBodyDefinition::create();
+    let at_zero = circle_edge(&def, Point3::new(MAJOR, 0.0, 0.0), Vector3::Y, MINOR);
+    let at_pi = circle_edge(&def, Point3::new(-MAJOR, 0.0, 0.0), Vector3::Y, MINOR);
+    let body = torus_face(&def, vec![vec![(at_zero, false)], vec![(at_pi, false)]]);
+    let area = torus_area(&body);
+    let want = 2.0 * PI * PI * MAJOR * MINOR;
+    assert!(close(area, want), "area {area}, want {want}");
+}
+
+/// The torus cut open along one meridian and one parallel: one loop of meridian,
+/// parallel, meridian reversed and parallel reversed through their shared vertex. The
+/// loops wrap both periodic directions and the area is the whole torus, 4π²Rr.
+#[test]
+fn torus_cut_open_along_a_meridian_and_a_parallel() {
+    let def = BRepBodyDefinition::create();
+    let corner = def.create_vertex_definition(Point3::new(MAJOR + MINOR, 0.0, 0.0));
+    let meridian = def.create_edge_definition_by_curve(
+        corner.clone(),
+        corner.clone(),
+        Curve3D::Circle(
+            Circle3D::create_by_center(Point3::new(MAJOR, 0.0, 0.0), Vector3::Y, MINOR)
+                .expect("meridian"),
+        ),
+    );
+    let parallel = def.create_edge_definition_by_curve(
+        corner.clone(),
+        corner,
+        Curve3D::Circle(
+            Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, MAJOR + MINOR)
+                .expect("parallel"),
+        ),
+    );
+    let body = torus_face(
+        &def,
+        vec![vec![
+            (meridian.clone(), false),
+            (parallel.clone(), false),
+            (meridian, true),
+            (parallel, true),
+        ]],
+    );
+    let area = torus_area(&body);
+    let want = 4.0 * PI * PI * MAJOR * MINOR;
+    assert!(close(area, want), "area {area}, want {want}");
+}
+
+/// The point of the torus at major angle `u` and tube angle `v`.
+fn torus_point(u: f64, v: f64) -> Point3 {
+    let ring = MAJOR + MINOR * v.cos();
+    Point3::new(ring * u.cos(), ring * u.sin(), MINOR * v.sin())
+}
+
+/// A band winding once around the torus both ways, between the curves v = u and
+/// v = u + 1 (each a closed chain of short segments on the torus): 2πRr times the band's
+/// tube-angle width, here 2πRr. The segments approximate the curves, so the area agrees
+/// to the chord error.
+#[test]
+fn torus_band_winding_both_ways() {
+    const SEGMENTS: usize = 96;
+    let def = BRepBodyDefinition::create();
+    let chain = |offset: f64, opposed: bool| {
+        let verts: Vec<_> = (0..SEGMENTS)
+            .map(|k| {
+                let u = TAU_F * k as f64 / SEGMENTS as f64;
+                def.create_vertex_definition(torus_point(u, u + offset))
+            })
+            .collect();
+        let points: Vec<Point3> = (0..SEGMENTS)
+            .map(|k| {
+                let u = TAU_F * k as f64 / SEGMENTS as f64;
+                torus_point(u, u + offset)
+            })
+            .collect();
+        let mut uses = Vec::new();
+        for k in 0..SEGMENTS {
+            let j = (k + 1) % SEGMENTS;
+            let edge = def.create_edge_definition_by_curve(
+                verts[k].clone(),
+                verts[j].clone(),
+                Curve3D::Line(Line3D::create(points[k], points[j]).expect("segment")),
+            );
+            uses.push((edge, opposed));
+        }
+        if opposed {
+            uses.reverse();
+        }
+        uses
+    };
+    let lower = chain(0.0, false);
+    let upper = chain(1.0, true);
+    let body = torus_face(&def, vec![lower, upper]);
+    let area = torus_area(&body);
+    let want = TAU_F * MAJOR * MINOR;
+    assert!(
+        (area - want).abs() <= 2e-3 * want,
+        "area {area}, want {want}"
+    );
+}
+
+const TAU_F: f64 = 2.0 * PI;
