@@ -9,72 +9,48 @@
 //! [`RefoldFeatureInput`] (`unfoldFeature`) and [`RefoldFeature`]
 //! (`unfoldFeature`, never null).
 //!
-//! Verified literals (FusionXLayer10, `strings.txt`):
+//! Failure messages (code 3 unless noted):
 //!
-//! - [`UnfoldFeatures::create_input`] (`18076d4c0`): "Invalid stationaryFace
-//!   argument" (`0x56`) — code 3; [`RefoldFeatures::create_input`] (`18073aaa0`):
-//!   "Invalid unfold argument" (`0x56`) — code 3;
-//! - the input's `stationaryFace` setter (`18076c430`): "Invalid stationaryFace
-//!   argument" (`0x5e`), "InternalValidationError : xlStationary" (`0x62`, code
-//!   2), "Bend faces must be on the same sheet metal body as the stationary
-//!   face." (`0x6b`, code 3 — against bend faces already set), "InternalValidationError :
-//!   bendApi" (`0x66`, code 2). The geometric half (sheet-metal body in the
-//!   component context, planarity) is unmodeled (UNCERTAIN SM-45); the planarity
-//!   helper (`18076c7e0`) throws "The stationary face for unfold must be
-//!   planar." (`0x35`) and the cylindrical helper (`18076c750`) throws "Each
-//!   bend face for unfold must be cylindrical (inner or outer bend wall on
-//!   sheet metal)." (`0x3c`);
-//! - the input's `bendFaces` setter (`180769f80`): clears the stored list
-//!   first, then per entry "Invalid bend face argument" (`0x93`, code 3),
-//!   "InternalValidationError : xlBend" (`0x97`, code 2), "All bend faces must
-//!   be on the same sheet metal body." (`0x9f`), "Bend faces must be on the
-//!   same sheet metal body as the stationary face." (`0xa5`). A rejected entry
-//!   leaves the earlier valid entries stored; an empty list (or null) simply
-//!   clears the selection (§1.10);
-//! - [`UnfoldFeatures::add`] (`18076d190`) / [`RefoldFeatures::add`]
-//!   (`18073a770`): "Invalid argument input" (`0x6e`) and "Input must be
-//!   created using createInput()" (`0x71`) — code 3; the typed model cannot
-//!   hold a null or wrong-type input. The add-path validation
-//!   (`XLayerUnfoldFeatureInput`) additionally refuses an empty selection with
-//!   unfold-all off — "At least one bend face must be specified, or
-//!   isUnfoldAllBends must be set to true" (code 3, §22.1/U-44) — modelled in
+//! - [`UnfoldFeatures::create_input`]: a null stationary face;
+//!   [`RefoldFeatures::create_input`]: a null unfold;
+//! - the input's `stationaryFace` setter: a null face, then internal validation
+//!   (code 2), then bend faces already set on another body. The geometric half
+//!   (sheet-metal body in the component context, planarity) is unmodeled
+//!   (UNCERTAIN SM-45); a non-planar stationary face and a non-cylindrical bend
+//!   face each have their own message;
+//! - the input's `bendFaces` setter: clears the stored list first, then per
+//!   entry a null face, internal validation (code 2), faces on different
+//!   bodies, faces not on the stationary face's body. A rejected entry leaves
+//!   the earlier valid entries stored; an empty list (or null) simply clears
+//!   the selection (§1.10);
+//! - [`UnfoldFeatures::add`] / [`RefoldFeatures::add`]: a null input and an
+//!   input not made by `createInput` — the typed model cannot hold a null or
+//!   wrong-type input. The add-path validation additionally refuses an empty
+//!   selection with unfold-all off (code 3, §22.1/U-44) — modelled in
 //!   [`UnfoldFeatures::add`];
-//! - [`UnfoldFeature::set_unfold_bends`] (`1807691f0`, edit pattern of §1.10):
-//!   "The feature cannot be edited" (`0xd4`, the roll-back guard), "InternalValidationError :
-//!   dcFeature()" (`0xd5`, code 2), "When isUnfoldAllBends is false, at least
-//!   one bend face must be provided" (`0xdb`, code 3 — an empty list fails
-//!   before anything changes, U-72), "InternalValidationError : input" (`0xe1`,
-//!   code 2), "InternalValidationError : input->isUnfoldAllBends_raw(isUnfoldAllBends)"
-//!   (`0xe2`, code 2), "Failed to clear bend faces on unfold input." (`0xe5`,
-//!   code 3); the edit wrapper's description is "Update Unfold bends". The
-//!   per-face check inside it carries "One or more bend faces are invalid for
-//!   unfold: each must be a cylindrical sheet metal bend face on the same body
-//!   as the stationary face and in this component context." (geometric,
-//!   unmodeled, UNCERTAIN SM-45);
-//! - the feature's `stationaryFace` setter (`180769...`, getter and setter
-//!   share `UnfoldFeature::stationaryFace_raw`): "InternalValidationError :
-//!   dcUnfold" (`0x86`), "InternalValidationError : stationaryRef" (`0x89`),
-//!   "InternalValidationError : stationaryRef->getTargetObjectPath(facePath)"
-//!   (`0x8c`), "InternalValidationError : face" (`0x8f`) — all code 2;
-//! - [`RefoldFeatureInput::set_unfold_feature`] (`180739bc0`): "Invalid
-//!   unfoldFeature argument" (`0x47`) — code 3; the setter rejects null before
-//!   replacing the stored unfold, so the previous value survives a failed call
-//!   (§1.10).
+//! - [`UnfoldFeature::set_unfold_bends`] (edit pattern of §1.10): the roll-back
+//!   guard, internal validation (code 2), an empty list with unfold-all off
+//!   (code 3 — fails before anything changes, U-72), internal validation of the
+//!   rebuilt input (code 2), a failed clear of the bend faces (code 3). The
+//!   per-face check inside it is geometric and unmodeled (UNCERTAIN SM-45);
+//! - the feature's `stationaryFace` setter: internal validation only (code 2);
+//! - [`RefoldFeatureInput::set_unfold_feature`]: a null unfold — the setter
+//!   rejects null before replacing the stored unfold, so the previous value
+//!   survives a failed call (§1.10).
 //!
 //! §13.4/§13.5: the refold's `unfoldFeature` getter is never null (the two
 //! features are created together in a group); `UnfoldFeature.refoldFeature`
 //! is the pairing as usually reported (*often* grouped) and null when there is
-//! no refold. The internal grouping mode `UnfoldRefoldGroupModeName`
-//! (`180ae9340`) does not establish the timeline group name a user sees
-//! (UNCERTAIN SM-44). Compute failures (`UNFOLD_ERROR`, `UNFOLD_COLLISION`,
-//! `UNFOLD_FEATURE_BENDFACE_REF_LOST`, `UNFOLD_FEATURE_NO_STATIONARY_FACE`,
-//! `UNFOLD_NO_BENDS_FOR_STATIONARAY`, `NoStationaryEntity`, `RefoldComputeError`)
-//! and the refold's toolkit refusals (`REFOLD_NO_VALID_INPUT`,
-//! `REFOLD_NO_BODY_INPUT`, `REFOLD_NO_TARGET_COMPONENT`) are status-level
-//! (`FusionErrorInterface::addError`), not API exceptions; the modelable steps
-//! are the free functions [`unfold_split_candidates`],
-//! [`unfold_effective_bend_faces`], [`refold_unfold_birthday`] and
-//! [`refold_validate_inputs`].
+//! no refold. The internal grouping mode does not establish the timeline group
+//! name a user sees (UNCERTAIN SM-44). Compute failures (`UNFOLD_ERROR`,
+//! `UNFOLD_COLLISION`, `UNFOLD_FEATURE_BENDFACE_REF_LOST`,
+//! `UNFOLD_FEATURE_NO_STATIONARY_FACE`, `UNFOLD_NO_BENDS_FOR_STATIONARAY`,
+//! `NoStationaryEntity`, `RefoldComputeError`) and the refold's refusals
+//! (`REFOLD_NO_VALID_INPUT`, `REFOLD_NO_BODY_INPUT`,
+//! `REFOLD_NO_TARGET_COMPONENT`) are compute-status entries, not API
+//! exceptions; the modelable steps are the free functions
+//! [`unfold_split_candidates`], [`unfold_effective_bend_faces`],
+//! [`refold_unfold_birthday`] and [`refold_validate_inputs`].
 //!
 //! Naming by the flange/hem convention (first plain `Unfold`/`Refold`, nth
 //! `Unfold{n}`/`Refold{n}`) — unmeasured (UNCERTAIN SM-44). The standard
@@ -87,65 +63,58 @@ use cw_topology::FaceId;
 
 use crate::error::{SheetMetalError, failure};
 
-/// `18076d4c0` / `18076c430` line `0x56` / `0x5e`: the null-stationary-face
-/// literal (createInput and the input's setter).
+/// The null-stationary-face message (createInput and the input's setter).
 const INVALID_STATIONARY_FACE_ARG_MSG: &str = "Invalid stationaryFace argument";
-/// `18073a770` / `18076d190` line `0x6e`: the collection add's null-input
-/// literal. The typed API passes the input by value, so the null path is
-/// unrepresentable.
+/// The collection add's null-input message. The typed API passes the input by
+/// value, so the null path is unrepresentable.
 #[allow(dead_code)]
 const INVALID_ARGUMENT_INPUT_MSG: &str = "Invalid argument input";
-/// `18073a770` / `18076d190` line `0x71`: the collection add's wrong-type
-/// literal. The typed model cannot hold a wrong-type input.
+/// The collection add's wrong-type message. The typed model cannot hold a
+/// wrong-type input.
 #[allow(dead_code)]
 const INPUT_NOT_FROM_CREATE_MSG: &str = "Input must be created using createInput()";
-/// `18073aaa0` line `0x56`: `RefoldFeatures.createInput`'s null-unfold literal.
+/// `RefoldFeatures.createInput`'s null-unfold message.
 const INVALID_UNFOLD_ARG_MSG: &str = "Invalid unfold argument";
-/// `180739bc0` line `0x47`: `RefoldFeatureInput.unfoldFeature` setter's
-/// null literal.
+/// `RefoldFeatureInput.unfoldFeature` setter's null message.
 const INVALID_UNFOLD_FEATURE_ARG_MSG: &str = "Invalid unfoldFeature argument";
-/// `18076c7e0` line `0x35`: the planarity helper's literal (stationary-face
-/// setter; geometric, unmodeled standalone).
+/// The stationary-face planarity message (geometric, unmodeled standalone).
 #[allow(dead_code)]
 const STATIONARY_MUST_BE_PLANAR_MSG: &str = "The stationary face for unfold must be planar.";
-/// `18076c750` line `0x3c`: the cylindrical helper's literal (bend-face
-/// setter; geometric, unmodeled standalone).
+/// The bend-face cylinder message (geometric, unmodeled standalone).
 #[allow(dead_code)]
 const BEND_FACE_MUST_BE_CYLINDRICAL_MSG: &str =
     "Each bend face for unfold must be cylindrical (inner or outer bend wall on sheet metal).";
-/// `180769f80` line `0x93`: the bendFaces setter's per-entry null literal.
-/// A `Vec<FaceId>` cannot hold a null, so the path is unrepresentable.
+/// The bendFaces setter's per-entry null message. A `Vec<FaceId>` cannot hold
+/// a null, so the path is unrepresentable.
 #[allow(dead_code)]
 const INVALID_BEND_FACE_ARG_MSG: &str = "Invalid bend face argument";
-/// `180769f80` line `0x9f`: the bendFaces setter's cross-body literal.
+/// The bendFaces setter's cross-body message.
 #[allow(dead_code)]
 const BEND_FACES_SAME_BODY_MSG: &str = "All bend faces must be on the same sheet metal body.";
-/// `180769f80` line `0xa5` / `18076c430` line `0x6b`: the shared literal of
-/// the bendFaces setter (against the stationary face's body) and the
-/// stationaryFace setter (against bend faces already set).
+/// The message shared by the bendFaces setter (against the stationary face's
+/// body) and the stationaryFace setter (against bend faces already set).
 #[allow(dead_code)]
 const BEND_FACES_MATCH_STATIONARY_MSG: &str =
     "Bend faces must be on the same sheet metal body as the stationary face.";
-/// The add-path validation (`XLayerUnfoldFeatureInput`): the empty-selection
-/// refusal with unfold-all off (§22.1/U-44).
+/// The add-path validation: the empty-selection refusal with unfold-all off
+/// (§22.1/U-44).
 const AT_LEAST_ONE_BEND_FACE_MSG: &str =
     "At least one bend face must be specified, or isUnfoldAllBends must be set to true";
-/// `1807691f0` line `0xdb`: `setUnfoldBends`' empty-list refusal with
-/// unfold-all false (fails before anything changes, U-72).
+/// `setUnfoldBends`' empty-list refusal with unfold-all false (fails before
+/// anything changes, U-72).
 const WHEN_FALSE_AT_LEAST_ONE_FACE_MSG: &str =
     "When isUnfoldAllBends is false, at least one bend face must be provided";
-/// `1807691f0` line `0xd4`: the roll-back guard (also the feature
-/// `stationaryFace` setter's guard, §1.4).
+/// The roll-back guard (also the feature `stationaryFace` setter's guard,
+/// §1.4).
 const FEATURE_CANNOT_BE_EDITED_MSG: &str = "The feature cannot be edited";
-/// `1807691f0` line `0xe5`: the failed-clear literal of `setUnfoldBends` with
-/// unfold-all true.
+/// The failed-clear message of `setUnfoldBends` with unfold-all true.
 #[allow(dead_code)]
 const FAILED_TO_CLEAR_BEND_FACES_MSG: &str = "Failed to clear bend faces on unfold input.";
-/// `1807691f0`: the per-face check inside `setUnfoldBends` (geometric,
-/// unmodeled standalone, UNCERTAIN SM-45).
+/// The per-face check inside `setUnfoldBends` (geometric, unmodeled
+/// standalone, UNCERTAIN SM-45).
 #[allow(dead_code)]
 const SET_UNFOLD_BENDS_FACE_INVALID_MSG: &str = "One or more bend faces are invalid for unfold: each must be a cylindrical sheet metal bend face on the same body as the stationary face and in this component context.";
-/// `1807691f0` line `0x14`: the edit wrapper's description string.
+/// The edit wrapper's description string.
 #[allow(dead_code)]
 const UPDATE_UNFOLD_BENDS_MSG: &str = "Update Unfold bends";
 
@@ -201,7 +170,7 @@ impl RefoldId {
 /// remaining faces of each bend, side faces included, are found automatically
 /// during `add`), and the unfold-all flag.
 ///
-/// Defaults from the constructor (`180769dd0`): no stationary face (the
+/// Defaults: no stationary face (the
 /// factory supplies it), an **empty** bend-face selection and `isUnfoldAllBends`
 /// **false**. The selection is not used when `isUnfoldAllBends` is true
 /// (§13.2).
@@ -230,23 +199,23 @@ impl UnfoldFeatureInput {
         }
     }
 
-    /// `stationaryFace` getter (`18076c430`, shared trace name): the stored
+    /// `stationaryFace` getter: the stored
     /// face, null when unset.
     #[must_use]
     pub const fn stationary_face(&self) -> Option<FaceId> {
         self.stationary_face
     }
 
-    /// `stationaryFace` setter (`18076c430`).
+    /// `stationaryFace` setter.
     ///
-    /// Verified order: a null face throws "Invalid stationaryFace argument"
-    /// (code 3); the internal resolutions throw the code-2 literals
-    /// `xlStationary` / `bendApi` (unrepresentable here). The geometric
+    /// Order: a null face fails with "Invalid stationaryFace argument"
+    /// (code 3); the internal resolutions fail with internal-validation
+    /// errors (code 2, unrepresentable here). The geometric
     /// checks — the face must be on a sheet-metal body in the input's
     /// component context, must be **planar** ("The stationary face for unfold
-    /// must be planar.", `0x35`), and must be on the same body as any bend
+    /// must be planar."), and must be on the same body as any bend
     /// faces already set ("Bend faces must be on the same sheet metal body as
-    /// the stationary face.", `0x6b`) — are unmodeled (UNCERTAIN SM-45).
+    /// the stationary face.") — are unmodeled (UNCERTAIN SM-45).
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the null-face literal.
@@ -258,24 +227,24 @@ impl UnfoldFeatureInput {
         Ok(true)
     }
 
-    /// `bendFaces` getter (`180769f80`): the stored selection.
+    /// `bendFaces` getter: the stored selection.
     #[must_use]
     pub fn bend_faces(&self) -> &[FaceId] {
         &self.bend_faces
     }
 
-    /// `bendFaces` setter (`180769f80`).
+    /// `bendFaces` setter.
     ///
     /// The stored list is **cleared first** and then refilled entry by entry,
     /// so a rejected entry leaves the earlier valid entries stored (§1.10). An
-    /// empty list (or null) simply clears the selection. Per entry the raw
-    /// setter checks non-null ("Invalid bend face argument", `0x93`), sheet-metal
+    /// empty list (or null) simply clears the selection. Per entry the
+    /// setter checks non-null ("Invalid bend face argument"), sheet-metal
     /// body and component context, cylindrical-or-elliptical-cylindrical
     /// ("Each bend face for unfold must be cylindrical (inner or outer bend
-    /// wall on sheet metal).", `0x3c`), and that all faces are on one body
+    /// wall on sheet metal)."), and that all faces are on one body
     /// matching the stationary face's body ("All bend faces must be on the
-    /// same sheet metal body.", `0x9f`; "Bend faces must be on the same sheet
-    /// metal body as the stationary face.", `0xa5`). The geometric checks are
+    /// same sheet metal body."; "Bend faces must be on the same sheet
+    /// metal body as the stationary face."). The geometric checks are
     /// unmodeled (UNCERTAIN SM-45); in the typed model every entry is stored.
     /// A cylindrical face that is not a bend wall (for example a hole wall)
     /// passes this test and is handled at compute (§1.10, §13.5 step 4).
@@ -310,8 +279,8 @@ pub struct UnfoldFeature {
     stationary_face: Option<FaceId>,
     /// The selection resolved at creation. `bendFaces` (§13.3) returns every
     /// face of each selected bend (both curved walls and the partner side
-    /// faces) as they were resolved at creation — the expansion
-    /// (`Na::SheetMetalUtil::expandBendFacesToFullGroups`) is geometric and
+    /// faces) as they were resolved at creation — the expansion to full bend
+    /// groups is geometric and
     /// unmodeled (UNCERTAIN SM-45); the model returns the selection as stored.
     /// With unfold-all on the documentation allows this to come back empty or
     /// to be emptied by the solve; face order within the array is
@@ -381,11 +350,10 @@ impl UnfoldFeature {
     /// Edit pattern (§1.10): the setter rebuilds a temporary input from the
     /// feature and applies the change through the input's own setter, so the
     /// argument checks are the input's checks — a null face fails with "Invalid
-    /// stationaryFace argument" (code 3). The raw member additionally carries
-    /// the code-2 literals `dcUnfold`, `stationaryRef`,
-    /// `stationaryRef->getTargetObjectPath(facePath)` and `face` (the
-    /// feature-side resolution chain, unrepresentable here) and the
-    /// roll-back guard "The feature cannot be edited" (`0xd4`). The geometric
+    /// stationaryFace argument" (code 3). The member additionally carries
+    /// internal-validation failures (code 2) for the feature-side resolution
+    /// chain (unrepresentable here) and the
+    /// roll-back guard "The feature cannot be edited". The geometric
     /// checks are the input's (UNCERTAIN SM-45).
     ///
     /// # Errors
@@ -419,14 +387,14 @@ impl UnfoldFeature {
     }
 
     /// `setUnfoldBends(isUnfoldAllBends, bendFaces = empty vector)`
-    /// (§13.3, roll-back; `1807691f0`).
+    /// (§13.3, roll-back).
     ///
-    /// Verified order: after the `canBeEdited` guard ("The feature cannot be
+    /// Order: after the roll-back guard ("The feature cannot be
     /// edited", code 3), with `isUnfoldAllBends` false an empty list fails
     /// with "When isUnfoldAllBends is false, at least one bend face must be
     /// provided" (code 3) **before anything changes** (U-72). The change then
     /// edits through a rebuilt input: `isUnfoldAllBends` is applied first (a
-    /// failure surfaces as the code-2 `input->isUnfoldAllBends_raw(...)`),
+    /// failure surfaces as a code-2 internal-validation error),
     /// then with the flag false the faces are stored (per-face geometric
     /// checks, unmodeled, UNCERTAIN SM-45), and with the flag true the stored
     /// selection is cleared and the passed faces are ignored (a failed clear
@@ -501,8 +469,8 @@ impl UnfoldFeatures {
     }
 
     /// `createInput(stationaryFace)` (§13.1): the factory — the face that
-    /// stays put while the sheet unfolds. The raw factory rejects a null
-    /// stationary face ("Invalid stationaryFace argument", `0x56`, code 3).
+    /// stays put while the sheet unfolds. The factory rejects a null
+    /// stationary face ("Invalid stationaryFace argument", code 3).
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the null-face literal.
@@ -550,8 +518,8 @@ impl UnfoldFeatures {
     }
 
     /// Stands in for the timeline's group linkage (§13.4: the unfold and the
-    /// refold are created together in a group; `DcUnfoldFeature::getAssociatedRefoldFeature`
-    /// resolves the pairing). The internal mechanism is unmodeled
+    /// refold are created together in a group, which resolves the pairing).
+    /// The internal mechanism is unmodeled
     /// (UNCERTAIN SM-44), so the link is applied explicitly. Returns false
     /// for an out-of-range index.
     pub fn link_refold(&mut self, index: usize, refold_id: RefoldId) -> bool {
@@ -590,7 +558,7 @@ impl RefoldFeatureInput {
         self.unfold_id
     }
 
-    /// `unfoldFeature` setter (`180739bc0`): rejects a null argument before
+    /// `unfoldFeature` setter: rejects a null argument before
     /// replacing the stored unfold, so the previous value survives a failed
     /// call (§1.10).
     ///
@@ -673,9 +641,8 @@ impl RefoldFeatures {
     }
 
     /// `createInput(unfold)` (§13.4): the factory — the body that gets
-    /// refolded is the one that holds the unfold's stationary face. The raw
-    /// factory rejects a null unfold ("Invalid unfold argument", `0x56`, code
-    /// 3).
+    /// refolded is the one that holds the unfold's stationary face. The
+    /// factory rejects a null unfold ("Invalid unfold argument", code 3).
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the null-unfold literal.
@@ -728,18 +695,18 @@ impl RefoldFeatures {
 // §13.5 compute path (the modelable steps)
 // ---------------------------------------------------------------------------
 
-/// §13.5 step 4 (`UnfoldComputeUtil::compute`, `181107870`): the split of the
+/// §13.5 step 4 (the unfold compute): the split of the
 /// solver's candidate bends by the stored selection.
 ///
 /// The test is a plain membership lookup (linear search), so the **order** of
 /// the selection does not matter, **duplicates** have no effect, and a
 /// selected face that is not a candidate bend is silently ignored at this
-/// stage. The returned list — the one handed to `ST::Unfold::mark_deformable`
-/// (`180119ed0`), which records one kernel bend hint (`ufld::bend_hint`) per
-/// face — holds every candidate **not** found in the selection, in candidate
-/// order. With unfold-all on the split is skipped and the list is empty. An
-/// empty selection with unfold-all off raises no error here: NaFusion10 does
-/// not reject it; the public add request rejects the combination before
+/// stage. The returned list — the one handed to the unfold solver, which
+/// records one bend hint per face — holds every candidate **not** found in
+/// the selection, in candidate order. With unfold-all on the split is skipped
+/// and the list is empty. An empty selection with unfold-all off raises no
+/// error here: the compute does not reject it; the public add request rejects
+/// the combination before
 /// reaching the solver (§22.1/U-44, [`UnfoldFeatures::add`]).
 #[must_use]
 pub fn unfold_split_candidates(
@@ -757,7 +724,7 @@ pub fn unfold_split_candidates(
         .collect()
 }
 
-/// §13.5 step 2 (`DcUnfoldFeature::compute`, `180ae9370`): the resolved bend
+/// §13.5 step 2 (the unfold feature compute): the resolved bend
 /// faces with unfold-all applied.
 ///
 /// When unfold-all is on, the compute **discards** the resolved bend faces
@@ -774,11 +741,10 @@ pub fn unfold_effective_bend_faces(resolved: &[FaceId], unfold_all: bool) -> &[F
 
 /// §13.5: the birthday the refold solver runs with.
 ///
-/// `RefoldComputeUtil::isRefoldPossible` (`1810fa270`) and
-/// `DcRefoldFeature::compute` (`180ad2b00`) pass the birthday of the
-/// associated unfold feature (`DcRefoldFeature::getAssociatedUnfoldFeatureBirthday`,
-/// `180ad30e0`) to the refold solver, which returns **0** when no unfold is
-/// associated — so legacy solver behavior for refolds follows the unfold's
+/// The refold feasibility check and the refold compute pass the birthday of
+/// the associated unfold feature to the refold solver; the birthday is **0**
+/// when no unfold is associated — so legacy solver behavior for refolds
+/// follows the unfold's
 /// creation stamp, not the refold's.
 #[must_use]
 pub const fn refold_unfold_birthday(associated_unfold_birthday: Option<u64>) -> u64 {
@@ -788,15 +754,12 @@ pub const fn refold_unfold_birthday(associated_unfold_birthday: Option<u64>) -> 
     }
 }
 
-/// §13.5: the refold request's input validation
-/// (`ParametricSheetmetalRefoldRequest::hasValidInputsForRefold`,
-/// `181903940`), in the verified order: an empty body path reports
-/// [`failure::REFOLD_NO_BODY_INPUT`], a null target component reports
-/// [`failure::REFOLD_NO_TARGET_COMPONENT`]. `RefoldComputeUtil::isRefoldPossible`
-/// and `DcRefoldFeature::compute` also report `REFOLD_NO_BODY_INPUT`;
-/// `DcFlatPatternFeature::compute` reports the same ID when the flat pattern
-/// has no body to work from (§16). The failures are status-level
-/// (`FusionErrorInterface::addError`), not API exceptions.
+/// §13.5: the refold request's input validation, in order: an empty body path
+/// reports [`failure::REFOLD_NO_BODY_INPUT`], a null target component reports
+/// [`failure::REFOLD_NO_TARGET_COMPONENT`]. The refold feasibility check and
+/// the refold compute also report `REFOLD_NO_BODY_INPUT`; the flat-pattern
+/// compute reports the same ID when the flat pattern has no body to work from
+/// (§16). The failures are compute-status entries, not API exceptions.
 #[must_use]
 pub fn refold_validate_inputs(
     body_path_empty: bool,
