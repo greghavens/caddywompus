@@ -24,17 +24,18 @@ mod tests;
 
 pub use feature::{
     Arrange2DSettings, ArrangeFeature, ArrangeFeatures, ArrangeMessage, ArrangeOccurrenceResult,
-    ArrangeResultEnvelope, ArrangeResultKind, EnvelopeSpec, Severity,
+    ArrangeResultEnvelope, ArrangeResultKind, EnvelopeSpec, Severity, envelope_name,
 };
 pub use input::{
-    ArrangeComponent, ArrangeComponents, ArrangeDefinitionInput, ArrangeEnvelopeInput,
-    ArrangeFeatureInput, EnvelopeHandle, EnvelopeInputKind,
+    ArrangeComponent, ArrangeComponentMut, ArrangeComponents, ArrangeDefinitionInput,
+    ArrangeEnvelopeInput, ArrangeFeatureInput, ComponentContext, EnvelopeHandle,
+    EnvelopeInputKind,
 };
-pub use report::{QtJson, statistics_2d, statistics_3d};
+pub use report::{QtJson, Stats2D, Stats3D, format_number, statistics_2d, statistics_3d};
 pub use solver::{
-    BoxPart, BoxPackingEngine, BoxPackingJob, EngineParameters, GreedyBoxPacker, Rect2,
-    ShelfSheetPacker, SheetPackingEngine, SheetPackingJob, SheetPart, SheetPlacement,
-    engine_parameters, is_rectangular, sheet_estimate, usable_region,
+    BoxPackingEngine, BoxPackingJob, BoxPart, EngineParameters, GreedyBoxPacker, Rect2,
+    SheetPackingEngine, SheetPackingJob, SheetPart, SheetPlacement, ShelfSheetPacker,
+    engine_parameters, is_rectangular, keys, region_is_usable, sheet_estimate, usable_region,
 };
 
 use cw_expr::{VariableResolver, VariableValues, evaluate_expression};
