@@ -7,8 +7,9 @@
 use std::io::{Cursor, Read};
 
 use cw_zip::{
-    DosDateTime, Inflater, Method, SeekArchive, WriterOptions, ZSTD_LEVEL, ZSTD_WINDOW_LOG_MAX,
-    ZipArchive, ZipError, ZipWriter, ZstdDeflater, ZstdInflater, ZstdOptions, zstd_inflate_bound,
+    Clock, DosDateTime, Inflater, Method, SeekArchive, WriterOptions, ZSTD_LEVEL,
+    ZSTD_WINDOW_LOG_MAX, ZipArchive, ZipError, ZipWriter, ZstdDeflater, ZstdInflater, ZstdOptions,
+    zstd_inflate_bound,
 };
 
 /// A synthetic 203-byte payload and its frame as the stock `zstd` 1.5.7 command line writes it
@@ -48,7 +49,7 @@ fn golden_output() -> Vec<u8> {
 
 fn options() -> WriterOptions {
     WriterOptions {
-        modified: DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap(),
+        clock: Clock::Fixed(DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap()),
         ..WriterOptions::default()
     }
 }
