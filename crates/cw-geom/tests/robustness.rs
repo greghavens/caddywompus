@@ -105,6 +105,28 @@ fn zero_radius_cylinders() {
 }
 
 #[test]
+fn zero_radius_cone_is_met_only_at_its_apex() {
+    let cone =
+        Surface::Cone(cw_geom::Cone::create(p3(1.0, 2.0, 3.0), Vector3::Z, 0.0, PI / 6.0).unwrap());
+    // Any line through the apex, a generator included, meets it once, at the apex.
+    for dir in [
+        Vector3::X,
+        Vector3::Z,
+        Vector3::new(0.5, 0.0, 3f64.sqrt() / 2.0),
+    ] {
+        let l = InfiniteLine3D::create(p3(1.0, 2.0, 3.0) - dir * 5.0, dir).unwrap();
+        hits_are(&l.intersect_with_surface(&cone), &[p3(1.0, 2.0, 3.0)], 0.0);
+    }
+    // A segment that stops short of the apex does not.
+    let short = Line3D::create(p3(-4.0, 2.0, 3.0), p3(0.0, 2.0, 3.0)).unwrap();
+    assert!(short.intersect_with_surface(&cone).is_empty());
+    // A zero-radius cylinder is never met, even along its axis.
+    let cyl = Surface::Cylinder(Cylinder::create(p3(1.0, 2.0, 3.0), Vector3::Z, 0.0).unwrap());
+    let through = InfiniteLine3D::create(p3(-4.0, 2.0, 3.0), Vector3::X).unwrap();
+    assert!(through.intersect_with_surface(&cyl).is_empty());
+}
+
+#[test]
 fn oblique_torus_planes_that_miss_or_touch() {
     let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
     let n = Vector3::new(1.0, 0.0, 1.0);
