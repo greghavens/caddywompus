@@ -232,7 +232,8 @@ pub enum Item<'a> {
     /// section's end marker (the end marker's or a begin marker's name, for example), with its
     /// byte offset. The kernel reads and skips it; a name must follow it.
     Skipped(TypeName<'a>, usize),
-    /// The end marker, with its byte offset. It is the last item, and nothing may follow it.
+    /// The end marker, with its byte offset. It is the last item; the bytes after it are
+    /// never read.
     End(usize),
     /// Reading stops at this byte offset and everything from it on is ignored: the header's
     /// record count has been reached, or a second begin-history marker follows the history
@@ -585,10 +586,8 @@ impl<'a> Items<'a> {
                     start,
                 ));
             }
+            // The kernel stops reading here: whatever follows is never read.
             self.done = true;
-            if !self.t.is_empty() {
-                return Err(SabError::new(ErrorKind::TrailingData, self.t.offset()));
-            }
             return Ok(Item::End(start));
         }
         if name == self.markers.get(self.markers.begin_history) {
@@ -617,23 +616,14 @@ impl<'a> Items<'a> {
                 start,
             ));
         }
-        // Subtype blocks nest inside one record; entity pointers are checked against the
-        // record count once the stream has been read.
+        // The record ends at its first end-of-record token: the kernel does not check that
+        // subtype blocks balance. Entity pointers are checked against the record count once
+        // the stream has been read.
         let data = self.t.data();
-        let mut depth = 0u32;
         loop {
             let at = self.t.offset();
             match self.t.skip_token()? {
-                Some(tag::END_RECORD) if depth == 0 => break,
-                Some(tag::END_RECORD) => {
-                    return Err(Self::misplaced("record ends inside a subtype block", at));
-                }
-                Some(tag::SUBTYPE_OPEN) => depth += 1,
-                Some(tag::SUBTYPE_CLOSE) => {
-                    depth = depth
-                        .checked_sub(1)
-                        .ok_or(Self::misplaced("subtype block closed but not open", at))?;
-                }
+                Some(tag::END_RECORD) => break,
                 Some(tag::POINTER) => {
                     let p = int_value(&data[at + 1..self.t.offset()], self.t.format());
                     if self.phase == Phase::Before {
@@ -690,8 +680,8 @@ pub enum StreamEnd {
     Stop(usize),
 }
 
-/// A whole stream, checked as the kernel reads it: header, items, and the end marker with
-/// nothing after it (or the stop at the header's record count).
+/// A whole stream, checked as the kernel reads it: header, items, and the end marker (or the
+/// stop at the header's record count); the bytes after either are kept but never read.
 ///
 /// Parsing walks every token once and records the counts; the items and tokens can then be
 /// iterated again without errors from the stream structure.
@@ -701,6 +691,7 @@ pub struct SabFile<'a> {
     header: Header<'a>,
     body_start: usize,
     end: StreamEnd,
+    body_end: usize,
     entity_records: usize,
     history_streams: usize,
     delta_states: usize,
@@ -709,8 +700,9 @@ pub struct SabFile<'a> {
 
 impl<'a> SabFile<'a> {
     /// Parses and checks the stream in `data` as the kernel reads it: the header, then
-    /// records, history markers and the end marker, with nothing after it. Subtype blocks
-    /// must open and close inside one record and history records must follow their layouts.
+    /// records, history markers and the end marker; the bytes after it are not read. Subtype
+    /// block tokens need not balance (the kernel does not check them) and history records must
+    /// follow their layouts.
     /// A negative pointer is null. Pointers in entity records before the history section must
     /// be below the number of those records; other entity pointers (in later entity records
     /// and in bulletins) below the number of entity records. A `history_stream` record's
@@ -720,10 +712,17 @@ impl<'a> SabFile<'a> {
         let (header, body_start) = Header::parse(data)?;
         let mut items = Items::new(data, body_start, &header);
         let mut end = None;
-        for item in &mut items {
+        let mut body_end = data.len();
+        while let Some(item) = items.next() {
             match item? {
-                Item::End(offset) => end = Some(StreamEnd::Marker(offset)),
-                Item::Stop(offset) => end = Some(StreamEnd::Stop(offset)),
+                Item::End(offset) => {
+                    end = Some(StreamEnd::Marker(offset));
+                    body_end = items.t.offset();
+                }
+                Item::Stop(offset) => {
+                    end = Some(StreamEnd::Stop(offset));
+                    body_end = offset;
+                }
                 Item::Record(_) | Item::Marker(..) | Item::Skipped(..) => {}
             }
         }
@@ -736,6 +735,7 @@ impl<'a> SabFile<'a> {
             header,
             body_start,
             end,
+            body_end,
             entity_records: entities,
             history_streams: items.next_stream,
             delta_states: items.next_delta,
@@ -803,15 +803,12 @@ impl<'a> SabFile<'a> {
         }
     }
 
-    /// Byte offset where the items read end: the end of the data, or the stop.
+    /// Byte offset where the items read end: just after the end marker, or the stop.
     pub const fn body_end(&self) -> usize {
-        match self.end {
-            StreamEnd::Marker(_) => self.data.len(),
-            StreamEnd::Stop(offset) => offset,
-        }
+        self.body_end
     }
 
-    /// The bytes the kernel ignores after a stop (empty for a stream with an end marker).
+    /// The bytes the kernel never reads: those after the end marker or from the stop on.
     pub fn ignored_tail(&self) -> &'a [u8] {
         &self.data[self.body_end()..]
     }
