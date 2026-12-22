@@ -2,27 +2,20 @@
 //! produces, the created [`HemFeature`] and its [`HemDefinition`], and the §8.5
 //! compute-time value validation ([`hem_compute_check`]).
 //!
-//! A hem is a sheet-metal flange feature
-//! (§8.4); the crate models it standalone like every other feature here. The six
-//! `set*Hem` methods replace the whole definition (§8.2, unobservable on the input
-//! before `add` — the input has no type or value getters). The parameter orders
-//! differ between types: teardrop puts radius before length, double puts gap before
-//! length, rope puts radius last among the values (§8.2, confirmed by the redefine
-//! path's internal-validation failures).
+//! A hem folds the sheet back on itself along one edge. The six `set*Hem` methods
+//! replace the whole definition; the input has no type or value getters, so this is
+//! only seen once the hem is added. The value order differs between kinds: teardrop
+//! puts radius before length, double puts gap before length, and rope puts radius
+//! last (§8.2).
 //!
-//! Set-time checks (§1.10): each `set*Hem` rejects a null edge, null value
-//! arguments and every `bendPositionType` other than StartEdge (3) and TangentToSide
-//! (4) — Legacy, Outside and Inside are refused for hems even though the enum allows
-//! them. There are no value range checks at set time; the toolkit value tests (§8.5)
-//! run at compute and are modeled by [`hem_compute_check`].
+//! Set-time checks (§1.10): each `set*Hem` rejects a null edge, a null value and every
+//! `bendPositionType` other than StartEdge (3) and TangentToSide (4); Legacy, Outside
+//! and Inside are refused for hems even though the enum allows them. Values are not
+//! range-checked when set; [`hem_compute_check`] tests them when the hem computes.
 //!
 //! The definition's own `bendPositionType` setter never rejects: it stores
 //! TangentToSide (4) when given 4 and StartEdge (3) for any other value, and the
 //! getter returns 4 for a stored 4 and 3 otherwise (§8.5).
-//!
-//! The per-type definition members are read-only ModelParameters (§8.4); this crate
-//! has no ModelParameter registry, so they are modeled as the stored values
-//! (UNCERTAIN SM-30).
 //!
 //! Units: lengths in cm, angles in radians (§1.5).
 
@@ -104,8 +97,8 @@ impl HemId {
     }
 }
 
-/// §8.4: the per-type hem parameters — the members the toolkit compute reads. The
-/// variant fields follow the definition-subclass member tables (Flat: length; Open:
+/// §8.4: the per-type hem parameters — the values a hem of each kind is built from. The
+/// variant fields follow the per-kind definitions (Flat: length; Open:
 /// gap, length; Rolled: radius, angle; Teardrop: radius, length, gap; Rope: radius,
 /// gap, length; Double: gap, length, setback).
 ///
@@ -173,7 +166,7 @@ fn check_value<T>(value: Option<T>, literal: &'static str) -> Result<T, SheetMet
     value.ok_or(SheetMetalError::BadApi(literal))
 }
 
-/// The resolved hem values the compute passes to the toolkit options (§8.5), in cm
+/// The resolved hem values a hem is built from (§8.5), in cm
 /// and radians. Each kind uses its own subset: `length` for flat/open/rope/teardrop/
 /// double, `gap` for open/rope/teardrop/double (flat uses the fixed 0.002 cm),
 /// `radius` for rolled/rope/teardrop, `angle` for rolled, `setback` for double.
@@ -205,7 +198,7 @@ fn base_test_fails(bend_position: BendPositionTypes, thickness: f64, resabs: f64
     ) || thickness < resabs
 }
 
-/// The per-type toolkit validity test (§8.5), before the base test overwrites a
+/// The per-kind value test (§8.5), before the base test overwrites a
 /// failure with `FLANGE_PROFILE_REJECTED`. `T` is the sheet thickness, ε is `resabs`.
 fn per_type_failure(
     kind: HemFeatureDefinitionTypes,
@@ -276,7 +269,7 @@ fn per_type_failure(
     }
 }
 
-/// §8.5: the hem compute-time validity check. Returns the toolkit diagnostic for a
+/// §8.5: the hem compute-time validity check. Returns the failure identifier for a
 /// failing input — `FLANGE_PROFILE_REJECTED` when the base test fails,
 /// otherwise the per-type `HEM_*_VALUES_REJECTED`
 /// — or `None` when the input passes.
@@ -367,10 +360,8 @@ impl HemFeatureInput {
         })
     }
 
-    /// `setOpenHem(edge, length, gap, isFlipped, bendPositionType)` (§8.2). The
-    /// open setter's internal edge-resolution failure
-    /// (code 2) cannot occur with a typed edge; the typed model
-    /// cannot represent it (UNCERTAIN SM-29).
+    /// `setOpenHem(edge, length, gap, isFlipped, bendPositionType)` (§8.2): the null
+    /// checks run edge, length, then gap.
     pub fn set_open_hem(
         &mut self,
         edge: Option<EdgeRef>,
@@ -393,10 +384,8 @@ impl HemFeatureInput {
         })
     }
 
-    /// `setRolledHem(edge, radius, angle, isFlipped, bendPositionType)` (§8.2). The
-    /// rolled setter also has a radius-argument message; the modeled null-radius
-    /// rejection uses the missing-value messages
-    /// family instead (UNCERTAIN SM-29).
+    /// `setRolledHem(edge, radius, angle, isFlipped, bendPositionType)` (§8.2): the null
+    /// checks run edge, radius, then angle.
     pub fn set_rolled_hem(
         &mut self,
         edge: Option<EdgeRef>,
@@ -642,8 +631,12 @@ fn compute_values(parameters: &HemParameters) -> Result<HemComputeValues, SheetM
             radius: r,
             length: l,
             gap: g,
+        } => {
+            values.radius = radius(r)?;
+            values.length = length(l)?;
+            values.gap = gap(g)?;
         }
-        | HemParameters::Rope {
+        HemParameters::Rope {
             radius: r,
             gap: g,
             length: l,
@@ -678,7 +671,7 @@ const fn supports_bend_radius_override(kind: HemFeatureDefinitionTypes) -> bool 
 
 /// The compute-time checks of a hem definition (§5.6, §8.5): an active bend-radius
 /// override on a hem kind that does not support it, a value that does not evaluate, then
-/// the toolkit value test against the sheet thickness. The first failure is returned with
+/// the per-kind value test against the sheet thickness. The first failure is returned with
 /// code 3.
 fn check_definition(
     definition: &DefinitionData,
@@ -711,13 +704,11 @@ fn check_definition(
 /// never rejects a value: it stores TangentToSide (4) when given 4 and StartEdge (3)
 /// for any other value (§8.5); the getter returns the stored (normalized) value.
 /// The setters edit an existing feature, so they need the timeline marker immediately
-/// before the feature (§1.10); otherwise they fail with code 3 and change nothing. The
-/// internal-validation failure (code 2) of the hemEdge setter is the null-edge internal
-/// failure, unrepresentable in the typed model (UNCERTAIN SM-30).
+/// before the feature (§1.10); otherwise they fail with code 3 and change nothing. A
+/// null edge given to the hemEdge setter fails with code 2 before that check.
 ///
-/// The per-type members are read-only ModelParameters (§8.4); they are modeled as
-/// the typed getters below, which fail with the other-type message when the
-/// feature is of another type (UNCERTAIN SM-30).
+/// The per-type members are the typed getters below; each fails with code 3 and the
+/// other-type message when the feature is of another kind.
 #[derive(Clone, Debug)]
 pub struct HemDefinition {
     record: Rc<RefCell<HemRecord>>,
@@ -730,8 +721,7 @@ impl HemDefinition {
     }
 
     /// The definition kind. A feature created through [`HemFeatures::add`] always
-    /// has a known kind; reading a feature whose internal kind is outside 1..6
-    /// throws BadApiCallError (§8.5), which this model cannot reach.
+    /// has one of the six kinds.
     #[must_use]
     pub fn hem_type(&self) -> HemFeatureDefinitionTypes {
         self.data().hem_type
@@ -1020,7 +1010,7 @@ impl HemFeature {
     }
 
     /// `definition` (§8.3): get — a handle onto this feature's definition; cast it to
-    /// the matching subclass through the typed getters of [`HemDefinition`].
+    /// the matching kind through the typed getters of [`HemDefinition`].
     #[must_use]
     pub fn definition(&self) -> HemDefinition {
         HemDefinition {
@@ -1029,10 +1019,11 @@ impl HemFeature {
         }
     }
 
-    /// The shared redefine path (§8.3): the roll-back gate, the argument checks of the
-    /// input setters (already run by the caller into `parameters`), the bend-position
-    /// check, then the compute checks of `add` against a candidate definition; only a
-    /// passing candidate is written.
+    /// The shared redefine path (§8.3): the argument checks of the input setters (already
+    /// run by the caller into `parameters`) and the bend-position check, then the update
+    /// itself, which fails while the feature is not rolled back to. The values are not
+    /// range-checked here: a bad value is written and shows up as the feature's compute
+    /// failure.
     fn redefine(
         &self,
         parameters: Result<HemParameters, SheetMetalError>,
@@ -1063,12 +1054,12 @@ impl HemFeature {
     /// `redefineAsFlatHem(length, isFlipped, bendPositionType)` (§8.3): takes the
     /// same values as the input method **without the edge** (the current `hemEdge`
     /// is kept), in the same order and with the same types. The redefine members
-    /// build the same request and refuse the same values (§1.10). A failed call
-    /// changes nothing.
+    /// run the same argument checks (§1.10). A failed call changes nothing; values that
+    /// pass the argument checks are written even when they will not compute.
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] (code 3) for the roll-back gate, a null value, a
-    /// refused bend position or a failing compute check.
+    /// [`SheetMetalError::BadApi`] (code 3) for a null value, a refused bend position or
+    /// a feature that is not rolled back to.
     pub fn redefine_as_flat_hem(
         &self,
         length: Option<ValueInput>,
@@ -1429,7 +1420,7 @@ impl HemFeatures {
     /// missing edge, the bend-position re-check ([`UNSUPPORTED_BEND_LOCATION_MSG`] —
     /// unreachable through the setters, which restrict to StartEdge/TangentToSide), then the compute checks (§5.6, §8.5): an
     /// active bend-radius override on Rolled/Rope/Teardrop, a value that does not
-    /// evaluate, and the toolkit value test against the rule's thickness (its failure
+    /// evaluate, and the per-kind value test against the rule's thickness (its failure
     /// identifier is the message, code 3). The created feature keeps feature-side
     /// overrides (`isTemporary` false, §1.6) and goes into the timeline at the marker.
     pub fn add(&mut self, input: HemFeatureInput) -> Result<HemFeature, SheetMetalError> {
@@ -1532,6 +1523,40 @@ mod tests {
 
     fn real(value: f64) -> ValueInput {
         ValueInput::Real(value)
+    }
+
+    #[test]
+    fn add_reports_the_first_value_that_does_not_evaluate_in_kind_order() {
+        // Teardrop reads radius, length, gap; rope reads radius, gap, length.
+        let bad = || Some(ValueInput::Expression("unknown_name".to_owned()));
+        let mut features = plate_features();
+        let mut teardrop = HemFeatureInput::new();
+        teardrop
+            .set_teardrop_hem(
+                Some(edge()),
+                Some(real(0.5)),
+                bad(),
+                bad(),
+                false,
+                BendPositionTypes::StartEdge,
+            )
+            .unwrap();
+        assert_eq!(
+            features.add(teardrop).unwrap_err().message(),
+            INVALID_LENGTH_MSG
+        );
+        let mut rope = HemFeatureInput::new();
+        rope.set_rope_hem(
+            Some(edge()),
+            bad(),
+            bad(),
+            Some(real(0.5)),
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap();
+        assert_eq!(features.add(rope).unwrap_err().message(), INVALID_GAP_MSG);
+        assert_eq!(features.count(), 0);
     }
 
     fn flat_input() -> HemFeatureInput {
@@ -1657,8 +1682,8 @@ mod tests {
 
     #[test]
     fn null_values_are_rejected_with_their_literals() {
-        // §1.10: each set*Hem rejects null value arguments. The modeled literals are
-        // missing-value messages (per-setter attribution UNCERTAIN SM-29).
+        // §1.10: each set*Hem rejects null value arguments, each with its own message;
+        // a null double-hem setback reports the length message.
         let mut input = HemFeatureInput::new();
         let err = input
             .set_flat_hem(Some(edge()), None, false, BendPositionTypes::StartEdge)
@@ -2367,7 +2392,7 @@ mod tests {
     #[test]
     fn add_runs_the_compute_checks_against_the_rule() {
         // §8.5 at add: a flat hem of length 0 on the fail-safe 0.25 cm sheet fails with
-        // its toolkit identifier (code 3) and nothing is added.
+        // its failure identifier (code 3) and nothing is added.
         let mut features = plate_features();
         let mut input = HemFeatureInput::new();
         input
