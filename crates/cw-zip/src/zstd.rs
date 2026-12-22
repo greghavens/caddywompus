@@ -11,19 +11,18 @@
 //! The byte-exact match was measured against libzstd 1.5.7, built from source by `zstd-sys`
 //! and pinned in `Cargo.lock`: libzstd 1.6.0 diverges on some members.
 //!
-//! Reading: a member holds exactly one frame. The decoder is fed the member in 128 KiB pieces
-//! and decodes into a 64 KiB output buffer, with libzstd's default window limit
+//! Reading: a member holds exactly one frame. The decoder is fed the member in 128 KiB pieces,
+//! one decoder call per step into a 64 KiB output buffer, with libzstd's default window limit
 //! ([`ZSTD_WINDOW_LOG_MAX`]); it stops at the end of the first frame (a skippable frame ends
 //! it too, having produced nothing), and whatever follows that frame in the member is never
-//! looked at. The member's size and CRC-32 are then checked as for every method, so a member
-//! whose first frame does not produce all of its data is rejected.
+//! looked at. A call that produces nothing before the frame ends rejects the member. The
+//! member's size and CRC-32 are then checked as for every method, so a member whose first
+//! frame does not produce all of its data is rejected.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 
 use zstd::stream::write::Encoder;
-use zstd::zstd_safe::{
-    CCtx, CParameter, DCtx, DParameter, InBuffer, OutBuffer, ResetDirective, Strategy,
-};
+use zstd::zstd_safe::{CCtx, CParameter, DCtx, DParameter, InBuffer, OutBuffer, Strategy};
 
 use crate::error::{Result, ZipError};
 
@@ -259,15 +258,6 @@ impl FrameDecoder {
         }
     }
 
-    /// Start a new member, keeping the window limit.
-    fn reset(&mut self) -> Result<()> {
-        self.dctx
-            .reset(ResetDirective::SessionOnly)
-            .map_err(|_| ZipError::Corrupt("zstd init failed"))?;
-        self.finished = false;
-        Ok(())
-    }
-
     /// True once the first frame has ended.
     pub(crate) const fn finished(&self) -> bool {
         self.finished
@@ -302,178 +292,51 @@ impl FrameDecoder {
     }
 }
 
-/// A reusable zstd inflater for whole members.
+/// A zstd inflater for whole members.
 ///
-/// It decodes the first frame of a member exactly as the streaming reader does (see the module
-/// docs), so both read paths accept and reject the same members.
+/// It decodes the first frame of a member exactly as the member readers do (see the module
+/// docs), so every read path accepts and rejects the same members.
+#[derive(Debug, Default)]
 pub struct ZstdInflater {
-    frame: FrameDecoder,
-}
-
-impl Default for ZstdInflater {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl std::fmt::Debug for ZstdInflater {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ZstdInflater").finish_non_exhaustive()
-    }
+    _private: (),
 }
 
 impl ZstdInflater {
     /// An inflater with the window capped at [`ZSTD_WINDOW_LOG_MAX`].
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            frame: FrameDecoder::new(),
-        }
+        Self::default()
     }
 
-    /// Decode the first zstd frame of `input`, which must expand to exactly `expected_len`
-    /// bytes, and append the result to `out`. Bytes after the end of that frame are ignored.
-    /// On error `out` is left as it was.
+    /// Decode the first zstd frame of `input` as a member of `input.len()` stored bytes,
+    /// which must expand to exactly `expected_len` bytes, and append the result to `out`.
+    /// Bytes after the end of that frame are ignored. On error `out` is left as it was.
     ///
     /// `expected_len` may come from an untrusted header: `out` starts with a small reservation
-    /// and grows as the frame produces, and the produced length is checked against
-    /// `expected_len` before anything is appended.
+    /// and grows as the frame produces.
     ///
     /// # Errors
     ///
-    /// [`ZipError::Corrupt`] for malformed data, a window above the limit or a frame cut short,
-    /// [`ZipError::SizeMismatch`] when the frame expands to a different length.
+    /// [`ZipError::Corrupt`] for malformed data, a window above the limit, a frame cut short
+    /// or longer than `expected_len`, [`ZipError::SizeMismatch`] when it is shorter.
     pub fn inflate_into(
         &mut self,
         input: &[u8],
         expected_len: usize,
         out: &mut Vec<u8>,
     ) -> Result<()> {
-        self.inflate_member(input, expected_len, out).map(|_| ())
-    }
-
-    /// As [`Self::inflate_into`], returning how many bytes of `input` were loaded in
-    /// [`INPUT_CHUNK`]-byte pieces by the time the frame ended (where Fusion's reader stands
-    /// in the member afterwards).
-    pub(crate) fn inflate_member(
-        &mut self,
-        input: &[u8],
-        expected_len: usize,
-        out: &mut Vec<u8>,
-    ) -> Result<usize> {
         let start = out.len();
-        let result = self.inflate_inner(input, expected_len, start, out);
+        let result = crate::decode::decode_member(
+            crate::format::Method::Zstd,
+            input,
+            input.len() as u64,
+            expected_len as u64,
+            None,
+            out,
+        );
         if result.is_err() {
             out.truncate(start);
         }
         result
-    }
-
-    fn inflate_inner(
-        &mut self,
-        input: &[u8],
-        expected_len: usize,
-        start: usize,
-        out: &mut Vec<u8>,
-    ) -> Result<usize> {
-        self.frame.reset()?;
-        out.reserve(INITIAL_RESERVE.min(expected_len));
-        let mut offset = 0;
-        let mut piece = &input[..input.len().min(INPUT_CHUNK)];
-        let mut pos = 0;
-        while !self.frame.finished() {
-            if pos == piece.len() {
-                offset += piece.len();
-                if offset == input.len() {
-                    return Err(ZipError::Corrupt("zstd stream ends early"));
-                }
-                piece = &input[offset..input.len().min(offset + INPUT_CHUNK)];
-                pos = 0;
-            }
-            let n = self.frame.step(piece, &mut pos)?;
-            let produced = out.len() - start + n;
-            if produced > expected_len {
-                return Err(ZipError::SizeMismatch {
-                    expected: expected_len as u64,
-                    actual: produced as u64,
-                });
-            }
-            out.extend_from_slice(&self.frame.output()[..n]);
-        }
-        let produced = out.len() - start;
-        if produced != expected_len {
-            return Err(ZipError::SizeMismatch {
-                expected: expected_len as u64,
-                actual: produced as u64,
-            });
-        }
-        Ok(offset + piece.len())
-    }
-}
-
-/// The streaming form of [`ZstdInflater`]: reads the member from `raw` in pieces of at most
-/// [`INPUT_CHUNK`] bytes and hands out the first frame's output.
-pub(crate) struct ZstdSource<R> {
-    raw: R,
-    frame: FrameDecoder,
-    piece: Vec<u8>,
-    pos: usize,
-    out_start: usize,
-    out_end: usize,
-    loaded: u64,
-}
-
-impl<R: Read> ZstdSource<R> {
-    /// A reader of the member whose stored bytes `raw` yields.
-    pub(crate) fn new(raw: R) -> Self {
-        Self {
-            raw,
-            frame: FrameDecoder::new(),
-            piece: Vec::new(),
-            pos: 0,
-            out_start: 0,
-            out_end: 0,
-            loaded: 0,
-        }
-    }
-
-    /// Bytes of the member read so far, in pieces of at most [`INPUT_CHUNK`] bytes.
-    pub(crate) const fn loaded(&self) -> u64 {
-        self.loaded
-    }
-
-    /// The source of the member's stored bytes, positioned after the bytes loaded so far.
-    pub(crate) fn raw_mut(&mut self) -> &mut R {
-        &mut self.raw
-    }
-}
-
-impl<R: Read> Read for ZstdSource<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        loop {
-            if self.out_start < self.out_end {
-                let n = buf.len().min(self.out_end - self.out_start);
-                buf[..n].copy_from_slice(&self.frame.output()[self.out_start..self.out_start + n]);
-                self.out_start += n;
-                return Ok(n);
-            }
-            if self.frame.finished() {
-                return Ok(0);
-            }
-            if self.pos == self.piece.len() {
-                self.piece.clear();
-                self.pos = 0;
-                (&mut self.raw)
-                    .take(INPUT_CHUNK as u64)
-                    .read_to_end(&mut self.piece)?;
-                self.loaded += self.piece.len() as u64;
-                if self.piece.is_empty() {
-                    return Err(ZipError::Corrupt("zstd stream ends early").into());
-                }
-            }
-            let n = self.frame.step(&self.piece, &mut self.pos)?;
-            self.out_start = 0;
-            self.out_end = n;
-        }
     }
 }
