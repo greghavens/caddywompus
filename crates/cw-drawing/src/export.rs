@@ -489,14 +489,28 @@ impl Drawing {
                 Ok(true)
             }
             DrawingExportOptions::Dxf(o) => {
+                // The active sheet only, flattened into model space; ASME drawings are
+                // written in inches. Image files are copied next to the DXF, replacing files
+                // of the same name.
                 let pic = self.render_sheet(self.active_sheet())?;
+                let units = match self.standard() {
+                    crate::enums::DrawingStandardTypes::Iso => crate::dxf::DxfUnits::Millimeters,
+                    crate::enums::DrawingStandardTypes::Asme => crate::dxf::DxfUnits::Inches,
+                };
                 let text = crate::dxf::write_dxf(
                     &pic,
                     &crate::dxf::DxfOptions {
                         splines_as_splines: o.export_splines_as_splines,
+                        units,
+                        line_type_scale: self.settings.line_width_settings.line_type_scale(),
                     },
                 );
                 std::fs::write(&o.filename, text).map_err(|_| failed())?;
+                let folder = o.filename.parent().unwrap_or_else(|| Path::new("."));
+                for (name, data) in crate::dxf::image_files(&pic) {
+                    // A source that cannot be written is skipped.
+                    let _ = std::fs::write(folder.join(name), data.as_slice());
+                }
                 Ok(true)
             }
             DrawingExportOptions::Dwg(_) => Err(DrawingError::unimplemented("DWG export")),
