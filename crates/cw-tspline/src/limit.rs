@@ -118,8 +118,7 @@ fn side_controls(cage: &Cage, a: u32, b: u32) -> [Point3; 4] {
 /// The point at the middle of a side curve.
 fn side_midpoint(cage: &Cage, a: u32, b: u32) -> Point3 {
     let c = side_controls(cage, a, b);
-    ((c[0].as_vector() + c[1].as_vector() * 3.0 + c[2].as_vector() * 3.0 + c[3].as_vector())
-        / 8.0)
+    ((c[0].as_vector() + c[1].as_vector() * 3.0 + c[2].as_vector() * 3.0 + c[3].as_vector()) / 8.0)
         .as_point()
 }
 
