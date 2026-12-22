@@ -94,6 +94,12 @@ pub enum FeatureClass {
     // are read-only.
     Sphere,
     Torus,
+    // M-Z §9: the sketch-driven families beyond Revolve (§9.2 Rib, §9.3 Scale,
+    // §9.4 Shell, §9.5 RuledSurface).
+    RuledSurface,
+    Scale,
+    Rib,
+    Shell,
 }
 
 impl FeatureClass {
@@ -153,11 +159,15 @@ impl FeatureClass {
             Self::Remove => 46,
             Self::Sphere => 47,
             Self::Torus => 48,
+            Self::RuledSurface => 49,
+            Self::Scale => 50,
+            Self::Rib => 51,
+            Self::Shell => 52,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 49;
+    pub const COUNT: usize = 53;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -213,6 +223,10 @@ impl FeatureClass {
             Self::Remove => "adsk::fusion::RemoveFeature",
             Self::Sphere => "adsk::fusion::SphereFeature",
             Self::Torus => "adsk::fusion::TorusFeature",
+            Self::RuledSurface => "adsk::fusion::RuledSurfaceFeature",
+            Self::Scale => "adsk::fusion::ScaleFeature",
+            Self::Rib => "adsk::fusion::RibFeature",
+            Self::Shell => "adsk::fusion::ShellFeature",
         }
     }
 
@@ -344,6 +358,13 @@ impl FeatureClass {
             // below follow the Revolve precedent (provisional).
             Self::Sphere => "FeatureSphere",
             Self::Torus => "FeatureTorus",
+            // The four sketch-driven keys are not in the §23.3 table either
+            // (capture item, `UNCERTAIN.md`); the keys below follow the Revolve
+            // precedent (provisional).
+            Self::RuledSurface => "FeatureRuledSurface",
+            Self::Scale => "FeatureScale",
+            Self::Rib => "FeatureRib",
+            Self::Shell => "FeatureShell",
         }
     }
 
@@ -435,6 +456,12 @@ impl FeatureClass {
             // keys above; `UNCERTAIN.md`).
             Self::Sphere => "Sphere",
             Self::Torus => "Torus",
+            // Provisional display strings for the four sketch-driven classes
+            // (same reason as the keys above; `UNCERTAIN.md`).
+            Self::RuledSurface => "Ruled Surface",
+            Self::Scale => "Scale",
+            Self::Rib => "Rib",
+            Self::Shell => "Shell",
         }
     }
 
@@ -840,6 +867,19 @@ mod tests {
             FeatureClass::BaseFeature.class_type(),
             "adsk::fusion::BaseFeature"
         );
+        assert_eq!(
+            FeatureClass::RuledSurface.class_type(),
+            "adsk::fusion::RuledSurfaceFeature"
+        );
+        assert_eq!(
+            FeatureClass::Scale.class_type(),
+            "adsk::fusion::ScaleFeature"
+        );
+        assert_eq!(FeatureClass::Rib.class_type(), "adsk::fusion::RibFeature");
+        assert_eq!(
+            FeatureClass::Shell.class_type(),
+            "adsk::fusion::ShellFeature"
+        );
     }
 
     #[test]
@@ -886,14 +926,23 @@ mod tests {
         assert!(FeatureClass::Revolve.is_proxyable());
         assert!(FeatureClass::Sweep.is_proxyable());
         assert!(FeatureClass::Pipe.is_proxyable());
+        // The four sketch-driven classes declare nativeObject and
+        // createForAssemblyContext (M-Z §9.2-§9.5 feature tables).
+        assert!(FeatureClass::RuledSurface.is_proxyable());
+        assert!(FeatureClass::Scale.is_proxyable());
+        assert!(FeatureClass::Rib.is_proxyable());
+        assert!(FeatureClass::Shell.is_proxyable());
         // The table covers every modelled class: the eight exceptions are the
-        // only non-proxyable classes among the 49 modelled variants (dense
-        // indices 0..=48).
+        // only non-proxyable classes among the 53 modelled variants (dense
+        // indices 0..=52).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
         assert_eq!(FeatureClass::SplitBody.index(), 25);
         assert_eq!(FeatureClass::SplitFace.index(), 26);
+        assert_eq!(FeatureClass::RuledSurface.index(), 49);
+        assert_eq!(FeatureClass::Shell.index(), 52);
+        assert_eq!(FeatureClass::COUNT, 53);
     }
 
     #[test]
