@@ -1749,6 +1749,86 @@ impl Cage {
         (new_edge, new_face)
     }
 
+    /// Appends another cage's entities after this cage's tables: every slot
+    /// and every record number of `other` is shifted by the size of this
+    /// cage's table of that kind, and free slots stay free. The other
+    /// cage's symmetry records are not carried over.
+    pub(crate) fn append(&mut self, other: &Cage) {
+        let (vo, eo, fo, go) = (
+            self.vertices.len() as u32,
+            self.edges.len() as u32,
+            self.faces.len() as u32,
+            self.grips.len() as u32,
+        );
+        let (rv, re, rf, rl, rg) = (
+            self.records.vertices.len(),
+            self.records.edges.len(),
+            self.records.faces.len(),
+            self.records.links.len(),
+            self.records.grips.len(),
+        );
+        let uid = self.uid;
+        for grip in &other.grips {
+            self.grips.push(grip.as_ref().map(|g| {
+                self.records.grips.claim(g.record + rg);
+                CageGrip {
+                    id: CageGripId::new(uid, g.id.index + go),
+                    record: g.record + rg,
+                    vertex: g.vertex + vo,
+                    ..g.clone()
+                }
+            }));
+        }
+        for vertex in &other.vertices {
+            self.vertices.push(vertex.as_ref().map(|v| {
+                self.records.vertices.claim(v.record + rv);
+                CageVertex {
+                    id: CageVertexId::new(uid, v.id.index + vo),
+                    record: v.record + rv,
+                    grips: v.grips.iter().map(|g| g + go).collect(),
+                    edges: v.edges.iter().map(|e| e + eo).collect(),
+                    orientation: v.orientation.map(|l| l + rl),
+                    ..v.clone()
+                }
+            }));
+        }
+        for edge in &other.edges {
+            self.edges.push(edge.as_ref().map(|e| {
+                self.records.edges.claim(e.record + re);
+                self.records.links.claim(e.links[0] + rl);
+                self.records.links.claim(e.links[1] + rl);
+                CageEdge {
+                    id: CageEdgeId::new(uid, e.id.index + eo),
+                    record: e.record + re,
+                    start: e.start + vo,
+                    end: e.end + vo,
+                    links: [e.links[0] + rl, e.links[1] + rl],
+                    faces: e.faces.iter().map(|f| f + fo).collect(),
+                    ..e.clone()
+                }
+            }));
+        }
+        for face in &other.faces {
+            self.faces.push(face.as_ref().map(|f| {
+                self.records.faces.claim(f.record + rf);
+                CageFace {
+                    id: CageFaceId::new(uid, f.id.index + fo),
+                    record: f.record + rf,
+                    vertices: f.vertices.iter().map(|v| v + vo).collect(),
+                    edges: f.edges.iter().map(|e| e + eo).collect(),
+                    t_junctions: f.t_junctions.iter().map(|v| v + vo).collect(),
+                    ..f.clone()
+                }
+            }));
+        }
+        self.records.vertices.claim_len(rv + other.records.vertices.len());
+        self.records.edges.claim_len(re + other.records.edges.len());
+        self.records.faces.claim_len(rf + other.records.faces.len());
+        self.records.links.claim_len(rl + other.records.links.len());
+        self.records.grips.claim_len(rg + other.records.grips.len());
+        self.crease_records |= other.crease_records;
+    }
+
     /// Removes a face, leaving its edges and vertices in place.
     pub(crate) fn remove_face(&mut self, face: u32) {
         let edges = self.raw_face(face).expect("live face").edges.clone();
