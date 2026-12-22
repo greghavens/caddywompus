@@ -8,14 +8,18 @@ use cw_geom::{
     Circle3D, Cone, Curve3D, Cylinder, Ellipse3D, InfiniteLine3D, Line3D, NurbsCurve3,
     NurbsSurface, NurbsSurfaceProperties, Plane, Polyline3D, Sphere, Surface, Torus,
 };
-use cw_math::eval::SurfaceEvaluator;
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{Matrix4, Point3, Vector3};
 
 use super::p21::{Exchange, Param, Record};
-use crate::atf::model::{AtfData, AtfNode, Material, NodeId, RenderStyle, Rgba, Universe, mul};
+use crate::atf::model::{
+    AtfData, AtfMesh, AtfNode, Material, NodeId, RenderStyle, Rgba, Universe, mul,
+};
 use crate::atf::processor::{EventManager, Severity};
 use crate::error::{FileErrorCode, Result, TranslatorError};
-use crate::formats::exchange::{XBody, XCoedge, XEdge, XFace, XShell, to_body, trim_curve};
+use crate::formats::exchange::{
+    XBody, XCoedge, XEdge, XFace, XShell, face_walk, to_body, trim_curve,
+};
 use crate::units::AtfUnit;
 
 fn bad(msg: impl Into<String>) -> TranslatorError {
@@ -429,6 +433,8 @@ struct BodyBuilder<'r, 'a> {
     x: XBody,
     vertices: HashMap<u64, usize>,
     edges: HashMap<u64, (usize, bool)>,
+    /// The face entities in the order their faces were made.
+    faces: Vec<u64>,
 }
 
 impl BodyBuilder<'_, '_> {
@@ -613,6 +619,7 @@ impl BodyBuilder<'_, '_> {
             .next();
         let surf_id = r.params.get(2).and_then(Param::as_ref).unwrap_or_default();
         let flip = self.rd.normal_disagrees(surf_id, &surface, probe)?;
+        self.faces.push(id);
         Ok(XFace {
             surface,
             same_sense: same_sense != flip,
@@ -656,13 +663,15 @@ const BODY_ITEMS: [&str; 4] = [
 ];
 
 impl Reader<'_> {
-    /// The exchange form of a body item.
-    fn body(&self, id: u64) -> Result<XBody> {
+    /// The exchange form of a body item and the face entity of each of its faces in
+    /// exchange order.
+    fn body_with_faces(&self, id: u64) -> Result<(XBody, Vec<u64>)> {
         let mut b = BodyBuilder {
             rd: self,
             x: XBody::default(),
             vertices: HashMap::new(),
             edges: HashMap::new(),
+            faces: Vec::new(),
         };
         let recs = self.rec(id)?;
         let r = recs
@@ -687,9 +696,202 @@ impl Reader<'_> {
                 b.x.lumps.push(shells);
             }
         }
-        Ok(b.x)
+        Ok((b.x, b.faces))
+    }
+
+    /// A free (wireframe) curve: trimmed curves are bounded by their trims.
+    fn free_curve(&self, id: u64) -> Result<Curve3D> {
+        let r = self.simple(id)?;
+        if r.name != "TRIMMED_CURVE" {
+            return self.curve(id);
+        }
+        let basis_id = self.reference(param(r, 1)?)?;
+        let basis = self.curve(basis_id)?;
+        let trim = |p: &Param| -> Result<Point3> {
+            let list = p.as_list().ok_or_else(|| bad("curve trim"))?;
+            // A Cartesian trim point wins over a parameter value.
+            for t in list {
+                if let Some(pid) = t.as_ref() {
+                    return self.point(pid);
+                }
+            }
+            for t in list {
+                if let Some(v) = t.as_f64() {
+                    return self.basis_point(basis_id, &basis, v);
+                }
+            }
+            Err(bad("curve trim"))
+        };
+        let (mut a, mut b) = (trim(param(r, 2)?)?, trim(param(r, 3)?)?);
+        if param(r, 4)?.as_bool() == Some(false) {
+            std::mem::swap(&mut a, &mut b);
+        }
+        match basis {
+            Curve3D::InfiniteLine(_) | Curve3D::Circle(_) | Curve3D::Ellipse(_) => {
+                trim_curve(&basis, a, b, a.distance_to(b) <= 1e-12)
+            }
+            other => Ok(other),
+        }
+    }
+
+    /// The point at a STEP parameter value of a basis curve: a line's parameter runs
+    /// along its vector, a conic's is an angle in the file's angle unit.
+    fn basis_point(&self, id: u64, basis: &Curve3D, t: f64) -> Result<Point3> {
+        let r = self.simple(id)?;
+        match r.name.as_str() {
+            "LINE" => {
+                let o = self.point(self.reference(param(r, 1)?)?)?;
+                let v = self.by_name(self.reference(param(r, 2)?)?, "VECTOR")?;
+                let d = self.direction(self.reference(param(v, 1)?)?)?;
+                let m = Self::real(param(v, 2)?)? * self.scale;
+                Ok(o + d * (t * m))
+            }
+            "CIRCLE" | "ELLIPSE" => {
+                let f = self.placement(self.reference(param(r, 1)?)?)?;
+                let a = Self::real(param(r, 2)?)? * self.scale;
+                let b = if r.name == "ELLIPSE" {
+                    Self::real(param(r, 3)?)? * self.scale
+                } else {
+                    a
+                };
+                let ang = t * self.angle;
+                Ok(f.o + f.x * (a * ang.cos()) + f.y() * (b * ang.sin()))
+            }
+            _ => basis
+                .evaluate(t, 0)
+                .map(|d| d.point)
+                .map_err(|e| bad(format!("curve #{id}: {e}"))),
+        }
+    }
+
+    /// A tessellated item as a triangle mesh.
+    fn mesh(&self, id: u64) -> Result<AtfMesh> {
+        let mut m = AtfMesh::default();
+        let recs = self.rec(id)?;
+        let r = recs.first().ok_or_else(|| bad("empty instance"))?;
+        match r.name.as_str() {
+            "TESSELLATED_SOLID" | "TESSELLATED_SHELL" => {
+                for it in param(r, 1)?
+                    .as_list()
+                    .ok_or_else(|| bad("tessellated items"))?
+                {
+                    let part = self.mesh(self.reference(it)?)?;
+                    m.append(&part);
+                }
+            }
+            "COMPLEX_TRIANGULATED_SURFACE_SET"
+            | "TRIANGULATED_SURFACE_SET"
+            | "TRIANGULATED_FACE"
+            | "COMPLEX_TRIANGULATED_FACE" => {
+                let coords = self.by_name(self.reference(param(r, 1)?)?, "COORDINATES_LIST")?;
+                let s = self.scale;
+                m.positions = param(coords, 2)?
+                    .as_list()
+                    .ok_or_else(|| bad("coordinates"))?
+                    .iter()
+                    .map(|p| {
+                        let c: Vec<f64> = p
+                            .as_list()
+                            .map(|l| l.iter().filter_map(Param::as_f64).collect())
+                            .unwrap_or_default();
+                        match c.as_slice() {
+                            [x, y, z] => Ok(Point3::new(x * s, y * s, z * s)),
+                            _ => Err(bad("coordinate triple")),
+                        }
+                    })
+                    .collect::<Result<_>>()?;
+                // Face forms carry the geometric link before the index list.
+                let face = r.name.ends_with("_FACE");
+                let off = usize::from(face);
+                let pnindex: Vec<i64> = param(r, 4 + off)?
+                    .as_list()
+                    .map(|l| l.iter().filter_map(Param::as_i64).collect())
+                    .unwrap_or_default();
+                let n = m.positions.len();
+                let ix = |k: i64| -> Result<u32> {
+                    let k = usize::try_from(k - 1).map_err(|_| bad("mesh index"))?;
+                    let k = if pnindex.is_empty() {
+                        k
+                    } else {
+                        usize::try_from(pnindex.get(k).copied().unwrap_or(0) - 1)
+                            .map_err(|_| bad("mesh index"))?
+                    };
+                    if k >= n {
+                        return Err(bad("mesh index out of range"));
+                    }
+                    u32::try_from(k).map_err(|_| bad("mesh index"))
+                };
+                let lists = |p: &Param| -> Vec<Vec<i64>> {
+                    p.as_list()
+                        .map(|l| {
+                            l.iter()
+                                .map(|x| {
+                                    x.as_list()
+                                        .map(|v| v.iter().filter_map(Param::as_i64).collect())
+                                        .unwrap_or_default()
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let mut push = |a: i64, b: i64, c: i64| -> Result<()> {
+                    if a != b && b != c && a != c {
+                        m.triangles.push([ix(a)?, ix(b)?, ix(c)?]);
+                    }
+                    Ok(())
+                };
+                if r.name.starts_with("COMPLEX_") {
+                    for strip in lists(param(r, 5 + off)?) {
+                        for k in 2..strip.len() {
+                            if k % 2 == 0 {
+                                push(strip[k - 2], strip[k - 1], strip[k])?;
+                            } else {
+                                push(strip[k - 1], strip[k - 2], strip[k])?;
+                            }
+                        }
+                    }
+                    for fan in lists(param(r, 6 + off)?) {
+                        for k in 2..fan.len() {
+                            push(fan[0], fan[k - 1], fan[k])?;
+                        }
+                    }
+                } else {
+                    for t in lists(param(r, 5 + off)?) {
+                        if let [a, b, c] = t[..] {
+                            push(a, b, c)?;
+                        }
+                    }
+                }
+            }
+            other => {
+                return Err(TranslatorError::unsupported(format!(
+                    "tessellated item {other}"
+                )));
+            }
+        }
+        Ok(m)
     }
 }
+
+/// The kinds of tessellated representation item read as meshes.
+const MESH_ITEMS: [&str; 4] = [
+    "TESSELLATED_SOLID",
+    "TESSELLATED_SHELL",
+    "COMPLEX_TRIANGULATED_SURFACE_SET",
+    "TRIANGULATED_SURFACE_SET",
+];
+
+/// The kinds of representation item read as geometric sets.
+const SET_ITEMS: [&str; 2] = ["GEOMETRIC_CURVE_SET", "GEOMETRIC_SET"];
+
+/// The schema name prefixes the reader knows.
+const KNOWN_SCHEMAS: [&str; 5] = [
+    "CONFIG_CONTROL_DESIGN",
+    "AUTOMOTIVE_DESIGN",
+    "AP203",
+    "AP214",
+    "AP242",
+];
 
 /// The length unit of a unit instance, as its factor to centimetres.
 fn length_factor(ex: &Exchange, id: u64) -> Option<f64> {
@@ -861,11 +1063,18 @@ fn related_reps(ex: &Exchange, rep: u64) -> Vec<u64> {
     let mut i = 0;
     while i < out.len() {
         let cur = out[i];
-        for id in ex.all("SHAPE_REPRESENTATION_RELATIONSHIP") {
+        for id in ex
+            .all("SHAPE_REPRESENTATION_RELATIONSHIP")
+            .into_iter()
+            .chain(ex.all("CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP"))
+        {
             if ex.is(id, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION") {
                 continue;
             }
-            let Some(r) = ex.record(id, "SHAPE_REPRESENTATION_RELATIONSHIP") else {
+            let Some(r) = ex
+                .record(id, "SHAPE_REPRESENTATION_RELATIONSHIP")
+                .or_else(|| ex.record(id, "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP"))
+            else {
                 continue;
             };
             let (a, b) = (
@@ -1052,7 +1261,7 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
                     let n = it.params.get(1).and_then(Param::as_str).unwrap_or_default();
                     p.material.get_or_insert((String::new(), None)).0 = n.to_string();
                 }
-                ("density", "MEASURE_REPRESENTATION_ITEM") => {
+                ("density" | "density of part", "MEASURE_REPRESENTATION_ITEM") => {
                     p.material.get_or_insert((String::new(), None)).1 =
                         it.params.get(1).and_then(Param::as_f64);
                 }
@@ -1060,21 +1269,89 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
             }
         }
     }
-    // Colours by item.
+    // Colours by item; an over-riding style wins over a plain one.
     let mut colours: HashMap<u64, (String, Rgba)> = HashMap::new();
-    for si in ex.all("STYLED_ITEM") {
-        let Some(r) = ex
-            .get(si)
+    for (kind, overrides) in [
+        ("STYLED_ITEM", false),
+        ("OVER_RIDING_STYLED_ITEM", true),
+        ("CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM", true),
+    ] {
+        for si in ex.all(kind) {
+            let Some(r) = ex.record(si, kind) else {
+                continue;
+            };
+            let item = if r.name == "STYLED_ITEM" {
+                r.params.get(2)
+            } else {
+                // The over-riding forms repeat the styled item's parameters first.
+                ex.record(si, "STYLED_ITEM")
+                    .and_then(|s| s.params.get(2))
+                    .or(r.params.get(2))
+            };
+            let styled = ex.record(si, "STYLED_ITEM").unwrap_or(r);
+            if let (Some(item), Some(c)) = (item.and_then(Param::as_ref), style_colour(&ex, styled))
+            {
+                if overrides {
+                    colours.insert(item, c);
+                } else {
+                    colours.entry(item).or_insert(c);
+                }
+            }
+        }
+    }
+    // The item a styled item (or the item itself) stands for.
+    let styled_target = |id: u64| -> u64 {
+        ex.get(id)
             .and_then(|v| v.iter().find(|r| r.name.ends_with("STYLED_ITEM")))
-        else {
+            .and_then(|r| r.params.get(2))
+            .and_then(Param::as_ref)
+            .unwrap_or(id)
+    };
+    // Hidden items.
+    let mut hidden: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    for inv in ex.all("INVISIBILITY") {
+        if let Some(l) = ex
+            .record(inv, "INVISIBILITY")
+            .and_then(|r| r.params.first())
+            .and_then(Param::as_list)
+        {
+            hidden.extend(l.iter().filter_map(Param::as_ref).map(styled_target));
+        }
+    }
+    // Layers: name and the items assigned.
+    let mut layers: Vec<(String, Vec<u64>)> = Vec::new();
+    for pla in ex.all("PRESENTATION_LAYER_ASSIGNMENT") {
+        let Some(r) = ex.record(pla, "PRESENTATION_LAYER_ASSIGNMENT") else {
             continue;
         };
-        if let (Some(item), Some(c)) = (
-            r.params.get(2).and_then(Param::as_ref),
-            style_colour(&ex, r),
-        ) {
-            colours.entry(item).or_insert(c);
-        }
+        let name = r.params.first().and_then(Param::as_str).unwrap_or_default();
+        let items = r
+            .params
+            .get(2)
+            .and_then(Param::as_list)
+            .map(|l| {
+                l.iter()
+                    .filter_map(Param::as_ref)
+                    .map(styled_target)
+                    .collect()
+            })
+            .unwrap_or_default();
+        layers.push((name.to_string(), items));
+    }
+    // The schema: an unknown one is reported (file error 14) and reading goes on.
+    let schemas = ex.schemas();
+    if !schemas.iter().any(|sch| {
+        let up = sch.to_ascii_uppercase();
+        KNOWN_SCHEMAS.iter().any(|k| up.starts_with(k))
+    }) {
+        events.exception(
+            Severity::Warning,
+            format!(
+                "file error {}: schema {:?} is not supported; reading on",
+                FileErrorCode::SchemaNotSupported.code(),
+                schemas
+            ),
+        );
     }
 
     let file_name = name.to_string();
@@ -1097,9 +1374,164 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
         ex: &'s Exchange,
         products: &'s HashMap<u64, ProductInfo>,
         colours: &'s HashMap<u64, (String, Rgba)>,
+        hidden: &'s std::collections::HashSet<u64>,
         built: &'s mut HashMap<u64, NodeId>,
         styles: &'s mut HashMap<(String, [u8; 4]), NodeId>,
         bodies: &'s mut usize,
+        item_nodes: HashMap<u64, Vec<NodeId>>,
+    }
+    /// The style node of a colour, made once per name and colour.
+    fn style_node(u: &mut Universe, st: &mut State<'_>, name: &str, c: Rgba) -> NodeId {
+        let key = (name.to_string(), [c.r, c.g, c.b, c.a]);
+        if let Some(&s) = st.styles.get(&key) {
+            return s;
+        }
+        let s = u.add(AtfNode::new(
+            name,
+            AtfData::RenderStyle(RenderStyle {
+                color: c,
+                texture: None,
+            }),
+        ));
+        st.styles.insert(key, s);
+        s
+    }
+    /// The node of one representation item: a body, a mesh or a geometric set; none
+    /// for an item that cannot be read (reported).
+    fn item_node(
+        u: &mut Universe,
+        st: &mut State<'_>,
+        it: u64,
+        events: &mut EventManager,
+    ) -> Option<AtfNode> {
+        let recs = st.ex.get(it)?;
+        let kind = recs.first()?.name.clone();
+        let name = recs
+            .first()
+            .and_then(|r| r.params.first())
+            .and_then(Param::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let fail = |events: &mut EventManager, e: TranslatorError| {
+            events.object(Severity::Error, None, format!("item #{it}: {e}"));
+        };
+        let mut n = if recs.iter().any(|r| BODY_ITEMS.contains(&r.name.as_str())) {
+            let (x, face_ids) = match st.rd.body_with_faces(it) {
+                Ok(x) => x,
+                Err(e) => {
+                    fail(events, e);
+                    return None;
+                }
+            };
+            let solid = x.is_solid();
+            let body = match to_body(&x) {
+                Ok(b) => b,
+                Err(e) => {
+                    fail(events, e);
+                    return None;
+                }
+            };
+            *st.bodies += 1;
+            let walk = face_walk(&body);
+            let mut face_styles = Vec::new();
+            for (fe, fid) in face_ids.iter().zip(&walk) {
+                if let Some((cname, c)) = st.colours.get(fe) {
+                    face_styles.push((*fid, style_node(u, st, cname, *c)));
+                }
+            }
+            let mut n = AtfNode::new(
+                name,
+                AtfData::Brep {
+                    body: Box::new(body),
+                    solid,
+                },
+            );
+            n.face_styles = face_styles;
+            n
+        } else if MESH_ITEMS.contains(&kind.as_str()) {
+            match st.rd.mesh(it) {
+                Ok(m) if !m.triangles.is_empty() => {
+                    *st.bodies += 1;
+                    AtfNode::new(name, AtfData::PolygonMesh(m))
+                }
+                Ok(_) => return None,
+                Err(e) => {
+                    fail(events, e);
+                    return None;
+                }
+            }
+        } else {
+            // A geometric set: curves, points and planes.
+            let members: Vec<u64> = recs
+                .first()
+                .and_then(|r| r.params.get(1))
+                .and_then(Param::as_list)
+                .map(|l| l.iter().filter_map(Param::as_ref).collect())
+                .unwrap_or_default();
+            let mut children = Vec::new();
+            for m in members {
+                let Some(mr) = st.ex.get(m).and_then(|v| v.first()) else {
+                    continue;
+                };
+                let mname = mr
+                    .params
+                    .first()
+                    .and_then(Param::as_str)
+                    .unwrap_or_default();
+                let node = match mr.name.as_str() {
+                    "CARTESIAN_POINT" => match st.rd.point(m) {
+                        Ok(p) => AtfNode::new("Point", AtfData::Point(p)),
+                        Err(e) => {
+                            fail(events, e);
+                            continue;
+                        }
+                    },
+                    "PLANE" => {
+                        let f = match mr
+                            .params
+                            .get(1)
+                            .and_then(Param::as_ref)
+                            .ok_or_else(|| bad("plane placement"))
+                            .and_then(|pl| st.rd.placement(pl))
+                        {
+                            Ok(f) => f,
+                            Err(e) => {
+                                fail(events, e);
+                                continue;
+                            }
+                        };
+                        AtfNode::new(
+                            mname,
+                            AtfData::WorkPlane {
+                                origin: f.o,
+                                normal: f.z,
+                                x_axis: f.x,
+                            },
+                        )
+                    }
+                    _ => match st.rd.free_curve(m) {
+                        Ok(c) => AtfNode::new(mname, AtfData::Curve(c)),
+                        Err(e) => {
+                            fail(events, e);
+                            continue;
+                        }
+                    },
+                };
+                children.push(u.add(node));
+            }
+            if children.is_empty() {
+                return None;
+            }
+            *st.bodies += 1;
+            AtfNode::new(name, AtfData::GeometricSet { children })
+        };
+        if let Some((cname, c)) = st.colours.get(&it) {
+            n.style = Some(style_node(u, st, cname, *c));
+        }
+        if st.hidden.contains(&it) {
+            n.visible = false;
+        }
+        Some(n)
     }
     fn build(
         u: &mut Universe,
@@ -1119,12 +1551,15 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
         for &rep in &p.reps {
             for r in related_reps(st.ex, rep) {
                 for it in rep_items(st.ex, r) {
-                    if st
-                        .ex
-                        .get(it)
-                        .is_some_and(|v| v.iter().any(|x| BODY_ITEMS.contains(&x.name.as_str())))
-                        && !items.contains(&it)
-                    {
+                    let wanted = st.ex.get(it).is_some_and(|v| {
+                        v.iter().any(|x| {
+                            let n = x.name.as_str();
+                            BODY_ITEMS.contains(&n)
+                                || MESH_ITEMS.contains(&n)
+                                || SET_ITEMS.contains(&n)
+                        })
+                    });
+                    if wanted && !items.contains(&it) {
                         items.push(it);
                     }
                 }
@@ -1171,60 +1606,11 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
             u.node_mut(body_parent).material = Some(m);
         }
         for it in items {
-            let bname = st
-                .ex
-                .get(it)
-                .and_then(|v| v.first())
-                .and_then(|r| r.params.first())
-                .and_then(Param::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let x = match st.rd.body(it) {
-                Ok(x) => x,
-                Err(e) => {
-                    events.object(Severity::Error, None, format!("body #{it}: {e}"));
-                    continue;
-                }
+            let Some(n) = item_node(u, st, it, events) else {
+                continue;
             };
-            let solid = x.is_solid();
-            let body = match to_body(&x) {
-                Ok(b) => b,
-                Err(e) => {
-                    events.object(Severity::Error, None, format!("body #{it}: {e}"));
-                    continue;
-                }
-            };
-            *st.bodies += 1;
-            let mut n = AtfNode::new(
-                if bname.is_empty() {
-                    format!("Body{}", *st.bodies)
-                } else {
-                    bname
-                },
-                AtfData::Brep {
-                    body: Box::new(body),
-                    solid,
-                },
-            );
-            if let Some((cname, c)) = st.colours.get(&it) {
-                let key = (cname.clone(), [c.r, c.g, c.b, c.a]);
-                let s = match st.styles.get(&key) {
-                    Some(&s) => s,
-                    None => {
-                        let s = u.add(AtfNode::new(
-                            cname.clone(),
-                            AtfData::RenderStyle(RenderStyle {
-                                color: *c,
-                                texture: None,
-                            }),
-                        ));
-                        st.styles.insert(key, s);
-                        s
-                    }
-                };
-                n.style = Some(s);
-            }
-            u.add_child(body_parent, n);
+            let id = u.add_child(body_parent, n);
+            st.item_nodes.entry(it).or_default().push(id);
         }
         for (child, iname, m) in &p.children {
             if !st.products.contains_key(child) {
@@ -1249,9 +1635,11 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
         ex: &ex,
         products: &products,
         colours: &colours,
+        hidden: &hidden,
         built: &mut built,
         styles: &mut styles,
         bodies: &mut bodies,
+        item_nodes: HashMap::new(),
     };
     let root = u.root();
     match roots.as_slice() {
@@ -1288,37 +1676,43 @@ pub fn read(text: &[u8], name: &str, events: &mut EventManager) -> Result<Univer
             }
         }
     }
-    if bodies == 0 {
-        // Files without product structure: every body item in the file.
-        for it in ex
+    if *st.bodies == 0 && products.is_empty() {
+        // Files without product structure: every body, mesh and set item in the file.
+        let loose: Vec<u64> = ex
             .order
             .iter()
             .copied()
             .filter(|&i| {
-                ex.get(i)
-                    .is_some_and(|v| v.iter().any(|r| BODY_ITEMS.contains(&r.name.as_str())))
+                ex.get(i).is_some_and(|v| {
+                    v.iter().any(|r| {
+                        let n = r.name.as_str();
+                        BODY_ITEMS.contains(&n) || MESH_ITEMS.contains(&n) || SET_ITEMS.contains(&n)
+                    })
+                })
             })
-            .collect::<Vec<_>>()
-        {
-            if products.is_empty() {
-                let x = rd.body(it)?;
-                let solid = x.is_solid();
-                let body = to_body(&x)?;
-                bodies += 1;
+            .collect();
+        for it in loose {
+            if let Some(n) = item_node(&mut u, &mut st, it, events) {
                 let root = u.root();
-                u.add_child(
-                    root,
-                    AtfNode::new(
-                        format!("Body{bodies}"),
-                        AtfData::Brep {
-                            body: Box::new(body),
-                            solid,
-                        },
-                    ),
-                );
+                let id = u.add_child(root, n);
+                st.item_nodes.entry(it).or_default().push(id);
             }
         }
     }
+    // Layers: the nodes made from the assigned items.
+    for (name, items) in &layers {
+        let members: Vec<NodeId> = items
+            .iter()
+            .filter_map(|i| st.item_nodes.get(i))
+            .flatten()
+            .copied()
+            .collect();
+        if !members.is_empty() {
+            let root = u.root();
+            u.add_child(root, AtfNode::new(name.clone(), AtfData::Layer { members }));
+        }
+    }
+    drop(st);
     if bodies == 0 {
         return Err(TranslatorError::file(
             FileErrorCode::EmptyFile,
@@ -1576,5 +1970,323 @@ END-ISO-10303-21;
             e.kind,
             crate::error::ErrorKind::File(FileErrorCode::InvalidFile)
         );
+    }
+
+    /// A unit tetrahedron as a closed, outward-facing mesh.
+    fn tetra() -> AtfMesh {
+        AtfMesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+                Point3::new(0.0, 0.0, 1.0),
+            ],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]],
+            ..AtfMesh::default()
+        }
+    }
+
+    fn wire_universe() -> (Universe, std::collections::HashSet<NodeId>) {
+        use cw_geom::Arc3D;
+        let m = cw_brep::TemporaryBRepManager::get();
+        let obb = cw_brep::OrientedBoundingBox3D::create(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            1.0,
+            1.0,
+            1.0,
+        )
+        .unwrap();
+        let mut u = Universe::new("P", Some(AtfUnit::Millimeter), false);
+        let red = u.add(AtfNode::new(
+            "Red",
+            AtfData::RenderStyle(RenderStyle {
+                color: Rgba {
+                    r: 255,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                },
+                texture: None,
+            }),
+        ));
+        let root = u.root();
+        let b = m.create_box(&obb).unwrap();
+        let first_face = face_walk(&b)[2];
+        let mut shown = AtfNode::new(
+            "Shown",
+            AtfData::Brep {
+                body: Box::new(b),
+                solid: true,
+            },
+        );
+        shown.face_styles = vec![(first_face, red)];
+        u.add_child(root, shown);
+        let mut hidden = AtfNode::new(
+            "Hidden",
+            AtfData::Brep {
+                body: Box::new(m.create_box(&obb).unwrap()),
+                solid: true,
+            },
+        );
+        hidden.visible = false;
+        u.add_child(root, hidden);
+        let mut mesh = AtfNode::new("Tet", AtfData::PolygonMesh(tetra()));
+        mesh.style = Some(red);
+        u.add_child(root, mesh);
+        let line = u.add(AtfNode::new(
+            "",
+            AtfData::Curve(Curve3D::Line(
+                Line3D::create(Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)).unwrap(),
+            )),
+        ));
+        let arc = u.add(AtfNode::new(
+            "",
+            AtfData::Curve(Curve3D::Arc(
+                Arc3D::create_by_center(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Vector3::new(0.0, 0.0, 1.0),
+                    Vector3::new(1.0, 0.0, 0.0),
+                    2.0,
+                    0.0,
+                    std::f64::consts::FRAC_PI_2,
+                )
+                .unwrap(),
+            )),
+        ));
+        let pt = u.add(AtfNode::new(
+            "p",
+            AtfData::Point(Point3::new(1.0, 1.0, 0.0)),
+        ));
+        u.add_child(
+            root,
+            AtfNode::new(
+                "Sketch1",
+                AtfData::GeometricSet {
+                    children: vec![line, arc, pt],
+                },
+            ),
+        );
+        u.add_child(
+            root,
+            AtfNode::new(
+                "Sketch2",
+                AtfData::Sketch {
+                    transform: Matrix4::IDENTITY,
+                    curves: vec![Curve3D::Circle(
+                        Circle3D::create_by_center(
+                            Point3::new(5.0, 0.0, 0.0),
+                            Vector3::new(0.0, 0.0, 1.0),
+                            1.0,
+                        )
+                        .unwrap(),
+                    )],
+                    points: vec![],
+                },
+            ),
+        );
+        u.add_child(
+            root,
+            AtfNode::new("", AtfData::Point(Point3::new(3.0, 3.0, 3.0))),
+        );
+        u.add_child(
+            root,
+            AtfNode::new(
+                "WP",
+                AtfData::WorkPlane {
+                    origin: Point3::new(0.0, 0.0, 1.0),
+                    normal: Vector3::new(0.0, 0.0, 1.0),
+                    x_axis: Vector3::new(1.0, 0.0, 0.0),
+                },
+            ),
+        );
+        let all = (0..u.nodes().len()).collect();
+        (u, all)
+    }
+
+    #[test]
+    fn wireframe_meshes_hidden_bodies_and_face_colours() {
+        let (u, all) = wire_universe();
+        let mut ev = EventManager::default();
+        let ap242 = StepConsumerOptions {
+            application_protocol: 3,
+            ..StepConsumerOptions::default()
+        };
+        let text = super::super::write::write_admitted(
+            &u,
+            Some(&all),
+            "w.stp",
+            &ap242,
+            u.file.length_unit,
+            "t",
+            &mut ev,
+        )
+        .unwrap();
+        assert!(ev.events().is_empty(), "{:?}", ev.events());
+        for e in [
+            "INVISIBILITY(",
+            "CONSTRUCTIVE_GEOMETRY_REPRESENTATION(",
+            "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP(",
+            "GEOMETRIC_CURVE_SET('Sketch1'",
+            "GEOMETRIC_CURVE_SET('Sketch2'",
+            "GEOMETRIC_SET('GEOSET'",
+            "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION(",
+            "COMPLEX_TRIANGULATED_SURFACE_SET('Tet'",
+            "TRIMMED_CURVE(",
+            "PLANE('WP'",
+        ] {
+            assert!(text.contains(e), "{e}");
+        }
+        let back = read(text.as_bytes(), "w", &mut ev).unwrap();
+        let root = back.root();
+        let kids: Vec<&AtfNode> = back
+            .node(root)
+            .data
+            .children()
+            .iter()
+            .map(|&c| back.node(c))
+            .collect();
+        let shown = kids.iter().find(|n| n.name == "Shown").unwrap();
+        assert!(shown.visible);
+        assert_eq!(shown.face_styles.len(), 1);
+        let AtfData::Brep { body, .. } = &shown.data else {
+            panic!()
+        };
+        assert_eq!(face_walk(body)[2], shown.face_styles[0].0);
+        assert!(!kids.iter().find(|n| n.name == "Hidden").unwrap().visible);
+        let tet = kids.iter().find(|n| n.name == "Tet").unwrap();
+        let AtfData::PolygonMesh(m) = &tet.data else {
+            panic!()
+        };
+        assert_eq!(m.triangles.len(), 4);
+        assert!((mesh_volume(m) - 1.0 / 6.0).abs() < 1e-9);
+        assert!(tet.style.is_some());
+        let set = |name: &str| -> Vec<&AtfData> {
+            let n = kids.iter().find(|n| n.name == name).unwrap();
+            let AtfData::GeometricSet { children } = &n.data else {
+                panic!("{name}")
+            };
+            children.iter().map(|&c| &back.node(c).data).collect()
+        };
+        let s1 = set("Sketch1");
+        assert_eq!(s1.len(), 3);
+        let AtfData::Curve(Curve3D::Line(l)) = s1[0] else {
+            panic!("{:?}", s1[0])
+        };
+        assert!(l.end_point().distance_to(Point3::new(2.0, 0.0, 0.0)) < 1e-9);
+        let AtfData::Curve(Curve3D::Arc(a)) = s1[1] else {
+            panic!("{:?}", s1[1])
+        };
+        let r = a.parameter_range();
+        let end = a.evaluate(r.end, 0).unwrap().point;
+        assert!(
+            end.distance_to(Point3::new(0.0, 2.0, 0.0)) < 1e-9,
+            "{end:?}"
+        );
+        assert!(matches!(s1[2], AtfData::Point(_)));
+        assert!(matches!(
+            set("Sketch2")[0],
+            AtfData::Curve(Curve3D::Circle(_))
+        ));
+        let geo = set("GEOSET");
+        assert!(geo.iter().any(|d| matches!(d, AtfData::WorkPlane { .. })));
+        assert!(
+            geo.iter()
+                .any(|d| matches!(d, AtfData::Point(p) if p.x == 3.0))
+        );
+        // The point members read as "Point".
+        let gs = kids.iter().find(|n| n.name == "Sketch1").unwrap();
+        let AtfData::GeometricSet { children } = &gs.data else {
+            panic!()
+        };
+        assert_eq!(back.node(children[2]).name, "Point");
+
+        // AP214: wireframe in a wireframe representation, meshes left out with a warning,
+        // and without a run's admitted set the hidden body is not written.
+        let mut ev = EventManager::default();
+        let text = write(
+            &u,
+            "w.stp",
+            &StepConsumerOptions::default(),
+            u.file.length_unit,
+            "t",
+            &mut ev,
+        )
+        .unwrap();
+        assert!(text.contains("GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION("));
+        assert!(!text.contains("TESSELLATED"));
+        assert!(!text.contains("INVISIBILITY"));
+        assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 1);
+        assert_eq!(ev.events().len(), 1);
+    }
+
+    #[test]
+    fn layers_overriding_styles_and_unknown_schema() {
+        let text = br"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('c','',(''),(''),'','','');
+FILE_SCHEMA(('SOMETHING_ELSE'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#5=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#6=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#5))REPRESENTATION_CONTEXT('',''));
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=CARTESIAN_POINT('',(10.,0.,0.));
+#12=CARTESIAN_POINT('',(0.,10.,0.));
+#13=COORDINATES_LIST('',3,((0.,0.,0.),(10.,0.,0.),(0.,10.,0.)));
+#14=TRIANGULATED_SURFACE_SET('',#13,3,(),(),((1,2,3)));
+#15=POLYLINE('',(#10,#11,#12));
+#16=GEOMETRIC_CURVE_SET('wires',(#15));
+#17=SHAPE_REPRESENTATION('',(#14,#16),#6);
+#20=COLOUR_RGB('base',1.,0.,0.);
+#21=FILL_AREA_STYLE_COLOUR('',#20);
+#22=FILL_AREA_STYLE('',(#21));
+#23=SURFACE_STYLE_FILL_AREA(#22);
+#24=SURFACE_SIDE_STYLE('',(#23));
+#25=SURFACE_STYLE_USAGE(.BOTH.,#24);
+#26=PRESENTATION_STYLE_ASSIGNMENT((#25));
+#27=STYLED_ITEM('',(#26),#14);
+#30=COLOUR_RGB('top',0.,1.,0.);
+#31=FILL_AREA_STYLE_COLOUR('',#30);
+#32=FILL_AREA_STYLE('',(#31));
+#33=SURFACE_STYLE_FILL_AREA(#32);
+#34=SURFACE_SIDE_STYLE('',(#33));
+#35=SURFACE_STYLE_USAGE(.BOTH.,#34);
+#36=PRESENTATION_STYLE_ASSIGNMENT((#35));
+#37=OVER_RIDING_STYLED_ITEM('',(#36),#14,#27);
+#40=PRESENTATION_LAYER_ASSIGNMENT('Layer A','',(#27,#16));
+ENDSEC;
+END-ISO-10303-21;
+";
+        let mut ev = EventManager::default();
+        let u = read(text, "c", &mut ev).unwrap();
+        assert!(
+            ev.events()
+                .iter()
+                .any(|e| e.message.contains("file error 14"))
+        );
+        let kids: Vec<NodeId> = u.node(u.root()).data.children().to_vec();
+        let mesh = kids
+            .iter()
+            .find(|&&k| matches!(u.node(k).data, AtfData::PolygonMesh(_)))
+            .copied()
+            .unwrap();
+        // The empty name passes through; the over-riding colour wins.
+        assert_eq!(u.node(mesh).name, "");
+        let st = u.node(mesh).style.unwrap();
+        assert_eq!(u.node(st).name, "top");
+        let layer = kids
+            .iter()
+            .find_map(|&k| match &u.node(k).data {
+                AtfData::Layer { members } => Some((u.node(k).name.clone(), members.clone())),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(layer.0, "Layer A");
+        assert_eq!(layer.1.len(), 2);
+        assert!(layer.1.contains(&mesh));
     }
 }
