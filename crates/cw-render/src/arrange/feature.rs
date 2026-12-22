@@ -433,22 +433,7 @@ impl ArrangeFeature {
         let advanced = self.advanced;
         match &mut self.envelope {
             EnvelopeSpec::ProfileOrFace { profiles_and_faces } => {
-                if entities.is_empty() {
-                    return Err(ApiError::bad_call("no profile or face was given"));
-                }
-                if entities.len() > 1 && !advanced {
-                    return Err(ApiError::bad_call(
-                        "more than one envelope needs advanced arrange",
-                    ));
-                }
-                if entities
-                    .iter()
-                    .any(|e| !(host.is_profile(e) || host.is_planar_face(e)))
-                {
-                    return Err(ApiError::bad_call(
-                        "every envelope must be a profile or a planar face",
-                    ));
-                }
+                super::input::check_profiles_or_faces(host, entities, advanced)?;
                 *profiles_and_faces = entities.to_vec();
                 self.recompute_pending = true;
                 Ok(())
