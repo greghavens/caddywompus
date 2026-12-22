@@ -144,7 +144,10 @@ fn rename_rules() {
     // The derived body follows only when the feature computes.
     assert_eq!(collection.bodies()[0].b_rep_body().unwrap().name(), "  ");
     collection.bodies_mut()[0].set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
-    assert_eq!(collection.bodies()[0].b_rep_body().unwrap().name(), "Dup (1)");
+    assert_eq!(
+        collection.bodies()[0].b_rep_body().unwrap().name(),
+        "Dup (1)"
+    );
     assert!(collection.undo());
     assert_eq!(collection.item(0).unwrap().name(), "  ");
 }
@@ -292,7 +295,9 @@ fn kernel_limits_and_unusual_inputs() {
         ShapeInput::Plane(PlaneInput::new(origin, x, y, f64::INFINITY, 2.0).unwrap()),
     ];
     for input in built {
-        let body = collection.add_by_shape_input(Some(&input)).expect("created");
+        let body = collection
+            .add_by_shape_input(Some(&input))
+            .expect("created");
         assert!(!body.cage().is_finite());
     }
     assert_eq!(collection.count(), 3);

@@ -1379,7 +1379,9 @@ fn build_box_cage(n: [usize; 3], min: Point3, max: Point3) -> Cage {
         }
         for corners in faces {
             let vertices: Vec<u32> = corners.iter().map(|c| vertex[c]).collect();
-            let edges: Vec<u32> = (0..4).map(|s| edge[&(corners[s], corners[(s + 1) % 4])]).collect();
+            let edges: Vec<u32> = (0..4)
+                .map(|s| edge[&(corners[s], corners[(s + 1) % 4])])
+                .collect();
             cage.push_face_on(vertices, edges);
         }
     }
@@ -1560,7 +1562,12 @@ fn build_grid_cage(
     }
     for j in 0..sv {
         for i in 0..su {
-            let vertices = vec![vertex(i, j), vertex(i + 1, j), vertex(i + 1, j + 1), vertex(i, j + 1)];
+            let vertices = vec![
+                vertex(i, j),
+                vertex(i + 1, j),
+                vertex(i + 1, j + 1),
+                vertex(i, j + 1),
+            ];
             let edges = vec![
                 u_edge[j][i],
                 v_edge[(i + 1) % nu][j],
@@ -1650,14 +1657,65 @@ fn build_quadball_cage(input: &QuadballInput) -> Cage {
     let corner = |x: f64, y: f64, z: f64| Vector3::new(x * a, y * a, z * a);
     // Faces in processing order: the side, its corners A, B, C, D, and how
     // the lattice indices give (s, t).
-    type Side = (fn(usize, usize, usize, usize) -> Option<(usize, usize)>, [Vector3; 4]);
+    type Side = (
+        fn(usize, usize, usize, usize) -> Option<(usize, usize)>,
+        [Vector3; 4],
+    );
     let sides: [Side; 6] = [
-        (|i, j, k, _| (k == 0).then_some((i, j)), [corner(-1.0, -1.0, -1.0), corner(1.0, -1.0, -1.0), corner(1.0, 1.0, -1.0), corner(-1.0, 1.0, -1.0)]),
-        (|i, j, k, _| (j == 0).then_some((i, k)), [corner(-1.0, -1.0, -1.0), corner(1.0, -1.0, -1.0), corner(1.0, -1.0, 1.0), corner(-1.0, -1.0, 1.0)]),
-        (|i, j, k, c| (i == c).then_some((j, k)), [corner(1.0, -1.0, -1.0), corner(1.0, 1.0, -1.0), corner(1.0, 1.0, 1.0), corner(1.0, -1.0, 1.0)]),
-        (|i, j, k, c| (j == c).then_some((c - i, k)), [corner(1.0, 1.0, -1.0), corner(-1.0, 1.0, -1.0), corner(-1.0, 1.0, 1.0), corner(1.0, 1.0, 1.0)]),
-        (|i, j, k, c| (i == 0).then_some((c - j, k)), [corner(-1.0, 1.0, -1.0), corner(-1.0, -1.0, -1.0), corner(-1.0, -1.0, 1.0), corner(-1.0, 1.0, 1.0)]),
-        (|i, j, k, c| (k == c).then_some((i, j)), [corner(-1.0, -1.0, 1.0), corner(1.0, -1.0, 1.0), corner(1.0, 1.0, 1.0), corner(-1.0, 1.0, 1.0)]),
+        (
+            |i, j, k, _| (k == 0).then_some((i, j)),
+            [
+                corner(-1.0, -1.0, -1.0),
+                corner(1.0, -1.0, -1.0),
+                corner(1.0, 1.0, -1.0),
+                corner(-1.0, 1.0, -1.0),
+            ],
+        ),
+        (
+            |i, j, k, _| (j == 0).then_some((i, k)),
+            [
+                corner(-1.0, -1.0, -1.0),
+                corner(1.0, -1.0, -1.0),
+                corner(1.0, -1.0, 1.0),
+                corner(-1.0, -1.0, 1.0),
+            ],
+        ),
+        (
+            |i, j, k, c| (i == c).then_some((j, k)),
+            [
+                corner(1.0, -1.0, -1.0),
+                corner(1.0, 1.0, -1.0),
+                corner(1.0, 1.0, 1.0),
+                corner(1.0, -1.0, 1.0),
+            ],
+        ),
+        (
+            |i, j, k, c| (j == c).then_some((c - i, k)),
+            [
+                corner(1.0, 1.0, -1.0),
+                corner(-1.0, 1.0, -1.0),
+                corner(-1.0, 1.0, 1.0),
+                corner(1.0, 1.0, 1.0),
+            ],
+        ),
+        (
+            |i, j, k, c| (i == 0).then_some((c - j, k)),
+            [
+                corner(-1.0, 1.0, -1.0),
+                corner(-1.0, -1.0, -1.0),
+                corner(-1.0, -1.0, 1.0),
+                corner(-1.0, 1.0, 1.0),
+            ],
+        ),
+        (
+            |i, j, k, c| (k == c).then_some((i, j)),
+            [
+                corner(-1.0, -1.0, 1.0),
+                corner(1.0, -1.0, 1.0),
+                corner(1.0, 1.0, 1.0),
+                corner(-1.0, 1.0, 1.0),
+            ],
+        ),
     ];
     let index = |x: f64| (((x + a) / (2.0 * a)) * c as f64).round() as usize;
     let moves: Vec<(u32, Point3)> = cage
@@ -1725,7 +1783,8 @@ fn build_cylinder_cage(input: &CylinderInput) -> Cage {
     debug_assert!(radial >= 3 && length >= 1, "validated before the build");
     let fv = clamped_fractions(length);
     let factor = ring_factor(radial);
-    let control = |c: usize, r: usize| revolve(input.radius, fv[r] * input.height, c, radial, factor);
+    let control =
+        |c: usize, r: usize| revolve(input.radius, fv[r] * input.height, c, radial, factor);
     build_grid_cage(
         &GridAxis {
             spans: radial,
@@ -1752,10 +1811,16 @@ fn arc_controls(r: f64, a0: f64, a1: f64, n: usize) -> Vec<(f64, f64)> {
     };
     let mut out = vec![(r * a0.cos(), r * a0.sin())];
     let (p0, p1) = (p(0), p(1));
-    out.push((p0.0 * TWO_THIRDS + p1.0 * ONE_THIRD, p0.1 * TWO_THIRDS + p1.1 * ONE_THIRD));
+    out.push((
+        p0.0 * TWO_THIRDS + p1.0 * ONE_THIRD,
+        p0.1 * TWO_THIRDS + p1.1 * ONE_THIRD,
+    ));
     out.extend((1..n).map(p));
     let (pn, pm) = (p(n), p(n - 1));
-    out.push((pn.0 * TWO_THIRDS + pm.0 * ONE_THIRD, pn.1 * TWO_THIRDS + pm.1 * ONE_THIRD));
+    out.push((
+        pn.0 * TWO_THIRDS + pm.0 * ONE_THIRD,
+        pn.1 * TWO_THIRDS + pm.1 * ONE_THIRD,
+    ));
     out.push((r * a1.cos(), r * a1.sin()));
     out
 }
@@ -1837,7 +1902,13 @@ fn build_torus_cage(input: &TorusInput) -> Cage {
 /// `segments` segments: the local frame, sweep 1, and the forward partner
 /// of every face, edge and vertex one segment further, except in the last
 /// segment.
-fn radial_record(cage: &Cage, columns: usize, segments: usize, v_spans: usize, v_vertices: usize) -> Radial {
+fn radial_record(
+    cage: &Cage,
+    columns: usize,
+    segments: usize,
+    v_spans: usize,
+    v_vertices: usize,
+) -> Radial {
     let step = columns / segments;
     let mut radial = Radial {
         plane: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
@@ -1862,9 +1933,10 @@ fn radial_record(cage: &Cage, columns: usize, segments: usize, v_spans: usize, v
                 .faces
                 .insert((j * columns + c) as u32, (j * columns + c + step) as u32);
             let u = v_vertices * columns;
-            radial
-                .edges
-                .insert((u + c * v_spans + j) as u32, (u + (c + step) * v_spans + j) as u32);
+            radial.edges.insert(
+                (u + c * v_spans + j) as u32,
+                (u + (c + step) * v_spans + j) as u32,
+            );
         }
     }
     debug_assert!(radial.edges.keys().all(|&e| cage.raw_edge(e).is_some()));
@@ -1876,7 +1948,11 @@ fn radial_record(cage: &Cage, columns: usize, segments: usize, v_spans: usize, v
 /// plane ignores its Z flag.
 fn mirror_setup(input: &ShapeInput) -> ([bool; 3], Point3) {
     let base = input.base();
-    let flags = [base.is_x_symmetric, base.is_y_symmetric, base.is_z_symmetric];
+    let flags = [
+        base.is_x_symmetric,
+        base.is_y_symmetric,
+        base.is_z_symmetric,
+    ];
     match input {
         ShapeInput::Box(b) => (
             flags,
@@ -2008,7 +2084,13 @@ fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
                 let columns = cage.vertex_count() / (input.length_face_count as usize + 1);
                 let segments = input.radial_face_count as usize;
                 let length = input.length_face_count as usize;
-                cage.set_radial(Some(radial_record(&cage, columns, segments, length, length + 1)));
+                cage.set_radial(Some(radial_record(
+                    &cage,
+                    columns,
+                    segments,
+                    length,
+                    length + 1,
+                )));
                 circular_relation(segments)
             } else {
                 mirror_relation(
@@ -2715,7 +2797,12 @@ mod tests {
         assert_eq!(bottom, 4);
         let degenerate = cage.edges().filter(|e| cage.is_degenerate(e.id())).count();
         assert_eq!(degenerate, 8);
-        assert_eq!(cage.edges().filter(|e| e.end_condition() == Some(0.0)).count(), 8);
+        assert_eq!(
+            cage.edges()
+                .filter(|e| e.end_condition() == Some(0.0))
+                .count(),
+            8
+        );
         assert_eq!(cage.grip_count(), 4 * 7);
     }
 
@@ -3197,7 +3284,11 @@ mod tests {
         assert!(body.set_edge_is_creased(edge, true).0);
         let tangent = body
             .cage_mut()
-            .add_tangency_grip(vertex, crate::tsm::VertexDirection::East, Point3::new(-1.5, 0.25, 0.5))
+            .add_tangency_grip(
+                vertex,
+                crate::tsm::VertexDirection::East,
+                Point3::new(-1.5, 0.25, 0.5),
+            )
             .unwrap();
         assert!(body.move_grip(tangent, Point3::new(-1.5, 0.5, 0.5)).0);
         body.get_tsm_description().expect("description")

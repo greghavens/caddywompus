@@ -1,4 +1,3 @@
-
 //! The control frame (cage) of a T-Spline body (§4): faces, edges, vertices and
 //! grips.
 //!
@@ -688,7 +687,10 @@ impl PartialEq for Cage {
     fn eq(&self, other: &Self) -> bool {
         let a = self.clone_with_uid(0);
         let b = other.clone_with_uid(0);
-        a.faces == b.faces && a.edges == b.edges && a.vertices == b.vertices && a.grips == b.grips
+        a.faces == b.faces
+            && a.edges == b.edges
+            && a.vertices == b.vertices
+            && a.grips == b.grips
             && a.crease_records == b.crease_records
             && a.radial == b.radial
             && a.mirrors == b.mirrors
@@ -2025,7 +2027,9 @@ mod tests {
     fn position_grip_and_vertex_share_one_position() {
         let mut cage = Cage::new();
         let v = cage.add_vertex(p(0.0, 0.0, 0.0)).expect("finite");
-        let t = cage.add_tangency_grip(v, crate::tsm::VertexDirection::East, p(0.5, 0.0, 0.0)).expect("grip");
+        let t = cage
+            .add_tangency_grip(v, crate::tsm::VertexDirection::East, p(0.5, 0.0, 0.0))
+            .expect("grip");
         let position_grip = cage.vertex(v).unwrap().grips()[0];
         // Moving the position grip moves the vertex and its handle.
         cage.set_grip_position(position_grip.index(), p(1.0, 1.0, 0.0));
@@ -2082,10 +2086,20 @@ mod tests {
         let mut other = Cage::new();
         let foreign = other.add_vertex(Point3::ORIGIN).unwrap();
         // A tangency grip on a vertex of another cage: refused, table unchanged.
-        assert!(cage.add_tangency_grip(foreign, crate::tsm::VertexDirection::East, Point3::ORIGIN).is_err());
+        assert!(
+            cage.add_tangency_grip(foreign, crate::tsm::VertexDirection::East, Point3::ORIGIN)
+                .is_err()
+        );
         assert_eq!(cage.slot_counts(), counts);
         // A non-finite grip position.
-        assert!(cage.add_tangency_grip(v[0], crate::tsm::VertexDirection::East, p(f64::NAN, 0.0, 0.0)).is_err());
+        assert!(
+            cage.add_tangency_grip(
+                v[0],
+                crate::tsm::VertexDirection::East,
+                p(f64::NAN, 0.0, 0.0)
+            )
+            .is_err()
+        );
         // Edges: foreign endpoint, equal endpoints, duplicate edge.
         assert!(cage.add_edge(v[0], foreign).is_err());
         assert!(cage.add_edge(v[0], v[0]).is_err());

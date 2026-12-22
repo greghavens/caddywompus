@@ -103,8 +103,11 @@ pub fn parse_version(text: &str) -> Option<u32> {
     match parts.as_slice() {
         [whole] => whole.parse().ok(),
         [major, minor, patch] => {
-            let (major, minor, patch): (u32, u32, u32) =
-                (major.parse().ok()?, minor.parse().ok()?, patch.parse().ok()?);
+            let (major, minor, patch): (u32, u32, u32) = (
+                major.parse().ok()?,
+                minor.parse().ok()?,
+                patch.parse().ok()?,
+            );
             if minor >= 1000 || patch >= 1000 {
                 return None;
             }
@@ -807,6 +810,48 @@ pub fn read_tsm_file(path: &str) -> Result<TsmSurface, TsmError> {
 
 /// The bounded stream reader behind [`read_tsm_file`].
 pub fn read_tsm_stream(stream: impl Read) -> Result<TsmSurface, TsmError> {
+    read_tsm(&read_tagged_text(stream)?)
+}
+
+/// Reads a TSS file: a series of TSM records, each starting with the tag at
+/// the start of a line. The file is read with the same bounds as
+/// [`read_tsm_file`] and split by [`read_tss`].
+pub fn read_tss_file(path: &str) -> Result<Vec<TsmSurface>, TsmError> {
+    let file = std::fs::File::open(path)
+        .map_err(|err| io_failure(&format!("the TSS file cannot be opened: {err}")))?;
+    read_tss(&read_tagged_text(file)?)
+}
+
+/// Parses a TSS text: every line that starts with the tag [`TSM_TAG`] opens
+/// a new record, and each record is read by [`read_tsm`] into its own
+/// surface, in file order. The text must start with the tag; a record that
+/// fails to read fails the whole series.
+pub fn read_tss(text: &str) -> Result<Vec<TsmSurface>, TsmError> {
+    if !text.as_bytes().starts_with(&TSM_TAG) {
+        return Err(TsmError::new(
+            TsmErrorKind::BadTag,
+            "unrecognised TSM version tag",
+        ));
+    }
+    let mut starts = vec![0];
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if offset > 0 && line.as_bytes().starts_with(&TSM_TAG) {
+            starts.push(offset);
+        }
+        offset += line.len();
+    }
+    starts.push(text.len());
+    starts
+        .windows(2)
+        .map(|w| read_tsm(&text[w[0]..w[1]]))
+        .collect()
+}
+
+/// Reads a tagged text from a stream: the seven-byte tag is read and checked
+/// before anything else is accumulated, then at most [`MAX_TSM_BYTES`] are
+/// read in all.
+fn read_tagged_text(stream: impl Read) -> Result<String, TsmError> {
     let mut stream = stream.take(MAX_TSM_BYTES as u64 + 1);
     let mut tag = [0u8; 7];
     let mut filled = 0;
@@ -835,7 +880,7 @@ pub fn read_tsm_stream(stream: impl Read) -> Result<TsmSurface, TsmError> {
         ));
     }
     let text = String::from_utf8(bytes).map_err(|_| bad("the TSM text is not ASCII"))?;
-    read_tsm(&text)
+    Ok(text)
 }
 
 /// Parses a TSM text (§5.4).
@@ -1062,10 +1107,14 @@ fn read_line(
             }
         }),
         "0m" => read_grip_map_line(surface, rest)?,
-        "100edges" => surface.creases.get_or_insert_with(Default::default).edges = ints(rest, "100edges")?,
+        "100edges" => {
+            surface.creases.get_or_insert_with(Default::default).edges = ints(rest, "100edges")?
+        }
         "100verts" => {
-            surface.creases.get_or_insert_with(Default::default).vertices =
-                ints(rest, "100verts")?;
+            surface
+                .creases
+                .get_or_insert_with(Default::default)
+                .vertices = ints(rest, "100verts")?;
         }
         "105sym" => symmetry.push(SymmetryBuilder {
             kind: int(first, "105sym")?,
@@ -1080,7 +1129,9 @@ fn read_line(
             }
             radial.plane = Some(plane);
         }
-        "105isolate" => symmetry.last_mut().expect("checked above").isolate = ints(rest, "105isolate")?,
+        "105isolate" => {
+            symmetry.last_mut().expect("checked above").isolate = ints(rest, "105isolate")?
+        }
         "105r" => {
             let radial = symmetry.last_mut().expect("checked above");
             let key = first.ok_or_else(|| bad("105r is missing a field"))?;
@@ -1249,7 +1300,8 @@ pub fn encode_cage(cage: &Cage, meta: &TsmSurface) -> TsmSurface {
                     let f = cage.raw_face(face).expect("live face");
                     let (vertices, loop_edges) = (f.raw_vertices(), f.raw_edges());
                     let n = vertices.len();
-                    let prev = link_leaving(cage, loop_edges[(i + n - 1) % n], vertices[(i + n - 1) % n]);
+                    let prev =
+                        link_leaving(cage, loop_edges[(i + n - 1) % n], vertices[(i + n - 1) % n]);
                     let next = link_leaving(cage, loop_edges[(i + 1) % n], vertices[(i + 1) % n]);
                     let flags = i32::from(f.raw_t_junctions().contains(&origin));
                     [
@@ -1269,7 +1321,15 @@ pub fn encode_cage(cage: &Cage, meta: &TsmSurface) -> TsmSurface {
                     } else {
                         1
                     };
-                    [-1, -1, opp, vertex_record(origin), -1, edge.record() as i32, flags]
+                    [
+                        -1,
+                        -1,
+                        opp,
+                        vertex_record(origin),
+                        -1,
+                        edge.record() as i32,
+                        flags,
+                    ]
                 }
             };
             links[link as usize] = Some(cells);
@@ -1372,7 +1432,10 @@ pub fn encode_cage(cage: &Cage, meta: &TsmSurface) -> TsmSurface {
     }
     if let Some(radial) = cage.radial() {
         let map = |forward: &BTreeMap<u32, u32>, record: &dyn Fn(u32) -> i32| {
-            let f: BTreeMap<i32, i32> = forward.iter().map(|(&a, &b)| (record(a), record(b))).collect();
+            let f: BTreeMap<i32, i32> = forward
+                .iter()
+                .map(|(&a, &b)| (record(a), record(b)))
+                .collect();
             let r: BTreeMap<i32, i32> = f.iter().map(|(&a, &b)| (b, a)).collect();
             (f, r)
         };
@@ -1520,7 +1583,10 @@ pub fn decode_cage(surface: &TsmSurface) -> Result<Cage, TsmError> {
         let owned: Vec<(u32, bool)> = owners
             .iter()
             .enumerate()
-            .filter_map(|(g, o)| o.filter(|(owner, _)| *owner as usize == v).map(|(_, p)| (g as u32, p)))
+            .filter_map(|(g, o)| {
+                o.filter(|(owner, _)| *owner as usize == v)
+                    .map(|(_, p)| (g as u32, p))
+            })
             .collect();
         let primaries: Vec<u32> = owned.iter().filter(|(_, p)| *p).map(|(g, _)| *g).collect();
         let [primary] = primaries.as_slice() else {
@@ -1713,17 +1779,18 @@ pub fn decode_cage(surface: &TsmSurface) -> Result<Cage, TsmError> {
     }
     let radial = match &surface.radial {
         Some(r) => {
-            let slots = |map: &BTreeMap<i32, i32>, table: usize| -> Result<BTreeMap<u32, u32>, TsmError> {
-                map.iter()
-                    .map(|(&a, &b)| {
-                        if a < 0 || b < 0 || a as usize >= table || b as usize >= table {
-                            Err(bad("a 105r map entry names a record that does not exist"))
-                        } else {
-                            Ok((a as u32, b as u32))
-                        }
-                    })
-                    .collect()
-            };
+            let slots =
+                |map: &BTreeMap<i32, i32>, table: usize| -> Result<BTreeMap<u32, u32>, TsmError> {
+                    map.iter()
+                        .map(|(&a, &b)| {
+                            if a < 0 || b < 0 || a as usize >= table || b as usize >= table {
+                                Err(bad("a 105r map entry names a record that does not exist"))
+                            } else {
+                                Ok((a as u32, b as u32))
+                            }
+                        })
+                        .collect()
+                };
             let isolate = r
                 .isolate
                 .iter()
@@ -1743,7 +1810,10 @@ pub fn decode_cage(surface: &TsmSurface) -> Result<Cage, TsmError> {
     };
     let mut mirrors = Vec::new();
     for m in &surface.mirrors {
-        let join = |flagged: &BTreeMap<i32, i32>, plain: &BTreeMap<i32, i32>, table: usize| -> Result<BTreeMap<u32, (u32, bool)>, TsmError> {
+        let join = |flagged: &BTreeMap<i32, i32>,
+                    plain: &BTreeMap<i32, i32>,
+                    table: usize|
+         -> Result<BTreeMap<u32, (u32, bool)>, TsmError> {
             let mut out = BTreeMap::new();
             for (map, flag) in [(flagged, true), (plain, false)] {
                 for (&a, &b) in map {
@@ -1954,7 +2024,10 @@ mod tests {
         assert_eq!(fmt_real_18(f64::NAN), "nan");
         assert_eq!(fmt_real_18(f64::INFINITY), "inf");
         assert_eq!(fmt_real_18(1.0 / 3.0), "0.333333333333333315");
-        assert_eq!(fmt_real_18(0.666_666_666_666_666_629_659_232_512_495), "0.66666666666666663");
+        assert_eq!(
+            fmt_real_18(0.666_666_666_666_666_629_659_232_512_495),
+            "0.66666666666666663"
+        );
     }
 
     #[test]
@@ -2015,7 +2088,9 @@ mod tests {
         surface.frozen.faces = vec![0];
         surface.frozen.edges = vec![3];
         let text = write_tsm(&surface);
-        assert!(text.contains("100edges 1 4\n100verts\n50000grip 2\n50001face 0\n50001edge 3\n\ntol "));
+        assert!(
+            text.contains("100edges 1 4\n100verts\n50000grip 2\n50001face 0\n50001edge 3\n\ntol ")
+        );
         assert_eq!(read_tsm(&text).unwrap(), surface);
     }
 
@@ -2044,15 +2119,25 @@ mod tests {
         assert_eq!(creased.behavior_version, 4_002_000);
         let subd = read_tsm("#TS0200\nend-conditions SUBD_CREASES\n").unwrap();
         assert_eq!(subd.behavior_version, 4_002_000);
-        let kept = read_tsm("#TS0200\nend-conditions SUBD_CREASES\nbehavior-version 14.2.0\n").unwrap();
+        let kept =
+            read_tsm("#TS0200\nend-conditions SUBD_CREASES\nbehavior-version 14.2.0\n").unwrap();
         assert_eq!(kept.behavior_version, 14_002_000);
         assert_eq!(kept.compat_version, 13_003_000);
     }
 
     #[test]
     fn short_or_non_numeric_records_fail_and_the_last_ec_wins() {
-        for text in ["#TS0200\nf 1\n", "#TS0200\nl 1 2 3\n", "#TS0200\ne x 1\n", "#TS0200\n0g 1 2\n"] {
-            assert_eq!(read_tsm(text).unwrap_err().kind(), TsmErrorKind::Malformed, "{text}");
+        for text in [
+            "#TS0200\nf 1\n",
+            "#TS0200\nl 1 2 3\n",
+            "#TS0200\ne x 1\n",
+            "#TS0200\n0g 1 2\n",
+        ] {
+            assert_eq!(
+                read_tsm(text).unwrap_err().kind(),
+                TsmErrorKind::Malformed,
+                "{text}"
+            );
         }
         let surface = read_tsm("#TS0200\nec 2 0\nec 2 5\n").unwrap();
         assert_eq!(surface.end_condition_records.get(&2), Some(&5.0));
@@ -2060,7 +2145,13 @@ mod tests {
 
     #[test]
     fn the_reader_refuses_anything_but_the_tag() {
-        for text in ["", "#TS020", "#TS0100\n", "TS0200\n", "not a tsm file at all"] {
+        for text in [
+            "",
+            "#TS020",
+            "#TS0100\n",
+            "TS0200\n",
+            "not a tsm file at all",
+        ] {
             assert_eq!(read_tsm(text).unwrap_err().kind(), TsmErrorKind::BadTag);
         }
     }
@@ -2071,7 +2162,34 @@ mod tests {
         assert_eq!(err.kind(), TsmErrorKind::BadTag);
         let endless = std::io::repeat(b' ');
         let tagged = std::io::Read::chain(std::io::Cursor::new(TSM_TAG.to_vec()), endless);
-        assert_eq!(read_tsm_stream(tagged).unwrap_err().kind(), TsmErrorKind::TooLarge);
+        assert_eq!(
+            read_tsm_stream(tagged).unwrap_err().kind(),
+            TsmErrorKind::TooLarge
+        );
+    }
+
+    #[test]
+    fn a_series_splits_at_each_tag_line_and_fails_as_a_whole() {
+        let mut a = TsmSurface::new();
+        a.degree = 3;
+        let mut b = TsmSurface::new();
+        b.degree = 1;
+        let text = format!("{}{}", write_tsm(&a), write_tsm(&b));
+        let series = read_tss(&text).unwrap();
+        assert_eq!(series.len(), 2);
+        assert_eq!(series[0], read_tsm(&write_tsm(&a)).unwrap());
+        assert_eq!(series[1], read_tsm(&write_tsm(&b)).unwrap());
+        assert_eq!(read_tss(&write_tsm(&a)).unwrap().len(), 1);
+        let broken = format!("{}#TS0200\nf 1\n", write_tsm(&a));
+        assert_eq!(
+            read_tss(&broken).unwrap_err().kind(),
+            TsmErrorKind::Malformed
+        );
+        assert_eq!(read_tss("").unwrap_err().kind(), TsmErrorKind::BadTag);
+        assert_eq!(
+            read_tss(" #TS0200\n").unwrap_err().kind(),
+            TsmErrorKind::BadTag
+        );
     }
 
     #[test]
@@ -2082,7 +2200,9 @@ mod tests {
             layouts: [(0, (vec![1, 0, 0, 0], vec![1]))].into_iter().collect(),
         });
         let text = write_tsm(&surface);
-        assert!(text.contains("0m odd-grip-map\n0m gvp 0\n0m gv 0\n0m gvp 1\n0m cg 0 4 1 0 0 0 1\n"));
+        assert!(
+            text.contains("0m odd-grip-map\n0m gvp 0\n0m gv 0\n0m gvp 1\n0m cg 0 4 1 0 0 0 1\n")
+        );
         assert_eq!(read_tsm(&text).unwrap(), surface);
         let too_many = text.replace("0m cg 0 4 1 0 0 0 1", "0m cg 0 4 17 0 0 0 1");
         assert!(read_tsm(&too_many).is_err());
