@@ -7,6 +7,7 @@
 //! production-grade toolpath kernels: the API observables (a toolpath exists, its moves, feeds,
 //! distances and times, validity) follow from them.
 
+pub mod cycle;
 pub mod generate;
 pub mod time;
 
