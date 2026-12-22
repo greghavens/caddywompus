@@ -8,11 +8,11 @@
 //! (`UnexpectedError`) for failures outside those paths: an unresolved level-set channel, a
 //! sample-point allocation that cannot be made, a custom SDF handler that panics.
 //!
-//! The message texts are the crate's own descriptive messages; the codes match Fusion's.
+//! The message texts are the crate's own descriptive messages; the codes are the API's.
 
 use std::fmt;
 
-/// Fusion's generic error codes, as reported through `getLastError`.
+/// The API's generic error codes, as reported through `getLastError`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum VolumeErrorCode {
@@ -28,8 +28,8 @@ pub enum VolumeErrorCode {
 
 /// Failure of a volumetric model, graph or sampler operation.
 ///
-/// Factories and getters return `Err` where Fusion returns null, setters `Err` where Fusion
-/// returns `false`. Each variant carries the Fusion error code of the branch; the message is the
+/// Factories and getters return `Err` where the API returns null, setters `Err` where the API
+/// returns `false`. Each variant carries the API error code of the branch; the message is the
 /// crate's own descriptive text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VolumeError {
@@ -103,7 +103,7 @@ pub enum VolumeError {
 }
 
 impl VolumeError {
-    /// The Fusion error code the branch reports through `getLastError`.
+    /// The API error code the branch reports through `getLastError`.
     #[must_use]
     pub fn code(&self) -> VolumeErrorCode {
         match self {
