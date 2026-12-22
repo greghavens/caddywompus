@@ -5597,22 +5597,22 @@ fn web_null_rejections_and_extent_returns() {
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-// The owner registry (finding 4) is process-wide and the pins run in
-// parallel, so every pin needs its own handles: fresh registered bodies and
-// models come from the counter range.
-fn fresh_volumetric_body(owner: &Component) -> cw_features::volumetric::VolumetricBoundaryBody {
+// Fresh registered bodies and models for the pins (finding 4: ownership
+// lives in the owning component's asset tables); the counter range keeps
+// each pin's handles distinct.
+fn fresh_volumetric_body(owner: &mut Component) -> cw_features::volumetric::VolumetricBoundaryBody {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(3_000_000);
     let body = cw_features::volumetric::VolumetricBoundaryBody::BRepBody(cw_topology::BodyId::new(
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     ));
-    cw_features::volumetric::record_boundary_body(body, owner.id());
+    cw_features::volumetric::record_boundary_body(owner, body);
     body
 }
 
-fn fresh_volumetric_model(owner: &Component) -> u64 {
+fn fresh_volumetric_model(owner: &mut Component) -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(3_000_000);
     let model = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    cw_features::volumetric::record_volumetric_model(model, owner.id());
+    cw_features::volumetric::record_volumetric_model(owner, model);
     model
 }
 
@@ -5622,7 +5622,7 @@ fn fresh_volumetric_model(owner: &Component) -> u64 {
 #[ignore = "needs differential confirmation"]
 fn volumetric_default_name_keys_provisional() {
     let mut comp = Component::new();
-    let body = fresh_volumetric_body(&comp);
+    let body = fresh_volumetric_body(&mut comp);
     let id = cw_features::volumetric::add_volumetric_model(
         &mut comp,
         &cw_features::volumetric::VolumetricModelFeatures::create_input(body),
@@ -5643,7 +5643,7 @@ fn volumetric_default_name_keys_provisional() {
 #[ignore = "needs differential confirmation"]
 fn volumetric_to_mesh_roles_provisional() {
     let mut comp = Component::new();
-    let model = fresh_volumetric_model(&comp);
+    let model = fresh_volumetric_model(&mut comp);
     let id = cw_features::volumetric::add_volumetric_model_to_mesh(
         &mut comp,
         &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
@@ -5718,7 +5718,7 @@ fn volumetric_same_component_checks_unmodelled() {
     let mut models = Vec::new();
     for body in [real, phantom] {
         let body = VolumetricBoundaryBody::BRepBody(body);
-        record_boundary_body(body, comp.id());
+        record_boundary_body(&mut comp, body);
         let id =
             add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body)).unwrap();
         assert!(comp.feature(id).is_some());
@@ -5734,7 +5734,7 @@ fn volumetric_same_component_checks_unmodelled() {
         "the phantom names no model feature"
     );
     for model in [real_model, phantom_model] {
-        record_volumetric_model(model, comp.id());
+        record_volumetric_model(&mut comp, model);
         let id = add_volumetric_model_to_mesh(
             &mut comp,
             &VolumetricModelToMeshFeatures::create_input(model),
@@ -5768,7 +5768,7 @@ fn volumetric_license_gate_excluded() {
     let real = BodyId::new(0);
     assert!(topology.body(real).is_some());
     let body = VolumetricBoundaryBody::BRepBody(real);
-    record_boundary_body(body, comp.id());
+    record_boundary_body(&mut comp, body);
 
     let model =
         add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body)).unwrap();
@@ -5777,7 +5777,7 @@ fn volumetric_license_gate_excluded() {
         &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(body)),
     )
     .unwrap();
-    record_volumetric_model(model.index(), comp.id());
+    record_volumetric_model(&mut comp, model.index());
     let to_mesh = add_volumetric_model_to_mesh(
         &mut comp,
         &VolumetricModelToMeshFeatures::create_input(model.index()),
@@ -5798,7 +5798,7 @@ fn volumetric_license_gate_excluded() {
 #[ignore = "needs differential confirmation"]
 fn volumetric_computed_element_size_unmodelled() {
     let mut comp = Component::new();
-    let model = fresh_volumetric_model(&comp);
+    let model = fresh_volumetric_model(&mut comp);
     cw_features::volumetric::add_volumetric_model_to_mesh(
         &mut comp,
         &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
@@ -5829,13 +5829,13 @@ fn volumetric_computed_element_size_unmodelled() {
 #[ignore = "needs differential confirmation"]
 fn volumetric_compute_outputs_pending() {
     let mut comp = Component::new();
-    let body = fresh_volumetric_body(&comp);
+    let body = fresh_volumetric_body(&mut comp);
     cw_features::volumetric::add_volumetric_model(
         &mut comp,
         &cw_features::volumetric::VolumetricModelFeatures::create_input(body),
     )
     .unwrap();
-    let model = fresh_volumetric_model(&comp);
+    let model = fresh_volumetric_model(&mut comp);
     cw_features::volumetric::add_volumetric_model_to_mesh(
         &mut comp,
         &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
@@ -5860,7 +5860,7 @@ fn volumetric_compute_outputs_pending() {
 #[ignore = "needs differential confirmation"]
 fn volumetric_custom_item_by_name_internal() {
     let mut comp = Component::new();
-    let body = fresh_volumetric_body(&comp);
+    let body = fresh_volumetric_body(&mut comp);
     // The custom add needs the body to have a volumetric model first (the
     // model-graph check, code 2).
     cw_features::volumetric::add_volumetric_model(
@@ -5894,7 +5894,7 @@ fn volumetric_custom_item_by_name_internal() {
 #[ignore = "needs differential confirmation"]
 fn volumetric_gated_parameter_edits_unmodelled() {
     let mut comp = Component::new();
-    let model = fresh_volumetric_model(&comp);
+    let model = fresh_volumetric_model(&mut comp);
     let id = cw_features::volumetric::add_volumetric_model_to_mesh(
         &mut comp,
         &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
@@ -6951,15 +6951,15 @@ fn zero_thickness_emboss_and_coincident_bodies_unverified() {
     // geometry, which no crate-layer fixture can observe.
 }
 
-/// CF-232: Sol r3 finding 4 — the owner registries are arena-qualified (the
-/// key carries the owning component), so a second component registering the
-/// same raw handle no longer overwrites the first. The handle itself still
-/// carries no arena identity: `BodyId` is a plain index within a topology
-/// (the topology type has no identity field), so two topologies that each
-/// allocate body 0 produce indistinguishable raw handles. A colliding foreign
-/// handle that matches a registration in the checking component resolves as
-/// local — the modelled reading below accepts it where an arena-qualified
-/// handle would refuse it.
+/// CF-232: Sol r3 finding 4 — body ownership lives in each component's own
+/// asset table, so a second component registering the same raw handle no
+/// longer overwrites the first. The handle itself still carries no arena
+/// identity: `BodyId` is a plain index within a topology (the topology type
+/// has no identity field), so two topologies that each allocate body 5
+/// produce indistinguishable raw handles. The residual case: a handle that
+/// originates in component B's arena, handed to component A whose own arena
+/// also holds index 5, resolves in A as A's own body — the modelled reading
+/// below accepts it where an arena-qualified handle would refuse it.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn colliding_foreign_body_resolves_as_local() {
@@ -6969,28 +6969,29 @@ fn colliding_foreign_body_resolves_as_local() {
     };
     use cw_topology::BodyId;
 
-    // Two topologies each allocate body 0; both register their own copy.
     let mut comp_a = Component::new();
     let mut comp_b = Component::new();
-    let mut comp_c = Component::new();
-    let body0 = VolumetricBoundaryBody::BRepBody(BodyId::new(0));
-    record_boundary_body(body0, comp_a.id());
-    record_boundary_body(body0, comp_b.id());
+    // Component B's topology allocates body 5: this is the handle that will
+    // travel to A.
+    let from_b = BodyId::new(5);
+    record_boundary_body(&mut comp_b, VolumetricBoundaryBody::BRepBody(from_b));
+    // Component A's own topology also allocates a body 5.
+    record_boundary_body(
+        &mut comp_a,
+        VolumetricBoundaryBody::BRepBody(BodyId::new(5)),
+    );
 
-    // Each component's own body 0 resolves (the arena-qualified entry
-    // survives the colliding registration). The comp_b add is itself the
-    // residual: a handle from comp_a's topology is indistinguishable from
-    // comp_b's own body 0 at resolution time — the same raw value resolves
-    // as local on comp_b. An arena-qualified handle would refuse the foreign
-    // origin here; the qualification needs arena identity on the handle
-    // itself (a cw-topology change, out of this lane's scope).
-    add_volumetric_model(&mut comp_a, &VolumetricModelFeatures::create_input(body0)).unwrap();
-    add_volumetric_model(&mut comp_b, &VolumetricModelFeatures::create_input(body0)).unwrap();
-
-    // A component that never registered the handle stays foreign (code 3).
-    let err = add_volumetric_model(&mut comp_c, &VolumetricModelFeatures::create_input(body0))
-        .unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    // The foreign-origin handle resolves in A as a local body, and the
+    // same-component check accepts it: the residual the open question is
+    // about. With an arena-qualified handle both reads would refuse it.
+    assert_eq!(comp_a.resolve_body(from_b), Some(from_b));
+    assert!(
+        add_volumetric_model(
+            &mut comp_a,
+            &VolumetricModelFeatures::create_input(VolumetricBoundaryBody::BRepBody(from_b)),
+        )
+        .is_ok()
+    );
 }
 
 type UiJob = Box<dyn FnOnce() + Send>;
