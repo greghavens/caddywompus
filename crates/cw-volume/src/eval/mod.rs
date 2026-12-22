@@ -1336,7 +1336,15 @@ mod tests {
         );
         let v = sphere_uvw(Point3D::new(0.5, 0.25, 2.0), 1.0, o, true);
         assert!(
-            close_p(v, (4.33e-17, std::f64::consts::FRAC_1_SQRT_2, 0.7071067811865475), 1e-15),
+            close_p(
+                v,
+                (
+                    4.33e-17,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                    0.7071067811865475
+                ),
+                1e-15
+            ),
             "{v:?}"
         );
         let v = sphere_uvw(
