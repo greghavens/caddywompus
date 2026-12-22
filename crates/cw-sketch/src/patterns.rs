@@ -2,11 +2,11 @@
 //! placement rules and the creation call.
 //!
 //! Two-phase flow follows the reference: `createRectangularPatternInput(entities,
-//! distanceType)` builds a `RectangularPatternConstraintInput` (§11@1713), its setters
+//! distanceType)` builds a `RectangularPatternConstraintInput` (§11.2), its setters
 //! validate each assignment (§12.1), then `Sketch::add_rectangular_pattern` applies the
-//! input (§11@1714). The reference's null-input rejection for `addRectangularPattern`
-//! (§11@1661) is unrepresentable in Rust (the input is passed by reference); registered in
-//! `UNCERTAIN.md` item 22's notes.
+//! input (§11.2). Passing no input to `addRectangularPattern` is a code-3 failure in the
+//! reference; a Rust reference cannot be absent, so that case cannot arise here (noted in
+//! `UNCERTAIN.md` item 22).
 //!
 //! Placement rules checked against the spec's evidence:
 //! - direction one is the line entity's geometry; `null` is the sketch X axis (§12.1).
