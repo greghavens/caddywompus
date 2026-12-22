@@ -193,7 +193,7 @@ pub enum TopologyError {
         /// Raw index of the other hole.
         second: u32,
     },
-    /// A query on a body without geometry (the kernel's empty-body error).
+    /// A query on a body that is missing or has no lumps.
     BodyHasNoGeometry {
         /// Raw index of the body.
         index: u32,
@@ -328,7 +328,7 @@ impl fmt::Display for TopologyError {
                 write!(f, "holes {first} and {second} intersect")
             }
             Self::BodyHasNoGeometry { index } => {
-                write!(f, "body {index} is empty: it has no lumps")
+                write!(f, "body {index} is missing or empty")
             }
             Self::DanglingReference { entity, reference } => {
                 write!(f, "{entity} references missing {reference}")
