@@ -1,6 +1,8 @@
 //! 2D line segment.
 
-use cw_math::eval::{CurveDerivatives, CurveEvaluator, EvalError, check_parameter};
+use cw_math::eval::{
+    CurveDerivatives, CurveEvaluator, EvalError, numeric, segment_parameter_valid,
+};
 use cw_math::{Interval, Matrix3, Point2, Vector2};
 
 use crate::conventions::line_points_are_valid;
@@ -44,7 +46,11 @@ mod tests {
         assert_eq!(l.parameter_at_point(Point2::new(-10.0, 1.0)).unwrap(), 0.0);
         assert_eq!(l.length_between(0.0, 0.5).unwrap(), 2.5);
         assert_eq!(l.parameter_at_length(0.0, 2.5).unwrap(), 0.5);
-        assert!(l.parameter_at_length(0.5, 3.0).is_err());
+        // A 2D curve clamps an overrun to the bounded end; the backward chord length from
+        // an interior parameter is positive, so a short forward length clamps to the start.
+        assert_eq!(l.parameter_at_length(0.5, 3.0).unwrap(), 1.0);
+        assert_eq!(l.parameter_at_length(0.5, 0.1).unwrap(), 0.0);
+        assert_eq!(l.length_between(0.5, 0.0).unwrap(), 2.5);
         assert!(l.set_end_point(Point2::new(1.0, 1.0)).is_err());
         assert_eq!(l.end_point(), Point2::new(4.0, 5.0));
         assert_eq!(
