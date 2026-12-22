@@ -89,10 +89,10 @@ pub fn polyline<P: ControlPoint>(points: &[P]) -> Result<NurbsCurve<P>, NurbsErr
         let delta = knots[s + 1] - knots[s];
         let u = (t[i] - knots[s]) / delta;
         let (v0, v1) = (1.0 - u, u);
-        if let Some(c) = (i * n + s).checked_sub(1) {
-            if c < n * n {
-                a[c] = v0;
-            }
+        if let Some(c) = (i * n + s).checked_sub(1)
+            && c < n * n
+        {
+            a[c] = v0;
         }
         if i * n + s < n * n {
             a[i * n + s] = v1;
@@ -274,7 +274,7 @@ pub fn elliptical_arc<P: ControlPoint>(
     knots.extend([a; 3]);
     let mut r = a;
     for _ in 1..narcs {
-        r = d + r;
+        r += d;
         knots.extend([r, r]);
     }
     knots.extend([b; 3]);
