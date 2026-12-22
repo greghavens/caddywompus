@@ -86,7 +86,11 @@ fn local_direction(d: &Direction, custom: Option<[f64; 3]>) -> Option<[f64; 3]> 
 
 /// The two slide directions of a planar motion with normal `n` (side two's axes).
 #[must_use]
-pub fn planar_axes(normal: &Direction, n: [f64; 3], primary: Option<[f64; 3]>) -> ([f64; 3], [f64; 3]) {
+pub fn planar_axes(
+    normal: &Direction,
+    n: [f64; 3],
+    primary: Option<[f64; 3]>,
+) -> ([f64; 3], [f64; 3]) {
     let p = match primary.and_then(unit) {
         Some(p) => p,
         None => super::motion::planar_slides(normal, &Frame::WORLD, n).0,
@@ -101,7 +105,11 @@ pub type CustomDirections = [Option<[f64; 3]>; 2];
 /// The placement a motion's values give, in side two's axes. `None` when a custom
 /// direction is missing or the values do not fit the motion.
 #[must_use]
-pub fn motion_transform(m: &MotionSpec, values: &[f64], custom: &CustomDirections) -> Option<Transform> {
+pub fn motion_transform(
+    m: &MotionSpec,
+    values: &[f64],
+    custom: &CustomDirections,
+) -> Option<Transform> {
     let v = |i: usize| values.get(i).copied();
     Some(match m {
         MotionSpec::Rigid => crate::types::IDENTITY,
@@ -178,7 +186,11 @@ pub fn origin_frame(
     // Turn X and Y about Z.
     let (s, c) = angle.sin_cos();
     let (fx, fy) = (f.x, f.y);
-    f.x = [c * fx[0] + s * fy[0], c * fx[1] + s * fy[1], c * fx[2] + s * fy[2]];
+    f.x = [
+        c * fx[0] + s * fy[0],
+        c * fx[1] + s * fy[1],
+        c * fx[2] + s * fy[2],
+    ];
     f.y = cross(f.z, f.x);
     if flipped {
         f.y = scale(f.y, -1.0);
@@ -244,7 +256,9 @@ mod tests {
         assert_eq!(m[11], 2.0);
         assert!(motion_transform(&rev, &[], &[None, None]).is_none());
         let custom = MotionSpec::Slider {
-            direction: Direction::Custom(Box::new(crate::construction::definition::RefSpec::Point([0.0; 3]))),
+            direction: Direction::Custom(Box::new(
+                crate::construction::definition::RefSpec::Point([0.0; 3]),
+            )),
         };
         assert!(motion_transform(&custom, &[1.0], &[None, None]).is_none());
         let m = motion_transform(&custom, &[2.0], &[Some([0.0, 3.0, 0.0]), None]).unwrap();
