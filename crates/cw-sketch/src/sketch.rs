@@ -1277,8 +1277,9 @@ impl Sketch {
     /// dimensions on the moved geometry, then transforms it.
     ///
     /// Every remaining constraint and driving dimension on the changed geometry must still
-    /// hold; otherwise the call fails with code 3 (`InvalidGeometry("constraint_conflict")`)
-    /// and nothing changes. A transform that is not rigid-plus-uniform-scale fails with code
+    /// hold. A drag they (or a fixed curve that would have to follow) hold back moves nothing
+    /// and still succeeds; any other transform that breaks one fails with code 3
+    /// (`InvalidGeometry("constraint_conflict")`) and nothing changes. A transform that is not rigid-plus-uniform-scale fails with code
     /// 3; unusable entries (null, foreign, an id that does not resolve) are skipped and the
     /// call fails when nothing is left (`EditInput("nothing_left")`).
     pub fn move_entities(
@@ -1309,10 +1310,13 @@ impl Sketch {
         // an attachment that cannot follow or a broken constraint fails the whole call.
         let translation = is_pure_translation(transform);
         let plan = if translation {
-            // A blocked drag leaves the sketch as it is.
-            match self.plan_drag(&edits, transform)? {
-                Some(plan) => plan,
-                None => return Ok(()),
+            // A blocked drag leaves the sketch as it is and still succeeds.
+            match self.plan_drag(&edits, transform) {
+                Ok(plan) => plan,
+                Err(SketchError::EditInput("blocked_by_fixed" | "attached_curve_conflict")) => {
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
             }
         } else {
             self.plan_transform(&edits, transform)?
@@ -1348,7 +1352,14 @@ impl Sketch {
                 .collect();
             (constraints, dimensions)
         };
-        self.verify_plan_without(&plan, None, None, &dropped_constraints, &dropped_dimensions)?;
+        match self.verify_plan_without(&plan, None, None, &dropped_constraints, &dropped_dimensions)
+        {
+            // A drag the constraints hold back moves nothing and still succeeds.
+            Err(SketchError::InvalidGeometry("constraint_conflict")) if translation => {
+                return Ok(());
+            }
+            other => other?,
+        }
         for i in dropped_constraints.into_iter().rev() {
             self.constraints.remove(i);
         }
@@ -5262,7 +5273,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scaled_text_keeps_unit_directions_and_grows() {
+    fn a_scale_leaves_multi_line_text_and_grows_legacy_text() {
         let mut s = sketch();
         let mut input = crate::text::SketchTextInput::create_input2("t", 0.5).expect("input");
         input
@@ -5283,11 +5294,12 @@ mod tests {
         let Some(SketchEntity::Text(t)) = s.entity_by_id(text) else {
             panic!("text")
         };
+        // Multi-line text alone is not touched by a scale (only its frame would carry it).
         let plane = t.plane.expect("plane");
-        assert!(plane.origin().distance_to(Point3::new(2.0, 0.0, 0.0)) < 1e-12);
+        assert!(plane.origin().distance_to(Point3::new(1.0, 0.0, 0.0)) < 1e-12);
         assert!((plane.normal() - Vector3::Z).length() < 1e-12);
-        assert_eq!(t.format.height, crate::patterns::ValueInput::Real(1.0));
-        // A legacy text keeps unit axes too.
+        assert_eq!(t.format.height, crate::patterns::ValueInput::Real(0.5));
+        // A legacy text takes the transform and keeps unit axes.
         let input =
             crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN).expect("input");
         let legacy = s.add_text(input).expect("text");
@@ -5617,9 +5629,9 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_that_would_break_a_constraint_fails_untouched() {
+    fn a_drag_held_back_by_a_constraint_moves_nothing_and_succeeds() {
         // A horizontal line with a fixed start cannot be dragged upwards: the stretched line
-        // would no longer be horizontal.
+        // would no longer be horizontal, so nothing moves and the call still succeeds.
         let mut s = sketch();
         let line = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
         s.add_horizontal(Some(line)).expect("horizontal");
@@ -5629,12 +5641,29 @@ mod tests {
         {
             p.set_is_fixed(true);
         }
-        let err = s
-            .move_entities(&[SketchEntityArg::Entity(line)], &translation_by(0.0, 1.0))
-            .unwrap_err();
-        assert_eq!(err, SketchError::InvalidGeometry("constraint_conflict"));
-        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        s.move_entities(&[SketchEntityArg::Entity(line)], &translation_by(0.0, 1.0))
+            .expect("blocked drag");
+        assert_eq!(curve_line(&s, line).start(), Point3::ORIGIN);
         assert_eq!(curve_line(&s, line).end(), Point3::new(2.0, 0.0, 0.0));
+        // An unselected arc on the dragged line's end cannot follow it: nothing moves.
+        let mut t = sketch();
+        let ab = t
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+            .expect("AB");
+        let b = point_refs_of(&t, ab)[1];
+        let b_handle = PointArg::Handle(SketchPointHandle::new(t.id(), b, point_at(&t, b)));
+        let arc = t
+            .add_arc_by_center_start_sweep(
+                Some(raw(3.0, 0.0)),
+                Some(b_handle),
+                std::f64::consts::FRAC_PI_2,
+            )
+            .expect("arc");
+        t.move_entities(&[SketchEntityArg::Entity(ab)], &translation_by(0.0, 1.0))
+            .expect("blocked drag");
+        assert_eq!(curve_line(&t, ab).end(), Point3::new(2.0, 0.0, 0.0));
+        assert_eq!(point_at(&t, b), Point3::new(2.0, 0.0, 0.0));
+        assert!(point_refs_of(&t, arc).contains(&b));
         // Along the line it can stretch.
         s.move_entities(&[SketchEntityArg::Entity(line)], &translation_by(1.0, 0.0))
             .expect("drag");
