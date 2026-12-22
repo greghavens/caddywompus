@@ -1,21 +1,18 @@
 //! `graph`: the evaluated node graph — `Graph`, `GraphNodes`, `GraphNode`, `GraphNodePin`,
 //! `GraphConnector` and the `canEvaluateGraph` recursive input check.
 //!
-//! A graph holds nodes (instances of the AVK registry types) and connectors (links between
+//! A graph holds nodes (instances of the registry node types) and connectors (links between
 //! pins). Each model has two graphs: the primary graph (built-in output node types 0–5) and
 //! the cell graph (types 6–7). The built-in output nodes are instances of the hidden channel
-//! node types, are named `output:<TypeName>` and cannot be added or deleted; the exact
-//! channel-descriptor mapping is pinned in UNCERTAIN-13.
+//! node types, are named `output:<TypeName>` and cannot be added or deleted (`UNCERTAIN.md`
+//! item 13).
 //!
-//! Edit flow per section 10: every mutating method runs the shared edit preconditions
-//! (code 3), the API-layer checks and the undoable request (modelled in
-//! [`crate::requests`]) with its own re-checks (the stage order recorded in the registry).
-//! AVK's `add_connector` outcome codes are reproduced as rejection conditions (each condition's check position recorded in
-//! the registry): missing source/destination node → 6; self-join or closed cycle → 24;
-//! pin index out of range → 9; value types differ → 10; destination input already
-//! connected → 11 (unreachable through the API, recorded in the registry); connector
-//! already present → 8 (likewise unreachable). Outcomes 6/9/10/11/8 are reported
-//! as code 3 carrying the request's status text.
+//! Edit flow: every mutating method checks the shared edit preconditions (code 3) and the
+//! argument checks, then runs an undoable request (modelled in [`crate::requests`]).
+//! A new connector is refused when a source or destination node is missing (outcome 6), on a
+//! self-join or a closed cycle (24), a pin index out of range (9), differing value types (10),
+//! an already connected destination input (11) or an already present connector (8); outcomes
+//! 6/9/10/11/8 are reported as code 3 carrying the request's status text.
 
 use crate::error::VolumeError;
 use crate::properties::NodeProperties;
@@ -212,10 +209,9 @@ impl GraphNode {
     }
 
     /// `name` (set): writes the name straight into the node's name with no duplicate-name
-    /// check, no edit-precondition check and no undoable request (section 10.5). AVK does
-    /// not enforce unique names either, so after a rename two nodes can share a name;
-    /// `GraphNodes.add` then refuses that name and `itemByName` returns one of them (the
-    /// first in node order locally).
+    /// check, no edit-precondition check and no undoable request. Names are not required to
+    /// be unique, so after a rename two nodes can share a name; `GraphNodes.add` then refuses
+    /// that name and `itemByName` returns the first in node order.
     pub fn set_name(&mut self, name: &str) {
         self.name = name.to_owned();
     }
@@ -226,7 +222,7 @@ impl GraphNode {
         &self.node_type
     }
 
-    /// The node's description UUID (a deterministic stand-in of the binary's, UNCERTAIN-54).
+    /// The node's description UUID (derived deterministically from the type name).
     #[must_use]
     pub fn uuid(&self) -> [u8; 16] {
         self.uuid
@@ -268,7 +264,7 @@ impl GraphNode {
     }
 
     /// `hasValidProperties`: true when every property holds a usable value. The crate
-    /// treats every stored property value as usable (U-56 is open per node type), so this
+    /// treats every stored property value as usable (`UNCERTAIN.md` item 6), so this
     /// is always true here; test `uncertain_property_usability`.
     #[must_use]
     pub fn has_valid_properties(&self) -> bool {
@@ -276,10 +272,9 @@ impl GraphNode {
     }
 }
 
-/// The hidden channel node type each built-in output type is an instance of. Settled
-/// (UNCERTAIN-13): `outputNode` maps the ordinal to a channel descriptor (the
-/// descriptor routing recorded in the registry), and the scalar/vector/colour split
-/// matches the descriptor kind tags ("density" = scalar, "lattice_coords" = vector).
+/// The hidden channel node type each built-in output type is an instance of: density, shape
+/// and SDF channels are scalar, colour is colour, coordinate channels are vector
+/// (`UNCERTAIN.md` item 13).
 fn channel_node_type_for(output_type: GraphOutputNodeTypes) -> &'static str {
     match output_type.value_type() {
         PinValueType::Scalar => "ScalarChannel",
@@ -300,7 +295,7 @@ pub struct Graph {
 
 impl Graph {
     /// Builds a graph with its built-in output nodes: the primary graph has output types
-    /// 0–5 and the cell graph types 6–7 (section 10.4). Output nodes cannot be added or
+    /// 0–5 and the cell graph types 6–7. Output nodes cannot be added or
     /// deleted.
     #[must_use]
     pub fn new(graph_type: GraphTypes) -> Self {
@@ -375,8 +370,7 @@ impl Graph {
     }
 
     /// `GraphNodes.itemByName(name)`: null if not found. When two nodes share a name after
-    /// a rename, the first in node order is returned locally (which one the original
-    /// returns follows the AVK node order and is not settled).
+    /// a rename, the first in node order is returned.
     #[must_use]
     pub fn node_by_name(&self, name: &str) -> Option<&GraphNode> {
         self.nodes.iter().find(|n| n.name == name)
@@ -394,7 +388,7 @@ impl Graph {
 
     /// `allPossibleNodeTypes`: the type ids offered for `GraphNodes.add`, in registry order
     /// minus the nine hidden ids. The same list for the primary and cell graphs (the order
-    /// is the static registration order locally; the original's order is U-54).
+    /// is the static registration order, `UNCERTAIN.md` item 1).
     #[must_use]
     pub fn all_possible_node_types(&self) -> Vec<&'static str> {
         NodeRegistry::standard().all_possible_node_types()
@@ -408,7 +402,7 @@ impl Graph {
 
     /// `GraphNodePin.connectors`: the input pin's upstream link (an array of length 0 or
     /// one) or the output pin's downstream links (possibly empty). Output order is
-    /// insertion order locally; the original's order is not settled (UNCERTAIN-57).
+    /// insertion order in this crate.
     #[must_use]
     pub fn pin_connectors(&self, pin: PinRef) -> Vec<GraphConnector> {
         self.connectors
@@ -444,12 +438,10 @@ impl Graph {
         pins.get(pin.index)
     }
 
-    /// `GraphNodes.add(name, nodeType)`. Check order (section 10.4), each a failure with
-    /// the null result: null name or null type (code 3); edit preconditions (code 3); an
-    /// existing node with the same name in this graph (exact comparison, code 3). The
-    /// request runs its own checks (the request sequence recorded in the registry): a
-    /// duplicate name and an unknown type are refused with code 3. The nine hidden ids are
-    /// accepted;
+    /// `GraphNodes.add(name, nodeType)`. Each failure gives the null result: a null name or
+    /// null type (code 3); failed edit preconditions (code 3); an existing node with the same
+    /// name in this graph (exact comparison, code 3); an unknown type (code 3). The nine
+    /// hidden ids are accepted;
     /// the returned node is a snapshot — mutate the graph and re-fetch by id.
     pub fn add_node(
         &mut self,
@@ -467,8 +459,7 @@ impl Graph {
         if self.node_by_name(name).is_some() {
             return Err(VolumeError::DuplicateNodeName(name.to_owned()));
         }
-        // The request runs its own checks: a duplicate name and an unknown type are
-        // refused (code 3).
+        // Duplicate names and unknown types are refused (code 3).
         self.log.push(GraphRequest::AddNode {
             name: name.to_owned(),
             node_type: node_type.to_owned(),
@@ -505,14 +496,13 @@ impl Graph {
         Ok(())
     }
 
-    /// `GraphNodePin.connect(otherPin)`. API-layer rejection conditions (each → code 3):
-    /// edit preconditions; the argument pin null or not a pin of this implementation (a
-    /// handle that does not resolve here); both pins the same direction (argument order
-    /// does not matter); the pins belong to different graph types. The undoable
-    /// `VolFieldGraphConnectRequest` performs the connection replacement: the input pin's
-    /// existing connector is replaced by the new one (the request sequence
-    /// recorded in the registry); if AVK refuses the new connector the request fails and
-    /// the earlier connector comes back (the rollback recorded in the registry).
+    /// `GraphNodePin.connect(otherPin)`. Rejection conditions (each → code 3): failed edit
+    /// preconditions; the argument pin null or not a pin of this implementation (a handle
+    /// that does not resolve here); both pins the same direction (argument order does not
+    /// matter); the pins belong to different graph types; a connector refused by
+    /// [`Self::add_connector`]. A connection to an input pin that is already connected
+    /// replaces its existing connector; if the new connector is refused, the earlier
+    /// connector stays.
     pub fn connect(&mut self, a: PinRef, b: PinRef, ctx: &EditContext) -> Result<(), VolumeError> {
         ctx.check()?;
         let (Some(pa), Some(pb)) = (self.resolve_pin(a), self.resolve_pin(b)) else {
@@ -574,20 +564,17 @@ impl Graph {
         }
     }
 
-    /// AVK's `add_connector` rejection conditions (section 10.6; the check order
-    /// recorded in the registry): missing source or destination node → outcome 6; self-join
-    /// or closed cycle → outcome 24 (the cycle check recorded in the registry); pin
-    /// index out of range → outcome 9; value types differ — there is no implicit conversion
-    /// → outcome 10; destination input already connected → outcome 11; connector already
-    /// present → outcome 8.
+    /// The connector rejection conditions: missing source or destination node → outcome 6;
+    /// self-join or closed cycle → outcome 24; pin index out of range → outcome 9; value types
+    /// differ — there is no implicit conversion → outcome 10; destination input already
+    /// connected → outcome 11; connector already present → outcome 8.
     fn avk_add_connector(&self, source: PinRef, target: PinRef) -> Result<(), VolumeError> {
         // Outcome 6: both nodes present.
         if self.node_by_id(source.node).is_none() || self.node_by_id(target.node).is_none() {
             return Err(VolumeError::NodeNotPresent);
         }
         // Outcome 24: no self-join, and no cycle — a path target ⇝ source already running
-        // means the new source → target edge closes a cycle (the cycle check recorded in
-        // the registry).
+        // means the new source → target edge closes a cycle.
         if source.node == target.node || self.upstream_reaches(source.node, target.node) {
             return Err(VolumeError::CycleBlocked);
         }
@@ -600,8 +587,8 @@ impl Graph {
         if src_pin.value_type != dst_pin.value_type {
             return Err(VolumeError::PinTypeMismatch);
         }
-        // Outcome 11: the destination input has no connector yet (unreachable through the
-        // API — recorded in the registry).
+        // Outcome 11: the destination input has no connector yet (`connect` replaces an
+        // existing connector first, so this does not occur through the API).
         if self.connectors.iter().any(|c| c.target == target) {
             return Err(VolumeError::TargetAlreadyConnected);
         }
@@ -638,12 +625,12 @@ impl Graph {
         false
     }
 
-    /// `node_has_good_inputs` for one node: the recursive upstream walk behind
-    /// `canEvaluateGraph`. A node whose own properties are not usable fails (outcome 22 —
-    /// the crate treats every stored property value as usable, U-56, so the branch cannot
-    /// fire here); reaching a node twice on the current path fails (outcome 24); for each
-    /// input pin of kind 0, 1 or 2 a connected pin recurses into its source node and an
-    /// unconnected **required** pin fails (outcome 20); unconnected optional pins are fine.
+    /// The recursive upstream input check for one node, behind `canEvaluateGraph`. A node
+    /// whose own properties are not usable fails (outcome 22 — the crate treats every stored
+    /// property value as usable, `UNCERTAIN.md` item 6, so this cannot fire here); reaching a
+    /// node twice on the current path fails (outcome 24); a connected input pin recurses into
+    /// its source node and an unconnected **required** pin fails (outcome 20); unconnected
+    /// optional pins are fine.
     pub fn node_has_good_inputs(&self, node: NodeId) -> Result<(), VolumeError> {
         self.walk_good_inputs(node, &mut Vec::new())
     }
@@ -655,7 +642,7 @@ impl Graph {
         }
         let gnode = self.node_by_id(node).ok_or(VolumeError::NodeNotPresent)?;
         // Outcome 22: a node whose own properties are not usable. The crate treats every
-        // stored property value as usable (U-56); test `uncertain_property_usability`.
+        // stored property value as usable (`UNCERTAIN.md` item 6).
         if !gnode.has_valid_properties() {
             return Err(VolumeError::BadProperty);
         }
@@ -684,8 +671,7 @@ impl Graph {
     /// ("voltex") density, cell-mapping and cell-shape channels. The crate maps those
     /// categories to output node types locally — lattice: `LatticeDensity`,
     /// `LatticeCoordinates`, `CellLatticeShape`; textured: `TextureDensity`,
-    /// `TextureCoordinates`, `CellTextureShape` (the exact channel-descriptor mapping is
-    /// UNCERTAIN-13 territory, pinned there). For `TexturedLattice` (type 3) no
+    /// `TextureCoordinates`, `CellTextureShape`. For `TexturedLattice` (type 3) no
     /// required-channel presence test runs and every channel node is checked.
     ///
     /// Each required channel is found among `graphs` (the model's graphs); a channel uuid
@@ -693,19 +679,10 @@ impl Graph {
     /// `Ok(false)` does not occur in this implementation — `canEvaluateGraph` is true only
     /// when every required channel passes.
     ///
-    /// Settled against the reference `canEvaluateGraph`
-    /// (the volumetric layer): the original runs a per-channel-node channel-descriptor
-    /// resolution (recorded in the registry). Rejection conditions: types 1/2
-    /// check nodes whose descriptor is in the required set (others are skipped) and require
-    /// `Outcome::ok` with a non-null payload; type 3 checks every channel node and requires
-    /// `Outcome::ok` alone; any other model type breaks (the early exit
-    /// recorded in the registry). Outcomes: an empty
-    /// channel-node list returns the initial true; a required channel with no channel node is
-    /// never checked (there is no presence test anywhere). The original can therefore
-    /// return false where this implementation returns `Ok(true)` or an `Err`, and returns
-    /// true where this implementation reports `ChannelNotPresent` for a missing required
-    /// channel. The per-channel field-reference resolver runs on the descriptor (recorded in
-    /// the registry): not found gives outcome 6, an out-of-range entry code 9 (see UNCERTAIN item 14).
+    /// Known differences from Fusion (`UNCERTAIN.md` item 14): Fusion does not check that each
+    /// required channel has a channel node, so for types 1 and 2 it can return true where this
+    /// implementation reports `ChannelNotPresent`; an empty channel-node list gives true; a
+    /// channel whose field cannot be found gives outcome 6, an out-of-range entry code 9.
     pub fn can_evaluate_graph(
         graphs: &[&Graph],
         model_type: VolFieldModelType,
@@ -724,7 +701,7 @@ impl Graph {
             VolFieldModelType::TexturedLattice => &[],
         };
         if required.is_empty() {
-            // Type 3: check every channel node, no presence test (UNCERTAIN-14).
+            // Type 3: check every channel node, no presence test (`UNCERTAIN.md` item 14).
             for graph in graphs {
                 for node in graph.nodes.iter().filter(|n| is_channel_node(n)) {
                     graph.node_has_good_inputs(node.id)?;
@@ -804,7 +781,7 @@ mod tests {
             assert!(cell().output_node(ty).is_some());
         }
         // Output nodes are instances of the hidden channel node types, named
-        // "output:<TypeName>" (UNCERTAIN-13), and are counted and listed like any node.
+        // "output:<TypeName>" (`UNCERTAIN.md` item 13), and are counted and listed like any node.
         let density = primary
             .output_node(GraphOutputNodeTypes::LatticeDensity)
             .unwrap();
@@ -890,7 +867,7 @@ mod tests {
     fn add_node_accepts_hidden_ids() {
         let mut graph = primary();
         let ctx = EditContext::editable();
-        // All nine hidden ids are in the AVK registry and `add` accepts them.
+        // All nine hidden ids are in the registry and `add` accepts them.
         for hidden in crate::registry::HIDDEN_IDS {
             let name = format!("h-{hidden}");
             assert!(graph.add_node(Some(&name), Some(hidden), &ctx).is_ok());
@@ -993,8 +970,8 @@ mod tests {
         // Argument order does not matter: connect(input, output) works too.
         graph.connect(density_in, b_out, &ctx).unwrap();
         assert_eq!(graph.connectors().len(), 1);
-        // A refused replacement rolls the earlier connector back (the rollback recorded in
-        // the registry) — here a type mismatch against the colour channel.
+        // A refused replacement keeps the earlier connector — here a type mismatch against
+        // the colour channel.
         let err = graph.connect(b_out, color_in, &ctx).unwrap_err();
         assert_eq!(err, VolumeError::PinTypeMismatch);
         assert_eq!(graph.connectors().len(), 1);
@@ -1113,7 +1090,7 @@ mod tests {
         assert!(xyz.is_optional());
         assert_eq!(xyz.pin_type(), NodePinTypes::Vector);
         assert_eq!(xyz.kind(), PinKind::Position);
-        // A required input reports isOptional false; output pins carry kind 3 and report
+        // A required input reports isOptional false; output pins carry `PinKind::Output` and report
         // isOptional false too.
         let chan = graph
             .add_node(Some("chan"), Some("ScalarChannel"), &ctx)
@@ -1228,17 +1205,13 @@ mod tests {
         // base reaches top through two paths but is never twice on one path.
     }
 
-    // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
+    // --- UNCERTAIN pins -------------------------------
 
-    /// U-56 (item 6): the gate mechanism is settled; the per-node rules stand open.
-    /// Settled (2026-12-21): `node_has_good_inputs` runs the property usability
-    /// check; false throws code 22, an input UUID absent from the graph throws code
-    /// 24. Each node type's usability rule is not determined, and the
-    /// outcome-22 message literal is not pinned. The crate treats every stored property
-    /// value as usable, so `has_valid_properties` is always true and outcome 22 never
-    /// fires from the property check. Compare against Fusion: a node whose properties are
-    /// unusable (e.g. an empty or malformed property value) must fail the walk with the
-    /// bad-property message, and the per-node-type usability rules must be captured.
+    /// `UNCERTAIN.md` item 6: Fusion reports code 22 for a node whose own properties are not
+    /// usable, with a rule per node type. The crate treats every stored property value as
+    /// usable, so `has_valid_properties` is always true and outcome 22 never fires. Compare
+    /// against Fusion: find property values (for example an empty or malformed value) that
+    /// Fusion reports as code 22 for each node type.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_property_usability() {
@@ -1248,28 +1221,17 @@ mod tests {
         // Settled part: the walk structure and the always-usable property stance.
         assert!(graph.node_has_good_inputs(node.id()).is_ok());
         assert!(graph.node_by_id(node.id()).unwrap().has_valid_properties());
-        // Open part: which property states make a node unusable in the original, and the
-        // exact outcome-22 message.
+        // Open part: which property values Fusion reports as unusable, per node type.
     }
 
-    /// UNCERTAIN-13: the built-in output nodes are instances of the hidden channel node
-    /// types. Settled (2026-12-21): `outputNode` maps the ordinal to
-    /// a channel descriptor (the descriptor routing recorded in the registry) —
-    /// primary graph:
-    /// 0→boundary_sdf, 1→lattice_density, 2→color, 3→lattice_cellmapping, 4→voltex_density,
-    /// 5→voltex_cellmapping; cell graph: 1/6→lattice_cellshape, 4/7→voltex_cellshape (the
-    /// cell graph also accepts ordinals 1/4, aliasing them to the cellshape channels — the
-    /// crate's cell graph creates only 6/7). Outside the graph's set → null without an
-    /// exception; a missing channel node throws code 2 with the node validation diagnostic
-    /// (recorded in the registry). Each descriptor carries a kind tag ("density" = scalar,
-    /// "lattice_coords" = vector) — the tag-assignment mechanism recorded in the registry;
-    /// the cell-mapping names are stored truncated (recorded in the registry). The scalar/vector/colour
-    /// split matches the kind tags and the output-channel type assertions. Open part: the
-    /// original's name strings — in Fusion a node's name is the optional "name" property
-    /// (the read path and change notification recorded in the registry), `outputNode` never assigns one, and the volumetric layer
-    /// contains no built-in name string; whether graph initialisation names the channel
-    /// nodes is runtime-only. The crate's `"output:<TypeName>"` naming is a local
-    /// convention with no original counterpart.
+    /// `UNCERTAIN.md` item 13: the built-in output nodes are instances of the hidden channel
+    /// node types. Settled: primary graph ordinals 0 boundary_sdf, 1 lattice_density, 2 color,
+    /// 3 lattice_cellmapping, 4 voltex_density, 5 voltex_cellmapping; cell graph 6
+    /// lattice_cellshape and 7 voltex_cellshape (Fusion's cell graph also accepts 1 and 4 for
+    /// those two channels; the crate's cell graph has only 6/7). An ordinal outside the set
+    /// gives null without an error; a missing channel node gives code 2. Open part: Fusion
+    /// gives the output nodes no name through `outputNode`; the crate's
+    /// `"output:<TypeName>"` naming is its own convention.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_output_node_names() {
@@ -1280,21 +1242,13 @@ mod tests {
             .unwrap();
         assert_eq!(density.name(), "output:LatticeDensity");
         assert_eq!(density.node_type(), "ScalarChannel");
-        // Open part: the original's name strings (the descriptor mapping is settled).
+        // Open part: Fusion's output-node names (the channel mapping is settled).
     }
 
-    /// UNCERTAIN-14 (settled): the reference `canEvaluateGraph` checks
-    /// every channel node for `VolFieldModelType::TexturedLattice` (type 3) with no
-    /// descriptor filter and no required-channel presence test — each channel node must give
-    /// `Outcome::ok` (its descriptor resolved per node; the per-descriptor resolution
-    /// recorded in the registry; types 1/2 additionally require a non-null payload and
-    /// skip descriptors outside their set). The crate checks every channel node for type 3
-    /// via the input walk. Divergences: the original has no presence test (a missing
-    /// required channel node is never checked, so types 1/2 can return true where the crate
-    /// reports `ChannelNotPresent`), it can return false where the crate returns `Ok(true)`,
-    /// and its type-3 failure condition is registry lookup (the per-channel field-reference
-    /// resolver, recorded in the registry: unregistered descriptor → outcome 6, invalid entry
-    /// → code 9) rather than the walk's missing-required-input. See UNCERTAIN item 14.
+    /// `UNCERTAIN.md` item 14: for `VolFieldModelType::TexturedLattice` (type 3) Fusion checks
+    /// every channel node with no required-channel presence test; the crate checks every
+    /// channel node through the input walk. Known differences: Fusion has no presence test,
+    /// so for types 1/2 it can return true where the crate reports `ChannelNotPresent`.
     #[test]
     fn uncertain_can_evaluate_textured_lattice() {
         let graph = primary();
@@ -1304,7 +1258,7 @@ mod tests {
         let err =
             Graph::can_evaluate_graph(&graphs, VolFieldModelType::TexturedLattice).unwrap_err();
         assert_eq!(err, VolumeError::MissingRequiredInput);
-        // Settled part: the original's type-3 branch requires only `Outcome::ok` per
-        // channel node and returns its initial true for an empty channel-node list.
+        // Settled part: for type 3 Fusion requires each channel node to evaluate and gives
+        // true for an empty channel-node list.
     }
 }
