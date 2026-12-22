@@ -377,12 +377,13 @@ impl<'a> TextCommands<'a> {
     }
 
     fn wait(&mut self, entry: &EntryPath, want_running: bool, seconds: u64) -> CommandResult {
-        let deadline = Instant::now() + Duration::from_secs(seconds);
+        // A timeout too large for the clock waits without a deadline instead of overflowing.
+        let deadline = Instant::now().checked_add(Duration::from_secs(seconds));
         loop {
             if self.manager.is_running(entry) == want_running {
                 return Ok(if want_running { "Running" } else { "Stopped" }.to_owned());
             }
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Err(if want_running {
                     format!("the program was still not running after {seconds} seconds")
                 } else {
