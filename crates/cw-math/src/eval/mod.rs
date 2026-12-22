@@ -183,6 +183,8 @@ pub fn segment_parameter_valid<P: EuclideanPoint>(t: f64, at_t: P, start: P, end
 /// [`EvalError::NonFinite`] when the turn-by-turn wrapping cannot make progress (an infinite
 /// parameter, or one so large that adding `2π` no longer changes it): no answer exists there.
 /// [`EvalError::ParameterOutOfRange`] for a rejected parameter.
+// The final range test is negated so that a NaN parameter is accepted.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 pub fn angle_parameter_check<P: EuclideanPoint>(
     t: f64,
     start_angle: f64,
@@ -191,7 +193,7 @@ pub fn angle_parameter_check<P: EuclideanPoint>(
     start: P,
     end: P,
 ) -> Result<(), EvalError> {
-    const TURN: f64 = 6.283_185_307_179_586;
+    const TURN: f64 = std::f64::consts::TAU;
     let mut u = t;
     while u < start_angle {
         let next = u + TURN;
