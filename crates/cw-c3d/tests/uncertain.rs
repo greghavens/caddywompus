@@ -1,7 +1,7 @@
 //! Conventions whose exact form is not confirmed against the design's alternatives.
 //!
 //! Each item mirrors an entry in `UNCERTAIN.md`. Items 1–6 and 9 are ignored pins
-//! (re-examined 2026-12-21; registry §4 wave and §13 appendix): every pin stands with an
+//! (re-checked 2026-12-21; see the private registry, §4): every pin stands with an
 //! annotation in the ignore string; the doc comment states what to compare against.
 //! Items 7, 8 and 10 are settled by the design draft (blob-reference rule §3,
 //! verify-on-read default §6, non-destructive re-point restore §12.5) and run as active
