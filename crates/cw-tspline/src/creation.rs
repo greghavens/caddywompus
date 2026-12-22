@@ -2250,7 +2250,7 @@ impl TsplineBodies {
             BodiesOwner::FormFeature(_) => ManagerOwner::FormFeature,
         };
         let direct = self.context.design().is_direct_modeling();
-        Manager::new(owner, direct, self.bodies.iter_mut().collect())
+        Manager::over_collection(owner, direct, self)
     }
 
     /// Undoes the latest undoable change made to the collection's bodies (one

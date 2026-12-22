@@ -29,6 +29,7 @@ use crate::enums::{DisplayMode, FormEdgeInsertionSide, FormInsertionMode, Relati
 use crate::error::TsplineError;
 use crate::ops::{self, PointLocation, SnapTarget, SubdividePlan};
 use crate::relations::{self, Kind};
+use crate::creation::TsplineBodies;
 use crate::{TsplineBody, ops::Inserted};
 
 /// The owner a manager was taken from (§6.1 `parent`).
@@ -181,6 +182,59 @@ fn refused() -> TsplineError {
     )
 }
 
+/// The bodies of a manager's parent: borrowed one by one, or the whole
+/// creation collection, through which a mutator can also add and remove
+/// bodies (`addFace`).
+#[derive(Debug)]
+enum ParentBodies<'a> {
+    Borrowed(Vec<&'a mut TsplineBody>),
+    Collection(&'a mut TsplineBodies),
+}
+
+impl ParentBodies<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Borrowed(bodies) => bodies.len(),
+            Self::Collection(collection) => collection.count(),
+        }
+    }
+
+    fn iter(&self) -> Box<dyn Iterator<Item = &TsplineBody> + '_> {
+        match self {
+            Self::Borrowed(bodies) => Box::new(bodies.iter().map(|b| &**b)),
+            Self::Collection(collection) => Box::new(collection.bodies().iter()),
+        }
+    }
+
+    /// The collection, when the manager was taken from one.
+    fn collection(&mut self) -> Option<&mut TsplineBodies> {
+        match self {
+            Self::Borrowed(_) => None,
+            Self::Collection(collection) => Some(collection),
+        }
+    }
+}
+
+impl std::ops::Index<usize> for ParentBodies<'_> {
+    type Output = TsplineBody;
+
+    fn index(&self, index: usize) -> &TsplineBody {
+        match self {
+            Self::Borrowed(bodies) => bodies[index],
+            Self::Collection(collection) => &collection.bodies()[index],
+        }
+    }
+}
+
+impl std::ops::IndexMut<usize> for ParentBodies<'_> {
+    fn index_mut(&mut self, index: usize) -> &mut TsplineBody {
+        match self {
+            Self::Borrowed(bodies) => bodies[index],
+            Self::Collection(collection) => &mut collection.bodies_mut()[index],
+        }
+    }
+}
+
 /// The T-Spline manager of a body's owner (§6.1).
 #[derive(Debug)]
 pub struct Manager<'a> {
@@ -188,7 +242,7 @@ pub struct Manager<'a> {
     /// Whether the design is direct-modeling (the Component gate §6).
     direct_modeling: bool,
     /// The bodies of the manager's parent.
-    bodies: Vec<&'a mut TsplineBody>,
+    bodies: ParentBodies<'a>,
     /// The geometry the object-snap options snap to (§6.3), in search order
     /// by kind.
     snap_targets: Vec<&'a dyn SnapTarget>,
@@ -204,7 +258,22 @@ impl<'a> Manager<'a> {
         Self {
             owner,
             direct_modeling,
-            bodies,
+            bodies: ParentBodies::Borrowed(bodies),
+            snap_targets: Vec::new(),
+        }
+    }
+
+    /// The manager over a whole creation collection: a mutator can then also
+    /// add bodies to it and remove bodies from it.
+    pub(crate) fn over_collection(
+        owner: ManagerOwner,
+        direct_modeling: bool,
+        collection: &'a mut TsplineBodies,
+    ) -> Self {
+        Self {
+            owner,
+            direct_modeling,
+            bodies: ParentBodies::Collection(collection),
             snap_targets: Vec::new(),
         }
     }
@@ -225,7 +294,7 @@ impl<'a> Manager<'a> {
 
     /// The bodies of the manager's parent.
     pub fn bodies(&self) -> impl Iterator<Item = &TsplineBody> + '_ {
-        self.bodies.iter().map(|b| &**b)
+        self.bodies.iter()
     }
 
     fn mutators_allowed(&self) -> bool {
