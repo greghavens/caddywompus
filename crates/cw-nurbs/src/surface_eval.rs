@@ -275,7 +275,8 @@ impl SurfaceEvaluator for NurbsSurface {
     /// [`EvalError::NoSolution`] when the closest surface point is farther than the point
     /// tolerance from `point`.
     fn parameter_at_point(&self, point: Point3) -> Result<Point2, EvalError> {
-        self.parameter_on_surface(point).ok_or(EvalError::NoSolution)
+        self.parameter_on_surface(point)
+            .ok_or(EvalError::NoSolution)
     }
 
     #[inline]
