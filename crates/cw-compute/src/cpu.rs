@@ -8,16 +8,16 @@
 //! - 3×3 matrices (2D homogeneous) are row-major; `n` of them are `9n` f64s.
 //! - A point transform multiplies by the reciprocal of the homogeneous coordinate `w`, always
 //!   (no guard for `w = 0`); a vector transform uses the linear part only.
-//! - Determinants are the full 3×3 and 4×4 determinants.
+//! - Determinants are those of `cw-math`: the upper-left 2×2 block of a 3×3 matrix and the
+//!   upper-left 3×3 block of a 4×4 matrix.
 //! - Inversion never fails and follows `cw-math`: the 3×3 cofactor inverse, and for 4×4 the
 //!   affine closed form (bottom row within 1e-10 of `(0, 0, 0, 1)`) or Gauss-Jordan elimination
 //!   with partial pivoting. A singular matrix gives infinite or NaN cells.
 //!
-//! The transforms, products, vector kernels and inverses mirror `cw-math` cell for cell, so the
-//! CPU reference and `cw-math` agree bit-for-bit on the same inputs. The determinant kernels
-//! are this crate's own: `cw-math`'s matrix types report the upper-left block determinant.
-//! Loops are written for autovectorization; batches at or above [`SERIAL_MAX`] elements split
-//! across rayon workers.
+//! The transforms, products, vector kernels, determinants and inverses mirror `cw-math` cell
+//! for cell, so the CPU reference and `cw-math` agree bit-for-bit on the same inputs. Loops
+//! are written for autovectorization; batches at or above [`SERIAL_MAX`] elements split across
+//! rayon workers.
 
 use rayon::prelude::*;
 
@@ -384,7 +384,8 @@ fn gemm_row(a: &[f64], b: &[f64], row: &mut [f64], i: usize, k: usize) {
     }
 }
 
-/// Determinant of `n` 3×3 matrices (row-major, 9 cells each) into `dst` (`n` scalars).
+/// Determinant of `n` 3×3 matrices (row-major, 9 cells each) into `dst` (`n` scalars), as
+/// `cw-math`'s `Matrix3::determinant`: the upper-left 2×2 block only, `m11·m00 − m10·m01`.
 ///
 /// # Panics
 /// When `mats` is not a multiple of 9 long or `dst` is not `n` long.
@@ -398,13 +399,14 @@ pub fn determinant3(mats: &[f64], dst: &mut [f64]) {
     let n = mats.len() / 9;
     parallel_for(n, |i| {
         let a = &mats[9 * i..9 * i + 9];
-        dst[i] = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6])
-            + a[2] * (a[3] * a[7] - a[4] * a[6]);
+        dst[i] = a[4] * a[0] - a[3] * a[1];
     });
 }
 
-/// Determinant of `n` 4×4 matrices (row-major, 16 cells each) into `dst` (`n` scalars), using
-/// the 2×2 sub-determinant expansion (the full determinant).
+/// Determinant of `n` 4×4 matrices (row-major, 16 cells each) into `dst` (`n` scalars), as
+/// `cw-math`'s `Matrix4::determinant`: the upper-left 3×3 block only (translation column and
+/// bottom row ignored), `((m11·m22 − m12·m21)·m00 − (m01·m22 − m02·m21)·m10) +
+/// (m01·m12 − m02·m11)·m20`.
 ///
 /// # Panics
 /// When `mats` is not a multiple of 16 long or `dst` is not `n` long.
@@ -422,23 +424,8 @@ pub fn determinant4(mats: &[f64], dst: &mut [f64]) {
     let n = mats.len() / 16;
     parallel_for(n, |i| {
         let a = &mats[16 * i..16 * i + 16];
-        let s = [
-            a[0] * a[5] - a[4] * a[1],
-            a[0] * a[6] - a[4] * a[2],
-            a[0] * a[7] - a[4] * a[3],
-            a[1] * a[6] - a[5] * a[2],
-            a[1] * a[7] - a[5] * a[3],
-            a[2] * a[7] - a[6] * a[3],
-        ];
-        let c = [
-            a[8] * a[13] - a[12] * a[9],
-            a[8] * a[14] - a[12] * a[10],
-            a[8] * a[15] - a[12] * a[11],
-            a[9] * a[14] - a[13] * a[10],
-            a[9] * a[15] - a[13] * a[11],
-            a[10] * a[15] - a[14] * a[11],
-        ];
-        dst[i] = s[0] * c[5] - s[1] * c[4] + s[2] * c[3] + s[3] * c[2] - s[4] * c[1] + s[5] * c[0];
+        dst[i] = ((a[5] * a[10] - a[6] * a[9]) * a[0] - (a[1] * a[10] - a[2] * a[9]) * a[4])
+            + (a[1] * a[6] - a[2] * a[5]) * a[8];
     });
 }
 
