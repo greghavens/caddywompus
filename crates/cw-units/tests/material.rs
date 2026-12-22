@@ -587,7 +587,7 @@ fn parse_bare_numbers() {
     f.set_default_unit(0x2000, INCH);
     assert_eq!(f.parse("1", METER).unwrap(), 0.025400000000000002);
     assert_eq!(f.default_unit(0x2000), Some(INCH));
-    // SI path with a raw tag: FindUnitGroup on a unique tag.
+    // SI path with a raw tag: `find_unit_group` on a unique tag.
     let g = UnitsFormatter::default();
     assert_eq!(g.parse_si("3", &[1, 0, 0, 0, 0, 0, 0]).unwrap(), 3.0);
     // Shared tag: group 0, unit 1 of group 0 does not exist.
@@ -660,11 +660,11 @@ fn pattern_formatting() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn kind_one_symbol_display_matches_fusion() {
-    // Decoded parse side: the bare-number path is default-symbol-else-kind-1 (ID construction
-    // in the registry), gated by a parse-interface check that makes the parser fail. The display
-    // fallback to the global name for units whose catalog starts at kind 2 is not decoded. Format
-    // a metre value with no default symbol set; this port shows the global name for the kind-1
-    // symbol. Compare with UnitsFormatter::Format in a harness.
+    // Decoded parse side: the bare-number path follows a recorded fallback priority (ID
+    // construction in the registry), and a failing parse-interface check makes the parser fail.
+    // The display fallback to the global name for units whose catalog starts at kind 2 is not
+    // decoded. Format a metre value with no default symbol set; this port shows the global name
+    // for the kind-1 symbol. Compare with the reference formatter's output in a harness.
     let f = UnitsFormatter::default();
     let mut s = String::new();
     f.format(1.0, METER, 0, &mut s).unwrap();
@@ -685,9 +685,9 @@ fn carbon_per_energy_tags_match_fusion() {
 
 #[test]
 fn number_post_processing_matches_fusion() {
-    // The asserted case is fully determined by the decoded number pipeline: the Exponential
-    // format renders with precision 2, the positive sign is not included in the exponent, and
-    // the exponent is padded to two digits, giving "1.23E04". The remaining sign and exponent
+    // The asserted case is fully determined by the decoded number pipeline: its defaults
+    // (precision 2, positive sign not included in the exponent, two-digit exponents) give
+    // "1.23E04" (stage list and rules in the registry). The remaining sign and exponent
     // edge cases stay an open question in the decoded reference.
     let mut f = UnitsFormatter::default();
     f.set_numeric_format(NumberFormat::Exponential);
@@ -697,8 +697,8 @@ fn number_post_processing_matches_fusion() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn parse_edge_cases_match_fusion() {
-    // Confirmed: empty text fails with the parse error; the bare-number
-    // default-symbol-else-kind-1 path (priority and ordering in the registry); ambiguous symbols
+    // Confirmed: empty text fails with the parse error; the bare-number path follows a recorded
+    // fallback priority (priority and ordering in the registry); ambiguous symbols
     // resolve dimension-driven. Unconfirmed: the first-in-table-order fallback, sign-at-start-only,
     // segment summing and whitespace trim.
     // Parse with empty text, a bare negative number and ambiguous symbols (″ for inch, arc
@@ -715,7 +715,8 @@ fn missing_symbol_text_display() {
     // 0x21015, mil_sweden_norway kind 3 of 0x2036 and k_omega_one_char kind 3 of 0x26002;
     // the native key names are recorded in the registry). The reference's display for these four
     // is open; the lookup and alias convention are in the registry. This port displays and parses
-    // a crate-owned identifier for each. Record Format/Parse on these units in a harness.
+    // a crate-owned identifier for each. Record the reference's formatting and parsing of these
+    // units in a harness.
     let f = UnitsFormatter::default();
     assert_eq!(
         f.symbol_formatting_string((2 << 20) | DEGREE).unwrap(),

@@ -264,8 +264,8 @@ fn format_internal_value_empty_units_prints_bare_number() {
 #[test]
 fn format_internal_value_angle_precision_matches_fusion() {
     // Confirmed: formatInternalValue forces the general precision (7) with trailing zeros hidden
-    // and replaces only some fields of the display settings (field list and copy structure in the
-    // registry), so the angular precision is kept here.
+    // and keeps the angular precision (the call replaces only a subset of the display settings
+    // fields; the subset is recorded in the registry).
     // formatInternalValue(0.5, "deg") with angular precision 1 gives "28.6 deg"; a forced
     // precision 7 would give "28.6478898 deg".
     let ctx = UnitContext::for_system(UnitSystem::MillimeterGram);
@@ -325,10 +325,10 @@ fn explicit_precision_replaces_general_precision_only() {
 
 #[test]
 fn explicit_precision_on_angles_matches_fusion() {
-    // Confirmed: formatValue replaces only some fields of the display settings (field list and
-    // copy structure in the registry), so an explicit precision does not reach
-    // angles. Recorded proof: formatValue of pi/4 "deg" with general precision 4 and angular
-    // precision 1 gives "45.0 deg", not "45.000 deg".
+    // Confirmed: formatValue keeps the angular precision (the call replaces only a subset of
+    // the display settings fields; the subset is recorded in the registry), so an explicit
+    // precision does not reach angles. Recorded proof: formatValue of pi/4 "deg" with general
+    // precision 4 and angular precision 1 gives "45.0 deg", not "45.000 deg".
     let s = DisplaySettings {
         angular_precision: 1,
         ..DisplaySettings::default()
@@ -526,9 +526,8 @@ fn scientific_layout_matches_fusion() {
 #[ignore = "needs differential confirmation"]
 fn default_display_preferences_match_fusion() {
     // The field list and the 0..9 precision range are confirmed, but no default values are
-    // recorded anywhere: the preferences header is an API wrapper only and the option-group
-    // defaults were not dumped. Read the Unit and Value Display preferences of a fresh profile
-    // and compare.
+    // recorded anywhere: the reference's defaults are an open question. Read the Unit and Value
+    // Display preferences of a fresh profile and compare.
     let d = DisplaySettings::default();
     assert_eq!(
         (

@@ -337,11 +337,9 @@ impl ComplexUnit {
 
 /// Whether the offset of a unit applies in a conversion: only a lone unprefixed simple unit to
 /// the first power carries it. Inside a compound unit (`C/s`) the unit acts as a difference.
-/// Confirmed: the decoded reference takes its offset path exactly when the numerator is a
-/// single factor and the denominator is empty; otherwise it converts through an offset-free
-/// path (chain structure, operation order and power expansion in the registry) — no cancelling,
-/// offset units unprefixed. This predicate is
-/// equivalent (UNCERTAIN.md item 6, resolved).
+/// Confirmed result: 1.0 C/s converts to 1.0 K/s by difference while 1.0 C converts to 274.15 K
+/// (the offset-path selection and the offset-free chain are recorded in the registry). This
+/// predicate is equivalent (UNCERTAIN.md item 6, resolved).
 #[inline]
 #[must_use]
 pub fn offset_applies(u: &ComplexUnit) -> bool {

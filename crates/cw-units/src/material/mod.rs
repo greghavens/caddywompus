@@ -73,10 +73,10 @@ pub enum SymText {
     /// Plain en-US symbol text.
     Text(&'static str),
     /// The en-US text carries a descriptive qualifier in words; only the catalog key is known.
-    /// The crate-owned key identifier is used as the default display and parse text. The
-    /// decoded reference displays the en-US translation of the catalog key (install-time lookup
-    /// and alias convention in the registry); this port does not load that
-    /// catalogue and shows the identifier — a documented scope divergence (UNCERTAIN.md item 16).
+    /// The crate-owned key identifier is used as the default display and parse text; the
+    /// reference's key-to-text resolution is recorded in the registry. This port does not load
+    /// that catalogue and shows the identifier — a documented scope divergence (UNCERTAIN.md
+    /// item 16).
     Key(&'static str),
     /// The catalog has no en-US text for this key; the crate-owned identifier is used as
     /// display and parse text. Four catalog keys have no en-US text at all (mil_sweden_norway,

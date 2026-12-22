@@ -7,8 +7,8 @@ use cw_units::{Dimensions, SimpleUnit, convert, format_units, parse_unit};
 #[test]
 #[ignore = "needs differential confirmation"]
 fn unconfirmed_unit_spellings() {
-    // Decoded reference: corroborated only by a substitution map (substitution list in the
-    // registry); its scope of application is not decoded. The spellings below are this port's choice. evaluateExpression
+    // Decoded reference: corroborated only by evidence recorded in the registry; its scope of
+    // application is not decoded. The spellings below are this port's choice. evaluateExpression
     // ("1 <spelling>", "internalUnits") for each spelling must succeed with the listed unit;
     // also try the unit-name strings reported by the units manager.
     assert_eq!(names::CIRCULAR_MIL, ("circularmil", "cmil"));
@@ -26,9 +26,8 @@ fn unconfirmed_unit_spellings() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn magnitude_prefix_support_set() {
-    // Decoded mechanism: the support flag is a per-class virtual (hosting relationship and
-    // thunk layout in the registry), so the per-class true/false split
-    // is not readable from the export table. The expectation is SI-style units only (not inch/foot/degree), which is the
+    // Decoded mechanism: the per-class true/false split is not readable from the export table
+    // (dispatch mechanism in the registry). The expectation is SI-style units only (not inch/foot/degree), which is the
     // set below. For every simple unit, evaluate "1 k<symbol>" and "1 m<symbol>": the set that
     // parses must equal the units marked as accepting prefixes here.
     let with: Vec<_> = SimpleUnit::ALL
@@ -48,11 +47,11 @@ fn magnitude_prefix_support_set() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn case_plural_and_juxtaposition_rules() {
-    // Decoded contract: the search runs a fixed step order (step order, table list and return rule
-    // in the registry); there is NO binding rule between a prefix form
-    // (long/short) and a unit form (name/symbol). A second fallback that is a locale-facet case
-    // transformation parses "INCH" and "FT" (units without magnitudes) but not
-    // "MM". So the reference parses "kilom" (long prefix + symbol), where this port rejects it:
+    // Decoded contract: the search's step order, table list and return rule are recorded in the
+    // registry; there is NO binding rule between a prefix form
+    // (long/short) and a unit form (name/symbol). A second fallback parses "INCH" and "FT"
+    // (units without magnitudes) but not "MM" (its rule and branch outcomes are recorded in
+    // the registry). So the reference parses "kilom" (long prefix + symbol), where this port rejects it:
     // the assertion below records that known divergence. MM, inches and "N m" failures are confirmed.
     assert!(parse_unit("MM").is_err());
     assert!(parse_unit("inches").is_err());
@@ -78,10 +77,10 @@ fn canonical_spacing_matches_format_units() {
 
 #[test]
 fn temperature_offset_in_compound_units() {
-    // Confirmed: the offset path is taken only when the numerator is a single factor to the
-    // first power and the denominator is empty; otherwise the conversion is offset-free (chain
-    // structure and operation order in the registry), so C/s converts
-    // by difference while a lone unprefixed C keeps its offset.
+    // Confirmed: the offset path applies only when the numerator is a single factor to the
+    // first power and the denominator is empty, so C/s converts by difference while a lone
+    // unprefixed C keeps its offset (the offset-free conversion's chain structure and operation
+    // order are recorded in the registry).
     assert_eq!(convert(1.0, "C/s", "K/s", None).unwrap(), 1.0);
     assert_eq!(convert(1.0, "C", "K", None).unwrap(), 274.15);
 }
@@ -92,7 +91,7 @@ fn independent_dimensions() {
     // Confirmed: angle, solid angle, currency, percentage and pieces are separate unit types, so
     // % and rad are not compatible with a plain number. Unconfirmed: the exposure value's
     // quantity assignment (its class entry shows conversion 1.0 / offset 0 only; its
-    // spelling-pool adjacency is recorded in the registry as layout evidence). Check whether percent, pieces, currency and angle
+    // pool-layout evidence is recorded in the registry). Check whether percent, pieces, currency and angle
     // are compatible with a plain number (evaluateExpression("50 %", "") and ("1 rad", "")) and
     // where EV sits. Here they are independent.
     let pct = parse_unit("%").unwrap().dimensions();
@@ -110,8 +109,8 @@ fn independent_dimensions() {
 #[test]
 fn prefixed_factor_rounding() {
     // Confirmed: a unit's base factor is the product of its conversion value raised to its power
-    // times the prefix factor; the expression factor is a chain
-    // (accumulator start, multiply/divide order and power expansion in the registry), without
+    // times the prefix factor; the expression factor is evaluated as a chain (the chain
+    // structure is recorded in the registry), without
     // cancelling equal factors first. So 1 mm is bit-identical to 0.1
     // internal units, and in^3 is 2.54 multiplied three times.
     assert_eq!(convert(1.0, "mm", "internalUnits", None).unwrap(), 0.1);

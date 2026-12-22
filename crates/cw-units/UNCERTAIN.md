@@ -16,23 +16,22 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
    (`circularmil` / `cmil`), the nautical mile (`nauticalmile` / `nmi`), the ounce mass
    (`ouncemass`), the ton-force (`tonforce`) and the spelled-out names of the degree Fahrenheit
    (`fahrenheit`), the horsepower (`horsepower`) and the steradian (`steradian`); also the degree
-   sign `°` as an alternative spelling of the degree. Decoded reference: corroborated only by a
-   substitution map (substitution list in the registry); its scope of application is not
+   sign `°` as an alternative spelling of the degree. Decoded reference: the spellings are
+   corroborated by evidence recorded in the registry; their scope of application there is not
    decoded. Isolated in `simple::names` and the `°` row of `parse::SPELLINGS`.
 2. **Which units accept magnitude prefixes.** OPEN, pinned: `magnitude_prefix_support_set`.
    SI-style units accept them (metre, gram, second, ampere, kelvin, mole, candela, radian,
    steradian, litre, pascal, newton, joule, watt, volt, ohm, coulomb, farad, siemens, weber,
    tesla, henry, hertz, lumen, lux); inch, foot, degree, bar and the other non-SI units do not.
-   Decoded mechanism: the support flag is a per-class virtual (hosting relationship and thunk
-   layout in the registry), so the per-class true/false split is not readable
-   from the export table. The expectation is SI-style units only, which is the set below; the exact split
+   Decoded mechanism: the per-class true/false split is not readable from the export table
+   (dispatch mechanism in the registry). The expectation is SI-style units only, which is the set below; the exact split
    is an open question in the decoded reference. Isolated in the `supports_magnitude` column of
    `simple::SIMPLE_UNITS`.
 3. **Prefix spelling combinations.** OPEN, pinned: `case_plural_and_juxtaposition_rules` (shared
    with item 4). A short prefix goes with a symbol (`mm`), a long prefix with a spelled-out name
    (`millimeter`); units whose name equals their symbol take either. Decoded reference: there is
-   NO binding rule between a prefix form (long/short) and a unit form (name/symbol) — the search
-   runs a fixed step order (step order, table list and return rule in the registry). So `kilom` (long prefix + symbol) and `kmeter` (short prefix + name) parse
+   NO binding rule between a prefix form (long/short) and a unit form (name/symbol) — the search's
+   step order, table list and return rule are recorded in the registry. So `kilom` (long prefix + symbol) and `kmeter` (short prefix + name) parse
    in the reference; the port rejects them via `parse::prefix_combination_allowed` — a settled
    divergence recorded by the pin. Micro has no short form of its own (prefix-table slot layout
    in the registry), so `microm` parses and is the canonical text of a micrometre, while `um` and `µm` do
@@ -41,8 +40,8 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
 4. **Case, plurals and juxtaposed units.** OPEN, pinned: `case_plural_and_juxtaposition_rules`
    (shared with item 3). Unit names are case-sensitive, plurals (`inches`) are rejected, and two
    units side by side without an operator (`N m`) are rejected. Decoded contract: the main search
-   is exact (no plural removal); juxtaposition fails at grammar level; a second fallback is a
-   locale-facet case transformation (rule and branch outcomes in the registry). So the reference parses
+   is exact (no plural removal); juxtaposition fails at grammar level; a second fallback exists
+   (rule and branch outcomes in the registry). So the reference parses
    `INCH` and `FT` (units without magnitudes) but not `MM`; the port is fully case-sensitive
    (`parse::UNIT_NAMES_CASE_SENSITIVE`). The `MM`, `inches` and `N m` assertions are confirmed;
    the `kilom` assertion records the item 3 divergence. Isolated in
@@ -60,21 +59,21 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
    `complex::CANONICAL_DIVIDE` and `complex::write_canonical`.
 6. **Temperature offsets in compound units.** RESOLVED. The offset of Celsius and Fahrenheit
    applies only when the numerator is a single factor to the first power and the denominator is
-   empty; inside a compound (`C/s`) it acts as a difference. Decoded mechanism: the offset path
-   is taken exactly under that condition; otherwise the conversion is offset-free (chain
-   structure, operation order and power expansion in the registry) — no cancelling, and offset units are
-   unprefixed. The port's `complex::offset_applies` is equivalent. Test
+   empty; inside a compound (`C/s`) it acts as a difference. Recorded result: 1.0 C/s converts
+   to 1.0 K/s by difference, while a lone unprefixed 1.0 C converts to 274.15 K (offset-path
+   selection and the offset-free chain are recorded in the registry). The port's
+   `complex::offset_applies` is equivalent. Test
    `temperature_offset_in_compound_units` is a normal test.
 7. **Independent dimensions.** OPEN, pinned: `independent_dimensions`. Plane angle, solid angle,
    currency, percentage and pieces are dimensions of their own (so `%` is not compatible with a
    plain number) — confirmed: they are separate unit types in the decoded class list (registry). The
    exposure value's quantity assignment is NOT confirmed (its class entry shows conversion 1.0 /
-   offset 0 only, and its spelling-pool adjacency is recorded in the registry as layout
-   evidence; the port groups it with luminous intensity. Isolated in `dims::Quantity::dimensions`.
+   offset 0 only, and the pool-layout evidence is recorded in the registry; the port groups
+   it with luminous intensity. Isolated in `dims::Quantity::dimensions`.
 8. **Factor arithmetic of prefixed and powered units.** RESOLVED. A unit's base factor is the
    product of its conversion value raised to its power times the prefix factor (formula in the
-   registry); the expression factor is a chain (accumulator start, multiply/divide order and
-   power expansion in the registry), without
+   registry); the expression factor is evaluated as a chain (the chain structure is
+   recorded in the registry), without
    cancelling equal factors first (so an extreme unit such as `km^127/km^127` overflows to a NaN factor). The
    internal length unit is the centimetre, so 1 mm is bit-identical to 0.1 internal units.
    Isolated in `ComplexUnit::conversion_factor`; test `prefixed_factor_rounding` is a normal test.
@@ -83,13 +82,13 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
    shown, scientific notation off (precision 3, above 6 whole digits, below 4 zero decimals),
    full-stop decimal point, decimal degrees, decimal feet and inches, abbreviations on, symbols
    off. Decoded reference: the field list and the 0..9 precision range are confirmed, but no
-   default values are recorded anywhere — the preferences header is an API wrapper only and the
-   option-group defaults were not dumped. Isolated in `DisplaySettings::default`.
+   default values are recorded anywhere — the reference's defaults are an open question.
+   Isolated in `DisplaySettings::default`.
 10. **Angles in `formatInternalValue`.** RESOLVED. With a unit string the call forces the general
     precision to 7 with trailing zeros hidden (an empty unit string prints the bare number with
-    17 significant digits). The call replaces only some fields of the display settings (field
-    list and copy structure in the registry), so angle values keep the user's
-    angular precision here. Isolated in `display::format_internal_value`; test
+    17 significant digits). Angle values keep the user's angular precision here (the call
+    replaces only a subset of the display settings fields; the subset is recorded in the
+    registry). Isolated in `display::format_internal_value`; test
     `format_internal_value_angle_precision_matches_fusion` is a normal test.
 11. **Scientific display.** OPEN, pinned: `scientific_layout_matches_fusion`. Thresholds (more
     whole digits than the "above" setting, or a value below `10^-below`) and the layout
@@ -106,8 +105,8 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
     degree-minute-second and architectural marks are kept (they are part of the value's
     layout); non-finite values skip these layouts and print as plain numbers.
 13. **Explicit precision and angles in `formatValue`.** RESOLVED. An explicit `precision`
-    replaces only some fields of the display settings (field list and copy structure in the
-    registry); angle values are shown with the angular precision, so the explicit precision does
+    replaces only a subset of the fields of the display settings (the subset is recorded in
+    the registry); angle values are shown with the angular precision, so the explicit precision does
     not reach them (recorded proof: `formatValue` of pi/4 "deg" with general precision 4 and
     angular precision 1 gives `45.0 deg`, not `45.000 deg`). Precision is clamped to 9,
     minimum precision to 8, and -1 means "use the preference". Isolated in
@@ -130,9 +129,9 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
     `carbon_per_energy_tags_match_fusion` is a
     normal test; `carbon_per_energy_conversion_partition` covers all pairs.
 16. **Symbols known only by catalog key.** OPEN, pinned: `missing_symbol_text_display`. 36 units
-    have en-US symbols with a descriptive qualifier whose exact text is not built in: the
-    reference shows the en-US translation of the catalog key (install-time lookup and the
-    alias convention are in the registry). Four catalog keys have no en-US text at
+    have en-US symbols with a descriptive qualifier whose exact text is not built in; the
+    reference's key-to-text resolution is recorded in the registry. Four catalog keys have no
+    en-US text at
     all (mil_sweden_norway kind 3 of 0x2036, degree_sym kind 2 of 0x8002, torr_sym kind 2 of
     0x21015, k_omega_one_char kind 3 of 0x26002 — native key names in the registry); the
     reference's display for these four is unconfirmed. This port displays and parses a
@@ -142,11 +141,12 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
 17. **Kind-1 symbol display.** OPEN, pinned: `kind_one_symbol_display_matches_fusion`. When a
     unit has no default symbol, symbol kind 1 is used; for units whose catalog starts at kind 2
     this port displays the unit's global name. Decoded parse side: the bare-number path follows
-    the default-symbol-else-kind-1 priority (ID construction in the registry), gated by a
-    parse-interface check that makes the parser fail. The display fallback to the global
+    a recorded fallback priority (ID construction in the registry), and a failing
+    parse-interface check makes the parser fail. The display fallback to the global
     name is not decoded. Isolated in `UnitsFormatter::format`.
-18. **Number post-processing.** RESOLVED for the asserted case. After `printf`-style rendering:
-    a post-processing pipeline (stage list and rules in the registry).
+18. **Number post-processing.** RESOLVED for the asserted case. The rendered value passes
+    through a post-processing pipeline (rendering pattern, stage list and rules in the
+    registry).
     The decoded defaults (precision 2, positive sign not included
     in the exponent, two-digit exponents allowed) fully determine `12345.678` → `1.23E04` in the
     Exponential format. The remaining sign and exponent edge cases are an open question in the
@@ -169,20 +169,20 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
     the stand-alone `°` is the degree; a negative or positive sign is only accepted at the start
     of the text; several `number unit` segments (feet-inch, degree-minute) are summed; leading
     and trailing whitespace is ignored; empty text fails. Confirmed: empty text fails with the
-    parse error; the bare-number default-symbol-else-kind-1 path (priority and ordering in the
-    registry); ambiguous symbols resolve dimension-driven. Unconfirmed: the first-in-table-order fallback,
-    sign-at-start-only, segment summing and whitespace trim. Isolated in
-    `UnitsFormatter::{longest_unit, lookup_exact, tokenize}` and `evaluate`. For a bare number,
-    an explicitly set default symbol must pass a parse-symbol check, while the kind-1 fallback
-    stands for the unit itself (check inputs, interface check and priority in the registry)
+    parse error; the bare-number path follows a recorded fallback priority (priority and
+    ordering in the registry); ambiguous symbols resolve dimension-driven. Unconfirmed: the
+    first-in-table-order fallback, sign-at-start-only, segment summing and whitespace trim.
+    Isolated in `UnitsFormatter::{longest_unit, lookup_exact, tokenize}` and `evaluate`. For a
+    bare number, an explicitly set default symbol must pass a parse-symbol check, while the
+    kind-1 fallback always parses (check inputs, interface check and priority in the registry)
     (`UnitsFormatter::parse_core`).
 22. **Generic and linear converter factors.** RESOLVED. A factor between a plain converter and an
     offset converter (kelvin and Celsius) is not available. Isolated in `Converter::factor_to`;
     covered by `tests/material.rs::factors`.
 23. **Locale.** RESOLVED. Only en-US symbol texts are built in, so every locale name uses them —
-    a scope decision: the decoded reference changes only the symbol strings by locale (via its
-    locale translators; translator list in the registry); the punctuation, sign and
-    group-separator defaults are fixed constructor values regardless of the locale name
-    (default list in the registry). Surveyor bearings are formatted (item 19)
+    a scope decision: the decoded reference changes only the symbol strings by locale (its
+    locale translators are recorded in the registry); the punctuation, sign and
+    group-separator defaults are fixed regardless of the locale name (the fixed-default list
+    is recorded in the registry). Surveyor bearings are formatted (item 19)
     but not parsed: the parser's feed list excludes bearing text (full feed list in the
     registry), which the port agrees with.
