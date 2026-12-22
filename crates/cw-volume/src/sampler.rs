@@ -545,9 +545,22 @@ impl VolumetricSampler {
     }
 
     /// `evaluateColor`: one colour sample per point from the colour channel, whatever the
-    /// model type. A channel that cannot be resolved is code 3.
+    /// model type. Each channel value is multiplied by 255 and truncated to a 32-bit integer
+    /// (toward zero; NaN and values outside the 32-bit range give −2147483648), so a channel
+    /// of 1 reads 255. A channel that cannot be resolved is code 3.
     pub fn evaluate_color(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
-        self.evaluate_channel(GraphOutputNodeTypes::Color)
+        let mut samples = self.evaluate_channel(GraphOutputNodeTypes::Color)?;
+        for sample in &mut samples {
+            if let SampleValue::Color(c) = sample.value {
+                sample.value = SampleValue::Color(Color::new(
+                    color_byte(c.r),
+                    color_byte(c.g),
+                    color_byte(c.b),
+                    color_byte(c.a),
+                ));
+            }
+        }
+        Ok(samples)
     }
 
     /// `evaluateLevelSet`: one scalar sample per point holding the signed level-set value.
@@ -650,6 +663,17 @@ fn build_failure(err: VolumeError) -> VolumeError {
         err
     } else {
         VolumeError::EvaluatorCannotBeBuilt
+    }
+}
+
+/// One `evaluateColor` channel: the value times 255 truncated to a 32-bit integer the way
+/// the x64 conversion does it (toward zero; NaN and out-of-range values give −2147483648).
+fn color_byte(v: f64) -> f64 {
+    let scaled = v * 255.0;
+    if scaled.is_nan() || scaled >= 2_147_483_648.0 || scaled <= -2_147_483_649.0 {
+        f64::from(i32::MIN)
+    } else {
+        scaled.trunc()
     }
 }
 
@@ -1379,11 +1403,25 @@ mod tests {
         let (_model, s) = seeded(model, &[Point3D::ORIGIN]);
         let density = s.evaluate_density().unwrap();
         assert_eq!(density[0].value, SampleValue::Scalar(0.25));
+        // Each colour channel is scaled by 255 and truncated.
         let color = s.evaluate_color().unwrap();
         assert_eq!(
             color[0].value,
-            SampleValue::Color(Color::new(0.1, 0.2, 0.3, 1.0))
+            SampleValue::Color(Color::new(25.0, 51.0, 76.0, 255.0))
         );
+    }
+
+    #[test]
+    fn color_channels_truncate_like_the_x64_conversion() {
+        assert_eq!(color_byte(1.0), 255.0);
+        assert_eq!(color_byte(0.5), 127.0);
+        assert_eq!(color_byte(-0.5), -127.0);
+        assert_eq!(color_byte(-0.001), 0.0);
+        assert_eq!(color_byte(2.0), 510.0);
+        assert_eq!(color_byte(f64::NAN), -2_147_483_648.0);
+        assert_eq!(color_byte(f64::INFINITY), -2_147_483_648.0);
+        assert_eq!(color_byte(1e10), -2_147_483_648.0);
+        assert_eq!(color_byte(-1e10), -2_147_483_648.0);
     }
 
     #[test]
