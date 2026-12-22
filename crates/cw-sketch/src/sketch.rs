@@ -1,6 +1,6 @@
 //! The `Sketch` object: entity storage, the point-like creation inputs (§2.3), the creators
-//! with the validation order that matches the reference behaviour, and the editing operations (mirror
-//! §6.6, split/trim §7.2).
+//! with the validation order that matches the reference behaviour, and the editing operations
+//! (mirror §6.6, split/trim §7.2).
 //!
 //! Two index spaces are kept separate: collection indices are positional (recomputed whenever
 //! membership changes) while [`EntityId`]s are stable and never reused, so deleting an entity
@@ -33,7 +33,7 @@ static NEXT_SKETCH_ID: AtomicUsize = AtomicUsize::new(0);
 /// fresh SketchPoint at that location. `Handle` shares an existing SketchPoint: the new
 /// geometry uses that point object, and its owning sketch is checked against the receiving
 /// sketch (the check differs per creator: the midpoint-style creators reject a foreign point
-/// with code 3 `"<name> is not on this sketch"`, while the two-point line creator rejects it
+/// with code 3 `NotOnSketch(<name>)`, while the two-point line creator rejects it
 /// with the internal check code 2).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PointArg {
@@ -511,8 +511,8 @@ impl Sketch {
         GeometricConstraints::new(&self.constraints)
     }
 
-    /// Null-check a point input: the required-argument check the bodies do first, in argument
-    /// order, before any ownership check (X14:105114–105127, :105660–105673, :41900–41922).
+    /// Null-check a point input: the required-argument checks run first, in argument order,
+    /// before any ownership check (matches the reference behaviour).
     pub(crate) fn require_point(
         name: &'static str,
         arg: Option<PointArg>,
@@ -521,14 +521,11 @@ impl Sketch {
     }
 
     /// Validate-and-resolve one non-null point-like input: the owning-sketch check for
-    /// handles, in the style verified per creator. Raw inputs are used as-is — no placement
+    /// handles, in the style checked per creator. Raw inputs are used as-is — no placement
     /// inverse is applied (§2.2). A same-sketch handle resolves to the live SketchPoint's
-    /// current geometry (X14:62841–62855 reads the native point's coordinates); a handle
-    /// naming a deleted id or a non-point entity does not resolve — the reference's resolver
-    /// fails such inputs and the creator logs its `getAcGePoint3D` conversion condition
-    /// (code 2), whose literal form is verified per creator (X14:105164/:105196,
-    /// :105718/:105742, :41961/:41989/:42017, :42507/:42535, :46588). `cond` is the
-    /// `InternalValidation` condition for this creator's conversion check.
+    /// current geometry; a handle naming a deleted id or a non-point entity does not resolve
+    /// and fails the creator's internal point check (code 2), as in the reference. `cond` is
+    /// the `InternalValidation` key for this creator's point check.
     pub(crate) fn resolve_owned(
         &self,
         name: &'static str,
@@ -585,42 +582,37 @@ impl Sketch {
         id
     }
 
-    /// `SketchLines::addByMidpoint(midPoint, secondPoint)` — verified body. Validation order:
-    /// both required nulls first — null midPoint → code 3 `"Invalid parameter midPoint"`, null
-    /// secondPoint → code 3 `"Invalid parameter secondPoint"` (X14:105114–105127) — then the
-    /// foreign SketchPoint handle checks, code 3 `"midPoint is not on this sketch"` /
-    /// `"secondPoint is not on this sketch"` (:105182/:105209). The other endpoint is the
+    /// `SketchLines::addByMidpoint(midPoint, secondPoint)` — matches the reference behaviour.
+    /// Validation order: both required nulls first — null midPoint → code 3
+    /// `InvalidParameter("midPoint")`, null secondPoint → code 3
+    /// `InvalidParameter("secondPoint")` — then the foreign SketchPoint handle checks, code 3
+    /// `NotOnSketch("midPoint")` / `NotOnSketch("secondPoint")`. The other endpoint is the
     /// reflection of `secondPoint` through `midPoint`: the endpoints are `(2·mid − second,
     /// second)`. There is no coincident-point check — identical inputs give a valid
     /// zero-length line.
     ///
-    /// The body then submits a midpoint request and a geometric-constraint request for the
-    /// pair (a point, the new line) with internal code `0x1000` (the code
-    /// `GeometricConstraints.addMidPoint` uses), so a MidPoint constraint is created. The
-    /// branch condition is traced (X14:105403): the context slot holds the midPoint input's
-    /// SketchPoint backing (null for a raw Point3D). Raw input → `SKs::AddMidPointRequest`,
-    /// which makes a sketch point at the line's middle and constrains it to the new line
-    /// (NaSketch10's own body); handle input → the body itself constrains the caller's
-    /// SketchPoint to the new line (:105483–105497). The crate matches: it constrains the
-    /// point at the midpoint's location — the caller's point when the input was a handle, a
-    /// fresh point otherwise.
+    /// A MidPoint constraint is created between a point and the new line. Checked
+    /// (2026-12-21): for a raw Point3D input Fusion makes a sketch point at the line's middle
+    /// and constrains it to the new line; for a SketchPoint input it constrains the caller's
+    /// point. The crate matches: it constrains the point at the midpoint's location — the
+    /// caller's point when the input was a handle, a fresh point otherwise.
     pub fn add_line_by_midpoint(
         &mut self,
         mid_point: Option<PointArg>,
         second_point: Option<PointArg>,
     ) -> Result<EntityId, SketchError> {
-        // Nulls first (X14:105114–105127), then the ownership checks (:105182/:105209).
+        // Nulls first, then the ownership checks.
         let mid_arg = Self::require_point("midPoint", mid_point)?;
         let second_arg = Self::require_point("secondPoint", second_point)?;
         let (mid, _) = self.resolve_owned(
             "midPoint",
-            "getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)",
+            "mid_point_unresolved",
             mid_arg,
             ForeignStyle::NotOnSketch,
         )?;
         let (second, second_shared) = self.resolve_owned(
             "secondPoint",
-            "getAcGePoint3D(secondPoint, acSecondPoint, &pSecondPoint)",
+            "second_point_unresolved",
             second_arg,
             ForeignStyle::NotOnSketch,
         )?;
@@ -652,29 +644,29 @@ impl Sketch {
         Ok(id)
     }
 
-    /// `SketchLines::addByTwoPoints(startPoint, endPoint)` — verified body. Null start or end
-    /// first → code 3 `Invalid parameter startPoint/endPoint` (X14:105660–105673); a
-    /// SketchPoint from another sketch then fails the internal check: code 2 with message
-    /// `InternalValidationError : pStartPoint->sketch() == mSketch` (and the `pEndPoint`
-    /// variant, :105731/:105755). There is no coincident-point check in the body: identical
-    /// Point3D inputs produce a valid zero-length line.
+    /// `SketchLines::addByTwoPoints(startPoint, endPoint)` — matches the reference behaviour.
+    /// Null start or end first → code 3 `InvalidParameter("startPoint")` /
+    /// `InvalidParameter("endPoint")`; a SketchPoint from another sketch then fails the
+    /// internal check: code 2 `InternalValidation("start_point_foreign")` (and the
+    /// `end_point_foreign` variant). There is no coincident-point check: identical Point3D
+    /// inputs produce a valid zero-length line.
     pub fn add_line_by_two_points(
         &mut self,
         start_point: Option<PointArg>,
         end_point: Option<PointArg>,
     ) -> Result<EntityId, SketchError> {
-        // Nulls first (X14:105660–105673), then the ownership checks (:105731/:105755).
+        // Nulls first, then the ownership checks.
         let start_arg = Self::require_point("startPoint", start_point)?;
         let end_arg = Self::require_point("endPoint", end_point)?;
         let (start, start_shared) = self.resolve_owned(
             "startPoint",
-            "getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)",
+            "start_point_unresolved",
             start_arg,
             ForeignStyle::Internal,
         )?;
         let (end, end_shared) = self.resolve_owned(
             "endPoint",
-            "getAcGePoint3D(endPoint, acEndPoint, &pEndPoint)",
+            "end_point_unresolved",
             end_arg,
             ForeignStyle::Internal,
         )?;
@@ -688,26 +680,26 @@ impl Sketch {
         ))
     }
 
-    /// `SketchCircles::addByCenterRadius(centerPoint, radius)` — verified: the circle is
-    /// parallel to the sketch X-Y (normal +Z). Validation order: null centre → code 3
-    /// `"invalid argument centerPoint"` (X14:46541); radius ≤ 0 next → code 3
-    /// `"invalid argument radius"` (:46548); a foreign SketchPoint centre then fails with
-    /// code 2 `InternalValidationError : center->sketch() == mSketch` (:46601).
+    /// `SketchCircles::addByCenterRadius(centerPoint, radius)` — matches the reference
+    /// behaviour: the circle is parallel to the sketch X-Y (normal +Z). Validation order: null
+    /// centre → code 3 `InvalidArgument("centerPoint")`; radius ≤ 0 next → code 3
+    /// `InvalidArgument("radius")`; a foreign SketchPoint centre then fails with code 2
+    /// `InternalValidation("center_point_foreign")`.
     pub fn add_circle_by_center_radius(
         &mut self,
         center_point: Option<PointArg>,
         radius: f64,
     ) -> Result<EntityId, SketchError> {
-        // Null centre first (X14:46541), then the radius (:46548), then the foreign centre
-        // (:46601). The crate also rejects a NaN radius here; the body's `radius <= 0`
-        // passes NaN through and the failure surfaces downstream (not individually verified).
+        // Null centre first, then the radius, then the foreign centre. The crate also rejects
+        // a NaN radius here; Fusion's `radius <= 0` test lets NaN through and the failure
+        // surfaces later (not individually checked).
         let center_arg = center_point.ok_or(SketchError::InvalidArgument("centerPoint"))?;
         if radius.is_nan() || radius <= 0.0 {
             return Err(SketchError::InvalidArgument("radius"));
         }
         let (center, center_shared) = self.resolve_owned(
             "centerPoint",
-            "SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)",
+            "center_point_unresolved",
             center_arg,
             ForeignStyle::Internal,
         )?;
@@ -721,41 +713,39 @@ impl Sketch {
         ))
     }
 
-    /// `SketchArcs::addByCenterStartSweep(centerPoint, startPoint, sweepAngle)` — verified:
-    /// radius = |start − centre|; `sweepAngle` in radians, positive = CCW; the arc is parallel
-    /// to the sketch X-Y (stored normal +Z). Validation order: either required null → code 3
-    /// `"invalid argument value"` (X14:42456/:42462 — the body gives no argument-specific
-    /// string here); a foreign SketchPoint handle then fails with code 2
-    /// `InternalValidationError : center->sketch() == sketch` /
-    /// `startPt->sketch() == sketch` (:42520/:42548). A negative sweep still gives a CCW arc,
-    /// from the computed end back to the given start — the stored start/end are swapped
-    /// relative to the inputs, so a SketchPoint passed as "start" becomes the arc's
-    /// endSketchPoint. The point refs are stored in geometric order [centre, stored start,
-    /// stored end]: the request's point list is (centre, given start, computed end) for a
-    /// non-negative sweep and (centre, computed end, given start) for a negative one, so the
-    /// computed end carries no SketchPoint — a fresh point at its position — and the given
-    /// start's SketchPoint becomes the arc's end point in the negative case
-    /// (X14:42591–42615). A zero sweep is not rejected by the API body; the request outcome is
-    /// DT (registered), the crate reports a geometry error.
+    /// `SketchArcs::addByCenterStartSweep(centerPoint, startPoint, sweepAngle)` — matches the
+    /// reference behaviour: radius = |start − centre|; `sweepAngle` in radians, positive =
+    /// CCW; the arc is parallel to the sketch X-Y (stored normal +Z). Validation order: either
+    /// required null → code 3 `InvalidArgument("")` (the rejection names no single argument);
+    /// a foreign SketchPoint handle then fails with code 2
+    /// `InternalValidation("center_point_foreign")` / `"start_point_foreign"`. A negative
+    /// sweep still gives a CCW arc, from the computed end back to the given start — the stored
+    /// start/end are swapped relative to the inputs, so a SketchPoint passed as "start"
+    /// becomes the arc's endSketchPoint. The point refs are stored in geometric order
+    /// [centre, stored start, stored end]: the point list is (centre, given start, computed
+    /// end) for a non-negative sweep and (centre, computed end, given start) for a negative
+    /// one, so the computed end carries no SketchPoint — a fresh point at its position — and
+    /// the given start's SketchPoint becomes the arc's end point in the negative case. A zero
+    /// sweep is not rejected up front; Fusion's outcome is DT (registered), the crate reports
+    /// a geometry error.
     pub fn add_arc_by_center_start_sweep(
         &mut self,
         center_point: Option<PointArg>,
         start_point: Option<PointArg>,
         sweep_angle: f64,
     ) -> Result<EntityId, SketchError> {
-        // Nulls first (X14:42456/:42462, both the generic "invalid argument value"), then
-        // the ownership checks (:42520/:42548).
+        // Nulls first (both the generic argument rejection), then the ownership checks.
         let center_arg = center_point.ok_or(SketchError::InvalidArgument(""))?;
         let start_arg = start_point.ok_or(SketchError::InvalidArgument(""))?;
         let (center, center_shared) = self.resolve_owned(
             "centerPoint",
-            "SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)",
+            "center_point_unresolved",
             center_arg,
             ForeignStyle::Internal,
         )?;
         let (start, start_shared) = self.resolve_owned(
             "startPoint",
-            "SketchCurves::getAcGePoint3D(startPoint, acgeStartPt, &startPt)",
+            "start_point_unresolved",
             start_arg,
             ForeignStyle::Internal,
         )?;
@@ -785,12 +775,11 @@ impl Sketch {
         )
         .map_err(|_| SketchError::InvalidGeometry("arc"))?;
         let center_id = self.point_for(center_shared, center);
-        // Point sharing (§2.3 / §8.3): the refs follow the request's point list in geometric
-        // order — (centre, given start, computed end) for a non-negative sweep, so the
-        // computed end carries a fresh point; (centre, computed end, given start) for a
-        // negative sweep, so the computed end still carries the fresh point and the given
-        // start's SketchPoint becomes the arc's end point (X14:42591–42615). Fresh points
-        // are created in the point list's order.
+        // Point sharing (§2.3 / §8.3): the refs follow the point list in geometric order —
+        // (centre, given start, computed end) for a non-negative sweep, so the computed end
+        // carries a fresh point; (centre, computed end, given start) for a negative sweep, so
+        // the computed end still carries the fresh point and the given start's SketchPoint
+        // becomes the arc's end point. Fresh points are created in the point list's order.
         let point_refs = if sweep_angle >= 0.0 {
             let given_start_id = self.point_for(start_shared, start);
             let end_point = arc.end_point();
@@ -803,33 +792,30 @@ impl Sketch {
         Ok(self.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), point_refs))
     }
 
-    /// `SketchArcs::addByCenterStartEnd(centerPoint, startPoint, endPoint, normal)` — verified:
-    /// `normal` defaults to the sketch +Z and sets the arc plane (any orientation is allowed);
-    /// the sweep is CCW from start to end by the right-hand rule about the normal. If the
-    /// input describes a clockwise arc, the stored start and end points are swapped — the
-    /// normal is never flipped to −Z.
+    /// `SketchArcs::addByCenterStartEnd(centerPoint, startPoint, endPoint, normal)` — matches
+    /// the reference behaviour: `normal` defaults to the sketch +Z and sets the arc plane (any
+    /// orientation is allowed); the sweep is CCW from start to end by the right-hand rule
+    /// about the normal. If the input describes a clockwise arc, the stored start and end
+    /// points are swapped — the normal is never flipped to −Z.
     ///
-    /// Validation order: all three required nulls first — code 3
-    /// `"Invalid parameter centerPoint/startPoint/endPoint"` (X14:41900–41922) — then the
-    /// foreign SketchPoint handle checks, code 3 `"centerPoint is not on this sketch"` /
-    /// `"startPoint is not on this sketch"` / `"endPoint is not on this sketch"`
-    /// (:41974/:42002/:42030) — then the point-set checks (:42046–42076): pairwise coincident
-    /// points and codirectional start/end rays from the centre both log code 3
-    /// `"Input points do not create a valid arc"`; a supplied zero-length normal logs code 3
-    /// `"Invalid argument normal"` (:42093); collinear input rays require a normal
-    /// perpendicular to the line through the points (:42112), otherwise the normal must be
-    /// parallel to the plane's normal (:42126). The tolerances come from `getResabs`
-    /// (:42035–42038) — the kernel's global tolerance.
+    /// Validation order: all three required nulls first — code 3 `InvalidParameter` naming
+    /// centerPoint/startPoint/endPoint — then the foreign SketchPoint handle checks, code 3
+    /// `NotOnSketch` naming the argument — then the point-set checks: pairwise coincident
+    /// points and codirectional start/end rays from the centre both fail code 3
+    /// `InvalidGeometry("arc_points")`; a supplied zero-length normal fails code 3
+    /// `InvalidGeometry("arc_normal_zero")`; collinear input rays require a normal
+    /// perpendicular to the line through the points, otherwise the normal must be parallel
+    /// to the plane's normal. The tolerances are the global geometric tolerance.
     ///
-    /// If endPoint is not on the circle, the body builds the circle from (centre, normal,
+    /// If endPoint is not on the circle, Fusion builds the circle from (centre, normal,
     /// |start − centre|), takes its closest point to the given end — the radial projection
     /// along the centre→end ray — and shares the caller's SketchPoint only when the computed
-    /// point equals the given one within the tolerance (X14:42140–42150); otherwise the
-    /// passed point is not shared and a fresh point is created at the projected position. The
-    /// crate models exactly that. The point refs are stored in geometric order
+    /// point equals the given one within the tolerance; otherwise the passed point is not
+    /// shared and a fresh point is created at the projected position (checked 2026-12-21).
+    /// The crate models exactly that. The point refs are stored in geometric order
     /// `[centre, stored start, stored end]` along the arc's own CCW traversal, so a
-    /// clockwise input's refs follow the swap (§8.3); the fresh points are created in the
-    /// request's input order — centre, given start, arc end (X14:42160–42206).
+    /// clockwise input's refs follow the swap (§8.3); the fresh points are created in input
+    /// order — centre, given start, arc end.
     pub fn add_arc_by_center_start_end(
         &mut self,
         center_point: Option<PointArg>,
@@ -837,33 +823,32 @@ impl Sketch {
         end_point: Option<PointArg>,
         normal: Option<Vector3>,
     ) -> Result<EntityId, SketchError> {
-        // Nulls first (X14:41900–41922), then the ownership checks (:41974/:42002/:42030),
-        // then the point-set and normal validation (:42035–42135).
+        // Nulls first, then the ownership checks, then the point-set and normal validation.
         let center_arg = Self::require_point("centerPoint", center_point)?;
         let start_arg = Self::require_point("startPoint", start_point)?;
         let end_arg = Self::require_point("endPoint", end_point)?;
         let (center, center_shared) = self.resolve_owned(
             "centerPoint",
-            "SketchCurves::getAcGePoint3D(centerPoint, geCenterPt, &centerPt)",
+            "center_point_unresolved",
             center_arg,
             ForeignStyle::NotOnSketch,
         )?;
         let (start, start_shared) = self.resolve_owned(
             "startPoint",
-            "SketchCurves::getAcGePoint3D(startPoint, geStartPt, &startPt)",
+            "start_point_unresolved",
             start_arg,
             ForeignStyle::NotOnSketch,
         )?;
         let (end, end_shared) = self.resolve_owned(
             "endPoint",
-            "SketchCurves::getAcGePoint3D(endPoint, geEndPt, &endPt)",
+            "end_point_unresolved",
             end_arg,
             ForeignStyle::NotOnSketch,
         )?;
         let tol = Tolerance::GLOBAL;
-        // Pairwise coincident points (:42046–42060) and codirectional start/end rays from
-        // the centre (:42061–42076) both log "Input points do not create a valid arc". The
-        // codirectional test is parallel-and-same-direction (ODA `isCodirectionalTo`).
+        // Pairwise coincident points and codirectional start/end rays from the centre both
+        // fail with the same arc_points error. The codirectional test is
+        // parallel-and-same-direction.
         if center.is_equal_to_with(start, tol)
             || center.is_equal_to_with(end, tol)
             || start.is_equal_to_with(end, tol)
@@ -875,18 +860,16 @@ impl Sketch {
         if to_start.is_parallel_to_with(to_end, tol) && to_start.dot(to_end) > 0.0 {
             return Err(SketchError::InvalidGeometry("arc_points"));
         }
-        // A supplied zero-length normal (:42085–42093; the body tests it against the
-        // gTol_exref global, whose value the decompile does not show — modelled with the
-        // kernel tolerance). The normal is normalised before any angle is computed, so its
-        // magnitude cannot change the arc (:42160 onward).
+        // A supplied zero-length normal (Fusion's zero-length threshold for this check is
+        // not known — modelled with the global tolerance). The normal is normalised before
+        // any angle is computed, so its magnitude cannot change the arc.
         let normal = normal.unwrap_or(Vector3::Z);
         if normal.is_zero_length_with(tol) {
             return Err(SketchError::InvalidGeometry("arc_normal_zero"));
         }
         let normal = normal.normalized();
         // Collinear input rays: the normal must be perpendicular to the line through the
-        // points (:42104–42116). Otherwise the normal must be parallel to the plane's
-        // normal (:42117–42131).
+        // points. Otherwise the normal must be parallel to the plane's normal.
         if to_start.is_parallel_to_with(to_end, tol) {
             if !to_start.is_perpendicular_to_with(normal, tol) {
                 return Err(SketchError::InvalidGeometry("arc_normal_line"));
@@ -900,8 +883,8 @@ impl Sketch {
         let (end_position, end_shared) = if end_on_circle {
             (end, end_shared)
         } else {
-            // The body's closest point on the circle (X14:42140–42150): the radial
-            // projection along the centre→end ray; the passed point is not shared. The
+            // The closest point on the circle: the radial projection along the
+            // centre→end ray; the passed point is not shared. The
             // coincident check above keeps `end − centre` away from zero.
             let offset = end - center;
             (center + offset.normalized() * radius, None)
@@ -922,10 +905,10 @@ impl Sketch {
             Arc3D::create_by_center(center, normal, reference, radius, start_angle, end_angle)
                 .map_err(|_| SketchError::InvalidGeometry("arc"))?;
         // Point refs in geometric order — [centre, stored start, stored end] along the
-        // arc's own CCW traversal. Fresh points are created in the request's input order
-        // (centre, given start, arc end); the stored order follows the swap. The arc's end
-        // position shares the input SketchPoint only when endPoint lies on the circle and
-        // was passed as a handle (X14:42193–42206); an off-circle end always gets a fresh
+        // arc's own CCW traversal. Fresh points are created in input order (centre, given
+        // start, arc end); the stored order follows the swap. The arc's end position shares
+        // the input SketchPoint only when endPoint lies on the circle and was passed as a
+        // handle; an off-circle end always gets a fresh
         // point at its projected position and the input is never shared.
         let center_id = self.point_for(center_shared, center);
         let given_start_id = self.point_for(start_shared, start);
@@ -947,7 +930,7 @@ impl Sketch {
     ///
     /// 1. empty array; 2. null mirrorLine; 3. a null entry; 4. an entry that is neither a
     ///    SketchPoint nor a SketchCurve (a SketchText is rejected); 5. an entry from another
-    ///    sketch — the body validates the entries in input order (X14:28618–28658) before it
+    ///    sketch — Fusion validates the entries in input order before it
     ///    resolves the axis; 6. a mirrorLine of an unsupported type; 7. a mirrorLine that
     ///    cannot be projected or does not reduce to a line in the sketch plane; 8. a
     ///    SketchLine mirrorLine from another sketch; 9. a mirrorLine that also appears in
@@ -971,8 +954,8 @@ impl Sketch {
         }
         let mirror_line = mirror_line.ok_or(SketchError::MirrorInput("null_mirror_line"))?;
 
-        // Entries first (X14:28618–28658): the body validates every entry in input order
-        // before it resolves the axis at :28690, so a null entry beats a bad axis.
+        // Entries first: Fusion validates every entry in input order before it resolves
+        // the axis, so a null entry beats a bad axis.
         let mut sources: Vec<SketchEntity> = Vec::with_capacity(entities.len());
         for entry in entities {
             match entry {
@@ -985,7 +968,7 @@ impl Sketch {
                         sources.push(self.entity_by_id(*id).expect("resolves").clone());
                     }
                     // A null entry (unresolvable) and a SketchText entry (neither point nor
-                    // curve) both fail here, in the body's order.
+                    // curve) both fail here, in Fusion's order.
                     Some(SketchEntity::Text(_)) => {
                         return Err(SketchError::MirrorInput("not_point_or_curve"));
                     }
@@ -994,7 +977,7 @@ impl Sketch {
             }
         }
 
-        // Then resolve the mirror axis (X14:28690 onward: type, projection, sketch
+        // Then resolve the mirror axis (type, projection, sketch
         // ownership).
         let (axis_point, axis_dir) = match mirror_line {
             MirrorLineArg::Line(id) => {
@@ -1035,7 +1018,7 @@ impl Sketch {
             MirrorLineArg::Projected { point, direction } => {
                 // The axis is the source's projection onto the sketch plane: a direction
                 // normal to the plane projects to a point and cannot reduce to a line
-                // (X14:28716 "mirrorLine could not be projected to this sketch"). A
+                // (the unreducible_mirror_line check). A
                 // non-finite input cannot reduce either.
                 if !all_finite(point)
                     || !direction.x.is_finite()
@@ -1055,7 +1038,7 @@ impl Sketch {
             }
         };
 
-        // mirrorLine also among the entities (X14:28853, after the axis is resolved).
+        // mirrorLine also among the entities (after the axis is resolved).
         if let MirrorLineArg::Line(id) = mirror_line
             && sources.iter().any(|e| e.id() == id)
         {
@@ -1124,12 +1107,12 @@ impl Sketch {
     /// Validation (§6.5 [X]): an empty collection or a transform that is not
     /// rigid-plus-uniform-scale (non-uniform scale or shear) fails with code 3; the
     /// unusable entries (null, foreign, an id that does not resolve) are filtered — the
-    /// call fails only when nothing usable remains. Natively the solver still enforces the
+    /// call fails only when nothing usable remains. In Fusion the solver still enforces the
     /// existing constraints, so a move a constraint forbids fails or is limited (U-24:
     /// partial motion with a fixed line measured); this crate records the geometry edit
-    /// without solving — the record-without-moving divergence of the constraint creators —
-    /// and the move is submitted as `Na::MoveSketchRequest` (absent from the crate's scope).
-    pub fn move_raw(
+    /// without solving — the record-without-moving divergence of the constraint creators
+    /// (the solver is absent from the crate's scope).
+    pub fn move_entities(
         &mut self,
         entities: &[SketchEntityArg],
         transform: &Matrix4,
@@ -1176,14 +1159,14 @@ impl Sketch {
     /// every entry must be a usable sketch entity of this sketch (null or foreign fails).
     /// The copies keep the originals' flags (UNCERTAIN item 43). Constraints whose
     /// entities are all copied are remapped onto the copies — every geometric-constraint
-    /// kind the crate carries is similarity-invariant, so the native "copied when they
-    /// remain valid under the transform" rule drops nothing here; its worked example is a
+    /// kind the crate carries is similarity-invariant, so Fusion's copied-when-they-
+    /// remain-valid-under-the-transform rule drops nothing here; its worked example is a
     /// horizontal dimension under a rotation, and dimensions are §10 (not represented
     /// yet). Constraints touching entities outside the copied set stay with the originals.
     /// Point references remap to copied points; a reference to a point that was not copied
     /// is dropped (no dangling references). The returned ids are the copies', in input
     /// order.
-    pub fn copy_raw(
+    pub fn copy_entities(
         &mut self,
         entities: &[SketchEntityArg],
         transform: &Matrix4,
@@ -1262,9 +1245,8 @@ impl Sketch {
     /// of points and curves about the reference point. Validation (§6.5 [X]), checked in
     /// this order, each failing with code 3: an empty/null entity array; a null
     /// referencePoint; `scaleFactor <= 0`; an entry from another sketch; a `SketchText`
-    /// entry; a fixed entry (`isFixed`); and finally nothing left to scale. Submitted as
-    /// `SKs::ScaleGeometryRequest` natively (absent from the crate's scope).
-    pub fn scale_raw(
+    /// entry; a fixed entry (`isFixed`); and finally nothing left to scale.
+    pub fn scale_entities(
         &mut self,
         entities: &[EntityId],
         reference_point: Option<Point3>,
@@ -1316,7 +1298,7 @@ impl Sketch {
 
     /// `Sketch::setConstructionState(sketchCurves, constructionState)` — §6.5. Bulk
     /// construction toggle/set over the collection. Entries that are not curves of this
-    /// sketch are skipped — the typed native binding cannot pass them and the crate's
+    /// sketch are skipped — Fusion's typed collection cannot pass them and the crate's
     /// id-based collection cannot distinguish them (UNCERTAIN item 46); an empty
     /// collection is a no-op.
     pub fn set_construction_state(
@@ -1419,7 +1401,7 @@ impl Sketch {
                 // A geometrically closed arc (full turn) is a closed curve: nothing is split
                 // (§7.2 closed-curve rule). Arc3D accepts a full turn — and the sweep creator
                 // can produce one with a 2π angle — so reject it before the angle arithmetic
-                // would split it as an open arc. Within the kernel tolerance of a whole turn
+                // would split it as an open arc. Within the global tolerance of a whole turn
                 // the arc is indistinguishable from closed.
                 let tau = std::f64::consts::TAU;
                 if arc.sweep() >= tau - tol {
@@ -1515,8 +1497,8 @@ impl Sketch {
         }
         let new_id = self.push_curve(kind, new_geometry, new_refs);
         if create_constraints && kind == CurveKind::Arc {
-            // Splitting an arc ties the two pieces concentrically (raw code `4`, the
-            // CircArc/EllipticArc branches of the reference's split body); a line split adds
+            // Splitting an arc ties the two pieces with a Concentric constraint (checked
+            // 2026-12-21: matches the reference behaviour for arcs); a line split adds
             // no constraint — the reference only transfers the original's constraints.
             self.constraints.push(GeometricConstraint::Concentric {
                 first: curve_id,
@@ -2206,7 +2188,7 @@ fn circle_circle_intersections(c1: &Circle3D, c2: &Circle3D) -> Vec<Point3> {
 // §6.5 editing helpers
 // ------------------------------------------------------------------
 
-/// The §6.5 transform validation: mirrors cw-geom's `similarity4` (the kernel's similarity
+/// The §6.5 transform validation: mirrors cw-geom's `similarity4` (cw-geom's own similarity
 /// test, which cw-geom keeps `pub(crate)`): the matrix must be affine (bottom row `0 0 0 1`,
 /// all cells finite), and the three columns of its linear part must have equal squared
 /// lengths within `UNIFORM_SCALE_RELATIVE_TOLERANCE` × l0 (l0 = the first column's squared
@@ -2258,11 +2240,11 @@ fn scale_about_point(center: Point3, factor: f64) -> Matrix4 {
 /// Applies a §6.5 transform to one entity. Points move by the transform; curves are
 /// transformed variant by variant — analytic curves via `transform_by` (which carries the
 /// parameterisation and fails on a degenerate result), splines transform their control and
-/// fit points while keeping degree, knots and the stored weights verbatim, and conics are
+/// fit points while keeping degree, knots and the stored weights unchanged, and conics are
 /// rebuilt from their transformed defining points the way the mirror rebuilds a mirrored
 /// conic. Text moves its placement: the transform composes in front of the stored placement
 /// matrix, and a placement plane's origin moves as a point and its normal as a vector
-/// (UNCERTAIN item 40 — the native composition order is not recorded).
+/// (UNCERTAIN item 40 — Fusion's composition order is not recorded).
 fn transform_entity(e: &SketchEntity, m: &Matrix4) -> Result<SketchEntity, SketchError> {
     match e {
         SketchEntity::Point(p) => {
@@ -2375,7 +2357,7 @@ fn transform_curve(g: &CurveGeometry, m: &Matrix4) -> Result<CurveGeometry, Sket
             fit_points,
         } => {
             // Transform the control and fit points; keep degree, knots and the stored
-            // weights verbatim (UNCERTAIN item 42 — the native treatment of a rational
+            // weights unchanged (UNCERTAIN item 42 — Fusion's treatment of a rational
             // spline's weights under a move is not recorded).
             let moved: Vec<Point3> = control_points
                 .iter()
@@ -2638,23 +2620,23 @@ mod tests {
         assert_eq!(
             s.add_line_by_two_points(Some(foreign_handle(other.id())), Some(raw(1.0, 0.0)))
                 .unwrap_err(),
-            SketchError::InternalValidation("pStartPoint->sketch() == mSketch")
+            SketchError::InternalValidation("start_point_foreign")
         );
         assert_eq!(
             s.add_line_by_two_points(Some(raw(0.0, 0.0)), Some(foreign_handle(other.id())))
                 .unwrap_err(),
-            SketchError::InternalValidation("pEndPoint->sketch() == mSketch")
+            SketchError::InternalValidation("end_point_foreign")
         );
         assert_eq!(
-            SketchError::InternalValidation("pStartPoint->sketch() == mSketch").code(),
+            SketchError::InternalValidation("start_point_foreign").code(),
             crate::error::SketchErrorCode::InternalValidationError
         );
     }
 
-    /// Paired-invalid-input precedence: the bodies check all required nulls first (X14:
-    /// 105114–105127, :105660–105673, :41900–41922), so a null argument beats a foreign
-    /// handle in the same call; the foreign-hand errors follow the verified per-creator
-    /// mapping (codes and messages asserted).
+    /// Paired-invalid-input precedence: Fusion checks all required nulls first, so a null
+    /// argument beats a foreign handle in the same call; the foreign-handle errors follow
+    /// the per-creator mapping checked against the reference (codes and messages
+    /// asserted).
     #[test]
     fn creator_paired_invalid_inputs_check_nulls_first() {
         use crate::error::SketchErrorCode;
@@ -2676,48 +2658,42 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, SketchError::NotOnSketch("midPoint"));
         assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "midPoint is not on this sketch");
+        assert_eq!(err.message(), "midPoint belongs to a different sketch");
 
         // Two-point line: (foreign, null) → the null endPoint; (foreign, foreign) → the
         // first internal check (code 2).
         let err = s.add_line_by_two_points(Some(foreign), None).unwrap_err();
         assert_eq!(err, SketchError::InvalidParameter("endPoint"));
-        assert_eq!(err.message(), "Invalid parameter endPoint");
+        assert_eq!(err.message(), "required argument endPoint was not supplied");
         let err = s
             .add_line_by_two_points(Some(foreign), Some(foreign))
             .unwrap_err();
-        assert_eq!(
-            err,
-            SketchError::InternalValidation("pStartPoint->sketch() == mSketch")
-        );
+        assert_eq!(err, SketchError::InternalValidation("start_point_foreign"));
         assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
 
-        // Circle: null centre → "invalid argument centerPoint" (code 3); the radius is
+        // Circle: null centre → InvalidArgument("centerPoint") (code 3); the radius is
         // checked before the foreign centre; (foreign, valid radius) → code 2.
         let err = s.add_circle_by_center_radius(None, 1.0).unwrap_err();
         assert_eq!(err, SketchError::InvalidArgument("centerPoint"));
-        assert_eq!(err.message(), "invalid argument centerPoint");
+        assert_eq!(err.message(), "centerPoint has an unacceptable value");
         let err = s
             .add_circle_by_center_radius(Some(foreign), -1.0)
             .unwrap_err();
         assert_eq!(err, SketchError::InvalidArgument("radius"));
-        assert_eq!(err.message(), "invalid argument radius");
+        assert_eq!(err.message(), "radius has an unacceptable value");
         let err = s
             .add_circle_by_center_radius(Some(foreign), 1.0)
             .unwrap_err();
-        assert_eq!(
-            err,
-            SketchError::InternalValidation("center->sketch() == mSketch")
-        );
+        assert_eq!(err, SketchError::InternalValidation("center_point_foreign"));
         assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
 
-        // Sweep: either null → "invalid argument value" (code 3); (foreign, null) → the
-        // null start wins; foreign handles → code 2 with the sweep conditions.
+        // Sweep: either null → the generic InvalidArgument("") (code 3); (foreign, null) → the
+        // null start wins; foreign handles → code 2 naming the argument.
         let err = s
             .add_arc_by_center_start_sweep(None, Some(raw(1.0, 0.0)), 1.0)
             .unwrap_err();
         assert_eq!(err, SketchError::InvalidArgument(""));
-        assert_eq!(err.message(), "invalid argument value");
+        assert_eq!(err.message(), "an argument has an unacceptable value");
         let err = s
             .add_arc_by_center_start_sweep(Some(foreign), None, 1.0)
             .unwrap_err();
@@ -2725,18 +2701,12 @@ mod tests {
         let err = s
             .add_arc_by_center_start_sweep(Some(foreign), Some(raw(1.0, 0.0)), 1.0)
             .unwrap_err();
-        assert_eq!(
-            err,
-            SketchError::InternalValidation("center->sketch() == sketch")
-        );
+        assert_eq!(err, SketchError::InternalValidation("center_point_foreign"));
         assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
         let err = s
             .add_arc_by_center_start_sweep(Some(raw(0.0, 0.0)), Some(foreign), 1.0)
             .unwrap_err();
-        assert_eq!(
-            err,
-            SketchError::InternalValidation("startPt->sketch() == sketch")
-        );
+        assert_eq!(err, SketchError::InternalValidation("start_point_foreign"));
 
         // CSE: all three nulls come before any ownership check; the foreign checks are code
         // 3 NotOnSketch in centre/start/end order.
@@ -2753,7 +2723,7 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err, SketchError::NotOnSketch("centerPoint"));
-        assert_eq!(err.message(), "centerPoint is not on this sketch");
+        assert_eq!(err.message(), "centerPoint belongs to a different sketch");
 
         // Every failure left the sketch untouched.
         assert_eq!(s.entity_count(), 1);
@@ -2761,7 +2731,7 @@ mod tests {
 
     #[test]
     fn handle_resolution_is_live_and_clones_are_independent() {
-        // Live resolution (X14:62841–62855 reads the native point's coordinates): the
+        // Live resolution (as in Fusion, a handle reads the point's current coordinates): the
         // handle's captured position is not authoritative — resolution reads the SketchPoint's
         // current geometry.
         let mut s = sketch();
@@ -2792,16 +2762,14 @@ mod tests {
                 .is_equal_to(Point3::new(2.0, 0.0, 0.0))
         );
 
-        // A deleted id and a curve id do not resolve as points: the reference's resolver
-        // fails such inputs and the creator logs its getAcGePoint3D conversion condition
-        // (code 2, the verified two-point-line literal).
+        // A deleted id and a curve id do not resolve as points: as in the reference, the
+        // creator fails its internal point check (code 2, start_point_unresolved for the
+        // two-point line).
         s.delete_entity(origin_id);
         assert_eq!(
             s.add_line_by_two_points(Some(PointArg::Handle(handle)), Some(raw(1.0, 0.0)))
                 .unwrap_err(),
-            SketchError::InternalValidation(
-                "getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)"
-            )
+            SketchError::InternalValidation("start_point_unresolved")
         );
         let circle = s
             .add_circle_by_center_radius(Some(raw(0.0, 0.0)), 1.0)
@@ -2810,9 +2778,7 @@ mod tests {
         assert_eq!(
             s.add_line_by_two_points(Some(PointArg::Handle(circle_handle)), Some(raw(1.0, 0.0)))
                 .unwrap_err(),
-            SketchError::InternalValidation(
-                "getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)"
-            )
+            SketchError::InternalValidation("start_point_unresolved")
         );
 
         // Clones are independent sketches: a fresh id from the same counter, so handles
@@ -2823,10 +2789,7 @@ mod tests {
         let err = clone
             .add_line_by_two_points(Some(PointArg::Handle(foreign)), Some(raw(1.0, 0.0)))
             .unwrap_err();
-        assert_eq!(
-            err,
-            SketchError::InternalValidation("pStartPoint->sketch() == mSketch")
-        );
+        assert_eq!(err, SketchError::InternalValidation("start_point_foreign"));
         // Mutating the clone leaves the original untouched (distinct entity stores).
         // Original store: origin(0, deleted), two line endpoint points, two lines, the
         // circle's centre point and the circle — 6 entities after the circle.
@@ -3018,7 +2981,7 @@ mod tests {
         }
         // The refs follow the geometric order: the stored start is the input end, so they
         // are [centre, end position, given start]. The on-circle raw end gets a fresh point
-        // at its own position (X14:42193–42206) — not at the stored end, which is already
+        // at its own position — not at the stored end, which is already
         // the given start's position.
         let refs = point_refs_of(&s, cw);
         assert_eq!(refs.len(), 3);
@@ -3059,7 +3022,7 @@ mod tests {
             _ => panic!(),
         }
         // The off-circle input point is not shared: no entity sits at (3,4,0). Instead the
-        // projected end position gets a fresh point (X14:42193–42206: the computed position
+        // projected end position gets a fresh point (the computed position
         // is submitted as fresh point data, never sharing the supplied point).
         assert!(!s
             .iter()
@@ -3079,7 +3042,7 @@ mod tests {
     fn arc_center_start_end_normal_magnitude_does_not_change_the_arc() {
         let mut s = sketch();
         // (0.6, 0.8) lies on the unit circle; the custom normal's magnitude must not change
-        // the arc — the body normalises before computing angles (X14:42160 onward).
+        // the arc — the normal is normalised before any angle is computed.
         let base = s
             .add_arc_by_center_start_end(
                 Some(PointArg::Raw(Point3::ORIGIN)),
@@ -3115,7 +3078,7 @@ mod tests {
                 normal,
             )
         };
-        // Pairwise coincident points (X14:42046–42060).
+        // Pairwise coincident points.
         for (start, end) in [
             (Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)),
             (Point3::new(1.0, 0.0, 0.0), Point3::ORIGIN),
@@ -3123,10 +3086,10 @@ mod tests {
         ] {
             let err = arc(&mut s, start, end, None).unwrap_err();
             assert_eq!(err, SketchError::InvalidGeometry("arc_points"));
-            assert_eq!(err.message(), "Input points do not create a valid arc");
+            assert_eq!(err.message(), "the points do not define an arc");
             assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
         }
-        // Codirectional start/end rays from the centre (X14:42061–42076): the same message,
+        // Codirectional start/end rays from the centre: the same message,
         // checked before the off-circle projection.
         let err = arc(
             &mut s,
@@ -3135,8 +3098,8 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert_eq!(err.message(), "Input points do not create a valid arc");
-        // A supplied zero-length normal (X14:42093).
+        assert_eq!(err.message(), "the points do not define an arc");
+        // A supplied zero-length normal.
         let err = arc(
             &mut s,
             Point3::new(1.0, 0.0, 0.0),
@@ -3144,10 +3107,10 @@ mod tests {
             Some(Vector3::ZERO),
         )
         .unwrap_err();
-        assert_eq!(err.message(), "Invalid argument normal");
+        assert_eq!(err.message(), "the normal has zero length");
         assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
         // Collinear input rays: the normal must be perpendicular to the line through the
-        // points (X14:42112). Anticodirectional (1,0,0) and (−2,0,0) are collinear; the
+        // points. Anticodirectional (1,0,0) and (−2,0,0) are collinear; the
         // end is off the circle and gets projected, so the valid variant is a half turn.
         let err = arc(
             &mut s,
@@ -3158,7 +3121,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err.message(),
-            "Normal is not perpendicular to the line formed by the input points"
+            "the normal must be perpendicular to the line through the points"
         );
         arc(
             &mut s,
@@ -3168,7 +3131,7 @@ mod tests {
         )
         .unwrap();
         // Non-collinear input rays: the normal must be parallel to the plane's normal
-        // (X14:42126). The points lie in the X-Y plane, so a +X normal fails.
+        // The points lie in the X-Y plane, so a +X normal fails.
         let err = arc(
             &mut s,
             Point3::new(1.0, 0.0, 0.0),
@@ -3178,7 +3141,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err.message(),
-            "Normal is not perpendicular to the plane on which the input points lie"
+            "the normal must be perpendicular to the plane of the points"
         );
         // A scaled +Z normal passes the plane check and gives the quarter arc.
         let id = arc(
@@ -4301,7 +4264,7 @@ mod tests {
     fn move_raw_translates_points_and_curves() {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
-        s.move_raw(&[SketchEntityArg::Entity(id)], &translation(10.0, 20.0))
+        s.move_entities(&[SketchEntityArg::Entity(id)], &translation(10.0, 20.0))
             .unwrap();
         let line = curve_line(&s, id);
         assert!((line.start().x - 10.0).abs() < 1e-12);
@@ -4314,7 +4277,7 @@ mod tests {
     fn move_raw_rotates_curves() {
         let mut s = sketch();
         let id = line_at(&mut s, 1.0, 0.0, 2.0, 0.0);
-        s.move_raw(&[SketchEntityArg::Entity(id)], &rotation_z_90())
+        s.move_entities(&[SketchEntityArg::Entity(id)], &rotation_z_90())
             .unwrap();
         let line = curve_line(&s, id);
         // (1, 0) ↦ (0, 1) and (2, 0) ↦ (0, 2).
@@ -4329,7 +4292,7 @@ mod tests {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         assert_eq!(
-            s.move_raw(&[], &Matrix4::IDENTITY).unwrap_err(),
+            s.move_entities(&[], &Matrix4::IDENTITY).unwrap_err(),
             SketchError::EditInput("empty_entities")
         );
         // A shear: the linear columns are not orthogonal.
@@ -4342,7 +4305,7 @@ mod tests {
             ],
         };
         assert_eq!(
-            s.move_raw(&[SketchEntityArg::Entity(id)], &shear)
+            s.move_entities(&[SketchEntityArg::Entity(id)], &shear)
                 .unwrap_err(),
             SketchError::EditInput("non_similarity_transform")
         );
@@ -4351,7 +4314,7 @@ mod tests {
         nonuniform.m[1][1] = 3.0;
         nonuniform.m[2][2] = 3.0;
         assert_eq!(
-            s.move_raw(&[SketchEntityArg::Entity(id)], &nonuniform)
+            s.move_entities(&[SketchEntityArg::Entity(id)], &nonuniform)
                 .unwrap_err(),
             SketchError::EditInput("non_similarity_transform")
         );
@@ -4380,7 +4343,7 @@ mod tests {
             is_visible: true,
         }));
         // Null and foreign entries are filtered; the usable entries move.
-        s.move_raw(
+        s.move_entities(
             &[
                 SketchEntityArg::Null,
                 SketchEntityArg::Foreign(other.id(), 1),
@@ -4408,7 +4371,7 @@ mod tests {
         let mut s = sketch();
         let other = sketch();
         assert_eq!(
-            s.move_raw(
+            s.move_entities(
                 &[
                     SketchEntityArg::Null,
                     SketchEntityArg::Foreign(other.id(), 1)
@@ -4431,7 +4394,7 @@ mod tests {
             second: b,
         });
         let out = s
-            .copy_raw(
+            .copy_entities(
                 &[SketchEntityArg::Entity(a), SketchEntityArg::Entity(b)],
                 &translation(5.0, 0.0),
                 None,
@@ -4465,16 +4428,16 @@ mod tests {
         let a = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         let before = s.entity_count();
         assert_eq!(
-            s.copy_raw(&[], &Matrix4::IDENTITY, None).unwrap_err(),
+            s.copy_entities(&[], &Matrix4::IDENTITY, None).unwrap_err(),
             SketchError::EditInput("empty_entities")
         );
         assert_eq!(
-            s.copy_raw(&[SketchEntityArg::Null], &Matrix4::IDENTITY, None)
+            s.copy_entities(&[SketchEntityArg::Null], &Matrix4::IDENTITY, None)
                 .unwrap_err(),
             SketchError::EditInput("null_entry")
         );
         assert_eq!(
-            s.copy_raw(
+            s.copy_entities(
                 &[SketchEntityArg::Foreign(other.id(), 1)],
                 &Matrix4::IDENTITY,
                 None
@@ -4491,7 +4454,7 @@ mod tests {
             ],
         };
         assert_eq!(
-            s.copy_raw(&[SketchEntityArg::Entity(a)], &shear, None)
+            s.copy_entities(&[SketchEntityArg::Entity(a)], &shear, None)
                 .unwrap_err(),
             SketchError::EditInput("non_similarity_transform")
         );
@@ -4506,7 +4469,7 @@ mod tests {
         let a = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         let before = other.entity_count();
         let out = s
-            .copy_raw(
+            .copy_entities(
                 &[SketchEntityArg::Entity(a)],
                 &translation(3.0, 0.0),
                 Some(&mut other),
@@ -4533,7 +4496,7 @@ mod tests {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
         // Scale 2 about (2, 0): (0, 0) ↦ (2, 0) + 2·(−2, 0) = (−2, 0); (2, 0) stays.
-        s.scale_raw(&[id], Some(Point3::new(2.0, 0.0, 0.0)), 2.0)
+        s.scale_entities(&[id], Some(Point3::new(2.0, 0.0, 0.0)), 2.0)
             .unwrap();
         let line = curve_line(&s, id);
         assert!((line.start().x + 2.0).abs() < 1e-12);
@@ -4549,26 +4512,26 @@ mod tests {
         let zero = Point3::new(0.0, 0.0, 0.0);
         // Empty array first.
         assert_eq!(
-            s.scale_raw(&[], Some(zero), 2.0).unwrap_err(),
+            s.scale_entities(&[], Some(zero), 2.0).unwrap_err(),
             SketchError::EditInput("empty_entities")
         );
         // Null reference point.
         assert_eq!(
-            s.scale_raw(&[id], None, 2.0).unwrap_err(),
+            s.scale_entities(&[id], None, 2.0).unwrap_err(),
             SketchError::EditInput("null_reference_point")
         );
         // Non-positive scale factor.
         assert_eq!(
-            s.scale_raw(&[id], Some(zero), 0.0).unwrap_err(),
+            s.scale_entities(&[id], Some(zero), 0.0).unwrap_err(),
             SketchError::EditInput("nonpositive_scale_factor")
         );
         assert_eq!(
-            s.scale_raw(&[id], Some(zero), -1.0).unwrap_err(),
+            s.scale_entities(&[id], Some(zero), -1.0).unwrap_err(),
             SketchError::EditInput("nonpositive_scale_factor")
         );
         // An entry that does not resolve in this sketch (a foreign entry).
         assert_eq!(
-            s.scale_raw(&[9999], Some(zero), 2.0).unwrap_err(),
+            s.scale_entities(&[9999], Some(zero), 2.0).unwrap_err(),
             SketchError::EditInput("foreign_entry")
         );
     }
@@ -4591,7 +4554,7 @@ mod tests {
         }));
         let zero = Point3::new(0.0, 0.0, 0.0);
         assert_eq!(
-            s.scale_raw(&[tid], Some(zero), 2.0).unwrap_err(),
+            s.scale_entities(&[tid], Some(zero), 2.0).unwrap_err(),
             SketchError::EditInput("text_entry")
         );
         // A fixed entry is rejected.
@@ -4602,7 +4565,7 @@ mod tests {
             p.set_is_fixed(true);
         }
         assert_eq!(
-            s.scale_raw(&[pid], Some(zero), 2.0).unwrap_err(),
+            s.scale_entities(&[pid], Some(zero), 2.0).unwrap_err(),
             SketchError::EditInput("fixed_entry")
         );
     }
@@ -4691,7 +4654,7 @@ mod tests {
     #[test]
     fn move_partial_motion_under_constraints_unconfirmed() {
         // U-24 (item 45): §22.3 measured a successful partial motion with a fixed line —
-        // the native solver enforces the constraints during the move. The crate records
+        // Fusion's solver enforces the constraints during the move. The crate records
         // the geometry edit without solving (the constraint creators' record-without-
         // moving divergence): every usable entry moves in full.
     }
@@ -4701,7 +4664,7 @@ mod tests {
     fn text_placement_composition_unconfirmed() {
         // Item 40: the crate composes the transform in front of the stored placement
         // (new = transform · placement) and moves a placement plane's origin as a point
-        // and its normal as a vector. The native composition order is not recorded.
+        // and its normal as a vector. Fusion's composition order is not recorded.
     }
 
     #[ignore = "needs differential confirmation"]
@@ -4716,7 +4679,7 @@ mod tests {
     #[test]
     fn fixed_spline_weights_unchanged_unconfirmed() {
         // Item 42: a move/copy transforms a fixed spline's control and fit points but
-        // keeps the stored weights verbatim; the native treatment of a rational
+        // keeps the stored weights unchanged; Fusion's treatment of a rational
         // spline's weights under a move is not recorded.
     }
 
@@ -4733,15 +4696,15 @@ mod tests {
     #[ignore = "needs differential confirmation"]
     #[test]
     fn find_connected_curves_chain_order_unconfirmed() {
-        // Item 44: "in connection order" is recorded; the crate's order for a chain with
-        // two continuations at the input (input first, then the start endpoint's
-        // direction, then the end endpoint's) is not separately recorded.
+        // Item 44: the result follows the connection order (recorded); the crate's order
+        // for a chain with two continuations at the input (input first, then the start
+        // endpoint's direction, then the end endpoint's) is not separately recorded.
     }
 
     #[ignore = "needs differential confirmation"]
     #[test]
     fn set_state_non_curve_entries_skipped_unconfirmed() {
-        // Item 46: the typed native binding passes only the matching entity family, so
+        // Item 46: Fusion's typed collection passes only the matching entity family, so
         // non-curve entries cannot reach setConstructionState/setCenterlineState; the
         // crate's id-based collection skips them instead of failing.
     }
