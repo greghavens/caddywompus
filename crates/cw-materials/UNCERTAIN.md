@@ -109,17 +109,29 @@ copy, unload, favourites) → 1; `export` always returns 0 whatever its probe de
 of it. Command matching is settled too: case-sensitive, exact length (word-wise compare plus
 a length check, e.g. `local_120 == 9 && ... L"terminate",9`).
 
-## U-MIG-4 — texture-probe stat modeling (§9.6)
+## U-MIG-4 — texture-probe stat modeling (§9.6) — RESOLVED
 
-The texture/export probe (`FUN_140009670`, lines 7596–8038) is fully decoded: the working
-folder must stat; the preferred texture folder `assetlibrary_base.fbm/1/Mats` is OPTIONAL
-(the probe clears the preferred-texture global on a miss and continues); the fallback
+Resolved 2026-12-22. The texture/export probe (`FUN_140009670`, lines 7596–8038) is fully
+decoded: the working folder must stat; the preferred texture folder `assetlibrary_base.fbm/1/Mats`
+is OPTIONAL (the probe clears the preferred-texture global on a miss and continues); the fallback
 `assetlibrary_base.fbm/Mats` is REQUIRED; both `ExportedPhysicalMaterial.adsklib` and
 `ExportedAssetlibrary_base.adsklib` must stat; both must then open for writing, and a
-second-open failure unloads the first and clears the opened-library global. The port models
-the "stat ≥ 2" checks as a single `Env::stat_ok` bool hook; whether the original distinguishes
-"exists" from "is a directory" at that check is unobserved.
-Pin: `texture_probe_decoded_order_holds`.
+second-open failure unloads the first and clears the opened-library global.
+
+The stat check is now decoded in full: it is the type-classified Boost.Filesystem Win32 status
+of the stat hook (`FUN_14001a330` → `FUN_14001a6a0`; result word 0), not a bare "exists":
+0 = unknown/error (includes access-denied on a reparse point), 1 = not found (a bitmask-mapped
+Win32 error family), 2 = regular file, 3 = directory (attribute bit test), 4 = symlink/mount
+point (reparse tag test; the hook reopens the path following the link, so the final status is
+the target's), 10 = sharing violation. All five probe sites require status >= 2 — three test
+`< 2` to fail, the two export-file sites test `1 < status` to pass. So the original DOES
+distinguish exists-from-is-a-directory in the status word, but the pass/fail threshold treats
+file, directory and resolved symlink identically; directory-ness is never required at any
+site, and a sharing violation passes (10 >= 2). The port models the "stat ≥ 2" outcome with a
+single `Env::stat_ok` bool, which is faithful to the pass/fail result; the finer distinctions
+(sharing violation passes; access-denied falls back to `GetFileAttributesW`; symlinks are
+resolved) are native-only mechanics. The former ignored pin is removed (settled evidence);
+`texture_probe_decoded_order_holds` is kept as an active regression.
 
 ## U-MIG-5 — fixed log wording beyond the two captured strings (§9.5, T-MIG-1)
 

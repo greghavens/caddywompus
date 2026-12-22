@@ -561,6 +561,15 @@ pub enum MigrationState {
 /// 5. both open for writing; if the second open fails, the first is unloaded, the opened
 ///    library global is cleared and the probe fails; when both open the probe succeeds.
 ///
+/// The stat check behind all five sites is the type-classified status of the stat hook
+/// (`FUN_14001a330`, result word 0): 0 = unknown/error, 1 = not found, 2 = regular file,
+/// 3 = directory, 4 = symlink/mount point (reopened following the link, so the final
+/// status is the target's), 10 = sharing violation. Every site requires status >= 2 —
+/// three sites test `< 2` to fail, the two export-file sites test `1 < status` to pass:
+/// file, directory and resolved symlink all pass, directory-ness is never required, and
+/// a sharing violation passes (10 >= 2). This port's `Env::stat_ok` bool models that
+/// pass/fail outcome.
+///
 /// The return convention of the original is the low byte of the return value (fail paths
 /// yield 0); this port returns the decoded bool directly.
 pub fn texture_probe(working_folder: &Path, env: &mut dyn Env) -> bool {

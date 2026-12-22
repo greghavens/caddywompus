@@ -1,4 +1,5 @@
-//! Ignored pins for the open items recorded in `UNCERTAIN.md`.
+//! Pins for the items recorded in `UNCERTAIN.md`: ignored while the item is open, kept as
+//! active regressions (no `#[ignore]`) once the item is resolved.
 //!
 //! Run with `cargo test -p cw-materials -- --ignored`. Pins backed by the shipped sample
 //! libraries need `CW_TEST_SPDC_DIR` and skip (early return) when it is unset; the rest run
@@ -242,12 +243,13 @@ fn under(base: &str, tag: &str, name: &str) -> PathBuf {
     Path::new(base).join(tag).join(name)
 }
 
-/// U-MIG-4 (texture-folder semantics): the decoded order of `FUN_140009670` holds — working
-/// folder stat required; preferred Mats optional (clears the preferred global on a miss and
-/// continues); fallback Mats required; both exported files stat; both open, and a
-/// second-open failure unloads the first and clears the opened-library global.
+/// U-MIG-4 (texture-folder semantics, RESOLVED 2026-12-22): the decoded order of
+/// `FUN_140009670` holds — working folder stat required; preferred Mats optional (clears
+/// the preferred global on a miss and continues); fallback Mats required; both exported
+/// files stat; both open, and a second-open failure unloads the first and clears the
+/// opened-library global. The stat check is type-classified (status >= 2: file, directory
+/// or resolved symlink pass; not-found and unknown fail) — see UNCERTAIN.md U-MIG-4.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn texture_probe_decoded_order_holds() {
     let working = Path::new("/base").join("5.0.0");
     let preferred = working.join(migrator::files::TEXTURE_PREFERRED);
