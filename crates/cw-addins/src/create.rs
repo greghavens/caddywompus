@@ -972,10 +972,10 @@ mod tests {
         // The port placeholder is filled in the launch file only.
         let launch = std::fs::read_to_string(folder.join(".vscode/launch.json")).unwrap();
         let value = JsonValue::parse(&launch).unwrap();
-        let configurations = value.as_object().unwrap()["configurations"]
-            .as_array()
-            .unwrap();
-        assert_eq!(configurations.len(), 2);
+        assert!(matches!(
+            value.as_object().unwrap().get("configurations"),
+            Some(JsonValue::Array(items)) if items.len() == 2
+        ));
         assert!(!launch.contains(TS_DEBUG_PORT_PLACEHOLDER));
         assert_eq!(launch.matches("ws://127.0.0.1:9333/id-").count(), 2);
         assert_eq!(launch.matches(".ts?run\"").count(), 1);
