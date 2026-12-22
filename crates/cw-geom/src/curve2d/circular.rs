@@ -101,8 +101,8 @@ impl Circle2D {
         point_two: Point2,
         point_three: Point2,
     ) -> Result<Self, GeomError> {
-        let (c, r) = circle_through2(point_one, point_two, point_three)
-            .ok_or(GeomError::CollinearPoints)?;
+        let (c, r) =
+            circle_through2(point_one, point_two, point_three).ok_or(GeomError::CollinearPoints)?;
         Self::create_by_center(c, r)
     }
 
