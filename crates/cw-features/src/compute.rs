@@ -569,13 +569,19 @@ fn build_prism(
 
 /// A line-segment curve between two distinct points.
 fn line_curve(a: Point3, b: Point3) -> Result<Curve3D, FeatureError> {
-    Line3D::create(a, b)
+    Line3D::create_proper(a, b)
         .map(Curve3D::Line)
         .map_err(|_| FeatureError::InternalValidation("prism: degenerate profile edge"))
 }
 
 /// A plane through `origin` with the given normal.
 fn plane_at(origin: Point3, normal: Vector3) -> Result<Plane, FeatureError> {
+    let finite = [origin.x, origin.y, origin.z, normal.x, normal.y, normal.z]
+        .iter()
+        .all(|c| c.is_finite());
+    if !finite {
+        return Err(FeatureError::InternalValidation("prism: invalid plane"));
+    }
     Plane::create(origin, normal)
         .map_err(|_| FeatureError::InternalValidation("prism: invalid plane"))
 }
