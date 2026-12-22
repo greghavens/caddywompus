@@ -51,20 +51,21 @@ pub fn unicode_path_extra(name: &str) -> Vec<u8> {
     extra
 }
 
-/// The UTF-8 name a version-1 Unicode Path field in `extra` gives for the stored name bytes
-/// `raw`, when its CRC-32 matches them.
+/// The UTF-8 name the first Unicode Path field in `extra` gives for the stored name bytes
+/// `raw`: only when that field is version 1, its CRC-32 matches `raw` and it carries a
+/// non-empty name. Later Unicode Path fields are never looked at. The name is not checked for
+/// valid UTF-8: invalid sequences become U+FFFD, as Fusion's reader converts them.
 fn unicode_path(extra: &[u8], raw: &[u8]) -> Option<Cow<'static, str>> {
     let mut rest = extra;
     while rest.len() >= 4 {
         let id = u16_at(rest, 0);
         let len = usize::from(u16_at(rest, 2));
         let data = rest.get(4..4 + len)?;
-        if id == UNICODE_PATH_EXTRA_ID
-            && data.len() >= 5
-            && data[0] == UNICODE_PATH_VERSION
-            && u32_at(data, 1) == crc32fast::hash(raw)
-        {
-            return Some(Cow::Owned(String::from_utf8_lossy(&data[5..]).into_owned()));
+        if id == UNICODE_PATH_EXTRA_ID {
+            let usable = data.len() > 5
+                && data[0] == UNICODE_PATH_VERSION
+                && u32_at(data, 1) == crc32fast::hash(raw);
+            return usable.then(|| Cow::Owned(String::from_utf8_lossy(&data[5..]).into_owned()));
         }
         rest = &rest[4 + len..];
     }
@@ -197,5 +198,30 @@ mod tests {
         extra[5..9].copy_from_slice(&crc32fast::hash(&raw).to_le_bytes());
         assert_eq!(decode_name(&raw, &extra, FLAG_UTF8, 3), "Ω");
         assert_eq!(decode_name(&raw, &extra, 0, 0), "Ω");
+    }
+
+    #[test]
+    fn only_the_first_usable_field_names_the_entry() {
+        let raw = [0x82];
+        let field = |name: &[u8], version: u8| {
+            let mut f = UNICODE_PATH_EXTRA_ID.to_le_bytes().to_vec();
+            f.extend_from_slice(&((name.len() + 5) as u16).to_le_bytes());
+            f.push(version);
+            f.extend_from_slice(&crc32fast::hash(&raw).to_le_bytes());
+            f.extend_from_slice(name);
+            f
+        };
+        // Invalid UTF-8 in a matching field is still used, with replacement characters.
+        assert_eq!(decode_name(&raw, &field(b"a\xffb", 1), 0, 0), "a\u{fffd}b");
+        // A field with an empty name keeps the stored name.
+        assert_eq!(decode_name(&raw, &field(b"", 1), 0, 0), "é");
+        // Only the first Unicode Path field is looked at, even when it is not usable.
+        let both = [field("Ω".as_bytes(), 2), field("Ψ".as_bytes(), 1)].concat();
+        assert_eq!(decode_name(&raw, &both, 0, 0), "é");
+        let both = [field("Ω".as_bytes(), 1), field("Ψ".as_bytes(), 1)].concat();
+        assert_eq!(decode_name(&raw, &both, 0, 0), "Ω");
+        // Other fields before it are skipped.
+        let other = [&[0x55, 0x54, 1, 0, 9][..], &field("Ω".as_bytes(), 1)].concat();
+        assert_eq!(decode_name(&raw, &other, 0, 0), "Ω");
     }
 }
