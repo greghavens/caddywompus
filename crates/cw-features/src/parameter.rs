@@ -668,7 +668,12 @@ mod tests {
             assert_eq!(role_units(role), "rad", "{role}");
         }
         // The scale factors are unitless.
-        for role in ["scaleFactor", "xScaleFactor", "yScaleFactor", "zScaleFactor"] {
+        for role in [
+            "scaleFactor",
+            "xScaleFactor",
+            "yScaleFactor",
+            "zScaleFactor",
+        ] {
             assert_eq!(role_units(role), "", "{role}");
             assert!(UNITLESS_ROLES.contains(&role));
         }
