@@ -1377,7 +1377,10 @@ mod file_tests {
 
     #[test]
     fn reference_files_report_bad_paths_and_unreadable_files() {
-        assert_eq!(extract_file_references_from_file(b"\xff"), Err(ERROR_BAD_PATH));
+        assert_eq!(
+            extract_file_references_from_file(b"\xff"),
+            Err(ERROR_BAD_PATH)
+        );
         let dir = std::env::temp_dir();
         assert_eq!(
             extract_file_references_from_file(dir.to_str().unwrap().as_bytes()),
