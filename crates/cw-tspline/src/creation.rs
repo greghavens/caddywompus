@@ -1687,11 +1687,12 @@ impl TsplineBodies {
         )
     }
 
-    /// The browser name of the next created body: sequential
-    /// `"T-Spline{n}"` — a model choice of this crate; the spec does not
-    /// settle the naming scheme.
+    /// The default browser name of the next created body: `Body{n}`, with
+    /// `n` from the owning component's body-creation counter (it only goes
+    /// up, so a deleted body's number is not reused). A default name another
+    /// body already carries is made unique when the body is created.
     fn next_body_name(&self) -> String {
-        format!("T-Spline{}", self.bodies.len() + 1)
+        self.context.next_default_body_name()
     }
 
     // ------------------------------------------------------------------
@@ -2154,7 +2155,7 @@ mod tests {
         assert!(collection.add_by_tsm_description(None).is_err());
         assert_eq!(collection.count(), 0);
         assert!(collection.item(0).is_err());
-        assert!(collection.item_by_name("T-Spline1").is_none());
+        assert!(collection.item_by_name("Body1").is_none());
     }
 
     #[test]
@@ -2167,7 +2168,7 @@ mod tests {
         let body = collection
             .add_by_shape_input(Some(&ShapeInput::Box(input)))
             .expect("created");
-        assert_eq!(body.name(), "T-Spline1");
+        assert_eq!(body.name(), "Body1");
         // A Component-owned body has no owning form feature (code 2).
         let (feature, error) = body.parent_form_feature();
         assert!(feature.is_none());
@@ -2714,12 +2715,12 @@ mod tests {
         assert_eq!(collection.count(), 2);
         assert!(collection.item(0).is_ok());
         assert!(collection.item(2).is_err());
-        assert!(collection.item_by_name("T-Spline1").is_some());
-        assert!(collection.item_by_name("T-Spline2").is_some());
+        assert!(collection.item_by_name("Body1").is_some());
+        assert!(collection.item_by_name("Body2").is_some());
         assert!(collection.item_by_name("t-spline1").is_none());
-        assert!(collection.item_by_name("T-Spline3").is_none());
-        assert_eq!(collection.item(0).unwrap().name(), "T-Spline1");
-        assert_eq!(collection.item(1).unwrap().name(), "T-Spline2");
+        assert!(collection.item_by_name("Body3").is_none());
+        assert_eq!(collection.item(0).unwrap().name(), "Body1");
+        assert_eq!(collection.item(1).unwrap().name(), "Body2");
     }
 
     /// A crate-authored nonempty fixture: a box with one vertex moved, one
@@ -2752,7 +2753,7 @@ mod tests {
         let body = collection
             .add_by_tsm_description(Some(&text))
             .expect("imported");
-        assert_eq!(body.name(), "T-Spline2");
+        assert_eq!(body.name(), "Body2");
         assert_eq!(*body.cage(), source);
         assert_eq!(body.get_tsm_description().unwrap(), text);
         // addByTSMFile, through a file the source body saved.
