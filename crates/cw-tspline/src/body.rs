@@ -1540,7 +1540,7 @@ mod tests {
         assert_eq!(code(error), ErrorCode::BadApiCallError);
         let tangency = body
             .cage_mut()
-            .add_tangency_grip(vertex, Point3::new(0.5, 0.5, 1.0))
+            .add_tangency_grip(vertex, crate::tsm::VertexDirection::East, Point3::new(0.5, 0.5, 1.0))
             .expect("tangency grip");
         let (ok, error) = body.set_grip_is_linked(tangency, false);
         assert!(!ok);

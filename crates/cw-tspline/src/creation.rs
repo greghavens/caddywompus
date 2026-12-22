@@ -2568,6 +2568,7 @@ mod tests {
 
     #[test]
     fn cylinder_cage_is_an_open_tube() {
+        // Control rings sit outside the circle by 3/(cos(2π/4) + 2) = 1.5.
         let mut collection = bodies();
         let (origin, x, y) = frame();
         let mut input = CylinderInput::new(origin, x, y, 5.0, 10.0).expect("valid");
@@ -2587,12 +2588,12 @@ mod tests {
         assert!(
             positions
                 .iter()
-                .all(|p| (p.x * p.x + p.y * p.y - 25.0).abs() < 1e-12)
+                .all(|p| (p.x * p.x + p.y * p.y - 7.5 * 7.5).abs() < 1e-9)
         );
     }
 
     #[test]
-    fn sphere_cage_has_poles_and_triangle_bands() {
+    fn sphere_cage_has_collapsed_ring_poles() {
         let mut collection = bodies();
         let (origin, x, y) = frame();
         let mut input = SphereInput::new(origin, x, y, 7.0).expect("valid");
@@ -2602,20 +2603,21 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Sphere(input)))
             .expect("created");
         let cage = body.cage();
-        assert_eq!(cage.vertex_count(), 14);
+        // Five rings of four vertices; each pole is a ring of four coincident
+        // vertices joined by zero-length border edges, and every face is a quad.
+        assert_eq!(cage.vertex_count(), 20);
+        assert_eq!(cage.edge_count(), 36);
         assert_eq!(cage.face_count(), 16);
-        assert_eq!(euler(cage), 2);
-        assert!(cage.edges().all(|e| e.faces().len() == 2));
-        let poles = cage
+        assert!(cage.faces().all(|f| f.vertices().len() == 4));
+        let bottom = cage
             .vertices()
-            .filter(|v| {
-                let p = v.position();
-                p.x == 0.0 && p.y == 0.0 && (p.z.abs() - 7.0).abs() < 1e-12
-            })
+            .filter(|v| v.position() == Point3::new(0.0, 0.0, -7.0))
             .count();
-        assert_eq!(poles, 2);
-        let triangles = cage.faces().filter(|f| f.vertices().len() == 3).count();
-        assert_eq!(triangles, 8);
+        assert_eq!(bottom, 4);
+        let degenerate = cage.edges().filter(|e| cage.is_degenerate(e.id())).count();
+        assert_eq!(degenerate, 8);
+        assert_eq!(cage.edges().filter(|e| e.end_condition() == Some(0.0)).count(), 8);
+        assert_eq!(cage.grip_count(), 4 * 7);
     }
 
     #[test]
@@ -2676,7 +2678,7 @@ mod tests {
     fn circular_symmetry_builds_the_sectors() {
         let mut collection = bodies();
         let (origin, x, y) = frame();
-        // radial 4 × symmetricFaceCount 3 → 12 faces around, 120° sectors.
+        // radial 4 × symmetricFaceCount 3 → 12 faces around: 4 segments of 90°.
         let mut cyl = CylinderInput::new(origin, x, y, 5.0, 5.0).expect("valid");
         cyl.radial_face_count = 4;
         cyl.length_face_count = 1;
@@ -2686,12 +2688,15 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Cylinder(cyl)))
             .expect("created");
         assert_eq!(body.cage().face_count(), 12);
-        assert_eq!(body.symmetry().order(), 3);
+        assert_eq!(body.symmetry().order(), 4);
         assert!(body.symmetry().holds_for(body.cage()));
         let rotation = body.symmetry().elements()[0];
         let p = rotation.transform_point(Point3::new(1.0, 0.0, 0.0));
         let angle = p.y.atan2(p.x);
-        assert!((angle - std::f64::consts::TAU / 3.0).abs() < 1e-12);
+        assert!((angle - std::f64::consts::TAU / 4.0).abs() < 1e-12);
+        let radial = body.cage().radial().expect("a radial record");
+        assert_eq!(radial.segments, 4);
+        assert_eq!(radial.vertices.get(&0), Some(&3));
         // Sphere and torus multiply the count around the axis too.
         let mut sphere = SphereInput::new(origin, x, y, 5.0).expect("valid");
         sphere.longitude_face_count = 3;
@@ -3081,7 +3086,7 @@ mod tests {
         assert!(body.set_edge_is_creased(edge, true).0);
         let tangent = body
             .cage_mut()
-            .add_tangency_grip(vertex, Point3::new(-1.5, 0.25, 0.5))
+            .add_tangency_grip(vertex, crate::tsm::VertexDirection::East, Point3::new(-1.5, 0.25, 0.5))
             .unwrap();
         assert!(body.move_grip(tangent, Point3::new(-1.5, 0.5, 0.5)).0);
         body.get_tsm_description().expect("description")
