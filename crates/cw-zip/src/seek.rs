@@ -1,25 +1,41 @@
 //! Reading archives from a seekable source (for example a file) without loading the member data.
+//!
+//! The rules are those of [`crate::ZipArchive`] (see [`crate::read`]).
 
 use std::collections::HashMap;
-use std::io::{BufReader, Read, Seek, SeekFrom, Take};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Take};
 use std::sync::OnceLock;
 
 use crate::error::{Result, ZipError};
-use crate::format::{
-    DATA_DESCRIPTOR_MAX_LEN, END_OF_CENTRAL_DIRECTORY_LEN, LOCAL_HEADER_LEN, MAX_COMMENT_LEN,
-    Method,
-};
-use crate::read::{Entry, EntryReader, find_end_record, name_index, walk_central_directory};
+use crate::format::{CENTRAL_HEADER_LEN, LOCAL_HEADER_LEN, Method, u16_at};
+use crate::read::{Entry, EntryReader, find_directory, index_order, name_index};
 use crate::zstd::INITIAL_RESERVE;
+
+/// Map a short read to [`ZipError::Truncated`].
+fn short(what: &'static str) -> impl Fn(io::Error) -> ZipError {
+    move |e| {
+        if e.kind() == io::ErrorKind::UnexpectedEof {
+            ZipError::Truncated(what)
+        } else {
+            ZipError::Io(e)
+        }
+    }
+}
 
 /// A ZIP archive read from a seekable source. Opening reads the tail and the central directory
 /// only; each member is streamed from the source when it is read.
 #[derive(Debug)]
 pub struct SeekArchive<R> {
     source: R,
+    len: u64,
+    /// The central records, back to back.
     central_directory: Vec<u8>,
+    /// Position of the central directory in the archive.
     cd_offset: u64,
-    record_offsets: Vec<u32>,
+    /// Bytes prepended to the archive.
+    shift: u64,
+    /// Position in `central_directory` of each entry's record, in index order.
+    record_offsets: Vec<usize>,
     names: OnceLock<HashMap<Box<[u8]>, usize>>,
 }
 
@@ -31,37 +47,54 @@ impl<R: Read + Seek> SeekArchive<R> {
     /// As [`crate::ZipArchive::new`], plus [`ZipError::Io`].
     pub fn new(mut source: R) -> Result<Self> {
         let len = source.seek(SeekFrom::End(0))?;
-        let tail_len = len.min((END_OF_CENTRAL_DIRECTORY_LEN + MAX_COMMENT_LEN) as u64);
-        source.seek(SeekFrom::Start(len - tail_len))?;
-        let mut tail = vec![0; tail_len as usize];
-        source.read_exact(&mut tail)?;
-        let end = find_end_record(&tail, len)?;
-
-        let cd_offset = u64::from(end.cd_offset);
-        let cd_size = end.cd_size as usize;
-        let mut central_directory = vec![0; cd_size];
-        // Reuse the tail when it already holds the central directory.
-        let tail_start = len - tail_len;
-        if cd_offset >= tail_start {
-            let at = (cd_offset - tail_start) as usize;
-            central_directory.copy_from_slice(&tail[at..at + cd_size]);
-        } else {
-            source.seek(SeekFrom::Start(cd_offset))?;
-            source.read_exact(&mut central_directory)?;
+        let dir = find_directory(len, &mut |at, buf: &mut [u8]| {
+            source.seek(SeekFrom::Start(at))?;
+            source.read_exact(buf).map_err(short("archive"))
+        })?;
+        // Every record takes at least 46 bytes: a count the data cannot hold fails before
+        // anything is read.
+        if dir.entries > len.saturating_sub(dir.offset) / CENTRAL_HEADER_LEN as u64 {
+            return Err(ZipError::Truncated("central directory"));
         }
-        drop(tail);
-
-        let mut record_offsets = Vec::with_capacity(usize::from(end.entries));
-        walk_central_directory(
-            &central_directory,
-            cd_offset,
-            usize::from(end.entries),
-            |_, at| record_offsets.push(at as u32),
-        )?;
+        source.seek(SeekFrom::Start(dir.offset))?;
+        let mut reader = BufReader::new(&mut source);
+        let mut central_directory = Vec::new();
+        let mut starts = Vec::new();
+        for _ in 0..dir.entries {
+            let at = central_directory.len();
+            starts.push(at);
+            central_directory.resize(at + CENTRAL_HEADER_LEN, 0);
+            reader
+                .read_exact(&mut central_directory[at..])
+                .map_err(short("central directory"))?;
+            let fixed = &central_directory[at..];
+            let variable = usize::from(u16_at(fixed, 28))
+                + usize::from(u16_at(fixed, 30))
+                + usize::from(u16_at(fixed, 32));
+            let end = central_directory.len() + variable;
+            let filled = central_directory.len();
+            central_directory.resize(end, 0);
+            reader
+                .read_exact(&mut central_directory[filled..])
+                .map_err(short("central directory"))?;
+        }
+        drop(reader);
+        let mut entries = Vec::with_capacity(starts.len());
+        for &at in &starts {
+            let (entry, _) =
+                Entry::parse(&central_directory[at..], dir.offset + at as u64, dir.shift)?;
+            entries.push(entry);
+        }
+        let record_offsets = index_order(&entries)?
+            .into_iter()
+            .map(|i| starts[i])
+            .collect();
         Ok(Self {
             source,
+            len,
             central_directory,
-            cd_offset,
+            cd_offset: dir.offset,
+            shift: dir.shift,
             record_offsets,
             names: OnceLock::new(),
         })
@@ -79,22 +112,26 @@ impl<R: Read + Seek> SeekArchive<R> {
         self.record_offsets.is_empty()
     }
 
-    /// The entry at `index` in central directory order.
+    /// The entry at `index` in index order (by start disk and local header offset).
     ///
     /// # Panics
     ///
     /// If `index >= self.len()`.
     #[must_use]
     pub fn entry(&self, index: usize) -> Entry<'_> {
-        let at = self.record_offsets[index] as usize;
+        let at = self.record_offsets[index];
         // The record was validated when the archive was opened.
-        match Entry::parse(&self.central_directory[at..], self.cd_offset + at as u64) {
+        match Entry::parse(
+            &self.central_directory[at..],
+            self.cd_offset + at as u64,
+            self.shift,
+        ) {
             Ok((entry, _)) => entry,
             Err(_) => unreachable!("central directory record validated at open"),
         }
     }
 
-    /// The entries in central directory order.
+    /// The entries in index order.
     pub fn entries(&self) -> impl ExactSizeIterator<Item = Entry<'_>> + '_ {
         (0..self.len()).map(|i| self.entry(i))
     }
@@ -111,51 +148,41 @@ impl<R: Read + Seek> SeekArchive<R> {
     }
 
     /// A streaming reader of the uncompressed data of the entry at `index`, reading from the
-    /// source as it goes. Size, CRC-32 and any data descriptor are checked at the end, as for
+    /// source as it goes. Size and CRC-32 are checked at the end, as for
     /// [`crate::ZipArchive::reader`].
     ///
     /// # Errors
     ///
-    /// [`ZipError::Io`], a damaged local header or one that disagrees with the central
-    /// directory ([`ZipError::Inconsistent`]), data that would run into the central directory,
-    /// or [`ZipError::Unsupported`] for encrypted entries and unknown methods.
+    /// As [`crate::ZipArchive::reader`], plus [`ZipError::Io`].
     ///
     /// # Panics
     ///
     /// If `index >= self.len()`.
     pub fn reader(&mut self, index: usize) -> Result<EntryReader<Take<BufReader<&mut R>>>> {
-        let at = self.record_offsets[index] as usize;
-        let (entry, _) = Entry::parse(&self.central_directory[at..], self.cd_offset + at as u64)?;
-        let method = entry.extractable_method()?;
+        let at = self.record_offsets[index];
+        let (entry, _) = Entry::parse(
+            &self.central_directory[at..],
+            self.cd_offset + at as u64,
+            self.shift,
+        )?;
         self.source
             .seek(SeekFrom::Start(entry.local_header_offset()))?;
-        let truncated = |e: std::io::Error| {
-            if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                ZipError::Truncated("local header")
-            } else {
-                ZipError::Io(e)
-            }
-        };
-        let mut header = [0u8; LOCAL_HEADER_LEN];
-        self.source.read_exact(&mut header).map_err(truncated)?;
-        // The central name has the same length (checked), so this is at most 65,535 bytes.
-        let mut local_name = vec![0; entry.check_local_header(&header)?];
-        self.source.read_exact(&mut local_name).map_err(truncated)?;
-        let (data_offset, data_end) = entry.data_range(&header, &local_name, self.cd_offset)?;
-        // The bytes after the member, where a data descriptor is read from.
-        let descriptor = if entry.has_data_descriptor() {
-            self.source.seek(SeekFrom::Start(data_end))?;
-            let mut following = Vec::with_capacity(DATA_DESCRIPTOR_MAX_LEN);
-            (&mut self.source)
-                .take(DATA_DESCRIPTOR_MAX_LEN as u64)
-                .read_to_end(&mut following)?;
-            Some(following)
-        } else {
-            None
-        };
-        self.source.seek(SeekFrom::Start(data_offset))?;
-        let raw = BufReader::new(&mut self.source).take(entry.compressed_size());
-        EntryReader::new(raw, method, &entry, descriptor)
+        let mut fixed = [0u8; LOCAL_HEADER_LEN];
+        self.source
+            .read_exact(&mut fixed)
+            .map_err(short("local header"))?;
+        let name_len = usize::from(u16_at(&fixed, 26));
+        let mut variable = vec![0; name_len + usize::from(u16_at(&fixed, 28))];
+        self.source
+            .read_exact(&mut variable)
+            .map_err(short("local header"))?;
+        entry.check_local_header(&fixed, &variable[name_len..])?;
+        let method = entry.decodable_method()?;
+        let data_start = entry.local_header_offset() + (LOCAL_HEADER_LEN + variable.len()) as u64;
+        let readable = entry.readable_len(data_start, self.len);
+        self.source.seek(SeekFrom::Start(data_start))?;
+        let raw = BufReader::new(&mut self.source).take(readable);
+        Ok(EntryReader::new(raw, method, &entry))
     }
 
     /// Read the whole uncompressed data of the entry at `index` and append it to `out`.
@@ -170,10 +197,7 @@ impl<R: Read + Seek> SeekArchive<R> {
     /// If `index >= self.len()`.
     pub fn read_into(&mut self, index: usize, out: &mut Vec<u8>) -> Result<()> {
         // The recorded size is untrusted. For a Stored member the stored data bounds the
-        // output, so reserve at most that. The compressed methods expand by up to 32768:1
-        // (zstd) or 1032:1 (deflate) of the stored size, so reserving their bound up front
-        // would let a forged size drive a huge allocation; start small instead and let
-        // `read_to_end` grow geometrically.
+        // output, so reserve at most that; the compressed methods start small and grow.
         let entry = self.entry(index);
         let stored = usize::try_from(entry.compressed_size()).unwrap_or(usize::MAX);
         let reserve = match entry.method() {
