@@ -238,6 +238,7 @@ struct ModelPart {
     home: f64,
     range: Option<(f64, f64)>,
     attach: Option<Rigid>,
+    has_spindle: bool,
 }
 
 /// The machine model with its current pose and the linear solver.
@@ -307,6 +308,7 @@ impl MachineSolver {
                 home: p.home.unwrap_or(0.0),
                 range: p.min.zip(p.max),
                 attach: p.attach_frame.as_ref().map(Rigid::from_frame),
+                has_spindle: p.spindle.is_some(),
             });
             kinds.push(p.kind);
             let me = out.len() - 1;
@@ -546,6 +548,41 @@ impl MachineSolver {
             }
             None => Rigid::IDENTITY,
         }
+    }
+
+    /// The ordering slot of the table's spindle axis. Walking up from the table part, the table
+    /// or a non-axis part on the way must define a spindle; the first axis part reached decides:
+    /// it must be rotary, and its axis (in machine coordinates at the current pose) parallel to
+    /// the z axis of the table's attach frame (|dot| > 0.999999999). `None` otherwise or when
+    /// that axis is not in the ordering.
+    #[must_use]
+    pub fn table_spindle_slot(&self) -> Option<usize> {
+        let table = self.table?;
+        let mut seen = false;
+        let mut j = Some(table);
+        while let Some(k) = j {
+            let p = &self.parts[k];
+            match p.motion {
+                Motion::Fixed => {
+                    seen |= p.has_spindle;
+                    j = p.parent;
+                }
+                Motion::Linear(_) => return None,
+                Motion::Rotary { axis, .. } => {
+                    if !seen {
+                        return None;
+                    }
+                    let dir = self.base_to_part(k).apply_vector(axis);
+                    let z = self.frame_of(Some(table)).apply_vector([0.0, 0.0, 1.0]);
+                    let dot = dir[0] * z[0] + dir[1] * z[1] + dir[2] * z[2];
+                    if dot.abs() <= 0.999_999_999 {
+                        return None;
+                    }
+                    return self.ordering.iter().position(|&i| i == k);
+                }
+            }
+        }
+        None
     }
 
     /// Head frame expressed in table coordinates.
