@@ -9,11 +9,13 @@
 //! - [`ext`]: the extension data the formats carry (§5);
 //! - [`formats`]: the format readers and writers (§6 onwards);
 //! - [`tess`]: the B-Rep faceter the mesh writers use;
-//! - [`error`], [`units`]: the error model and the unit tables.
+//! - [`error`], [`units`]: the error model and the unit tables;
+//! - [`clock`]: local time for the header time stamps.
 //!
 //! Units: lengths are centimetres and angles radians unless a format says otherwise.
 
 pub mod atf;
+pub mod clock;
 pub mod error;
 pub mod ext;
 pub mod formats;
