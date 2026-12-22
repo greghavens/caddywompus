@@ -171,6 +171,16 @@ from process.waitForFinished(...) ` (@0x140044cc0, trailing space), ` exit code 
 `MaterialLibraryMigrator.log` (@0x140044c08). Those are executor/logging-setup strings,
 not §9.5 event lines, so the pin's scope — the two verbatim §9.5 templates — stands; the
 full wording of the remaining §9.5 messages stays a T-MIG-1 capture.
+
+Independent static pass 2026-12-22 (this lane): one further verbatim template is a §9.5-sink
+line, not an executor/logging-setup string — `"The Source Library Path : "` (VMA
+0x140044e60, 26 chars = 0x1a, NUL-verified against the golden PE) is written at
+lines 13566–13567 with the SAME primitive (`FUN_14000cac0`), stream offset (+8)
+and producer (`FUN_140033610`) as the Faild line, inside the SAME function (`FUN_14000f4c0`,
+from line 13118): the same log sink. It runs in the `migratelib` branch, followed by
+wide-string work (`FUN_140011c60` @13582) rendering the interpolated value; the emission
+condition and the exact interpolated value stay a T-MIG-1 capture. The port has no matching
+step; the pin's scope — two templates reproduced verbatim — is unchanged.
 Pin: `only_two_verbatim_log_lines_are_known` (kept).
 
 ## U-MIG-6 — export chain: gate, filter file location and failure semantics (§9.6) — RESOLVED
