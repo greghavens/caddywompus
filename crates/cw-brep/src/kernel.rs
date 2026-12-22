@@ -3855,33 +3855,63 @@ fn compatible_pair(
 }
 
 /// The ruled surface between two section curves: degree 1 across, the
-/// sections' common NURBS form along. Two lines give the bilinear patch.
-fn ruled_patch(a: &Curve3D, b: &Curve3D) -> Result<Surface, BRepError> {
+/// sections' common NURBS form along. When the two curves are each a whole
+/// closed section (`seam`), the surface is periodic along the sections, so
+/// the seam ruling can bound the face on both sides: the clamped form is
+/// rewritten in the wrapped periodic encoding — the seam knot kept at
+/// multiplicity `degree` (the curve is continuous there), the knot spacing
+/// repeated one period on either side and the first `degree − 1` control
+/// points repeated after the last.
+fn ruled_patch(a: &Curve3D, b: &Curve3D, seam: bool) -> Result<Surface, BRepError> {
     let failed = |_| BRepError::internal("ruled engine: ruled surface");
     let (na, nb) = compatible_pair(a, b)?;
-    let n = na.control_point_count();
-    let mut points = Vec::with_capacity(2 * n);
-    for i in 0..n {
+    let degree = na.degree();
+    let m = na.control_point_count();
+    let wa = na.weights().map_or_else(|| vec![1.0; m], <[f64]>::to_vec);
+    let wb = nb.weights().map_or_else(|| vec![1.0; m], <[f64]>::to_vec);
+    let rational = na.is_rational() || nb.is_rational();
+    let (rows, knots, properties): (Vec<usize>, Vec<f64>, _) = if seam {
+        // One period of knots: the seam at multiplicity `degree`, then the
+        // interior knots; the wrapped vector extends it by one knot before
+        // and `degree` after.
+        let clamped = na.knots();
+        let (start, end) = (clamped[0], clamped[clamped.len() - 1]);
+        let period = end - start;
+        let mut cycle: Vec<f64> = vec![start; degree];
+        cycle.extend_from_slice(&clamped[degree + 1..clamped.len() - degree - 1]);
+        let len = cycle.len() as isize;
+        let at = |j: isize| cycle[j.rem_euclid(len) as usize] + period * j.div_euclid(len) as f64;
+        let count = m + degree - 1;
+        let knots: Vec<f64> = (-1..(count + degree) as isize).map(at).collect();
+        let rows: Vec<usize> = (0..m).chain(1..degree).collect();
+        (rows, knots, cw_nurbs::NurbsSurfaceProperties::PERIODIC)
+    } else {
+        (
+            (0..m).collect(),
+            na.knots().to_vec(),
+            cw_nurbs::NurbsSurfaceProperties::OPEN,
+        )
+    };
+    let mut points = Vec::with_capacity(2 * rows.len());
+    let mut weights = Vec::with_capacity(if rational { 2 * rows.len() } else { 0 });
+    for &i in &rows {
         points.push(na.control_points()[i]);
         points.push(nb.control_points()[i]);
+        if rational {
+            weights.push(wa[i]);
+            weights.push(wb[i]);
+        }
     }
-    let weights: Vec<f64> = if na.is_rational() || nb.is_rational() {
-        let wa = na.weights().map_or_else(|| vec![1.0; n], <[f64]>::to_vec);
-        let wb = nb.weights().map_or_else(|| vec![1.0; n], <[f64]>::to_vec);
-        (0..n).flat_map(|i| [wa[i], wb[i]]).collect()
-    } else {
-        Vec::new()
-    };
     let surface = cw_nurbs::NurbsSurface::create(
-        na.degree(),
+        degree,
         1,
-        n,
+        rows.len(),
         2,
         &points,
-        na.knots(),
+        &knots,
         &[0.0, 0.0, 1.0, 1.0],
         &weights,
-        cw_nurbs::NurbsSurfaceProperties::OPEN,
+        properties,
         cw_nurbs::NurbsSurfaceProperties::OPEN,
     )
     .map_err(failed)?;
@@ -3976,6 +4006,9 @@ pub fn ruled_surface(
             .map_err(|_| BRepError::internal("ruled coedge"))?;
         Ok(())
     };
+    // A closed section of one curve: the face closes on itself across the
+    // seam ruling.
+    let seam = a.closed && a.curves.len() == 1;
     for (ca, cb) in a.curves.iter().zip(&b.curves) {
         let surface = match (ca, cb) {
             (Curve3D::Line(la), Curve3D::Line(lb)) => {
@@ -4004,7 +4037,7 @@ pub fn ruled_surface(
                     .map_err(|_| BRepError::internal("ruled surface"))?,
                 )
             }
-            _ => ruled_patch(ca, cb)?,
+            _ => ruled_patch(ca, cb, seam)?,
         };
         let face = topo
             .add_face(surface, shell)
