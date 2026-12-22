@@ -9,58 +9,40 @@
 //! [`RefoldFeatureInput`] (`unfoldFeature`) and [`RefoldFeature`]
 //! (`unfoldFeature`, never null).
 //!
-//! Failure messages (code 3 unless noted):
+//! Failure messages (code 3):
 //!
 //! - [`UnfoldFeatures::create_input`]: a null stationary face;
 //!   [`RefoldFeatures::create_input`]: a null unfold;
-//! - the input's `stationaryFace` setter: a null face, then internal validation
-//!   (code 2), then bend faces already set on another body. The geometric half
-//!   (sheet-metal body in the component context, planarity) is unmodeled
-//!   (UNCERTAIN SM-45); a non-planar stationary face and a non-cylindrical bend
-//!   face each have their own message;
-//! - the input's `bendFaces` setter: clears the stored list first, then per
-//!   entry a null face, internal validation (code 2), faces on different
-//!   bodies, faces not on the stationary face's body. A rejected entry leaves
-//!   the earlier valid entries stored; an empty list (or null) simply clears
-//!   the selection (§1.10);
-//! - [`UnfoldFeatures::add`] / [`RefoldFeatures::add`]: a null input and an
-//!   input not made by `createInput` — the typed model cannot hold a null or
-//!   wrong-type input. The add-path validation additionally refuses an input
-//!   without a stationary face and an empty selection with unfold-all off
-//!   (code 3, §22.1/U-44) — modelled in [`UnfoldFeatures::add`]. The refold
-//!   add refuses an unfold of another timeline and an unfold that already has
-//!   its refold (code 3), and pairs the two features;
-//! - [`UnfoldFeature::set_unfold_bends`] (edit pattern of §1.10): the roll-back
-//!   guard, internal validation (code 2), an empty list with unfold-all off
-//!   (code 3 — fails before anything changes, U-72), internal validation of the
-//!   rebuilt input (code 2), a failed clear of the bend faces (code 3). The
-//!   per-face check inside it is geometric and unmodeled (UNCERTAIN SM-45);
-//! - the feature's `stationaryFace` setter: the roll-back gate (code 3), the
-//!   input setter's null check (code 3), internal validation (code 2);
-//! - [`RefoldFeatureInput::set_unfold_feature`]: a null unfold — the setter
-//!   rejects null before replacing the stored unfold, so the previous value
+//! - the input's `stationaryFace` setter: a null face, a face that is not on a
+//!   sheet-metal body of the design, a face that is not flat, a face on another body
+//!   than the bend faces already chosen; a refused face keeps the previous one;
+//! - the input's `bendFaces` setter: clears the stored list first, then per entry a
+//!   face that is not on a sheet-metal body of the design, a face that is not curved,
+//!   faces on different bodies, a face not on the stationary face's body. A rejected
+//!   entry leaves the earlier valid entries stored; an empty list simply clears the
+//!   selection (§1.10);
+//! - [`UnfoldFeatures::add`]: no stationary face, an empty selection with unfold-all
+//!   off, the setter checks again against the bodies at the marker, a selected face
+//!   that is not a wall of a bend, then the compute (the stationary face must still
+//!   be there, and with unfold-all at least one bend must be found);
+//! - [`RefoldFeatures::add`]: an unfold of another timeline and an unfold that already
+//!   has its refold, then the compute;
+//! - [`UnfoldFeature::set_unfold_bends`] (an edit, §1.10): the roll-back guard, an
+//!   empty list with unfold-all off (before anything changes), then a face the
+//!   selection cannot use;
+//! - the feature's `stationaryFace` setter: the roll-back guard, then the input
+//!   setter's checks;
+//! - [`RefoldFeatureInput::set_unfold_feature`]: a null unfold — the previous value
 //!   survives a failed call (§1.10).
 //!
-//! §13.4/§13.5: the refold's `unfoldFeature` getter is never null (the two
-//! features are created together in a group); `UnfoldFeature.refoldFeature`
-//! is the pairing as usually reported (*often* grouped) and null when there is
-//! no refold. The internal grouping mode does not establish the timeline group
-//! name a user sees (UNCERTAIN SM-44). Compute failures (`UNFOLD_NOT_SOLVED`,
-//! `UNFOLD_SELF_OVERLAP`, `UNFOLD_BEND_FACE_LOST`,
-//! `UNFOLD_STATIONARY_FACE_LOST`, `UNFOLD_NO_BENDS_AT_FACE`,
-//! `NoStationaryEntity`, `RefoldComputeError`) and the refold's refusals
-//! (`REFOLD_INPUT_UNUSABLE`, `REFOLD_BODY_MISSING`,
-//! `REFOLD_COMPONENT_MISSING`) are compute-status entries, not API
-//! exceptions; the modelable steps are the free functions
-//! [`unfold_split_candidates`], [`unfold_effective_bend_faces`],
-//! [`refold_unfold_birthday`] and [`refold_validate_inputs`].
+//! §13.4/§13.5: the refold's `unfoldFeature` getter is never null.
+//! `UnfoldFeature.refoldFeature` reads the unfold's refold while that refold is in the
+//! timeline (suppressed or not); deleting the refold ends the pairing, and the unfold
+//! can then take a new refold.
 //!
 //! Unfolds and refolds are numbered on their own counters from 1 (`Unfold{n}`,
-//! `Refold{n}`). The standard
-//! feature members (`nativeObject`, `createForAssemblyContext`) are not
-//! modeled, mirroring the crate's other feature types. The UI facts
-//! `CommandsInsideUnfold` and `UnfoldInsideOtherGroup` (§13.4) are command
-//! layer, unmodeled.
+//! `Refold{n}`). The standard feature members (`nativeObject`,
+//! `createForAssemblyContext`) are not part of this crate's feature types.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -89,6 +71,8 @@ const BEND_FACES_ONE_BODY_MSG: &str = "all bend faces must lie on one sheet-meta
 /// Bend faces on another body than the stationary face.
 const BEND_FACES_STATIONARY_BODY_MSG: &str =
     "the bend faces must lie on the same body as the stationary face";
+/// A selected curved face that is not a wall of a bend.
+const NOT_A_BEND_WALL_MSG: &str = "each selected face must be a wall of a bend";
 /// An empty selection with unfold-all off, at `add`.
 const NOTHING_TO_UNFOLD_MSG: &str = "select at least one bend face or unfold every bend";
 /// An empty selection with unfold-all off, in `setUnfoldBends`.
@@ -266,8 +250,8 @@ impl UnfoldFeatureInput {
     /// entry, so a rejected entry leaves the earlier valid entries stored (§1.10); an empty
     /// list simply clears the selection. Each face must be a curved face of a sheet-metal
     /// body of the design, on the body of the faces before it and on the stationary face's
-    /// body. A curved face that is not a bend wall (a hole wall, say) passes here and is
-    /// left alone by the unfold.
+    /// body. A curved face that is not a bend wall (a hole wall, say) passes here; `add`
+    /// refuses it.
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the first failing check's message.
@@ -322,12 +306,22 @@ struct UnfoldRecord {
     /// selection was made (empty with unfold-all on).
     bend_faces: Vec<FaceRef>,
     is_unfold_all_bends: bool,
-    /// The paired refold, null when there is none (§13.3).
-    refold_pairing: Option<RefoldId>,
+    /// The paired refold and its timeline node (§13.3). The pairing holds while the
+    /// node is in the timeline, suppressed or not; deleting the refold ends it.
+    refold_pairing: Option<(RefoldId, TimelineObject)>,
     /// What the last compute flattened.
     unfolded: Option<Unfolded>,
 }
 
+impl UnfoldRecord {
+    /// The paired refold, while its node is still in the timeline.
+    fn paired_refold(&self) -> Option<RefoldId> {
+        self.refold_pairing
+            .as_ref()
+            .filter(|(_, node)| node.is_valid())
+            .map(|(id, _)| *id)
+    }
+}
 /// The unfold's geometric step: the stationary face stays where it is and the chosen
 /// bends (every bend with unfold-all) lie flat.
 struct UnfoldStep {
@@ -435,7 +429,7 @@ impl UnfoldFeature {
     /// `refoldFeature` getter (§13.3): the paired refold, null when there is none.
     #[must_use]
     pub fn refold_feature_id(&self) -> Option<RefoldId> {
-        self.record.borrow().refold_pairing
+        self.record.borrow().paired_refold()
     }
 
     /// `stationaryFace` getter (§13.3).
@@ -490,7 +484,7 @@ impl UnfoldFeature {
     /// `setUnfoldBends(isUnfoldAllBends, bendFaces)` (§13.3).
     ///
     /// After the roll-back gate (code 3), with `isUnfoldAllBends` false an empty list
-    /// fails (code 3) **before anything changes** (U-72). With the flag false every face
+    /// fails (code 3) **before anything changes**. With the flag false every face
     /// must be a curved face on the stationary face's body (code 3, nothing changes on a
     /// failure); the selection then becomes every wall of the chosen bends. With the flag
     /// true the stored selection is cleared and the passed faces are ignored.
@@ -529,15 +523,14 @@ impl UnfoldFeature {
     }
 }
 
-/// Every curved wall of each bend a selected face belongs to, in face order; a curved face
-/// that is not a bend wall stays in the selection as it is.
+/// Every curved wall of each bend a selected face belongs to, in face order. A selected
+/// face that is not a wall of a bend (a curved outline face, say) is refused (code 3).
 fn expand_selection(bodies: &BodySet, faces: &[FaceRef]) -> Result<Vec<FaceRef>, SheetMetalError> {
     let Some(first) = faces.first() else {
         return Ok(Vec::new());
     };
     let body = face_body(bodies, *first)?;
     let mut bends = Vec::new();
-    let mut others = Vec::new();
     for &face in faces {
         match body.face_kind(face) {
             Some(FaceKind::BendInner | FaceKind::BendOuter) => {
@@ -547,17 +540,11 @@ fn expand_selection(bodies: &BodySet, faces: &[FaceRef]) -> Result<Vec<FaceRef>,
                     }
                 }
             }
-            Some(_) => {
-                if !others.contains(&face) {
-                    others.push(face);
-                }
-            }
+            Some(_) => return Err(SheetMetalError::BadApi(NOT_A_BEND_WALL_MSG)),
             None => return Err(SheetMetalError::BadApi(FACE_NOT_IN_DESIGN_MSG)),
         }
     }
-    let mut expanded = geometry::bend_walls(body, &bends);
-    expanded.extend(others);
-    Ok(expanded)
+    Ok(geometry::bend_walls(body, &bends))
 }
 
 // ---------------------------------------------------------------------------
@@ -638,7 +625,7 @@ impl UnfoldFeatures {
     /// `add(input)` (§13.1): creates the unfold feature and unfolds its bends.
     ///
     /// Refusals (code 3, nothing created): no stationary face, an empty selection with
-    /// unfold-all off (§22.1/U-44), then the face checks of the input setters against the
+    /// unfold-all off (§22.1), then the face checks of the input setters against the
     /// design's bodies, then the compute (the stationary face must resolve, and at least
     /// one bend must be found to unfold). The feature keeps the stationary face and every
     /// curved wall of the selected bends (nothing with unfold-all on, §13.5) and goes into
@@ -907,7 +894,7 @@ impl RefoldFeatures {
                 if !unfold_record.timeline.timeline().ptr_eq(&self.timeline) {
                     return Err(SheetMetalError::BadApi(UNFOLD_NOT_IN_TIMELINE_MSG));
                 }
-                if unfold_record.refold_pairing.is_some() {
+                if unfold_record.paired_refold().is_some() {
                     return Err(SheetMetalError::BadApi(UNFOLD_ALREADY_REFOLDED_MSG));
                 }
             }
@@ -920,7 +907,7 @@ impl RefoldFeatures {
                 self.timeline.take_name_number(NameClass::Refold)
             );
             let id = RefoldId::new(self.records.borrow().len() as u32);
-            unfold.record.borrow_mut().refold_pairing = Some(id);
+            unfold.record.borrow_mut().refold_pairing = Some((id, timeline.clone()));
             let record = Rc::new(RefoldRecord {
                 id,
                 name,
@@ -1029,6 +1016,38 @@ mod tests {
     }
 
     #[test]
+    fn a_curved_face_that_is_not_a_bend_wall_fails_the_add() {
+        // A disc's rim is curved, so the setter takes it; the add refuses it before
+        // anything is created.
+        let mut component = cw_features::Component::new();
+        let disc = component.add_profile(cw_features::extrude::ProfileGeometry {
+            normal: cw_math::Vector3::new(0.0, 0.0, 1.0),
+            origin: cw_math::Point3::ORIGIN,
+            shape: cw_features::extrude::ProfileShape::Circle {
+                center: cw_math::Point3::ORIGIN,
+                radius: 3.0,
+            },
+        });
+        let timeline = Timeline::new();
+        let mut flanges = crate::flanges::FlangeFeatures::with_timeline(&timeline);
+        let input = flanges
+            .create_base_flange_input(&component, vec![disc])
+            .unwrap();
+        flanges
+            .add(crate::flanges::FlangeFeatureInput::Base(input))
+            .unwrap();
+        let mut unfolds = UnfoldFeatures::with_timeline(&timeline);
+        let rim = faces_of(&timeline, FaceKind::Side)[0];
+        let mut input = unfolds.create_input(Some(top_face(&timeline))).unwrap();
+        assert!(input.set_bend_faces(vec![rim]).unwrap());
+        let err = unfolds.add(input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), NOT_A_BEND_WALL_MSG);
+        assert_eq!(unfolds.count(), 0);
+        assert_eq!(timeline.count(), 1);
+    }
+
+    #[test]
     fn a_plate_without_bends_has_nothing_to_unfold() {
         let timeline = plate();
         let mut unfolds = UnfoldFeatures::with_timeline(&timeline);
@@ -1054,6 +1073,21 @@ mod tests {
         assert_eq!(err.message(), UNFOLD_ALREADY_REFOLDED_MSG);
         assert_eq!(refolds.count(), 1);
         assert_eq!(unfold.refold_feature_id(), Some(first.id()));
+        // A suppressed refold is still the pair; a deleted one is not, and the unfold
+        // can take a new refold.
+        assert!(first.timeline_object().set_suppressed(true));
+        assert_eq!(unfold.refold_feature_id(), Some(first.id()));
+        assert!(
+            refolds
+                .add(refolds.create_input(Some(&unfold)).unwrap())
+                .is_err()
+        );
+        assert!(first.timeline_object().delete_me());
+        assert_eq!(unfold.refold_feature_id(), None);
+        let second = refolds
+            .add(refolds.create_input(Some(&unfold)).unwrap())
+            .unwrap();
+        assert_eq!(unfold.refold_feature_id(), Some(second.id()));
     }
 
     #[test]
@@ -1087,7 +1121,7 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), CANNOT_BE_EDITED_MSG);
         assert!(unfold.timeline_object().roll_to(true));
-        // The empty-selection refusal changes nothing (U-72).
+        // The empty-selection refusal changes nothing.
         let err = unfold
             .set_unfold_bends(false, vec![])
             .expect_err("empty selection");
