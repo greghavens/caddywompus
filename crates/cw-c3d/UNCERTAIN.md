@@ -7,61 +7,55 @@ marked `#[ignore = "needs differential confirmation"]` that states what to compa
 Items 7, 8 and 10 are settled by the design draft (blob-reference rule §3, verify-on-read
 default §6, non-destructive re-point restore §12.5): their tests are active regressions.
 
-Resolution wave 2026-12-21 (consolidated registry §4; full evidence map in the registry's
-cw-c3d evidence appendix): every item was re-examined against the cited decompiled targets.
-Neither contains .c3d container code: the archive target is interface-only (abstract
-stream/storage base classes), and the data-model target is the product's in-memory document
-model — its "c3d" substring hits are all address-table coincidences, its "design" strings
-belong to the product's own document model (design segments, recovery documents), and its
-"commit" and "append" exports are document transactions and migrator registrations, not
-file-container operations. `.c3d` is this project's format — the design draft states it does
-not need Fusion's parameters — so the product never wrote one and no decompiled body can
-settle a container question. Items 1–6 and 9 therefore keep their pins (registry §9.3) with
-the per-item annotations below; items 7, 8 and 10 are settled by the design draft (registry
-§2) and their tests are active regressions.
+Resolution wave 2026-12-21 (consolidated registry §4; per-target classifications and the
+full evidence map in the registry's cw-c3d evidence appendix): every item was re-examined
+against the cited decompiled targets. Neither contains .c3d container code: the archive
+target exposes no container bodies, and every "c3d"/"design"/"commit"/"append" hit in the
+data-model target resolves outside the container (per-hit classifications in the appendix).
+`.c3d` is this project's format — the design draft states it does not need Fusion's
+parameters — so the product never wrote one and no
+decompiled body can settle a container question. Items 1–6 and 9 therefore keep their pins
+(registry §9.3) with the per-item annotations below; items 7, 8 and 10 are settled by the
+design draft (registry §2) and their tests are active regressions.
 
 1. **Record groups are sized by bytes, not by N records.** `segment/*/records` sections split
    at [`crate::RECORD_GROUP`] (256 KiB) boundaries. A record-count split ("or N records,
    whichever first") is the alternative, but the container sees opaque bytes and cannot detect
    record boundaries; counting would need the mapping layer. Isolated in
    [`crate::chunk::split_section`]; test `record_group_split_by_size_only`.
-   **Re-checked (2026-12-21, decompiled; registry cw-c3d-1):** pin stands. The design draft
-   keeps "or N records" tunable, but the container stays content-agnostic, so bytes-only is
-   forced container-side and record alignment stays the mapping layer's job. Neither cited
-   target contains record-group machinery; no body settles the pin.
+   **Re-checked (2026-12-21; registry cw-c3d-1):** pin stands. The design draft keeps
+   "or N records" tunable, but the container stays content-agnostic, so bytes-only is
+   forced container-side and record alignment stays the mapping layer's job.
 2. **History is addressed by ordinal, not by hash.** `versions()` / `commit_at(ordinal)` use a
    1-based oldest-first position; addressing by commit hash is the alternative. Ordinals
    shift when the file is compacted (history becomes one commit). Isolated in
    [`crate::Container::versions`]; test `address_by_ordinal`.
-   **Re-checked (2026-12-21, decompiled; registry cw-c3d-2):** pin stands. Design section 7
-   permits ordinal and/or hash addressing; ordinal is chosen. The data-model target's
-   commit-like exports are document transactions, not commit-record reference addressing;
-   nothing there settles the ordinal-vs-hash choice.
+   **Re-checked (2026-12-21; registry cw-c3d-2):** pin stands. Design section 7 permits
+   ordinal and/or hash addressing; ordinal is chosen.
 3. **Wall time is u64 milliseconds since the Unix epoch.** The unit is not pinned by the
    format; epoch seconds, or a structured timestamp, are alternatives. Isolated in the `wall_ms`
    field of the commit record and `now_ms`; test `wall_time_is_epoch_millis`.
-   **Re-checked (2026-12-21, decompiled; registry cw-c3d-3):** pin stands. Design section 7
-   requires wall time plus a monotonic counter but fixes no unit; neither cited target
-   contains timestamp-unit evidence for this container.
+   **Re-checked (2026-12-21; registry cw-c3d-3):** pin stands. Design section 7 requires
+   wall time plus a monotonic counter but fixes no unit.
 4. **zstd frame bytes are pinned to the locked libzstd.** Chunk output is whatever
    `zstd::bulk::compress` at level [`crate::ZSTD_LEVEL`] emits with the Cargo.lock zstd stack
    (libzstd 1.5.7); a different libzstd build can emit different (still valid) frames. The
    format stays readable across builds because the chunk hash, not the frame bytes, is the
    identity. Isolated in [`crate::chunk::compress_chunk`]; test `zstd_frames_follow_the_lock`.
-   **Re-checked (2026-12-21, decompiled; registry cw-c3d-4):** pin stands. Design section 12.2
-   (level 3) and section 6 (BLAKE3 identity) settle the model; the test compares the emitted
-   frame against a golden frame captured from the locked stack at the stated configuration, so
-   a compression-level or stack change fails it. Frame provenance against any other libzstd
-   build stays unconfirmed: the product's own zstd parameters live in the archive-extraction
-   parity scope, explicitly outside .c3d.
+   **Re-checked (2026-12-21; registry cw-c3d-4):** pin stands. Design section 12.2 (level 3)
+   and section 6 (BLAKE3 identity) settle the model; the test asserts the compression-path
+   level constant and compares the emitted frame against a golden frame captured from the
+   locked stack, covering the emitted bytes for this input — the golden frame alone cannot
+   detect a level change (this input emits the same bytes at many levels), hence the
+   explicit level check. Frame provenance against any other libzstd build stays unconfirmed.
 5. **`header.commit_count` is informational.** It is the count at the last save; history is
    derived by walking the commit chain, so a stale value (crash between append and header
    update) is harmless and readers never enforce it. Isolated in the header codec; test
    `commit_count_is_not_enforced`.
-   **Re-checked (2026-12-21, decompiled; registry cw-c3d-5):** pin stands. The design's
-   recovery model (section 7) never consumes the header count — history is derived by walking
-   the commit chain — so informational is consistent; an enforcement policy is not settled
-   anywhere and the pin stays.
+   **Re-checked (2026-12-21; registry cw-c3d-5):** pin stands. The design's recovery model
+   (section 7) never consumes the header count — history is derived by walking the commit
+   chain — so informational is consistent; an enforcement policy is unsettled and the pin
+   stays.
 6. **One writer per file, enforced by an advisory lock.** [`crate::Container::open`] takes an
    advisory exclusive lock that lives as long as the handle: a second open on the same path
    fails with [`crate::Error::Locked`] instead of interleaving arena appends (the torn-tail
@@ -70,9 +64,9 @@ the per-item annotations below; items 7, 8 and 10 are settled by the design draf
    not stopped. Compaction renames a replacement over the original and reopens through
    `Container::open`, re-acquiring the lock on the new inode. Isolated in the locked-handle
    path behind `Container::open`; test `writer_lock_is_taken`.
-   **Re-checked (2026-12-21, decompiled; registry cw-c3d-6):** pin stands. The design settles
-   the one-writer advisory-lock model; the fail-fast `Error::Locked` enforcement detail is
-   this crate's choice, and neither cited target addresses container writer locks.
+   **Re-checked (2026-12-21; registry cw-c3d-6):** pin stands. The design settles the
+   one-writer advisory-lock model; the fail-fast `Error::Locked` enforcement detail is
+   this crate's choice.
 7. **Blob references are enforced at-least-once, not exactly-once.** — **SETTLED by design
    draft (2026-12-21 fix cycle, §3 blob-reference rule); no pin remains.** A save rejects a
    `blob/*` section no `segment/*/records` section references
@@ -91,9 +85,9 @@ the per-item annotations below; items 7, 8 and 10 are settled by the design draf
    no chunk references; the alternative (one stored empty chunk) is rejected because the
    mapping layer needs to distinguish "no content" from "content". Isolated in
    [`crate::chunk::split_section`]; test `empty_section_has_no_chunks`.
-   **Re-checked (2026-12-21, decompiled; registry cw-c3d-9):** pin stands. The design is
-   silent on the empty-section representation; the rationale (the mapping layer must
-   distinguish "no content" from "content") is unchanged and no body settles it.
+   **Re-checked (2026-12-21; registry cw-c3d-9):** pin stands. The design is silent on the
+   empty-section representation; the rationale (the mapping layer must distinguish "no
+   content" from "content") is unchanged.
 10. **Restore re-points by copying references, not by re-chunking.** — **SETTLED by design
     decision (2026-12-20, design draft §12.5 "non-destructive re-point restore", with §2 and
     §7); no pin remains.** `restore(ordinal)` appends a commit (flagged

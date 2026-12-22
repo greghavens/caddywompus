@@ -1,9 +1,9 @@
 //! Conventions whose exact form is not confirmed against the design's alternatives.
 //!
-//! Each item mirrors an entry in `UNCERTAIN.md`. Items 1–6 and 9 are ignored pins:
-//! re-examined 2026-12-21 against the cited decompiled targets (registry §4), every pin
-//! stands with an annotation in the ignore string; the doc comment states what to compare
-//! against. Items 7, 8 and 10 are settled by the design draft (blob-reference rule §3,
+//! Each item mirrors an entry in `UNCERTAIN.md`. Items 1–6 and 9 are ignored pins
+//! (re-examined 2026-12-21; registry §4 wave and §13 appendix): every pin stands with an
+//! annotation in the ignore string; the doc comment states what to compare against.
+//! Items 7, 8 and 10 are settled by the design draft (blob-reference rule §3,
 //! verify-on-read default §6, non-destructive re-point restore §12.5) and run as active
 //! regression tests.
 
@@ -11,7 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use cw_c3d::chunk;
-use cw_c3d::{COMMIT_FLAG_RESTORED, Container, HEADER_SIZE, RECORD_GROUP};
+use cw_c3d::{COMMIT_FLAG_RESTORED, Container, HEADER_SIZE, RECORD_GROUP, ZSTD_LEVEL};
 
 /// Scratch directory under the maintainer's sanctioned scratch area (never `/tmp`).
 fn scratch(name: &str) -> PathBuf {
@@ -39,7 +39,7 @@ fn record_group_split_by_size_only() {
 ///
 /// Compare against: addressing by commit hash (stable across compaction).
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-2): design permits ordinal and/or hash addressing; ordinal chosen; no container addressing body exists in the cited targets"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-2): design permits ordinal and/or hash addressing; ordinal chosen"]
 fn address_by_ordinal() {
     let path = scratch("address_by_ordinal.c3d");
     let _ = fs::remove_file(&path);
@@ -61,7 +61,7 @@ fn address_by_ordinal() {
 ///
 /// Compare against: epoch seconds or a structured timestamp.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-3): design requires wall time plus a monotonic counter but fixes no unit; no timestamp-unit evidence in the cited targets"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-3): design requires wall time plus a monotonic counter but fixes no unit"]
 fn wall_time_is_epoch_millis() {
     let path = scratch("wall_time.c3d");
     let _ = fs::remove_file(&path);
@@ -75,19 +75,27 @@ fn wall_time_is_epoch_millis() {
 
 /// Item 4. zstd frames follow the locked libzstd (1.5.7 via Cargo.lock).
 ///
-/// The emitted frame is compared byte-for-byte against a golden frame captured from the
-/// locked stack at the stated configuration, so a compression-level or stack change fails
-/// the test. Compare against: frames emitted by another libzstd build (still valid,
-/// different bytes) — provenance beyond the locked build stays untested.
+/// The compression path's level is checked explicitly (`ZSTD_LEVEL`, design section 12.2:
+/// level 3). The emitted frame is then compared byte-for-byte against a golden frame
+/// captured from the locked stack, which covers the emitted bytes for this input — the
+/// golden frame alone cannot detect a level change, because this easy input emits the same
+/// bytes at many levels. Compare against: frames emitted by another libzstd build (still
+/// valid, different bytes) — provenance beyond the locked build stays untested.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-4): level and BLAKE3 identity are settled by design; the golden frame pins the locked stack's output; frame provenance against another libzstd build stays unconfirmed"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-4): level asserted explicitly and BLAKE3 identity settled by design; the golden frame pins the locked stack's emitted bytes; frame provenance against another libzstd build stays unconfirmed"]
 fn zstd_frames_follow_the_lock() {
+    // The compression path compresses at crate::ZSTD_LEVEL (chunk.rs); the design-required
+    // level is 3 (design section 12.2). The golden-frame comparison below covers the
+    // emitted bytes, not the level: for this input the same bytes arise at many levels,
+    // so the level itself needs this explicit check.
+    assert_eq!(ZSTD_LEVEL, 3);
     let data: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
     let (comp, flags) = chunk::compress_chunk(&data).unwrap();
     assert_eq!(flags, 0);
     // Golden frame: the 271 bytes the locked zstd stack (libzstd 1.5.7, level 3) emitted
-    // for this exact input on 2026-12-21. Any change to the level or the stack breaks the
-    // byte comparison below.
+    // for this exact input on 2026-12-21. A stack change that alters the emitted bytes
+    // breaks the byte comparison below; a level change can leave them unchanged (hence
+    // the explicit level check above).
     const GOLDEN_HEX: &str = concat!(
         "28b52ffd6010262d0800b40f000102030405060708090a0b0c0d0e",
         "0f101112131415161718191a1b1c1d1e1f20212223242526272829",
