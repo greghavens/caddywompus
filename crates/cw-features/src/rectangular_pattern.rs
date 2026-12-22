@@ -407,12 +407,8 @@ impl RectangularPatternFeatureInput {
     /// length; code 3 when both directions are set and one is not an edge,
     /// axis or sketch line.
     pub fn direction_one(&self, comp: &Component) -> Result<Option<Vector3D>, FeatureError> {
-        resolve_directions(
-            comp,
-            self.direction_one_entity,
-            self.direction_two_entity,
-        )
-        .map(|(one, _)| one)
+        resolve_directions(comp, self.direction_one_entity, self.direction_two_entity)
+            .map(|(one, _)| one)
     }
 
     /// `directionTwo` (get, §4.5): the world-space unit vector of direction
@@ -422,12 +418,8 @@ impl RectangularPatternFeatureInput {
     /// # Errors
     /// As [`Self::direction_one`].
     pub fn direction_two(&self, comp: &Component) -> Result<Option<Vector3D>, FeatureError> {
-        resolve_directions(
-            comp,
-            self.direction_one_entity,
-            self.direction_two_entity,
-        )
-        .map(|(_, two)| two)
+        resolve_directions(comp, self.direction_one_entity, self.direction_two_entity)
+            .map(|(_, two)| two)
     }
 
     /// `quantityOne` (get, §4.5): null while unset.
@@ -1198,12 +1190,9 @@ fn create_rectangular_pattern(
 
     // The directions resolve from the registered geometry; a direction that
     // cannot be read leaves no stored vector.
-    let directions = resolve_directions(
-        comp,
-        input.direction_one_entity,
-        input.direction_two_entity,
-    )
-    .unwrap_or((None, None));
+    let directions =
+        resolve_directions(comp, input.direction_one_entity, input.direction_two_entity)
+            .unwrap_or((None, None));
 
     // The request executes: the role parameters are allocated in the
     // fixed source order. A direct design gets no timeline node (§3.1).
@@ -1793,7 +1782,11 @@ mod tests {
             PatternDistanceType::ExtentPatternDistanceType,
         )
         .unwrap();
-        input.set_direction_two(None, Some(ValueInput::Real(2.0)), Some(ValueInput::Real(1.0)));
+        input.set_direction_two(
+            None,
+            Some(ValueInput::Real(2.0)),
+            Some(ValueInput::Real(1.0)),
+        );
         input
     }
 
@@ -1989,12 +1982,20 @@ mod tests {
         let mut input = RectangularPatternFeatureInput::new();
         // §4.5: setDirectionTwo defines all of direction two in one call and
         // always returns true.
-        assert!(input.set_direction_two(Some(direction_one()), Some(ValueInput::Real(2.0)), Some(ValueInput::Real(1.0))));
+        assert!(input.set_direction_two(
+            Some(direction_one()),
+            Some(ValueInput::Real(2.0)),
+            Some(ValueInput::Real(1.0))
+        ));
         assert_eq!(input.direction_two_entity(), Some(direction_one()));
         assert_eq!(input.quantity_two(), Some(ValueInput::Real(2.0)));
         assert_eq!(input.distance_two(), Some(ValueInput::Real(1.0)));
         // A null entity resets direction two to the default (§4.5).
-        input.set_direction_two(None, Some(ValueInput::Real(2.0)), Some(ValueInput::Real(1.0)));
+        input.set_direction_two(
+            None,
+            Some(ValueInput::Real(2.0)),
+            Some(ValueInput::Real(1.0)),
+        );
         assert!(input.direction_two_entity().is_none());
         // The standalone directionTwoEntity setter accepts null (reset).
         input.set_direction_two_entity(Some(direction_one()));
@@ -2054,7 +2055,10 @@ mod tests {
             .filter_map(|pid| comp.param(*pid))
             .map(|p| p.role())
             .collect();
-        assert_eq!(roles, vec!["countU", "CountV", "uSpaceDistance", "vSpaceDistance"]);
+        assert_eq!(
+            roles,
+            vec!["countU", "CountV", "uSpaceDistance", "vSpaceDistance"]
+        );
         // The state readbacks.
         assert_eq!(feature.input_entities().unwrap().len(), 2);
         assert_eq!(feature.direction_one_entity(), Some(direction_one()));
@@ -2334,7 +2338,11 @@ mod tests {
         let mut comp = Component::new();
         let mut input = full_input();
         input.set_quantity_one(ValueInput::Real(1e18));
-        input.set_direction_two(None, Some(ValueInput::Real(1e18)), Some(ValueInput::Real(1.0)));
+        input.set_direction_two(
+            None,
+            Some(ValueInput::Real(1e18)),
+            Some(ValueInput::Real(1.0)),
+        );
         add_rectangular_pattern(&mut comp, &input).unwrap();
         let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
         let elements = feature.pattern_elements().unwrap();
