@@ -539,7 +539,7 @@ impl Drawing {
                 .drawing_sketch,
         );
         // Each sheet sketch on its own layer, named like the sketch; placed sketch
-        // symbols on the current layer.
+        // symbols on their symbol's layer.
         for (layer, geometry) in self.sheet_sketch_geometry(sheet)? {
             if geometry.is_empty() {
                 continue;
