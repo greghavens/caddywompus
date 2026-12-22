@@ -54,7 +54,7 @@ pub use codepages::{CodePage, CodePages};
 pub use deflate::{DEFLATE_LEVEL, Deflater, Inflater, MEM_LEVEL, WINDOW_BITS, zlib_version};
 pub use error::{Result, ZipError};
 pub use format::{DosDateTime, Method};
-pub use layout::{ArchiveBuilder, member_order, reopened_member_order};
+pub use layout::{ArchiveBuilder, member_order};
 pub use package::{CaseFolding, FileData, OpenOptions, Package, PackageFile, PackageMember};
 pub use read::{Entry, EntryReader, ZipArchive};
 pub use seek::SeekArchive;
