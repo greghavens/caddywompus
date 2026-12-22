@@ -20,6 +20,18 @@ use crate::timeline::{self, Action};
 use crate::toolbars::{ToolbarControl, ToolbarControls};
 use crate::viewport::{self, Modifiers};
 
+/// The design-family workspaces: the switcher puts no separator before them.
+pub const DESIGN_FAMILY: [&str; 8] = [
+    "TSplineEnvironment",
+    "FusionSolidEnvironment",
+    "FusionSheetMetalEnvironment",
+    "MeshEnvironment",
+    "SimplifyWMEnv",
+    "EditModelWMEnv",
+    "SimCompareEnvironment",
+    "ExploreEnvironment",
+];
+
 /// The workspace switcher's entries for a design, in the reference order.
 pub const SWITCHER_ORDER: [&str; 7] = [
     "FusionSolidEnvironment",
@@ -1014,7 +1026,11 @@ impl Shell {
             pal.text,
         );
         egui::Popup::menu(&resp).show(|ui| {
-            for ws in Self::workspace_entries() {
+            for (i, ws) in Self::workspace_entries().into_iter().enumerate() {
+                // Every workspace outside the design family has a separator before it.
+                if i > 0 && !DESIGN_FAMILY.contains(&ws) {
+                    ui.separator();
+                }
                 if ws == DRAWING_WORKSPACE {
                     ui.menu_button(label(ws), |ui| {
                         for cmd in DRAWING_FROM {
