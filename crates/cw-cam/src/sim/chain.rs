@@ -12,7 +12,7 @@
 use super::{
     ISSUE_RETRACT_WITHOUT_LIMITS, ISSUE_SOLVE_FAILED, Record, SectionType, severity_of_issue,
 };
-use crate::machine::solver::MachineSolver;
+use crate::machine::solver::{MachineSolver, Rigid};
 
 /// A tilted work plane started while TCP is active.
 pub const ISSUE_TWP_WITH_TCP: i32 = 14;
@@ -27,9 +27,9 @@ pub enum TiltedWorkPlane {
     /// Off.
     #[default]
     Off,
-    /// By Euler angles.
-    ByEulerAngles([f64; 3]),
-    /// By spatial angles.
+    /// By Euler angles: the post's convention number (0..24) and the angles in radians.
+    ByEulerAngles(i32, [f64; 3]),
+    /// By spatial angles (radians).
     BySpatialAngles([f64; 3]),
     /// Aligned to the current pose.
     ByAlignToPose,
@@ -61,6 +61,40 @@ pub enum Event {
     RetractAlongToolAxisToLimit,
     /// Tool change: number and whether it is a turning tool.
     ToolChange(i32, bool),
+    /// A post movement to a target in work or machine coordinates.
+    Movement(Movement),
+}
+
+/// One coordinate of a [`Movement`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum MovementCoordinate {
+    /// X of the target point.
+    X(f64),
+    /// Y of the target point.
+    Y(f64),
+    /// Z of the target point.
+    Z(f64),
+    /// A machine axis named as in the post's axis ordering.
+    Named(String, f64),
+}
+
+/// A post movement to a target (`moveToTargetInWorkCoords` / `moveToTargetInMachineCoords`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Movement {
+    /// Machine-axis coordinates (true) or work coordinates (false).
+    pub machine_coords: bool,
+    /// Programming mode: 0 rapid, 1 feed; any other value moves without a motion record.
+    pub mode: i32,
+    /// Feedrate kind and value (kind 1 carries a feed).
+    pub feedrate: Option<(i32, f64)>,
+    /// Teleport: the forwarded motion is disjoint.
+    pub teleport: bool,
+    /// Kinematic interpolation mode of the forwarded motion.
+    pub interpolation: u32,
+    /// Rotary traverse in the programmed direction.
+    pub rotary_traverse: bool,
+    /// Coordinates.
+    pub coordinates: Vec<MovementCoordinate>,
 }
 
 /// A processing stage.
@@ -78,46 +112,78 @@ fn issue(code: i32, text: &str) -> Event {
     })
 }
 
-/// Rejects a tilted work plane started while TCP is active.
-#[derive(Debug, Default)]
-pub struct CatchErrors {
-    tcp: bool,
-}
-
-impl Stage for CatchErrors {
-    fn process(&mut self, ev: Event, out: &mut Vec<Event>) {
-        match &ev {
-            Event::TcpMode(on) => self.tcp = *on,
-            Event::TiltedWorkPlane(t) if *t != TiltedWorkPlane::Off && self.tcp => {
-                out.push(issue(
-                    ISSUE_TWP_WITH_TCP,
-                    "a tilted work plane cannot start while TCP is active; fix the post configuration",
-                ));
-                return;
-            }
-            _ => {}
-        }
-        out.push(ev);
-    }
-}
-
-/// Tracks the TCP mode and tilted work plane.
-#[derive(Debug, Default)]
+/// TCP and tilted-work-plane state kept by the controller-state stages: each mode is 0 while
+/// unknown, 1 off, 2 on.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ControllerState {
-    /// TCP active.
-    pub tcp_mode: bool,
+    /// TCP mode (0 unknown, 1 off, 2 on).
+    pub tcp_mode: u8,
+    /// Tilted-work-plane mode (0 unknown, 1 off, 2 on).
+    pub twp_mode: u8,
     /// Current tilted work plane.
     pub tilted_work_plane: TiltedWorkPlane,
 }
 
-impl Stage for ControllerState {
-    fn process(&mut self, ev: Event, out: &mut Vec<Event>) {
-        match &ev {
-            Event::TcpMode(on) => self.tcp_mode = *on,
-            Event::TiltedWorkPlane(t) => self.tilted_work_plane = *t,
+impl ControllerState {
+    /// Applies a TCP or tilted-work-plane event; an activating plane while TCP is unknown sets
+    /// TCP off.
+    pub fn update(&mut self, ev: &Event) {
+        match ev {
+            Event::TcpMode(on) => self.tcp_mode = if *on { 2 } else { 1 },
+            Event::TiltedWorkPlane(t) => {
+                let active = *t != TiltedWorkPlane::Off;
+                if active && self.tcp_mode == 0 {
+                    self.tcp_mode = 1;
+                }
+                self.twp_mode = if active { 2 } else { 1 };
+                self.tilted_work_plane = *t;
+            }
             _ => {}
         }
+    }
+}
+
+/// The first stage: tracks the controller state and checks mode changes. Every event is
+/// forwarded first; then an activating tilted work plane while TCP is on raises 14, and a TCP
+/// change (16) or tilted-work-plane change (17) while the next stage, radius compensation, is
+/// compensating raises its code. One plane event can raise both 14 and 17.
+#[derive(Debug, Default)]
+pub struct CatchErrors {
+    /// The controller state.
+    pub state: ControllerState,
+    /// Whether the radius-compensation stage is compensating (kept current by the chain).
+    pub compensating: bool,
+}
+
+impl Stage for CatchErrors {
+    fn process(&mut self, ev: Event, out: &mut Vec<Event>) {
+        self.state.update(&ev);
+        let (tcp_change, twp) = match &ev {
+            Event::TcpMode(_) => (true, None),
+            Event::TiltedWorkPlane(t) => (false, Some(*t)),
+            _ => (false, None),
+        };
         out.push(ev);
+        if tcp_change && self.compensating {
+            out.push(issue(
+                ISSUE_TCP_DURING_COMPENSATION,
+                "TCP mode cannot change while radius compensation is active",
+            ));
+        }
+        if let Some(t) = twp {
+            if t != TiltedWorkPlane::Off && self.state.tcp_mode == 2 {
+                out.push(issue(
+                    ISSUE_TWP_WITH_TCP,
+                    "a tilted work plane cannot start while TCP is active; fix the post configuration",
+                ));
+            }
+            if self.compensating {
+                out.push(issue(
+                    ISSUE_TWP_DURING_COMPENSATION,
+                    "the tilted work plane cannot change while radius compensation is active",
+                ));
+            }
+        }
     }
 }
 
@@ -167,6 +233,12 @@ fn line_intersection(p1: [f64; 3], p2: [f64; 3], q1: [f64; 3], q2: [f64; 3]) -> 
 }
 
 impl RadiusCompensation {
+    /// True when a side is commanded and the radius is at least 1e-9.
+    #[must_use]
+    pub fn is_compensating(&self) -> bool {
+        self.side != Compensation::Off && self.radius >= 1e-9
+    }
+
     fn signed(&self) -> f64 {
         match self.side {
             Compensation::Left => self.radius,
@@ -214,18 +286,8 @@ impl Stage for RadiusCompensation {
                 self.radius = radius;
                 out.push(Event::Compensation(side, radius));
             }
-            Event::TcpMode(_) if self.side != Compensation::Off => {
-                out.push(issue(
-                    ISSUE_TCP_DURING_COMPENSATION,
-                    "TCP mode cannot change while radius compensation is active",
-                ));
-            }
-            Event::TiltedWorkPlane(_) if self.side != Compensation::Off => {
-                out.push(issue(
-                    ISSUE_TWP_DURING_COMPENSATION,
-                    "the tilted work plane cannot change while radius compensation is active",
-                ));
-            }
+            // Mode changes pass at once, ahead of any held move.
+            ev @ (Event::TcpMode(_) | Event::TiltedWorkPlane(_)) => out.push(ev),
             Event::Record(r @ Record::Linear { .. }) if self.side != Compensation::Off => {
                 let to = target_of(&r).unwrap_or([0.0; 3]);
                 let Some(from) = self.last.replace(to) else {
@@ -339,20 +401,38 @@ impl Stage for NcToolInsertion {
     }
 }
 
-/// The kinematic solver stage. The post's `AxisOrdering` is applied to the machine and
-/// forwarded unchanged; the stage never writes one itself. An `AxisValues` record with at least
-/// two values and a NaN first value asks for a solve: it is held back, and the next motion
-/// (rapid, linear, 5D or helical) moves the machine to the held values (refused when the count
-/// differs from the ordering), solves the linear axes for the motion's end point, reports a
-/// failure with code 8, and forwards the machine's whole pose as `AxisValues` before the motion.
-/// Any other `AxisValues` record moves the machine and is forwarded at once. A motion with
-/// nothing held passes unchanged. A retract to the limit on a machine whose solved axes have no
-/// limits is reported with code 23. The overtravel of every solved pose is collected
-/// separately.
+/// The kinematic solver stage, itself a controller-state stage. The post's `AxisOrdering` is
+/// applied to the machine and forwarded unchanged; the stage never writes one itself.
+///
+/// An `AxisValues` record with at least two values and a NaN first value asks for a solve: it
+/// is held back, and the next motion (rapid, linear, 5D or helical) moves the machine to the
+/// held values (refused when the count differs from the ordering), solves the linear axes for
+/// the motion's end point, reports a failure with code 8, and forwards the machine's whole pose
+/// as `AxisValues` before the motion. Any other `AxisValues` record moves the machine and is
+/// forwarded at once. A motion with nothing held passes unchanged.
+///
+/// A [`Movement`] is replaced by the machine's resulting pose (`AxisValues`) and a `Rapid5D` or
+/// `Linear5D` whose tool axis is the head's z axis in table coordinates; nothing is forwarded
+/// while the ordering is empty, and a failed solve on this path is not reported.
+///
+/// Tagged frames place the post's coordinates: a post point goes through the tilted plane
+/// (mode 2) or the post output frame (mode 1) into `WorkCS`, through `WorkCS` into the model,
+/// into `PartReference` coordinates, and through `UserTableAttach` into table coordinates. Mode
+/// 2 is used while a tilted plane is on, else mode 1 while TCP is on, else mode 3 (neither).
+///
+/// A retract to the limit on a machine whose solved axes have no limits is reported with code
+/// 23. The overtravel of every pending-path pose is collected separately.
 #[derive(Debug)]
 pub struct SolverStage {
     solver: MachineSolver,
     pending: Option<Vec<f64>>,
+    /// Controller state.
+    pub state: ControllerState,
+    frames: std::collections::BTreeMap<(String, String), super::Frame>,
+    tilted: Rigid,
+    home_pose: Vec<f64>,
+    plane_pose: Vec<f64>,
+    feed: Option<(i32, f64)>,
     /// The tool reference frame (set by a `ToolReference` frame based on `ToolCS`); its origin
     /// is the solved tool tip.
     pub tool_reference: Option<super::Frame>,
@@ -360,13 +440,25 @@ pub struct SolverStage {
     pub overtravels: Vec<crate::machine::overtravel::Violation>,
 }
 
+/// Movement code of high-feed moves (no programmed feed).
+const MOVEMENT_HIGH_FEED: u32 = 15;
+/// Movement code whose flags word starts the motions of a [`Movement`].
+const MOVEMENT_OF_TARGET_MOVES: u32 = 17;
+
 impl SolverStage {
-    /// A stage for a solver (the machine is at home).
+    /// A stage for a solver; the machine is at home and that pose is kept for movements.
     #[must_use]
     pub fn new(solver: MachineSolver) -> Self {
+        let home_pose = solver.part_values();
         SolverStage {
             solver,
             pending: None,
+            state: ControllerState::default(),
+            frames: std::collections::BTreeMap::new(),
+            tilted: Rigid::IDENTITY,
+            home_pose,
+            plane_pose: Vec::new(),
+            feed: None,
             tool_reference: None,
             overtravels: Vec::new(),
         }
@@ -377,12 +469,177 @@ impl SolverStage {
     pub fn solver(&self) -> &MachineSolver {
         &self.solver
     }
+
+    fn frame(&self, tag: &str, base: &str) -> Rigid {
+        self.frames
+            .get(&(tag.to_string(), base.to_string()))
+            .map_or(Rigid::IDENTITY, Rigid::from_frame)
+    }
+
+    /// The transform from post coordinates to table coordinates in the current mode.
+    #[must_use]
+    pub fn post_to_table(&self) -> Rigid {
+        let outer = self
+            .frame("UserTableAttach", "TableAttach")
+            .then_inner(&self.frame("PartReference", "ModelCS").inverse())
+            .then_inner(&self.frame("WorkCS", "ModelCS"));
+        if self.state.twp_mode == 2 {
+            outer.then_inner(&self.tilted)
+        } else if self.state.tcp_mode == 2 {
+            outer.then_inner(&self.frame("PostOutput", "NCTable"))
+        } else {
+            outer
+        }
+    }
+
+    fn tilted_frame(&self, t: TiltedWorkPlane) -> Rigid {
+        let r = match t {
+            TiltedWorkPlane::Off => return Rigid::IDENTITY,
+            TiltedWorkPlane::ByEulerAngles(c, a) => match super::euler::euler_matrix(c, a) {
+                Some(r) => r,
+                None => return Rigid::IDENTITY,
+            },
+            TiltedWorkPlane::BySpatialAngles(a) => super::euler::spatial_matrix(a),
+            TiltedWorkPlane::ByAlignToPose => {
+                let h = self.solver.head_in_table();
+                let x = h.apply_vector([1.0, 0.0, 0.0]);
+                let z = h.apply_vector([0.0, 0.0, 1.0]);
+                return super::Frame::make([0.0; 3], x, z)
+                    .map_or(Rigid::IDENTITY, |f| Rigid::from_frame(&f));
+            }
+        };
+        let x = [r[0][0], r[1][0], r[2][0]];
+        let z = [r[0][2], r[1][2], r[2][2]];
+        super::Frame::make([0.0; 3], x, z).map_or(Rigid::IDENTITY, |f| Rigid::from_frame(&f))
+    }
+
+    fn remember_feed(&mut self, r: &Record) {
+        match r {
+            Record::Linear { feed, flags, .. } | Record::Linear5D { feed, flags, .. } => {
+                self.feed = Some(
+                    if super::MotionSettings::movement_of(*flags) == MOVEMENT_HIGH_FEED {
+                        (0, 0.0)
+                    } else {
+                        (1, *feed)
+                    },
+                );
+            }
+            Record::Helical { feed, .. } => self.feed = Some((1, *feed)),
+            _ => {}
+        }
+    }
+
+    fn movement(&mut self, m: &Movement, out: &mut Vec<Event>) {
+        if let Some(f) = m.feedrate {
+            self.feed = Some(f);
+        }
+        let mut pose = self.solver.axis_values();
+        let mut point = [None; 3];
+        for c in &m.coordinates {
+            match c {
+                MovementCoordinate::X(v) => point[0] = Some(*v),
+                MovementCoordinate::Y(v) => point[1] = Some(*v),
+                MovementCoordinate::Z(v) => point[2] = Some(*v),
+                MovementCoordinate::Named(n, v) => {
+                    if let Some(i) = self.solver.slot_of_name(n) {
+                        pose[i] = *v;
+                    }
+                }
+            }
+        }
+        let target = if m.machine_coords {
+            self.solver.move_to(&pose);
+            self.solver.tool_tip_in_table()
+        } else {
+            let to_table = self.post_to_table();
+            let mut p = to_table.inverse().apply(self.solver.tool_tip_in_table());
+            for (c, v) in p.iter_mut().zip(point) {
+                if let Some(v) = v {
+                    *c = v;
+                }
+            }
+            let target = to_table.apply(p);
+            if self.state.tcp_mode == 2 {
+                self.solver.move_to(&pose);
+                let _ = self.solver.solve(target);
+                target
+            } else {
+                let saved = self.solver.part_values();
+                let stored = if self.state.twp_mode == 2 {
+                    self.plane_pose.clone()
+                } else {
+                    self.home_pose.clone()
+                };
+                self.solver.set_part_values(&stored);
+                let mut with_named = self.solver.axis_values();
+                for c in &m.coordinates {
+                    if let MovementCoordinate::Named(n, v) = c
+                        && let Some(i) = self.solver.slot_of_name(n)
+                    {
+                        with_named[i] = *v;
+                    }
+                }
+                self.solver.move_to(&with_named);
+                let _ = self.solver.solve(target);
+                let solved = self.solver.axis_values();
+                self.solver.set_part_values(&saved);
+                let n = self.solver.solved_slot_count().min(pose.len());
+                pose[..n].copy_from_slice(&solved[..n]);
+                self.solver.move_to(&pose);
+                self.solver.tool_tip_in_table()
+            }
+        };
+        let values = self.solver.axis_values();
+        if values.is_empty() {
+            return;
+        }
+        out.push(Event::Record(Record::AxisValues(values)));
+        let mut flags = super::MotionSettings(super::MotionSettings::movement_flags(
+            MOVEMENT_OF_TARGET_MOVES,
+        ));
+        flags.set_interpolation_mode(m.interpolation);
+        flags.set_rotary_traverse_mode(m.rotary_traverse);
+        flags.set_disjoint(m.teleport);
+        let axis = self.solver.tool_axis_in_table();
+        match m.mode {
+            0 => out.push(Event::Record(Record::Rapid5D {
+                target,
+                axis,
+                flags: flags.0,
+            })),
+            1 => out.push(Event::Record(Record::Linear5D {
+                target,
+                axis,
+                feed: match self.feed {
+                    Some((1, f)) => f,
+                    _ => 0.0,
+                },
+                flags: flags.0,
+            })),
+            _ => {}
+        }
+    }
 }
 
 impl Stage for SolverStage {
     fn process(&mut self, ev: Event, out: &mut Vec<Event>) {
+        self.state.update(&ev);
         match &ev {
+            Event::TiltedWorkPlane(t) => {
+                if *t != TiltedWorkPlane::Off {
+                    self.tilted = self.tilted_frame(*t);
+                    self.plane_pose = self.solver.part_values();
+                } else {
+                    self.tilted = Rigid::IDENTITY;
+                }
+            }
+            Event::Movement(m) => {
+                let m = m.clone();
+                self.movement(&m, out);
+                return;
+            }
             Event::Record(Record::TaggedFrame { tag, base, frame }) => {
+                self.frames.insert((tag.clone(), base.clone()), *frame);
                 if tag == "ToolReference" && base == "ToolCS" {
                     self.tool_reference = Some(*frame);
                     self.solver.set_tool_tip(frame.origin);
@@ -410,6 +667,7 @@ impl Stage for SolverStage {
                 self.solver.move_to(v);
             }
             Event::Record(r) => {
+                self.remember_feed(r);
                 if let (Some(target), Some(_)) = (target_of(r), motion_direction(r))
                     && let Some(held) = self.pending.take()
                 {
@@ -568,8 +826,6 @@ impl Stage for IssueChecking {
 pub struct ProcessingChain {
     /// Mode checks.
     pub catch_errors: CatchErrors,
-    /// Controller state.
-    pub controller: ControllerState,
     /// Radius compensation.
     pub compensation: RadiusCompensation,
     /// Turning threads.
@@ -591,7 +847,6 @@ impl ProcessingChain {
     pub fn new(solver: Option<MachineSolver>, turning_spindle: &str) -> Self {
         ProcessingChain {
             catch_errors: CatchErrors::default(),
-            controller: ControllerState::default(),
             compensation: RadiusCompensation::default(),
             threading: TurningThreading::new(turning_spindle),
             tool_insertion: NcToolInsertion::default(),
@@ -605,7 +860,6 @@ impl ProcessingChain {
     fn stages(&mut self) -> Vec<&mut dyn Stage> {
         let mut v: Vec<&mut dyn Stage> = vec![
             &mut self.catch_errors,
-            &mut self.controller,
             &mut self.compensation,
             &mut self.threading,
             &mut self.tool_insertion,
@@ -619,6 +873,7 @@ impl ProcessingChain {
     }
 
     fn run(&mut self, mut events: Vec<Event>, flush: bool) {
+        self.catch_errors.compensating = self.compensation.is_compensating();
         for stage in self.stages() {
             let mut next = Vec::new();
             for ev in events {
@@ -682,13 +937,16 @@ mod tests {
     fn tilted_plane_with_tcp_is_an_error() {
         let mut c = ProcessingChain::new(None, "C");
         c.push(Event::TcpMode(true));
-        c.push(Event::TiltedWorkPlane(TiltedWorkPlane::ByEulerAngles(
-            [0.0; 3],
-        )));
+        let plane = TiltedWorkPlane::ByEulerAngles(18, [0.0; 3]);
+        c.push(Event::TiltedWorkPlane(plane));
+        // Turning the plane off never raises 14.
+        c.push(Event::TiltedWorkPlane(TiltedWorkPlane::Off));
         let out = c.finish();
         assert_eq!(c.issues.simulation_error_range().len(), 1);
         assert!(matches!(out[0], Record::Issue { code: 14, .. }));
-        assert_eq!(c.controller.tilted_work_plane, TiltedWorkPlane::Off);
+        // The event still passes: the plane was set, then turned off.
+        assert_eq!(c.catch_errors.state.twp_mode, 1);
+        assert_eq!(c.catch_errors.state.tcp_mode, 2);
     }
 
     #[test]
@@ -847,5 +1105,181 @@ mod tests {
                 .iter()
                 .all(|r| !matches!(r, Record::Issue { .. }))
         );
+    }
+
+    fn trunnion_chain() -> ProcessingChain {
+        let mut c = ProcessingChain::new(Some(crate::machine::solver::tests::trunnion()), "C");
+        let ordering: Vec<(String, String)> = ["x", "y", "z", "a", "c"]
+            .iter()
+            .map(|i| (i.to_uppercase(), i.to_string()))
+            .collect();
+        c.push(Event::Record(Record::AxisOrdering(ordering)));
+        c
+    }
+
+    fn movement(machine: bool, mode: i32, coordinates: Vec<MovementCoordinate>) -> Event {
+        Event::Movement(Movement {
+            machine_coords: machine,
+            mode,
+            feedrate: None,
+            teleport: false,
+            interpolation: 0,
+            rotary_traverse: false,
+            coordinates,
+        })
+    }
+
+    fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+    }
+
+    #[test]
+    fn machine_coordinate_movement_applies_named_axes() {
+        let mut c = trunnion_chain();
+        c.push(movement(
+            true,
+            0,
+            vec![
+                MovementCoordinate::Named("Z".into(), -20.0),
+                MovementCoordinate::X(5.0),
+                MovementCoordinate::Named("Q".into(), 1.0),
+            ],
+        ));
+        let out = c.finish();
+        assert_eq!(out[1], Record::AxisValues(vec![0.0, 0.0, -20.0, 0.0, 0.0]));
+        let Record::Rapid5D {
+            target,
+            axis,
+            flags,
+        } = out[2]
+        else {
+            panic!("{:?}", out[2]);
+        };
+        assert!(close(target, [0.0, 0.0, -20.0]));
+        assert!(close(axis, [0.0, 0.0, 1.0]));
+        assert_eq!(flags, 0x10004);
+        assert_eq!(out.len(), 3);
+        // Without an ordering nothing is forwarded.
+        let mut c = ProcessingChain::new(Some(crate::machine::solver::tests::trunnion()), "C");
+        let mut s = crate::machine::solver::tests::trunnion();
+        s.set_ordering(&[]);
+        c.solver = Some(SolverStage::new(s));
+        c.push(movement(true, 0, vec![]));
+        assert!(c.finish().is_empty());
+    }
+
+    #[test]
+    fn work_coordinate_movement_with_tcp_solves_the_target() {
+        let mut c = trunnion_chain();
+        c.push(Event::TcpMode(true));
+        c.push(Event::Movement(Movement {
+            machine_coords: false,
+            mode: 1,
+            feedrate: Some((1, 500.0)),
+            teleport: true,
+            interpolation: 1,
+            rotary_traverse: true,
+            coordinates: vec![
+                MovementCoordinate::X(1.0),
+                MovementCoordinate::Y(2.0),
+                MovementCoordinate::Z(3.0),
+            ],
+        }));
+        let out = c.finish();
+        assert_eq!(out[1], Record::AxisValues(vec![-1.0, -2.0, 3.0, 0.0, 0.0]));
+        let Record::Linear5D {
+            target,
+            feed,
+            flags,
+            ..
+        } = out[2]
+        else {
+            panic!("{:?}", out[2]);
+        };
+        assert!(close(target, [1.0, 2.0, 3.0]));
+        assert_eq!(feed, 500.0);
+        let f = crate::sim::MotionSettings(flags);
+        assert!(f.is_disjoint());
+        assert_eq!(
+            (
+                f.interpolation_mode(),
+                f.rotary_traverse_mode(),
+                f.movement()
+            ),
+            (1, 1, 17)
+        );
+    }
+
+    #[test]
+    fn work_coordinate_movement_without_tcp_starts_from_the_stored_pose() {
+        let mut c = trunnion_chain();
+        c.push(Event::Record(Record::AxisValues(vec![
+            0.0, 0.0, 0.0, 0.0, 0.0,
+        ])));
+        // A high-feed linear move leaves no programmed feed.
+        c.push(Event::Record(Record::Linear {
+            target: [0.0; 3],
+            feed: 300.0,
+            flags: crate::sim::MotionSettings::movement_flags(15),
+        }));
+        c.push(movement(
+            false,
+            1,
+            vec![
+                MovementCoordinate::X(10.0),
+                MovementCoordinate::Named("C".into(), 90.0),
+            ],
+        ));
+        let out = c.finish();
+        let Record::AxisValues(v) = &out[3] else {
+            panic!("{:?}", out[3]);
+        };
+        assert_eq!(v[4], 90.0);
+        let Record::Linear5D { target, feed, .. } = out[4] else {
+            panic!("{:?}", out[4]);
+        };
+        assert!(close(target, [10.0, 0.0, 0.0]), "{target:?}");
+        assert_eq!(feed, 0.0);
+        // The pose kept by the machine is the forwarded one.
+        assert_eq!(&c.solver.as_ref().unwrap().solver().axis_values(), v);
+    }
+
+    #[test]
+    fn tilted_plane_places_post_points() {
+        let mut c = trunnion_chain();
+        c.push(Event::Record(Record::TaggedFrame {
+            tag: "WorkCS".into(),
+            base: "ModelCS".into(),
+            frame: crate::sim::Frame {
+                origin: [0.0, 0.0, 5.0],
+                x: [1.0, 0.0, 0.0],
+                z: [0.0, 0.0, 1.0],
+            },
+        }));
+        c.push(Event::TiltedWorkPlane(TiltedWorkPlane::ByEulerAngles(
+            18,
+            [0.0, 0.0, std::f64::consts::FRAC_PI_2],
+        )));
+        let s = c.solver.as_ref().unwrap();
+        // The plane turned TCP from unknown to off.
+        assert_eq!((s.state.tcp_mode, s.state.twp_mode), (1, 2));
+        assert!(close(
+            s.post_to_table().apply([1.0, 0.0, 0.0]),
+            [0.0, 1.0, 5.0]
+        ));
+        c.push(movement(
+            false,
+            0,
+            vec![
+                MovementCoordinate::X(1.0),
+                MovementCoordinate::Y(0.0),
+                MovementCoordinate::Z(0.0),
+            ],
+        ));
+        let out = c.finish();
+        let Some(Record::Rapid5D { target, .. }) = out.last() else {
+            panic!("{out:?}");
+        };
+        assert!(close(*target, [0.0, 1.0, 5.0]));
     }
 }
