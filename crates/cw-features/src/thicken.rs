@@ -20,7 +20,7 @@
 //!   unobservable through `createInput` (which always applies its argument);
 //!   the model stores 0 (CF-152).
 //! - §11.3 `add`: the description names **no** check for the thicken family
-//!   beyond the line-138 `checkTargetBaseFeature` step, which the model does
+//!   beyond the line-138 target-base-feature check, which the model does
 //!   not run at `add` (the mirror/offset/patch precedent; CF-20 covers the
 //!   edit-state question). §11.3 states no empty-list rule (CF-153).
 //! - §11.3 `ThickenFeature`: `inputFaces` RW (setter needs rollTo);
@@ -28,32 +28,30 @@
 //!   ModelParameter edits are not gated, §21.1d); `isSymmetric` RW;
 //!   `operation` RW; `isChainSelection` read-only; `thickenType` RW;
 //!   `setInputEntities(inputFaces, isChainSelection = true) -> bool`. §21.1d
-//!   gates exactly five members: the `inputFaces` setter (`18055d810`), the
-//!   `isSymmetric` setter (`18055e2a0`), the `operation` setter (`18055e6d0`),
-//!   `setInputEntities` (`18055ed30`) and the `thickenType` setter
-//!   (`18055f120`); the getters run no roll-back check (§21.1d preamble).
+//!   gates exactly five members: the `inputFaces` setter, the
+//!   `isSymmetric` setter, the `operation` setter,
+//!   `setInputEntities` and the `thickenType` setter;
+//!   the getters run no roll-back check (§21.1d preamble).
 //! - §11.3 has **no edit-mode operation rule** (unlike the §5.1 offset rule
 //!   modelled as CF-134): the creation helper of this family runs only the
 //!   line-138 target-base check, so the gated setters carry no edit-mode
 //!   operation check.
-//! - §21.2: the persisted `DcThickenFeature` fields include `rThickness` (the
+//! - §21.2: the persisted thicken feature fields include `rThickness` (the
 //!   best evidence for the thickness ModelParameter role — CF-151),
 //!   `isSymmetric`, `booleanOperation`, `facesRefs` and `isTangentPropagation`;
-//!   `FusionXLayer10` `18055fd90` sets the distance-field flag for type 1
-//!   (rounded) and getter `18055f3b0` reads this flag as the type. The
-//!   compute request is `1809c9ec0`.
+//!   the API layer sets the distance-field flag for type 1 (rounded) and the
+//!   getter reads this flag as the type.
 //! - ThickenTypes: `SharpThickenType`=0 (default), `RoundedThickenType`=1;
 //!   the enum setters range-check 0..=1 (§24.7 general rule).
-//! - Divergences (settled precedents applied): the §21.1c vtable listing for
-//!   `ThickenFeatureInput` (25..34, 37..40) names no `targetBaseFeature`
-//!   slot (35/36 missing), but §11.3 and the §21.1 property table list the
+//! - Divergences (settled precedents applied): the §21.1c member listing for
+//!   `ThickenFeatureInput` names no `targetBaseFeature` member, but §11.3 and the §21.1 property table list the
 //!   property RW — the model stores the field (CF-154). Line 138's
-//!   `checkTargetBaseFeature` is not modelled at `add` (store-only precedent).
+//!   target-base-feature check is not modelled at `add` (store-only precedent).
 //!
 //! Open items (pins in `tests/uncertain_pins.rs`, register in
 //! `UNCERTAIN.md`): the default-name key (CF-150), the provisional thickness
 //! role (CF-151), the operation filter (CF-152), the empty face list at `add`
-//! (CF-153), the input vtable targetBaseFeature gap (CF-154) and the
+//! (CF-153), the input member-listing targetBaseFeature gap (CF-154) and the
 //! symmetric-thickness persisted doubling (CF-155).
 
 use cw_topology::FaceId;
@@ -137,7 +135,7 @@ impl Default for ThickenFeatureInput {
 impl ThickenFeatureInput {
     /// A fresh input: chaining on, Sharp thicken, no thickness, not symmetric,
     /// no target base feature, no creation occurrence (§11.3 defaults; the
-    /// constructor values are code-confirmed at `18055f840`).
+    /// constructor values are confirmed).
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -519,7 +517,7 @@ impl<'a> ThickenFeatures<'a> {
 
 /// The provisional role of the thickness parameter. §24.6 has no thicken row;
 /// §11.3 says the feature's `thickness` is a `ModelParameter` and §21.2 names
-/// the persisted `DcThickenFeature` field `rThickness` — the best evidence for
+/// the persisted thicken feature field `rThickness` — the best evidence for
 /// the role string the model allocates (capture item, CF-151).
 const THICKEN_ROLES: &[&str] = &["rThickness"];
 
@@ -672,10 +670,10 @@ impl<'a> ThickenFeature<'a> {
     // -----------------------------------------------------------------------
     // The gated setters (§11.3): associated functions over the component, the
     // house pattern for feature-side setters (offset §5.1 precedent). §21.1d
-    // gates exactly five members: the `inputFaces` setter (`18055d810`), the
-    // `isSymmetric` setter (`18055e2a0`), the `operation` setter (`18055e6d0`),
-    // `setInputEntities` (`18055ed30`) and the `thickenType` setter
-    // (`18055f120`). §11.3 has no edit-mode operation rule (unlike §5.1), so
+    // gates exactly five members: the `inputFaces` setter, the
+    // `isSymmetric` setter, the `operation` setter,
+    // `setInputEntities` and the `thickenType` setter.
+    // §11.3 has no edit-mode operation rule (unlike §5.1), so
     // no edit-mode check runs here.
     // -----------------------------------------------------------------------
 
@@ -759,7 +757,7 @@ impl<'a> ThickenFeature<'a> {
 
     /// `operation` (set [RB], §11.3) from the raw API integer: §11.3 documents
     /// no value filter for the thicken family (CF-152), so no value check runs
-    /// before the roll-back gate (§21.1d: `18055e6d0`).
+    /// before the roll-back gate (§21.1d).
     ///
     /// # Errors
     /// Code 3 for a feature that cannot be edited (§1.6).
@@ -777,7 +775,7 @@ impl<'a> ThickenFeature<'a> {
 
     /// `thickenType` (set [RB], §11.3) from the typed value: delegates to the
     /// raw setter, so the range check runs (§24.7 general rule) before the
-    /// roll-back gate (§21.1d: `18055f120`).
+    /// roll-back gate (§21.1d).
     pub fn set_thicken_type(
         comp: &mut Component,
         feature: FeatureId,
