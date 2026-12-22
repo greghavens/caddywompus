@@ -6,7 +6,8 @@
 //! one `template` element per operation. A `template` element carries the strategy (internal
 //! name), the preset id, unit and display texts as attributes, then its parameters
 //! (`parameter` with name and expression; geometry parameters list their `cadobject` names),
-//! the tool and reference tool, and the hole data of hole templates.
+//! the tool and reference tool (tool XML 1.5 with the tool library format number), and the
+//! hole data of hole templates.
 
 use crate::document::{CamDocument, ObjectId, ObjectKind};
 use crate::enums::{AutomaticGenerationModes, NoteIconColors, OperationTypes};
@@ -424,10 +425,10 @@ fn operation_element(op: &TemplateOperation) -> Element {
         e = e.child(pe);
     }
     if let Some(t) = &op.tool {
-        e = e.child(Element::new("tool").with_text(t.to_json().to_string()));
+        e = e.child(template_tool(t, "tool"));
     }
     if let Some(t) = &op.reference_tool {
-        e = e.child(Element::new("referenceTool").with_text(t.to_json().to_string()));
+        e = e.child(template_tool(t, "referenceTool"));
     }
     if let Some(h) = &op.hole_data {
         let mut he = Element::new("holeData").attr("operationType", &h.operation_type);
@@ -442,8 +443,18 @@ fn operation_element(op: &TemplateOperation) -> Element {
     e
 }
 
+/// A template tool: the tool XML element with the tool library format number.
+fn template_tool(t: &Tool, name: &str) -> Element {
+    let mut e = crate::tool_xml::tool_to_element(t, name);
+    e.set_attr(
+        "tool-library-version",
+        crate::tool_xml::TOOL_LIBRARY_VERSION.to_string(),
+    );
+    e
+}
+
 fn read_tool(e: Option<&Element>) -> CamResult<Option<Tool>> {
-    e.map(|t| Tool::from_json_text(&t.text)).transpose()
+    e.map(crate::tool_xml::tool_from_element).transpose()
 }
 
 fn read_operation(e: &Element) -> CamResult<TemplateOperation> {
@@ -589,6 +600,8 @@ mod tests {
             text.contains("strategy=\"contour_new\""),
             "templates store internal names"
         );
+        assert!(text.contains("tool-library-version=\"37\""));
+        assert!(text.contains("version=\"1.5\""));
         let back = CamTemplate::from_xml(&text).unwrap();
         assert_eq!(back, t);
         assert_eq!(

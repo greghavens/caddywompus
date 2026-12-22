@@ -156,7 +156,7 @@ pub enum ToolUnit {
 
 impl ToolUnit {
     /// A file length in this unit, in cm.
-    fn to_cm(self, v: f64) -> f64 {
+    pub(crate) fn to_cm(self, v: f64) -> f64 {
         match self {
             ToolUnit::Millimeters => v / 10.0,
             ToolUnit::Inches => v * 2.54,
@@ -166,7 +166,7 @@ impl ToolUnit {
     /// A length in cm, in this unit. Of the doubles next to the plain product, the one with the
     /// shortest decimal form that maps back to `v` exactly is chosen, so a value read from a file
     /// is written back unchanged and a value set in cm is written without float noise.
-    fn to_file(self, v: f64) -> f64 {
+    pub(crate) fn to_file(self, v: f64) -> f64 {
         let c = match self {
             ToolUnit::Millimeters => v * 10.0,
             ToolUnit::Inches => v / 2.54,

@@ -12,6 +12,7 @@
 //! - [`params`]: CAM parameters and their typed values in internal units.
 //! - [`strategy`]: the strategy catalogue and its classification.
 //! - [`tool`]: tools, presets and JSON tool libraries.
+//! - [`tool_xml`]: the tool XML of templates and XML tool libraries.
 //! - [`sim`]: the machine-simulation stream format, reader and writer.
 //! - [`machine`]: post kinematics, machine definition files, overtravel and the solver.
 //! - [`xml`]: the XML element tree shared by machine files, templates and documents.
@@ -42,6 +43,7 @@ pub mod sim;
 pub mod strategy;
 pub mod template;
 pub mod tool;
+pub mod tool_xml;
 pub mod toolpath;
 pub mod xml;
 
