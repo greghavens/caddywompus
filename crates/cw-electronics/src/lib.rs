@@ -21,10 +21,15 @@
 //! - [`primitives`]: wires, circles, rectangles, holes, texts, shapes, splines and
 //!   dimensions of boards, sheets, packages and symbols;
 //! - [`layers`]: layers, grid, net classes and DRC/ERC findings;
-//! - [`stackup`]: design-rule parameters, the layer stack and outline chaining.
+//! - [`stackup`]: design-rule parameters, the layer stack and outline chaining;
+//! - [`library`]: symbols, packages with pads and SMDs, device sets, devices and
+//!   technologies;
+//! - [`attributes`]: meta attributes of libraries, documents and parts, and placed
+//!   attributes.
 
 #![warn(missing_docs)]
 
+pub mod attributes;
 pub mod board;
 pub mod bus;
 pub mod command;
@@ -34,6 +39,7 @@ pub mod error;
 pub mod frame;
 pub mod ids;
 pub mod layers;
+pub mod library;
 pub mod module;
 pub mod names;
 pub mod net;
