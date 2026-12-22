@@ -217,7 +217,7 @@ fn write_fixed(out: &mut String, v: f64, decimals: usize, settings: &DisplaySett
 }
 
 fn reduce(mut n: u64, mut d: u64) -> (u64, u64) {
-    while n > 0 && n % 2 == 0 && d % 2 == 0 {
+    while n > 0 && n.is_multiple_of(2) && d.is_multiple_of(2) {
         n /= 2;
         d /= 2;
     }
