@@ -11,7 +11,7 @@
 //! loose copies on the body.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use cw_math::Matrix4;
@@ -195,6 +195,11 @@ pub struct BodiesContext {
     owner: BodiesOwner,
     folder_light_bulb: AtomicBool,
     parent_light_bulb: AtomicBool,
+    /// The owning component's body-creation counter: the number the next
+    /// default body name takes. It only goes up.
+    next_body_number: AtomicU32,
+    /// The browser names of the collection's live bodies, by body serial.
+    names: Mutex<HashMap<usize, String>>,
 }
 
 impl BodiesContext {
@@ -204,6 +209,8 @@ impl BodiesContext {
             owner,
             folder_light_bulb: AtomicBool::new(true),
             parent_light_bulb: AtomicBool::new(true),
+            next_body_number: AtomicU32::new(1),
+            names: Mutex::new(HashMap::new()),
         })
     }
 
@@ -240,6 +247,54 @@ impl BodiesContext {
     pub fn set_parent_light_bulb(&self, value: bool) {
         self.parent_light_bulb.store(value, Ordering::Relaxed);
     }
+
+    /// Takes the next number of the owning component's body-creation
+    /// counter. The counter starts at 1, goes up once per new body and never
+    /// goes down, so a deleted body's number is not reused.
+    pub fn take_body_number(&self) -> u32 {
+        self.next_body_number.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The default browser name of the next created body: `Body{n}` with `n`
+    /// from the body-creation counter.
+    pub fn next_default_body_name(&self) -> String {
+        format!("Body{}", self.take_body_number())
+    }
+
+    fn names(&self) -> MutexGuard<'_, HashMap<usize, String>> {
+        self.names.lock().expect("the name registry is not poisoned")
+    }
+
+    /// The name a body (by serial) gets when it asks for `wanted`: `wanted`
+    /// itself when no other live body of the collection carries it (an exact,
+    /// case-sensitive comparison), otherwise `"wanted (k)"` with the smallest
+    /// `k` from 1 that no other body carries.
+    #[must_use]
+    pub fn unique_body_name(&self, serial: usize, wanted: &str) -> String {
+        let names = self.names();
+        let taken = |name: &str| {
+            names
+                .iter()
+                .any(|(&other, other_name)| other != serial && other_name == name)
+        };
+        if !taken(wanted) {
+            return wanted.to_string();
+        }
+        (1u64..)
+            .map(|k| format!("{wanted} ({k})"))
+            .find(|candidate| !taken(candidate))
+            .expect("some suffix is free")
+    }
+
+    /// Records the current name of a live body.
+    pub(crate) fn set_body_name(&self, serial: usize, name: &str) {
+        self.names().insert(serial, name.to_string());
+    }
+
+    /// Forgets a body that no longer exists.
+    pub(crate) fn remove_body_name(&self, serial: usize) {
+        self.names().remove(&serial);
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +318,26 @@ mod tests {
         assert_eq!(design.occurrence_light_bulb(id), Some(true));
         assert!(design.set_occurrence_light_bulb(id, false));
         assert_eq!(design.occurrence_light_bulb(id), Some(false));
+    }
+
+    #[test]
+    fn body_names_count_up_and_stay_unique() {
+        let context = BodiesContext::new(Design::new(true), BodiesOwner::Component);
+        assert_eq!(context.next_default_body_name(), "Body1");
+        assert_eq!(context.next_default_body_name(), "Body2");
+        context.set_body_name(1, "Body1");
+        context.set_body_name(2, "Body2");
+        // A body asking for its own name keeps it; another gets a suffix.
+        assert_eq!(context.unique_body_name(2, "Body2"), "Body2");
+        assert_eq!(context.unique_body_name(1, "Body2"), "Body2 (1)");
+        context.set_body_name(3, "Body2 (1)");
+        assert_eq!(context.unique_body_name(1, "Body2"), "Body2 (2)");
+        // The comparison is case-sensitive.
+        assert_eq!(context.unique_body_name(1, "body2"), "body2");
+        // A removed body frees its name; the counter never goes back.
+        context.remove_body_name(2);
+        assert_eq!(context.unique_body_name(1, "Body2"), "Body2");
+        assert_eq!(context.next_default_body_name(), "Body3");
     }
 
     #[test]
