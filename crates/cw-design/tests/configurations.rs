@@ -1,0 +1,315 @@
+//! Configured designs: the top table, rows, columns, cells, activation and custom theme
+//! tables (design-structure.md §17).
+
+mod common;
+
+use common::feature;
+use cw_design::configurations::table::{PropertyKind, TableKind};
+use cw_design::types::{Entity, ValueInput};
+use cw_design::{Design, DesignResult};
+use cw_features::FeatureClass;
+
+fn code<T: std::fmt::Debug>(r: DesignResult<T>) -> i32 {
+    r.expect_err("the call should fail").code().value()
+}
+
+fn expr(s: &str) -> ValueInput {
+    ValueInput::Expression(s.into())
+}
+
+#[test]
+fn creating_the_table_gives_one_row_and_the_part_number_column() {
+    let mut d = Design::new_parametric();
+    let p = d.add_user_parameter("len", &expr("10 mm"), "mm", "").unwrap();
+    assert!(d.configuration_top_table().is_none());
+    let top = d.create_configured_design().unwrap();
+    assert_eq!(d.configuration_top_table(), Some(top.clone()));
+    assert_eq!(d.config_table_name(&top).unwrap(), "Configurations");
+    assert_eq!(d.config_table_id(&top).unwrap(), "1");
+    let rows = d.config_rows(&top).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(d.config_row_name(&rows[0]).unwrap(), "Configuration 1");
+    assert_eq!(d.config_active_row().unwrap(), rows[0]);
+    assert!(d.config_test_row().unwrap().is_none());
+    let cols = d.config_columns(&top).unwrap();
+    assert_eq!(cols.len(), 1);
+    assert_eq!(d.config_column_title(&cols[0]).unwrap(), "Part Number");
+    // The first row's part number is generated and pushed to the root component.
+    let pn = d
+        .config_cell_property(&d.config_row_cell(&rows[0], 0).unwrap())
+        .unwrap();
+    assert_eq!(pn.len(), 23);
+    let root = d.root_component_key();
+    assert_eq!(d.component_part_number(root).unwrap(), pn);
+    // Only the default property column: not configured yet.
+    assert!(!d.is_configured_design());
+    // A second call returns the same table.
+    assert_eq!(d.create_configured_design().unwrap(), top);
+    // Ids are 36-character lower-case UUIDs.
+    let id = d.config_row_id(&rows[0]).unwrap();
+    assert_eq!(id.len(), 36);
+    assert_eq!(id, id.to_lowercase());
+    // A parameter column makes the design configured.
+    let col = d.add_config_parameter_column(&top, p).unwrap();
+    assert!(d.is_configured_design());
+    assert_eq!(d.config_column_title(&col).unwrap(), "len");
+    // Adding it again returns the same column.
+    assert_eq!(d.add_config_parameter_column(&top, p).unwrap(), col);
+    // Creating the table cannot be undone; the column add can.
+    assert!(!d.undo_labels().contains(&"configure design".to_owned()));
+    assert!(d.undo().unwrap());
+    assert!(!d.is_configured_design());
+    assert!(d.configuration_top_table().is_some());
+}
+
+#[test]
+fn rows_copy_the_active_row_and_activation_drives_the_model() {
+    let mut d = Design::new_parametric();
+    let p = d.add_user_parameter("len", &expr("10 mm"), "mm", "").unwrap();
+    let top = d.create_configured_design().unwrap();
+    let col = d.add_config_parameter_column(&top, p).unwrap();
+    let r1 = d.config_row_item(&top, 0).unwrap();
+    let r2 = d.add_config_row(&top, "").unwrap();
+    assert_eq!(d.config_row_name(&r2).unwrap(), "Configuration 2");
+    // The new row is active and copies the active row's values.
+    assert_eq!(d.config_active_row().unwrap(), r2);
+    let c2 = d.config_row_cell_by_id(&r2, &d.config_column_id(&col).unwrap()).unwrap().unwrap();
+    assert_eq!(d.config_cell_expression(&c2).unwrap(), "10 mm");
+    // Each top row has its own part number.
+    let pn = |d: &Design, r| {
+        d.config_cell_property(&d.config_row_cell(r, 0).unwrap())
+            .unwrap()
+    };
+    assert_ne!(pn(&d, &r1), pn(&d, &r2));
+    // Editing the active row's cell changes the model at once.
+    d.set_config_cell_expression(&c2, "20 mm").unwrap();
+    assert!((d.parameter_value(p).unwrap() - 2.0).abs() < 1e-9);
+    // Editing another row's cell does not.
+    let c1 = d.config_row_cell(&r1, 1).unwrap();
+    d.set_config_cell_value(&c1, 3.0).unwrap();
+    assert!((d.parameter_value(p).unwrap() - 2.0).abs() < 1e-9);
+    assert!((d.config_cell_value(&c1).unwrap() - 3.0).abs() < 1e-9);
+    // Activating row 1 applies its values; one undo goes back to row 2.
+    assert!(d.activate_config_row(&r1).unwrap());
+    assert_eq!(d.config_active_row().unwrap(), r1);
+    assert!((d.parameter_value(p).unwrap() - 3.0).abs() < 1e-9);
+    let root = d.root_component_key();
+    assert_eq!(d.component_part_number(root).unwrap(), pn(&d, &r1));
+    assert!(d.activate_config_row(&r1).unwrap());
+    d.undo().unwrap();
+    assert_eq!(d.config_active_row().unwrap(), r2);
+    assert!((d.parameter_value(p).unwrap() - 2.0).abs() < 1e-9);
+    // A direct model edit is echoed into the active row only.
+    d.set_parameter_expression(p, "7 mm").unwrap();
+    assert_eq!(d.config_cell_expression(&c2).unwrap(), "7 mm");
+    assert!((d.config_cell_value(&c1).unwrap() - 3.0).abs() < 1e-9);
+    // Cell validation.
+    assert_eq!(code(d.set_config_cell_expression(&c2, "")), 3);
+    assert_eq!(code(d.set_config_cell_expression(&c2, "3 kg")), 3);
+    assert_eq!(code(d.set_config_cell_text_value(&c2, "x")), 3);
+    assert_eq!(code(d.config_cell_is_suppressed(&c2)), 3);
+}
+
+#[test]
+fn row_names_follow_the_rules() {
+    let mut d = Design::new_parametric();
+    let top = d.create_configured_design().unwrap();
+    let r1 = d.config_row_item(&top, 0).unwrap();
+    let small = d.add_config_row(&top, "Small").unwrap();
+    // An existing name returns that row and creates nothing.
+    assert_eq!(d.add_config_row(&top, "Small").unwrap(), small);
+    assert_eq!(d.config_rows(&top).unwrap().len(), 2);
+    // The default name counts rows and deletions.
+    // Two rows and no deletions: the first candidate is 2.
+    let r3 = d.add_config_row(&top, "").unwrap();
+    assert_eq!(d.config_row_name(&r3).unwrap(), "Configuration 2");
+    // A copy goes right after its source, is not activated and takes a counter.
+    let active = d.config_active_row().unwrap();
+    let copy = d.copy_config_row(&small, "").unwrap();
+    assert_eq!(d.config_row_name(&copy).unwrap(), "Small (1)");
+    assert_eq!(d.config_row_index(&copy).unwrap(), 2);
+    assert_eq!(d.config_active_row().unwrap(), active);
+    let copy2 = d.copy_config_row(&small, "Small (1)").unwrap();
+    assert_eq!(d.config_row_name(&copy2).unwrap(), "Small (1) (1)");
+    // Renaming: reserved characters and blanks fail, duplicates take a counter.
+    assert_eq!(code(d.set_config_row_name(&r3, "a/b")), 3);
+    assert_eq!(code(d.set_config_row_name(&r3, "  ")), 3);
+    d.set_config_row_name(&r3, "Small").unwrap();
+    assert_eq!(d.config_row_name(&r3).unwrap(), "Small (2)");
+    // Lookups.
+    assert_eq!(code(d.config_row_by_name(&top, "")), 3);
+    assert_eq!(d.config_row_by_name(&top, "Small").unwrap(), Some(small.clone()));
+    assert_eq!(code(d.config_row_item(&top, 99)), 3);
+    // The first row cannot be deleted.
+    assert_eq!(code(d.delete_config_row(&r1)), 3);
+    // Deleting the active row activates the next row below, else the one above.
+    d.activate_config_row(&small).unwrap();
+    d.delete_config_row(&small).unwrap();
+    assert_eq!(d.config_active_row().unwrap(), copy2);
+    assert_eq!(code(d.config_row_name(&small)), 4);
+    let last = d.config_rows(&top).unwrap().last().cloned().unwrap();
+    d.activate_config_row(&last).unwrap();
+    d.delete_config_row(&last).unwrap();
+    let rows = d.config_rows(&top).unwrap();
+    assert_eq!(d.config_active_row().unwrap(), rows[rows.len() - 1]);
+    // Three rows and two deletions: numbering starts at 5.
+    let r = d.add_config_row(&top, "").unwrap();
+    assert_eq!(d.config_row_name(&r).unwrap(), "Configuration 5");
+}
+
+#[test]
+fn suppression_and_visibility_columns() {
+    let mut d = Design::new_parametric();
+    let f = feature(&mut d, FeatureClass::Extrude, &["1", "0"]);
+    let s = d.add_sketch(None).unwrap();
+    let top = d.create_configured_design().unwrap();
+    // A sketch cannot be suppressed by a configuration but its visibility can.
+    assert_eq!(code(d.add_config_suppress_column(&top, Entity::Feature(s))), 3);
+    let vis = d.add_config_visibility_column(&top, Entity::Feature(s)).unwrap();
+    let sup = d.add_config_suppress_column(&top, Entity::Feature(f)).unwrap();
+    assert_eq!(d.config_column_title(&sup).unwrap(), d.entry_name(f).unwrap());
+    let r1 = d.config_row_item(&top, 0).unwrap();
+    let r2 = d.add_config_row(&top, "").unwrap();
+    let sc = d.config_row_cell_by_id(&r2, &d.config_column_id(&sup).unwrap()).unwrap().unwrap();
+    let vc = d.config_row_cell_by_id(&r2, &d.config_column_id(&vis).unwrap()).unwrap().unwrap();
+    assert!(!d.config_cell_is_suppressed(&sc).unwrap());
+    assert!(d.config_cell_is_visible(&vc).unwrap());
+    d.set_config_cell_is_suppressed(&sc, true).unwrap();
+    d.set_config_cell_is_visible(&vc, false).unwrap();
+    assert!(d.is_suppressed(f).unwrap());
+    assert!(!d.is_light_bulb_on(Entity::Feature(s)).unwrap());
+    d.activate_config_row(&r1).unwrap();
+    assert!(!d.is_suppressed(f).unwrap());
+    assert!(d.is_light_bulb_on(Entity::Feature(s)).unwrap());
+    // A direct suppression is echoed into the active row.
+    d.set_suppressed(&[Entity::Feature(f)], true).unwrap();
+    let c1 = d.config_row_cell_by_id(&r1, &d.config_column_id(&sup).unwrap()).unwrap().unwrap();
+    assert!(d.config_cell_is_suppressed(&c1).unwrap());
+}
+
+#[test]
+fn property_columns_and_titles() {
+    let mut d = Design::new_parametric();
+    let p = d.add_user_parameter("len", &expr("10 mm"), "mm", "").unwrap();
+    let top = d.create_configured_design().unwrap();
+    let pn = d.config_column_item(&top, 0).unwrap();
+    assert_eq!(code(d.delete_config_column(&pn)), 3);
+    assert_eq!(code(d.set_config_column_title(&pn, "X")), 3);
+    let root = d.root_component_key();
+    assert_eq!(
+        code(d.add_config_property_column(&top, root, PropertyKind::PartNumber)),
+        3
+    );
+    // Editing the default property column makes the design configured.
+    let r1 = d.config_row_item(&top, 0).unwrap();
+    d.set_config_cell_property(&d.config_row_cell(&r1, 0).unwrap(), "PN-1")
+        .unwrap();
+    assert_eq!(d.component_part_number(root).unwrap(), "PN-1");
+    assert!(d.is_configured_design());
+    // A parameter column's title is the parameter's name.
+    let col = d.add_config_parameter_column(&top, p).unwrap();
+    assert_eq!(code(d.set_config_column_title(&col, "")), 3);
+    d.set_config_column_title(&col, "width").unwrap();
+    assert_eq!(d.parameter_name(p).unwrap(), "width");
+    assert_eq!(d.config_column_title(&col).unwrap(), "width");
+    assert_eq!(d.config_column_index(&col).unwrap(), 1);
+    assert_eq!(code(d.config_table_cell(&top, 5, 0)), 3);
+    d.delete_config_column(&col).unwrap();
+    assert_eq!(code(d.config_column_title(&col)), 4);
+}
+
+#[test]
+fn custom_theme_tables_group_and_return_columns() {
+    let mut d = Design::new_parametric();
+    let a = d.add_user_parameter("a", &expr("1 mm"), "mm", "").unwrap();
+    let b = d.add_user_parameter("b", &expr("1 mm"), "mm", "").unwrap();
+    let top = d.create_configured_design().unwrap();
+    let ca = d.add_config_parameter_column(&top, a).unwrap();
+    let cb = d.add_config_parameter_column(&top, b).unwrap();
+    let r1 = d.config_row_item(&top, 0).unwrap();
+    let r2 = d.add_config_row(&top, "").unwrap();
+    let r3 = d.add_config_row(&top, "").unwrap();
+    let cell = |d: &Design, r, c: &cw_design::configurations::api::ConfigColumnKey| {
+        d.config_row_cell_by_id(r, &d.config_column_id(c).unwrap()).unwrap().unwrap()
+    };
+    d.set_config_cell_expression(&cell(&d, &r2, &ca), "2 mm").unwrap();
+    // Invalid theme inputs.
+    assert_eq!(code(d.add_custom_theme_table(&[])), 3);
+    assert_eq!(code(d.add_custom_theme_table(&[ca.clone(), ca.clone()])), 3);
+    let pn = d.config_column_item(&top, 0).unwrap();
+    assert_eq!(code(d.add_custom_theme_table(&[pn])), 5);
+    // Rows 1 and 3 share a = 1 mm; row 2 has 2 mm: two theme rows.
+    let theme = d.add_custom_theme_table(&[ca.clone()]).unwrap();
+    assert_eq!(d.config_table_name(&theme).unwrap(), "Theme Table 1");
+    assert_eq!(d.config_table_kind(&theme).unwrap(), TableKind::CustomTheme);
+    let names: Vec<String> = d
+        .config_rows(&theme)
+        .unwrap()
+        .iter()
+        .map(|r| d.config_row_name(r).unwrap())
+        .collect();
+    assert_eq!(names, ["Theme 1", "Theme 2"]);
+    // The moved column's old handle is gone; the theme column took its place.
+    assert_eq!(code(d.config_column_title(&ca)), 4);
+    let tc = d.config_column_item(&top, 1).unwrap();
+    assert_eq!(d.config_column_title(&tc).unwrap(), "Theme Table 1");
+    assert_eq!(d.config_column_referenced_table(&tc).unwrap(), theme);
+    let tc3 = d.config_row_cell(&r3, 1).unwrap();
+    let theme_rows = d.config_rows(&theme).unwrap();
+    assert_eq!(d.config_cell_theme_row(&tc3).unwrap(), theme_rows[0]);
+    // Theme rows cannot be activated; pointing row 3 at theme row 2 drives the model.
+    assert_eq!(code(d.activate_config_row(&theme_rows[1])), 3);
+    d.set_config_cell_theme_row(&tc3, &theme_rows[1]).unwrap();
+    assert!((d.parameter_value(a).unwrap() - 0.2).abs() < 1e-9);
+    assert_eq!(code(d.set_config_cell_theme_row(&tc3, &r1)), 3);
+    // Renaming the theme renames its column.
+    d.set_config_column_title(&tc, "Sizes").unwrap();
+    assert_eq!(d.config_table_name(&theme).unwrap(), "Sizes");
+    // Move b into the theme: rows split where b differs within a theme row.
+    d.set_config_cell_expression(&cell(&d, &r1, &cb), "5 mm").unwrap();
+    d.set_config_cell_expression(&cell(&d, &r3, &cb), "9 mm").unwrap();
+    let moved = d.move_config_columns(&top, &[cb.clone()], &theme).unwrap();
+    assert_eq!(code(d.config_column_title(&cb)), 4);
+    assert_eq!(d.config_column_table(&moved[0]).unwrap(), theme);
+    assert_eq!(d.config_rows(&theme).unwrap().len(), 3);
+    // Deleting the theme with its columns kept moves them back with each row's values.
+    d.delete_custom_theme_table(&theme, false).unwrap();
+    assert_eq!(code(d.config_table_name(&theme)), 4);
+    let titles: Vec<String> = d
+        .config_columns(&top)
+        .unwrap()
+        .iter()
+        .map(|c| d.config_column_title(c).unwrap())
+        .collect();
+    assert_eq!(titles, ["Part Number", "a", "b"]);
+    let value = |d: &Design, r, col: usize| {
+        d.config_cell_value(&d.config_row_cell(r, col).unwrap())
+            .unwrap()
+    };
+    assert!((value(&d, &r1, 1) - 0.1).abs() < 1e-9);
+    assert!((value(&d, &r2, 1) - 0.2).abs() < 1e-9);
+    assert!((value(&d, &r3, 1) - 0.2).abs() < 1e-9);
+    assert!((value(&d, &r1, 2) - 0.5).abs() < 1e-9);
+    assert!((value(&d, &r2, 2) - 0.1).abs() < 1e-9);
+    assert!((value(&d, &r3, 2) - 0.9).abs() < 1e-9);
+}
+
+#[test]
+fn the_table_survives_save_and_reopen() {
+    let mut d = Design::new_parametric();
+    let p = d.add_user_parameter("len", &expr("10 mm"), "mm", "").unwrap();
+    let top = d.create_configured_design().unwrap();
+    d.add_config_parameter_column(&top, p).unwrap();
+    let r2 = d.add_config_row(&top, "Big").unwrap();
+    let c = d.config_row_cell(&r2, 1).unwrap();
+    d.set_config_cell_expression(&c, "30 mm").unwrap();
+    let reopened = Design::from_history(*d.seed(), d.history().to_vec()).unwrap();
+    let top2 = reopened.configuration_top_table().unwrap();
+    let rows = reopened.config_rows(&top2).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(reopened.config_row_name(&rows[1]).unwrap(), "Big");
+    assert_eq!(reopened.config_row_id(&rows[1]).unwrap(), d.config_row_id(&r2).unwrap());
+    let p2 = common::param(&reopened, "len");
+    assert!((reopened.parameter_value(p2).unwrap() - 3.0).abs() < 1e-9);
+    assert!(reopened.is_configured_design());
+}
