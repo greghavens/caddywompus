@@ -21,8 +21,7 @@ use crate::vector::Vector3;
 /// Determinant magnitude at or below which a matrix counts as singular for inversion.
 ///
 /// Confirmed-divergent (UNCERTAIN.md item 9): for singular affine 3D matrices Fusion never
-/// rejects — its inverse reports success with the inf/NaN result cells (details in the review
-/// registry) — so cw-math's absolute `|det| <= 1e-12` rejection is stricter. This constant and
+/// rejects — its inverse reports success with the inf/NaN result cells — so cw-math's absolute `|det| <= 1e-12` rejection is stricter. This constant and
 /// [`is_singular_determinant`] are the single place that decides it, for both matrix types.
 pub const SINGULAR_DETERMINANT_TOLERANCE: f64 = 1e-12;
 
@@ -509,8 +508,8 @@ impl Matrix4 {
     ///
     /// # Errors
     /// `InvalidArgument("axis")` when `axis` is zero-length under the global tolerance.
-    /// Confirmed-divergent (UNCERTAIN.md item 12): Fusion yields the exact identity rotation
-    /// (details in the review registry); this rejection is stricter.
+    /// Confirmed-divergent (UNCERTAIN.md item 12): Fusion yields the exact identity rotation;
+    /// this rejection is stricter.
     pub fn rotation(angle: f64, axis: Vector3, origin: Point3) -> Result<Matrix4, MathError> {
         let k = axis
             .try_normalized()
