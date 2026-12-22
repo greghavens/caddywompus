@@ -612,6 +612,43 @@ impl Radial {
     }
 }
 
+/// A mirror symmetry a primitive carries (§5.4 symmetry records): the
+/// mirror frame (a point on the plane and two axes in it, each as
+/// `x y z w`; the normal is the first axis crossed with the second), the
+/// isolated faces, and for faces, edges
+/// and vertices each element's mirror image with a flag marking the
+/// elements on the positive side of the plane. Elements on the plane are
+/// their own image. Kept by slot; a removed element leaves the maps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mirror {
+    /// The frame origin, first axis and second axis, each as `x y z w`.
+    pub plane: [f64; 12],
+    /// The isolated faces, by slot.
+    pub isolate: Vec<u32>,
+    /// Face images and flags, by slot.
+    pub faces: BTreeMap<u32, (u32, bool)>,
+    /// Edge images and flags, by slot.
+    pub edges: BTreeMap<u32, (u32, bool)>,
+    /// Vertex images and flags, by slot.
+    pub vertices: BTreeMap<u32, (u32, bool)>,
+}
+
+impl Mirror {
+    fn transform(&mut self, matrix: &Matrix4) {
+        let p = &mut self.plane;
+        let origin = matrix.transform_point(Point3::new(p[0], p[1], p[2]));
+        let a = matrix.transform_vector(Vector3::new(p[4], p[5], p[6]));
+        let b = matrix.transform_vector(Vector3::new(p[8], p[9], p[10]));
+        *p = [
+            origin.x, origin.y, origin.z, p[3], a.x, a.y, a.z, p[7], b.x, b.y, b.z, p[11],
+        ];
+    }
+
+    fn forget(map: &mut BTreeMap<u32, (u32, bool)>, slot: u32) {
+        map.retain(|&a, &mut (b, _)| a != slot && b != slot);
+    }
+}
+
 /// The control frame of a T-Spline body (§4): the four entity collections.
 #[derive(Debug)]
 pub struct Cage {
@@ -623,6 +660,8 @@ pub struct Cage {
     records: Records,
     /// The radial symmetry record, if the cage has one.
     radial: Option<Radial>,
+    /// The mirror symmetry records.
+    mirrors: Vec<Mirror>,
     /// Whether the cage carries crease records (set by the first crease edit
     /// or read from a description); once present they are written even
     /// when nothing is creased.
@@ -652,6 +691,7 @@ impl PartialEq for Cage {
         a.faces == b.faces && a.edges == b.edges && a.vertices == b.vertices && a.grips == b.grips
             && a.crease_records == b.crease_records
             && a.radial == b.radial
+            && a.mirrors == b.mirrors
     }
 }
 
@@ -677,6 +717,7 @@ impl Cage {
             records: Records::default(),
             crease_records: false,
             radial: None,
+            mirrors: Vec::new(),
         }
     }
 
@@ -738,6 +779,7 @@ impl Cage {
             records: self.records.clone(),
             crease_records: self.crease_records,
             radial: self.radial.clone(),
+            mirrors: self.mirrors.clone(),
         }
     }
 
@@ -1181,6 +1223,17 @@ impl Cage {
         self.radial.as_ref()
     }
 
+    /// The mirror symmetry records.
+    #[must_use]
+    pub fn mirrors(&self) -> &[Mirror] {
+        &self.mirrors
+    }
+
+    /// Sets the mirror symmetry records.
+    pub(crate) fn set_mirrors(&mut self, mirrors: Vec<Mirror>) {
+        self.mirrors = mirrors;
+    }
+
     /// Sets the radial symmetry record.
     pub(crate) fn set_radial(&mut self, radial: Option<Radial>) {
         self.radial = radial;
@@ -1239,6 +1292,7 @@ impl Cage {
             records: Records::default(),
             crease_records,
             radial: None,
+            mirrors: Vec::new(),
         };
         for (index, slot) in vertices.into_iter().enumerate() {
             cage.vertices.push(slot.map(|v| CageVertex {
@@ -1464,6 +1518,9 @@ impl Cage {
         if let Some(radial) = self.radial.as_mut() {
             radial.transform(matrix);
         }
+        for mirror in &mut self.mirrors {
+            mirror.transform(matrix);
+        }
     }
 
     /// Whether every vertex and grip position is finite.
@@ -1637,6 +1694,10 @@ impl Cage {
             Radial::forget(&mut radial.faces, face);
             radial.isolate.retain(|&f| f != face);
         }
+        for mirror in &mut self.mirrors {
+            Mirror::forget(&mut mirror.faces, face);
+            mirror.isolate.retain(|&f| f != face);
+        }
         self.faces[face as usize] = None;
     }
 
@@ -1652,6 +1713,9 @@ impl Cage {
         self.records.links.release(links[1]);
         if let Some(radial) = self.radial.as_mut() {
             Radial::forget(&mut radial.edges, edge);
+        }
+        for mirror in &mut self.mirrors {
+            Mirror::forget(&mut mirror.edges, edge);
         }
         self.vertex_mut(start).edges.retain(|&x| x != edge);
         self.vertex_mut(end).edges.retain(|&x| x != edge);
