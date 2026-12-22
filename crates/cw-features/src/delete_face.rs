@@ -16,8 +16,8 @@
 //!   neighbouring faces — a solid stays solid; when healing is impossible the
 //!   operation fails (`add` returns null, §20). Contrast
 //!   `SurfaceDeleteFaceFeature` (M-Z §11.2), which removes any face with no
-//!   healing. The modeling layer is `DcDeleteFaceFeature` (§24.2,
-//!   `Ns::ASMInterface::deleteFaces` — the healing delete); a failed heal
+//!   healing. The modeling layer is the delete-face feature record (§24.2,
+//!   computed by the kernel's healing delete); a failed heal
 //!   gives the health key `DELETE_FACES_FAILED_TO_FILL_GAP` (§24.5). Healing
 //!   is geometry: the API-layer model cannot evaluate it, so the "null when
 //!   healing fails" contract and the setter failure contract are compute-layer
@@ -40,10 +40,10 @@
 //!   healing failure, which is compute-layer (CF-162). The Rust signature
 //!   makes a null argument inexpressible, as in the other families.
 //! - No role parameters: §24.6 lists no roles for the family and §24.2 gives
-//!   the compute util (`DeleteFaceComputeUtil`) with no persisted fields of
+//!   the compute step with no persisted fields of
 //!   its own listed; the family allocates no parameters at `add`.
 //! - The default-name key `FeatureDeleteFace` is **settled**, not provisional
-//!   (§23.3 bold row; U-NM1 observed `DcDeleteFaceFeature::make` reading it
+//!   (§23.3 bold row; U-NM1 observed the creation reading it
 //!   directly). The localized display string stays provisional under the
 //!   existing CF-10 (only `Extrude1` is confirmed).
 //! - §11.2-style empty-list rule: §20 states **no** rule for an empty face
