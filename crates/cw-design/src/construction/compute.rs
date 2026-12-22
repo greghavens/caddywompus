@@ -7,7 +7,7 @@
 //! geometry. A failure names the message key the reference application reports in the
 //! same situation.
 
-use super::definition::{AxisDef, PlaneDef, PointDef};
+use super::definition::{AngleFrame, AxisDef, PlaneDef, PointDef};
 use super::entity::PathDistanceType;
 use super::geometry::{
     self, AxisLine, CurveGeometry, PlaneFrame, RuleFailure, SurfaceGeometry, SurfaceKind, p3, pa,
@@ -188,24 +188,33 @@ pub(crate) fn plane(def: &PlaneDef, refs: &[Geo], values: &[f64], mode: Mode) ->
             };
             base.offset(val(0))
         }
-        PlaneDef::AtAngle { planar, .. } => {
+        PlaneDef::AtAngle { planar, frame, .. } => {
             let (Some(first), reference) = (get(0), planar.as_ref().and(get(1))) else {
                 return fail(m::NON_LINEAR_GEOMETRY);
             };
             let (Some(line), Some(origin)) = (first.line(), first.line_midpoint()) else {
                 return fail(m::NON_LINEAR_GEOMETRY);
             };
-            angle_plane(&line, origin, reference, val(0))?
+            angle_plane(&line, origin, reference, frame.as_ref(), val(0))?
         }
-        PlaneDef::AtAngleOnCurvedFace { planar, .. } => {
-            let Some(Geo::Face { surface, .. }) = get(0) else {
+        PlaneDef::AtAngleOnCurvedFace { planar, frame, .. } => {
+            let Some(Geo::Face {
+                surface, centroid, ..
+            }) = get(0)
+            else {
                 return fail(m::NON_LINEAR_GEOMETRY);
             };
             let Some(axis) = surface.axis() else {
                 return fail(m::NON_LINEAR_GEOMETRY);
             };
             let reference = planar.as_ref().and(get(1));
-            angle_plane(&axis, axis.origin, reference, val(0))?
+            // The recompute centres the plane on the face's extent along the axis; the
+            // direct request puts it at the axis's base point.
+            let origin = match mode {
+                Mode::Parametric => axis.project(*centroid),
+                Mode::Direct => axis.origin,
+            };
+            angle_plane(&axis, origin, reference, frame.as_ref(), val(0))?
         }
         PlaneDef::Tangent { planar, .. } => {
             let reference = planar.as_ref().and(get(1));
@@ -313,11 +322,15 @@ fn angle_plane(
     line: &AxisLine,
     origin: [f64; 3],
     reference: Option<&Geo>,
+    frame: Option<&AngleFrame>,
     angle: f64,
 ) -> Result<PlaneFrame, Failure> {
     let d = line.d();
     let normal = match reference {
-        None => geometry::arbitrary_perpendicular(d),
+        None => match frame {
+            Some(f) => carried_normal(f, d),
+            None => default_angle_normal(d),
+        },
         Some(r) => {
             if let Some(p) = r.plane() {
                 p.n()
@@ -332,6 +345,49 @@ fn angle_plane(
     };
     geometry::plane_at_angle(line, origin, va(normal), angle)
         .map_or_else(|| fail(m::LINE_ANGLE_FAILED), Ok)
+}
+
+/// The zero-angle normal of an angle plane without a reference: world Z when the line is
+/// perpendicular to it, otherwise the world axis most perpendicular to the line (ties in
+/// the order Y, X, Z) made perpendicular to the line.
+pub(crate) fn default_angle_normal(d: cw_math::Vector3) -> cw_math::Vector3 {
+    let z = cw_math::Vector3::new(0.0, 0.0, 1.0);
+    if geometry::perpendicular(d, z, geometry::VECTOR_TOLERANCE) {
+        return z;
+    }
+    let candidates = [
+        cw_math::Vector3::new(0.0, 1.0, 0.0),
+        cw_math::Vector3::new(1.0, 0.0, 0.0),
+        z,
+    ];
+    let dir = unit(d).unwrap_or(d);
+    let mut best = candidates[0];
+    let mut best_dot = f64::INFINITY;
+    for c in candidates {
+        let dot = c.dot(dir).abs();
+        if dot < best_dot - geometry::VECTOR_TOLERANCE {
+            best = c;
+            best_dot = dot;
+        }
+    }
+    let perp = best - dir * best.dot(dir);
+    unit(perp).unwrap_or(best)
+}
+
+/// The stored zero-angle normal carried along with the line: turned by the rotation that
+/// takes the stored line direction to the current one.
+fn carried_normal(f: &AngleFrame, d: cw_math::Vector3) -> cw_math::Vector3 {
+    let (Some(from), Some(to)) = (unit(v3(f.direction)), unit(d)) else {
+        return default_angle_normal(d);
+    };
+    let n = v3(f.normal);
+    let axis = from.cross(to);
+    let Some(k) = unit(axis) else {
+        // Parallel or anti-parallel: the normal stays (it is perpendicular to both).
+        return n;
+    };
+    let angle = from.dot(to).clamp(-1.0, 1.0).acos();
+    geometry::rotate(n, k, angle)
 }
 
 /// The plane tangent to a cylindrical or conical face, turned about the face axis by the
@@ -521,7 +577,13 @@ pub(crate) fn axis(def: &AxisDef, refs: &[Geo], mode: Mode) -> Outcome {
             let Some((q, n)) = face.face_point(p) else {
                 return fail(m::AXIS_LOCATION_FAILED);
             };
-            match AxisLine::new(q, n) {
+            // The recompute keeps the face point; the direct request keeps the point as
+            // given, with the normal at its projection.
+            let origin = match mode {
+                Mode::Parametric => q,
+                Mode::Direct => p,
+            };
+            match AxisLine::new(origin, n) {
                 Some(a) => a,
                 None => return fail(m::AXIS_LOCATION_FAILED),
             }
