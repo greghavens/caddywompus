@@ -71,8 +71,10 @@ fn matrix_array_layout() {
 
 #[test]
 fn matrix_cell_out_of_range() {
-    // Divergent: Fusion never rejects an out-of-range cell; cw-math rejects it with
-    // IndexOutOfRange — cw-math's own rejection, no reference counterpart. Item 7.
+    // Divergent: for the recorded 3D cell operations the evidence records the observed
+    // absence of a reported error for out-of-range cells (details in the review registry);
+    // cw-math rejects them with IndexOutOfRange on every matrix type — cw-math's own
+    // rejection. The Matrix3 assertion is local cw-math (no 2D reference evidence). Item 7.
     assert!(matches!(
         Matrix4::IDENTITY.get_cell(4, 0),
         Err(MathError::IndexOutOfRange { .. })
@@ -194,8 +196,10 @@ fn rotate_to_fallback_uses_unnormalised_from() {
 
 #[test]
 fn set_with_array_lengths() {
-    // Divergent: Fusion rejects only too-SHORT arrays (extra values ignored); cw-math also
-    // rejects too-long. Item 3.
+    // Divergent: for the 3D setters the reference rejects only too-SHORT arrays (extra values
+    // ignored) (details in the review registry); cw-math also rejects too-long on every type.
+    // The Vector2 setter and Matrix4::from_array assertions below are local cw-math contracts
+    // of the same rule. Item 3.
     let mut p = Point3::ORIGIN;
     assert!(p.set_with_array(&[1.0, 2.0, 3.0, 4.0]).is_err());
     assert_eq!(p, Point3::ORIGIN);
@@ -223,9 +227,10 @@ fn non_finite_inputs_are_stored() {
 
 #[test]
 fn bounding_box_corner_order() {
-    // Confirmed: the reference bounding-box constructor returns ordered corners per axis so
-    // min <= max; bound-setting entry points also return ordered corners (details in the
-    // review registry). Item 15.
+    // Confirmed for 3D: the reference 3D bounding-box constructor returns ordered corners
+    // per axis so min <= max, and the 3D bound-setting entry points also return ordered
+    // corners (details in the review registry). The 2D constructor and setter re-ordering
+    // below are cw-math's contract — the same per-axis rule, kept locally. Item 15.
     let b = BoundingBox3::new(Point3::new(1.0, 0.0, 5.0), Point3::new(0.0, 1.0, 2.0));
     assert_eq!(
         (b.min, b.max),
@@ -362,8 +367,9 @@ fn tangent_and_curvature_conventions() {
 #[ignore = "UNCERTAIN.md item 20: curve-length call paths unresolved; sign/overrun not recoverable"]
 fn length_sign_and_overrun() {
     // PINNED: the 2D parameter-at-length clamps at bounded ends without error (details in
-    // the review registry); the 3D path is unrecoverable. The cw-math contract (never
-    // negative, Err on overrun) likely diverges from Fusion's 2D path. Item 20.
+    // the review registry); the 3D path is unrecoverable. The observed difference is the
+    // 2D clamp (bounded end returned with success) versus cw-math's Err on overrun; the
+    // length sign convention stays unresolved separately. Item 20.
     let h = Helix3 {
         radius: 1.0,
         rise_per_radian: 0.0,
@@ -397,11 +403,11 @@ fn strokes_point_counts() {
 
 #[test]
 fn surface_curvature_sign() {
-    // Confirmed-divergent (mechanism): exact sphere/umbilic parity is OPEN pending a
+    // Mechanism confirmed (parity open): exact sphere/umbilic parity is OPEN pending a
     // reference fixture (the open parity question and the recorded curvature observations
-    // are in the review registry). These sphere assertions are local regressions of cw-math's
-    // own convention: the +1/r value AND the umbilic max-tangent fallback (a sphere is umbilic
-    // everywhere, so the max tangent must be the unit du). Item 22.
+    // are in the review registry). These sphere assertions are active local regressions of
+    // cw-math's own convention: the +1/r value AND the umbilic max-tangent fallback (a sphere
+    // is umbilic everywhere, so the max tangent must be the unit du). Item 22.
     let s = Sphere {
         center: Point3::ORIGIN,
         radius: 2.0,
@@ -434,8 +440,10 @@ fn iso_curve_flag_and_support() {
 #[test]
 #[ignore = "UNCERTAIN.md item 26: generic degenerate-partials rule not recoverable"]
 fn surface_normal_degeneracy_rule() {
-    // PINNED: the reference's generic-degeneracy rule is not recoverable (details in the
-    // review registry); cw-math's relative-1e-12 du x dv rule is a design choice. Item 26.
+    // PINNED: the recorded reference evidence is an invalid-parameter rejection of the
+    // reference normal export (details in the review registry); the generic-degeneracy rule
+    // is not recoverable, and cw-math's relative-1e-12 du x dv rule is a design choice.
+    // Item 26.
     assert_eq!(SURFACE_NORMAL_RELATIVE_TOLERANCE, 1e-12);
     let s = Sphere {
         center: Point3::ORIGIN,

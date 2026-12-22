@@ -1,14 +1,17 @@
 //! Axis-aligned bounding boxes.
 //!
 //! Rules (matching Fusion where confirmed; the disjointness algorithm below is cw-math's own
-//! implementation of the confirmed behaviour, and the exact zero-tolerance containment
-//! predicate is cw-math's rule):
+//! local rule — no reference intersects outcome is recorded — and the exact zero-tolerance
+//! containment predicate is cw-math's rule):
 //!
 //! - [`contains`](BoundingBox3::contains) is cw-math's exact rule: it tests `min <= p <= max`
-//!   on every axis with no tolerance; boundary points are inside.
-//! - [`intersects`](BoundingBox3::intersects) is the negation of "disjoint", where two boxes
-//!   are disjoint when, on some axis, one box's minimum is strictly greater than the other's
-//!   maximum. Boxes that only touch intersect.
+//!   on every axis with no tolerance; boundary points are inside. The recorded reference 3D
+//!   containment is boundary-inclusive and admits points slightly beyond the exact bounds
+//!   (UNCERTAIN.md item 16); cw-math's exact rule corresponds to tolerance 0, and cw-math's
+//!   2D containment is a local rule of the same shape.
+//! - [`intersects`](BoundingBox3::intersects) is cw-math's local rule: the negation of
+//!   "disjoint", where two boxes are disjoint when, on some axis, one box's minimum is
+//!   strictly greater than the other's maximum. Boxes that only touch intersect.
 //! - [`expand`](BoundingBox3::expand) and [`combine`](BoundingBox3::combine) grow the box to
 //!   include a point or another box.
 //! - Constructing from two corners orders them per axis (see [`order_corners_3d`]).
@@ -21,9 +24,10 @@ use crate::vector::{Vector2, Vector3};
 
 /// Orders two 2D corners per axis into `(min, max)`.
 ///
-/// Confirmed against Fusion (UNCERTAIN.md item 15): cw-math's box constructor orders the
-/// corners per axis so `min <= max`; this function is the single place that decides it for
-/// 2D boxes.
+/// cw-math's contract for 2D boxes (UNCERTAIN.md item 15): the constructor orders the
+/// corners per axis so `min <= max`; this function is the single place that decides it.
+/// The recorded reference confirmation covers the 3D constructor; this 2D rule is the
+/// same per-axis ordering, kept locally.
 #[inline]
 #[must_use]
 pub fn order_corners_2d(a: Point2, b: Point2) -> (Point2, Point2) {
@@ -33,8 +37,8 @@ pub fn order_corners_2d(a: Point2, b: Point2) -> (Point2, Point2) {
     )
 }
 
-/// Orders two 3D corners per axis into `(min, max)`; same confirmed rule as
-/// [`order_corners_2d`] (UNCERTAIN.md item 15).
+/// Orders two 3D corners per axis into `(min, max)`; confirmed against Fusion (UNCERTAIN.md
+/// item 15); [`order_corners_2d`] applies the same per-axis rule as cw-math's local contract.
 #[inline]
 #[must_use]
 pub fn order_corners_3d(a: Point3, b: Point3) -> (Point3, Point3) {
@@ -213,9 +217,9 @@ impl BoundingBox3 {
 
     /// Inclusive, exact containment test.
     ///
-    /// Confirmed-divergent (UNCERTAIN.md item 16): Fusion's 3D test is boundary-inclusive like
-    /// the 2D one and admits points slightly beyond the exact bounds (details in the review
-    /// registry); cw-math's exact rule corresponds to tolerance 0.
+    /// Confirmed-divergent (UNCERTAIN.md item 16): the recorded reference 3D test is
+    /// boundary-inclusive and admits points slightly beyond the exact bounds (details in the
+    /// review registry); cw-math's exact rule corresponds to tolerance 0.
     #[inline]
     #[must_use]
     pub fn contains(&self, p: Point3) -> bool {

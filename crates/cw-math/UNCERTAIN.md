@@ -18,8 +18,8 @@ Status vocabulary:
   and the annotation records what was checked and where.
 
 Dispositions (one per item): CONFIRMED ×8 (1, 2, 4, 5, 6, 14, 15, 25);
-CONFIRMED-DIVERGENT ×14 (3, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 22, 23, 24); MECHANISM
-CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[ignore]` pins.
+CONFIRMED-DIVERGENT ×13 (3, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 23, 24); MECHANISM
+CONFIRMED ×2 (13, 22); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[ignore]` pins.
 
 ## Tolerances
 
@@ -44,11 +44,13 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 3. **`set_with_array` with the wrong length is rejected** (including arrays that are too long)
    and leaves the object unchanged. Where: `set_with_array` on points, vectors, matrices. Test:
    `set_with_array_lengths`.
-   CONFIRMED-DIVERGENT. Fusion rejects only too-SHORT arrays: the reference matrix setter throws
-   only when the array is null or holds fewer than 16 values; the point and vector setters
-   likewise (null or fewer than 3); extra values are silently ignored. cw-math also rejects
-   too-long arrays — kept as a stricter safe-Rust contract; the too-short half of the pin
-   matches Fusion exactly.
+   CONFIRMED-DIVERGENT. For the 3D setters the reference rejects only too-SHORT arrays (details
+   in the review registry): the 3D matrix setter throws only when the array is null or holds
+   fewer than 16 values; the 3D point and vector setters likewise (null or fewer than 3);
+   extra values are silently ignored. cw-math also rejects too-long arrays on every type —
+   kept as a stricter safe-Rust contract; the too-short half of the pin matches the reference
+   3D setters exactly. The `Vector2` setter and `Matrix4::from_array` assertions are cw-math's
+   local contracts of the same rule — the recorded evidence is 3D-only.
 
 4. **NaN and infinite coordinates are stored as given** (no rejection). Storage is distinct
    from normalisation. Test: `non_finite_inputs_are_stored`.
@@ -78,10 +80,11 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 7. **`get_cell`/`set_cell` out of range** fail with an index error. Test:
    `matrix_cell_out_of_range`.
-   CONFIRMED-DIVERGENT. Fusion reports no error for an out-of-range cell index (details in the
-   review registry).
-   cw-math rejects out-of-range cell indices with `IndexOutOfRange` — cw-math's own rejection,
-   with no reference counterpart.
+   CONFIRMED-DIVERGENT. For the recorded 3D cell operations the evidence records the observed
+   absence of a reported error for an out-of-range cell index (details in the review registry).
+   cw-math rejects out-of-range cell indices with `IndexOutOfRange` on every matrix type —
+   cw-math's own rejection; no 2D reference evidence is recorded, so the `Matrix3` assertions
+   are local to cw-math.
 
 8. **`matrix_cells_equal`** compares cell by cell with the equal-vector tolerance (`|Δ| <= 1e-12`).
    Where: `matrix_cells_equal`. Test: `matrix_is_equal_tolerance`.
@@ -155,10 +158,12 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 15. **Creating a box with `min > max` on some axis** orders the corners per axis; the min/max
     setters re-order too. Where: `order_corners_2d`, `order_corners_3d`. Test:
     `bounding_box_corner_order`.
-    CONFIRMED. The reference bounding-box constructor returns the corners ordered per axis so
-    min <= max; the default constructor is the empty sentinel (min = +DBL_MAX, max = -DBL_MAX);
-    the reference's bound-setting entry points also return ordered corners (details in the
-    review registry).
+    CONFIRMED for 3D: the reference 3D bounding-box constructor returns the corners ordered per
+    axis so min <= max (the default constructor is the empty sentinel: min = +DBL_MAX, max =
+    -DBL_MAX), and the reference's 3D bound-setting entry points also return ordered corners
+    (details in the review registry). The 2D constructor and setter re-ordering is cw-math's
+    contract: the same per-axis rule, kept as a local regression of the same shape in the same
+    test.
 
 16. **3D box `contains`** uses the same exact, boundary-inclusive test as 2D; `intersects` is
     true for touching boxes (both dimensions). Test: `bounding_box_3d_boundaries`.
@@ -228,18 +233,19 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     3D overrun behaviour both remain open. The 2D evaluation DOES clamp:
     when the requested length exceeds the remaining length to a bounded end it returns that end
     (upper or lower bound) with success, no error (details in the review registry).
-    cw-math's "never negative" + "fail on overrun" likely diverges from the 2D contract, but the
+    cw-math's fail-on-overrun (`Err`) diverges from the observed 2D clamp (the bounded end is
+    returned with success); the "never negative" sign rule stays unresolved separately. The
     pin's scenario is a 3D curve whose path has no recoverable behaviour. Pin stands.
 
 21. **Strokes**: the stroker is our own adaptive chord-deviation sampler (midpoint and quarter
     point probes plus an end-tangent test, at most `2^20` chords), so point counts and
-    placement will differ from Fusion's; a tolerance of 0 is rejected. Where:
+    placement are cw-math's sampler values; parity with the reference remains open. Where:
     `numeric::adaptive_strokes`. Test: `strokes_point_counts`.
     PINNED (point count not recoverable). What was checked: the reference stroker rejects
     `tolerance <= 0` with an invalid-argument error in both the 2D and 3D evaluations, and
     rejects invalid from/to parameters (details in the review registry) — cw-math's
     `Err(InvalidTolerance)` for
-    tol 0 matches. The
+    tol 0 matches. Both comparisons remain open: the
     exact point count is not recoverable (details in the review registry); the
     pin's 9-point expectation is a cw-math sampler value, not a Fusion value.
     Pin stands.
@@ -248,7 +254,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     curvature (cw-math reports `+1/r` for a sphere with outward normals), and "max" is the
     algebraically larger value. Where: `surface_curvature_sign`, `principal_curvatures`. Test:
     `surface_curvature_sign`.
-    CONFIRMED-DIVERGENT (mechanism confirmed; parity open). The
+    MECHANISM CONFIRMED (parity open). The
     maximum-curvature output is the algebraically larger of the two curvatures and both
     curvatures are written out (details in the review registry). Exact sphere and
     umbilic parity is OPEN pending a
@@ -302,9 +308,12 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 The two open questions previously listed under this heading were answered by this pass:
 
-- Singular `invert` (affine 3D): Fusion reports NO error (it returns the inf/NaN result and
-  true) — item 9.
-- Out-of-range cell indices: Fusion never produces an error code for them — item 7.
+- Singular `invert` (affine 3D): the recorded reference evidence reports NO error for a
+  singular affine 3D inversion (it returns the inf/NaN result and true) — item 9.
+- Out-of-range cell indices: for the recorded 3D cell operations the evidence records the
+  observed absence of an error code — item 7.
 
-The error enum keeps these cases distinct so the API layer can map them; Fusion simply never
-produces them.
+`SingularMatrix` and `IndexOutOfRange` are cw-math's local rejections — the reference never
+produces these codes in the recorded evidence. The enum keeps the cases distinct, and the
+API layer's mapping covers only the two documented shared failure classes (see the `error.rs`
+intro).
