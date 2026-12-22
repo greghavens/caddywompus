@@ -2157,7 +2157,12 @@ handles; cw-features has no geometry registry — only the extrude `profiles`
 vector is resolved geometry), so no simplification preserves the settled
 observables and the dispatch permits registering the compute gap (the CF-76
 precedent). cw-nurbs (`NurbsSurface::create`, the ruled-surface route) is a
-workspace dependency reserved for when the compute layer lands.
+workspace dependency reserved for when the compute layer lands. Finding 13:
+the settled dispatch refusal — the extrude-only compute accessor failing the
+three families with code 2 — is an active regression
+(`compute_extrude_rejects_draft_emboss_extend_code_2` in the extrude lib
+tests, with a valid-extrude contrast); the pin records the unresolved
+handle-only stand-in with non-empty selections read back exactly as given.
 **Needs:** oracle face/body reads for draft, emboss and extend recomputes.
 **Pin:** `draft_emboss_extend_have_no_compute`.
 

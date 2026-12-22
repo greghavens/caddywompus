@@ -6103,7 +6103,15 @@ fn direct_edit_null_rejection_codes() {
 /// none of the three families (the CF-76 precedent); the kernel entry points
 /// (`DraftComputeUtil` → `SMITweakReblend`, `EmbossComputeUtil` →
 /// `SMISurfThicken`, `SurfaceExtendComputeUtil` → `SMISurfExtend`) resolve
-/// geometry the handle-only state cannot supply.
+/// geometry the handle-only state cannot supply. Finding 13: the settled
+/// dispatch refusal — the extrude-only accessor failing the three families
+/// with code 2 — is an active regression in the lib tests
+/// (`compute_extrude_rejects_draft_emboss_extend_code_2`); what stays here is
+/// the unresolved differential observation: the selections are recorded as
+/// opaque handles (non-empty below; nothing is resolved behind them, and the
+/// emboss profile list stays empty because `ProfileId` has no public
+/// constructor at this layer) and no compute result exists until the oracle
+/// face/body reads land.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn draft_emboss_extend_have_no_compute() {
@@ -6111,22 +6119,29 @@ fn draft_emboss_extend_have_no_compute() {
         DraftFeatures, DraftPlane, EmbossFeatures, ExtendFeatures, SurfaceExtendTypes, add_draft,
         add_emboss, add_extend,
     };
-    use cw_topology::FaceId;
+    use cw_topology::{EdgeId, FaceId};
 
     let mut comp = Component::new();
     let face = FaceId::new(1);
     let draft = DraftFeatures::create_input(vec![face], DraftPlane::BRepFace(face), true);
     let draft_id = add_draft(&mut comp, &draft).unwrap();
-    // The emboss creation requires only the depth; the profile/face lists may
-    // be empty at this layer.
-    let emboss = EmbossFeatures::create_input(vec![], vec![], ValueInput::Real(0.2));
+    // The emboss creation requires only the depth; the face selection carries
+    // the handle-only readback (the profile list cannot carry an id here).
+    let emboss = EmbossFeatures::create_input(vec![], vec![face], ValueInput::Real(0.2));
     let emboss_id = add_emboss(&mut comp, &emboss).unwrap();
+    let edge = EdgeId::new(2);
     let extend = ExtendFeatures::create_input(
-        vec![],
+        vec![edge],
         ValueInput::Real(0.5),
         SurfaceExtendTypes::NaturalSurfaceExtendType,
     );
     let extend_id = add_extend(&mut comp, &extend).unwrap();
+
+    // The recorded state is handle-only: the selections read back exactly as
+    // given, with nothing resolved behind them.
+    assert_eq!(comp.draft_state(draft_id).unwrap().input_faces(), &[face]);
+    assert_eq!(comp.emboss_state(emboss_id).unwrap().input_faces(), &[face]);
+    assert_eq!(comp.extend_state(extend_id).unwrap().edges(), &[edge]);
 
     for id in [draft_id, emboss_id, extend_id] {
         comp.roll_to(id).unwrap();

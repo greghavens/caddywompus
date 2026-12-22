@@ -2274,6 +2274,54 @@ mod tests {
     }
 
     #[test]
+    fn compute_extrude_rejects_draft_emboss_extend_code_2() {
+        // CF-215 (active part, finding 13): the compute layer models no
+        // draft/emboss/extend — the extrude-only accessor refuses the three
+        // families with code 2 because they carry no extrude state. The
+        // contrast fixture below proves the accessor discriminates: a valid
+        // extrude computes its settled volume (the plain-prism fixture above).
+        use crate::draft::{DraftFeatures, DraftPlane, add_draft};
+        use crate::emboss::{EmbossFeatures, add_emboss};
+        use crate::extend::{ExtendFeatures, SurfaceExtendTypes, add_extend};
+        use cw_topology::FaceId;
+
+        let mut comp = Component::new();
+        let face = FaceId::new(1);
+        let draft = DraftFeatures::create_input(vec![face], DraftPlane::BRepFace(face), true);
+        let draft_id = add_draft(&mut comp, &draft).unwrap();
+        // The selections are recorded as opaque handles; the refusal is
+        // selection-independent (no extrude state exists either way).
+        let emboss = EmbossFeatures::create_input(vec![], vec![face], ValueInput::Real(0.2));
+        let emboss_id = add_emboss(&mut comp, &emboss).unwrap();
+        let extend = ExtendFeatures::create_input(
+            vec![],
+            ValueInput::Real(0.5),
+            SurfaceExtendTypes::NaturalSurfaceExtendType,
+        );
+        let extend_id = add_extend(&mut comp, &extend).unwrap();
+
+        for id in [draft_id, emboss_id, extend_id] {
+            comp.roll_to(id).unwrap();
+            let err = comp.compute_extrude(id).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+            assert!(comp.computed(id).is_none());
+        }
+
+        // Contrast: a valid extrude fixture computes — the accessor is not a
+        // blanket rejection.
+        let profile = comp.add_profile(square_profile());
+        let id = ExtrudeFeatures::add_simple(
+            &mut comp,
+            Some(profile),
+            Some(ValueInput::Real(2.0)),
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
+        let computed = comp.compute_extrude(id).unwrap();
+        assert!((computed.volume - 32.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn symmetric_extent_sets_the_symmetric_extent_type() {
         let (mut comp, profile) = circle_component();
         let mut input = ExtrudeFeatures::new(&comp)
