@@ -61,7 +61,7 @@ fn prism_library_index_vector() {
     // 221-byte hex is held in the private registry; here the index is read back from the
     // shipped file at the header's recorded offset/size and its observable contract —
     // length 221 and the recorded checksum — is asserted. (Re-added per the r2 ruling as a
-    // corpus-dir read, not an embedded vector; the reader's own index verification is the
+    // sample-file read, not an embedded vector; the reader's own index verification is the
     // same `slice_at`/`checksum` pair this test pins independently.)
     let Some((root, paths)) = samples() else {
         return;
