@@ -170,6 +170,17 @@ pub struct Component {
     /// derive from itself). Unique process-wide; the flat scope model stands in for
     /// the real Design -> RootComponent -> Component hierarchy.
     design_id: DesignId,
+    /// The BRep bodies of this component's topology arena (§3.5 resolution scope):
+    /// registered by the topology layer when a body asset is created and unregistered
+    /// when it is deleted. A body handle resolves in this component only while it is
+    /// registered here; the table lives and dies with the component.
+    bodies: HashSet<BodyId>,
+    /// The mesh bodies of this component (raw handles, CF-165), with the same
+    /// registration lifecycle as `bodies`.
+    mesh_bodies: HashSet<u64>,
+    /// The volumetric models of this component (raw handles, CF-165): registered by the
+    /// volume layer when a model asset is created and unregistered when it is deleted.
+    volumetric_models: HashSet<u64>,
     /// The feature arena, in **creation order** (U-GEN1: enumeration is by creation
     /// order even after a timeline reorder). `None` marks a deleted feature: a list slot
     /// with no live feature (code 2 in the collection pattern).
@@ -394,6 +405,9 @@ impl Component {
         Self {
             id,
             design_id: DesignId(NEXT_DESIGN_ID.fetch_add(1, Ordering::Relaxed)),
+            bodies: HashSet::new(),
+            mesh_bodies: HashSet::new(),
+            volumetric_models: HashSet::new(),
             features: Vec::new(),
             extents: Vec::new(),
             params: ParameterRegistry::new(id),
@@ -687,7 +701,9 @@ impl Component {
     /// proxy, code 3); the occurrence must instance the feature's component and must
     /// have been allocated by this component (finding 9: the model validates that the
     /// occurrence instances the feature's component — a foreign or unallocated
-    /// occurrence records code 3). The proxy carries both identities ([`ProxyHandle`])
+    /// occurrence records code 3), and must resolve in the current timeline state — an
+    /// occurrence an active Remove has removed is absent (§3.5, code 3). The proxy
+    /// carries both identities ([`ProxyHandle`])
     /// and replaces the native state: the feature is no longer native and its
     /// `assemblyContext` is the occurrence.
     pub fn create_for_assembly_context(
@@ -712,6 +728,14 @@ impl Component {
             // Not allocated here: stale or fabricated (§1.3 resolution scope).
             return Err(FeatureError::NullArgument(
                 "createForAssemblyContext with an unallocated occurrence",
+            ));
+        }
+        if self.resolve_occurrence(occurrence).is_none() {
+            // §3.5: an active Remove node has removed the occurrence — it is
+            // absent in the current timeline state, so nothing can be seen
+            // through it.
+            return Err(FeatureError::NullArgument(
+                "createForAssemblyContext with a removed occurrence",
             ));
         }
         let f = self.feature_mut(id).expect("live feature just resolved");
@@ -2486,20 +2510,102 @@ impl Component {
     /// §3.5 resolution: whether a body is visible in the current timeline
     /// state. The body is absent when an active Remove node targets it and
     /// present otherwise; rolling the marker back before the node restores
-    /// it. The body id is an external handle (cw-features owns no body
-    /// table), so visibility is the whole of body resolution at this layer.
+    /// it.
     #[must_use]
     pub fn is_body_removed(&self, body: BodyId) -> bool {
         self.is_item_removed(RemoveItem::Body(body))
     }
 
-    /// §3.5 body resolution: resolve `body` in the current timeline state —
-    /// `Some(body)` when the body is visible, `None` when an active Remove
-    /// node has removed it (the removed body is absent from the end of the
-    /// Remove node onward and rolls back with it, §3.5).
+    /// §3.5 body resolution: resolve `body` in this component in the current
+    /// timeline state — `Some(body)` when the body belongs to this
+    /// component's topology arena (registered by the topology layer,
+    /// [`Component::register_body`]) and is visible; `None` for a body the
+    /// component does not own (foreign, never allocated or deleted) and for a
+    /// body an active Remove node has removed (absent from the end of the
+    /// Remove node onward; it rolls back with it).
     #[must_use]
     pub fn resolve_body(&self, body: BodyId) -> Option<BodyId> {
-        (!self.is_body_removed(body)).then_some(body)
+        (self.owns_body(body) && !self.is_body_removed(body)).then_some(body)
+    }
+
+    /// §3.5: the body-input check every body-taking feature runs before it
+    /// creates or edits a feature: a body an active Remove node has removed
+    /// is absent in the current timeline state and cannot be consumed (code
+    /// 3). A body the topology layer never registered keeps the settled
+    /// handle-layer assumption (the family's own checks decide it); the
+    /// families that require a registered body resolve through
+    /// [`Component::resolve_body`].
+    ///
+    /// # Errors
+    /// Code 3 when any of `bodies` is removed in the current timeline state.
+    pub(crate) fn check_body_inputs<'b>(
+        &self,
+        bodies: impl IntoIterator<Item = &'b BodyId>,
+    ) -> Result<(), FeatureError> {
+        if bodies.into_iter().any(|body| self.is_body_removed(*body)) {
+            return Err(FeatureError::InvalidArgument("removed body"));
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------------
+    // The component's asset tables (§3.5 resolution scope, §19)
+    // ---------------------------------------------------------------------
+
+    /// Registers `body` as a body of this component's topology arena (the
+    /// topology layer's body-creation event).
+    pub fn register_body(&mut self, body: BodyId) {
+        self.bodies.insert(body);
+    }
+
+    /// Unregisters `body` (the topology layer's body-deletion event): it no
+    /// longer resolves here. Returns whether it was registered.
+    pub fn unregister_body(&mut self, body: BodyId) -> bool {
+        self.bodies.remove(&body)
+    }
+
+    /// Whether `body` is a registered body of this component.
+    #[must_use]
+    pub fn owns_body(&self, body: BodyId) -> bool {
+        self.bodies.contains(&body)
+    }
+
+    /// Registers the mesh body `mesh` (raw handle, CF-165) as this
+    /// component's (the mesh layer's creation event).
+    pub fn register_mesh_body(&mut self, mesh: u64) {
+        self.mesh_bodies.insert(mesh);
+    }
+
+    /// Unregisters the mesh body `mesh` (its deletion event). Returns whether
+    /// it was registered.
+    pub fn unregister_mesh_body(&mut self, mesh: u64) -> bool {
+        self.mesh_bodies.remove(&mesh)
+    }
+
+    /// Whether the mesh body `mesh` is a registered mesh body of this
+    /// component.
+    #[must_use]
+    pub fn owns_mesh_body(&self, mesh: u64) -> bool {
+        self.mesh_bodies.contains(&mesh)
+    }
+
+    /// Registers the volumetric model `model` (raw handle, CF-165) as this
+    /// component's (the volume layer's model-creation event).
+    pub fn register_volumetric_model(&mut self, model: u64) {
+        self.volumetric_models.insert(model);
+    }
+
+    /// Unregisters the volumetric model `model` (its deletion event).
+    /// Returns whether it was registered.
+    pub fn unregister_volumetric_model(&mut self, model: u64) -> bool {
+        self.volumetric_models.remove(&model)
+    }
+
+    /// Whether the volumetric model `model` is a registered model of this
+    /// component.
+    #[must_use]
+    pub fn owns_volumetric_model(&self, model: u64) -> bool {
+        self.volumetric_models.contains(&model)
     }
 
     /// §3.5 resolution: whether an occurrence is visible in the current
