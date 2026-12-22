@@ -13,6 +13,7 @@
 //! - [`strategy`]: the strategy catalogue and its classification.
 //! - [`tool`]: tools, presets and JSON tool libraries.
 //! - [`sim`]: the machine-simulation stream format, reader and writer.
+//! - [`machine`]: post kinematics, machine definition files, overtravel and the solver.
 //! - [`enums`]: the public CAM enumerations with their integer values.
 //!
 //! Units follow the CAM conventions: lengths in centimetres, angles in radians, except where a
@@ -22,6 +23,7 @@
 pub mod enums;
 pub mod error;
 pub mod expr;
+pub mod machine;
 pub mod model;
 pub mod params;
 pub mod selection;
