@@ -8,6 +8,8 @@
 //! left unchanged. The two documented exceptions (`registerCustomSDFCallback`, the
 //! `GraphNode.name` setter) live in their own modules.
 
+use cw_math::Matrix4;
+
 use crate::error::VolumeError;
 use crate::timeline::EditContext;
 use crate::types::{Color, ControlPointInterpolators, Point3D, Vector3D};
@@ -626,15 +628,18 @@ pub fn validate_beam_network(net: Option<&BeamNetwork>) -> Result<(), VolumeErro
     Ok(())
 }
 
-/// The `TransformReferenceGraphNodeProperty`: the stored value is an occurrence reference,
-/// not a matrix, so the effective transform follows the occurrence when it moves
-/// (`UNCERTAIN.md` item 9, pinned in `model`).
+/// The `TransformReferenceGraphNodeProperty`: an occurrence reference plus the copy of the
+/// occurrence's transform taken when the reference was set.
 ///
-/// The setter obeys the edit preconditions. A null reference is not refused; the crate
-/// stores it as empty.
+/// Evaluation reads only the stored copy. The copy is refreshed when the model recomputes
+/// (see [`crate::model::VolFieldModel::recompute`]): a moved occurrence is picked up then,
+/// not by an evaluation made before; a deleted occurrence keeps its last copy. An unset
+/// reference has no copy. The setter obeys the edit preconditions; a null reference is
+/// stored as empty.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct TransformReferenceProperty {
     occurrence: Option<String>,
+    transform: Option<Matrix4>,
 }
 
 impl TransformReferenceProperty {
@@ -650,17 +655,36 @@ impl TransformReferenceProperty {
         self.occurrence.as_deref()
     }
 
-    /// The `value` setter: stores the occurrence reference (or null as empty).
+    /// The stored transform copy evaluation reads, if any.
+    #[must_use]
+    pub fn transform(&self) -> Option<&Matrix4> {
+        self.transform.as_ref()
+    }
+
+    /// The `value` setter: stores the occurrence reference with a copy of its current
+    /// transform (or clears both for null).
     pub fn set_value(
         &mut self,
-        occurrence: Option<&str>,
+        occurrence: Option<(&str, Matrix4)>,
         ctx: &EditContext,
     ) -> Result<(), VolumeError> {
         ctx.check()?;
-        self.occurrence = occurrence.map(str::to_owned);
+        self.occurrence = occurrence.map(|(id, _)| id.to_owned());
+        self.transform = occurrence.map(|(_, m)| m);
         Ok(())
     }
+
+    /// Replaces the stored copy (the recompute refresh of a live occurrence).
+    pub fn refresh(&mut self, transform: Matrix4) {
+        if self.occurrence.is_some() {
+            self.transform = Some(transform);
+        }
+    }
 }
+
+/// The operator names the `op` property of the `BinaryOperator*` nodes accepts, matched
+/// exactly; any other name is refused when set (code 3) and the old value stays.
+pub const BINARY_OPERATOR_OPS: [&str; 5] = ["add", "subtract", "multiply", "minimum", "maximum"];
 
 /// One property instance of a node: the non-localised name, the localised
 /// description, and the value.
@@ -674,11 +698,8 @@ pub struct NodePropertyInstance {
     pub value: NodePropertyValue,
 }
 
-/// The value of a node property, covering the simple subtypes.
-///
-/// Per-property valid ranges of integer properties are not recorded (`UNCERTAIN.md` item 2);
-/// the crate stores any value and performs no range check. The geometry, transform-reference and
-/// control-point-map subtypes live in their own structs.
+/// The value of a node property. Values have no declared ranges: any value of the property's
+/// kind is stored as given.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodePropertyValue {
     /// A boolean.
@@ -691,10 +712,18 @@ pub enum NodePropertyValue {
     Str(String),
     /// A vector.
     Vector(Vector3D),
-    /// A 3×3 matrix.
-    Matrix([[f64; 3]; 3]),
     /// A colour.
     Color(Color),
+    /// A transform reference.
+    TransformRef(TransformReferenceProperty),
+    /// A geometry reference (the shared-slot property).
+    Geometry(GeometryProperty),
+    /// A reference to an external resource by id (the texture image); `None` when unset.
+    Reference(Option<String>),
+    /// A scalar control-point map.
+    ScalarMap(ControlPointMap<f64>),
+    /// A colour control-point map.
+    ColorMap(ControlPointMap<Color>),
 }
 
 /// `GraphNodeProperties`: `count`, `item(index)` and `itemByName(propertyName)`. Names are
@@ -734,9 +763,10 @@ impl NodeProperties {
         self.items.push(prop);
     }
 
-    /// The gated `value` setter shared by every simple subtype: the edit preconditions
-    /// first (code 3), then the store. The crate has no per-kind range check
-    /// (`UNCERTAIN.md` item 2).
+    /// The gated `value` setter: the edit preconditions first (code 3); a value of another
+    /// kind than the stored one is refused with code 2; an `op` name outside
+    /// [`BINARY_OPERATOR_OPS`] is refused with code 3. A refused value leaves the old one in
+    /// place. A name the node does not have is accepted and stores nothing.
     pub fn set_value(
         &mut self,
         name: &str,
@@ -744,10 +774,29 @@ impl NodeProperties {
         ctx: &EditContext,
     ) -> Result<(), VolumeError> {
         ctx.check()?;
-        if let Some(prop) = self.items.iter_mut().find(|p| p.name == name) {
-            prop.value = value;
+        let Some(prop) = self.items.iter_mut().find(|p| p.name == name) else {
+            return Ok(());
+        };
+        if std::mem::discriminant(&prop.value) != std::mem::discriminant(&value) {
+            return Err(VolumeError::Internal("the value has another kind than the property"));
         }
+        if name == "op"
+            && let NodePropertyValue::Str(op) = &value
+            && !BINARY_OPERATOR_OPS.contains(&op.as_str())
+        {
+            return Err(VolumeError::InvalidParameter("op"));
+        }
+        prop.value = value;
         Ok(())
+    }
+
+    /// Mutable access to a stored value by name (for the reference, geometry and map
+    /// properties, which carry their own gated setters).
+    pub fn value_mut(&mut self, name: &str) -> Option<&mut NodePropertyValue> {
+        self.items
+            .iter_mut()
+            .find(|p| p.name == name)
+            .map(|p| &mut p.value)
     }
 }
 
@@ -1150,15 +1199,56 @@ mod tests {
     }
 
     #[test]
-    fn transform_reference_setter_is_gated_and_stores_the_reference() {
+    fn transform_reference_setter_is_gated_and_stores_a_copy() {
+        let m = Matrix4::from_translation(cw_math::Vector3::new(1.0, 0.0, 0.0));
         let mut t = TransformReferenceProperty::new();
-        assert!(t.set_value(Some("occ-1"), &blocked()).is_err());
+        assert!(t.set_value(Some(("occ-1", m)), &blocked()).is_err());
         assert_eq!(t.occurrence(), None);
-        assert!(t.set_value(Some("occ-1"), &ctx()).is_ok());
+        assert!(t.set_value(Some(("occ-1", m)), &ctx()).is_ok());
         assert_eq!(t.occurrence(), Some("occ-1"));
-        // Null stores as empty, no error.
+        assert_eq!(t.transform(), Some(&m));
+        // A refresh replaces the copy.
+        let moved = Matrix4::from_translation(cw_math::Vector3::new(5.0, 0.0, 0.0));
+        t.refresh(moved);
+        assert_eq!(t.transform(), Some(&moved));
+        // Null stores as empty, no error; an empty reference ignores refreshes.
         assert!(t.set_value(None, &ctx()).is_ok());
         assert_eq!(t.occurrence(), None);
+        t.refresh(m);
+        assert_eq!(t.transform(), None);
+    }
+
+    #[test]
+    fn refused_values_keep_the_old_value() {
+        let mut props = NodeProperties::new();
+        props.push(NodePropertyInstance {
+            name: "op".to_owned(),
+            description: String::new(),
+            value: NodePropertyValue::Str("add".to_owned()),
+        });
+        for op in ["subtract", "multiply", "minimum", "maximum", "add"] {
+            props
+                .set_value("op", NodePropertyValue::Str(op.to_owned()), &ctx())
+                .unwrap();
+        }
+        for bad in ["blend", "Add", "min", "+"] {
+            let err = props
+                .set_value("op", NodePropertyValue::Str(bad.to_owned()), &ctx())
+                .unwrap_err();
+            assert_eq!(err.code(), crate::error::VolumeErrorCode::BadApiCallError);
+        }
+        // A value of another kind is code 2.
+        let err = props
+            .set_value("op", NodePropertyValue::Scalar(1.0), &ctx())
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::VolumeErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            props.item_by_name("op").unwrap().value,
+            NodePropertyValue::Str("add".to_owned())
+        );
     }
 
     #[test]
