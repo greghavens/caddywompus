@@ -648,13 +648,11 @@ impl Drawing {
                 )?
             };
             if sheet_prefs.is_parts_list_included {
-                let omissions = self.automation.global_preferences.clone();
                 self.add_parts_list(
                     sheet,
                     sheet_prefs.parts_list_location_type,
                     all_levels,
                     visible_only,
-                    omissions,
                 )?;
             }
             // Isometric sheets carry no dimensions.
@@ -795,7 +793,6 @@ impl Drawing {
                 for p in parts {
                     if (!all_levels && p.level > 1)
                         || omitted(&p.name)
-                        || (g.is_detect_and_omit_fasteners && p.is_fastener)
                         || done.contains(&p.name.as_str())
                     {
                         continue;
