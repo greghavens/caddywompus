@@ -130,7 +130,9 @@ fn foreign_and_duplicate_memberships_are_not_flipped() {
 
 /// A square loop whose closing edge uses duplicate vertices at the same
 /// points as the first edge's corners: distinct IDs at a junction break the
-/// chain even though the coordinates coincide.
+/// chain even though the coordinates coincide. Each co-edge ending where its
+/// successor does not start is reported, and so is each pair of coincident
+/// vertices.
 #[test]
 fn duplicate_corner_vertices_break_the_chain() {
     let mut topo = Topology::new();
@@ -165,11 +167,20 @@ fn duplicate_corner_vertices_break_the_chain() {
     topo.add_coedge(e_da, loop_id, true).unwrap();
 
     let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&TopologyError::BrokenCoedgeStructure {
-            index: loop_id.index()
-        }),
-        "loop with duplicate corner vertices must be rejected: {problems:?}"
+    assert_eq!(
+        problems,
+        vec![
+            TopologyError::BrokenCoedgeStructure { index: 2 },
+            TopologyError::BrokenCoedgeStructure { index: 3 },
+            TopologyError::DuplicateVertices {
+                first: va.index(),
+                second: va2.index()
+            },
+            TopologyError::DuplicateVertices {
+                first: vd.index(),
+                second: vd2.index()
+            },
+        ]
     );
 }
 
