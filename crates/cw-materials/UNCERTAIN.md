@@ -68,12 +68,58 @@ catch site above the open call is not visible in the decompiled listing (the exc
 tables are not rendered), but a constructor throw fails the open regardless of any
 handler above; the end-to-end UI behaviour stays a Wine confirmation item (T-SPD-4).
 
-## U-AL-1 — per-record atom encoding (§3)
+## U-AL-1 — per-record atom encoding (§3) — RESOLVED
 
-Extra members and opaque data must survive a round trip, but the exact per-record encoding of
-atom documents is still open. `spd` keeps stored bytes verbatim and `document::parse` resolves
-names, attributes and text through the atom table; a re-encode path for atom documents is not
-implemented, so nothing pins record-level round-trip fidelity yet.
+Resolved 2026-12-22. The encoding is fully observed from the four shipped documents and
+matches the feature map §3.3–§3.4 contract:
+
+- Skeleton: each segment inflates to `<?xml version="1.0" encoding="utf-8"?><spdfile
+  version="0.1">`, then `<spd>…</spd>`, optionally `<metaspd>…</metaspd>`, then
+  `<atom_table>…</atom_table>`, then `</spdfile>` and one NUL byte; no whitespace
+  between elements.
+- Inside `spd`/`metaspd`, every element name, attribute name, attribute value and text
+  content is an atom reference — a little-endian base-64 positional code over the
+  alphabet `. 0 1 2 3 4 5 6 7 8 9 A … Z _ a … z` (64 symbols, `.` = 0, `0` = 1, …
+  `z` = 63) with the first character least significant (`z` = 63, `.0` = 64, `00` = 65,
+  `.1` = 128). Names can start with a digit or `.`, so the segment is not well-formed
+  XML and is tokenised by the simple scanner in `document::parse`, not an XML parser.
+- The atom table is a sequence of `<a>text</a>` entries (XML-escaped; the shipped tables
+  use only `&amp;`) and the n-th entry (0-based) is atom n; the serialized table is the
+  only authority for the index-to-text mapping.
+- Atoms 0–3 are `name`, `unit`, `type`, `tag` in all four documents. Every atom is
+  referenced at least once except atom 3 (`tag`), which no shipped document references,
+  and atom 1 (`unit`), which both binary segments do not. The table order is **not**
+  first-use order: the first five distinct references in `library.spdc` segment 0 are
+  atoms 28, 0, 4942, 156, 2.
+
+The active regression `atom_reference_coverage_matches_documented_facts` (fixtures.rs)
+pins the skeleton, the fixed first four atoms, zero duplicate atom texts (which makes the
+text→index coverage mapping unambiguous), the documented unreferenced set per segment and
+the first-five-references fact. In-range decoding is pinned by the parse itself:
+`document::parse` rejects an out-of-range reference (`DocumentError::AtomOutOfRange`,
+unit-tested), so all four documents decode with every reference in range.
+
+Implementation side: `atom::decode`/`atom::encode` are the reference codec (unit tests pin
+the alphabet layout and the round trips); `document::parse` is the §3.7 reader steps 4–6
+(split at `<atom_table>`, decode the table with entity unescape, tokenise the part before
+it, map every name, attribute key, attribute value and text through the table);
+`spd::write` never rewrites atom documents — payloads are stored verbatim (or recompressed
+at `WriterOptions::level`) — so round-trip fidelity does not depend on re-encoding.
+
+What stays open, and where:
+
+- The writer-side rules — how the original orders the atom and property tables when it
+  writes them — are the feature map's own U-AL-3 (ordering of newly authored tables), a
+  different register item outside this crate; the crate never authors atom tables.
+- The per-record encoding of the §7.4 `.adsklib` streams and the ProteinAssetWriter blobs
+  is the feature map's own U-AL-1 (trace targets `FUN_1800a0110` and `FUN_1800b3110` in
+  adskassetapi). This crate keeps those streams opaque — `adsklib` reads and writes member
+  bytes without interpreting them — and the `U-AL-1` citations in `adsklib.rs` pointed at
+  the feature map's numbering; they are corrected so the crate register stays unambiguous.
+- A re-encode path for atom documents is not implemented — a feature gap, not an
+  uncertainty: the observable contract (verbatim payload preservation) is what round-trip
+  fidelity needs today, and the decoded facts above are what a future re-encoder must
+  reproduce.
 
 ## U-AL-3 — ChangeKey value encoding in physical ATF (§7) — RESOLVED
 

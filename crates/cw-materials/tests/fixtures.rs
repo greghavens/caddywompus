@@ -6,7 +6,7 @@
 mod common;
 
 use cw_materials::{document, spd};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 
 use common::{SAMPLE_DIR_VAR, samples, short};
@@ -192,6 +192,125 @@ fn atom_table_counts_match_documented_values() {
                 short(&root, path)
             );
         }
+    }
+}
+
+#[test]
+fn atom_reference_coverage_matches_documented_facts() {
+    // U-AL-1 (§3.3/§3.4): the per-record atom encoding, observed at decode level on the
+    // shipped documents. A successful parse already pins every reference in range —
+    // `resolve` rejects out-of-range indices with `DocumentError::AtomOutOfRange` — so
+    // this test pins the remaining §3.3 facts a byte-exact re-encoder would depend on:
+    // - the skeleton: prologue `<?xml version="1.0" encoding="utf-8"?><spdfile
+    //   version="0.1">` and epilogue `</spdfile>` + one NUL byte;
+    // - atoms 0-3 are `name`, `unit`, `type`, `tag` in all four documents;
+    // - every atom is referenced at least once, except atom 3 (`tag`), which no shipped
+    //   document references, and atom 1 (`unit`), which both binary segments do not;
+    // - the table order is not first-use order: the first five distinct references in
+    //   `library.spdc` segment 0 are atoms 28, 0, 4942, 156, 2, so the serialized table
+    //   is the only authority for the index-to-text mapping.
+    // Coverage is computed from resolved tokens mapped back through the atom table; the
+    // uniqueness assertion below makes that mapping sound (a duplicate atom text would
+    // leave one index falsely uncovered).
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut tested = 0;
+    for path in &paths {
+        let where_ = short(&root, path);
+        let base = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap_or_else(|e| panic!("{where_}: {e}"));
+        for seg in &file.segments {
+            let seg_where = format!("{where_}: segment {}", seg.name);
+            assert!(
+                seg.payload.starts_with(
+                    b"<?xml version=\"1.0\" encoding=\"utf-8\"?><spdfile version=\"0.1\">"
+                ),
+                "{seg_where}: prologue"
+            );
+            assert!(
+                seg.payload.ends_with(b"</spdfile>\0"),
+                "{seg_where}: epilogue"
+            );
+            let doc = document::parse(&seg.payload).unwrap_or_else(|e| panic!("{seg_where}: {e}"));
+            assert_eq!(
+                &doc.atoms[..4],
+                ["name", "unit", "type", "tag"],
+                "{seg_where}: first four atoms (§3.3)"
+            );
+            // No duplicate atom texts: the shipped tables map every text to exactly one
+            // index, which makes the text->index coverage mapping below unambiguous.
+            let mut index_of: HashMap<&str, usize> = HashMap::with_capacity(doc.atoms.len());
+            for (i, atom) in doc.atoms.iter().enumerate() {
+                assert!(
+                    index_of.insert(atom.as_str(), i).is_none(),
+                    "{seg_where}: duplicate atom text at index {i}: {atom:?}"
+                );
+            }
+            // Document-order walk (name, attribute keys and values, text, children)
+            // collecting the atom index of every first occurrence.
+            fn collect(
+                el: &document::Element,
+                index_of: &HashMap<&str, usize>,
+                order: &mut Vec<usize>,
+                seen: &mut HashSet<usize>,
+            ) {
+                fn note(
+                    token: &str,
+                    index_of: &HashMap<&str, usize>,
+                    order: &mut Vec<usize>,
+                    seen: &mut HashSet<usize>,
+                ) {
+                    let idx = *index_of
+                        .get(token)
+                        .unwrap_or_else(|| panic!("resolved token {token:?} is not an atom text"));
+                    if seen.insert(idx) {
+                        order.push(idx);
+                    }
+                }
+                note(&el.name, index_of, order, seen);
+                for (k, v) in &el.attrs {
+                    note(k, index_of, order, seen);
+                    note(v, index_of, order, seen);
+                }
+                if !el.text.is_empty() {
+                    note(&el.text, index_of, order, seen);
+                }
+                for ch in &el.children {
+                    collect(ch, index_of, order, seen);
+                }
+            }
+            let mut order: Vec<usize> = Vec::new();
+            let mut seen: HashSet<usize> = HashSet::new();
+            for el in doc.spd.iter().chain(doc.metaspd.iter()) {
+                collect(el, &index_of, &mut order, &mut seen);
+            }
+            // §3.3: every atom referenced at least once, except the documented gaps.
+            let unreferenced: Vec<usize> =
+                (0..doc.atoms.len()).filter(|i| !seen.contains(i)).collect();
+            let expected_unreferenced: &[usize] = match seg.name.as_str() {
+                "__spd_index__.xml" => &[3],
+                "__spd_binaries__.xml" => &[1, 3],
+                other => panic!("{seg_where}: unexpected segment {other}"),
+            };
+            assert_eq!(
+                unreferenced, expected_unreferenced,
+                "{seg_where}: unreferenced atoms (§3.3)"
+            );
+            if base == "library.spdc" && seg.name == "__spd_index__.xml" {
+                assert_eq!(
+                    &order[..5],
+                    [28, 0, 4942, 156, 2],
+                    "{seg_where}: first five distinct references (§3.3: table order is \
+                     not first-use order)"
+                );
+            }
+        }
+        tested += 1;
+    }
+    if tested == 0 {
+        eprintln!("{SAMPLE_DIR_VAR}: no samples found, atom coverage test skipped");
     }
 }
 

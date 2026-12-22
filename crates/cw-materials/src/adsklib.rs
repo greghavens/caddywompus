@@ -14,8 +14,9 @@
 //! two property streams use 3.2, AssetLibVersion is 1.0. Empty property streams still hold
 //! four little-endian words (136, `0xffffffff`, `0xffffffff`, 0).
 //!
-//! Extra members and opaque data are kept verbatim on a round trip; the per-record encoding
-//! of the streams remains U-AL-1. The version member lists four entries —
+//! Extra members and opaque data are kept verbatim on a round trip; the crate keeps the
+//! per-record encoding of the streams opaque (it reads and writes member bytes without
+//! interpreting them). The version member lists four entries —
 //! `AssetTableOfContents`, the two property streams and `AssetLibVersion` — but no observed
 //! container carries a stream for the fourth: `AssetLibVersion` has no member.
 
@@ -121,7 +122,7 @@ pub fn parse_version_file(data: &[u8]) -> Result<Vec<VersionEntry>> {
 pub struct Member {
     /// The member name, exactly as stored in the ZIP.
     pub name: String,
-    /// The decoded member bytes (opaque; the per-record encoding is U-AL-1).
+    /// The decoded member bytes (opaque; this crate never decodes stream records).
     pub data: Vec<u8>,
 }
 
