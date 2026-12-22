@@ -2997,61 +2997,68 @@ mod tests {
             .create_box(&obb_box_at(Point3::new(1.0, 0.0, 0.0), 2.0, 2.0, 2.0))
             .expect("the second box builds");
 
-        let out = mgr
-            .imprint_overlap_bodies(Some(&a), Some(&b), false, 0.0)
-            .expect("the imprint builds");
-
-        // The face arrays are parallel and non-empty: A's +X face lies
-        // inside B and crosses B's four side faces, and B's -X face lies
-        // inside A and crosses A's four side faces.
-        assert_eq!(
-            out.overlapping_faces_one.len(),
-            out.overlapping_faces_two.len()
-        );
-        assert!(!out.overlapping_faces_one.is_empty());
-        // Every reported face resolves in its result body.
-        for id in &out.overlapping_faces_one {
+        for flag in [false, true] {
+            let out = mgr
+                .imprint_overlap_bodies(Some(&a), Some(&b), flag, 0.0)
+                .expect("the imprint builds");
+            // The ±Y and ±Z faces of the two boxes coincide over x ∈ [0, 1]:
+            // four face pairs. A's +X face and B's -X face only pass through
+            // the other box, so they do not pair.
+            assert_eq!(out.overlapping_faces_one.len(), 4);
+            assert_eq!(out.overlapping_faces_two.len(), 4);
+            for (&f1, &f2) in out
+                .overlapping_faces_one
+                .iter()
+                .zip(&out.overlapping_faces_two)
+            {
+                // Each pair is the same 1×2 rectangle on both sides.
+                let r1 = face_points(&out.body_one, f1);
+                let r2 = face_points(&out.body_two, f2);
+                assert_eq!(r1.len(), 4);
+                assert_eq!(r2.len(), 4);
+                assert!(r1.iter().all(|p| r2.iter().any(|q| p.distance_to(*q) <= 1e-12)));
+                assert!(r1.iter().all(|p| (0.0..=1.0).contains(&p.x)));
+            }
+            // Each coincident face splits in two: 10 faces per body.
+            assert_eq!(out.body_one.faces().len(), 10);
+            assert_eq!(out.body_two.faces().len(), 10);
+            assert!(out.body_one.validate().is_empty());
+            assert!(out.body_two.validate().is_empty());
+            // The shells carry over: one closed solid shell per body.
+            assert_eq!(out.body_one.shells().len(), 1);
             assert!(
-                out.body_one.face(*id).is_some(),
-                "the reported face {id:?} resolves"
+                out.body_one
+                    .shell(out.body_one.shells()[0])
+                    .expect("shell")
+                    .closed
             );
+            // The coincident edges: the four along x ∈ [0, 1] and the two
+            // squares at x = 0 and x = 1.
+            assert_eq!(out.overlapping_edges_one.len(), 12);
+            assert_eq!(out.overlapping_edges_two.len(), 12);
         }
-        for id in &out.overlapping_faces_two {
-            assert!(
-                out.body_two.face(*id).is_some(),
-                "the reported face {id:?} resolves"
-            );
-        }
-        // The split faces grew: A's ±Y and ±Z faces are cut by B's -X face
-        // and B's ±Y and ±Z faces are cut by A's +X face, so each result
-        // has more than the input's six faces.
-        assert!(out.body_one.faces().len() > 6);
-        assert!(out.body_two.faces().len() > 6);
-        // The shells carry over: one closed solid shell per body.
-        assert_eq!(out.body_one.shells().len(), 1);
-        assert!(
-            out.body_one
-                .shell(out.body_one.shells()[0])
-                .expect("shell")
-                .closed
-        );
-        assert_eq!(out.body_two.shells().len(), 1);
         // The inputs are never modified.
         assert_eq!(a.faces().len(), 6);
         assert_eq!(b.faces().len(), 6);
-        // The edge arrays are parallel: the four cut edges B's side faces
-        // gained coincide with A's +X face's boundary edges.
-        assert_eq!(
-            out.overlapping_edges_one.len(),
-            out.overlapping_edges_two.len()
-        );
-        assert!(!out.overlapping_edges_one.is_empty());
-        for id in &out.overlapping_edges_one {
-            assert!(out.body_one.edge(*id).is_some());
+    }
+
+    /// The distinct points of a face's loops.
+    fn face_points(body: &BRepBody, face: FaceId) -> Vec<Point3> {
+        let topo = body.topology();
+        let mut out: Vec<Point3> = Vec::new();
+        for &l in topo.face_loops(face) {
+            for &c in topo.loop_coedges(l) {
+                let coedge = topo.coedge(c).expect("the co-edge exists");
+                let edge = topo.edge(coedge.edge).expect("the edge exists");
+                for v in [edge.start, edge.end] {
+                    let p = topo.vertex(v).expect("the vertex exists").point;
+                    if !out.iter().any(|q| q.distance_to(p) <= 1e-12) {
+                        out.push(p);
+                    }
+                }
+            }
         }
-        for id in &out.overlapping_edges_two {
-            assert!(out.body_two.edge(*id).is_some());
-        }
+        out
     }
 
     #[test]
