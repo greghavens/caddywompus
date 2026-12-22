@@ -4628,8 +4628,9 @@ fn derive_entity_raw_representation() {
 
 /// CF-166: §18/D-B4: `breakLink()` severs the source link; the derived
 /// content becomes base features that appear in the timeline. The model
-/// records the severed link and leaves the source design and the entity
-/// lists stored — the aftermath is unsettled (U-DV2).
+/// materializes the conversion as one base feature per included source
+/// entity and leaves the source design and the entity lists stored —
+/// the exact node count and placement are unsettled (U-DV2).
 #[test]
 #[ignore = "needs differential confirmation"]
 fn derive_break_link_aftermath() {
@@ -4654,8 +4655,10 @@ fn derive_break_link_aftermath() {
 }
 
 /// CF-167: §18: `documentReference -> core::DocumentReference` persists
-/// (§1.9) and the two entity mapping calls build id maps at compute time.
-/// The model stores neither at the state layer.
+/// (§1.9); the model stores no document reference at the state layer.
+/// The two entity mapping calls are modelled per D-B1 (the id maps the
+/// compute records; `getSourceEntity`/`getDerivedEntity` resolve through
+/// them and fail with null) — only the document reference stays open.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn derive_document_reference_unmodelled() {
@@ -4671,12 +4674,14 @@ fn derive_document_reference_unmodelled() {
     let id = add_derive(&mut comp, Some(&input)).unwrap();
     comp.roll_to(id).unwrap();
 
-    // The state layer stores no document reference and no mapping calls.
+    // The state layer stores no document reference.
     let state = comp.derive_state(id).unwrap();
     assert!(state.source_design().is_some());
     assert_eq!(state.source_entities().len(), 1);
-    // The mapping calls are compute-layer (getIdMapsFromDeriveComponentFeature
-    // 180d75540, getReverseIdMapsFromDeriveComponentFeature 180d77eb0).
+    // The mapping calls are modelled (D-B1): the id maps the compute
+    // records and the two resolution calls fail with null on an unmapped
+    // entity (getIdMapsFromDeriveComponentFeature /
+    // getReverseIdMapsFromDeriveComponentFeature).
 }
 
 /// CF-168: §18 states no empty-list rule for the family (§24.7 lists only
@@ -6508,4 +6513,38 @@ fn custom_compute_child_health_unsettled() {
         compute_status_to_health(COMPUTE_STATUS_WARNING),
         FeatureHealthState::WarningFeatureHealthState
     );
+}
+
+/// CF-226: §18.1 D-B2 settles the refusals at the command layer (a source
+/// equal to the target: `CANNOT_DERIVE_SAME_DOC`; a source that already
+/// depends on the target: refused as a cycle). Whether the API `add` path
+/// itself re-runs the destination validation, and with which error code, is
+/// unsettled: the model re-runs the same-design check and the cycle walk at
+/// `add` and refuses both with code 3 (the family's only documented
+/// rejection code).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn derive_add_destination_validation() {
+    use cw_features::{Component, DeriveFeatures, FeatureErrorCode, add_derive};
+
+    // The same-design check runs again at `add`: an input created for one
+    // destination must not derive into its own source.
+    let comp_a = Component::new();
+    let mut comp_b = Component::new();
+    let input = DeriveFeatures::create_input(&comp_a, comp_b.design_id()).unwrap();
+    let err = add_derive(&mut comp_b, Some(&input)).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    // The cycle walk refuses a link that closes a cycle: A→B and B→C are
+    // recorded links; a derive in C with source A would close A→B→C→A.
+    let mut comp_a2 = Component::new();
+    let mut comp_b2 = Component::new();
+    let mut comp_c = Component::new();
+    let input_ab = DeriveFeatures::create_input(&comp_a2, comp_b2.design_id()).unwrap();
+    add_derive(&mut comp_a2, Some(&input_ab)).unwrap();
+    let input_bc = DeriveFeatures::create_input(&comp_b2, comp_c.design_id()).unwrap();
+    add_derive(&mut comp_b2, Some(&input_bc)).unwrap();
+    let input_ca = DeriveFeatures::create_input(&comp_c, comp_a2.design_id()).unwrap();
+    let err = add_derive(&mut comp_c, Some(&input_ca)).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }

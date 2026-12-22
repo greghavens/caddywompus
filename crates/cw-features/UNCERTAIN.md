@@ -1620,27 +1620,32 @@ the full kind list.
 ### CF-166 — breakLink aftermath
 §18/D-B4: `breakLink()` severs the source link; the derived content
 becomes base features that appear in the timeline. The model records the
-severed link (`DeriveState::link_broken`) and leaves the source design
-and the entity lists stored — how many base features result, where the
-nodes land and whether downstream references survive are unsettled
-(U-DV2). The dissolve request itself (`NaFusion10` `1811ec250`,
-execution `181657d00`) is compute-layer; its request failure carries
-the status text (§24.7, code 3).
+severed link (`DeriveState::link_broken`) and materializes the conversion
+as one base feature per included source entity (`sourceEntities` minus
+`excludedEntities`); the source design and the entity lists stay stored.
+How many base features the original materializes, where the nodes land
+and whether downstream references survive are unsettled (U-DV2) — the
+original handles content kinds separately and a fixed one-node-per-body
+rule is unsupported (D-B4). The dissolve request itself (`NaFusion10`
+`1811ec250`, execution `181657d00`) is compute-layer; its request failure
+carries the status text (§24.7, code 3).
 **Needs:** differential confirmation of the base-feature count, node
 placement and downstream-reference survival after `breakLink`.
 **Pin:** `derive_break_link_aftermath`.
 
-### CF-167 — documentReference and mapping calls unmodelled
-§18: `documentReference -> core::DocumentReference` persists (§1.9) and
-the two entity mapping calls (`getSourceEntity`, `getDerivedEntity`)
-build id maps at compute time (`getIdMapsFromDeriveComponentFeature`
-`180d75540`, `getReverseIdMapsFromDeriveComponentFeature`
-`180d77eb0`). The link storage lineage id/version/config row is
-compute/attachment layer per D-A1/D-B5; §24.7 lists the throw sites
-("the document reference cannot be found", null/unmatched entity in the
-mapping calls). The model stores neither at the state layer.
-**Needs:** differential confirmation of the document reference storage
-and of the mapping-call id maps.
+### CF-167 — documentReference unmodelled
+§18: `documentReference -> core::DocumentReference` persists (§1.9); the
+link storage lineage id/version/config row is compute/attachment layer
+per D-A1/D-B5; §24.7 lists the throw site "the document reference cannot
+be found". The model stores no document reference at the state layer.
+The two entity mapping calls (`getSourceEntity`, `getDerivedEntity`) are
+modelled per D-B1: the derive's compute records the source-to-derived id
+maps (`getIdMapsFromDeriveComponentFeature` `180d75540`,
+`getReverseIdMapsFromDeriveComponentFeature` `180d77eb0`) and the two
+calls resolve through them, failing with null on an unmapped entity
+(`record_derive_id_map` is the model's compute-layer stand-in; the crate
+has no derive compute layer yet).
+**Needs:** differential confirmation of the document reference storage.
 **Pin:** `derive_document_reference_unmodelled`.
 
 ### CF-168 — Empty source list at add
@@ -2286,3 +2291,16 @@ collected status only: the dependency specs carry no health, and a
 dependency's state cannot raise or lower the reported health.
 **Needs:** oracle health reads for a custom feature with unhealthy children.
 **Pin:** `custom_compute_child_health_unsettled`.
+
+### CF-226 — Add-time destination validation: layer and code
+§18.1 D-B2 settles the refusals at the command layer: a source equal to
+the target is refused (`CANNOT_DERIVE_SAME_DOC`) and a source that
+already depends on the target is refused as a cycle
+(`PushDeriveCmd::onExecuteCommandRequest`). Whether the API `add` path
+itself re-runs the destination validation, and with which error code, is
+unsettled: §24.7 lists only the null input at code 3 for the family. The
+model re-runs the same-design check and the cycle walk at `add` and
+refuses both with code 3 (the family's only documented rejection code).
+**Needs:** differential confirmation that the API `add` refuses a
+same-design source and a cycle, and of its error code.
+**Pin:** `derive_add_destination_validation`.
