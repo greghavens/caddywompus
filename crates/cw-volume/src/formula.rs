@@ -16,7 +16,7 @@
 //! Settled from the decompile (UNCERTAIN-59): binary minus shares `+` precedence and is
 //! left-associative; the original's grouping is left-associative for every operator including
 //! `^` (the crate is right-associative — a documented divergence); the tokenizer skips
-//! whitespace silently; a trailing operator compiles to NULL and is dropped without an error
+//! whitespace silently; a trailing operator is dropped without an error
 //! on the original (the crate fails at parse time); `rnd` is seeded from the system random
 //! device at runtime (non-reproducible, matches in spirit); the `FunctionBinaryVectorScalar`
 //! scalar variable is `t` ("f(xyz, t)", bound with x/y/z).
@@ -912,11 +912,11 @@ mod tests {
 
     /// U-59 (resolved 2026-12-21): the formula engine gaps are settled from the AVKCoreGraph
     /// decompile. Operator table: `^` prec 0, `*`/`/`/`%` prec 1, `+`/`-` prec 2 —
-    /// binary minus sits at `+` precedence, left-associative (matches). The grouping pass
-    /// runs per precedence bucket (scan order recorded in the registry), so every
-    /// operator including `^` is LEFT-associative on the original (`2^3^2` = 64) — divergence
-    /// from the crate's right-associative parse (512), which the assertion pins. The tokenizer
-    /// skips whitespace silently (matches). A trailing operator compiles to NULL and
+    /// binary minus sits at `+` precedence, left-associative (matches). Every operator
+    /// including `^` is LEFT-associative on the original (`2^3^2` = 64) — divergence
+    /// from the crate's right-associative parse (512), which the assertion pins; the
+    /// grouping pass's per-bucket scan order is recorded in the registry. The tokenizer
+    /// skips whitespace silently (matches). A trailing operator
     /// is dropped without error on the original (the compile chain recorded in the
     /// registry) — divergence from the
     /// crate's parse-time `Err`. `rnd` is seeded from the system random device at runtime
@@ -928,12 +928,12 @@ mod tests {
         let mut e = env();
         // Settled: the original parses binary minus at the `+` precedence, left-associative.
         assert_eq!(evaluate("2 - 3 - 4", &mut e).unwrap(), -5.0); // left-assoc
-        // Divergence: the original's bucket scan is left-associative for every operator
+        // Divergence: the original is left-associative for every operator
         // including `^`, so it computes 64; the crate is right-associative.
         assert_eq!(evaluate("2 ^ 3 ^ 2", &mut e).unwrap(), 512.0); // right-assoc
         // Settled: the original's tokenizer skips whitespace silently.
         assert_eq!(evaluate(" 1 + 2 ", &mut e).unwrap(), 3.0); // whitespace tolerated
-        // Divergence: the original drops the 0-operand node without an error (NULL compile);
+        // Divergence: the original drops the 0-operand node without an error;
         // the crate fails at parse time.
         assert!(evaluate("1 +", &mut e).is_err()); // malformed → error
     }

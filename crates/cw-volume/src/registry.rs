@@ -1183,14 +1183,13 @@ mod tests {
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
     /// U-54: the order mechanism is settled; the exact sequence stands open. Settled
-    /// (2026-12-21, decompiled): the native registry is a name-keyed MSVC unordered_map
-    /// inserted by FNV-1a hash (hash constants, growth guard and the uuid-map seed
-    /// recorded in the registry); a parallel uuid-keyed map
-    /// backs a uuid-keyed lookup helper. Per-node registration records name + uuid + create/deserialise
-    /// functors only. `allPossibleNodeTypes_raw` (Graph::vfunction26)
-    /// iterates the vector returned by `avksdk::get_node_descriptions`,
-    /// built by a helper walking the name-map's node chain (chain-node layout recorded
-    /// in the registry). The crate returns the static registration order.
+    /// (2026-12-21, decompiled): the native registry is a name-keyed hash map (hash constants,
+    /// growth guard, the uuid-map seed and the chain-node layout recorded in the registry); a
+    /// parallel uuid-keyed map backs a uuid-keyed lookup helper. Per-node registration records
+    /// name + uuid + create/deserialise functors only. `allPossibleNodeTypes_raw`
+    /// (Graph::vfunction26) iterates the vector returned by `avksdk::get_node_descriptions`,
+    /// built by the registration helper (chain traversal recorded in the registry). The crate
+    /// returns the static registration order.
     /// Open: the bucket count and rehash history at enumeration time fix the chain order,
     /// which is runtime-only. Compare against Fusion: enumerate `allPossibleNodeTypes` on
     /// a fresh model and capture the exact order; the membership (44 visible names) is

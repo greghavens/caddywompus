@@ -573,7 +573,8 @@ impl Graph {
 
     /// AVK's `add_connector` checks, in order (section 10.6): source and destination nodes
     /// present (outcome 6); the connection would not join a node to itself and would not
-    /// close a cycle, tested by an upstream walk (outcome 24); both pin indexes in range
+    /// close a cycle (outcome 24; the upstream walk recorded in the registry); both pin
+    /// indexes in range
     /// (outcome 9); the source output pin and destination input pin have the same value
     /// type — there is no implicit conversion (outcome 10); the destination input has no
     /// connector yet (outcome 11); the connector is not already present (outcome 8).
@@ -582,9 +583,9 @@ impl Graph {
         if self.node_by_id(source.node).is_none() || self.node_by_id(target.node).is_none() {
             return Err(VolumeError::NodeNotPresent);
         }
-        // Outcome 24: no self-join, and no cycle — walking upstream from the source node
-        // reaches the target node exactly when a path already runs target ⇝ source, so the
-        // new source → target edge closes a cycle.
+        // Outcome 24: no self-join, and no cycle — a path target ⇝ source already running
+        // means the new source → target edge closes a cycle (the upstream walk from the
+        // source node recorded in the registry).
         if source.node == target.node || self.upstream_reaches(source.node, target.node) {
             return Err(VolumeError::CycleBlocked);
         }
@@ -691,8 +692,8 @@ impl Graph {
     /// when every required channel passes.
     ///
     /// Settled against the decompiled `canEvaluateGraph_raw`
-    /// (`VolumetricXLayer10`): the original loops the model's channel nodes, resolving each
-    /// node's channel descriptor (the resolution call and vtable slot recorded in the
+    /// (`VolumetricXLayer10`): the original resolves each channel node's channel descriptor
+    /// (the loop, the resolution call and the vtable slot recorded in the
     /// registry). Types 1/2 only
     /// check nodes whose descriptor is in the required set (others are skipped) and require
     /// `Outcome::ok` with a non-null payload; type 3 checks every channel node and requires
@@ -1229,8 +1230,8 @@ mod tests {
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
     /// U-56 (item 6): the gate mechanism is settled; the per-node rules stand open.
-    /// Settled (2026-12-21, decompiled): `node_has_good_inputs` → two helper calls (the
-    /// property-fetch and usability-virtual chain recorded in the registry); false throws code 0x16 = 22, an input UUID absent from the graph throws code
+    /// Settled (2026-12-21, decompiled): `node_has_good_inputs` gates on a property fetch
+    /// and a usability check (the two-helper virtual chain recorded in the registry); false throws code 0x16 = 22, an input UUID absent from the graph throws code
     /// 0x18 = 24. The dumped bodies do not enumerate each node type's rule, and the
     /// outcome-22 message literal is not pinned. The crate treats every stored property
     /// value as usable, so `has_valid_properties` is always true and outcome 22 never
@@ -1260,7 +1261,7 @@ mod tests {
     /// exception; a missing channel node throws code 2 with the node validation diagnostic
     /// (recorded in the registry). Each descriptor carries a kind tag ("density" = scalar,
     /// "lattice_coords" = vector) plus a name; the cell-mapping names are stored truncated
-    /// (the inline-string limit and native names recorded in the registry). The scalar/vector/colour
+    /// (the truncation limit and native names recorded in the registry). The scalar/vector/colour
     /// split matches the kind tags and the output-channel type assertions. Open part: the
     /// original's name strings — in Fusion a node's name is the optional "name" property
     /// (the read path and change notification recorded in the registry), `outputNode_raw` never assigns one, and VolumetricXLayer10

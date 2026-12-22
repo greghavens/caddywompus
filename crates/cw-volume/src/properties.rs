@@ -1076,9 +1076,9 @@ mod tests {
     /// evaluator — a caller names
     /// the struct `ControlPointMapEval<double>`; also called from two-map
     /// component evals (dump-line locators recorded in the registry). Structure: empty → 0.0; clamp at both ends (x ≤ first key → first
-    /// value; x ≥ last key → last value); entries are fixed-size records; the
-    /// per-entry interpolation callable sits at the recorded entry offset (record layout and
-    /// call convention recorded in the registry); the scan picks the first entry with key ≥ x. The
+    /// value; x ≥ last key → last value); the scan picks the first entry with key ≥ x and
+    /// evaluates it with that entry's interpolation (record layout and call convention
+    /// recorded in the registry). The
     /// interpolation-type strings exist (type name, unsupported-type diagnostic and the
     /// cubic/smooth/linear/nearest kind names — recorded in the registry), and a callable region is referenced as stored function
     /// pointers (locators recorded in the registry; one site builds a
@@ -1120,10 +1120,10 @@ mod tests {
     }
 
     /// U-63 (item 10): settled (2026-12-21, decompiled): `BeamNetworkData` stores the
-    /// segments in a flat integer vector and the radii in a double vector (element types,
-    /// accessors and object offsets recorded in the registry); `operator_bool` is only a null check. No explicit odd-length
-    /// rejection appears in the dumped constructors or accessors, and a flat index
-    /// vector is consistent with left-to-right pair reading where a trailing odd index
+    /// segments and the radii (element types, accessors and object offsets recorded in the
+    /// registry); `operator_bool` is only a null check. No explicit odd-length
+    /// rejection appears in the dumped constructors or accessors, and the stored segments
+    /// are consistent with left-to-right pair reading where a trailing odd index
     /// is left unpaired; the pair iteration lives in the SDF consumer, outside the
     /// dumped accessors. See UNCERTAIN.md item 10.
     #[test]

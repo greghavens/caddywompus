@@ -24,7 +24,8 @@ pub enum VolumeErrorCode {
     Ok = 0,
     /// Unexpected failure — the code logged for any non-`Xl::Exception` C++ exception.
     UnexpectedError = 1,
-    /// An internal post-condition failed; message starts with `InternalValidationError : `.
+    /// An internal post-condition failed; the message is a local diagnostic phrase (the
+    /// native message prefix is recorded in the registry).
     InternalValidationError = 2,
     /// An argument was rejected or the object is in the wrong state.
     BadApiCallError = 3,
@@ -190,7 +191,7 @@ impl VolumeError {
             Self::EvaluatorCannotBeBuilt => "Could not build an evaluator for the node".to_owned(),
             Self::UnsupportedPinType => "Unsupported pin type".to_owned(),
             Self::NoModel => "The sampler has no model".to_owned(),
-            Self::Internal(step) => format!("InternalValidationError : {step}"),
+            Self::Internal(step) => format!("internal post-condition failed: {step}"),
             Self::UnresolvableGeometryContext => {
                 "The geometry context cannot be resolved".to_owned()
             }
