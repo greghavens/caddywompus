@@ -1246,6 +1246,9 @@ mod tests {
             ..Trace::default()
         });
         defs.add_button_definition("other", "Other", "", "").unwrap();
+        // The other command stays running: it has no inputs and does not auto-execute.
+        defs.set_behavior("other", Rc::new(RefCell::new(Trace::default())))
+            .unwrap();
         let mut host = Host::default();
         let mut m = CommandManager::new();
         m.start(&mut defs, "cmd", &mut host).unwrap();
