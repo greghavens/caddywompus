@@ -645,16 +645,13 @@ impl Graph {
     }
 
     /// `GraphNode.deleteMe()`: removes the node **and all its connections**; every
-    /// property object of the node becomes invalid. Output nodes cannot be deleted
-    /// (`false`, no error code). Subject to the edit preconditions; runs an undoable delete
-    /// request.
+    /// property object of the node becomes invalid. Channel (output) nodes are deleted like
+    /// any other node. Check order: the edit preconditions (code 3), then a node that no
+    /// longer exists in the graph (code 2); then an undoable delete request runs.
     pub fn delete_node(&mut self, id: NodeId, ctx: &EditContext) -> Result<(), VolumeError> {
         ctx.check()?;
-        let Some(node) = self.node_by_id(id) else {
-            return Err(VolumeError::Internal("deleteMe: no such node"));
-        };
-        if node.is_output_node() {
-            return Err(VolumeError::OutputNodeNotDeletable);
+        if self.node_by_id(id).is_none() {
+            return Err(VolumeError::StaleNode);
         }
         self.log.push(GraphRequest::DeleteNode { node: id });
         self.connectors
@@ -1089,12 +1086,19 @@ mod tests {
         graph.delete_node(sphere.id(), &ctx).unwrap();
         assert_eq!(graph.node_count(), 7);
         assert!(graph.connectors().is_empty());
-        // Output nodes cannot be deleted: false, no error code.
+        // Channel (output) nodes are deleted like any other node.
+        graph.delete_node(density_id, &ctx).unwrap();
+        assert_eq!(graph.node_count(), 6);
+        assert!(graph.output_node(GraphOutputNodeTypes::LatticeDensity).is_none());
+        // A node that no longer exists is code 2.
         let err = graph.delete_node(density_id, &ctx).unwrap_err();
-        assert_eq!(err, VolumeError::OutputNodeNotDeletable);
-        assert_eq!(err.code(), crate::error::VolumeErrorCode::Ok);
-        // The delete request is logged; a blocked context refuses before anything runs.
-        assert_eq!(graph.request_log().count(), 4);
+        assert_eq!(err, VolumeError::StaleNode);
+        assert_eq!(
+            err.code(),
+            crate::error::VolumeErrorCode::InternalValidationError
+        );
+        // The delete requests are logged; a blocked context refuses before anything runs.
+        assert_eq!(graph.request_log().count(), 5);
         let err = graph
             .delete_node(box_node.id(), &EditContext::blocked())
             .unwrap_err();
