@@ -230,9 +230,7 @@ fn tangent<V: CpValue>(points: &[ControlPoint<V>], k: usize, right: bool, c: usi
                 slope(clamped(points, k - 1), clamped(points, k + 1), c)
             }
         }
-        ControlPointInterpolators::Linear => {
-            slope(clamped(points, k), clamped(points, k + 1), c)
-        }
+        ControlPointInterpolators::Linear => slope(clamped(points, k), clamped(points, k + 1), c),
         ControlPointInterpolators::Nearest | ControlPointInterpolators::Cubic => 0.0,
     }
 }
@@ -778,7 +776,9 @@ impl NodeProperties {
             return Ok(());
         };
         if std::mem::discriminant(&prop.value) != std::mem::discriminant(&value) {
-            return Err(VolumeError::Internal("the value has another kind than the property"));
+            return Err(VolumeError::Internal(
+                "the value has another kind than the property",
+            ));
         }
         if name == "op"
             && let NodePropertyValue::Str(op) = &value
@@ -947,7 +947,14 @@ mod tests {
 
     #[test]
     fn smooth_cubic_and_linear_segments() {
-        let keys = |ord| map_of(&[(0.0, 0.0, ord), (1.0, 1.0, ord), (2.0, 0.0, ord), (3.0, 3.0, ord)]);
+        let keys = |ord| {
+            map_of(&[
+                (0.0, 0.0, ord),
+                (1.0, 1.0, ord),
+                (2.0, 0.0, ord),
+                (3.0, 3.0, ord),
+            ])
+        };
         let (smooth, cubic, linear) = (keys(3), keys(2), keys(0));
         let table: [(f64, f64, f64, f64); 9] = [
             (0.25, 0.15625, 0.15625, 0.25),
@@ -975,7 +982,8 @@ mod tests {
         let mixed = map_of(&[(0.0, 0.0, 0), (1.0, 1.0, 3), (2.0, 0.0, 3), (3.0, 3.0, 0)]);
         assert_eq!(mixed.evaluate(1.5), 0.5);
         assert_eq!(mixed.evaluate(1.25), 0.9375);
-        let nearest_neighbour = map_of(&[(0.0, 0.0, 3), (1.0, 1.0, 3), (2.0, 0.0, 1), (3.0, 3.0, 3)]);
+        let nearest_neighbour =
+            map_of(&[(0.0, 0.0, 3), (1.0, 1.0, 3), (2.0, 0.0, 1), (3.0, 3.0, 3)]);
         assert_eq!(nearest_neighbour.evaluate(1.5), 0.5);
         let bump = |ord| map_of(&[(0.0, 0.0, ord), (1.0, 0.5, ord), (2.0, 0.0, ord)]);
         assert_eq!(bump(2).evaluate(0.5), 0.25);
