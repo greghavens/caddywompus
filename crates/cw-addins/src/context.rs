@@ -103,7 +103,7 @@ impl RunStopContext {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         object.insert(call.key().to_owned(), Value::Bool(flag));
-        object
+        sorted_object(object)
     }
 
     /// The compact JSON text of the argument.
@@ -116,6 +116,25 @@ impl RunStopContext {
     #[must_use]
     pub fn cpp_argument_text(&self, call: ContextCall) -> String {
         cpp_context_text(&self.argument_text(call))
+    }
+}
+
+/// The object with its keys in sorted order at every level, whatever order the map type
+/// keeps, so the context text is the same in every build.
+fn sorted_object(object: Map<String, Value>) -> Map<String, Value> {
+    let mut entries: Vec<(String, Value)> = object.into_iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries
+        .into_iter()
+        .map(|(key, value)| (key, sorted_value(value)))
+        .collect()
+}
+
+fn sorted_value(value: Value) -> Value {
+    match value {
+        Value::Object(object) => Value::Object(sorted_object(object)),
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted_value).collect()),
+        other => other,
     }
 }
 
