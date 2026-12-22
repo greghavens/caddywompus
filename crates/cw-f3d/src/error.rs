@@ -45,6 +45,13 @@ pub enum F3dError {
     Json(String),
     /// A file or folder could not be read or written (`.f3z` extraction).
     Io(std::io::Error),
+    /// The document was written with a newer data-model schema than Fusion 2707 reads: a
+    /// manifest or stream revision, or a registered type's version, above the build's. Fusion
+    /// refuses to open such a document.
+    NewerSchema(String),
+    /// The document holds data at an older schema version whose migration is prohibited, so
+    /// Fusion refuses to open it.
+    NotMigratable(String),
 }
 
 impl F3dError {
@@ -85,6 +92,8 @@ impl fmt::Display for F3dError {
             Self::MissingMember(name) => write!(f, "missing archive member {name:?}"),
             Self::Json(e) => write!(f, "JSON: {e}"),
             Self::Io(e) => write!(f, "file system: {e}"),
+            Self::NewerSchema(d) => write!(f, "written with a newer schema: {d}"),
+            Self::NotMigratable(d) => write!(f, "older data that cannot be migrated: {d}"),
         }
     }
 }
