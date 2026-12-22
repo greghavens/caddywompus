@@ -40,8 +40,9 @@ pub fn is_singular_determinant(det: f64) -> bool {
 /// differs by at most `tol.equal_vector` (inclusive).
 ///
 /// Confirmed-divergent (UNCERTAIN.md item 8): Fusion compares per COLUMN (squared differences
-/// summed over rows 0-2 <= equalVector^2, bottom row skipped), not per cell; the rules agree on
-/// single-cell perturbations and diverge on aggregation. This function is the single place that
+/// summed over rows 0-2 <= the equal-vector tolerance squared, bottom row skipped), not per
+/// cell; the rules agree on single-cell perturbations and diverge on aggregation. This function
+/// is the single place that
 /// decides cw-math's rule.
 #[inline]
 #[must_use]

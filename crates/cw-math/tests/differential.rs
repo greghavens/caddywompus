@@ -18,8 +18,9 @@ use cw_math::{
 
 #[test]
 fn global_tolerance_is_never_changed() {
-    // Confirmed: the reference tolerance ctor sets equalPoint = 1e-10 / equalVector = 1e-12;
-    // point equality is sum-of-squares <= equalPoint^2. Item 1.
+    // Confirmed: the reference tolerance ctor sets the equal-point tolerance to 1e-10 and the
+    // equal-vector tolerance to 1e-12; point equality is sum-of-squares <= the equal-point
+    // tolerance squared. Item 1.
     assert!(Point3::ORIGIN.is_equal_to(Point3::new(0.9e-10, 0.0, 0.0)));
     assert!(!Point3::ORIGIN.is_equal_to(Point3::new(1.1e-10, 0.0, 0.0)));
     assert!(Vector3::ZERO.is_equal_to(Vector3::new(0.9e-12, 0.0, 0.0)));
@@ -198,10 +199,10 @@ fn non_finite_inputs_are_stored() {
     assert!(p.x.is_nan());
     assert!(p.y.is_infinite() && p.y > 0.0);
     assert!(p.z.is_infinite() && p.z < 0.0);
-    // Normalisation: a NaN length fails the |v| > equalVector guard, so the vector is returned
-    // unchanged; an infinite length would pass the guard and scale the vector (an infinite
-    // component becomes NaN via inf · 0, finite components are zeroed) — which is why the
-    // storage claim above is asserted separately from this routine.
+    // Normalisation: a NaN length fails the equal-vector-tolerance guard, so the vector is
+    // returned unchanged; an infinite length would pass the guard and scale the vector (an
+    // infinite component becomes NaN via inf · 0, finite components are zeroed) — which is why
+    // the storage claim above is asserted separately from this routine.
     let mut v = Vector3::new(f64::NAN, 0.0, 0.0);
     v.normalize();
     assert!(v.x.is_nan());

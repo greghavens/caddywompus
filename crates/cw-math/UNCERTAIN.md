@@ -27,10 +27,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 1. **The global geometric tolerance is never changed at run time.** Equal point `1e-10` cm,
    equal vector `1e-12`. Where: `Tolerance::GLOBAL`. Test: `global_tolerance_is_never_changed`.
-   CONFIRMED. The reference tolerance constructor sets equalPoint = 1e-10 and equalVector =
-   1e-12; its accessors read them back; point equality is sum-of-squared-differences <=
-   equalPoint^2 and vector equality uses the equal-vector rule. No runtime mutation of the
-   global tolerance appears in the kernel bodies.
+   CONFIRMED. The reference tolerance constructor sets the equal-point tolerance to `1e-10`
+   and the equal-vector tolerance to `1e-12`; its accessors read them back; point equality is
+   sum-of-squared-differences <= the equal-point tolerance squared and vector equality uses the
+   equal-vector rule. No runtime mutation of the global tolerance appears in the kernel bodies.
 
 ## Points and vectors
 
@@ -52,8 +52,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 4. **NaN and infinite coordinates are stored as given** (no rejection). Storage is distinct
    from normalisation. Test: `non_finite_inputs_are_stored`.
    CONFIRMED. No storage path rejects non-finite input, and both infinities are preserved as
-   given. The reference normalise divides only when |v| > equalVector: a NaN length fails the
-   guard and the vector is returned unchanged, but an infinite length passes it and scales the
+   given. The reference normalise divides only when |v| exceeds the equal-vector tolerance: a
+   NaN length fails the guard and the vector is returned unchanged, but an infinite length passes
+   it and scales the
    vector — an infinite component can become NaN (inf · 0) while finite components are zeroed.
    The test asserts storage and normalisation separately.
 
@@ -81,7 +82,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 8. **`isEqualTo`** compares cell by cell with the equal-vector tolerance (`|Δ| <= 1e-12`).
    Where: `matrix_cells_equal`. Test: `matrix_is_equal_tolerance`.
    CONFIRMED-DIVERGENT. The reference compares per COLUMN: squared differences summed over rows
-   0-2 of each column <= equalVector^2, and the bottom row is skipped — not per cell.
+   0-2 of each column <= the equal-vector tolerance squared, and the bottom row is skipped —
+   not per cell.
    Single-cell perturbations agree under both rules; cw-math's per-cell rule diverges when the
    bottom row differs or when several cells of one column aggregate past the norm (the test
    covers both). Model kept.
