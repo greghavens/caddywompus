@@ -516,15 +516,15 @@ impl TsplineBody {
     }
 
     /// Sets an edge's crease flag (§4.3 `isCreased`): one undoable change;
-    /// the limit surface follows. An edge of another body or a stale edge is
-    /// code 3.
+    /// the limit surface follows. An edge of another body is code 3; an edge
+    /// that no longer exists is code 4.
     pub fn set_edge_is_creased(
         &mut self,
         edge: CageEdgeId,
         value: bool,
     ) -> (bool, Option<TsplineError>) {
         if self.cage.edge(edge).is_none() {
-            return (false, Some(TsplineError::validation("edge")));
+            return (false, Some(unresolved(&self.cage, edge.cage_uid(), "edge")));
         }
         self.record(next_transaction());
         self.cage.set_edge_creased(edge.index(), value);
@@ -534,7 +534,7 @@ impl TsplineBody {
     /// Immobilizes (or frees) a face, edge or vertex of this body: one
     /// undoable change. Simple-mode insertions refuse immobilized entities
     /// (§6.4-§6.6). A body, grip, null entity or an entity of another body is
-    /// code 3.
+    /// code 3; one that no longer exists is code 4.
     pub fn set_is_immobilized(
         &mut self,
         target: EntityTarget,
@@ -547,7 +547,11 @@ impl TsplineBody {
             _ => false,
         };
         if !resolved {
-            return (false, Some(TsplineError::validation("entity")));
+            let error = match target_cage_uid(target) {
+                Some(uid) => unresolved(&self.cage, uid, "entity"),
+                None => TsplineError::validation("entity"),
+            };
+            return (false, Some(error));
         }
         self.record(next_transaction());
         match target {
@@ -797,7 +801,8 @@ impl TsplineBody {
     /// Applies a matrix to a face, edge, vertex or grip of this body (§4.7:
     /// each affected cage vertex is mapped as a point; the body target shares
     /// [`transform`](Self::transform)). The matrix must be a finite affine
-    /// matrix (code 3); an entity of another body is code 3. Transforming a
+    /// matrix (code 3); an entity of another body is code 3 and one that no
+    /// longer exists code 4. Transforming a
     /// grip unlinks it (§4.5). In an occurrence context the matrix is
     /// conjugated into body space. One undoable change; symmetric partners
     /// follow.
@@ -825,14 +830,21 @@ impl TsplineBody {
         let result = match entity.target {
             EntityTarget::Grip(grip) => {
                 let Some(g) = self.cage.grip(grip) else {
-                    return (false, Some(TsplineError::validation("entity")));
+                    return (
+                        false,
+                        Some(unresolved(&self.cage, grip.cage_uid(), "entity")),
+                    );
                 };
                 let target = body_matrix.transform_point(g.position());
                 self.move_grip_to(grip, target, next_transaction())
             }
             target => {
                 let Some(vertices) = self.target_vertices(target) else {
-                    return (false, Some(TsplineError::validation("entity")));
+                    let error = match target_cage_uid(target) {
+                        Some(uid) => unresolved(&self.cage, uid, "entity"),
+                        None => TsplineError::validation("entity"),
+                    };
+                    return (false, Some(error));
                 };
                 let moves = vertices
                     .iter()
@@ -905,7 +917,7 @@ impl TsplineBody {
         transaction: u64,
     ) -> Result<(), TsplineError> {
         let Some(g) = self.cage.grip(grip) else {
-            return Err(TsplineError::validation("grip"));
+            return Err(unresolved(&self.cage, grip.cage_uid(), "grip"));
         };
         if !is_finite_point(position) {
             return Err(TsplineError::validation_message(
@@ -954,7 +966,7 @@ impl TsplineBody {
         value: bool,
     ) -> (bool, Option<TsplineError>) {
         let Some(g) = self.cage.grip(grip) else {
-            return (false, Some(TsplineError::validation("grip")));
+            return (false, Some(unresolved(&self.cage, grip.cage_uid(), "grip")));
         };
         if g.is_tangency() {
             if !value {
@@ -1003,6 +1015,28 @@ impl Drop for TsplineBody {
     fn drop(&mut self) {
         self.context.remove_body_name(self.serial);
         self.context.design().unregister_body(&self.entity_token);
+    }
+}
+
+/// The failure of a cage id that does not resolve on `cage`: an id this cage
+/// issued whose entity no longer exists is code 4; an id of another cage is
+/// code 3 (`what` names the argument).
+fn unresolved(cage: &Cage, cage_uid: u64, what: &str) -> TsplineError {
+    if cage_uid == cage.uid() {
+        TsplineError::deleted(format!("the `{what}` no longer exists"))
+    } else {
+        TsplineError::validation(what)
+    }
+}
+
+/// The cage identity an entity target carries, if it is a cage entity.
+fn target_cage_uid(target: EntityTarget) -> Option<u64> {
+    match target {
+        EntityTarget::Face(id) => Some(id.cage_uid()),
+        EntityTarget::Edge(id) => Some(id.cage_uid()),
+        EntityTarget::Vertex(id) => Some(id.cage_uid()),
+        EntityTarget::Grip(id) => Some(id.cage_uid()),
+        EntityTarget::Body(_) | EntityTarget::Null => None,
     }
 }
 
@@ -1117,6 +1151,45 @@ mod tests {
 
     fn code(error: Option<TsplineError>) -> ErrorCode {
         error.expect("error").code()
+    }
+
+    #[test]
+    fn deleted_handles_are_code_4_and_foreign_handles_code_3() {
+        let mut body = quad_body();
+        let other = quad_body();
+        let face = body.cage().faces().next().unwrap().id();
+        let edge = body.cage().edges().next().unwrap().id();
+        let foreign = other.cage().edges().next().unwrap().id();
+        // A handle of another body's cage is a caller mistake.
+        assert_eq!(
+            code(body.set_edge_is_creased(foreign, true).1),
+            ErrorCode::BadApiCallError
+        );
+        // The entity is gone: the handle reports a deleted object.
+        body.cage_mut().remove_face(face.index());
+        body.cage_mut().remove_edge(edge.index());
+        assert_eq!(
+            code(body.set_edge_is_creased(edge, true).1),
+            ErrorCode::UnderlyingObjectDeletedError
+        );
+        assert_eq!(
+            code(body.set_is_immobilized(EntityTarget::Face(face), true).1),
+            ErrorCode::UnderlyingObjectDeletedError
+        );
+        assert_eq!(
+            code(
+                body.transform_entity(&Entity::edge(edge), &Matrix4::IDENTITY)
+                    .1
+            ),
+            ErrorCode::UnderlyingObjectDeletedError
+        );
+        assert_eq!(
+            code(
+                body.transform_entity(&Entity::edge(foreign), &Matrix4::IDENTITY)
+                    .1
+            ),
+            ErrorCode::BadApiCallError
+        );
     }
 
     #[test]
