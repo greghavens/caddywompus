@@ -626,6 +626,14 @@ impl<'a> Items<'a> {
             let at = self.t.offset();
             match self.t.skip_token()? {
                 Some(t) if tag::ends_record(t) => break,
+                // A subtype opens with its name: the kernel's id read takes only name tokens.
+                Some(tag::SUBTYPE_OPEN) => match self.t.peek_tag() {
+                    Some(tag::SUB_IDENT | tag::IDENT) => {}
+                    Some(_) => {
+                        return Err(SabError::new(ErrorKind::MissingTypeName, self.t.offset()));
+                    }
+                    None => return Err(SabError::new(ErrorKind::UnexpectedEof, self.t.offset())),
+                },
                 Some(tag::POINTER) => {
                     let p = int_value(&data[at + 1..self.t.offset()], self.t.format());
                     if self.phase == Phase::Before {
