@@ -5,7 +5,7 @@ use std::io;
 use crate::error::{ErrorKind, Result, SabError};
 use crate::format::{Endian, Format, Magic};
 use crate::header::Header;
-use crate::token::{Str, StrForm, Token, tag};
+use crate::token::{MAX_WIDE_LEN, Str, StrForm, Token, tag};
 
 /// Appends tokens to a byte buffer in a given format.
 ///
@@ -106,11 +106,12 @@ impl Writer {
     #[inline]
     fn int(&mut self, v: i64) -> Result<()> {
         let le = self.format.endian() == Endian::Little;
+        // The kernel reads only signed 32-bit values, on 8-byte streams too.
+        let v32 = i32::try_from(v).map_err(|_| self.error(ErrorKind::IntegerOutOfRange(v)))?;
         if self.format.width() == 8 {
             let b = if le { v.to_le_bytes() } else { v.to_be_bytes() };
             self.out.extend_from_slice(&b);
         } else {
-            let v32 = i32::try_from(v).map_err(|_| self.error(ErrorKind::IntegerOutOfRange(v)))?;
             let b = if le {
                 v32.to_le_bytes()
             } else {
@@ -140,22 +141,38 @@ impl Writer {
             }));
         }
         self.out.push(s.form.tag());
-        let le = self.format.endian() == Endian::Little;
         // The length fits the form, checked above.
         match s.form {
             StrForm::Short => self.out.push(len as u8),
-            StrForm::Medium => {
-                let n = len as u16;
-                let b = if le { n.to_le_bytes() } else { n.to_be_bytes() };
-                self.out.extend_from_slice(&b);
-            }
-            StrForm::Long => {
-                let n = len as u32;
-                let b = if le { n.to_le_bytes() } else { n.to_be_bytes() };
-                self.out.extend_from_slice(&b);
-            }
+            StrForm::Medium => self.u16(len as u16),
+            // At most `MAX_WIDE_LEN`, which fits every width.
+            StrForm::Long => self.int(len as i64)?,
         }
         self.out.extend_from_slice(s.bytes);
+        Ok(())
+    }
+
+    #[inline]
+    fn u16(&mut self, n: u16) {
+        let b = match self.format.endian() {
+            Endian::Little => n.to_le_bytes(),
+            Endian::Big => n.to_be_bytes(),
+        };
+        self.out.extend_from_slice(&b);
+    }
+
+    /// Writes an embedded text block: tag, stream-width length, bytes.
+    fn text(&mut self, bytes: &[u8]) -> Result<()> {
+        let len = bytes.len();
+        if len > MAX_WIDE_LEN {
+            return Err(self.error(ErrorKind::StringTooLong {
+                tag: tag::TEXT,
+                len,
+            }));
+        }
+        self.out.push(tag::TEXT);
+        self.int(len as i64)?;
+        self.out.extend_from_slice(bytes);
         Ok(())
     }
 
@@ -200,6 +217,32 @@ impl Writer {
                 Ok(())
             }
             Token::Str(s) => self.str(s),
+            Token::Text(bytes) => self.text(bytes),
+            Token::Byte(b) | Token::Char(b) => {
+                self.out.extend_from_slice(&[token.tag(), b]);
+                Ok(())
+            }
+            Token::Short(v) => {
+                self.out.push(tag::SHORT);
+                self.u16(v.cast_unsigned());
+                Ok(())
+            }
+            Token::Int64(v) => {
+                self.out.push(tag::INT64);
+                let b = match self.format.endian() {
+                    Endian::Little => v.to_le_bytes(),
+                    Endian::Big => v.to_be_bytes(),
+                };
+                self.out.extend_from_slice(&b);
+                Ok(())
+            }
+            Token::ParamPosition(v) => {
+                self.out.push(tag::PARAM_POSITION);
+                for c in v {
+                    self.f64(c);
+                }
+                Ok(())
+            }
             Token::Ident(name) => self.name(tag::IDENT, name),
             Token::SubIdent(name) => self.name(tag::SUB_IDENT, name),
             Token::Bool(_) | Token::SubtypeOpen | Token::SubtypeClose | Token::EndRecord => {
