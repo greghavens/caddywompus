@@ -647,9 +647,8 @@ impl VcssSystem {
         Ok(order)
     }
 
-    /// `minMovementSolve`: solve with minimal body movement. Replay shape: the replay
-    /// entry takes the inputs (an additional option, the redundancy check, the disturbance tolerance
-    /// and the restore flag) and **returns true
+    /// `minMovementSolve`: solve with minimal body movement. Replay shape: the crate
+    /// entry takes the disturbance tolerance and the restore flag and **returns true
     /// unconditionally** (the native destination, replay lifecycle, the slot call's argument
     /// shape, the native read list and the status-check mechanics: registry §11). The crate's assembly-side wrapper
     /// passes option 0, redundancy check on, disturbance tolerance 0.0002 and restore on (the
@@ -663,7 +662,7 @@ impl VcssSystem {
         self.min_movement_solve_with(&[], &[], true, &[], disturbance_tolerance, restore)
     }
 
-    /// The replay entry carrying all six verified inputs (F9): new constraint handles
+    /// The crate entry carrying all six inputs (F9): new constraint handles
     /// (one or two), excluded bodies, the disturbed constraint handles, the redundancy
     /// check flag, the disturbance tolerance and the restore flag. The begin journal
     /// record writes all six (native read sequence:
@@ -672,8 +671,8 @@ impl VcssSystem {
     ///
     /// P-F9 field mapping (reference min-movement replay entry — native function name and
     /// the field-to-slot mapping: private registry §11): the crate models the option field
-    /// as the replay's "additional option" input. The crate models that input as disturbed
-    /// constraint handles; the crate models the assembly-side path as passing the option as
+    /// as the disturbed constraint handles; the crate models the assembly-side path as passing
+    /// the option as
     /// 0 (the assembly wrapper's native argument list: registry §11), and the slot call's
     /// argument shape is likewise registry §11. What
     /// the option slot selects is internal to VCS.
@@ -1915,8 +1914,10 @@ impl VcssSystem {
         self.ext_profile_rigid
     }
 
-    /// `activateTranscripting`: journals every API call as a string (the transcript format
-    /// is internal to VCS — U-SOL-3; the crate keeps an ordered call log).
+    /// `activateTranscripting`: turns the crate's journal on or off — when on, the
+    /// crate journals the recorded calls (mutations and solve entries) as structured
+    /// records, keeping an ordered call log (the transcript format is internal to VCS
+    /// — U-SOL-3; the native transcript record shape behind the journal: registry §11).
     pub fn activate_transcripting(&mut self, value: bool) {
         self.transcripting = value;
     }

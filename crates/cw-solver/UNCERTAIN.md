@@ -84,10 +84,8 @@ rank-wise reading stays open (Unknown above).
 
 **Resolved (2026-12-21) — transcript record shape:** the transcript's structured
 records carry the call name plus the complete argument list — the DOF records
-carry named arguments (body handle, grounded body, constraint handles) — and
-the native record sourcing behind that shape (the DOF replays
-`removeRotationFreedom`, `removeTranslationFreedom`, `restoreDOF`,
-`setDOFMode` and the min-movement replays; native replay
+carry named arguments (body handle, grounded body, constraint handles). The
+native record sourcing behind that shape (native replay
 function names, the read mechanism and the field offset: registry §11). The record shape (name + arguments) is the crate's
 journaling convention; the wire format / binary serialization of the typed
 records remains unverified (P-F8).
@@ -95,9 +93,8 @@ records remains unverified (P-F8).
 formatter maps the status enum to strings, with a fixed
 fallback string for unrecognized values (the dispatch mechanism and case
 structure: registry §11). One shared status enum covers both status roles —
-the shared-type relationship (the formatter, the constraint-handle status
-getter and the transcript status logger route through the one type; return
-type, argument type and vtable index: registry §11),
+the shared-type relationship (the status consumers route through the one
+type; return type, argument type and vtable index: registry §11),
 so the earlier "per-constraint vs system-level" framing was a false
 choice. The crate's four states are a projection of the native
 enum; the full enum stays unverified against crate behaviour, and the
@@ -150,11 +147,11 @@ what the equal-cons slot does internally with the recorded restore flag, the
 internal effect of the handle/body lists beyond the disturbance band, and what
 the additional-option slot (modelled as the disturbed
 constraint handles) selects.
-**Modelled:** the min-movement replay carries all six verified inputs
+**Modelled:** the min-movement replay carries all six inputs
 (new constraint handles, excluded bodies, disturbed
 constraint handles, redundancy-check flag, disturbance tolerance, restore
 flag) and the begin journal record writes them in that order. The option field is the
-crate's model of the replay's "additional option" input (the field-to-slot mapping: registry §11); the crate
+crate's model of the additional-option slot (the field-to-slot mapping: registry §11); the crate
 models it as disturbed constraint handles. The crate models the
 assembly-side path as passing the option as 0 (the assembly wrapper's native
 argument list: registry §11), and the slot call's argument shape
@@ -203,11 +200,10 @@ crate convention; further binary version-string evidence: registry §11.
 **Resolved (2026-12-21):** the linear tolerance starts at `1e-5`, the angular
 tolerance at `1e-4` (native storage, field identity and slot
 offsets: registry §11). The `linTol` / `angTol` getters return the current
-tolerance values and `setTol` updates them (shared-field identity, getter read
-order and `setTol` write
-order: registry §11) — the observable update behavior; the native transcript
-field order and read order behind it: registry §11. The native tolerance access and the internal writer path:
-registry §11 (read timing, mechanism and provenance).
+tolerance values and `setTol` updates them — the observable update behavior
+(shared-field identity, getter read order and `setTol` write order: registry §11). The native transcript
+field order and read order behind it, the native tolerance access and the
+internal writer path: registry §11 (read timing, mechanism and provenance).
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
 1e-7 pair, which the verified defaults contradict).
 **Pins:** `pin_default_tolerances` (active).

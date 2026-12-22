@@ -228,8 +228,7 @@ fn pin_light_status_analysis_is_projected_motion() {
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
 /// constraint Met. Checked 2026-12-21 (revised on review): one shared status
 /// enum covers both status roles — not two candidates (the shared-type
-/// relationship: the formatter, the constraint-handle status getter and the
-/// transcript status logger route through the one enum; the dispatch
+/// relationship: the status consumers route through the one enum; the dispatch
 /// mechanism, case structure, return type, argument type and vtable index:
 /// registry §11) — so the
 /// crate's four states are a projection of the native enum; the full enum
@@ -308,7 +307,7 @@ fn pin_dof_mode_removals_accumulate() {
 /// U-SOL-3 (resolved): the transcript journals structured calls — the verified
 /// call name plus the arguments/mutations (handles, counts). The record shape
 /// is the crate's journaling convention (the native record sourcing behind
-/// it — DOF replays; min-movement replays: registry §11). The wire
+/// it: registry §11). The wire
 /// format of
 /// the typed records stays unverified (P-F8); the pin checks the record shape.
 #[test]
