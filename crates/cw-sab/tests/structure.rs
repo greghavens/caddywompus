@@ -1056,3 +1056,18 @@ fn a_file_is_restored_stream_after_stream() {
     // The first must succeed.
     assert!(SabFile::parse_all(b"no stream", Restore::FUSION_BODY).is_err());
 }
+
+#[test]
+fn record_fields_are_read_with_the_restore_problem_choice() {
+    let fields = [Token::Pointer(-1), Token::Int(0), Token::Double(f64::NAN)];
+    let bytes = stream(Format::LE4, &[&fields], |_| {});
+    // Carrying on, the record is kept and its fields read back with the NaN in them.
+    let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
+    let body = file.records().nth(1).unwrap();
+    let read: Vec<_> = body.fields().map(Result::unwrap).collect();
+    assert_eq!(read.len(), 3);
+    assert!(matches!(read[2], Token::Double(v) if v.is_nan()));
+    // Stopping on problems, the same stream fails at the double.
+    let (kind, _) = parse_error_with(&bytes, STOPPING);
+    assert!(matches!(kind, ErrorKind::Inconsistent(_)), "{kind:?}");
+}
