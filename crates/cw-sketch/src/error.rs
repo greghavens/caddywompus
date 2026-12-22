@@ -414,7 +414,7 @@ impl SketchError {
                 }
                 // The §10.2 ellipse-radius creators' elliptical-arc rejection (§22.1: radii
                 // 3,1 spanning 0…2 raise code 2 in both creators — UNCERTAIN item 56).
-                "ellipseRequired" => "internal check failed: an ellipse is required",
+                "ellipse_required" => "internal check failed: an ellipse is required",
                 _ => "internal check failed",
             },
             Self::Deleted => "the object has been deleted",
