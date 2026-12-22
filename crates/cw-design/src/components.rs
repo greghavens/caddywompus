@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::events::DesignEvent;
-use crate::journal::{ComponentTree, CopiedChild, CopiedEntry, PasteMode};
+use crate::journal::{ComponentTree, CopiedChild, CopiedEntry, Op, PasteMode};
 use crate::matrix;
 use crate::params::ParamOwner;
 use crate::recompute::BodyExtent;
@@ -331,19 +331,80 @@ impl State {
         Some(matrix::multiply(&base, &self.local_transform(*leaf)?))
     }
 
-    /// The placement of a path in its context: each prefix's placement is its parent's
-    /// placement times its own, with the root's position override of that prefix (root
-    /// context only) applied in front.
+    /// The placement of a path in its context: the parent path's placement times the
+    /// last occurrence's placement relative to it.
+    ///
+    /// A position override is held for an occurrence path `q` and moves the last occurrence of `q` in the context of `q`: it multiplies
+    /// `q`'s placement from the left. It applies to every path that ends with `q`, so
+    /// an override held for a path in a sub-component's context moves the occurrence in
+    /// every instance of that sub-component, and one held for a path in the root's
+    /// context moves that one path only. Shorter suffixes apply first.
     pub fn path_transform(&self, path: &[u64]) -> Option<Transform> {
-        let root_context = self.path_context(path) == Some(ROOT);
-        let mut t = IDENTITY;
-        for k in 0..path.len() {
-            t = matrix::multiply(&t, &self.local_transform(path[k])?);
-            if root_context && let Some(o) = self.path_overrides.get(&path[..=k]) {
-                t = matrix::multiply(o, &t);
+        let (leaf, parent) = path.split_last()?;
+        let mut relative = self.local_transform(*leaf)?;
+        for start in (0..path.len()).rev() {
+            let suffix = &path[start..];
+            if let Some(o) = self.path_override(suffix) {
+                let head = &suffix[..suffix.len() - 1];
+                let frame = if head.is_empty() {
+                    IDENTITY
+                } else {
+                    self.path_transform(head)?
+                };
+                let inverse = matrix::inverse(&frame)?;
+                relative = matrix::compose([&inverse, &o, &frame, &relative]);
             }
         }
-        Some(t)
+        if parent.is_empty() {
+            return Some(relative);
+        }
+        Some(matrix::multiply(&self.path_transform(parent)?, &relative))
+    }
+
+    /// The override that makes a path's placement `wanted`: the delta between the
+    /// wanted and the current placement, combined with the override already held.
+    pub fn override_for(&self, path: &[u64], wanted: &Transform) -> Option<Transform> {
+        let current = self.path_transform(path)?;
+        let held = self.path_override(path).unwrap_or(IDENTITY);
+        let inverse = matrix::inverse(&current)?;
+        Some(matrix::compose([wanted, &inverse, &held]))
+    }
+
+    /// Whether an occurrence is grounded: in a parametric design the latest live
+    /// grounding entry decides; otherwise the stored flag.
+    pub fn is_grounded(&self, occurrence: u64) -> bool {
+        let Some(o) = self.occurrences.get(&occurrence) else {
+            return false;
+        };
+        let mut grounded = o.grounded;
+        for (pos, e) in self.entries.iter().enumerate() {
+            if pos >= self.marker {
+                break;
+            }
+            if let EntryData::Ground {
+                occurrence: g,
+                grounded: on,
+                ..
+            } = &e.data
+                && *g == occurrence
+                && !e.suppressed
+            {
+                grounded = *on;
+            }
+        }
+        grounded
+    }
+
+    /// Whether every component along a path exists unsuppressed: no occurrence on it
+    /// was created by a suppressed entry.
+    pub fn path_unsuppressed(&self, path: &[u64]) -> bool {
+        path.iter().all(|i| {
+            self.occurrences
+                .get(i)
+                .and_then(|o| o.entry)
+                .and_then(|e| self.entry(e))
+                .is_none_or(|e| !e.suppressed)
+        })
     }
 
     /// Whether `inner` is `outer` or is placed, at any depth, inside `outer`.
@@ -371,7 +432,8 @@ impl State {
     /// there is one, includes it (the isolated path, what lies on the way to it and what
     /// lies inside it).
     pub fn path_visible(&self, path: &[u64]) -> bool {
-        if !(1..=path.len()).all(|k| self.path_bulb(&path[..k])) {
+        if !self.path_unsuppressed(path) || !(1..=path.len()).all(|k| self.path_bulb(&path[..k]))
+        {
             return false;
         }
         match &self.isolated {
@@ -384,10 +446,21 @@ impl State {
 
     /// The display name of a component (the root's is decided by the design).
     pub fn component_name(&self, component: u64) -> String {
+        if component == ROOT {
+            return self.root_name.clone();
+        }
         self.components
             .get(&component)
             .map(ComponentData::display_name)
             .unwrap_or_default()
+    }
+
+    /// The part number of a component: the stored one, or the component name.
+    pub fn part_number(&self, component: u64) -> String {
+        match self.components.get(&component).and_then(|c| c.part_number.clone()) {
+            Some(p) => p,
+            None => self.component_name(component),
+        }
     }
 
     /// `wanted`, or `wanted (N)` with the first free `N` from 1 when another component
@@ -395,9 +468,9 @@ impl State {
     pub fn unique_component_name(&self, wanted: &str, except: Option<u64>) -> String {
         let used: BTreeSet<String> = self
             .components
-            .iter()
-            .filter(|(i, _)| Some(**i) != except && **i != ROOT && self.component_live(**i))
-            .map(|(_, c)| c.display_name())
+            .keys()
+            .filter(|i| Some(**i) != except && self.component_live(**i))
+            .map(|i| self.component_name(*i))
             .collect();
         if !used.contains(wanted) {
             return wanted.to_owned();
@@ -408,10 +481,18 @@ impl State {
             .unwrap_or_else(|| wanted.to_owned())
     }
 
-    /// Notes a committed change to a component's content.
+    /// Notes a committed change to a component's content: its revision moves to a value
+    /// mixed from the operation being applied, so a different change never returns an
+    /// earlier revision and undo, which replays the history, restores it.
     pub fn touch(&mut self, component: u64) {
+        let digest = self.op_digest;
         if let Some(c) = self.components.get_mut(&component) {
-            c.revision += 1;
+            let mut h = c.revision ^ 0x9e37_79b9_7f4a_7c15;
+            for b in digest.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            c.revision = h;
         }
     }
 
@@ -435,8 +516,23 @@ impl State {
         self.components.insert(index, data);
     }
 
-    /// Takes the next instance number of a component.
+    /// Takes the instance number of a new occurrence of a component: the next number of
+    /// the component's counter, which only goes up; an occurrence of a component of a
+    /// referenced design takes the lowest number no live occurrence uses.
     pub fn take_instance(&mut self, component: u64) -> u64 {
+        let read_only = self
+            .components
+            .get(&component)
+            .is_some_and(|c| c.kind.is_read_only());
+        if read_only {
+            let used: BTreeSet<u64> = self
+                .occurrences
+                .iter()
+                .filter(|(i, o)| o.component == component && self.occurrence_live(**i))
+                .map(|(_, o)| o.instance)
+                .collect();
+            return (1..).find(|n| !used.contains(n)).unwrap_or(1);
+        }
         self.components.get_mut(&component).map_or(1, |c| {
             c.instances += 1;
             c.instances
@@ -580,10 +676,10 @@ impl State {
         deep: bool,
         as_bodies: bool,
         literal: bool,
-        fresh: &mut dyn FnMut() -> (String, Option<Color>),
+        fresh: &mut dyn FnMut(&ComponentData) -> (String, Option<Color>),
     ) -> ComponentTree {
         let c = &self.components[&component];
-        let (id, color) = fresh();
+        let (id, color) = fresh(c);
         let mut entries = Vec::new();
         if as_bodies || !self.parametric() {
             for b in self.bodies().iter().filter(|b| b.component == component) {
@@ -811,6 +907,281 @@ impl State {
             }
         }
         self.touch(component);
+        Ok(())
+    }
+}
+
+impl State {
+    fn component_event(&self, component: u64) -> DesignEvent {
+        DesignEvent::ComponentChanged {
+            component: ComponentKey {
+                design: self.uid,
+                index: component,
+            },
+        }
+    }
+
+    fn component_mut(&mut self, component: u64) -> DesignResult<&mut ComponentData> {
+        self.components
+            .get_mut(&component)
+            .ok_or_else(|| DesignError::internal("change of an unknown component"))
+    }
+
+    fn known_occurrence(&self, occurrence: u64) -> DesignResult<()> {
+        if self.occurrences.contains_key(&occurrence) {
+            Ok(())
+        } else {
+            Err(DesignError::internal("change of an unknown occurrence"))
+        }
+    }
+
+    /// Applies a component or occurrence operation.
+    pub(crate) fn apply_assembly(
+        &mut self,
+        op: &Op,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        match op {
+            Op::SetComponentName(c, name) => {
+                self.component_mut(*c)?;
+                self.rename_component(*c, name);
+                events.push(self.component_event(*c));
+            }
+            Op::SetPartNumber(c, text) => {
+                self.component_mut(*c)?.part_number = Some(text.clone());
+                self.touch(*c);
+                events.push(self.component_event(*c));
+            }
+            Op::SetDescription(c, text) => {
+                self.component_mut(*c)?.description.clone_from(text);
+                self.touch(*c);
+                events.push(self.component_event(*c));
+            }
+            Op::SetOpacity(c, value) => {
+                self.component_mut(*c)?.opacity = *value;
+                self.touch(*c);
+                events.push(self.component_event(*c));
+            }
+            Op::SetComponentColor(c, color) => {
+                self.component_mut(*c)?.color = Some(*color);
+                self.touch(*c);
+                events.push(self.component_event(*c));
+            }
+            Op::SetFolderBulb(c, folder, on) => {
+                self.component_mut(*c)?.folder_bulbs[folder.index()] = *on;
+                self.touch(*c);
+                events.push(self.component_event(*c));
+                events.push(DesignEvent::DisplayChanged);
+            }
+            Op::PasteTree {
+                parent,
+                transform,
+                tree,
+                mode,
+            } => {
+                self.apply_paste(*parent, *transform, tree, mode, events)?;
+            }
+            Op::AddInstance {
+                parent,
+                component,
+                transform,
+            } => {
+                if !self.component_live(*parent)
+                    || !self.component_live(*component)
+                    || self.contains(*component, *parent)
+                {
+                    return Err(DesignError::internal("instance that cannot be placed"));
+                }
+                let occurrence = self.alloc();
+                self.place_instance(occurrence, *parent, *component, *transform);
+                let read_only = self
+                    .components
+                    .get(parent)
+                    .is_some_and(|c| c.kind.is_read_only());
+                if !read_only {
+                    self.add_occurrence_entry(occurrence, events)?;
+                }
+                events.push(DesignEvent::OccurrenceAdded {
+                    occurrence: self.occurrence_key(occurrence),
+                });
+            }
+            Op::SetOccurrenceBase(o, t) => {
+                self.known_occurrence(*o)?;
+                if let Some(o) = self.occurrences.get_mut(o) {
+                    o.base = *t;
+                }
+                events.push(DesignEvent::PositionsChanged);
+            }
+            Op::DeleteOccurrence(o) => {
+                self.known_occurrence(*o)?;
+                let entry = self.occurrences[o].entry.filter(|e| self.entry(*e).is_some());
+                match entry {
+                    Some(e) => {
+                        let replaced = match self.entry(e).map(|x| &x.data) {
+                            Some(EntryData::MovedOccurrence { replaces, .. }) => Some(*replaces),
+                            _ => None,
+                        };
+                        self.delete_entry(e, events)?;
+                        // Deleting a moved occurrence deletes it; the occurrence the
+                        // move replaced does not come back.
+                        if let Some(r) = replaced {
+                            self.remove_occurrence(r, events)?;
+                        }
+                    }
+                    None => self.remove_occurrence(*o, events)?,
+                }
+                self.sync_component_marker();
+            }
+            Op::SetPathOverride(path, t) => {
+                if self.path_context(path).is_none() {
+                    return Err(DesignError::internal("override of an invalid path"));
+                }
+                if self.parametric() {
+                    self.pending_paths.insert(path.clone(), *t);
+                } else {
+                    self.path_overrides.insert(path.clone(), *t);
+                }
+                events.push(DesignEvent::PositionsChanged);
+            }
+            Op::PlacePath(path, wanted) => {
+                let o = self
+                    .override_for(path, wanted)
+                    .ok_or_else(|| DesignError::internal("placement of an invalid path"))?;
+                if self.parametric() {
+                    self.pending_paths.insert(path.clone(), o);
+                } else {
+                    self.path_overrides.insert(path.clone(), o);
+                }
+                events.push(DesignEvent::PositionsChanged);
+            }
+            Op::SetPathBulb(path, on) => {
+                if self.path_context(path).is_none() {
+                    return Err(DesignError::internal("light bulb of an invalid path"));
+                }
+                if path.len() == 1 {
+                    if let Some(o) = self.occurrences.get_mut(&path[0]) {
+                        o.light_bulb = *on;
+                    }
+                } else {
+                    self.path_bulbs.insert(path.clone(), *on);
+                }
+                events.push(DesignEvent::DisplayChanged);
+            }
+            Op::SetGrounded(o, on) => {
+                self.known_occurrence(*o)?;
+                if self.parametric() {
+                    self.names.pin += 1;
+                    let name = format!(
+                        "{}{}",
+                        if *on { "Pin" } else { "Unpin" },
+                        self.names.pin
+                    );
+                    self.insert_at_marker(
+                        EntryData::Ground {
+                            occurrence: *o,
+                            grounded: *on,
+                            name,
+                        },
+                        events,
+                    )?;
+                } else if let Some(x) = self.occurrences.get_mut(o) {
+                    x.grounded = *on;
+                }
+                events.push(DesignEvent::AssemblyStateChanged);
+            }
+            Op::SetGroundToParent(o, on) => {
+                self.known_occurrence(*o)?;
+                if let Some(x) = self.occurrences.get_mut(o) {
+                    x.ground_to_parent = *on;
+                }
+                events.push(DesignEvent::AssemblyStateChanged);
+            }
+            Op::SetSelectable(path, on) => {
+                if *on {
+                    self.unselectable.remove(path);
+                } else {
+                    self.unselectable.insert(path.clone());
+                }
+                events.push(DesignEvent::AssemblyStateChanged);
+            }
+            Op::SetIsolated(path) => {
+                self.isolated.clone_from(path);
+                events.push(DesignEvent::AssemblyStateChanged);
+                events.push(DesignEvent::DisplayChanged);
+            }
+            Op::Activate(path) => {
+                if !path.is_empty() && self.path_context(path) != Some(ROOT) {
+                    return Err(DesignError::internal("activation of an invalid path"));
+                }
+                self.active.clone_from(path);
+                events.push(DesignEvent::AssemblyStateChanged);
+            }
+            Op::MoveOccurrence { path, target } => self.apply_move(path, target, events)?,
+            _ => return Err(DesignError::internal("not an assembly operation")),
+        }
+        Ok(())
+    }
+
+    /// Moves the last occurrence of `path` into the component the last occurrence of
+    /// `target` places, keeping its placement in the root's context. The moved
+    /// occurrence is replaced by a new one: in a parametric design a cut-and-paste entry
+    /// carries it, and the replaced occurrence no longer exists while that entry is live.
+    fn apply_move(
+        &mut self,
+        path: &[u64],
+        target: &[u64],
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        let leaf = *path
+            .last()
+            .ok_or_else(|| DesignError::internal("move of an empty path"))?;
+        let target_leaf = *target
+            .last()
+            .ok_or_else(|| DesignError::internal("move into an empty path"))?;
+        let world = self
+            .path_transform(path)
+            .ok_or_else(|| DesignError::internal("move of an invalid path"))?;
+        let frame = self
+            .path_transform(target)
+            .ok_or_else(|| DesignError::internal("move into an invalid path"))?;
+        let local = matrix::pop_front(&frame, &world)
+            .ok_or_else(|| DesignError::internal("the target placement is singular"))?;
+        let component = self.occurrences[&leaf].component;
+        let holder = self.occurrences[&target_leaf].component;
+        let light_bulb = self.occurrences[&leaf].light_bulb;
+        let new = self.alloc();
+        self.place_instance(new, holder, component, local);
+        if let Some(o) = self.occurrences.get_mut(&new) {
+            o.light_bulb = light_bulb;
+        }
+        if self.parametric() {
+            self.names.paste += 1;
+            let name = format!("CutPaste{}", self.names.paste);
+            let previous = self.owner_override.replace(holder);
+            let entry = self.insert_at_marker(
+                EntryData::MovedOccurrence {
+                    occurrence: new,
+                    replaces: leaf,
+                    name,
+                },
+                events,
+            );
+            self.owner_override = previous;
+            let entry = entry?;
+            if let Some(o) = self.occurrences.get_mut(&new) {
+                o.entry = Some(entry);
+            }
+            if let Some(o) = self.occurrences.get_mut(&leaf) {
+                o.moved_by = Some(entry);
+            }
+            let old_parent = self.occurrences[&leaf].parent;
+            self.touch(old_parent);
+        } else {
+            self.remove_occurrence(leaf, events)?;
+        }
+        events.push(DesignEvent::OccurrenceAdded {
+            occurrence: self.occurrence_key(new),
+        });
         Ok(())
     }
 }

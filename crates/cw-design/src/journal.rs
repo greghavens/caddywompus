@@ -278,6 +278,9 @@ pub enum Op {
     /// Set the position override of an occurrence path held by the root component: a
     /// placement applied in front of the path's natural placement.
     SetPathOverride(Vec<u64>, Transform),
+    /// Place an occurrence path (in the root's context) at a placement: the path's
+    /// position override becomes the one that gives it.
+    PlacePath(Vec<u64>, Transform),
     /// Set the light bulb of an occurrence seen through a path.
     SetPathBulb(Vec<u64>, bool),
     /// Ground or unground a top-level occurrence.

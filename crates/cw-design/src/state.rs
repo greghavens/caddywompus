@@ -295,6 +295,11 @@ pub(crate) struct State {
     pub top_groups: BTreeMap<(u64, usize), Vec<u64>>,
     /// The last group number of each component and family.
     pub group_counters: BTreeMap<(u64, usize), u64>,
+    /// A digest of the operation being applied, mixed into the revisions of the
+    /// components it changes.
+    pub op_digest: u64,
+    /// The number of operations applied.
+    pub op_count: u64,
     /// Light bulbs set on occurrence paths through proxies.
     pub path_bulbs: BTreeMap<Vec<u64>, bool>,
     /// The occurrence paths that are not selectable.
@@ -449,6 +454,8 @@ impl State {
             path_overrides: BTreeMap::new(),
             pending_paths: BTreeMap::new(),
             root_name: UNSAVED_ROOT_NAME.to_owned(),
+            op_digest: 0,
+            op_count: 0,
             browser_groups: BTreeMap::new(),
             top_groups: BTreeMap::new(),
             group_counters: BTreeMap::new(),
@@ -716,6 +723,16 @@ impl State {
     pub fn apply(&mut self, op: &Op) -> DesignResult<Vec<DesignEvent>> {
         let marker_before = self.marker_position();
         let mut events = Vec::new();
+        self.op_count += 1;
+        self.op_digest = {
+            let text = serde_json::to_vec(op).unwrap_or_default();
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ self.op_count;
+            for b in text {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            h
+        };
         match op {
             Op::SetDesignType(t) => self.apply_design_type(*t, &mut events)?,
             Op::SetIntent(intent) => {
@@ -1058,6 +1075,7 @@ impl State {
             | Op::SetOccurrenceBase(..)
             | Op::DeleteOccurrence(..)
             | Op::SetPathOverride(..)
+            | Op::PlacePath(..)
             | Op::SetPathBulb(..)
             | Op::SetGrounded(..)
             | Op::SetGroundToParent(..)

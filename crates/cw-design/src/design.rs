@@ -73,6 +73,8 @@ pub struct Design {
     computer: Box<dyn FeatureComputer>,
     catalog: Box<dyn MessageCatalog>,
     events: EventBus,
+    /// Colours taken from the cycle for components that store none, by component.
+    pub(crate) lazy_colors: std::cell::RefCell<std::collections::BTreeMap<u64, crate::types::Color>>,
 }
 
 impl fmt::Debug for Design {
@@ -134,6 +136,7 @@ impl Design {
             computer: Box::new(DefaultComputer),
             catalog: Box::new(DefaultCatalog),
             events: EventBus::default(),
+            lazy_colors: std::cell::RefCell::default(),
         }
     }
 
@@ -230,6 +233,7 @@ impl Design {
     /// followed by its recompute, exactly as when it was committed.
     fn rebuild(&mut self) -> DesignResult<()> {
         let mut state = State::new(self.state.uid, &self.seed);
+        state.root_name.clone_from(&self.state.root_name);
         let mut sink = Vec::new();
         for t in &self.journal {
             for op in &t.ops {
@@ -780,6 +784,7 @@ impl Design {
                     parent: self.state.active_component(),
                     id: Some(crate::document::random_guid()),
                     kind: NewComponentKind::Local,
+                    color: Some(crate::components::next_cycle_color()),
                 }],
             )?;
             Ok(self.state.occurrence_key(before))

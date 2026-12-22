@@ -14,7 +14,6 @@
 
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
-use crate::journal::Op;
 use crate::matrix;
 use crate::types::{ComponentKey, OccurrenceKey, OccurrencePath, Transform};
 
@@ -208,41 +207,6 @@ impl Design {
                 .ok_or_else(|| DesignError::internal("the occurrence path is not valid"))?;
             matrix::pop_front(&parent, &full)
                 .ok_or_else(|| DesignError::internal("the parent placement is singular"))
-        })
-    }
-
-    /// `Occurrence.transform2` setter: places the occurrence so that its placement in the
-    /// path's context becomes `transform`. The occurrence's own placement (relative to
-    /// the component that holds it) becomes `parent⁻¹ × transform`, so every instance of
-    /// the holding component sees the move. In a parametric design the move is pending
-    /// until a snapshot captures it.
-    ///
-    /// # Errors
-    /// Code 3 for a non-finite placement; code 2 when the parent placement is singular;
-    /// otherwise as [`Design::path_indices`].
-    pub fn set_occurrence_transform2(
-        &mut self,
-        occurrence: impl Into<OccurrencePath>,
-        transform: Transform,
-    ) -> DesignResult<bool> {
-        api(|| {
-            let path = self.path_indices(&occurrence.into())?;
-            if !matrix::is_finite(&transform) {
-                return Err(DesignError::bad_call("the placement must be finite"));
-            }
-            let local = if path.len() == 1 {
-                transform
-            } else {
-                let parent = self
-                    .state
-                    .path_transform(&path[..path.len() - 1])
-                    .ok_or_else(|| DesignError::internal("the occurrence path is not valid"))?;
-                matrix::pop_front(&parent, &transform)
-                    .ok_or_else(|| DesignError::internal("the parent placement is singular"))?
-            };
-            let leaf = path[path.len() - 1];
-            self.commit("move", true, vec![Op::SetOccurrenceTransform(leaf, local)])?;
-            Ok(true)
         })
     }
 
