@@ -94,6 +94,137 @@ pub(crate) fn base_flange_body(
     Ok(SheetBody::from_panel(key, thickness, outline, frame))
 }
 
+/// The sheet of a contour flange (§6.4): the open polyline `profile` swept along its
+/// plane normal over `[from, to]` (signed distances along the normal) and thickened by
+/// `thickness`. Side one puts the thickness on the side the first segment's direction ×
+/// the normal points to, side two on the other side, centered half on each. Every corner
+/// becomes a bend of inner radius `bend.radius`: the profile is the inner face of a bend
+/// that turns away from the thickness, the outer face of one that turns toward it (the
+/// mid-surface when centered), and each straight is shortened by the bend's set-back
+/// measured on the profile.
+pub(crate) fn contour_flange_body(
+    key: BodyKey,
+    profile: &ProfileGeometry,
+    orientation: FlangeOrientations,
+    from: f64,
+    to: f64,
+    thickness: f64,
+    bend: BendValues,
+) -> Result<SheetBody, SheetMetalError> {
+    let fail = || SheetMetalError::Compute(failure::SM_COMPUTE_FLANGE_PROFILE);
+    let ProfileShape::Polygon {
+        points,
+        closed: false,
+    } = &profile.shape
+    else {
+        return Err(fail());
+    };
+    let n = profile.normal.normalized();
+    // The points projected into the profile plane, without repeats.
+    let mut pts: Vec<Point3> = Vec::with_capacity(points.len());
+    for &q in points {
+        let q = q - n * (q - profile.origin).dot(n);
+        if pts
+            .last()
+            .is_none_or(|&last| (q - last).length() > EPS * 10.0)
+        {
+            pts.push(q);
+        }
+    }
+    if pts.len() < 2 || (to - from).abs() <= EPS * 10.0 {
+        return Err(fail());
+    }
+    let dirs: Vec<Vector3> = pts.windows(2).map(|w| (w[1] - w[0]).normalized()).collect();
+    let lengths: Vec<f64> = pts.windows(2).map(|w| (w[1] - w[0]).length()).collect();
+    let d0 = dirs[0];
+    let side = d0.cross(n).normalized();
+    // +1 when the thickness lies on the side direction × normal of every segment.
+    let sigma = if orientation == FlangeOrientations::SideTwo {
+        -1.0
+    } else {
+        1.0
+    };
+    let thick_dir = side * sigma;
+    let t = thickness;
+    // The turn at each inner vertex, about the normal, and the bend it becomes: positive
+    // folds toward the thickness side.
+    let mut angles = Vec::with_capacity(dirs.len() - 1);
+    let mut trims = Vec::with_capacity(dirs.len() - 1);
+    for w in dirs.windows(2) {
+        let turn = w[0].cross(w[1]).dot(n).atan2(w[0].dot(w[1]));
+        if (turn.abs() - std::f64::consts::PI).abs() < 1e-9 {
+            return Err(fail());
+        }
+        // A positive turn about the normal swings the direction toward normal × d, away
+        // from the side direction × normal.
+        let toward_thickness = sigma * turn < 0.0;
+        let angle = if toward_thickness {
+            turn.abs()
+        } else {
+            -turn.abs()
+        };
+        let rho = match orientation {
+            FlangeOrientations::Centered => bend.radius + t / 2.0,
+            _ if toward_thickness => bend.radius + t,
+            _ => bend.radius,
+        };
+        angles.push(angle);
+        trims.push(rho * (turn.abs() / 2.0).tan());
+    }
+    let mut straights = Vec::with_capacity(lengths.len());
+    for (i, &len) in lengths.iter().enumerate() {
+        let before = if i > 0 { trims[i - 1] } else { 0.0 };
+        let after = trims.get(i).copied().unwrap_or(0.0);
+        let run = len - before - after;
+        if run < -EPS * 10.0 {
+            return Err(fail());
+        }
+        straights.push(run.max(0.0));
+    }
+    if straights[0] <= EPS * 10.0 {
+        return Err(fail());
+    }
+    // Flat frame: u along the first segment, w toward the thickness; the profile surface
+    // is w = 0 (w = T/2 when centered).
+    let origin = match orientation {
+        FlangeOrientations::Centered => pts[0] - thick_dir * (t / 2.0),
+        _ => pts[0],
+    };
+    let frame = Frame::from_xz(origin, d0, thick_dir);
+    let y = Vector3::new(frame.y[0], frame.y[1], frame.y[2]);
+    let (v0, v1) = if y.dot(n) > 0.0 {
+        (from.min(to), from.max(to))
+    } else {
+        (-from.max(to), -from.min(to))
+    };
+    let first = polygon(&[
+        P2::new(0.0, v0),
+        P2::new(straights[0], v0),
+        P2::new(straights[0], v1),
+        P2::new(0.0, v1),
+    ]);
+    let mut body = SheetBody::from_panel(key, t, first, frame);
+    let mut steps = Vec::with_capacity(2 * angles.len());
+    for (angle, run) in angles.iter().zip(&straights[1..]) {
+        steps.push(Step::Bend {
+            angle: *angle,
+            radius: bend.radius,
+        });
+        steps.push(Step::Straight(*run));
+    }
+    if !steps.is_empty() {
+        grow(
+            &mut body,
+            P2::new(straights[0], v0),
+            P2::new(straights[0], v1),
+            P2::new(1.0, 0.0),
+            &steps,
+            bend.k_factor,
+        )?;
+    }
+    Ok(body)
+}
+
 // ---------------------------------------------------------------------------
 // Bends grown from an outline edge
 // ---------------------------------------------------------------------------
