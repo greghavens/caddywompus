@@ -1,0 +1,4505 @@
+@FusionDocUI/TabToolbars
+Toolbars
+  CommandToolbar Id="FusionDrawingAssetType"
+    Tab Id="FusionDocTab" Environment="FusionDocumentationEnvironment" Panels="ViewsPanel;ConstraintsPanel;ModifyPanel;GeometryPanel;DimensionsPanel;TextPanel;SymbolsPanel;InsertPanel;BillOfMaterialsPanel;AutomationPanel;BlockPanel;OutputPanel;InspectPanel;StopSketchEditPanel"
+    Tab Id="ElectronicsTab" Environment="FusionDocumentationEnvironment" Panels="ElectronicsCreatePanel;ElectronicsTablesPanel"
+    Tab Id="ManageTab" Environment="FusionDocumentationEnvironment" Panels="AssignPanel;ReleasePanel;ManagePanel;TaskManagementPanel;RefreshPanel"
+    Tab Id="ToolsTab" Environment="FusionDocumentationEnvironment" Panels="SolidScriptsAddinsPanelDrawing"
+    Tab Id="TitleBlockTab" Environment="FusionDocumentationEnvironment;FusionDrawingsBlockEditorEnv" ContextualFinishId="FusionDrawingBlockCloseCommand" Panels="DrawingPanel;ConstraintsPanel;ModifyPanel;InspectPanel;InsertPanel;StopBlockEditPanel"
+    Tab Id="BorderTab" Environment="FusionDocumentationEnvironment;FusionDrawingsBlockEditorEnv" ContextualFinishId="FusionDrawingBorderCloseCommand" Panels="DrawingPanel;ConstraintsPanel;ModifyPanel;InspectPanel;InsertPanel;StopBorderEditPanel"
+    Tab Id="SketchTab" Environment="FusionDocumentationEnvironment;FusionDrawingsSketchEnv" ContextualFinishId="FusionDrawingSketchCloseCommand" Panels="DrawingPanel;ConstraintsPanel;ModifyPanel;InspectPanel;InsertPanel;StopSketchEditPanel"
+    Tab Id="SketchSymbolTab" Environment="FusionDocumentationEnvironment;FusionDrawingsSketchSymbolEnv" ContextualFinishId="FusionDrawingSketchSymbolCloseCommand" Panels="DrawingPanel;CreatePanel;ConstraintsPanel;ModifyPanel;InspectPanel;InsertPanel;StopSketchSymbolEditPanel"
+    Tab Id="ViewSketchTab" Environment="FusionDocumentationEnvironment;FusionDrawingsViewSketchEnv" ContextualFinishId="FusionDrawingViewSketchCloseCommand" Panels="DrawingPanel;ConstraintsPanel;CreatePanel;ModifyPanel;InspectPanel;InsertPanel;StopViewSketchEditPanel"
+    Panel Id="ViewsPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="FusionDrawingViewBaseCommand"
+        Button Id="FusionDrawingViewBaseTemplateCommand"
+        Button Id="FusionDrawingViewProjectCommand"
+        Button Id="FusionDrawingViewProjectTemplateCommand"
+        Button Id="FusionDrawingViewAuxiliaryCommand"
+        Button Id="FusionDrawingViewSimpleSectionCommand"
+        Button Id="FusionDrawingViewSectionCommand"
+        Button Id="FusionDrawingViewDetailCommand"
+        Button Id="FusionBrokenViewCommand"
+        Button Id="FusionDrawingBreakoutSectionViewCommand"
+        Button Id="FusionDrawingCropViewCommand"
+        Button Id="FusionDrawingViewPerspectiveCommand"
+        Button Id="FusionDrawingViewSketchCommand"
+      PanelDropdown
+        Button Id="FusionDrawingViewBaseCommand"
+        Button Id="FusionDrawingViewBaseTemplateCommand"
+        Button Id="FusionDrawingViewProjectCommand"
+        Button Id="FusionDrawingViewProjectTemplateCommand"
+        Button Id="FusionDrawingViewAuxiliaryCommand"
+        Button Id="FusionDrawingViewSimpleSectionCommand"
+        Button Id="FusionDrawingViewSectionCommand"
+        Button Id="FusionDrawingViewDetailCommand"
+        Separator
+        Button Id="FusionBrokenViewCommand"
+        Button Id="FusionDrawingBreakoutSectionViewCommand"
+        Button Id="FusionDrawingCropViewCommand"
+        Button Id="FusionDrawingViewPerspectiveCommand"
+        Separator
+        Button Id="FusionDrawingViewSketchCommand"
+    Panel Id="DrawingPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="FusionDrawingLineCommand"
+        Button Id="FusionDrawingRectangleCommand"
+        Button Id="FusionDrawingCircleCommand"
+        Button Id="FusionDrawingArcCommand"
+        Button Id="FusionDrawingArrowCommand"
+        Button Id="FusionDrawingMTextCommand"
+        Button Id="FusionDrawingAttDefCommand"
+        Button Id="FusionDrawingLabelDefCommand"
+        Button Id="FDWGSketchSmartConstarintDimCommand"
+      PanelDropdown
+        Button Id="FusionDrawingLineCommand"
+        Button Id="FusionDrawingRectangleCommand"
+        Button Id="FusionDrawingCircleCommand"
+        Button Id="FusionDrawingEllipseCommand"
+        Button Id="FusionDrawingArcCommand"
+        Button Id="FusionDrawingArrowCommand"
+        Button Id="FusionDrawingMTextCommand"
+        Separator
+        Button Id="FusionDrawingAttDefCommand"
+        Button Id="FusionDrawingLabelDefCommand"
+        Separator
+        Button Id="FDWGSketchSmartConstarintDimCommand"
+    Panel Id="ConstraintsPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="FDWGGcHorizontalVerticalCommand"
+        Button Id="FDWGGcCoincidentCommand"
+        Button Id="FDWGGcTangentCommand"
+        Button Id="FDWGGcEqualCommand"
+        Button Id="FDWGGcParallelCommand"
+        Button Id="FDWGGcPerpendicularCommand"
+      PanelDropdown
+        Button Id="FDWGGcHorizontalVerticalCommand"
+        Button Id="FDWGGcCoincidentCommand"
+        Button Id="FDWGGcTangentCommand"
+        Button Id="FDWGGcEqualCommand"
+        Button Id="FDWGGcParallelCommand"
+        Button Id="FDWGGcPerpendicularCommand"
+        Button Id="FDWGGcFixCommand"
+        Button Id="FDWGGcConcentricCommand"
+        Button Id="FDWGGcCollinearCommand"
+        Button Id="FDWGGcSymmetricCommand"
+    Panel Id="ModifyPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="FusionDrawingMoveCmd"
+        Button Id="FusionDocRotateCmd"
+        Button Id="FusionDrawingCopyCommand"
+        Button Id="FusionDrawingTrimCommand"
+        Button Id="FusionDrawingExtendCommand"
+      PanelDropdown
+        Button Id="FusionDrawingOffsetCommand"
+        Button Id="FusionDocRotateCmd"
+        Button Id="FusionDrawingTrimCommand"
+        Button Id="FusionDrawingExtendCommand"
+        Button Id="FusionDrawingMoveCmd"
+        Button Id="FusionDrawingCopyCommand"
+        Button Id="FusionDrawingEraseCmd"
+        Button Id="DrawingsPropertyRefreshCmd"
+    Panel Id="GeometryPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="FusionDrawingCenterlineCommand"
+        Button Id="FusionDrawingCentermarkCommand"
+        Button Id="FusionDrawingCenterPatternCommand"
+        Button Id="FusionDrawingEdgeExtensionCmd"
+      PanelDropdown
+        Button Id="FusionDrawingCenterlineCommand"
+        Button Id="FusionDrawingCentermarkCommand"
+        Button Id="FusionDrawingCenterPatternCommand"
+        Separator
+        Button Id="FusionDrawingEdgeExtensionCmd"
+    Panel Id="DimensionsPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="FusionDrawingSingleDimensionCmd"
+        Button Id="FusionDrawingAutoDimensionCommand"
+        Button Id="FusionDrawingTidyUpCommand"
+        Button Id="FusionDrawingOrdinateDimensionCmd"
+      PanelDropdown
+        Button Id="FusionDrawingSingleDimensionCmd"
+        Button Id="FusionDrawingAutoDimensionCommand"
+        Button Id="FusionDrawingTidyUpCommand"
+        Button Id="FusionDrawingOrdinateDimensionCmd"
+        Button Id="FusionDocAutomationSettingsCmd"
+        Separator
+        Button Id="FusionDrawingLinearDimensionCmd"
+        Button Id="FusionDrawingAlignedDimensionCmd"
+        Button Id="FusionDrawingAngularDimensionCmd"
+        Button Id="FusionDrawingRadialDimensionCmd"
+        Button Id="FusionDrawingDiameterDimensionCmd"
+        Button Id="FusionDrawingJoggedRadiusDimensionCmd"
+        Button Id="FusionDrawingArcDimensionCmd"
+        Button Id="FusionDocMinMaxDimensionCmd"
+        Separator
+        Button Id="FusionDrawingBaselineDimensionCmd"
+        Button Id="FusionDrawingChainDimensionCmd"
+        Separator
+        Button Id="FusionDrawingDimensionArrangeCmd"
+        Button Id="FusionDrawingMatchDimensionCmd"
+        Button Id="FusionDrawingFlipDimArrowCmd"
+        Button Id="FusionDrawingDimensionBreakCmd"
+        Separator
+        Button Id="FusionDrawingReplaceDimensionWithConfigAspectCmd"
+    Panel Id="TextPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="FusionDrawingMTextCommand"
+        Button Id="FusionDrawingNoteCommand"
+        Button Id="FusionDrawingAttDefCommand"
+        Button Id="FusionDrawingHoleThreadNoteLeaderCommand"
+      PanelDropdown
+        Button Id="FusionDrawingMTextCommand"
+        Separator
+        Button Id="FusionDrawingNoteCommand"
+        Button Id="FusionDrawingLeaderCommand"
+        Button Id="FusionDrawingHoleThreadNoteLeaderCommand"
+        Button Id="FusionDrawingBendNoteLeaderCommand"
+        Button Id="FusionDrawingAttDefCommand"
+    Panel Id="InspectPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="DrawingShowChangeAwarenessToolbarCmd"
+        Button Id="FusionDrawingMeasureCommand"
+        Button Id="FusionDocShowHistoryForDrawingToolbarCommand"
+      PanelDropdown
+        Button Id="DrawingShowChangeAwarenessToolbarCmd"
+        Button Id="FusionDrawingMeasureCommand"
+        Button Id="FusionDocShowHistoryForDrawingToolbarCommand"
+    Panel Id="SolidScriptsAddinsPanelDrawing" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="ScriptsManagerCommand"
+      PanelDropdown
+        Button Id="ScriptsManagerCommand"
+        Button Id="ExchangeAppStoreCommand"
+    Panel Id="SymbolsPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="FusionDrawingSurfaceTextureCmd"
+        Button Id="FusionDrawingFeatureControlFrameCmd"
+        Button Id="FusionDrawingDatumIdCmd"
+        Button Id="FusionDrawingWeldSymbolCmd"
+        Button Id="FusionDrawingTaperSlopeSymbolCmd"
+        Button Id="FusionDrawingEdgeSymbolCmd"
+        Button Id="FusionDrawingManageSketchSymbolCmd"
+      PanelDropdown
+        Button Id="FusionDrawingSurfaceTextureCmd"
+        Separator
+        Button Id="FusionDrawingFeatureControlFrameCmd"
+        Button Id="FusionDrawingDatumIdCmd"
+        Separator
+        Button Id="FusionDrawingWeldSymbolCmd"
+        Button Id="FusionDrawingTaperSlopeSymbolCmd"
+        Button Id="FusionDrawingEdgeSymbolCmd"
+        Separator
+        DropDownButton
+          Button Id="FusionDrawingManageSketchSymbolCmd"
+          Button Id="FusionDrawingInsertSketchSymbolCmd"
+          Button Id="FusionDrawingCreateSketchSymbolCmd"
+    Panel Id="AutomationPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="DrawingAutomationPreferenceCmd"
+    Panel Id="InsertPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="FusionDrawingImageInsertCommand"
+        Button Id="FusionDrawingBlockEditorImageInsertCommand"
+        Button Id="FusionDrawingTemplateImageInsertCommand"
+      PanelDropdown
+        Button Id="FusionDrawingImageInsertCommand"
+        Button Id="FusionDrawingBlockEditorImageInsertCommand"
+        Button Id="FusionDrawingTemplateImageInsertCommand"
+    Panel Id="BillOfMaterialsPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="FusionDrawingNewTableCommand"
+        Button Id="FusionDrawingNewTableTemplateCommand"
+        Button Id="FusionDrawingBalloonCommand"
+      PanelDropdown
+        Button Id="FusionDrawingCreatePartsListCommand"
+        Button Id="FusionDrawingNewTableCommand"
+        Button Id="FusionDrawingNewTableTemplateCommand"
+        Button Id="FusionDrawingEmptyTableCommand"
+        Separator
+        Button Id="FusionDrawingPartsListTableCommand"
+        Button Id="FusionDrawingBalloonCommand"
+        Separator
+        Button Id="FusionDrawingBendTableCommand"
+        Button Id="FusionDrawingBendIDCommand"
+        Separator
+        Button Id="FusionDrawingHoleTableCommand"
+        Separator
+        Button Id="FusionDrawingConfigTableCommand"
+        Separator
+        Button Id="FusionDrawingRevisionTableCommand"
+        Button Id="FusionDrawingRevMarkerCommand"
+        Button Id="FusionDocRevCloudCommand"
+        Separator
+        Button Id="FusionDrawingRenumberCommand"
+        Button Id="FusionDrawingAlignBalloonCommand"
+    Panel Id="BlockPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="FusionDrawingBlockCloseCommand"
+        Button Id="FusionDrawingBorderCloseCommand"
+        Button Id="FusionDrawingSketchCloseCommand"
+        Button Id="FusionDrawingSketchSymbolCloseCommand"
+        Button Id="FusionDrawingViewSketchCloseCommand"
+    Panel Id="StopBlockEditPanel" ContextualFinishId="FusionDrawingBlockCloseCommand" AvailableBaseTabs="{none}"
+      Controls
+        Button Id="FusionDrawingBlockCloseCommand"
+    Panel Id="StopBorderEditPanel" ContextualFinishId="FusionDrawingBorderCloseCommand" AvailableBaseTabs="{none}"
+      Controls
+        Button Id="FusionDrawingBorderCloseCommand"
+    Panel Id="StopSketchEditPanel" ContextualFinishId="FusionDrawingSketchCloseCommand" AvailableBaseTabs="{none}"
+      Controls
+        Button Id="FusionDrawingSketchCloseCommand"
+    Panel Id="StopSketchSymbolEditPanel" ContextualFinishId="FusionDrawingSketchSymbolCloseCommand" AvailableBaseTabs="{none}"
+      Controls
+        Button Id="FusionDrawingSketchSymbolCloseCommand"
+    Panel Id="StopViewSketchEditPanel" ContextualFinishId="FusionDrawingViewSketchCloseCommand" AvailableBaseTabs="{none}"
+      Controls
+        Button Id="FusionDrawingViewSketchCloseCommand"
+    Panel Id="OutputPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="FusionDrawingExportPDFCommand"
+      PanelDropdown
+        Button Id="FusionDrawingExportPDFCommand"
+        Button Id="ExportFusionDrawingDocumentCommand"
+        Button Id="FusionDrawingExportDXFCommand"
+        Button Id="ExportFusionDrawingTemplateCommand"
+        Button Id="FusionDrawingExportPartsListCommand"
+        Button Id="FusionDrawingDebugCommand"
+    Panel Id="AssignPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="PIMAssignItemNumberCmd"
+      PanelDropdown
+        Button Id="PIMAssignItemNumberCmd"
+    Panel Id="ReleasePanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="PIMQuickReleaseCmd"
+        Button Id="PIMECOReleaseCmd"
+      PanelDropdown
+        Button Id="PIMQuickReleaseCmd"
+        Button Id="PIMECOReleaseCmd"
+    Panel Id="ManagePanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="PIMGoToDashboardCmd"
+        Button Id="PIMGoToItemDetailsCmd"
+        Button Id="PIMGoToChangeOrderCmd"
+      PanelDropdown
+        Button Id="PIMGoToDashboardCmd"
+        Button Id="PIMGoToItemDetailsCmd"
+        Button Id="PIMGoToChangeOrderCmd"
+    Panel Id="TaskManagementPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="TaskManagementCreateTaskCmd"
+        Button Id="TaskManagementRelatedTasksCmd"
+        Button Id="TaskManagementOpenTasksCmd"
+      PanelDropdown
+        Button Id="TaskManagementCreateTaskCmd"
+        Button Id="TaskManagementRelatedTasksCmd"
+        Button Id="TaskManagementOpenTasksCmd"
+    Panel Id="RefreshPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="ManageExtRefreshCmd"
+      PanelDropdown
+        Button Id="ManageExtRefreshCmd"
+    Panel Id="ElectronicsCreatePanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="ECADLayerStackDiagramCmd"
+        Button Id="ECADCopperViewCmd"
+        Button Id="ECADDrillViewCmd"
+      PanelDropdown
+        Button Id="ECADLayerStackDiagramCmd"
+        Button Id="ECADCopperViewCmd"
+        Button Id="ECADDrillViewCmd"
+    Panel Id="ElectronicsTablesPanel" Environment="FusionDocumentationEnvironment"
+      Controls
+        Button Id="LayerStackTableCmd"
+        Button Id="ECADDrillTableCmd"
+      PanelDropdown
+        Button Id="LayerStackTableCmd"
+        Button Id="ECADDrillTableCmd"
+  Toolbar Id="FusionDocNavToolbar"
+    Button Id="FusionDrawingPanCmd"
+    Button Id="FusionDrawingZoomCmd"
+    Button Id="FusionDrawingFitCmd"
+  Toolbar Id="QAT"
+    Button Id="FusionDocUpdateCommand"
+    Button Id="DrawingReloadDocumentCommand"
+    Button Id="FusionDrawingFeatureToggleCommand"
+    Button Id="DrawingShowChangeAwarenessQATCommand"
+@DesignVariationsUI/TabToolbars
+Toolbars
+@FusionSheetMetalUI/TabToolbars
+Toolbars
+  CommandToolbar Id="FlatPatternAssetType"
+    DropDownButton Id="ActivateEnvironmentCommand" SynchronizedWithCurrentItem="true"
+    Tab Id="FlatPatternSolidTab" Environment="FusionSolidEnvironment" ContextualFinishId="FusionSheetMetalExitFlatPatternCmd" Panels="SolidCreatePanel;SolidModifyPanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;SelectPanel;SheetmetalFlatPatternExportPanel;SheetmetalFlatPatternExitPanel"
+    Tab Id="FlatPatternSurfaceTab" Environment="FusionSolidEnvironment" ContextualFinishId="FusionSheetMetalExitFlatPatternCmd" Panels="SurfaceCreatePanel;SurfaceModifyPanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;SelectPanel;SheetmetalCosmeticBendPanel;SheetmetalFlatPatternExportPanel;SheetmetalFlatPatternExitPanel"
+    Tab Id="SketchTab" Environment="FusionSolidEnvironment" ContextualFinishId="SketchStop" Panels="SketchCreatePanel;SketchModifyPanel;AutomatePanelSketch;SketchConstraintsPanel;InspectPanel;InsertPanel;SelectPanel;StopSketchPanel"
+    Panel Id="SolidCreatePanel"
+      Controls
+        Button Id="SketchCreate"
+        Button Id="Extrude"
+        Button Id="Revolve"
+        Button Id="FusionHoleCommand"
+        Button Id="PatternRectangular"
+        Button Id="TSplineBaseFeatureCreationCommand"
+      PanelDropdown
+        Button Id="FusionCreateNewComponentCommand"
+        Button Id="SketchCreate"
+        Button Id="FusionSheetMetalCosmeticBendCmd"
+        Button Id="TSplineBaseFeatureCreationCommand"
+        Separator
+        Button Id="Extrude"
+        Button Id="Revolve"
+        Button Id="Sweep"
+        Button Id="SolidLoft"
+        Button Id="FusionRibCommand"
+        Button Id="FusionWebCommand"
+        Button Id="EmbossCmd"
+        Separator
+        Button Id="FusionHoleCommand"
+        Button Id="FusionThreadCommand"
+        Separator
+        Button Id="PrimitiveBox"
+        Button Id="PrimitiveCylinder"
+        Button Id="PrimitiveSphere"
+        Button Id="PrimitiveTorus"
+        Button Id="PrimitiveCoil"
+        Button Id="PrimitivePipe"
+        Separator
+        DropDownButton
+          Button Id="PatternRectangular"
+          Button Id="PatternCircular"
+          Button Id="PatternOnPath"
+        Button Id="MirrorCommand"
+        Separator
+        Button Id="FusionSurfaceThickenCommand"
+        Button Id="SurfaceSculpt"
+        Separator
+        Button Id="FusionFindFeaturesCommand"
+        Button Id="EnclosureCommand"
+        Separator
+        Button Id="BaseFeatureCreationCommand"
+        Button Id="PCBCreateCmd"
+    Panel Id="SolidModifyPanel"
+      Controls
+        Button Id="FusionPressPullCommand"
+        Button Id="FusionSheetMetalFilletCommand"
+        Button Id="FusionSheetMetalChamferCommand"
+        Button Id="FusionFilletEdgesCommand"
+        Button Id="FusionShellBodyCommand"
+        Button Id="FusionCombineCommand"
+        Button Id="FusionSplitBodyCommand"
+        Button Id="FusionMoveCommand"
+      PanelDropdown
+        Button Id="FusionPressPullCommand"
+        Button Id="EditFaceCommand"
+        Separator
+        Button Id="FusionSheetMetalFilletCommand"
+        Button Id="FusionSheetMetalChamferCommand"
+        Button Id="FusionFilletEdgesCommand"
+        Button Id="FusionChamferCommand"
+        Separator
+        Button Id="FusionShellBodyCommand"
+        Button Id="FusionDraftCommand"
+        Button Id="ModifyScale"
+        Button Id="FusionCombineCommand"
+        Button Id="FusionReplaceFaceCommand"
+        Button Id="FusionSplitFaceCommand"
+        Button Id="FusionSplitBodyCommand"
+        Button Id="FusionPartingLineSplitCmd"
+        Separator
+        Button Id="FusionMoveCommand"
+        Button Id="AlignCmd"
+        Button Id="FusionDeleteCommand"
+        Separator
+        Button Id="PhysicalMaterialCommand"
+        Button Id="AppearanceCommand"
+        Button Id="MaterialCommand"
+        Separator
+        Button Id="ChangeParameterCommand"
+        Button Id="FusionComputeAllCommand"
+        Button Id="FusionComputeUnresolvedCommand"
+        Separator
+        Button Id="TSpline2BRepCommand"
+    Panel Id="SurfaceCreatePanel"
+      Controls
+        Button Id="FusionSurfacePatchCommand"
+        Button Id="SurfaceExtrude"
+        Button Id="SurfaceRevolve"
+        Button Id="SurfaceSweep"
+        Button Id="SurfaceLoft"
+      PanelDropdown
+        Button Id="FusionCreateNewComponentCommand"
+        Button Id="SketchCreate"
+        Separator
+        Button Id="SurfaceExtrude"
+        Button Id="SurfaceRevolve"
+        Button Id="SurfaceSweep"
+        Button Id="SurfaceLoft"
+        Button Id="FusionSurfacePatchCommand"
+        Button Id="FusionSurfaceOffsetCommand"
+        Separator
+        Button Id="SurfPrimitiveBox"
+        Button Id="SurfPrimitiveCylinder"
+        Button Id="SurfPrimitiveSphere"
+        Button Id="SurfPrimitiveTorus"
+        Button Id="SurfPrimitiveCoil"
+        Button Id="SurfPrimitivePipe"
+        Separator
+        DropDownButton
+          Button Id="PatternRectangular"
+          Button Id="PatternCircular"
+          Button Id="PatternOnPath"
+        Button Id="MirrorCommand"
+        Separator
+        Button Id="FusionSurfaceThickenCommand"
+        Button Id="SurfaceSculpt"
+    Panel Id="SurfaceModifyPanel"
+      Controls
+        Button Id="FusionSurfaceStitchCommand"
+        Button Id="FusionSurfaceUnStitchCommand"
+        Button Id="FusionSurfaceTrimCommand"
+        Button Id="FusionExtendCommand"
+      PanelDropdown
+        Button Id="FusionPressPullCommand"
+        Button Id="EditFaceCommand"
+        Separator
+        Button Id="FusionSheetMetalFilletCommand"
+        Button Id="FusionSheetMetalChamferCommand"
+        Button Id="FusionFilletEdgesCommand"
+        Button Id="FusionChamferCommand"
+        Separator
+        Button Id="FusionSurfaceTrimCommand"
+        Button Id="FusionExtendCommand"
+        Button Id="FusionSurfaceStitchCommand"
+        Button Id="FusionSurfaceUnStitchCommand"
+        Button Id="FusionSurfaceMergeCommand"
+        Button Id="FusionSurfaceReverseNormalCommand"
+        Button Id="ModifyScale"
+        Button Id="FusionSplitFaceCommand"
+        Button Id="FusionSplitBodyCommand"
+        Separator
+        Button Id="FusionMoveCommand"
+        Button Id="AlignCmd"
+        Button Id="FusionDeleteCommand"
+        Separator
+        Button Id="TSpline2BRepCommand"
+        Separator
+    Panel Id="ConstructionPanel"
+      Controls
+        Button Id="ConstructionPlaneOffsetFromPlaneCommand"
+      PanelDropdown
+        Button Id="CoordinateSystemCommand"
+        Separator
+        Button Id="ConstructionPlaneOffsetFromPlaneCommand"
+        Button Id="ConstructionPlaneAtAngleCommand"
+        Button Id="ConstructionTangentPlaneCommand"
+        Button Id="ConstructionMidPlaneCommand"
+        Button Id="ConstructionPlanePerpendicularToPlaneCommand"
+        Button Id="ConstructionPlaneFromTwoEdgesCommand"
+        Button Id="ConstructionPlaneFromThreePointsCommand"
+        Button Id="ConstructionPlaneAlongPathCommand"
+        Separator
+        Button Id="ConstructionAxisThroughCylinderCommand"
+        Button Id="ConstructionAxisNormalToFaceCommand"
+        Button Id="ConstructionAxisFromTwoPlanesCommand"
+        Button Id="ConstructionAxisThroughTwoPointsCommand"
+        Button Id="ConstructionAxisThroughEdgeCommand"
+        Separator
+        Button Id="ConstructionPointFromPointCommand"
+        Button Id="ConstructionPointThroughTwoEdgesCommand"
+        Button Id="ConstructionPointFromThreePlanesCommand"
+        Button Id="ConstructionPointFromCircleOrSphereCommand"
+        Button Id="ConstructionPointAtEdgeAndPlaneCommand"
+        Button Id="ConstructionPointAlongPathCommand"
+    Panel Id="InspectPanel"
+      Controls
+        Button Id="MeasureCommand"
+      PanelDropdown
+        Button Id="MeasureCommand"
+        Button Id="InterferenceCheckCommand"
+        Button Id="FusionSurfaceValidateCommand"
+        Separator
+        Button Id="FusionCurvatureCombAnalysisCommand"
+        Button Id="FusionZebraAnalysisCommand"
+        Button Id="FusionDraftAnalysisCommand"
+        Button Id="FusionCurvatureMapAnalysisCommand"
+        Button Id="FusionAccessibilityAnalysisCommand"
+        Button Id="FusionMinimumRadiusAnalysisCommand"
+        Button Id="FusionHalfSectionViewCommand"
+        Button Id="FusionCenterOfMassCommand"
+        Separator
+        Button Id="FusionViewColorCyclingToggleCmd"
+        Button Id="FacegroupsToggleCmd"
+        Separator
+        Button Id="FusionFastenerStackAnalysisCommand"
+    Panel Id="InsertPanel"
+      Controls
+        Button Id="FusionAddCanvasCommand"
+      PanelDropdown
+        Button Id="FusionAddEditDecalCommand"
+        Button Id="FusionAddCanvasCommand"
+        Button Id="FusionAddBackgroundCanvasCommand"
+        Separator
+        Button Id="TSplineImportCommand"
+        Button Id="SketchImportSVG"
+        Button Id="ImportDxfFileCommand"
+        Button Id="InsertMcMasterCarrComponentCommand"
+    Panel Id="SketchCreatePanel"
+      Controls
+        Button Id="DrawPolyline"
+        Button Id="ShapeRectangleTwoPoint"
+        Button Id="CircleCenterRadius"
+        Button Id="DrawSpline"
+        Button Id="MirrorSketchCommand"
+        Button Id="SketchDimension"
+      PanelDropdown
+        Button Id="DrawPolyline"
+        DropDownButton
+          Button Id="ShapeRectangleTwoPoint"
+          Button Id="ShapeRectangleThreePoint"
+          Button Id="ShapeRectangleCenter"
+        DropDownButton
+          Button Id="CircleCenterRadius"
+          Button Id="CircleTwoPoint"
+          Button Id="CircleThreePoint"
+          Button Id="CircleTanTanRadius"
+          Button Id="CircleThreeTangent"
+        DropDownButton
+          Button Id="ArcThreePoint"
+          Button Id="ArcCenterTwoPoint"
+          Button Id="ArcTangent"
+        DropDownButton
+          Button Id="ShapePolygonCircumscribed"
+          Button Id="ShapePolygonInscribed"
+          Button Id="ShapePolygonEdge"
+        Button Id="CircleElipse"
+        DropDownButton
+          Button Id="ShapeSlotCenterToCenter"
+          Button Id="ShapeSlotOverall"
+          Button Id="ShapeSlotCenterPoint"
+          Button Id="ShapeArcSlotThreePoint"
+          Button Id="ShapeArcSlotCenterTwoPoint"
+        Button Id="DrawSpline"
+        Button Id="ConicCurveCmd"
+        Button Id="DrawPoint"
+        Button Id="MTextCmd"
+        Separator
+        Button Id="MirrorSketchCommand"
+        Button Id="CircularSketchPatternCommand"
+        Button Id="RectangularSketchPatternCommand"
+        Separator
+        DropDownButton
+          Button Id="ProjectNewCmd"
+          Button Id="IntersectCmd"
+          Separator
+          Button Id="Include3DGeometry"
+          Separator
+          Button Id="ProjectToSurface"
+          Button Id="IntersectionCurve"
+          Button Id="SketchIsoparametricCurve"
+        DropDownButton
+          Button Id="FitCurvesToSectionCommand"
+        Separator
+        Button Id="SketchDimension"
+        Separator
+        Button Id="SketchStop"
+    Panel Id="SketchModifyPanel"
+      Controls
+        Button Id="FilletSketchCmd"
+        Button Id="TrimSketchCmd"
+        Button Id="Offset"
+      PanelDropdown
+        Button Id="FilletSketchCmd"
+        DropDownButton
+          Button Id="ChamferSketchEqualDistance"
+          Button Id="ChamferSketchDistanceAngle"
+          Button Id="ChamferSketchDistanceDistance"
+        Button Id="TrimSketchCmd"
+        Button Id="ExtendSketchCmd"
+        Button Id="BreakSketchCmd"
+        Button Id="SketchScaleCmd"
+        Button Id="Offset"
+        Separator
+        Button Id="FusionMoveCommand"
+    Panel Id="AutomatePanelSketch"
+      Controls
+        Button Id="SketchAutoConstraintAndDimCmd"
+        Button Id="QuickSketchAutoConstraintCommand"
+        Button Id="ADEAutoArrangeDimensionCmd"
+      PanelDropdown
+        Button Id="SketchAutoConstraintAndDimCmd"
+        Button Id="QuickSketchAutoConstraintCommand"
+        Button Id="ADEAutoArrangeDimensionCmd"
+    Panel Id="SketchConstraintsPanel"
+      Controls
+        Button Id="ConstraintCoincident"
+        Button Id="ConstraintMidPoint"
+        Button Id="ConstraintFix"
+        Button Id="ConstraintPerpendicular"
+        Button Id="ConstraintHorizontalVertical"
+      PanelDropdown
+        Button Id="ConstraintCoincident"
+        Button Id="ConstraintCollinear"
+        Button Id="ConstraintConcentric"
+        Button Id="ConstraintMidPoint"
+        Button Id="ConstraintFix"
+        Button Id="ConstraintParallel"
+        Button Id="ConstraintPerpendicular"
+        Button Id="ConstraintHorizontalVertical"
+        Button Id="ConstraintTangent"
+        Button Id="ConstraintEqual"
+        Button Id="ConstraintSymmetry"
+        Button Id="SketchPolygonConstraintCmd"
+    Panel Id="SelectPanel" Environment="FusionSolidEnvironment;FusionSurfaceEnvironment;FusionSheetMetalEnvironment"
+      Controls
+        Button Id="SelectCommand"
+      PanelDropdown
+        Button Id="SelectCommand"
+        Separator
+        Button Id="selectWindow"
+        Button Id="selectFreeForm"
+        Button Id="selectPaint"
+        Separator
+        DropDownButton
+          Button Id="SelectByNameCommand"
+          Button Id="SelectByBoundaryCommand"
+          Button Id="FusionSelectBodiesBySizeCommand"
+          Button Id="SelectByInvertCommand"
+        Separator
+        Button Id="FusionDragCompControlsCmd" Checkable="true"
+        Separator
+        DropDownButton
+          Button Id="SelectBodyPriorityCommand"
+          Button Id="SelectFacePriorityCommand"
+          Button Id="SelectEdgePriorityCommand"
+          Button Id="SelectComponentPriorityCommand"
+        DropDownButton Id="SelectionFilterCommand" CheckBoxList="true"
+    Panel Id="SheetmetalCosmeticBendPanel" Environment="FusionSolidEnvironment;FusionSurfaceEnvironment"
+      Controls
+        Button Id="FusionSheetMetalCosmeticBendCmd"
+    Panel Id="SheetmetalFlatPatternExportPanel" Environment="FusionSolidEnvironment;FusionSurfaceEnvironment;TSplineEnvironment;FusionSheetMetalEnvironment;MeshEnvironment"
+      Controls
+        Button Id="ExportFlatPatternCmd"
+    Panel Id="SheetmetalFlatPatternExitPanel" ContextualFinishId="FusionSheetMetalExitFlatPatternCmd" AvailableBaseTabs="{none}"
+      Controls
+        Button Id="FusionSheetMetalExitFlatPatternCmd"
+    Panel Id="StopSketchPanel" ContextualFinishId="SketchStop"
+      Controls
+        Button Id="SketchStop"
+@FusionUI/DebugPanels
+Panel Id="FilePanel"
+  Controls
+    Button Id="NewSingleDocumentCommand"
+    Button Id="NewDocumentCommand"
+    Button Id="SaveDocumentAsCommand"
+Panel Id="DiagnosticsPanel"
+  Controls
+    Button Id="HideDebugDialogCommand"
+    Button Id="ShowDebugDialogCommand"
+    Button Id="SketchInfoCommand"
+    Button Id="DiagnosticsCommand"
+    Button Id="DataModelDiagnosticsCommand"
+    Button Id="MemoryProfilerCommand"
+    Button Id="InspectAssemblyCommand"
+    Button Id="FusionDOFAnalysisCommand"
+    Button Id="FusionJointInconsistencyResolverCommand"
+    Button Id="DataBrowserCommand"
+    Button Id="DumpEntityCommand"
+    Button Id="EntityTrackingDebugCommand"
+    Button Id="EntityFinderCommand"
+    Button Id="TSplineDumpEntityCommand"
+    Button Id="TSplineSaveAsTSMCommand"
+    Button Id="TSplineDiagnosticCommand"
+    Button Id="SanityCheckCommand"
+    Button Id="RunTestsCommand"
+    Button Id="CollaborationMockDebugCmd"
+    Button Id="MissingXRefMockDebugCmd"
+    Button Id="SketchAutoConstrainCmd"
+    Button Id="AutoOrientCmd"
+    Button Id="SaveMigratedDocumentsCmd"
+  PanelDropdown
+    Button Id="HideTextCommandsCommand"
+    Button Id="ShowTextCommandsCommand"
+    Button Id="HideDebugDialogCommand"
+    Button Id="ShowDebugDialogCommand"
+    Button Id="NTestImportCommand"
+    Button Id="DiagnosticsCommand"
+    Button Id="DataModelDiagnosticsCommand"
+    Button Id="MemoryProfilerCommand"
+    Button Id="InspectAssemblyCommand"
+    Button Id="FusionDOFAnalysisCommand"
+    Button Id="FusionJointInconsistencyResolverCommand"
+    Button Id="DataBrowserCommand"
+    Button Id="DumpEntityCommand"
+    Button Id="EntityTrackingDebugCommand"
+    Button Id="EntityFinderCommand"
+    Button Id="TSplineDumpEntityCommand"
+    Button Id="TSplineSaveAsTSMCommand"
+    Button Id="TSplineDiagnosticCommand"
+    Button Id="AssemblyInfoCommand"
+    Button Id="SanityCheckCommand"
+    Button Id="ASMDebugOptionsCommand"
+    Button Id="ASMDebugChecksCommand"
+    Button Id="RunTestsCommand"
+    Button Id="CollaborationMockDebugCmd"
+    Button Id="MissingXRefMockDebugCmd"
+    Button Id="SketchAutoConstrainCmd"
+    Button Id="SketchInfoCommand"
+    Button Id="AutoOrientCmd"
+    Button Id="SaveMigratedDocumentsCmd"
+Panel Id="UIDemo"
+  Controls
+    Button Id="TestTableCommand"
+    Button Id="TestTabBarCommand"
+  PanelDropdown
+    Button Id="TestTableCommand"
+    Button Id="TestTabBarCommand"
+    Button Id="TestToolkitCommand"
+    Button Id="TestOptionGroupCommand"
+    Button Id="TestPropertyDialogCommand"
+    Button Id="DemoControlsCommand"
+    Button Id="DemoControls2Command"
+    Button Id="TestQmlCommandDialogCommand"
+    Button Id="DropdownHandleTestCommand"
+@FusionUI/TabToolbar_legacy
+CommandToolbar Id="FusionAssetType_Legacy"
+  DropDownButton Id="ActivateEnvironmentCommand" SynchronizedWithCurrentItem="true"
+  Tab Id="SolidTab" Environment="FusionSolidEnvironment" Panels="SolidCreatePanel;SolidModifyPanel;AssemblePanel;ConfigurePanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;SelectPanel;SnapshotPanel"
+  Tab Id="SurfaceTab" Environment="FusionSolidEnvironment" TabEnvironment="FusionSurfaceEnvironment" Panels="SurfaceCreatePanel;SurfaceModifyPanel;AssemblePanel;ConfigurePanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;SelectPanel;SnapshotPanel"
+  Tab Id="FormTab" Environment="FusionSolidEnvironment" TabEnvironment="TSplineEnvironment" ContextualFinishId="TSplineBaseFeatureStop" Panels="TSplinePrimitivePanel;TSplineModifyPanel;TSplineSymmetryPanel;TSplineUtilitiesPanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;SelectPanel;StopTSplineBaseFeaturePanel"
+  Tab Id="SheetMetalTab" Environment="FusionSolidEnvironment" TabEnvironment="FusionSheetMetalEnvironment" Panels="SheetMetalCreatePanel;SheetMetalModifyPanel;AssemblePanel;ConfigurePanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;SelectPanel;SheetmetalRefoldPanel;SnapshotPanel"
+  Tab Id="PlasticTab" Environment="FusionSolidEnvironment" Panels="PlasticPartsSetupPanel;PlasticPartsCreatePanel;SolidModifyPanel;PlasticPartsAssemblePanel;ConfigurePanel;ConstructionPanel;NewConstructionPanel;PlasticPartsInspectPanel;InsertPanel;SelectPanel;SnapshotPanel;"
+  Tab Id="ManageTab" Environment="FusionSolidEnvironment" ApplicableModes="PART;ASSEMBLY;ASSEMBLY_MODELING;HYBRID" Panels="AssignPanel;ReleasePanel;BomPanel;ManagePanel"
+  Tab Id="ToolsTab" Environment="FusionSolidEnvironment" ApplicableModes="PART;ASSEMBLY;ASSEMBLY_MODELING;HYBRID" Panels="MakePanel;SolidScriptsAddinsPanel;UtilityPanel;ToolsInspectPanel;SelectPanel;SnapshotPanel"
+  Tab Id="MbdTab" Environment="FusionSolidEnvironment" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID" Panels="Annotate3DPanel;SelectPanel"
+  Tab Id="PCBTab" Environment="FusionSolidEnvironment" ContextualFinishId="PCBStop" Panels="PCBCreatePanel;PCBModifyPanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;SelectPanel;StopPCBPanel"
+  Tab Id="PCB3DTab" Environment="PCB3DEnvironment" Panels="PCB3DSwitchPanel;PCB3DCreatePanel;PCB3DModifyPanel;InspectPanel;PCB3DConfigPanel;PCB3DOutputsPanel;SelectPanel"
+  Tab Id="Package3DTab" Environment="FusionSolidEnvironment" TabEnvironment="Package3DEnvironment" ContextualFinishId="Package3DStop" Panels="Package3DPanel;SelectPanel;StopPackagePanel"
+  Tab Id="LbrPackage3DTab" Environment="ElectronPackageEnvironment" ContextualFinishId="ReturnLibrary" Panels="PackagePanel;InspectPanel;SelectPanel;ReturnLibraryPanel"
+  Tab Id="BasefeatureSolidTab" Environment="FusionSolidEnvironment" ContextualFinishId="BaseFeatureStop" Panels="SolidCreatePanel;SolidModifyPanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;SelectPanel;StopBaseFeaturePanel"
+  Tab Id="BasefeatureSurfaceTab" Environment="FusionSolidEnvironment" ContextualFinishId="BaseFeatureStop" Panels="SurfaceCreatePanel;SurfaceModifyPanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;SelectPanel;StopBaseFeaturePanel"
+  Tab Id="SketchTab" Environment="FusionSolidEnvironment" ContextualFinishId="SketchStop" Panels="SketchCreatePanel;SketchModifyPanel;SketchConstraintsPanel;ConfigurePanel;InspectPanel;InsertPanel;SelectPanel;StopSketchPanel"
+  Tab Id="EditSnapshotTab" Environment="FusionSolidEnvironment" ContextualFinishId="SnapshotEditAccept" Panels="SnapshotSolidModifyPanel;InspectPanel;SelectPanel;FinishSnapshotEditPanel"
+  Tab Id="PCBSketchTab" Environment="PCB3DEnvironment" ContextualFinishId="SketchStop" Panels="PCB3DSketchCreatePanel;SketchModifyPanel;SketchConstraintsPanel;InspectPanel;InsertPanel;SelectPanel;StopSketchPanel"
+  Tab Id="PCBBasefeatureSolidTab" Environment="PCB3DEnvironment" ContextualFinishId="BaseFeatureStop" Panels="InspectPanel;SelectPanel;StopBaseFeaturePanel"
+  Tab Id="RenderTab" Environment="FusionRenderEnvironment" Panels="AIVisualizationPanel;RenderSetupPanel;RenderOverridesPanel;InCanvasRenderPanel;RenderPanel"
+  Tab Id="DebugTab" Environment="DebugEnvironment" Panels="FilePanel;DiagnosticsPanel;UIDemo"
+  Panel Id="SketchCreatePanel"
+    Controls
+      Button Id="DrawPolyline"
+      Button Id="ShapeRectangleTwoPoint"
+      Button Id="CircleCenterRadius"
+      Button Id="DrawSpline"
+      Button Id="MirrorSketchCommand"
+      Button Id="SketchDimension"
+    PanelDropdown
+      Button Id="DrawPolyline"
+      Button Id="SketchMidpointLine"
+      Button Id="SketchConstrainer"
+      DropDownButton
+        Button Id="ShapeRectangleTwoPoint"
+        Button Id="ShapeRectangleThreePoint"
+        Button Id="ShapeRectangleCenter"
+      DropDownButton
+        Button Id="CircleCenterRadius"
+        Button Id="CircleTwoPoint"
+        Button Id="CircleThreePoint"
+        Button Id="CircleTanTanRadius"
+        Button Id="CircleThreeTangent"
+      DropDownButton
+        Button Id="ArcThreePoint"
+        Button Id="ArcCenterTwoPoint"
+        Button Id="ArcTangent"
+      DropDownButton
+        Button Id="ShapePolygonCircumscribed"
+        Button Id="ShapePolygonInscribed"
+        Button Id="ShapePolygonEdge"
+      Button Id="CircleElipse"
+      DropDownButton
+        Button Id="ShapeSlotCenterToCenter"
+        Button Id="ShapeSlotOverall"
+        Button Id="ShapeSlotCenterPoint"
+        Button Id="ShapeArcSlotThreePoint"
+        Button Id="ShapeArcSlotCenterTwoPoint"
+      DropDownButton
+        Button Id="DrawSpline"
+        Button Id="DrawCVMSpline3D"
+        Button Id="DrawCVMSpline5D"
+      Button Id="ConicCurveCmd"
+      Button Id="DrawPoint"
+      Button Id="MTextCmd"
+      Separator
+      Button Id="FitCurvesToSectionCommand"
+      Separator
+      Button Id="MirrorSketchCommand"
+      Button Id="CircularSketchPatternCommand"
+      Button Id="RectangularSketchPatternCommand"
+      Separator
+      DropDownButton
+        Button Id="ProjectNewCmd"
+        Button Id="IntersectCmd"
+        Button Id="SpunProfileCmd"
+        Separator
+        Button Id="Include3DGeometry"
+        Separator
+        Button Id="ProjectToSurface"
+        Button Id="IntersectionCurve"
+        Button Id="SketchIsoparametricCurve"
+      Separator
+      Button Id="SketchDimension"
+      Separator
+  Panel Id="PCB3DSketchCreatePanel"
+    Controls
+      Button Id="DrawPolyline"
+      Button Id="ShapeRectangleTwoPoint"
+      Button Id="CircleCenterRadius"
+      Button Id="DrawCVMSpline3D"
+      Button Id="MirrorSketchCommand"
+      Button Id="SketchDimension"
+    PanelDropdown
+      Button Id="DrawPolyline"
+      DropDownButton
+        Button Id="ShapeRectangleTwoPoint"
+        Button Id="ShapeRectangleThreePoint"
+        Button Id="ShapeRectangleCenter"
+      DropDownButton
+        Button Id="CircleCenterRadius"
+        Button Id="CircleTwoPoint"
+        Button Id="CircleThreePoint"
+        Button Id="CircleTanTanRadius"
+        Button Id="CircleThreeTangent"
+      DropDownButton
+        Button Id="ArcThreePoint"
+        Button Id="ArcCenterTwoPoint"
+        Button Id="ArcTangent"
+      DropDownButton
+        Button Id="ShapePolygonCircumscribed"
+        Button Id="ShapePolygonInscribed"
+        Button Id="ShapePolygonEdge"
+      DropDownButton
+        Button Id="ShapeSlotCenterToCenter"
+        Button Id="ShapeSlotOverall"
+        Button Id="ShapeSlotCenterPoint"
+        Button Id="ShapeArcSlotThreePoint"
+        Button Id="ShapeArcSlotCenterTwoPoint"
+      DropDownButton
+        Button Id="DrawCVMSpline3D"
+      Button Id="ConicCurveCmd"
+      Button Id="DrawPoint"
+      Button Id="MTextCmd"
+      Separator
+      Separator
+      Button Id="MirrorSketchCommand"
+      Button Id="CircularSketchPatternCommand"
+      Button Id="RectangularSketchPatternCommand"
+      Separator
+      DropDownButton
+        Button Id="ProjectNewCmd"
+        Button Id="IntersectCmd"
+        Separator
+        Button Id="Include3DGeometry"
+        Separator
+        Button Id="ProjectToSurface"
+        Button Id="IntersectionCurve"
+        Button Id="SketchIsoparametricCurve"
+      Separator
+      Button Id="SketchDimension"
+      Separator
+  Panel Id="SketchModifyPanel"
+    Controls
+      Button Id="FilletSketchCmd"
+      Button Id="TrimSketchCmd"
+      Button Id="Offset"
+      Button Id="BlendG1CurveSketchCmd"
+    PanelDropdown
+      Button Id="FilletSketchCmd"
+      DropDownButton
+        Button Id="ChamferSketchEqualDistance"
+        Button Id="ChamferSketchDistanceAngle"
+        Button Id="ChamferSketchDistanceDistance"
+      Button Id="BlendG1CurveSketchCmd"
+      Button Id="Offset"
+      Separator
+      Button Id="TrimSketchCmd"
+      Button Id="ExtendSketchCmd"
+      Button Id="BreakSketchCmd"
+      Button Id="SketchScaleCmd"
+      Button Id="FusionMoveCommand"
+      Separator
+      Button Id="ChangeParameterCommand"
+  Panel Id="AutomatePanelSketch"
+    Controls
+      Button Id="SketchAutoConstraintAndDimCmd"
+      Button Id="QuickSketchAutoConstraintCommand"
+      Button Id="ADEAutoArrangeDimensionCmd"
+    PanelDropdown
+      Button Id="SketchAutoConstraintAndDimCmd"
+      Button Id="SketchAutoConstraintAndDimFromDatumCmd"
+      Button Id="QuickSketchAutoConstraintCommand"
+      Button Id="ADEAutoArrangeDimensionCmd"
+  Panel Id="SketchConstraintsPanel"
+    Controls
+      Button Id="SketchAutoConstraintAndDimCmd"
+      Button Id="ConstraintHorizontalVertical"
+      Button Id="ConstraintCoincident"
+      Button Id="ConstraintTangent"
+      Button Id="ConstraintEqual"
+      Button Id="ConstraintParallel"
+      Button Id="ConstraintPerpendicular"
+      Button Id="ConstraintFix"
+      Button Id="ConstraintMidPoint"
+      Button Id="ConstraintConcentric"
+      Button Id="ConstraintCollinear"
+      Button Id="ConstraintSymmetry"
+      Button Id="ConstraintSmooth"
+    PanelDropdown
+      Button Id="SketchAutoConstraintAndDimCmd"
+      Button Id="SketchAutoConstraintAndDimFromDatumCmd"
+      Button Id="ConstraintHorizontalVertical"
+      Button Id="ConstraintCoincident"
+      Button Id="ConstraintTangent"
+      Button Id="ConstraintEqual"
+      Button Id="ConstraintParallel"
+      Button Id="ConstraintPerpendicular"
+      Button Id="ConstraintFix"
+      Button Id="ConstraintMidPoint"
+      Button Id="ConstraintConcentric"
+      Button Id="ConstraintCollinear"
+      Button Id="ConstraintSymmetry"
+      Button Id="ConstraintSmooth"
+      Button Id="SketchPolygonConstraintCmd"
+  Panel Id="PlasticPartsSetupPanel"
+    Controls
+      Button Id="FusionAssignPlasticRuleCommand"
+      Button Id="FusionManagePlasticRuleCommand"
+  Panel Id="PlasticPartsCreatePanel"
+    Controls
+      Button Id="SketchCreate"
+      Button Id="Extrude"
+      Button Id="Revolve"
+      Button Id="FusionHoleCommand"
+      Button Id="FusionWebCommand"
+      Button Id="FusionRibCommand"
+      Button Id="FusionBossCommand"
+      Button Id="FusionSnapFitCommand"
+      Button Id="FusionLipCommand"
+      Button Id="FusionRestCommand"
+      Button Id="PatternRectangular"
+      Button Id="FusionPatternGeometricCommand"
+      Button Id="TSplineBaseFeatureCreationCommand"
+    PanelDropdown
+      Button Id="FusionCreateNewComponentCommand"
+      Button Id="SketchCreate"
+      Button Id="TSplineBaseFeatureCreationCommand"
+      Button Id="PushDeriveCommand"
+      Separator
+      Button Id="Extrude"
+      Button Id="Revolve"
+      Button Id="Sweep"
+      Button Id="SolidLoft"
+      Button Id="FusionRibCommand"
+      Button Id="FusionWebCommand"
+      Button Id="EmbossCmd"
+      Separator
+      Button Id="FusionBossCommand"
+      Button Id="FusionSnapFitCommand"
+      Button Id="FusionLipCommand"
+      Button Id="FusionRestCommand"
+      Separator
+      Button Id="FusionHoleCommand"
+      Button Id="FusionThreadCommand"
+      Separator
+      Button Id="PrimitiveBox"
+      Button Id="PrimitiveCylinder"
+      Button Id="PrimitiveSphere"
+      Button Id="PrimitiveTorus"
+      Button Id="PrimitiveCoil"
+      Button Id="PrimitivePipe"
+      Separator
+      DropDownButton
+        Button Id="PatternRectangular"
+        Button Id="PatternCircular"
+        Button Id="PatternOnPath"
+        Button Id="FusionPatternGeometricCommand"
+      Button Id="MirrorCommand"
+      Separator
+      Button Id="FusionSurfaceThickenCommand"
+      Button Id="SurfaceSculpt"
+      Separator
+      Button Id="BaseFeatureCreationCommand"
+      DropDownButton
+        Button Id="PCBExternalComponentCreationCmd"
+        Button Id="PCBDeriveCmd"
+        Button Id="PCBCreateCmd"
+      Separator
+  Panel Id="PlasticPartsAssemblePanel"
+    Controls
+      Button Id="FusionImportCommandFromToolbar"
+      Button Id="InsertLinkedParameterCommand"
+      Button Id="FusionCreateNewComponentCommand"
+      Button Id="AssemblyMateCommand"
+      Button Id="MaterializedBomCmd"
+    PanelDropdown
+      Button Id="FusionImportCommandFromToolbar"
+      Button Id="FusionCreateNewComponentCommand"
+      Button Id="FusionDuplicateWithJointsCommand"
+      Separator
+      Button Id="AssemblyMateCommand"
+      Button Id="JointAssembleCmdNew"
+      Button Id="JointAsBuiltCmd"
+      Button Id="AsBuiltConstraintCmd"
+      Button Id="JointOrigin"
+      Button Id="RigidGroupCmd"
+      Separator
+      Button Id="FusionMoveJointsCommand"
+      Button Id="FusionMotionRelationshipCommand"
+      Button Id="FusionMotionStudyCommand"
+      Separator
+      Button Id="EnableContactSetsCmd"
+      Button Id="EnableAllContactCmd"
+      Button Id="DisableAllContactCmd"
+      Button Id="ContactSetCmd"
+      Separator
+      Button Id="MaterializedBomCmd"
+  Panel Id="PlasticPartsInspectPanel"
+    Controls
+      Button Id="ShowChangeAwarenessToolbarCmd"
+      Button Id="MeasureCommand"
+      Button Id="DesignAdviceCmd"
+    PanelDropdown
+      Button Id="ShowHistoryToolbarCmd"
+      Button Id="ShowChangeAwarenessToolbarCmd"
+      Separator
+      Button Id="MeasureCommand"
+      Button Id="InterferenceCheckCommand"
+      Button Id="FusionSurfaceValidateCommand"
+      Separator
+      Button Id="FusionCurvatureCombAnalysisCommand"
+      Button Id="FusionZebraAnalysisCommand"
+      Button Id="FusionEnvironmentMapAnalysisCommand"
+      Button Id="FusionDraftAnalysisCommand"
+      Button Id="FusionCurvatureMapAnalysisCommand"
+      Button Id="FusionIsoCurveAnalysisCommand"
+      Button Id="FusionAccessibilityAnalysisCommand"
+      Button Id="FusionMinimumRadiusAnalysisCommand"
+      Button Id="FusionHalfSectionViewCommand"
+      Button Id="FusionCenterOfMassCommand"
+      Button Id="FusionDOFAnalysisCommand"
+      Button Id="FusionAssemblyStatisticsCommand"
+      Button Id="FusionComponentConnectionAnalysisCommand"
+      Button Id="FusionEditComponentConnectionAnalysisCommand"
+      Separator
+      Button Id="DesignAdviceCmd"
+      Separator
+      Button Id="FusionViewColorCyclingToggleCmd"
+      Button Id="FacegroupsToggleCmd"
+      Separator
+      Button Id="FusionFastenerStackAnalysisCommand"
+  Panel Id="SolidCreatePanel"
+    Controls
+      Button Id="SketchCreate"
+      Button Id="Extrude"
+      Button Id="Revolve"
+      Button Id="FusionHoleCommand"
+      Button Id="PatternRectangular"
+      Button Id="TSplineBaseFeatureCreationCommand"
+      Button Id="AutomatedModelingCommand"
+    PanelDropdown
+      Button Id="FusionCreateNewComponentCommand"
+      Button Id="SketchCreate"
+      Button Id="TSplineBaseFeatureCreationCommand"
+      Button Id="PushDeriveCommand"
+      Separator
+      Button Id="AutomatedModelingCommand"
+      Button Id="Extrude"
+      Button Id="Revolve"
+      Button Id="Sweep"
+      Button Id="SolidLoft"
+      Button Id="FusionRibCommand"
+      Button Id="FusionWebCommand"
+      Button Id="EmbossCmd"
+      Separator
+      Button Id="FusionHoleCommand"
+      Button Id="FusionThreadCommand"
+      Separator
+      Button Id="PrimitiveBox"
+      Button Id="PrimitiveCylinder"
+      Button Id="PrimitiveSphere"
+      Button Id="PrimitiveTorus"
+      Button Id="PrimitiveCoil"
+      Button Id="PrimitivePipe"
+      Separator
+      Button Id="StockModelCommand"
+      Separator
+      DropDownButton
+        Button Id="PatternRectangular"
+        Button Id="PatternCircular"
+        Button Id="PatternOnPath"
+        Button Id="FusionPatternGeometricCommand"
+      Button Id="MirrorCommand"
+      Separator
+      Button Id="FusionSurfaceThickenCommand"
+      Button Id="SurfaceSculpt"
+      Separator
+      Button Id="FusionFindFeaturesCommand"
+      Button Id="EnclosureCommand"
+      Separator
+      Button Id="BaseFeatureCreationCommand"
+      DropDownButton
+        Button Id="PCBExternalComponentCreationCmd"
+        Button Id="PCBDeriveCmd"
+        Button Id="PCBCreateCmd"
+      Separator
+  Panel Id="ConfigurePanel"
+    Controls
+      Button Id="FusionStartDesignConfigModeCmd"
+      Button Id="FusionShowDesignConfigPanelCmd"
+      Button Id="FusionConfigurationRulesCmd"
+    PanelDropdown
+      Button Id="FusionStartDesignConfigModeCmd"
+      Button Id="FusionShowDesignConfigPanelCmd"
+      Button Id="FusionConfigurationRulesCmd"
+  Panel Id="SolidModifyPanel"
+    Controls
+      Button Id="FusionPressPullCommand"
+      Button Id="FusionFilletEdgesCommand"
+      Button Id="FusionShellBodyCommand"
+      Button Id="FusionCombineCommand"
+      Button Id="FusionSplitBodyCommand"
+      Button Id="FusionMoveCommand"
+    PanelDropdown
+      Button Id="FusionPressPullCommand"
+      Button Id="EditFaceCommand"
+      Separator
+      Button Id="FusionFilletEdgesCommand"
+      Button Id="FusionChamferCommand"
+      Separator
+      Button Id="FusionShellBodyCommand"
+      Button Id="FusionDraftCommand"
+      Button Id="ModifyScale"
+      Button Id="FusionCombineCommand"
+      Button Id="FusionOffsetFacesCommand"
+      Button Id="FusionReplaceFaceCommand"
+      Button Id="FusionSplitFaceCommand"
+      Button Id="FusionSplitBodyCommand"
+      Button Id="FusionPartingLineSplitCmd"
+      Separator
+      Button Id="FusionMoveCommand"
+      Button Id="AlignCmd"
+      Button Id="FusionDeleteCommand"
+      Button Id="SoftDeleteCommand"
+      Separator
+      Button Id="ArrangeCommand"
+      DropDownButton
+        Button Id="FusionRemoveFeaturesCommand"
+        Button Id="FusionRemoveFacesCommand"
+        Button Id="ReplaceWithPrimitivesCommand"
+      Separator
+      DropDownButton
+        Button Id="VolFieldVolumetricModelCommand"
+        Button Id="VolFieldCreateLatticeCommand"
+        Button Id="VolFieldTextureCommand"
+        Separator
+        Button Id="VolFieldSolidityOffsetCommand"
+        Button Id="VolFieldSolidityAlongPathCommand"
+        Button Id="VolFieldAddLatticeCommand"
+        Button Id="VolFieldRemoveModelCommand"
+        Button Id="VolFieldModelToMeshCommand"
+      Separator
+      Button Id="PhysicalMaterialCommand"
+      Button Id="AppearanceCommand"
+      Button Id="MaterialCommand"
+      Separator
+      Button Id="ChangeParameterCommand"
+      Button Id="FusionComputeAllCommand"
+      Button Id="FusionComputeUnresolvedCommand"
+      Separator
+      Button Id="TSpline2BRepCommand"
+  Panel Id="SheetMetalCreatePanel"
+    Controls
+      Button Id="FusionCreateNewComponentCommand"
+      Button Id="SketchCreate"
+      Button Id="DMConvertToSheetMetalCmd"
+      Button Id="FusionSheetMetalFlangeCommand"
+      Button Id="FusionSheetMetalFlatPatternCmd"
+      Button Id="Extrude"
+    PanelDropdown
+      Button Id="FusionCreateNewComponentCommand"
+      Button Id="SketchCreate"
+      Button Id="FusionSheetMetalFlangeCommand"
+      Button Id="FusionSheetMetalHemFlangeCommand"
+      Button Id="FusionSheetMetalLoftCommand"
+      Button Id="SheetMetalFoldCmd"
+      Button Id="ConvertToSheetMetalCmd"
+      Button Id="DMConvertToSheetMetalCmd"
+      Button Id="PushDeriveCommand"
+      Separator
+      Button Id="Extrude"
+      Separator
+      Button Id="FusionHoleCommand"
+      Button Id="FusionThreadCommand"
+      Separator
+      DropDownButton
+        Button Id="PatternRectangular"
+        Button Id="PatternCircular"
+        Button Id="PatternOnPath"
+        Button Id="FusionPatternGeometricCommand"
+      Button Id="MirrorCommand"
+      Separator
+      Button Id="FusionSheetMetalFlatPatternCmd"
+  Panel Id="SheetMetalModifyPanel"
+    Controls
+      Button Id="FusionSheetMetalRulesCommand"
+      Button Id="FusionSheetMetalRulesLibraryCommand"
+      Button Id="FusionSheetMetalFilletCommand"
+      Button Id="FusionSheetMetalChamferCommand"
+      Button Id="FusionFilletEdgesCommand"
+      Button Id="FusionChamferCommand"
+    PanelDropdown
+      Separator
+      Button Id="FusionSheetmetalUnfoldCommand"
+      Button Id="FusionSheetMetalRulesCommand"
+      Button Id="FusionSheetMetalRulesLibraryCommand"
+      Button Id="FusionSheetMetalCornerCommand"
+      Button Id="FusionJoinByBendCommand"
+      Button Id="FusionSheetMetalRipCommand"
+      Separator
+      Button Id="FusionSheetMetalFilletCommand"
+      Button Id="FusionSheetMetalChamferCommand"
+      Button Id="FusionFilletEdgesCommand"
+      Button Id="FusionChamferCommand"
+      Separator
+      Button Id="FusionMoveCommand"
+      Button Id="AlignCmd"
+      Button Id="FusionDeleteCommand"
+      Button Id="SoftDeleteCommand"
+      Separator
+      Button Id="PhysicalMaterialCommand"
+      Button Id="AppearanceCommand"
+      Button Id="MaterialCommand"
+      Separator
+      Button Id="ChangeParameterCommand"
+      Button Id="FusionComputeAllCommand"
+      Button Id="FusionComputeUnresolvedCommand"
+      Separator
+  Panel Id="AssemblePanel"
+    Controls
+      Button Id="FusionImportCommandFromToolbar"
+      Button Id="FusionCreateNewComponentCommand"
+      Button Id="AssemblyMateCommand"
+      Button Id="MaterializedBomCmd"
+    PanelDropdown
+      Button Id="FusionImportCommandFromToolbar"
+      Button Id="InsertLinkedParameterCommand"
+      Button Id="FusionCreateNewComponentCommand"
+      Button Id="FusionDuplicateWithJointsCommand"
+      Separator
+      Button Id="AssemblyMateCommand"
+      Button Id="JointAssembleCmdNew"
+      Button Id="JointAsBuiltCmd"
+      Button Id="AsBuiltConstraintCmd"
+      Button Id="JointOrigin"
+      Button Id="RigidGroupCmd"
+      Separator
+      Button Id="FusionMoveJointsCommand"
+      Button Id="FusionMotionRelationshipCommand"
+      Button Id="FusionMotionStudyCommand"
+      Separator
+      Button Id="EnableContactSetsCmd"
+      Button Id="EnableAllContactCmd"
+      Button Id="DisableAllContactCmd"
+      Button Id="ContactSetCmd"
+      Separator
+      Button Id="MaterializedBomCmd"
+  Panel Id="AssembleModifyPanel"
+    Controls
+      Button Id="FusionMoveCommand"
+    PanelDropdown
+      Button Id="FusionMoveCommand"
+      Button Id="AlignCmd"
+      Button Id="FusionDeleteCommand"
+  Panel Id="AssembleUtilityPanel"
+    Controls
+      Button Id="MeasureCommand"
+    PanelDropdown
+      Button Id="MeasureCommand"
+      Button Id="InterferenceCheckCommand"
+      Button Id="FusionSurfaceValidateCommand"
+      Separator
+      Button Id="FusionCurvatureCombAnalysisCommand"
+      Button Id="FusionZebraAnalysisCommand"
+      Button Id="FusionEnvironmentMapAnalysisCommand"
+      Button Id="FusionDraftAnalysisCommand"
+      Button Id="FusionCurvatureMapAnalysisCommand"
+      Button Id="FusionAccessibilityAnalysisCommand"
+      Button Id="FusionMinimumRadiusAnalysisCommand"
+      Button Id="FusionHalfSectionViewCommand"
+      Button Id="FusionCenterOfMassCommand"
+      Button Id="FusionDOFAnalysisCommand"
+      Button Id="FusionAssemblyStatisticsCommand"
+      Button Id="FusionComponentConnectionAnalysisCommand"
+      Button Id="FusionEditComponentConnectionAnalysisCommand"
+      Separator
+      Button Id="FusionViewColorCyclingToggleCmd"
+      Button Id="FusionComputeAllCommand"
+      Button Id="FusionComputeUnresolvedCommand"
+      Button Id="ChangeParameterCommand"
+      Separator
+      Button Id="FusionFastenerStackAnalysisCommand"
+  Panel Id="SurfaceCreatePanel"
+    Controls
+      Button Id="SketchCreate"
+      Button Id="FusionSurfacePatchCommand"
+      Button Id="SurfaceExtrude"
+      Button Id="SurfaceRevolve"
+      Button Id="SurfaceSweep"
+      Button Id="TSplineBaseFeatureCreationCommand"
+    PanelDropdown
+      Button Id="FusionCreateNewComponentCommand"
+      Button Id="SketchCreate"
+      Button Id="TSplineBaseFeatureCreationCommand"
+      Button Id="PushDeriveCommand"
+      Separator
+      Button Id="SurfaceExtrude"
+      Button Id="SurfaceRevolve"
+      Button Id="SurfaceSweep"
+      Button Id="SurfaceLoft"
+      Button Id="FusionSurfacePatchCommand"
+      Button Id="FusionSurfaceRuledCommand"
+      Button Id="FusionSurfaceOffsetCommand"
+      Separator
+      Button Id="SurfPrimitiveBox"
+      Button Id="SurfPrimitiveCylinder"
+      Button Id="SurfPrimitiveSphere"
+      Button Id="SurfPrimitiveTorus"
+      Button Id="SurfPrimitiveCoil"
+      Button Id="SurfPrimitivePipe"
+      Separator
+      DropDownButton
+        Button Id="PatternRectangular"
+        Button Id="PatternCircular"
+        Button Id="PatternOnPath"
+        Button Id="FusionPatternGeometricCommand"
+      Button Id="MirrorCommand"
+      Separator
+      Button Id="FusionSurfaceThickenCommand"
+      Button Id="SurfaceSculpt"
+  Panel Id="SurfaceModifyPanel"
+    Controls
+      Button Id="FusionSurfaceStitchCommand"
+      Button Id="FusionSurfaceUnStitchCommand"
+      Button Id="FusionSurfaceTrimCommand"
+      Button Id="FusionExtendCommand"
+    PanelDropdown
+      Button Id="FusionPressPullCommand"
+      Button Id="EditFaceCommand"
+      Separator
+      Button Id="FusionFilletEdgesCommand"
+      Button Id="FusionChamferCommand"
+      Separator
+      Button Id="FusionSurfaceTrimCommand"
+      Button Id="FusionSurfaceUntrimCommand"
+      Button Id="FusionExtendCommand"
+      Button Id="FusionSurfaceStitchCommand"
+      Button Id="FusionSurfaceUnStitchCommand"
+      Button Id="FusionSurfaceMergeCommand"
+      Button Id="FusionSurfaceReverseNormalCommand"
+      Button Id="ModifyScale"
+      Button Id="FusionSplitFaceCommand"
+      Button Id="FusionSplitBodyCommand"
+      Separator
+      Button Id="FusionMoveCommand"
+      Button Id="AlignCmd"
+      Button Id="FusionDeleteCommand"
+      Button Id="SoftDeleteCommand"
+      Separator
+      Button Id="TSpline2BRepCommand"
+      Separator
+      Button Id="PhysicalMaterialCommand"
+      Button Id="AppearanceCommand"
+      Button Id="MaterialCommand"
+      Separator
+      Button Id="ChangeParameterCommand"
+      Button Id="FusionComputeAllCommand"
+      Button Id="FusionComputeUnresolvedCommand"
+  Panel Id="TSplinePrimitivePanel"
+    Controls
+      Button Id="FusionCreateNewComponentCommand"
+      Button Id="SketchCreate"
+      Button Id="TSplinePrimitiveBoxCommand"
+      Button Id="TSplinePrimitivePlaneCommand"
+      Button Id="TSplinePrimitiveCylinderCommand"
+      Button Id="TSplinePrimitiveQuadBallCommand"
+      Button Id="TSplineAppendFaceCommand"
+    PanelDropdown
+      Button Id="FusionCreateNewComponentCommand"
+      Button Id="SketchCreate"
+      Separator
+      Button Id="TSplinePrimitiveBoxCommand"
+      Button Id="TSplinePrimitivePlaneCommand"
+      Button Id="TSplinePrimitiveCylinderCommand"
+      Button Id="TSplinePrimitiveSphereCommand"
+      Button Id="TSplinePrimitiveTorusCommand"
+      Button Id="TSplinePrimitiveQuadBallCommand"
+      Button Id="TSplinePrimitivePipe"
+      Separator
+      Button Id="TSplineAppendFaceCommand"
+      Separator
+      Button Id="TSplineExtrudeCommand"
+      Button Id="TSplineRevolveCommand"
+      Button Id="TSplineSweepCommand"
+      Button Id="TSplineLoft"
+  Panel Id="TSplineModifyPanel"
+    Controls
+      Button Id="TSplineEditCommand"
+    PanelDropdown
+      Button Id="TSplineEditCommand"
+      Button Id="TSplineEditByCurveCmd"
+      Separator
+      Button Id="TSplineInsertEdgeCommand"
+      Button Id="TSplineSubsetCmd"
+      Button Id="TSplineInsertPointCommand"
+      Separator
+      Button Id="TSplineMergeEdgeCmd"
+      Button Id="TSplineBridgeSubDCmd"
+      Button Id="TSplineFillHoleCmd"
+      Button Id="TSplineEraseAndFillCmd"
+      Button Id="TSplineWeldCommand"
+      Button Id="TSplineUnWeldCommand"
+      Separator
+      Button Id="TSplineCreasedEdgeCommand"
+      Button Id="TSplineUnCreaseEdgeCmd"
+      Button Id="TSplineBevelEdgeCommand"
+      Button Id="TSplineSlideEdgeCommand"
+      Separator
+      Button Id="TSplineSmoothCmd"
+      Button Id="TSplineCylindrifyCmd"
+      Button Id="TSplinePullSubDCmd"
+      Button Id="TSplineFlattenSubDCmd"
+      Button Id="TSplineStraightenCmd"
+      Button Id="TSplineMatchCmd"
+      Button Id="TSplineInterpolateSubDCmd"
+      Separator
+      Button Id="TSplineThickenCommand"
+      Separator
+      DropDownButton
+        Button Id="TSplineFreezeCmd"
+        Button Id="TSplineUnFreezeCmd"
+      Separator
+      Button Id="FusionMoveCommand"
+      Button Id="AlignCmd"
+      Button Id="FusionDeleteCommand"
+      Separator
+      Button Id="PhysicalMaterialCommand"
+      Button Id="AppearanceCommand"
+      Button Id="MaterialCommand"
+  Panel Id="TSplineSymmetryPanel"
+    Controls
+      Button Id="TSplineInternalMirrorSymmetryCmd"
+    PanelDropdown
+      Button Id="TSplineInternalMirrorSymmetryCmd"
+      Button Id="TSplineInternalCircularSymmetryCmd"
+      Separator
+      Button Id="TSplineReflectionMirrorSymmetryCmd"
+      Button Id="TSplineReflectionCircularSymmetryCmd"
+      Separator
+      Button Id="TSplineClearSymmetryCommand"
+      Button Id="TSplineIsolateSymmetryCmd"
+  Panel Id="TSplineUtilitiesPanel"
+    Controls
+      Button Id="TSplineToggleTessModeCmd"
+    PanelDropdown
+      Button Id="TSplineToggleTessModeCmd"
+      Separator
+      Button Id="TSplineRepairBodyCmd"
+      Button Id="TSplineMakeUniformCmd"
+      Separator
+      Button Id="TSpline2BRepCommand"
+      Separator
+      Button Id="TSplineCapSettingCommand"
+  Panel Id="PCBCreatePanel"
+    Controls
+      Button Id="FusionCreateNewComponentCommand"
+      Button Id="PCBCreateCmd"
+      Button Id="PCBDefineBoardCmd"
+    PanelDropdown
+      Button Id="FusionCreateNewComponentCommand"
+      Separator
+      Button Id="PCBCreateCmd"
+      Button Id="PCBDefineBoardCmd"
+  Panel Id="PCBModifyPanel"
+    Controls
+      Button Id="PCBImprintCmd"
+      Button Id="PCBBoardSketchEditCmd"
+      Button Id="PCBMoveComponentsCmd"
+      Button Id="PCBFlipComponentCmd"
+      Button Id="PCBStatusCmd"
+    PanelDropdown
+      Button Id="PCBImprintCmd"
+      Button Id="PCBBoardSketchEditCmd"
+      Button Id="PCBMoveComponentsCmd"
+      Button Id="PCBFlipComponentCmd"
+      Button Id="PCBStatusCmd"
+  Panel Id="PCB3DSwitchPanel"
+    Controls
+      Button Id="SwitchSchDocCmd"
+      Button Id="SwitchPcbDocCmd"
+    PanelDropdown
+      Button Id="SwitchDesignDocCmd"
+      Button Id="SwitchSchDocCmd"
+      Button Id="SwitchPcbDocCmd"
+  Panel Id="PCB3DCreatePanel"
+    Controls
+      Button Id="PCB3DBoardOutlineEditCommand"
+      Button Id="PCBEditBoardCmd"
+      Button Id="PCBSketchCreationCmd"
+      Button Id="PCBHoleCmd"
+    PanelDropdown
+      Button Id="PCB3DBoardOutlineEditCommand"
+      Button Id="PCBEditBoardCmd"
+      Button Id="PCBSketchCreationCmd"
+      Button Id="PCBHoleCmd"
+  Panel Id="PCB3DModifyPanel"
+    Controls
+      Button Id="PCB3DFlipComponentCmd"
+      Button Id="PCB3DMoveComponentsCmd"
+    PanelDropdown
+      Button Id="PCB3DFlipComponentCmd"
+      Button Id="PCB3DMoveComponentsCmd"
+  Panel Id="PCB3DConfigPanel"
+    Controls
+      Button Id="PCBLinkToBrdCmd"
+      Button Id="PCB3DConfigCmd"
+    PanelDropdown
+      Button Id="PCBLinkToBrdCmd"
+      Button Id="PCB3DConfigCmd"
+  Panel Id="PCB3DOutputsPanel"
+    Controls
+      Button Id="ElectronicsBomCmd"
+    PanelDropdown
+      Button Id="ElectronicsBomCmd"
+  Panel Id="ConstructionPanel"
+    Controls
+      Button Id="ConstructionPlaneOffsetFromPlaneCommand"
+    PanelDropdown
+      Button Id="CoordinateSystemCommand"
+      Separator
+      Separator
+      Separator
+      Separator
+      Button Id="ConstructionPlaneOffsetFromPlaneCommand"
+      Button Id="ConstructionPlaneAtAngleCommand"
+      Button Id="ConstructionTangentPlaneCommand"
+      Button Id="ConstructionMidPlaneCommand"
+      Button Id="ConstructionPlanePerpendicularToPlaneCommand"
+      Button Id="ConstructionPlaneFromTwoEdgesCommand"
+      Button Id="ConstructionPlaneFromThreePointsCommand"
+      Button Id="ConstructionPlaneAlongPathCommand"
+      Separator
+      Button Id="ConstructionAxisThroughCylinderCommand"
+      Button Id="ConstructionAxisNormalToFaceCommand"
+      Button Id="ConstructionAxisFromTwoPlanesCommand"
+      Button Id="ConstructionAxisThroughTwoPointsCommand"
+      Button Id="ConstructionAxisThroughEdgeCommand"
+      Separator
+      Button Id="ConstructionPointFromPointCommand"
+      Button Id="ConstructionPointThroughTwoEdgesCommand"
+      Button Id="ConstructionPointFromThreePlanesCommand"
+      Button Id="ConstructionPointFromCircleOrSphereCommand"
+      Button Id="ConstructionPointAtEdgeAndPlaneCommand"
+      Button Id="ConstructionPointAlongPathCommand"
+  Panel Id="InspectPanel"
+    Controls
+      Button Id="ShowChangeAwarenessToolbarCmd"
+      Button Id="MeasureCommand"
+    PanelDropdown
+      Button Id="ShowHistoryToolbarCmd"
+      Button Id="ShowChangeAwarenessToolbarCmd"
+      Separator
+      Button Id="MeasureCommand"
+      Button Id="InterferenceCheckCommand"
+      Button Id="FusionSurfaceValidateCommand"
+      Separator
+      Button Id="FusionCurvatureCombAnalysisCommand"
+      Button Id="FusionZebraAnalysisCommand"
+      Button Id="FusionEnvironmentMapAnalysisCommand"
+      Button Id="FusionDraftAnalysisCommand"
+      Button Id="FusionCurvatureMapAnalysisCommand"
+      Button Id="FusionIsoCurveAnalysisCommand"
+      Button Id="FusionAccessibilityAnalysisCommand"
+      Button Id="FusionMinimumRadiusAnalysisCommand"
+      Button Id="FusionHalfSectionViewCommand"
+      Button Id="FusionCenterOfMassCommand"
+      Button Id="FusionDOFAnalysisCommand"
+      Button Id="FusionAssemblyStatisticsCommand"
+      Button Id="FusionComponentConnectionAnalysisCommand"
+      Button Id="FusionEditComponentConnectionAnalysisCommand"
+      Separator
+      Button Id="FusionViewColorCyclingToggleCmd"
+      Button Id="FacegroupsToggleCmd"
+      Separator
+      Button Id="FusionFastenerStackAnalysisCommand"
+  Panel Id="InspectMeshPanel" Environment="MeshEnvironment"
+    Controls
+      Button Id="MeasureCommand"
+    PanelDropdown
+      Button Id="MeasureCommand"
+      Separator
+      Button Id="FusionHalfSectionViewCommand"
+  Panel Id="ToolsInspectPanel"
+    Controls
+      Button Id="ShowChangeAwarenessToolbarCmd"
+      Button Id="MeasureCommand"
+      Button Id="InterferenceCheckCommand"
+      Button Id="FusionDraftAnalysisCommand"
+      Button Id="FusionAccessibilityAnalysisCommand"
+      Button Id="FusionHalfSectionViewCommand"
+      Button Id="FusionViewColorCyclingToggleCmd"
+    PanelDropdown
+      Button Id="ShowHistoryToolbarCmd"
+      Button Id="ShowChangeAwarenessToolbarCmd"
+      Separator
+      Button Id="MeasureCommand"
+      Button Id="InterferenceCheckCommand"
+      Button Id="FusionSurfaceValidateCommand"
+      Separator
+      Button Id="FusionCurvatureCombAnalysisCommand"
+      Button Id="FusionZebraAnalysisCommand"
+      Button Id="FusionDraftAnalysisCommand"
+      Button Id="FusionCurvatureMapAnalysisCommand"
+      Button Id="FusionIsoCurveAnalysisCommand"
+      Button Id="FusionAccessibilityAnalysisCommand"
+      Button Id="FusionMinimumRadiusAnalysisCommand"
+      Button Id="FusionHalfSectionViewCommand"
+      Button Id="FusionCenterOfMassCommand"
+      Button Id="FusionDOFAnalysisCommand"
+      Button Id="FusionAssemblyStatisticsCommand"
+      Button Id="FusionComponentConnectionAnalysisCommand"
+      Button Id="FusionEditComponentConnectionAnalysisCommand"
+      Separator
+      Button Id="FusionViewColorCyclingToggleCmd"
+      Button Id="FacegroupsToggleCmd"
+      Separator
+      Button Id="FusionFastenerStackAnalysisCommand"
+  Panel Id="InsertPanel"
+    Controls
+      Button Id="FusionFastenersCommand"
+      Button Id="FusionAddCanvasCommand"
+    PanelDropdown
+      Button Id="FusionFastenersCommand"
+      Button Id="PullDeriveCommand"
+      Separator
+      Button Id="FusionAddEditDecalCommand"
+      Button Id="FusionAddCanvasCommand"
+      Button Id="FusionAddBackgroundCanvasCommand"
+      Button Id="TSplineImportCommand"
+      Button Id="SketchImportSVG"
+      Button Id="ImportDxfFileCommand"
+      Button Id="InsertMcMasterCarrComponentCommand"
+      Button Id="ParaMeshInsertAlignCommand"
+  Panel Id="StopPackagePanel" ContextualFinishId="Package3DStop" AvailableBaseTabs="SolidTab"
+    Controls
+      Button Id="Package3DStop"
+  Panel Id="ReturnLibraryPanel" ContextualFinishId="ReturnLibrary" AvailableBaseTabs="SolidTab"
+    Controls
+      Button Id="ReturnLibrary"
+  Panel Id="PackagePanel"
+    Controls
+      Button Id="PackageInsertCommand"
+      Button Id="PackageFlipCommand"
+      Button Id="PackageMoveCommand"
+    PanelDropdown
+      Button Id="PackageInsertCommand"
+      Button Id="PackageFlipCommand"
+      Button Id="PackageMoveCommand"
+  Panel Id="Package3DPanel"
+    Controls
+      Button Id="Package3DAlign"
+      Button Id="FusionMoveCommand"
+      Button Id="MeasureCommand"
+    PanelDropdown
+      Button Id="Package3DAlign"
+      Button Id="FusionMoveCommand"
+      Button Id="MeasureCommand"
+  Panel Id="MakePanel"
+    Controls
+      Button Id="ThreeDprintCmdDef"
+    PanelDropdown
+      Button Id="ThreeDprintCmdDef"
+  Panel Id="SolidScriptsAddinsPanel"
+    Controls
+      Button Id="ScriptsManagerCommand"
+    PanelDropdown
+      Button Id="ScriptsManagerCommand"
+      Button Id="ExchangeAppStoreCommand"
+  Panel Id="UtilityPanel"
+    Controls
+      Button Id="FusionComputeAllCommand"
+      Button Id="MaterialCommand"
+    PanelDropdown
+      Button Id="MaterialCommand"
+      Button Id="FusionManageThreadsLibraryCommand"
+      Button Id="FusionComputeAllCommand"
+      Button Id="EntityTrackingDebugCommand"
+  Panel Id="Annotate3DPanel" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID"
+    Controls
+      Button Id="HoleThreadNoteCommand"
+      Button Id="LeaderLineNoteCommand"
+  Panel Id="SelectPanel"
+    Controls
+      Button Id="SelectCommand"
+    PanelDropdown
+      Button Id="SelectCommand"
+      Separator
+      Button Id="selectWindow"
+      Button Id="selectFreeForm"
+      Button Id="selectPaint"
+      Button Id="selectChain"
+      Separator
+      DropDownButton
+        Button Id="SelectByNameCommand"
+        Button Id="SelectByBoundaryCommand"
+        Button Id="FusionSelectBodiesBySizeCommand"
+        Button Id="SelectByInvertCommand"
+        Button Id="FusionSelectSeedAndBoundaryFacesCommand"
+      Separator
+      Button Id="FusionDragCompControlsCmd" Checkable="true"
+      Separator
+      DropDownButton
+        Button Id="SelectBodyPriorityCommand"
+        Button Id="SelectFacePriorityCommand"
+        Button Id="SelectEdgePriorityCommand"
+        Button Id="SelectComponentPriorityCommand"
+      DropDownButton Id="SelectionFilterCommand" CheckBoxList="true"
+  Panel Id="MeshSelectPanel" Environment="MeshEnvironment"
+    Controls
+      Button Id="SelectCommand"
+    PanelDropdown
+      Button Id="SelectCommand"
+      Separator
+      Button Id="selectWindow"
+      Button Id="selectFreeForm"
+      Button Id="selectPaint"
+      Button Id="selectChain"
+      Separator
+      Separator
+      Button Id="FusionShowSelectionPanelCmd" Checkable="true"
+      Separator
+      DropDownButton Id="SelectionFilterCommand" CheckBoxList="true"
+  Panel Id="StopSketchPanel" ContextualFinishId="SketchStop"
+    Controls
+      Button Id="SketchStop"
+    PanelDropdown
+      Button Id="SketchStop"
+      Button Id="SketchAutoConstrainAndFinish"
+  Panel Id="StopBaseFeaturePanel" ContextualFinishId="BaseFeatureStop" AvailableBaseTabs="{none}"
+    Controls
+      Button Id="BaseFeatureStop"
+  Panel Id="StopTSplineBaseFeaturePanel" ContextualFinishId="TSplineBaseFeatureStop" AvailableBaseTabs="{none}"
+    Controls
+      Button Id="TSplineBaseFeatureStop"
+  Panel Id="SnapshotPanel"
+    Controls
+      Button Id="SnapshotCmd"
+      Button Id="AsBuiltPositionsCmd"
+  Panel Id="FinishSnapshotEditPanel" ContextualFinishId="SnapshotEditAccept" AvailableBaseTabs="{none}"
+    Controls
+      Button Id="SnapshotEditAccept"
+    PanelDropdown
+      Button Id="SnapshotEditAccept"
+      Button Id="SnapshotEditCancel"
+  Panel Id="SnapshotSolidModifyPanel"
+    Controls
+      Button Id="FusionMoveCommand"
+      Button Id="AlignCmd"
+    PanelDropdown
+      Button Id="FusionPressPullCommand"
+      Button Id="EditFaceCommand"
+      Separator
+      Button Id="FusionFilletEdgesCommand"
+      Button Id="FusionChamferCommand"
+      Separator
+      Button Id="FusionShellBodyCommand"
+      Button Id="FusionDraftCommand"
+      Button Id="ModifyScale"
+      Button Id="FusionCombineCommand"
+      Button Id="FusionReplaceFaceCommand"
+      Button Id="FusionSplitFaceCommand"
+      Button Id="FusionSplitBodyCommand"
+      Button Id="FusionPartingLineSplitCmd"
+      Separator
+      Button Id="FusionMoveCommand"
+      Button Id="AlignCmd"
+      Button Id="FusionDeleteCommand"
+      Separator
+      Button Id="ChangeParameterCommand"
+      Button Id="FusionComputeAllCommand"
+      Button Id="FusionComputeUnresolvedCommand"
+      Separator
+      Button Id="TSpline2BRepCommand"
+  Panel Id="SheetmetalRefoldPanel"
+    Controls
+      Button Id="FusionSheetmetalRefoldCommand"
+  Panel Id="StopPCBPanel" ContextualFinishId="PCBStop" AvailableBaseTabs="{none}"
+    Controls
+      Button Id="PCBStop"
+  Panel Id="ReturnPanel" Environment="3DPrintEnvironment;CAMEnvironment;CAMModelingEnvironment;FusionAssembleEnvironment;FusionDocumentationEnvironment;FusionModelingEnvironment;FusionRenderEnvironment;FusionSolidEnvironment;FusionSurfaceEnvironment;FusionVisualizationEnvironment;MeshEnvironment;PCBEnvironment;Publisher3DEnvironment;SimCompareEnvironment;SimulationEnvironment;TSplineEnvironment;Package3DEnvironment"
+    Controls
+      Button Id="ReturnToEnvironmentCommand"
+      Button Id="ReturnToExternalAppCmdDefINV"
+      Button Id="ReturnToExternalAppCmdDefACAD"
+      Button Id="ReturnToExternalAppCmdDefMoldflow"
+  Panel Id="RenderSetupPanel"
+    Controls
+      Button Id="AppearanceCommand"
+      Button Id="RenderingEnvCmd"
+      Button Id="FusionAddEditDecalCommand"
+      Button Id="TextureMappingCommand"
+      Button Id="FusionMoveCommand"
+    PanelDropdown
+      Button Id="PhysicalMaterialCommand"
+      Button Id="AppearanceCommand"
+      Button Id="RenderingEnvCmd"
+      Button Id="FusionAddEditDecalCommand"
+      Button Id="TextureMappingCommand"
+      Separator
+      Button Id="FusionMoveCommand"
+  Panel Id="RenderOverridesPanel"
+    Controls
+      Button Id="DielectricPriorityControlCmd"
+    PanelDropdown
+      Button Id="DielectricPriorityControlCmd"
+  Panel Id="InCanvasRenderPanel"
+    Controls
+      Button Id="InCanvasRenderCommand"
+      Button Id="InCanvasRenderSettingsCommand"
+      Button Id="SaveAsImageCommand"
+    PanelDropdown
+      Button Id="InCanvasRenderCommand"
+      Button Id="InCanvasRenderSettingsCommand"
+      Button Id="SaveAsImageCommand"
+  Panel Id="AIVisualizationPanel"
+    Controls
+      Button Id="AIVisualizationCommand"
+    PanelDropdown
+      Button Id="AIVisualizationCommand"
+  Panel Id="RenderPanel"
+    Controls
+      Button Id="A360RenderCommand"
+    PanelDropdown
+      Button Id="A360RenderCommand"
+  Panel Id="ToolsPanel"
+    Controls
+      Button Id="selectWindow"
+    PanelDropdown
+      Button Id="selectWindow"
+  Panel Id="AssignPanel"
+    Controls
+      Button Id="PIMAssignItemNumberCmd"
+    PanelDropdown
+      Button Id="PIMAssignItemNumberCmd"
+  Panel Id="ReleasePanel"
+    Controls
+      Button Id="PIMQuickReleaseCmd"
+      Button Id="PIMECOReleaseCmd"
+    PanelDropdown
+      Button Id="PIMQuickReleaseCmd"
+      Button Id="PIMECOReleaseCmd"
+  Panel Id="BomPanel"
+    Controls
+      Button Id="MaterializedBomCmd"
+    PanelDropdown
+      Button Id="MaterializedBomCmd"
+  Panel Id="ManagePanel"
+    Controls
+      Button Id="PIMGoToDashboardCmd"
+      Button Id="PIMGoToItemDetailsCmd"
+      Button Id="PIMGoToChangeOrderCmd"
+    PanelDropdown
+      Button Id="PIMGoToDashboardCmd"
+      Button Id="PIMGoToItemDetailsCmd"
+      Button Id="PIMGoToChangeOrderCmd"
+@FusionUI/TabToolbars
+    Toolbars
+      CommandToolbar Id="FusionAssetType"
+        DropDownButton Id="ActivateEnvironmentCommand" SynchronizedWithCurrentItem="true"
+        Tab Id="SolidTab" Environment="FusionSolidEnvironment" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID" Panels="SolidCreatePanel;SolidModifyPanel;AssemblePanel;ConfigurePanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;PartAssemblePanel;SelectPanel;SnapshotPanel;"
+        Tab Id="SurfaceTab" Environment="FusionSolidEnvironment" TabEnvironment="FusionSurfaceEnvironment" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID" Panels="SurfaceCreatePanel;SurfaceModifyPanel;AssemblePanel;ConfigurePanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;PartAssemblePanel;SelectPanel;SnapshotPanel"
+        Tab Id="FormTab" Environment="FusionSolidEnvironment" TabEnvironment="TSplineEnvironment" ContextualFinishId="TSplineBaseFeatureStop" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID" Panels="TSplinePrimitivePanel;TSplineModifyPanel;TSplineSymmetryPanel;TSplineUtilitiesPanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;PartAssemblePanel;SelectPanel;StopTSplineBaseFeaturePanel"
+        Tab Id="SheetMetalTab" Environment="FusionSolidEnvironment" TabEnvironment="FusionSheetMetalEnvironment" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID" Panels="SheetMetalCreatePanel;SheetMetalModifyPanel;AssemblePanel;ConfigurePanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;PartAssemblePanel;SelectPanel;SheetmetalRefoldPanel;SnapshotPanel"
+        Tab Id="PlasticTab" Environment="FusionSolidEnvironment" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID" Panels="PlasticPartsSetupPanel;PlasticPartsCreatePanel;SolidModifyPanel;PlasticPartsAssemblePanel;ConfigurePanel;ConstructionPanel;NewConstructionPanel;PlasticPartsInspectPanel;InsertPanel;PartAssemblePanel;SelectPanel;SnapshotPanel;"
+        Tab Id="AssemblyTab" Environment="FusionSolidEnvironment" ApplicableModes="ASSEMBLY;ASSEMBLY_MODELING" Panels="InsertAssemblePanel;CreatePanel;RelationshipPanel;MotionPanel;AssemblyModifyPanel;ContactPanel;ConfigurePanel;ConstructionPanel;InspectPanel;SelectPanel;SnapshotPanel"
+        Tab Id="ManageTab" Environment="FusionSolidEnvironment" ApplicableModes="PART;ASSEMBLY;ASSEMBLY_MODELING;HYBRID" Panels="AssignPanel;ReleasePanel;BomPanel;ManagePanel;TaskManagementPanel"
+        Tab Id="ToolsTab" Environment="FusionSolidEnvironment" ApplicableModes="PART;ASSEMBLY;ASSEMBLY_MODELING;HYBRID" Panels="ModelingTogglePanel;MakePanel;SolidScriptsAddinsPanel;UtilityPanel;ToolsInspectPanel;SelectPanel;SnapshotPanel"
+        Tab Id="MbdTab" Environment="FusionSolidEnvironment" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID" Panels="Annotate3DPanel;SelectPanel"
+        Tab Id="AutomationTab" Environment="FusionSolidEnvironment" ApplicableModes="PART;ASSEMBLY;ASSEMBLY_MODELING;HYBRID" Panels="AutomationScriptsAddinsPanel"
+        Tab Id="PCBTab" Environment="FusionSolidEnvironment" ContextualFinishId="PCBStop" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID" Panels="PCBCreatePanel;PCBModifyPanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;PartAssemblePanel;SelectPanel;StopPCBPanel"
+        Tab Id="PCB3DTab" Environment="PCB3DEnvironment" Panels="PCB3DSwitchPanel;PCB3DCreatePanel;PCB3DModifyPanel;InspectPanel;PCB3DConfigPanel;PCB3DOutputsPanel;SelectPanel"
+        Tab Id="Package3DTab" Environment="FusionSolidEnvironment" TabEnvironment="Package3DEnvironment" ContextualFinishId="Package3DStop" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID" Panels="Package3DPanel;SelectPanel;StopPackagePanel"
+        Tab Id="LbrPackage3DTab" Environment="ElectronPackageEnvironment" ContextualFinishId="ReturnLibrary" Panels="PackagePanel;InspectPanel;SelectPanel;ReturnLibraryPanel"
+        Tab Id="BasefeatureSolidTab" Environment="FusionSolidEnvironment" ContextualFinishId="BaseFeatureStop" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID" Panels="SolidCreatePanel;SolidModifyPanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;PartAssemblePanel;SelectPanel;StopBaseFeaturePanel"
+        Tab Id="BasefeatureSurfaceTab" Environment="FusionSolidEnvironment" ContextualFinishId="BaseFeatureStop" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID" Panels="SurfaceCreatePanel;SurfaceModifyPanel;ConstructionPanel;NewConstructionPanel;InspectPanel;InsertPanel;PartAssemblePanel;SelectPanel;StopBaseFeaturePanel"
+        Tab Id="SketchTab" Environment="FusionSolidEnvironment" ContextualFinishId="SketchStop" Panels="SketchCreatePanel;SketchModifyPanel;SketchConstraintsPanel;ConfigurePanel;InspectPanel;InsertPanel;PartAssemblePanel;SelectPanel;StopSketchPanel"
+        Tab Id="EditSnapshotTab" Environment="FusionSolidEnvironment" ContextualFinishId="SnapshotEditAccept" ApplicableModes="PART;ASSEMBLY;ASSEMBLY_MODELING;HYBRID" Panels="SnapshotSolidModifyPanel;InspectPanel;SelectPanel;FinishSnapshotEditPanel"
+        Tab Id="PCBSketchTab" Environment="PCB3DEnvironment" ContextualFinishId="SketchStop" Panels="PCB3DSketchCreatePanel;SketchModifyPanel;SketchConstraintsPanel;InspectPanel;InsertPanel;PartAssemblePanel;SelectPanel;StopSketchPanel"
+        Tab Id="PCBBasefeatureSolidTab" Environment="PCB3DEnvironment" ContextualFinishId="BaseFeatureStop" Panels="InspectPanel;SelectPanel;StopBaseFeaturePanel"
+        Tab Id="RenderTab" Environment="FusionRenderEnvironment" Panels="AIVisualizationPanel;RenderSetupPanel;RenderOverridesPanel;InCanvasRenderPanel;RenderPanel"
+        Tab Id="DebugTab" Environment="DebugEnvironment" Panels="FilePanel;DiagnosticsPanel;UIDemo"
+        Panel Id="SketchCreatePanel"
+          Controls
+            Button Id="DrawPolyline"
+            Button Id="ShapeRectangleTwoPoint"
+            Button Id="CircleCenterRadius"
+            Button Id="DrawSpline"
+            Button Id="MirrorSketchCommand"
+            Button Id="SketchDimension"
+          PanelDropdown
+            Button Id="DrawPolyline"
+            Button Id="SketchMidpointLine"
+            Button Id="SketchConstrainer"
+            DropDownButton
+              Button Id="ShapeRectangleTwoPoint"
+              Button Id="ShapeRectangleThreePoint"
+              Button Id="ShapeRectangleCenter"
+            DropDownButton
+              Button Id="CircleCenterRadius"
+              Button Id="CircleTwoPoint"
+              Button Id="CircleThreePoint"
+              Button Id="CircleTanTanRadius"
+              Button Id="CircleThreeTangent"
+            DropDownButton
+              Button Id="ArcThreePoint"
+              Button Id="ArcCenterTwoPoint"
+              Button Id="ArcTangent"
+            DropDownButton
+              Button Id="ShapePolygonCircumscribed"
+              Button Id="ShapePolygonInscribed"
+              Button Id="ShapePolygonEdge"
+            Button Id="CircleElipse"
+            DropDownButton
+              Button Id="ShapeSlotCenterToCenter"
+              Button Id="ShapeSlotOverall"
+              Button Id="ShapeSlotCenterPoint"
+              Button Id="ShapeArcSlotThreePoint"
+              Button Id="ShapeArcSlotCenterTwoPoint"
+            DropDownButton
+              Button Id="DrawSpline"
+              Button Id="DrawCVMSpline3D"
+              Button Id="DrawCVMSpline5D"
+            Button Id="ConicCurveCmd"
+            Button Id="DrawPoint"
+            Button Id="MTextCmd"
+            Separator
+            Button Id="FitCurvesToSectionCommand"
+            Separator
+            Button Id="MirrorSketchCommand"
+            Button Id="CircularSketchPatternCommand"
+            Button Id="RectangularSketchPatternCommand"
+            Separator
+            DropDownButton
+              Button Id="ProjectNewCmd"
+              Button Id="IntersectCmd"
+              Button Id="SpunProfileCmd"
+              Separator
+              Button Id="Include3DGeometry"
+              Separator
+              Button Id="ProjectToSurface"
+              Button Id="IntersectionCurve"
+              Button Id="SketchIsoparametricCurve"
+            Separator
+            Button Id="SketchDimension"
+            Separator
+        Panel Id="PCB3DSketchCreatePanel"
+          Controls
+            Button Id="DrawPolyline"
+            Button Id="ShapeRectangleTwoPoint"
+            Button Id="CircleCenterRadius"
+            Button Id="DrawCVMSpline3D"
+            Button Id="MirrorSketchCommand"
+            Button Id="SketchDimension"
+          PanelDropdown
+            Button Id="DrawPolyline"
+            DropDownButton
+              Button Id="ShapeRectangleTwoPoint"
+              Button Id="ShapeRectangleThreePoint"
+              Button Id="ShapeRectangleCenter"
+            DropDownButton
+              Button Id="CircleCenterRadius"
+              Button Id="CircleTwoPoint"
+              Button Id="CircleThreePoint"
+              Button Id="CircleTanTanRadius"
+              Button Id="CircleThreeTangent"
+            DropDownButton
+              Button Id="ArcThreePoint"
+              Button Id="ArcCenterTwoPoint"
+              Button Id="ArcTangent"
+            DropDownButton
+              Button Id="ShapePolygonCircumscribed"
+              Button Id="ShapePolygonInscribed"
+              Button Id="ShapePolygonEdge"
+            DropDownButton
+              Button Id="ShapeSlotCenterToCenter"
+              Button Id="ShapeSlotOverall"
+              Button Id="ShapeSlotCenterPoint"
+              Button Id="ShapeArcSlotThreePoint"
+              Button Id="ShapeArcSlotCenterTwoPoint"
+            DropDownButton
+              Button Id="DrawCVMSpline3D"
+            Button Id="ConicCurveCmd"
+            Button Id="DrawPoint"
+            Button Id="MTextCmd"
+            Separator
+            Separator
+            Button Id="MirrorSketchCommand"
+            Button Id="CircularSketchPatternCommand"
+            Button Id="RectangularSketchPatternCommand"
+            Separator
+            DropDownButton
+              Button Id="ProjectNewCmd"
+              Button Id="IntersectCmd"
+              Separator
+              Button Id="Include3DGeometry"
+              Separator
+              Button Id="ProjectToSurface"
+              Button Id="IntersectionCurve"
+              Button Id="SketchIsoparametricCurve"
+            Separator
+            Button Id="SketchDimension"
+            Separator
+        Panel Id="SketchModifyPanel"
+          Controls
+            Button Id="FilletSketchCmd"
+            Button Id="TrimSketchCmd"
+            Button Id="Offset"
+            Button Id="BlendG1CurveSketchCmd"
+          PanelDropdown
+            Button Id="FilletSketchCmd"
+            DropDownButton
+              Button Id="ChamferSketchEqualDistance"
+              Button Id="ChamferSketchDistanceAngle"
+              Button Id="ChamferSketchDistanceDistance"
+            Button Id="BlendG1CurveSketchCmd"
+            Button Id="Offset"
+            Separator
+            Button Id="TrimSketchCmd"
+            Button Id="ExtendSketchCmd"
+            Button Id="BreakSketchCmd"
+            Button Id="SketchScaleCmd"
+            Button Id="FusionMoveCommand"
+            Separator
+            Button Id="ChangeParameterCommand"
+        Panel Id="AutomatePanelSketch"
+          Controls
+            Button Id="SketchAutoConstraintAndDimCmd"
+            Button Id="QuickSketchAutoConstraintCommand"
+            Button Id="ADEAutoArrangeDimensionCmd"
+          PanelDropdown
+            Button Id="SketchAutoConstraintAndDimCmd"
+            Button Id="SketchAutoConstraintAndDimFromDatumCmd"
+            Button Id="QuickSketchAutoConstraintCommand"
+            Button Id="ADEAutoArrangeDimensionCmd"
+        Panel Id="SketchConstraintsPanel"
+          Controls
+            Button Id="SketchAutoConstraintAndDimCmd"
+            Button Id="ConstraintHorizontalVertical"
+            Button Id="ConstraintCoincident"
+            Button Id="ConstraintTangent"
+            Button Id="ConstraintEqual"
+            Button Id="ConstraintParallel"
+            Button Id="ConstraintPerpendicular"
+            Button Id="ConstraintFix"
+            Button Id="ConstraintMidPoint"
+            Button Id="ConstraintConcentric"
+            Button Id="ConstraintCollinear"
+            Button Id="ConstraintSymmetry"
+            Button Id="ConstraintSmooth"
+          PanelDropdown
+            Button Id="SketchAutoConstraintAndDimCmd"
+            Button Id="SketchAutoConstraintAndDimFromDatumCmd"
+            Button Id="ConstraintHorizontalVertical"
+            Button Id="ConstraintCoincident"
+            Button Id="ConstraintTangent"
+            Button Id="ConstraintEqual"
+            Button Id="ConstraintParallel"
+            Button Id="ConstraintPerpendicular"
+            Button Id="ConstraintFix"
+            Button Id="ConstraintMidPoint"
+            Button Id="ConstraintConcentric"
+            Button Id="ConstraintCollinear"
+            Button Id="ConstraintSymmetry"
+            Button Id="ConstraintSmooth"
+            Button Id="SketchPolygonConstraintCmd"
+        Panel Id="PlasticPartsSetupPanel"
+          Controls
+            Button Id="FusionAssignPlasticRuleCommand"
+            Button Id="FusionManagePlasticRuleCommand"
+        Panel Id="PlasticPartsCreatePanel"
+          Controls
+            Button Id="SketchCreate"
+            Button Id="Extrude"
+            Button Id="Revolve"
+            Button Id="FusionHoleCommand"
+            Button Id="FusionWebCommand"
+            Button Id="FusionRibCommand"
+            Button Id="FusionBossCommand"
+            Button Id="FusionSnapFitCommand"
+            Button Id="FusionLipCommand"
+            Button Id="FusionRestCommand"
+            Button Id="PatternRectangular"
+            Button Id="FusionPatternGeometricCommand"
+            Button Id="TSplineBaseFeatureCreationCommand"
+          PanelDropdown
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="SketchCreate"
+            Button Id="TSplineBaseFeatureCreationCommand"
+            Button Id="PushDeriveCommand"
+            Separator
+            Button Id="Extrude"
+            Button Id="Revolve"
+            Button Id="Sweep"
+            Button Id="SolidLoft"
+            Button Id="FusionRibCommand"
+            Button Id="FusionWebCommand"
+            Button Id="EmbossCmd"
+            Separator
+            Button Id="FusionBossCommand"
+            Button Id="FusionSnapFitCommand"
+            Button Id="FusionLipCommand"
+            Button Id="FusionRestCommand"
+            Separator
+            Button Id="FusionHoleCommand"
+            Button Id="FusionThreadCommand"
+            Separator
+            Button Id="PrimitiveBox"
+            Button Id="PrimitiveCylinder"
+            Button Id="PrimitiveSphere"
+            Button Id="PrimitiveTorus"
+            Button Id="PrimitiveCoil"
+            Button Id="PrimitivePipe"
+            Separator
+            DropDownButton
+              Button Id="PatternRectangular"
+              Button Id="PatternCircular"
+              Button Id="PatternOnPath"
+              Button Id="FusionPatternGeometricCommand"
+            Button Id="MirrorCommand"
+            Separator
+            Button Id="FusionSurfaceThickenCommand"
+            Button Id="SurfaceSculpt"
+            Separator
+            Button Id="BaseFeatureCreationCommand"
+            DropDownButton
+              Button Id="PCBExternalComponentCreationCmd"
+              Button Id="PCBDeriveCmd"
+              Button Id="PCBCreateCmd"
+            Button Id="JointOrigin"
+            Separator
+        Panel Id="PlasticPartsAssemblePanel" ApplicableModes="HYBRID"
+          Controls
+            Button Id="FusionImportCommandFromToolbar"
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="AssemblyMateCommand"
+          PanelDropdown
+            Button Id="FusionImportCommandFromToolbar"
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="FusionDuplicateWithJointsCommand"
+            Separator
+            Button Id="AssemblyMateCommand"
+            Button Id="AlignConstraintCmd"
+            Button Id="AngleConstraintCmd"
+            Button Id="MidplaneConstraintCmd"
+            Button Id="TangentConstraintCmd"
+            Separator
+            Button Id="JointConstraintCmd"
+            Button Id="AsBuiltConstraintCmd"
+            Button Id="JointOrigin"
+            Button Id="RigidGroupCmd"
+            Separator
+            Button Id="FusionMoveJointsCommand"
+            Button Id="FusionMotionRelationshipCommand"
+            Button Id="FusionMotionStudyCommand"
+            Separator
+            Button Id="EnableContactSetsCmd"
+            Button Id="EnableAllContactCmd"
+            Button Id="DisableAllContactCmd"
+            Button Id="ContactSetCmd"
+        Panel Id="PlasticPartsInspectPanel"
+          Controls
+            Button Id="ShowChangeAwarenessToolbarCmd"
+            Button Id="MeasureCommand"
+            Button Id="DesignAdviceCmd"
+            Button Id="FusionHalfSectionViewCommand"
+            Button Id="SimilarPartsCommand"
+          PanelDropdown
+            Button Id="MeasureCommand"
+            Button Id="FusionHalfSectionViewCommand"
+            Button Id="InterferenceCheckCommand"
+            Button Id="FusionCenterOfMassCommand"
+            Separator
+            Button Id="FusionCurvatureCombAnalysisCommand"
+            Button Id="FusionCurvatureMapAnalysisCommand"
+            Button Id="FusionDraftAnalysisCommand"
+            Button Id="FusionEnvironmentMapAnalysisCommand"
+            Button Id="FusionIsoCurveAnalysisCommand"
+            Button Id="FusionZebraAnalysisCommand"
+            Button Id="FusionSurfaceValidateCommand"
+            Separator
+            Button Id="FusionAccessibilityAnalysisCommand"
+            Button Id="FusionMinimumRadiusAnalysisCommand"
+            Button Id="DesignAdviceCmd"
+            Separator
+            Button Id="FusionComponentConnectionAnalysisCommand"
+            Button Id="FusionFastenerStackAnalysisCommand"
+            Button Id="GraphViewCmd"
+            Button Id="ParametricGraphCmd"
+            Button Id="FusionEditComponentConnectionAnalysisCommand"
+            Separator
+            Button Id="FusionViewColorCyclingToggleCmd"
+            Button Id="EditComponentColorsCmd"
+            Button Id="FacegroupsToggleCmd"
+            Separator
+            Button Id="FusionAssemblyStatisticsCommand"
+            Button Id="SimilarPartsCommand"
+            Button Id="ShowHistoryToolbarCmd"
+            Button Id="ShowChangeAwarenessToolbarCmd"
+        Panel Id="SolidCreatePanel"
+          Controls
+            Button Id="SketchCreate"
+            Button Id="Extrude"
+            Button Id="Revolve"
+            Button Id="FusionHoleCommand"
+            Button Id="PatternRectangular"
+            Button Id="TSplineBaseFeatureCreationCommand"
+            Button Id="AutomatedModelingCommand"
+          PanelDropdown
+            Button Id="SketchCreate"
+            Button Id="TSplineBaseFeatureCreationCommand"
+            Button Id="PushDeriveCommand"
+            Separator
+            Button Id="AutomatedModelingCommand"
+            Button Id="Extrude"
+            Button Id="Revolve"
+            Button Id="Sweep"
+            Button Id="SolidLoft"
+            Button Id="FusionRibCommand"
+            Button Id="FusionWebCommand"
+            Button Id="EmbossCmd"
+            Separator
+            Button Id="FusionHoleCommand"
+            Button Id="FusionThreadCommand"
+            Separator
+            Button Id="PrimitiveBox"
+            Button Id="PrimitiveCylinder"
+            Button Id="PrimitiveSphere"
+            Button Id="PrimitiveTorus"
+            Button Id="PrimitiveCoil"
+            Button Id="PrimitivePipe"
+            Separator
+            Button Id="StockModelCommand"
+            Separator
+            DropDownButton
+              Button Id="PatternRectangular"
+              Button Id="PatternCircular"
+              Button Id="PatternOnPath"
+              Button Id="FusionPatternGeometricCommand"
+            Button Id="MirrorCommand"
+            Separator
+            Button Id="FusionSurfaceThickenCommand"
+            Button Id="SurfaceSculpt"
+            Separator
+            Button Id="FusionFindFeaturesCommand"
+            Button Id="EnclosureCommand"
+            Separator
+            Button Id="BaseFeatureCreationCommand"
+            DropDownButton
+              Button Id="PCBExternalComponentCreationCmd"
+              Button Id="PCBDeriveCmd"
+              Button Id="PCBCreateCmd"
+            Button Id="JointOrigin"
+            Button Id="TimelineBuilderCommand"
+            Separator
+        Panel Id="AutomatePanel"
+          Controls
+            Button Id="AutomatedModelingCommand"
+        Panel Id="ConfigurePanel"
+          Controls
+            Button Id="FusionStartDesignConfigModeCmd"
+            Button Id="FusionShowDesignConfigPanelCmd"
+            Button Id="FusionConfigurationRulesCmd"
+          PanelDropdown
+            Button Id="FusionStartDesignConfigModeCmd"
+            Button Id="FusionShowDesignConfigPanelCmd"
+            Button Id="FusionConfigurationRulesCmd"
+        Panel Id="SolidModifyPanel"
+          Controls
+            Button Id="FusionPressPullCommand"
+            Button Id="FusionFilletEdgesCommand"
+            Button Id="FusionShellBodyCommand"
+            Button Id="FusionCombineCommand"
+            Button Id="FusionSplitBodyCommand"
+            Button Id="FusionMoveCommand"
+            Button Id="MaterializedBomHybridCmd"
+          PanelDropdown
+            Button Id="FusionPressPullCommand"
+            Button Id="EditFaceCommand"
+            Separator
+            Button Id="FusionFilletEdgesCommand"
+            Button Id="FusionChamferCommand"
+            Separator
+            Button Id="FusionShellBodyCommand"
+            Button Id="FusionDraftCommand"
+            Button Id="ModifyScale"
+            Button Id="FusionCombineCommand"
+            Button Id="FusionOffsetFacesCommand"
+            Button Id="FusionReplaceFaceCommand"
+            Button Id="FusionSplitFaceCommand"
+            Button Id="FusionSplitBodyCommand"
+            Button Id="FusionPartingLineSplitCmd"
+            Separator
+            Button Id="FusionMoveCommand"
+            Button Id="AlignCmd"
+            Button Id="FusionDeleteCommand"
+            Button Id="SoftDeleteCommand"
+            Separator
+            Button Id="ArrangeCommand"
+            DropDownButton
+              Button Id="FusionRemoveFeaturesCommand"
+              Button Id="FusionRemoveFacesCommand"
+              Button Id="ReplaceWithPrimitivesCommand"
+            Separator
+            DropDownButton
+              Button Id="VolFieldVolumetricModelCommand"
+              Button Id="VolFieldCreateLatticeCommand"
+              Button Id="VolFieldTextureCommand"
+              Separator
+              Button Id="VolFieldSolidityOffsetCommand"
+              Button Id="VolFieldSolidityAlongPathCommand"
+              Button Id="VolFieldAddLatticeCommand"
+              Button Id="VolFieldRemoveModelCommand"
+              Button Id="VolFieldModelToMeshCommand"
+            Separator
+            Button Id="PhysicalMaterialCommand"
+            Button Id="AppearanceCommand"
+            Button Id="MaterialCommand"
+            Separator
+            Button Id="ChangeParameterCommand"
+            Button Id="FusionComputeAllCommand"
+            Button Id="FusionComputeUnresolvedCommand"
+            Separator
+            Button Id="TSpline2BRepCommand"
+            Separator
+            Button Id="MaterializedBomHybridCmd"
+        Panel Id="SheetMetalCreatePanel"
+          Controls
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="SketchCreate"
+            Button Id="DMConvertToSheetMetalCmd"
+            Button Id="FusionSheetMetalFlangeCommand"
+            Button Id="FusionSheetMetalFlatPatternCmd"
+            Button Id="Extrude"
+          PanelDropdown
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="SketchCreate"
+            Button Id="FusionSheetMetalFlangeCommand"
+            Button Id="FusionSheetMetalHemFlangeCommand"
+            Button Id="FusionSheetMetalLoftCommand"
+            Button Id="SheetMetalFoldCmd"
+            Button Id="ConvertToSheetMetalCmd"
+            Button Id="DMConvertToSheetMetalCmd"
+            Button Id="PushDeriveCommand"
+            Separator
+            Button Id="Extrude"
+            Separator
+            Button Id="FusionHoleCommand"
+            Button Id="FusionThreadCommand"
+            Separator
+            DropDownButton
+              Button Id="PatternRectangular"
+              Button Id="PatternCircular"
+              Button Id="PatternOnPath"
+              Button Id="FusionPatternGeometricCommand"
+            Button Id="MirrorCommand"
+            Separator
+            Button Id="FusionSheetMetalFlatPatternCmd"
+            Button Id="JointOrigin"
+        Panel Id="SheetMetalModifyPanel"
+          Controls
+            Button Id="FusionSheetMetalRulesCommand"
+            Button Id="FusionSheetMetalRulesLibraryCommand"
+            Button Id="FusionSheetMetalFilletCommand"
+            Button Id="FusionSheetMetalChamferCommand"
+            Button Id="FusionFilletEdgesCommand"
+            Button Id="FusionChamferCommand"
+            Button Id="MaterializedBomHybridCmd"
+          PanelDropdown
+            Separator
+            Button Id="FusionSheetmetalUnfoldCommand"
+            Button Id="FusionSheetMetalRulesCommand"
+            Button Id="FusionSheetMetalRulesLibraryCommand"
+            Button Id="FusionSheetMetalCornerCommand"
+            Button Id="FusionJoinByBendCommand"
+            Button Id="FusionSheetMetalRipCommand"
+            Button Id="FusionSheetMetalJogCommand"
+            Separator
+            Button Id="FusionSheetMetalFilletCommand"
+            Button Id="FusionSheetMetalChamferCommand"
+            Button Id="FusionFilletEdgesCommand"
+            Button Id="FusionChamferCommand"
+            Separator
+            Button Id="FusionMoveCommand"
+            Button Id="AlignCmd"
+            Button Id="FusionDeleteCommand"
+            Button Id="SoftDeleteCommand"
+            Separator
+            Separator
+            Button Id="PhysicalMaterialCommand"
+            Button Id="AppearanceCommand"
+            Button Id="MaterialCommand"
+            Separator
+            Button Id="ChangeParameterCommand"
+            Button Id="FusionComputeAllCommand"
+            Button Id="FusionComputeUnresolvedCommand"
+            Separator
+            Button Id="MaterializedBomHybridCmd"
+            Separator
+        Panel Id="AssemblePanel" ApplicableModes="HYBRID"
+          Controls
+            Button Id="FusionImportCommandFromToolbar"
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="AssemblyMateCommand"
+          PanelDropdown
+            Button Id="FusionImportCommandFromToolbar"
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="FusionDuplicateWithJointsCommand"
+            Separator
+            Button Id="AssemblyMateCommand"
+            Button Id="AlignConstraintCmd"
+            Button Id="AngleConstraintCmd"
+            Button Id="MidplaneConstraintCmd"
+            Button Id="TangentConstraintCmd"
+            Separator
+            Button Id="JointConstraintCmd"
+            Button Id="AsBuiltConstraintCmd"
+            Button Id="JointOrigin"
+            Button Id="RigidGroupCmd"
+            Separator
+            Button Id="FusionMoveJointsCommand"
+            Button Id="FusionMotionRelationshipCommand"
+            Button Id="FusionMotionStudyCommand"
+            Separator
+            Button Id="EnableContactSetsCmd"
+            Button Id="EnableAllContactCmd"
+            Button Id="DisableAllContactCmd"
+            Button Id="ContactSetCmd"
+        Panel Id="AssembleModifyPanel"
+          Controls
+            Button Id="FusionMoveCommand"
+          PanelDropdown
+            Button Id="FusionMoveCommand"
+            Button Id="AlignCmd"
+            Button Id="FusionDeleteCommand"
+        Panel Id="AssembleUtilityPanel"
+          Controls
+            Button Id="MeasureCommand"
+            Button Id="SimilarPartsCommand"
+          PanelDropdown
+            Button Id="MeasureCommand"
+            Button Id="InterferenceCheckCommand"
+            Button Id="FusionSurfaceValidateCommand"
+            Separator
+            Button Id="SimilarPartsCommand"
+            Separator
+            Button Id="FusionCurvatureCombAnalysisCommand"
+            Button Id="FusionZebraAnalysisCommand"
+            Button Id="FusionEnvironmentMapAnalysisCommand"
+            Button Id="FusionDraftAnalysisCommand"
+            Button Id="FusionCurvatureMapAnalysisCommand"
+            Button Id="FusionAccessibilityAnalysisCommand"
+            Button Id="FusionMinimumRadiusAnalysisCommand"
+            Button Id="FusionHalfSectionViewCommand"
+            Button Id="FusionCenterOfMassCommand"
+            Button Id="FusionAssemblyStatisticsCommand"
+            Button Id="FusionComponentConnectionAnalysisCommand"
+            Button Id="FusionEditComponentConnectionAnalysisCommand"
+            Separator
+            Button Id="FusionViewColorCyclingToggleCmd"
+            Button Id="EditComponentColorsCmd"
+            Button Id="FusionComputeAllCommand"
+            Button Id="FusionComputeUnresolvedCommand"
+            Button Id="ChangeParameterCommand"
+            Separator
+            Button Id="FusionFastenerStackAnalysisCommand"
+            Button Id="GraphViewCmd"
+        Panel Id="ModelingTogglePanel"
+          Controls
+            Button Id="ModelingToggleCmdDef"
+          PanelDropdown
+            Button Id="ModelingToggleCmdDef"
+        Panel Id="InsertAssemblePanel"
+          Controls
+            Button Id="FusionImportCommandFromToolbar"
+            Button Id="FusionFastenersCommand"
+            Button Id="FusionDuplicateWithJointsCommand"
+          PanelDropdown
+            Button Id="FusionImportCommandFromToolbar"
+            Button Id="InsertLinkedParameterCommand"
+            Button Id="FusionFastenersCommand"
+            Button Id="FusionDuplicateWithJointsCommand"
+            Button Id="PullDeriveCommand"
+            Button Id="FusionAddEditDecalCommand"
+            Button Id="FusionAddCanvasCommand"
+            Separator
+            Button Id="NewAssemblyFromPartCommand"
+            Separator
+            Button Id="InsertMcMasterCarrComponentCommand"
+        Panel Id="PartAssemblePanel" ApplicableModes="PART"
+          Controls
+            Button Id="NewAssemblyFromPartCommand"
+          PanelDropdown
+            Button Id="NewAssemblyFromPartCommand"
+        Panel Id="RelationshipPanel"
+          Controls
+            Button Id="AssemblyMateCommand"
+            Button Id="RigidGroupCmd"
+          PanelDropdown
+            Button Id="AssemblyMateCommand"
+            Separator
+            Button Id="AlignConstraintCmd"
+            Button Id="AngleConstraintCmd"
+            Button Id="MidplaneConstraintCmd"
+            Button Id="TangentConstraintCmd"
+            Button Id="JointConstraintCmd"
+            Separator
+            Button Id="AsBuiltConstraintCmd"
+            Button Id="RigidGroupCmd"
+            Separator
+            Button Id="JointOrigin"
+        Panel Id="AssemblyModifyPanel"
+          Controls
+            Button Id="FusionMoveCommand"
+            Button Id="ChangeParameterCommand"
+            Button Id="PhysicalMaterialCommand"
+            Button Id="AppearanceCommand"
+            Button Id="MaterializedBomCmd"
+          PanelDropdown
+            Button Id="FusionMoveCommand"
+            Button Id="AlignCmd"
+            Button Id="FusionDeleteCommand"
+            Button Id="SoftDeleteCommand"
+            Separator
+            Button Id="ArrangeCommand"
+            Separator
+            Button Id="MaterializedBomCmd"
+            Separator
+            Button Id="ChangeParameterCommand"
+            Button Id="PhysicalMaterialCommand"
+            Button Id="AppearanceCommand"
+            Separator
+            Button Id="MaterialCommand"
+            Button Id="FusionComputeAllCommand"
+        Panel Id="MotionPanel"
+          Controls
+            Button Id="FusionMoveJointsCommand"
+            Button Id="FusionMotionRelationshipCommand"
+          PanelDropdown
+            Button Id="FusionMoveJointsCommand"
+            Button Id="FusionMotionRelationshipCommand"
+            Separator
+            Button Id="FusionMotionStudyCommand"
+        Panel Id="ContactPanel"
+          Controls
+            Button Id="EnableContactSetsCmd"
+            Button Id="EnableAllContactCmd"
+          PanelDropdown
+            Button Id="EnableContactSetsCmd"
+            Button Id="EnableAllContactCmd"
+        Panel Id="CreatePanel"
+          Controls
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="SketchCreate"
+            Button Id="PatternRectangular"
+          PanelDropdown
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="SketchCreate"
+            DropDownButton
+              Button Id="PatternRectangular"
+              Button Id="PatternCircular"
+              Button Id="PatternOnPath"
+              Button Id="FusionPatternGeometricCommand"
+            Button Id="PCBExternalComponentCreationCmd"
+            Button Id="PushDeriveCommand"
+        Panel Id="SurfaceCreatePanel"
+          Controls
+            Button Id="SketchCreate"
+            Button Id="FusionSurfacePatchCommand"
+            Button Id="SurfaceExtrude"
+            Button Id="SurfaceRevolve"
+            Button Id="SurfaceSweep"
+            Button Id="TSplineBaseFeatureCreationCommand"
+          PanelDropdown
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="SketchCreate"
+            Button Id="TSplineBaseFeatureCreationCommand"
+            Button Id="PushDeriveCommand"
+            Separator
+            Button Id="SurfaceExtrude"
+            Button Id="SurfaceRevolve"
+            Button Id="SurfaceSweep"
+            Button Id="SurfaceLoft"
+            Button Id="FusionSurfacePatchCommand"
+            Button Id="FusionSurfaceRuledCommand"
+            Button Id="FusionSurfaceOffsetCommand"
+            Separator
+            Button Id="SurfPrimitiveBox"
+            Button Id="SurfPrimitiveCylinder"
+            Button Id="SurfPrimitiveSphere"
+            Button Id="SurfPrimitiveTorus"
+            Button Id="SurfPrimitiveCoil"
+            Button Id="SurfPrimitivePipe"
+            Separator
+            DropDownButton
+              Button Id="PatternRectangular"
+              Button Id="PatternCircular"
+              Button Id="PatternOnPath"
+              Button Id="FusionPatternGeometricCommand"
+            Button Id="MirrorCommand"
+            Separator
+            Button Id="FusionSurfaceThickenCommand"
+            Button Id="SurfaceSculpt"
+            Button Id="JointOrigin"
+        Panel Id="SurfaceModifyPanel"
+          Controls
+            Button Id="FusionSurfaceStitchCommand"
+            Button Id="FusionSurfaceUnStitchCommand"
+            Button Id="FusionSurfaceTrimCommand"
+            Button Id="FusionExtendCommand"
+            Button Id="MaterializedBomHybridCmd"
+          PanelDropdown
+            Button Id="FusionPressPullCommand"
+            Button Id="EditFaceCommand"
+            Separator
+            Button Id="FusionFilletEdgesCommand"
+            Button Id="FusionChamferCommand"
+            Separator
+            Button Id="FusionSurfaceTrimCommand"
+            Button Id="FusionSurfaceUntrimCommand"
+            Button Id="FusionExtendCommand"
+            Button Id="FusionSurfaceStitchCommand"
+            Button Id="FusionSurfaceUnStitchCommand"
+            Button Id="FusionSurfaceMergeCommand"
+            Button Id="FusionSurfaceReverseNormalCommand"
+            Button Id="ModifyScale"
+            Button Id="FusionSplitFaceCommand"
+            Button Id="FusionSplitBodyCommand"
+            Separator
+            Button Id="FusionMoveCommand"
+            Button Id="AlignCmd"
+            Button Id="FusionDeleteCommand"
+            Button Id="SoftDeleteCommand"
+            Button Id="TSpline2BRepCommand"
+            Separator
+            Button Id="PhysicalMaterialCommand"
+            Button Id="AppearanceCommand"
+            Button Id="MaterialCommand"
+            Separator
+            Button Id="ChangeParameterCommand"
+            Button Id="FusionComputeAllCommand"
+            Button Id="FusionComputeUnresolvedCommand"
+            Separator
+            Button Id="MaterializedBomHybridCmd"
+        Panel Id="TSplinePrimitivePanel"
+          Controls
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="SketchCreate"
+            Button Id="TSplinePrimitiveBoxCommand"
+            Button Id="TSplinePrimitivePlaneCommand"
+            Button Id="TSplinePrimitiveCylinderCommand"
+            Button Id="TSplinePrimitiveQuadBallCommand"
+            Button Id="TSplineAppendFaceCommand"
+          PanelDropdown
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="SketchCreate"
+            Separator
+            Button Id="TSplinePrimitiveBoxCommand"
+            Button Id="TSplinePrimitivePlaneCommand"
+            Button Id="TSplinePrimitiveCylinderCommand"
+            Button Id="TSplinePrimitiveSphereCommand"
+            Button Id="TSplinePrimitiveTorusCommand"
+            Button Id="TSplinePrimitiveQuadBallCommand"
+            Button Id="TSplinePrimitivePipe"
+            Separator
+            Button Id="TSplineAppendFaceCommand"
+            Separator
+            Button Id="TSplineExtrudeCommand"
+            Button Id="TSplineRevolveCommand"
+            Button Id="TSplineSweepCommand"
+            Button Id="TSplineLoft"
+        Panel Id="TSplineModifyPanel"
+          Controls
+            Button Id="TSplineEditCommand"
+          PanelDropdown
+            Button Id="TSplineEditCommand"
+            Button Id="TSplineEditByCurveCmd"
+            Separator
+            Button Id="TSplineInsertEdgeCommand"
+            Button Id="TSplineSubsetCmd"
+            Button Id="TSplineInsertPointCommand"
+            Separator
+            Button Id="TSplineMergeEdgeCmd"
+            Button Id="TSplineBridgeSubDCmd"
+            Button Id="TSplineFillHoleCmd"
+            Button Id="TSplineEraseAndFillCmd"
+            Button Id="TSplineWeldCommand"
+            Button Id="TSplineUnWeldCommand"
+            Separator
+            Button Id="TSplineCreasedEdgeCommand"
+            Button Id="TSplineUnCreaseEdgeCmd"
+            Button Id="TSplineBevelEdgeCommand"
+            Button Id="TSplineSlideEdgeCommand"
+            Separator
+            Button Id="TSplineSmoothCmd"
+            Button Id="TSplineCylindrifyCmd"
+            Button Id="TSplinePullSubDCmd"
+            Button Id="TSplineFlattenSubDCmd"
+            Button Id="TSplineStraightenCmd"
+            Button Id="TSplineMatchCmd"
+            Button Id="TSplineInterpolateSubDCmd"
+            Separator
+            Button Id="TSplineThickenCommand"
+            Separator
+            DropDownButton
+              Button Id="TSplineFreezeCmd"
+              Button Id="TSplineUnFreezeCmd"
+            Separator
+            Button Id="FusionMoveCommand"
+            Button Id="AlignCmd"
+            Button Id="FusionDeleteCommand"
+            Separator
+            Button Id="PhysicalMaterialCommand"
+            Button Id="AppearanceCommand"
+            Button Id="MaterialCommand"
+        Panel Id="TSplineSymmetryPanel"
+          Controls
+            Button Id="TSplineInternalMirrorSymmetryCmd"
+          PanelDropdown
+            Button Id="TSplineInternalMirrorSymmetryCmd"
+            Button Id="TSplineInternalCircularSymmetryCmd"
+            Separator
+            Button Id="TSplineReflectionMirrorSymmetryCmd"
+            Button Id="TSplineReflectionCircularSymmetryCmd"
+            Separator
+            Button Id="TSplineClearSymmetryCommand"
+            Button Id="TSplineIsolateSymmetryCmd"
+        Panel Id="TSplineUtilitiesPanel"
+          Controls
+            Button Id="TSplineToggleTessModeCmd"
+          PanelDropdown
+            Button Id="TSplineToggleTessModeCmd"
+            Separator
+            Button Id="TSplineRepairBodyCmd"
+            Button Id="TSplineMakeUniformCmd"
+            Separator
+            Button Id="TSpline2BRepCommand"
+            Separator
+            Button Id="TSplineCapSettingCommand"
+        Panel Id="PCBCreatePanel"
+          Controls
+            Button Id="FusionCreateNewComponentCommand"
+            Button Id="PCBCreateCmd"
+            Button Id="PCBDefineBoardCmd"
+          PanelDropdown
+            Button Id="FusionCreateNewComponentCommand"
+            Separator
+            Button Id="PCBCreateCmd"
+            Button Id="PCBDefineBoardCmd"
+        Panel Id="PCBModifyPanel"
+          Controls
+            Button Id="PCBImprintCmd"
+            Button Id="PCBBoardSketchEditCmd"
+            Button Id="PCBMoveComponentsCmd"
+            Button Id="PCBFlipComponentCmd"
+            Button Id="PCBStatusCmd"
+          PanelDropdown
+            Button Id="PCBImprintCmd"
+            Button Id="PCBBoardSketchEditCmd"
+            Button Id="PCBMoveComponentsCmd"
+            Button Id="PCBFlipComponentCmd"
+            Button Id="PCBStatusCmd"
+        Panel Id="PCB3DSwitchPanel"
+          Controls
+            Button Id="SwitchSchDocCmd"
+            Button Id="SwitchPcbDocCmd"
+          PanelDropdown
+            Button Id="SwitchDesignDocCmd"
+            Button Id="SwitchSchDocCmd"
+            Button Id="SwitchPcbDocCmd"
+        Panel Id="PCB3DCreatePanel"
+          Controls
+            Button Id="PCB3DBoardOutlineEditCommand"
+            Button Id="PCBEditBoardCmd"
+            Button Id="PCBSketchCreationCmd"
+            Button Id="PCBHoleCmd"
+          PanelDropdown
+            Button Id="PCB3DBoardOutlineEditCommand"
+            Button Id="PCBEditBoardCmd"
+            Button Id="PCBSketchCreationCmd"
+            Button Id="PCBHoleCmd"
+        Panel Id="PCB3DModifyPanel"
+          Controls
+            Button Id="PCB3DFlipComponentCmd"
+            Button Id="PCB3DMoveComponentsCmd"
+          PanelDropdown
+            Button Id="PCB3DFlipComponentCmd"
+            Button Id="PCB3DMoveComponentsCmd"
+        Panel Id="PCB3DConfigPanel"
+          Controls
+            Button Id="PCBLinkToBrdCmd"
+            Button Id="PCB3DConfigCmd"
+          PanelDropdown
+            Button Id="PCBLinkToBrdCmd"
+            Button Id="PCB3DConfigCmd"
+        Panel Id="PCB3DOutputsPanel"
+          Controls
+            Button Id="ElectronicsBomCmd"
+          PanelDropdown
+            Button Id="ElectronicsBomCmd"
+        Panel Id="ConstructionPanel"
+          Controls
+            Button Id="WorkPlaneOffsetFromPlaneCommand"
+            Button Id="ConstructionPlaneOffsetFromPlaneCommand"
+          PanelDropdown
+            Button Id="CoordinateSystemCommand"
+            Separator
+            Button Id="ConstructionPlaneOffsetFromPlaneCommand"
+            Button Id="ConstructionPlaneAtAngleCommand"
+            Button Id="ConstructionTangentPlaneCommand"
+            Button Id="ConstructionMidPlaneCommand"
+            Button Id="ConstructionPlanePerpendicularToPlaneCommand"
+            Button Id="ConstructionPlaneFromTwoEdgesCommand"
+            Button Id="ConstructionPlaneFromThreePointsCommand"
+            Button Id="ConstructionPlaneAlongPathCommand"
+            Separator
+            Button Id="ConstructionAxisThroughCylinderCommand"
+            Button Id="ConstructionAxisNormalToFaceCommand"
+            Button Id="ConstructionAxisFromTwoPlanesCommand"
+            Button Id="ConstructionAxisThroughTwoPointsCommand"
+            Button Id="ConstructionAxisThroughEdgeCommand"
+            Separator
+            Button Id="ConstructionPointFromPointCommand"
+            Button Id="ConstructionPointThroughTwoEdgesCommand"
+            Button Id="ConstructionPointFromThreePlanesCommand"
+            Button Id="ConstructionPointFromCircleOrSphereCommand"
+            Button Id="ConstructionPointAtEdgeAndPlaneCommand"
+            Button Id="ConstructionPointAlongPathCommand"
+        Panel Id="InspectPanel"
+          Controls
+            Button Id="ShowChangeAwarenessToolbarCmd"
+            Button Id="MeasureCommand"
+            Button Id="FusionHalfSectionViewCommand"
+            Button Id="SimilarPartsCommand"
+          PanelDropdown
+            Button Id="MeasureCommand"
+            Button Id="FusionHalfSectionViewCommand"
+            Button Id="InterferenceCheckCommand"
+            Button Id="FusionCenterOfMassCommand"
+            Separator
+            Button Id="FusionCurvatureCombAnalysisCommand"
+            Button Id="FusionCurvatureMapAnalysisCommand"
+            Button Id="FusionDraftAnalysisCommand"
+            Button Id="FusionEnvironmentMapAnalysisCommand"
+            Button Id="FusionIsoCurveAnalysisCommand"
+            Button Id="FusionZebraAnalysisCommand"
+            Button Id="FusionSurfaceValidateCommand"
+            Separator
+            Button Id="FusionAccessibilityAnalysisCommand"
+            Button Id="FusionMinimumRadiusAnalysisCommand"
+            Separator
+            Button Id="FusionComponentConnectionAnalysisCommand"
+            Button Id="FusionFastenerStackAnalysisCommand"
+            Button Id="GraphViewCmd"
+            Button Id="ParametricGraphCmd"
+            Button Id="FusionEditComponentConnectionAnalysisCommand"
+            Separator
+            Button Id="FusionViewColorCyclingToggleCmd"
+            Button Id="EditComponentColorsCmd"
+            Button Id="FacegroupsToggleCmd"
+            Separator
+            Button Id="FusionAssemblyStatisticsCommand"
+            Button Id="SimilarPartsCommand"
+            Button Id="ShowHistoryToolbarCmd"
+            Button Id="ShowChangeAwarenessToolbarCmd"
+        Panel Id="InspectMeshPanel" Environment="MeshEnvironment"
+          Controls
+            Button Id="MeasureCommand"
+          PanelDropdown
+            Button Id="MeasureCommand"
+            Separator
+            Button Id="FusionHalfSectionViewCommand"
+        Panel Id="ToolsInspectPanel"
+          Controls
+            Button Id="ShowChangeAwarenessToolbarCmd"
+            Button Id="MeasureCommand"
+            Button Id="InterferenceCheckCommand"
+            Button Id="FusionDraftAnalysisCommand"
+            Button Id="FusionAccessibilityAnalysisCommand"
+            Button Id="FusionHalfSectionViewCommand"
+            Button Id="FusionViewColorCyclingToggleCmd"
+            Button Id="EditComponentColorsCmd"
+            Button Id="SimilarPartsCommand"
+          PanelDropdown
+            Button Id="MeasureCommand"
+            Button Id="FusionHalfSectionViewCommand"
+            Button Id="InterferenceCheckCommand"
+            Button Id="FusionCenterOfMassCommand"
+            Separator
+            Button Id="FusionCurvatureCombAnalysisCommand"
+            Button Id="FusionCurvatureMapAnalysisCommand"
+            Button Id="FusionDraftAnalysisCommand"
+            Button Id="FusionIsoCurveAnalysisCommand"
+            Button Id="FusionZebraAnalysisCommand"
+            Button Id="FusionSurfaceValidateCommand"
+            Separator
+            Button Id="FusionAccessibilityAnalysisCommand"
+            Button Id="FusionMinimumRadiusAnalysisCommand"
+            Separator
+            Button Id="FusionComponentConnectionAnalysisCommand"
+            Button Id="FusionFastenerStackAnalysisCommand"
+            Button Id="GraphViewCmd"
+            Button Id="ParametricGraphCmd"
+            Button Id="FusionEditComponentConnectionAnalysisCommand"
+            Separator
+            Button Id="FusionViewColorCyclingToggleCmd"
+            Button Id="EditComponentColorsCmd"
+            Button Id="FacegroupsToggleCmd"
+            Separator
+            Button Id="FusionAssemblyStatisticsCommand"
+            Button Id="SimilarPartsCommand"
+            Button Id="ShowHistoryToolbarCmd"
+            Button Id="ShowChangeAwarenessToolbarCmd"
+        Panel Id="InsertPanel"
+          Controls
+            Button Id="PullDeriveCommand"
+            Button Id="FusionAddCanvasCommand"
+            Button Id="ParaMeshInsertAlignCommand"
+          PanelDropdown
+            Button Id="FusionAddEditDecalCommand"
+            Button Id="FusionAddCanvasCommand"
+            Button Id="TSplineImportCommand"
+            Button Id="SketchImportSVG"
+            Button Id="ImportDxfFileCommand"
+            Button Id="ParaMeshInsertAlignCommand"
+            Button Id="FusionImportCommandFromToolbar"
+            Button Id="FusionImportFromLocalDiskCommand"
+            Button Id="FusionFastenersCommand"
+            Button Id="FusionDuplicateWithJointsCommand"
+            Button Id="PullDeriveCommand"
+            Button Id="InsertMcMasterCarrComponentCommand"
+        Panel Id="StopPackagePanel" ContextualFinishId="Package3DStop" AvailableBaseTabs="SolidTab"
+          Controls
+            Button Id="Package3DStop"
+        Panel Id="ReturnLibraryPanel" ContextualFinishId="ReturnLibrary" AvailableBaseTabs="SolidTab"
+          Controls
+            Button Id="ReturnLibrary"
+        Panel Id="PackagePanel"
+          Controls
+            Button Id="PackageInsertCommand"
+            Button Id="PackageFlipCommand"
+            Button Id="PackageMoveCommand"
+          PanelDropdown
+            Button Id="PackageInsertCommand"
+            Button Id="PackageFlipCommand"
+            Button Id="PackageMoveCommand"
+        Panel Id="Package3DPanel"
+          Controls
+            Button Id="Package3DAlign"
+            Button Id="FusionMoveCommand"
+            Button Id="MeasureCommand"
+          PanelDropdown
+            Button Id="Package3DAlign"
+            Button Id="FusionMoveCommand"
+            Button Id="MeasureCommand"
+        Panel Id="MakePanel"
+          Controls
+            Button Id="ThreeDprintCmdDef"
+          PanelDropdown
+            Button Id="ThreeDprintCmdDef"
+        Panel Id="SolidScriptsAddinsPanel"
+          Controls
+            Button Id="ScriptsManagerCommand"
+          PanelDropdown
+            Button Id="ScriptsManagerCommand"
+            Button Id="ExchangeAppStoreCommand"
+            Button Id="APIHelpCommand"
+        Panel Id="AutomationScriptsAddinsPanel"
+          Controls
+            Button Id="ScriptsManagerCommand"
+          PanelDropdown
+            Button Id="ScriptsManagerCommand"
+            Button Id="ExchangeAppStoreCommand"
+            Button Id="APIHelpCommand"
+        Panel Id="UtilityPanel"
+          Controls
+            Button Id="FusionComputeAllCommand"
+            Button Id="MaterialCommand"
+          PanelDropdown
+            Button Id="MaterialCommand"
+            Button Id="FusionManageThreadsLibraryCommand"
+            Button Id="FusionComputeAllCommand"
+            Button Id="EntityTrackingDebugCommand"
+        Panel Id="Annotate3DPanel" ApplicableModes="PART;ASSEMBLY_MODELING;HYBRID"
+          Controls
+            Button Id="HoleThreadNoteCommand"
+            Button Id="LeaderLineNoteCommand"
+            Button Id="DimensionNoteCommand"
+            Button Id="GeometricToleranceNoteCommand"
+            Button Id="GeneralNoteCommand"
+        Panel Id="SelectPanel"
+          Controls
+            Button Id="SelectCommand"
+          PanelDropdown
+            Button Id="SelectCommand"
+            Separator
+            Button Id="selectWindow"
+            Button Id="selectFreeForm"
+            Button Id="selectPaint"
+            Button Id="selectChain"
+            Separator
+            Button Id="FusionAdvancedDirectSelectionCmd"
+            Separator
+            DropDownButton
+              Button Id="SelectByNameCommand"
+              Button Id="SelectByBoundaryCommand"
+              Button Id="FusionSelectBodiesBySizeCommand"
+              Button Id="SelectByInvertCommand"
+              Button Id="FusionSelectSeedAndBoundaryFacesCommand"
+            Separator
+            Button Id="FusionDragCompControlsCmd" Checkable="true"
+            Separator
+            DropDownButton
+              Button Id="SelectBodyPriorityCommand"
+              Button Id="SelectFacePriorityCommand"
+              Button Id="SelectEdgePriorityCommand"
+              Button Id="SelectComponentPriorityCommand"
+            DropDownButton Id="SelectionFilterCommand" CheckBoxList="true"
+        Panel Id="MeshSelectPanel" Environment="MeshEnvironment"
+          Controls
+            Button Id="SelectCommand"
+          PanelDropdown
+            Button Id="SelectCommand"
+            Separator
+            Button Id="selectWindow"
+            Button Id="selectFreeForm"
+            Button Id="selectPaint"
+            Button Id="selectChain"
+            Separator
+            Separator
+            Button Id="FusionShowSelectionPanelCmd" Checkable="true"
+            Separator
+            DropDownButton Id="SelectionFilterCommand" CheckBoxList="true"
+        Panel Id="StopSketchPanel" ContextualFinishId="SketchStop"
+          Controls
+            Button Id="SketchStop"
+          PanelDropdown
+            Button Id="SketchStop"
+            Button Id="SketchAutoConstrainAndFinish"
+        Panel Id="StopBaseFeaturePanel" ContextualFinishId="BaseFeatureStop" AvailableBaseTabs="{none}"
+          Controls
+            Button Id="BaseFeatureStop"
+        Panel Id="StopTSplineBaseFeaturePanel" ContextualFinishId="TSplineBaseFeatureStop" AvailableBaseTabs="{none}"
+          Controls
+            Button Id="TSplineBaseFeatureStop"
+        Panel Id="SnapshotPanel"
+          Controls
+            Button Id="SnapshotCmd"
+            Button Id="AsBuiltPositionsCmd"
+        Panel Id="FinishSnapshotEditPanel" ContextualFinishId="SnapshotEditAccept" AvailableBaseTabs="{none}"
+          Controls
+            Button Id="SnapshotEditAccept"
+          PanelDropdown
+            Button Id="SnapshotEditAccept"
+            Button Id="SnapshotEditCancel"
+        Panel Id="SnapshotSolidModifyPanel"
+          Controls
+            Button Id="FusionMoveCommand"
+            Button Id="AlignCmd"
+          PanelDropdown
+            Button Id="FusionPressPullCommand"
+            Button Id="EditFaceCommand"
+            Separator
+            Button Id="FusionFilletEdgesCommand"
+            Button Id="FusionChamferCommand"
+            Separator
+            Button Id="FusionShellBodyCommand"
+            Button Id="FusionDraftCommand"
+            Button Id="ModifyScale"
+            Button Id="FusionCombineCommand"
+            Button Id="FusionReplaceFaceCommand"
+            Button Id="FusionSplitFaceCommand"
+            Button Id="FusionSplitBodyCommand"
+            Button Id="FusionPartingLineSplitCmd"
+            Separator
+            Button Id="FusionMoveCommand"
+            Button Id="AlignCmd"
+            Button Id="FusionDeleteCommand"
+            Separator
+            Button Id="ChangeParameterCommand"
+            Button Id="FusionComputeAllCommand"
+            Button Id="FusionComputeUnresolvedCommand"
+            Separator
+            Button Id="TSpline2BRepCommand"
+        Panel Id="SheetmetalRefoldPanel"
+          Controls
+            Button Id="FusionSheetmetalRefoldCommand"
+        Panel Id="StopPCBPanel" ContextualFinishId="PCBStop" AvailableBaseTabs="{none}"
+          Controls
+            Button Id="PCBStop"
+        Panel Id="ReturnPanel" Environment="3DPrintEnvironment;CAMEnvironment;CAMModelingEnvironment;FusionAssembleEnvironment;FusionDocumentationEnvironment;FusionModelingEnvironment;FusionRenderEnvironment;FusionSolidEnvironment;FusionSurfaceEnvironment;FusionVisualizationEnvironment;MeshEnvironment;PCBEnvironment;Publisher3DEnvironment;SimCompareEnvironment;SimulationEnvironment;TSplineEnvironment;Package3DEnvironment"
+          Controls
+            Button Id="ReturnToEnvironmentCommand"
+            Button Id="ReturnToExternalAppCmdDefINV"
+            Button Id="ReturnToExternalAppCmdDefACAD"
+            Button Id="ReturnToExternalAppCmdDefMoldflow"
+        Panel Id="RenderSetupPanel"
+          Controls
+            Button Id="AppearanceCommand"
+            Button Id="RenderingEnvCmd"
+            Button Id="LightCommand"
+            Button Id="FusionAddEditDecalCommand"
+            Button Id="TextureMappingCommand"
+            Button Id="FusionMoveCommand"
+          PanelDropdown
+            Button Id="PhysicalMaterialCommand"
+            Button Id="AppearanceCommand"
+            Button Id="RenderingEnvCmd"
+            Button Id="LightCommand"
+            Button Id="FusionAddEditDecalCommand"
+            Button Id="TextureMappingCommand"
+            Separator
+            Button Id="FusionMoveCommand"
+        Panel Id="RenderOverridesPanel"
+          Controls
+            Button Id="DielectricPriorityControlCmd"
+          PanelDropdown
+            Button Id="DielectricPriorityControlCmd"
+        Panel Id="InCanvasRenderPanel"
+          Controls
+            Button Id="InCanvasRenderCommand"
+            Button Id="InCanvasRenderSettingsCommand"
+            Button Id="SaveAsImageCommand"
+          PanelDropdown
+            Button Id="InCanvasRenderCommand"
+            Button Id="InCanvasRenderSettingsCommand"
+            Button Id="SaveAsImageCommand"
+        Panel Id="AIVisualizationPanel"
+          Controls
+            Button Id="AIVisualizationCommand"
+          PanelDropdown
+            Button Id="AIVisualizationCommand"
+        Panel Id="RenderPanel"
+          Controls
+            Button Id="A360RenderCommand"
+          PanelDropdown
+            Button Id="A360RenderCommand"
+        Panel Id="ToolsPanel"
+          Controls
+            Button Id="selectWindow"
+          PanelDropdown
+            Button Id="selectWindow"
+        Panel Id="AssignPanel"
+          Controls
+            Button Id="PIMAssignItemNumberCmd"
+          PanelDropdown
+            Button Id="PIMAssignItemNumberCmd"
+        Panel Id="ReleasePanel"
+          Controls
+            Button Id="PIMQuickReleaseCmd"
+            Button Id="PIMECOReleaseCmd"
+          PanelDropdown
+            Button Id="PIMQuickReleaseCmd"
+            Button Id="PIMECOReleaseCmd"
+        Panel Id="BomPanel"
+          Controls
+            Button Id="MaterializedBomCmd"
+            Button Id="MaterializedBomHybridCmd"
+          PanelDropdown
+            Button Id="MaterializedBomCmd"
+            Button Id="MaterializedBomHybridCmd"
+        Panel Id="ManagePanel"
+          Controls
+            Button Id="PIMGoToDashboardCmd"
+            Button Id="PIMGoToItemDetailsCmd"
+            Button Id="PIMGoToChangeOrderCmd"
+          PanelDropdown
+            Button Id="PIMGoToDashboardCmd"
+            Button Id="PIMGoToItemDetailsCmd"
+            Button Id="PIMGoToChangeOrderCmd"
+        Panel Id="TaskManagementPanel"
+          Controls
+            Button Id="TaskManagementCreateTaskCmd"
+            Button Id="TaskManagementRelatedTasksCmd"
+            Button Id="TaskManagementOpenTasksCmd"
+          PanelDropdown
+            Button Id="TaskManagementCreateTaskCmd"
+            Button Id="TaskManagementRelatedTasksCmd"
+            Button Id="TaskManagementOpenTasksCmd"
+      Toolbar Id="QAT"
+        Button Id="PLM360DeepRefreshDocumentCommand"
+        Button Id="RefreshDocumentCommand"
+        Button Id="GetLatestElectronCmd"
+        Button Id="GetLatestPcbCmd"
+        Button Id="GetLatestSchCmd"
+        Button Id="UpdateDerivedSchCmd"
+      Toolbar Id="EIPToolbar"
+        Label Id="EIPReason"
+        DropDownButton Id="EIPAssociativityDropDownId"
+          RadioButton Id="EIPNonAssociativeToggleCmd"
+          RadioButton Id="EIPAssociativeToggleCmd"
+          Separator
+          Button Id="ReferenceObjectsCmd"
+          Separator
+          Button Id="EIPVisibilityControlCmd"
+        Label Id="EIPObjectName"
+        Button Id="EndEditInPlaceCmd"
+      Toolbar Id="ConfigToolbar"
+        Label Id="ConfigObjectName"
+        Button Id="DesignConfigurationToolbarCmd"
+      Toolbar Id="BFOMToolbar"
+        Label Id="BFOMObjectName"
+        Button Id="FusionEndDConfigBlockFromObjectModeCmd"
+@MachineBuilderUI/TabToolbars
+Toolbars
+  CommandToolbar Id="MachineBuilderToolbar"
+    DropDownButton Id="ActivateEnvironmentCommand" SynchronizedWithCurrentItem="true"
+    Tab Id="MachineBuilderTab" Environment="MachineBuilderEnvironment;CAMEnvironment" ContextualFinishId="MachineBuilder_Stop" Panels="MachineBuilderPanel;MachineBuilderInspectPanel;MachineBuilderFinishPanel"
+    Panel Id="MachineBuilderPanel" Environment="MachineBuilderEnvironment;CAMEnvironment"
+      Controls
+        Button Id="MachineBuilder_MachineEdit"
+        Button Id="MachineBuilder_MoveComponents"
+        Button Id="MachineBuilder_ModelSelection"
+        Button Id="MachineBuilder_MachinePreviewMovements"
+        Button Id="MachineBuilder_OrientateMachine"
+    Panel Id="MachineBuilderInspectPanel" Environment="MachineBuilderEnvironment;CAMEnvironment"
+      Controls
+        Button Id="MeasureCommand"
+      PanelDropdown
+        Button Id="MeasureCommand"
+        Button Id="FusionHalfSectionViewCommand"
+        Button Id="FusionViewColorCyclingToggleCmd"
+    Panel Id="MachineBuilderFinishPanel" Environment="MachineBuilderEnvironment;CAMEnvironment" ContextualFinishId="MachineBuilder_Stop" AvailableBaseTabs="{none}"
+      Controls
+        Button Id="MachineBuilder_Stop"
+  Toolbar Id="MachineBuilderStatusToolbar"
+    Label Id="StatusToolbarLabel"
+    Button Id="MachineBuilder_Stop"
+    Button Id="MachineBuilder_Cancel"
+  Toolbar Id="MachineBuilderStatusToolbar_SameDoc"
+    Label Id="StatusToolbarLabel"
+    Button Id="MachineBuilder_Stop"
+@NeuCAMUI/DebugPanels
+Panel Id="FilePanel"
+  Controls
+    Button Id="NewSingleDocumentCommand"
+    Button Id="NewDocumentCommand"
+    Button Id="SaveDocumentAsCommand"
+Panel Id="DiagnosticsPanel"
+  Controls
+    Button Id="HideDebugDialogCommand"
+    Button Id="ShowDebugDialogCommand"
+    Button Id="DiagnosticsCommand"
+    Button Id="DataModelDiagnosticsCommand"
+    Button Id="InspectAssemblyCommand"
+    Button Id="FusionJointInconsistencyResolverCommand"
+    Button Id="DataBrowserCommand"
+    Button Id="DumpEntityCommand"
+    Button Id="EntityFinderCommand"
+    Button Id="TSplineDumpEntityCommand"
+    Button Id="TSplineSaveAsTSMCommand"
+    Button Id="TSplineDiagnosticCommand"
+    Button Id="SanityCheckCommand"
+    Button Id="RunTestsCommand"
+    Button Id="CollaborationMockDebugCmd"
+    Button Id="MissingXRefMockDebugCmd"
+    Button Id="SketchAutoConstrainCmd"
+    Button Id="AutoOrientCmd"
+    Button Id="SaveMigratedDocumentsCmd"
+  PanelDropdown
+    Button Id="HideTextCommandsCommand"
+    Button Id="ShowTextCommandsCommand"
+    Button Id="HideDebugDialogCommand"
+    Button Id="ShowDebugDialogCommand"
+    Button Id="NTestImportCommand"
+    Button Id="DiagnosticsCommand"
+    Button Id="DataModelDiagnosticsCommand"
+    Button Id="InspectAssemblyCommand"
+    Button Id="FusionJointInconsistencyResolverCommand"
+    Button Id="DataBrowserCommand"
+    Button Id="DumpEntityCommand"
+    Button Id="EntityFinderCommand"
+    Button Id="TSplineDumpEntityCommand"
+    Button Id="TSplineSaveAsTSMCommand"
+    Button Id="TSplineDiagnosticCommand"
+    Button Id="AssemblyInfoCommand"
+    Button Id="SanityCheckCommand"
+    Button Id="ASMDebugOptionsCommand"
+    Button Id="ASMDebugChecksCommand"
+    Button Id="RunTestsCommand"
+    Button Id="CollaborationMockDebugCmd"
+    Button Id="MissingXRefMockDebugCmd"
+    Button Id="SketchAutoConstrainCmd"
+    Button Id="AutoOrientCmd"
+    Button Id="SaveMigratedDocumentsCmd"
+Panel Id="UIDemo"
+  Controls
+    Button Id="TestTableCommand"
+    Button Id="TestTabBarCommand"
+  PanelDropdown
+    Button Id="TestTableCommand"
+    Button Id="TestTabBarCommand"
+    Button Id="TestToolkitCommand"
+    Button Id="TestOptionGroupCommand"
+    Button Id="TestPropertyDialogCommand"
+    Button Id="DemoControlsCommand"
+    Button Id="DemoControls2Command"
+    Button Id="TestQmlCommandDialogCommand"
+@NeuCAMUI/TabToolbars
+  Toolbars
+    Toolbar Id="PropertiesTB"
+      DropDownButton Id="VisualMaterialCommand" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="PhysicalMaterialCommand" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="ViewSelectionEffectCommand" SynchronizedWithCurrentItem="true"
+    CommandToolbar Id="CAMAssetType"
+      DropDownButton Id="ActivateEnvironmentCommand" SynchronizedWithCurrentItem="true"
+      Tab Id="MillingTab" Environment="CAMEnvironment" Panels="CAMJobPanel;CAM2DPanel;CAM3DPanel;CAMDrillingPanel;CAMMultiAxisPanel;CAMAutomatePanel;CAMTemplatePanel;CAMEditPanel;CAMActionPanel;CAMManagePanel;CAMInspectPanel;SelectPanel"
+      Tab Id="TurningTab" Environment="CAMEnvironment" Panels="CAMJobPanel;CAMTurningPanel;CAMPartHandlingPanel;CAMDrillingPanel;CAMTemplatePanel;CAMTurningEditPanel;CAMActionPanel;CAMManagePanel;CAMInspectPanel;SelectPanel"
+      Tab Id="AdditiveTab" Environment="CAMEnvironment" Panels="CAMAdditiveJobPanel;CAMAdditivePositioningPanel;CAMAdditiveModifyPanel;CAMSupportsPanel;CAMDEDPanel;CAMTemplatePanel;CAMAdditiveEditPanel;CAMAdditiveProcessSimPanel;CAMAdditiveActionPanel;CAMAdditiveManagePanel;CAMInspectPanel;SelectPanel"
+      Tab Id="AdditiveResultsTab" Environment="CAMEnvironment" ContextualFinishId="AdditiveResultsStop" Panels="CAMAdditiveProcessSimResultsPanel;CAMAdditiveProcessSimActionPanel;CAMAdditiveProcessSimFinishPanel"
+      Tab Id="ProbingTab" Environment="CAMEnvironment" Panels="CAMJobPanel;CAMProbingPanel;CAMCMMPanel;CAMManualInspectionPanel;CAMTemplatePanel;CAMProbingActionPanel;CAMManagePanel;CAMInspectPanel;SelectPanel"
+      Tab Id="FabricationTab" Environment="CAMEnvironment" Panels="ManufacturingSourcesPanel;CAMJobPanel;CAMWLPCPanel;CAMTemplatePanel;CAMFabricationEditPanel;CAMActionPanel;FabricationManagePanel;CAMInspectPanel;SelectPanel"
+      Tab Id="UtilitiesTab" Environment="CAMEnvironment" Panels="CAMInProcessStockPanel;CAMManagePanel;CAMInspectPanel;CAMScriptsAddinsPanel;SelectPanel"
+      Tab Id="AutomationTab" Environment="CAMEnvironment" Panels="AutomationScriptsAddinsPanel"
+      Tab Id="PartAlignmentTab" Environment="CAMEnvironment" ContextualFinishId="PartAlignmentStop_Delayed" Panels="CAMPartAlignmentEditPanel;CAMPartAlignmentInspectPanel;CAMPartAlignmentPostPanel;CAMPartAlignmentResultsPanel;CAMPartAlignmentPostAndExitPanel;CAMPartAlignmentFinishPanel"
+      Tab Id="LiveAlignmentTab" Environment="CAMEnvironment" ContextualFinishId="PartAlignmentStop_Live" Panels="CAMPartAlignmentEditPanel;CAMPartAlignmentInspectPanel;CAMLiveAlignmentPostPanel;CAMLiveAlignmentResultsPanel;CAMLiveAlignmentFinishPanel"
+      Tab Id="SimulationTab" Environment="CAMEnvironment" ContextualFinishId="SimulationStop" Panels="SimulationToolPanel;SimulationDisplayPanel;SimulationInfoPanel;SimulationInspectPanel;SimulationModePanel;SimulationFinishPanel"
+      Tab Id="DebugTab" Environment="DebugEnvironment" Panels="FilePanel;DiagnosticsPanel;UIDemo"
+      Panel Id="CAMJobPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="CreateSetupCmd"
+          Button Id="IronNcProgram"
+        PanelDropdown
+          Button Id="CreateSetupCmd"
+          Button Id="IronNcProgram"
+          Button Id="IronFolder"
+          Button Id="IronPattern"
+          Button Id="IronStrategy_manual"
+          Button Id="IronStrategy_probe"
+          Button Id="CreateSetupGroupCmd"
+          Button Id="IronStrategy_tool_orientation"
+          Button Id="IronImportAllCAMXRefsCmd"
+          Button Id="IronStrategy_debug_cad_objects"
+          Separator
+          Button Id="MSFWmdCreateAggregationAssetWorkingModelCmd"
+      Panel Id="CAMInProcessStockPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronAutomaticIPSGeneration"
+        PanelDropdown
+          Button Id="IronAutomaticIPSGeneration"
+          Button Id="IronClearIPSCache"
+          Button Id="IronGPU_IPSTest"
+      Panel Id="CAMAdditiveJobPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="CreateSetupCmd"
+          Button Id="MSFWmdCreateAggregationAssetWorkingModelCmd"
+        PanelDropdown
+          Button Id="CreateSetupCmd"
+          Button Id="CreateSetupGroupCmd"
+          Button Id="IronAdditiveImportGCode"
+          Separator
+          Button Id="MSFWmdCreateAggregationAssetWorkingModelCmd"
+      Panel Id="CAMAdditivePositioningPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="CAMMoveComponentsCommand"
+          Button Id="IronMinimizeBoundingBox"
+          Button Id="IronPlaceOnPlatform"
+          Button Id="IronStrategy_additive_arrange_strategy"
+          Button Id="IronStrategy_additive_interference_analysis"
+        PanelDropdown
+          Button Id="CAMMoveComponentsCommand"
+          Separator
+          Button Id="IronMinimizeBoundingBox"
+          Button Id="IronStrategy_additive_optimize_orientation"
+          Button Id="IronStrategy_additive_arrange_strategy"
+          Button Id="IronStrategy_additive_subnest_strategy"
+          Separator
+          Button Id="IronPlaceOnPlatform"
+          Separator
+          Button Id="IronStrategy_additive_interference_analysis"
+      Panel Id="CAMAdditiveModifyPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="FillPlatformCmd"
+          Button Id="LinearArrangeCmd"
+          Button Id="IronAssignBuildStrategy"
+          Button Id="CAMScaleComponentsCommand"
+        PanelDropdown
+          Button Id="FillPlatformCmd"
+          Button Id="LinearArrangeCmd"
+          Button Id="CAMSinterBoxCmd"
+          Button Id="MirrorComponentsCmd"
+          Button Id="IronAssignBuildStrategy"
+          Button Id="SplitSupportCmd"
+          Button Id="RemoveExcessParts"
+          Button Id="CAMScaleComponentsCommand"
+      Panel Id="CAM2DPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronStrategy_face"
+          Button Id="IronStrategy_adaptive2d"
+          Button Id="IronStrategy_contour2d"
+        PanelDropdown
+          Button Id="IronStrategy_featureRecognition"
+          Separator
+          Button Id="IronStrategy_adaptive2d"
+          Button Id="IronStrategy_pocket2d"
+          Separator
+          Button Id="IronStrategy_face"
+          Button Id="IronStrategy_contour2d"
+          Button Id="IronStrategy_slot"
+          Button Id="IronStrategy_path3d"
+          Separator
+          Button Id="IronStrategy_thread"
+          Button Id="IronStrategy_bore"
+          Button Id="IronStrategy_circular"
+          Button Id="IronStrategy_engrave"
+          Button Id="IronStrategy_chamfer2d"
+      Panel Id="CAM3DPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronStrategy_adaptive"
+          Button Id="IronStrategy_steep_and_shallow"
+          Button Id="IronStrategy_flat"
+          Button Id="IronStrategy_parallel_new"
+          Button Id="IronStrategy_scallop_new"
+          Button Id="IronStrategy_contour_new"
+        PanelDropdown
+          Button Id="IronStrategy_adaptive"
+          Button Id="IronStrategy_pocket_new"
+          Button Id="IronStrategy_moduleworks_three_plus_two"
+          Button Id="IronStrategy_model_area_clearance"
+          Separator
+          Button Id="IronStrategy_steep_and_shallow"
+          Button Id="IronStrategy_flat"
+          Button Id="IronStrategy_inclined_walls"
+          Button Id="IronStrategy_rib"
+          Button Id="IronStrategy_parallel_new"
+          Button Id="IronStrategy_scallop_new"
+          Button Id="IronStrategy_contour_new"
+          Button Id="IronStrategy_ramp"
+          Button Id="IronStrategy_pencil_new"
+          Button Id="IronStrategy_horizontal_new"
+          Button Id="IronStrategy_spiral_new"
+          Button Id="IronStrategy_radial_new"
+          Button Id="IronStrategy_morphed_spiral"
+          Button Id="IronStrategy_project"
+          Button Id="IronStrategy_blend"
+          Button Id="IronStrategy_morph"
+          Button Id="IronStrategy_rest_finishing"
+          Button Id="IronStrategy_flow"
+          Button Id="IronStrategy_flow2"
+          Button Id="IronStrategy_chamfer"
+          Button Id="IronStrategy_moduleworks_automatic_deburring"
+          Button Id="IronStrategy_moduleworks_geodesic"
+      Panel Id="CAMEditPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronToolpathTrim"
+          Button Id="IronToolpathEditDelete"
+          Button Id="IronToolpathEditLeadsLinks"
+          Button Id="IronToolpathEditToolChange"
+          Button Id="IronToolpathEditMoveStartPoints"
+          Button Id="IronToolpathEditFeedrate"
+        PanelDropdown
+          Button Id="IronToolpathTrim"
+          Button Id="IronToolpathEditDelete"
+          Button Id="IronToolpathEditLeadsLinks"
+          Button Id="IronToolpathEditToolChange"
+          Button Id="IronToolpathEditMoveStartPoints"
+          Button Id="IronToolpathEditFeedrate"
+      Panel Id="CAMAdditiveEditPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronToolpathTrim"
+          Button Id="IronToolpathEditDelete"
+          Button Id="IronToolpathEditMoveStartPoints"
+          Button Id="IronToolpathEditFeedrate"
+        PanelDropdown
+          Button Id="IronToolpathTrim"
+          Button Id="IronToolpathEditDelete"
+          Button Id="IronToolpathEditMoveStartPoints"
+          Button Id="IronToolpathEditFeedrate"
+      Panel Id="CAMTurningEditPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronToolpathTrim"
+          Button Id="IronToolpathEditDelete"
+          Button Id="IronToolpathEditFeedrate"
+        PanelDropdown
+          Button Id="IronToolpathTrim"
+          Button Id="IronToolpathEditDelete"
+          Button Id="IronToolpathEditFeedrate"
+      Panel Id="CAMFabricationEditPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronToolpathEditFeedrate"
+        PanelDropdown
+          Button Id="IronToolpathEditFeedrate"
+      Panel Id="CAMDrillingPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronStrategy_drill"
+          Button Id="IronHoleRecognition"
+          Button Id="IronHoleManager"
+          Button Id="IronMachineHoles"
+        PanelDropdown
+          Button Id="IronStrategy_drill"
+          Button Id="IronHoleRecognition"
+          Button Id="IronHoleManager"
+          Button Id="IronMachineHoles"
+      Panel Id="CAMMultiAxisPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronStrategy_swarf5d"
+          Button Id="IronStrategy_moduleworks_4axis_roughing"
+        PanelDropdown
+          Button Id="IronStrategy_moduleworks_4axis_roughing"
+          Button Id="IronStrategy_moduleworks_multiaxis_roughing"
+          Separator
+          Button Id="IronStrategy_swarf5d"
+          Button Id="IronStrategy_moduleworks_swarf"
+          Button Id="IronStrategy_multiAxisContour"
+          Button Id="IronStrategy_rotary_finishing"
+          Button Id="IronStrategy_moduleworks_4axis_finishing"
+          Button Id="IronStrategy_moduleworks_multiaxis_finishing"
+      Panel Id="CAMTurningPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronStrategy_turningFace"
+          Button Id="IronStrategy_turningProfileRoughing"
+          Button Id="IronStrategy_turningProfileFinishing"
+          Button Id="IronStrategy_turningGrooveRoughing"
+          Button Id="IronStrategy_turningGrooveFinishing"
+          Button Id="IronStrategy_turningPart"
+        PanelDropdown
+          Button Id="IronStrategy_turningFace"
+          Button Id="IronStrategy_turningProfileRoughing"
+          Button Id="IronStrategy_turningProfileFinishing"
+          Button Id="IronStrategy_turningGrooveRoughing"
+          Button Id="IronStrategy_turningGrooveFinishing"
+          Button Id="IronStrategy_turningRoughing"
+          Button Id="IronStrategy_turningAdaptiveRoughing"
+          Button Id="IronStrategy_turningProfileGroove"
+          Button Id="IronStrategy_turningGroove"
+          Button Id="IronStrategy_turningThread"
+          Button Id="IronStrategy_turningChamfer"
+          Button Id="IronStrategy_turningPart"
+          Button Id="IronStrategy_turningTrace"
+      Panel Id="CAMPartHandlingPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronStrategy_turningSecondarySpindleGrab"
+          Button Id="IronStrategy_turningSecondarySpindlePull"
+          Button Id="IronStrategy_turningSecondarySpindleReturn"
+          Button Id="IronStrategy_turningToolCall"
+        PanelDropdown
+          Button Id="IronStrategy_turningSecondarySpindleGrab"
+          Button Id="IronStrategy_turningSecondarySpindlePull"
+          Button Id="IronStrategy_turningSecondarySpindleReturn"
+          Button Id="IronStrategy_turningToolCall"
+      Panel Id="CAMWLPCPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronStrategy_jet2d"
+      Panel Id="CAMSupportsPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronStrategy_areavolume_additive_support"
+          Button Id="IronStrategy_areavolume_additive_fff_support"
+          Button Id="IronStrategy_areabar_additive_support"
+          Button Id="IronStrategy_areabar_additive_fff_support"
+        PanelDropdown
+          Button Id="IronStrategy_areavolume_additive_support"
+          Button Id="IronStrategy_areavolume_additive_fff_support"
+          Button Id="IronStrategy_surroundvolumepolyline_additive_support"
+          Separator
+          Button Id="IronStrategy_areabar_additive_support"
+          Button Id="IronStrategy_areabar_additive_fff_support"
+          Button Id="IronStrategy_downoriented_additive_support"
+          Button Id="IronStrategy_lattice_additive_support"
+          Button Id="IronStrategy_edgebar_additive_support"
+          Separator
+          Button Id="IronStrategy_areapolyline_additive_support"
+          Button Id="IronStrategy_edgepolyline_additive_support"
+          Button Id="IronStrategy_clustercontourpolyline_additive_support"
+          Button Id="IronStrategy_skeletonpolyline_additive_support"
+          Separator
+          Button Id="IronStrategy_baseplate_additive_support"
+          Button Id="IronStrategy_setter_additive_support"
+          Button Id="IronStrategy_lateral_additive_support"
+          Separator
+          Button Id="IronManualSupportSelection"
+          Button Id="IronConvertAutomaticSupportSelection"
+          Separator
+          Button Id="IronStrategy_delete_additive_supports"
+      Panel Id="CAMDEDPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronStrategy_feature_construction"
+        PanelDropdown
+          Button Id="IronStrategy_feature_construction"
+      Panel Id="CAMAdditiveProcessSimPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronStrategy_AdditiveProcessSimulation"
+          Button Id="IronAdditiveProcessSimPreCheck"
+          Button Id="IronAdditiveProcessSimSolve"
+        PanelDropdown
+          Button Id="IronStrategy_AdditiveProcessSimulation"
+          Button Id="IronAdditiveProcessSimPreCheck"
+          Button Id="IronAdditiveProcessSimSolve"
+          Separator
+          Button Id="IronAdditiveMeshView"
+          Button Id="IronAdditiveResultsView"
+      Panel Id="CAMAdditiveProcessSimResultsPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronAdditiveProcessSimToggleEdges"
+          Button Id="IronAdditiveProcessSimMinMaxProbe"
+          Button Id="IronAdditiveOpenResultsFolder"
+          Button Id="IronAdditiveProcessSimSolve"
+          Button Id="IronAdditiveExportCompensated"
+      Panel Id="CAMAdditiveProcessSimActionPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronAdditiveExportCompensatedSTL"
+          Button Id="IronAdditiveExportWarpedSTL"
+          Button Id="IronAdditiveExportColor3MF"
+        PanelDropdown
+          Button Id="IronAdditiveExportCompensatedSTL"
+          Button Id="IronAdditiveExportWarpedSTL"
+          Button Id="IronAdditiveExportColor3MF"
+      Panel Id="CAMAdditiveProcessSimFinishPanel" Environment="CAMEnvironment" ContextualFinishId="AdditiveResultsStop" AvailableBaseTabs="{none}"
+        Controls
+          Button Id="AdditiveResultsStop"
+      Panel Id="CAMProbingPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronStrategy_probe"
+          Button Id="IronStrategy_probe_geometry"
+          Button Id="IronStrategy_inspectSurface"
+          Button Id="IronStrategy_inspectSurfaceGeometry"
+        PanelDropdown
+          Button Id="IronStrategy_probe"
+          Button Id="IronStrategy_probe_geometry"
+          Button Id="IronStrategy_inspectSurface"
+          Button Id="IronStrategy_inspectSurfaceGeometry"
+          Button Id="IronCreateInspectionPlan"
+          Button Id="PartAlignmentStart_Delayed"
+          Button Id="PartAlignmentStart_Live"
+      Panel Id="CAMCMMPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronStrategy_cmm_inspection_setup"
+          Button Id="IronStrategy_datum"
+          Button Id="MeasureSurface"
+          Button Id="ScanSurface"
+        PanelDropdown
+          Button Id="IronStrategy_cmm_inspection_setup"
+          Button Id="IronStrategy_datum"
+          Button Id="MeasureSurface"
+          Button Id="ScanSurface"
+      Panel Id="CAMManualInspectionPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronCreateInspections"
+          Button Id="IronRecordManualMeasure"
+        PanelDropdown
+          Button Id="IronCreateInspections"
+          Button Id="IronRecordManualMeasure"
+      Panel Id="CAMPartAlignmentEditPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="PartAlignment_EditAlignment"
+      Panel Id="CAMPartAlignmentInspectPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="PartAlignment_IronStrategy_inspectSurface"
+      Panel Id="CAMPartAlignmentPostPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="PartAlignment_IronNcProgram"
+      Panel Id="CAMLiveAlignmentPostPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="PartAlignmentPostLive"
+      Panel Id="CAMPartAlignmentResultsPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="PartAlignment_ImportResults"
+          Button Id="PartAlignment_IronPartAlignmentInfo"
+          Button Id="PartAlignment_IronShowResults"
+      Panel Id="CAMLiveAlignmentResultsPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="LivePartAlignment"
+          Button Id="PartAlignment_IronPartAlignmentInfo"
+          Button Id="PartAlignment_IronShowResults"
+      Panel Id="CAMPartAlignmentPostAndExitPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="PartAlignmentPostStop"
+      Panel Id="CAMPartAlignmentFinishPanel" Environment="CAMEnvironment" ContextualFinishId="PartAlignmentStop_Delayed" AvailableBaseTabs="{none}"
+        Controls
+          Button Id="PartAlignmentStop_Delayed"
+      Panel Id="CAMLiveAlignmentFinishPanel" Environment="CAMEnvironment" ContextualFinishId="PartAlignmentStop_Live" AvailableBaseTabs="{none}"
+        Controls
+          Button Id="PartAlignmentStop_Live"
+      Panel Id="CAMActionPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronMachineSimulation"
+          Button Id="IronPostProcess"
+          Button Id="IronSetupSheetSwitchboard"
+        PanelDropdown
+          Button Id="IronGenerateToolpath"
+          Button Id="IronSimulation"
+          Button Id="IronMachineSimulation"
+          Button Id="IronPostProcess"
+          Button Id="IronSetupSheetSwitchboard"
+          Button Id="IronMachiningTime"
+      Panel Id="CAMProbingActionPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronSimulation"
+          Button Id="IronPostProcess"
+          Button Id="IronSetupSheetSwitchboard"
+          Button Id="LiveProbing"
+        PanelDropdown
+          Button Id="IronGenerateToolpath"
+          Button Id="IronSimulation"
+          Button Id="IronMachineSimulation"
+          Button Id="IronPostProcess"
+          Button Id="IronSetupSheetSwitchboard"
+          Button Id="IronMachiningTime"
+          Button Id="ImportResults"
+          Button Id="LiveProbing"
+          Button Id="IronInspectionReport"
+      Panel Id="CAMAdditiveActionPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronGenerateToolpath"
+          Button Id="IronSimulation"
+          Button Id="IronAdditiveSimulation"
+          Button Id="IronPostProcess"
+          Button Id="IronStrategy_additive_exportstrategy"
+          Button Id="IronStrategy_additive_formlabs_exportstrategy"
+        PanelDropdown
+          Button Id="IronGenerateToolpath"
+          Button Id="IronSimulation"
+          Button Id="IronAdditiveSimulation"
+          Button Id="IronPostProcess"
+          Button Id="IronStrategy_additive_exportstrategy"
+          Button Id="IronStrategy_additive_formlabs_exportstrategy"
+          Separator
+          Button Id="IronAdditiveShowPrintStatistics"
+          Button Id="IronAdditiveShow3DPackingDensity"
+          Button Id="IronAdditiveSliceStatistics"
+          Button Id="IronStrategy_additive_3mf_exportstrategy"
+          Separator
+          Button Id="SimilaritySearch"
+      Panel Id="CAMInspectPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="MeasureCommand"
+        PanelDropdown
+          Button Id="MeasureCommand"
+          Button Id="FusionHalfSectionViewCommand"
+          Button Id="InterferenceCheckCommand"
+          Separator
+          Button Id="FusionCurvatureCombAnalysisCommand"
+          Button Id="FusionCurvatureMapAnalysisCommand"
+          Button Id="FusionDraftAnalysisCommand"
+          Button Id="FusionIsoCurveAnalysisCommand"
+          Button Id="FusionZebraAnalysisCommand"
+          Separator
+          Button Id="FusionAccessibilityAnalysisCommand"
+          Button Id="FusionMinimumRadiusAnalysisCommand"
+      Panel Id="CAMManagePanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronToolLibrary"
+          Button Id="IronStockMaterialLibrary"
+          Button Id="IronMachineLibrary"
+          Button Id="IronPostLibrary"
+          Button Id="IronTemplateLibrary"
+        PanelDropdown
+          Button Id="IronStrategy_create_form_mill"
+          DropDownButton Id="IronSolidHolder"
+            Button Id="IronTurningToolHolder"
+            Button Id="IronToolBlock"
+            Button Id="IronStrategy_SolidHolderMilling"
+          Button Id="IronToolLibrary"
+          Button Id="IronStockMaterialLibrary"
+          Button Id="IronMachineLibrary"
+          Button Id="IronPostLibrary"
+          Button Id="IronTemplateLibrary"
+          Button Id="IronSetupSheetConfigurations"
+          Button Id="IronTaskManager"
+          Separator
+          Button Id="IronExportDefaults"
+          Button Id="IronImportDefaults"
+          Button Id="IronResetDefaults"
+          Separator
+          Button Id="IronShowTemplateSelector"
+          Button Id="IronTranslation"
+          Button Id="IronStrategy_debug_cad_objects"
+      Panel Id="CAMTemplatePanel" Environment="CAMEnvironment"
+      Panel Id="CAMAutomatePanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronAutomatedCAM"
+        PanelDropdown
+          Button Id="IronAutomatedCAM"
+      Panel Id="CAMAdditiveManagePanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronPrintSettingLibrary"
+          Button Id="IronToolLibrary"
+          Button Id="IronStockMaterialLibrary"
+          Button Id="IronMachineLibrary"
+          Button Id="IronPostLibrary"
+          Button Id="IronTemplateLibrary"
+        PanelDropdown
+          Button Id="IronPrintSettingLibrary"
+          Button Id="IronToolLibrary"
+          Button Id="IronStockMaterialLibrary"
+          Button Id="IronMachineLibrary"
+          Button Id="IronPostLibrary"
+          Button Id="IronTemplateLibrary"
+          Button Id="IronTaskManager"
+          Separator
+          Button Id="IronExportDefaults"
+          Button Id="IronImportDefaults"
+          Button Id="IronResetDefaults"
+          Separator
+          Button Id="IronShowTemplateSelector"
+          Button Id="IronTranslation"
+      Panel Id="CAMScriptsAddinsPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="ScriptsManagerCommand"
+        PanelDropdown
+          Button Id="ScriptsManagerCommand"
+          Button Id="ExchangeAppStoreCommand"
+          Button Id="APIHelpCommand"
+      Panel Id="AutomationScriptsAddinsPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="ScriptsManagerCommand"
+        PanelDropdown
+          Button Id="ScriptsManagerCommand"
+          Button Id="ExchangeAppStoreCommand"
+          Button Id="APIHelpCommand"
+      Panel Id="SelectPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="SelectCommand"
+        PanelDropdown
+          Button Id="SelectCommand"
+          Separator
+          Button Id="selectWindow"
+          Button Id="selectFreeForm"
+          Button Id="selectPaint"
+          Separator
+          Button Id="AdvancedDirectSelectionIronParam"
+          Separator
+          DropDownButton Id="SelectionTools"
+            Button Id="SelectByNameCommand"
+            Button Id="SelectByBoundaryCommand"
+            Button Id="FusionSelectBodiesBySizeCommand"
+          Separator
+          DropDownButton Id="SelectionPriorityCommands"
+            Button Id="SelectBodyPriorityCommand"
+            Button Id="SelectFacePriorityCommand"
+            Button Id="SelectEdgePriorityCommand"
+            Button Id="SelectComponentPriorityCommand"
+          DropDownButton Id="SelectionFilterCommand" CheckBoxList="true"
+      Panel Id="ManufacturingSourcesPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="MSFWmdComponentLibraryCmd"
+        PanelDropdown
+          Button Id="MSFWmdComponentLibraryCmd"
+      Panel Id="FabricationManagePanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="IronToolLibrary"
+          Button Id="IronStockMaterialLibrary"
+          Button Id="IronMachineLibrary"
+          Button Id="IronPostLibrary"
+          Button Id="IronTemplateLibrary"
+        PanelDropdown
+          Button Id="IronStrategy_create_form_mill"
+          DropDownButton Id="IronSolidHolder"
+            Button Id="IronTurningToolHolder"
+            Button Id="IronToolBlock"
+            Button Id="IronStrategy_SolidHolderMilling"
+          Button Id="IronToolLibrary"
+          Button Id="IronStockMaterialLibrary"
+          Button Id="IronMachineLibrary"
+          Button Id="IronPostLibrary"
+          Button Id="IronTemplateLibrary"
+          Button Id="IronSetupSheetConfigurations"
+          Button Id="IronTaskManager"
+          Separator
+          Button Id="IronExportDefaults"
+          Button Id="IronImportDefaults"
+          Button Id="IronResetDefaults"
+          Separator
+          Button Id="IronShowTemplateSelector"
+          Button Id="IronTranslation"
+      Panel Id="SimulationToolPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="SimulationShowToolHolder"
+          Button Id="SimulationShowToolShaft"
+          Button Id="SimulationShowToolFlute"
+          Button Id="SimulationHideTool"
+      Panel Id="SimulationDisplayPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="SimulationShowHideMachine"
+          Button Id="SimulationShowHideToolpath"
+          Button Id="SimulationShowHideStock"
+      Panel Id="SimulationInfoPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="SimulationIssues"
+          Button Id="SimulationNCCode"
+      Panel Id="SimulationInspectPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="FusionHalfSectionViewCommand"
+          Button Id="SimulationStockToModel"
+      Panel Id="SimulationModePanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="ToggleSimulationEngine"
+      Panel Id="SimulationFinishPanel" Environment="CAMEnvironment" ContextualFinishId="SimulationStop" AvailableBaseTabs="{none}"
+        Controls
+          Button Id="SimulationStop"
+    Toolbar Id="NavToolbar"
+      DropDownButton Id="IronViewOrientation" HasSplitter="False"
+        DropDownItem Id="IronViewOrientationTop"
+        DropDownItem Id="IronViewOrientationBottom"
+        DropDownItem Id="IronViewOrientationFront"
+        DropDownItem Id="IronViewOrientationBack"
+        DropDownItem Id="IronViewOrientationLeft"
+        DropDownItem Id="IronViewOrientationRight"
+        DropDownItem Id="IronViewOrientationIso"
+      DropDownButton Id="IronShowHideToolpathMoves" HasSplitter="False" CheckBoxList="true"
+        DropDownItem Id="IronShowHideAllToolpathMoves" CheckBoxList="true" Checkable="true"
+        Separator
+        DropDownItem Id="IronShowHideToolpathMovesLinks" CheckBoxList="true" Checkable="true"
+        DropDownItem Id="IronShowHideToolpathMovesLeads" CheckBoxList="true" Checkable="true"
+        DropDownItem Id="IronShowHideToolpathMovesCutting" CheckBoxList="true" Checkable="true"
+        DropDownItem Id="IronShowHideToolpathMovesConnection" CheckBoxList="true" Checkable="true"
+        DropDownItem Id="IronShowHideToolpathPoints" CheckBoxList="true" Checkable="true"
+        DropDownItem Id="IronShowHideToolpathAxes" CheckBoxList="true" Checkable="true"
+      DropDownButton Id="IronSyncActiveSetup" CheckBoxList="true"
+      DropDownButton Id="IronViewStock" CheckBoxList="true"
+      DropDownButton Id="IronMachineVisibility" HasSplitter="False"
+        DropDownItem Id="IronShowMachine" CheckBoxList="true" Checkable="true"
+        DropDownButton Id="IronMachineTransparency" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="IronShowHideTool" CheckBoxList="true"
+      DropDownButton Id="IronShowHideTurningProfile" CheckBoxList="true"
+@Commands/Toolbars-new
+Toolbars
+  Toolbar Id="QAT"
+    Button Id="GlobalNavBarToggleCommand"
+    Button Id="DashboardModeSwitchCommand"
+    DropDownButton Id="FileSubMenuCommand"
+      DropDownItem Id="NewDocumentCommand"
+      DropDownItem Id="NewAssemblyFromPartCommand"
+      DropDownButton Id="NewDrawingMenuCommand"
+        Button Id="NewFusionDrawingDocumentCommand" Checkable="false"
+        Button Id="ECADNewDrawingDocumentCommand" Checkable="false"
+        Button Id="ECADNewDrawingFromPCB3dCommand" Checkable="false"
+        Button Id="PublisherNewDrawingDocumentCommand" Checkable="false"
+      DropDownItem Id="NewFusionDrawingTemplateCommand"
+      DropDownItem Id="OpenCommand"
+      DropDownItem Id="NotifyAutoSaveFilesCommand"
+      DropDownItem Id="UploadCommand"
+      Separator
+      DropDownItem Id="PLM360SaveCommand"
+      DropDownItem Id="PLM360SaveAsCommand"
+      DropDownItem Id="PLM360SaveAsLatestOnQATCommand"
+      DropDownItem Id="SaveComputedStateCommand"
+      DropDownItem Id="AdvanceToLatestCmd"
+      DropDownItem Id="ExportCommand"
+      Separator
+      DropDownItem Id="CreateVersionCommand"
+      Separator
+      DropDownItem Id="FusionDrawingPrintCommand"
+      DropDownItem Id="ThreeDprintCmdDef"
+      DropDownItem Id="SaveAsImageCommand"
+      DropDownItem Id="SimpleSharingPublicLinkCommand"
+      Separator
+      DropDownItem Id="PLM360OpenDetailsCommand"
+      DropDownButton Id="ViewWidgetCommand"
+        DropDownItem Id="HideViewCubeCommand"
+        DropDownItem Id="ShowViewCubeCommand"
+        DropDownItem Id="HideBrowserCommand"
+        DropDownItem Id="ShowBrowserCommand"
+        DropDownItem Id="HideActivityFeedCommand"
+        DropDownItem Id="ShowActivityFeedCommand"
+        DropDownItem Id="HideCommandPaletteCommand"
+        DropDownItem Id="ShowCommandPaletteCommand"
+        DropDownItem Id="HideTextCommandsCommand"
+        DropDownItem Id="ShowTextCommandsCommand"
+        DropDownItem Id="HideNavigationToolbarCommand"
+        DropDownItem Id="ShowNavigationToolbarCommand"
+        DropDownItem Id="HideCommandToolbarCommand"
+        DropDownItem Id="ShowCommandToolbarCommand"
+        DropDownItem Id="DashboardModeOpenCommand"
+        DropDownItem Id="DashboardModeCloseCommand"
+        DropDownItem Id="HidePerformanceOverlayCommand"
+        DropDownItem Id="ShowPerformanceOverlayCommand"
+        Separator
+        DropDownItem Id="ResetToDefaultLayoutCommand"
+      Separator
+    Button Id="OpenDocumentCommand"
+    Button Id="SaveDocumentCommand"
+    Button Id="PLM360SaveCommand"
+    DropDownButton Id="UndoDropDown" HasSplitter="True"
+    Button Id="FusionDrawingUndoCommand" HasSplitter="True"
+    DropDownButton Id="DoraUndoCommand" HasSplitter="True"
+    DropDownButton Id="RedoDropDown" HasSplitter="True"
+    Button Id="FusionDrawingRedoCommand" HasSplitter="True"
+    DropDownButton Id="DoraRedoCommand" HasSplitter="True"
+    Button Id="NTestExcMetaCommand"
+    Button Id="ShowChangeAwarenessQATCmd"
+  Toolbar Id="NavToolbar"
+    DropDownButton Id="OrbitCommand" HasSplitter="True" SynchronizedWithCurrentItem="true"
+    Button Id="LookAtCommand"
+    Button Id="PanCommand"
+    Button Id="ZoomCommand"
+    DropDownButton Id="ZoomFitCommandGroup" HasSplitter="true" SynchronizedWithCurrentItem="true"
+    DropDownButton Id="ViewDisplayCommand" HasSplitter="False"
+      DropDownButton Id="ViewVisualStyleCommand" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="ViewEnvCommand" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="ViewGraphicsPresetCommand" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="ViewEffectCommand" CheckBoxList="true"
+      DropDownButton Id="VisibilityOverrideCommand" CheckBoxList="true"
+      DropDownButton Id="ViewCameraCommand" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="SplitViewVisualStyleCommand" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="SplitViewCameraCommand" SynchronizedWithCurrentItem="true"
+      Button Id="GroundPlaneOffsetCommand" SynchronizedWithCurrentItem="true"
+      Separator
+      DropDownItem Id="ShowWorkspaceFullScreenCommand"
+      DropDownItem Id="ShowWorkspaceNormalCommand"
+    DropDownButton Id="ViewLayoutGridCommand" HasSplitter="False" CheckBoxList="true"
+      Button Id="DefineGridCmd"
+      Separator
+      Button Id="ToggleIncrementalMoveCmd" Checkable="true"
+      Button Id="SetSnapValueCmd"
+    DropDownButton Id="SplitViewWindowSyncCommand" HasSplitter="false" CheckBoxList="true"
+      Separator
+      Button Id="SingleViewCmd"
+      Button Id="MultiViewCmd"
+      Button Id="SplitViewResetCmd"
+  Toolbar Id="ActiveViewToolbar"
+  Toolbar Id="QATRight"
+    Button Id="BasicAccessCommand"
+    Button Id="HealthStatusCommand"
+    Button Id="TryToBuyCommand"
+    Button Id="RequestTrialCommand"
+    Button Id="ConnectivityStatusCommand"
+    Button Id="CloudServiceStatusCommand"
+    Button Id="UpdateAvailableCommand"
+    Button Id="NotificationCommand"
+    Button Id="AANewChatCommand"
+    Button Id="FeaturePacksCommand"
+    Button Id="CloudStatusCommand"
+    Button Id="NotificationCenterCommand"
+    DropDownButton Id="SubscriptionCommand"
+      DropDownItem Id="SubscriptionCommand"
+    DropDownButton Id="HelpGroupCommand" HasSplitter="False"
+      Widget Id="SearchCommand"
+      Separator
+      DropdownItem Id="WalkthroughCommand"
+      DropDownButton Id="LearningAndHelpCommand"
+        DropDownItem Id="HelpCommand"
+        DropDownItem Id="LearningAndTutorialsCommand"
+        DropDownItem Id="APIHelpCommand"
+      DropDownItem Id="LearningPaletteCommand"
+      DropDownItem Id="AAChatCommand"
+      DropDownButton Id="CommunityCommand"
+        DropDownItem Id="ForumCommand"
+        DropDownItem Id="SubmitAnIdeaCommand"
+        DropDownItem Id="BlogCommand"
+      DropDownButton Id="SupportAndDiagnosticsCommand"
+        DropDownItem Id="FeedbackCommand"
+        DropDownItem Id="AnnotateLogFileCommand"
+        DropDownItem Id="GatherDiagnosticsDataCommand"
+        DropDownItem Id="GraphicsDiagnosticsCommand"
+        DropDownItem Id="ClearUserCacheCommand"
+        DropDownItem Id="ServiceUtilityCommand"
+        DropDownItem Id="PerfFeedbackRecorderCmd"
+      DropDownItem Id="StreetTeamCommand"
+      Separator
+      DropDownItem Id="PreReleaseFeedbackCommand"
+      Separator
+      DropDownItem Id="ReportProblemCmd"
+      DropDownItem Id="UpdateNowCommand"
+      DropDownItem Id="WhatsNewCommand"
+      DropDownItem Id="ReleaseNotesCommand"
+      DropDownItem Id="AboutBoxCommand"
+      Separator
+      DropDownItem Id="TutorialsCommand"
+      DropDownItem Id="QuickStartCommand"
+      DropDownItem Id="VideosCommand"
+      DropDownItem Id="CIPCommand"
+    DropDownButton Id="UserDisplayNameCommand"
+      Widget Id="UserProfileCommand"
+      DropDownItem Id="GoToMyAccountCommand"
+      DropDownItem Id="PreferencesCommand"
+      DropDownItem Id="CommandShortcutsManagerCommand"
+      DropDownButton Id="UserHubsCommand"
+      DropDownItem Id="GoToMyProfileCommand"
+      DropDownItem Id="MyCloudCommand"
+      DropDownItem Id="ShareFeedbackCommand"
+      DropDownItem Id="SubscribeNowCommand"
+      WeaveSeparator Id="ProfileMenuDivider2"
+      Widget Id="HubSwitchMenuItemCommand"
+      WeaveSeparator Id="ProfileMenuDivider3"
+      Widget Id="ProfileMenuButtonsCommand"
+  Toolbar Id="MessageTray"
+    Label Id="MessageResult"
+    Button Id="AlertCommand"
+    Button Id="PerformanceFeedbackCommand"
+    Button Id="ChatCommand"
+  Toolbar Id="ActiveDocumentsToolbar"
+    Label Id="ActiveDocumentState"
+    Label Id="ActiveDocumentReason"
+    Separator
+    Button Id="ActiveDocumentAction"
+  Toolbar Id="ReadOnlyBanner"
+    Label Id="ReadOnlyPermissionState"
+    Label Id="ReadOnlyPermissionReason"
+    Separator
+    Button Id="ReadOnlyPermissionAction"
+  Toolbar Id="ExpiredUserBanner"
+    Label Id="ExpiredUserBannerState"
+    Label Id="ExpiredUserBannerReason"
+    Separator
+    Button Id="ExpiredUserBannerAction"
+@Commands/Toolbars
+Toolbars
+  Toolbar Id="QAT"
+    Button Id="ShowFusionHomeCmd"
+    Button Id="DashboardModeSwitchCommand"
+    DropDownButton Id="FileSubMenuCommand"
+      DropDownItem Id="NewDocumentCommand"
+      DropDownItem Id="NewAssemblyFromPartCommand"
+      DropDownButton Id="NewDrawingMenuCommand"
+        Button Id="NewFusionDrawingDocumentCommand" Checkable="false"
+        Button Id="ECADNewDrawingDocumentCommand" Checkable="false"
+        Button Id="ECADNewDrawingFromPCB3dCommand" Checkable="false"
+        Button Id="PublisherNewDrawingDocumentCommand" Checkable="false"
+      DropDownItem Id="NewFusionDrawingTemplateCommand"
+      DropDownItem Id="OpenCommand"
+      DropDownItem Id="NotifyAutoSaveFilesCommand"
+      DropDownItem Id="UploadCommand"
+      Separator
+      DropDownItem Id="PLM360SaveCommand"
+      DropDownItem Id="PLM360SaveAsCommand"
+      DropDownItem Id="PLM360SaveAsLatestOnQATCommand"
+      DropDownItem Id="SaveComputedStateCommand"
+      DropDownItem Id="AdvanceToLatestCmd"
+      DropDownItem Id="ExportCommand"
+      Separator
+      DropDownItem Id="CreateVersionCommand"
+      Separator
+      DropDownItem Id="FusionDrawingPrintCommand"
+      DropDownItem Id="ThreeDprintCmdDef"
+      DropDownItem Id="SaveAsImageCommand"
+      DropDownItem Id="SimpleSharingPublicLinkCommand"
+      Separator
+      DropDownItem Id="PLM360OpenDetailsCommand"
+      DropDownButton Id="ViewWidgetCommand"
+        DropDownItem Id="HideViewCubeCommand"
+        DropDownItem Id="ShowViewCubeCommand"
+        DropDownItem Id="HideBrowserCommand"
+        DropDownItem Id="ShowBrowserCommand"
+        DropDownItem Id="HideActivityFeedCommand"
+        DropDownItem Id="ShowActivityFeedCommand"
+        DropDownItem Id="HideCommandPaletteCommand"
+        DropDownItem Id="ShowCommandPaletteCommand"
+        DropDownItem Id="HideTextCommandsCommand"
+        DropDownItem Id="ShowTextCommandsCommand"
+        DropDownItem Id="HideNavigationToolbarCommand"
+        DropDownItem Id="ShowNavigationToolbarCommand"
+        DropDownItem Id="HideCommandToolbarCommand"
+        DropDownItem Id="ShowCommandToolbarCommand"
+        DropDownItem Id="DashboardModeOpenCommand"
+        DropDownItem Id="DashboardModeCloseCommand"
+        DropDownItem Id="HidePerformanceOverlayCommand"
+        DropDownItem Id="ShowPerformanceOverlayCommand"
+        Separator
+        DropDownItem Id="ResetToDefaultLayoutCommand"
+      Separator
+    Button Id="OpenDocumentCommand"
+    Button Id="SaveDocumentCommand"
+    Button Id="PLM360SaveCommand"
+    DropDownButton Id="UndoDropDown" HasSplitter="True"
+    Button Id="FusionDrawingUndoCommand" HasSplitter="True"
+    DropDownButton Id="DoraUndoCommand" HasSplitter="True"
+    DropDownButton Id="RedoDropDown" HasSplitter="True"
+    Button Id="FusionDrawingRedoCommand" HasSplitter="True"
+    DropDownButton Id="DoraRedoCommand" HasSplitter="True"
+    Button Id="NTestExcMetaCommand"
+    Button Id="ShowChangeAwarenessQATCmd"
+  Toolbar Id="NavToolbar"
+    DropDownButton Id="OrbitCommand" HasSplitter="True" SynchronizedWithCurrentItem="true"
+    Button Id="LookAtCommand"
+    Button Id="PanCommand"
+    Button Id="ZoomCommand"
+    DropDownButton Id="ZoomFitCommandGroup" HasSplitter="true" SynchronizedWithCurrentItem="true"
+    DropDownButton Id="ViewDisplayCommand" HasSplitter="False"
+      DropDownButton Id="ViewVisualStyleCommand" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="ViewEnvCommand" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="ViewGraphicsPresetCommand" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="ViewEffectCommand" CheckBoxList="true"
+      DropDownButton Id="VisibilityOverrideCommand" CheckBoxList="true"
+      DropDownButton Id="ViewCameraCommand" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="SplitViewVisualStyleCommand" SynchronizedWithCurrentItem="true"
+      DropDownButton Id="SplitViewCameraCommand" SynchronizedWithCurrentItem="true"
+      Button Id="GroundPlaneOffsetCommand" SynchronizedWithCurrentItem="true"
+      Separator
+      DropDownItem Id="ShowWorkspaceFullScreenCommand"
+      DropDownItem Id="ShowWorkspaceNormalCommand"
+    DropDownButton Id="ViewLayoutGridCommand" HasSplitter="False" CheckBoxList="true"
+      Button Id="DefineGridCmd"
+      Separator
+      Button Id="ToggleIncrementalMoveCmd" Checkable="true"
+      Button Id="SetSnapValueCmd"
+    DropDownButton Id="SplitViewWindowSyncCommand" HasSplitter="false" CheckBoxList="true"
+      Separator
+      Button Id="SingleViewCmd"
+      Button Id="MultiViewCmd"
+      Button Id="SplitViewResetCmd"
+  Toolbar Id="ActiveViewToolbar"
+  Toolbar Id="QATRight"
+    Button Id="BasicAccessCommand"
+    Button Id="HealthStatusCommand"
+    Button Id="TryToBuyCommand"
+    Button Id="RequestTrialCommand"
+    Button Id="ConnectivityStatusCommand"
+    Button Id="CloudServiceStatusCommand"
+    Button Id="UpdateAvailableCommand"
+    Button Id="NotificationCommand"
+    Button Id="AANewChatCommand"
+    Button Id="FeaturePacksCommand"
+    Button Id="CloudStatusCommand"
+    Button Id="NotificationCenterCommand"
+    DropDownButton Id="SubscriptionCommand"
+      DropDownItem Id="SubscriptionCommand"
+    DropDownButton Id="HelpGroupCommand" HasSplitter="False"
+      Widget Id="SearchCommand"
+      Separator
+      DropdownItem Id="WalkthroughCommand"
+      DropDownButton Id="LearningAndHelpCommand"
+        DropDownItem Id="HelpCommand"
+        DropDownItem Id="LearningAndTutorialsCommand"
+        DropDownItem Id="APIHelpCommand"
+      DropDownItem Id="LearningPaletteCommand"
+      DropDownItem Id="AAChatCommand"
+      DropDownButton Id="CommunityCommand"
+        DropDownItem Id="ForumCommand"
+        DropDownItem Id="SubmitAnIdeaCommand"
+        DropDownItem Id="BlogCommand"
+      DropDownButton Id="SupportAndDiagnosticsCommand"
+        DropDownItem Id="FeedbackCommand"
+        DropDownItem Id="AnnotateLogFileCommand"
+        DropDownItem Id="GatherDiagnosticsDataCommand"
+        DropDownItem Id="GraphicsDiagnosticsCommand"
+        DropDownItem Id="ClearUserCacheCommand"
+        DropDownItem Id="ServiceUtilityCommand"
+        DropDownItem Id="PerfFeedbackRecorderCmd"
+      DropDownItem Id="StreetTeamCommand"
+      Separator
+      DropDownItem Id="PreReleaseFeedbackCommand"
+      Separator
+      DropDownItem Id="ReportProblemCmd"
+      DropDownItem Id="UpdateNowCommand"
+      DropDownItem Id="WhatsNewCommand"
+      DropDownItem Id="ReleaseNotesCommand"
+      DropDownItem Id="AboutBoxCommand"
+      Separator
+      DropDownItem Id="TutorialsCommand"
+      DropDownItem Id="QuickStartCommand"
+      DropDownItem Id="VideosCommand"
+      DropDownItem Id="CIPCommand"
+    DropDownButton Id="UserDisplayNameCommand"
+      DropDownItem Id="GoToMyAccountCommand"
+      DropDownItem Id="PreferencesCommand"
+      DropDownItem Id="CommandShortcutsManagerCommand"
+      DropDownButton Id="UserHubsCommand"
+      DropDownItem Id="GoToMyProfileCommand"
+      DropDownItem Id="MyCloudCommand"
+      DropDownItem Id="ShareFeedbackCommand"
+      Separator
+      DropDownItem Id="SubscribeNowCommand"
+      Separator
+      DropDownItem Id="QontextLogoutCommand"
+  Toolbar Id="MessageTray"
+    Label Id="MessageResult"
+    Button Id="AlertCommand"
+    Button Id="PerformanceFeedbackCommand"
+    Button Id="ChatCommand"
+  Toolbar Id="ActiveDocumentsToolbar"
+    Label Id="ActiveDocumentState"
+    Label Id="ActiveDocumentReason"
+    Separator
+    Button Id="ActiveDocumentAction"
+  Toolbar Id="ReadOnlyBanner"
+    Label Id="ReadOnlyPermissionState"
+    Label Id="ReadOnlyPermissionReason"
+    Separator
+    Button Id="ReadOnlyPermissionAction"
+  Toolbar Id="SovereignBanner"
+    Label Id="SovereignBannerState"
+    Label Id="SovereignBannerReason"
+  Toolbar Id="ExpiredUserBanner"
+    Label Id="ExpiredUserBannerState"
+    Label Id="ExpiredUserBannerReason"
+    Separator
+    Button Id="ExpiredUserBannerAction"
+@Base/MenuBar
+MenuBar Id="MainMenuBar" MenuBarId="MainMenu"
+  Menu Id="LOCID=File" TypeId="BaseMenu"
+    MenuItem Id="NewDocumentCommand"
+    MenuItem Id="NewElectronDesignDocumentCommand"
+    MenuItem Id="NewElectronIntegratedDesignDocumentCommand"
+    MenuItem Id="NewElectronLbrDocumentCommand"
+    MenuItem Id="NewAssemblyFromPartCommand"
+    Menu Id="NewDrawingMenuCommand" TypeId="SubMenu"
+      MenuItem Id="NewFusionDrawingDocumentCommand"
+      MenuItem Id="ECADNewDrawingFromPCB3dCommand"
+      MenuItem Id="ECADNewDrawingDocumentCommand"
+      MenuItem Id="PublisherNewDrawingDocumentCommand"
+    MenuItem Id="NewFusionDrawingTemplateCommand"
+    MenuItem Id="OpenCommand"
+    MenuItem Id="UploadCommand"
+    Separator
+    MenuItem Id="PLM360SaveCommand"
+    MenuItem Id="PLM360SaveAsCommand"
+    MenuItem Id="PLM360SaveAsLatestOnQATCommand"
+    MenuItem Id="SaveComputedStateCommand"
+    MenuItem Id="AdvanceToLatestCmd"
+    MenuItem Id="ExportCommand"
+    Separator
+    MenuItem Id="CreateVersionCommand"
+    Separator
+    MenuItem Id="ThreeDprintCmdDef"
+    MenuItem Id="SaveAsImageCommand"
+    MenuItem Id="SimpleSharingPublicLinkCommand"
+    Separator
+    MenuItem Id="PLM360OpenDetailsCommand"
+    Separator
+    MenuItem Id="FusionDrawingPrintCommand"
+    Separator
+    MenuItem Id="SearchCommand"
+    Separator
+    Menu Id="GoToMyAccountCommand" TypeId="SubMenu"
+      MenuItem Id="GoToMyProfileCommand"
+      MenuItem Id="UserHubsCommand"
+      MenuItem Id="SubscriptionCommand"
+      MenuItem Id="SubscribeNowCommand"
+      MenuItem Id="RequestTrialCommand"
+      MenuItem Id="BasicAccessCommand"
+      MenuItem Id="QontextLogoutCommand"
+    MenuItem Id="PreferencesCommand"
+    MenuItem Id="APIPreferencesCommand"
+    MenuItem Id="ExitApplicationCommand"
+  Menu Id="LOCID=Edit" TypeId="BaseMenu"
+    MenuItem Id="DrawingUndoCommand"
+    MenuItem Id="UndoCommand"
+    Menu Id="UndoDropDown" TypeId="SubMenu"
+    MenuItem Id="DrawingRedoCommand"
+    MenuItem Id="RedoCommand"
+    Menu Id="RedoDropDown" TypeId="SubMenu"
+    Separator
+    MenuItem Id="CutCommand"
+    MenuItem Id="CopyCommand"
+    MenuItem Id="PasteCommand"
+    MenuItem Id="DeleteCommand"
+  Menu Id="LOCID=Workspace" TypeId="BaseMenu"
+    Menu Id="CommandsMenuCommand" TypeId="SubMenu"
+  Menu Id="LOCID=Browser" TypeId="BaseMenu"
+    Menu Id="BrowserMenuCommand" TypeId="SubMenu"
+  Menu Id="LOCID=Selection" TypeId="BaseMenu"
+    Menu Id="SelectionMenuCommand" TypeId="SubMenu"
+  Menu Id="LOCID=View" TypeId="BaseMenu"
+    MenuItem Id="OrbitCommand"
+    MenuItem Id="LookAtCommand"
+    MenuItem Id="PanCommand"
+    MenuItem Id="ZoomCommand"
+    MenuItem Id="ZoomFitCommandGroup"
+    Separator
+    Menu Id="ViewDisplayCommand" TypeId="SubMenu"
+      MenuItem Id="ViewVisualStyleCommand"
+      MenuItem Id="ViewEnvCommand"
+      MenuItem Id="ViewGraphicsPresetCommand"
+      MenuItem Id="ViewEffectCommand"
+      MenuItem Id="VisibilityOverrideCommand"
+      MenuItem Id="ViewCameraCommand"
+      MenuItem Id="GroundPlaneOffsetCommand"
+    Menu Id="ViewLayoutGridCommand" TypeId="SubMenu"
+      MenuItem Id="DefineGridCmd"
+      MenuItem Id="ToggleIncrementalMoveCmd"
+    Menu Id="SplitViewCameraCommand" TypeId="SubMenu"
+      MenuItem Id="MultiViewCmd"
+      MenuItem Id="SingleViewCmd"
+      MenuItem Id="SplitViewResetCmd"
+      MenuItem Id="SplitViewWindowSyncCommand"
+      MenuItem Id="SplitViewVisualStyleCommand"
+    MenuItem Id="ViewWidgetCommand"
+    Separator
+    MenuItem Id="HideViewCubeCommand"
+    MenuItem Id="ShowViewCubeCommand"
+    MenuItem Id="HideBrowserCommand"
+    MenuItem Id="ShowBrowserCommand"
+    MenuItem Id="HideActivityFeedCommand"
+    MenuItem Id="ShowActivityFeedCommand"
+    MenuItem Id="HideCommandPaletteCommand"
+    MenuItem Id="ShowCommandPaletteCommand"
+    MenuItem Id="HideTextCommandsCommand"
+    MenuItem Id="ShowTextCommandsCommand"
+    MenuItem Id="HideElectronDescriptionCommand"
+    MenuItem Id="ShowElectronDescriptionCommand"
+    MenuItem Id="HideNavigationToolbarCommand"
+    MenuItem Id="ShowNavigationToolbarCommand"
+    MenuItem Id="HideCommandToolbarCommand"
+    MenuItem Id="ShowCommandToolbarCommand"
+    MenuItem Id="DashboardModeOpenCommand"
+    MenuItem Id="DashboardModeCloseCommand"
+    MenuItem Id="HidePerformanceOverlayCommand"
+    MenuItem Id="ShowPerformanceOverlayCommand"
+    Separator
+    MenuItem Id="ResetToDefaultLayoutCommand"
+    Separator
+    MenuItem Id="ShowWorkspaceFullScreenCommand"
+    MenuItem Id="ShowWorkspaceNormalCommand"
+    Separator
+    MenuItem Id="ShowFusionHomeCmd"
+  Menu Id="LOCID=Window" TypeId="BaseMenu"
+    MenuItem Id="MinimizeCommand"
+    MenuItem Id="ZoomWindowCommand"
+    MenuItem Id="CycleTabsForwardCommand"
+    MenuItem Id="CycleTabsBackwardCommand"
+    Separator
+    MenuItem Id="BringAllToFrontCommand"
+    Separator
+    Menu Id="CurrentlyOpenDocumentsCommand" TypeId="SubMenu"
+  Menu Id="LOCID=Help" TypeId="BaseMenu"
+    Separator
+    Menu Id="LearningAndHelpCommand" TypeId="SubMenu"
+      MenuItem Id="HelpCommand"
+      MenuItem Id="LearningAndTutorialsCommand"
+      MenuItem Id="APIHelpCommand"
+    MenuItem Id="LearningPaletteCommand"
+    MenuItem Id="AAChatCommand"
+    Menu Id="CommunityCommand" TypeId="SubMenu"
+      MenuItem Id="ForumCommand"
+      MenuItem Id="SubmitAnIdeaCommand"
+      MenuItem Id="BlogCommand"
+    Menu Id="SupportAndDiagnosticsCommand" TypeId="SubMenu"
+      MenuItem Id="FeedbackCommand"
+      MenuItem Id="AnnotateLogFileCommand"
+      MenuItem Id="GatherDiagnosticsDataCommand"
+      MenuItem Id="GraphicsDiagnosticsCommand"
+      MenuItem Id="ClearUserCacheCommand"
+      MenuItem Id="ServiceUtilityCommand"
+      MenuItem Id="PerfFeedbackRecorderCmd"
+    MenuItem Id="ShareFeedbackCommand"
+    MenuItem Id="PreReleaseFeedbackCommand"
+    MenuItem Id="StreetTeamCommand"
+    MenuItem Id="GuideOpenCommand"
+    Separator
+    MenuItem Id="UpdateNowCommand"
+    MenuItem Id="WhatsNewCommand"
+    MenuItem Id="ReleaseNotesCommand"
+    MenuItem Id="AboutBoxCommand"
+    Separator
+    MenuItem Id="TutorialsCommand"
+    MenuItem Id="QuickStartCommand"
+    MenuItem Id="VideosCommand"
+    MenuItem Id="CIPCommand"
