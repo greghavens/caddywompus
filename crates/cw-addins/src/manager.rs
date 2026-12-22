@@ -1512,7 +1512,7 @@ pub(crate) mod tests {
         assert_eq!(fixture.log(), ["run Fine startup=true"]);
         assert!(!fixture.manager.record(&crashed).unwrap().run_on_startup);
         assert!(fixture.manager.record(&fine).unwrap().run_on_startup);
-        assert_eq!(fixture.manager.take_startup_skipped(), [crashed.clone()]);
+        assert_eq!(fixture.manager.take_startup_skipped(), std::slice::from_ref(&crashed));
         // The next launch runs neither the skipped program nor reads a stale marker.
         let mut next = Fixture::new();
         next.manager.set_paths(fixture.manager.paths().clone());
@@ -1655,7 +1655,7 @@ pub(crate) mod tests {
         assert_eq!(fixture.manager.unlink(&entry), Ok(true));
         assert!(fixture.manager.record(&entry).is_none());
         assert!(fixture.manager.is_running(&entry));
-        assert_eq!(fixture.manager.unloaded(), [entry.clone()]);
+        assert_eq!(fixture.manager.unloaded(), std::slice::from_ref(&entry));
         assert!(!fixture.store_text().contains("Linked"));
     }
 
