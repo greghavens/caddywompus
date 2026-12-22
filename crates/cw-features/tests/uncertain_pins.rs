@@ -2942,16 +2942,13 @@ fn retired_single_set_reads() {
     );
 }
 
-/// CF-56: a Profile collection is accepted unconditionally — the model stores
-/// the collection and runs no geometric adjacency test at add.
+/// A collection of profiles is accepted as one section without any check that
+/// the profiles touch: the add succeeds and both profiles read back.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn loft_profile_collection_contiguity() {
+fn loft_profile_collection_is_accepted_without_contiguity_check() {
     use cw_features::loft::{LoftFeatures, LoftSectionEntity};
 
     let mut comp = Component::new();
-    // Two profiles that the oracle would know do NOT touch: the model still
-    // accepts the collection (no geometric check at this layer).
     let first = comp.add_profile(circle_geometry());
     let second = comp.add_profile(circle_geometry());
     let third = comp.add_profile(circle_geometry());
@@ -2964,69 +2961,23 @@ fn loft_profile_collection_contiguity() {
         .loft_sections_mut()
         .add(LoftSectionEntity::Profile(third))
         .unwrap();
-    let _id = LoftFeatures::add(&mut comp, &input).unwrap();
+    clear_last_error();
+    LoftFeatures::add(&mut comp, &input).unwrap();
+    assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
     let feature = LoftFeatures::new(&comp).item(0).unwrap();
-    assert!(feature.state().is_some());
     assert_eq!(feature.loft_sections().unwrap().count(), 2);
     assert_eq!(
-        feature
-            .loft_sections()
-            .unwrap()
-            .item(0)
-            .unwrap()
-            .entity()
-            .map(|e| e.kind()),
-        Some("ProfileCollection")
+        feature.loft_sections().unwrap().item(0).unwrap().entity(),
+        Some(&LoftSectionEntity::ProfileCollection(vec![first, second]))
     );
 }
 
-/// CF-57: the four §24.6 loft role parameters keep the "0" placeholder
-/// expressions after `add` (the map settles the roles, not the values).
+/// A loft creates only the role parameters its end conditions need: none for
+/// two free ends; a direction start (angle a, weight w) and a tangent end
+/// (weight v) give Start Weight = w, Start TakeOff Angle = a, End Weight = v.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn loft_role_parameter_expressions() {
-    use cw_features::loft::{LoftFeatures, LoftSectionEntity};
-
-    let mut comp = Component::new();
-    let first = comp.add_profile(circle_geometry());
-    let second = comp.add_profile(circle_geometry());
-    let mut input = LoftFeatures::create_input(FeatureOperations::NewBodyFeatureOperation);
-    input
-        .loft_sections_mut()
-        .add(LoftSectionEntity::Profile(first))
-        .unwrap();
-    input
-        .loft_sections_mut()
-        .add(LoftSectionEntity::Profile(second))
-        .unwrap();
-    let _id = LoftFeatures::add(&mut comp, &input).unwrap();
-    let state = LoftFeatures::new(&comp).item(0).unwrap().state().unwrap();
-    let roles: Vec<String> = state
-        .param_ids()
-        .iter()
-        .map(|pid| comp.param(*pid).unwrap().role().to_owned())
-        .collect();
-    assert_eq!(
-        roles,
-        vec![
-            "Start Weight",
-            "Start TakeOff Angle",
-            "End Weight",
-            "End TakeOff Angle"
-        ]
-    );
-    for pid in state.param_ids() {
-        assert_eq!(comp.param(*pid).unwrap().expression(), "0");
-    }
-}
-
-/// CF-58: the `endCondition` getter is ungated (the crate models gates on
-/// setters only) — it reads the stored state, applying only the settled
-/// first/last-of-open-loft null rule.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn loft_end_condition_getter_gating() {
-    use cw_features::loft::{LoftFeatures, LoftSectionEntity, LoftSections};
+fn loft_parameters_follow_the_end_conditions() {
+    use cw_features::loft::{LoftFeatures, LoftSectionEntity, Path, PathEntity};
 
     let mut comp = Component::new();
     let first = comp.add_profile(circle_geometry());
@@ -3041,20 +2992,95 @@ fn loft_end_condition_getter_gating() {
         .add(LoftSectionEntity::Profile(second))
         .unwrap();
     let id = LoftFeatures::add(&mut comp, &input).unwrap();
-    // The design is NOT rolled back to the loft: the setter gate fails code 3,
-    // but the read path still returns the stored state (ungated).
-    assert!(LoftSections::set_free_end_condition(&mut comp, id, 0).is_err());
-    let feature = LoftFeatures::new(&comp).item(0).unwrap();
-    assert!(feature.loft_sections().is_some());
-    assert!(
-        feature
-            .loft_sections()
-            .unwrap()
-            .item(0)
+    assert!(comp.feature(id).unwrap().parameters().is_empty());
+    assert_eq!(comp.params().len(), 0);
+
+    let mut input = LoftFeatures::create_input(FeatureOperations::NewBodyFeatureOperation);
+    input
+        .loft_sections_mut()
+        .add(LoftSectionEntity::Profile(first))
+        .unwrap();
+    input
+        .loft_sections_mut()
+        .add(LoftSectionEntity::Path(Path::from_entities(vec![
+            PathEntity::BRepEdge(cw_topology::EdgeId::new(0)),
+        ])))
+        .unwrap();
+    input
+        .loft_sections_mut()
+        .set_direction_end_condition(0, Some(ValueInput::Real(0.5)), Some(ValueInput::Real(1.5)))
+        .unwrap();
+    input
+        .loft_sections_mut()
+        .set_tangent_end_condition(1, Some(ValueInput::Real(2.5)))
+        .unwrap();
+    let id = LoftFeatures::add(&mut comp, &input).unwrap();
+    let ctx = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+    let params: Vec<(&str, f64)> = comp
+        .feature(id)
+        .unwrap()
+        .parameters()
+        .iter()
+        .map(|p| {
+            let param = comp.param(*p).unwrap();
+            (param.role(), param.value(&ctx).unwrap())
+        })
+        .collect();
+    assert_eq!(params.len(), 3);
+    assert_eq!(params[0].0, "Start Weight");
+    assert!((params[0].1 - 1.5).abs() < 1e-12);
+    assert_eq!(params[1].0, "Start TakeOff Angle");
+    assert!((params[1].1 - 0.5).abs() < 1e-12);
+    assert_eq!(params[2].0, "End Weight");
+    assert!((params[2].1 - 2.5).abs() < 1e-12);
+}
+
+/// The `endCondition` read needs no roll-back: section 0 reads its condition
+/// without error; a middle section of a three-section loft fails with code 3;
+/// a closed loft still reads its first section.
+#[test]
+fn loft_end_condition_read_is_not_gated() {
+    use cw_features::loft::{LoftFeatures, LoftSectionEntity};
+
+    let mut comp = Component::new();
+    let profiles: Vec<_> = (0..3)
+        .map(|_| comp.add_profile(circle_geometry()))
+        .collect();
+    let mut input = LoftFeatures::create_input(FeatureOperations::NewBodyFeatureOperation);
+    for profile in &profiles {
+        input
+            .loft_sections_mut()
+            .add(LoftSectionEntity::Profile(*profile))
+            .unwrap();
+    }
+    LoftFeatures::add(&mut comp, &input).unwrap();
+    let mut closed = input.clone();
+    closed.set_is_closed(true).unwrap();
+    LoftFeatures::add(&mut comp, &closed).unwrap();
+
+    clear_last_error();
+    let sections = LoftFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .loft_sections()
+        .unwrap();
+    assert!(sections.item(0).unwrap().end_condition().unwrap().is_some());
+    assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+    assert_eq!(
+        sections
+            .item(1)
             .unwrap()
             .end_condition()
-            .is_some()
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
     );
+    let sections = LoftFeatures::new(&comp)
+        .item(1)
+        .unwrap()
+        .loft_sections()
+        .unwrap();
+    assert!(sections.item(0).unwrap().end_condition().unwrap().is_some());
 }
 
 /// CF-59: the cell generation is a placeholder — one cell per tool, no cell
