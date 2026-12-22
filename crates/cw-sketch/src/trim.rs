@@ -242,7 +242,52 @@ impl Shape {
     /// The parameter of the point of the curve itself nearest `p`: wrapped into the domain
     /// on a closed curve, the nearer end beyond an open curve's ends.
     pub(crate) fn nearest_param(&self, p: Point3) -> f64 {
-        self.settle(self.param_of(p))
+        let (center, u, v, a, b, start) = match self {
+            Self::Ellipse(e) => (
+                e.center(),
+                e.major_axis(),
+                e.normal().cross(e.major_axis()),
+                e.major_radius(),
+                e.minor_radius(),
+                0.0,
+            ),
+            Self::EllipticalArc(e) => (
+                e.center(),
+                e.major_axis(),
+                e.normal().cross(e.major_axis()),
+                e.major_radius(),
+                e.minor_radius(),
+                e.start_angle(),
+            ),
+            _ => return self.settle(self.param_of(p)),
+        };
+        // The eccentric angle is not the nearest point of an ellipse: take the best of
+        // evenly spaced parameters and refine it with Newton steps on (P − p)·P′ = 0,
+        // P″ = c − P.
+        let (lo, hi) = self.domain();
+        let dist = |t: f64| self.point(t).distance_to(p);
+        let mut t = (0..=64)
+            .map(|i| lo + (hi - lo) * (f64::from(i) / 64.0))
+            .min_by(|x, y| dist(*x).total_cmp(&dist(*y)))
+            .unwrap_or(lo);
+        for _ in 0..NEWTON_STEPS {
+            let (q, d1) = on_ellipse(center, u, v, a, b, start + t);
+            let f = (q - p).dot(d1);
+            let fp = d1.dot(d1) + (q - p).dot(center - q);
+            if fp <= 0.0 || !fp.is_finite() {
+                break;
+            }
+            let step = f / fp;
+            let next = self.settle(t - step);
+            if dist(next) > dist(t) {
+                break;
+            }
+            t = next;
+            if step.abs() <= 1e-15 {
+                break;
+            }
+        }
+        t
     }
 
     /// The parameter of the point of the curve nearest `p` (for a pick beyond an open
