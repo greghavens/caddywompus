@@ -7,8 +7,8 @@ use cw_units::{Dimensions, SimpleUnit, convert, format_units, parse_unit};
 #[test]
 #[ignore = "needs differential confirmation"]
 fn unconfirmed_unit_spellings() {
-    // Decoded reference: corroborated only by evidence recorded in the registry; its scope of
-    // application is not decoded. The spellings below are this port's choice. evaluateExpression
+    // Reference: corroborated only by recorded evidence; its scope of
+    // application is not established. The spellings below are this port's choice. evaluateExpression
     // ("1 <spelling>", "internalUnits") for each spelling must succeed with the listed unit;
     // also try the unit-name strings reported by the units manager.
     assert_eq!(names::CIRCULAR_MIL, ("circularmil", "cmil"));
@@ -26,8 +26,7 @@ fn unconfirmed_unit_spellings() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn magnitude_prefix_support_set() {
-    // The true/false prefix-support split is confirmed (recorded in the
-    // registry). The expectation is SI-style units only (not inch/foot/degree), which is the
+    // The true/false prefix-support split is confirmed. The expectation is SI-style units only (not inch/foot/degree), which is the
     // set below. For every simple unit, evaluate "1 k<symbol>" and "1 m<symbol>": the set that
     // parses must equal the units marked as accepting prefixes here.
     let with: Vec<_> = SimpleUnit::ALL
@@ -48,8 +47,7 @@ fn magnitude_prefix_support_set() {
 #[ignore = "needs differential confirmation"]
 fn case_plural_and_juxtaposition_rules() {
     // The reference
-    // parses "INCH" and "FT" (units without magnitudes) but not "MM" (recorded in
-    // the registry); it parses "kilom" (long prefix + symbol), where this port rejects it:
+    // parses "INCH" and "FT" (units without magnitudes) but not "MM"; it parses "kilom" (long prefix + symbol), where this port rejects it:
     // the assertion below records that known divergence. MM, inches and "N m" failures are confirmed.
     assert!(parse_unit("MM").is_err());
     assert!(parse_unit("inches").is_err());
@@ -77,7 +75,7 @@ fn canonical_spacing_matches_format_units() {
 fn temperature_offset_in_compound_units() {
     // In this crate the offset applies only to a lone unprefixed unit, so C/s converts by
     // difference while a lone unprefixed C keeps its offset. Recorded results:
-    // 1.0 C/s converts to 1.0 K/s; 1.0 C converts to 274.15 K (recorded in the registry).
+    // 1.0 C/s converts to 1.0 K/s; 1.0 C converts to 274.15 K.
     assert_eq!(convert(1.0, "C/s", "K/s", None).unwrap(), 1.0);
     assert_eq!(convert(1.0, "C", "K", None).unwrap(), 274.15);
 }
@@ -87,8 +85,7 @@ fn temperature_offset_in_compound_units() {
 fn independent_dimensions() {
     // Confirmed: angle, solid angle, currency, percentage and pieces are separate unit types, so
     // % and rad are not compatible with a plain number. Unconfirmed: the exposure value's
-    // quantity assignment (the decoded reference shows conversion 1.0 / offset 0 for it; the
-    // supporting evidence is recorded in the registry). Check whether percent, pieces, currency and angle
+    // quantity assignment (the reference shows conversion 1.0 / offset 0 for it). Check whether percent, pieces, currency and angle
     // are compatible with a plain number (evaluateExpression("50 %", "") and ("1 rad", "")) and
     // where EV sits. Here they are independent.
     let pct = parse_unit("%").unwrap().dimensions();
@@ -107,8 +104,7 @@ fn independent_dimensions() {
 fn prefixed_factor_rounding() {
     // Confirmed: in this crate a unit's base factor is the product of its conversion value
     // raised to its power times the prefix factor. Recorded results: 1 mm is bit-identical to
-    // 0.1 internal units, and in^3 is 2.54 multiplied three times (recorded in the
-    // registry).
+    // 0.1 internal units, and in^3 is 2.54 multiplied three times.
     assert_eq!(convert(1.0, "mm", "internalUnits", None).unwrap(), 0.1);
     assert_eq!(
         convert(1.0, "in^3", "internalUnits", None).unwrap(),
