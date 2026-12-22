@@ -134,15 +134,30 @@ pub fn loft_min_profiles_check(profile_body_count: usize) -> Option<&'static str
 /// whose truncation does not fit the integer count, is not a facet number (`None`). An
 /// expression is stored untruncated — whether the kernel truncates after evaluating it is
 /// unverified (UNCERTAIN SM-26).
-fn facet_number_value(value: ValueInput) -> Option<ValueInput> {
-    match value {
-        ValueInput::Real(number) => {
-            let count = number.trunc();
-            (count.is_finite() && count.abs() <= f64::from(i32::MAX))
-                .then_some(ValueInput::Real(count))
-        }
-        other => Some(other),
+/// Resolves a facet value the way the feature keeps it: a facet number is evaluated as a
+/// unitless count and truncated toward zero (`2.7` → 2, `-2.7` → -2; strings too), and
+/// must be finite and fit an integer count; the expression text is not kept. A chord
+/// tolerance or facet distance must evaluate as a length and a facet angle as an angle;
+/// they are kept as given.
+fn resolve_facet(
+    control: LoftedFlangeFacetControlTypes,
+    value: &ValueInput,
+) -> Result<ValueInput, SheetMetalError> {
+    let (units, message) = match control {
+        LoftedFlangeFacetControlTypes::ChordTolerance => (value::LENGTH, CHORD_TOLERANCE_MSG),
+        LoftedFlangeFacetControlTypes::FacetDistance => (value::LENGTH, FACET_DISTANCE_MSG),
+        LoftedFlangeFacetControlTypes::FacetAngle => (value::ANGLE, FACET_ANGLE_MSG),
+        LoftedFlangeFacetControlTypes::FacetNumber => (value::UNITLESS, FACET_NUMBER_MSG),
+    };
+    let number = value::evaluate(value, units).ok_or(SheetMetalError::BadApi(message))?;
+    if control != LoftedFlangeFacetControlTypes::FacetNumber {
+        return Ok(value.clone());
     }
+    let count = number.trunc();
+    if !count.is_finite() || count.abs() > f64::from(i32::MAX) {
+        return Err(SheetMetalError::BadApi(FACET_NUMBER_MSG));
+    }
+    Ok(ValueInput::Real(count))
 }
 
 /// The profiles-setter checks (§7.2), in this order: null array → wrong count →
@@ -313,50 +328,82 @@ impl LoftedFlangeFeatureInput {
         self.facet_value.as_ref()
     }
 
-    /// `setFacetControlByChordTolerance(chordTolerance)` (§7.2): stores the type and
-    /// value; the input ignores the forming type (U-35). A null argument is rejected —
-    /// the raw setter returns false; the logged literal was not captured (UNCERTAIN
-    /// SM-26).
-    pub fn set_facet_control_by_chord_tolerance(&mut self, value: Option<ValueInput>) -> bool {
-        let Some(value) = value else {
-            return false;
-        };
-        self.facet_control = LoftedFlangeFacetControlTypes::ChordTolerance;
-        self.facet_value = Some(value);
-        true
+    /// Stores a facet control and its value as given: no unit or range check here, add
+    /// resolves the value. A null value is refused with `message` (code 3).
+    fn set_facet(
+        &mut self,
+        control: LoftedFlangeFacetControlTypes,
+        value: Option<ValueInput>,
+        message: &'static str,
+    ) -> Result<bool, SheetMetalError> {
+        api(|| {
+            let value = value.ok_or(SheetMetalError::BadApi(message))?;
+            self.facet_control = control;
+            self.facet_value = Some(value);
+            Ok(true)
+        })
     }
 
-    /// `setFacetControlByFacetAngle(facetAngle)` (§7.2): radians; null → false.
-    pub fn set_facet_control_by_facet_angle(&mut self, value: Option<ValueInput>) -> bool {
-        let Some(value) = value else {
-            return false;
-        };
-        self.facet_control = LoftedFlangeFacetControlTypes::FacetAngle;
-        self.facet_value = Some(value);
-        true
+    /// `setFacetControlByChordTolerance(chordTolerance)` (§7.2): a length; the input
+    /// ignores the forming type (U-35).
+    ///
+    /// # Errors
+    /// A null value (code 3).
+    pub fn set_facet_control_by_chord_tolerance(
+        &mut self,
+        value: Option<ValueInput>,
+    ) -> Result<bool, SheetMetalError> {
+        self.set_facet(
+            LoftedFlangeFacetControlTypes::ChordTolerance,
+            value,
+            CHORD_TOLERANCE_MSG,
+        )
     }
 
-    /// `setFacetControlByFacetDistance(facetDistance)` (§7.2): length; null → false.
-    pub fn set_facet_control_by_facet_distance(&mut self, value: Option<ValueInput>) -> bool {
-        let Some(value) = value else {
-            return false;
-        };
-        self.facet_control = LoftedFlangeFacetControlTypes::FacetDistance;
-        self.facet_value = Some(value);
-        true
+    /// `setFacetControlByFacetAngle(facetAngle)` (§7.2): an angle.
+    ///
+    /// # Errors
+    /// A null value (code 3).
+    pub fn set_facet_control_by_facet_angle(
+        &mut self,
+        value: Option<ValueInput>,
+    ) -> Result<bool, SheetMetalError> {
+        self.set_facet(
+            LoftedFlangeFacetControlTypes::FacetAngle,
+            value,
+            FACET_ANGLE_MSG,
+        )
     }
 
-    /// `setFacetControlByFacetNumber(facetNumber)` (§7.2): unitless integer, documented
-    /// 1..1000 but not enforced; a real is truncated before the kernel sees it. Null, or a
-    /// real that is not finite or does not fit the integer count, gives false and stores
-    /// nothing.
-    pub fn set_facet_control_by_facet_number(&mut self, value: Option<ValueInput>) -> bool {
-        let Some(value) = value.and_then(facet_number_value) else {
-            return false;
-        };
-        self.facet_control = LoftedFlangeFacetControlTypes::FacetNumber;
-        self.facet_value = Some(value);
-        true
+    /// `setFacetControlByFacetDistance(facetDistance)` (§7.2): a length.
+    ///
+    /// # Errors
+    /// A null value (code 3).
+    pub fn set_facet_control_by_facet_distance(
+        &mut self,
+        value: Option<ValueInput>,
+    ) -> Result<bool, SheetMetalError> {
+        self.set_facet(
+            LoftedFlangeFacetControlTypes::FacetDistance,
+            value,
+            FACET_DISTANCE_MSG,
+        )
+    }
+
+    /// `setFacetControlByFacetNumber(facetNumber)` (§7.2): a unitless count, stored as
+    /// given; add truncates it (no range check: 0 and 1001 both compute).
+    ///
+    /// # Errors
+    /// A null value (code 3).
+    pub fn set_facet_control_by_facet_number(
+        &mut self,
+        value: Option<ValueInput>,
+    ) -> Result<bool, SheetMetalError> {
+        self.set_facet(
+            LoftedFlangeFacetControlTypes::FacetNumber,
+            value,
+            FACET_NUMBER_MSG,
+        )
     }
 
     /// `operation` (§7.2): default NewBody.
@@ -571,8 +618,8 @@ impl LoftedFlangeFeature {
     ) -> Result<bool, SheetMetalError> {
         self.edit(|record| {
             let value = value.ok_or(SheetMetalError::BadApi(message))?;
+            record.facet_value = Some(resolve_facet(control, &value)?);
             record.facet_control = control;
-            record.facet_value = Some(value);
             Ok(true)
         })
     }
@@ -638,7 +685,7 @@ impl LoftedFlangeFeature {
     ) -> Result<bool, SheetMetalError> {
         self.set_facet(
             LoftedFlangeFacetControlTypes::FacetNumber,
-            value.and_then(facet_number_value),
+            value,
             FACET_NUMBER_MSG,
         )
     }
@@ -774,11 +821,14 @@ impl LoftedFlangeFeatures {
         if input.profiles.len() != 2 {
             return Err(SheetMetalError::BadApi(PROFILES_COUNT_MSG));
         }
-        // U-35: type still ChordTolerance with no value.
-        if input.facet_control == LoftedFlangeFacetControlTypes::ChordTolerance
-            && input.facet_value.is_none()
-        {
-            return Err(SheetMetalError::BadApi(FACET_GATE_MSG));
+        // U-35: a brake-formed flange needs its facet control set; a die-formed one skips
+        // the facet value altogether.
+        let mut facet_value = input.facet_value;
+        if input.forming_type == LoftedFlangeFormingTypes::BrakeForm {
+            let Some(value) = &facet_value else {
+                return Err(SheetMetalError::BadApi(FACET_GATE_MSG));
+            };
+            facet_value = Some(resolve_facet(input.facet_control, value)?);
         }
         let name = format!(
             "LoftedFlange{}",
@@ -792,7 +842,7 @@ impl LoftedFlangeFeatures {
             orientation: input.orientation,
             forming_type: input.forming_type,
             facet_control: input.facet_control,
-            facet_value: input.facet_value,
+            facet_value,
             operation: input.operation,
             bend_radius_override: input.bend_radius_override.materialized(),
         }));
@@ -850,7 +900,9 @@ mod tests {
         let mut input = LoftedFlangeFeatures::new()
             .create_input(&component, start, end)
             .unwrap();
-        input.set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)));
+        input
+            .set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)))
+            .unwrap();
         input
     }
 
@@ -885,7 +937,11 @@ mod tests {
 
         // Any one of the four setters satisfies the gate.
         let mut input = features.create_input(&component, start, end).unwrap();
-        assert!(input.set_facet_control_by_chord_tolerance(Some(ValueInput::Real(0.1))));
+        assert!(
+            input
+                .set_facet_control_by_chord_tolerance(Some(ValueInput::Real(0.1)))
+                .unwrap()
+        );
         assert_eq!(
             input.facet_control(),
             LoftedFlangeFacetControlTypes::ChordTolerance
@@ -893,17 +949,39 @@ mod tests {
         assert_eq!(input.facet_value(), Some(&ValueInput::Real(0.1)));
         let feature = features.add(input).unwrap();
         assert_eq!(feature.name(), "LoftedFlange1");
+        // A die-formed flange has no facets: add skips the gate.
+        let mut input = features.create_input(&component, start, end).unwrap();
+        input.set_forming_type(LoftedFlangeFormingTypes::DieForm);
+        assert!(features.add(input).is_ok());
     }
 
     #[test]
-    fn input_facet_setters_null_returns_false_and_stores_nothing() {
-        // §7.2: the input setters check only for null; null stores nothing (the
-        // logged literal was not captured, UNCERTAIN SM-26).
+    fn input_facet_setters_refuse_null_and_store_nothing() {
+        // §7.2: the input setters check only for null, each with its own message
+        // (code 3); null stores nothing.
         let mut input = ready_input();
-        assert!(!input.set_facet_control_by_chord_tolerance(None));
-        assert!(!input.set_facet_control_by_facet_angle(None));
-        assert!(!input.set_facet_control_by_facet_distance(None));
-        assert!(!input.set_facet_control_by_facet_number(None));
+        for (result, message) in [
+            (
+                input.set_facet_control_by_chord_tolerance(None),
+                CHORD_TOLERANCE_MSG,
+            ),
+            (
+                input.set_facet_control_by_facet_angle(None),
+                FACET_ANGLE_MSG,
+            ),
+            (
+                input.set_facet_control_by_facet_distance(None),
+                FACET_DISTANCE_MSG,
+            ),
+            (
+                input.set_facet_control_by_facet_number(None),
+                FACET_NUMBER_MSG,
+            ),
+        ] {
+            let err = result.unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+            assert_eq!(err.message(), message);
+        }
         // The last successful setter's value survives.
         assert_eq!(
             input.facet_control(),
@@ -913,16 +991,29 @@ mod tests {
     }
 
     #[test]
-    fn facet_number_is_truncated_and_not_range_checked() {
-        // §7.2: a real facet number is truncated before the kernel sees it; 0 and 1001
-        // both compute (§22.1), so the setter does not range-check.
-        let mut input = ready_input();
-        input.set_facet_control_by_facet_number(Some(ValueInput::Real(3.7)));
-        assert_eq!(input.facet_value(), Some(&ValueInput::Real(3.0)));
-        assert!(input.set_facet_control_by_facet_number(Some(ValueInput::Real(0.0))));
-        assert_eq!(input.facet_value(), Some(&ValueInput::Real(0.0)));
-        assert!(input.set_facet_control_by_facet_number(Some(ValueInput::Real(1001.0))));
-        assert_eq!(input.facet_value(), Some(&ValueInput::Real(1001.0)));
+    fn facet_number_is_truncated_at_add_and_not_range_checked() {
+        // §7.2: the input keeps the facet number as given; add evaluates it as a unitless
+        // count and truncates it toward zero, strings too, losing the text. 0 and 1001
+        // both compute (§22.1), so nothing range-checks it.
+        let (component, start, end) = two_profiles();
+        let mut features = LoftedFlangeFeatures::new();
+        for (given, kept) in [
+            (ValueInput::Real(3.7), 3.0),
+            (ValueInput::Real(-2.7), -2.0),
+            (ValueInput::Expression("2.7".to_owned()), 2.0),
+            (ValueInput::Real(0.0), 0.0),
+            (ValueInput::Real(1001.0), 1001.0),
+        ] {
+            let mut input = features.create_input(&component, start, end).unwrap();
+            assert!(
+                input
+                    .set_facet_control_by_facet_number(Some(given.clone()))
+                    .unwrap()
+            );
+            assert_eq!(input.facet_value(), Some(&given));
+            let feature = features.add(input).unwrap();
+            assert_eq!(feature.facet_value(), Some(ValueInput::Real(kept)));
+        }
     }
 
     #[test]
@@ -1058,7 +1149,9 @@ mod tests {
         let mut features = LoftedFlangeFeatures::new();
         let (component, start, end) = two_profiles();
         let mut input = features.create_input(&component, start, end).unwrap();
-        input.set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)));
+        input
+            .set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)))
+            .unwrap();
         assert!(input.set_operation(FeatureOperations::Join));
         assert_eq!(input.operation(), FeatureOperations::Join);
         let feature = features.add(input).unwrap();
@@ -1111,7 +1204,9 @@ mod tests {
         assert_eq!(err.message(), PROFILE_UNRESOLVED_MSG);
         assert!(features.create_input(&other, foreign, foreign).is_ok());
         // The feature-side setter runs the same check.
-        input.set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)));
+        input
+            .set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)))
+            .unwrap();
         let feature = features.add(input).unwrap();
         // Editing a created feature needs the roll-back (§1.4).
         assert!(feature.timeline_object().roll_to(true));
@@ -1129,7 +1224,9 @@ mod tests {
         let (component, a, b) = two_profiles();
         let mut features = LoftedFlangeFeatures::new();
         let mut input = features.create_input(&component, a, b).unwrap();
-        input.set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)));
+        input
+            .set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)))
+            .unwrap();
         assert!(
             input
                 .set_profiles(&component, Some(vec![Some(a), None]))
@@ -1146,14 +1243,25 @@ mod tests {
     fn non_finite_facet_numbers_are_rejected() {
         // A facet number that is not finite, or whose truncation does not fit the integer
         // count, is refused; finite 0 and 1001 stay accepted (§22.1).
-        let mut input = ready_input();
-        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300] {
-            assert!(!input.set_facet_control_by_facet_number(Some(ValueInput::Real(bad))));
-            assert_eq!(input.facet_value(), Some(&ValueInput::Real(8.0)));
-        }
-        assert!(input.set_facet_control_by_facet_number(Some(ValueInput::Real(0.0))));
-        assert!(input.set_facet_control_by_facet_number(Some(ValueInput::Real(1001.0))));
         let mut features = LoftedFlangeFeatures::new();
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300] {
+            let mut input = ready_input();
+            assert!(
+                input
+                    .set_facet_control_by_facet_number(Some(ValueInput::Real(bad)))
+                    .unwrap()
+            );
+            let err = features.add(input).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+            assert_eq!(err.message(), FACET_NUMBER_MSG);
+        }
+        assert_eq!(features.count(), 0);
+        let mut input = ready_input();
+        assert!(
+            input
+                .set_facet_control_by_facet_number(Some(ValueInput::Real(1001.0)))
+                .unwrap()
+        );
         let feature = features.add(input).unwrap();
         // Editing a created feature needs the roll-back (§1.4).
         assert!(feature.timeline_object().roll_to(true));
@@ -1187,11 +1295,13 @@ mod tests {
             .set_facet_control_by_facet_number(Some(ValueInput::Expression("7.9".to_owned())))
             .unwrap();
         assert_eq!(feature.facet_control_parameter().unwrap().value(), 7.0);
-        // An expression that does not evaluate in the role has no parameter value.
-        feature
+        // An expression that does not evaluate in the role is refused and changes nothing.
+        let err = feature
             .set_facet_control_by_facet_distance(Some(ValueInput::Expression("3 deg".to_owned())))
-            .unwrap();
-        assert!(feature.facet_control_parameter().is_none());
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), FACET_DISTANCE_MSG);
+        assert_eq!(feature.facet_control_parameter().unwrap().value(), 7.0);
     }
 
     #[test]
