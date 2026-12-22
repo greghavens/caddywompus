@@ -581,7 +581,9 @@ fn plane_at(origin: Point3, normal: Vector3) -> Result<Plane, FeatureError> {
 }
 
 /// Settles the cut of a hole feature (§6, U-HO9): the bore cylinder plus the
-/// drill-tip cone appended beyond the cylinder depth.
+/// drill-tip cone appended beyond the cylinder depth, and — once the conversion
+/// path has landed the head dimensions — the head frustum (`buildToolBody`
+/// unions them; CF-39).
 ///
 /// The settled shape (U-HO9, RE-VERIFIED):
 ///
@@ -592,7 +594,16 @@ fn plane_at(origin: Point3, normal: Vector3) -> Result<Plane, FeatureError> {
 ///   type it is the `HoleDiameter` parameter's value over two;
 /// - the **tip cone** carries the `TipAngle` parameter's included angle (the 118°
 ///   default, §6.2): its height is `r / tan(angle / 2)` and it is appended beyond
-///   the cylinder depth (the cut total is cylinder + cone).
+///   the cylinder depth;
+/// - the **head frustum** (a counterbored hole unions the `CBDepth` x
+///   `CBDiameter` cylinder, a countersunk hole the `CSDiameter`-to-`r` cone
+///   frustum at `CSAngle`): the settled frusta of `buildToolBody`, computed from
+///   the on-demand parameters the state carries — skipped while the conversion
+///   path has not landed them (CF-39); the head diameter must exceed the bore
+///   diameter (`HOLE_CBORE_DEPTH_ERROR` / `HOLE_CSUNK_DEPTH_ERROR`).
+///
+/// The cut total is the sum of the frustum volumes (the union overlap
+/// correction rides with the CF-25 boolean seam).
 ///
 /// The face grouping of a hole cut is a capture item (`UNCERTAIN.md`): the result
 /// carries the settled cut volume only.
@@ -600,13 +611,13 @@ fn plane_at(origin: Point3, normal: Vector3) -> Result<Plane, FeatureError> {
 /// # Errors
 /// Code 2 (`InternalValidation`) when the hole has no stored state, the feature is
 /// not live, a settled parameter is missing or does not evaluate, a tapped hole has
-/// no hidden thread, the depth or the tip angle is not positive, or the radius is
-/// not positive.
+/// no hidden thread, the depth or the tip angle is not positive, the radius is
+/// not positive, or a landed head diameter does not exceed the bore diameter.
 pub(crate) fn compute_hole(
     comp: &Component,
     hole_id: crate::feature::FeatureId,
 ) -> Result<Computed, FeatureError> {
-    use crate::hole::HoleTapType;
+    use crate::hole::{HoleTapType, HoleTypes};
 
     let state = comp
         .hole_state(hole_id)
@@ -650,14 +661,86 @@ pub(crate) fn compute_hole(
     let cylinder = std::f64::consts::PI * radius * radius * depth;
     let cone_height = radius / (tip_angle / 2.0).tan();
     let cone = std::f64::consts::PI * radius * radius * cone_height / 3.0;
+
+    // The head geometry (§6, `Na::HoleComputeUtil::buildToolBody`): the tool
+    // body unions the bore frustum with the head frustum — the counterbore
+    // cylinder (`CBDepth` x `CBDiameter`, landed only for a positive depth) or
+    // the countersink cone frustum (`CSDiameter` tapering to the bore radius at
+    // `CSAngle`, landed only for an angle in (0, π)). The head dimensions are
+    // on-demand parameters the state stores as `Option<ParamId>`: while the
+    // conversion path has not landed them the head frustum is skipped
+    // (`UNCERTAIN.md` CF-39), and the two health gates below apply to landed
+    // dimensions only. The frustum volumes are summed — the union overlap
+    // correction rides with the CF-25 boolean seam.
+    let head_volume = match state.hole_type {
+        HoleTypes::SimpleHoleType => 0.0,
+        HoleTypes::CounterboreHoleType => {
+            match (state.cb_diameter, state.cb_depth) {
+                (Some(cb_diameter), Some(cb_depth)) => {
+                    let cb_radius = head_param_value(comp, cb_diameter, &context)? / 2.0;
+                    // HOLE_CBORE_DEPTH_ERROR: the counterbore must be wider
+                    // than the bore.
+                    if cb_radius <= radius {
+                        return Err(FeatureError::InternalValidation(
+                            "hole compute: HOLE_CBORE_DEPTH_ERROR — the counterbore diameter does not exceed the bore diameter",
+                        ));
+                    }
+                    let cb_depth_value = head_param_value(comp, cb_depth, &context)?;
+                    if cb_depth_value > 0.0 {
+                        std::f64::consts::PI * cb_radius * cb_radius * cb_depth_value
+                    } else {
+                        0.0
+                    }
+                }
+                _ => 0.0,
+            }
+        }
+        HoleTypes::CountersinkHoleType => {
+            match (state.cs_diameter, state.cs_angle) {
+                (Some(cs_diameter), Some(cs_angle)) => {
+                    let cs_radius = head_param_value(comp, cs_diameter, &context)? / 2.0;
+                    // HOLE_CSUNK_DEPTH_ERROR: the countersink must be wider
+                    // than the bore.
+                    if cs_radius <= radius {
+                        return Err(FeatureError::InternalValidation(
+                            "hole compute: HOLE_CSUNK_DEPTH_ERROR — the countersink diameter does not exceed the bore diameter",
+                        ));
+                    }
+                    let cs_angle_value = head_param_value(comp, cs_angle, &context)?;
+                    if cs_angle_value > 0.0 && cs_angle_value < std::f64::consts::PI {
+                        let height = (cs_radius - radius) / (cs_angle_value / 2.0).tan();
+                        std::f64::consts::PI * height / 3.0
+                            * (cs_radius * cs_radius + cs_radius * radius + radius * radius)
+                    } else {
+                        0.0
+                    }
+                }
+                _ => 0.0,
+            }
+        }
+    };
+
     Ok(Computed {
-        volume: cylinder + cone,
+        volume: cylinder + cone + head_volume,
         radii: Vec::new(),
         start_faces: Vec::new(),
         end_faces: Vec::new(),
         side_faces: Vec::new(),
         topology: None,
     })
+}
+
+/// One stored head parameter's value in the internal unit (the head frusta read
+/// the on-demand `ParamId`s the hole state carries; CF-39).
+fn head_param_value(
+    comp: &Component,
+    pid: crate::parameter::ParamId,
+    context: &UnitContext,
+) -> Result<f64, FeatureError> {
+    let param = comp.param(pid).ok_or(FeatureError::InternalValidation(
+        "hole compute: the head parameter is not live",
+    ))?;
+    param.value(context)
 }
 
 /// One role parameter of a feature's value in the internal unit (the hole compute

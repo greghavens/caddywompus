@@ -731,6 +731,106 @@ fn counterbore_countersink_factories_carry_only_the_diameter() {
     assert_eq!(input.hole_type(), HoleTypes::CountersinkHoleType);
 }
 
+/// CF-39: the settled head frusta (`buildToolBody` unions them with the bore
+/// frustum) compute from the landed on-demand parameters; while no API path has
+/// landed them (the current model state: the factories carry only the diameter,
+/// CF-27) the compute skips the head frustum. The health gates apply to landed
+/// dimensions only.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn hole_compute_heads_need_landed_dimensions() {
+    let mut comp = Component::new();
+    let mut input =
+        HoleFeatureInput::create_counterbore_input(ValueInput::Real(1.0), true).unwrap();
+    input
+        .set_position(HolePositionDefinition::SketchPoint {
+            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+        })
+        .unwrap();
+    input
+        .set_all_extent(cw_features::ExtentDirection::Negative)
+        .unwrap();
+    let id = HoleFeatures::add(&mut comp, &input).unwrap();
+
+    // The base roles settle: depth 3 cm, diameter 1 cm (radius 0.5), tip angle
+    // 2 rad (the tip cone: height 0.5 / tan(1)).
+    let pids: Vec<ParamId> = comp.feature(id).unwrap().parameters().to_vec();
+    comp.param_mut(pids[0]).unwrap().set_expression("3");
+    comp.param_mut(pids[1]).unwrap().set_expression("1");
+    comp.param_mut(pids[2]).unwrap().set_expression("2");
+    let bore_tip = std::f64::consts::PI * 0.5 * 0.5 * 3.0
+        + std::f64::consts::PI * 0.5 * 0.5 * (0.5 / (2.0_f64 / 2.0).tan()) / 3.0;
+
+    // No head dimensions landed: the head frustum is skipped (bore + tip only),
+    // the topology stays None (the CF-25 seam).
+    let computed = comp.compute_hole(id).unwrap();
+    assert!(computed.topology.is_none());
+    assert!((computed.volume - bore_tip).abs() < 1e-9);
+
+    // The dimensions land (the conversion path's allocation, U-GEN4/B):
+    // CBDiameter 2 cm (radius 1 > the bore radius), CBDepth 1 cm → the
+    // counterbore cylinder unions in.
+    let cb_depth = comp.allocate_param("CBDepth", "1");
+    let cb_diameter = comp.allocate_param("CBDiameter", "2");
+    let state = comp.hole_state_mut(id).unwrap();
+    state.cb_depth = Some(cb_depth);
+    state.cb_diameter = Some(cb_diameter);
+    let cb_cylinder = std::f64::consts::PI * 1.0 * 1.0 * 1.0;
+    let computed = comp.compute_hole(id).unwrap();
+    assert!((computed.volume - (bore_tip + cb_cylinder)).abs() < 1e-9);
+
+    // A zero counterbore depth skips the frustum (no error).
+    comp.param_mut(cb_depth).unwrap().set_expression("0");
+    let computed = comp.compute_hole(id).unwrap();
+    assert!((computed.volume - bore_tip).abs() < 1e-9);
+
+    // HOLE_CBORE_DEPTH_ERROR: the counterbore diameter must exceed the bore
+    // diameter (code 2).
+    comp.param_mut(cb_depth).unwrap().set_expression("1");
+    comp.param_mut(cb_diameter).unwrap().set_expression("1");
+    let err = comp.compute_hole(id).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+
+    // The countersink hole: CSDiameter 2 cm (radius 1 > 0.5), CSAngle 1 rad →
+    // the cone frustum tapers from the CS radius to the bore radius, height
+    // (1 - 0.5) / tan(0.5).
+    let mut input =
+        HoleFeatureInput::create_countersink_input(ValueInput::Real(1.0), true).unwrap();
+    input
+        .set_position(HolePositionDefinition::SketchPoint {
+            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+        })
+        .unwrap();
+    input
+        .set_all_extent(cw_features::ExtentDirection::Negative)
+        .unwrap();
+    let cs_id = HoleFeatures::add(&mut comp, &input).unwrap();
+    let pids: Vec<ParamId> = comp.feature(cs_id).unwrap().parameters().to_vec();
+    comp.param_mut(pids[0]).unwrap().set_expression("3");
+    comp.param_mut(pids[1]).unwrap().set_expression("1");
+    comp.param_mut(pids[2]).unwrap().set_expression("2");
+    let cs_diameter = comp.allocate_param("CSDiameter", "2");
+    let cs_angle = comp.allocate_param("CSAngle", "1");
+    let state = comp.hole_state_mut(cs_id).unwrap();
+    state.cs_diameter = Some(cs_diameter);
+    state.cs_angle = Some(cs_angle);
+    let cs_h = (1.0 - 0.5) / (1.0_f64 / 2.0).tan();
+    let cs_frustum = std::f64::consts::PI * cs_h / 3.0 * (1.0 * 1.0 + 1.0 * 0.5 + 0.5 * 0.5);
+    let computed = comp.compute_hole(cs_id).unwrap();
+    assert!((computed.volume - (bore_tip + cs_frustum)).abs() < 1e-9);
+
+    // A countersink angle outside (0, π) skips the frustum (no error).
+    comp.param_mut(cs_angle).unwrap().set_expression("0");
+    let computed = comp.compute_hole(cs_id).unwrap();
+    assert!((computed.volume - bore_tip).abs() < 1e-9);
+
+    // HOLE_CSUNK_DEPTH_ERROR: the countersink diameter must exceed the bore
+    // diameter (code 2).
+    comp.param_mut(cs_diameter).unwrap().set_expression("1");
+    let err = comp.compute_hole(cs_id).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+}
+
 // Thread pins (CF-28..CF-38)
 
 use cw_features::thread::{

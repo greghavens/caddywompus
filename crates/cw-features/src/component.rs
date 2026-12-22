@@ -628,7 +628,8 @@ impl Component {
     }
 
     /// Runs the hole compute layer for a feature (§6 + U-HO9 dispatch): settles the
-    /// cut volume — the bore cylinder plus the drill-tip cone — and stores the
+    /// cut volume — the bore cylinder, the drill-tip cone and, once the head
+    /// dimensions are landed, the head frustum (CF-39) — and stores the
     /// result. Fails with code 2 when the feature has no stored hole state, and with
     /// the compute layer's own error when the settled shape cannot be built.
     pub fn compute_hole(&mut self, id: FeatureId) -> Result<Computed, FeatureError> {

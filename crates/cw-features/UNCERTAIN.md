@@ -354,6 +354,23 @@ thread"). Whether the real API fails the hole creation instead, or resolves
 unresolvable designation, and of the ".0" suffix form.
 **Pin:** `unresolvable_tapped_designation_leaves_hole_threadless`.
 
+### CF-39 — the hole compute head frusta need landed dimensions
+The settled tool body (`Na::HoleComputeUtil::buildToolBody`) unions
+the bore frustum with the head frustum: the counterbore cylinder (`CBDepth` x
+`CBDiameter`, built only for a positive depth) or the countersink cone frustum
+(`CSDiameter` tapering to the bore radius at `CSAngle`, built only for an angle in
+(0, π)), with the health gates `HOLE_CBORE_DEPTH_ERROR` / `HOLE_CSUNK_DEPTH_ERROR`
+when the head diameter does not exceed the bore diameter. The modelled compute
+carries the settled frusta, reading the on-demand parameters the hole state stores
+as `Option<ParamId>` — but no API path lands them yet (the factories carry only the
+diameter, CF-27; the conversion setters are the §6.3 scope): the compute skips the
+head frustum while the dimensions are absent, and the two health gates apply to
+landed dimensions only. The frustum volumes are summed, so the union overlap
+correction rides with the CF-25 boolean seam.
+**Needs:** the conversion path landing the head parameters (differential: the
+factory arguments, the U-GEN4/B allocation order) plus the overlap correction.
+**Pin:** `hole_compute_heads_need_landed_dimensions`.
+
 ### CF-40 — the cosmetic straight readback generalizes beyond NPT
 The settled fixture (M–Z §22.1, run 20261221T152827Z) covers a cosmetic NPT
 thread on a tapped bore: the add succeeds with health 0, but the attached

@@ -23,7 +23,7 @@ use crate::extent::{
     ExtentDefinition, ExtentDirection, ExtentId, GeometryIdentity, PlaneId, ValueInput,
 };
 use crate::feature::{Feature, FeatureClass, FeatureId};
-use crate::parameter::ModelParameter;
+use crate::parameter::{ModelParameter, ParamId};
 
 /// `holeTapType` (§6.2): starts [`HoleTapType::Simple`]; `setToClearanceHole` makes
 /// it [`HoleTapType::Clearance`], `setToTappedHole` [`HoleTapType::Tapped`] or
@@ -74,6 +74,17 @@ pub struct HoleState {
     pub tapped: Option<TappedRecord>,
     /// The hole type (§6.3): Simple, Counterbore or Countersink.
     pub hole_type: HoleTypes,
+    /// The counterbore head parameters (§6.3: the on-demand `CBDepth`/
+    /// `CBDiameter` roles, U-GEN4/B): the stored parameter ids, `None` until
+    /// the conversion path lands them — the compute layer skips the
+    /// counterbore frustum while they are absent (`UNCERTAIN.md` CF-39).
+    pub cb_depth: Option<ParamId>,
+    pub cb_diameter: Option<ParamId>,
+    /// The countersink head parameters (§6.3: the on-demand `CSDiameter`/
+    /// `CSAngle` roles): the stored parameter ids, `None` until the
+    /// conversion path lands them (CF-39).
+    pub cs_diameter: Option<ParamId>,
+    pub cs_angle: Option<ParamId>,
     /// The stored position definition (§6.3, §6.4): null when the hole has none.
     pub position: Option<HolePositionDefinition>,
     /// The bound extent definition (§6.3 `extentDefinition`): a distance extent
@@ -109,6 +120,10 @@ impl HoleState {
             clearance: None,
             tapped: None,
             hole_type: HoleTypes::SimpleHoleType,
+            cb_depth: None,
+            cb_diameter: None,
+            cs_diameter: None,
+            cs_angle: None,
             position: None,
             extent: None,
             is_default_direction: true,

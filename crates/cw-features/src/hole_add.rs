@@ -115,6 +115,13 @@ fn create_hole(comp: &mut Component, input: &HoleFeatureInput) -> Result<Feature
             clearance: input.clearance().cloned(),
             tapped: input.tapped().cloned(),
             hole_type: input.hole_type(),
+            // The head parameters are on-demand roles the conversion path
+            // lands (§6.3, U-GEN4/B); the factories carry only the diameter
+            // (CF-27), so a fresh hole has none (CF-39).
+            cb_depth: None,
+            cb_diameter: None,
+            cs_diameter: None,
+            cs_angle: None,
             position: input.position().cloned(),
             extent,
             is_default_direction: input.is_default_direction(),
