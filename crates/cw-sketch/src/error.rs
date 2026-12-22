@@ -325,6 +325,9 @@ impl SketchError {
                 "text_diagonal_position" => "the text box diagonal point is not usable",
                 "text_point_off_plane" => "a text box point must lie on the sketch plane",
                 "text_path_not_in_sketch" => "the text path is not a curve of this sketch",
+                "shared_point_glyph_stale" => {
+                    "the glyph's point is no longer shared by both of its curves"
+                }
                 // The §6.3–6.4 helper failures.
                 "project_unsupported_entity" => "this entity kind cannot be projected",
                 "project_curve_not_in_plane" => {
