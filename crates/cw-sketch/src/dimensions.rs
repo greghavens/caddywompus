@@ -80,7 +80,7 @@ pub enum DimensionKind {
         circle_two: EntityId,
     },
     /// `SketchOffsetCurvesDimension`: created automatically by the offset creators (§13.2:
-    /// "there is no add method"). `offset_constraint` is the index into the sketch's offset
+    /// it has no creator of its own). `offset_constraint` is the index into the sketch's offset
     /// store (offsets are append-only, so the index is stable).
     OffsetCurves { offset_constraint: usize },
     /// `SketchTangentDistanceDimension`: `entity_one` is a SketchPoint, SketchLine,
@@ -412,15 +412,15 @@ fn same_signature(a: &DimensionKind, b: &DimensionKind) -> bool {
 }
 
 /// The perpendicular distance from `p` to the infinite line through `line` (the §10.2
-/// "measured perpendicular to `line`" reading). `dir` must be non-degenerate (the callers
-/// reject zero-length lines first).
+/// reading: the distance is measured perpendicular to `line`). `dir` must be non-degenerate
+/// (the callers reject zero-length lines first).
 fn point_line_distance(p: Point3, line: &crate::entity::SketchLine) -> f64 {
     let dir = line.direction();
     (p - line.start()).cross(dir).length() / dir.length()
 }
 
 /// Are two line directions parallel? The crate's scale-relative `f64::EPSILON` test
-/// (item 65); the native tolerance is not recorded.
+/// (item 65); Fusion's tolerance is not recorded.
 fn directions_parallel(d1: cw_math::Vector3, d2: cw_math::Vector3) -> bool {
     d1.cross(d2).length() <= f64::EPSILON * d1.length() * d2.length()
 }
@@ -435,7 +435,7 @@ fn circle_family_radius(curve: &crate::entity::SketchCurve) -> f64 {
 }
 
 impl Sketch {
-    /// Resolve an entity id to a SketchPoint (§10.2 "Points only"): a missing id or any
+    /// Resolve an entity id to a SketchPoint (§10.2: points only): a missing id or any
     /// other entity kind fails code 3 (the §11.2 kind-gate convention).
     fn require_point_entity(
         &self,
@@ -605,7 +605,7 @@ impl Sketch {
     }
 
     /// §10.2: `addDiameterDimension(entity, textPoint)` — circle or arc; value = twice the
-    /// radius. Another kind fails code 3 (§10.1 "unsupported entity types").
+    /// radius. Another kind fails code 3 (§10.1: unsupported entity types are rejected).
     pub fn add_diameter_dimension(
         &mut self,
         entity: EntityId,
@@ -662,8 +662,8 @@ impl Sketch {
         self.ellipse_radius_dimension(ellipse, text_point, is_driving, false)
     }
 
-    /// The shared ellipse-radius creator body (§22.1): the elliptical-arc rejection is
-    /// code 2 in **both** creators; the condition string is the crate's reading (item 56).
+    /// The shared ellipse-radius creator logic (§22.1): the elliptical-arc rejection is
+    /// code 2 in **both** creators; the internal-check key is the crate's own (item 56).
     fn ellipse_radius_dimension(
         &mut self,
         ellipse: EntityId,
@@ -823,10 +823,10 @@ impl Sketch {
     }
 
     /// §10.1 `value` setter. A **driven** dimension is read-only and the set fails code 3
-    /// (the reference's dedicated message is not recorded — item 62; edits go through
-    /// `Na::SketchEditDimensionRequest`). A driving dimension records the new value; the
-    /// reference re-solves the geometry to it, the crate has no solver (module doc). An
-    /// unknown id fails code 4 (the dimension no longer exists).
+    /// (item 62; edits go through a dedicated dimension-edit operation in Fusion). A driving
+    /// dimension records the new value; the reference re-solves the geometry to it, the crate
+    /// has no solver (module doc). An unknown id fails code 4 (the dimension no longer
+    /// exists).
     pub fn set_dimension_value(&mut self, id: DimensionId, value: f64) -> Result<(), SketchError> {
         match self.dimensions.iter_mut().find(|d| d.id == id) {
             None => Err(SketchError::Deleted),
@@ -1132,7 +1132,7 @@ mod tests {
         let mut s = sketch();
         let c1 = push_circle(&mut s, ORIGIN, 2.0);
         let c2 = push_circle(&mut s, ORIGIN, 3.0);
-        // §22.1: "Concentric radii 2,3 yield parameter value 1 in driving and driven mode".
+        // §22.1: concentric radii 2 and 3 give a value of 1, driving or driven.
         let d = s
             .add_concentric_circle_dimension(c1, c2, ORIGIN, true)
             .expect("concentric");
@@ -1168,7 +1168,7 @@ mod tests {
         let mut s = sketch();
         let center = push_line(&mut s, ORIGIN, Point3::new(10.0, 0.0, 0.0));
         let d_pt = push_point(&mut s, Point3::new(0.0, 3.0, 0.0));
-        // §22.1: "Linear diameter relative to AB through D is 6" — distance 3 × 2 (U-61).
+        // §22.1: the linear diameter relative to AB through D is 6 — distance 3 × 2 (U-61).
         let d = s
             .add_linear_diameter_dimension(center, d_pt, ORIGIN, true)
             .expect("linear diameter");
@@ -1240,13 +1240,13 @@ mod tests {
         let c2 = push_circle(&mut s, ORIGIN, 3.0);
         s.add_concentric_circle_dimension(c1, c2, ORIGIN, true)
             .expect("first driving");
-        // §22.1: "Repeating a driving dimension raises code 3" — the swapped pair is the
+        // §22.1: repeating a driving dimension fails code 3 — the swapped pair is the
         // same signature (item 61's unordered reading).
         let err = s
             .add_concentric_circle_dimension(c2, c1, ORIGIN, true)
             .expect_err("repeat driving");
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        // "a driven one allows a subsequent driving one": a driven duplicate records.
+        // A driven one still allows a later driving one: a driven duplicate records.
         assert!(
             s.add_concentric_circle_dimension(c1, c2, ORIGIN, false)
                 .is_ok()
@@ -1377,7 +1377,7 @@ mod tests {
         assert_eq!(s.dimensions().len(), 2);
         let first = dimension_of(&s, constraints[0].dimension().expect("d0"));
         let second = dimension_of(&s, constraints[1].dimension().expect("d1"));
-        // §22.5: "the first parameter being 0.30 cm" — the signed distance reading (item 64).
+        // §22.5: the first parameter is 0.30 cm — the signed distance reading (item 64).
         assert_eq!(first.value(), 0.3);
         assert_eq!(second.value(), -0.3);
     }
@@ -1406,9 +1406,8 @@ mod tests {
     #[test]
     #[ignore = "needs differential confirmation"]
     fn dimension_creator_message_strings_unconfirmed() {
-        // Item 56: the code-3/2 rejections are recorded (§10.1 failure modes, §22.1), the
-        // verbatim strings are not; the crate uses its registered sentence-case/interpolation
-        // patterns.
+        // Item 56: the code-3/2 rejections are recorded (§10.1 failure modes, §22.1); the
+        // crate words the messages itself.
         assert_eq!(
             SketchError::InvalidGeometry("dimension_over_constrained").message(),
             "Dimension would over-constrain the sketch"
@@ -1419,11 +1418,11 @@ mod tests {
         );
         assert_eq!(
             SketchError::InvalidArgument("dimensionValue").message(),
-            "invalid argument dimensionValue"
+            "dimensionValue has an unacceptable value"
         );
         assert_eq!(
             SketchError::InternalValidation("ellipseRequired").message(),
-            "InternalValidationError : ellipseRequired"
+            "internal check failed: an ellipse is required"
         );
     }
 
@@ -1484,7 +1483,7 @@ mod tests {
     #[ignore = "needs differential confirmation"]
     fn tangent_distance_formula_unconfirmed() {
         // Item 60: value = |d − s₂·r₂ − s₁·r₁| (near-side flags +1); the line entityOne
-        // reference is its start point. The native measurement is not recorded.
+        // reference is its start point. Fusion's measurement is not recorded.
         let mut s = sketch();
         let c1 = push_circle(&mut s, ORIGIN, 1.0);
         let c2 = push_circle(&mut s, Point3::new(10.0, 0.0, 0.0), 2.0);
@@ -1526,7 +1525,7 @@ mod tests {
     #[test]
     #[ignore = "needs differential confirmation"]
     fn driven_toggle_and_value_messages_unconfirmed() {
-        // Item 62: the driven value set's dedicated message is not recorded; the
+        // Item 62: the driven value set's failure is code 3 with the crate's message; the
         // set_is_driving(true) duplicate re-check is the crate's solver-free reading.
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
@@ -1538,14 +1537,14 @@ mod tests {
             s.set_dimension_value(driven.id(), 2.0)
                 .expect_err("driven")
                 .message(),
-            "invalid argument dimensionValue"
+            "dimensionValue has an unacceptable value"
         );
     }
 
     #[test]
     #[ignore = "needs differential confirmation"]
     fn is_deletable_default_unconfirmed() {
-        // Item 63: every crate dimension is created deletable; what makes the native's
+        // Item 63: every crate dimension is created deletable; what makes Fusion's
         // isDeletable false is not recorded.
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
@@ -1597,7 +1596,7 @@ mod tests {
     fn kind_gate_tolerances_unconfirmed() {
         // Item 65: the parallel test is the crate's scale-relative f64::EPSILON test and
         // the degeneracy test is SketchLine::is_zero_length (the global point tolerance);
-        // the native tolerances are not recorded.
+        // Fusion's tolerances are not recorded.
         let mut s = sketch();
         let l = push_line(&mut s, ORIGIN, Point3::new(10.0, 0.0, 0.0));
         // A near-parallel line at ~1e-9 rad is NOT parallel under the crate's tight test.
@@ -1620,7 +1619,7 @@ mod tests {
     fn entity_deletion_removes_dimensions_unconfirmed() {
         // Item 66: deleting an entity a dimension dimensioning removes the dimension —
         // the store's dangling-reference invariant extended to the dimensions store. The
-        // native's behaviour is not recorded; OffsetCurves dimensions reference offset
+        // reference behaviour is not recorded; OffsetCurves dimensions reference offset
         // constraints, not entities, so entity deletion never removes them.
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
