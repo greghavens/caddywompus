@@ -639,8 +639,9 @@ U-45 and the U-73 residue ask whether the group exists as soon as unfold is adde
 (`CommandsInsideUnfold`) behave as documented, and how the pairing
 (`UnfoldFeature.refoldFeature`, often grouped rather than guaranteed;
 `RefoldFeature.unfoldFeature` never null) survives suppression and reopening. The model
-stands the pairing in with an explicit link (`UnfoldFeatures::link_refold`) for the group
-mechanism.
+pairs the two features in the refold's add, which refuses an unfold of another timeline
+and a second refold for the same unfold (code 3); those refusals are the model's, not
+measured messages.
 **Checked (2026-12-21):** bare `Unfold` and `Refold` names are known only as feature-type
 metadata next to the icon paths, so they read as type names, not timeline instance names.
 No timeline-naming measurement exists.
