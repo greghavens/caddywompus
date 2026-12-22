@@ -172,6 +172,7 @@ impl StoredCentered {
 }
 
 /// The stored form of an assembly constraint definition.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum StoredDefinition {
     /// Align.
