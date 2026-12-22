@@ -168,7 +168,7 @@ what to compare against Fusion.
 17. **Fillet constraint set and trim details. RESOLVED (checked).** For a line-line pair Fusion
     computes the corner, trims each input (the corner-side end is replaced by the tangency
     point, keeping the hint side; trims or extends as needed), then adds two point-on-curve
-    constraints, one per tangency point. The spec records the result as "two tangencies"
+    constraints, one per tangency point. The spec records the result as two tangencies
     (§22.1, U-42 resolved for the tested pairs) and Fusion never adds a radius dimension. The
     §22.1 fixture (A=(1,1), B=(5,1), D=(5,4); fillet AB,BD hints A,D r=0.2) trims AB to
     (1,1)→(4.8,1) and BD to (5,1.2)→(5,4), centre (4.8,1.2); the crate matches (active
@@ -681,7 +681,7 @@ what to compare against Fusion.
     `validator_gate_messages_unconfirmed` (ignored, `auto_constrain.rs`).
 
 82. **Absence register: the §17.3 fully-constrained check.** The input validator's
-    "already fully constrained" gate needs the sketch's degrees-of-freedom analysis,
+    already-fully-constrained gate needs the sketch's degrees-of-freedom analysis,
     which cw-sketch does not carry (the solver is a separate crate), so the check is
     registered absent rather than imported. No differential pin: the check is an absence
     of the crate's model, not an unconfirmed convention.
