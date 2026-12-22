@@ -15,7 +15,7 @@ use cw_geom::Curve3D;
 use cw_math::{Interval, Point3};
 
 use crate::entities::{
-    Body, CoEdge, CoEdgeOwner, Edge, Face, Loop, Lump, Shell, TopologyParts, Vertex, Wire,
+    Body, CoEdge, CoEdgeOwner, Edge, Face, FaceSides, Loop, Lump, Shell, TopologyParts, Vertex, Wire,
     WireOwner,
 };
 use crate::error::{EntityKind, TopologyError};
@@ -271,9 +271,8 @@ impl Topology {
     /// missing, or when the face arena is past the `u32` entity-id capacity.
     /// The face starts without loops ([`Topology::add_loop`] adds them),
     /// with the surface's own normal ([`Topology::set_face_reversed`] flips
-    /// it), and single-sided in a closed shell, double-sided in an open one
-    /// (the sheet convention; [`Topology::set_face_double_sided`] overrides
-    /// it).
+    /// it), and single-sided in a closed shell, a sheet face in an open one
+    /// ([`Topology::set_face_sides`] overrides it).
     pub fn add_face(
         &mut self,
         surface: cw_geom::Surface,
@@ -294,13 +293,17 @@ impl Topology {
         )?;
         let id = FaceId::new(new_slot);
         slot.faces.push(id);
-        let double_sided = !slot.closed;
+        let sides = if slot.closed {
+            FaceSides::Single
+        } else {
+            FaceSides::Sheet
+        };
         self.parts.faces.push(Face {
             surface,
             shell,
             loops: Vec::new(),
             reversed: false,
-            double_sided,
+            sides,
         });
         Ok(id)
     }
@@ -312,13 +315,10 @@ impl Topology {
         Ok(())
     }
 
-    /// Sets whether a face is double-sided. Fails when the face is missing.
-    pub fn set_face_double_sided(
-        &mut self,
-        face: FaceId,
-        double_sided: bool,
-    ) -> Result<(), TopologyError> {
-        self.face_mut(face)?.double_sided = double_sided;
+    /// Sets which sides of a face hold material. Fails when the face is
+    /// missing.
+    pub fn set_face_sides(&mut self, face: FaceId, sides: FaceSides) -> Result<(), TopologyError> {
+        self.face_mut(face)?.sides = sides;
         Ok(())
     }
 
