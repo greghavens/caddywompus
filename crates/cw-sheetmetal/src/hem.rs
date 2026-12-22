@@ -2,15 +2,15 @@
 //! produces, the created [`HemFeature`] and its [`HemDefinition`], and the §8.5
 //! compute-time value validation ([`hem_compute_check`]).
 //!
-//! A hem is a sheet-metal flange feature whose type string is `FeatureSMHemFlange`
+//! A hem is a sheet-metal flange feature
 //! (§8.4); the crate models it standalone like every other feature here. The six
 //! `set*Hem` methods replace the whole definition (§8.2, unobservable on the input
 //! before `add` — the input has no type or value getters). The parameter orders
 //! differ between types: teardrop puts radius before length, double puts gap before
 //! length, rope puts radius last among the values (§8.2, confirmed by the redefine
-//! path's internal-validation strings).
+//! path's internal-validation failures).
 //!
-//! Set-time checks (§1.10, round 3b): each `set*Hem` rejects a null edge, null value
+//! Set-time checks (§1.10): each `set*Hem` rejects a null edge, null value
 //! arguments and every `bendPositionType` other than StartEdge (3) and TangentToSide
 //! (4) — Legacy, Outside and Inside are refused for hems even though the enum allows
 //! them. There are no value range checks at set time; the toolkit value tests (§8.5)
@@ -35,20 +35,18 @@ use crate::overrides::{
     BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
 };
 
-/// §1.10/§8: the null-edge literal of the hem setters (shared string; attribution
+/// §1.10/§8: the null-edge message of the hem setters (shared message; attribution
 /// UNCERTAIN SM-29).
 const INVALID_EDGE_MSG: &str = "Invalid edge.";
-/// §1.10/§8.2: the bend-position literal — every `set*Hem` refuses every value
-/// except StartEdge (3) and TangentToSide (4). Verified on the flat setter
-/// (`180b05170`).
+/// §1.10/§8.2: the bend-position message — every `set*Hem` refuses every value
+/// except StartEdge (3) and TangentToSide (4).
 const INVALID_BEND_POSITION_MSG: &str = "Invalid bendPositionType argument";
-/// §8 add path: the bend-position re-check literal (`180b05448`).
+/// §8 add path: the bend-position re-check message.
 const UNSUPPORTED_BEND_LOCATION_MSG: &str = "Unsupported Bend Location Type";
-/// §8.1: an input whose type is still Undefined fails `add`. The literal sits in the
-/// `HemFeature` string region (`180b04550`); §8.1 confirms the failure, the exact
+/// §8.1: an input whose type is still Undefined fails `add`; the exact
 /// add-path message is UNCERTAIN SM-28.
 const UNSUPPORTED_DEFINITION_MSG: &str = "Unsupported Hem Feature Definition Type";
-/// §8 add path null-value literals (`180b05488`–`180b054e8`; shared with the setters,
+/// §8 add path null-value messages (shared with the setters,
 /// per-setter attribution UNCERTAIN SM-29).
 const INVALID_LENGTH_MSG: &str = "Invalid length distance";
 const INVALID_GAP_MSG: &str = "Invalid gap distance";
@@ -352,8 +350,8 @@ impl HemFeatureInput {
     }
 
     /// `setOpenHem(edge, length, gap, isFlipped, bendPositionType)` (§8.2). The
-    /// verified open-setter literal "InternalValidationError : brepEdge->edge()"
-    /// (code 2) is the edge-resolution failure of the raw setter; the typed model
+    /// open setter's internal edge-resolution failure
+    /// (code 2) cannot occur with a typed edge; the typed model
     /// cannot represent it (UNCERTAIN SM-29).
     pub fn set_open_hem(
         &mut self,
@@ -376,8 +374,8 @@ impl HemFeatureInput {
     }
 
     /// `setRolledHem(edge, radius, angle, isFlipped, bendPositionType)` (§8.2). The
-    /// rolled cluster carries the verified literal "Invalid radius argument"
-    /// (`180b05268`); the modeled null-radius rejection uses the "Invalid … distance"
+    /// rolled setter also has a radius-argument message; the modeled null-radius
+    /// rejection uses the "Invalid … distance"
     /// family instead (UNCERTAIN SM-29).
     pub fn set_rolled_hem(
         &mut self,
@@ -544,13 +542,13 @@ impl Default for HemFeatureInput {
 /// type) and `bendPositionType` (get/set). The definition's bend-position setter
 /// never rejects a value: it stores TangentToSide (4) when given 4 and StartEdge (3)
 /// for any other value (§8.5); the getter returns the stored (normalized) value.
-/// The verified `InternalValidationError : hemEdge` (code 2) on the hemEdge setter
+/// The internal-validation failure (code 2) of the hemEdge setter
 /// is the null-edge internal failure, unrepresentable in the typed model
 /// (UNCERTAIN SM-30).
 ///
 /// The per-type members are read-only ModelParameters (§8.4); they are modeled as
-/// the typed getters below, which throw the verified "This hem feature is not a …
-/// hem" literal when the feature is of another type (UNCERTAIN SM-30).
+/// the typed getters below, which fail with "This hem feature is not a …
+/// hem" when the feature is of another type (UNCERTAIN SM-30).
 #[derive(Clone, Debug)]
 pub struct HemDefinition {
     hem_type: HemFeatureDefinitionTypes,
@@ -575,7 +573,7 @@ impl HemDefinition {
         self.edge
     }
 
-    /// `hemEdge(value)` (§8.4): set. The typed edge cannot be null; the raw setter's
+    /// `hemEdge(value)` (§8.4): set. The typed edge cannot be null; the setter's
     /// internal-error path is UNCERTAIN SM-30. Roll-back applies immediately in this
     /// standalone model (U-1 residue).
     pub const fn set_hem_edge(&mut self, edge: EdgeId) -> bool {
@@ -615,7 +613,7 @@ impl HemDefinition {
         true
     }
 
-    /// FlatHemFeatureDefinition.`length`: throws the verified guard literal when the
+    /// FlatHemFeatureDefinition.`length`: fails with the type-guard message when the
     /// feature is not a flat hem.
     pub fn flat_length(&self) -> Result<&ValueInput, SheetMetalError> {
         match &self.parameters {
@@ -967,9 +965,9 @@ impl HemFeature {
 ///
 /// The collection lists features in creation order; `itemByName` is an exact match
 /// (§6.1 pattern). The naming follows the flange convention (first plain, nth is
-/// `Hem{n}`); no measurement exists for hem names (UNCERTAIN SM-28). The raw `item`
+/// `Hem{n}`); no measurement exists for hem names (UNCERTAIN SM-28). Fusion's `item`
 /// also fails when the timeline entry at an index is not a hem
-/// ("Hem feature at index is not a HemFeature", `180b059a8`), and `itemByName` fails
+/// (code 3), and `itemByName` fails
 /// when the named timeline entry is not a hem — both are timeline-specific and have
 /// no counterpart in this standalone model.
 #[derive(Clone, Debug, Default)]
@@ -1013,8 +1011,8 @@ impl HemFeatures {
     /// `add(input)` (§8.1): null on failure, including an input whose type is still
     /// Undefined (§8.1, expected). The modeled rejections, in order: the Undefined
     /// type, a missing edge, and the bend-position re-check
-    /// ("Unsupported Bend Location Type", `180b05448` — unreachable through the
-    /// setters, which restrict to StartEdge/TangentToSide). The null-value literals
+    /// ("Unsupported Bend Location Type" — unreachable through the
+    /// setters, which restrict to StartEdge/TangentToSide). The null-value failures
     /// of the add path are structurally unreachable: a set input always carries
     /// every value its type needs.
     pub fn add(&mut self, input: HemFeatureInput) -> Result<HemFeature, SheetMetalError> {
@@ -1090,7 +1088,7 @@ mod tests {
     #[test]
     fn undefined_type_fails_add() {
         // §8.1: an input whose type is still Undefined fails add (expected). The
-        // modeled literal sits in the HemFeature string region (UNCERTAIN SM-28).
+        // modeled message is unconfirmed (UNCERTAIN SM-28).
         let mut features = HemFeatures::new();
         let err = features
             .add(features.create_hem_feature_input())
@@ -1258,7 +1256,7 @@ mod tests {
 
     #[test]
     fn definition_typed_getters_guard_by_type() {
-        // §8.4: the per-type members throw the verified guard literal on another type.
+        // §8.4: the per-type members fail with the type-guard message on another type.
         let mut features = HemFeatures::new();
         let mut feature = features.add(flat_input()).unwrap();
         {
