@@ -263,10 +263,12 @@ fn non_planar_containment_is_skipped() {
 /// Review finding 11 (spec sections 6.6-6.8): the model stores no face sense,
 /// no loop role and no co-edge trim data. A reversed face is expressible only
 /// by reversing the loop winding — the face entity is unchanged — and a co-edge
-/// carries no UV trim; compare with Fusion's face sense, loop role and trim
-/// retention before adding the fields (UNCERTAIN.md item 6).
+/// carries no UV trim. This pin is a winding regression: it exercises the
+/// reversal path only and cannot establish the absence of trim fields or of a
+/// loop role; compare with Fusion's face sense, loop role and trim retention
+/// before adding the fields (UNCERTAIN.md item 6).
 #[test]
-#[ignore = "UNCERTAIN: face sense, loop role and trim data (finding 11, spec 6.6-6.8) — kernel stores trim; pin stands"]
+#[ignore = "UNCERTAIN: face sense, loop role and trim data (finding 11, spec 6.6-6.8) — winding-reversal regression only; trim and loop-role storage unproven by this pin; pin stands"]
 fn face_sense_and_trim_are_not_stored() {
     let mut topo = Topology::new();
     let body = topo.add_body();
@@ -297,8 +299,7 @@ fn face_sense_and_trim_are_not_stored() {
     let after = topo.face(face).unwrap();
     assert_eq!(after.surface, unit_z_plane());
     assert_eq!(after.loops, vec![loop_id]);
-    // the reversal lives entirely in the co-edge flags; a co-edge carries no
-    // trim data to compare the two UV uses of a seam against
+    // the reversal lives entirely in the co-edge flags
     assert!(
         topo.loop_coedges(loop_id)
             .iter()

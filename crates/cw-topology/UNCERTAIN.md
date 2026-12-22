@@ -73,7 +73,7 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    3D edge — all behind constructors before downstream code depends on the public struct
    layouts. Where: `entities::Face`, `entities::Loop`, `entities::CoEdge`. Test:
    `face_sense_and_trim_are_not_stored`.
-   **Resolution wave 2026-12-21 — pin stands.** The kernel keeps trim and parameter data on the edge and co-edge — `COEDGE::param_range`, `EDGE::param_range`, `coedge_start_param`, `trim_edge_geom` — plus `EDGE::set_sense`/`COEDGE::set_sense` and a `FACE(LOOP*,LOOP*,SURFACE*,int)` constructor, so face sense and co-edge trim are stored. This crate stores none of it (loop role from list position, no UV trim); the pin records the absence.
+   **Resolution wave 2026-12-21 — pin stands, annotation qualified (review fix).** Face sense is stored: `EDGE::set_sense`/`COEDGE::set_sense` and a `FACE(LOOP*,LOOP*,SURFACE*,int)` constructor. The co-edge parameter data is derived, not independent trim storage: `COEDGE::param_range` returns the owning edge's `EDGE::param_range` adjusted for the co-edge sense, and optional p-curve storage is a separate co-edge geometry setter taking a nullable p-curve. The pin is a winding regression: it exercises the winding-reversal path only and cannot establish the absence of trim fields or of a loop role. This crate stores no face sense, infers loop role from list position and keeps no UV trim; the pin records that reversal lives entirely in the winding flags.
 
 7. **Wire bodies cannot own edges** (review finding 12, spec sections 6.8 and 6.11):
    every co-edge must belong to a face loop (`CoEdge.in_loop` is not optional) and shells
