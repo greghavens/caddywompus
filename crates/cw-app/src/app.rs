@@ -135,6 +135,13 @@ impl std::fmt::Debug for Application {
     }
 }
 
+fn new_design_of(direct: bool) -> Design {
+    Design::new(NewDesignOptions {
+        design_type: if direct { DesignType::Direct } else { DesignType::Parametric },
+        ..NewDesignOptions::default()
+    })
+}
+
 /// The default layout with the native workspaces.
 #[must_use]
 pub fn default_layout() -> Layout {
@@ -180,15 +187,15 @@ impl Application {
         );
     }
 
+    fn new_designs_are_direct(&self) -> bool {
+        self.preferences.design.default_design_type
+            == cw_design::preferences::DefaultDesignTypeOption::Direct
+    }
+
     /// A new design with the default design type of the design preferences.
     #[must_use]
     pub fn new_design_value(&self) -> Design {
-        let direct = self.preferences.design.default_design_type
-            == cw_design::preferences::DefaultDesignTypeOption::Direct;
-        Design::new(NewDesignOptions {
-            design_type: if direct { DesignType::Direct } else { DesignType::Parametric },
-            ..NewDesignOptions::default()
-        })
+        new_design_of(self.new_designs_are_direct())
     }
 
     /// File → New Design: a new design, made active in the Design workspace.
@@ -290,10 +297,10 @@ impl Application {
     pub fn close(&mut self, id: DocId, prompter: &mut dyn Prompter) -> AppResult<bool> {
         api(|| {
             let creation = self.documents.get(id).map(|d| d.creation_id().to_owned());
-            let design = self.new_design_value();
+            let direct = self.new_designs_are_direct();
             let first = self
                 .documents
-                .close(id, true, prompter, &move || design.clone())?;
+                .close(id, true, prompter, &move || new_design_of(direct))?;
             if let (Some(path), Some(cid)) = (first, creation) {
                 let name = path
                     .file_stem()
