@@ -54,7 +54,7 @@ use crate::enums::BendReliefShapes;
 use crate::error::{SheetMetalError, failure};
 use crate::flanges::{EffectiveRuleValues, effective_rule};
 use crate::geometry;
-use crate::overrides::{BendRadiusOverride, BendReliefOverride};
+use crate::overrides::{BendRadiusOverride, BendReliefOverride, OverrideHost};
 use crate::rules::{RuleBinding, SheetMetalRule};
 use crate::timeline::{BodySet, ComputeStep, NameClass, Timeline, TimelineObject};
 use crate::value::api;
@@ -443,18 +443,35 @@ impl JoinBendFeature {
         self.set_edge(|record| record.edge_two = edge)
     }
 
-    /// `bendRadiusOverride` (§11): the feature-side override (not temporary —
-    /// §5.2/§1.6); active only when the input override was active at `add`.
+    /// `bendRadiusOverride` (§11): the feature's override, a live view whose changes edit
+    /// the feature (they need the roll-back, §1.10).
     #[must_use]
     pub fn bend_radius_override(&self) -> BendRadiusOverride {
-        self.record.borrow().bend_radius_override.clone()
+        let (read, write) = (self.clone(), self.clone());
+        BendRadiusOverride::hosted(OverrideHost::new(
+            move || read.record.borrow().bend_radius_override.clone(),
+            move |change| write.edit_record(|record| change(&mut record.bend_radius_override)),
+        ))
     }
 
-    /// `bendReliefOverride` (§11): the feature-side override (not temporary —
-    /// §5.3/§1.6); active only when the input override was active at `add`.
+    /// `bendReliefOverride` (§11): the feature's override, a live view.
     #[must_use]
     pub fn bend_relief_override(&self) -> BendReliefOverride {
-        self.record.borrow().bend_relief_override.clone()
+        let (read, write) = (self.clone(), self.clone());
+        BendReliefOverride::hosted(OverrideHost::new(
+            move || read.record.borrow().bend_relief_override.clone(),
+            move |change| write.edit_record(|record| change(&mut record.bend_relief_override)),
+        ))
+    }
+
+    /// An override change: needs the roll-back (§1.10).
+    fn edit_record(&self, change: impl FnOnce(&mut JoinRecord)) -> Result<(), SheetMetalError> {
+        api(|| {
+            let timeline = self.record.borrow().timeline.clone();
+            timeline.edit_gate(ROLL_BACK_MSG)?;
+            change(&mut self.record.borrow_mut());
+            Ok(())
+        })
     }
 }
 
@@ -945,5 +962,38 @@ mod tests {
             features.item_by_name("JoinByBend1").unwrap().edge_two(),
             crate::testing::loose_edge(9)
         );
+    }
+
+    #[test]
+    fn feature_overrides_are_live_views() {
+        // The feature's override edits the feature: refused at the end of the timeline,
+        // applied when rolled back, and seen through every handle.
+        let timeline = Timeline::new();
+        let mut features = JoinByBendFeatures::with_timeline(&timeline);
+        let (one, two) = crate::testing::join_pair(&timeline, 0.0);
+        let feature = features
+            .add(
+                features
+                    .create_join_by_bend_feature_input(Some(one), Some(two))
+                    .unwrap(),
+            )
+            .unwrap();
+        let mut view = feature.bend_radius_override();
+        assert!(!view.is_temporary());
+        let err = view.set_override(Some(real(0.5))).unwrap_err();
+        assert_eq!(err.message(), ROLL_BACK_MSG);
+        assert!(
+            !features
+                .item(0)
+                .unwrap()
+                .bend_radius_override()
+                .is_overridden()
+        );
+        assert!(feature.timeline_object().roll_to(true));
+        assert!(view.set_override(Some(real(0.5))).unwrap());
+        let other = features.item(0).unwrap().bend_radius_override();
+        assert!(other.is_overridden());
+        assert_eq!(other.bend_radius(), Some(real(0.5)));
+        assert!(feature.bend_relief_override().clear_override().unwrap());
     }
 }
