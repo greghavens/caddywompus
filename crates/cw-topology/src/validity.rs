@@ -4,22 +4,22 @@
 //! spec grounding:
 //!
 //! - **References**: every co-edge, loop and face reference must resolve
-//!   (a dangling one is `inconsistent-coedges`).
-//! - **Edges**: more than two co-edges is `nonmanifold-edge`. Two co-edges in
+//!   (a dangling one is `broken-coedge-structure`).
+//! - **Edges**: more than two co-edges is `edge-used-more-than-twice`. Two co-edges in
 //!   the same loop are a seam: they must be opposed and the loop's face surface
-//!   must be periodic in U or V (`inconsistent-coedges` /
-//!   `inconsistent-orientation` otherwise). Two co-edges in different loops of a
-//!   closed shell must run in opposite directions (`inconsistent-orientation`);
+//!   must be periodic in U or V (`broken-coedge-structure` /
+//!   `misoriented-faces` otherwise). Two co-edges in different loops of a
+//!   closed shell must run in opposite directions (`misoriented-faces`);
 //!   an open shell is two-sided, so the rule does not apply there. An edge
 //!   repeated on one face through different loops is outcome code 41.
 //! - **Degenerate edges** (zero-length, poles): co-edges in both directions
-//!   are `spur-at-both-ends`; every use of a degenerate edge must lie on the
+//!   are `degenerate-edge-used-both-ways`; every use of a degenerate edge must lie on the
 //!   singular locus of the owning face's surface (a sphere pole, a cone
 //!   apex), and a collapsed trim is exempt from the shell closure rule only
 //!   after the collapse is validated on its owning surface.
 //! - **Loops**: an empty loop is outcome code 43; consecutive co-edges must
 //!   chain vertex-to-vertex under the global point tolerance, cyclically
-//!   (`inconsistent-coedges`).
+//!   (`broken-coedge-structure`).
 //! - **Faces**: a face without loops is outcome code 33. On a planar face,
 //!   every loop must be simple (no two non-adjacent boundary segments
 //!   crossing or touching), every inner loop must lie strictly inside the
@@ -32,7 +32,7 @@
 //!   p-curves on non-planar faces and are skipped there (deferred to the
 //!   construction round).
 //! - **Shells**: a shell marked closed must have no boundary edge (an edge
-//!   with a single co-edge reachable from its faces), `sheet-not-closed`.
+//!   with a single co-edge reachable from its faces), `closed-shell-with-boundary`.
 
 use cw_geom::{Curve3D, Surface};
 use cw_math::Tolerance;
