@@ -1371,6 +1371,14 @@ impl Drawing {
             };
             let stroke = p.stroke(appearance);
             let color = appearance.color;
+            let table_layer = match t.table_type() {
+                TableType::Bend => layers::BEND_TABLES,
+                TableType::Custom => layers::CUSTOM_TABLES,
+                TableType::Configuration => layers::CONFIGURATION_TABLES,
+                TableType::Hole => layers::HOLE_TABLES,
+                TableType::Revision => layers::REVISION_TABLES,
+                TableType::PartsList => layers::PARTS_LISTS,
+            };
             let (title, mut rows) = self.table_cells(t.id)?;
             let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
             if columns == 0 {
@@ -1457,7 +1465,8 @@ impl Drawing {
                     ));
                 }
             }
-            // The hole table origin: a small cross.
+            pic.layer(table_layer).extend(std::mem::take(&mut out));
+            // The hole table origin: a small cross on its own layer.
             if let TableKind::Hole { origin, .. } = &t.kind {
                 let o = self.to_paper(origin.coordinate());
                 let origin_stroke = p.stroke(&g.hole_table_origin);
@@ -1465,10 +1474,9 @@ impl Drawing {
                 let up = Vector2::new(0.0, th);
                 out.push(line(o - half, o + half, &origin_stroke));
                 out.push(line(o - up, o + up, &origin_stroke));
+                pic.layer(layers::ORIGIN_MARKER)
+                    .extend(std::mem::take(&mut out));
             }
-        }
-        if !out.is_empty() {
-            pic.layer(layers::TABLES).extend(out);
         }
         Ok(())
     }
@@ -1527,7 +1535,7 @@ mod tests {
         assert_eq!(d.table_item(s, TableType::Custom, 5).unwrap(), None);
         assert!(d.table_item(s, TableType::Hole, 0).is_err());
         let pic = d.render_sheet(s).unwrap();
-        assert!(pic.layers.iter().any(|l| l.name == layers::TABLES));
+        assert!(pic.layers.iter().any(|l| l.name == layers::CUSTOM_TABLES));
     }
 
     #[test]
@@ -1735,7 +1743,7 @@ mod tests {
         for p in pic
             .layers
             .iter()
-            .filter(|l| l.name == layers::TABLES)
+            .filter(|l| l.name == layers::PARTS_LISTS)
             .flat_map(|l| &l.primitives)
         {
             if let crate::render::Primitive::Shape { geometry, .. } = p {
