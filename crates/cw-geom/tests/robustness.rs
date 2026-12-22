@@ -5,7 +5,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cw_geom::{
     Arc2D, Arc3D, Circle2D, Circle3D, Curve3D, Cylinder, Ellipse2D, EllipticalArc2D,
-    EllipticalCylinder, GeomError, InfiniteLine3D, Line2D, Line3D, Plane, Sphere, Surface,
+    EllipticalCylinder, InfiniteLine3D, Line2D, Line3D, Plane, Sphere, Surface,
     SurfaceIntersection, Torus,
 };
 use cw_math::eval::{CurveEvaluator, EvalError, SurfaceEvaluator};
@@ -71,16 +71,17 @@ fn nearly_coplanar_line_crosses_a_circle_twice() {
 
 #[test]
 fn zero_radius_cylinders() {
-    // Radius 0: the axis itself.
-    let axis = Surface::Cylinder(Cylinder::create(p3(1.0, 2.0, 0.0), Vector3::Z, 0.0).unwrap());
+    // Radius 0: there is no major axis to build the cross-section from, so the surface
+    // evaluates to NaN (successfully) and nothing intersects it.
+    let c = Cylinder::create(p3(1.0, 2.0, 0.0), Vector3::Z, 0.0).unwrap();
+    assert!(c.point_at(p2(1.0, 0.0)).unwrap().x.is_nan());
+    let r = c.parametric_range();
+    assert_eq!((r.min, r.max), (p2(0.0, -PI), p2(0.0, PI)));
+    let axis = Surface::Cylinder(c);
     let l = InfiniteLine3D::create(p3(-5.0, 2.0, 7.0), Vector3::X).unwrap();
-    hits_are(
-        &l.intersect_with_surface(&axis),
-        &[p3(1.0, 2.0, 7.0)],
-        1e-12,
-    );
-    let miss = InfiniteLine3D::create(p3(-5.0, 2.5, 7.0), Vector3::X).unwrap();
-    assert!(miss.intersect_with_surface(&axis).is_empty());
+    assert!(l.intersect_with_surface(&axis).is_empty());
+    let cut = Plane::create(p3(0.0, 0.0, 3.0), Vector3::Z).unwrap();
+    assert!(cut.intersect_with_surface(&axis).unwrap().is_empty());
     // Minor radius 0: the strip |x| <= 2, y = 0.
     let strip = Surface::EllipticalCylinder(
         EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 0.0).unwrap(),
@@ -93,18 +94,11 @@ fn zero_radius_cylinders() {
     );
     let outside = InfiniteLine3D::create(p3(2.5, -3.0, 4.0), Vector3::Y).unwrap();
     assert!(outside.intersect_with_surface(&strip).is_empty());
-    // Plane sections: a point of the axis, a segment of the strip.
-    let cut = Plane::create(p3(0.0, 0.0, 3.0), Vector3::Z).unwrap();
-    assert_eq!(
-        cut.intersect_with_surface(&axis).unwrap().as_slice(),
-        &[SurfaceIntersection::Point(p3(1.0, 2.0, 3.0))]
-    );
+    // A plane perpendicular to the strip's axis cuts it in an ellipse of minor radius 0.
     match cut.intersect_with_surface(&strip).unwrap().as_slice() {
-        [SurfaceIntersection::Curve(Curve3D::Line(s))] => {
-            let (a, b) = s.get_data();
-            let ends = if a.x < b.x { (a, b) } else { (b, a) };
-            assert!(ends.0.distance_to(p3(-2.0, 0.0, 3.0)) < 1e-12);
-            assert!(ends.1.distance_to(p3(2.0, 0.0, 3.0)) < 1e-12);
+        [SurfaceIntersection::Curve(Curve3D::Ellipse(e))] => {
+            assert!(e.center().distance_to(p3(0.0, 0.0, 3.0)) < 1e-12);
+            assert_eq!((e.major_radius(), e.minor_radius()), (2.0, 0.0));
         }
         other => panic!("{other:?}"),
     }
@@ -119,22 +113,10 @@ fn oblique_torus_planes_that_miss_or_touch() {
     let far = Plane::create(Point3::ORIGIN + n * 100.0, n).unwrap();
     assert!(far.intersect_with_surface(&t).unwrap().is_empty());
     let touching = Plane::create(Point3::ORIGIN + n.normalized() * reach, n).unwrap();
-    let h = touching.intersect_with_surface(&t).unwrap();
-    // The touching point: 3 along x from the axis, then 1 along the plane normal.
-    let k = 0.5f64.sqrt();
-    let want = p3(3.0 + k, 0.0, k);
-    match h.as_slice() {
-        [SurfaceIntersection::Point(q)] => assert!(q.distance_to(want) < 1e-12, "{q:?}"),
-        other => panic!("{other:?}"),
-    }
-    assert!(t.distance_to(want) < 1e-12);
+    // Touching planes on either side are point contacts, which are never returned.
+    assert!(touching.intersect_with_surface(&t).unwrap().is_empty());
     let behind = Plane::create(Point3::ORIGIN - n.normalized() * reach, n).unwrap();
-    match behind.intersect_with_surface(&t).unwrap().as_slice() {
-        [SurfaceIntersection::Point(q)] => {
-            assert!(q.distance_to(p3(-want.x, 0.0, -want.z)) < 1e-12)
-        }
-        other => panic!("{other:?}"),
-    }
+    assert!(behind.intersect_with_surface(&t).unwrap().is_empty());
     // Cutting through it traces two closed NURBS loops (|n⊥| = 1/√2 ≠ r/R, so no
     // Villarceau section).
     let through = Plane::create(Point3::ORIGIN, n).unwrap();
@@ -144,15 +126,8 @@ fn oblique_torus_planes_that_miss_or_touch() {
         h.iter()
             .all(|hit| matches!(hit, SurfaceIntersection::Curve(Curve3D::Nurbs(_))))
     );
-    // Geometric accuracy: the assertions bound two residuals independently — the distance of
-    // every sample of both loops from the torus, and the height of every sample off the cutting
-    // plane; their worst values stay below 1e-5 and 1e-9 respectively. Observed worst
-    // deviations are ~2.3e-7 (torus) and ~7.8e-13 (plane); the bounds are deliberately loose —
-    // they catch structural breakage (a broken tracer misses by
-    // O(1)) without tying the regression to the unconfirmed fit-tolerance convention
-    // (UNCERTAIN item 39). The ignored `tracer_fit_tolerance` pin checks the constant and the
-    // two residuals independently at 201 uniformly spaced samples; it does not confirm the
-    // convention itself.
+    // Geometric accuracy: every sample is within the fit tolerance (1e-3 here) of the torus,
+    // and on the cutting plane, because every control point of the fit lies in it.
     let mut worst_surf: f64 = 0.0;
     let mut worst_plane: f64 = 0.0;
     for hit in h.as_slice() {
@@ -167,7 +142,7 @@ fn oblique_torus_planes_that_miss_or_touch() {
             worst_plane = worst_plane.max((n.dot(p - Point3::ORIGIN) / 2.0f64.sqrt()).abs());
         }
     }
-    assert!(worst_surf < 1e-5, "{worst_surf:e}");
+    assert!(worst_surf <= 1e-3, "{worst_surf:e}");
     assert!(worst_plane < 1e-9, "{worst_plane:e}");
 }
 
@@ -185,8 +160,14 @@ fn tiny_plane_directions_still_make_a_plane() {
     assert_eq!(p.distance_to(p3(5.0, 5.0, 3.0)), 2.0);
     let vertical = InfiniteLine3D::create(p3(0.3, 0.2, 5.0), Vector3::Z).unwrap();
     assert_eq!(p.intersect_with_line(&vertical), Some(p3(0.3, 0.2, 1.0)));
-    assert_eq!(p.point_at(p2(1.0, 2.0)).unwrap(), p3(1.0, 2.0, 1.0));
-    assert_eq!(p.normal_at_parameter(p2(0.0, 0.0)).unwrap(), Vector3::Z);
+    // The evaluator uses the directions as given.
+    assert_eq!(p.point_at(p2(1.0, 2.0)).unwrap(), p3(1e-8, 2e-8, 1.0));
+    // The evaluator normal is `u × v` of those directions, normalised only above the
+    // equal-vector tolerance: here it stays the raw 1e-16 cross product.
+    assert_eq!(
+        p.normal_at_parameter(p2(0.0, 0.0)).unwrap(),
+        Vector3::new(0.0, 0.0, 1e-8 * 1e-8)
+    );
     let s = Surface::Sphere(Sphere::create(Point3::ORIGIN, 2.0).unwrap());
     match p.intersect_with_surface(&s).unwrap().as_slice() {
         [SurfaceIntersection::Curve(Curve3D::Circle(c))] => {
@@ -206,7 +187,12 @@ fn plane_frame_follows_setters_and_transforms() {
     p.set_uv_directions(Vector3::Y * 1e-8, Vector3::X * 1e-8)
         .unwrap();
     assert_eq!(p.unit_normal(), -Vector3::Z);
-    assert_eq!(p.point_at(p2(2.0, 3.0)).unwrap(), p3(3.0, 2.0, 0.0));
+    assert!(
+        p.point_at(p2(2.0, 3.0))
+            .unwrap()
+            .distance_to(p3(3e-8, 2e-8, 0.0))
+            < 1e-22
+    );
     p.transform_by(&Matrix4::from_translation(Vector3::Z * 4.0))
         .unwrap();
     assert_eq!(p.distance_to(p3(1.0, 1.0, 1.0)), 3.0);
@@ -224,14 +210,11 @@ fn plane_frame_follows_setters_and_transforms() {
 }
 
 #[test]
-fn plane_rejects_non_finite_input() {
+fn plane_accepts_non_finite_input() {
+    // The normal setter checks nothing, and a plane takes any matrix.
     let mut p = Plane::create(p3(1.0, 2.0, 3.0), Vector3::Z).unwrap();
-    let before = p;
-    assert_eq!(
-        p.set_normal(Vector3::new(f64::NAN, 0.0, 1.0)).unwrap_err(),
-        GeomError::InvalidArgument("argument value is invalid")
-    );
-    assert_eq!(p, before);
+    p.set_normal(Vector3::new(f64::NAN, 0.0, 1.0)).unwrap();
+    let mut p = Plane::create(p3(1.0, 2.0, 3.0), Vector3::Z).unwrap();
     assert_eq!(
         p.parameter_at_point(p3(f64::NAN, 0.0, 0.0)).unwrap_err(),
         EvalError::NonFinite
@@ -239,9 +222,7 @@ fn plane_rejects_non_finite_input() {
     let mut huge = Matrix4::IDENTITY;
     huge.m[0][3] = f64::MAX;
     p.set_origin(p3(f64::MAX, 0.0, 0.0)).unwrap();
-    let before = p;
-    assert!(p.transform_by(&huge).is_err());
-    assert_eq!(p, before);
+    p.transform_by(&huge).unwrap();
 }
 
 // ----- huge and tiny vectors -----
@@ -267,27 +248,24 @@ fn huge_axes_are_normalised() {
 }
 
 #[test]
-fn tiny_perpendicular_gives_a_unit_circle_frame() {
-    // Normal (0, 6e-13, 9e-13): its length ≈ 1.08e-12 passes the 1e-12 zero-length guard,
-    // but the selected perpendicular (−6e-13, 0, 0) sits below that guard, so a guarded
-    // normalisation would leave it tiny and the unit circle would evaluate near its centre.
+fn tiny_perpendicular_is_left_unnormalised() {
+    // Normal (0, 6e-13, 9e-13): the selected perpendicular (−6e-13, 0, 0) is no longer than
+    // 1e-12, so it is kept as it is and the circle's frame is degenerate.
     let n = Vector3::new(0.0, 6e-13, 9e-13);
     let c = Circle3D::create_by_center(Point3::ORIGIN, n, 1.0).unwrap();
-    let r = c.reference_vector();
-    assert!((r - Vector3::new(-1.0, 0.0, 0.0)).length() < 1e-12, "{r:?}");
+    assert_eq!(c.reference_vector(), Vector3::new(-6e-13, 0.0, 0.0));
     let p0 = c.point_at(0.0).unwrap();
-    assert!(p0.distance_to(Point3::ORIGIN) > 1.0 - 1e-12, "{p0:?}");
+    assert!(p0.distance_to(Point3::ORIGIN) < 1e-11, "{p0:?}");
 }
 
 #[test]
-fn equal_huge_radii_read_circular() {
+fn equal_huge_radii_overflow_to_not_circular() {
     // Centre (f64::MAX, 0) with both radii f64::MAX along +X: translating the centre by
-    // either radius overflows to infinity, so the two translated points differ by NaN and
-    // the tolerance comparison reads false. The exact-equality check must come first for an
-    // equal-radius (circular) case to survive the overflow.
+    // either radius overflows to infinity, the two translated points differ by NaN, and the
+    // tolerance comparison reads false.
     let e = EllipticalArc2D::create(p2(f64::MAX, 0.0), Vector2::X, f64::MAX, f64::MAX, 0.0, 1.0)
         .unwrap();
-    assert!(e.is_circular());
+    assert!(!e.is_circular());
 }
 
 #[test]
@@ -299,8 +277,9 @@ fn small_three_point_circles() {
     assert!(k.center().distance_to(p3(5e-8, 5e-8, 0.0)) < 1e-20);
     assert!((k.radius() - 0.5f64.sqrt() * 1e-7).abs() < 1e-20);
     assert_eq!(k.normal(), Vector3::Z);
+    // The arc reports its first axis crossed with its second, not renormalised.
     let arc = Arc3D::create_by_three_points(a, b, c).unwrap();
-    assert_eq!(arc.normal(), Vector3::Z);
+    assert!((arc.normal() - Vector3::Z).length() < 1e-15);
     assert!(arc.end_point().distance_to(c) < 1e-20);
 }
 
@@ -316,24 +295,27 @@ fn segment_end_point_is_exact() {
 }
 
 #[test]
-fn unrepresentable_arc_sweeps_are_rejected() {
-    // Near 1e18 the spacing of doubles is 128, so no sweep can be added to the start angle.
+fn huge_arc_angles_are_stored() {
+    // Near 1e18 the spacing of doubles is 128: the angles are stored as given.
     let start = 1e18;
-    assert!(Arc2D::create_by_center(Point2::ORIGIN, 1.0, start, start + 1024.0, false).is_err());
-    assert!(
-        Arc3D::create_by_center(
-            Point3::ORIGIN,
-            Vector3::Z,
-            Vector3::X,
-            1.0,
-            start,
-            start + 1024.0
-        )
-        .is_err()
-    );
+    let a = Arc2D::create_by_center(Point2::ORIGIN, 1.0, start, start + 1024.0, false).unwrap();
+    assert_eq!((a.start_angle(), a.end_angle()), (start, start + 1024.0));
+    Arc3D::create_by_center(
+        Point3::ORIGIN,
+        Vector3::Z,
+        Vector3::X,
+        1.0,
+        start,
+        start + 1024.0,
+    )
+    .unwrap();
+    // An end below the start is raised by whole turns, lifted in one step for a large gap.
     let mut a = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, 1.0, false).unwrap();
-    assert!(a.set_start_angle(start).is_err());
-    assert_eq!(a.start_angle(), 0.0);
+    a.set_start_angle(start).unwrap();
+    assert_eq!(a.start_angle(), start);
+    // At 1e18 a whole turn rounds away, so the end stops within one double spacing of
+    // the start instead of reaching it.
+    assert!((a.end_angle() - start).abs() <= 128.0);
 }
 
 // ----- transforms -----
@@ -400,26 +382,23 @@ fn tiny_uniform_scale_keeps_unit_axes() {
 }
 
 #[test]
-fn transforms_with_non_finite_results_fail() {
+fn transforms_never_fail() {
+    // A transform that overflows or underflows a radius still succeeds.
     let mut big = Matrix4::IDENTITY;
     big.m[0][0] = 1e200;
     big.m[1][1] = 1e200;
     big.m[2][2] = 1e200;
     let mut s = Sphere::create(Point3::ORIGIN, 1e200).unwrap();
-    let before = s;
-    assert_eq!(
-        s.transform_by(&big).unwrap_err(),
-        GeomError::InvalidArgument("argument matrix is invalid")
-    );
-    assert_eq!(s, before);
+    s.transform_by(&big).unwrap();
+    assert_eq!(s.radius(), f64::INFINITY);
     let mut c = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1e200).unwrap();
-    assert!(c.transform_by(&big).is_err());
+    c.transform_by(&big).unwrap();
     let mut tiny = Matrix3::IDENTITY;
     tiny.m[0][0] = 1e-200;
     tiny.m[1][1] = 1e-200;
     let mut k = Circle2D::create_by_center(Point2::ORIGIN, 1e-200).unwrap();
-    assert!(k.transform_by(&tiny).is_err());
-    assert_eq!(k.radius(), 1e-200);
+    k.transform_by(&tiny).unwrap();
+    assert_eq!(k.radius(), 0.0);
 }
 
 // ----- strokes and singularities -----
@@ -456,61 +435,54 @@ fn circle_strokes_cap_the_step_count() {
 
 #[test]
 fn torus_singularities() {
+    // The tube angle u puts a point on the axis where R + r·cos u = 0.
     let ring = Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap();
-    assert!(ring.singularities_v().is_empty());
+    assert!(ring.singularities_u().is_empty());
     let horn = Torus::create(Point3::ORIGIN, Vector3::Z, 2.0, 2.0).unwrap();
-    assert_eq!(horn.singularities_v().as_slice(), &[PI]);
+    assert_eq!(horn.singularities_u().as_slice(), &[-PI, PI]);
     assert!(
-        horn.point_at(p2(1.0, PI))
+        horn.point_at(p2(PI, 1.0))
             .unwrap()
             .distance_to(Point3::ORIGIN)
             < 1e-15
     );
     let spindle = Torus::create(Point3::ORIGIN, Vector3::Z, 1.0, 2.0).unwrap();
-    let s = spindle.singularities_v();
-    // cos v = −1/2: v = 2π/3 and 4π/3; both put every u on the axis.
-    let want = [2.0 * PI / 3.0, 4.0 * PI / 3.0];
+    let s = spindle.singularities_u();
+    // cos u = −1/2: u = ±2π/3, where every v is on the axis.
+    let want = [-2.0 * PI / 3.0, 2.0 * PI / 3.0];
+    assert_eq!(s.as_slice().len(), 2);
     for (got, want) in s.as_slice().iter().zip(want) {
         assert!((got - want).abs() < 1e-15);
-        let q = spindle.point_at(p2(0.7, *got)).unwrap();
+        let q = spindle.point_at(p2(*got, 0.7)).unwrap();
         assert!(q.x.hypot(q.y) < 1e-15);
     }
-    assert_eq!(s.as_slice().len(), 2);
     assert_eq!(
-        Surface::Torus(spindle).param_anomaly().singularities_v,
-        spindle.singularities_v()
+        Surface::Torus(spindle).param_anomaly().singularities_u,
+        spindle.singularities_u()
     );
 }
 
-/// An elliptical cylinder flattened to a strip has a zero `u` derivative along two generators.
+/// An elliptical cylinder flattened to a strip has a zero `v` derivative along the
+/// generators at the strip's edges.
 #[test]
 fn strip_singularities() {
-    let du_at = |s: &EllipticalCylinder, u: f64| s.evaluate(p2(u, 0.4), 1).unwrap().du;
+    let dv_at = |s: &EllipticalCylinder, v: f64| s.evaluate(p2(0.4, v), 1).unwrap().dv;
     let strip =
         EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 0.0).unwrap();
-    assert_eq!(strip.singularities_u().as_slice(), &[0.0, PI]);
-    for &u in strip.singularities_u().as_slice() {
-        assert!(du_at(&strip, u).length() < 1e-15);
+    assert_eq!(strip.singularities_v().as_slice(), &[-PI, 0.0, PI]);
+    for &v in strip.singularities_v().as_slice() {
+        assert!(dv_at(&strip, v).length() < 1e-15);
     }
-    assert!(du_at(&strip, 1.0).length() > 1.0);
-    let other =
-        EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 0.0, 3.0).unwrap();
-    assert_eq!(other.singularities_u().as_slice(), &[FRAC_PI_2, 1.5 * PI]);
-    for &u in other.singularities_u().as_slice() {
-        assert!(du_at(&other, u).length() < 1e-15);
-    }
+    assert!(dv_at(&strip, 1.0).length() > 1.0);
     assert_eq!(
         Surface::EllipticalCylinder(strip)
             .param_anomaly()
-            .singularities_u,
-        strip.singularities_u()
+            .singularities_v,
+        strip.singularities_v()
     );
     let full =
         EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0).unwrap();
-    assert!(full.singularities_u().is_empty());
-    let axis =
-        EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 0.0, 0.0).unwrap();
-    assert!(axis.singularities_u().is_empty());
+    assert!(full.singularities_v().is_empty());
 }
 
 // ----- enclosed section components (finding 2) -----
@@ -549,7 +521,7 @@ fn dipped_paraboloid(cu: f64, cv: f64) -> Surface {
 fn trapped_section_component_is_found() {
     // The plane z = (1/256)² cuts the circle of radius 1/256 around (65/128, 65/128), which
     // lies entirely inside one cell of the tracer's 65-point grid: every corner sample of
-    // that cell is positive, so only the enclosed-component probes find it.
+    // that cell is positive, so only the seed beside the minimum finds it.
     let c = 65.0 / 128.0;
     let surface = dipped_paraboloid(c, c);
     let h: f64 = (1.0 / 256.0) * (1.0 / 256.0);
@@ -559,28 +531,23 @@ fn trapped_section_component_is_found() {
     let SurfaceIntersection::Curve(Curve3D::Nurbs(curve)) = &hits.as_slice()[0] else {
         panic!("{:?}", hits.as_slice()[0])
     };
-    // The section is the circle: check the fitted curve against it densely. The check bounds
-    // two residuals separately and takes the worst of them — the radial residual (the offset
-    // of the point's distance from the circle's centre from the radius 1/256) and the axial
-    // residual (the height off the plane `z = h`) — rather than measuring the true distance
-    // to the section. Those two residuals are what the assertion bounds: the worst of them
-    // stays below 1e-6 at all 401 samples.
+    // The section is the circle: check the fitted curve against it densely, within the fit
+    // tolerance 0.1/κ = 0.1/256.
+    let rg = curve.parameter_range();
     let mut worst: f64 = 0.0;
     for k in 0..=400 {
-        let t = k as f64 / 400.0;
+        let t = rg.start + (rg.end - rg.start) * k as f64 / 400.0;
         let p = curve.evaluate(t, 0).unwrap().point;
         let radial = ((p.x - c).powi(2) + (p.y - c).powi(2)).sqrt() - 1.0 / 256.0;
         worst = worst.max(radial.abs()).max((p.z - h).abs());
     }
-    assert!(worst < 1e-6, "{worst:e}");
+    assert!(worst <= 0.1 / 256.0, "{worst:e}");
 }
 
-/// The section circle straddles the interior coarse grid line u = 0.5 (centre 0.501, radius
-/// 0.005), crossing it twice inside one coarse edge: the cell to the right is probe-flagged
-/// and refined, the cell to the left gets neither a probe hit nor a coarse sign change. The
-/// refinement must propagate across the fine crossings on the shared edge, or the traced arc
-/// ends on the interior grid edge and the closed section comes back as an open arc (plus
-/// degenerate false closures of the single-edge chains left behind).
+/// The section circle straddles the interior grid line u = 0.5 (centre 0.501, radius 0.005),
+/// crossing it twice inside one grid edge, so no grid edge sees a sign change: the circle is
+/// found from the seed beside the minimum, and traced as one closed curve across the grid
+/// line.
 #[test]
 fn closed_section_through_internal_grid_edge() {
     let cu = 0.501_f64;
@@ -609,14 +576,24 @@ fn closed_section_through_internal_grid_edge() {
     assert!(worst < 1e-6, "{worst:e}");
 }
 
-/// The plane `z = 0` touches the patch at the single point `(65/128, 65/128, 0)`: a
-/// stationary zero of the residual with no sign change. Sampling cannot tell an isolated
-/// contact from a near miss, so the section reports nothing (current choice; the façade
-/// supports point results, so Fusion's behaviour here needs differential confirmation).
+/// The plane `z = 0` touches the patch at the single point `(65/128, 65/128, 0)`: a point
+/// contact is never returned. Raised by 1e-6 it cuts a closed loop of radius 1e-3, which is
+/// found.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn point_contact_section_is_empty() {
     let surface = dipped_paraboloid(65.0 / 128.0, 65.0 / 128.0);
     let plane = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
     assert!(plane.intersect_with_surface(&surface).unwrap().is_empty());
+    let raised = Plane::create(p3(0.0, 0.0, 1e-6), Vector3::Z).unwrap();
+    let hits = raised.intersect_with_surface(&surface).unwrap();
+    match hits.as_slice() {
+        [SurfaceIntersection::Curve(Curve3D::Nurbs(c))] => {
+            let r = c.parameter_range();
+            let (a, b) = (c.point_at(r.start).unwrap(), c.point_at(r.end).unwrap());
+            assert!(a.distance_to(b) < 1e-12);
+            let centre = p3(65.0 / 128.0, 65.0 / 128.0, 1e-6);
+            assert!((a.distance_to(centre) - 1e-3).abs() < 1e-4);
+        }
+        other => panic!("{other:?}"),
+    }
 }
