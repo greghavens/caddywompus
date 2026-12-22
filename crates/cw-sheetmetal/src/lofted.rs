@@ -21,6 +21,9 @@
 //!
 //! Units: lengths in cm, angles in radians (§1.5).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use cw_features::extrude::{ProfileId, ProfileShape};
 use cw_features::{Component, ValueInput};
 
@@ -29,6 +32,7 @@ use crate::enums::{
 };
 use crate::error::{SheetMetalError, failure};
 use crate::overrides::BendRadiusOverride;
+use crate::timeline::{CANNOT_BE_EDITED_MSG, Timeline, TimelineObject};
 use crate::value::{self, api};
 
 /// §7.2: the null-array literal of the profiles setter.
@@ -388,15 +392,12 @@ impl LoftedFlangeFeatureInput {
 // §7.3 LoftedFlangeFeature
 // ---------------------------------------------------------------------------
 
-/// [`LoftedFlangeFeature`]: the created lofted-flange feature (§7.3).
-///
-/// Fusion edits an existing feature through an edit request and a timeline roll-back;
-/// this standalone model has no timeline, so the edit setters apply immediately
-/// (UNCERTAIN SM-27 covers the roll-back and DieForm residues of U-69).
-#[derive(Clone, Debug)]
-pub struct LoftedFlangeFeature {
+/// The one record every handle of a created lofted flange shares.
+#[derive(Debug)]
+struct LoftedFlangeRecord {
     id: LoftedFlangeId,
     name: String,
+    timeline: TimelineObject,
     profiles: Vec<ProfileId>,
     orientation: FlangeOrientations,
     forming_type: LoftedFlangeFormingTypes,
@@ -406,67 +407,125 @@ pub struct LoftedFlangeFeature {
     bend_radius_override: BendRadiusOverride,
 }
 
+/// [`LoftedFlangeFeature`]: the created lofted-flange feature (§7.3) — a handle onto the
+/// one record the collection keeps, so the handle `add` returned, `item`, `itemByName` and
+/// every clone see the same state.
+///
+/// The feature's setters edit an existing feature (§1.4, §1.10): the feature must be
+/// rolled back to (code 3 otherwise), and a failed edit changes nothing (UNCERTAIN SM-27
+/// covers the DieForm residue of U-69).
+#[derive(Clone, Debug)]
+pub struct LoftedFlangeFeature {
+    record: Rc<RefCell<LoftedFlangeRecord>>,
+}
+
 impl LoftedFlangeFeature {
+    /// The roll-back gate, then `edit` on the record.
+    fn edit<R>(
+        &self,
+        edit: impl FnOnce(&mut LoftedFlangeRecord) -> Result<R, SheetMetalError>,
+    ) -> Result<R, SheetMetalError> {
+        api(|| {
+            self.record
+                .borrow()
+                .timeline
+                .edit_gate(CANNOT_BE_EDITED_MSG)?;
+            edit(&mut self.record.borrow_mut())
+        })
+    }
+
     /// The feature identity.
     #[must_use]
-    pub const fn id(&self) -> LoftedFlangeId {
-        self.id
+    pub fn id(&self) -> LoftedFlangeId {
+        self.record.borrow().id
     }
 
     /// The feature name.
     #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn name(&self) -> String {
+        self.record.borrow().name.clone()
+    }
+
+    /// `timelineObject`: the feature's node in its timeline.
+    #[must_use]
+    pub fn timeline_object(&self) -> TimelineObject {
+        self.record.borrow().timeline.clone()
+    }
+
+    /// `canBeEdited`: the feature is rolled back to and not suppressed.
+    #[must_use]
+    pub fn can_be_edited(&self) -> bool {
+        self.record.borrow().timeline.can_be_edited()
     }
 
     /// `profiles` (§7.3): get/set (roll-back).
     #[must_use]
-    pub fn profiles(&self) -> &[ProfileId] {
-        &self.profiles
+    pub fn profiles(&self) -> Vec<ProfileId> {
+        self.record.borrow().profiles.clone()
     }
 
-    /// `setProfiles` (§7.3): the same up-front checks as the input's setter (§7.2):
-    /// null array, wrong count, matching pair (resolved in `component`), null entries, in
-    /// that order; a null entry leaves the refilled prefix stored (§1.10).
+    /// `setProfiles` (§7.3): after the roll-back gate, the same up-front checks as the
+    /// input's setter (§7.2): null array, wrong count, matching pair (resolved in
+    /// `component`), null entries, in that order; a null entry leaves the refilled prefix
+    /// stored (§1.10).
+    ///
+    /// # Errors
+    /// The roll-back gate or the setter's literals (code 3).
     pub fn set_profiles(
-        &mut self,
+        &self,
         component: &Component,
         profiles: Option<Vec<Option<ProfileId>>>,
     ) -> Result<bool, SheetMetalError> {
-        api(|| {
-            profiles_set_check(component, &mut self.profiles, &profiles)?;
+        self.edit(|record| {
+            profiles_set_check(component, &mut record.profiles, &profiles)?;
             Ok(true)
         })
     }
 
     /// `orientation` (§7.3): get/set (roll-back).
     #[must_use]
-    pub const fn orientation(&self) -> FlangeOrientations {
-        self.orientation
+    pub fn orientation(&self) -> FlangeOrientations {
+        self.record.borrow().orientation
     }
 
-    /// `setOrientation` (§7.3).
-    pub const fn set_orientation(&mut self, orientation: FlangeOrientations) -> bool {
-        self.orientation = orientation;
-        true
+    /// `setOrientation` (§7.3): roll-back edit.
+    ///
+    /// # Errors
+    /// The roll-back gate (code 3).
+    pub fn set_orientation(
+        &self,
+        orientation: FlangeOrientations,
+    ) -> Result<bool, SheetMetalError> {
+        self.edit(|record| {
+            record.orientation = orientation;
+            Ok(true)
+        })
     }
 
     /// `formingType` (§7.3): get/set (roll-back).
     #[must_use]
-    pub const fn forming_type(&self) -> LoftedFlangeFormingTypes {
-        self.forming_type
+    pub fn forming_type(&self) -> LoftedFlangeFormingTypes {
+        self.record.borrow().forming_type
     }
 
-    /// `setFormingType` (§7.3).
-    pub const fn set_forming_type(&mut self, forming_type: LoftedFlangeFormingTypes) -> bool {
-        self.forming_type = forming_type;
-        true
+    /// `setFormingType` (§7.3): roll-back edit.
+    ///
+    /// # Errors
+    /// The roll-back gate (code 3).
+    pub fn set_forming_type(
+        &self,
+        forming_type: LoftedFlangeFormingTypes,
+    ) -> Result<bool, SheetMetalError> {
+        self.edit(|record| {
+            record.forming_type = forming_type;
+            Ok(true)
+        })
     }
 
     /// `facetControlType` (§7.3): get only.
     #[must_use]
-    pub const fn facet_control(&self) -> LoftedFlangeFacetControlTypes {
-        self.facet_control
+    pub fn facet_control(&self) -> LoftedFlangeFacetControlTypes {
+        self.record.borrow().facet_control
     }
 
     /// `facetControlParameter` (§7.3): null for DieForm; otherwise the stored value in
@@ -475,114 +534,138 @@ impl LoftedFlangeFeature {
     /// is no value or the expression does not evaluate.
     #[must_use]
     pub fn facet_control_parameter(&self) -> Option<LoftedFacetParameter> {
-        if self.forming_type == LoftedFlangeFormingTypes::DieForm {
+        let record = self.record.borrow();
+        if record.forming_type == LoftedFlangeFormingTypes::DieForm {
             return None;
         }
-        let units = match self.facet_control {
+        let units = match record.facet_control {
             LoftedFlangeFacetControlTypes::ChordTolerance
             | LoftedFlangeFacetControlTypes::FacetDistance => value::LENGTH,
             LoftedFlangeFacetControlTypes::FacetAngle => value::ANGLE,
             LoftedFlangeFacetControlTypes::FacetNumber => value::UNITLESS,
         };
-        let mut value = value::evaluate(self.facet_value.as_ref()?, units)?;
-        if self.facet_control == LoftedFlangeFacetControlTypes::FacetNumber {
+        let mut value = value::evaluate(record.facet_value.as_ref()?, units)?;
+        if record.facet_control == LoftedFlangeFacetControlTypes::FacetNumber {
             value = value.trunc();
         }
         Some(LoftedFacetParameter {
             value,
-            units: facet_units(self.facet_control),
+            units: facet_units(record.facet_control),
         })
     }
 
     /// The stored facet value (the input snapshot the feature was created from plus the
     /// edits applied through the facet setters).
     #[must_use]
-    pub fn facet_value(&self) -> Option<&ValueInput> {
-        self.facet_value.as_ref()
+    pub fn facet_value(&self) -> Option<ValueInput> {
+        self.record.borrow().facet_value.clone()
+    }
+
+    /// The facet setters' shared edit: the roll-back gate, then `value` (already checked
+    /// by the caller, `None` = refused with `message`) becomes the stored value of
+    /// `control`.
+    fn set_facet(
+        &self,
+        control: LoftedFlangeFacetControlTypes,
+        value: Option<ValueInput>,
+        message: &'static str,
+    ) -> Result<bool, SheetMetalError> {
+        self.edit(|record| {
+            let value = value.ok_or(SheetMetalError::BadApi(message))?;
+            record.facet_control = control;
+            record.facet_value = Some(value);
+            Ok(true)
+        })
     }
 
     /// `setFacetControlByChordTolerance(chordTolerance)` (§7.3): roll-back edit; a null
     /// argument fails with its message (code 3). The call delegates through the
     /// input's setter; the DieForm residue of U-69 is registered in
     /// UNCERTAIN SM-27.
+    ///
+    /// # Errors
+    /// The roll-back gate or the null-argument literal (code 3).
     pub fn set_facet_control_by_chord_tolerance(
-        &mut self,
+        &self,
         value: Option<ValueInput>,
     ) -> Result<bool, SheetMetalError> {
-        api(|| {
-            let Some(value) = value else {
-                return Err(SheetMetalError::BadApi(CHORD_TOLERANCE_MSG));
-            };
-            self.facet_control = LoftedFlangeFacetControlTypes::ChordTolerance;
-            self.facet_value = Some(value);
-            Ok(true)
-        })
+        self.set_facet(
+            LoftedFlangeFacetControlTypes::ChordTolerance,
+            value,
+            CHORD_TOLERANCE_MSG,
+        )
     }
 
     /// `setFacetControlByFacetAngle(facetAngle)` (§7.3): roll-back edit.
+    ///
+    /// # Errors
+    /// The roll-back gate or the null-argument literal (code 3).
     pub fn set_facet_control_by_facet_angle(
-        &mut self,
+        &self,
         value: Option<ValueInput>,
     ) -> Result<bool, SheetMetalError> {
-        api(|| {
-            let Some(value) = value else {
-                return Err(SheetMetalError::BadApi(FACET_ANGLE_MSG));
-            };
-            self.facet_control = LoftedFlangeFacetControlTypes::FacetAngle;
-            self.facet_value = Some(value);
-            Ok(true)
-        })
+        self.set_facet(
+            LoftedFlangeFacetControlTypes::FacetAngle,
+            value,
+            FACET_ANGLE_MSG,
+        )
     }
 
     /// `setFacetControlByFacetDistance(facetDistance)` (§7.3): roll-back edit.
+    ///
+    /// # Errors
+    /// The roll-back gate or the null-argument literal (code 3).
     pub fn set_facet_control_by_facet_distance(
-        &mut self,
+        &self,
         value: Option<ValueInput>,
     ) -> Result<bool, SheetMetalError> {
-        api(|| {
-            let Some(value) = value else {
-                return Err(SheetMetalError::BadApi(FACET_DISTANCE_MSG));
-            };
-            self.facet_control = LoftedFlangeFacetControlTypes::FacetDistance;
-            self.facet_value = Some(value);
-            Ok(true)
-        })
+        self.set_facet(
+            LoftedFlangeFacetControlTypes::FacetDistance,
+            value,
+            FACET_DISTANCE_MSG,
+        )
     }
 
     /// `setFacetControlByFacetNumber(facetNumber)` (§7.3): roll-back edit; the real is
     /// truncated before the kernel sees it (§7.2). Null, or a real that is not finite or
     /// does not fit the integer count, fails with the facet-number message (code 3) and
     /// changes nothing.
+    ///
+    /// # Errors
+    /// The roll-back gate or the facet-number literal (code 3).
     pub fn set_facet_control_by_facet_number(
-        &mut self,
+        &self,
         value: Option<ValueInput>,
     ) -> Result<bool, SheetMetalError> {
-        api(|| {
-            let Some(value) = value.and_then(facet_number_value) else {
-                return Err(SheetMetalError::BadApi(FACET_NUMBER_MSG));
-            };
-            self.facet_control = LoftedFlangeFacetControlTypes::FacetNumber;
-            self.facet_value = Some(value);
-            Ok(true)
-        })
+        self.set_facet(
+            LoftedFlangeFacetControlTypes::FacetNumber,
+            value.and_then(facet_number_value),
+            FACET_NUMBER_MSG,
+        )
     }
 
     /// `operation` (§7.3): get only (read-only on the feature).
     #[must_use]
-    pub const fn operation(&self) -> FeatureOperations {
-        self.operation
+    pub fn operation(&self) -> FeatureOperations {
+        self.record.borrow().operation
     }
 
-    /// `bendRadiusOverride` (§7.3): get; the mut accessor mirrors the override's own
-    /// setters.
+    /// `bendRadiusOverride` (§7.3): the feature-side override.
     #[must_use]
-    pub fn bend_radius_override(&self) -> &BendRadiusOverride {
-        &self.bend_radius_override
+    pub fn bend_radius_override(&self) -> BendRadiusOverride {
+        self.record.borrow().bend_radius_override.clone()
     }
 
-    /// The mutable bend-radius override (see [`Self::bend_radius_override`]).
-    pub fn bend_radius_override_mut(&mut self) -> &mut BendRadiusOverride {
-        &mut self.bend_radius_override
+    /// Edits the bend-radius override (§5.2): needs the roll-back (§1.10); the edit is
+    /// applied to a candidate and stored when the gate passes.
+    ///
+    /// # Errors
+    /// The roll-back gate (code 3).
+    pub fn edit_bend_radius_override<R>(
+        &self,
+        edit: impl FnOnce(&mut BendRadiusOverride) -> R,
+    ) -> Result<R, SheetMetalError> {
+        self.edit(|record| Ok(edit(&mut record.bend_radius_override)))
     }
 }
 
@@ -595,36 +678,59 @@ impl LoftedFlangeFeature {
 ///
 /// The collection lists features in creation order; `itemByName` is an exact match
 /// (§6.1 pattern). The naming counter follows the flange convention (first plain, nth is
-/// `LoftedFlange{n}`); the exact counter semantics are UNCERTAIN SM-21.
-#[derive(Clone, Debug, Default)]
+/// `LoftedFlange{n}`); the exact counter semantics are UNCERTAIN SM-21. The features go
+/// into the collection's timeline.
+#[derive(Debug, Default)]
 pub struct LoftedFlangeFeatures {
-    features: Vec<LoftedFlangeFeature>,
+    records: Vec<Rc<RefCell<LoftedFlangeRecord>>>,
     count: u32,
+    timeline: Timeline,
 }
 
 impl LoftedFlangeFeatures {
-    /// An empty collection.
+    /// An empty collection with a timeline of its own.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// An empty collection whose features go into `timeline`.
+    #[must_use]
+    pub fn with_timeline(timeline: &Timeline) -> Self {
+        Self {
+            timeline: timeline.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// The timeline the collection's features sit in.
+    #[must_use]
+    pub fn timeline(&self) -> Timeline {
+        self.timeline.clone()
+    }
+
     /// `count` (§7.1).
     #[must_use]
     pub const fn count(&self) -> usize {
-        self.features.len()
+        self.records.len()
     }
 
     /// `item` (§7.1): the feature at `index`, null out of range.
     #[must_use]
-    pub fn item(&self, index: usize) -> Option<&LoftedFlangeFeature> {
-        self.features.get(index)
+    pub fn item(&self, index: usize) -> Option<LoftedFlangeFeature> {
+        let record = Rc::clone(self.records.get(index)?);
+        Some(LoftedFlangeFeature { record })
     }
 
     /// `itemByName` (§7.1): exact-name match, null when absent.
     #[must_use]
-    pub fn item_by_name(&self, name: &str) -> Option<&LoftedFlangeFeature> {
-        self.features.iter().find(|feature| feature.name == name)
+    pub fn item_by_name(&self, name: &str) -> Option<LoftedFlangeFeature> {
+        let record = self
+            .records
+            .iter()
+            .find(|record| record.borrow().name == name)
+            .cloned()?;
+        Some(LoftedFlangeFeature { record })
     }
 
     /// `createInput(profiles)` (§7.1): exactly two profiles, start then end, resolved in
@@ -656,7 +762,8 @@ impl LoftedFlangeFeatures {
     /// The profile count is re-checked first: a profiles setter that failed on a null
     /// entry leaves a one-profile prefix stored (§1.10), and such an input fails with the
     /// wrong-count message (code 3) whatever its facet control. The created feature keeps
-    /// a feature-side copy of the bend-radius override (`isTemporary` false, §1.6).
+    /// a feature-side copy of the bend-radius override (`isTemporary` false, §1.6) and goes
+    /// into the timeline at the marker.
     pub fn add(
         &mut self,
         input: LoftedFlangeFeatureInput,
@@ -683,9 +790,10 @@ impl LoftedFlangeFeatures {
         } else {
             format!("LoftedFlange{}", self.count)
         };
-        let feature = LoftedFlangeFeature {
-            id: LoftedFlangeId::new(self.features.len() as u32),
+        let record = Rc::new(RefCell::new(LoftedFlangeRecord {
+            id: LoftedFlangeId::new(self.records.len() as u32),
             name,
+            timeline: self.timeline.insert(),
             profiles: input.profiles,
             orientation: input.orientation,
             forming_type: input.forming_type,
@@ -693,9 +801,9 @@ impl LoftedFlangeFeatures {
             facet_value: input.facet_value,
             operation: input.operation,
             bend_radius_override: input.bend_radius_override.materialized(),
-        };
-        self.features.push(feature.clone());
-        Ok(feature)
+        }));
+        self.records.push(Rc::clone(&record));
+        Ok(LoftedFlangeFeature { record })
     }
 }
 
@@ -893,9 +1001,11 @@ mod tests {
     fn feature_facet_setters_carry_the_null_literals() {
         // §7.3: the feature-side setters fail with their messages on null.
         type FacetSetter =
-            fn(&mut LoftedFlangeFeature, Option<ValueInput>) -> Result<bool, SheetMetalError>;
+            fn(&LoftedFlangeFeature, Option<ValueInput>) -> Result<bool, SheetMetalError>;
         let mut features = LoftedFlangeFeatures::new();
-        let mut feature = features.add(ready_input()).unwrap();
+        let feature = features.add(ready_input()).unwrap();
+        // Editing a created feature needs the roll-back (§1.4).
+        assert!(feature.timeline_object().roll_to(true));
         let cases: &[(&str, FacetSetter)] = &[
             (
                 "Invalid chordTolerance argument",
@@ -915,20 +1025,20 @@ mod tests {
             ),
         ];
         for (literal, setter) in cases {
-            let err = setter(&mut feature, None).unwrap_err();
+            let err = setter(&feature, None).unwrap_err();
             assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
             assert_eq!(err.message(), *literal);
             // The failed call changes nothing.
-            assert_eq!(feature.facet_value(), Some(&ValueInput::Real(8.0)));
+            assert_eq!(feature.facet_value(), Some(ValueInput::Real(8.0)));
         }
-        // A present argument edits the type and value (roll-back applies immediately
-        // in this standalone model); chord tolerance is not truncated.
+        // A present argument edits the type and value; chord tolerance is not
+        // truncated.
         assert!(
             feature
                 .set_facet_control_by_chord_tolerance(Some(ValueInput::Real(2.5)))
                 .unwrap()
         );
-        assert_eq!(feature.facet_value(), Some(&ValueInput::Real(2.5)));
+        assert_eq!(feature.facet_value(), Some(ValueInput::Real(2.5)));
         assert_eq!(
             feature.facet_control(),
             LoftedFlangeFacetControlTypes::ChordTolerance
@@ -939,11 +1049,15 @@ mod tests {
     fn facet_parameter_is_null_for_die_form() {
         // §7.3: facetControlParameter is null for DieForm; otherwise value + role units.
         let mut features = LoftedFlangeFeatures::new();
-        let mut feature = features.add(ready_input()).unwrap();
+        let feature = features.add(ready_input()).unwrap();
+        // Editing a created feature needs the roll-back (§1.4).
+        assert!(feature.timeline_object().roll_to(true));
         let parameter = feature.facet_control_parameter().unwrap();
         assert_eq!(parameter.value(), 8.0);
         assert_eq!(parameter.units(), "");
-        feature.set_forming_type(LoftedFlangeFormingTypes::DieForm);
+        feature
+            .set_forming_type(LoftedFlangeFormingTypes::DieForm)
+            .unwrap();
         assert!(feature.facet_control_parameter().is_none());
         // The facet control type still reads back while DieForm (§7.2: ignored by the
         // compute, not cleared).
@@ -1013,12 +1127,14 @@ mod tests {
         assert!(features.create_input(&other, foreign, foreign).is_ok());
         // The feature-side setter runs the same check.
         input.set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)));
-        let mut feature = features.add(input).unwrap();
+        let feature = features.add(input).unwrap();
+        // Editing a created feature needs the roll-back (§1.4).
+        assert!(feature.timeline_object().roll_to(true));
         let err = feature
             .set_profiles(&component, Some(vec![Some(a), Some(open)]))
             .unwrap_err();
         assert_eq!(err.message(), PROFILES_MIXED_MSG);
-        assert_eq!(feature.profiles(), &[a, b][..]);
+        assert_eq!(feature.profiles(), vec![a, b]);
     }
 
     #[test]
@@ -1053,12 +1169,14 @@ mod tests {
         assert!(input.set_facet_control_by_facet_number(Some(ValueInput::Real(0.0))));
         assert!(input.set_facet_control_by_facet_number(Some(ValueInput::Real(1001.0))));
         let mut features = LoftedFlangeFeatures::new();
-        let mut feature = features.add(input).unwrap();
+        let feature = features.add(input).unwrap();
+        // Editing a created feature needs the roll-back (§1.4).
+        assert!(feature.timeline_object().roll_to(true));
         let err = feature
             .set_facet_control_by_facet_number(Some(ValueInput::Real(f64::NAN)))
             .unwrap_err();
         assert_eq!(err.message(), FACET_NUMBER_MSG);
-        assert_eq!(feature.facet_value(), Some(&ValueInput::Real(1001.0)));
+        assert_eq!(feature.facet_value(), Some(ValueInput::Real(1001.0)));
         assert_eq!(feature.facet_control_parameter().unwrap().value(), 1001.0);
     }
 
@@ -1066,7 +1184,9 @@ mod tests {
     fn facet_parameter_evaluates_expressions_in_their_role_units() {
         // §7.3: an expression value is evaluated in the role's unit context.
         let mut features = LoftedFlangeFeatures::new();
-        let mut feature = features.add(ready_input()).unwrap();
+        let feature = features.add(ready_input()).unwrap();
+        // Editing a created feature needs the roll-back (§1.4).
+        assert!(feature.timeline_object().roll_to(true));
         feature
             .set_facet_control_by_facet_distance(Some(ValueInput::Expression("5 mm".to_owned())))
             .unwrap();
@@ -1102,5 +1222,44 @@ mod tests {
         assert!(!override_.is_temporary());
         assert_eq!(override_.bend_radius(), Some(&ValueInput::Real(0.2)));
         assert!(override_.bend_radius_value().is_none());
+    }
+
+    #[test]
+    fn feature_edits_need_the_roll_back_and_every_handle_sees_them() {
+        let mut features = LoftedFlangeFeatures::new();
+        let feature = features.add(ready_input()).unwrap();
+        // At the end of the timeline every edit is refused and changes nothing.
+        let refusals = [
+            feature
+                .set_orientation(FlangeOrientations::SideTwo)
+                .unwrap_err(),
+            feature
+                .set_forming_type(LoftedFlangeFormingTypes::DieForm)
+                .unwrap_err(),
+            feature
+                .set_facet_control_by_facet_angle(Some(ValueInput::Real(0.1)))
+                .unwrap_err(),
+            feature
+                .edit_bend_radius_override(|o| o.set_override(None))
+                .unwrap_err(),
+        ];
+        for err in refusals {
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+            assert_eq!(err.message(), CANNOT_BE_EDITED_MSG);
+        }
+        assert_eq!(feature.orientation(), FlangeOrientations::SideOne);
+        assert_eq!(feature.forming_type(), LoftedFlangeFormingTypes::BrakeForm);
+        assert_eq!(feature.facet_value(), Some(ValueInput::Real(8.0)));
+
+        assert!(feature.timeline_object().roll_to(true));
+        assert!(
+            feature
+                .set_orientation(FlangeOrientations::SideTwo)
+                .unwrap()
+        );
+        // The collection's item is the same feature.
+        let item = features.item(0).unwrap();
+        assert_eq!(item.orientation(), FlangeOrientations::SideTwo);
+        assert_eq!(features.timeline().count(), 1);
     }
 }
