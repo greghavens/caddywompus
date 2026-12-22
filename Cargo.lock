@@ -2067,6 +2067,7 @@ dependencies = [
  "cw-features",
  "cw-geom",
  "cw-math",
+ "cw-sketch",
  "cw-units",
  "serde",
  "serde_json",

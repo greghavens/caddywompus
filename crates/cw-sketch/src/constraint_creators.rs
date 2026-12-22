@@ -42,6 +42,31 @@ fn is_perpendicular2_curve(kind: CurveKind) -> bool {
 }
 
 impl Sketch {
+    /// `GeometricConstraints::addCoincident(point, entity)` — the point is a sketch point
+    /// and the entity a sketch point or curve of this sketch. Nulls are rejected first, in
+    /// parameter order (code 3); a point argument that is not a point, or an entity that
+    /// names nothing, fails the kind gate. Point-on-point coincidence keeps both points.
+    pub fn add_coincident(
+        &mut self,
+        point: Option<EntityId>,
+        entity: Option<EntityId>,
+    ) -> Result<GeometricConstraint, SketchError> {
+        let (a, b) = self.two_curve_args("point", "entity", point, entity)?;
+        if !matches!(self.entity_by_id(a), Some(SketchEntity::Point(_))) {
+            return Err(SketchError::InvalidGeometry("entity_not_a_point"));
+        }
+        if !matches!(
+            self.entity_by_id(b),
+            Some(SketchEntity::Point(_) | SketchEntity::Curve(_))
+        ) {
+            return Err(SketchError::InvalidGeometry("entity_not_a_curve"));
+        }
+        self.add_solved_constraint(GeometricConstraint::Coincident {
+            first: a,
+            second: b,
+        })
+    }
+
     /// `GeometricConstraints::addCollinear(lineOne, lineTwo)` — both inputs are lines.
     /// Nulls are rejected first, in parameter order (code 3); a non-line entity fails the
     /// kind gate.
@@ -225,7 +250,7 @@ impl Sketch {
 mod tests {
     use super::*;
     use crate::entity::CurveGeometry;
-    use crate::sketch::Sketch;
+    use crate::sketch::{PointArg, Sketch};
     use cw_geom::Circle3D;
     use cw_math::{Matrix4, Point3, Vector3};
 
@@ -286,6 +311,41 @@ mod tests {
         let ad = push_line(&mut s, A, D);
         let bt = push_line(&mut s, B, T);
         (s, ad, bt)
+    }
+
+    #[test]
+    fn coincident_points_keep_both_points_and_store_the_constraint() {
+        let mut s = sketch();
+        let one = s
+            .add_line_by_two_points(Some(PointArg::Raw(A)), Some(PointArg::Raw(D)))
+            .expect("line one");
+        let two = s
+            .add_line_by_two_points(Some(PointArg::Raw(D)), Some(PointArg::Raw(B)))
+            .expect("line two");
+        let end = point_ref(&s, one, 1);
+        let start = point_ref(&s, two, 0);
+        assert_ne!(end, start);
+        let c = s
+            .add_coincident(Some(end), Some(start))
+            .expect("coincident");
+        assert_eq!(
+            c,
+            GeometricConstraint::Coincident {
+                first: end,
+                second: start
+            }
+        );
+        assert_eq!(s.constraints().len(), 1);
+        assert!(s.entity_by_id(end).is_some() && s.entity_by_id(start).is_some());
+        assert!(s.add_coincident(None, Some(start)).is_err());
+        assert!(s.add_coincident(Some(one), Some(start)).is_err());
+    }
+
+    fn point_ref(s: &Sketch, curve: EntityId, slot: usize) -> EntityId {
+        match s.entity_by_id(curve) {
+            Some(SketchEntity::Curve(c)) => c.point_refs()[slot],
+            _ => panic!("not a curve"),
+        }
     }
 
     #[test]

@@ -424,7 +424,7 @@ impl Design {
     }
 
     /// `Design.timeline` availability: a direct design has no timeline (code 3).
-    fn timeline_check(&self) -> DesignResult<()> {
+    pub(crate) fn timeline_check(&self) -> DesignResult<()> {
         if self.state.parametric() {
             Ok(())
         } else {
