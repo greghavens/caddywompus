@@ -1890,95 +1890,377 @@ fn empty_hub_id_display_name() {
     }
 }
 
+use cw_features::chamfer::{
+    ChamferCornerTypes, ChamferEdgeSet, ChamferEdgeSets, ChamferFeature, ChamferFeatures,
+    ChamferTypes,
+};
 use cw_features::fillet::{
-    FilletConvertInput, FilletEdgeSet, FilletFeature, FilletFeatureTypes, FilletFeatures,
+    BlendEntity, FilletConvertInput, FilletEdgeSet, FilletFeature, FilletFeatureTypes,
+    FilletFeatures, FullRoundFilletFaceSet,
 };
 
-/// CF-42: the full-round face-set add stores the automatic flag as given and
-/// never fails on the side-face conditions; the model performs no other check,
-/// so the empty full-round input is still created.
+/// A 2 × 3 × 4 box (volume 24) centred on the origin: x in [-1, 1], y in
+/// [-1.5, 1.5], z in [-2, 2].
+fn blend_box() -> Component {
+    let obb = cw_brep::OrientedBoundingBox3D::create(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(1.0, 0.0, 0.0),
+        Vector3::new(0.0, 1.0, 0.0),
+        2.0,
+        3.0,
+        4.0,
+    )
+    .unwrap();
+    let body = cw_brep::TemporaryBRepManager::get()
+        .create_box(&obb)
+        .unwrap();
+    let mut comp = Component::new();
+    comp.register_body_geometry(cw_topology::BodyId::new(1), body);
+    comp
+}
+
+fn blend_body(comp: &Component) -> &cw_brep::BRepBody {
+    comp.body_geometry(cw_topology::BodyId::new(1)).unwrap()
+}
+
+/// The vertical (z) edges of the blend box, ordered by their (x, y) corner.
+fn vertical_edges(comp: &Component) -> Vec<cw_topology::EdgeId> {
+    let body = blend_body(comp);
+    let mut edges: Vec<(cw_topology::EdgeId, (f64, f64))> = body
+        .edges()
+        .into_iter()
+        .filter_map(|e| {
+            let edge = body.edge(e).unwrap();
+            let a = body.vertex(edge.start).unwrap().point;
+            let b = body.vertex(edge.end).unwrap().point;
+            ((a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9).then_some((e, (a.x, a.y)))
+        })
+        .collect();
+    edges.sort_by(|p, q| p.1.partial_cmp(&q.1).unwrap());
+    edges.into_iter().map(|(e, _)| e).collect()
+}
+
+/// The face of the blend box whose vertices all have `coord(p) == value`.
+fn box_face(comp: &Component, coord: fn(Point3) -> f64, value: f64) -> cw_topology::FaceId {
+    let body = blend_body(comp);
+    let topo = body.topology();
+    body.faces()
+        .into_iter()
+        .find(|f| {
+            topo.face_loops(*f).iter().all(|l| {
+                topo.loop_coedges(*l).iter().all(|c| {
+                    let edge = topo.edge(topo.coedge(*c).unwrap().edge).unwrap();
+                    (coord(topo.vertex(edge.start).unwrap().point) - value).abs() < 1e-9
+                })
+            })
+        })
+        .unwrap()
+}
+
+fn top_face(comp: &Component) -> cw_topology::FaceId {
+    box_face(comp, |p| p.z, 2.0)
+}
+
+fn bottom_face(comp: &Component) -> cw_topology::FaceId {
+    box_face(comp, |p| p.z, -2.0)
+}
+
+fn front_face(comp: &Component) -> cw_topology::FaceId {
+    box_face(comp, |p| p.y, -1.5)
+}
+
+fn back_face(comp: &Component) -> cw_topology::FaceId {
+    box_face(comp, |p| p.y, 1.5)
+}
+
+fn edge_entity(edge: cw_topology::EdgeId) -> BlendEntity {
+    BlendEntity::Edge(edge)
+}
+
+fn param_value(comp: &Component, pid: ParamId) -> f64 {
+    let ctx = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+    comp.param(pid).unwrap().value(&ctx).unwrap()
+}
+
+/// The full-round face-set check: each failure records code 3 and adds
+/// nothing; the automatic flag needs one adjacent face per side and is stored
+/// as given; the add refuses an input without face sets; a full-round fillet
+/// owns no parameters.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn full_round_face_set_add_stores_flag() {
+fn full_round_face_sets_are_checked() {
+    let comp = blend_box();
+    let (top, bottom, front, back) = (
+        top_face(&comp),
+        bottom_face(&comp),
+        front_face(&comp),
+        back_face(&comp),
+    );
+    let mut input = FilletFeatures::create_full_round_fillet_input();
+    let failing: Vec<(Option<cw_topology::FaceId>, Vec<_>, Vec<_>, bool)> = vec![
+        (None, vec![front], vec![back], true),
+        (Some(top), vec![], vec![back], true),
+        (Some(top), vec![front], vec![], true),
+        (Some(top), vec![top], vec![back], true),
+        (Some(top), vec![front], vec![front], true),
+        (Some(top), vec![front, bottom], vec![back], true),
+        (Some(top), vec![bottom], vec![back], true),
+        (Some(top), vec![front], vec![bottom], true),
+    ];
+    for (center, one, two, automatic) in failing {
+        clear_last_error();
+        assert!(
+            input
+                .face_sets_mut()
+                .add(&comp, center, one, two, Some(automatic))
+                .is_none()
+        );
+        assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
+    }
+    assert_eq!(input.face_sets().count(), 0);
+
+    // No face set: code 3 and no feature.
+    let mut comp = comp;
+    let err = FilletFeatures::add_full_round_fillet(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(FilletFeatures::new(&comp).count(), 0);
+
+    // A side not adjacent to the center passes once the flag is false.
+    let set = input
+        .face_sets_mut()
+        .add(&comp, Some(top), vec![bottom], vec![back], Some(false))
+        .expect("explicit side faces need no adjacency");
+    assert!(!set.are_automatic_side_faces());
+
+    // The top with the front and back faces as automatic sides.
     let mut input = FilletFeatures::create_full_round_fillet_input();
     let set = input
         .face_sets_mut()
-        .add(
-            Some(cw_topology::FaceId::new(0)),
-            Vec::new(),
-            Vec::new(),
-            Some(true),
-        )
-        .expect("a null center face is the modelled failure");
+        .add(&comp, Some(top), vec![front], vec![back], None)
+        .expect("adjacent sides");
     assert!(set.are_automatic_side_faces());
-    let mut comp = Component::new();
-    FilletFeatures::add_full_round_fillet(&mut comp, &input).expect("no other check");
+    let id = FilletFeatures::add_full_round_fillet(&mut comp, &input).unwrap();
     let feature = FilletFeatures::new(&comp).item(0).unwrap();
     assert_eq!(
         feature.fillet_feature_type(),
         Some(FilletFeatureTypes::FullRoundFilletFeatureType)
     );
+    assert!(comp.feature(id).unwrap().parameters().is_empty());
+    assert_eq!(comp.params().len(), 0);
 }
 
-/// CF-43: the settled fixture covers deleting the only set (code 3); the
-/// model generalizes it — a multi-set delete removes the set at the index and
-/// frees its parameters with it (U-GEN4 names stay burned).
+/// Deleting one of two fillet edge sets keeps the survivor's parameters and
+/// frees the deleted set's; the last set cannot go. A rule fillet's set cannot
+/// be deleted (before the gate); a full-round fillet lists its face sets, has
+/// no edge-set records, and deletes a face set only when rolled back.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn delete_me_multi_set_removes_and_frees_params() {
-    let mut comp = Component::new();
+fn fillet_edge_set_delete_keeps_the_survivors() {
+    let mut comp = blend_box();
+    let edges = vertical_edges(&comp);
     let mut input = FilletFeatures::create_input();
-    input.add_constant_radius_edge_set(Vec::new(), ValueInput::Real(1.0), true);
-    input.add_constant_radius_edge_set(Vec::new(), ValueInput::Real(2.0), true);
+    input.add_constant_radius_edge_set(vec![edge_entity(edges[0])], ValueInput::Real(0.2), true);
+    input.add_constant_radius_edge_set(vec![edge_entity(edges[3])], ValueInput::Real(0.3), true);
     let id = FilletFeatures::add(&mut comp, &input).unwrap();
-    // Each constant-radius set owns TangencyWeight + Radius (m-z §24.6).
-    assert_eq!(comp.params().len(), 4);
+    let roles: Vec<&str> = comp
+        .feature(id)
+        .unwrap()
+        .parameters()
+        .iter()
+        .map(|p| comp.param(*p).unwrap().role())
+        .collect();
+    assert_eq!(
+        roles,
+        ["TangencyWeight", "Radius", "TangencyWeight", "Radius"]
+    );
+    let survivors: Vec<(ParamId, String)> = comp.feature(id).unwrap().parameters()[2..]
+        .iter()
+        .map(|p| (*p, comp.param(*p).unwrap().name().to_owned()))
+        .collect();
     comp.roll_to(id).unwrap();
-    FilletEdgeSet::delete_me(&mut comp, id, 0).expect("a multi-set delete succeeds");
+    assert!(FilletEdgeSet::delete_me(&mut comp, id, 0).unwrap());
     assert_eq!(comp.params().len(), 2);
     let feature = FilletFeatures::new(&comp).item(0).unwrap();
     assert_eq!(feature.edge_sets().unwrap().count(), 1);
+    for (pid, name) in &survivors {
+        assert_eq!(comp.param(*pid).unwrap().name(), name);
+    }
+    assert!((param_value(&comp, survivors[1].0) - 0.3).abs() < 1e-12);
+
+    // The last set stays.
+    let err = FilletEdgeSet::delete_me(&mut comp, id, 0).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(comp.params().len(), 2);
+
+    // A rule fillet in a fresh design: one listed set that cannot be deleted,
+    // even before the roll-back gate.
+    let mut comp = blend_box();
+    let mut rule = FilletFeatures::create_rule_fillet_input();
+    rule.set_radius(Some(ValueInput::Real(0.1))).unwrap();
+    rule.set_by_all_edges(vec![BlendEntity::Face(top_face(&comp))]);
+    let rule_id = FilletFeatures::add_rule_fillet(&mut comp, &rule).unwrap();
+    assert_eq!(
+        FilletFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .edge_sets()
+            .unwrap()
+            .count(),
+        1
+    );
+    comp.roll_to(rule_id).unwrap();
+    let err = FilletEdgeSet::delete_me(&mut comp, rule_id, 0).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    // A full-round fillet with two face sets, in a fresh design.
+    let mut comp = blend_box();
+    let mut full = FilletFeatures::create_full_round_fillet_input();
+    let (top, bottom, front, back) = (
+        top_face(&comp),
+        bottom_face(&comp),
+        front_face(&comp),
+        back_face(&comp),
+    );
+    full.face_sets_mut()
+        .add(&comp, Some(top), vec![front], vec![back], None)
+        .unwrap();
+    full.face_sets_mut()
+        .add(&comp, Some(bottom), vec![front], vec![back], None)
+        .unwrap();
+    let full_id = FilletFeatures::add_full_round_fillet(&mut comp, &full).unwrap();
+    let sets = FilletFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .edge_sets()
+        .unwrap();
+    assert_eq!(sets.count(), 2);
+    assert_eq!(
+        sets.item(0).unwrap_err().code(),
+        FeatureErrorCode::InternalValidationError
+    );
+    let err = FullRoundFilletFaceSet::delete_me(&mut comp, full_id, 0).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    comp.roll_to(full_id).unwrap();
+    assert!(FullRoundFilletFaceSet::delete_me(&mut comp, full_id, 0).unwrap());
+    assert_eq!(
+        FilletFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .full_round_fillet_face_sets()
+            .unwrap()
+            .count(),
+        1
+    );
 }
 
-/// CF-44: the rule fillet allocates no parameters — the §24.6 fillet row
-/// settles none for the rule fillet, so the radius stays a ValueInput and the
-/// `ModelParameter` view is the registered gap.
+/// A rule fillet owns `Radius`, or `EdgeOffset1` then `EdgeOffset2` when it
+/// has no radius; its rolling-ball flag reads true only with a radius. The add
+/// refuses a direct design, a missing size, an empty selection and an edge in
+/// the selection, each with code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn rule_fillet_allocates_no_parameters() {
-    let mut comp = Component::new();
+fn rule_fillet_owns_its_size_parameters() {
+    let mut comp = blend_box();
+    let top = BlendEntity::Face(top_face(&comp));
+    let roles = |comp: &Component, id: FeatureId| -> Vec<&'static str> {
+        comp.feature(id)
+            .unwrap()
+            .parameters()
+            .iter()
+            .map(|p| comp.param(*p).unwrap().role())
+            .collect()
+    };
+
     let mut input = FilletFeatures::create_rule_fillet_input();
     input.set_radius(Some(ValueInput::Real(1.0))).unwrap();
+    input.set_by_all_edges(vec![top]);
     let id = FilletFeatures::add_rule_fillet(&mut comp, &input).unwrap();
-    assert!(comp.params().is_empty());
-    let feature = FilletFeatures::new(&comp)
-        .item(id.index() as usize)
-        .unwrap();
+    assert_eq!(roles(&comp, id), ["Radius"]);
+    let feature = FilletFeatures::new(&comp).item(0).unwrap();
     assert_eq!(
         feature.fillet_feature_type(),
         Some(FilletFeatureTypes::RuleFilletFeatureType)
     );
-    assert!(feature.rule_fillet_settings().is_some());
+    let settings = feature.rule_fillet_settings().unwrap();
+    assert!((param_value(&comp, settings.radius().unwrap()) - 1.0).abs() < 1e-12);
+    assert!(settings.asymmetric_offset_one().is_none());
+    assert!(settings.asymmetric_offset_two().is_none());
     assert_eq!(feature.is_rolling_ball_corner(), Some(false));
+
+    let mut input = FilletFeatures::create_rule_fillet_input();
+    input
+        .set_asymmetric_offsets(Some(ValueInput::Real(0.2)), Some(ValueInput::Real(0.4)))
+        .unwrap();
+    input.set_is_rolling_ball_corner(true);
+    input.set_by_all_edges(vec![top]);
+    let id = FilletFeatures::add_rule_fillet(&mut comp, &input).unwrap();
+    assert_eq!(roles(&comp, id), ["EdgeOffset1", "EdgeOffset2"]);
+    let feature = FilletFeatures::new(&comp).item(1).unwrap();
+    assert!(feature.rule_fillet_settings().unwrap().radius().is_none());
+    assert_eq!(feature.is_rolling_ball_corner(), Some(false));
+
+    let mut input = FilletFeatures::create_rule_fillet_input();
+    input.set_radius(Some(ValueInput::Real(1.0))).unwrap();
+    input.set_is_rolling_ball_corner(true);
+    input.set_by_all_edges(vec![top]);
+    FilletFeatures::add_rule_fillet(&mut comp, &input).unwrap();
+    assert_eq!(
+        FilletFeatures::new(&comp)
+            .item(2)
+            .unwrap()
+            .is_rolling_ball_corner(),
+        Some(true)
+    );
+
+    let count = FilletFeatures::new(&comp).count();
+    let params = comp.params().len();
+    let mut no_faces = FilletFeatures::create_rule_fillet_input();
+    no_faces.set_radius(Some(ValueInput::Real(1.0))).unwrap();
+    let mut no_size = FilletFeatures::create_rule_fillet_input();
+    no_size.set_by_all_edges(vec![top]);
+    let mut empty_second = FilletFeatures::create_rule_fillet_input();
+    empty_second
+        .set_radius(Some(ValueInput::Real(1.0)))
+        .unwrap();
+    empty_second.set_by_between_faces_or_features(vec![top], vec![]);
+    let mut with_edge = FilletFeatures::create_rule_fillet_input();
+    with_edge.set_radius(Some(ValueInput::Real(1.0))).unwrap();
+    with_edge.set_by_all_edges(vec![edge_entity(vertical_edges(&comp)[0])]);
+    for input in [&no_faces, &no_size, &empty_second, &with_edge] {
+        let err = FilletFeatures::add_rule_fillet(&mut comp, input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
+    let mut direct = Component::new_direct();
+    let err = FilletFeatures::add_rule_fillet(&mut direct, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(FilletFeatures::new(&comp).count(), count);
+    assert_eq!(comp.params().len(), params);
 }
 
-/// CF-45: adding a mid position to an existing feature-side variable-radius
-/// set allocates the point's MidRadius/MidParams parameters at edit time.
+/// Adding and deleting mid positions updates the parameters by position: a
+/// new pair is appended after the others, a deleted point frees the last pair,
+/// and every mid parameter is rewritten from the sorted lists.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn add_mid_position_allocates_two_params() {
-    let mut comp = Component::new();
+fn mid_positions_update_parameters_by_position() {
+    let mut comp = blend_box();
+    let edge = vertical_edges(&comp)[0];
     let mut input = FilletFeatures::create_input();
     input.edge_set_inputs_mut().add_variable_radius_edge_set(
-        Vec::new(),
+        vec![edge_entity(edge)],
         ValueInput::Real(1.0),
         ValueInput::Real(2.0),
         true,
     );
     let id = FilletFeatures::add(&mut comp, &input).unwrap();
-    // TangencyWeight + StartRadius + EndRadius, no mid points yet.
     assert_eq!(comp.params().len(), 3);
     comp.roll_to(id).unwrap();
+    let mids = |comp: &Component| -> Vec<(String, &'static str, f64)> {
+        comp.feature(id).unwrap().parameters()[3..]
+            .iter()
+            .map(|p| {
+                let param = comp.param(*p).unwrap();
+                (param.name().to_owned(), param.role(), param_value(comp, *p))
+            })
+            .collect()
+    };
+
     FilletEdgeSet::add_mid_position(
         &mut comp,
         id,
@@ -1986,123 +2268,291 @@ fn add_mid_position_allocates_two_params() {
         Some(ValueInput::Real(0.5)),
         Some(ValueInput::Real(1.5)),
     )
-    .expect("the edit succeeds");
+    .unwrap();
     assert_eq!(comp.params().len(), 5);
+    let first = mids(&comp);
+    assert_eq!(first[0].1, "MidRadius");
+    assert!((first[0].2 - 1.5).abs() < 1e-12);
+    assert_eq!(first[1].1, "MidParams");
+    assert!((first[1].2 - 0.5).abs() < 1e-12);
+
+    FilletEdgeSet::add_mid_position(
+        &mut comp,
+        id,
+        0,
+        Some(ValueInput::Real(0.25)),
+        Some(ValueInput::Real(1.2)),
+    )
+    .unwrap();
+    assert_eq!(comp.params().len(), 7);
+    let second = mids(&comp);
+    // The first pair now holds the point that sorts first; the appended pair the
+    // other one.
+    assert_eq!(second[0].0, first[0].0);
+    assert!((second[0].2 - 1.2).abs() < 1e-12);
+    assert!((second[1].2 - 0.25).abs() < 1e-12);
+    assert_eq!(second[2].1, "MidRadius");
+    assert!((second[2].2 - 1.5).abs() < 1e-12);
+    assert_eq!(second[3].1, "MidParams");
+    assert!((second[3].2 - 0.5).abs() < 1e-12);
+
+    FilletEdgeSet::delete_mid_position(&mut comp, id, 0, 0).unwrap();
+    assert_eq!(comp.params().len(), 5);
+    let third = mids(&comp);
+    assert_eq!(third.len(), 2);
+    assert_eq!(third[0].0, first[0].0);
+    assert!((third[0].2 - 1.5).abs() < 1e-12);
+    assert!((third[1].2 - 0.5).abs() < 1e-12);
+    assert!(
+        !third
+            .iter()
+            .any(|m| m.0 == second[2].0 || m.0 == second[3].0)
+    );
 }
 
-/// CF-46(a): the full-round input exposes no isRollingBallCorner flag; the
-/// model keeps the family default (true, U-FI3) across a full-round convert.
+/// A full-round convert writes rolling-ball corners and frees every parameter.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn convert_full_round_keeps_default_flag() {
-    let mut comp = Component::new();
+fn convert_to_full_round_frees_the_parameters() {
+    let mut comp = blend_box();
+    let edge = vertical_edges(&comp)[0];
     let mut input = FilletFeatures::create_input();
-    input.add_constant_radius_edge_set(Vec::new(), ValueInput::Real(1.0), true);
+    input.add_constant_radius_edge_set(vec![edge_entity(edge)], ValueInput::Real(0.2), true);
+    input.set_is_rolling_ball_corner(false);
     let id = FilletFeatures::add(&mut comp, &input).unwrap();
-    let full_round = FilletFeatures::create_full_round_fillet_input();
+    assert_eq!(comp.params().len(), 2);
+    let mut full_round = FilletFeatures::create_full_round_fillet_input();
+    full_round
+        .face_sets_mut()
+        .add(
+            &comp,
+            Some(top_face(&comp)),
+            vec![front_face(&comp)],
+            vec![back_face(&comp)],
+            None,
+        )
+        .unwrap();
     comp.roll_to(id).unwrap();
-    FilletFeature::convert(&mut comp, id, FilletConvertInput::FullRound(&full_round))
-        .expect("the convert succeeds");
+    assert!(
+        FilletFeature::convert(&mut comp, id, FilletConvertInput::FullRound(&full_round)).unwrap()
+    );
     let feature = FilletFeatures::new(&comp).item(0).unwrap();
     assert_eq!(
         feature.fillet_feature_type(),
         Some(FilletFeatureTypes::FullRoundFilletFeatureType)
     );
     assert_eq!(feature.is_rolling_ball_corner(), Some(true));
+    assert_eq!(comp.params().len(), 0);
+    assert!(comp.feature(id).unwrap().parameters().is_empty());
 }
 
-/// CF-46(b)/(c): convert never rejects an input without edge sets, and the
-/// previous sets' parameters stay registered on the feature.
+/// Converting to a plain input without edge sets fails with code 3 and changes
+/// nothing. A set that matches by kind and edges keeps its parameters; a set
+/// of another kind frees the old parameters and gets fresh ones.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn convert_without_edge_sets_succeeds() {
-    let mut comp = Component::new();
+fn convert_diffs_the_edge_set_parameters() {
+    let mut comp = blend_box();
+    let edge = vertical_edges(&comp)[0];
     let mut input = FilletFeatures::create_input();
-    input.add_constant_radius_edge_set(Vec::new(), ValueInput::Real(1.0), true);
+    input.add_constant_radius_edge_set(vec![edge_entity(edge)], ValueInput::Real(0.2), true);
     let id = FilletFeatures::add(&mut comp, &input).unwrap();
-    let empty = FilletFeatures::create_input();
+    let names = |comp: &Component| -> Vec<String> {
+        comp.feature(id)
+            .unwrap()
+            .parameters()
+            .iter()
+            .map(|p| comp.param(*p).unwrap().name().to_owned())
+            .collect()
+    };
+    let before = names(&comp);
     comp.roll_to(id).unwrap();
-    FilletFeature::convert(&mut comp, id, FilletConvertInput::Fillet(&empty))
-        .expect("the §7.1 no-sets check is an `add` observation only");
+
+    let empty = FilletFeatures::create_input();
+    let err =
+        FilletFeature::convert(&mut comp, id, FilletConvertInput::Fillet(&empty)).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     let feature = FilletFeatures::new(&comp).item(0).unwrap();
     assert_eq!(
         feature.fillet_feature_type(),
         Some(FilletFeatureTypes::FilletFeatureType)
     );
-    assert_eq!(feature.edge_sets().unwrap().count(), 0);
-    // CF-46(c): the old set's parameters are still registered.
-    assert_eq!(comp.params().len(), 2);
-}
+    assert_eq!(feature.edge_sets().unwrap().count(), 1);
+    assert_eq!(names(&comp), before);
 
-use cw_features::chamfer::{
-    ChamferCornerTypes, ChamferEdgeSet, ChamferEdgeSets, ChamferFeature, ChamferFeatures,
-    ChamferTypes,
-};
+    // Constant to constant on the same edge: the names stay, the value changes.
+    let mut same = FilletFeatures::create_input();
+    same.add_constant_radius_edge_set(vec![edge_entity(edge)], ValueInput::Real(0.4), true);
+    assert!(FilletFeature::convert(&mut comp, id, FilletConvertInput::Fillet(&same)).unwrap());
+    assert_eq!(names(&comp), before);
+    let radius = FilletFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .edge_sets()
+        .unwrap()
+        .item(0)
+        .unwrap()
+        .radius_param()
+        .unwrap();
+    assert!((param_value(&comp, radius) - 0.4).abs() < 1e-12);
 
-/// CF-47: the compute seam registers the fillet/chamfer gap — neither blend
-/// family computes geometry; the stored state is the settled observable.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn fillet_and_chamfer_have_no_compute() {
-    let mut comp = Component::new();
-    // Chamfer: creation stores the state; no compute result exists.
-    let mut input = ChamferFeatures::create_input2();
-    input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
-        Vec::new(),
-        ValueInput::Real(1.0),
+    // Constant to asymmetric: three fresh parameters, none of the old names.
+    let mut asym = FilletFeatures::create_input();
+    asym.edge_set_inputs_mut().add_asymmetric_radius_edge_set(
+        vec![edge_entity(edge)],
+        ValueInput::Real(0.2),
+        ValueInput::Real(0.3),
         true,
     );
-    let chamfer_id = ChamferFeatures::add(&mut comp, &input).unwrap();
-    comp.roll_to(chamfer_id).unwrap();
-    assert!(
-        comp.computed(chamfer_id).is_none(),
-        "the compute layer models no chamfer"
+    assert!(FilletFeature::convert(&mut comp, id, FilletConvertInput::Fillet(&asym)).unwrap());
+    let after = names(&comp);
+    assert_eq!(after.len(), 3);
+    assert!(after.iter().all(|n| !before.contains(n)));
+    assert_eq!(comp.params().len(), 3);
+}
+
+/// A constant fillet and an equal-distance chamfer on one vertical edge of the
+/// 2 × 3 × 4 box remove `(1 − π/4)·r²·L` and `d²·L/2`; an edge that does not
+/// exist leaves the body unchanged with the missing-edge health key.
+#[test]
+fn fillet_and_chamfer_remove_their_blend() {
+    use cw_features::FeatureHealthState;
+    use std::f64::consts::PI;
+
+    let mut comp = blend_box();
+    let edge = vertical_edges(&comp)[0];
+    let mut input = FilletFeatures::create_input();
+    input.add_constant_radius_edge_set(vec![edge_entity(edge)], ValueInput::Real(0.5), true);
+    let fillet_id = FilletFeatures::add(&mut comp, &input).unwrap();
+    let computed = comp.compute_fillet(fillet_id).unwrap();
+    assert!((computed.volume - (24.0 - (1.0 - PI / 4.0) * 0.25 * 4.0)).abs() < 1e-9);
+    assert_eq!(
+        comp.feature(fillet_id).unwrap().health_state(),
+        FeatureHealthState::HealthyFeatureHealthState
     );
-    // Fillet: the same gap (the fillet lane's state is the settled observable).
-    let mut finput = FilletFeatures::create_input();
-    finput.add_constant_radius_edge_set(Vec::new(), ValueInput::Real(1.0), true);
-    let fillet_id = FilletFeatures::add(&mut comp, &finput).unwrap();
+
+    let mut chamfer = ChamferFeatures::create_input2();
+    chamfer.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        vec![edge_entity(edge)],
+        ValueInput::Real(0.5),
+        true,
+    );
+    let chamfer_id = ChamferFeatures::add(&mut comp, &chamfer).unwrap();
+    let computed = comp.compute_chamfer(chamfer_id).unwrap();
+    assert!((computed.volume - 23.5).abs() < 1e-9);
+
+    // Two distances 0.5 and 1.0 on the same edge: 0.25 × 4.
+    let mut two = ChamferFeatures::create_input2();
+    two.chamfer_edge_sets_mut().add_two_distances_edge_set(
+        vec![edge_entity(edge)],
+        ValueInput::Real(0.5),
+        ValueInput::Real(1.0),
+        false,
+        true,
+    );
+    let two_id = ChamferFeatures::add(&mut comp, &two).unwrap();
+    assert!((comp.compute_chamfer(two_id).unwrap().volume - 23.0).abs() < 1e-9);
+
+    // A missing edge: the body stays and the health names the key.
+    let ghost = cw_topology::EdgeId::new(9999);
+    let mut input = FilletFeatures::create_input();
+    input.add_constant_radius_edge_set(vec![edge_entity(ghost)], ValueInput::Real(0.5), true);
+    let ghost_fillet = FilletFeatures::add(&mut comp, &input).unwrap();
+    let computed = comp.compute_fillet(ghost_fillet).unwrap();
+    assert!((computed.volume - 24.0).abs() < 1e-9);
+    let feature = comp.feature(ghost_fillet).unwrap();
+    assert_eq!(
+        feature.health_state(),
+        FeatureHealthState::ErrorFeatureHealthState
+    );
     assert!(
-        comp.computed(fillet_id).is_none(),
-        "the compute layer models no fillet"
+        feature
+            .error_or_warning_message()
+            .starts_with("FILLET_NO_EDGE_FOUND - ")
+    );
+
+    let mut chamfer = ChamferFeatures::create_input2();
+    chamfer.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        vec![edge_entity(ghost)],
+        ValueInput::Real(0.5),
+        true,
+    );
+    let ghost_chamfer = ChamferFeatures::add(&mut comp, &chamfer).unwrap();
+    assert!((comp.compute_chamfer(ghost_chamfer).unwrap().volume - 24.0).abs() < 1e-9);
+    assert!(
+        comp.feature(ghost_chamfer)
+            .unwrap()
+            .error_or_warning_message()
+            .starts_with("CHAMFER_NO_EDGE_FOUND - ")
+    );
+
+    // A chamfer wider than the 2 cm face fails as a whole and leaves the body.
+    let mut wide = ChamferFeatures::create_input2();
+    wide.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        vec![edge_entity(edge)],
+        ValueInput::Real(2.5),
+        true,
+    );
+    let wide_id = ChamferFeatures::add(&mut comp, &wide).unwrap();
+    assert!((comp.compute_chamfer(wide_id).unwrap().volume - 24.0).abs() < 1e-9);
+    assert!(
+        comp.feature(wide_id)
+            .unwrap()
+            .error_or_warning_message()
+            .starts_with("CHAMFER_GENERIC_FEATURE_FAILURE - ")
     );
 }
 
-/// CF-48: the model creates the chamfer even with zero edge sets — §8.1
-/// settles no "no edge sets → code 3" condition for chamfers.
+/// A chamfer input without edge sets fails with code 2 and creates no
+/// feature and no parameter.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn chamfer_add_without_edge_sets_succeeds() {
+fn chamfer_add_without_edge_sets_fails_with_code_2() {
     let mut comp = Component::new();
-    let input = ChamferFeatures::create_input2();
-    let id = ChamferFeatures::add(&mut comp, &input).expect("no settled failure");
-    let state = comp.chamfer_state(id).expect("the state is stored");
-    assert_eq!(state.edge_sets().len(), 0);
+    clear_last_error();
+    let err = ChamferFeatures::add(&mut comp, &ChamferFeatures::create_input2()).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(ChamferFeatures::new(&comp).count(), 0);
     assert_eq!(comp.params().len(), 0);
+    assert_eq!(
+        get_last_error().code(),
+        FeatureErrorCode::InternalValidationError
+    );
 }
 
-/// CF-49: the mixed-set retired-member codes as observed (type getters and
-/// `setEqualDistance`/`edges` setter code 2; the other two setters code 3).
+/// The retired members on a chamfer with two sets: the type reads, the
+/// equal-distance setter and the edges setter fail with code 2, the other two
+/// setters with code 3; the rolled-back edges read returns the first set's
+/// entities, and before the roll-back it fails with code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn mixed_set_retired_member_codes() {
     let mut comp = Component::new();
     let mut input = ChamferFeatures::create_input2();
     input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
-        Vec::new(),
+        vec![edge_entity(cw_topology::EdgeId::new(0))],
         ValueInput::Real(1.0),
         true,
     );
     input.chamfer_edge_sets_mut().add_two_distances_edge_set(
-        Vec::new(),
+        vec![edge_entity(cw_topology::EdgeId::new(1))],
         ValueInput::Real(0.1),
         ValueInput::Real(0.3),
         false,
         true,
     );
     let id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    assert_eq!(
+        ChamferFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .edges()
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
+    );
     comp.roll_to(id).unwrap();
     let feature = ChamferFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(
+        feature.edges().unwrap(),
+        Some(&[edge_entity(cw_topology::EdgeId::new(0))][..])
+    );
     assert_eq!(
         feature.chamfer_type().unwrap_err().code(),
         FeatureErrorCode::InternalValidationError
@@ -2147,58 +2597,110 @@ fn mixed_set_retired_member_codes() {
     );
 }
 
-/// CF-50: the legacy `setTo*` setting is stored but ignored at `add` (the edge
-/// sets win), and `setEqualDistance` converts a non-equal-distance chamfer:
-/// one equal-distance set survives with the previous entities, the old
-/// parameters are freed.
+/// With the retired input edges set, `add` ignores the edge sets and builds
+/// one set from those edges and the `setTo*` setting; retired edges without a
+/// setting fail with code 2. Without them the edge sets win. `setEqualDistance`
+/// rewrites a two-distances set in place: its first parameter keeps its id and
+/// becomes `Distance`, the second is freed, the corner resets.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn legacy_setting_and_equal_distance_conversion() {
+    let legacy = vec![
+        edge_entity(cw_topology::EdgeId::new(4)),
+        edge_entity(cw_topology::EdgeId::new(5)),
+    ];
     let mut comp = Component::new();
     let mut input = ChamferFeatures::create_input2();
     input
         .set_to_two_distances(Some(ValueInput::Real(0.1)), Some(ValueInput::Real(0.3)))
         .unwrap();
-    input
-        .chamfer_edge_sets_mut()
-        .add_equal_distance_edge_set(vec![], ValueInput::Real(1.0), true);
+    input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        vec![edge_entity(cw_topology::EdgeId::new(0))],
+        ValueInput::Real(1.0),
+        true,
+    );
     let id = ChamferFeatures::add(&mut comp, &input).unwrap();
-    // The legacy setting left no trace; the edge set alone is stored.
     assert_eq!(comp.chamfer_state(id).unwrap().edge_sets().len(), 1);
     assert_eq!(comp.params().len(), 1);
 
-    // The conversion: a two-distances chamfer converts to one equal-distance set.
-    let mut comp2 = Component::new();
-    let mut input2 = ChamferFeatures::create_input2();
-    input2.chamfer_edge_sets_mut().add_two_distances_edge_set(
-        Vec::new(),
-        ValueInput::Real(0.1),
-        ValueInput::Real(0.3),
-        false,
+    let mut comp = Component::new();
+    let mut input = ChamferFeatures::create_input(legacy.clone(), true);
+    input
+        .set_to_two_distances(Some(ValueInput::Real(0.1)), Some(ValueInput::Real(0.3)))
+        .unwrap();
+    input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        vec![edge_entity(cw_topology::EdgeId::new(0))],
+        ValueInput::Real(1.0),
         true,
     );
-    let id2 = ChamferFeatures::add(&mut comp2, &input2).unwrap();
-    comp2.roll_to(id2).unwrap();
-    assert!(
-        ChamferFeature::set_equal_distance(&mut comp2, id2, Some(ValueInput::Real(1.5))).unwrap()
-    );
-    let state = comp2.chamfer_state(id2).unwrap();
+    let id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    let state = comp.chamfer_state(id).unwrap();
     assert_eq!(state.edge_sets().len(), 1);
+    let set = &state.edge_sets()[0];
     assert_eq!(
-        state.edge_sets()[0].entities().len(),
-        0,
-        "the surviving entities are the previous single set's"
+        set.kind(),
+        cw_features::chamfer::ChamferEdgeSetKind::TwoDistances
     );
-    assert_eq!(comp2.params().len(), 1, "the old parameters are freed");
-    let pid = state.edge_sets()[0].distance_param().unwrap();
-    assert_eq!(comp2.param(pid).unwrap().role(), "Distance");
-    assert_eq!(comp2.param(pid).unwrap().expression(), "1.5");
+    assert_eq!(set.entities(), &legacy[..]);
+    assert!(!set.is_flipped());
+    assert!(set.is_tangent_chain());
+    assert_eq!(
+        comp.param(set.distance_one_param().unwrap())
+            .unwrap()
+            .role(),
+        "Distance 1"
+    );
+    assert_eq!(
+        comp.param(set.distance_two_param().unwrap())
+            .unwrap()
+            .role(),
+        "Distance 2"
+    );
+
+    let unset = ChamferFeatures::create_input(legacy, true);
+    let err = ChamferFeatures::add(&mut comp, &unset).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+
+    // The conversion of a two-distances chamfer with a miter corner.
+    let mut comp = Component::new();
+    let mut input = ChamferFeatures::create_input2();
+    input.chamfer_edge_sets_mut().add_two_distances_edge_set(
+        vec![edge_entity(cw_topology::EdgeId::new(0))],
+        ValueInput::Real(0.1),
+        ValueInput::Real(0.3),
+        true,
+        true,
+    );
+    input.set_corner_type(ChamferCornerTypes::MiterCornerType);
+    let id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    let state = comp.chamfer_state(id).unwrap();
+    let one = state.edge_sets()[0].distance_one_param().unwrap();
+    let two = state.edge_sets()[0].distance_two_param().unwrap();
+    let one_name = comp.param(one).unwrap().name().to_owned();
+    comp.roll_to(id).unwrap();
+    assert!(
+        ChamferFeature::set_equal_distance(&mut comp, id, Some(ValueInput::Real(1.5))).unwrap()
+    );
+    let state = comp.chamfer_state(id).unwrap();
+    assert_eq!(state.edge_sets().len(), 1);
+    let set = &state.edge_sets()[0];
+    assert_eq!(set.distance_param(), Some(one));
+    assert_eq!(comp.params().len(), 1);
+    let param = comp.param(one).unwrap();
+    assert_eq!(param.role(), "Distance");
+    assert_eq!(param.name(), one_name);
+    assert!((param_value(&comp, one) - 1.5).abs() < 1e-12);
+    assert!(comp.param(two).is_none());
+    assert!(!set.is_flipped());
+    assert_eq!(set.entities().len(), 1);
+    assert_eq!(
+        ChamferFeatures::new(&comp).item(0).unwrap().corner_type(),
+        Some(ChamferCornerTypes::ChamferCornerType)
+    );
 }
 
-/// CF-51: the per-kind §24.6 role lists as modelled (the inference the RE
-/// capture of the data-layer make function supports).
+/// Each chamfer set kind creates its roles in order, the sets in input order,
+/// with ascending ids within each set.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn edge_set_role_lists_per_kind() {
     let mut comp = Component::new();
     let mut input = ChamferFeatures::create_input2();
@@ -2232,139 +2734,183 @@ fn edge_set_role_lists_per_kind() {
         comp.param(equal.distance_param().unwrap()).unwrap().role(),
         "Distance"
     );
-
     let two = &state.edge_sets()[1];
-    assert_eq!(
-        comp.param(two.distance_one_param().unwrap())
-            .unwrap()
-            .role(),
-        "Distance 1"
+    let (one_id, two_id) = (
+        two.distance_one_param().unwrap(),
+        two.distance_two_param().unwrap(),
     );
-    assert_eq!(
-        comp.param(two.distance_two_param().unwrap())
-            .unwrap()
-            .role(),
-        "Distance 2"
-    );
+    assert_eq!(comp.param(one_id).unwrap().role(), "Distance 1");
+    assert_eq!(comp.param(two_id).unwrap().role(), "Distance 2");
+    assert!(one_id.index() < two_id.index());
+    assert!(equal.distance_param().unwrap().index() < one_id.index());
 
     let angle = &state.edge_sets()[2];
-    assert_eq!(
-        comp.param(angle.distance_param().unwrap()).unwrap().role(),
-        "Distance"
+    let (dist, ang) = (
+        angle.distance_param().unwrap(),
+        angle.angle_param().unwrap(),
     );
-    assert_eq!(
-        comp.param(angle.angle_param().unwrap()).unwrap().role(),
-        "Rotate Angle"
-    );
+    assert_eq!(comp.param(dist).unwrap().role(), "Distance");
+    assert_eq!(comp.param(ang).unwrap().role(), "Rotate Angle");
+    assert!(two_id.index() < dist.index() && dist.index() < ang.index());
 }
 
-/// CF-52: the model removes the last chamfer edge set (the fillet
-/// keep-at-least-one-set guard is a fillet fixture); the set's parameters are
-/// freed with it.
+/// The only chamfer set cannot be deleted (code 2, nothing changes); one of
+/// two sets can, and only its parameters go.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn last_chamfer_set_delete_me() {
+fn last_chamfer_set_stays() {
     let mut comp = Component::new();
     let mut input = ChamferFeatures::create_input2();
     input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
-        Vec::new(),
+        vec![edge_entity(cw_topology::EdgeId::new(0))],
         ValueInput::Real(1.0),
         true,
     );
     let id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    let pid = comp.chamfer_state(id).unwrap().edge_sets()[0]
+        .distance_param()
+        .unwrap();
+    comp.roll_to(id).unwrap();
+    let err = ChamferEdgeSet::delete_me(&mut comp, id, 0).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(comp.chamfer_state(id).unwrap().edge_sets().len(), 1);
+    assert_eq!(comp.params().len(), 1);
+    assert!(comp.param(pid).is_some());
+
+    let mut comp = Component::new();
+    let mut input = ChamferFeatures::create_input2();
+    input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+        vec![edge_entity(cw_topology::EdgeId::new(0))],
+        ValueInput::Real(1.0),
+        true,
+    );
+    input.chamfer_edge_sets_mut().add_two_distances_edge_set(
+        vec![edge_entity(cw_topology::EdgeId::new(1))],
+        ValueInput::Real(0.1),
+        ValueInput::Real(0.3),
+        false,
+        true,
+    );
+    let id = ChamferFeatures::add(&mut comp, &input).unwrap();
+    let kept: Vec<ParamId> = comp.feature(id).unwrap().parameters()[1..].to_vec();
     comp.roll_to(id).unwrap();
     assert!(ChamferEdgeSet::delete_me(&mut comp, id, 0).unwrap());
-    assert_eq!(comp.chamfer_state(id).unwrap().edge_sets().len(), 0);
-    assert_eq!(
-        comp.params().len(),
-        0,
-        "the parameter is freed with the set"
-    );
+    assert_eq!(comp.feature(id).unwrap().parameters(), &kept[..]);
+    assert_eq!(comp.params().len(), 2);
 }
 
-/// CF-53: the typed setter round-trips the three settled corner values; the
-/// raw-value range path is not modelled (cornerType is not among §24.7's
-/// range-checked enums).
+/// A raw corner value is never rejected: 1 is a miter, 2 a blend, anything
+/// else the plain chamfer corner; the input keeps the raw integer.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn corner_type_raw_value_range() {
+fn corner_type_raw_values_map_without_a_range_check() {
     let mut comp = Component::new();
     let mut input = ChamferFeatures::create_input2();
     input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
-        Vec::new(),
+        vec![edge_entity(cw_topology::EdgeId::new(0))],
         ValueInput::Real(1.0),
         true,
     );
+    input.set_corner_type(ChamferCornerTypes::MiterCornerType);
     let id = ChamferFeatures::add(&mut comp, &input).unwrap();
     comp.roll_to(id).unwrap();
-    for value in [
-        ChamferCornerTypes::ChamferCornerType,
-        ChamferCornerTypes::MiterCornerType,
-        ChamferCornerTypes::BlendCornertype,
-    ] {
-        ChamferFeature::set_corner_type(&mut comp, id, value).unwrap();
+    for raw in [3, -1] {
+        ChamferFeature::set_corner_type(&mut comp, id, ChamferCornerTypes::MiterCornerType)
+            .unwrap();
+        assert!(ChamferFeature::set_corner_type_raw(&mut comp, id, raw).unwrap());
         assert_eq!(
             ChamferFeatures::new(&comp).item(0).unwrap().corner_type(),
-            Some(value)
+            Some(ChamferCornerTypes::ChamferCornerType)
         );
     }
-    // The raw-value path (an out-of-range integer) is unrepresentable here;
-    // the oracle decides whether it fails code 3.
-    assert_eq!(ChamferCornerTypes::from_api_value(3), None);
-}
+    assert!(ChamferFeature::set_corner_type_raw(&mut comp, id, 2).unwrap());
+    assert_eq!(
+        ChamferFeatures::new(&comp).item(0).unwrap().corner_type(),
+        Some(ChamferCornerTypes::BlendCornertype)
+    );
 
-/// CF-54: the model stores no state for a chamfer on a direct component:
-/// `edges` and the type definition report null; `chamfer_type()` and
-/// `is_tangent_chain()` fail code 2 (U-CH4 observed 1 and false).
-#[test]
-#[ignore = "needs differential confirmation"]
-fn non_parametric_chamfer_readbacks() {
-    let mut comp = Component::new_direct();
     let mut input = ChamferFeatures::create_input2();
     input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
-        Vec::new(),
+        vec![edge_entity(cw_topology::EdgeId::new(1))],
         ValueInput::Real(1.0),
         true,
     );
-    let _id = ChamferFeatures::add(&mut comp, &input).unwrap();
-    let feature = ChamferFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.edges().unwrap(), None);
-    assert!(feature.chamfer_type_definition().unwrap().is_none());
+    assert!(input.set_corner_type_raw(3));
+    assert_eq!(input.corner_type_raw(), 3);
+    ChamferFeatures::add(&mut comp, &input).unwrap();
     assert_eq!(
-        feature.chamfer_type().unwrap_err().code(),
-        FeatureErrorCode::InternalValidationError
-    );
-    assert_eq!(
-        feature.is_tangent_chain().unwrap_err().code(),
-        FeatureErrorCode::InternalValidationError
+        ChamferFeatures::new(&comp).item(1).unwrap().corner_type(),
+        Some(ChamferCornerTypes::ChamferCornerType)
     );
 }
 
-/// CF-55: the single-set retired reads as modelled (the `edges` getter reports
-/// the set's entities, `chamfer_type()` the kind's discriminant) and the
-/// getters are ungated (the legacy chain flag reads the stored input flag).
+/// A chamfer of a direct design: the edges and the type definition read null,
+/// the type reads the first set's kind and the chain flag reads false.
 #[test]
-#[ignore = "needs differential confirmation"]
+fn non_parametric_chamfer_readbacks() {
+    let mut comp = Component::new_direct();
+    for (index, two_distances) in [false, true].into_iter().enumerate() {
+        let mut input = ChamferFeatures::create_input2();
+        if two_distances {
+            input.chamfer_edge_sets_mut().add_two_distances_edge_set(
+                vec![edge_entity(cw_topology::EdgeId::new(0))],
+                ValueInput::Real(0.1),
+                ValueInput::Real(0.3),
+                false,
+                true,
+            );
+        } else {
+            input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
+                vec![edge_entity(cw_topology::EdgeId::new(0))],
+                ValueInput::Real(1.0),
+                true,
+            );
+        }
+        ChamferFeatures::add(&mut comp, &input).unwrap();
+        let feature = ChamferFeatures::new(&comp).item(index).unwrap();
+        assert_eq!(feature.edges().unwrap(), None);
+        assert!(feature.chamfer_type_definition().unwrap().is_none());
+        assert!(!feature.is_tangent_chain().unwrap());
+        assert_eq!(
+            feature.chamfer_type().unwrap(),
+            if two_distances {
+                ChamferTypes::TwoDistancesChamferType
+            } else {
+                ChamferTypes::EqualDistanceChamferType
+            }
+        );
+    }
+}
+
+/// On a single-set chamfer the type reads and the chain flag are not gated,
+/// while the retired edges read, the set's own edges read and the set adders
+/// are; the set's flip flag is not.
+#[test]
 fn retired_single_set_reads() {
     let mut comp = Component::new();
     let mut input = ChamferFeatures::create_input2();
+    let entities = vec![edge_entity(cw_topology::EdgeId::new(0))];
     input.chamfer_edge_sets_mut().add_equal_distance_edge_set(
-        Vec::new(),
+        entities.clone(),
         ValueInput::Real(1.0),
         true,
     );
     let id = ChamferFeatures::add(&mut comp, &input).unwrap();
-    // The getters are ungated: the reads succeed before the roll-back.
     let feature = ChamferFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.edges().unwrap(), Some(&[][..]));
+    assert_eq!(
+        feature.edges().unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
     assert_eq!(
         feature.chamfer_type().unwrap(),
         ChamferTypes::EqualDistanceChamferType
     );
-    // The legacy chain flag reads the stored input flag (U-CH2: true).
     assert!(feature.is_tangent_chain().unwrap());
-    // The feature-side edge-set adders are gated (§8.3 **[RB]**): code 3
-    // before the roll-back, true after.
+    let sets = feature.edge_sets().unwrap();
+    assert_eq!(
+        sets.edges(0).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert!(!sets.item(0).unwrap().is_flipped());
+    assert!(sets.item(0).unwrap().is_tangent_chain());
     assert_eq!(
         ChamferEdgeSets::add_equal_distance_edge_set(
             &mut comp,
@@ -2378,6 +2924,12 @@ fn retired_single_set_reads() {
         FeatureErrorCode::BadApiCallError
     );
     comp.roll_to(id).unwrap();
+    let feature = ChamferFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.edges().unwrap(), Some(&entities[..]));
+    assert_eq!(
+        feature.edge_sets().unwrap().edges(0).unwrap(),
+        &entities[..]
+    );
     assert!(
         ChamferEdgeSets::add_equal_distance_edge_set(
             &mut comp,
