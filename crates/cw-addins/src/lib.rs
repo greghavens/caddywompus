@@ -22,6 +22,7 @@ pub mod hosts;
 pub mod json;
 pub mod manager;
 pub mod manifest;
+pub mod native;
 pub mod paths;
 pub mod permissions;
 pub mod products;
