@@ -9,5 +9,6 @@
 pub mod error;
 pub mod events;
 pub mod ids;
+pub mod values;
 
 pub use error::{AppError, AppResult, ErrorCode, last_error};
