@@ -36,6 +36,17 @@ feature map (section 12) where an item exists there.
    `node_has_good_inputs` (outcome 22) is per node type and open; the crate treats every stored
    property value as usable. Isolated in `graph::has_good_inputs`; test
    `uncertain_property_usability`.
+   **Checked (2026-12-21, decompiled):** the original does gate on per-node property usability.
+   `FieldGraph::node_has_good_inputs` (1802910f0) → `FUN_180291970` (180291970) →
+   `FUN_180289f30` (180289f30): the last fetches the node's property object through a virtual
+   call (vtable offset 0x10), then calls its virtual (vtable offset 0x50) returning a bool; if
+   that bool is false it throws an `AvkException` with code 0x16 = 22 (the bad-property outcome),
+   and a second path throws code 0x18 = 24 when an input UUID is absent from the graph. So
+   outcome 22 is real and per node type (the offset-0x50 virtual is polymorphic); the dumped
+   bodies do not enumerate each node type's usability rule, and the exact 22 message literal is
+   not pinned (the exception is built from `DAT_1805ec299`, which falls between the `"bad cast"`
+   and `"Bad any_cast"` string-table entries). The crate's always-usable stance simplifies this
+   gate; the pin stands.
 7. **U-66 — level-set formula link.** The portable level-set formula is settled
    (`max(1 − clamp(lattice_density,0,1) − clamp(lattice_cellshape,0,1), B)` with a lattice, B =
    `boundary_sdf` plus texture cell shape × texture density when textured); open is whether
@@ -53,6 +64,14 @@ feature map (section 12) where an item exists there.
 10. **U-63 — odd `beams` length.** An odd `beams` length is not rejected by an explicit check;
     the crate accepts it (pairs are read left to right, the trailing index unpaired). Isolated in
     `properties::BeamNetwork` validation; test `uncertain_odd_beams`.
+    **Checked (2026-12-21, decompiled):** `BeamNetworkData` stores the segments as a flat
+    `vector<int>` (`segments()` 1801d9950 returns `vector<int>*` at object offset 0x18) and the
+    radii as a `vector<double>` (`radii()` 1801d9970 at offset 0x30); `operator_bool`
+    (1801d9940) is only a null check. No explicit odd-length rejection appears in the dumped
+    constructors or accessors, and a flat index vector is consistent with left-to-right pair
+    reading where a trailing odd index is left unpaired. The pair iteration itself lives in the
+    SDF consumer rather than the dumped accessors, so the exact trailing-index behaviour is not
+    directly shown; the pin stands.
 11. **U-86 — zero-length `primaryAxis` code.** Whether `setPlaneSampling` with a zero-length
     `primaryAxis` reports the core code 100 from `isPerpendicularTo` or its own code 3 is open;
     the crate propagates the core error (code 100). Isolated in `sampler::set_plane_sampling`;
@@ -92,3 +111,19 @@ feature map (section 12) where an item exists there.
     such evaluations with code 3; tests `uncertain_boundary_sdf_source` (the structural half,
     in `model`) and `uncertain_boundary_sdf_source_evaluation` (the level-set half, in
     `sampler`).
+    **Checked (2026-12-21, decompiled):** Fusion does wire a geometry reference into the
+    `boundary_sdf` channel, so the channel is not necessarily empty when the BoundarySDF output
+    node is unconnected. `NaVF::VolFieldModel::setBoundaryBodyDesc` (BaseModelDesc 1800621c0,
+    VolumetricModelDesc 180066ab0) stores the boundary body as a `GeomRefDesc`; `FUN_18003aed0`
+    (18003aed0) then wires that reference to the channel — it validates the reference, checks the
+    `boundary_sdf` channel descriptor, sets the object path (`FUN_180040030`, identity or the
+    supplied transform), fetches the channel via `FieldGraph::get_channel` and connects it
+    (`FUN_180036c90`). The boundary body is also fed to the model as an AvkRef (object path +
+    transform) by `updateBoundaryBodyAvkRef` (1800e0d50), and a `ReferencedGeometrySDF` node type
+    is registered (180131bc0) with reference-geometry and source/target-transform properties; the
+    level-set builder (1801c9460) reads the `boundary_sdf` channel. Still not settled: the three
+    callers of `FUN_18003aed0` (1800389b0, 180038b10, 180039370) are model-update helpers and the
+    dumped bodies do not trace the exact trigger, so whether the boundary body auto-fills the
+    channel when the BoundarySDF output node is unconnected is unconfirmed; and the body's own SDF
+    is computed in the geometry kernel, outside this crate's evidence base. The crate's code-3
+    failure stays the documented stand-in; both pins stand.
