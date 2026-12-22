@@ -41,6 +41,12 @@ pub struct SheetFrame {
     pub numbers_from_right: bool,
     /// Zone letters count from the bottom (ASME) instead of the top (ISO).
     pub letters_from_bottom: bool,
+    /// Outer end of the zone ticks (lower-left); labels sit between it and the frame.
+    pub outer_lo: Point2,
+    /// Outer end of the zone ticks (upper-right).
+    pub outer_hi: Point2,
+    /// Length (mm) of the corner marks along the paper edges (custom sheets), 0 for none.
+    pub corner_mark: f64,
 }
 
 /// Frame margins (left, right, bottom, top) in mm of a standard size in an orientation.
@@ -65,7 +71,10 @@ pub fn frame_margins_mm(
         SheetSizes::CAsme => asme(0.5, 0.75),
         SheetSizes::DAsme => asme(1.0, 0.5),
         SheetSizes::EAsme => asme(0.5, 1.0),
-        SheetSizes::Custom if standard == DrawingStandardTypes::Asme => asme(0.5, 0.5),
+        // Custom ASME sheets take 0.5 in on every side, whatever their orientation.
+        SheetSizes::Custom if standard == DrawingStandardTypes::Asme => {
+            (0.5 * IN, 0.5 * IN, 0.5 * IN, 0.5 * IN)
+        }
         // ISO sizes: a 20 mm filing margin on the left, 10 mm elsewhere.
         _ => (20.0, 10.0, 10.0, 10.0),
     }
@@ -83,10 +92,26 @@ pub fn sheet_frame(
     let (w, h) = paper_mm;
     let frame_lo = Point2::new(l, b);
     let frame_hi = Point2::new(w - r, h - t);
-    let iso_style = match size {
-        SheetSizes::Custom => standard == DrawingStandardTypes::Iso,
-        other => other.dimensions_mm().is_some() && !other.is_asme(),
-    };
+    if size == SheetSizes::Custom {
+        // A custom border: zones divide the frame itself, ticks and labels sit in a band
+        // outside it, and L-shaped marks run along the paper edges at each corner.
+        let iso = standard == DrawingStandardTypes::Iso;
+        let band = if iso { ISO_ZONE_BAND_MM } else { 0.25 * 25.4 };
+        let v = Vector2::new(band, band);
+        return SheetFrame {
+            frame_lo,
+            frame_hi,
+            zones_lo: frame_lo,
+            zones_hi: frame_hi,
+            labelled: true,
+            numbers_from_right: !iso,
+            letters_from_bottom: !iso,
+            outer_lo: frame_lo - v,
+            outer_hi: frame_hi + v,
+            corner_mark: if iso { 15.0 } else { 12.7 },
+        };
+    }
+    let iso_style = !size.is_asme();
     if iso_style {
         let band = Vector2::new(ISO_ZONE_BAND_MM, ISO_ZONE_BAND_MM);
         SheetFrame {
@@ -97,6 +122,9 @@ pub fn sheet_frame(
             labelled: size != SheetSizes::A4Iso,
             numbers_from_right: false,
             letters_from_bottom: false,
+            outer_lo: frame_lo - band,
+            outer_hi: frame_hi + band,
+            corner_mark: 0.0,
         }
     } else {
         SheetFrame {
@@ -107,6 +135,9 @@ pub fn sheet_frame(
             labelled: !matches!(size, SheetSizes::AAsme | SheetSizes::BAsme),
             numbers_from_right: true,
             letters_from_bottom: true,
+            outer_lo: Point2::ORIGIN,
+            outer_hi: Point2::new(w, h),
+            corner_mark: 0.0,
         }
     }
 }
@@ -501,9 +532,26 @@ impl Drawing {
         let thin = p.plain(LineWidthTypes::Thin, b.color);
         let (zh, zv) = s.zones;
         // Width of the strip between the zone rectangle and the frame on each side.
-        let strip_x = (f.frame_lo.x - f.zones_lo.x).min(f.zones_hi.x - f.frame_hi.x);
-        let strip_y = (f.frame_lo.y - f.zones_lo.y).min(f.zones_hi.y - f.frame_hi.y);
-        let th = (strip_x.min(strip_y) * 0.6).min(3.5);
+        let strip_x = (f.frame_lo.x - f.outer_lo.x).min(f.outer_hi.x - f.frame_hi.x);
+        let strip_y = (f.frame_lo.y - f.outer_lo.y).min(f.outer_hi.y - f.frame_hi.y);
+        let th = if f.corner_mark > 0.0 {
+            strip_x.min(strip_y) / 2.0
+        } else {
+            (strip_x.min(strip_y) * 0.6).min(3.5)
+        };
+        if f.corner_mark > 0.0 {
+            let (w, h) = s.paper_mm;
+            let m = f.corner_mark;
+            for (c, dx, dy) in [
+                (Point2::new(0.0, 0.0), 1.0, 1.0),
+                (Point2::new(w, 0.0), -1.0, 1.0),
+                (Point2::new(0.0, h), 1.0, -1.0),
+                (Point2::new(w, h), -1.0, -1.0),
+            ] {
+                out.push(line(c, c + Vector2::new(dx * m, 0.0), &thin));
+                out.push(line(c, c + Vector2::new(0.0, dy * m), &thin));
+            }
+        }
         if !f.labelled || zh < 1 || zv < 1 {
             // Centring marks at the middle of each side.
             let mid = f.frame_lo.midpoint(f.frame_hi);
@@ -535,21 +583,21 @@ impl Drawing {
             let x0 = f.zones_lo.x + step_x * f64::from(i);
             if i > 0 {
                 out.push(line(
-                    Point2::new(x0, f.zones_lo.y),
+                    Point2::new(x0, f.outer_lo.y),
                     Point2::new(x0, f.frame_lo.y),
                     &thin,
                 ));
                 out.push(line(
                     Point2::new(x0, f.frame_hi.y),
-                    Point2::new(x0, f.zones_hi.y),
+                    Point2::new(x0, f.outer_hi.y),
                     &thin,
                 ));
             }
             let number = if f.numbers_from_right { zh - i } else { i + 1 };
             let cx = x0 + step_x / 2.0;
             for cy in [
-                (f.zones_lo.y + f.frame_lo.y) / 2.0,
-                (f.frame_hi.y + f.zones_hi.y) / 2.0,
+                (f.outer_lo.y + f.frame_lo.y) / 2.0,
+                (f.frame_hi.y + f.outer_hi.y) / 2.0,
             ] {
                 out.push(p.text(
                     Point2::new(cx, cy - th / 2.0),
@@ -566,21 +614,21 @@ impl Drawing {
             let y0 = f.zones_lo.y + step_y * f64::from(i);
             if i > 0 {
                 out.push(line(
-                    Point2::new(f.zones_lo.x, y0),
+                    Point2::new(f.outer_lo.x, y0),
                     Point2::new(f.frame_lo.x, y0),
                     &thin,
                 ));
                 out.push(line(
                     Point2::new(f.frame_hi.x, y0),
-                    Point2::new(f.zones_hi.x, y0),
+                    Point2::new(f.outer_hi.x, y0),
                     &thin,
                 ));
             }
             let row = if f.letters_from_bottom { i } else { zv - 1 - i };
             let cy = y0 + step_y / 2.0 - th / 2.0;
             for cx in [
-                (f.zones_lo.x + f.frame_lo.x) / 2.0,
-                (f.frame_hi.x + f.zones_hi.x) / 2.0,
+                (f.outer_lo.x + f.frame_lo.x) / 2.0,
+                (f.frame_hi.x + f.outer_hi.x) / 2.0,
             ] {
                 out.push(p.text(
                     Point2::new(cx, cy),
@@ -1029,5 +1077,48 @@ mod tests {
             .unwrap();
         let f = d.sheet_frame(s).unwrap();
         assert!((f.frame_lo.x - 12.7).abs() < 1e-9 && (f.frame_lo.y - 25.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn custom_frames_use_fixed_margins_and_divide_the_frame() {
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let s = d.active_sheet();
+        let c = crate::drawing::CustomSheetSize::raw(420.0, 297.0, (4, 2));
+        d.set_sheet_custom_size(s, &c).unwrap();
+        assert_eq!(d.sheet(s).unwrap().sheet_size(), SheetSizes::Custom);
+        let f = d.sheet_frame(s).unwrap();
+        assert_eq!(
+            (f.frame_lo, f.frame_hi),
+            (Point2::new(20.0, 10.0), Point2::new(410.0, 287.0))
+        );
+        assert_eq!((f.zones_lo, f.zones_hi), (f.frame_lo, f.frame_hi));
+        assert_eq!(f.outer_lo, Point2::new(15.0, 5.0));
+        assert_eq!(f.corner_mark, 15.0);
+        // Zones split the frame: 390 / 4 wide.
+        assert_eq!(
+            d.zone_at(s, Point2::new(20.0 + 97.0, 286.0))
+                .unwrap()
+                .as_deref(),
+            Some("A1")
+        );
+        assert_eq!(
+            d.zone_at(s, Point2::new(20.0 + 98.0, 286.0))
+                .unwrap()
+                .as_deref(),
+            Some("A2")
+        );
+        let mut a = Drawing::new(DrawingStandardTypes::Asme, DrawingUnitTypes::Inch);
+        let s = a.active_sheet();
+        let c = crate::drawing::CustomSheetSize::raw(20.0, 10.0, (2, 2));
+        a.set_sheet_custom_size(s, &c).unwrap();
+        let f = a.sheet_frame(s).unwrap();
+        assert!((f.frame_lo.x - 12.7).abs() < 1e-9 && (f.frame_lo.y - 12.7).abs() < 1e-9);
+        assert!((f.frame_lo.x - f.outer_lo.x - 6.35).abs() < 1e-9);
+        assert!(f.labelled && f.numbers_from_right);
+        // The title block sits on the custom frame's inner bottom-right corner.
+        let def = a.title_block_item(0).unwrap();
+        let o = a.title_block_origin(s, def).unwrap();
+        assert!((o.x + def.size_mm().0 - (20.0 * 25.4 - 12.7)).abs() < 1e-9);
+        assert!((o.y - 12.7).abs() < 1e-9);
     }
 }
