@@ -338,10 +338,10 @@ pub fn write_double(
     value: f64,
 ) -> PropertyWrite {
     let old = props.get(name).copied();
-    if let Some(old) = old {
-        if (value - old).abs() <= 1e-6 {
-            return PropertyWrite::Unchanged;
-        }
+    if let Some(old) = old
+        && (value - old).abs() <= 1e-6
+    {
+        return PropertyWrite::Unchanged;
     }
     props.insert(name.to_string(), value);
     if !loading {
@@ -438,14 +438,15 @@ impl NestingAsset {
         let s = &self.studies[study];
         let n = &s.nests[nest];
         let own = n.props.get(name).copied().unwrap_or(0.0);
-        if MATERIAL_LINKED.contains(&name) && n.props.get("overrideMaterialParams") != Some(&1.0) {
-            if let Some(ext) = self.material(&n.material_id).and_then(|m| m.nesting) {
-                return if name == "frameWidth" {
-                    ext.frame_width
-                } else {
-                    ext.item_separation
-                };
-            }
+        if MATERIAL_LINKED.contains(&name)
+            && n.props.get("overrideMaterialParams") != Some(&1.0)
+            && let Some(ext) = self.material(&n.material_id).and_then(|m| m.nesting)
+        {
+            return if name == "frameWidth" {
+                ext.frame_width
+            } else {
+                ext.item_separation
+            };
         }
         if STUDY_LINKED.contains(&name) && n.props.get("overrideNestStudyParams") != Some(&1.0) {
             return s.props.get(name).copied().unwrap_or(own);
