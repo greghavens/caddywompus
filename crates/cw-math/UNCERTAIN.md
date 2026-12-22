@@ -19,9 +19,9 @@ Status vocabulary:
 - **Pinned** — the cited bodies did not answer the pin's assertion. The `#[ignore]` stands and
   the annotation records what was checked and where.
 
-Dispositions (one per item): CONFIRMED ×10 (1, 2, 4, 5, 6, 10, 14, 15, 18, 25);
-CONFIRMED-DIVERGENT ×12 (3, 7, 8, 9, 11, 12, 16, 17, 19, 22, 23, 24); MECHANISM CONFIRMED ×1
-(13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[ignore]` pins.
+Dispositions (one per item): CONFIRMED ×8 (1, 2, 4, 5, 6, 14, 15, 25);
+CONFIRMED-DIVERGENT ×14 (3, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 22, 23, 24); MECHANISM
+CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[ignore]` pins.
 
 ## Tolerances
 
@@ -98,12 +98,14 @@ CONFIRMED-DIVERGENT ×12 (3, 7, 8, 9, 11, 12, 16, 17, 19, 22, 23, 24); MECHANISM
 10. **Non-orthogonal coordinate systems** are accepted as given by `setWithCoordinateSystem`,
     and `setToAlignCoordinateSystems` uses the general inverse of the "from" frame (it fails
     only when that frame is singular). Test: `non_orthogonal_coordinate_systems`.
-    CONFIRMED. The reference coordinate-system setter null-checks its arguments then calls the
-    kernel set-coord-system — no axis validation; the coordinate-system getters likewise do no
-    validation; the align-coordinate-systems builder null-checks eight args, throws per axis on
-    a zero-length axis, then builds `M = M_to · inverse(M_from)` with the general inverse — the
-    same formula as cw-math's `to * from.inverse()`. Caveat: Fusion fails ONLY on zero-length
-    axes; a coplanar-but-nonzero frame yields inf/NaN garbage rather than an error.
+    CONFIRMED-DIVERGENT. The reference coordinate-system setter null-checks its arguments then
+    calls the kernel set-coord-system — no axis validation; the coordinate-system getters
+    likewise do no validation; the align-coordinate-systems builder null-checks eight args,
+    throws per axis on a zero-length axis, then builds `M = M_to · inverse(M_from)` with the
+    general inverse — the same formula as cw-math's `to * from.inverse()`. Divergence: the
+    reference fails ONLY on zero-length axes; a coplanar-but-nonzero frame yields inf/NaN cells
+    from its general inverse, while cw-math's general inverse rejects linearly dependent frames
+    with `SingularMatrix`. Model kept.
 
 11. **2D `setToRotateTo` sign**: the unsigned angle, negated when the turn is clockwise; zero
     vectors give the identity. Where: `rotate_to_angle_2d`. Test: `matrix2d_rotate_to_sign`.
@@ -178,18 +180,19 @@ CONFIRMED-DIVERGENT ×12 (3, 7, 8, 9, 11, 12, 16, 17, 19, 22, 23, 24); MECHANISM
 
 18. **Out-of-range parameters fail** rather than extrapolate (periodic evaluators accept any
     finite parameter), with a relative slack of `1e-10`. Where: `OUT_OF_RANGE_FAILS`,
-    `PARAMETER_RANGE_RELATIVE_SLACK`, `check_parameter`. **A batch fails as a whole** on the
-    first failing element, and an empty batch succeeds. Where: `run_batch`, `check_batch`.
+    `PARAMETER_RANGE_RELATIVE_SLACK`, `check_parameter`. **A batch stops at the first failing
+    element** (earlier writes remain; contract stated in the body and in `run_batch`), and an
+    empty batch succeeds. Where: `run_batch`, `check_batch`.
     Test: `evaluator_out_of_range_fails`.
-    CONFIRMED. The reference single-point body checks the curve's own range test and throws; the
-    batch bodies validate every parameter in the batch (the same range test per element) and an
-    empty batch never validates. The 2D bodies follow the same pattern. Two scope notes: the
-    cited range check delegates to the curve's own on-curve test — it establishes
-    fail-not-extrapolate but does NOT establish cw-math's relative `1e-10` slack (a cw-math
-    design choice); and because the reference throw discards every provided batch method's
-    output, its batch is all-or-nothing, while cw-math's `run_batch` writes each successful
-    result directly into the caller's slice and stops at the first error — earlier writes remain
-    observable (the sentinel-output test pins this contract).
+    CONFIRMED-DIVERGENT. The reference single-point body checks the curve's own range test and
+    throws; the batch bodies validate every parameter in the batch (the same range test per
+    element) and an empty batch never validates. The 2D bodies follow the same pattern. Two
+    scope notes: the cited range check delegates to the curve's own on-curve test — it
+    establishes fail-not-extrapolate but does NOT establish cw-math's relative `1e-10` slack (a
+    cw-math design choice); and the reference throw discards every provided batch method's
+    output, so its batch publishes nothing on failure, while cw-math's `run_batch` writes each
+    successful result directly into the caller's slice and stops at the first error — earlier
+    writes remain observable (the sentinel-output test pins this contract). Model kept.
 
 19. **Tangent and curvature conventions**: unit tangent; unit curvature direction toward the
     centre; zero direction and zero curvature on straight pieces; an exactly zero first

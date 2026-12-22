@@ -416,6 +416,11 @@ impl Matrix4 {
     /// `To · From⁻¹`, where each frame matrix is [`Matrix4::from_coordinate_system`]. The axes
     /// are used as given.
     ///
+    /// Divergence from the reference (UNCERTAIN.md item 10): the reference builder rejects only
+    /// zero-length axes, so a coplanar-but-nonzero frame yields non-finite cells from its
+    /// general inverse; cw-math's general inverse rejects linearly dependent frames with
+    /// `SingularMatrix` instead. Model kept.
+    ///
     /// # Errors
     /// [`MathError::SingularMatrix`] when the "from" axes are linearly dependent.
     #[allow(clippy::too_many_arguments)]

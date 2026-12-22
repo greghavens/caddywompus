@@ -116,8 +116,9 @@ fn matrix_singular_threshold() {
 
 #[test]
 fn non_orthogonal_coordinate_systems() {
-    // Confirmed: Fusion builds M = M_to · inverse(M_from) with the general inverse and does not
-    // orthogonalise; caveat: Fusion fails only on zero-length axes. Item 10.
+    // Confirmed-divergent: Fusion builds M = M_to · inverse(M_from) with the general inverse and
+    // does not orthogonalise; it fails only on zero-length axes — a coplanar-but-nonzero frame
+    // yields non-finite cells there, while cw-math returns SingularMatrix. Item 10.
     let m = Matrix4::from_coordinate_system(
         Point3::ORIGIN,
         Vector3::X,
@@ -288,9 +289,10 @@ fn projective_point_transform() {
 
 #[test]
 fn evaluator_out_of_range_fails() {
-    // Confirmed: single-point and batch bodies throw on the first failing element; empty batch
-    // succeeds. The batch contract cw-math chooses: successful results are written directly
-    // into the caller's slice, so earlier writes remain observable on failure. Item 18.
+    // Confirmed-divergent: single-point and batch bodies throw on the first failing element;
+    // the reference publishes no output on failure, while cw-math keeps the earlier successful
+    // writes in the caller's slice (partial-write contract, pinned below). Empty batch succeeds.
+    // Item 18.
     let seg = Segment3 {
         p0: Point3::ORIGIN,
         p1: Point3::new(1.0, 0.0, 0.0),

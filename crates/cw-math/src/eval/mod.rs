@@ -183,13 +183,15 @@ pub fn check_batch(input_len: usize, output_len: usize) -> Result<(), EvalError>
 /// Runs a single-output batch: validates lengths with [`check_batch`], then writes `f(input)`
 /// for each element, stopping at the first error.
 ///
-/// Confirmed against Fusion (UNCERTAIN.md item 18): a batch fails as a whole on the first
-/// invalid element; every provided batch method goes through this rule. Scope notes: the
-/// reference range check delegates to the curve's own on-curve test — it establishes
-/// fail-not-extrapolate but not cw-math's relative `1e-10` slack (a cw-math design choice);
-/// and the reference throw discards every provided batch method's output, while this function
-/// writes each successful result directly into the caller's slice, so earlier writes remain
-/// observable on failure (the sentinel-output regression pins this contract).
+/// Partial-write contract: when an element fails, every write already made — each successful
+/// element before the failing one — REMAINS in the caller's slice (not rolled back); elements
+/// after the failure are never written; the `Err` returned is the first error only.
+///
+/// Confirmed against Fusion (UNCERTAIN.md item 18): the reference batch fails as a whole on the
+/// first invalid element and publishes no output at all in that case — cw-math keeps the
+/// earlier successful writes (divergence recorded, sentinel-output regression pins it). Scope
+/// note: the reference range check delegates to the curve's own on-curve test — it establishes
+/// fail-not-extrapolate but not cw-math's relative `1e-10` slack (a cw-math design choice).
 ///
 /// # Errors
 /// [`EvalError::LengthMismatch`] or the first error returned by `f`.
