@@ -61,6 +61,7 @@ use crate::flanges::effective_rule;
 use crate::geometry;
 use crate::overrides::{OverrideHost, ThreeBendCornerOverride, TwoBendCornerOverride};
 use crate::rules::{RuleBinding, SheetMetalRule};
+use crate::parameters::ParameterStore;
 use crate::timeline::{
     BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
 };
@@ -625,7 +626,11 @@ const KIND_AND_RELIEF_FAILURES: [&str; 4] = [
 ];
 
 impl ComputeStep for CornerStep {
-    fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
+    fn compute(
+        &self,
+        bodies: &mut BodySet,
+        parameters: &ParameterStore,
+    ) -> Result<(), SheetMetalError> {
         let input = match self.record.get().and_then(Weak::upgrade) {
             Some(record) => record.borrow().input.clone(),
             None => self.initial.clone(),
@@ -1894,7 +1899,7 @@ mod tests {
             shared: Weak::new(),
         };
         assert_eq!(
-            step.compute(&mut BodySet::default()),
+            step.compute(&mut BodySet::default(), &ParameterStore::default()),
             Err(SheetMetalError::ComputeAll(vec![
                 failure::CORNER_GAP_TOO_SMALL,
                 failure::CORNER_NOT_ANALYSED,
