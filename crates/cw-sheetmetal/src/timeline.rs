@@ -166,9 +166,6 @@ struct TimelineState {
     name_numbers: [u32; NameClass::COUNT],
     /// The design's model parameters.
     parameters: ParameterStore,
-    /// The thickness (cm) of the rule the design last used, which `Thickness` names in a
-    /// parameter's expression.
-    thickness: Option<f64>,
 }
 
 /// The classes of feature whose default names count together: a design numbers each
@@ -201,7 +198,6 @@ impl Default for TimelineState {
             },
             name_numbers: [0; NameClass::COUNT],
             parameters: ParameterStore::default(),
-            thickness: None,
         }
     }
 }
@@ -316,14 +312,13 @@ impl Timeline {
     pub(crate) fn use_rule(&self, key: usize, expression: &str, value: f64) {
         let mut state = self.state.borrow_mut();
         state.parameters.rule_parameter(key, expression);
-        state.thickness = Some(value);
+        state.parameters.set_thickness(value);
     }
 
     /// The scope a value is evaluated in: the design's parameters, and `Thickness` set to
     /// `thickness` (cm) — or, when `None`, to the thickness of the rule the design last used.
     pub(crate) fn scope(&self, thickness: Option<f64>) -> Scope {
-        let state = self.state.borrow();
-        state.parameters.scope(thickness.or(state.thickness))
+        self.state.borrow().parameters.scope(thickness)
     }
 
     /// Runs `edit` on the design's parameters.
