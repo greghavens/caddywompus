@@ -553,3 +553,85 @@ mod builtin {
         assert_eq!(code(d.add_config_rule_column(TableKind::PlasticRule, root)), 3);
     }
 }
+
+#[test]
+fn insert_columns_switch_referenced_configurations() {
+    use common::scratch_dir;
+    use cw_design::types::IDENTITY;
+    use cw_design::{Document, InsertMode, OccurrencePath};
+
+    let dir = scratch_dir("config-insert");
+    // A configured design with two configurations.
+    let mut src = Design::new_parametric();
+    let p = src.add_user_parameter("len", &expr("10 mm"), "mm", "").unwrap();
+    feature(&mut src, FeatureClass::Box, &[]);
+    let stop = src.create_configured_design().unwrap();
+    src.add_config_parameter_column(&stop, p).unwrap();
+    src.add_config_row(&stop, "").unwrap();
+    let srows = src.config_rows(&stop).unwrap();
+    let first = src.config_row_id(&srows[0]).unwrap();
+    let second = src.config_row_id(&srows[1]).unwrap();
+    let configured = dir.join("Configured v1.c3d");
+    Document::new(src).save_as(&configured, "v").unwrap();
+    // A plain design.
+    let mut plain = Design::new_parametric();
+    feature(&mut plain, FeatureClass::Box, &[]);
+    let standard = dir.join("Plain v1.c3d");
+    Document::new(plain).save_as(&standard, "v").unwrap();
+
+    let mut d = Design::new_parametric();
+    let root = d.root_component_key();
+    let occ: OccurrencePath = d
+        .add_by_insert(root, &configured, IDENTITY, InsertMode::Referenced)
+        .unwrap()
+        .into();
+    // The reference shows the configuration that was active when the design was saved.
+    assert!(d.occurrence_is_configuration(&occ).unwrap());
+    assert_eq!(d.occurrence_configuration_row(&occ).unwrap(), Some(second.clone()));
+    assert!(d.occurrence_configured_file(&occ).unwrap().is_some());
+    assert!(d.switch_configuration(&occ, &first).unwrap());
+    assert_eq!(d.occurrence_configuration_row(&occ).unwrap(), Some(first.clone()));
+    assert_eq!(code(d.switch_configuration(&occ, "no such row")), 3);
+
+    let plain_occ: OccurrencePath = d
+        .add_by_insert(root, &standard, IDENTITY, InsertMode::Referenced)
+        .unwrap()
+        .into();
+    assert!(!d.occurrence_is_configuration(&plain_occ).unwrap());
+    assert_eq!(code(d.switch_configuration(&plain_occ, &first)), 3);
+
+    let top = d.create_configured_design().unwrap();
+    // Insert columns take configured references only; standard columns the others.
+    assert_eq!(code(d.add_config_insert_column(&top, &plain_occ)), 3);
+    assert_eq!(code(d.add_config_insert_standard_column(&top, &occ)), 3);
+    let col = d.add_config_insert_column(&top, &occ).unwrap();
+    assert!(d.is_configured_design());
+    assert_eq!(d.config_column_occurrence(&col).unwrap(), occ);
+    let row = d.config_rows(&top).unwrap()[0].clone();
+    let idx = d.config_columns(&top).unwrap().iter().position(|c| *c == col).unwrap();
+    let cell = d.config_row_cell(&row, idx).unwrap();
+    // The cell starts on the configuration the occurrence shows.
+    assert_eq!(d.config_cell_insert_row(&cell).unwrap(), first);
+    assert_eq!(code(d.set_config_cell_insert_row(&cell, "no such row")), 3);
+    // Editing the active row's cell switches the occurrence.
+    assert!(d.set_config_cell_insert_row(&cell, &second).unwrap());
+    assert_eq!(d.occurrence_configuration_row(&occ).unwrap(), Some(second.clone()));
+    // A new row copies the active row; activating the first row again follows its cell.
+    let other = d.add_config_row(&top, "").unwrap();
+    let ocell = d.config_row_cell(&other, idx).unwrap();
+    assert_eq!(d.config_cell_insert_row(&ocell).unwrap(), second);
+    assert!(d.set_config_cell_insert_row(&ocell, &first).unwrap());
+    assert!(d.activate_config_row(&row).unwrap());
+    assert_eq!(d.occurrence_configuration_row(&occ).unwrap(), Some(second.clone()));
+    assert!(d.activate_config_row(&other).unwrap());
+    assert_eq!(d.occurrence_configuration_row(&occ).unwrap(), Some(first.clone()));
+
+    // Standard-design columns start with no replacement: the original design.
+    let scol = d.add_config_insert_standard_column(&top, &plain_occ).unwrap();
+    assert!(d.config_replace_designs(&scol).unwrap().is_empty());
+    let sidx = d.config_columns(&top).unwrap().iter().position(|c| *c == scol).unwrap();
+    let scell = d.config_row_cell(&other, sidx).unwrap();
+    assert_eq!(d.config_cell_replace_design(&scell).unwrap(), None);
+    // An insert cell member on a standard cell is refused.
+    assert_eq!(code(d.config_cell_insert_row(&scell)), 3);
+}
