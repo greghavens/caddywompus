@@ -6,8 +6,8 @@
 //! dependency-ordered recompute engine with health states, a local event surface, and
 //! persistence to the native `.c3d` container with `.f3d` export.
 //!
-//! Open questions are registered in `UNCERTAIN.md`, each with an ignored pin test
-//! (`#[ignore = "needs differential confirmation"]`).
+//! Behaviour the specification leaves open was settled against the reference application;
+//! `tests/reference.rs` tests each settled rule.
 
 pub mod csv;
 pub mod design;
