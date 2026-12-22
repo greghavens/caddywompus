@@ -148,7 +148,9 @@ const FACTORY_ROWS: &[Row] = &[
     ("1", "bar_pad_height", "1.5", "0.1", "100", "", ""),
 ];
 
-/// Entity types the factory defines (types 5 and 6 have no options).
+/// Entity types the factory defines: 1 bar, 2 polyline, 4 volume, 5 mesh and 6 base plate
+/// (the last two have no options). Lengths in the factory tables are millimetres; entity
+/// angles are radians.
 pub const ENTITY_TYPES: [u32; 5] = [1, 2, 4, 5, 6];
 
 fn row(r: &Row) -> FactoryOption {
@@ -325,13 +327,18 @@ pub struct BarSupportSettings {
     pub min_height: f64,
 }
 
+/// Default critical angle of the cluster options (30°; action options are in degrees).
+pub const DEFAULT_CRITICAL_ANGLE_DEG: f64 = 30.0;
+/// Default bar anchor distance of the bar-area action (4 mm).
+pub const DEFAULT_BAR_ANCHOR_DISTANCE_MM: f64 = 4.0;
+
 impl Default for BarSupportSettings {
-    /// Bar widths from the factory defaults (1 mm at the part, 2 mm at the platform), a 45°
-    /// critical angle and a 2 mm anchor grid.
+    /// Bar widths from the factory defaults (1 mm at the part, 2 mm at the platform), the
+    /// cluster critical angle (30°) and the bar-area anchor distance (4 mm).
     fn default() -> Self {
         BarSupportSettings {
-            critical_angle: std::f64::consts::FRAC_PI_4,
-            anchor_distance: 0.2,
+            critical_angle: DEFAULT_CRITICAL_ANGLE_DEG.to_radians(),
+            anchor_distance: DEFAULT_BAR_ANCHOR_DISTANCE_MM / 10.0,
             part_width: 0.1,
             platform_width: 0.2,
             platform_z: 0.0,
@@ -433,16 +440,67 @@ pub fn generate_bar_supports(mesh: &Mesh, s: &BarSupportSettings) -> Vec<Bar> {
     bars
 }
 
-/// Total support volume and platform footprint area of a set of bars.
+/// Total volume of a set of bars (solid supports count as volume only).
 #[must_use]
-pub fn support_volume_and_area(bars: &[Bar]) -> (f64, f64) {
-    let vol = bars.iter().map(Bar::volume).sum();
-    let area = bars
-        .iter()
-        .filter(|b| b.on_platform)
-        .map(|b| std::f64::consts::PI * b.bottom_width * b.bottom_width / 4.0)
-        .sum();
-    (vol, area)
+pub fn bars_volume(bars: &[Bar]) -> f64 {
+    bars.iter().map(Bar::volume).sum()
+}
+
+/// Support volume and area of a support mesh: the mesh is split into connected shells; a
+/// closed shell with positive volume adds its volume, any other shell (open, or with zero or
+/// negative volume) adds its triangle area. So the area measures sheet-like supports such as
+/// walls.
+#[must_use]
+pub fn mesh_support_volume_and_area(mesh: &Mesh) -> (f64, f64) {
+    use std::collections::HashMap;
+    let n = mesh.faces.len();
+    // Union faces that share a vertex.
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    let mut owner: HashMap<usize, usize> = HashMap::new();
+    for (f, tri) in mesh.faces.iter().enumerate() {
+        for &v in tri {
+            if let Some(&g) = owner.get(&v) {
+                let (a, b) = (find(&mut parent, f), find(&mut parent, g));
+                parent[a] = b;
+            } else {
+                owner.insert(v, f);
+            }
+        }
+    }
+    let mut shells: HashMap<usize, Vec<usize>> = HashMap::new();
+    for f in 0..n {
+        let root = find(&mut parent, f);
+        shells.entry(root).or_default().push(f);
+    }
+    let (mut volume, mut area) = (0.0, 0.0);
+    for faces in shells.values() {
+        let shell = Mesh {
+            nodes: mesh.nodes.clone(),
+            faces: faces.iter().map(|&f| mesh.faces[f]).collect(),
+        };
+        let mut edges: HashMap<(usize, usize), u32> = HashMap::new();
+        for t in &shell.faces {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+        let closed = edges.values().all(|&c| c == 2);
+        let (a, v) = shell.area_and_volume();
+        if closed && v > 0.0 {
+            volume += v;
+        } else {
+            area += a;
+        }
+    }
+    (volume, area)
 }
 
 #[cfg(test)]
@@ -515,12 +573,36 @@ mod tests {
         // Grid 0, 0.5, 1 in x and y: 9 anchors, each kept once.
         assert_eq!(bars.len(), 9);
         assert!(bars.iter().all(|b| b.on_platform && b.top.z == 1.0 && b.bottom.z == 0.0));
-        let (vol, area) = support_volume_and_area(&bars);
         let one = std::f64::consts::PI * (0.0025 + 0.005 + 0.01) / 3.0;
-        assert!((vol - 9.0 * one).abs() < 1e-12);
-        assert!((area - 9.0 * std::f64::consts::PI * 0.01).abs() < 1e-12);
+        assert!((bars_volume(&bars) - 9.0 * one).abs() < 1e-12);
         // A cube resting on the platform needs nothing.
         assert!(generate_bar_supports(&cube(0.0, 1.0, 0.0), &s).is_empty());
+    }
+
+    #[test]
+    fn shells_count_as_volume_or_area() {
+        // A closed cube and an open square sheet in one mesh.
+        let mut m = cube(0.0, 1.0, 0.0);
+        let off = m.nodes.len();
+        for p in [[5.0, 0.0, 0.0], [7.0, 0.0, 0.0], [7.0, 2.0, 0.0], [5.0, 2.0, 0.0]] {
+            m.nodes.push(Point3::new(p[0], p[1], p[2]));
+        }
+        m.faces.push([off, off + 1, off + 2]);
+        m.faces.push([off, off + 2, off + 3]);
+        let (v, a) = mesh_support_volume_and_area(&m);
+        assert!((v - 1.0).abs() < 1e-12);
+        assert!((a - 4.0).abs() < 1e-12);
+        // An inside-out cube has negative volume and counts as area.
+        let mut inv = cube(0.0, 1.0, 0.0);
+        inv.faces.iter_mut().for_each(|f| f.swap(1, 2));
+        assert_eq!(mesh_support_volume_and_area(&inv), (0.0, 6.0));
+    }
+
+    #[test]
+    fn default_settings_follow_the_factory() {
+        let s = BarSupportSettings::default();
+        assert!((s.critical_angle - 30f64.to_radians()).abs() < 1e-15);
+        assert_eq!(s.anchor_distance, 0.4);
     }
 
     #[test]

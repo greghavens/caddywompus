@@ -2,6 +2,7 @@
 //! parts outside the build room, and support generation (factory defaults, support scripts,
 //! overhang supports).
 
+pub mod script;
 pub mod support;
 
 use cw_math::{BoundingBox3, Point3};
