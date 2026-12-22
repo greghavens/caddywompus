@@ -26,6 +26,7 @@
 
 use cw_math::Point2;
 
+use crate::auto_dimension::AutoDimensionModelType;
 use crate::datafile::DataFile;
 use crate::drawing::{CustomSheetSize, Drawing, SheetId, SheetInput, ViewId};
 use crate::enums::{
