@@ -659,15 +659,12 @@ impl ConstraintSystem {
         self.least_motion_solve_with(&[], &[], true, &[], disturbance_tolerance, restore)
     }
 
-    /// The crate entry carrying all six inputs (F9): new constraint handles
-    /// (one or two), excluded bodies, the disturbed constraint handles, the redundancy
-    /// check flag, the disturbance tolerance and the restore flag. The begin journal
-    /// record writes all six; the internal effect of the handle/body lists beyond the
-    /// disturbance band is unverified (U-SOL-4).
-    ///
-    /// P-F9 field mapping: the crate models the option field as the disturbed constraint
-    /// handles, and models the assembly-side path as passing the option as 0. What the
-    /// option selects in the reference solver is not confirmed.
+    /// The crate entry carrying all six inputs: new constraint handles (one or two),
+    /// excluded bodies, the disturbed constraint handles, the redundancy check flag, the
+    /// disturbance tolerance and the restore flag. The begin journal record writes all six.
+    /// In this crate the handle and body lists only shape the journal record and the
+    /// disturbance band; whether Fusion's least-motion solve uses them further is an open
+    /// check (U-SOL-4). The assembly-side wrapper passes no disturbed constraints.
     #[allow(clippy::too_many_arguments)]
     pub fn least_motion_solve_with(
         &mut self,
