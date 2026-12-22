@@ -287,12 +287,7 @@ impl UvLoop {
 
     /// Whether loop `other` lies on this loop's material side.
     pub(crate) fn contains_loop(&self, other: &UvLoop) -> bool {
-        let mut tried = 0;
-        for (a, b) in other.segments() {
-            if tried == CONTAINMENT_TRIES {
-                break;
-            }
-            tried += 1;
+        for (a, b) in other.segments().take(CONTAINMENT_TRIES) {
             let mid = Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
             if let Some(inside) = self.side_of(mid) {
                 return inside;
