@@ -1877,7 +1877,7 @@ fn curve_to_curve3d(geometry: &CurveGeometry) -> Option<Curve3D> {
         CurveGeometry::Circle(circle) => Some(Curve3D::Circle(*circle)),
         CurveGeometry::Ellipse(ellipse) => Some(Curve3D::Ellipse(*ellipse)),
         CurveGeometry::EllipticalArc(arc) => Some(Curve3D::EllipticalArc(*arc)),
-        CurveGeometry::Conic { nurbs, .. } => Some(Curve3D::Nurbs(nurbs.clone())),
+        CurveGeometry::Conic { nurbs, .. } => nurbs.clone().map(Curve3D::Nurbs),
         CurveGeometry::ControlPointSpline {
             degree,
             control_points,
