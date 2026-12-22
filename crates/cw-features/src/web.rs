@@ -671,6 +671,8 @@ pub fn add_web(comp: &mut Component, input: &WebFeatureInput) -> Result<FeatureI
 /// caller set. The feature is created with the four provisional roles, and the
 /// state is stored on parametric designs only.
 fn create_web(comp: &mut Component, input: &WebFeatureInput) -> Result<FeatureId, FeatureError> {
+    // §3.5: a target body an active Remove has removed is absent (code 3).
+    comp.check_body_inputs(&input.target_body)?;
     // The request executes: the provisional role parameters are allocated in
     // the fixed source order. A direct design gets no timeline node (§3.1,
     // line 1968: Web has a direct branch).
@@ -1337,5 +1339,30 @@ mod tests {
         let err = WebFeatures::new(&comp).item(1).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert!(WebFeatures::new(&comp).item_by_name("Web9").is_none());
+    }
+
+    #[test]
+    fn a_target_body_a_remove_has_removed_is_refused() {
+        // §3.5: a target body an active Remove has removed is absent from the
+        // end of the Remove onward: add refuses it (code 3, recorded); rolled
+        // back before the Remove it is a target again.
+        let mut comp = Component::new();
+        let gone = BodyId::new(9);
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        let mut gone_input = input();
+        gone_input.set_target_body(Some(gone)).unwrap();
+        crate::error::clear_last_error();
+        let err = add_web(&mut comp, &gone_input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(
+            crate::error::get_last_error().code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        comp.roll_to(remove).unwrap();
+        assert!(add_web(&mut comp, &gone_input).is_ok());
     }
 }
