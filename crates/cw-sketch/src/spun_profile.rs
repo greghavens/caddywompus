@@ -188,7 +188,7 @@ impl SpunProfileInput {
     /// # Errors
     /// Code 3 (`InvalidArgument("spun_tolerance")`) unless `tolerance >= 1e-6`.
     pub fn set_tolerance(&mut self, tolerance: f64) -> Result<(), SketchError> {
-        if !(tolerance >= MIN_SPUN_TOLERANCE_CM) {
+        if tolerance.is_nan() || tolerance < MIN_SPUN_TOLERANCE_CM {
             return Err(SketchError::InvalidArgument("spun_tolerance"));
         }
         self.tolerance = tolerance;
