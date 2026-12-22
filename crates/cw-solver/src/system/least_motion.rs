@@ -402,7 +402,7 @@ impl ConstraintSystem {
         for &b in &new_bodies {
             self.radius_variable[b] = false;
         }
-        let cons = self.active_constraints();
+        let cons = self.active_solve_list();
         let result = self.newton_solve_with(&cons, Some(&region), None);
         for (b, v) in saved {
             self.radius_variable[b] = v;
@@ -443,8 +443,8 @@ impl ConstraintSystem {
             disturbed: [None, None],
         };
         // The preparation check: an unmet constraint no body of which can move.
-        let stuck = self.active_iter(&[]).any(|(_, c)| {
-            c.bodies().iter().all(|&b| !self.movable_body(b)) && !self.constraint_met(c)
+        let stuck = self.active_iter(&[]).any(|(h, c)| {
+            c.bodies().iter().all(|&b| !self.movable_body(b)) && !self.handle_met(h.id, c)
         });
         if stuck {
             return Ok(plain(ConstraintStatus::Inconsistent));
@@ -460,13 +460,13 @@ impl ConstraintSystem {
         let all_met = !news.is_empty()
             && news
                 .iter()
-                .all(|&id| self.constraint(id).is_some_and(|c| self.constraint_met(c)));
+                .all(|&id| self.constraint(id).is_some_and(|c| self.handle_met(id, c)));
         if all_met && let Some(outcome) = self.redundancy_check(news, check, tol, restore)? {
             return Ok(outcome);
         }
         let regions = self.regions(news, excluded);
         let start = self.poses();
-        let cons = self.active_constraints();
+        let cons = self.active_solve_list();
         for region in regions {
             let movable: Option<&[usize]> = region.as_deref();
             match self.newton_solve_with(&cons, movable, None) {
@@ -633,7 +633,7 @@ impl ConstraintSystem {
             return Ok(true);
         };
         let start = self.poses();
-        let cons_with = |sys: &Self| sys.active_constraints();
+        let cons_with = |sys: &Self| sys.active_solve_list();
         let mut inconsistent = 0;
         for delta in [tol, -tol] {
             self.write_value(id, value + delta);
@@ -765,7 +765,7 @@ impl ConstraintSystem {
         let pending: Vec<usize> = in_scope
             .iter()
             .copied()
-            .filter(|&id| self.constraint(id).is_some_and(|c| !self.constraint_met(c)))
+            .filter(|&id| self.constraint(id).is_some_and(|c| !self.handle_met(id, c)))
             .collect();
         for (h, _) in self.constraints.iter_mut() {
             if pending.contains(&h.id) {
@@ -808,12 +808,9 @@ impl ConstraintSystem {
             && waiting.len() > 1
         {
             let waiting = waiting.clone();
-            let problem: Vec<Constraint2D> = in_scope
-                .iter()
-                .filter_map(|&id| self.constraint(id).cloned())
-                .collect();
+            let problem = self.solve_list_of(&in_scope);
             match self.newton_solve_with(&problem, Some(&scope), None) {
-                Ok(_) if problem.iter().all(|c| self.constraint_met(c)) => result = Ok(()),
+                Ok(_) if problem.iter().all(|(_, c)| self.constraint_met(c)) => result = Ok(()),
                 Ok(_) | Err(SolverError::Inconsistent { .. }) => {
                     self.restore_poses(&before);
                     for (h, _) in self.constraints.iter_mut() {
@@ -855,7 +852,7 @@ impl ConstraintSystem {
                     self.track_changes(&before);
                     let mut failed = waiting.clone();
                     failed.extend(in_scope.iter().copied().filter(|&id| {
-                        self.constraint(id).is_some_and(|c| !self.constraint_met(c))
+                        self.constraint(id).is_some_and(|c| !self.handle_met(id, c))
                     }));
                     for (h, _) in self.constraints.iter_mut() {
                         if failed.contains(&h.id) {
