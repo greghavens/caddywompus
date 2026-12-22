@@ -2061,6 +2061,7 @@ name = "cw-design"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "cw-brep",
  "cw-c3d",
  "cw-expr",
  "cw-f3d",
