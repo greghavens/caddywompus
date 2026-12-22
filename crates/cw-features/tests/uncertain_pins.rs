@@ -2686,8 +2686,8 @@ fn extend_edge_rules_unmodelled() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn mirror_stitch_tolerance_role() {
-    use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
     use cw_features::Component;
+    use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
     use cw_topology::{BodyId, FaceId};
 
     let mut comp = Component::new();
@@ -2758,8 +2758,8 @@ fn mirror_plane_planarity_unmodelled() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn mirror_result_features_direct() {
-    use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
     use cw_features::Component;
+    use cw_features::mirror::{MirrorEntity, MirrorFeatures, MirrorPlane};
     use cw_topology::FaceId;
 
     // Parametric: null.
@@ -2799,11 +2799,9 @@ fn mirror_empty_entity_collection() {
     use cw_topology::FaceId;
 
     // create_input_raw rejects the empty list with code 3.
-    let err = MirrorFeatures::create_input_raw(
-        Some(vec![]),
-        Some(MirrorPlane::BRepFace(FaceId::new(7))),
-    )
-    .unwrap_err();
+    let err =
+        MirrorFeatures::create_input_raw(Some(vec![]), Some(MirrorPlane::BRepFace(FaceId::new(7))))
+            .unwrap_err();
     assert!(matches!(err, FeatureError::InvalidArgument(_)));
     // add with an empty entity list fails with code 3 too.
     let mut comp = Component::new();
@@ -2811,4 +2809,279 @@ fn mirror_empty_entity_collection() {
     let err = cw_features::add_mirror(&mut comp, &input).unwrap_err();
     assert!(matches!(err, FeatureError::InvalidArgument(_)));
     assert_eq!(MirrorFeatures::new(&comp).count(), 0);
+}
+
+/// CF-102: §4.4 lists no default for `quantity`/`distance`; the model fails
+/// `add` with code 3 while either is unset (the circular request-builder
+/// fallbacks are circular-only and are not copied).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_pattern_unset_quantity_distance() {
+    use cw_features::{
+        Component, Path, PathEntity, PathPatternEntity, PathPatternFeatureInput,
+        PathPatternFeatures, ValueInput, add_path_pattern,
+    };
+    use cw_topology::{EdgeId, FaceId};
+
+    // Everything settled except quantity/distance.
+    let mut input = PathPatternFeatureInput::new();
+    input
+        .set_input_entities(Some(vec![PathPatternEntity::BRepFace(FaceId::new(0))]))
+        .unwrap();
+    input
+        .set_path(Some(Path::from_entities(vec![PathEntity::BRepEdge(
+            EdgeId::new(0),
+        )])))
+        .unwrap();
+    let mut comp = Component::new();
+    // Both unset: code 3, no feature created.
+    let err = add_path_pattern(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(PathPatternFeatures::new(&comp).count(), 0);
+    // Distance set, quantity still unset: same failure.
+    input.set_distance(ValueInput::Real(2.0)).unwrap();
+    let err = add_path_pattern(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(PathPatternFeatures::new(&comp).count(), 0);
+}
+
+/// CF-103: the model evaluates a real `quantity` straight to an integer
+/// (`as i64` truncation: 3.7 → 3) and a real `distance` straight to a real
+/// (cm); an expression member fails at this layer with code 6. The units-layer
+/// evaluation is unsettled.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_pattern_value_evaluation() {
+    use cw_features::{
+        Component, Path, PathEntity, PathPatternEntity, PathPatternFeatureInput,
+        PathPatternFeatures, PatternDistanceType, ValueInput, add_path_pattern,
+    };
+    use cw_topology::{EdgeId, FaceId};
+
+    // A real quantity truncates to the settled count.
+    let mut comp = Component::new();
+    let input = PathPatternFeatures::create_input(
+        vec![PathPatternEntity::BRepFace(FaceId::new(0))],
+        Path::from_entities(vec![PathEntity::BRepEdge(EdgeId::new(0))]),
+        ValueInput::Real(3.7),
+        ValueInput::Real(2.0),
+        PatternDistanceType::ExtentPatternDistanceType,
+    )
+    .unwrap();
+    add_path_pattern(&mut comp, &input).unwrap();
+    let feature = PathPatternFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.pattern_elements().unwrap().count(), 3);
+
+    // An expression quantity fails at this layer with code 6.
+    let mut comp2 = Component::new();
+    let mut input2 = PathPatternFeatureInput::new();
+    input2
+        .set_input_entities(Some(vec![PathPatternEntity::BRepFace(FaceId::new(0))]))
+        .unwrap();
+    input2
+        .set_path(Some(Path::from_entities(vec![PathEntity::BRepEdge(
+            EdgeId::new(0),
+        )])))
+        .unwrap();
+    input2
+        .set_quantity(ValueInput::Expression("3 + 1".to_owned()))
+        .unwrap();
+    input2.set_distance(ValueInput::Real(2.0)).unwrap();
+    let err = add_path_pattern(&mut comp2, &input2).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+    assert_eq!(PathPatternFeatures::new(&comp2).count(), 0);
+}
+
+/// CF-104: the distance parameter is allocated with the provisional role
+/// `Distance` (§24.6 silent; `DcPathPatternData`'s `rDistance` field is the
+/// best evidence §4.1 gives). The `countU` role is confirmed by the shared
+/// pattern base.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_pattern_distance_role() {
+    use cw_features::{
+        Component, Path, PathEntity, PathPatternEntity, PathPatternFeatures, PatternDistanceType,
+        ValueInput, add_path_pattern,
+    };
+    use cw_topology::{EdgeId, FaceId};
+
+    let mut comp = Component::new();
+    let input = PathPatternFeatures::create_input(
+        vec![PathPatternEntity::BRepFace(FaceId::new(0))],
+        Path::from_entities(vec![PathEntity::BRepEdge(EdgeId::new(0))]),
+        ValueInput::Real(3.0),
+        ValueInput::Real(2.0),
+        PatternDistanceType::ExtentPatternDistanceType,
+    )
+    .unwrap();
+    add_path_pattern(&mut comp, &input).unwrap();
+    let feature = PathPatternFeatures::new(&comp).item(0).unwrap();
+    assert!(
+        feature
+            .distance_param()
+            .is_some_and(|p| p.role() == "Distance")
+    );
+    assert!(
+        feature
+            .quantity_param()
+            .is_some_and(|p| p.role() == "countU")
+    );
+}
+
+/// CF-105: the default-name key `FeaturePathPattern` is provisional (§23.3
+/// has no PathPattern key; the Revolve/Split/Mirror precedent applies) and
+/// the display string `Path Pattern` is the model's guess at the localized
+/// value.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_pattern_default_name_key() {
+    assert_eq!(
+        FeatureClass::PathPattern.default_name_key(),
+        "FeaturePathPattern"
+    );
+    assert_eq!(
+        FeatureClass::PathPattern.class_type(),
+        "adsk::fusion::PathPatternFeature"
+    );
+    assert_eq!(FeatureClass::PathPattern.default_name(), "Path Pattern");
+    assert!(FeatureClass::PathPattern.is_proxyable());
+}
+
+/// CF-106: the model allocates `countU` first, then `Distance` (the
+/// circular-pattern order precedent, CF-81); §24.6 settles neither order.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_pattern_role_order() {
+    use cw_features::{
+        Component, Path, PathEntity, PathPatternEntity, PathPatternFeatures, PatternDistanceType,
+        ValueInput, add_path_pattern,
+    };
+    use cw_topology::{EdgeId, FaceId};
+
+    let mut comp = Component::new();
+    let input = PathPatternFeatures::create_input(
+        vec![PathPatternEntity::BRepFace(FaceId::new(0))],
+        Path::from_entities(vec![PathEntity::BRepEdge(EdgeId::new(0))]),
+        ValueInput::Real(3.0),
+        ValueInput::Real(2.0),
+        PatternDistanceType::ExtentPatternDistanceType,
+    )
+    .unwrap();
+    add_path_pattern(&mut comp, &input).unwrap();
+    let feature = PathPatternFeatures::new(&comp).item(0).unwrap();
+    let roles: Vec<&str> = feature
+        .feature()
+        .unwrap()
+        .parameters()
+        .iter()
+        .filter_map(|pid| comp.param(*pid))
+        .map(|p| p.role())
+        .collect();
+    assert_eq!(roles, vec!["countU", "Distance"]);
+}
+
+/// CF-107: `resultFeatures` reads null for a parametric path pattern
+/// (resolved: the shared `PatternFeatureImp::resultFeatures_raw` returns null
+/// for every parametric pattern). For a direct-modeling path pattern the
+/// sub-feature collection is kernel output and is not modelled, so the model
+/// also reads null here.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_pattern_result_features_direct() {
+    use cw_features::{
+        Component, Path, PathEntity, PathPatternEntity, PathPatternFeatures, PatternDistanceType,
+        ValueInput, add_path_pattern,
+    };
+    use cw_topology::{EdgeId, FaceId};
+
+    let input = PathPatternFeatures::create_input(
+        vec![PathPatternEntity::BRepFace(FaceId::new(0))],
+        Path::from_entities(vec![PathEntity::BRepEdge(EdgeId::new(0))]),
+        ValueInput::Real(3.0),
+        ValueInput::Real(2.0),
+        PatternDistanceType::ExtentPatternDistanceType,
+    )
+    .unwrap();
+
+    // Parametric: null (resolved round 3).
+    let mut comp = Component::new();
+    add_path_pattern(&mut comp, &input).unwrap();
+    assert!(
+        PathPatternFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .result_features()
+            .is_none()
+    );
+
+    // Direct: the modeled readback is also null (sub-features unmodelled).
+    let mut direct = Component::new_direct();
+    add_path_pattern(&mut direct, &input).unwrap();
+    assert!(
+        PathPatternFeatures::new(&direct)
+            .item(0)
+            .unwrap()
+            .result_features()
+            .is_none()
+    );
+}
+
+/// CF-108: an empty entity collection is treated as a rejected argument (code
+/// 3) — the settled ground truth covers null and mixed-kind lists only.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_pattern_empty_entity_collection() {
+    use cw_features::{
+        Component, Path, PathEntity, PathPatternFeatureInput, PathPatternFeatures,
+        PatternDistanceType, ValueInput, add_path_pattern,
+    };
+    use cw_topology::EdgeId;
+
+    let path = Path::from_entities(vec![PathEntity::BRepEdge(EdgeId::new(0))]);
+    // create_input_raw rejects the empty list with code 3.
+    let err = PathPatternFeatures::create_input_raw(
+        Some(vec![]),
+        Some(path.clone()),
+        Some(ValueInput::Real(3.0)),
+        Some(ValueInput::Real(2.0)),
+        PatternDistanceType::ExtentPatternDistanceType.api_value(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument(_)));
+    // add with an empty entity list fails with code 3 too.
+    let mut comp = Component::new();
+    let mut input = PathPatternFeatureInput::new();
+    input.set_path(Some(path)).unwrap();
+    input.set_quantity(ValueInput::Real(3.0)).unwrap();
+    input.set_distance(ValueInput::Real(2.0)).unwrap();
+    let err = add_path_pattern(&mut comp, &input).unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument(_)));
+    assert_eq!(PathPatternFeatures::new(&comp).count(), 0);
+}
+
+/// CF-109: the model accepts any `Path` (including an empty one) — §4.4
+/// settles no validation rule for the path beyond the createInput null check;
+/// connectivity and non-emptiness are kernel properties this layer cannot
+/// read.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn path_pattern_path_validation_unmodelled() {
+    use cw_features::{
+        Component, Path, PathPatternEntity, PathPatternFeatureInput, PathPatternFeatures,
+        ValueInput, add_path_pattern,
+    };
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    let mut input = PathPatternFeatureInput::new();
+    input
+        .set_input_entities(Some(vec![PathPatternEntity::BRepFace(FaceId::new(0))]))
+        .unwrap();
+    // An empty path passes createInput's null check and add unconditionally.
+    input.set_path(Some(Path::new())).unwrap();
+    input.set_quantity(ValueInput::Real(3.0)).unwrap();
+    input.set_distance(ValueInput::Real(2.0)).unwrap();
+    add_path_pattern(&mut comp, &input).unwrap();
+    let feature = PathPatternFeatures::new(&comp).item(0).unwrap();
+    assert!(feature.path().is_some_and(|p| p.is_empty()));
 }

@@ -46,6 +46,7 @@ use crate::hole::HoleState;
 use crate::loft::LoftState;
 use crate::mirror::MirrorState;
 use crate::parameter::{ParamId, ParameterRegistry};
+use crate::path_pattern::PathPatternState;
 use crate::pipe::PipeState;
 use crate::rollback::RollBackState;
 use crate::split::{SplitBodyState, SplitFaceState};
@@ -212,6 +213,10 @@ pub struct Component {
     /// for features that are not mirrors or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
     mirror_states: Vec<Option<MirrorState>>,
+    /// The stored path pattern state (M-Z §4.4), indexed by [`FeatureId`];
+    /// `None` for features that are not path patterns or that have been
+    /// deleted. Stored on parametric designs only (§6.3 state pattern).
+    path_pattern_states: Vec<Option<PathPatternState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -256,6 +261,7 @@ impl Component {
             emboss_states: Vec::new(),
             extend_states: Vec::new(),
             mirror_states: Vec::new(),
+            path_pattern_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1160,6 +1166,44 @@ impl Component {
         self.mirror_states[idx] = Some(state);
     }
 
+    /// The stored path pattern state of a live path pattern feature (M-Z §4.4),
+    /// when it has one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn path_pattern_state(&self, id: FeatureId) -> Option<&PathPatternState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.path_pattern_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored path pattern state of a live path pattern
+    /// feature. Foreign handles resolve to nothing here (finding 2).
+    pub fn path_pattern_state_mut(&mut self, id: FeatureId) -> Option<&mut PathPatternState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.path_pattern_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the path pattern state of a path pattern feature (the path pattern
+    /// `add` path allocates the state; the table is parallel to the feature
+    /// arena, `None` for non-path-patterns). A foreign handle stores nothing
+    /// here (finding 2).
+    pub fn set_path_pattern_state(&mut self, id: FeatureId, state: PathPatternState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.path_pattern_states.len() <= idx {
+            self.path_pattern_states.resize(idx + 1, None);
+        }
+        self.path_pattern_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1461,6 +1505,10 @@ impl Component {
         }
         // The mirror table loses the feature with it too (M-Z §4.1).
         if let Some(slot) = self.mirror_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The path pattern table loses the feature with it too (M-Z §4.4).
+        if let Some(slot) = self.path_pattern_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

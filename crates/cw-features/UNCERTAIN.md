@@ -1040,3 +1040,74 @@ collection is not covered. The model treats it as a rejected argument (code 3,
 the §9.1 circular-pattern precedent).
 **Needs:** differential confirmation of `createInput` with an empty entity list.
 **Pin:** `mirror_empty_entity_collection`.
+
+### CF-102 — path-pattern quantity/distance unset at add
+§4.4's table lists **no default** for `quantity` or `distance`, and
+`createInput` (`1804c0d30`) requires both non-null — but the behaviour of a
+standalone `add` with either member still unset was not read. The model fails
+`add` with code 3 while either is unset (the circular-pattern request-builder
+fallbacks are circular-only and are not copied).
+**Needs:** differential confirmation of `add` with `quantity`/`distance` unset.
+**Pin:** `path_pattern_unset_quantity_distance`.
+
+### CF-103 — path-pattern quantity/distance evaluation
+§4.4 settles neither the evaluation path nor the rounding for `quantity` or
+`distance`. The model evaluates a real `quantity` straight to an integer
+(`as i64` truncation) and a real `distance` straight to a real (cm); an
+expression member fails at this layer with code 6. The units-layer evaluation
+(the circular §9.2/CF-82 open item) is the closest precedent.
+**Needs:** differential confirmation of the path-pattern quantity/distance
+evaluation (real rounding and expression support).
+**Pin:** `path_pattern_value_evaluation`.
+
+### CF-104 — path-pattern distance role provisional
+§24.6 is silent on the path-pattern roles. The shared pattern base
+(`DcPatternBaseData`, `rCountUParam`) confirms the `countU` role for the
+quantity parameter, but the distance parameter (`DcPathPatternData`'s `rDistance`
+field) has no confirmed role string. The model allocates it with the provisional
+role `Distance`.
+**Needs:** oracle dump of the path-pattern feature's parameters (role string).
+**Pin:** `path_pattern_distance_role`.
+
+### CF-105 — path-pattern default-name key provisional
+§23.3's default-name table has no key for PathPattern. The model reads
+`FeaturePathPattern` (the Revolve/Split/Mirror precedent for families the table
+misses) and the provisional display string `Path Pattern`.
+**Needs:** oracle readback of the default timeline name of a path pattern
+created by `add`.
+**Pin:** `path_pattern_default_name_key`.
+
+### CF-106 — path-pattern role-parameter order
+§24.6 settles the roles' existence but not the allocation order for the
+path-pattern pair. The model allocates `countU` first, then `Distance` (the
+circular-pattern order precedent, CF-81).
+**Needs:** differential confirmation of the allocation order of the
+path-pattern role parameters.
+**Pin:** `path_pattern_role_order`.
+
+### CF-107 — path-pattern resultFeatures on direct designs
+§4.4 settles `resultFeatures` as **null when parametric** (the shared
+implementation `PatternFeatureImp::resultFeatures_raw` returns null for every
+parametric pattern). For direct modeling the sub-feature collection
+(`Na::PatternFeature::allSubFeatures`) is kernel output and is not modelled at
+this layer, so the model reads null for direct designs too.
+**Needs:** oracle readback of `resultFeatures` on a direct-modeling path
+pattern.
+**Pin:** `path_pattern_result_features_direct`.
+
+### CF-108 — path-pattern empty entity collection
+§4.1's input-entity rules cover null and mixed-kind lists; an **empty** entity
+collection is not covered. The model treats it as a rejected argument (code 3,
+the §9.1/§4.1 precedent).
+**Needs:** differential confirmation of `createInput` with an empty entity list.
+**Pin:** `path_pattern_empty_entity_collection`.
+
+### CF-109 — path-pattern path validation unmodelled
+§4.4 describes `path` as an ordered chain of connected sketch curves and/or
+BRep edges but settles no validation rule for it: `createInput` only requires
+the member non-null. Connectivity and non-emptiness are kernel/geometry
+properties this layer cannot read, so the model accepts any `Path` (including
+an empty one).
+**Needs:** differential confirmation of `createInput`/`add` with a
+disconnected or empty path.
+**Pin:** `path_pattern_path_validation_unmodelled`.

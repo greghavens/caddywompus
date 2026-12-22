@@ -63,6 +63,7 @@ pub mod hole_tables;
 pub mod loft;
 pub mod mirror;
 pub mod parameter;
+pub mod path_pattern;
 pub mod pattern_elements;
 pub mod pipe;
 pub mod primitives;
@@ -144,6 +145,10 @@ pub use mirror::{
     MirrorPlane, MirrorState, add_mirror,
 };
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
+pub use path_pattern::{
+    DEFAULT_START_POINT, PathPatternEntity, PathPatternFeature, PathPatternFeatureInput,
+    PathPatternFeatures, PathPatternState, PatternDistanceType, add_path_pattern,
+};
 pub use pattern_elements::{PatternElement, PatternElements};
 pub use pipe::{
     PipeFeature, PipeFeatureInput, PipeFeatures, PipeSectionTypes, PipeState, add_pipe,
