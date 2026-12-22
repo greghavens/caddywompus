@@ -704,10 +704,11 @@ impl Drawing {
         Ok((area, occupied))
     }
 
-    /// The padded box of every view of a sheet once the views' scale is multiplied by `k`
-    /// about the first root view's centre: the view's curves (scaled), its dimensions (kept
-    /// at their distance outside the curves) and one drawing text height all round.
-    fn padded_boxes(&self, sheet: SheetId, k: f64) -> DrawingResult<Vec<Rect>> {
+    /// The padded box of each of some views of a sheet once the scale of the sheet's views
+    /// is multiplied by `k` about the first root view's centre: the view's curves (scaled),
+    /// its dimensions (kept at their distance outside the curves) and one drawing text height
+    /// all round.
+    fn padded_boxes(&self, sheet: SheetId, k: f64, views: &[ViewId]) -> DrawingResult<Vec<Rect>> {
         let s = self.sheet(sheet)?;
         let pad = crate::render::Painter::new(self).text_height();
         let anchor = s
@@ -717,7 +718,7 @@ impl Drawing {
             .find(|v| v.parent().is_none())
             .map_or(Point2::ORIGIN, View::center_mm);
         let mut out = Vec::new();
-        for v in &s.content.views {
+        for v in s.content.views.iter().filter(|v| views.contains(&v.id())) {
             let Some((lo, hi)) = v.extent_mm() else {
                 continue;
             };
@@ -741,98 +742,179 @@ impl Drawing {
         Ok(out)
     }
 
-    /// Where the views of a sheet go when nested with their scale multiplied by `k`: the
-    /// offset that puts the group of padded views at the target (taken in the whole free
-    /// area, then in each of its [`free_rectangles`], largest first), or else at the first of
-    /// the corners (upper-left, upper-right, lower-left, lower-right, taken the same way)
-    /// where every padded view lies inside the free area and clear of the occupied
-    /// rectangles; the target's offset in the whole area when no position fits. The flag
-    /// tells whether the views fit.
-    fn nest_offset(
+    /// What a sheet's nesting moves: the group (every view but the isometric ones, with the
+    /// views that depend on them), then one entry per isometric view with the corner it goes
+    /// to. Isometric views are the projections toward a diagonal zone and, on a sheet with
+    /// another base view, isometric base views. An isometric view goes to the corner of its
+    /// zone (a projection's diagonal side, or a base view's side of the sheet's first other
+    /// base view) unless the preferences force a corner.
+    fn nest_entries(
         &self,
         sheet: SheetId,
+    ) -> DrawingResult<(Vec<ViewId>, Vec<(ViewId, NestTargetTypes)>)> {
+        let views = &self.sheet(sheet)?.content.views;
+        let first_flat = views
+            .iter()
+            .find(|v| v.parent().is_none() && !Self::is_isometric_root(v))
+            .map(View::center_mm);
+        let forced = self.automation.view_layout_preferences.forced_isometric_corner;
+        let corner_of = |sx: f64, sy: f64| {
+            use NestTargetTypes as T;
+            match (sx >= 0.0, sy >= 0.0) {
+                (true, true) => T::UpperRight,
+                (false, true) => T::UpperLeft,
+                (false, false) => T::LowerLeft,
+                (true, false) => T::LowerRight,
+            }
+        };
+        let mut isos = Vec::new();
+        for v in views {
+            let zone = match (v.parent(), v.direction) {
+                (Some(_), ViewDirection::Projected { sx, sy }) if sx != 0 && sy != 0 => {
+                    Some(corner_of(f64::from(sx), f64::from(sy)))
+                }
+                (None, _) if Self::is_isometric_root(v) => first_flat.map(|c| {
+                    let p = v.center_mm();
+                    corner_of(p.x - c.x, p.y - c.y)
+                }),
+                _ => None,
+            };
+            if let Some(zone) = zone {
+                isos.push((v.id(), forced.unwrap_or(zone)));
+            }
+        }
+        let mut apart: Vec<ViewId> = isos.iter().map(|(v, _)| *v).collect();
+        let mut i = 0;
+        while i < apart.len() {
+            let id = apart[i];
+            apart.extend(
+                views
+                    .iter()
+                    .filter(|v| v.parent() == Some(id))
+                    .map(View::id),
+            );
+            i += 1;
+        }
+        let group = views
+            .iter()
+            .map(View::id)
+            .filter(|v| !apart.contains(v))
+            .collect();
+        Ok((group, isos))
+    }
+
+    /// The nesting grid of a sheet: its free space with the title block and the tables
+    /// taken out.
+    fn nest_grid(&self, sheet: SheetId) -> DrawingResult<Option<NestGrid>> {
+        let (area, occupied) = self.sheet_free_space(sheet)?;
+        let Some(mut grid) = NestGrid::new(&area) else {
+            return Ok(None);
+        };
+        for o in &occupied {
+            grid.block_rect(o);
+        }
+        Ok(Some(grid))
+    }
+
+    /// The anchor cell of some views at a target on a grid, with their scale multiplied by
+    /// `k`, and the lower-left corner of their padded group; `None` when no anchor fits.
+    fn entry_anchor(
+        &self,
+        sheet: SheetId,
+        grid: &NestGrid,
+        views: &[ViewId],
         k: f64,
         target: NestTargetTypes,
-    ) -> DrawingResult<Option<(Vector2, bool)>> {
-        let boxes = self.padded_boxes(sheet, k)?;
+        direction: NestDirectionTypes,
+    ) -> DrawingResult<Option<((usize, usize), Point2)>> {
+        let boxes = self.padded_boxes(sheet, k, views)?;
         let Some((glo, ghi)) = union(&boxes) else {
             return Ok(None);
         };
-        let (area, occupied) = self.sheet_free_space(sheet)?;
-        // The target is taken in the whole area first, then in each free rectangle, largest
-        // first; then the corners the same way.
-        let mut frames = vec![area];
-        frames.extend(free_rectangles(&area, &occupied));
-        let offset = |t: NestTargetTypes, area: &Rect| {
-            use NestTargetTypes as T;
-            let dx = match t {
-                T::UpperLeft | T::LowerLeft => area.0.x - glo.x,
-                T::UpperRight | T::LowerRight => area.1.x - ghi.x,
-                _ => 0.5 * (area.0.x + area.1.x) - 0.5 * (glo.x + ghi.x),
-            };
-            let dy = match t {
-                T::UpperLeft | T::UpperCenter | T::UpperRight => area.1.y - ghi.y,
-                T::LowerLeft | T::LowerCenter | T::LowerRight => area.0.y - glo.y,
-                T::MiddleCenter => 0.5 * (area.0.y + area.1.y) - 0.5 * (glo.y + ghi.y),
-            };
-            Vector2::new(dx, dy)
+        let (rows, cols) = grid.span(&(glo, ghi));
+        Ok(grid
+            .find(rows, cols, target, direction)
+            .map(|anchor| (anchor, glo)))
+    }
+
+    /// Whether the group of a sheet's views (see [`nest_entries`](Self::nest_entries)) has
+    /// a place in the sheet's free space with their scale multiplied by `k`.
+    fn group_fits(&self, sheet: SheetId, k: f64) -> DrawingResult<bool> {
+        let Some(grid) = self.nest_grid(sheet)? else {
+            return Ok(true);
         };
-        let fits = |d: Vector2| {
-            boxes.iter().all(|(lo, hi)| {
-                let r = (*lo + d, *hi + d);
-                inside(&r, &area) && !occupied.iter().any(|o| overlaps(&r, o))
-            })
-        };
-        let order = [
-            target,
-            NestTargetTypes::UpperLeft,
-            NestTargetTypes::UpperRight,
-            NestTargetTypes::LowerLeft,
-            NestTargetTypes::LowerRight,
-        ];
-        for (i, t) in order.into_iter().enumerate() {
-            if i > 0 && t == target {
-                continue;
-            }
-            for f in &frames {
-                let d = offset(t, f);
-                if fits(d) {
-                    return Ok(Some((d, true)));
-                }
-            }
+        let (group, _) = self.nest_entries(sheet)?;
+        if self.padded_boxes(sheet, k, &group)?.is_empty() {
+            return Ok(true);
         }
-        Ok(Some((offset(target, &area), false)))
-    }
-
-    /// Whether every padded view of a sheet fits the free space at the current scale.
-    pub fn sheet_views_fit(&self, sheet: SheetId, target: NestTargetTypes) -> DrawingResult<bool> {
         Ok(self
-            .nest_offset(sheet, 1.0, target)?
-            .is_none_or(|(_, fits)| fits))
+            .entry_anchor(
+                sheet,
+                &grid,
+                &group,
+                k,
+                NestTargetTypes::MiddleCenter,
+                NestDirectionTypes::Horizontal,
+            )?
+            .is_some())
     }
 
-    /// Nests the views of a sheet as one group (see the module notes). Returns whether they
-    /// fit.
+    /// Whether the group of a sheet's views fits the free space at the current scale.
+    pub fn sheet_views_fit(&self, sheet: SheetId) -> DrawingResult<bool> {
+        self.group_fits(sheet, 1.0)
+    }
+
+    /// Nests the views of a sheet (see the module notes): the group first, at `target`, then
+    /// each isometric view at its corner on the grid where the views placed before it are
+    /// occupied by their drawn curves. An entry with no anchor stays where it is. Returns
+    /// whether the group found a place.
     pub fn nest_sheet_views(
         &mut self,
         sheet: SheetId,
         target: NestTargetTypes,
     ) -> DrawingResult<bool> {
-        let Some((d, fits)) = self.nest_offset(sheet, 1.0, target)? else {
+        let Some(grid) = self.nest_grid(sheet)? else {
             return Ok(true);
         };
-        let roots: Vec<ViewId> = self
-            .sheet(sheet)?
-            .content
-            .views
-            .iter()
-            .filter(|v| v.parent().is_none())
-            .map(View::id)
-            .collect();
-        if d.x != 0.0 || d.y != 0.0 {
-            for r in roots {
-                self.move_view_by(r, d)?;
+        let direction = self.automation.view_layout_preferences.nest_direction;
+        let (group, isos) = self.nest_entries(sheet)?;
+        let mut fits = true;
+        let mut placed = Vec::new();
+        let mut entries = vec![(group, target, direction)];
+        for (iso, corner) in isos {
+            let d = if corner == NestTargetTypes::LowerRight {
+                NestDirectionTypes::Vertical
+            } else {
+                direction
+            };
+            entries.push((vec![iso], corner, d));
+        }
+        for (n, (views, at, dir)) in entries.into_iter().enumerate() {
+            let mut g = grid.clone();
+            for v in &placed {
+                g.block_curves(self.view(*v)?);
             }
+            let found = self.entry_anchor(sheet, &g, &views, 1.0, at, dir)?;
+            if n == 0 {
+                fits = found.is_some() || self.padded_boxes(sheet, 1.0, &views)?.is_empty();
+            }
+            if let Some(((i, j), glo)) = found {
+                let d = g.corner(i, j) - glo;
+                let movers: Vec<ViewId> = views
+                    .iter()
+                    .copied()
+                    .filter(|v| {
+                        self.view(*v)
+                            .is_ok_and(|x| x.parent().is_none_or(|p| !views.contains(&p)))
+                    })
+                    .collect();
+                if d.x != 0.0 || d.y != 0.0 {
+                    for m in movers {
+                        self.move_view_by(m, d)?;
+                    }
+                }
+            }
+            placed.extend(views);
         }
         Ok(fits)
     }
