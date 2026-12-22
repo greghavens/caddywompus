@@ -1200,7 +1200,9 @@ impl Design {
         })
     }
 
-    /// `TimelineObject.canReorder(beforeIndex)`: −1 is the end.
+    /// `TimelineObject.canReorder(beforeIndex)`: −1 tests the end. True when the index
+    /// lies in the item's reorder window and the item just before it (when there is
+    /// one) is live; false, without an error, otherwise.
     ///
     /// # Errors
     /// Code 3 for an expanded group or a stale object.
@@ -1218,7 +1220,8 @@ impl Design {
                 "the object is not shown in the timeline",
             ));
         }
-        let count = self.state.represented().len();
+        let items = self.state.represented();
+        let count = items.len();
         let Some((lower, upper)) = self.state.reorder_window(index) else {
             return Ok(None);
         };
@@ -1230,18 +1233,39 @@ impl Design {
         if before > count || before < lower || before > upper {
             return Ok(None);
         }
+        // Nothing may go after a rolled-back item.
+        if before > 0 && self.state.is_rolled_back(items[before - 1]) {
+            return Ok(None);
+        }
         Ok(Some((before < count).then_some(before)))
     }
 
-    /// `TimelineObject.reorder(beforeIndex)`: false when the dependencies forbid the move.
+    /// `TimelineObject.reorder(beforeIndex)`. A move to the item's own index or the
+    /// index just after it is true without a change. −1 moves nothing: it is code 2
+    /// unless the item is already last. A move `canReorder` refuses is code 2.
     ///
     /// # Errors
-    /// Code 3 for an expanded group or a stale object.
+    /// Code 3 for an expanded group or a stale object; code 2 as above.
     pub fn reorder(&mut self, key: EntryKey, before_index: i64) -> DesignResult<bool> {
         api(|| {
             let i = self.entry_index(key)?;
-            let Some(target) = self.reorder_check(i, before_index)? else {
-                return Ok(false);
+            let legal = self.reorder_check(i, before_index)?;
+            let items = self.state.represented();
+            let own = items.iter().position(|x| *x == i).unwrap_or(usize::MAX);
+            let before = match before_index {
+                -1 => items.len(),
+                b => usize::try_from(b).unwrap_or(usize::MAX),
+            };
+            if before == own || before == own.saturating_add(1) {
+                return Ok(true);
+            }
+            if before_index == -1 {
+                return Err(DesignError::internal("there is no item at the end to move before"));
+            }
+            let Some(target) = legal else {
+                return Err(DesignError::internal(
+                    "the dependencies do not allow the move",
+                ));
             };
             let before = self.state.reorder_target(target);
             self.commit("reorder", true, vec![Op::Reorder { entry: i, before }])?;
