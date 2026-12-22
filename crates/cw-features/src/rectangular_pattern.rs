@@ -22,9 +22,9 @@
 //!   neighbouring instances.
 //! - §4.5 direction vectors (`directionOne`, `directionTwo`: Vector3D
 //!   read-only, the positive direction): the vectors resolve from the entities
-//!   in world space — the default direction-two rule (round 3, Fusion
-//!   `FUN_1804dec90` called from the direction helper `FUN_1804e1d60`,
-//!   priority order: adjacent planar faces perpendicular to direction one →
+//!   in world space — the default direction-two rule (round 3, the
+//!   reference behaviour, priority order: adjacent planar faces perpendicular
+//!   to direction one →
 //!   cylinder/cone axes perpendicular to direction one → work planes
 //!   perpendicular to direction one → the kernel perpendicular vector;
 //!   zero-length result raises code 2; both entities parallel → direction two
@@ -33,12 +33,11 @@
 //!   modelled at this layer (the circular `PatternAxis` precedent). The state
 //!   carries `Option<Vector3D>` slots the compute layer fills; the readbacks
 //!   return null until resolved (capture item, `UNCERTAIN.md`).
-//! - §4.5 `RectangularPatternFeatureInput` (constructor `1804de9d0`):
+//! - §4.5 `RectangularPatternFeatureInput` (the input constructor):
 //!   `quantityTwo` and `distanceTwo` start **unset**, and their input getters
 //!   return null **without raising an error** until `setDirectionTwo` or the
 //!   setter is called. The `quantityTwo` setter rejects null with code 3.
-//!   RESOLVED at API level (round 3, `RectangularPatternFeatureInput::
-//!   executeRequest`, `1804dfff0`): `add` fails with **code 2** if
+//!   RESOLVED at API level (round 3, the request builder): `add` fails with **code 2** if
 //!   `distanceOne` or `quantityOne` is unset. When `quantityTwo` was never
 //!   set, the request receives a direction-two count of **3** (the helper's
 //!   initial value), and when `distanceTwo` was never set it receives
@@ -51,19 +50,17 @@
 //!   bool (the false path is unsettled — capture item, `UNCERTAIN.md`).
 //! - §4.5 construction-geometry input (`ConstructionGeometryPatternType`, 4)
 //!   with more than one input entity fails with code 3, and the pattern
-//!   geometry is validated **first** (`Na::PatternGeometryValidator::
-//!   validateRectangularPattern`; failure: code 3 with the validator's text —
+//!   geometry is validated **first** (failure: code 3 with the validator's text —
 //!   the text is a capture item, `UNCERTAIN.md`).
 //! - §4.5 `isSymmetricInDirectionOne`/`isSymmetricInDirectionTwo`: bool RW,
-//!   default **false** (the constructor `1804de9d0` zeroes both bytes the
-//!   getters `1804e1a60`/`1804e1b60` read). **No value check.**
+//!   default **false** (the constructor clears both flags). **No value check.**
 //! - §4.5 `patternDistanceType`: initialised to `ExtentPatternDistanceType`
-//!   (0) when the input is created (constructor code); the setter (`1804e1be0`)
+//!   (0) when the input is created (constructor code); the setter
 //!   accepts only 0 or 1 and fails with code 3 otherwise. `createInput`
 //!   overrides it. (The enum is the shared `PatternDistanceType` introduced
 //!   in path_pattern.rs.)
 //! - §4.5 `patternComputeOption`: default **AdjustPatternCompute** (2 — the
-//!   shared `PatternFeatureInput` constructor `1804c8050` stores 2; this
+//!   shared pattern-input constructor stores 2; this
 //!   applies to Mirror, Path and Rectangular inputs). `targetBaseFeature`
 //!   null.
 //! - §4.5 `RectangularPatternFeature` (setters need rollTo): `inputEntities`,
@@ -73,17 +70,15 @@
 //!   are RW; `directionOne`/`directionTwo` are Vector3D read-only;
 //!   `quantityOne`, `quantityTwo`, `distanceOne`, `distanceTwo` are
 //!   ModelParameters, **null when non-parametric**; `patternElements` (§4.6),
-//!   `resultFeatures` (**null when parametric** — the shared implementation
-//!   `PatternFeatureImp::resultFeatures_raw` `1804c7340` returns null for
-//!   every parametric Mirror/Path/Rectangular pattern), `nativeObject`,
+//!   `resultFeatures` (**null when parametric** — the shared pattern implementation returns null
+//!   for every parametric Mirror/Path/Rectangular pattern), `nativeObject`,
 //!   `createForAssemblyContext` and `patternEntityType` follow.
 //! - §4.6/§22.1 pattern elements: fresh rectangular patterns enumerate
 //!   zero-based ids **along the first direction first**; quantity edits can
 //!   change ids and break index/id equality (§22.1: nine coincident bodies
 //!   for the unset-direction-two case — a 3 × 3 grid).
 //! - §24.6 is silent on the rectangular-pattern roles. The shared pattern base
-//!   (`DcPatternBaseData`, `rCountUParam`) confirms `countU`;
-//!   `DcRectangularPatternData`'s `rCountVParam` confirms `countV`; the two
+//!   data confirms `countU`; the rectangular-pattern data confirms `countV`; the two
 //!   spacing parameters (§22.1 run 20261221T144608Z params d5/d6 = U spacing,
 //!   V spacing) get the provisional roles `distanceU`/`distanceV` (capture
 //!   item, `UNCERTAIN.md`). The model allocates `countU`, `countV`,
@@ -244,7 +239,7 @@ fn validate_rectangular_entities(
 /// type, the two symmetry flags, the compute option and the target base
 /// feature.
 ///
-/// Defaults (§4.5, constructor `1804de9d0`): `quantityTwo`/`distanceTwo`
+/// Defaults (§4.5, the input constructor): `quantityTwo`/`distanceTwo`
 /// **unset** (their getters return null without an error until `setDirectionTwo`
 /// or the setter is called), `isSymmetricInDirectionOne`/`isSymmetricInDirectionTwo`
 /// false, `patternComputeOption` **AdjustPatternCompute** (2),
@@ -419,7 +414,7 @@ impl RectangularPatternFeatureInput {
     }
 
     /// `quantityTwo` (get, §4.5): null while unset — no error (§4.5,
-    /// constructor `1804de9d0`).
+    /// the input constructor).
     #[must_use]
     pub fn quantity_two(&self) -> Option<ValueInput> {
         self.quantity_two.clone()
@@ -495,7 +490,7 @@ impl RectangularPatternFeatureInput {
     }
 
     /// `patternDistanceType` (set, §4.5) from the raw API integer: only 0/1
-    /// exist; anything else fails with code 3 (`1804e1be0`).
+    /// exist; anything else fails with code 3.
     pub fn set_pattern_distance_type_raw(&mut self, value: i32) -> Result<(), FeatureError> {
         if !PatternDistanceType::in_range(value) {
             return Err(FeatureError::EnumOutOfRange("patternDistanceType"));
@@ -798,9 +793,9 @@ impl RectangularPatternState {
 // The §24.6 role parameters
 // ---------------------------------------------------------------------------
 
-/// The §24.6 rectangular-pattern role parameters: `countU` (confirmed —
-/// `DcPatternBaseData` `rCountUParam`) and `countV` (confirmed —
-/// `DcRectangularPatternData` `rCountVParam`), then the two spacing parameters
+/// The §24.6 rectangular-pattern role parameters: `countU` (confirmed by
+/// the shared pattern-base data) and `countV` (confirmed by the
+/// rectangular-pattern data), then the two spacing parameters
 /// with the provisional roles `distanceU`/`distanceV` (§24.6 silent; §22.1 run
 /// 20261221T144608Z params d5/d6 = U spacing, V spacing confirm the positions
 /// but not the role names — capture item, `UNCERTAIN.md`). The order follows
@@ -816,7 +811,7 @@ const RECTANGULAR_PATTERN_ROLES: &[&str] = &["countU", "countV", "distanceU", "d
 ///
 /// # Errors
 /// Code 3 for a same-kind or construction-geometry violation; code 2 while
-/// `distanceOne` or `quantityOne` is unset (§4.5, `executeRequest` `1804dfff0`);
+/// `distanceOne` or `quantityOne` is unset (§4.5, the request builder);
 /// code 6 for an expression member (not settled at this layer).
 pub fn add_rectangular_pattern(
     comp: &mut Component,
@@ -843,7 +838,7 @@ fn create_rectangular_pattern(
     // pattern geometry validator runs first).
     validate_rectangular_entities(&input.input_entities)?;
 
-    // The settled request values (§4.5, `executeRequest` `1804dfff0`): `add`
+    // The settled request values (§4.5, the request builder): `add`
     // fails with code 2 while `distanceOne` or `quantityOne` is unset. A set
     // value is evaluated as a real; an expression fails at this layer with code
     // 6 (the circular-pattern precedent).
@@ -1160,14 +1155,14 @@ impl<'a> RectangularPatternFeature<'a> {
     }
 
     /// `quantityOne -> ModelParameter` (§4.5): **null when non-parametric**.
-    /// Role `countU` (confirmed — `DcPatternBaseData` `rCountUParam`).
+    /// Role `countU` (confirmed by the shared pattern-base data).
     #[must_use]
     pub fn quantity_one_param(&self) -> Option<&'a ModelParameter> {
         self.param_with_role("countU")
     }
 
     /// `quantityTwo -> ModelParameter` (§4.5): **null when non-parametric**.
-    /// Role `countV` (confirmed — `DcRectangularPatternData` `rCountVParam`).
+    /// Role `countV` (confirmed by the rectangular-pattern data).
     #[must_use]
     pub fn quantity_two_param(&self) -> Option<&'a ModelParameter> {
         self.param_with_role("countV")
@@ -1247,10 +1242,10 @@ impl<'a> RectangularPatternFeature<'a> {
     }
 
     /// `resultFeatures -> ObjectCollection` (§4.5): **null when parametric** —
-    /// the shared implementation (`PatternFeatureImp::resultFeatures_raw`)
+    /// the shared pattern implementation
     /// returns null for every parametric Mirror/Path/Rectangular pattern. A
     /// direct-modeling pattern returns a new collection of every sub-feature of
-    /// that pattern (`Na::PatternFeature::allSubFeatures`); the sub-features are
+    /// that pattern; the sub-features are
     /// kernel output and are not modelled at this layer, so a direct design
     /// also reads `None` here (pin, `UNCERTAIN.md`).
     #[must_use]
@@ -1356,7 +1351,7 @@ impl<'a> RectangularPatternFeature<'a> {
     }
 
     /// `patternDistanceType` (set [RB], §4.5) from the raw API integer: the
-    /// value check runs first (only 0/1 exist, `1804e1be0`), then the roll-back
+    /// value check runs first (only 0/1 exist), then the roll-back
     /// gate.
     pub fn set_pattern_distance_type_raw(
         comp: &mut Component,
@@ -1502,7 +1497,7 @@ mod tests {
 
     #[test]
     fn create_input_defaults_and_null_order() {
-        // §4.5 defaults (constructor `1804de9d0`): quantityTwo/distanceTwo
+        // §4.5 defaults (the input constructor): quantityTwo/distanceTwo
         // unset (their getters return null without an error), symmetry flags
         // false, patternComputeOption AdjustPatternCompute, distance type
         // Extent, no target base feature.
@@ -1578,7 +1573,7 @@ mod tests {
             input.pattern_distance_type(),
             PatternDistanceType::SpacingPatternDistanceType
         );
-        // The distance type check: only 0/1 exist (`1804e1be0`).
+        // The distance type check: only 0/1 exist.
         let err = RectangularPatternFeatures::create_input_raw(
             Some(entities()),
             Some(direction_one()),
@@ -1804,7 +1799,7 @@ mod tests {
 
     #[test]
     fn add_with_unset_quantity_one_or_distance_one_fails_code_2() {
-        // §4.5 (executeRequest `1804dfff0`): add fails with code 2 while
+        // §4.5 (the request builder): add fails with code 2 while
         // distanceOne or quantityOne is unset.
         let mut comp = Component::new();
         let mut input = full_input();
