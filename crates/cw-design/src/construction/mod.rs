@@ -7,12 +7,16 @@
 //! direct design, or inside a base or form feature, it is made once from its inputs and
 //! keeps the resulting geometry with no timeline entry.
 
+pub mod api;
 pub(crate) mod compute;
 pub mod definition;
 pub mod entity;
 pub mod geometry;
+pub mod input;
 pub mod messages;
 pub mod record;
+pub mod snap;
+pub mod ucs;
 
 pub use entity::{
     ConstructionEntity, ConstructionKey, ConstructionKind, EdgeRef, FaceRef, OriginItem,
