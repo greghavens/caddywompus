@@ -1444,74 +1444,220 @@ mod tests {
         assert_eq!(contained_member(gb, ga), Some(PairMember::Second));
     }
 
-    #[test]
-    fn free_rectangles_split_around_the_title_block() {
-        let (d, s) = block_drawing(1.0, 1.0, 1.0);
-        let (area, occupied) = d.sheet_free_space(s).unwrap();
-        // A3 landscape: the frame inside the border, the 180 x 47 title block in its
-        // lower-right corner.
-        assert!(close(area.0, Point2::new(20.0, 10.0)) && close(area.1, Point2::new(410.0, 287.0)));
-        assert_eq!(occupied.len(), 1);
-        assert!(close(occupied[0].0, Point2::new(230.0, 10.0)));
-        assert!(close(occupied[0].1, Point2::new(410.0, 57.0)));
-        let free = free_rectangles(&area, &occupied);
-        assert_eq!(free.len(), 2);
-        assert!(
-            close(free[0].0, Point2::new(20.0, 57.0))
-                && close(free[0].1, Point2::new(410.0, 287.0))
-        );
-        assert!(
-            close(free[1].0, Point2::new(20.0, 10.0))
-                && close(free[1].1, Point2::new(230.0, 287.0))
-        );
+    /// Takes the border and the title block off a sheet.
+    fn empty_sheet(d: &mut Drawing, s: SheetId) {
+        let sh = d.sheet_mut(s).unwrap();
+        sh.bordered = false;
+        sh.title_block = String::new();
+    }
+
+    /// The padded box of every view of a sheet.
+    fn group_box(d: &Drawing, s: SheetId) -> Rect {
+        let views: Vec<ViewId> = d
+            .sheet(s)
+            .unwrap()
+            .content
+            .views
+            .iter()
+            .map(View::id)
+            .collect();
+        union(&d.padded_boxes(s, 1.0, &views).unwrap()).unwrap()
     }
 
     #[test]
-    fn nesting_centres_the_group_and_avoids_the_title_block() {
+    fn nesting_finds_the_nearest_place_to_the_centre_or_stays() {
         let target = NestTargetTypes::MiddleCenter;
-        // A small view over the title block moves to the middle of the sheet's frame.
+        // A3: 512 cells of 420/512 mm along the paper, 362 up it.
         let (mut d, s) = block_drawing(2.0, 1.0, 1.0);
+        let grid = d.nest_grid(s, &[]).unwrap();
+        assert_eq!((grid.nx, grid.ny), (512, 362));
+        assert!((grid.cell - 420.0 / 512.0).abs() < 1e-12);
+        // A small view over the title block moves to the middle of the paper, to within a
+        // cell, clear of the title block.
         let v = base(&mut d, s, (300.0, 40.0), 1.0, ViewOrientationTypes::Front);
-        // Fitting means the group can be nested, wherever it is now.
-        assert!(d.sheet_views_fit(s, target).unwrap());
+        assert!(d.sheet_views_fit(s).unwrap());
         assert!(d.nest_sheet_views(s, target).unwrap());
-        assert!(close(
-            d.view(v).unwrap().center_mm(),
-            Point2::new(215.0, 148.5)
-        ));
-        // A 300 x 200 view centred on the frame would reach into the title block: it is
-        // centred in the free rectangle above it instead.
-        let (mut d, s) = block_drawing(30.0, 20.0, 1.0);
-        let v = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
-        assert!(d.nest_sheet_views(s, target).unwrap());
-        assert!(close(
-            d.view(v).unwrap().center_mm(),
-            Point2::new(215.0, 172.0)
-        ));
-        let pad = crate::render::Painter::new(&d).text_height();
+        let (lo, hi) = group_box(&d, s);
+        let c = lo.midpoint(hi);
+        assert!((c - Point2::new(210.0, 148.5)).length() < 2.0 * grid.cell, "{c:?}");
         let (_, occupied) = d.sheet_free_space(s).unwrap();
-        for b in d.padded_boxes(s, 1.0).unwrap() {
-            assert!(!occupied.iter().any(|o| overlaps(&b, o)));
-        }
-        // Another target: the upper-left corner of the frame.
-        assert!(d.nest_sheet_views(s, NestTargetTypes::UpperLeft).unwrap());
-        assert!(close(
-            d.view(v).unwrap().center_mm(),
-            Point2::new(20.0 + pad + 150.0, 287.0 - pad - 100.0)
-        ));
-        // A group that fits nowhere stays centred on the frame.
+        let tb = occupied[0];
+        assert!(hi.x <= tb.0.x || lo.y >= tb.1.y);
+        // A group with no place anywhere stays where it is, for every target.
         let (mut d, s) = block_drawing(50.0, 40.0, 1.0);
-        let v = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
-        assert!(!d.nest_sheet_views(s, target).unwrap());
-        assert!(close(
+        let v2 = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
+        for t in [target, NestTargetTypes::UpperLeft, NestTargetTypes::LowerRight] {
+            assert!(!d.nest_sheet_views(s, t).unwrap());
+            assert!(close(
+                d.view(v2).unwrap().center_mm(),
+                Point2::new(100.0, 100.0)
+            ));
+        }
+        assert!(!d.sheet_views_fit(s).unwrap());
+        let _ = v;
+    }
+
+    #[test]
+    fn corner_targets_take_the_first_anchor_of_their_scan() {
+        // An empty A3 sheet and a group exactly 10 x 10 cells: toward the upper-left corner
+        // its lower-left cell goes to the highest row that leaves the fit margin (the last row
+        // is never an anchor), then the leftmost column.
+        let (mut d, s) = block_drawing(1.0, 1.0, 1.0);
+        empty_sheet(&mut d, s);
+        let pad = crate::render::Painter::new(&d).text_height();
+        let cell = 420.0 / 512.0;
+        let side_cm = (10.0 * cell - 2.0 * pad - 0.01) / 10.0;
+        let (mut d, s) = block_drawing(side_cm, side_cm, 1.0);
+        empty_sheet(&mut d, s);
+        base(&mut d, s, (200.0, 100.0), 1.0, ViewOrientationTypes::Front);
+        let grid = d.nest_grid(s, &[]).unwrap();
+        let (lo, hi) = group_box(&d, s);
+        assert_eq!(grid.span(&(lo, hi)), (10, 10));
+        assert!(d.nest_sheet_views(s, NestTargetTypes::UpperLeft).unwrap());
+        let (lo, _) = group_box(&d, s);
+        assert!(close(lo, Point2::new(0.0, (362 - 1 - 10) as f64 * cell)), "{lo:?}");
+        // Toward the lower-right corner: the bottom row, the rightmost column that keeps the
+        // window off the last column.
+        assert!(d.nest_sheet_views(s, NestTargetTypes::LowerRight).unwrap());
+        let (lo, _) = group_box(&d, s);
+        assert!(close(lo, Point2::new((512 - 1 - 10) as f64 * cell, 0.0)), "{lo:?}");
+    }
+
+    #[test]
+    fn sheet_items_occupy_only_the_cells_they_draw() {
+        // A text occupies the outline of its box and a cross through it, nothing inside.
+        let (mut d, s) = block_drawing(1.0, 1.0, 1.0);
+        empty_sheet(&mut d, s);
+        let mut input = d.create_text_input();
+        input.text_value.append_text("WWWWWW");
+        input.text_style.set_height(40.0).unwrap();
+        input.placement_point = Some(DrawingPoint::create(Point2::new(60.0, 200.0)));
+        d.add_text(s, &input).unwrap();
+        let grid = d.nest_grid(s, &[]).unwrap();
+        let items = d.render_sheet_items(s).unwrap();
+        let Some(crate::render::Primitive::Text {
+            position,
+            height,
+            text,
+            font,
+            bold,
+            italic,
+            anchor,
+            ..
+        }) = items
+            .primitives()
+            .find(|p| matches!(p, crate::render::Primitive::Text { .. }))
+        else {
+            panic!("the text is drawn");
+        };
+        assert_eq!(*anchor, crate::render::TextAnchor::Left);
+        let w = crate::render::text_width_mm(font, *bold, *italic, text, *height);
+        let at = |fx: f64, fy: f64| {
+            let (i, j) = grid
+                .index(*position + Vector2::new(fx * w, fy * height))
+                .unwrap();
+            grid.is_used(i, j)
+        };
+        assert!(at(0.5, 0.0) && at(0.0, 0.5) && at(0.5, 0.5) && at(0.25, 0.5) && at(0.5, 0.25));
+        assert!(!at(0.25, 0.25) && !at(0.75, 0.75) && !at(0.25, 0.75) && !at(0.75, 0.25));
+        // A group smaller than half the box in each direction still finds no room inside it.
+        let pad = crate::render::Painter::new(&d).text_height();
+        let gw = (w / 2.0 - 2.0 * pad) * 0.9;
+        let gh = (height / 2.0 - 2.0 * pad) * 0.9;
+        let (mut d2, s2) = block_drawing(gw / 10.0, gh / 10.0, 1.0);
+        empty_sheet(&mut d2, s2);
+        d2.add_text(s2, &input).unwrap();
+        base(&mut d2, s2, (30.0, 30.0), 1.0, ViewOrientationTypes::Front);
+        assert!(d2.nest_sheet_views(s2, NestTargetTypes::UpperLeft).unwrap());
+        let (lo, hi) = group_box(&d2, s2);
+        let (blo, bhi) = (*position, *position + Vector2::new(w, *height));
+        let inside = lo.x >= blo.x && hi.x <= bhi.x && lo.y >= blo.y && hi.y <= bhi.y;
+        assert!(!inside, "{lo:?} {hi:?}");
+        // An image covering half the sheet takes no cells: a view nests over it at the centre.
+        let (mut d, s) = block_drawing(4.0, 3.0, 1.0);
+        empty_sheet(&mut d, s);
+        d.sheet_mut(s)
+            .unwrap()
+            .content
+            .images
+            .push(crate::image::SheetImage {
+                data: std::sync::Arc::new(crate::image::tests::tiny_png()),
+                origin: Point2::new(105.0, 0.0),
+                u: Vector2::new(210.0, 0.0),
+                v: Vector2::new(0.0, 297.0),
+                file_name: "half.png".into(),
+            });
+        let v = base(&mut d, s, (30.0, 30.0), 1.0, ViewOrientationTypes::Front);
+        assert!(d.nest_sheet_views(s, NestTargetTypes::MiddleCenter).unwrap());
+        let c = d.view(v).unwrap().center_mm();
+        assert!((c - Point2::new(210.0, 148.5)).length() < 2.0, "{c:?}");
+    }
+
+    #[test]
+    fn placed_views_fill_their_row_and_column_spans() {
+        // An L of a 60 x 10 mm foot and a 10 x 40 mm upright: the foot and the upright are
+        // filled, the notch between them stays free.
+        let bx = |x: f64, y: f64, l: f64, w: f64| {
+            let b = cw_brep::OrientedBoundingBox3D::create(
+                Point3::new(x + l / 2.0, y + w / 2.0, 2.0),
+                cw_math::Vector3::X,
+                cw_math::Vector3::Y,
+                l,
+                w,
+                4.0,
+            )
+            .unwrap();
+            TemporaryBRepManager::get().create_box(&b).unwrap()
+        };
+        let (mut d, s) = drawing(
+            StaticModel::new("L")
+                .with_body(ModelBody::new("f", "L", bx(0.0, 0.0, 6.0, 1.0)))
+                .with_body(ModelBody::new("u", "L", bx(0.0, 1.0, 1.0, 4.0))),
+        );
+        let v = base(&mut d, s, (200.0, 150.0), 1.0, ViewOrientationTypes::Front);
+        let (lo, _) = d.view(v).unwrap().extent_mm().unwrap();
+        let mut grid = NestGrid::new(&d.printable_area(s).unwrap()).unwrap();
+        grid.mark_view(d.view(v).unwrap());
+        let used = |x: f64, y: f64| {
+            let (i, j) = grid.index(lo + Vector2::new(x, y)).unwrap();
+            grid.is_used(i, j)
+        };
+        assert!(used(30.0, 5.0) && used(5.0, 30.0));
+        assert!(!used(35.0, 30.0) && !used(55.0, 45.0));
+    }
+
+    #[test]
+    fn a_moving_views_dimensions_block_its_old_place() {
+        // A dimensioned view at the paper centre of an empty sheet: its dimensions are sheet
+        // items, so the next nest sees them where they are and the view moves off its place.
+        let (mut d, s) = block_drawing(6.0, 4.0, 1.0);
+        empty_sheet(&mut d, s);
+        let v = base(&mut d, s, (210.0, 148.5), 1.0, ViewOrientationTypes::Front);
+        let mut input = d.create_auto_dimension_input(s).unwrap();
+        input.set_view(Some(v)).unwrap();
+        d.auto_dimension(s, Some(&input)).unwrap();
+        assert!(d.dimension_count(s).unwrap() > 0);
+        let (lo, hi) = d.view(v).unwrap().extent_mm().unwrap();
+        let grid = d.nest_grid(s, &[]).unwrap();
+        let outside_used = (0..grid.ny).any(|j| {
+            (0..grid.nx).any(|i| {
+                let p = grid.corner(i, j);
+                grid.is_used(i, j) && (p.x < lo.x - 1.0 || p.x > hi.x || p.y < lo.y - 1.0 || p.y > hi.y)
+            })
+        });
+        assert!(outside_used);
+        // The view itself takes no cells while it moves.
+        let (i, j) = grid.index(lo.midpoint(hi)).unwrap();
+        assert!(!grid.is_used(i, j));
+        assert!(d.nest_sheet_views(s, NestTargetTypes::MiddleCenter).unwrap());
+        assert!(!close(
             d.view(v).unwrap().center_mm(),
-            Point2::new(215.0, 148.5)
+            Point2::new(210.0, 148.5)
         ));
     }
 
     #[test]
     fn the_scale_steps_along_the_list_to_the_largest_that_fits() {
-        let target = NestTargetTypes::MiddleCenter;
         // 2 x 1 cm: 10:1 gives a 200 x 100 view that fits; 20:1 would be 400 mm wide.
         let (mut d, s) = block_drawing(2.0, 1.0, 1.0);
         let v = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
@@ -1520,37 +1666,37 @@ mod tests {
             crate::view::ISO_SCALES.to_vec()
         );
         assert!(
-            d.auto_scale_sheet_views(s, ViewFitTypes::ScaleDown, target)
+            d.auto_scale_sheet_views(s, ViewFitTypes::ScaleDown)
                 .unwrap()
         );
         assert!((d.view(v).unwrap().effective_scale() - 10.0).abs() < 1e-12);
-        assert!(d.sheet_views_fit(s, target).unwrap());
-        assert!(!d.nest_offset(s, 2.0, target).unwrap().unwrap().1);
+        assert!(d.sheet_views_fit(s).unwrap());
+        assert!(!d.group_fits(s, 2.0).unwrap());
         // 60 x 40 cm at 1:1 does not fit; scaling down stops at the first list scale that
-        // fits (1:2, a 300 x 200 view above the title block).
+        // fits (1:2, a 300 x 200 view).
         let (mut d, s) = block_drawing(60.0, 40.0, 1.0);
         let v = base(&mut d, s, (200.0, 150.0), 1.0, ViewOrientationTypes::Front);
         assert!(
-            !d.auto_scale_sheet_views(s, ViewFitTypes::None, target)
+            !d.auto_scale_sheet_views(s, ViewFitTypes::None)
                 .unwrap()
         );
         assert!((d.view(v).unwrap().effective_scale() - 1.0).abs() < 1e-12);
         assert!(
-            d.auto_scale_sheet_views(s, ViewFitTypes::ScaleDown, target)
+            d.auto_scale_sheet_views(s, ViewFitTypes::ScaleDown)
                 .unwrap()
         );
         assert!((d.view(v).unwrap().effective_scale() - 0.5).abs() < 1e-12);
-        assert!(d.sheet_views_fit(s, target).unwrap());
+        assert!(d.sheet_views_fit(s).unwrap());
         // Moving to a bigger sheet keeps the scale: A2 is too small, A1 holds the view.
         let (mut d, s) = block_drawing(60.0, 40.0, 1.0);
         let v = base(&mut d, s, (200.0, 150.0), 1.0, ViewOrientationTypes::Front);
         assert!(
-            d.auto_scale_sheet_views(s, ViewFitTypes::MoveToBiggerSheet, target)
+            d.auto_scale_sheet_views(s, ViewFitTypes::MoveToBiggerSheet)
                 .unwrap()
         );
         assert_eq!(d.sheet(s).unwrap().sheet_size(), SheetSizes::A1Iso);
         assert!((d.view(v).unwrap().effective_scale() - 1.0).abs() < 1e-12);
-        assert!(d.sheet_views_fit(s, target).unwrap());
+        assert!(d.sheet_views_fit(s).unwrap());
     }
 
     #[test]
