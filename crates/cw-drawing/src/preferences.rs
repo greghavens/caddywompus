@@ -444,6 +444,9 @@ pub struct AutomationPreferences {
     pub component_preferences: ComponentPreferences,
     pub folded_model_preferences: ComponentPreferences,
     pub flat_pattern_preferences: FlatPatternPreferences,
+    /// View layout of generated sheets.
+    #[serde(default)]
+    pub view_layout_preferences: ViewLayoutPreferences,
 }
 
 impl Default for AutomationPreferences {
@@ -456,6 +459,7 @@ impl Default for AutomationPreferences {
             component_preferences: ComponentPreferences::default(),
             folded_model_preferences: ComponentPreferences::default(),
             flat_pattern_preferences: FlatPatternPreferences::default(),
+            view_layout_preferences: ViewLayoutPreferences::default(),
         }
     }
 }
