@@ -12,8 +12,17 @@
 //! - `text <id> <default or -> <label>`
 //! - `choice <id> <default value> <label>` followed by `item <value> <label>` lines.
 //! - `heading <text>`: a group caption.
+//! - `label <id> <text> <label>`: a read-only row showing `text`.
+//! - `itemif <option>=<value> <value> <label>`: a list item offered only while another
+//!   option of the page holds `value`.
+//! - `when <option> <value>[|<value>...]` or `unless <option> <value>[|<value>...]` before
+//!   an item: the item shows only while that option holds (or does not hold) one of the
+//!   values.
+//! - An item line starting with `> ` belongs to the check box above it that is not itself
+//!   nested: it can be changed only while that box is on, and turning the box off restores
+//!   it to its default.
 //!
-//! In defaults and item values, `_` stands for a space.
+//! In defaults, texts and item values, `_` stands for a space.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -34,10 +43,34 @@ pub enum Kind {
     Double(f64, f64, f64, f64),
     /// A text field.
     Text(String),
-    /// A list: the default value and (value, label) items.
-    Choice(String, Vec<(String, String)>),
+    /// A list: the default value and its items.
+    Choice(String, Vec<ChoiceItem>),
+    /// A read-only text.
+    Label(String),
     /// A group caption.
     Heading,
+}
+
+/// One list item: its stored value, its text, and the (option, value) it is offered with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChoiceItem {
+    /// The value stored.
+    pub value: String,
+    /// The text shown.
+    pub label: String,
+    /// Offered only while this option holds this value.
+    pub only_when: Option<(String, String)>,
+}
+
+/// A condition on another option of the page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Condition {
+    /// The option tested.
+    pub option: String,
+    /// Whether the item shows when the option holds none of the values.
+    pub negate: bool,
+    /// The values tested.
+    pub values: Vec<String>,
 }
 
 /// One option of a page.
@@ -49,6 +82,10 @@ pub struct Item {
     pub label: String,
     /// Its kind and default.
     pub kind: Kind,
+    /// The check box this item belongs to, if any.
+    pub parent: Option<String>,
+    /// When the item shows.
+    pub when: Option<Condition>,
 }
 
 impl Item {
@@ -59,7 +96,7 @@ impl Item {
             Kind::Bool(b) => json!(b),
             Kind::Int(v, _, _) => json!(v),
             Kind::Double(v, _, _, _) => json!(v),
-            Kind::Text(t) | Kind::Choice(t, _) => json!(t),
+            Kind::Text(t) | Kind::Choice(t, _) | Kind::Label(t) => json!(t),
             Kind::Heading => Value::Null,
         }
     }
@@ -83,19 +120,35 @@ pub fn page(name: &str) -> Option<&'static [Item]> {
 
 fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
     let mut out: Vec<(String, Vec<Item>)> = Vec::new();
+    let mut pending_when: Option<Condition> = None;
+    let mut owner: Option<String> = None;
     for line in text.lines() {
         let line = line.trim_end();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        let (nested, line) = match line.strip_prefix("> ") {
+            Some(l) => (true, l),
+            None => (false, line),
+        };
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         if word == "page" {
             out.push((rest.to_owned(), Vec::new()));
+            owner = None;
             continue;
         }
         let Some((_, items)) = out.last_mut() else {
             continue;
         };
+        if word == "when" || word == "unless" {
+            let (option, values) = split1(rest);
+            pending_when = Some(Condition {
+                option,
+                negate: word == "unless",
+                values: values.split('|').map(|v| v.replace('_', " ")).collect(),
+            });
+            continue;
+        }
         let mut f = rest.splitn(2, ' ');
         let mut next = || f.next().unwrap_or("").to_owned();
         let item = match word {
@@ -103,7 +156,20 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
                 id: String::new(),
                 label: rest.to_owned(),
                 kind: Kind::Heading,
+                parent: None,
+                when: None,
             }),
+            "label" => {
+                let id = next();
+                let (t, label) = split1(&next());
+                Some(Item {
+                    id,
+                    label,
+                    kind: Kind::Label(t.replace('_', " ")),
+                    parent: None,
+                    when: None,
+                })
+            }
             "bool" => {
                 let id = next();
                 let (d, label) = split1(&next());
@@ -111,6 +177,8 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
                     id,
                     label,
                     kind: Kind::Bool(d == "1"),
+                    parent: None,
+                    when: None,
                 })
             }
             "int" => {
@@ -121,6 +189,8 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
                     id,
                     label,
                     kind: Kind::Int(n(0), n(1), n(2)),
+                    parent: None,
+                    when: None,
                 })
             }
             "double" => {
@@ -131,6 +201,8 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
                     id,
                     label,
                     kind: Kind::Double(n(0), n(1), n(2), n(3)),
+                    parent: None,
+                    when: None,
                 })
             }
             "text" => {
@@ -141,6 +213,8 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
                     id,
                     label,
                     kind: Kind::Text(d),
+                    parent: None,
+                    when: None,
                 })
             }
             "choice" => {
@@ -151,6 +225,8 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
                     id,
                     label,
                     kind: Kind::Choice(d, Vec::new()),
+                    parent: None,
+                    when: None,
                 })
             }
             "item" => {
@@ -160,13 +236,44 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
                 }) = items.last_mut()
                 {
                     let (v, label) = split1(rest);
-                    list.push((v.replace('_', " "), label));
+                    list.push(ChoiceItem {
+                        value: v.replace('_', " "),
+                        label,
+                        only_when: None,
+                    });
+                }
+                None
+            }
+            "itemif" => {
+                if let Some(Item {
+                    kind: Kind::Choice(_, list),
+                    ..
+                }) = items.last_mut()
+                {
+                    let (cond, rest) = split1(rest);
+                    let (v, label) = split1(&rest);
+                    let only_when = cond
+                        .split_once('=')
+                        .map(|(o, w)| (o.to_owned(), w.replace('_', " ")));
+                    list.push(ChoiceItem {
+                        value: v.replace('_', " "),
+                        label,
+                        only_when,
+                    });
                 }
                 None
             }
             _ => None,
         };
-        if let Some(i) = item {
+        if let Some(mut i) = item {
+            i.when = pending_when.take();
+            if nested {
+                i.parent.clone_from(&owner);
+            } else if matches!(i.kind, Kind::Bool(_)) {
+                owner = Some(i.id.clone());
+            } else {
+                owner = None;
+            }
             items.push(i);
         }
     }
@@ -193,6 +300,9 @@ fn split_n(s: &str, n: usize) -> (Vec<String>, String) {
 pub fn draw(ui: &mut Ui, items: &[Item], values: &mut BTreeMap<String, Value>) -> bool {
     let mut changed = false;
     for item in items {
+        if !shows(item, items, values) {
+            continue;
+        }
         if item.kind == Kind::Heading {
             ui.label(egui::RichText::new(&item.label).strong());
             ui.end_row();
@@ -202,8 +312,12 @@ pub fn draw(ui: &mut Ui, items: &[Item], values: &mut BTreeMap<String, Value>) -
             .get(&item.id)
             .cloned()
             .unwrap_or_else(|| item.default_value());
+        let enabled = item
+            .parent
+            .as_deref()
+            .is_none_or(|p| value_of(p, items, values).as_bool().unwrap_or(false));
         ui.label(&item.label);
-        let new = match &item.kind {
+        let new = ui.add_enabled_ui(enabled, |ui| match &item.kind {
             Kind::Bool(_) => {
                 let mut on = current.as_bool().unwrap_or(false);
                 ui.checkbox(&mut on, "").changed().then(|| json!(on))
@@ -230,34 +344,76 @@ pub fn draw(ui: &mut Ui, items: &[Item], values: &mut BTreeMap<String, Value>) -
             }
             Kind::Choice(_, list) => {
                 let value = current.as_str().unwrap_or("").to_owned();
-                // A value matching no item shows the first item, as the product's lists do.
-                let shown = list
+                let offered: Vec<&ChoiceItem> = list
                     .iter()
-                    .find(|(v, _)| *v == value)
-                    .or_else(|| list.first())
-                    .map_or("", |(_, t)| t.as_str());
+                    .filter(|c| {
+                        c.only_when.as_ref().is_none_or(|(o, w)| {
+                            value_of(o, items, values).as_str() == Some(w.as_str())
+                        })
+                    })
+                    .collect();
+                // A value matching no item shows the first item, as the product's lists do.
+                let shown = offered
+                    .iter()
+                    .find(|c| c.value == value)
+                    .or_else(|| offered.first())
+                    .map_or("", |c| c.label.as_str());
                 let mut picked = None;
                 egui::ComboBox::from_id_salt(("pref", &item.id))
                     .width(250.0)
                     .selected_text(shown)
                     .show_ui(ui, |ui| {
-                        for (v, t) in list {
-                            if ui.selectable_label(*v == value, t).clicked() {
-                                picked = Some(json!(v));
+                        for c in &offered {
+                            if ui.selectable_label(c.value == value, &c.label).clicked() {
+                                picked = Some(json!(c.value));
                             }
                         }
                     });
                 picked
             }
+            Kind::Label(_) => {
+                ui.label(current.as_str().unwrap_or(""));
+                None
+            }
             Kind::Heading => None,
-        };
+        })
+        .inner;
         ui.end_row();
         if let Some(v) = new {
+            if v == json!(false) && matches!(item.kind, Kind::Bool(_)) {
+                // Turning a box off restores the options that belong to it.
+                for child in items.iter().filter(|c| c.parent.as_ref() == Some(&item.id)) {
+                    values.remove(&child.id);
+                }
+            }
             values.insert(item.id.clone(), v);
             changed = true;
         }
     }
     changed
+}
+
+/// The stored value of the page option `id`, or its default.
+fn value_of(id: &str, items: &[Item], values: &BTreeMap<String, Value>) -> Value {
+    values.get(id).cloned().unwrap_or_else(|| {
+        items
+            .iter()
+            .find(|i| i.id == id)
+            .map_or(Value::Null, Item::default_value)
+    })
+}
+
+/// Whether `item` shows under its condition.
+fn shows(item: &Item, items: &[Item], values: &BTreeMap<String, Value>) -> bool {
+    item.when.as_ref().is_none_or(|c| {
+        let v = value_of(&c.option, items, values);
+        let text = match &v {
+            Value::String(s) => s.clone(),
+            Value::Bool(b) => if *b { "1" } else { "0" }.to_owned(),
+            other => other.to_string(),
+        };
+        c.values.contains(&text) != c.negate
+    })
 }
 
 /// Resets the options of `items` to their defaults.
