@@ -163,10 +163,10 @@ fn join(a: &cw_geom::NurbsCurve3, b: &cw_geom::NurbsCurve3) -> Result<cw_geom::N
     if rational {
         let wa: Vec<f64> = a
             .weights()
-            .map_or_else(|| vec![1.0; a.control_points().len()], <[f64]>::to_vec);
+            .unwrap_or_else(|| vec![1.0; a.control_points().len()]);
         let wb: Vec<f64> = b
             .weights()
-            .map_or_else(|| vec![1.0; b.control_points().len()], <[f64]>::to_vec);
+            .unwrap_or_else(|| vec![1.0; b.control_points().len()]);
         let scale = wa[wa.len() - 1] / wb[0];
         let mut ws = wa;
         ws.extend(wb[1..].iter().map(|w| w * scale));
