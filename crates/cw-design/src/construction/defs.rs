@@ -3,14 +3,16 @@
 //! `redefine` calls that change the inputs of a parametric entity, and the setters of the
 //! fixed definitions of entities without history.
 
+use super::api::{check_parametric_inputs, request_failure};
 use super::compute::Mode;
-use super::definition::{AxisDef, Definition, PlaneDef, PointDef, RefSpec, RequestKind, Value, request_pair};
+use super::definition::{
+    AxisDef, Definition, PlaneDef, PointDef, RefSpec, RequestKind, Value, request_pair,
+};
 use super::entity::{ConstructionKey, ConstructionKind, Target};
 use super::geometry::{AxisLine, PlaneFrame};
 use super::input::{AxisSetting, ConstructionInput, PlaneSetting, PointSetting};
 use super::messages as m;
 use super::record::{ConstructionOp, fixed_definition, fixed_shape, origin_shape};
-use super::api::{check_parametric_inputs, request_failure};
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, ErrorCode, api};
 use crate::journal::Op;
@@ -118,22 +120,30 @@ impl DefinitionClass {
             Self::PlaneByPlane => "adsk::fusion::ConstructionPlaneByPlaneDefinition",
             Self::PlaneOffset => "adsk::fusion::ConstructionPlaneOffsetDefinition",
             Self::PlaneAtAngle => "adsk::fusion::ConstructionPlaneAtAngleDefinition",
-            Self::PlaneAtAngleOnCurvedFace => "adsk::fusion::ConstructionPlaneAtAngleOnCurvedFaceDefinition",
+            Self::PlaneAtAngleOnCurvedFace => {
+                "adsk::fusion::ConstructionPlaneAtAngleOnCurvedFaceDefinition"
+            }
             Self::PlaneTangent => "adsk::fusion::ConstructionPlaneTangentDefinition",
             Self::PlaneMidplane => "adsk::fusion::ConstructionPlaneMidplaneDefinition",
             Self::PlaneTwoEdges => "adsk::fusion::ConstructionPlaneTwoEdgesDefinition",
             Self::PlaneThreePoints => "adsk::fusion::ConstructionPlaneThreePointsDefinition",
             Self::PlaneTangentAtPoint => "adsk::fusion::ConstructionPlaneTangentAtPointDefinition",
             Self::PlanePath => "adsk::fusion::ConstructionPlanePathDefinition",
-            Self::PlaneOffsetThroughPoint => "adsk::fusion::ConstructionPlaneOffsetThroughPointDefinition",
+            Self::PlaneOffsetThroughPoint => {
+                "adsk::fusion::ConstructionPlaneOffsetThroughPointDefinition"
+            }
             Self::PlanePerpendicular => "adsk::fusion::ConstructionPlanePerpendicularDefinition",
             Self::AxisByLine => "adsk::fusion::ConstructionAxisByLineDefinition",
             Self::AxisCircularFace => "adsk::fusion::ConstructionAxisCircularFaceDefinition",
-            Self::AxisPerpendicularAtPoint => "adsk::fusion::ConstructionAxisPerpendicularAtPointDefinition",
+            Self::AxisPerpendicularAtPoint => {
+                "adsk::fusion::ConstructionAxisPerpendicularAtPointDefinition"
+            }
             Self::AxisTwoPlane => "adsk::fusion::ConstructionAxisTwoPlaneDefinition",
             Self::AxisTwoPoint => "adsk::fusion::ConstructionAxisTwoPointDefinition",
             Self::AxisEdge => "adsk::fusion::ConstructionAxisEdgeDefinition",
-            Self::AxisNormalToFaceAtPoint => "adsk::fusion::ConstructionAxisNormalToFaceAtPointDefinition",
+            Self::AxisNormalToFaceAtPoint => {
+                "adsk::fusion::ConstructionAxisNormalToFaceAtPointDefinition"
+            }
             Self::PointPoint => "adsk::fusion::ConstructionPointPointDefinition",
             Self::PointTwoEdges => "adsk::fusion::ConstructionPointTwoEdgesDefinition",
             Self::PointThreePlanes => "adsk::fusion::ConstructionPointThreePlanesDefinition",
@@ -219,12 +229,17 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for a handle of another design; code 2 when the entity no longer exists.
-    pub fn construction_definition(&self, k: &ConstructionKey) -> DesignResult<ConstructionDefinition> {
+    pub fn construction_definition(
+        &self,
+        k: &ConstructionKey,
+    ) -> DesignResult<ConstructionDefinition> {
         api(|| {
             let def = match self.user_index(k)? {
                 None => {
                     let Target::Origin(_, item) = k.target else {
-                        return Err(DesignError::internal("an origin handle without an origin item"));
+                        return Err(DesignError::internal(
+                            "an origin handle without an origin item",
+                        ));
                     };
                     fixed_definition(origin_shape(item))
                 }
@@ -232,8 +247,17 @@ impl Design {
                     let r = self.record(i)?;
                     // In a parametric design the entities of a coordinate system belong to
                     // its feature, which is not a plane, axis or point definition.
-                    if r.ucs.is_some_and(|u| self.state.construction.ucs.records.get(&u).is_some_and(|s| s.parametric)) {
-                        return Err(DesignError::internal("the entity belongs to a user coordinate system feature"));
+                    if r.ucs.is_some_and(|u| {
+                        self.state
+                            .construction
+                            .ucs
+                            .records
+                            .get(&u)
+                            .is_some_and(|s| s.parametric)
+                    }) {
+                        return Err(DesignError::internal(
+                            "the entity belongs to a user coordinate system feature",
+                        ));
                     }
                     r.definition.clone()
                 }
@@ -265,7 +289,9 @@ impl Design {
                 return Ok(None);
             }
             let slot = match (&r.definition, which) {
-                (Definition::Plane(PlaneDef::Offset { offset, .. }), DefinitionValue::Offset) => Some(offset),
+                (Definition::Plane(PlaneDef::Offset { offset, .. }), DefinitionValue::Offset) => {
+                    Some(offset)
+                }
                 (
                     Definition::Plane(
                         PlaneDef::AtAngle { angle, .. }
@@ -318,7 +344,11 @@ impl Design {
                 return Ok(None);
             };
             let r = self.record(i)?;
-            Ok(if r.parametric { r.definition.creation_type() } else { None })
+            Ok(if r.parametric {
+                r.definition.creation_type()
+            } else {
+                None
+            })
         })
     }
 
@@ -328,10 +358,15 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::construction_definition`]; code 3 for an origin entity.
-    pub fn construction_requests(&self, k: &ConstructionKey) -> DesignResult<(Option<RequestKind>, RequestKind)> {
+    pub fn construction_requests(
+        &self,
+        k: &ConstructionKey,
+    ) -> DesignResult<(Option<RequestKind>, RequestKind)> {
         api(|| {
             let Some(i) = self.user_index(k)? else {
-                return Err(DesignError::bad_call("origin construction geometry is not made by a request"));
+                return Err(DesignError::bad_call(
+                    "origin construction geometry is not made by a request",
+                ));
             };
             Ok(request_pair(&self.record(i)?.definition))
         })
@@ -354,26 +389,42 @@ impl Design {
                     offset: v(offset),
                 },
                 PlaneDef::AtAngle {
-                    linear, angle, planar, ..
+                    linear,
+                    angle,
+                    planar,
+                    ..
                 } => PlaneSetting::Angle {
                     linear: e(linear),
                     angle: v(angle),
                     planar: eo(planar),
                 },
                 PlaneDef::AtAngleOnCurvedFace {
-                    face, angle, planar, ..
+                    face,
+                    angle,
+                    planar,
+                    ..
                 } => PlaneSetting::AngleOnCurvedFace {
                     face: e(face),
                     angle: v(angle),
                     planar: eo(planar),
                 },
-                PlaneDef::Tangent { face, angle, planar } => PlaneSetting::Tangent {
+                PlaneDef::Tangent {
+                    face,
+                    angle,
+                    planar,
+                } => PlaneSetting::Tangent {
                     face: e(face),
                     angle: v(angle),
                     planar: eo(planar),
                 },
-                PlaneDef::Midplane { one, two } => PlaneSetting::TwoPlanes { one: e(one), two: e(two) },
-                PlaneDef::TwoEdges { one, two } => PlaneSetting::TwoEdges { one: e(one), two: e(two) },
+                PlaneDef::Midplane { one, two } => PlaneSetting::TwoPlanes {
+                    one: e(one),
+                    two: e(two),
+                },
+                PlaneDef::TwoEdges { one, two } => PlaneSetting::TwoEdges {
+                    one: e(one),
+                    two: e(two),
+                },
                 PlaneDef::ThreePoints { one, two, three } => PlaneSetting::ThreePoints {
                     one: e(one),
                     two: e(two),
@@ -401,10 +452,12 @@ impl Design {
                         distance: v(distance),
                     },
                 },
-                PlaneDef::OffsetThroughPoint { planar, point } => PlaneSetting::OffsetThroughPoint {
-                    planar: e(planar),
-                    point: e(point),
-                },
+                PlaneDef::OffsetThroughPoint { planar, point } => {
+                    PlaneSetting::OffsetThroughPoint {
+                        planar: e(planar),
+                        point: e(point),
+                    }
+                }
                 PlaneDef::Perpendicular {
                     planar,
                     distance,
@@ -420,12 +473,20 @@ impl Design {
             Definition::Axis(a) => DefinitionSetting::Axis(match a {
                 AxisDef::ByLine(l) => AxisSetting::Line(*l),
                 AxisDef::CircularFace { face } => AxisSetting::CircularFace(e(face)),
-                AxisDef::PerpendicularAtPoint { face, point } => AxisSetting::PerpendicularAtPoint {
-                    face: e(face),
-                    point: e(point),
+                AxisDef::PerpendicularAtPoint { face, point } => {
+                    AxisSetting::PerpendicularAtPoint {
+                        face: e(face),
+                        point: e(point),
+                    }
+                }
+                AxisDef::TwoPlanes { one, two } => AxisSetting::TwoPlanes {
+                    one: e(one),
+                    two: e(two),
                 },
-                AxisDef::TwoPlanes { one, two } => AxisSetting::TwoPlanes { one: e(one), two: e(two) },
-                AxisDef::TwoPoints { one, two } => AxisSetting::TwoPoints { one: e(one), two: e(two) },
+                AxisDef::TwoPoints { one, two } => AxisSetting::TwoPoints {
+                    one: e(one),
+                    two: e(two),
+                },
                 AxisDef::Edge { edge } => AxisSetting::Edge(e(edge)),
                 AxisDef::NormalToFaceAtPoint { face, point } => AxisSetting::NormalToFaceAtPoint {
                     face: e(face),
@@ -434,7 +495,10 @@ impl Design {
             }),
             Definition::Point(p) => DefinitionSetting::Point(match p {
                 PointDef::Point { point } => PointSetting::Point(e(point)),
-                PointDef::TwoEdges { one, two } => PointSetting::TwoEdges { one: e(one), two: e(two) },
+                PointDef::TwoEdges { one, two } => PointSetting::TwoEdges {
+                    one: e(one),
+                    two: e(two),
+                },
                 PointDef::ThreePlanes { one, two, three } => PointSetting::ThreePlanes {
                     one: e(one),
                     two: e(two),
@@ -463,13 +527,10 @@ impl Design {
         match value {
             Value::Real(r) => ValueInput::Real(*r),
             Value::Expression(e) => ValueInput::Expression(e.clone()),
-            Value::Param(p) => self
-                .state
-                .params
-                .param(*p)
-                .map_or(ValueInput::Real(self.state.params.value(*p).unwrap_or(0.0)), |q| {
-                    ValueInput::Expression(q.expression().to_owned())
-                }),
+            Value::Param(p) => self.state.params.param(*p).map_or(
+                ValueInput::Real(self.state.params.value(*p).unwrap_or(0.0)),
+                |q| ValueInput::Expression(q.expression().to_owned()),
+            ),
         }
     }
 
@@ -483,7 +544,11 @@ impl Design {
     /// Code 3 for an entity without history, a setting of another class, the retired
     /// distance-on-path setting, inputs that fail their checks or come after the entity
     /// in the timeline, or inputs that no longer define a plane.
-    pub fn redefine_construction_plane(&mut self, k: &ConstructionKey, setting: &PlaneSetting) -> DesignResult<bool> {
+    pub fn redefine_construction_plane(
+        &mut self,
+        k: &ConstructionKey,
+        setting: &PlaneSetting,
+    ) -> DesignResult<bool> {
         api(|| {
             if matches!(setting, PlaneSetting::DistanceOnPath { .. }) {
                 return Err(DesignError::bad_call(m::RETIRED));
@@ -504,7 +569,11 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::redefine_construction_plane`].
-    pub fn redefine_construction_axis(&mut self, k: &ConstructionKey, setting: &AxisSetting) -> DesignResult<bool> {
+    pub fn redefine_construction_axis(
+        &mut self,
+        k: &ConstructionKey,
+        setting: &AxisSetting,
+    ) -> DesignResult<bool> {
         api(|| {
             if matches!(setting, AxisSetting::Line(_)) {
                 return Err(DesignError::bad_call(m::WRONG_DEFINITION));
@@ -525,7 +594,11 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::redefine_construction_plane`].
-    pub fn redefine_construction_point(&mut self, k: &ConstructionKey, setting: &PointSetting) -> DesignResult<bool> {
+    pub fn redefine_construction_point(
+        &mut self,
+        k: &ConstructionKey,
+        setting: &PointSetting,
+    ) -> DesignResult<bool> {
         api(|| {
             if matches!(setting, PointSetting::DistanceOnPath { .. }) {
                 return Err(DesignError::bad_call(m::RETIRED));
@@ -564,7 +637,12 @@ impl Design {
     /// An input of the entity's component, used to run the setter checks on a redefine's
     /// arguments.
     fn scratch_input<S>(&self, index: u64) -> ConstructionInput<S> {
-        let component = self.state.construction.records.get(&index).map_or(crate::components::ROOT, |r| r.component);
+        let component = self
+            .state
+            .construction
+            .records
+            .get(&index)
+            .map_or(crate::components::ROOT, |r| r.component);
         ConstructionInput::new(self.state.uid, component, None)
     }
 
@@ -605,7 +683,10 @@ impl Design {
         self.commit(
             class.redefine_label(snaps),
             true,
-            vec![Op::Construction(ConstructionOp::Redefine { index, definition: def })],
+            vec![Op::Construction(ConstructionOp::Redefine {
+                index,
+                definition: def,
+            })],
         )?;
         self.withdraw_failed_compute(index)?;
         Ok(true)
@@ -619,8 +700,15 @@ impl Design {
             RefSpec::Construction {
                 target: Target::User(i),
                 ..
-            } => self.state.construction.records.get(i).is_some_and(|r| r.parametric),
-            RefSpec::Face { body, .. } | RefSpec::Edge { body, .. } | RefSpec::Vertex { body, .. } => {
+            } => self
+                .state
+                .construction
+                .records
+                .get(i)
+                .is_some_and(|r| r.parametric),
+            RefSpec::Face { body, .. }
+            | RefSpec::Edge { body, .. }
+            | RefSpec::Vertex { body, .. } => {
                 body.is_some_and(|(source, _)| self.state.entry(source).is_some())
             }
             RefSpec::Snap(s) => self.parametric_input(&s.host),
@@ -634,12 +722,23 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for an origin or parametric plane or a degenerate plane.
-    pub fn set_construction_plane_by_plane(&mut self, k: &ConstructionKey, plane: PlaneFrame) -> DesignResult<bool> {
+    pub fn set_construction_plane_by_plane(
+        &mut self,
+        k: &ConstructionKey,
+        plane: PlaneFrame,
+    ) -> DesignResult<bool> {
         api(|| {
-            if !plane.is_finite() || PlaneFrame::from_axes(plane.origin, plane.u_direction, plane.v_direction).is_none() {
+            if !plane.is_finite()
+                || PlaneFrame::from_axes(plane.origin, plane.u_direction, plane.v_direction)
+                    .is_none()
+            {
                 return Err(DesignError::bad_call(m::invalid_argument("plane")));
             }
-            self.set_fixed(k, ConstructionKind::Plane, Definition::Plane(PlaneDef::ByPlane(plane)))
+            self.set_fixed(
+                k,
+                ConstructionKind::Plane,
+                Definition::Plane(PlaneDef::ByPlane(plane)),
+            )
         })
     }
 
@@ -647,12 +746,20 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for an origin or parametric axis or a degenerate line.
-    pub fn set_construction_axis_by_line(&mut self, k: &ConstructionKey, line: AxisLine) -> DesignResult<bool> {
+    pub fn set_construction_axis_by_line(
+        &mut self,
+        k: &ConstructionKey,
+        line: AxisLine,
+    ) -> DesignResult<bool> {
         api(|| {
             if AxisLine::new(line.origin, line.direction).is_none() {
                 return Err(DesignError::bad_call(m::invalid_argument("InfiniteLine3D")));
             }
-            self.set_fixed(k, ConstructionKind::Axis, Definition::Axis(AxisDef::ByLine(line)))
+            self.set_fixed(
+                k,
+                ConstructionKind::Axis,
+                Definition::Axis(AxisDef::ByLine(line)),
+            )
         })
     }
 
@@ -661,7 +768,11 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for an origin or parametric point or a non-finite position.
-    pub fn set_construction_point_position(&mut self, k: &ConstructionKey, point: [f64; 3]) -> DesignResult<bool> {
+    pub fn set_construction_point_position(
+        &mut self,
+        k: &ConstructionKey,
+        point: [f64; 3],
+    ) -> DesignResult<bool> {
         api(|| {
             if point.iter().any(|c| !c.is_finite()) {
                 return Err(DesignError::bad_call(m::invalid_argument("pointEntity")));
@@ -676,9 +787,16 @@ impl Design {
         })
     }
 
-    fn set_fixed(&mut self, k: &ConstructionKey, kind: ConstructionKind, def: Definition) -> DesignResult<bool> {
+    fn set_fixed(
+        &mut self,
+        k: &ConstructionKey,
+        kind: ConstructionKind,
+        def: Definition,
+    ) -> DesignResult<bool> {
         let Some(index) = self.user_index(k)? else {
-            return Err(DesignError::bad_call("origin construction geometry cannot be moved"));
+            return Err(DesignError::bad_call(
+                "origin construction geometry cannot be moved",
+            ));
         };
         let r = self.record(index)?;
         if r.kind != kind {
@@ -695,72 +813,123 @@ impl Design {
         self.commit(
             label,
             true,
-            vec![Op::Construction(ConstructionOp::SetFixed { index, definition: def })],
+            vec![Op::Construction(ConstructionOp::SetFixed {
+                index,
+                definition: def,
+            })],
         )?;
         Ok(true)
     }
 
     // =================================================================== setter checks
 
-    fn apply_plane_setting(&self, input: &mut ConstructionInput<PlaneSetting>, s: &PlaneSetting) -> DesignResult<bool> {
+    fn apply_plane_setting(
+        &self,
+        input: &mut ConstructionInput<PlaneSetting>,
+        s: &PlaneSetting,
+    ) -> DesignResult<bool> {
         match s {
             PlaneSetting::ByPlane(f) => input.set_by_plane(self, *f),
             PlaneSetting::Offset { planar, offset } => input.set_by_offset(self, planar, offset),
-            PlaneSetting::Angle { linear, angle, planar } => input.set_by_angle(self, linear, angle, planar.as_ref()),
-            PlaneSetting::AngleOnCurvedFace { face, angle, planar } => {
-                input.set_by_angle_on_curved_face(self, face, angle, planar.as_ref())
-            }
-            PlaneSetting::Tangent { face, angle, planar } => input.set_by_tangent(self, face, angle, planar.as_ref()),
+            PlaneSetting::Angle {
+                linear,
+                angle,
+                planar,
+            } => input.set_by_angle(self, linear, angle, planar.as_ref()),
+            PlaneSetting::AngleOnCurvedFace {
+                face,
+                angle,
+                planar,
+            } => input.set_by_angle_on_curved_face(self, face, angle, planar.as_ref()),
+            PlaneSetting::Tangent {
+                face,
+                angle,
+                planar,
+            } => input.set_by_tangent(self, face, angle, planar.as_ref()),
             PlaneSetting::TwoPlanes { one, two } => input.set_by_two_planes(self, one, two),
             PlaneSetting::TwoEdges { one, two } => input.set_by_two_edges(self, one, two),
-            PlaneSetting::ThreePoints { one, two, three } => input.set_by_three_points(self, one, two, three),
+            PlaneSetting::ThreePoints { one, two, three } => {
+                input.set_by_three_points(self, one, two, three)
+            }
             PlaneSetting::ThreeSnapPoints { one, two, three } => {
                 input.set_by_three_snap_points(self, Some(one), Some(two), Some(three))
             }
-            PlaneSetting::TangentAtPoint { face, point } => input.set_by_tangent_at_point(self, face, point),
-            PlaneSetting::DistanceOnPath { path, distance } => input.set_by_distance_on_path(self, path, distance),
+            PlaneSetting::TangentAtPoint { face, point } => {
+                input.set_by_tangent_at_point(self, face, point)
+            }
+            PlaneSetting::DistanceOnPath { path, distance } => {
+                input.set_by_distance_on_path(self, path, distance)
+            }
             PlaneSetting::Path {
                 path,
                 distance_type,
                 distance,
             } => input.set_by_path(self, path, *distance_type, distance),
-            PlaneSetting::PathToObject { path, to_object, offset } => {
-                input.set_by_path_to_object(self, path, to_object, offset)
+            PlaneSetting::PathToObject {
+                path,
+                to_object,
+                offset,
+            } => input.set_by_path_to_object(self, path, to_object, offset),
+            PlaneSetting::OffsetThroughPoint { planar, point } => {
+                input.set_by_offset_through_point(self, planar, point)
             }
-            PlaneSetting::OffsetThroughPoint { planar, point } => input.set_by_offset_through_point(self, planar, point),
             PlaneSetting::PerpendicularToPlane {
                 planar,
                 distance,
                 reference,
                 use_u,
-            } => input.set_by_perpendicular_to_plane(self, planar, distance.as_ref(), reference.as_ref(), *use_u),
+            } => input.set_by_perpendicular_to_plane(
+                self,
+                planar,
+                distance.as_ref(),
+                reference.as_ref(),
+                *use_u,
+            ),
         }
     }
 
-    fn apply_axis_setting(&self, input: &mut ConstructionInput<AxisSetting>, s: &AxisSetting) -> DesignResult<bool> {
+    fn apply_axis_setting(
+        &self,
+        input: &mut ConstructionInput<AxisSetting>,
+        s: &AxisSetting,
+    ) -> DesignResult<bool> {
         match s {
             AxisSetting::Line(l) => input.set_by_line(self, *l),
             AxisSetting::CircularFace(f) => input.set_by_circular_face(self, f),
-            AxisSetting::PerpendicularAtPoint { face, point } => input.set_by_perpendicular_at_point(self, face, point),
+            AxisSetting::PerpendicularAtPoint { face, point } => {
+                input.set_by_perpendicular_at_point(self, face, point)
+            }
             AxisSetting::TwoPlanes { one, two } => input.set_by_two_planes(self, one, two),
             AxisSetting::TwoPoints { one, two } => input.set_by_two_points(self, one, two),
-            AxisSetting::TwoSnapPoints { one, two } => input.set_by_two_snap_points(self, Some(one), Some(two)),
+            AxisSetting::TwoSnapPoints { one, two } => {
+                input.set_by_two_snap_points(self, Some(one), Some(two))
+            }
             AxisSetting::Edge(e) => input.set_by_edge(self, e),
-            AxisSetting::NormalToFaceAtPoint { face, point } => input.set_by_normal_to_face_at_point(self, face, point),
+            AxisSetting::NormalToFaceAtPoint { face, point } => {
+                input.set_by_normal_to_face_at_point(self, face, point)
+            }
             AxisSetting::NormalToFaceAtSnapPoint { face, snap } => {
                 input.set_by_normal_to_face_at_snap_point(self, face, Some(snap))
             }
         }
     }
 
-    fn apply_point_setting(&self, input: &mut ConstructionInput<PointSetting>, s: &PointSetting) -> DesignResult<bool> {
+    fn apply_point_setting(
+        &self,
+        input: &mut ConstructionInput<PointSetting>,
+        s: &PointSetting,
+    ) -> DesignResult<bool> {
         match s {
             PointSetting::TwoEdges { one, two } => input.set_by_two_edges(self, one, two),
-            PointSetting::ThreePlanes { one, two, three } => input.set_by_three_planes(self, one, two, three),
+            PointSetting::ThreePlanes { one, two, three } => {
+                input.set_by_three_planes(self, one, two, three)
+            }
             PointSetting::EdgePlane { edge, plane } => input.set_by_edge_plane(self, edge, plane),
             PointSetting::Center(e) => input.set_by_center(self, e),
             PointSetting::Point(e) => input.set_by_point(self, e),
-            PointSetting::DistanceOnPath { path, distance } => input.set_by_distance_on_path(self, path, distance),
+            PointSetting::DistanceOnPath { path, distance } => {
+                input.set_by_distance_on_path(self, path, distance)
+            }
             PointSetting::Path {
                 path,
                 distance_type,
