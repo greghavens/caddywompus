@@ -6,8 +6,8 @@ references are to the §12 UNCERTAIN register of that feature map; items 25
 and 26 are new and are proposed as register rows 89 and 90. Pin state:
 eleven pins are active regressions (items 2–6, 8–13); thirteen Y pins stand
 ignored pending Wine-differential confirmation (items 1, 7, 14–24); two N
-pins stand ignored (items 25–26). Items 27–28 record current choices that
-active unit regressions cover. Each ignored item has its test in
+pins stand ignored (items 25–26). Items 27–28 record settled behaviour that
+active unit regressions cover, with the few open details named in each. Each ignored item has its test in
 `tests/uncertain.rs` marked `#[ignore = "needs differential confirmation"]`,
 stating what to compare against Fusion.
 
@@ -51,12 +51,19 @@ stating what to compare against Fusion.
    equivalent. A reference to a missing object (build item or component)
    fails the whole import: the crate now fails with code 2
    instead of skipping the reference. A resource's kind comes from its content
-   (`<mesh>` or `<components>`), not from the `type` attribute. Current
-   choices for malformed component graphs (Fusion's handling is unrecorded):
-   a cycle on the active expansion path, nesting deeper than 256 levels, or an
-   expansion past 2^20 mesh instances or 2^28 vertices plus triangles fails
-   the whole import with code 2 before any body is built — never a partial
-   result. Compare: the returned bodies and order on a
+   (`<mesh>` or `<components>`), not from the `type` attribute; an object
+   with neither or both fails the import. Settled for malformed graphs: a
+   component may only name an object defined before it, so a self reference,
+   a cycle or a forward reference fails the whole import with code 2, never a
+   partial result; a resource id must parse as an unsigned 32-bit integer below
+   4294967295, otherwise the import fails. Deliberate robustness divergence:
+   Fusion sets no nesting or expansion limit, while this crate fails the
+   import (code 2, before any body is built) past 256 nesting levels or 2^20
+   mesh instances or 2^28 vertices plus triangles. Tests:
+   `component_cycle_fails_import`, `forward_component_reference_fails_import`,
+   `out_of_range_or_malformed_resource_id_fails_import`,
+   `object_without_or_with_both_contents_fails_import`,
+   `exponential_component_expansion_fails_import`. Compare: the returned bodies and order on a
    fixture corpus under Wine (optional runtime differential). Isolated in
    `readers::tmf`; test `tmf_build_items_and_components_pinned`
    (active regression).
@@ -319,29 +326,29 @@ stating what to compare against Fusion.
     read the design's parameter table after feature creation under Wine.
     Isolated in `ModelParameter` / the features' `from_input`; test
     `model_parameter_names_assumed_outside_reduce`.
-27. **Reverse Normal result details** — **current choices, active
-    regressions**. Settled: the operation reverses the selected faces (the
-    whole body, or the triangles whose face-group temp id is selected) and
-    is applied in both design modes before `add` returns. Current choices
-    where Fusion's exact output is unrecorded: a reversed face keeps its first
-    node and lists the others backwards (`[a, b, c]` becomes `[a, c, b]`);
-    quads and n-gons carry no face-group id, so a face-group selection
-    reverses triangles only; the feature's `mesh` returns the selection with
+27. **Reverse Normal result details** — **settled, active regressions**.
+    The operation reverses the selected faces (the whole body, or only the
+    triangles whose face-group id is selected) and is applied in both design
+    modes before `add` returns; a reversed triangle keeps its first node and
+    swaps the other two (`[a, b, c]` becomes `[a, c, b]`); node count, node
+    order, face order and face-group ids are unchanged, and the node normals
+    follow the new winding. Current choices where the reference stores quads
+    differently (as triangle pairs): a quad or n-gon reverses the same way
+    (first node kept, the rest listed backwards) and, carrying no face-group
+    id here, is reversed only by a whole-body selection; the feature's `mesh` returns the selection with
     its body already reversed; a direct-mode add, which returns null, leaves
     the reversed selection in `MeshReverseNormalFeatures::direct_results`.
     Compare: `triangleNodeIndices` and the normals of a reversed body under
     Wine. Tests: `reverse_normal_reverses_the_whole_body`,
     `reverse_normal_reverses_only_the_selected_face_groups`.
-28. **Derived node normals and the display mesh** — **current choices,
-    active regressions**. Settled: one normal per node (item 8), computed
-    by the mesh layer rather than taken from the file or from
-    `addByTriangleMeshData`'s normal arguments. Current choice for the
-    computation: each face adds its area-weighted normal (the Newell vector
-    of its corners) to each of its nodes, and the sum is normalised; a node
-    no face uses reads the zero vector. The display mesh is derived from the
-    polygon mesh: the same nodes in the same order with those normals, the
-    triangles as stored, each quad or n-gon split into a fan around its
-    first node. Compare: normals and display indices of an imported body
+28. **Derived node normals and the display mesh** — **settled, active
+    regressions**. One normal per node (item 8), computed by the mesh layer:
+    each face adds its area-weighted normal to each of its nodes and the sum
+    is normalised to unit length; a node no face uses reads the zero vector.
+    The display mesh has the same nodes in the same order with the same
+    normals and the triangles as stored. Current choice where the reference
+    stores quads as triangle pairs: each quad or n-gon is split into a fan
+    around its first node, and its normal contribution is its Newell vector. Compare: normals and display indices of an imported body
     with quads and creases under Wine. Tests:
     `polygon_mesh_normals_are_per_node`,
     `triangle_mesh_data_keeps_original_node_order`.
