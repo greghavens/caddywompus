@@ -358,7 +358,7 @@ impl RipFeatureInput {
     /// only; the edge branch the edge slot and the offset when one is given; slots are
     /// never cleared, so two calls with different kinds for one point leave both set
     /// and add refuses the input as ambiguous). Then, against the input's design, the
-    /// geometric checks of [`check_rip_points`] (code 3); the shared face they find is
+    /// geometric checks of `check_rip_points` (code 3); the shared face they find is
     /// kept for add.
     pub fn set_between_points(
         &mut self,
