@@ -1981,3 +1981,282 @@ enum Place {
     After,
     Into,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorCode;
+    use crate::model::InMemoryModel;
+    use crate::tool::ToolType;
+
+    fn machine(capability: &str) -> MachineDefinition {
+        let text = crate::machine::mch::tests::SAMPLE.replace("[\"milling\"]", &format!("[\"{capability}\"]"));
+        MachineDefinition::from_json_text(&text).unwrap()
+    }
+
+    fn doc_with_box() -> (CamDocument, InMemoryModel, ObjectId) {
+        let mut model = InMemoryModel::new();
+        let body = model.add_box_body("body", Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 6.0, 2.0));
+        let mut doc = CamDocument::new();
+        let mut input = doc.create_setup_input(OperationTypes::MillingOperation);
+        input.models = vec![body];
+        let setup = doc.add_setup(input).unwrap();
+        (doc, model, setup)
+    }
+
+    fn op(doc: &mut CamDocument, container: ObjectId, strategy: &str, model: &InMemoryModel) -> ObjectId {
+        let input = doc.create_operation_input(strategy).unwrap();
+        doc.add_operation(container, input, model).unwrap()
+    }
+
+    #[test]
+    fn default_names_use_titles_and_a_counter_that_only_goes_up() {
+        let (mut doc, model, s1) = doc_with_box();
+        assert_eq!(doc.object(s1).unwrap().name, "Setup1");
+        let s2 = doc.add_setup(doc.create_setup_input(OperationTypes::MillingOperation)).unwrap();
+        assert_eq!(doc.object(s2).unwrap().name, "Setup2");
+        doc.delete(s1).unwrap();
+        let s3 = doc.add_setup(doc.create_setup_input(OperationTypes::MillingOperation)).unwrap();
+        assert_eq!(doc.object(s3).unwrap().name, "Setup3");
+        let a = op(&mut doc, s2, "adaptive2d", &model);
+        assert_eq!(doc.object(a).unwrap().name, "2D Adaptive Roughing1");
+        let c = op(&mut doc, s2, "contour3d", &model);
+        assert_eq!(doc.object(c).unwrap().name, "3D Contour1");
+        // A taken name uses up a number.
+        doc.set_name(a, "Face2").unwrap();
+        let f = op(&mut doc, s2, "face", &model);
+        assert_eq!(doc.object(f).unwrap().name, "Face1");
+        let f2 = op(&mut doc, s2, "face", &model);
+        assert_eq!(doc.object(f2).unwrap().name, "Face3");
+        let nc = doc.add_nc_program(doc.create_nc_program_input()).unwrap();
+        assert_eq!(doc.object(nc).unwrap().name, "NCProgram1");
+        let folder = doc.add_folder(s2, "").unwrap();
+        assert_eq!(doc.object(folder).unwrap().name, "Folder1");
+    }
+
+    #[test]
+    fn rename_and_copy_names() {
+        let (mut doc, model, s) = doc_with_box();
+        let f1 = op(&mut doc, s, "face", &model);
+        let f2 = op(&mut doc, s, "face", &model);
+        doc.set_name(f2, "Face1").unwrap();
+        assert_eq!(doc.object(f2).unwrap().name, "Face11");
+        doc.set_name(f2, "Face2").unwrap();
+        assert_eq!(doc.object(f2).unwrap().name, "Face2");
+        let c = doc.duplicate(f1).unwrap();
+        assert_eq!(doc.object(c).unwrap().name, "Face1 (2)");
+        let c2 = doc.duplicate(c).unwrap();
+        assert_eq!(doc.object(c2).unwrap().name, "Face1 (3)");
+        // After 25 taken candidates the requested name is stored as a duplicate.
+        let x = op(&mut doc, s, "face", &model);
+        for i in 1..=25 {
+            let o = op(&mut doc, s, "face", &model);
+            doc.set_name(o, &format!("Busy{i}")).unwrap();
+        }
+        let busy = op(&mut doc, s, "face", &model);
+        doc.set_name(busy, "Busy").unwrap();
+        doc.set_name(x, "Busy").unwrap();
+        assert_eq!(doc.object(x).unwrap().name, "Busy");
+    }
+
+    #[test]
+    fn parent_setup_groups_and_machines() {
+        let (mut doc, _model, s1) = doc_with_box();
+        let mut input = doc.create_setup_input(OperationTypes::MillingOperation);
+        input.machine = Some(machine("milling"));
+        let s2 = doc.add_setup(input).unwrap();
+        let mut input = doc.create_setup_input(OperationTypes::MillingOperation);
+        input.is_using_previous_setup_data = true;
+        let s3 = doc.add_setup(input).unwrap();
+        assert_eq!(doc.all_machines().len(), 1, "a shared stored machine is one entry");
+        assert!(doc.machine(s3).is_some());
+        assert_eq!(doc.object(s3).unwrap().stock_mode, SetupStockModes::PreviousSetupStock);
+
+        let g = doc
+            .add_setup_group("", OperationTypes::MillingOperation, &[s1, s2], Some(machine("milling")))
+            .unwrap();
+        assert_eq!(doc.object(g).unwrap().name, "Setup Group1");
+        assert_eq!(doc.all_machines().len(), 2);
+        assert_eq!(doc.setups(), [s1, s2, s3]);
+        assert_eq!(doc.parent_setup(s1).unwrap(), Some(s1));
+        assert_eq!(doc.parent_setup(g).unwrap_err().code, ErrorCode::InternalValidation);
+        let nc = doc.add_nc_program(doc.create_nc_program_input()).unwrap();
+        assert_eq!(doc.parent_setup(nc).unwrap(), None);
+        assert!(!doc.setup_group_add_setup(g, s3));
+        assert!(!doc.setup_group_remove_setup(g, s1));
+        assert_eq!(doc.children(g).unwrap(), [s1, s2]);
+    }
+
+    #[test]
+    fn creation_checks() {
+        let (mut doc, model, s) = doc_with_box();
+        doc.add_folder(s, "F").unwrap();
+        assert_eq!(doc.add_folder(s, "F").unwrap_err().code, ErrorCode::BadApiCall);
+        let input = doc.create_operation_input("turning_face").unwrap();
+        assert_eq!(doc.add_operation(s, input, &model).unwrap_err().code, ErrorCode::BadApiCall);
+        assert!(doc.create_operation_input("folder").is_err());
+
+        let additive = doc.create_setup_input(OperationTypes::AdditiveOperation);
+        assert_eq!(doc.add_setup(additive).unwrap_err().code, ErrorCode::BadApiCall);
+        let mut plain = doc.create_setup_input(OperationTypes::AdditiveOperation);
+        plain.machine = Some(machine("milling"));
+        let not_ready = doc.add_setup(plain).unwrap();
+        let names: Vec<&str> = doc.compatible_strategies(not_ready).unwrap().iter().map(|s| s.name).collect();
+        assert_eq!(names, ["feature_construction"]);
+        let mut am = doc.create_setup_input(OperationTypes::AdditiveOperation);
+        am.machine = Some(machine("additive"));
+        let ready = doc.add_setup(am).unwrap();
+        assert!(doc.compatible_strategies(ready).unwrap().iter().any(|s| s.name == "bar_support"));
+        let arrange = op(&mut doc, ready, "additive_arrange", &model);
+        assert_eq!(doc.object(arrange).unwrap().name, "Additive Arrange");
+        // Additive setups come with their body-preset and process-simulation containers.
+        let preset = doc
+            .additive_container_by_type(ready, CAMAdditiveContainerTypes::BodyPresetCAMAdditiveContainerType)
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc.delete(preset).unwrap_err().code, ErrorCode::BadApiCall);
+    }
+
+    #[test]
+    fn failed_expression_stays_stored_and_invalidates() {
+        let (mut doc, model, s) = doc_with_box();
+        let f = op(&mut doc, s, "face", &model);
+        doc.generate_toolpath(&[f], &model).unwrap();
+        assert!(doc.is_toolpath_valid(f));
+        let e = doc.set_parameter_expression(f, "stepover", "1 +").unwrap_err();
+        assert_eq!(e.code, ErrorCode::BadApiCall);
+        assert_eq!(doc.object(f).unwrap().parameters.item_by_name("stepover").unwrap().expression(), "1 +");
+        assert!(!doc.is_toolpath_valid(f));
+    }
+
+    #[test]
+    fn generation_protection_and_validity() {
+        let (mut doc, mut model, s) = doc_with_box();
+        let f = op(&mut doc, s, "face", &model);
+        let p = op(&mut doc, s, "pocket2d", &model);
+        assert_eq!(doc.generate_toolpath(&[], &model).unwrap_err().code, ErrorCode::BadApiCall);
+        doc.set_protected(p, true).unwrap();
+        assert_eq!(doc.generate_toolpath(&[p], &model).unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(doc.generate_toolpath(&[f, p], &model).unwrap_err().code, ErrorCode::BadApiCall);
+        // Through the setup the protected operation is skipped and the call succeeds.
+        let before = doc.generation_counter;
+        let fut = doc.generate_toolpath(&[s], &model).unwrap();
+        assert!(fut.is_generation_completed());
+        assert_eq!(fut.number_of_operations(), 2);
+        assert_eq!(doc.generation_counter, before + 1);
+        assert!(doc.is_toolpath_valid(f));
+        assert!(doc.toolpath(p).is_none());
+        assert_eq!(doc.operation_state(f).unwrap(), OperationStates::IsValidOperationState);
+        assert_eq!(doc.operation_state(p).unwrap(), OperationStates::NoToolpathOperationState);
+        // A design change invalidates generated toolpaths.
+        model.add_box_body("other", Point3::new(20.0, 0.0, 0.0), Point3::new(21.0, 1.0, 1.0));
+        assert!(!doc.check_toolpath(&[f], &model).unwrap());
+        assert_eq!(doc.operation_state(f).unwrap(), OperationStates::IsInvalidOperationState);
+        let fut = doc.generate_all_toolpaths(true, &model);
+        assert_eq!(fut.number_of_operations(), 2);
+        assert!(doc.check_toolpath(&[f], &model).unwrap());
+        doc.clear_toolpath(&[f]).unwrap();
+        assert!(doc.toolpath(f).is_none());
+        // Suppressed operations are reported as such.
+        doc.set_suppressed(f, true).unwrap();
+        assert_eq!(doc.operation_state(f).unwrap(), OperationStates::SuppressedOperationState);
+    }
+
+    #[test]
+    fn moves_copies_and_deletes() {
+        let (mut doc, model, s) = doc_with_box();
+        let s2 = doc.add_setup(doc.create_setup_input(OperationTypes::MillingOperation)).unwrap();
+        let folder = doc.add_folder(s, "F").unwrap();
+        let f = op(&mut doc, s, "face", &model);
+        let c = op(&mut doc, s, "contour2d", &model);
+        doc.move_into(f, folder).unwrap();
+        assert_eq!(doc.children(s).unwrap(), [folder, c]);
+        assert_eq!(doc.parent(f).unwrap(), Some(folder));
+        doc.move_before(c, folder).unwrap();
+        assert_eq!(doc.children(s).unwrap(), [c, folder]);
+        assert_eq!(doc.move_into(s2, folder).unwrap_err().code, ErrorCode::BadApiCall);
+        assert_eq!(doc.move_into(folder, folder).unwrap_err().code, ErrorCode::BadApiCall);
+        let copy = doc.copy_into(folder, s2).unwrap();
+        assert_eq!(doc.all_operations(Some(copy)).len(), 1);
+        assert_ne!(doc.all_operations(Some(copy))[0], f);
+        let mut nc_in = doc.create_nc_program_input();
+        nc_in.operations = vec![f, c];
+        let nc = doc.add_nc_program(nc_in).unwrap();
+        doc.delete(folder).unwrap();
+        assert!(doc.object(f).is_err());
+        assert_eq!(doc.object(nc).unwrap().nc_operations, [c]);
+    }
+
+    #[test]
+    fn nc_program_takes_setup_program_name_and_orders_by_tool() {
+        let (mut doc, model, s) = doc_with_box();
+        doc.set_parameter_expression(s, "job_programName", "'4711'").unwrap();
+        let mut t1 = Tool::new("t1", ToolType::FlatEndMill);
+        t1.number = 1;
+        let mut t2 = Tool::new("t2", ToolType::FlatEndMill);
+        t2.number = 2;
+        let a = op(&mut doc, s, "face", &model);
+        let b = op(&mut doc, s, "face", &model);
+        let c = op(&mut doc, s, "face", &model);
+        doc.set_tool(a, t1.clone()).unwrap();
+        doc.set_tool(b, t2).unwrap();
+        doc.set_tool(c, t1).unwrap();
+        assert_eq!(doc.tool_library.count(), 2);
+        doc.generate_toolpath(&[s], &model).unwrap();
+        let mut input = doc.create_nc_program_input();
+        input.operations = vec![s];
+        let nc = doc.add_nc_program(input).unwrap();
+        let p = &doc.object(nc).unwrap().parameters;
+        assert_eq!(p.item_by_name("nc_program_name").unwrap().expression(), "'4711'");
+        assert_eq!(doc.nc_program_filtered_operations(nc).unwrap(), [a, b, c]);
+        doc.set_parameter_expression(nc, "nc_program_orderByTool", "true").unwrap();
+        assert_eq!(doc.nc_program_filtered_operations(nc).unwrap(), [a, c, b]);
+        let second = doc.add_nc_program(doc.create_nc_program_input()).unwrap();
+        doc.set_name(second, "NCProgram1").unwrap();
+        assert_eq!(doc.nc_program_by_name("NCProgram1"), Some(nc));
+    }
+
+    #[test]
+    fn machining_time_patterns_and_machine_values() {
+        let (mut doc, model, s) = doc_with_box();
+        let pattern = doc.add_pattern(s, "", 3).unwrap();
+        let f = op(&mut doc, pattern, "face", &model);
+        doc.generate_toolpath(&[s], &model).unwrap();
+        let once = doc.machining_time(&[f], 1.0, 1.0, 1.0).unwrap();
+        let thrice = doc.machining_time(&[pattern], 1.0, 1.0, 1.0).unwrap();
+        assert!(once.feed_distance > 0.0);
+        assert!((thrice.feed_distance - 3.0 * once.feed_distance).abs() < 1e-9);
+        let via_setup = doc.machining_time(&[s], 1.0, 1.0, 1.0).unwrap();
+        assert_eq!(via_setup.feed_distance, thrice.feed_distance);
+        let mut input = doc.create_nc_program_input();
+        input.operations = vec![s];
+        let nc = doc.add_nc_program(input).unwrap();
+        let through_nc = doc.machining_time(&[nc], 1.0, 1.0, 1.0).unwrap();
+        assert_eq!(through_nc.feed_distance, once.feed_distance);
+
+        // Feed ratio from the machine halves the feed time; arguments make no difference.
+        let mut m = machine("milling");
+        m.machining.feedrate_ratio = 2.0;
+        let id = doc.store_machine(Some(m));
+        doc.object_mut(s).unwrap().machine = id;
+        let fast = doc.machining_time(&[f], 9.0, 9.0, 9.0).unwrap();
+        assert!((fast.total_feed_time * 2.0 - once.total_feed_time).abs() < 1e-9);
+        assert_eq!(doc.machining_time(&[], 1.0, 1.0, 1.0).unwrap_err().code, ErrorCode::BadApiCall);
+    }
+
+    #[test]
+    fn setup_events() {
+        let (mut doc, _model, s1) = doc_with_box();
+        let s2 = doc.add_setup(doc.create_setup_input(OperationTypes::MillingOperation)).unwrap();
+        doc.activate(s1).unwrap();
+        doc.activate(s2).unwrap();
+        doc.delete(s2).unwrap();
+        let kinds: Vec<SetupEventKind> = doc.events.iter().map(|e| e.kind).collect();
+        use SetupEventKind as K;
+        assert_eq!(
+            kinds,
+            [K::Created, K::Created, K::Activating, K::Activated, K::Deactivating, K::Deactivated, K::Activating, K::Activated, K::Destroying]
+        );
+        assert_eq!(doc.active(), None);
+    }
+}

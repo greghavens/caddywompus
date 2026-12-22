@@ -1005,7 +1005,7 @@ fn dominant(d: [f64; 3]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) const SAMPLE: &str = r#"{
