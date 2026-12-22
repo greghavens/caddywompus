@@ -200,6 +200,19 @@ struct Header {
     external_attributes: u32,
 }
 
+/// What a saved package member is written as.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PackageEntry<'d> {
+    /// A file with its data.
+    File(&'d [u8]),
+    /// A folder entry: Stored and empty, with a folder's attributes, or with a file's when a
+    /// file was written under a folder's name.
+    Folder {
+        /// True for a file's attributes.
+        file_attributes: bool,
+    },
+}
+
 /// A streaming ZIP writer. Members are written in the order they are added; call
 /// [`Self::finish`] to write the central directory.
 ///
@@ -331,7 +344,11 @@ impl<W: Write> ZipWriter<W> {
         }
         self.check_room()?;
         let name = entry_name(name, false)?;
-        let name = &*name;
+        self.write_file(&name, data, method)
+    }
+
+    /// Compress and write a file entry whose name is already in its final form.
+    fn write_file(&mut self, name: &str, data: &[u8], method: Method) -> Result<()> {
         let size = to_u32(data.len() as u64, "member size")?;
         let crc32 = crc32fast::hash(data);
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -395,6 +412,44 @@ impl<W: Write> ZipWriter<W> {
             external_attributes: self.options.file_mode << 16,
         };
         self.write_entry(name, &header, raw)
+    }
+
+    /// Write one member of a saved package at timestamp `modified`. `name` is the stored name
+    /// with `/` separators, unchecked: a package may hold names the public methods refuse.
+    pub(crate) fn add_package_entry(
+        &mut self,
+        name: &str,
+        kind: PackageEntry<'_>,
+        modified: DosDateTime,
+    ) -> Result<()> {
+        self.check_room()?;
+        if name.len() + UNICODE_PATH_OVERHEAD > usize::from(u16::MAX) {
+            return Err(ZipError::InvalidName(format!("{name:?}: too long")));
+        }
+        let clock = std::mem::replace(&mut self.options.clock, Clock::Fixed(modified));
+        let result = match kind {
+            PackageEntry::File(data) => {
+                self.write_file(name, data, method_for(data.len() as u64, self.method))
+            }
+            PackageEntry::Folder { file_attributes } => {
+                let external_attributes = if file_attributes {
+                    self.options.file_mode << 16
+                } else {
+                    (self.options.directory_mode << 16) | DOS_DIRECTORY_ATTRIBUTE
+                };
+                let header = Header {
+                    version_needed: VERSION_NEEDED_DIRECTORY,
+                    method: Method::Stored,
+                    crc32: 0,
+                    compressed_size: 0,
+                    size: 0,
+                    external_attributes,
+                };
+                self.write_entry(name, &header, &[])
+            }
+        };
+        self.options.clock = clock;
+        result
     }
 
     /// Check, before anything is compressed or written, that one more entry fits.
