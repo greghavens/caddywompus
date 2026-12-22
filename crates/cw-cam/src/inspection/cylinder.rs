@@ -767,7 +767,7 @@ mod tests {
         assert!(!small.greater_than(ten));
         assert!(big.greater_than(ten));
         let back = Angle::degrees(200.0);
-        assert!(back.s < 0.0 && back.c > 0.0);
+        assert!(back.s < 0.0 && back.c < 0.0);
     }
 
     #[test]
