@@ -92,6 +92,11 @@ pub trait Prompter {
     fn open_recovered_instead(&mut self, _name: &str) -> bool {
         false
     }
+    /// Asked when a recovered document's file is open: true closes the open document so
+    /// the recovered one can open on its file.
+    fn close_conflicting_document(&mut self, _name: &str) -> bool {
+        false
+    }
     /// Asked before recovered documents are deleted.
     fn confirm_delete_recovered(&mut self, _names: &[String]) -> bool {
         true
