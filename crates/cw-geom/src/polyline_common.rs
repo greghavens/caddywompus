@@ -4,50 +4,51 @@
 //! total chord length (`knots[0] = 0` and `knots[i + 1] = knots[i] + |p_{i+1} − p_i|`), the
 //! first derivative on a segment is the unit segment direction (the segment displacement
 //! divided by the parameter span), and at an interior knot the right-hand segment wins.
-//! Zero-length segments are skipped by the span search
-//! (cw-geom choice; Fusion's behaviour is untested), and `t = L` clamps to the last
-//! non-degenerate segment.
+//!
+//! The span search finds the last knot at or below the parameter and clamps it to the last
+//! segment, with no guard for zero-length segments: an interior repeated vertex is skipped
+//! (no parameter falls inside its empty span), but a repeated last vertex makes the end of
+//! the range evaluate on the empty last segment, which gives NaN coordinates — as does every
+//! parameter of a polyline whose vertices all coincide.
+
+/// Distance (cm) within which a point counts as on a polyline segment or vertex.
+pub(crate) const POLYLINE_POINT_TOLERANCE: f64 = cw_math::Tolerance::DEFAULT_EQUAL_POINT;
 
 /// Implements the constructor, accessors and the curve evaluator of a polyline type with
 /// fields `points` (the vertices, at least two, repeated vertices allowed) and `knots`
 /// (the accumulated chord lengths, `knots[0] = 0`, one entry per vertex).
 macro_rules! polyline_common {
-    ($T:ident, $P:ident, $V:ident, $M:ident, $affine:path, $curve_type:expr, $CT:ty, $NURBS:ty, $dim:literal, $mk:expr) => {
+    ($T:ident, $P:ident, $V:ident, $M:ident, $curve_type:expr, $CT:ty, $NURBS:ty, $dim:literal, $mk:expr) => {
         impl $T {
-            /// Creates the polyline through `points` (at least two; repeated vertices are
-            /// allowed).
+            /// Creates the polyline through `points`. Repeated vertices and non-finite
+            /// coordinates are stored as given.
             ///
             /// # Errors
-            /// `argument points is invalid` when there are fewer than two points or a coordinate
-            /// is not finite.
+            /// `argument points is invalid` for fewer than two vertices.
             pub fn create(points: Vec<$P>) -> Result<Self, GeomError> {
-                if points.len() < 2 || !crate::polyline_common::polyline_points_are_valid(&points) {
+                if points.len() < 2 {
                     return crate::error::invalid("argument points is invalid");
                 }
+                Ok(Self::from_points(points))
+            }
+
+            fn from_points(points: Vec<$P>) -> Self {
                 let knots = crate::polyline_common::polyline_knots(&points);
-                Ok(Self { points, knots })
+                Self { points, knots }
             }
 
             /// Creates the polyline from a flat coordinate array: `$dim` coordinates per
-            /// vertex, and the array must hold complete pairs at least (a partial final
-            /// pair is rejected, not truncated).
+            /// vertex.
             ///
             /// # Errors
             /// `argument pointCoordinates is invalid` when the array does not hold a whole
-            /// number of vertices, fewer than two vertices, or a non-finite coordinate.
+            /// number of vertices, or fewer than two.
             pub fn create_by_array(coordinates: &[f64]) -> Result<Self, GeomError> {
                 if coordinates.len() % $dim != 0 || coordinates.len() / $dim < 2 {
                     return crate::error::invalid("argument pointCoordinates is invalid");
                 }
-                let mut points = Vec::with_capacity(coordinates.len() / $dim);
-                for chunk in coordinates.chunks($dim) {
-                    points.push(($mk)(chunk));
-                }
-                if !crate::polyline_common::polyline_points_are_valid(&points) {
-                    return crate::error::invalid("argument pointCoordinates is invalid");
-                }
-                let knots = crate::polyline_common::polyline_knots(&points);
-                Ok(Self { points, knots })
+                let points: Vec<$P> = coordinates.chunks($dim).map($mk).collect();
+                Self::create(points)
             }
 
             /// The number of vertices.
@@ -64,18 +65,15 @@ macro_rules! polyline_common {
                 &self.points
             }
 
-            /// Replaces the whole definition (at least two points; repeated vertices are
-            /// allowed).
+            /// Replaces the vertices; the polyline is unchanged on failure.
             ///
             /// # Errors
-            /// `argument value is invalid` when there are fewer than two points or a coordinate
-            /// is not finite; the polyline is unchanged.
+            /// `argument value is invalid` for fewer than two vertices.
             pub fn set_points(&mut self, points: Vec<$P>) -> Result<(), GeomError> {
-                if points.len() < 2 || !crate::polyline_common::polyline_points_are_valid(&points) {
+                if points.len() < 2 {
                     return crate::error::invalid("argument value is invalid");
                 }
-                self.points = points;
-                self.knots = crate::polyline_common::polyline_knots(&self.points);
+                *self = Self::from_points(points);
                 Ok(())
             }
 
@@ -86,84 +84,63 @@ macro_rules! polyline_common {
                 $curve_type
             }
 
-            /// The total chord length (the end of the parameter range).
+            /// The total chord length (the end of the parameter range; 0 without vertices).
             #[inline]
             #[must_use]
             pub fn length(&self) -> f64 {
-                *self
-                    .knots
-                    .last()
-                    .expect("a polyline has at least two vertices")
+                self.knots.last().copied().unwrap_or(0.0)
             }
 
             /// The polyline as a degree-1 non-rational NURBS curve (Fusion's
-            /// `asNurbsCurve`): the control points are the vertices and the knots are the
-            /// polyline's own chord-length knots with the first and last doubled
-            /// (`[k0, k0, k1, …, k_{n−1}, k_{n−1}]`), so the NURBS curve has the polyline's
-            /// parameterisation. A polyline with a zero-length segment fails (the doubled
-            /// end knot would repeat above the degree multiplicity).
+            /// `asNurbsCurve`): the control points are the vertices, a vertex repeating the
+            /// one before it left out (it adds no length), and the knots are the polyline's
+            /// own chord-length knots with the first and last doubled, so the NURBS curve has
+            /// the polyline's shape and parameterisation.
             ///
             /// # Errors
             /// As [`NurbsCurve::create_non_rational`](cw_nurbs::NurbsCurve::create_non_rational)
-            /// (a zero-length segment gives a knot multiplicity above the degree).
+            /// when fewer than two distinct vertices remain.
             pub fn as_nurbs_curve(&self) -> Result<$NURBS, GeomError> {
+                let mut points = Vec::with_capacity(self.points.len());
                 let mut knots = Vec::with_capacity(self.knots.len() + 2);
-                knots.push(self.knots[0]);
-                knots.extend_from_slice(&self.knots);
-                knots.push(self.knots[self.knots.len() - 1]);
+                for (i, (&p, &k)) in self.points.iter().zip(&self.knots).enumerate() {
+                    if i > 0 && k == self.knots[i - 1] {
+                        continue;
+                    }
+                    points.push(p);
+                    knots.push(k);
+                }
+                let first = knots.first().copied().unwrap_or(0.0);
+                let last = knots.last().copied().unwrap_or(0.0);
+                knots.insert(0, first);
+                knots.push(last);
                 Ok(cw_nurbs::NurbsCurve::create_non_rational(
-                    &self.points,
-                    1,
-                    &knots,
-                    false,
+                    &points, 1, &knots, false,
                 )?)
             }
 
-            /// Applies an affine transform to every vertex.
+            /// Maps every vertex through the full matrix (with the perspective divide) and
+            /// recomputes the chord-length knots; any matrix is accepted.
             ///
             /// # Errors
-            /// `argument matrix is invalid` when the matrix is not affine or not finite, or maps
-            /// a vertex onto a non-finite point; the polyline is unchanged.
+            /// None; the `Result` keeps the transform shape.
             pub fn transform_by(&mut self, matrix: &$M) -> Result<(), GeomError> {
-                $affine(matrix)?;
                 let points: Vec<$P> = self
                     .points
                     .iter()
                     .map(|p| matrix.transform_point(*p))
                     .collect();
-                if !crate::polyline_common::polyline_points_are_valid(&points) {
-                    return crate::error::invalid(crate::util::MATRIX_MESSAGE);
-                }
-                self.points = points;
-                self.knots = crate::polyline_common::polyline_knots(&self.points);
+                *self = Self::create(points)?;
                 Ok(())
             }
 
-            /// Index of the segment containing `t` (`knots[i] <= t < knots[i + 1]`; the
-            /// right-hand segment wins at an interior knot, `t = L` clamps to the last
-            /// non-degenerate segment). `None` for a fully degenerate polyline.
+            /// Index of the segment evaluated at `t`: the last knot at or below `t`, clamped
+            /// to the last segment (no guard for zero-length segments). `None` with fewer than
+            /// two vertices.
             fn segment_index(&self, t: f64) -> Option<usize> {
-                let total = self.length();
-                let t = t.clamp(0.0, total);
-                if t >= total {
-                    return (0..self.knots.len() - 1)
-                        .rev()
-                        .find(|&i| self.knots[i + 1] > self.knots[i]);
-                }
-                // First knot strictly above `t`: the segment before it satisfies
-                // `knots[i] <= t < knots[i + 1]`, and zero-length segments can never
-                // satisfy that, so they are skipped.
-                let mut lo = 0;
-                let mut hi = self.knots.len();
-                while lo < hi {
-                    let mid = (lo + hi) / 2;
-                    if self.knots[mid] > t {
-                        hi = mid;
-                    } else {
-                        lo = mid + 1;
-                    }
-                }
-                Some(lo - 1)
+                let segments = self.points.len().checked_sub(1).filter(|&n| n > 0)?;
+                let i = self.knots.partition_point(|&k| k <= t);
+                Some(i.saturating_sub(1).min(segments - 1))
             }
         }
 
@@ -177,7 +154,9 @@ macro_rules! polyline_common {
             }
 
             /// Point and derivatives at `t` as given: outside `[0, L]` the first or last
-            /// non-degenerate segment is extrapolated, and a NaN parameter gives NaN values.
+            /// segment is extrapolated (the span search clamps to the last segment and has no
+            /// zero-length guard, so a zero-length segment gives NaN), and a NaN parameter gives
+            /// NaN values.
             fn evaluate(
                 &self,
                 t: f64,
@@ -201,74 +180,76 @@ macro_rules! polyline_common {
                 Ok(out)
             }
 
-            /// Parameter of the closest polyline point: the projection onto each
-            /// non-degenerate segment, clamped to the segment, with the smallest parameter
-            /// winning ties. A fully degenerate polyline has no closest point.
+            /// Parameter of `point` on the polyline. A non-degenerate segment accepts the point
+            /// when it lies within the point tolerance of the segment's line and within the
+            /// segment's extent (or within the tolerance of its start); among accepting
+            /// segments the smallest distance wins and ties go to the first. When none accepts
+            /// but the point is within the tolerance of the last vertex, the result is the end
+            /// of the range. Any other point — one off the polyline, or a NaN point — gives
+            /// `−1`, reported as success.
             fn parameter_at_point(&self, point: $P) -> Result<f64, cw_math::eval::EvalError> {
-                if !point.finite() {
-                    return Err(cw_math::eval::EvalError::NonFinite);
-                }
+                let tol = crate::polyline_common::POLYLINE_POINT_TOLERANCE;
                 let mut best: Option<(f64, f64)> = None;
-                for i in 0..self.points.len() - 1 {
+                for i in 0..self.points.len().saturating_sub(1) {
                     let (a, b) = (self.points[i], self.points[i + 1]);
                     let d = b - a;
                     let span_squared = d.length_squared();
-                    if span_squared == 0.0 {
+                    if span_squared.is_nan() || span_squared <= 0.0 {
                         continue;
                     }
-                    let u = ((point - a).dot(d) / span_squared).clamp(0.0, 1.0);
-                    let distance = point.distance_squared_to(a + d * u);
-                    if best.map_or(true, |(best_distance, _)| distance < best_distance) {
+                    let u = (point - a).dot(d) / span_squared;
+                    let distance = point.distance_to(a + d * u);
+                    let in_extent = (0.0..=1.0).contains(&u) || point.distance_to(a) <= tol;
+                    if distance <= tol
+                        && in_extent
+                        && best.map_or(true, |(best_distance, _)| distance < best_distance)
+                    {
+                        let u = u.clamp(0.0, 1.0);
                         best = Some((
                             distance,
                             self.knots[i] + u * (self.knots[i + 1] - self.knots[i]),
                         ));
                     }
                 }
-                best.map(|(_, t)| t)
-                    .ok_or(cw_math::eval::EvalError::Degenerate)
+                if let Some((_, t)) = best {
+                    return Ok(t);
+                }
+                if let Some(&last) = self.points.last() {
+                    if point.distance_to(last) <= tol {
+                        return Ok(self.length());
+                    }
+                }
+                Ok(-1.0)
             }
 
-            /// The exact polyline: the points at both parameters and every vertex strictly
-            /// between them (the chord deviation is zero on each segment). The interior
-            /// vertices are visited in the direction of travel: a forward stroke ascends the
-            /// knot indices, a reverse stroke descends them (the stroke follows the polyline
-            /// back, never across it).
+            /// Strokes of the polyline: the point at `from`, then every vertex after it up to
+            /// the last vertex, skipping a vertex within the point tolerance of the point
+            /// emitted before it. `to` is checked against the range but does not end the
+            /// strokes.
             fn raw_strokes(
                 &self,
                 from: f64,
-                to: f64,
+                _to: f64,
                 _tolerance: f64,
                 out: &mut Vec<$P>,
             ) -> Result<(), cw_math::eval::EvalError> {
+                let tol = crate::polyline_common::POLYLINE_POINT_TOLERANCE;
                 out.clear();
-                out.push(self.evaluate(from, 0)?.point);
-                if from <= to {
-                    for (i, &k) in self.knots.iter().enumerate().skip(1) {
-                        if from < k && k < to {
-                            out.push(self.points[i]);
+                let mut last = self.evaluate(from, 0)?.point;
+                out.push(last);
+                for (i, &k) in self.knots.iter().enumerate() {
+                    if k > from {
+                        let p = self.points[i];
+                        if p.distance_to(last) > tol {
+                            out.push(p);
+                            last = p;
                         }
                     }
-                } else {
-                    for (i, &k) in self.knots.iter().enumerate().rev().skip(1) {
-                        if to < k && k < from {
-                            out.push(self.points[i]);
-                        }
-                    }
-                }
-                if from != to {
-                    out.push(self.evaluate(to, 0)?.point);
                 }
                 Ok(())
             }
         }
     };
-}
-
-/// True when every point of a polyline definition is finite (the vertex count is checked
-/// separately).
-pub(crate) fn polyline_points_are_valid<P: crate::conventions::PointLike>(points: &[P]) -> bool {
-    points.iter().all(|p| p.finite())
 }
 
 /// The accumulated chord-length knots: `knots[0] = 0`, `knots[i + 1] = knots[i] + |p_{i+1} − p_i|`.
