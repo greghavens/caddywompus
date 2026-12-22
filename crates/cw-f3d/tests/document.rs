@@ -280,10 +280,11 @@ fn verify_archive(bytes: &[u8]) {
             assert_eq!(e.method(), Some(Method::Stored));
             assert_eq!((e.size(), e.crc32(), e.version_needed()), (0, 0, 10));
         } else {
+            // Fusion compresses by size alone, with zstd, whatever the grammar.
             let want = if e.size() <= 4 {
                 Method::Stored
             } else {
-                Method::Deflated
+                Method::Zstd
             };
             assert_eq!(e.method(), Some(want), "{:?}", e.name());
             assert_eq!(e.version_needed(), 20);
@@ -766,4 +767,103 @@ fn previews_are_never_decoded_or_rejected() {
         let again = F3dDocument::open(&resaved).unwrap();
         assert_eq!(again.preview().unwrap(), Some(&content[..]));
     }
+}
+
+/// A save writes Fusion's archive metadata on every entry: the UTC save time, flags 0,
+/// version made by Unix 4.6, version needed 2.0 for files and 1.0 for folders, internal
+/// attributes 0, modes `0100664` and `040775` (with the MS-DOS directory bit), no extra field.
+/// Members of at most 4 bytes are stored and larger ones are zstd frames with a checksum, no
+/// content size and a 2 MiB window, also for a document in the older grammar.
+#[test]
+fn a_save_writes_fusions_archive_metadata() {
+    let mut doc = document(&[BODY]);
+    assert_ne!(doc.manifest().unwrap().format_constant, 0xFFFF_FFFF);
+    doc.set_member("four.bin", b"1234".to_vec()).unwrap();
+    doc.set_member("five.bin", b"12345".to_vec()).unwrap();
+    let before = cw_f3d::document::dos_time_now();
+    let bytes = doc.save(&SaveOptions::default()).unwrap();
+    let after = cw_f3d::document::dos_time_now();
+    let archive = ZipArchive::new(&bytes).unwrap();
+    for e in archive.entries() {
+        let name = e.decoded_name();
+        assert_eq!(e.flags(), 0, "{name}");
+        assert_eq!(e.version_made_by(), 0x032E, "{name}");
+        assert_eq!(e.internal_attributes(), 0, "{name}");
+        assert!(e.extra().is_empty(), "{name}");
+        assert!(before <= e.modified() && e.modified() <= after, "{name}");
+        if e.is_dir() {
+            assert_eq!(e.version_needed(), 10, "{name}");
+            assert_eq!(e.external_attributes(), 0x41FD_0010, "{name}");
+            assert_eq!(e.method(), Some(Method::Stored), "{name}");
+        } else {
+            assert_eq!(e.version_needed(), 20, "{name}");
+            assert_eq!(e.external_attributes(), 0x81B4_0000, "{name}");
+            let want = if e.size() <= 4 {
+                Method::Stored
+            } else {
+                Method::Zstd
+            };
+            assert_eq!(e.method(), Some(want), "{name}");
+            if want == Method::Zstd {
+                let raw = archive.raw_data(e).unwrap();
+                assert_eq!(raw[..4], [0x28, 0xB5, 0x2F, 0xFD], "{name}");
+                assert_eq!(raw[4], 0x04, "{name}: checksum, no content size");
+                assert_eq!(raw[5], 0x58, "{name}: 2 MiB window");
+            }
+        }
+    }
+    assert_eq!(
+        archive.by_name("four.bin").unwrap().method(),
+        Some(Method::Stored)
+    );
+    assert_eq!(
+        archive.by_name("five.bin").unwrap().method(),
+        Some(Method::Zstd)
+    );
+}
+
+/// Save times are UTC calendar fields packed as DOS timestamps, seconds rounded down to even.
+#[test]
+fn save_times_are_packed_utc() {
+    use cw_f3d::document::dos_time_utc;
+    // 2026-12-22 19:45:31 UTC.
+    assert_eq!(
+        dos_time_utc(1_797_968_731),
+        DosDateTime::new(2026, 12, 22, 19, 45, 30).unwrap()
+    );
+    // A leap day, and the first second of 1980.
+    assert_eq!(
+        dos_time_utc(951_782_400),
+        DosDateTime::new(2000, 2, 29, 0, 0, 0).unwrap()
+    );
+    assert_eq!(dos_time_utc(315_532_800), DosDateTime::default());
+    // Before 1980 the year field is 0.
+    assert_eq!(dos_time_utc(0).date >> 9, 0);
+}
+
+/// An explicit method replaces Fusion's rule for that member, and replacing the member's
+/// content restores the rule.
+#[test]
+fn a_member_can_keep_another_compression_method() {
+    let mut doc = document(&[BODY]);
+    doc.set_member("data.bin", vec![7; 100]).unwrap();
+    assert_eq!(doc.member_method("data.bin"), None);
+    assert!(doc.set_member_method("data.bin", Some(Method::Deflated)));
+    assert!(!doc.set_member_method("missing.bin", Some(Method::Deflated)));
+    let bytes = doc.save(&SaveOptions::default()).unwrap();
+    let opened = F3dDocument::open(&bytes).unwrap();
+    assert_eq!(opened.member_method("data.bin"), Some(Method::Deflated));
+    let archive = ZipArchive::new(&bytes).unwrap();
+    assert_eq!(
+        archive.read(archive.by_name("data.bin").unwrap()).unwrap()[..],
+        [7; 100]
+    );
+    doc.set_member("data.bin", vec![8; 100]).unwrap();
+    assert_eq!(doc.member_method("data.bin"), None);
+    let bytes = doc.save(&SaveOptions::default()).unwrap();
+    let archive = ZipArchive::new(&bytes).unwrap();
+    assert_eq!(
+        archive.by_name("data.bin").unwrap().method(),
+        Some(Method::Zstd)
+    );
 }
