@@ -1,41 +1,51 @@
-//! NURBS curves in 2D and 3D: construction, validation, data access and editing.
+//! NURBS curves in 2D and 3D: construction, data access and editing.
+
+use std::marker::PhantomData;
 
 use cw_math::{Interval, Point2, Point3};
 
-use crate::basis::{MAX_ORDER, find_span, knot_multiplicity, knot_vector_is_valid};
+use crate::basis::{MAX_ORDER, curve_span_parameter, find_span};
 use crate::error::{NurbsError, invalid};
-use crate::point::{
-    ControlPoint, Homogeneous, blend_pair, cache_is_exact, dehomogenize, homogeneous_points,
-};
-use crate::policy::{
-    EXTRACT_REVERSED_RANGE_FAILS, MAX_DEGREE, MIN_DEGREE, PERIODIC_REQUIRES_WRAPPED_POINTS,
-    RATIONAL_MEANS_HAS_WEIGHTS, SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL, closure_tolerance,
-    merge_removal_tolerance, reversed_knot, weights_are_valid,
-};
-use crate::spline::{Spline, periodic_parts};
+use crate::point::{ControlPoint, Homogeneous, blend_pair, dehomogenize, homogeneous_points};
+use crate::spline::Spline;
+
+/// Point tolerance (cm): two points closer than this are the same point (closure, the
+/// on-curve parameter test, joining two curves).
+pub const POINT_TOLERANCE: f64 = 1e-10;
+
+/// Knot tolerance: two knots closer than this are the same knot value.
+pub const KNOT_TOLERANCE: f64 = 1e-9;
 
 /// A NURBS curve with control points of type `P` ([`Point2`] or [`Point3`]).
 ///
-/// Matches Fusion's `NurbsCurve2D` / `NurbsCurve3D`:
+/// Matches Fusion's `NurbsCurve2D` / `NurbsCurve3D`.
 ///
-/// - `N` control points, a degree `d` (1 to [`MAX_DEGREE`]) and exactly `N + d + 1`
-///   non-decreasing knots; optionally one positive weight per control point (rational).
-/// - The parameter range is `[knots[d], knots[N]]` (the knot range of a clamped curve).
-/// - A periodic curve uses the wrapped encoding: its last `d` control points repeat its first
-///   `d`, its knot spacing repeats with the period `knots[N] − knots[d]`, and parameters
-///   outside the range wrap into it.
+/// A non-periodic curve has `N` control points, a degree `d ≥ 1` and `N + d + 1` knots. It is
+/// kept clamped: a knot vector whose two ends are not already repeated `d + 1` times is
+/// converted on creation to the clamped form over `[knots[d], knots[N]]`. A periodic curve
+/// has `N` control points and `N` knots `t₀ … t_L` (`L = N − 1`) and is kept as given: its
+/// range is `[t₀, t_L]` with period `T = t_L − t₀`, the knot sequence continues outside the
+/// given knots by whole periods and the control points repeat with period `L`, so the last
+/// control point does not take part in the shape.
 ///
-/// The control points, knots and weights are kept exactly as given, so the getters return the
-/// input values bit for bit. A homogeneous copy of the control points is cached for
-/// evaluation.
+/// The weighted control points `(w·x, w·y, w·z, w)` are stored; the Cartesian getters divide
+/// them by their weights again.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NurbsCurve<P: ControlPoint> {
     degree: usize,
-    points: Vec<P>,
-    weights: Option<Vec<f64>>,
     knots: Vec<f64>,
-    periodic: bool,
     hw: Vec<Homogeneous>,
+    rational: bool,
+    periodic: bool,
+    /// Knots of the evaluation layout: the stored knots (padded to at least `2d + 1`) for a
+    /// non-periodic curve, the periodic knot sequence over `[t₋d, t_(L+d)]` otherwise.
+    ev_knots: Vec<f64>,
+    /// Weighted control points of the evaluation layout (padded with zero tuples where the
+    /// evaluation layout needs more points than are stored).
+    ev_hw: Vec<Homogeneous>,
+    /// True when evaluation divides by the accumulated weight (rational, or padded).
+    ev_divide: bool,
+    _point: PhantomData<P>,
 }
 
 /// A 2D NURBS curve (Fusion's `NurbsCurve2D`).
@@ -60,62 +70,133 @@ pub struct NurbsCurveData<P> {
     pub is_periodic: bool,
 }
 
-/// Validates a curve definition in Fusion's argument order: control points, degree, knots,
-/// weights.
-fn validate<P: ControlPoint>(
-    points: &[P],
+/// Validates a curve definition in Fusion's order: knots present, weights present (rational
+/// creation), degree, knot count, weight count.
+fn validate(
+    n: usize,
     degree: usize,
     knots: &[f64],
     weights: Option<&[f64]>,
     periodic: bool,
 ) -> Result<(), NurbsError> {
-    if points.len() < 2 || points.iter().any(|p| !p.is_finite()) {
-        return invalid("controlPoints");
-    }
-    if !(MIN_DEGREE..=MAX_DEGREE).contains(&degree) || degree >= points.len() {
-        return invalid("degree");
-    }
-    if !knot_vector_is_valid(knots, degree, points.len()) {
+    if knots.is_empty() {
         return invalid("knots");
     }
-    if let Some(w) = weights
-        && (w.len() != points.len() || !weights_are_valid(w))
-    {
+    if weights.is_some_and(<[f64]>::is_empty) {
         return invalid("weights");
     }
-    if periodic && PERIODIC_REQUIRES_WRAPPED_POINTS {
-        let s = Spline {
-            degree,
-            knots: knots.to_vec(),
-            cps: homogeneous_points(points, weights),
-        };
-        if !s.is_wrapped_periodic(closure_tolerance()) {
-            return invalid("controlPoints");
+    if degree < 1 {
+        return invalid("degree");
+    }
+    if periodic {
+        if knots.len() != n {
+            return invalid("knots");
         }
+    } else if knots.len() != n + degree + 1 {
+        return invalid("controlPoints");
+    }
+    if weights.is_some_and(|w| w.len() != n) {
+        return invalid("weights");
     }
     Ok(())
 }
 
-/// Relative slack an edit parameter may lie beyond the ends of its range.
-pub(crate) const EDIT_PARAMETER_RELATIVE_SLACK: f64 = 1e-10;
-
-/// Slack allowed beyond the ends of a parameter range by the editing methods, scaled by
-/// `max(1, |a|, |b|)`.
+/// True when two neighbouring knots count as the same value.
 #[inline]
-pub(crate) fn range_slack(a: f64, b: f64) -> f64 {
-    EDIT_PARAMETER_RELATIVE_SLACK * 1f64.max(a.abs()).max(b.abs())
+fn same_knot(a: f64, b: f64) -> bool {
+    (b - a).abs() < KNOT_TOLERANCE
 }
 
-/// `t` wrapped into `[a, a + period)`.
-///
-/// The offset is taken modulo the period on both sides before the difference, so `t - a`
-/// cannot overflow to infinity (and turn the wrap into `NaN`) for parameters far outside a
-/// range whose ends are large: each side is reduced into `[0, period)` first, where the
-/// difference and the final addition stay in the finite range.
-#[inline]
-pub(crate) fn wrap(t: f64, a: f64, period: f64) -> f64 {
-    let w = a + ((t.rem_euclid(period) - a.rem_euclid(period)).rem_euclid(period));
-    if w >= a + period { a } else { w }
+/// True when a non-periodic knot vector is already clamped: at least `2(d + 1)` knots whose
+/// first and last values each repeat `d + 1` times (neighbours within [`KNOT_TOLERANCE`]).
+fn is_clamped_layout(knots: &[f64], degree: usize) -> bool {
+    let m = knots.len();
+    m >= 2 * (degree + 1)
+        && (0..degree).all(|i| same_knot(knots[i], knots[i + 1]))
+        && (m - 1 - degree..m - 1).all(|i| same_knot(knots[i], knots[i + 1]))
+}
+
+/// `t` brought into `[a, b]` by whole periods `T = b − a` (with a slack of five units of
+/// rounding at each end). Parameters that a period cannot move are returned unchanged.
+pub(crate) fn wrap_periodic(t: f64, a: f64, b: f64) -> f64 {
+    let period = b - a;
+    if !(period > 0.0 && period.is_finite() && t.is_finite()) {
+        return t;
+    }
+    let mut t = t;
+    let hi = b + 5.0 * f64::EPSILON * b.abs();
+    let lo = a - 5.0 * f64::EPSILON * a.abs();
+    while t > hi {
+        let next = t - period;
+        if next == t {
+            break;
+        }
+        t = next;
+    }
+    while t < lo {
+        let next = t + period;
+        if next == t {
+            break;
+        }
+        t = next;
+    }
+    t
+}
+
+/// The knot sequence and control points a curve is evaluated with (see the fields of
+/// [`NurbsCurve`]), and whether evaluation divides by the accumulated weight.
+fn eval_layout(
+    degree: usize,
+    knots: &[f64],
+    hw: &[Homogeneous],
+    rational: bool,
+    periodic: bool,
+) -> (Vec<f64>, Vec<Homogeneous>, bool) {
+    let p = degree;
+    let (mut ek, mut eh) = if periodic && !knots.is_empty() {
+        let l = knots.len() - 1;
+        let t0 = knots[0];
+        let period = knots[l] - t0;
+        let tau = |j: isize| -> f64 {
+            if l == 0 {
+                return t0;
+            }
+            let (mut j, mut shift) = (j, 0.0);
+            while j < 0 {
+                j += l as isize;
+                shift -= period;
+            }
+            while j > l as isize {
+                j -= l as isize;
+                shift += period;
+            }
+            knots[j as usize] + shift
+        };
+        let ek: Vec<f64> = (-(p as isize)..=(l + p) as isize).map(tau).collect();
+        let count = l + p;
+        let eh: Vec<Homogeneous> = (0..count)
+            .map(|k| {
+                if l == 0 {
+                    hw[0]
+                } else {
+                    hw[(k as isize - p as isize).rem_euclid(l as isize) as usize]
+                }
+            })
+            .collect();
+        (ek, eh)
+    } else {
+        (knots.to_vec(), hw.to_vec())
+    };
+    let last = *ek.last().unwrap_or(&0.0);
+    while ek.len() < 2 * p + 1 {
+        ek.push(last);
+    }
+    let need = (ek.len() - p - 1).max(p + 1);
+    let padded = eh.len() < need;
+    while eh.len() < need {
+        eh.push([0.0; 4]);
+    }
+    (ek, eh, rational || padded)
 }
 
 impl<P: ControlPoint> NurbsCurve<P> {
@@ -124,33 +205,26 @@ impl<P: ControlPoint> NurbsCurve<P> {
     /// Fusion's `createNonRational`.
     ///
     /// # Errors
-    /// `invalid argument controlPoints` (fewer than 2, or a non-finite coordinate),
-    /// `degree` (outside 1 to [`MAX_DEGREE`], or not below the control-point count), `knots`
-    /// (see [`knot_vector_is_valid`]).
+    /// In Fusion's order: `invalid argument knots` (no knots), `degree` (below 1),
+    /// `controlPoints` (a non-periodic curve without exactly `N + degree + 1` knots) or `knots`
+    /// (a periodic curve without exactly `N` knots).
     pub fn create_non_rational(
         control_points: &[P],
         degree: usize,
         knots: &[f64],
         is_periodic: bool,
     ) -> Result<Self, NurbsError> {
-        validate(control_points, degree, knots, None, is_periodic)?;
-        Ok(Self::from_parts(
-            degree,
-            control_points.to_vec(),
-            None,
-            knots.to_vec(),
-            is_periodic,
-        ))
+        validate(control_points.len(), degree, knots, None, is_periodic)?;
+        Ok(Self::build(control_points, None, degree, knots, is_periodic))
     }
 
     /// Fusion's `createRational`: as [`create_non_rational`](Self::create_non_rational) plus
-    /// one weight per control point.
+    /// one weight per control point. The weights are used as given (zero, negative and
+    /// non-finite weights included); the curve is rational because weights were given.
     ///
     /// # Errors
-    /// As `create_non_rational`, and `invalid argument weights` (wrong count, or a weight that
-    /// is not finite and strictly positive). `controlPoints` is also refused when no common
-    /// scale of the weights keeps every `weight · coordinate` product finite and nonzero (see
-    /// [`cache_is_exact`]).
+    /// As `create_non_rational`, and `invalid argument weights` (no weights, checked before the
+    /// degree, or not one weight per control point, checked last).
     pub fn create_rational(
         control_points: &[P],
         degree: usize,
@@ -158,64 +232,103 @@ impl<P: ControlPoint> NurbsCurve<P> {
         weights: &[f64],
         is_periodic: bool,
     ) -> Result<Self, NurbsError> {
-        validate(control_points, degree, knots, Some(weights), is_periodic)?;
-        let s = Self::from_parts(
+        validate(
+            control_points.len(),
             degree,
-            control_points.to_vec(),
-            Some(weights.to_vec()),
-            knots.to_vec(),
+            knots,
+            Some(weights),
             is_periodic,
-        );
-        if !cache_is_exact(control_points, &s.hw) {
-            return invalid("controlPoints");
-        }
-        Ok(s)
+        )?;
+        Ok(Self::build(
+            control_points,
+            Some(weights),
+            degree,
+            knots,
+            is_periodic,
+        ))
     }
 
-    /// Builds from already validated parts.
-    pub(crate) fn from_parts(
+    /// Stores a validated definition.
+    ///
+    /// A non-periodic knot vector that is not clamped (and has more control points than the
+    /// degree) is converted to the clamped form over `[knots[d], knots[N]]` by knot insertion.
+    /// That conversion works on the control points as given together with their weights,
+    /// without weighting them first, so a rational curve converted this way evaluates to
+    /// `Σ Nᵢ·Pᵢ / Σ Nᵢ·wᵢ`.
+    fn build(
+        points: &[P],
+        weights: Option<&[f64]>,
         degree: usize,
-        points: Vec<P>,
-        weights: Option<Vec<f64>>,
-        knots: Vec<f64>,
+        knots: &[f64],
         periodic: bool,
     ) -> Self {
-        let hw = homogeneous_points(&points, weights.as_deref());
+        let rational = weights.is_some();
+        let n = points.len();
+        let convertible = !periodic
+            && n > degree
+            && !is_clamped_layout(knots, degree)
+            && knots.windows(2).all(|w| w[0] <= w[1])
+            && knots.iter().all(|k| k.is_finite())
+            && knots[degree] < knots[n];
+        if !convertible {
+            return Self::from_stored(
+                degree,
+                knots.to_vec(),
+                homogeneous_points(points, weights),
+                rational,
+                periodic,
+            );
+        }
+        let raw: Vec<Homogeneous> = points
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let c = p.xyz();
+                [c[0], c[1], c[2], weights.map_or(1.0, |w| w[i])]
+            })
+            .collect();
+        let s = Spline {
+            degree,
+            knots: knots.to_vec(),
+            cps: raw,
+        }
+        .sub_spline(knots[degree], knots[n]);
+        Self::from_stored(degree, s.knots, s.cps, rational, false)
+    }
+
+    /// Builds from stored data (weighted control points).
+    pub(crate) fn from_stored(
+        degree: usize,
+        knots: Vec<f64>,
+        hw: Vec<Homogeneous>,
+        rational: bool,
+        periodic: bool,
+    ) -> Self {
+        let (ev_knots, ev_hw, ev_divide) = eval_layout(degree, &knots, &hw, rational, periodic);
         Self {
             degree,
-            points,
-            weights,
             knots,
-            periodic,
             hw,
+            rational,
+            periodic,
+            ev_knots,
+            ev_hw,
+            ev_divide,
+            _point: PhantomData,
         }
     }
 
-    /// Builds from a homogeneous spline.
-    pub(crate) fn from_spline(s: Spline, rational: bool, periodic: bool) -> Self {
-        let points = s
-            .cps
-            .iter()
-            .map(|&h| P::from_xyz(dehomogenize(h, rational)))
-            .collect();
-        let weights = rational.then(|| s.cps.iter().map(|h| h[3]).collect());
+    /// Builds a non-periodic curve from a homogeneous spline.
+    pub(crate) fn from_spline(s: Spline, rational: bool) -> Self {
         let hw = if rational {
             s.cps
         } else {
             s.cps.iter().map(|h| [h[0], h[1], h[2], 1.0]).collect()
         };
-        Self {
-            degree: s.degree,
-            points,
-            weights,
-            knots: s.knots,
-            periodic,
-            hw,
-        }
+        Self::from_stored(s.degree, s.knots, hw, rational, false)
     }
 
-    /// The homogeneous spline of this curve (a periodic curve's wrapped data, read as a
-    /// non-periodic spline over the same range, which is the same geometry).
+    /// The stored homogeneous spline.
     pub(crate) fn to_spline(&self) -> Spline {
         Spline {
             degree: self.degree,
@@ -224,28 +337,55 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
     }
 
+    /// The evaluation spline (see [`NurbsCurve`]): for a periodic curve the knot sequence and
+    /// control points over one period plus `degree` spans on each side.
+    pub(crate) fn eval_spline(&self) -> Spline {
+        Spline {
+            degree: self.degree,
+            knots: self.ev_knots.clone(),
+            cps: self.ev_hw.clone(),
+        }
+    }
+
     // ----- data access -----
+
+    /// Index of the stored control point reported at index `i`. A periodic curve reports
+    /// stored point `i − 1` at index `i ≥ 1` and stored point `N − 2` at index 0.
+    fn reported_index(&self, i: usize) -> usize {
+        let n = self.hw.len();
+        if !self.periodic || n < 2 {
+            i
+        } else if i == 0 {
+            n - 2
+        } else {
+            i - 1
+        }
+    }
 
     /// Fusion's `getData`. `weights` is empty for a non-rational curve.
     #[must_use]
     pub fn get_data(&self) -> NurbsCurveData<P> {
         NurbsCurveData {
-            control_points: self.points.clone(),
+            control_points: self.control_points(),
             degree: self.degree,
             knots: self.knots.clone(),
-            is_rational: self.is_rational(),
-            weights: self.weights.clone().unwrap_or_default(),
+            is_rational: self.rational,
+            weights: self.weights().unwrap_or_default(),
             is_periodic: self.periodic,
         }
     }
 
     /// Fusion's `set`: replaces the whole definition. On failure the curve is unchanged.
     ///
-    /// With `is_rational == false` the `weights` argument is ignored (see
-    /// [`SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL`]).
+    /// The weights are read only when `is_rational` is true and `weights` is not empty; with
+    /// `is_rational` true and no weights the curve becomes non-rational.
+    ///
+    /// Returns `Ok(false)` on success, as Fusion's `set` does: it reports `false` even
+    /// though the curve has been replaced.
     ///
     /// # Errors
-    /// As [`create_rational`](Self::create_rational).
+    /// As [`create_non_rational`](Self::create_non_rational), and `invalid argument weights`
+    /// when weights are read and their count is not the control-point count.
     pub fn set(
         &mut self,
         control_points: &[P],
@@ -254,34 +394,18 @@ impl<P: ControlPoint> NurbsCurve<P> {
         is_rational: bool,
         weights: &[f64],
         is_periodic: bool,
-    ) -> Result<(), NurbsError> {
-        let w = if is_rational {
-            Some(weights)
-        } else if SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL || weights.is_empty() {
-            None
-        } else {
-            return invalid("weights");
-        };
-        validate(control_points, degree, knots, w, is_periodic)?;
-        let s = Self::from_parts(
-            degree,
-            control_points.to_vec(),
-            w.map(<[f64]>::to_vec),
-            knots.to_vec(),
-            is_periodic,
-        );
-        if w.is_some() && !cache_is_exact(control_points, &s.hw) {
-            return invalid("controlPoints");
-        }
-        *self = s;
-        Ok(())
+    ) -> Result<bool, NurbsError> {
+        let w = (is_rational && !weights.is_empty()).then_some(weights);
+        validate(control_points.len(), degree, knots, w, is_periodic)?;
+        *self = Self::build(control_points, w, degree, knots, is_periodic);
+        Ok(false)
     }
 
     /// Number of control points.
     #[inline]
     #[must_use]
     pub fn control_point_count(&self) -> usize {
-        self.points.len()
+        self.hw.len()
     }
 
     /// Degree.
@@ -298,16 +422,11 @@ impl<P: ControlPoint> NurbsCurve<P> {
         self.knots.len()
     }
 
-    /// True when the curve is rational: it has weights (see [`RATIONAL_MEANS_HAS_WEIGHTS`];
-    /// with that choice off, only weights that are not all equal make it rational).
+    /// True when the curve was given weights (whatever their values).
     #[inline]
     #[must_use]
     pub fn is_rational(&self) -> bool {
-        match &self.weights {
-            None => false,
-            Some(_) if RATIONAL_MEANS_HAS_WEIGHTS => true,
-            Some(w) => w.iter().any(|&x| x != w[0]),
-        }
+        self.rational
     }
 
     /// True for a periodic curve.
@@ -317,26 +436,55 @@ impl<P: ControlPoint> NurbsCurve<P> {
         self.periodic
     }
 
-    /// True when the curve is periodic or its end points coincide within
-    /// [`closure_tolerance`].
+    /// True when the curve's start and end points coincide within [`POINT_TOLERANCE`], or
+    /// when its range is bounded, its start knot (and, for a non-periodic curve, its end
+    /// knot) has multiplicity at least `degree + 1` and its first and last stored weighted
+    /// control points coincide within that tolerance.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        if self.periodic {
+        let tol2 = POINT_TOLERANCE * POINT_TOLERANCE;
+        let r = self.parameter_range();
+        let a = self.eval_at(r.start, 0)[0];
+        let b = self.eval_at(r.end, 0)[0];
+        let d2 = (a[1] - b[1]) * (a[1] - b[1])
+            + (a[0] - b[0]) * (a[0] - b[0])
+            + (a[2] - b[2]) * (a[2] - b[2]);
+        if d2 <= tol2 {
             return true;
         }
-        let r = self.parameter_range();
-        let a = self.eval_mapped(r.start, 0)[0];
-        let b = self.eval_mapped(r.end, 0)[0];
-        let d2: f64 = (0..3).map(|i| (a[i] - b[i]) * (a[i] - b[i])).sum();
-        let tol = closure_tolerance();
-        d2 <= tol * tol
+        let order = self.degree + 1;
+        let k = &self.knots;
+        let (Some(&first), Some(&last)) = (k.first(), k.last()) else {
+            return false;
+        };
+        let (Some(h0), Some(h1)) = (self.hw.first(), self.hw.last()) else {
+            return false;
+        };
+        let start_mult = k.iter().filter(|&&x| x == first).count();
+        let end_mult = k.iter().filter(|&&x| x == last).count();
+        let hd2 = (h0[1] - h1[1]) * (h0[1] - h1[1])
+            + (h0[0] - h1[0]) * (h0[0] - h1[0])
+            + (h0[2] - h1[2]) * (h0[2] - h1[2]);
+        r.is_bounded()
+            && start_mult >= order
+            && (self.periodic || end_mult >= order)
+            && hd2 <= tol2
     }
 
-    /// Control points.
-    #[inline]
+    /// Control points: each stored weighted point divided by its weight (so a rational
+    /// point can differ from the given one in the last bit). For a periodic curve see
+    /// [`NurbsCurve`]: index 0 and the last index report the second-to-last stored point and
+    /// index `i ≥ 1` reports stored point `i − 1`.
     #[must_use]
-    pub fn control_points(&self) -> &[P] {
-        &self.points
+    pub fn control_points(&self) -> Vec<P> {
+        (0..self.hw.len())
+            .map(|i| {
+                P::from_xyz(dehomogenize(
+                    self.hw[self.reported_index(i)],
+                    self.rational,
+                ))
+            })
+            .collect()
     }
 
     /// Knot vector.
@@ -346,180 +494,140 @@ impl<P: ControlPoint> NurbsCurve<P> {
         &self.knots
     }
 
-    /// Weights, `None` for a non-rational curve.
-    #[inline]
+    /// Weights (in the order of [`control_points`](Self::control_points)), `None` for a
+    /// non-rational curve.
     #[must_use]
-    pub fn weights(&self) -> Option<&[f64]> {
-        self.weights.as_deref()
+    pub fn weights(&self) -> Option<Vec<f64>> {
+        self.rational.then(|| {
+            (0..self.hw.len())
+                .map(|i| self.hw[self.reported_index(i)][3])
+                .collect()
+        })
     }
 
-    /// Homogeneous control points `(w·x, w·y, w·z, w)` (`z = 0` in 2D) used for evaluation.
-    /// The weights are the given ones, except that extreme weights are rescaled by an exact
-    /// power of two (see [`weight_scale`](crate::policy::weight_scale)).
+    /// The stored weighted control points `(w·x, w·y, w·z, w)` (`z = 0` in 2D; `w = 1` for a
+    /// non-rational curve), in storage order.
     #[inline]
     #[must_use]
     pub fn homogeneous_points(&self) -> &[Homogeneous] {
         &self.hw
     }
 
-    /// Parameter range `[knots[degree], knots[N]]`.
+    /// Parameter range: `[knots[d], knots[N]]` for a non-periodic curve, `[t₀, t_L]` for a
+    /// periodic one. It is reversed or empty when the knots are.
     #[inline]
     #[must_use]
     pub fn parameter_range(&self) -> Interval {
-        Interval::new(self.knots[self.degree], self.knots[self.points.len()])
+        let k = &self.ev_knots;
+        Interval::new(k[self.degree], k[k.len() - 1 - self.degree])
     }
 
-    /// Period of a periodic curve (`knots[N] − knots[degree]`), `None` otherwise.
+    /// Period of a periodic curve (`t_L − t₀`), `None` otherwise.
     #[inline]
     #[must_use]
     pub fn period(&self) -> Option<f64> {
-        self.periodic.then(|| self.parameter_range().length())
-    }
-
-    /// Multiplicity of the knot value `t` (exact comparison).
-    #[inline]
-    #[must_use]
-    pub fn knot_multiplicity(&self, t: f64) -> usize {
-        knot_multiplicity(&self.knots, t)
+        self.periodic.then(|| {
+            let r = self.parameter_range();
+            r.end - r.start
+        })
     }
 
     // ----- evaluation -----
 
-    /// Maps a parameter into the range: wraps a periodic curve, clamps the slack beyond the
-    /// ends of a non-periodic one. The curve counterpart of the surface's
-    /// [`map_uv`](crate::NurbsSurface::map_uv): [`span_of`](Self::span_of) maps internally,
-    /// but [`eval_span`](Self::eval_span) does not, so a parameter that may lie outside the
-    /// range is evaluated through its mapped value:
-    ///
-    /// ```text
-    /// let m = c.map_parameter(t);
-    /// let d = c.eval_span(c.span_of(t), m, order)?;
-    /// ```
-    ///
-    /// Mapping is pure (wrap or clamp, no finiteness check; a non-finite parameter maps to a
-    /// range value on a non-periodic curve and to itself on a periodic one) — the editing
-    /// methods validate parameters before mapping them.
+    /// Knots of the evaluation layout.
     #[inline]
-    pub fn map_parameter(&self, t: f64) -> f64 {
-        let r = self.parameter_range();
-        if self.periodic {
-            wrap(t, r.start, r.end - r.start)
-        } else {
-            r.clamp(t)
-        }
+    pub(crate) fn ev_knots(&self) -> &[f64] {
+        &self.ev_knots
     }
 
-    /// The parameter the evaluator computes at: wrapped into the range on a periodic curve
-    /// (the curve repeats), unchanged otherwise (an open curve extrapolates its end pieces).
+    /// Weighted control points of the evaluation layout.
     #[inline]
-    #[must_use]
-    pub fn evaluation_parameter(&self, t: f64) -> f64 {
+    pub(crate) fn ev_points(&self) -> &[Homogeneous] {
+        &self.ev_hw
+    }
+
+    /// True when evaluation divides by the accumulated weight.
+    #[inline]
+    pub(crate) fn ev_rational(&self) -> bool {
+        self.ev_divide
+    }
+
+    /// Number of evaluation spans' control points (`ev_knots.len() − degree − 1`).
+    #[inline]
+    pub(crate) fn ev_count(&self) -> usize {
+        self.ev_knots.len() - self.degree - 1
+    }
+
+    /// A periodic curve's parameter brought into its range by whole periods; other curves'
+    /// parameters unchanged.
+    #[inline]
+    pub(crate) fn wrap(&self, t: f64) -> f64 {
         if self.periodic {
             let r = self.parameter_range();
-            wrap(t, r.start, r.end - r.start)
+            wrap_periodic(t, r.start, r.end)
         } else {
             t
         }
     }
 
-    /// The knot span containing `t`: the parameter is mapped into the range first (wrapped
-    /// for a periodic curve, clamped otherwise). Pass the mapped parameter
-    /// ([`map_parameter`](Self::map_parameter)), not `t`, to [`eval_span`](Self::eval_span)
-    /// when `t` can lie outside the range.
+    /// The evaluation span for a parameter already wrapped (see [`wrap`](Self::wrap)).
     #[inline]
-    #[must_use]
-    pub fn span_of(&self, t: f64) -> usize {
-        find_span(
-            self.degree,
-            &self.knots,
-            self.points.len(),
-            self.map_parameter(t),
-        )
+    pub(crate) fn span_at(&self, t: f64) -> usize {
+        let s = curve_span_parameter(self.degree, &self.ev_knots, t);
+        find_span(self.degree, &self.ev_knots, self.ev_count(), s)
     }
 
-    /// Cartesian derivatives `[C, C', C'', C''']` (up to `order`) at a parameter already
-    /// inside the range.
+    /// Cartesian derivatives `[C, C', C'', C''']` (up to `order`) at `t`: a periodic curve
+    /// wraps `t` into its range; the span is chosen as described on
+    /// [`curve_span_parameter`](crate::basis::curve_span_parameter) and its polynomial is
+    /// evaluated at `t` itself (so parameters outside a non-periodic range extrapolate).
     #[inline]
-    pub fn eval_mapped(&self, t: f64, order: usize) -> [[f64; 3]; 4] {
-        let span = find_span(self.degree, &self.knots, self.points.len(), t);
-        self.eval_span_unchecked(span, t, order)
+    pub(crate) fn eval_at(&self, t: f64, order: usize) -> [[f64; 3]; 4] {
+        let t = self.wrap(t);
+        self.eval_span_unchecked(self.span_at(t), t, order)
     }
 
-    /// As [`eval_mapped`](Self::eval_mapped) with a known span (see [`span_of`](Self::span_of)).
-    /// At a knot of multiplicity above zero the derivatives are the one-sided ones of the span.
-    ///
-    /// # Errors
-    /// `invalid argument span` when `span` is outside the active range
-    /// `[degree, points.len() - 1]` or covers a zero-width knot interval (no polynomial
-    /// piece, so the evaluation would be 0/0), and `invalid argument parameter` when `t` is
-    /// outside the closed interval `[knots[span], knots[span + 1]]`. Both sides of a knot
-    /// stay evaluable at the knot itself, from their own span.
-    #[inline]
-    pub fn eval_span(
-        &self,
-        span: usize,
-        t: f64,
-        order: usize,
-    ) -> Result<[[f64; 3]; 4], NurbsError> {
-        if span < self.degree
-            || span >= self.points.len()
-            || self.knots[span] >= self.knots[span + 1]
-        {
-            return invalid("span");
-        }
-        let (lo, hi) = (self.knots[span], self.knots[span + 1]);
-        if !(t >= lo && t <= hi) {
-            return invalid("parameter");
-        }
-        Ok(self.eval_span_unchecked(span, t, order))
-    }
-
-    /// Unchecked explicit-span kernel. Internal callers derive the span with
-    /// [`find_span`](crate::basis::find_span) (or [`find_span_hinted`]) from a parameter
-    /// inside the range, which guarantees an active, non-degenerate span containing `t`.
-    ///
-    /// The homogeneous accumulation and quotient rule are homogeneous of degree one in the
-    /// cache, and a power-of-two scale rounds exactly, so a cache rescued away from an
-    /// underflow — whose Cartesian quotient is finite while its homogeneous accumulation
-    /// overflows — is re-evaluated on a scaled copy until the result is finite (see
-    /// [`with_eval_headroom`](crate::point::with_eval_headroom)).
+    /// Cartesian derivatives of the polynomial piece of evaluation span `span` at `t`.
     #[inline]
     pub(crate) fn eval_span_unchecked(&self, span: usize, t: f64, order: usize) -> [[f64; 3]; 4] {
-        let rational = self.weights.is_some();
-        crate::point::with_eval_headroom(
-            rational,
-            &self.hw,
-            |cache| {
-                let h = crate::eval::curve_hders(self.degree, &self.knots, cache, span, t, order);
-                crate::eval::rational_curve_ders(&h, order, rational)
-            },
-            |c| c.iter().flatten().all(|x| x.is_finite()),
-            |out, s| {
-                for row in out.iter_mut() {
-                    for c in row.iter_mut() {
-                        *c *= s;
-                    }
-                }
-            },
-        )
+        let h = crate::eval::curve_hders(self.degree, &self.ev_knots, &self.ev_hw, span, t, order);
+        crate::eval::rational_curve_ders(&h, order, self.ev_divide)
+    }
+
+    /// Fusion's on-curve parameter test: `t` is accepted when it lies in the parameter range
+    /// (a NaN parameter is accepted too) or when the point at `t` coincides within
+    /// [`POINT_TOLERANCE`] with the start or the end point.
+    #[must_use]
+    pub fn accepts_parameter(&self, t: f64) -> bool {
+        let r = self.parameter_range();
+        if !(t < r.start || t > r.end) {
+            return true;
+        }
+        let q = self.eval_at(t, 0)[0];
+        let near = |u: f64| {
+            let c = self.eval_at(u, 0)[0];
+            let d2: f64 = (0..3).map(|i| (c[i] - q[i]) * (c[i] - q[i])).sum();
+            d2 <= POINT_TOLERANCE * POINT_TOLERANCE
+        };
+        near(r.start) || near(r.end)
     }
 
     // ----- Bézier decomposition -----
 
     /// The Bézier decomposition: one homogeneous Bézier control polygon (degree + 1 points)
-    /// per nonempty knot span of the active domain `[knots[degree], knots[N]]`, in knot
-    /// order, keeping the curve's degree and knot vector. Spans inside a repeated knot carry
-    /// no polynomial piece and are skipped; consecutive polygons meet at knots of multiplicity
-    /// at most `degree`, while across a jump knot (multiplicity `degree + 1`) they end and
-    /// start at the curve's different one-sided limits. For a rational curve the polygons are
-    /// homogeneous (`w·x, w·y, w·z, w`); their projections are the Cartesian Bézier control
-    /// points.
+    /// per nonempty knot span of the evaluation layout inside the parameter range, in knot
+    /// order, keeping the curve's degree. Spans inside a repeated knot carry no polynomial
+    /// piece and are skipped; consecutive polygons meet at knots of multiplicity at most
+    /// `degree`, while across a jump knot (multiplicity `degree + 1`) they end and start at
+    /// the curve's different one-sided limits. A periodic curve's polygons cover one period.
+    /// For a rational curve the polygons are homogeneous (`w·x, w·y, w·z, w`); their
+    /// projections are the Cartesian Bézier control points.
     #[must_use]
     pub fn bezier_segments(&self) -> Vec<Vec<Homogeneous>> {
         let p = self.degree;
         let mut out = Vec::new();
-        for span in p..self.points.len() {
-            let (lo, hi) = (self.knots[span], self.knots[span + 1]);
+        for span in p..self.ev_count() {
+            let (lo, hi) = (self.ev_knots[span], self.ev_knots[span + 1]);
             if lo < hi {
                 out.push(self.bezier(span, lo, hi)[..=p].to_vec());
             }
@@ -527,26 +635,22 @@ impl<P: ControlPoint> NurbsCurve<P> {
         out
     }
 
-    /// Bézier control points of the polynomial piece of `span` restricted to `[a, b]` (both
-    /// inside the span), by blossoming: point `i` is the blossom at `a` (`degree − i` times)
-    /// and `b` (`i` times).
-    pub(crate) fn bezier(&self, span: usize, a: f64, b: f64) -> [Homogeneous; MAX_ORDER] {
+    /// Bézier control points of the polynomial piece of evaluation span `span` restricted to
+    /// `[a, b]`, by blossoming: point `i` is the blossom at `a` (`degree − i` times) and `b`
+    /// (`i` times). Degrees above the stack tier are not decomposed (empty result).
+    pub(crate) fn bezier(&self, span: usize, a: f64, b: f64) -> Vec<Homogeneous> {
         let p = self.degree;
-        let knots = &self.knots;
-        let cps = &self.hw;
-        let mut out = [[0.0; 4]; MAX_ORDER];
-        let mut d = [[0.0; 4]; MAX_ORDER];
-        for (i, o) in out.iter_mut().enumerate().take(p + 1) {
-            d[..=p].copy_from_slice(&cps[span - p..=span]);
+        let knots = &self.ev_knots;
+        let cps = &self.ev_hw;
+        let mut out = vec![[0.0; 4]; p + 1];
+        let mut d = vec![[0.0; 4]; p + 1];
+        for (i, o) in out.iter_mut().enumerate() {
+            d.copy_from_slice(&cps[span - p..=span]);
             for r in 1..=p {
                 let x = if r <= p - i { a } else { b };
                 for j in (r..=p).rev() {
                     let lo = knots[span - p + j];
                     let hi = knots[span + 1 + j - r];
-                    // Both coefficients come from the knot distances directly: when a control
-                    // coordinate lies far outside the span, `(x - lo) / (hi - lo)` can round to
-                    // 1 and `1 - alpha` would then be exactly 0, erasing that control point's
-                    // contribution (review finding 1).
                     let width = hi - lo;
                     let ca = (x - lo) / width;
                     let cb = (hi - x) / width;
@@ -555,217 +659,135 @@ impl<P: ControlPoint> NurbsCurve<P> {
             }
             *o = d[p];
         }
+        let _ = MAX_ORDER;
         out
     }
 
     // ----- editing -----
 
-    /// Fusion's `reverse`: flips the parameter direction in place, keeping the shape and the
-    /// parameter range (each knot `k` becomes [`reversed_knot`]`(start, end, k)`).
+    /// Fusion's `reverse`: flips the parameter direction in place.
     ///
-    /// Errors with `invalid argument knots` when the mirrored knot vector is not a valid knot
-    /// vector — mirroring can carry an exterior knot out of the finite range, or round
-    /// distinct knots onto one another past the multiplicity limit, which would silently drop
-    /// a span — or when mirroring collapses a nonzero-width active span to zero width
-    /// (distinct knots rounding onto one another inside the range), which would silently
-    /// drop the polynomial piece that span carried — and leaves the curve unchanged.
-    pub fn reverse(&mut self) -> Result<(), NurbsError> {
+    /// A non-periodic curve keeps its knot span: knot `i` becomes
+    /// `(k₀ + k_last) − k_(last − i)`, and the control points and weights are reversed. A
+    /// periodic curve is first opened into its clamped form over one period, reversed that
+    /// way, and closed again: its knots become `k′₀` repeated `d` times followed by
+    /// `k′₁ … k′_L` (with `k′ⱼ = t₀ + t_L − t_(L − j)`), its `N + d − 1` control points the
+    /// reversed open points from the second one on, followed by that second point again.
+    pub fn reverse(&mut self) {
+        if !self.periodic {
+            let s = reversed_spline(&self.to_spline());
+            *self = Self::from_stored(self.degree, s.knots, s.cps, self.rational, false);
+            return;
+        }
+        let p = self.degree;
         let r = self.parameter_range();
-        let knots: Vec<f64> = self
-            .knots
-            .iter()
-            .rev()
-            .map(|&k| reversed_knot(r.start, r.end, k))
-            .collect();
-        if !knot_vector_is_valid(&knots, self.degree, self.points.len()) {
-            return invalid("knots");
-        }
-        // Mirroring maps old span `s` onto mirrored span `m - 2 - s` (with
-        // `m = knots.len()`): reject when a nonzero-width active span has zero width
-        // after mirroring, which the validity check alone cannot see.
-        let m = knots.len();
-        if (self.degree..self.points.len())
-            .any(|s| self.knots[s] < self.knots[s + 1] && knots[m - 1 - s] <= knots[m - 2 - s])
-        {
-            return invalid("knots");
-        }
-        self.knots = knots;
-        self.points.reverse();
-        if let Some(w) = &mut self.weights {
-            w.reverse();
-        }
-        self.hw.reverse();
-        Ok(())
+        let open = self.eval_spline().sub_spline(r.start, r.end);
+        let rev = reversed_spline(&open);
+        let m = rev.knots.len();
+        // Close: drop the trailing `p` knots and the first knot (one seam copy), and keep the
+        // points from the second one on, then repeat that second point.
+        let knots: Vec<f64> = rev.knots[1..m - p].to_vec();
+        let mut cps: Vec<Homogeneous> = rev.cps[1..].to_vec();
+        cps.push(rev.cps[1.min(rev.cps.len() - 1)]);
+        *self = Self::from_stored(p, knots, cps, self.rational, true);
     }
 
-    /// Fusion's `transformBy`: transforms the curve by `m` in place.
-    ///
-    /// An affine matrix (bottom row `0 … 0 1`) maps the control points and keeps the weights.
-    /// Any other matrix is applied to the homogeneous control points, which is exact for
-    /// projective maps; the curve then becomes rational.
-    ///
-    /// # Errors
-    /// `invalid argument matrix` when the result is not a valid curve (a non-finite point, or
-    /// a projective map that sends a control point to or beyond infinity, giving a weight
-    /// that is not positive). The curve is then unchanged.
-    pub fn transform_by(&mut self, m: &P::Matrix) -> Result<(), NurbsError> {
-        if P::matrix_is_affine(m) {
-            let points: Vec<P> = self.points.iter().map(|p| p.transformed_by(m)).collect();
-            if !points.iter().all(|p| p.is_finite()) {
-                return invalid("matrix");
-            }
-            self.hw = homogeneous_points(&points, self.weights.as_deref());
-            self.points = points;
-            return Ok(());
-        }
+    /// Fusion's `transformBy`: maps every control point by `m` (with the projective division
+    /// by the last row) and keeps the weights.
+    pub fn transform_by(&mut self, m: &P::Matrix) {
+        let rational = self.rational;
         let hw: Vec<Homogeneous> = self
             .hw
             .iter()
-            .map(|&h| P::transform_homogeneous(h, m))
+            .map(|&h| {
+                let w = h[3];
+                let c = dehomogenize(h, rational);
+                let t = P::transform_projective(c, m);
+                if rational {
+                    [t[0] * w, t[1] * w, t[2] * w, w]
+                } else {
+                    [t[0], t[1], t[2], 1.0]
+                }
+            })
             .collect();
-        let s = Spline {
-            degree: self.degree,
-            knots: self.knots.clone(),
-            cps: hw,
-        };
-        if !s.is_valid() || !weights_are_valid(&s.cps.iter().map(|h| h[3]).collect::<Vec<_>>()) {
-            return invalid("matrix");
-        }
-        *self = Self::from_spline(s, true, self.periodic);
-        Ok(())
+        *self = Self::from_stored(self.degree, self.knots.clone(), hw, rational, self.periodic);
     }
 
-    /// Validates an edit parameter: finite and inside the range (with the evaluator slack),
-    /// mapped into the range.
-    fn edit_parameter(&self, t: f64, name: &'static str) -> Result<f64, NurbsError> {
-        if !t.is_finite() {
-            return invalid(name);
-        }
-        let r = self.parameter_range();
-        if !self.periodic {
-            let slack = range_slack(r.start, r.end);
-            if t < r.start - slack || t > r.end + slack {
-                return invalid(name);
-            }
-        }
-        Ok(self.map_parameter(t))
-    }
-
-    /// Fusion's `extract`: a new clamped curve covering `[start_param, end_param]`, with the
-    /// original parameter values (the result's knots start at `start_param`).
+    /// Fusion's `extract`: the part of the curve from `start_param` to `end_param`.
     ///
-    /// On a periodic curve both parameters wrap into the range and an end at or before the
-    /// start runs through the seam (equal parameters give one full period). The result is not
-    /// periodic.
+    /// The parameters are checked against the range with no tolerance; their order is not
+    /// checked. Each side that is not at its end of the range (within [`KNOT_TOLERANCE`]) gets
+    /// knots inserted up to multiplicity `degree + 1` there and the curve is cut at that knot
+    /// (the start side first, keeping what follows it; then the end side, keeping what
+    /// precedes it); a side where no knot had to be inserted is not cut. When both sides are
+    /// at the ends the curve is returned unchanged. The result keeps the original parameter
+    /// values. A periodic curve is opened into its clamped form over one period first.
     ///
     /// # Errors
-    /// `invalid argument startParam` / `endParam` for a non-finite parameter or one outside the
-    /// range of a non-periodic curve, and `endParam` when it does not lie after `start_param`
-    /// on a non-periodic curve (see [`EXTRACT_REVERSED_RANGE_FAILS`]).
+    /// `invalid argument startParam` when `start_param` is before the range, `endParam` when
+    /// `end_param` is after it (or NaN).
     pub fn extract(&self, start_param: f64, end_param: f64) -> Result<Self, NurbsError> {
-        let mut s = self.edit_parameter(start_param, "startParam")?;
-        let mut e = self.edit_parameter(end_param, "endParam")?;
-        let rational = self.weights.is_some();
-        let sub = if self.periodic {
-            periodic_parts(&[self.to_spline()], s, e, closure_tolerance())
-                .pop()
-                .expect("one line")
-        } else {
-            if e <= s {
-                if EXTRACT_REVERSED_RANGE_FAILS || e == s {
-                    return invalid("endParam");
-                }
-                std::mem::swap(&mut s, &mut e);
-            }
-            self.to_spline().sub_spline(s, e)
-        };
-        if !sub.is_valid() {
-            // A range too narrow to be represented (knots closer than the smallest normal
-            // number).
+        let r = self.parameter_range();
+        if start_param < r.start {
+            return invalid("startParam");
+        }
+        if !(end_param <= r.end) {
             return invalid("endParam");
         }
-        Ok(Self::from_spline(sub, rational, false))
-    }
-
-    /// Splits the curve at `t` (strictly inside the range) into the pieces before and after
-    /// it, each clamped and keeping the original parameters. A periodic curve is split over
-    /// its principal range; neither piece is periodic.
-    ///
-    /// # Errors
-    /// `invalid argument parameter` for a non-finite `t` or one not strictly inside the range.
-    pub fn split_at(&self, t: f64) -> Result<(Self, Self), NurbsError> {
-        if !t.is_finite() {
-            return invalid("parameter");
+        let start_at_end = (r.start - start_param).abs() < KNOT_TOLERANCE;
+        let end_at_end = (r.end - end_param).abs() < KNOT_TOLERANCE;
+        if start_at_end && end_at_end {
+            return Ok(self.clone());
         }
-        let r = self.parameter_range();
-        if t <= r.start || t >= r.end {
-            return invalid("parameter");
+        let mut s = if self.periodic {
+            self.eval_spline().sub_spline(r.start, r.end)
+        } else {
+            self.to_spline()
+        };
+        if !start_at_end && let Some(i) = s.insert_to_full_multiplicity(start_param) {
+            s = s.split_at_knot(i).1;
         }
-        let s = self.to_spline();
-        let rational = self.weights.is_some();
-        let (a, b) = (s.sub_spline(r.start, t), s.sub_spline(t, r.end));
-        if !(a.is_valid() && b.is_valid()) {
-            return invalid("parameter");
+        if !end_at_end && let Some(i) = s.insert_to_full_multiplicity(end_param) {
+            s = s.split_at_knot(i).0;
         }
-        Ok((
-            Self::from_spline(a, rational, false),
-            Self::from_spline(b, rational, false),
-        ))
-    }
-
-    /// The same curve with clamped ends (end knots of multiplicity `degree + 1`) and not
-    /// periodic. A clamped non-periodic curve is returned unchanged.
-    #[must_use]
-    pub fn to_clamped(&self) -> Self {
-        let s = self.to_spline();
-        if s.is_clamped() && !self.periodic {
-            return self.clone();
-        }
-        let r = self.parameter_range();
-        Self::from_spline(s.sub_spline(r.start, r.end), self.weights.is_some(), false)
+        Ok(Self::from_spline(s, self.rational))
     }
 
     /// Fusion's `merge`: a new curve made of this curve followed by `other`, its start
     /// attached to this curve's end even when the two are apart (callers check the gap).
     ///
-    /// A periodic input makes the merge a no-op (Fusion's `joinWith` returns `this`
-    /// unchanged). Otherwise both curves are clamped and brought to the higher degree;
-    /// `other`'s knots are shifted so its first knot equals this curve's last knot; all
-    /// knots, control points (and weights, when either curve is rational) are appended,
-    /// giving a junction knot of multiplicity `degree + 1`. The junction knot then loses
-    /// at most one copy, and only when the curves meet there: the left and right limit
-    /// positions at the junction (this curve's last and `other`'s first control point)
-    /// are within [`merge_removal_tolerance`]. Ends that are apart are not moved: the
-    /// result jumps at the junction and the junction knot keeps its full multiplicity.
-    ///
-    /// # Errors
-    /// None for valid curves; the `Result` mirrors Fusion's `invalid argument nurbsCurve`.
-    pub fn merge(&self, other: &Self) -> Result<Self, NurbsError> {
-        if self.is_periodic() || other.is_periodic() {
-            return Ok(self.clone());
-        }
-        let mut a = self.to_clamped().to_spline();
-        let mut b = other.to_clamped().to_spline();
+    /// The lower degree is raised to the higher one. When only one curve is rational the
+    /// other gets uniform weights equal to the rational curve's weight at the junction; when
+    /// both are and their junction weights differ, `other`'s weights are scaled by the ratio.
+    /// `other`'s knots are shifted so its first knot equals this curve's last knot and its
+    /// leading `degree + 1` knots are dropped; all control points are kept, giving a junction
+    /// knot of multiplicity `degree + 1`. One copy of it is then removed when the curve is
+    /// continuous there within [`POINT_TOLERANCE`]. The result keeps this curve's periodic
+    /// flag.
+    #[must_use]
+    pub fn merge(&self, other: &Self) -> Self {
+        let mut a = self.to_spline();
+        let mut b = other.to_spline();
         if a.degree < b.degree {
             a = a.elevate_degree(b.degree - a.degree);
         } else if b.degree < a.degree {
             b = b.elevate_degree(a.degree - b.degree);
         }
         let p = a.degree;
-        // Give the second curve's first control point the weight of the first curve's last
-        // one (a common rescaling of its weights, which keeps its shape), so a junction whose
-        // ends meet is recognised as removable even when the weights there differ.
-        let ea = a.cps[a.cps.len() - 1];
-        let sb = b.cps[0];
-        let wa = ea[3];
-        let wb = sb[3];
-        if wa != wb {
+        let (ra, rb) = (self.rational, other.rational);
+        let wa = a.cps.last().map_or(1.0, |h| h[3]);
+        let wb = b.cps.first().map_or(1.0, |h| h[3]);
+        if ra && !rb {
+            b = b.reweighted(wa);
+        } else if rb && !ra {
+            a = a.reweighted(wb);
+        } else if ra && rb && wa != wb {
             b = b.reweighted(wa / wb);
         }
         let junction = *a.knots.last().expect("knots");
         let shift = junction - b.knots[0];
         let mut knots = a.knots;
-        knots.extend(b.knots[p + 1..].iter().map(|&k| k + shift));
+        knots.extend(b.knots.iter().skip(p + 1).map(|&k| k + shift));
         let mut cps = a.cps;
         cps.extend_from_slice(&b.cps);
         let mut s = Spline {
@@ -773,120 +795,24 @@ impl<P: ControlPoint> NurbsCurve<P> {
             knots,
             cps,
         };
-        if !s.is_valid() {
-            // The shifted knots of `other` cannot be represented next to this curve's range
-            // (distinct knots collapse), or the rescaled weights are out of range.
-            return invalid("nurbsCurve");
-        }
-        // Fusion (`removeKnot` after the merge): the junction knot loses at most one copy,
-        // and only when the limit positions at the junction meet — the first curve's last
-        // and the second curve's first control point (degree elevation and the weight
-        // rescaling above leave both in place), compared as Euclidean points. A gap keeps
-        // the junction at full multiplicity: the result jumps there.
-        let tol = merge_removal_tolerance();
-        let ex = [ea[0] / ea[3], ea[1] / ea[3], ea[2] / ea[3]];
-        let sx = [sb[0] / sb[3], sb[1] / sb[3], sb[2] / sb[3]];
-        let d2 = (ex[0] - sx[0]) * (ex[0] - sx[0])
-            + (ex[1] - sx[1]) * (ex[1] - sx[1])
-            + (ex[2] - sx[2]) * (ex[2] - sx[2]);
-        if d2 <= tol * tol {
-            s.remove_knot(junction, 1, tol);
-        }
-        Ok(Self::from_spline(
-            s,
-            self.weights.is_some() || other.weights.is_some(),
-            false,
-        ))
+        s.remove_junction_copy(junction, POINT_TOLERANCE);
+        let rational = ra || rb;
+        let hw = if rational {
+            s.cps
+        } else {
+            s.cps.iter().map(|h| [h[0], h[1], h[2], 1.0]).collect()
+        };
+        Self::from_stored(p, s.knots, hw, rational, self.periodic)
     }
 
-    /// Inserts the knot `t` up to `times` times (fewer when its multiplicity would exceed the
-    /// degree). The geometry is unchanged. A periodic curve becomes a non-periodic (closed)
-    /// curve with the same range. Returns the number of insertions made.
-    ///
-    /// # Errors
-    /// `invalid argument parameter` for a non-finite `t` or one outside the range.
-    pub fn insert_knot(&mut self, t: f64, times: usize) -> Result<usize, NurbsError> {
-        let t = self.edit_parameter(t, "parameter")?;
-        let mut s = self.to_spline();
-        let n = s.insert_knot(t, times);
-        if n > 0 && !s.is_valid() {
-            return invalid("parameter");
-        }
-        if n > 0 {
-            *self = Self::from_spline(s, self.weights.is_some(), false);
-        }
-        Ok(n)
-    }
-
-    /// Knot refinement: inserts each value of `new_knots` once (values whose multiplicity is
-    /// already the degree are skipped). The geometry is unchanged; a periodic curve becomes
-    /// non-periodic. Returns the number of knots inserted.
-    ///
-    /// # Errors
-    /// `invalid argument knots` when a value is non-finite or outside the range (the curve is
-    /// then unchanged).
-    pub fn refine_knots(&mut self, new_knots: &[f64]) -> Result<usize, NurbsError> {
-        let mut mapped = Vec::with_capacity(new_knots.len());
-        for &k in new_knots {
-            mapped.push(
-                self.edit_parameter(k, "knots")
-                    .map_err(|_| NurbsError::InvalidArgument("knots"))?,
-            );
-        }
-        let mut s = self.to_spline();
-        let mut count = 0;
-        for k in mapped {
-            count += s.insert_knot(k, 1);
-        }
-        if count > 0 && !s.is_valid() {
-            return invalid("knots");
-        }
-        if count > 0 {
-            *self = Self::from_spline(s, self.weights.is_some(), false);
-        }
-        Ok(count)
-    }
-
-    /// Removes the interior knot `t` up to `times` times while the curve moves by at most
-    /// `tolerance` (cm). Returns the number of removals. A periodic curve becomes
-    /// non-periodic when a knot is removed.
-    pub fn remove_knot(&mut self, t: f64, times: usize, tolerance: f64) -> usize {
-        let mut s = self.to_spline();
-        let n = s.remove_knot(t, times, tolerance);
-        if n > 0 {
-            *self = Self::from_spline(s, self.weights.is_some(), false);
-        }
-        n
-    }
-
-    /// Raises the degree by `by` without changing the geometry. The curve is clamped first;
-    /// a periodic curve becomes non-periodic.
-    ///
-    /// # Errors
-    /// `invalid argument degree` when the new degree would exceed [`MAX_DEGREE`].
-    pub fn elevate_degree(&mut self, by: usize) -> Result<(), NurbsError> {
-        if by == 0 {
-            return Ok(());
-        }
-        if by > MAX_DEGREE - self.degree {
-            return invalid("degree");
-        }
-        let s = self.to_clamped().to_spline().elevate_degree(by);
-        if !s.is_valid() {
-            return invalid("degree");
-        }
-        *self = Self::from_spline(s, self.weights.is_some(), false);
-        Ok(())
-    }
-
-    /// The bounding box of the control points (contains the curve, by the convex hull
-    /// property), as `(min, max)` coordinate triples (`z = 0` in 2D).
+    /// The bounding box of the stored control points (Cartesian), as `(min, max)`
+    /// coordinate triples (`z = 0` in 2D).
     #[must_use]
     pub fn control_box(&self) -> ([f64; 3], [f64; 3]) {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
-        for p in &self.points {
-            let c = p.xyz();
+        for &h in &self.hw {
+            let c = dehomogenize(h, self.rational);
             for i in 0..3 {
                 lo[i] = lo[i].min(c[i]);
                 hi[i] = hi[i].max(c[i]);
@@ -895,13 +821,25 @@ impl<P: ControlPoint> NurbsCurve<P> {
         (lo, hi)
     }
 
-    /// The start and end points of the parameter range.
+    /// The points at the start and the end of the parameter range.
     #[must_use]
     pub fn end_points(&self) -> (P, P) {
         let r = self.parameter_range();
         (
-            P::from_xyz(self.eval_mapped(r.start, 0)[0]),
-            P::from_xyz(self.eval_mapped(r.end, 0)[0]),
+            P::from_xyz(self.eval_at(r.start, 0)[0]),
+            P::from_xyz(self.eval_at(r.end, 0)[0]),
         )
+    }
+}
+
+/// The reversed spline: knot `i` becomes `(k₀ + k_last) − k_(last − i)` and the control
+/// points are reversed.
+fn reversed_spline(s: &Spline) -> Spline {
+    let m = s.knots.len();
+    let sum = s.knots[0] + s.knots[m - 1];
+    Spline {
+        degree: s.degree,
+        knots: (0..m).map(|i| sum - s.knots[m - 1 - i]).collect(),
+        cps: s.cps.iter().rev().copied().collect(),
     }
 }
