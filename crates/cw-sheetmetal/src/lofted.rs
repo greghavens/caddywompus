@@ -116,7 +116,7 @@ fn resolved_pair_check(
 
 /// §7.1 U-33: the lofted-flange body build proceeds only when it
 /// receives **exactly two** profile bodies; any other count — or a profile body that
-/// yields no wire — adds [`failure::LOFT_MIN_PROFILES_NOT_MEET`] and the feature fails
+/// yields no wire — adds [`failure::LOFT_TOO_FEW_PROFILES`] and the feature fails
 /// to compute. Three or more profiles can never produce a lofted flange, whatever the
 /// API setters accept. The two-circle case computes (§22.1).
 ///
@@ -124,7 +124,7 @@ fn resolved_pair_check(
 /// when the thickness location is the centered value — compute behaviour, not modeled.
 #[must_use]
 pub fn loft_min_profiles_check(profile_body_count: usize) -> Option<&'static str> {
-    (profile_body_count != 2).then_some(failure::LOFT_MIN_PROFILES_NOT_MEET)
+    (profile_body_count != 2).then_some(failure::LOFT_TOO_FEW_PROFILES)
 }
 
 /// The facet-control value the request carries: a facet number given as a real is
@@ -754,7 +754,7 @@ impl LoftedFlangeFeatures {
     /// `BadApiCallError` `FACET_GATE_MSG` (code 3) while
     /// the facet control is still the default ChordTolerance with no value. Join/Cut/
     /// Intersect operations succeed (§22.1, unlike base/contour). The geometry failures
-    /// (`LOFTED_FLANGE_UNABLE_BUILD_WIRE_BODY`, `LoftedFlangeInvalidSelection`,
+    /// (`LOFT_OUTLINE_NOT_BUILT`, `LoftedFlangeInvalidSelection`,
     /// `LoftedFlangeUnableToMergeSketchProfiles`) are compute status IDs; the count
     /// gate is [`loft_min_profiles_check`].
     ///
@@ -983,14 +983,8 @@ mod tests {
 
         // §7.1 U-33: exactly two profile bodies compute.
         assert_eq!(loft_min_profiles_check(2), None);
-        assert_eq!(
-            loft_min_profiles_check(1),
-            Some("LOFT_MIN_PROFILES_NOT_MEET")
-        );
-        assert_eq!(
-            loft_min_profiles_check(3),
-            Some("LOFT_MIN_PROFILES_NOT_MEET")
-        );
+        assert_eq!(loft_min_profiles_check(1), Some("LOFT_TOO_FEW_PROFILES"));
+        assert_eq!(loft_min_profiles_check(3), Some("LOFT_TOO_FEW_PROFILES"));
     }
 
     #[test]
