@@ -5,9 +5,7 @@
 //! intermediate storage is on the stack, sized by the degree tier (see
 //! [`SMALL_DEGREE_LIMIT`]).
 
-use crate::basis::{
-    MAX_ORDER, SMALL_DEGREE_LIMIT, SMALL_ORDER, basis_functions, ders_core,
-};
+use crate::basis::{MAX_ORDER, SMALL_DEGREE_LIMIT, SMALL_ORDER, basis_functions, ders_core};
 use crate::point::{Homogeneous, axpy, divide_by_weight};
 
 /// Highest derivative order the evaluators compute.
