@@ -995,6 +995,9 @@ impl Drawing {
         let shown = self.settings.format_paper_length(mm);
         Ok(match d.kind {
             DimensionKind::Diameter { .. } => format!("\u{2300}{shown}"),
+            DimensionKind::Linear { start, end, .. } if self.ends_on_one_cylinder(start, end) => {
+                format!("\u{2300}{shown}")
+            }
             DimensionKind::Radius { .. } | DimensionKind::JoggedRadius { .. } => {
                 format!("R{shown}")
             }
