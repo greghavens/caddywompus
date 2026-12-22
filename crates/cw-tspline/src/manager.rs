@@ -2095,11 +2095,12 @@ mod tests {
             let mut input =
                 EditFormInput::new(vec![Entity::vertex(v[0][0])], translation(0.0, 0.0, 1.0))
                     .unwrap();
-            assert!(input.set_soft_modification_distance(2.5));
+            assert!(input.set_soft_modification_distance(2.0));
             assert!(manager.edit_form(&input).0);
         }
         assert_eq!(body.vertex(v[0][0]).unwrap().position().z, 1.0);
-        assert!((body.vertex(v[0][1]).unwrap().position().z - 0.6).abs() < 1e-12);
+        // One edge away at distance 2: the curve at t = 0.5 is 0.25.
+        assert!((body.vertex(v[0][1]).unwrap().position().z - 0.25).abs() < 1e-12);
         assert_eq!(body.vertex(v[0][3]).unwrap().position().z, 0.0);
     }
 
