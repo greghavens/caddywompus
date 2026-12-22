@@ -40,6 +40,7 @@
 
 #![warn(missing_docs)]
 
+pub mod acis;
 pub mod error;
 pub mod format;
 pub mod header;
