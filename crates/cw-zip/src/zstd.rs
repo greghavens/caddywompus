@@ -1,15 +1,15 @@
-//! Zstandard (ZIP method 93) support: the parameters Fusion's members show, a reusable
-//! compressor with explicit options, and a reusable inflater with a provable memory bound.
+//! Zstandard (ZIP method 93) support: a reusable compressor with explicit options, and a
+//! reusable inflater with a provable memory bound.
 //!
-//! Fusion's zstd members are byte-identical to the streaming API's (`ZSTD_compressStream2`)
-//! output that [`ZstdDeflater`] produces with its encoder settings: level 3, the frame
-//! checksum on, no frame content size, no dictionary, the multi-threaded pipeline (8 workers,
-//! default job size) and the default window size — the level-3 preset declares a 2 MiB window
-//! whatever the member size, and every member of the sample archive shows exactly that.
-//! One-shot compression (`ZSTD_compress2`) cannot reproduce those frames — it caps the declared
-//! window to the source size, so small members get a smaller window than the members show — so
-//! [`ZstdDeflater`] drives the streaming API, re-initialising the context per member the way
-//! [`crate::Deflater`] resets per member.
+//! Measured result: recompressing the decoded payload of every zstd member of the sample
+//! archives with [`ZstdDeflater`]'s default settings gives the member's bytes exactly. Those
+//! settings are ours: libzstd's streaming API (`ZSTD_compressStream2`) at level 3, frame
+//! checksum on, no frame content size, no dictionary, `nbWorkers` 8 with the default job size,
+//! and the level's default window (the level-3 preset declares a 2 MiB window whatever the
+//! input size, which is the window every sample member declares). With libzstd's one-shot
+//! API (`ZSTD_compress2`) the declared window shrinks to the input size, so small payloads do
+//! not match; [`ZstdDeflater`] therefore uses the streaming API, re-initialising the context
+//! per member the way [`crate::Deflater`] resets per member.
 //!
 //! The byte-exact match was measured against libzstd 1.5.7, built from source by `zstd-sys`
 //! and pinned in `Cargo.lock`: libzstd 1.6.0 diverges on some members, and a different zstd
@@ -22,7 +22,7 @@ use zstd::zstd_safe::{CCtx, CParameter, DCtx, DParameter, InBuffer, OutBuffer, S
 
 use crate::error::{Result, ZipError};
 
-/// Compression level of Fusion's zstd members.
+/// Default compression level (the level at which the sample members recompress byte-exactly).
 pub const ZSTD_LEVEL: i32 = 3;
 
 /// Largest window size (base-two logarithm) the inflater accepts.
@@ -31,13 +31,13 @@ pub const ZSTD_LEVEL: i32 = 3;
 /// address space for it, so anything above this bound is rejected while the header is still
 /// being read, before any window is allocated. 27 is libzstd's own default limit
 /// (`ZSTD_WINDOWLOG_LIMIT_DEFAULT`) and covers every mainstream encoder (the zstd command
-/// line's `--long` tops out at 27); Fusion's members declare 21. It is set explicitly on the
+/// line's `--long` tops out at 27); the sample members declare 21. It is set explicitly on the
 /// context so the bound does not depend on the linked library's defaults.
 pub const ZSTD_WINDOW_LOG_MAX: u32 = 27;
 
 /// Version string of the zstd library actually linked (for example `"1.5.7"`).
 ///
-/// The byte-exact match with Fusion's members was measured against this library; a different
+/// The byte-exact match with the sample members was measured against this library; a different
 /// version may emit different, equally valid frames.
 #[must_use]
 pub fn zstd_version() -> &'static str {
@@ -195,7 +195,7 @@ pub const fn zstd_inflate_bound(len: usize) -> usize {
 
 /// Compression parameters of zstd members.
 ///
-/// The default is the parameter set Fusion's members are byte-identical to: level
+/// The default is the parameter set the sample members recompress byte-exactly with: level
 /// [`ZSTD_LEVEL`], frame checksum on, no frame content size, no dictionary, and no explicit
 /// window or strategy (the level-3 preset declares a 2 MiB window, which every sample member
 /// shows).
@@ -205,9 +205,9 @@ pub struct ZstdOptions {
     pub level: i32,
     /// Base-two logarithm of the window size; `None` uses the level's preset default.
     pub window_log: Option<u32>,
-    /// Write the frame's XXH64 checksum. Fusion's members have it.
+    /// Write the frame's XXH64 checksum. The sample members have it.
     pub checksum: bool,
-    /// Write the frame content size. Fusion's members do not. The input length is pledged to
+    /// Write the frame content size. The sample members do not. The input length is pledged to
     /// the encoder when set, because libzstd omits the field for an unknown total size.
     pub content_size: bool,
     /// Compression strategy; `None` uses the level preset's default.
@@ -215,7 +215,7 @@ pub struct ZstdOptions {
 }
 
 impl Default for ZstdOptions {
-    /// The parameters Fusion's members are byte-identical to.
+    /// The parameters the sample members recompress byte-exactly with.
     fn default() -> Self {
         Self {
             level: ZSTD_LEVEL,
@@ -229,8 +229,8 @@ impl Default for ZstdOptions {
 
 /// A reusable zstd compressor with explicit [`ZstdOptions`].
 ///
-/// Each [`compress_into`](Self::compress_into) call emits one complete frame, as Fusion writes
-/// one per member: the context is re-initialised at the options' level and parameters before
+/// Each [`compress_into`](Self::compress_into) call emits one complete frame (one per member,
+/// as in the sample archives): the context is re-initialised at the options' level and parameters before
 /// every frame, so reusing one value gives the same bytes as a fresh compressor for every
 /// member.
 pub struct ZstdDeflater {
@@ -253,7 +253,7 @@ impl std::fmt::Debug for ZstdDeflater {
 }
 
 impl ZstdDeflater {
-    /// A compressor at [`ZstdOptions::default`], the parameters Fusion's members show.
+    /// A compressor at [`ZstdOptions::default`], the parameters the sample members recompress byte-exactly with.
     #[must_use]
     pub fn new() -> Self {
         Self::with_options(ZstdOptions::default())
@@ -306,12 +306,12 @@ impl ZstdDeflater {
         self.cctx
             .set_parameter(CParameter::ContentSizeFlag(options.content_size))
             .map_err(corrupt)?;
-        // No dictionary: Fusion's members carry none, and the writer has no dictionary support.
+        // No dictionary: the sample members carry none, and the writer has no dictionary support.
         self.cctx
             .set_parameter(CParameter::DictIdFlag(false))
             .map_err(corrupt)?;
-        // The byte match needs libzstd's multi-threaded pipeline (nbWorkers = 8, jobSize left
-        // at its default): five corpus members reproduce only with it. The worker count is
+        // Measured: with nbWorkers = 8 (jobSize at its default) every corpus member recompresses
+        // byte-exactly; single-threaded, five members differ. The worker count is
         // fixed here, so the frame bytes stay machine-independent.
         self.cctx
             .set_parameter(CParameter::NbWorkers(8))
@@ -330,7 +330,7 @@ impl ZstdDeflater {
         // the pledge is set on the raw encoder afterwards. The streaming encoder only writes
         // the frame content size when the total input size is known: libzstd silently clears
         // the flag for an unknown size. (The default options never pledge, so the byte-exact
-        // Fusion frames are unaffected.)
+        // recompression of the sample members is unaffected.)
         let mut raw = zstd::stream::raw::Encoder::with_context(&mut self.cctx);
         if options.content_size {
             raw.set_pledged_src_size(Some(input.len() as u64))
