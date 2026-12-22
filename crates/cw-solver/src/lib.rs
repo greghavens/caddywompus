@@ -15,8 +15,7 @@ pub use bridge::{AssemblySolveBridge, FailureClass, SketchSolveBridge, SolvePhas
 pub use constraints::Constraint2D;
 pub use rigid::{BodyDof, RigidBody};
 pub use system::{
-    AssemblyState, BodyStatus, ConstraintHandle, ConstraintStatus, ConstraintSystem,
-    FreedomReport, JournalArg, JournalRecord, LeastMotionOutcome, RecordKind, SolveReport,
-    SolverError,
+    AssemblyState, BodyStatus, ConstraintHandle, ConstraintStatus, ConstraintSystem, FreedomReport,
+    JournalArg, JournalRecord, LeastMotionOutcome, RecordKind, SolveReport, SolverError,
 };
 pub use tol::Tolerances;
