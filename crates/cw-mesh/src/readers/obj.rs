@@ -60,9 +60,11 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
                 }
             }
             "vt" => {
-                // Texture coordinates: the form is accepted; which node they
-                // belong to is UNCERTAIN-80, and the mesh node carries position
-                // only, so the pairs are parsed and dropped.
+                // Texture coordinates: the form is accepted, but the imported
+                // geometry's texture array is fed only by the document
+                // texture-image store (empty on a fresh import), so the file's
+                // vt lines never reach the geometry; the pairs are parsed for
+                // validation and dropped (UNCERTAIN.md item 13, resolved).
                 let v: Vec<f32> = tokens.filter_map(|t| t.parse().ok()).collect();
                 let _ = !v.is_empty();
             }

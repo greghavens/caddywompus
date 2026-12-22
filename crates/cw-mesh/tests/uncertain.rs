@@ -5,7 +5,7 @@
 //! executable statement of what must be compared against Fusion (under Wine)
 //! when the register rows are resolved; questions settled from decompiled
 //! evidence become active regression tests (2026-12-21 wave: items 2, 3 and 4;
-//! 2026-12-22: items 5, 6, 8, 9, 10, 11 and 12). Run the remaining pins with
+//! 2026-12-22: items 5, 6, 8, 9, 10, 11, 12 and 13). Run the remaining pins with
 //! `cargo test -p cw-mesh -- --ignored`.
 
 use std::path::PathBuf;
@@ -524,7 +524,6 @@ fn texture_image_is_a_placeholder() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn obj_texture_coordinates_are_dropped() {
     let dir = scratch_dir("obj_tex");
     let file = dir.join("tex.obj");
@@ -534,8 +533,11 @@ fn obj_texture_coordinates_are_dropped() {
     )
     .unwrap();
     let bodies = add_mesh_file(file.to_str().unwrap(), ImportFormat::Obj, 10.0).expect("reads");
-    // The face parses (references validated), but the mesh stores positions
-    // only: no texture-coordinate array exists on the import path.
+    // The face parses (references validated), but the imported geometry's
+    // texture array is fed only by the document texture-image store (empty on
+    // a fresh import), so the file's vt lines never reach the geometry: the
+    // mesh stores positions only and no texture-coordinate array exists on the
+    // import path (UNCERTAIN.md item 13, resolved 2026-12-22).
     assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0].mesh().node_count(), 3);
     std::fs::remove_dir_all(&dir).ok();

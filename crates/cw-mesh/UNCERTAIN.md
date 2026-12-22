@@ -216,14 +216,24 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
     `Matrix3`), and the crate's empty placeholder is the faithful encoding.
     No runtime differential applies — the class is unreachable. Isolated in
     `TextureImage`; test `texture_image_is_a_placeholder` (active regression).
-13. **Texture-coordinate arrays** (register 80). Open: the texture-coordinate
-    arrays of body-level and untextured `TriangleMesh`es, and which node the
-    parsed `vt` references belong to. §9.3 records `(u, v)` per node. The OBJ
-    reader parses and validates `vt`/`vn` references but drops them (the mesh
-    node carries position only), so nothing is stored on the import path.
-    Compare: read lengths from `displayMesh` and calculator results. Isolated
-    in `readers::obj` / `TriangleMesh`; test
-    `obj_texture_coordinates_are_dropped`.
+13. **Texture-coordinate arrays** (register 80) —
+    **resolved 2026-12-22**. Confirmed from the decompiled consumer path (the
+    private registry holds the addresses): the imported geometry's
+    texture-coordinate array is fed only by the document-level texture-image
+    store. In the OBJ importer the texture-coordinate float argument is
+    zero-inited and filled only by a store fetch gated on the store being
+    non-null; the ATF extraction step fills the position and index arrays but
+    never it. A fresh import has an empty texture store, so the array is empty
+    and the file's `vt` lines never reach the geometry. The crate's
+    `PolygonMesh` (§9.5) carries positions, normals and faces only — no
+    texture-coordinate storage — the faithful encoding of the fresh-import
+    case. Divergences recorded in the registry: the ATF producer/processor
+    bodies are not decompiled here (the producer does build texture-vertex
+    sets from `vt`, but where that data goes inside ATF is unreadable and does
+    not reach the geometry texture argument on the visible path); and the
+    `displayMesh`-length half of register 80 stays a Wine-differential item
+    outside cw-mesh. Isolated in `readers::obj` / `PolygonMesh`; test
+    `obj_texture_coordinates_are_dropped` (active regression).
 
 ## Feature inputs and existing features (§8)
 
