@@ -45,7 +45,7 @@ pub const QAT_RIGHT_SHOWN: [&str; 5] = [
 
 /// The commands that need the vendor's cloud services: they show, and report that they are
 /// not available, as the reference does when it is offline.
-pub const CLOUD_COMMANDS: [&str; 30] = [
+pub const CLOUD_COMMANDS: [&str; 24] = [
     "ShowFusionHomeCmd",
     "DashboardModeSwitchCommand",
     "DashboardModeOpenCommand",
@@ -59,13 +59,7 @@ pub const CLOUD_COMMANDS: [&str; 30] = [
     "ConnectivityStatusCommand",
     "CloudStatusCommand",
     "NotificationCenterCommand",
-    "GoToMyAccountCommand",
-    "UserHubsCommand",
-    "GoToMyProfileCommand",
-    "MyCloudCommand",
     "ShareFeedbackCommand",
-    "SubscribeNowCommand",
-    "QontextLogoutCommand",
     "ForumCommand",
     "SubmitAnIdeaCommand",
     "BlogCommand",
@@ -76,6 +70,23 @@ pub const CLOUD_COMMANDS: [&str; 30] = [
     "UpdateNowCommand",
     "WhatsNewCommand",
     "ReleaseNotesCommand",
+];
+
+/// Licence, entitlement and sign-in items: never shown, since every command, workspace
+/// and tab is available to every user without signing in.
+pub const NEVER_SHOWN: [&str; 12] = [
+    "BasicAccessCommand",
+    "HealthStatusCommand",
+    "TryToBuyCommand",
+    "RequestTrialCommand",
+    "FeaturePacksCommand",
+    "SubscriptionCommand",
+    "SubscribeNowCommand",
+    "QontextLogoutCommand",
+    "UserHubsCommand",
+    "GoToMyAccountCommand",
+    "GoToMyProfileCommand",
+    "MyCloudCommand",
 ];
 
 /// What floats over the canvas and which bars show, with the canvas environment.
@@ -198,6 +209,9 @@ impl Chrome {
     /// Whether a menu shows the item `id`: of each Hide/Show pair only the one that applies.
     #[must_use]
     pub fn is_item_shown(&self, id: &str) -> bool {
+        if NEVER_SHOWN.contains(&id) {
+            return false;
+        }
         let mut probe = self.clone();
         if let Some(name) = id
             .strip_prefix("Hide")
@@ -1480,6 +1494,10 @@ mod tests {
         assert!(!is_chrome_command("UndoCommand"));
         assert!(c.is_item_shown("ShowWorkspaceFullScreenCommand"));
         assert!(!c.is_item_shown("ShowWorkspaceNormalCommand"));
+        for id in NEVER_SHOWN {
+            assert!(!c.is_item_shown(id), "{id}");
+        }
+        assert!(c.is_item_shown("PreferencesCommand"));
     }
 
     #[test]
