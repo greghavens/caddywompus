@@ -263,7 +263,9 @@ macro_rules! vector_common {
             ///
             /// # Errors
             /// [`MathError::ZeroLengthParallelTest`] when either vector is zero-length under
-            /// the global tolerance.
+            /// the global tolerance (squared length at most 1e-24). A vector with a NaN or
+            /// infinite component is never zero-length; the comparison then sees NaN and the
+            /// result is `false`.
             #[inline]
             pub fn is_parallel_to(self, other: $V) -> Result<bool, MathError> {
                 // Same result as the zero-length checks followed by `is_parallel_to_with`, with
@@ -301,7 +303,9 @@ macro_rules! vector_common {
             ///
             /// # Errors
             /// [`MathError::ZeroLengthPerpendicularTest`] when either vector is zero-length
-            /// under the global tolerance.
+            /// under the global tolerance (squared length at most 1e-24). A vector with a NaN
+            /// or infinite component is never zero-length; the comparison then sees NaN and
+            /// the result is `false`.
             #[inline]
             pub fn is_perpendicular_to(self, other: $V) -> Result<bool, MathError> {
                 // Same result as the zero-length checks followed by
