@@ -1906,6 +1906,25 @@ mod tests {
     }
 
     #[test]
+    fn placement_rotates_first_then_mirrors_x() {
+        // Rotation 90 then mirror: (x, y) -> (-y, x) -> (y, x).
+        assert_eq!(rotate_mirror(3, 1, 90.0, true), (1, 3));
+        assert_eq!(rotate_mirror(3, 1, 270.0, true), (-1, -3));
+        assert_eq!(rotate_mirror(3, 1, 180.0, true), (3, -1));
+        assert_eq!(rotate_mirror(3, 1, 0.0, true), (-3, 1));
+        assert_eq!(rotate_mirror(3, 1, 90.0, false), (-1, 3));
+        // Pin directions (pointing away from the symbol) follow the same order: a
+        // pin whose line runs towards +X escapes −X (180); mirrored at 0° it escapes
+        // +X, a vertical pin keeps its side, and mirrored at 90° the first pin
+        // escapes −Y.
+        assert_eq!(rotate_direction(180, 0.0, true), 0);
+        assert_eq!(rotate_direction(270, 0.0, true), 270);
+        assert_eq!(rotate_direction(180, 90.0, true), 270);
+        assert_eq!(rotate_direction(180, 90.0, false), 270);
+        assert_eq!(rotate_direction(0, 90.0, true), 90);
+    }
+
+    #[test]
     fn must_gate_delete_rules() {
         let mut sch = Schematic::new("a.sch");
         let s = first_sheet(&sch);
