@@ -352,7 +352,15 @@ impl<'a> FaceRegion<'a> {
         }
         let ur = surface.u_range();
         let vr = surface.v_range();
-        let mid = Point2::new(finite_mid(ur.start, ur.end), finite_mid(vr.start, vr.end));
+        // The orientation sample: the middle of a bounded range, one unit inside a range
+        // bounded on one side only (its bound can be a point where the surface collapses,
+        // such as a cone apex, where the parameter plane has no orientation).
+        let inner = |a: f64, b: f64| match (a.is_finite(), b.is_finite()) {
+            (true, false) => a + 1.0,
+            (false, true) => b - 1.0,
+            _ => finite_mid(a, b),
+        };
+        let mid = Point2::new(inner(ur.start, ur.end), inner(vr.start, vr.end));
         let orientation = surface
             .evaluate(mid, 1)
             .ok()
