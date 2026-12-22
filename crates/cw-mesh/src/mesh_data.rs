@@ -654,7 +654,7 @@ impl PolygonMesh {
     /// mesh-comparison library: a known gap, recorded as such.
     ///
     /// # Errors
-    /// Code 3 for a null `other`; code 2 for the unreproduced comparison kernel
+    /// Code 3 for a null `other`; code 2 because the mesh comparison is not reproduced
     /// (known gap).
     pub fn compare_with(
         &self,
@@ -667,7 +667,7 @@ impl PolygonMesh {
         // Rust (no runtime class tag); noted here for the differential hook.
         let _ = other;
         Err(MeshError::internal(
-            "compareWith: comparison kernel not reproduced (known gap, section 14)",
+            "compareWith: mesh comparison is not reproduced (known gap, section 14)",
         ))
     }
 
@@ -783,8 +783,8 @@ impl TextureImage {
 ///   `surfaceTolerance` changes: the other settings keep their values.
 /// - `surfaceTolerance`: any value ≥ 0 stored, including +∞; a negative value
 ///   and NaN are code 3 (the test is "0 ≤ value").
-/// - `maxSideLength` / `maxAspectRatio`: **use one storage slot** (parity
-///   quirk) — both setters write it, both getters read it. A setter accepts a
+/// - `maxSideLength` / `maxAspectRatio`: **share one value** (parity
+///   quirk) — setting either changes what both getters return. A setter accepts a
 ///   value only when its **absolute value is greater than 1e-6**; otherwise code
 ///   3 (NaN fails the test and is refused; ±∞ are accepted). So 0 cannot be
 ///   restored through the setter, and negative values with magnitude above
@@ -794,8 +794,8 @@ impl TextureImage {
 #[derive(Clone, Debug, Default)]
 pub struct TriangleMeshCalculator {
     quality_level: Option<i32>,
-    /// The shared `maxSideLength` / `maxAspectRatio` slot, cm / unitless.
-    shared_slot: f64,
+    /// The shared `maxSideLength` / `maxAspectRatio` value, cm / unitless.
+    shared_limit: f64,
     surface_tolerance: Option<f64>,
     max_normal_deviation: f64,
 }
@@ -856,7 +856,7 @@ impl TriangleMeshCalculator {
         self.surface_tolerance
     }
 
-    /// Sets the shared `maxSideLength` slot, cm (§9.2): accepted only when the
+    /// Sets the shared `maxSideLength` value, cm (§9.2): accepted only when the
     /// absolute value is greater than 1e-6; otherwise code 3. NaN fails the test
     /// and is refused; ±∞ are accepted.
     ///
@@ -864,21 +864,21 @@ impl TriangleMeshCalculator {
     /// Code 3 when `|value| <= 1e-6` (including 0 and NaN).
     pub fn set_max_side_length(&mut self, value: f64) -> Result<(), MeshError> {
         if value.abs() > 1e-6 {
-            self.shared_slot = value;
+            self.shared_limit = value;
             Ok(())
         } else {
             Err(MeshError::validation("maxSideLength"))
         }
     }
 
-    /// Sets the shared `maxAspectRatio` slot (§9.2): same acceptance rule as
-    /// `maxSideLength` (they are the same storage).
+    /// Sets the shared `maxAspectRatio` value (§9.2): same acceptance rule as
+    /// `maxSideLength` (both read the same value).
     ///
     /// # Errors
     /// Code 3 when `|value| <= 1e-6` (including 0 and NaN).
     pub fn set_max_aspect_ratio(&mut self, value: f64) -> Result<(), MeshError> {
         if value.abs() > 1e-6 {
-            self.shared_slot = value;
+            self.shared_limit = value;
             Ok(())
         } else {
             Err(MeshError::validation("maxAspectRatio"))
@@ -886,11 +886,11 @@ impl TriangleMeshCalculator {
     }
 
     /// The shared `maxSideLength` / `maxAspectRatio` value (§9.2), cm /
-    /// unitless. Default 0 (no limit); both getters read this one slot (parity
+    /// unitless. Default 0 (no limit); both getters read this one value (parity
     /// quirk), and 0 cannot be written back through the setters.
     #[must_use]
-    pub const fn shared_slot(&self) -> f64 {
-        self.shared_slot
+    pub const fn shared_limit(&self) -> f64 {
+        self.shared_limit
     }
 
     /// Sets the maximum normal deviation, radians (§9.2): any value ≥ 0
@@ -1077,27 +1077,27 @@ mod tests {
         assert_eq!(calc.surface_tolerance(), Some(f64::INFINITY));
     }
 
-    /// §9.2 parity quirk: maxSideLength and maxAspectRatio share one slot;
+    /// §9.2 parity quirk: maxSideLength and maxAspectRatio share one value;
     /// accepted only when |value| > 1e-6.
     #[test]
-    fn shared_slot_quirk() {
+    fn shared_limit_quirk() {
         let mut calc = TriangleMeshCalculator::new();
-        assert_eq!(calc.shared_slot(), 0.0); // default 0 (no limit)
+        assert_eq!(calc.shared_limit(), 0.0); // default 0 (no limit)
         assert!(calc.set_max_side_length(1.5).is_ok());
-        assert_eq!(calc.shared_slot(), 1.5);
-        // The aspect-ratio setter writes the SAME slot.
+        assert_eq!(calc.shared_limit(), 1.5);
+        // The aspect-ratio setter changes the SAME value.
         assert!(calc.set_max_aspect_ratio(7.0).is_ok());
-        assert_eq!(calc.shared_slot(), 7.0);
+        assert_eq!(calc.shared_limit(), 7.0);
         // |value| <= 1e-6 refused (0 cannot be restored through the setter).
         assert!(calc.set_max_side_length(0.0).is_err());
         assert!(calc.set_max_side_length(1e-6).is_err());
         assert!(calc.set_max_side_length(-2.0).is_ok()); // magnitude > 1e-6
         assert!(calc.set_max_aspect_ratio(f64::NAN).is_err());
         assert!(calc.set_max_side_length(f64::INFINITY).is_ok()); // ±∞ accepted
-        assert_eq!(calc.shared_slot(), f64::INFINITY);
-        // A refused setter leaves the slot unchanged.
+        assert_eq!(calc.shared_limit(), f64::INFINITY);
+        // A refused setter leaves the value unchanged.
         assert!(calc.set_max_side_length(0.0).is_err());
-        assert_eq!(calc.shared_slot(), f64::INFINITY);
+        assert_eq!(calc.shared_limit(), f64::INFINITY);
     }
 
     /// §9.2: maxNormalDeviation — ≥ 0 (including +∞); negative and NaN code 3.
