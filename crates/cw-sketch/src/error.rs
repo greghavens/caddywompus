@@ -308,7 +308,7 @@ impl SketchError {
                 "first_curve_not_open" => "firstCurve is closed; an open curve is required",
                 "second_curve_not_open" => "secondCurve is closed; an open curve is required",
                 "fit_points_length" => "at least two fit points are required",
-                // The polygon duplicate-constraint failure (item 14): the same polygon
+                // The polygon duplicate-constraint failure: the same polygon
                 // constraint is already present.
                 "polygon_duplicate_constraint" => {
                     "the polygon could not be constrained: an identical polygon constraint already exists"
