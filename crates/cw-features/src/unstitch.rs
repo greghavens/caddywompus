@@ -14,20 +14,20 @@
 //!   as given and leaves the expansion to the compute layer (UNCERTAIN CF-188).
 //! - Feature-side (§17.2): `setInputFaces(faces, isChainSelection = true) ->
 //!   bool` is declared `const` in the header but changes the feature; it is the
-//!   one roll-back-gated member (§21.1d: `180590360`). `inputFaces` needs
+//!   one roll-back-gated member (§21.1d). `inputFaces` needs
 //!   rollTo per the header, but §21.1d lists only `setInputFaces` — per the
 //!   §21.1d preamble a member that is not listed runs no roll-back check at the
 //!   API layer, so the `inputFaces` read is **ungated**. `isChainSelection` is
 //!   read-only.
 //! - The family allocates **no** role parameters (§21.2: the persisted
-//!   `DcSurfaceUnStitchFeature` carries the `bUseChain` data field, no role
+//!   unstitch feature carries the `bUseChain` data field, no role
 //!   fields; §24.6 is silent), so there are no ModelParameters and no initial
 //!   roles.
-//! - The creation helper `1805919a0` (`XLayerUnstitchFeatures.cpp`, §21.2a)
+//! - The creation helper (§21.2a)
 //!   raises `InternalValidationError` (code 2) on a null feature or component —
 //!   internal sanity checks that cannot occur at this layer, so the model runs
-//!   no user-facing check at `add` (§17.2 documents none). The request classes
-//!   are `ParametricSurfaceUnStitchRequest` / `SurfaceUnStitchRequest` (§21.2).
+//!   no user-facing check at `add` (§17.2 documents none). A parametric design
+//!   creates a parametric request, a direct design a direct one (§21.2).
 //! - The default-name key is provisional (`FeatureUnstitch` / display name
 //!   "Unstitch", Revolve precedent — UNCERTAIN CF-194); the instantiated timeline
 //!   names carry the per-class running number ("Unstitch1", ...).
@@ -106,7 +106,7 @@ impl UnstitchState {
 // ---------------------------------------------------------------------------
 
 /// `UnstitchFeature` (§17.2): the feature-side handle. `setInputFaces` is the
-/// one roll-back-gated member (§21.1d: `180590360`); `inputFaces` and
+/// one roll-back-gated member (§21.1d); `inputFaces` and
 /// `isChainSelection` run no gate (§21.1d lists only `setInputFaces` — the
 /// header's "needs rollTo" on `inputFaces` is a data validity note).
 #[derive(Clone, Copy, Debug)]
@@ -145,8 +145,8 @@ impl<'a> UnstitchFeature<'a> {
         self.state().map(UnstitchState::is_chain_selection)
     }
 
-    /// `setInputFaces(faces, isChainSelection = true)` (§17.2) [RB — gate
-    /// `180590360`]: declared `const` in the header but changes the feature.
+    /// `setInputFaces(faces, isChainSelection = true)` (§17.2) [RB]: declared
+    /// `const` in the header but changes the feature.
     /// The roll-back gate runs first; the stored faces and flag are replaced.
     /// The chain expansion of the new faces is the compute layer's (the model
     /// stores the faces as given).
@@ -234,7 +234,7 @@ impl<'a> UnstitchFeatures<'a> {
 
 /// §17.2 `add(faces, isChainSelection = true)`: the failed calls are recorded
 /// into the last-error sink (§24) before they are returned. §17.2 documents no
-/// user-facing check at `add` (the creation helper `1805919a0` raises only
+/// user-facing check at `add` (the creation helper raises only
 /// internal code-2 sanity checks), so the faces go straight into the state.
 pub fn add_unstitch(
     comp: &mut Component,
@@ -251,7 +251,7 @@ pub fn add_unstitch(
 }
 
 /// The feature creation (§17.2): no argument checks. The family allocates
-/// **no** role parameters (§21.2: the persisted `DcSurfaceUnStitchFeature` has
+/// **no** role parameters (§21.2: the persisted unstitch feature has
 /// no role fields), and the state is stored on parametric designs only (the
 /// §6.3 state pattern): a direct feature has no timeline object, so its state
 /// readbacks return null.
