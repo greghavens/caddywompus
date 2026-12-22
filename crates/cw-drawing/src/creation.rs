@@ -20,17 +20,17 @@
 //! sheet and no parts-list row. Every sheet is auto-dimensioned when the preferences ask for
 //! it and then tidied up. A design with no generated sheet keeps one empty sheet.
 //!
-//! Automatic creation in the reference uploads the new document and returns its cloud file;
-//! here the drawing is returned to the caller in both modes, and
-//! [`DrawingCreation::returns_file`] tells whether the reference would have returned a file.
+//! The drawing is returned to the caller in both modes. Documents are local files, so no
+//! file handle is made here; [`DrawingCreation::returns_file`] marks the automatic mode,
+//! where the public API hands back the new document's file once the caller has saved it.
 
 use cw_math::Point2;
 
 use crate::datafile::DataFile;
 use crate::drawing::{CustomSheetSize, Drawing, SheetId, SheetInput, ViewId};
 use crate::enums::{
-    BaseDocumentTypes, DrawingContentTypes, DrawingStandardTypes, DrawingUnitTypes,
-    ProjectionAngleTypes, SheetCreationTypes, SheetOrientationTypes, SheetSizes,
+    BaseDocumentTypes, DrawingContentTypes, DrawingCreationModes, DrawingStandardTypes,
+    DrawingUnitTypes, ProjectionAngleTypes, SheetCreationTypes, SheetOrientationTypes, SheetSizes,
     TableLocationTypes, ViewOrientationTypes,
 };
 use crate::error::{DrawingError, DrawingResult};
@@ -40,28 +40,6 @@ use crate::preferences::{
     DrawingViewPreferences,
 };
 use crate::view::DrawingPoint;
-
-/// Manual or automatic creation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DrawingCreationModes {
-    /// Sheets laid out from the automation preferences.
-    #[default]
-    Automatic = 0,
-    /// Sheets taken from a template with view placeholders.
-    Manual = 1,
-}
-
-impl DrawingCreationModes {
-    /// The mode of a raw value (0 or 1).
-    #[must_use]
-    pub fn from_raw(v: i32) -> Option<Self> {
-        match v {
-            0 => Some(Self::Automatic),
-            1 => Some(Self::Manual),
-            _ => None,
-        }
-    }
-}
 
 /// Reads designs: the seam to the design layer.
 pub trait DesignStore {
@@ -298,7 +276,7 @@ impl CreateDrawingInput {
 pub struct DrawingCreation {
     /// The new drawing.
     pub drawing: Drawing,
-    /// True in automatic mode, where the reference returns the new document's file; false
+    /// True in automatic mode, where the public API returns the new document's file; false
     /// in manual mode, where it returns nothing.
     pub returns_file: bool,
 }
