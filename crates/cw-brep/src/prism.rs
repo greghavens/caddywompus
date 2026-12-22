@@ -1473,11 +1473,12 @@ fn assemble(
     for face in &mut faces {
         for lp in &mut face.loops {
             if lp.len() == 1
-                && let Span::Arc { center, .. } = lp[0].1 {
-                    let normal = frame.d; // every whole circle runs about +d
-                    let r = lp[0].0.distance_to(center);
-                    lp[0].0 = center + cw_geom::conventions::circle_reference_direction(normal) * r;
-                }
+                && let Span::Arc { center, .. } = lp[0].1
+            {
+                let normal = frame.d; // every whole circle runs about +d
+                let r = lp[0].0.distance_to(center);
+                lp[0].0 = center + cw_geom::conventions::circle_reference_direction(normal) * r;
+            }
         }
     }
     let mut points: Vec<Point3> = Vec::new();
