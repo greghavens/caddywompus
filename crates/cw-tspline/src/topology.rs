@@ -288,9 +288,7 @@ impl<'a> TsplineEdge<'a> {
     pub fn smooth_geometry(&self) -> Option<NurbsCurve3> {
         let mut curve = self.body.edge_smooth_geometry(self.id)?;
         if self.occurrence.is_some() {
-            curve
-                .transform_by(&context_matrix(self.body, self.occurrence)?)
-                .ok()?;
+            curve.transform_by(&context_matrix(self.body, self.occurrence)?);
         }
         Some(curve)
     }
