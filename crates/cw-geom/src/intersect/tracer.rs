@@ -254,15 +254,17 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
 /// Trace the section of the plane `{o + s·n}` against `surface`, as one closed or open cubic
 /// NURBS curve per component, in the order their first crossing is found by the
 /// marching-squares scan. The fit error is the distance from a fitted point to the true
-/// section (its projection onto the section); `distance`, the distance from a point to the
-/// surface, is the fallback bound when that projection cannot converge.
+/// section (its projection onto the section); when the projection cannot converge it falls
+/// back to the larger of the point's distance to the plane and its distance to the surface
+/// (`distance`), which can understate the distance to their intersection.
 ///
 /// # Errors
 /// [`GeomError::InternalValidation`] when the parameter range is unbounded (the tracer
 /// needs a finite box), a surface evaluation fails, an open chain ends away from the
 /// patch boundary (an incomplete trace), or the maximum sampled deviation of the final fit
-/// from the true section exceeds [`TRACER_FIT_TOLERANCE`] (samples: span midpoints plus the
-/// conditional quarter-point re-checks); [`GeomError::Nurbs`] when a fit
+/// from the true section — falling back to the larger of the plane and surface distances
+/// where the projection cannot converge — exceeds [`TRACER_FIT_TOLERANCE`] (samples: span
+/// midpoints plus the conditional quarter-point re-checks); [`GeomError::Nurbs`] when a fit
 /// produces an invalid curve.
 pub(crate) fn trace_section<E: SurfaceEvaluator>(
     surface: &E,
@@ -688,7 +690,8 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
     // seeded at the closest surface parameter) and the distance to the image is measured.
     // Proximity to the plane and to the surface separately can greatly understate the
     // distance to their intersection when the two meet at a shallow angle; a projection
-    // that cannot converge falls back to those weaker bounds rather than certify nothing.
+    // that cannot converge falls back to the larger of those two weaker bounds rather than
+    // certify nothing.
     let measure = |p: Point3| -> f64 {
         let fallback = normal.dot(p - origin).abs().max(distance(p));
         let projected = surface

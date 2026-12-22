@@ -517,8 +517,8 @@ fn surface_derivatives() {
 #[test]
 fn surface_setters() {
     let mut c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap();
-    // The setter takes the absolute value of its argument (recorded: assigning −1 reads back
-    // +1) and stores the normalised angle, so assigning −π/4 reads back +π/4.
+    // cw-geom's setter takes the absolute value of its argument and stores the normalised
+    // angle; the recorded readback for assigning −1 is +1. Assigning −π/4 reads back +π/4.
     c.set_half_angle(-FRAC_PI_4).unwrap();
     close(c.half_angle(), FRAC_PI_4, 1e-15);
     close(c.v_range().start, -1.0, 1e-15);

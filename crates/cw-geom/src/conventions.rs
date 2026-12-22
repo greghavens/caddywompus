@@ -227,9 +227,9 @@ pub const PLANE_EVALUATOR_USES_UNIT_DIRECTIONS: bool = true;
 pub const UNBOUNDED_PARAMETRIC_RANGE_IS_ZERO_BOX: bool = true;
 
 /// True when `half_angle` is a valid cone half-angle. cw-geom performs no half-angle
-/// validation: any value is accepted, including `0`, angles beyond `π/2` and NaN (the native
-/// decision is recorded in the registry). A zero half-angle is the
-/// cylinder of the same radii (a cylinder is a zero-half-angle cone), so `0` must be accepted.
+/// validation: any value is accepted, including `0`, angles beyond `π/2` and NaN (registry).
+/// A zero half-angle is the cylinder of the same radii (a cylinder is a zero-half-angle cone),
+/// so `0` must be accepted.
 /// Current choice: accept all values; the stored angle is normalised by [`cone_half_angle_reflect`].
 #[inline]
 #[must_use]
@@ -239,8 +239,9 @@ pub fn cone_half_angle_is_valid(_half_angle: f64) -> bool {
 
 /// Normalises a cone half-angle to its canonical representative in `[−π/2, π/2]` (the
 /// triangle wave of period `2π`): recorded factory readbacks are `0 → 0`, `−1 → −1`,
-/// `2 → π−2` and `±π/2 → ±π/2`. The half-angle setter takes the absolute value of its
-/// argument first (recorded: `−1 → +1`) and then applies this reflection. Non-finite inputs
+/// `2 → π−2` and `±π/2 → ±π/2`. cw-geom's half-angle setter takes the absolute value of its
+/// argument first and then applies this reflection; for the circular cone the recorded
+/// readback of that step is `−1 → +1`. Non-finite inputs
 /// (including NaN, which the acceptance above lets through) pass through unchanged and make
 /// the cone unevaluable: the slope `tan` of the stored angle is then non-finite and
 /// evaluation fails. Current choice: the reflection rule derived from the recorded
@@ -319,9 +320,12 @@ pub const VILLARCEAU_CENTRE_TOLERANCE: f64 = Tolerance::DEFAULT_EQUAL_POINT;
 /// plane normal perpendicular to the torus axis. Current choice: 1e-12.
 pub const VILLARCEAU_ANGLE_TOLERANCE: f64 = 1e-12;
 
-/// Maximum sampled deviation (cm) below which a traced section curve is accepted: the largest
-/// distance, over samples of the fitted curve — every span midpoint, plus the conditional
-/// quarter-point re-checks — from the true section. Current choice: 1e-6 cm.
+/// Maximum sampled deviation (cm) at or below which a traced section curve is accepted: the
+/// largest deviation, over samples of the fitted curve — every span midpoint, plus the
+/// conditional quarter-point re-checks — from the true section; where the projection onto the
+/// section cannot converge, a point's deviation falls back to the larger of its plane and
+/// surface distances, which can understate the distance to their intersection. Current choice:
+/// 1e-6 cm.
 pub const TRACER_FIT_TOLERANCE: f64 = 1e-6;
 
 /// Knot range of the NURBS section curve the tracer produces. Current choice: `[0, 1]`.
@@ -407,8 +411,7 @@ mod tests {
         assert_eq!(ellipse_radii_are_valid(0.0, 0.0), Err(true));
         assert!(cone_half_angle_is_valid(0.3));
         assert!(cone_half_angle_is_valid(-0.3));
-        // cw-geom performs no half-angle validation: every value is accepted (the native
-        // decision is recorded in the registry).
+        // cw-geom performs no half-angle validation: every value is accepted (registry).
         assert!(cone_half_angle_is_valid(0.0));
         assert!(cone_half_angle_is_valid(FRAC_PI_2));
         assert!(cone_half_angle_is_valid(f64::NAN));

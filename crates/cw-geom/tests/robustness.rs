@@ -545,10 +545,13 @@ fn trapped_section_component_is_found() {
     let SurfaceIntersection::Curve(Curve3D::Nurbs(curve)) = &hits.as_slice()[0] else {
         panic!("{:?}", hits.as_slice()[0])
     };
-    // The section is the circle: check the fitted curve against it densely. The fit error
-    // is measured against the section itself (projection onto the section), and spans in
-    // the danger zone are re-checked at their quarter points, so the claimed geometric
-    // tolerance holds at the 401 samples checked here, not only at span midpoints.
+    // The section is the circle: check the fitted curve against it densely. The check bounds
+    // two residuals separately and takes the worst of them — the radial residual (the offset
+    // of the point's distance from the circle's centre from the radius 1/256) and the axial
+    // residual (the height off the plane `z = h`) — rather than measuring the true distance
+    // to the section. The tracer re-checks spans in the danger zone at their quarter points,
+    // so the claimed geometric tolerance holds at the 401 samples checked here, not only at
+    // span midpoints.
     let mut worst: f64 = 0.0;
     for k in 0..=400 {
         let t = k as f64 / 400.0;

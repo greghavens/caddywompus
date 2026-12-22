@@ -133,8 +133,7 @@ fn arc_angles_round_trip() {
 /// Item 6.
 #[test]
 fn cone_half_angle_range() {
-    // cw-geom performs no half-angle validation: every value is accepted (the native
-    // decision is recorded in the registry).
+    // cw-geom performs no half-angle validation: every value is accepted (registry).
     for h in [0.0, FRAC_PI_2, -FRAC_PI_2, 2.0, -1.5, f64::NAN] {
         assert!(cone_half_angle_is_valid(h));
         assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, h).is_ok());
@@ -155,7 +154,8 @@ fn cone_half_angle_range() {
     // widens towards +axis (apex at negative z), not the negative slope tan(2).
     let c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 2.0).unwrap();
     assert!(c.apex().z < 0.0, "{:?}", c.apex());
-    // Recorded setter readbacks: assigning −1, 0, 2 yields 1, 0, π−2 (absolute value first).
+    // Recorded setter readbacks: assigning −1, 0, 2 yields 1, 0, π−2; cw-geom's setter takes
+    // the absolute value first.
     let mut c = Cone::create(Point3::ORIGIN, Vector3::Z, 2.0, 0.5).unwrap();
     for (input, readback) in [(-1.0, 1.0), (0.0, 0.0), (2.0, PI - 2.0)] {
         c.set_half_angle(input).unwrap();

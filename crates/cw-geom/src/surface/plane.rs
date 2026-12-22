@@ -11,10 +11,12 @@ use crate::util::{check_affine4, finite_p3, finite3, normalized_guarded3, unit_s
 
 /// An infinite plane (Fusion's `Plane`).
 ///
-/// Stored as a point and two in-plane vectors `u`, `v`.
-/// [`create`](Self::create) derives them from the normal (`u` is the arbitrary perpendicular of
-/// the normal, `v = normal × u`, both through guarded normalisation, so `(u, v, normal)` is a
-/// right-handed unit frame whenever the normal is above the equal-vector tolerance);
+/// cw-geom stores a point and two in-plane vectors `u`, `v`; its [`create`](Self::create)
+/// derives them from the normal (`u` is the arbitrary perpendicular of the normal,
+/// `v = normal × u`, both through guarded normalisation, so `(u, v, unit(normal))` is a
+/// right-handed unit frame whenever the normal is above the equal-vector tolerance — the frame
+/// is on the normalised direction, not the supplied vector, so an input of `2·Z` gives the
+/// unit frame on `Z`);
 /// [`create_using_directions`](Self::create_using_directions) stores them as given. The
 /// getters normalise on the way out through cw-geom's guarded normalisation (skipped at or
 /// below the equal-vector tolerance; registry):
@@ -67,9 +69,11 @@ impl Frame3 {
 /// same frame — and only then chooses the world axis: `w` is the one least parallel to it, the
 /// minimiser of `|n · axis|`, ties going to the higher index (Z > Y > X); then `u` is the
 /// guarded normalisation of `w × n` and `v` is the guarded normalisation of `n × u`, so
-/// `u × v = n` (right-handed) whenever the normal is above the tolerance; for a sub-tolerance
-/// normal both cross products are at or below the tolerance and stay unnormalised, so the
-/// identity does not hold. Confirmed by the differential harness for all six axis normals and
+/// `u × v = n` (right-handed), `n` the normalised direction, whenever the supplied normal is
+/// above the tolerance; for a nonzero sub-tolerance normal both cross products are at or below
+/// the tolerance and stay unnormalised, so the identity does not hold; a zero normal is the
+/// degenerate case — both cross products are zero, so `u = v = n = 0` and the derived frame is
+/// the zero frame. Confirmed by the differential harness for all six axis normals and
 /// a tilted normal.
 #[inline]
 fn axes_from_normal(normal: Vector3) -> (Vector3, Vector3) {

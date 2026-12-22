@@ -480,8 +480,8 @@ impl Cone {
         if !cone_half_angle_is_valid(half_angle) {
             return invalid("invalid argument for halfAngle");
         }
-        // The factory stores the half-angle normalised to `[−π/2, π/2]` (recorded: `2` reads
-        // back `π−2`); the slope is derived from the normalised angle.
+        // cw-geom's factory stores the half-angle normalised to `[−π/2, π/2]` and derives the
+        // slope from the normalised angle; the recorded factory readback: `2` reads back `π−2`.
         let h = cone_half_angle_reflect(half_angle);
         let k = h.tan();
         Ok(Self {
@@ -548,8 +548,9 @@ impl Cone {
         if !cone_half_angle_is_valid(value) {
             return invalid("invalid argument for value");
         }
-        // The setter takes the absolute value of the argument first (recorded: assigning
-        // `−1` reads back `+1`) and then normalises like the factory.
+        // cw-geom's setter takes the absolute value of the argument first and then normalises
+        // like the factory; the recorded readback for the circular cone: assigning `−1` reads
+        // back `+1`.
         let h = cone_half_angle_reflect(value.abs());
         self.half_angle = h;
         self.core.ka = h.tan();
@@ -908,7 +909,8 @@ impl EllipticalCone {
         if !cone_half_angle_is_valid(value) {
             return invalid("invalid argument for value");
         }
-        // As `Cone::set_half_angle`: absolute value first (recorded), then normalise.
+        // As `Cone::set_half_angle`: cw-geom takes the absolute value first, then normalises
+        // (this setter is not recorded; only its sign rule as for Cone is — UNCERTAIN item 6).
         let h = cone_half_angle_reflect(value.abs());
         self.half_angle = h;
         self.core.ka = h.tan();
@@ -1035,7 +1037,7 @@ mod tests {
         let uv = c.parameter_at_point(Point3::new(0.0, 0.0, -5.0)).unwrap();
         assert!((uv.y + 1.0).abs() < 1e-15);
         // cw-geom performs no half-angle validation: a zero half-angle (a cylinder) is
-        // accepted (the native decision is recorded in the registry).
+        // accepted (registry).
         assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 0.0).is_ok());
         assert_eq!(
             Cone::create(Point3::ORIGIN, Vector3::Z, -1.0, 0.1).unwrap_err(),
