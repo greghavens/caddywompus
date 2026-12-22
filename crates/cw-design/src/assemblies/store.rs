@@ -154,6 +154,10 @@ pub(crate) struct AssemblyStore {
     pub relation_counter: BTreeMap<u64, u64>,
     /// The last joint-origin number of each component.
     pub origin_counter: BTreeMap<u64, u64>,
+    /// The joint values each position snapshot captured, by snapshot entry.
+    pub captured_values: BTreeMap<u64, Vec<(u64, Vec<f64>)>>,
+    /// A digest of what each assembly entry's last compute read.
+    pub signatures: BTreeMap<u64, u64>,
 }
 
 /// The outcome of one assembly solve kept by its entry: placements in the form a position
