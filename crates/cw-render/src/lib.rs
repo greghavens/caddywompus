@@ -28,6 +28,7 @@ pub mod enums;
 pub mod error;
 pub mod graphics;
 pub mod host;
+pub mod image;
 pub mod render;
 
 pub use error::{ApiError, ApiResult, ErrorCode, call};
