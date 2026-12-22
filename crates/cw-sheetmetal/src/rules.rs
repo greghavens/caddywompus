@@ -954,7 +954,7 @@ impl SheetMetalRule {
 
     /// The internal K setter: **no** range
     /// check; used by the compute layer, which enforces the range itself (§12.6,
-    /// `FOLD_INVALID_K_FACTOR`). Unused until the fold layer (§12) lands.
+    /// `FOLD_K_FACTOR_OUT_OF_RANGE`). Unused until the fold layer (§12) lands.
     #[allow(dead_code)]
     pub(crate) fn set_k_factor_internal(&self, value: f64) {
         let mut data = self.data.borrow_mut();
