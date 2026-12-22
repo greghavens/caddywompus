@@ -1558,7 +1558,7 @@ mod tests {
 
     #[test]
     fn a_small_part_is_drawn_at_the_largest_scale_that_fits() {
-        let d = create(model_of("Pin", vec![bx(0.0, 0.0, 0.0, 0.5, 0.4, 0.2)]), |_| {});
+        let d = create(model_of("Pin", vec![bx(0.0, 0.0, 0.0, 2.0, 1.0, 1.0)]), |_| {});
         let s = d.sheet_ids()[0];
         let v = root(&d, s);
         // The automatic scale of the part, then stepped up along the list.
@@ -1566,7 +1566,7 @@ mod tests {
             let sh = d.sheet(s).unwrap();
             (sh.size, sh.orientation, sh.paper_mm)
         };
-        let diag = Point3::ORIGIN.distance_to(Point3::new(0.5, 0.4, 0.2));
+        let diag = Point3::ORIGIN.distance_to(Point3::new(2.0, 1.0, 1.0));
         let first = crate::view::auto_scale(
             diag,
             crate::view::auto_scale_reach(size, orientation, paper),
@@ -1578,7 +1578,7 @@ mod tests {
             .sheet_views_fit(s, crate::preferences::NestTargetTypes::MiddleCenter)
             .unwrap());
         // With automatic scaling off the views keep the automatic scale.
-        let d = create(model_of("Pin", vec![bx(0.0, 0.0, 0.0, 0.5, 0.4, 0.2)]), |i| {
+        let d = create(model_of("Pin", vec![bx(0.0, 0.0, 0.0, 2.0, 1.0, 1.0)]), |i| {
             i.automation_preferences()
                 .component_preferences
                 .auto_dimension_preferences
