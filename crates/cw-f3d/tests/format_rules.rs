@@ -15,7 +15,7 @@ use cw_f3d::document::save_order;
 use cw_f3d::manifest::{
     DOCUMENT_TYPE_DESCRIPTION, DOCUMENT_TYPE_NAME, segment_folder, segment_folders,
 };
-use cw_f3d::meta::{MetaHeader, MetaStream, MetaTrailer};
+use cw_f3d::meta::{MetaHeader, MetaStream, MetaTrailer, NIL_GUID};
 use cw_f3d::preview::{PreviewPatterns, PreviewSize, choose_filter, preview_match_ignores_case};
 use cw_f3d::properties::{
     ComponentReference, ComponentReferenceData, default_properties_json, reference_json,
@@ -317,8 +317,8 @@ fn preview_row_filter() {
 }
 
 /// The 2707 header's UUID list holds the segment's previously saved version ids: read in any
-/// accepted UUID form, kept and written as canonical lowercase dashed text, and a malformed
-/// entry makes the stream unreadable.
+/// accepted UUID form, kept and written as canonical lowercase dashed text; a malformed entry
+/// reads and writes as the nil GUID.
 #[test]
 fn meta_2707_uuid_list() {
     let mut header = MetaHeader::design_2707(0);
@@ -349,13 +349,16 @@ fn meta_2707_uuid_list() {
         .windows(utf16.len())
         .position(|w| w == utf16.as_slice())
         .unwrap();
+    // A stored id that is not a UUID does not make the stream unreadable: it reads as the nil
+    // GUID, and the writer stores the nil GUID for one.
     let mut bad = bytes.clone();
     bad[at] = b'g';
-    assert!(MetaStream::parse(&bad).is_err());
-    // And the writer refuses one.
+    let p = MetaStream::parse(&bad).unwrap();
+    assert_eq!(p.header.uuids, Some(vec![WideString::from(NIL_GUID)]));
     let mut invalid = m;
-    invalid.header.uuids = Some(vec![WideString::from("")]);
-    assert!(invalid.to_vec().is_err());
+    invalid.header.uuids = Some(vec![WideString::from("not-a-uuid")]);
+    let written = MetaStream::parse(&invalid.to_vec().unwrap()).unwrap();
+    assert_eq!(written.header.uuids, Some(vec![WideString::from(NIL_GUID)]));
 }
 
 /// 2707 stores members of at most 4 bytes and compresses every larger one with zstd, size
