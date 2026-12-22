@@ -1417,7 +1417,7 @@ impl HemFeatures {
 
     /// `add(input)` (§8.1): null on failure, including an input whose type is still
     /// Undefined (§8.1, expected). The rejections, in order: the Undefined type, a
-    /// missing edge, the bend-position re-check ([`UNSUPPORTED_BEND_LOCATION_MSG`] —
+    /// missing edge, the bend-position re-check (`UNSUPPORTED_BEND_LOCATION_MSG` —
     /// unreachable through the setters, which restrict to StartEdge/TangentToSide), then the compute checks (§5.6, §8.5): an
     /// active bend-radius override on Rolled/Rope/Teardrop, a value that does not
     /// evaluate, and the per-kind value test against the rule's thickness (its failure
