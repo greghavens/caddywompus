@@ -242,21 +242,16 @@ the volumetric feature map (section 12) where an item exists there.
     `sampler`).
     **Checked (2026-12-21):** Fusion does wire a geometry reference into the
     `boundary_sdf` channel, so the channel is not necessarily empty when the BoundarySDF output
-    node is unconnected. `NaVF::VolFieldModel::setBoundaryBodyDesc` (BaseModelDesc /
-    VolumetricModelDesc, addresses recorded in the registry) stores the boundary body as a
-    `GeomRefDesc` wired to the channel (the wiring sequence
-    recorded in the registry). The boundary body is also fed to the model as an AvkRef (object path +
-    transform) by `updateBoundaryBodyAvkRef`, and a `ReferencedGeometrySDF` node type
-    is registered with reference-geometry and source/target-transform properties. The sampling
-    evidence is item 7's evaluation: `evaluateLevelSet` evaluates the boundary field
-    reference (recorded in the registry) per
-    point, and that boundary field is built from the volume's boundary_sdf descriptor (the evaluation and
-    construction recorded in the registry); the
-    level-set builder cited earlier is the export-path builder (recorded in the registry as
-    export-only) and is not the sampling path. Still not settled: the three callers of the
-    wiring helper are model-update helpers and the
-    recorded bodies do not trace the exact trigger, so whether the boundary body auto-fills the
-    channel when the BoundarySDF output node is unconnected is unconfirmed; and the body's own SDF
+    node is unconnected. Setting the boundary body stores it as a geometry reference and
+    wires that reference to the channel. The boundary body is also fed to the model as a
+    reference (object path + transform), and a `ReferencedGeometrySDF` node type is
+    registered with reference-geometry and source/target-transform properties. The sampling
+    evidence is item 7's evaluation: `evaluateLevelSet` evaluates the boundary field per
+    point, and that boundary field is built from the volume's boundary_sdf channel; the
+    portable level-set formula is built only for export and is not the sampling path. Still
+    not settled: which model updates re-run the wiring is not determined, so whether the
+    boundary body auto-fills the channel when the BoundarySDF output node is unconnected is
+    unconfirmed; and the body's own SDF
     is computed in the geometry kernel, outside this crate's evidence base. The crate's code-3
     failure stays the documented stand-in; both pins stand (the automatic-fill trigger stays
     OPEN).
