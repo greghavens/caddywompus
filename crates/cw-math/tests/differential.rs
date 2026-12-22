@@ -56,7 +56,8 @@ fn matrix_transform_by_order() {
 
 #[test]
 fn matrix_array_layout() {
-    // Confirmed: row-major layout, translation last (details in the review registry).
+    // Confirmed: row-major layout with the translation at cells 3/7/11 for Matrix4 (details
+    // in the review registry); the Matrix3 translation at cells 2/5 is cw-math's own layout.
     // Item 6.
     let m = Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)).as_array();
     assert_eq!((m[3], m[7], m[11]), (1.0, 2.0, 3.0));
@@ -345,10 +346,9 @@ fn tangent_and_curvature_conventions() {
 #[test]
 #[ignore = "UNCERTAIN.md item 20: curve-length call paths unresolved; sign/overrun not recoverable"]
 fn length_sign_and_overrun() {
-    // PINNED: the 2D parameter-at-length clamps at bounded ends without error (the 2D path's
-    // signed-length mechanics are in the review registry); the 3D path is unrecoverable. The
-    // cw-math contract (never negative, Err on overrun) likely diverges from Fusion's 2D
-    // path. Item 20.
+    // PINNED: the 2D parameter-at-length clamps at bounded ends without error (details in
+    // the review registry); the 3D path is unrecoverable. The cw-math contract (never
+    // negative, Err on overrun) likely diverges from Fusion's 2D path. Item 20.
     let h = Helix3 {
         radius: 1.0,
         rise_per_radian: 0.0,

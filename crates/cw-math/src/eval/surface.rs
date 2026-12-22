@@ -304,8 +304,9 @@ pub fn fusion_parametric_range(u: Interval, v: Interval) -> BoundingBox2 {
 ///
 /// - The normal is `du × dv`, normalised.
 /// - Principal curvatures follow [`principal_curvatures`].
-/// - [`area`](Self::area) fails with [`EvalError::NotSupported`]: Fusion only provides area
-///   for face (topology) evaluators, which override it.
+/// - [`area`](Self::area) fails with [`EvalError::NotSupported`]: Fusion provides area only
+///   for face (topology) evaluators; in this trait, face evaluators override the provided
+///   version.
 /// - Batch methods require every output slice to have the input's length and fail as a whole
 ///   on the first failing element.
 pub trait SurfaceEvaluator {

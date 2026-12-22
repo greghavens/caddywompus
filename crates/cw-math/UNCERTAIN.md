@@ -213,8 +213,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     behaviour remains unverified;
     the 2D evaluation DOES clamp:
     when the requested length exceeds the remaining length to a bounded end it returns that end
-    (upper or lower bound) with success, no error. The signed-length mechanics of the 2D path
-    are recorded in the review registry.
+    (upper or lower bound) with success, no error (details in the review registry).
     cw-math's "never negative" + "fail on overrun" likely diverges from the 2D contract, but the
     pin's scenario is a 3D curve whose path has no recoverable behaviour. Pin stands.
 

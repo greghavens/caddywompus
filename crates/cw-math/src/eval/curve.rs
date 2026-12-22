@@ -43,9 +43,9 @@ impl<P: EuclideanPoint<Vector = V>, V: EuclideanVector> CurveDerivatives<P, V> {
 /// the unit vector toward the centre of curvature (the component of `C''` perpendicular to
 /// `C'`, normalised), or the zero vector where the curve is straight.
 ///
-/// Whether Fusion returns a unit direction (and what it returns for a straight line) is not
-/// confirmed (listed in `UNCERTAIN.md`); every provided curvature method goes through this
-/// function.
+/// Fusion's curvature output conventions match (`UNCERTAIN.md` item 19): the direction is
+/// the unit perpendicular toward the centre and zero on straight pieces; every provided
+/// curvature method goes through this function.
 ///
 /// # Errors
 /// [`EvalError::Degenerate`] when `d1` is exactly zero.
