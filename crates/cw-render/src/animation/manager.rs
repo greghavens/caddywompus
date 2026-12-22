@@ -1857,41 +1857,58 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_storyboard_collection_rules() {
-        // U-ANI-1 and U-ANI-6: one default storyboard, names from a counter. U-ANI-2: the
-        // root's recording mode. U-ANI-8: deleting the active storyboard activates its
-        // successor, else the new last. U-ANI-10: the playhead is not clamped.
-        // U-RND-ANI-END: an empty storyboard ends at 0.
-        // Open: the spec names none of these outcomes for a fresh design, a deleted active
-        // storyboard or an out-of-range playhead; a run against the reference application
-        // decides each one (`UNCERTAIN.md`, Animation).
+    fn storyboard_collection_rules() {
+        let none = StaticAssembly::new("root");
         let mut m = AnimationManager::new();
         assert_eq!(m.count(), 1);
+        let first = m.item(0).unwrap().id().to_owned();
         assert_eq!(m.item(0).unwrap().name(), "Storyboard1");
+        assert!(m.is_active(&first).unwrap());
         assert_eq!(m.recording_mode(), RecordingMode::OverlappedByHalfSeconds);
-        let s2 = m.add(&StaticAssembly::new("root"), true);
-        let s3 = m.add(&StaticAssembly::new("root"), true);
+        let s2 = m.add(&none, true);
+        let s3 = m.add(&none, true);
         assert_eq!(m.storyboard(&s2).unwrap().name(), "Storyboard2");
+        m.delete(&s3).unwrap();
+        let s4 = m.add(&none, true);
+        assert_eq!(m.storyboard(&s4).unwrap().name(), "Storyboard4");
+        let c = m.copy(&first, "", None, true).unwrap();
+        assert_eq!(m.storyboard(&c).unwrap().name(), "Storyboard1");
+        let s5 = m.add(&none, true);
+        assert_eq!(m.storyboard(&s5).unwrap().name(), "Storyboard5");
+        // The counter is saved with the design and never reused after reopening.
+        let saved = m.storyboard_name_counter();
+        let mut reopened = AnimationManager::new();
+        reopened.restore_storyboard_name_counter(saved);
+        let s6 = reopened.add(&none, true);
+        assert_eq!(reopened.storyboard(&s6).unwrap().name(), "Storyboard6");
+        // Deleting the active storyboard leaves it active, outside the collection.
         m.activate(&s2).unwrap();
         m.delete(&s2).unwrap();
-        assert_eq!(m.active_storyboard().id(), s3);
-        m.delete(&s3).unwrap();
-        assert_eq!(m.active_storyboard().name(), "Storyboard1");
-        let id = m.active_storyboard().id().to_owned();
-        m.set_playhead(&id, -5.0).unwrap();
-        assert_eq!(m.active_storyboard().playhead(), -5.0);
-        assert_eq!(m.active_storyboard().end(), 0.0);
+        assert_eq!(m.active_storyboard().id(), s2);
+        assert!(m.storyboards().iter().all(|s| s.id() != s2));
+        assert!(!m.is_active(&first).unwrap());
+        assert!(m.is_active(&s2).unwrap());
+        // Activating another storyboard releases it.
+        m.activate(&first).unwrap();
+        assert_eq!(m.storyboard(&s2).unwrap_err().code_value(), 4);
+        // The playhead: negative and NaN are ignored without activating; a valid time
+        // past the end is stored and activates.
+        m.set_playhead(&s4, -1.0).unwrap();
+        m.set_playhead(&s4, f64::NAN).unwrap();
+        assert!(m.is_active(&first).unwrap());
+        assert_eq!(m.storyboard(&s4).unwrap().playhead(), 0.0);
+        m.set_playhead(&s4, 2.5).unwrap();
+        assert!(m.is_active(&s4).unwrap());
+        assert_eq!(m.storyboard(&s4).unwrap().playhead(), 2.5);
+        assert_eq!(m.storyboard(&s4).unwrap().end(), 0.0);
+        // The only storyboard cannot be deleted.
+        let mut lone = AnimationManager::new();
+        let only = lone.item(0).unwrap().id().to_owned();
+        assert_eq!(lone.delete(&only).unwrap_err().code_value(), 3);
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_evaluation_rules() {
-        // U-ANI-13: actors in the order of their first action. U-ANI-14: the animation
-        // transform applies after the design transform. U-ANI-16: overlapping moves
-        // accumulate. U-ANI-20: a visibility change with a duration takes effect at its end.
-        // Open: the spec leaves the actor order, the composition order, how overlapping
-        // moves combine and when (or whether gradually) a timed visibility change shows.
+    fn evaluation_rules() {
         let (mut s, [a, b, ..]) = three_levels();
         s.get_mut(&a).unwrap().transform = Matrix4::from_translation(Vector3::new(5.0, 0.0, 0.0));
         let mut m = AnimationManager::new();
@@ -1923,6 +1940,7 @@ pub(crate) mod tests {
         m.rotate_component(&id, &s, Some(&a), quarter, 1.0, 2.0, false)
             .unwrap();
         let sb = m.active_storyboard();
+        // Actors in the order each first received an action.
         assert_eq!(
             sb.actors(),
             vec![
@@ -1930,16 +1948,26 @@ pub(crate) mod tests {
                 ActorKey::Component(a.clone())
             ]
         );
+        // The animation applies after the design transform, about the world origin.
         let t = sb
             .transform_at(&s, &a, 2.0)
             .transform_point(cw_math::Point3::ORIGIN);
         assert!((t.x).abs() < 1e-12 && (t.y - 5.0).abs() < 1e-12, "{t:?}");
-        let mid = sb.animation_transform(&b, 1.5).translation();
-        assert!((mid.x - 0.75).abs() < 1e-12 && (mid.y - 0.25).abs() < 1e-12);
+        // Overlapping moves: finished first, then running ones in start order, linearly.
+        // b also carries its parent a's rotation, which is still running at 1.5.
+        let own = {
+            let mut only = sb.clone();
+            only.actions
+                .retain(|x| x.actor == ActorKey::Component(b.clone()));
+            only.animation_transform(&b, 1.5).translation()
+        };
+        assert!((own.x - 0.75).abs() < 1e-12 && (own.y - 0.25).abs() < 1e-12);
         let hide = m.actor_show_hide(&id, &s, &b, 1.0).unwrap();
         m.set_action_transition(&id, hide, false, 1.0, 3.0).unwrap();
         let sb = m.active_storyboard();
-        assert!(sb.visibility_at(&s, &b, 2.9));
+        // A timed visibility change reports its new state as soon as t is past its start.
+        assert!(sb.visibility_at(&s, &b, 1.0));
+        assert!(!sb.visibility_at(&s, &b, 2.0));
         assert!(!sb.visibility_at(&s, &b, 3.0));
     }
 
