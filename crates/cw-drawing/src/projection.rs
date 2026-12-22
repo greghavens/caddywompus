@@ -1770,7 +1770,10 @@ mod tests {
         assert_eq!(SHORTENED_TANGENT_FRACTION, 0.5 * (1.0 - 0.9));
         const { assert!(SHORTENED_TANGENT_FRACTION < 0.05) };
         let close = |x: (f64, f64), y: (f64, f64)| {
-            assert!((x.0 - y.0).abs() < 1e-12 && (x.1 - y.1).abs() < 1e-12, "{x:?}");
+            assert!(
+                (x.0 - y.0).abs() < 1e-12 && (x.1 - y.1).abs() < 1e-12,
+                "{x:?}"
+            );
         };
         close(shortened_piece(0.0, 10.0), (0.5, 9.5));
         // Each visible piece is trimmed by its own length.
