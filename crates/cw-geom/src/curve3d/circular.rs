@@ -372,8 +372,7 @@ impl Arc3D {
         let Some((c, n)) = circumcircle3(point_one, point_two, point_three) else {
             let (c, r, n) = degenerate_circle3(point_one, point_two, point_three).ok_or(fail)?;
             let x = three_point_arc3d_reference(c, point_one);
-            return Self::create_by_center(c, n, x, r, 0.0, std::f64::consts::PI)
-                .map_err(|_| fail);
+            return Self::create_by_center(c, n, x, r, 0.0, std::f64::consts::PI).map_err(|_| fail);
         };
         let x = three_point_arc3d_reference(c, point_one);
         let y = n.cross(x);
