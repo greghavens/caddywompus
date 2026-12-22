@@ -860,27 +860,46 @@ fn side_faces_none_for_circular_profiles() {
     assert_eq!(view.side_faces().map(<[cw_topology::FaceId]>::len), Some(4));
 }
 
-/// CF-23: the modeled undo label of the hole-owned clearance redefine; the exact
-/// text is the capture item.
+/// The hole-owned clearance redefine runs the gate, validates, then executes one edit
+/// labelled as making a clearance hole; failures leave the undo log untouched.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn hole_redefine_undo_label() {
+    let redefine = |comp: &mut Component, hole: FeatureId, standard: Option<&str>, size| {
+        redefine_hole_clearance_info(
+            comp,
+            hole,
+            standard,
+            Some("Flat Head Machine Screw (82)"),
+            size,
+            ClearanceHoleFits::Normal,
+        )
+    };
     let mut comp = Component::new();
     let hole = comp.add_feature(FeatureClass::Hole);
     comp.set_hole_state(hole, HoleState::new());
+    comp.add_feature(FeatureClass::Extrude);
+    // Not rolled back: code 3, nothing logged.
+    assert_eq!(
+        redefine(&mut comp, hole, Some("ANSI Unified Screw Threads"), Some("#4"))
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert!(comp.undo_log().is_empty());
     comp.roll_to(hole).unwrap();
-    redefine_hole_clearance_info(
-        &mut comp,
-        hole,
-        Some("ANSI Unified Screw Threads"),
-        Some("Flat Head Machine Screw (82)"),
-        Some("#4"),
-        ClearanceHoleFits::Normal,
-    )
-    .unwrap();
-    // The modeled label: one undo-log entry for the edit, geometry unchanged.
-    assert_eq!(comp.undo_log().len(), 1);
-    assert_eq!(comp.undo_log()[0], "redefine hole clearance info");
+    assert_eq!(
+        redefine(&mut comp, hole, Some("ANSI Unified Screw Threads"), Some("#999"))
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        redefine(&mut comp, hole, None, Some("#4")).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert!(comp.undo_log().is_empty());
+    assert!(redefine(&mut comp, hole, Some("ANSI Unified Screw Threads"), Some("#4")).unwrap());
+    assert_eq!(comp.undo_log(), ["Make clearance hole"]);
 }
 
 /// CF-25: the face-target extent stores its entity class and the match-shape flag as
