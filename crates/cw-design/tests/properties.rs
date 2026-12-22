@@ -151,3 +151,70 @@ fn the_four_box_fixture_gives_the_measured_pairs_and_appends_the_touching_one() 
         vec![(1, 2, 16.0), (1, 3, 8.0), (2, 3, 8.0), (3, 4, 0.0)]
     );
 }
+
+/// Gives each body of a direct design the cuboid of its position.
+struct Cuboids(Vec<([f64; 3], [f64; 3])>);
+
+impl cw_design::properties::physical::SolidSource for Cuboids {
+    fn body_solid(&self, design: &Design, body: cw_design::types::BodyKey) -> Option<BodySolid> {
+        let bodies = design.component_bodies(design.root_component_key()).ok()?;
+        let n = bodies.iter().position(|b| *b == body)?;
+        let (min, max) = *self.0.get(n)?;
+        Some(BodySolid::cuboid(min, max))
+    }
+}
+
+#[test]
+fn create_bodies_puts_the_solid_results_into_one_new_component() {
+    let mut d = Design::new_direct();
+    for _ in 0..2 {
+        feature(&mut d, FeatureClass::Box, &[]);
+    }
+    let bodies = d.component_bodies(d.root_component_key()).unwrap();
+    let entities: Vec<InterferenceEntity> = bodies
+        .iter()
+        .map(|b| InterferenceEntity::Body {
+            body: *b,
+            context: None,
+        })
+        .collect();
+    let input = d.create_interference_input(entities).unwrap();
+    let source = Cuboids(vec![
+        ([0.0, 0.0, 0.0], [2.0, 2.0, 2.0]),
+        ([1.0, 1.0, 1.0], [3.0, 3.0, 3.0]),
+    ]);
+    let results = d.analyze_interference_with(&input, &source).unwrap();
+    assert_eq!(results.len(), 1);
+    // Nothing is flagged by default.
+    assert!(d.create_interference_bodies(&results, false).unwrap().is_empty());
+    let before = d.occurrences().len();
+    let made = d.create_interference_bodies(&results, true).unwrap();
+    assert_eq!(made.len(), 1);
+    assert_eq!(d.occurrences().len(), before + 1);
+    let occ = *d.occurrences().last().unwrap();
+    let component = d.occurrence_component(occ).unwrap();
+    assert_eq!(d.component_name(component).unwrap(), "Intersections1");
+    assert_eq!(d.component_bodies(component).unwrap(), made);
+    let p = d
+        .physical_properties(&[MassInput::Component(component)], CalculationAccuracy::Low)
+        .unwrap();
+    close(p.volume(), 1.0);
+    // One undo step removes it all.
+    assert!(d.undo().unwrap());
+    assert_eq!(d.occurrences().len(), before);
+    // A second call names the next component.
+    d.create_interference_bodies(&results, true).unwrap();
+    d.create_interference_bodies(&results, true).unwrap();
+    let occ = *d.occurrences().last().unwrap();
+    let component = d.occurrence_component(occ).unwrap();
+    assert_eq!(d.component_name(component).unwrap(), "Intersections2");
+    // Parametric designs refuse.
+    let mut p = Design::new_parametric();
+    assert_eq!(
+        p.create_interference_bodies(&results, true)
+            .unwrap_err()
+            .code()
+            .value(),
+        3
+    );
+}
