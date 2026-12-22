@@ -5,6 +5,7 @@
 //! reference does, computes the area properties of planar regions, and finds the
 //! interference between bodies.
 
+pub mod area;
 pub mod inertia;
 pub mod interference;
 pub mod physical;
