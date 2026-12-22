@@ -230,8 +230,14 @@ mod tests {
     fn global_tolerance_values() {
         assert_eq!(Tolerance::GLOBAL.equal_point, 1e-10);
         assert_eq!(Tolerance::GLOBAL.equal_vector, 1e-12);
-        assert_eq!(Tolerance::GLOBAL.equal_point.to_bits(), 0x3DDB_7CDF_D9D7_BDBB);
-        assert_eq!(Tolerance::GLOBAL.equal_vector.to_bits(), 0x3D71_9799_812D_EA11);
+        assert_eq!(
+            Tolerance::GLOBAL.equal_point.to_bits(),
+            0x3DDB_7CDF_D9D7_BDBB
+        );
+        assert_eq!(
+            Tolerance::GLOBAL.equal_vector.to_bits(),
+            0x3D71_9799_812D_EA11
+        );
         assert_eq!(Tolerance::default(), Tolerance::GLOBAL);
         assert_eq!(Tolerance::with_equal_point(0.5), Tolerance::new(0.5, 1e-12));
     }

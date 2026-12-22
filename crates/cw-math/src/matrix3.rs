@@ -2,13 +2,14 @@
 //!
 //! Conventions match [`Matrix4`](crate::Matrix4): column vectors (`p' = M · [p; 1]`),
 //! row-major storage and arrays (`m[row][column]`), translation in cells `(0,2)` and `(1,2)`,
-//! coordinate-system axes in columns 0 and 1, and [`Matrix3::transform_by`] composing as
-//! `self = M · self`.
+//! coordinate-system axes in columns 0 and 1 with the origin in column 2, and
+//! [`Matrix3::transform_by`] composing as `self = M · self`. The array export lists row 0
+//! first, so the translation is at array indices 2 and 5. Every formula is evaluated exactly in
+//! the order written.
 
 use std::ops::{Mul, MulAssign};
 
 use crate::error::MathError;
-use crate::matrix4::{is_singular_determinant, matrix_cells_equal};
 use crate::point::Point2;
 use crate::tolerance::Tolerance;
 use crate::vector::Vector2;
@@ -68,14 +69,13 @@ impl Matrix3 {
         out
     }
 
-    /// Creates a matrix from 9 row-major cells.
+    /// Creates a matrix from the first 9 row-major cells of the slice; any further values are
+    /// ignored.
     ///
     /// # Errors
-    /// `InvalidArgument("cells")` unless the slice has exactly 9 values.
+    /// `InvalidArgument("cells")` when the slice has fewer than 9 values.
     pub fn from_array(cells: &[f64]) -> Result<Self, MathError> {
-        if cells.len() != 9 {
-            return Err(MathError::InvalidArgument("cells"));
-        }
+        let cells = cells.get(..9).ok_or(MathError::InvalidArgument("cells"))?;
         let mut m = [[0.0; 3]; 3];
         for (r, row) in m.iter_mut().enumerate() {
             row.copy_from_slice(&cells[r * 3..r * 3 + 3]);
@@ -89,115 +89,106 @@ impl Matrix3 {
     /// # Errors
     /// `InvalidArgument("cells")` when the slice has fewer than 9 values.
     pub fn set_with_array(&mut self, cells: &[f64]) -> Result<(), MathError> {
-        let prefix = cells.get(..9).ok_or(MathError::InvalidArgument("cells"))?;
-        *self = Self::from_array(prefix)?;
+        *self = Self::from_array(cells)?;
         Ok(())
     }
 
-    /// Cell at `(row, column)`, 0-based.
-    ///
-    /// # Errors
-    /// [`MathError::IndexOutOfRange`] when either index exceeds 2.
+    /// Flat row-major offset `row · 3 + column` when it addresses a cell of the matrix.
     #[inline]
-    pub fn get_cell(&self, row: usize, column: usize) -> Result<f64, MathError> {
-        self.m
-            .get(row)
-            .and_then(|r| r.get(column))
-            .copied()
+    fn flat_offset(row: usize, column: usize) -> Result<usize, MathError> {
+        row.checked_mul(3)
+            .and_then(|r| r.checked_add(column))
+            .filter(|&flat| flat < 9)
             .ok_or(MathError::IndexOutOfRange { row, column })
     }
 
-    /// Sets the cell at `(row, column)`, 0-based.
+    /// Cell at the flat row-major offset `row · 3 + column`. A column past 2 continues into
+    /// the following rows (`(0, 3)` is `m[1][0]`), as long as the offset stays inside the 9
+    /// cells.
     ///
     /// # Errors
-    /// [`MathError::IndexOutOfRange`] when either index exceeds 2.
+    /// [`MathError::IndexOutOfRange`] when the offset is 9 or more.
+    #[inline]
+    pub fn get_cell(&self, row: usize, column: usize) -> Result<f64, MathError> {
+        let flat = Self::flat_offset(row, column)?;
+        Ok(self.m[flat / 3][flat % 3])
+    }
+
+    /// Sets the cell at the flat row-major offset `row · 3 + column` (see
+    /// [`get_cell`](Self::get_cell)).
+    ///
+    /// # Errors
+    /// [`MathError::IndexOutOfRange`] when the offset is 9 or more; the matrix is unchanged.
     #[inline]
     pub fn set_cell(&mut self, row: usize, column: usize, value: f64) -> Result<(), MathError> {
-        let cell = self
-            .m
-            .get_mut(row)
-            .and_then(|r| r.get_mut(column))
-            .ok_or(MathError::IndexOutOfRange { row, column })?;
-        *cell = value;
+        let flat = Self::flat_offset(row, column)?;
+        self.m[flat / 3][flat % 3] = value;
         Ok(())
     }
 
-    /// Determinant of the full 3×3 matrix.
+    /// Determinant of the upper-left 2×2 block, `m11·m00 − m10·m01`. The translation column
+    /// and the bottom row do not take part.
     #[inline]
     #[must_use]
     pub fn determinant(&self) -> f64 {
         let a = &self.m;
-        a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-            - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-            + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+        a[1][1] * a[0][0] - a[1][0] * a[0][1]
     }
 
-    /// The inverse matrix.
-    ///
-    /// # Errors
-    /// [`MathError::SingularMatrix`] when
-    /// [`is_singular_determinant`] holds.
+    /// The inverse matrix: the full 3×3 cofactor inverse with `r = 1 / det`. It never fails:
+    /// a singular matrix gives infinite or NaN cells.
     #[must_use = "the inverse is returned, not applied in place"]
-    pub fn inverse(&self) -> Result<Matrix3, MathError> {
-        let a = &self.m;
-        let c00 = a[1][1] * a[2][2] - a[1][2] * a[2][1];
-        let c01 = a[1][2] * a[2][0] - a[1][0] * a[2][2];
-        let c02 = a[1][0] * a[2][1] - a[1][1] * a[2][0];
-        let det = a[0][0] * c00 + a[0][1] * c01 + a[0][2] * c02;
-        if is_singular_determinant(det) {
-            return Err(MathError::SingularMatrix);
+    pub fn inverse(&self) -> Matrix3 {
+        let [[m00, m01, m02], [m10, m11, m12], [m20, m21, m22]] = self.m;
+        let a = m11 * m22 - m12 * m21;
+        let b = m10 * m22 - m20 * m12;
+        let c = m10 * m21 - m20 * m11;
+        let r = 1.0 / ((a * m00 - b * m01) + c * m02);
+        Matrix3 {
+            m: [
+                [
+                    r * a,
+                    (-(m01 * m22 - m02 * m21)) * r,
+                    (m01 * m12 - m02 * m11) * r,
+                ],
+                [
+                    (-b) * r,
+                    (m00 * m22 - m02 * m20) * r,
+                    (-(m00 * m12 - m02 * m10)) * r,
+                ],
+                [
+                    r * c,
+                    (-(m00 * m21 - m01 * m20)) * r,
+                    (m00 * m11 - m01 * m10) * r,
+                ],
+            ],
         }
-        let k = 1.0 / det;
-        let m = [
-            [
-                c00 * k,
-                (a[0][2] * a[2][1] - a[0][1] * a[2][2]) * k,
-                (a[0][1] * a[1][2] - a[0][2] * a[1][1]) * k,
-            ],
-            [
-                c01 * k,
-                (a[0][0] * a[2][2] - a[0][2] * a[2][0]) * k,
-                (a[0][2] * a[1][0] - a[0][0] * a[1][2]) * k,
-            ],
-            [
-                c02 * k,
-                (a[0][1] * a[2][0] - a[0][0] * a[2][1]) * k,
-                (a[0][0] * a[1][1] - a[0][1] * a[1][0]) * k,
-            ],
-        ];
-        Ok(Matrix3 { m })
     }
 
-    /// Inverts in place. On a singular matrix the matrix is left unchanged.
-    ///
-    /// # Errors
-    /// [`MathError::SingularMatrix`] when the matrix is singular.
-    pub fn invert(&mut self) -> Result<(), MathError> {
-        *self = self.inverse()?;
-        Ok(())
+    /// Inverts in place (see [`inverse`](Self::inverse)). It never fails.
+    #[inline]
+    pub fn invert(&mut self) {
+        *self = self.inverse();
     }
 
-    /// Composes in place: `self = matrix · self` (apply `self`, then `matrix`). cw-math's
-    /// contract: the same order as the confirmed 3D order of
-    /// [`Matrix4::transform_by`](crate::Matrix4::transform_by) (UNCERTAIN.md item 5).
+    /// Composes in place: `self = matrix · self` (apply `self`, then `matrix`). The whole
+    /// matrix takes part, bottom row included.
     #[inline]
     pub fn transform_by(&mut self, matrix: &Matrix3) {
         *self = *matrix * *self;
     }
 
-    /// Transforms a point (including translation); divides by `w` when the bottom row makes
-    /// `w != 1`.
+    /// Transforms a point (including translation): `w = (x·m20 + y·m21) + m22`, `r = 1 / w`,
+    /// and each coordinate is `((x·mi0 + y·mi1) + mi2) · r`. There is no guard for `w = 0`.
     #[inline]
     #[must_use]
     pub fn transform_point(&self, p: Point2) -> Point2 {
         let m = &self.m;
-        let x = m[0][0] * p.x + m[0][1] * p.y + m[0][2];
-        let y = m[1][0] * p.x + m[1][1] * p.y + m[1][2];
         let w = m[2][0] * p.x + m[2][1] * p.y + m[2][2];
-        if w == 1.0 {
-            Point2 { x, y }
-        } else {
-            Point2 { x: x / w, y: y / w }
+        let r = 1.0 / w;
+        Point2 {
+            x: (m[0][0] * p.x + m[0][1] * p.y + m[0][2]) * r,
+            y: (m[1][0] * p.x + m[1][1] * p.y + m[1][2]) * r,
         }
     }
 
@@ -253,8 +244,8 @@ impl Matrix3 {
         self.m[1][2] = t.y;
     }
 
-    /// Matrix whose columns are the given axes (as given) and whose translation is `origin`.
-    /// Non-orthogonal axes are accepted.
+    /// Matrix whose columns are the given axes (as given: zero, parallel and non-unit axes are
+    /// all stored) and whose translation is `origin`.
     #[inline]
     #[must_use]
     pub fn from_coordinate_system(origin: Point2, x: Vector2, y: Vector2) -> Self {
@@ -290,10 +281,13 @@ impl Matrix3 {
         )
     }
 
-    /// The matrix mapping the "from" frame onto the "to" frame: `To · From⁻¹`.
+    /// The matrix mapping the "from" frame onto the "to" frame: `To · From⁻¹`, with the inverse
+    /// of [`Matrix3::inverse`]. The axes are used as given; a parallel but non-zero "from"
+    /// pair is accepted and gives infinite or NaN cells.
     ///
     /// # Errors
-    /// [`MathError::SingularMatrix`] when the "from" axes are linearly dependent.
+    /// `InvalidArgument` naming the first zero-length axis (squared length at most `1e-24`),
+    /// checked in the order `from_x`, `from_y`, `to_x`, `to_y`.
     pub fn align_coordinate_systems(
         from_origin: Point2,
         from_x: Vector2,
@@ -302,15 +296,25 @@ impl Matrix3 {
         to_x: Vector2,
         to_y: Vector2,
     ) -> Result<Matrix3, MathError> {
+        for (axis, name) in [
+            (from_x, "from_x"),
+            (from_y, "from_y"),
+            (to_x, "to_x"),
+            (to_y, "to_y"),
+        ] {
+            if axis.is_zero_length() {
+                return Err(MathError::InvalidArgument(name));
+            }
+        }
         let from = Self::from_coordinate_system(from_origin, from_x, from_y);
         let to = Self::from_coordinate_system(to_origin, to_x, to_y);
-        Ok(to * from.inverse()?)
+        Ok(to * from.inverse())
     }
 
     /// In-place form of [`Matrix3::align_coordinate_systems`]; unchanged on error.
     ///
     /// # Errors
-    /// [`MathError::SingularMatrix`] when the "from" axes are linearly dependent.
+    /// As [`Matrix3::align_coordinate_systems`].
     pub fn set_to_align_coordinate_systems(
         &mut self,
         from_origin: Point2,
@@ -324,17 +328,21 @@ impl Matrix3 {
         Ok(())
     }
 
-    /// Counter-clockwise rotation by `angle` (radians) about `origin`.
+    /// Counter-clockwise rotation by `angle` (radians) about `origin`: with `c = cos(angle)`
+    /// and `s = sin(angle)` the linear part is `[[c, −s], [s, c]]` and the translation is
+    /// `(((−c)·ox + s·oy) + ox, ((−s)·ox + (−c)·oy) + oy)`.
     #[inline]
     #[must_use]
     pub fn rotation(angle: f64, origin: Point2) -> Matrix3 {
         let (s, c) = angle.sin_cos();
-        let mut r = Matrix3 {
-            m: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
-        };
-        let o = origin.as_vector();
-        r.set_translation(o - r.transform_vector(o));
-        r
+        let (ox, oy) = (origin.x, origin.y);
+        Matrix3 {
+            m: [
+                [c, -s, (-c * ox + s * oy) + ox],
+                [s, c, (-s * ox + -c * oy) + oy],
+                [0.0, 0.0, 1.0],
+            ],
+        }
     }
 
     /// Replaces the matrix with [`Matrix3::rotation`].
@@ -343,46 +351,58 @@ impl Matrix3 {
         *self = Self::rotation(angle, origin);
     }
 
-    /// The rotation about the origin that turns the direction of `from` onto that of `to`.
+    /// The rotation about the origin that turns the direction of `from` onto that of `to`, by
+    /// the angle of [`rotate_to_angle_2d`].
     ///
-    /// The angle is the unsigned [`Vector2::angle_to`] (in `[0, π]`), negated when
-    /// `from × to < 0` (a clockwise turn). Zero vectors give an angle of 0 (identity). See
-    /// [`rotate_to_angle_2d`].
-    #[inline]
-    #[must_use]
-    pub fn rotate_to(from: Vector2, to: Vector2) -> Matrix3 {
-        Self::rotation(rotate_to_angle_2d(from, to), Point2::ORIGIN)
+    /// # Errors
+    /// `InvalidArgument("from")` when `from` is zero-length (squared length at most `1e-24`),
+    /// otherwise `InvalidArgument("to")` when `to` is. A NaN component is not an error: the
+    /// angle is then 0 and the result the identity.
+    pub fn rotate_to(from: Vector2, to: Vector2) -> Result<Matrix3, MathError> {
+        if from.is_zero_length() {
+            return Err(MathError::InvalidArgument("from"));
+        }
+        if to.is_zero_length() {
+            return Err(MathError::InvalidArgument("to"));
+        }
+        Ok(Self::rotation(rotate_to_angle_2d(from, to), Point2::ORIGIN))
     }
 
-    /// Replaces the matrix with [`Matrix3::rotate_to`].
-    #[inline]
-    pub fn set_to_rotate_to(&mut self, from: Vector2, to: Vector2) {
-        *self = Self::rotate_to(from, to);
+    /// In-place form of [`Matrix3::rotate_to`]; unchanged on error.
+    ///
+    /// # Errors
+    /// As [`Matrix3::rotate_to`].
+    pub fn set_to_rotate_to(&mut self, from: Vector2, to: Vector2) -> Result<(), MathError> {
+        *self = Self::rotate_to(from, to)?;
+        Ok(())
     }
 
-    /// Cell-wise equality under the global tolerance (see
-    /// [`matrix_cells_equal`]).
+    /// Equality under the global tolerance (see [`is_equal_to_with`](Self::is_equal_to_with)).
     #[inline]
     #[must_use]
     pub fn is_equal_to(&self, other: &Matrix3) -> bool {
         self.is_equal_to_with(other, Tolerance::GLOBAL)
     }
 
-    /// Cell-wise equality under `tol`.
+    /// Column-by-column equality: for each column `c` in turn, with `dᵢ = self[i][c] −
+    /// other[i][c]` for rows 0 and 1, the column passes when `d0² + d1² <=
+    /// tol.equal_vector²`. The bottom row is never compared.
     #[inline]
     #[must_use]
     pub fn is_equal_to_with(&self, other: &Matrix3, tol: Tolerance) -> bool {
-        matrix_cells_equal(self.m.as_flattened(), other.m.as_flattened(), tol)
+        let limit = tol.equal_vector * tol.equal_vector;
+        (0..3).all(|c| {
+            let d0 = self.m[0][c] - other.m[0][c];
+            let d1 = self.m[1][c] - other.m[1][c];
+            d0 * d0 + d1 * d1 <= limit
+        })
     }
 }
 
-/// Signed rotation angle used by [`Matrix3::rotate_to`]: the unsigned angle between the
-/// vectors, negative when turning from `from` to `to` is clockwise.
-///
-/// Confirmed against Fusion (UNCERTAIN.md item 11): clockwise turns return negative angles in
-/// both — the same convention; cw-math's implementation takes the vector angle in [0, π] and
-/// negates it when cross(from, to) < 0. Divergence: Fusion throws on zero-length from/to;
-/// cw-math returns the identity. This function is the single place that decides the sign.
+/// Signed rotation angle used by [`Matrix3::rotate_to`]: the unsigned
+/// [`Vector2::angle_to`] (in `[0, π]`), multiplied by `−1` when `from × to < 0` (a clockwise
+/// turn). A cross product of exactly 0 (parallel or anti-parallel) keeps `0` or `π`. Zero
+/// vectors give an angle of 0; this function itself never fails.
 #[inline]
 #[must_use]
 pub fn rotate_to_angle_2d(from: Vector2, to: Vector2) -> f64 {
@@ -434,7 +454,12 @@ impl Mul<Vector2> for Matrix3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts::FRAC_PI_2;
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    fn counting() -> Matrix3 {
+        let cells: Vec<f64> = (0..9).map(f64::from).collect();
+        Matrix3::from_array(&cells).unwrap()
+    }
 
     #[test]
     fn layout() {
@@ -449,14 +474,40 @@ mod tests {
             Vector2::new(1.0, 1.0)
         );
         assert_eq!(Matrix3::from_array(&t.as_array()), Ok(t));
+        let mut ten = [1.0; 10];
+        ten[9] = 7.0;
         assert_eq!(
-            Matrix3::from_array(&[1.0; 10]),
+            Matrix3::from_array(&ten),
+            Ok(Matrix3::from_rows([[1.0; 3]; 3]))
+        );
+        assert_eq!(
+            Matrix3::from_array(&[1.0; 8]),
             Err(MathError::InvalidArgument("cells"))
         );
+        let c = Matrix3::from_array(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 0.0, 1.0]).unwrap();
         assert_eq!(
-            t.get_cell(3, 0),
+            c.get_as_coordinate_system(),
+            (
+                Point2::new(3.0, 6.0),
+                Vector2::new(1.0, 4.0),
+                Vector2::new(2.0, 5.0)
+            )
+        );
+    }
+
+    #[test]
+    fn cells_use_the_flat_offset() {
+        let m = counting();
+        assert_eq!(m.get_cell(0, 3), Ok(3.0));
+        assert_eq!(m.get_cell(1, 5), Ok(8.0));
+        assert_eq!(
+            m.get_cell(3, 0),
             Err(MathError::IndexOutOfRange { row: 3, column: 0 })
         );
+        let mut s = Matrix3::IDENTITY;
+        assert_eq!(s.set_cell(0, 4, 9.0), Ok(()));
+        assert_eq!(s.m[1][1], 9.0);
+        assert!(s.set_cell(2, 3, 1.0).is_err());
     }
 
     #[test]
@@ -467,28 +518,58 @@ mod tests {
     }
 
     #[test]
-    fn rotate_to_signs() {
-        let ccw = Matrix3::rotate_to(Vector2::X, Vector2::Y * 3.0);
+    fn rotate_to_signs_and_checks() {
+        let ccw = Matrix3::rotate_to(Vector2::X, Vector2::Y * 3.0).unwrap();
         assert!(ccw.transform_vector(Vector2::X).is_equal_to(Vector2::Y));
-        let cw = Matrix3::rotate_to(Vector2::X, -Vector2::Y);
+        let cw = Matrix3::rotate_to(Vector2::X, -Vector2::Y).unwrap();
         assert!(cw.transform_vector(Vector2::X).is_equal_to(-Vector2::Y));
+        assert_eq!(rotate_to_angle_2d(Vector2::X, -Vector2::Y), -FRAC_PI_2);
+        assert_eq!(cw, Matrix3::rotation(-FRAC_PI_2, Point2::ORIGIN));
+        // Anti-parallel keeps +π.
+        let half = Matrix3::rotate_to(Vector2::X, -Vector2::X).unwrap();
+        assert_eq!(half.m[0][0], -1.0);
+        assert_eq!(half.m[1][0], PI.sin());
         assert_eq!(
             Matrix3::rotate_to(Vector2::ZERO, Vector2::X),
-            Matrix3::IDENTITY
+            Err(MathError::InvalidArgument("from"))
         );
+        assert_eq!(
+            Matrix3::rotate_to(Vector2::X, Vector2::ZERO),
+            Err(MathError::InvalidArgument("to"))
+        );
+        assert_eq!(
+            Matrix3::rotate_to(Vector2::ZERO, Vector2::ZERO),
+            Err(MathError::InvalidArgument("from"))
+        );
+        assert_eq!(
+            Matrix3::rotate_to(Vector2::new(1e-13, 0.0), Vector2::X),
+            Err(MathError::InvalidArgument("from"))
+        );
+        assert_eq!(
+            Matrix3::rotate_to(Vector2::new(f64::NAN, 0.0), Vector2::X),
+            Ok(Matrix3::IDENTITY)
+        );
+        let mut m = Matrix3::from_translation(Vector2::X);
+        let before = m;
+        assert!(m.set_to_rotate_to(Vector2::ZERO, Vector2::X).is_err());
+        assert_eq!(m, before);
     }
 
     #[test]
-    fn inverse_and_singular() {
+    fn inverse_never_fails() {
         let m = Matrix3::rotation(0.7, Point2::new(3.0, -2.0))
             * Matrix3::from_translation(Vector2::new(1.0, 2.0));
-        let i = m.inverse().unwrap();
+        let i = m.inverse();
         assert!((m * i).is_equal_to_with(&Matrix3::IDENTITY, Tolerance::new(1e-10, 1e-14)));
+        let mut z = Matrix3::from_rows([[0.0; 3]; 3]);
+        z.invert();
+        assert!(z.m.as_flattened().iter().all(|c| c.is_nan()));
         let s = Matrix3::from_rows([[1.0, 2.0, 0.0], [2.0, 4.0, 0.0], [0.0, 0.0, 1.0]]);
-        let mut s2 = s;
-        assert_eq!(s2.invert(), Err(MathError::SingularMatrix));
-        assert_eq!(s2, s);
         assert_eq!(s.determinant(), 0.0);
+        let mut d = Matrix3::IDENTITY;
+        d.m[2][2] = 7.0;
+        d.m[0][2] = 3.0;
+        assert_eq!(d.determinant(), 1.0);
     }
 
     #[test]
@@ -507,6 +588,38 @@ mod tests {
         .unwrap();
         assert!(a.transform_point(o).is_equal_to(Point2::ORIGIN));
         assert!(a.transform_vector(Vector2::X).is_equal_to(Vector2::Y));
+        let parallel = Matrix3::align_coordinate_systems(
+            o,
+            Vector2::X,
+            Vector2::X * 2.0,
+            o,
+            Vector2::X,
+            Vector2::Y,
+        )
+        .unwrap();
+        assert!(parallel.m[0].iter().any(|c| !c.is_finite()));
+        assert_eq!(
+            Matrix3::align_coordinate_systems(
+                o,
+                Vector2::X,
+                Vector2::ZERO,
+                o,
+                Vector2::ZERO,
+                Vector2::Y
+            ),
+            Err(MathError::InvalidArgument("from_y"))
+        );
+        assert_eq!(
+            Matrix3::align_coordinate_systems(
+                o,
+                Vector2::X,
+                Vector2::Y,
+                o,
+                Vector2::X,
+                Vector2::ZERO
+            ),
+            Err(MathError::InvalidArgument("to_y"))
+        );
     }
 
     #[test]
@@ -516,6 +629,23 @@ mod tests {
         assert!(
             m.transform_point(Point2::ORIGIN)
                 .is_equal_to(Point2::new(0.0, 1.0))
+        );
+    }
+
+    #[test]
+    fn equality_by_columns_and_projective_points() {
+        let mut a = Matrix3::IDENTITY;
+        a.m[2][0] = 1.0;
+        assert!(a.is_equal_to(&Matrix3::IDENTITY));
+        let mut b = Matrix3::IDENTITY;
+        b.m[0][2] = 0.9e-12;
+        b.m[1][2] = 0.9e-12;
+        assert!(!b.is_equal_to(&Matrix3::IDENTITY));
+        let mut p = Matrix3::IDENTITY;
+        p.m[2][2] = 3.0;
+        assert_eq!(
+            p.transform_point(Point2::new(5.0, 7.0)),
+            Point2::new(1.6666666666666665, 2.333333333333333)
         );
     }
 }

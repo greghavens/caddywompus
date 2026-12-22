@@ -54,7 +54,12 @@ fn quaternion_matrix(w: f64, x: f64, y: f64, z: f64) -> Matrix4 {
     let xx2 = (x + x) * x;
     Matrix4 {
         m: [
-            [1.0 - (z2 * z + y2 * y), y2 * x - w * z2, z2 * x + w * y2, 0.0],
+            [
+                1.0 - (z2 * z + y2 * y),
+                y2 * x - w * z2,
+                z2 * x + w * y2,
+                0.0,
+            ],
             [w * z2 + y2 * x, 1.0 - (z2 * z + xx2), z2 * y - xw2, 0.0],
             [z2 * x - w * y2, z2 * y + xw2, 1.0 - (y2 * y + xx2), 0.0],
             [0.0, 0.0, 0.0, 1.0],
@@ -225,7 +230,12 @@ impl Matrix4 {
         Matrix4 {
             m: [
                 [r * a, (-b) * r, r * c, ((b * m13 - a * m03) - c * m23) * r],
-                [(-d) * r, r * e, (-f) * r, ((d * m03 - e * m13) + f * m23) * r],
+                [
+                    (-d) * r,
+                    r * e,
+                    (-f) * r,
+                    ((d * m03 - e * m13) + f * m23) * r,
+                ],
                 [r * g, (-h) * r, r * k, ((h * m13 - g * m03) - k * m23) * r],
                 [0.0, 0.0, 0.0, 1.0],
             ],
@@ -891,14 +901,8 @@ mod tests {
         // Anti-parallel without axis: π about the arbitrary perpendicular of X, i.e. +Y.
         let b = Matrix4::rotate_to(Vector3::X, -Vector3::X, None).unwrap();
         assert_eq!(b, Matrix4::rotation_about_unit_axis(PI, Vector3::Y));
-        assert!(
-            b.transform_vector(Vector3::Z)
-                .is_equal_to(-Vector3::Z)
-        );
-        assert!(
-            b.transform_vector(Vector3::X)
-                .is_equal_to(-Vector3::X)
-        );
+        assert!(b.transform_vector(Vector3::Z).is_equal_to(-Vector3::Z));
+        assert!(b.transform_vector(Vector3::X).is_equal_to(-Vector3::X));
         // Anti-parallel with a non-perpendicular axis: the axis is ignored.
         let c =
             Matrix4::rotate_to(Vector3::X, -Vector3::X, Some(Vector3::new(1.0, 1.0, 0.0))).unwrap();
@@ -1002,16 +1006,7 @@ mod tests {
         assert!(dependent.m.as_flattened().iter().all(|c| c.is_nan()));
         // Zero-length axes: "from" axes first, then "to" axes.
         let check = |fy: Vector3, fz: Vector3, tx: Vector3| {
-            Matrix4::align_coordinate_systems(
-                o,
-                Vector3::X,
-                fy,
-                fz,
-                o,
-                tx,
-                Vector3::Y,
-                Vector3::Z,
-            )
+            Matrix4::align_coordinate_systems(o, Vector3::X, fy, fz, o, tx, Vector3::Y, Vector3::Z)
         };
         assert_eq!(
             check(Vector3::ZERO, Vector3::Z, Vector3::X),
