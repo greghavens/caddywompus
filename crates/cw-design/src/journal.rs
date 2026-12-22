@@ -12,7 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{DesignIntent, DesignType, Transform, VisibilityFlag};
+use crate::types::{DesignIntent, DesignType, SketchDimensionKind, Transform, VisibilityFlag};
 
 /// The starting point of a design's history.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,6 +113,9 @@ pub enum Op {
     AddSketchDimension {
         /// The sketch entry index.
         sketch: u64,
+        /// The dimension's kind (linear when absent).
+        #[serde(default)]
+        kind: SketchDimensionKind,
         /// The dimension's expression.
         expression: String,
     },
