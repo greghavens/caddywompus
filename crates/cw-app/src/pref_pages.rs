@@ -12,6 +12,8 @@
 //! - `text <id> <default or -> <label>`
 //! - `choice <id> <default value> <label>` followed by `item <value> <label>` lines.
 //! - `heading <text>`: a group caption.
+//!
+//! In defaults and item values, `_` stands for a space.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -134,7 +136,7 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
             "text" => {
                 let id = next();
                 let (d, label) = split1(&next());
-                let d = if d == "-" { String::new() } else { d };
+                let d = if d == "-" { String::new() } else { d.replace('_', " ") };
                 Some(Item {
                     id,
                     label,
@@ -144,7 +146,7 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
             "choice" => {
                 let id = next();
                 let (d, label) = split1(&next());
-                let d = if d == "-" { String::new() } else { d };
+                let d = if d == "-" { String::new() } else { d.replace('_', " ") };
                 Some(Item {
                     id,
                     label,
@@ -158,7 +160,7 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
                 }) = items.last_mut()
                 {
                     let (v, label) = split1(rest);
-                    list.push((v, label));
+                    list.push((v.replace('_', " "), label));
                 }
                 None
             }
