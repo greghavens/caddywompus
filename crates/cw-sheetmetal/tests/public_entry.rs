@@ -9,6 +9,7 @@ use cw_sheetmetal::body::{EdgeRef, FaceKind, FaceRef, SheetBody};
 use cw_sheetmetal::enums::{BendPositionTypes, LoftedFlangeFacetControlTypes};
 use cw_sheetmetal::flanges::{FlangeFeatureInput, FlangeFeatures};
 use cw_sheetmetal::flatpattern::ComponentFlatPattern;
+use cw_sheetmetal::hem::HemFeatures;
 use cw_sheetmetal::lofted::LoftedFlangeFeatures;
 use cw_sheetmetal::rules::SheetMetalRules;
 use cw_sheetmetal::timeline::Timeline;
@@ -285,4 +286,76 @@ fn renaming_rules() {
     let err = rule.set_name("").unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     assert_eq!(rule.name(), "R");
+}
+
+/// The names of the design's listed parameters, in listing order.
+fn names(timeline: &Timeline) -> Vec<String> {
+    timeline.all_parameters().iter().map(|p| p.name()).collect()
+}
+
+#[test]
+fn parameters_are_numbered_and_listed_as_measured() {
+    // The base flange brings the rule into the design: its hidden Thickness takes d1 and
+    // the base flange lists nothing. The edge flange's distance and angle are d2 and d3;
+    // a real distance of 2 cm reads "20 mm".
+    let timeline = plate();
+    assert!(names(&timeline).is_empty());
+    let mut flanges = FlangeFeatures::with_timeline(&timeline);
+    let input = flanges.create_edge_flange_input(
+        vec![edge(&timeline, [0.0, 6.0, 0.0], [10.0, 6.0, 0.0])],
+        Some(ValueInput::Real(2.0)),
+    );
+    let feature = flanges.add(FlangeFeatureInput::Edge(input)).unwrap();
+    assert_eq!(names(&timeline), ["d2", "d3"]);
+    let distance = feature.distance().unwrap();
+    assert_eq!(distance.role(), Some("FlangeHeight"));
+    assert_eq!(distance.expression().as_deref(), Some("20 mm"));
+    assert_eq!(feature.angle().unwrap().role(), Some("FlangeAngle"));
+    // Turning it into a base flange removes both.
+    assert!(feature.timeline_object().roll_to(true));
+    let mut component = Component::new();
+    let rect = rectangle(&mut component);
+    let base = flanges
+        .create_base_flange_input(&component, vec![rect])
+        .unwrap();
+    assert!(
+        feature
+            .change_flange_type(FlangeFeatureInput::Base(base))
+            .unwrap()
+    );
+    assert!(names(&timeline).is_empty());
+    assert!(!distance.is_valid());
+
+    // A flat hem's length is d2; redefined as open, the new gap d3 is listed before the
+    // kept length d2.
+    let timeline = plate();
+    let mut hems = HemFeatures::with_timeline(&timeline);
+    let mut input = hems.create_hem_feature_input();
+    input
+        .set_flat_hem(
+            Some(edge(&timeline, [0.0, 6.0, 0.0], [10.0, 6.0, 0.0])),
+            Some(ValueInput::Real(2.0)),
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap();
+    let hem = hems.add(input).unwrap();
+    assert_eq!(names(&timeline), ["d2"]);
+    assert!(hem.timeline_object().roll_to(true));
+    hem.redefine_as_open_hem(
+            Some(ValueInput::Real(2.0)),
+            Some(ValueInput::Real(0.2)),
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap();
+    assert_eq!(names(&timeline), ["d3", "d2"]);
+    // A parameter edit applies at once; one that names the parameter itself is refused
+    // with code 3 and changes nothing.
+    let gap = hem.definition().open_gap().unwrap();
+    assert!(gap.set_expression("Thickness").unwrap());
+    assert_near(gap.value().unwrap(), 0.25);
+    let err = gap.set_expression("d3 + 1 mm").unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(gap.expression().as_deref(), Some("Thickness"));
 }
