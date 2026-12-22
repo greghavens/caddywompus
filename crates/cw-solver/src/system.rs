@@ -203,9 +203,9 @@ impl VcssSystem {
             transcripting: false,
             transcript_mgr: None,
             transcript: Vec::new(),
-            // F12 (verified): the native `versionNumber` static getter returns a fixed
-            // build string (native literal: private registry §11) — the crate default is
-            // its own package version.
+            // The native `versionNumber` static getter returns a fixed build string
+            // (native literal: private registry §11) — the crate default is its own
+            // package version.
             version: env!("CARGO_PKG_VERSION").to_string(),
             auto_constraining: false,
             interrupt_tester: false,
@@ -1942,9 +1942,9 @@ impl VcssSystem {
         &self.transcript
     }
 
-    /// `versionNumber`. Verified (F12): the native static getter returns a fixed
-    /// build string (native literal: private registry §11); the crate default is
-    /// its own package version. Further binary version-string evidence: private
+    /// `versionNumber`. The native static getter returns a fixed build string
+    /// (native literal: private registry §11); the crate default is its own
+    /// package version. Further binary version-string evidence: private
     /// registry §11; the export table carries no version setter, so the
     /// host-settable round trip stays a crate convention (U-SOL-8, resolved).
     #[must_use]
