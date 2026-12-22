@@ -790,13 +790,13 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        // Two thin upright bars as far apart as the disc is wide (4 cm).
+        // Two 0.5 mm upright bars as far apart as the disc is wide (4 cm).
         let bar = |x: f64| {
             let b = cw_brep::OrientedBoundingBox3D::create(
-                Point3::new(x + 0.1, 2.0, 0.5),
+                Point3::new(x + 0.025, 2.0, 0.5),
                 cw_math::Vector3::X,
                 cw_math::Vector3::Y,
-                0.2,
+                0.05,
                 4.0,
                 1.0,
             )
@@ -808,7 +808,7 @@ mod tests {
                 .with_body(ModelBody::new("b", "Block", block(6.0, 4.0, 1.0)))
                 .with_body(ModelBody::new("c", "Disc", cylinder))
                 .with_body(ModelBody::new("l", "Bars", bar(40.0)))
-                .with_body(ModelBody::new("r", "Bars", bar(43.8))),
+                .with_body(ModelBody::new("r", "Bars", bar(43.95))),
         );
         let front = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
         let back = base(&mut d, s, (300.0, 100.0), 1.0, ViewOrientationTypes::Back);
