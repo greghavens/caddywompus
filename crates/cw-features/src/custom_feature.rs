@@ -26,11 +26,14 @@
 //! `setStartAndEndFeatures` (CF-179), the instance-naming counter scope
 //! (CF-180), the dependency-collection duplicate-id site (CF-181), the
 //! unmodelled request-failure sites of the dependency and parameter surfaces
-//! (CF-182) and the deferred ModelParameter inheritance (CF-183). The
-//! compute-time dispatch — the UI-thread rule, `API_ERROR_PARALLEL`,
-//! `API_DEFINITION_MISSING` and the internal status value 2 (§22.9) — is the
-//! compute layer's scope.
+//! (CF-182), the deferred ModelParameter inheritance (CF-183) and the three
+//! U-CU2 questions of the compute event — document-open firing (CF-223),
+//! edits inside the handler (CF-224) and the child-health contribution
+//! (CF-225). The compute-time dispatch (§22.9: the UI-thread rule,
+//! `API_ERROR_PARALLEL` on a worker thread, `API_DEFINITION_MISSING` on the
+//! UI thread and the internal status value 2) is `dispatch_custom_compute`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -40,7 +43,7 @@ use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::{PlaneId, ValueInput};
 use crate::extrude::ProfileId;
-use crate::feature::{Feature, FeatureClass, FeatureId};
+use crate::feature::{Feature, FeatureClass, FeatureHealthState, FeatureId};
 use crate::parameter::ParamId;
 
 // ---------------------------------------------------------------------------
@@ -114,22 +117,68 @@ pub trait CustomFeatureEventHandler: Send + Sync {
     fn notify(&self, args: &CustomFeatureEventArgs);
 }
 
+/// The internal compute-status values (§22.9/§24.5): the internal severity
+/// starts at 0, becomes 3 on error, otherwise 2 on warning. The public health
+/// enum is a different numbering — its 2 is Error, while the internal 2 is
+/// the warning level (§22.9: "Do not equate that internal value to a public
+/// health enum").
+pub const COMPUTE_STATUS_OK: u8 = 0;
+pub const COMPUTE_STATUS_WARNING: u8 = 2;
+pub const COMPUTE_STATUS_ERROR: u8 = 3;
+
+/// The §24.5 severity conversion: the collected internal compute status
+/// becomes the feature's public health — 0 → Healthy, 2 → Warning, 3 →
+/// Error. The internal value 2 never equals the public 2 (the internal
+/// warning maps to the public Warning = 1).
+#[must_use]
+pub const fn compute_status_to_health(status: u8) -> FeatureHealthState {
+    match status {
+        COMPUTE_STATUS_ERROR => FeatureHealthState::ErrorFeatureHealthState,
+        COMPUTE_STATUS_WARNING => FeatureHealthState::WarningFeatureHealthState,
+        _ => FeatureHealthState::HealthyFeatureHealthState,
+    }
+}
+
 /// `CustomFeatureEventArgs` (§23.1): `customFeature` and `computeStatus`.
-/// The state layer carries the feature id only; the compute layer wraps it
-/// into the view and supplies the status (the status reference is
-/// `Xl::Status::makeReference`, §22.9).
-#[derive(Clone, Copy, Debug)]
+/// The status reference is `Xl::Status::makeReference` (§22.9): the builder
+/// wraps the supplied status by reference, so the handlers feed the same
+/// status — "Leave the status untouched on success. Otherwise add errors or
+/// warnings; they appear in the Alerts dialog" (§23.1) — and the collected
+/// status converts to the feature's health through §24.5.
+#[derive(Clone, Debug)]
 pub struct CustomFeatureEventArgs {
     feature: FeatureId,
+    /// The compute status the handlers read and escalate (§24.5: the
+    /// internal severity starts at 0, becomes 3 on error, otherwise 2 on
+    /// warning). Shared by every handler of one dispatch.
+    status: Cell<u8>,
 }
 
 impl CustomFeatureEventArgs {
-    /// `customFeature() -> CustomFeature` (§23.1) at the state layer: the
-    /// grouped feature's id. The view needs the owning component, which the
-    /// compute layer supplies at dispatch time.
+    /// `customFeature() -> CustomFeature` (§23.1): the grouped feature's id.
     #[must_use]
     pub const fn custom_feature_id(&self) -> FeatureId {
         self.feature
+    }
+
+    /// `computeStatus` (§22.9/§23.1): the internal compute status — 0 = OK,
+    /// 2 = warning, 3 = error (§24.5). NOT the public health enum.
+    #[must_use]
+    pub const fn compute_status(&self) -> u8 {
+        self.status.get()
+    }
+
+    /// Adds a warning to the status (§23.1): the internal severity becomes 2
+    /// unless an error already raised it (§24.5: an error wins).
+    pub fn add_warning(&self) {
+        self.status
+            .set(self.status.get().max(COMPUTE_STATUS_WARNING));
+    }
+
+    /// Adds an error to the status (§23.1): the internal severity becomes 3
+    /// (§24.5: an error wins over a warning).
+    pub fn add_error(&self) {
+        self.status.set(COMPUTE_STATUS_ERROR);
     }
 }
 
@@ -162,6 +211,95 @@ impl CustomFeatureEvent {
         }
         true
     }
+}
+
+// ---------------------------------------------------------------------------
+// The compute-time dispatch (§22.9)
+// ---------------------------------------------------------------------------
+
+/// §22.9 compute-time dispatch — the timeline-compute path that invokes the
+/// custom feature on the UI thread (on a worker thread the parallel compute
+/// reports API_ERROR_PARALLEL; this hook models the UI-thread path):
+///
+/// 1. resolve the definition by the feature's stored id (1803a6cd0);
+/// 2. stop when the computable action is already unhealthy (180870ff0
+///    delegates to ordinary feature status handling): no handler runs and
+///    the reported status stays the feature's current one;
+/// 3. otherwise repeat the definition check — an absent interface or a
+///    failed check dispatches internal status value 2, the warning level and
+///    NOT the public health enum (§22.9: "Do not equate that internal value
+///    to a public health enum"; the UI-thread identity of the failed check
+///    is API_DEFINITION_MISSING);
+/// 4. a registered definition passes the feature and the status by reference
+///    to every handler in add order (§23.1); the handlers feed the same
+///    status, which converts to the feature's compute health through the
+///    §24.5 severity conversion.
+///
+/// Returns the collected internal status (0 = OK, 2 = warning, 3 = error).
+/// The suppression and rollback layers are untouched: they decide the
+/// derived [`Feature::health_state`], not this compute status (§24.5).
+///
+/// # Errors
+/// Code 2 when the id resolves to no custom feature in this component (the
+/// compute-layer convention: compute of a feature without its state, as
+/// `Component::compute_extrude`/`compute_hole`).
+pub fn dispatch_custom_compute(comp: &mut Component, id: FeatureId) -> Result<u8, FeatureError> {
+    let definition_id = comp
+        .custom_state(id)
+        .map(|state| state.definition_id.clone())
+        .ok_or(FeatureError::InternalValidation(
+            "dispatch of a feature without custom state",
+        ))?;
+
+    // Stop when the computable action is already unhealthy (§22.9): the
+    // reported status stays the feature's current one and no handler runs.
+    let current_health = comp
+        .feature(id)
+        .map(|f| f.compute_health)
+        .unwrap_or(FeatureHealthState::HealthyFeatureHealthState);
+    let current_status = match current_health {
+        FeatureHealthState::WarningFeatureHealthState => COMPUTE_STATUS_WARNING,
+        FeatureHealthState::ErrorFeatureHealthState => COMPUTE_STATUS_ERROR,
+        _ => COMPUTE_STATUS_OK,
+    };
+    if current_health.carries_message() {
+        return Ok(current_status);
+    }
+
+    // The definition check (§22.9): resolve the definition by the stored id.
+    // An absent interface or a failed check dispatches internal status value
+    // 2 — the warning level, not the public health enum. The handlers are
+    // cloned out so the registry lock is never held across a `notify`.
+    let handlers = definitions_lock()
+        .get(&definition_id)
+        .map(|record| record.compute_handlers.clone());
+    let registered = handlers.is_some();
+
+    // A registered definition passes the feature and the status by reference
+    // to every handler in add order (§22.9/§23.1): the handlers feed the
+    // same status; severity only escalates (§24.5).
+    let args = CustomFeatureEventArgs {
+        feature: id,
+        status: Cell::new(if registered {
+            COMPUTE_STATUS_OK
+        } else {
+            COMPUTE_STATUS_WARNING
+        }),
+    };
+    if let Some(handlers) = handlers {
+        for handler in &handlers {
+            handler.notify(&args);
+        }
+    }
+    let status = args.compute_status();
+
+    // The §24.5 severity conversion feeds the feature's compute health. The
+    // message text stays the capture item it is (CF-1): §24.5 carries a
+    // localized message only when the compute fails or warns.
+    if let Some(f) = comp.feature_mut(id) {
+        f.compute_health = compute_status_to_health(status);
+    }
+    Ok(status)
 }
 
 // ---------------------------------------------------------------------------
@@ -2400,5 +2538,236 @@ mod tests {
         assert!(!comp.feature(id).unwrap().recompute_pending());
         assert!(CustomNamedValues::remove(&mut comp, id, Some("a")).unwrap());
         assert!(!comp.feature(id).unwrap().recompute_pending());
+    }
+
+    // -----------------------------------------------------------------------
+    // The compute-time dispatch (§22.9)
+    // -----------------------------------------------------------------------
+
+    /// What a recording handler does after recording the status it sees.
+    #[derive(Debug, Clone, Copy)]
+    enum DispatchAction {
+        None,
+        Warn,
+        Error,
+    }
+
+    /// A handler that records `(feature index, status)` per dispatch and then
+    /// optionally escalates the shared status (§23.1: add errors or warnings).
+    #[derive(Debug)]
+    struct RecordingHandler {
+        log: Arc<Mutex<Vec<(u64, u8)>>>,
+        action: DispatchAction,
+    }
+
+    impl RecordingHandler {
+        fn new(log: Arc<Mutex<Vec<(u64, u8)>>>, action: DispatchAction) -> Arc<Self> {
+            Arc::new(Self { log, action })
+        }
+    }
+
+    impl CustomFeatureEventHandler for RecordingHandler {
+        fn notify(&self, args: &CustomFeatureEventArgs) {
+            self.log
+                .lock()
+                .expect("the dispatch log is not poisoned")
+                .push((args.custom_feature_id().index(), args.compute_status()));
+            match self.action {
+                DispatchAction::None => {}
+                DispatchAction::Warn => args.add_warning(),
+                DispatchAction::Error => args.add_error(),
+            }
+        }
+    }
+
+    #[test]
+    fn dispatch_feeds_handlers_in_add_order() {
+        // §22.9: a registered definition passes the feature and the status by
+        // reference to every handler in add order; §23.1: the handlers feed
+        // the same status — a later handler sees an earlier one's escalation.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let first = RecordingHandler::new(log.clone(), DispatchAction::None);
+        let second = RecordingHandler::new(log.clone(), DispatchAction::Warn);
+        let third = RecordingHandler::new(log.clone(), DispatchAction::None);
+
+        let d = def("acme.DispatchOrder1", "Order");
+        d.custom_feature_compute().add(first);
+        d.custom_feature_compute().add(second);
+        d.custom_feature_compute().add(third);
+
+        let (mut comp, id) = feature_with_specs("acme.DispatchOrder1");
+        let status = dispatch_custom_compute(&mut comp, id).unwrap();
+
+        // The first two handlers saw the initial status 0; the third saw the
+        // second's warning (the shared status reference).
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                (id.index(), COMPUTE_STATUS_OK),
+                (id.index(), COMPUTE_STATUS_OK),
+                (id.index(), COMPUTE_STATUS_WARNING)
+            ]
+        );
+        assert_eq!(status, COMPUTE_STATUS_WARNING);
+        assert_eq!(
+            comp.feature(id).unwrap().health_state(),
+            FeatureHealthState::WarningFeatureHealthState
+        );
+    }
+
+    #[test]
+    fn dispatch_error_status_maps_to_error_health() {
+        // §24.5: the internal severity becomes 3 on error and the conversion
+        // maps it to the public Error; an error wins over a warning (§22.9's
+        // internal value 2 is never the public 2).
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let warn = RecordingHandler::new(log.clone(), DispatchAction::Warn);
+        let error = RecordingHandler::new(log.clone(), DispatchAction::Error);
+
+        let d = def("acme.DispatchError1", "Err");
+        d.custom_feature_compute().add(warn);
+        d.custom_feature_compute().add(error);
+
+        let (mut comp, id) = feature_with_specs("acme.DispatchError1");
+        let status = dispatch_custom_compute(&mut comp, id).unwrap();
+        assert_eq!(status, COMPUTE_STATUS_ERROR);
+        assert_eq!(
+            comp.feature(id).unwrap().health_state(),
+            FeatureHealthState::ErrorFeatureHealthState
+        );
+    }
+
+    #[test]
+    fn dispatch_warning_after_error_stays_error() {
+        // §24.5: an error wins — a later warning cannot lower the severity.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let error = RecordingHandler::new(log.clone(), DispatchAction::Error);
+        let warn = RecordingHandler::new(log.clone(), DispatchAction::Warn);
+
+        let d = def("acme.DispatchError2", "Err2");
+        d.custom_feature_compute().add(error);
+        d.custom_feature_compute().add(warn);
+
+        let (mut comp, id) = feature_with_specs("acme.DispatchError2");
+        let status = dispatch_custom_compute(&mut comp, id).unwrap();
+        assert_eq!(status, COMPUTE_STATUS_ERROR);
+        assert_eq!(
+            comp.feature(id).unwrap().health_state(),
+            FeatureHealthState::ErrorFeatureHealthState
+        );
+    }
+
+    #[test]
+    fn dispatch_success_leaves_status_untouched() {
+        // §23.1: "Leave the status untouched on success." A registered
+        // definition without escalating handlers keeps status 0 and the
+        // feature's health Healthy.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let handler = RecordingHandler::new(log.clone(), DispatchAction::None);
+        let d = def("acme.DispatchOk1", "Ok");
+        d.custom_feature_compute().add(handler);
+
+        let (mut comp, id) = feature_with_specs("acme.DispatchOk1");
+        let status = dispatch_custom_compute(&mut comp, id).unwrap();
+        assert_eq!(status, COMPUTE_STATUS_OK);
+        assert_eq!(
+            comp.feature(id).unwrap().health_state(),
+            FeatureHealthState::HealthyFeatureHealthState
+        );
+        assert_eq!(*log.lock().unwrap(), vec![(id.index(), COMPUTE_STATUS_OK)]);
+    }
+
+    #[test]
+    fn dispatch_missing_definition_is_warning_not_error() {
+        // §22.9: an absent interface or a failed check dispatches internal
+        // status value 2 — and "Do not equate that internal value to a public
+        // health enum": the public Warning is 1, the public Error is 2. The
+        // missing definition lands on Warning, never Error.
+        let (mut comp, id) = feature_with_specs("acme.DispatchMissing1");
+        comp.custom_state_mut(id).unwrap().definition_id = "acme.NoSuchDefinition".to_string();
+        let status = dispatch_custom_compute(&mut comp, id).unwrap();
+        assert_eq!(status, COMPUTE_STATUS_WARNING);
+        assert_eq!(
+            comp.feature(id).unwrap().health_state(),
+            FeatureHealthState::WarningFeatureHealthState
+        );
+    }
+
+    #[test]
+    fn dispatch_stops_when_already_unhealthy() {
+        // §22.9: the status processing "stops if the computable action is
+        // already unhealthy": no handler runs and the reported status stays
+        // the feature's current one.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let handler = RecordingHandler::new(log.clone(), DispatchAction::Error);
+        let d = def("acme.DispatchUnhealthy1", "Unhealthy");
+        d.custom_feature_compute().add(handler);
+
+        let (mut comp, id) = feature_with_specs("acme.DispatchUnhealthy1");
+        comp.feature_mut(id).unwrap().compute_health = FeatureHealthState::ErrorFeatureHealthState;
+
+        let status = dispatch_custom_compute(&mut comp, id).unwrap();
+        assert_eq!(status, COMPUTE_STATUS_ERROR);
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "an unhealthy action is not dispatched"
+        );
+
+        // A Warning health stops the same way, reporting status 2.
+        comp.feature_mut(id).unwrap().compute_health =
+            FeatureHealthState::WarningFeatureHealthState;
+        let status = dispatch_custom_compute(&mut comp, id).unwrap();
+        assert_eq!(status, COMPUTE_STATUS_WARNING);
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn dispatch_without_custom_state_fails_code_2() {
+        // The compute-layer convention (compute_extrude/compute_hole): compute
+        // of a feature without its state fails code 2. A foreign handle
+        // resolves to no custom state here.
+        let (_other, foreign_id) = feature_with_specs("acme.DispatchForeign2");
+        let (mut comp, id) = feature_with_specs("acme.DispatchForeign1");
+        let err = dispatch_custom_compute(&mut comp, foreign_id).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+        // The component's own feature dispatches.
+        assert!(dispatch_custom_compute(&mut comp, id).is_ok());
+    }
+
+    #[test]
+    fn event_args_status_escalates_only_upward() {
+        // §24.5: the internal severity starts at 0, becomes 3 on error,
+        // otherwise 2 on warning; the escalators only raise.
+        let args = CustomFeatureEventArgs {
+            feature: FeatureId(crate::component::ComponentId::NULL, 0),
+            status: Cell::new(COMPUTE_STATUS_OK),
+        };
+        assert_eq!(args.compute_status(), COMPUTE_STATUS_OK);
+        args.add_warning();
+        assert_eq!(args.compute_status(), COMPUTE_STATUS_WARNING);
+        args.add_warning();
+        assert_eq!(args.compute_status(), COMPUTE_STATUS_WARNING);
+        args.add_error();
+        assert_eq!(args.compute_status(), COMPUTE_STATUS_ERROR);
+        args.add_warning(); // an error wins
+        assert_eq!(args.compute_status(), COMPUTE_STATUS_ERROR);
+    }
+
+    #[test]
+    fn severity_conversion_maps_internal_status_to_public_health() {
+        // §24.5: 0 → Healthy(0), 2 → Warning(1), 3 → Error(2) — the internal
+        // 2 never equals the public 2.
+        assert_eq!(
+            compute_status_to_health(COMPUTE_STATUS_OK),
+            FeatureHealthState::HealthyFeatureHealthState
+        );
+        assert_eq!(
+            compute_status_to_health(COMPUTE_STATUS_WARNING),
+            FeatureHealthState::WarningFeatureHealthState
+        );
+        assert_eq!(
+            compute_status_to_health(COMPUTE_STATUS_ERROR),
+            FeatureHealthState::ErrorFeatureHealthState
+        );
     }
 }

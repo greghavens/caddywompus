@@ -2255,3 +2255,34 @@ no simplification preserves the settled observables and the dispatch permits
 registering the compute gap.
 **Needs:** oracle B-Rep reads for the direct-edit operations.
 **Pin:** `direct_edit_families_have_no_compute`.
+
+### CF-223 — The custom compute event on document open
+§22.9/§23.1 U-CU2: whether the `customFeatureCompute` event also fires on
+document open (beyond the timeline-compute dispatch) is unsettled. The crate
+models the event only through the explicit `dispatch_custom_compute` hook:
+creating the component, adding the custom feature and registering the handler
+fire nothing by themselves.
+**Needs:** oracle observation of a document open with a custom feature whose
+definition carries a handler.
+**Pin:** `custom_compute_event_document_open_unsettled`.
+
+### CF-224 — Edits inside the custom compute handler
+§22.9/§23.1 U-CU2: whether edits made inside the handler are recorded in the
+timeline or are transient is unsettled. The crate models the handler's view
+as the feature id and the shared status only — `notify` receives no component
+reference, so a handler cannot reach the timeline at all; the dispatch leaves
+the node list, the marker and the feature state untouched (the §24.5 health
+mapping excepted).
+**Needs:** oracle observation of an edit call made inside `notify`.
+**Pin:** `custom_compute_handler_edits_unsettled`.
+
+### CF-225 — Custom compute health with unhealthy children
+§22.9/§23.1 U-CU2: whether a registered handler setting only a warning or an
+error reaches final health 1 or 2 respectively when the referenced feature
+also has unhealthy children is unsettled (§24.5: the feature layer at
+1807a8650 also examines dependent status when there was no error). The
+crate models the health as the severity conversion of the feature's own
+collected status only: the dependency specs carry no health, and a
+dependency's state cannot raise or lower the reported health.
+**Needs:** oracle health reads for a custom feature with unhealthy children.
+**Pin:** `custom_compute_child_health_unsettled`.
