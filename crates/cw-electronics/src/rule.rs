@@ -203,6 +203,26 @@ pub struct Rule {
     pub builtin: Option<u8>,
     /// The rule's main value (a clearance, width or size), when it has one.
     pub value: Option<i32>,
+    /// The rule's second value, for the kinds that have one.
+    pub second_value: Option<i32>,
+}
+
+/// The fields a change-rule command sets; `None` leaves a field as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuleChange {
+    /// A new name.
+    pub name: Option<String>,
+    /// A new second value; ignored by the kinds 8 to 11.
+    pub second_value: Option<i32>,
+    /// A new main value; used by the kinds below 8 and kind 13, and only when it
+    /// is not negative.
+    pub value: Option<i32>,
+    /// Enable or disable.
+    pub enabled: Option<bool>,
+    /// A new first scope.
+    pub scope1: Option<Vec<Term>>,
+    /// A new second scope; used only by two-object kinds.
+    pub scope2: Option<Vec<Term>>,
 }
 
 /// The next rule identity.
@@ -226,6 +246,41 @@ impl Rule {
             class_scope: None,
             builtin: None,
             value: None,
+            second_value: None,
+        }
+    }
+
+    /// Applies a change-rule command's fields in the original's order: name,
+    /// second value, main value, enabled flag, first scope, second scope.
+    pub fn apply_change(&mut self, c: &RuleChange) {
+        if let Some(n) = &c.name {
+            self.name.clone_from(n);
+        }
+        if let Some(v) = c.second_value
+            && !(8..=11).contains(&self.kind.0)
+        {
+            self.second_value = Some(v);
+        }
+        if let Some(v) = c.value
+            && (self.kind.0 < 8 || self.kind.0 == 13)
+            && v >= 0
+        {
+            self.value = Some(v);
+        }
+        if let Some(e) = c.enabled {
+            if e {
+                self.options |= 1;
+            } else {
+                self.options &= !1;
+            }
+        }
+        if let Some(s) = &c.scope1 {
+            self.scope1 = Some(s.clone());
+        }
+        if let Some(s) = &c.scope2
+            && !self.kind.is_unary()
+        {
+            self.scope2 = Some(s.clone());
         }
     }
 
@@ -1022,5 +1077,35 @@ mod tests {
             one.select_one(RuleKind(7), &pad, &ctx).unwrap().name,
             "pads"
         );
+    }
+
+    #[test]
+    fn changes_apply_only_where_the_kind_takes_them() {
+        let mut r = Rule::new(RuleKind(9), true);
+        r.apply_change(&RuleChange {
+            name: Some("aw".into()),
+            second_value: Some(5),
+            value: Some(7),
+            enabled: Some(false),
+            scope2: parse_scope("is_via"),
+            ..RuleChange::default()
+        });
+        assert_eq!(r.name, "aw");
+        assert_eq!((r.value, r.second_value, r.options & 1), (None, None, 0));
+        assert!(r.scope2.is_none());
+        let mut c = Rule::new(RuleKind(0), false);
+        c.apply_change(&RuleChange {
+            value: Some(-1),
+            ..RuleChange::default()
+        });
+        assert_eq!(c.value, None);
+        c.apply_change(&RuleChange {
+            value: Some(100),
+            second_value: Some(3),
+            scope2: parse_scope("is_via"),
+            ..RuleChange::default()
+        });
+        assert_eq!((c.value, c.second_value), (Some(100), Some(3)));
+        assert!(c.scope2.is_some());
     }
 }
