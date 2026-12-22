@@ -2965,11 +2965,6 @@ fn build_sections(p: &Plan, objects: &[Rec]) -> Sections {
         map: vec![
             s("", Vec::new(), Layout(0x7400, 0x7400, true, 0, 0, 4)),
             s(
-                "AcDb:FileDepList",
-                vec![0; 8],
-                Layout(0x80, 0x100, false, 2, 0x6c42_05ca, 1),
-            ),
-            s(
                 "AcDb:AppInfo",
                 app_info_section(),
                 Layout(0x80, 0x300, false, 0, 0x3fa0_043e, 1),
@@ -3029,7 +3024,6 @@ fn build_sections(p: &Plan, objects: &[Rec]) -> Sections {
             "AcDb:SummaryInfo",
             "AcDb:Preview",
             "AcDb:AppInfo",
-            "AcDb:FileDepList",
             "AcDb:RevHistory",
             "AcDb:AcDbObjects",
             "AcDb:ObjFreeSpace",
@@ -3053,27 +3047,39 @@ fn wide_text(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(&[0, 0]);
 }
 
-/// The application information of release 2007 and later: the writer's name and version,
-/// with zero checksums and no comment. It is kept within one Reed–Solomon block of 251
-/// bytes, where a page without interleaving reads the same as an interleaved one.
+/// The writer's own application-information key.
+const APP_INFO_GUID: [u8; 16] = guid_bytes(
+    0x7c3e_1a52,
+    0x9d4b,
+    0x4f61,
+    [0xa8, 0xe2, 0x3b, 0x5c, 0x0d, 0x9f, 0x6a, 0x14],
+);
+
+/// A GUID in its stored byte order: the first three groups little-endian, the last eight
+/// bytes as they are.
+const fn guid_bytes(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
+    let a = a.to_le_bytes();
+    let b = b.to_le_bytes();
+    let c = c.to_le_bytes();
+    [
+        a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5], d[6],
+        d[7],
+    ]
+}
+
+/// The application information of release 2007 and later: class version 3, the list name,
+/// one entry keyed by the writer's GUID holding its name and version. It is kept within
+/// one Reed–Solomon block of 251 bytes, where a page without interleaving reads the same
+/// as an interleaved one.
 fn app_info_section() -> Vec<u8> {
-    let version = env!("CARGO_PKG_VERSION");
-    let mut out = 2u32.to_le_bytes().to_vec();
+    let mut out = 3u32.to_le_bytes().to_vec();
     wide_text(&mut out, "AppInfoDataList");
-    out.extend_from_slice(&3u32.to_le_bytes());
-    out.extend_from_slice(&[0; 16]);
-    wide_text(&mut out, version);
-    out.extend_from_slice(&[0; 16]);
-    wide_text(&mut out, "");
-    out.extend_from_slice(&[0; 16]);
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&APP_INFO_GUID);
     wide_text(
         &mut out,
-        &format!("<ProductInformation name =\"caddywompus\" build_version=\"{version}\"/>"),
+        &format!("caddywompus {}", env!("CARGO_PKG_VERSION")),
     );
-    // The version once more as 8-bit text with its terminator.
-    out.extend_from_slice(&(version.len() as u16 + 1).to_le_bytes());
-    out.extend_from_slice(version.as_bytes());
-    out.push(0);
     out
 }
 
@@ -3608,15 +3614,45 @@ fn magic_sequence(n: usize) -> Vec<u8> {
 fn file_metadata(v: CadVersion, preview: u32, summary: u32) -> Vec<u8> {
     let mut m = vec![0u8; 0x80];
     m[..6].copy_from_slice(v.acadver().as_bytes());
-    m[0x0b] = maint_version(v);
+    let before_2018 = v != CadVersion::R2018;
+    m[0x0b] = file_maint_byte(v);
     m[0x0c] = 3;
     m[0x0d..0x11].copy_from_slice(&preview.to_le_bytes());
-    m[0x11] = v.code();
-    m[0x12] = maint_version(v);
+    // The writing application's release and, before 2018, its maintenance marker; the
+    // same pair once more after the code page.
+    m[0x11] = WRITER_RELEASE;
+    m[0x12] = if before_2018 { 0xff } else { 0 };
     m[0x13..0x15].copy_from_slice(&30u16.to_le_bytes());
+    if before_2018 {
+        m[0x16] = WRITER_RELEASE;
+        m[0x17] = 0xff;
+    }
     m[0x20..0x24].copy_from_slice(&summary.to_le_bytes());
     m[0x28..0x2c].copy_from_slice(&0x80u32.to_le_bytes());
+    m[0x38..0x3c].copy_from_slice(&471u32.to_le_bytes());
+    if !before_2018 {
+        // The file's and the writing application's full maintenance numbers.
+        m[0x3c..0x40].copy_from_slice(&WRITER_MAINTENANCE.to_le_bytes());
+        m[0x40..0x44].copy_from_slice(&WRITER_MAINTENANCE.to_le_bytes());
+    }
     m
+}
+
+/// The release code of the writing application (the 2018 format).
+const WRITER_RELEASE: u8 = 0x21;
+
+/// The full maintenance number of the 2018 format.
+const WRITER_MAINTENANCE: u32 = 421;
+
+/// The maintenance byte of the file header: the release's maintenance number for 2007
+/// to 2013 (50, 226, 125); 2018 files carry 0 there and the full number further on.
+fn file_maint_byte(v: CadVersion) -> u8 {
+    match v {
+        CadVersion::R2007 => 50,
+        CadVersion::R2010 => 226,
+        CadVersion::R2013 => 125,
+        CadVersion::R2018 => 0,
+    }
 }
 
 fn round_up(n: usize, to: usize) -> usize {
@@ -5239,7 +5275,7 @@ mod tests {
         index: &[(u64, u16)],
     ) -> std::collections::BTreeMap<u64, Found> {
         assert_eq!(&file[..6], v.acadver().as_bytes());
-        assert_eq!(file[0x11], v.code());
+        assert_eq!(file[0x11], 0x21);
         let sections = if v == CadVersion::R2007 {
             read_r2007(file)
         } else {
@@ -5255,7 +5291,6 @@ mod tests {
                 "AcDb:AppInfo",
                 "AcDb:AuxHeader",
                 "AcDb:Classes",
-                "AcDb:FileDepList",
                 "AcDb:Handles",
                 "AcDb:Header",
                 "AcDb:ObjFreeSpace",
@@ -5733,23 +5768,15 @@ mod tests {
             String::from_utf16(&units[..n - 1]).unwrap()
         };
         let version = env!("CARGO_PKG_VERSION");
-        assert_eq!(u32_at(0), 2);
+        assert_eq!(u32_at(0), 3, "class version");
         let mut at = 4;
         assert_eq!(wide(&mut at), "AppInfoDataList");
-        assert_eq!(u32_at(at), 3);
+        assert_eq!(u32_at(at), 1, "one entry");
         at += 4;
-        let mut texts = Vec::new();
-        for _ in 0..3 {
-            assert_eq!(&app[at..at + 16], &[0; 16], "checksum");
-            at += 16;
-            texts.push(wide(&mut at));
-        }
-        assert_eq!(texts[0], version);
-        assert_eq!(texts[1], "");
-        assert!(texts[2].contains("caddywompus") && texts[2].contains(version));
-        let n = usize::from(u16::from_le_bytes([app[at], app[at + 1]]));
-        assert_eq!(&app[at + 2..at + 2 + n], format!("{version}\0").as_bytes());
-        assert_eq!(at + 2 + n, app.len());
+        assert_eq!(&app[at..at + 16], &APP_INFO_GUID);
+        at += 16;
+        assert_eq!(wide(&mut at), format!("caddywompus {version}"));
+        assert_eq!(at, app.len());
         assert!(app.len() <= 251, "within one Reed-Solomon block");
 
         let rev = rev_history_section();
