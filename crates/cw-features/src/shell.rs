@@ -37,27 +37,31 @@
 //! inside thickness, and every removed face stays where it is on both, so
 //! the cavity opens through it. A closed shell keeps the cavity as a void
 //! shell; an open one joins skin and cavity through the rims left on the
-//! removed faces. Rounded offsets equal sharp ones inward on a convex body;
-//! a rounded outward offset, and non-convex or curved bodies, are not
-//! settled here (`UNCERTAIN.md`).
+//! removed faces; a non-convex planar body is opened by a planar Boolean,
+//! and a body with curved faces by offsetting each face surface. Rounded
+//! offsets equal sharp ones inward on a convex body; a rounded outward
+//! offset of a closed convex body is the true distance offset (cylinders on
+//! the edges, spheres on the corners). A rounded outward shell of an open or
+//! non-convex body, and a rounded inward shell of a body with concave
+//! edges, are refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cw_math::Point3;
+use cw_geom::Surface;
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+use cw_math::{Point3, Vector3};
 use cw_topology::{BodyId, FaceId, Topology};
 
 use crate::assembly::OccurrenceId;
 use crate::circular_pattern::essentially_zero;
 use crate::component::Component;
+use crate::csg::{CsgOp, csg, faces_polygons, polygons_to_shells};
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
 use crate::extrude::value_text;
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::{ModelParameter, ParamId};
-use crate::polyhedral::{
-    ConvexFace, HalfSpace, POINT_TOL, PlanarFace, ShellSpec, build_topology, convex_difference,
-    convex_polyhedron, convex_volume, newell, outward_faces,
-};
+use crate::polyhedral::{POINT_TOL, PlanarFace, ShellSpec, build_topology, newell, outward_faces};
 use crate::sketch_driven::SketchDrivenState;
 
 /// The inside-thickness role (the request's internal label).
@@ -367,157 +371,945 @@ impl Component {
 // The compute
 // ---------------------------------------------------------------------------
 
-/// One shelled body.
+/// The thickness at or below which a side counts as zero (cm): such a side
+/// gets no parameter and does not offset.
+pub const ZERO_THICKNESS: f64 = 1e-6;
+
+/// One body of a shell result.
 #[derive(Clone, Debug)]
 pub struct ShelledBody {
-    /// The input body.
+    /// The input body the result comes from.
     pub body: BodyId,
+    /// Whether this is a lump split off the shelled body (the original body
+    /// keeps the first lump; every further lump becomes an extra body).
+    pub split_off: bool,
     /// The built result.
     pub topology: Topology,
     /// Its face count.
     pub faces: usize,
-    /// Its volume (cm³).
-    pub volume: f64,
+    /// Its volume (cm³) when every face is planar; `None` for a result with
+    /// curved faces.
+    pub volume: Option<f64>,
 }
 
-/// The computed shell: one result per input body, the partly selected bodies
-/// first (in body order), then the promoted bodies, then the directly
-/// selected ones.
+/// The computed shell: the results grouped by body identity in body order;
+/// within one body the shelled original first, then the lumps split off it.
 #[derive(Clone, Debug)]
 pub struct ShellComputed {
     /// The shelled bodies.
     pub bodies: Vec<ShelledBody>,
 }
 
-/// The planes of a convex planar body, one per face in body face order, with
-/// the faces they come from. `None` when a face is not planar with straight
-/// edges, two faces share a plane, or the body is not convex.
-fn convex_planes(comp: &Component, body: BodyId) -> Option<(Vec<FaceId>, Vec<HalfSpace>)> {
-    let geometry = comp.body_geometry(body)?;
-    let topo = geometry.topology();
-    let faces = outward_faces(topo, geometry.body_id()).ok()?;
-    let mut ids = Vec::with_capacity(faces.len());
-    let mut planes: Vec<HalfSpace> = Vec::with_capacity(faces.len());
-    for (face, loops) in &faces {
-        let outer = loops.first()?;
-        let normal = newell(outer).try_normalized()?;
-        let offset = normal.dot(outer[0].as_vector());
-        if planes
-            .iter()
-            .any(|h| h.normal.dot(normal) > 1.0 - 1e-12 && (h.offset - offset).abs() <= POINT_TOL)
-        {
-            return None;
-        }
-        ids.push(*face);
-        planes.push(HalfSpace { normal, offset });
-    }
-    // Convex: every vertex inside every plane, and the plane intersection is
-    // the body itself.
-    for (_, loops) in &faces {
-        for p in loops.iter().flatten() {
-            if planes.iter().any(|h| h.excess(*p) > POINT_TOL) {
-                return None;
-            }
+/// The faces tangent-connected to `seeds` across their edges (the seeds
+/// included, in discovery order).
+fn tangent_chain(topo: &Topology, seeds: &[FaceId]) -> Vec<FaceId> {
+    let mut out: Vec<FaceId> = Vec::new();
+    for s in seeds {
+        if !out.contains(s) {
+            out.push(*s);
         }
     }
-    let hull = convex_polyhedron(&planes)?;
-    let volume = crate::polyhedral::signed_volume(topo).ok()?.abs();
-    if (convex_volume(&hull) - volume).abs() > 1e-9 * volume.max(1.0) {
-        return None;
-    }
-    Some((ids, planes))
-}
-
-/// Shells one convex planar body: `removed` holds the indices of the
-/// removed faces' planes.
-fn shell_convex(
-    planes: &[HalfSpace],
-    removed: &BTreeSet<usize>,
-    inside: f64,
-    outside: f64,
-) -> Result<(Topology, usize, f64), FeatureError> {
-    let shift = |by: f64| -> Vec<HalfSpace> {
-        planes
-            .iter()
-            .enumerate()
-            .map(|(i, h)| HalfSpace {
-                normal: h.normal,
-                offset: if removed.contains(&i) {
-                    h.offset
-                } else {
-                    h.offset + by
-                },
-            })
-            .collect()
-    };
-    let outer_planes = shift(outside);
-    let inner_planes = shift(-inside);
-    let failed = |what: &'static str| FeatureError::RequestFailed(what);
-    let outer = convex_polyhedron(&outer_planes).ok_or(failed("the shell skin is empty"))?;
-    let inner =
-        convex_polyhedron(&inner_planes).ok_or(failed("the shell thickness consumes the body"))?;
-    let volume = convex_volume(&outer) - convex_volume(&inner);
-    if volume <= POINT_TOL {
-        return Err(failed("the shell has no thickness"));
-    }
-    let on_plane = |faces: &[ConvexFace], i: usize| -> Option<Vec<Point3>> {
-        faces
-            .iter()
-            .find(|f| f.plane == i)
-            .map(|f| f.points.clone())
-    };
-    let mut skin: Vec<PlanarFace> = Vec::new();
-    let mut cavity: Vec<PlanarFace> = Vec::new();
-    for f in &outer {
-        let normal = outer_planes[f.plane].normal;
-        if removed.contains(&f.plane) {
-            // The rim: the skin on the removed plane minus the opening.
-            match on_plane(&inner, f.plane) {
-                Some(opening) => {
-                    for loops in convex_difference(&f.points, &opening, normal)? {
-                        skin.push(PlanarFace::polygon(normal, loops));
+    let mut i = 0;
+    while i < out.len() {
+        let face = out[i];
+        i += 1;
+        for &loop_id in topo.face_loops(face) {
+            for &c in topo.loop_coedges(loop_id) {
+                let Some(edge_id) = topo.coedge(c).map(|c| c.edge) else {
+                    continue;
+                };
+                let Some(edge) = topo.edge(edge_id) else {
+                    continue;
+                };
+                let range = edge.curve.parameter_range();
+                let Ok(mid) = edge.curve.point_at(0.5 * (range.start + range.end)) else {
+                    continue;
+                };
+                for other in topo.edge_faces(edge_id) {
+                    if out.contains(&other) {
+                        continue;
+                    }
+                    let (Some(a), Some(b)) = (topo.face(face), topo.face(other)) else {
+                        continue;
+                    };
+                    let (Ok(na), Ok(nb)) = (
+                        a.surface.normal_at_point(mid),
+                        b.surface.normal_at_point(mid),
+                    ) else {
+                        continue;
+                    };
+                    if na.dot(nb).abs() > 1.0 - 1e-9 {
+                        out.push(other);
                     }
                 }
-                None => skin.push(PlanarFace::polygon(normal, vec![f.points.clone()])),
             }
-        } else {
-            skin.push(PlanarFace::polygon(normal, vec![f.points.clone()]));
         }
     }
-    for f in &inner {
-        if removed.contains(&f.plane) {
-            continue;
+    out
+}
+
+/// Expands the face entries of an entity list along tangent chains (the
+/// stored removed-face set is the expanded one).
+fn expand_tangent_faces(comp: &Component, entities: &[ShellInputEntity]) -> Vec<ShellInputEntity> {
+    let mut out: Vec<ShellInputEntity> = Vec::new();
+    let mut per_body: BTreeMap<BodyId, Vec<FaceId>> = BTreeMap::new();
+    for e in entities {
+        if let ShellInputEntity::Face { body, face } = *e {
+            per_body.entry(body).or_default().push(face);
         }
-        let normal = inner_planes[f.plane].normal;
-        cavity.push(PlanarFace::polygon(normal, vec![f.points.clone()]).reversed());
     }
-    let shells = if removed.is_empty() {
-        vec![
+    let mut expanded: BTreeMap<BodyId, Vec<FaceId>> = BTreeMap::new();
+    for (body, faces) in &per_body {
+        let chain = comp
+            .body_geometry(*body)
+            .map_or_else(|| faces.clone(), |g| tangent_chain(g.topology(), faces));
+        expanded.insert(*body, chain);
+    }
+    for e in entities {
+        match *e {
+            ShellInputEntity::Face { body, .. } => {
+                if let Some(faces) = expanded.remove(&body) {
+                    out.extend(
+                        faces
+                            .into_iter()
+                            .map(|face| ShellInputEntity::Face { body, face }),
+                    );
+                }
+            }
+            ShellInputEntity::Body(_) => {
+                if !out.contains(e) {
+                    out.push(*e);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A planar face of a polyhedral body: outward unit normal, plane offset and
+/// outward loops.
+struct PolyFace {
+    id: FaceId,
+    normal: Vector3,
+    w: f64,
+    loops: Vec<Vec<Point3>>,
+}
+
+/// The faces of a closed body whose faces are all planar with straight
+/// edges; `None` otherwise.
+fn poly_faces(topo: &Topology, body: BodyId) -> Option<Vec<PolyFace>> {
+    let faces = outward_faces(topo, body).ok()?;
+    faces
+        .into_iter()
+        .map(|(id, loops)| {
+            let normal = newell(loops.first()?).try_normalized()?;
+            let w = normal.dot(loops.first()?.first()?.as_vector());
+            Some(PolyFace {
+                id,
+                normal,
+                w,
+                loops,
+            })
+        })
+        .collect()
+}
+
+/// Solves the symmetric 3×3 system `m · x = b`.
+fn solve3(m: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |a: [[f64; 3]; 3]| {
+        a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+            - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+            + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+    };
+    let d = det(m);
+    if d.abs() < 1e-30 {
+        return None;
+    }
+    let mut out = [0.0; 3];
+    for (k, slot) in out.iter_mut().enumerate() {
+        let mut mk = m;
+        for r in 0..3 {
+            mk[r][k] = b[r];
+        }
+        *slot = det(mk) / d;
+    }
+    Some(out)
+}
+
+/// The least-squares point on a set of planes `n · x = w`, nearest to `seed`
+/// when the planes leave freedom.
+fn planes_point(planes: &[(Vector3, f64)], seed: Point3) -> Option<Point3> {
+    let eps = 1e-12;
+    let s = seed.as_vector();
+    let mut m = [[0.0; 3]; 3];
+    let mut b = [eps * s.x, eps * s.y, eps * s.z];
+    for (r, row) in m.iter_mut().enumerate() {
+        row[r] = eps;
+    }
+    for (n, w) in planes {
+        let nv = [n.x, n.y, n.z];
+        for r in 0..3 {
+            for c in 0..3 {
+                m[r][c] += nv[r] * nv[c];
+            }
+            b[r] += nv[r] * w;
+        }
+    }
+    let x = solve3(m, b)?;
+    Some(Point3::new(x[0], x[1], x[2]))
+}
+
+/// The body with every face plane moved along its outward normal by
+/// `offset(face)`, keeping the topology: each vertex moves to the meeting
+/// point of its faces' moved planes.
+///
+/// # Errors
+/// Code 3 when the moved planes of a vertex no longer meet in one point (the
+/// offset would change the topology) or a face collapses or turns over.
+fn offset_polyhedron(
+    faces: &[PolyFace],
+    offset: impl Fn(FaceId) -> f64,
+) -> Result<Vec<PlanarFace>, FeatureError> {
+    let mut vertices: Vec<(Point3, Vec<usize>)> = Vec::new();
+    let index_of = |p: Point3, f: usize, vertices: &mut Vec<(Point3, Vec<usize>)>| {
+        let i = match vertices
+            .iter()
+            .position(|(q, _)| (*q - p).length() <= POINT_TOL)
+        {
+            Some(i) => i,
+            None => {
+                vertices.push((p, Vec::new()));
+                vertices.len() - 1
+            }
+        };
+        if !vertices[i].1.contains(&f) {
+            vertices[i].1.push(f);
+        }
+        i
+    };
+    let mut loops_idx: Vec<Vec<Vec<usize>>> = Vec::with_capacity(faces.len());
+    for (fi, f) in faces.iter().enumerate() {
+        loops_idx.push(
+            f.loops
+                .iter()
+                .map(|l| l.iter().map(|p| index_of(*p, fi, &mut vertices)).collect())
+                .collect(),
+        );
+    }
+    let moved: Vec<(Vector3, f64)> = faces
+        .iter()
+        .map(|f| (f.normal, f.w + offset(f.id)))
+        .collect();
+    let topology_change =
+        || FeatureError::RequestFailed("the shell offset changes the body's topology at a vertex");
+    let mut new_points = Vec::with_capacity(vertices.len());
+    for (p, incident) in &vertices {
+        let planes: Vec<(Vector3, f64)> = incident.iter().map(|&f| moved[f]).collect();
+        let q = planes_point(&planes, *p).ok_or_else(topology_change)?;
+        if planes
+            .iter()
+            .any(|(n, w)| (n.dot(q.as_vector()) - w).abs() > 1e-7)
+        {
+            return Err(topology_change());
+        }
+        new_points.push(q);
+    }
+    let collapse = || FeatureError::RequestFailed("the shell thickness collapses a face");
+    let mut out = Vec::with_capacity(faces.len());
+    for (fi, f) in faces.iter().enumerate() {
+        let loops: Vec<Vec<Point3>> = loops_idx[fi]
+            .iter()
+            .map(|l| l.iter().map(|&i| new_points[i]).collect())
+            .collect();
+        for (k, l) in loops.iter().enumerate() {
+            let area = newell(l).dot(f.normal);
+            let original = newell(&f.loops[k]).dot(f.normal);
+            if area.abs() <= POINT_TOL || area.signum() != original.signum() {
+                return Err(collapse());
+            }
+        }
+        out.push(PlanarFace::polygon(f.normal, loops));
+    }
+    Ok(out)
+}
+
+/// The volume enclosed by outward planar faces.
+fn faces_volume(faces: &[PlanarFace]) -> f64 {
+    let mut total = 0.0;
+    for f in faces {
+        for l in &f.loops {
+            let p0 = l[0].0.as_vector();
+            for k in 1..l.len().saturating_sub(1) {
+                total += p0.dot(l[k].0.as_vector().cross(l[k + 1].0.as_vector()));
+            }
+        }
+    }
+    total / 6.0
+}
+
+/// Whether a polyhedral body is convex (every vertex inside every face
+/// plane).
+fn is_convex(faces: &[PolyFace]) -> bool {
+    faces.iter().all(|f| {
+        faces
+            .iter()
+            .flat_map(|g| g.loops.iter().flatten())
+            .all(|p| f.normal.dot(p.as_vector()) - f.w <= POINT_TOL)
+    })
+}
+
+/// The result of shelling one body: one or more built bodies.
+type BodyResults = Vec<(Topology, usize, Option<f64>)>;
+
+/// Shells a polyhedral body.
+fn shell_polyhedron(
+    faces: &[PolyFace],
+    removed: &BTreeSet<FaceId>,
+    inside: f64,
+    outside: f64,
+    shell_type: ShellTypes,
+) -> Result<BodyResults, FeatureError> {
+    if shell_type == ShellTypes::RoundedOffsetShellType {
+        if !is_convex(faces) && inside > 0.0 {
+            return Err(FeatureError::RequestFailed(
+                "a rounded inward shell of a body with concave edges is refused",
+            ));
+        }
+        if outside > 0.0 {
+            if !removed.is_empty() || !is_convex(faces) {
+                return Err(FeatureError::RequestFailed(
+                    "a rounded outward shell needs a closed convex body",
+                ));
+            }
+            return rounded_closed_shell(faces, inside, outside).map(|r| vec![r]);
+        }
+    }
+    let outer = offset_polyhedron(faces, |f| if removed.contains(&f) { 0.0 } else { outside })?;
+    if removed.is_empty() {
+        let inner = offset_polyhedron(faces, |_| -inside)?;
+        let volume = faces_volume(&outer) - faces_volume(&inner);
+        if volume <= POINT_TOL {
+            return Err(FeatureError::RequestFailed("the shell has no thickness"));
+        }
+        let void: Vec<PlanarFace> = inner.iter().map(PlanarFace::reversed).collect();
+        let shells = vec![
             ShellSpec {
-                faces: skin,
+                faces: outer,
                 closed: true,
                 void: false,
             },
             ShellSpec {
-                faces: cavity,
+                faces: void,
                 closed: true,
                 void: true,
             },
-        ]
-    } else {
-        skin.extend(cavity);
-        vec![ShellSpec {
-            faces: skin,
-            closed: true,
-            void: false,
-        }]
-    };
-    let faces = shells.iter().map(|s| s.faces.len()).sum();
-    let topology = build_topology(&shells)?;
-    Ok((topology, faces, volume))
+        ];
+        let count = shells.iter().map(|s| s.faces.len()).sum();
+        return Ok(vec![(build_topology(&shells)?, count, Some(volume))]);
+    }
+    // An open shell: the skin minus the cavity, the cavity reaching past
+    // every removed face.
+    let through = 0.5 * inside.max(outside);
+    let cavity = offset_polyhedron(faces, |f| {
+        if removed.contains(&f) {
+            through
+        } else {
+            -inside
+        }
+    })?;
+    let pieces = csg(
+        faces_polygons(&outer),
+        faces_polygons(&cavity),
+        CsgOp::Subtract,
+    );
+    let shells = polygons_to_shells(&pieces)?;
+    if shells.is_empty() {
+        return Err(FeatureError::RequestFailed("the shell has no thickness"));
+    }
+    // Every material shell is one lump (with the voids it holds).
+    let (voids, solids): (Vec<ShellSpec>, Vec<ShellSpec>) =
+        shells.into_iter().partition(|s| s.void);
+    let mut results = Vec::with_capacity(solids.len());
+    for (i, solid) in solids.into_iter().enumerate() {
+        let mut list = vec![solid];
+        if i == 0 {
+            list.extend(voids.iter().cloned());
+        }
+        let topology = build_topology(&list)?;
+        let volume = crate::polyhedral::signed_volume(&topology)?;
+        if volume <= POINT_TOL {
+            return Err(FeatureError::RequestFailed("the shell has no thickness"));
+        }
+        let count = list.iter().map(|s| s.faces.len()).sum();
+        results.push((topology, count, Some(volume)));
+    }
+    Ok(results)
 }
 
-/// Shells the sorted input with evaluated thicknesses.
+/// The closed rounded shell of a convex polyhedron: the skin is the body
+/// grown by `outside` with every edge rounded by a cylinder and every vertex
+/// by a sphere (a true distance offset); the cavity is the sharp inward
+/// offset, which a convex body's distance offset equals.
+fn rounded_closed_shell(
+    faces: &[PolyFace],
+    inside: f64,
+    outside: f64,
+) -> Result<(Topology, usize, Option<f64>), FeatureError> {
+    use crate::brep_build::BodyBuilder;
+    use cw_geom::{Cylinder, Plane, Sphere, Surface};
+
+    let t = outside;
+    let mut b = BodyBuilder::new()?;
+    let skin = b.shell(true, false)?;
+    // Directed edges of the faces: (a, b) → (face, normal).
+    let mut directed: Vec<(Point3, Point3, usize)> = Vec::new();
+    for (fi, f) in faces.iter().enumerate() {
+        for l in &f.loops {
+            for k in 0..l.len() {
+                directed.push((l[k], l[(k + 1) % l.len()], fi));
+            }
+        }
+    }
+    let same = |p: Point3, q: Point3| (p - q).length() <= POINT_TOL;
+    // The translated faces.
+    let mut face_edges: Vec<Vec<cw_topology::EdgeId>> = Vec::new();
+    let mut line_edge: Vec<((Point3, Point3), cw_topology::EdgeId)> = Vec::new();
+    for f in faces {
+        let shift = f.normal * t;
+        let outer = f
+            .loops
+            .first()
+            .ok_or(FeatureError::InternalValidation("a face without loops"))?;
+        let mut uses = Vec::new();
+        for k in 0..outer.len() {
+            let (p, q) = (outer[k] + shift, outer[(k + 1) % outer.len()] + shift);
+            let e = b.line(p, q)?;
+            line_edge.push(((p, q), e));
+            uses.push(e);
+        }
+        face_edges.push(uses);
+    }
+    for (fi, f) in faces.iter().enumerate() {
+        let origin = f.loops[0][0] + f.normal * t;
+        let plane = Plane::create(origin, f.normal)
+            .map_err(|_| FeatureError::InternalValidation("a skin plane failed"))?;
+        let uses: Vec<(cw_topology::EdgeId, bool)> =
+            face_edges[fi].iter().map(|e| (*e, true)).collect();
+        b.face(skin, Surface::Plane(plane), &[uses])?;
+    }
+    // One cylinder per edge (each undirected edge once, from the face that
+    // runs a → b).
+    let mut arcs: Vec<((Point3, Point3), cw_topology::EdgeId)> = Vec::new();
+    let mut mean_curvature = 0.0;
+    let find_line = |p: Point3, q: Point3, list: &[((Point3, Point3), cw_topology::EdgeId)]| {
+        list.iter()
+            .find(|((x, y), _)| same(*x, p) && same(*y, q))
+            .map(|(_, e)| *e)
+    };
+    for &(a, bp, f1) in &directed {
+        let Some(&(_, _, f2)) = directed
+            .iter()
+            .find(|(x, y, _)| same(*x, bp) && same(*y, a))
+        else {
+            return Err(FeatureError::InternalValidation("an open polyhedral edge"));
+        };
+        if f1 > f2 {
+            continue;
+        }
+        let (n1, n2) = (faces[f1].normal, faces[f2].normal);
+        let axis = (bp - a)
+            .try_normalized()
+            .ok_or(FeatureError::InternalValidation("a zero-length edge"))?;
+        mean_curvature += (bp - a).length() * n1.angle_to(n2) * 0.5;
+        let l1 = find_line(a + n1 * t, bp + n1 * t, &line_edge)
+            .ok_or(FeatureError::InternalValidation("a skin edge is missing"))?;
+        let l2 = find_line(bp + n2 * t, a + n2 * t, &line_edge)
+            .ok_or(FeatureError::InternalValidation("a skin edge is missing"))?;
+        // Arcs at both ends from the face-one side to the face-two side,
+        // turning about the edge direction (n1 → n2 is a positive turn
+        // about b − a on a convex edge).
+        let arc_a = b.arc(a, axis, a + n1 * t, a + n2 * t)?;
+        let arc_b = b.arc(bp, axis, bp + n1 * t, bp + n2 * t)?;
+        arcs.push(((a + n1 * t, a + n2 * t), arc_a));
+        arcs.push(((bp + n1 * t, bp + n2 * t), arc_b));
+        let cyl = Cylinder::create(a, axis, t)
+            .map_err(|_| FeatureError::InternalValidation("a skin cylinder failed"))?;
+        b.face(
+            skin,
+            Surface::Cylinder(cyl),
+            &[vec![
+                (l1, false),
+                (arc_a, true),
+                (l2, false),
+                (arc_b, false),
+            ]],
+        )?;
+    }
+    // One sphere patch per vertex: the arcs of its edges, chained.
+    let mut corners: Vec<Point3> = Vec::new();
+    for f in faces {
+        for p in f.loops.iter().flatten() {
+            if !corners.iter().any(|q| same(*q, *p)) {
+                corners.push(*p);
+            }
+        }
+    }
+    for v in &corners {
+        let mut pieces: Vec<(Point3, Point3, cw_topology::EdgeId)> = arcs
+            .iter()
+            .filter(|((p, _), _)| ((*p - *v).length() - t).abs() <= 1e-9)
+            .filter(|((p, q), _)| {
+                faces.iter().any(|f| same(*v + f.normal * t, *p))
+                    && faces.iter().any(|f| same(*v + f.normal * t, *q))
+                    && ((*p - *v).length() - t).abs() <= 1e-9
+                    && ((*q - *v).length() - t).abs() <= 1e-9
+            })
+            .map(|((p, q), e)| (*p, *q, *e))
+            .collect();
+        if pieces.is_empty() {
+            continue;
+        }
+        // Chain the arcs end to start; an arc runs along its curve (p → q)
+        // or against it (q → p), whichever continues the chain. The arcs at
+        // the two ends of an edge turn the same way about the edge, so they
+        // meet a corner in opposite senses.
+        let first = pieces.remove(0);
+        let mut chain: Vec<(cw_topology::EdgeId, bool, Point3, Point3)> =
+            vec![(first.2, true, first.0, first.1)];
+        while !pieces.is_empty() {
+            let tail = chain
+                .last()
+                .map(|c| c.3)
+                .ok_or(FeatureError::InternalValidation(
+                    "a corner patch lost its chain",
+                ))?;
+            if let Some(k) = pieces.iter().position(|c| same(c.0, tail)) {
+                let (p, q, e) = pieces.remove(k);
+                chain.push((e, true, p, q));
+            } else if let Some(k) = pieces.iter().position(|c| same(c.1, tail)) {
+                let (p, q, e) = pieces.remove(k);
+                chain.push((e, false, q, p));
+            } else {
+                return Err(FeatureError::InternalValidation(
+                    "a corner patch does not close",
+                ));
+            }
+        }
+        // The loop runs counter-clockwise seen from outside the sphere patch.
+        let outward = chain
+            .iter()
+            .fold(Vector3::new(0.0, 0.0, 0.0), |acc, c| acc + (c.2 - *v));
+        let turn = chain.iter().fold(Vector3::new(0.0, 0.0, 0.0), |acc, c| {
+            acc + (c.2 - *v).cross(c.3 - *v)
+        });
+        if turn.dot(outward) < 0.0 {
+            chain.reverse();
+            for c in &mut chain {
+                c.1 = !c.1;
+            }
+        }
+        let sphere = Sphere::create(*v, t)
+            .map_err(|_| FeatureError::InternalValidation("a skin sphere failed"))?;
+        let uses: Vec<(cw_topology::EdgeId, bool)> = chain.iter().map(|c| (c.0, c.1)).collect();
+        b.face(skin, Surface::Sphere(sphere), &[uses])?;
+    }
+    // The cavity: the sharp inward offset as a void.
+    let inner = offset_polyhedron(faces, |_| -inside)?;
+    let void = b.shell(true, true)?;
+    for f in &inner {
+        let r = f.reversed();
+        let pts: Vec<Point3> = r.loops[0].iter().map(|(p, _)| *p).collect();
+        let mut uses = Vec::new();
+        for k in 0..pts.len() {
+            let (p, q) = (pts[k], pts[(k + 1) % pts.len()]);
+            let e = match find_line(q, p, &line_edge) {
+                Some(e) => (e, false),
+                None => {
+                    let e = b.line(p, q)?;
+                    line_edge.push(((p, q), e));
+                    (e, true)
+                }
+            };
+            uses.push(e);
+        }
+        let plane = Plane::create(pts[0], r.normal)
+            .map_err(|_| FeatureError::InternalValidation("a cavity plane failed"))?;
+        b.face(void, Surface::Plane(plane), &[uses])?;
+    }
+    let skin_faces = faces.len() + arcs.len() / 2 + corners.len();
+    let count = skin_faces + inner.len();
+    let area: f64 = faces
+        .iter()
+        .map(|f| {
+            let mut a = newell(&f.loops[0]).length() * 0.5;
+            for h in &f.loops[1..] {
+                a -= newell(h).length() * 0.5;
+            }
+            a
+        })
+        .sum();
+    let body_volume: f64 = faces_volume(
+        &faces
+            .iter()
+            .map(|f| PlanarFace::polygon(f.normal, f.loops.clone()))
+            .collect::<Vec<_>>(),
+    );
+    let skin_volume = body_volume
+        + area * t
+        + mean_curvature * t * t
+        + 4.0 / 3.0 * std::f64::consts::PI * t * t * t;
+    let volume = skin_volume - faces_volume(&inner);
+    Ok((b.finish()?, count, Some(volume)))
+}
+
+/// The face offset of a curved body: every face surface moved along its
+/// outward normal.
+fn offset_surface(surface: &Surface, d: f64) -> Result<Surface, FeatureError> {
+    use cw_geom::{Cone, Cylinder, Plane, Sphere, Torus};
+    let collapse = || FeatureError::RequestFailed("the shell thickness collapses a face");
+    let failed = || FeatureError::RequestFailed("a shell face offset failed");
+    Ok(match surface {
+        Surface::Plane(p) => Surface::Plane(
+            Plane::create(p.origin() + p.normal() * d, p.normal()).map_err(|_| failed())?,
+        ),
+        Surface::Cylinder(c) => {
+            let r = c.radius() + d;
+            if r <= POINT_TOL {
+                return Err(collapse());
+            }
+            Surface::Cylinder(Cylinder::create(c.origin(), c.axis(), r).map_err(|_| failed())?)
+        }
+        Surface::Cone(c) => {
+            let h = c.half_angle();
+            let r = c.radius() + d / h.cos();
+            if r < 0.0 {
+                return Err(collapse());
+            }
+            Surface::Cone(Cone::create(c.origin(), c.axis(), r, h).map_err(|_| failed())?)
+        }
+        Surface::Sphere(s) => {
+            let r = s.radius() + d;
+            if r <= POINT_TOL {
+                return Err(collapse());
+            }
+            Surface::Sphere(Sphere::create(s.origin(), r).map_err(|_| failed())?)
+        }
+        Surface::Torus(t) => {
+            let r = t.minor_radius() + d;
+            if r <= POINT_TOL {
+                return Err(collapse());
+            }
+            Surface::Torus(
+                Torus::create(t.origin(), t.axis(), t.major_radius(), r).map_err(|_| failed())?,
+            )
+        }
+        _ => {
+            return Err(FeatureError::RequestFailed(
+                "the shell does not offset this kind of face",
+            ));
+        }
+    })
+}
+
+/// The signed distance of `p` from an analytic surface (positive on the
+/// side its normal points to).
+fn surface_distance(surface: &Surface, p: Point3) -> f64 {
+    let radial = |origin: Point3, axis: Vector3| {
+        let v = p - origin;
+        let z = v.dot(axis);
+        ((v - axis * z).length(), z)
+    };
+    match surface {
+        Surface::Plane(s) => s.normal().dot(p - s.origin()),
+        Surface::Cylinder(c) => radial(c.origin(), c.axis()).0 - c.radius(),
+        Surface::Cone(c) => {
+            let (rho, z) = radial(c.origin(), c.axis());
+            let h = c.half_angle();
+            (rho - (c.radius() + z * h.tan())) * h.cos()
+        }
+        Surface::Sphere(s) => (p - s.origin()).length() - s.radius(),
+        Surface::Torus(t) => {
+            let (rho, z) = radial(t.origin(), t.axis());
+            ((rho - t.major_radius()).powi(2) + z * z).sqrt() - t.minor_radius()
+        }
+        _ => f64::NAN,
+    }
+}
+
+/// The point nearest `seed` on every surface of `surfaces` (Gauss-Newton
+/// with the minimum-norm step).
+fn surfaces_point(surfaces: &[&Surface], seed: Point3) -> Option<Point3> {
+    let mut x = seed;
+    let h = 1e-7;
+    for _ in 0..80 {
+        let mut jtj = [[1e-14; 3]; 3];
+        let mut jtr = [0.0; 3];
+        let mut worst: f64 = 0.0;
+        for s in surfaces {
+            let f = surface_distance(s, x);
+            if !f.is_finite() {
+                return None;
+            }
+            worst = worst.max(f.abs());
+            let g = [
+                (surface_distance(s, x + Vector3::new(h, 0.0, 0.0))
+                    - surface_distance(s, x - Vector3::new(h, 0.0, 0.0)))
+                    / (2.0 * h),
+                (surface_distance(s, x + Vector3::new(0.0, h, 0.0))
+                    - surface_distance(s, x - Vector3::new(0.0, h, 0.0)))
+                    / (2.0 * h),
+                (surface_distance(s, x + Vector3::new(0.0, 0.0, h))
+                    - surface_distance(s, x - Vector3::new(0.0, 0.0, h)))
+                    / (2.0 * h),
+            ];
+            for r in 0..3 {
+                for c in 0..3 {
+                    jtj[r][c] += g[r] * g[c];
+                }
+                jtr[r] += g[r] * f;
+            }
+        }
+        if worst <= 1e-12 {
+            return Some(x);
+        }
+        let d = solve3(jtj, jtr)?;
+        x = x - Vector3::new(d[0], d[1], d[2]);
+    }
+    surfaces
+        .iter()
+        .all(|s| surface_distance(s, x).abs() <= 1e-8)
+        .then_some(x)
+}
+
+/// A body copy with every face moved by `offset(face)`: the vertices move to
+/// the meeting points of their faces' moved surfaces, the edges are rebuilt
+/// on them (lines stay lines; circles and arcs keep their axis), into the
+/// builder. Returns the new face surfaces and the edge map.
+struct OffsetCopy {
+    surfaces: Vec<Surface>,
+    edges: Vec<cw_topology::EdgeId>,
+}
+
+fn offset_copy(
+    b: &mut crate::brep_build::BodyBuilder,
+    topo: &Topology,
+    offset: &dyn Fn(FaceId) -> f64,
+) -> Result<OffsetCopy, FeatureError> {
+    use crate::brep_build::{arc_curve, arc_curve_full, line_curve};
+    use cw_geom::Curve3D;
+    let parts = topo.parts();
+    let mut surfaces = Vec::with_capacity(parts.faces.len());
+    for (i, f) in parts.faces.iter().enumerate() {
+        let id = FaceId::new(u32::try_from(i).map_err(|_| {
+            FeatureError::InternalValidation("the face arena is past the id range")
+        })?);
+        surfaces.push(offset_surface(&f.surface, offset(id))?);
+    }
+    // The faces around each vertex.
+    let mut incident: Vec<Vec<usize>> = vec![Vec::new(); parts.vertices.len()];
+    for (ci, c) in parts.coedges.iter().enumerate() {
+        let _ = ci;
+        let Some(e) = parts.edges.get(c.edge.index() as usize) else {
+            continue;
+        };
+        let Some(l) = parts.loops.get(c.in_loop.index() as usize) else {
+            continue;
+        };
+        let f = l.face.index() as usize;
+        for v in [e.start, e.end] {
+            let list = &mut incident[v.index() as usize];
+            if !list.contains(&f) {
+                list.push(f);
+            }
+        }
+    }
+    let topology_change =
+        || FeatureError::RequestFailed("the shell offset changes the body's topology at a vertex");
+    let mut points = Vec::with_capacity(parts.vertices.len());
+    for (vi, v) in parts.vertices.iter().enumerate() {
+        let list: Vec<&Surface> = incident[vi].iter().map(|&f| &surfaces[f]).collect();
+        let p = if list.is_empty() {
+            v.point
+        } else {
+            surfaces_point(&list, v.point).ok_or_else(topology_change)?
+        };
+        points.push(p);
+    }
+    let mut edges = Vec::with_capacity(parts.edges.len());
+    for e in &parts.edges {
+        let (a, z) = (
+            points[e.start.index() as usize],
+            points[e.end.index() as usize],
+        );
+        let curve = match &e.curve {
+            Curve3D::Line(l) if e.start == e.end => {
+                let dir = l.end_point() - l.start_point();
+                line_curve(a, a + dir)?
+            }
+            Curve3D::Line(_) => line_curve(a, z)?,
+            Curve3D::Circle(c) => {
+                let n = c.normal();
+                let center = c.center() + n * (a - c.center()).dot(n);
+                arc_curve_full(center, n, a)?
+            }
+            Curve3D::Arc(c) => {
+                let n = c.normal();
+                let center = c.center() + n * (a - c.center()).dot(n);
+                arc_curve(center, n, a, z)?
+            }
+            _ => {
+                return Err(FeatureError::RequestFailed(
+                    "the shell does not offset this kind of edge",
+                ));
+            }
+        };
+        let (va, vz) = (b.vertex(a), b.vertex(z));
+        edges.push(b.edge(curve, va, vz)?);
+    }
+    Ok(OffsetCopy { surfaces, edges })
+}
+
+/// The loops of a face as oriented edge uses through an edge map.
+fn mapped_loops(
+    topo: &Topology,
+    face: FaceId,
+    edges: &[cw_topology::EdgeId],
+    reverse: bool,
+) -> Vec<Vec<(cw_topology::EdgeId, bool)>> {
+    topo.face_loops(face)
+        .iter()
+        .map(|&l| {
+            let mut uses: Vec<(cw_topology::EdgeId, bool)> = topo
+                .loop_coedges(l)
+                .iter()
+                .filter_map(|&c| topo.coedge(c))
+                .map(|c| (edges[c.edge.index() as usize], c.forward != reverse))
+                .collect();
+            if reverse {
+                uses.reverse();
+            }
+            uses
+        })
+        .collect()
+}
+
+/// Shells a body with curved faces: skin and cavity are face offsets of the
+/// body with its topology kept; a closed shell keeps the cavity as a void,
+/// an open one joins them through a rim on every removed face (removed
+/// faces must not touch each other).
+fn shell_curved(
+    topo: &Topology,
+    removed: &BTreeSet<FaceId>,
+    inside: f64,
+    outside: f64,
+    shell_type: ShellTypes,
+) -> Result<BodyResults, FeatureError> {
+    use crate::brep_build::BodyBuilder;
+    if shell_type == ShellTypes::RoundedOffsetShellType && outside > 0.0 {
+        return Err(FeatureError::RequestFailed(
+            "a rounded outward shell needs a closed convex planar body",
+        ));
+    }
+    let face_count = topo.parts().faces.len();
+    for &f in removed {
+        for &l in topo.face_loops(f) {
+            for &c in topo.loop_coedges(l) {
+                let Some(edge) = topo.coedge(c).map(|c| c.edge) else {
+                    continue;
+                };
+                if topo
+                    .edge_faces(edge)
+                    .iter()
+                    .any(|g| *g != f && removed.contains(g))
+                {
+                    return Err(FeatureError::RequestFailed(
+                        "removed faces that touch each other on a curved body are refused",
+                    ));
+                }
+            }
+        }
+    }
+    let mut b = BodyBuilder::new()?;
+    let outer = offset_copy(&mut b, topo, &|f| {
+        if removed.contains(&f) { 0.0 } else { outside }
+    })?;
+    let inner = offset_copy(&mut b, topo, &|f| {
+        if removed.contains(&f) { 0.0 } else { -inside }
+    })?;
+    let ids = (0..face_count).map(|i| FaceId::new(i as u32));
+    let mut count = 0;
+    if removed.is_empty() {
+        let skin = b.shell(true, false)?;
+        for f in ids.clone() {
+            b.face(
+                skin,
+                outer.surfaces[f.index() as usize].clone(),
+                &mapped_loops(topo, f, &outer.edges, false),
+            )?;
+            count += 1;
+        }
+        let void = b.shell(true, true)?;
+        for f in ids {
+            b.face(
+                void,
+                inner.surfaces[f.index() as usize].clone(),
+                &mapped_loops(topo, f, &inner.edges, true),
+            )?;
+            count += 1;
+        }
+    } else {
+        let shell = b.shell(true, false)?;
+        for f in ids {
+            let i = f.index() as usize;
+            if removed.contains(&f) {
+                let mut loops = mapped_loops(topo, f, &outer.edges, false);
+                loops.extend(mapped_loops(topo, f, &inner.edges, true));
+                b.face(shell, outer.surfaces[i].clone(), &loops)?;
+                count += 1;
+            } else {
+                b.face(
+                    shell,
+                    outer.surfaces[i].clone(),
+                    &mapped_loops(topo, f, &outer.edges, false),
+                )?;
+                b.face(
+                    shell,
+                    inner.surfaces[i].clone(),
+                    &mapped_loops(topo, f, &inner.edges, true),
+                )?;
+                count += 2;
+            }
+        }
+    }
+    Ok(vec![(b.finish()?, count, None)])
+}
+
+/// Shells one body with its removed faces.
+fn shell_body(
+    comp: &Component,
+    body: BodyId,
+    removed: &BTreeSet<FaceId>,
+    inside: f64,
+    outside: f64,
+    shell_type: ShellTypes,
+) -> Result<BodyResults, FeatureError> {
+    let geometry = comp
+        .body_geometry(body)
+        .ok_or(FeatureError::RequestFailed("a shell body has no geometry"))?;
+    let topo = geometry.topology();
+    match poly_faces(topo, geometry.body_id()) {
+        Some(faces) => {
+            if removed.iter().any(|r| !faces.iter().any(|f| f.id == *r)) {
+                return Err(FeatureError::InvalidArgument("inputEntities"));
+            }
+            shell_polyhedron(&faces, removed, inside, outside, shell_type)
+        }
+        None => shell_curved(topo, removed, inside, outside, shell_type),
+    }
+}
+
+/// Shells the sorted input with evaluated thicknesses. A side at or below
+/// [`ZERO_THICKNESS`] does not offset; both such sides fail (code 3).
 fn compute_sorted(
     comp: &Component,
     sorted: &SortedShellInput,
@@ -528,43 +1320,49 @@ fn compute_sorted(
     if inside < 0.0 || outside < 0.0 {
         return Err(FeatureError::RequestFailed("a shell thickness is negative"));
     }
-    if essentially_zero(inside) && essentially_zero(outside) {
+    let inside = if inside <= ZERO_THICKNESS {
+        0.0
+    } else {
+        inside
+    };
+    let outside = if outside <= ZERO_THICKNESS {
+        0.0
+    } else {
+        outside
+    };
+    if inside == 0.0 && outside == 0.0 {
         return Err(FeatureError::RequestFailed(
             "both shell thicknesses are zero",
         ));
     }
-    if shell_type == ShellTypes::RoundedOffsetShellType && !essentially_zero(outside) {
-        return Err(FeatureError::RequestFailed(
-            "a rounded outward shell offset is not settled at this layer",
-        ));
+    // Bodies by identity: the faces of a partly selected body win over the
+    // same body selected directly; a promoted or directly selected body
+    // without face entries is shelled closed.
+    let mut jobs: BTreeMap<BodyId, BTreeSet<FaceId>> = BTreeMap::new();
+    for b in sorted.promoted_bodies.iter().chain(&sorted.direct_bodies) {
+        jobs.entry(*b).or_default();
     }
-    let mut jobs: Vec<(BodyId, Vec<FaceId>)> =
-        sorted.faces.iter().map(|(b, f)| (*b, f.clone())).collect();
-    jobs.extend(sorted.promoted_bodies.iter().map(|b| (*b, Vec::new())));
-    jobs.extend(sorted.direct_bodies.iter().map(|b| (*b, Vec::new())));
+    for (b, faces) in &sorted.faces {
+        jobs.insert(*b, faces.iter().copied().collect());
+    }
     if jobs.is_empty() {
         return Err(FeatureError::RequestFailed("the shell has no input"));
     }
-    let mut bodies = Vec::with_capacity(jobs.len());
-    for (body, faces) in jobs {
-        let (ids, planes) = convex_planes(comp, body).ok_or(FeatureError::RequestFailed(
-            "shelling a body that is not a convex planar solid is not settled at this layer",
-        ))?;
-        let mut removed = BTreeSet::new();
-        for face in faces {
-            let i = ids
-                .iter()
-                .position(|f| *f == face)
-                .ok_or(FeatureError::InvalidArgument("inputEntities"))?;
-            removed.insert(i);
+    let mut bodies = Vec::new();
+    for (body, removed) in jobs {
+        for (k, (topology, faces, volume)) in
+            shell_body(comp, body, &removed, inside, outside, shell_type)?
+                .into_iter()
+                .enumerate()
+        {
+            bodies.push(ShelledBody {
+                body,
+                split_off: k > 0,
+                topology,
+                faces,
+                volume,
+            });
         }
-        let (topology, count, volume) = shell_convex(&planes, &removed, inside, outside)?;
-        bodies.push(ShelledBody {
-            body,
-            topology,
-            faces: count,
-            volume,
-        });
     }
     Ok(ShellComputed { bodies })
 }
@@ -582,8 +1380,8 @@ fn input_value(comp: &Component, value: Option<&ValueInput>) -> Result<f64, Feat
 /// Computes a parametric shell feature.
 ///
 /// # Errors
-/// Code 3 for a body that is not a convex planar solid, a thickness that
-/// consumes the body, two zero thicknesses, a rounded outward offset, or a
+/// Code 3 for an offset that collapses a face or changes the topology at a
+/// vertex, two zero thicknesses, a rounded offset this layer refuses, or a
 /// removed face that is not on its body; code 6 when a thickness does not
 /// evaluate.
 pub fn compute_shell(comp: &Component, feature: FeatureId) -> Result<ShellComputed, FeatureError> {
@@ -717,31 +1515,37 @@ fn create_shell(
     if input.inside_thickness.is_none() && input.outside_thickness.is_none() {
         return Err(FeatureError::InvalidArgument("thickness"));
     }
-    if face_with_owner(&input.input_entities) {
-        return Err(FeatureError::InvalidArgument("inputEntities"));
-    }
     comp.check_body_inputs(&entity_bodies(&input.input_entities))?;
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
     let inside = input_value(comp, input.inside_thickness.as_ref())?;
     let outside = input_value(comp, input.outside_thickness.as_ref())?;
-    let sorted = sort_shell_input(comp, &input.input_entities);
+    // The stored removed-face set is the tangent-expanded one.
+    let entities = if input.is_tangent_chain {
+        expand_tangent_faces(comp, &input.input_entities)
+    } else {
+        input.input_entities.clone()
+    };
+    let sorted = sort_shell_input(comp, &entities);
     compute_sorted(comp, &sorted, inside, outside, input.shell_type)?;
     if !comp.is_parametric_component() {
         return Ok(comp.add_feature_without_timeline(FeatureClass::Shell, &[]));
     }
     let id = comp.add_feature_with_roles(FeatureClass::Shell, &[]);
+    // A side gets a parameter only when its value is above the zero limit.
     let inside = input
         .inside_thickness
         .as_ref()
+        .filter(|_| inside > ZERO_THICKNESS)
         .map(|v| comp.allocate_param(INNER_ROLE, &value_text(v)));
     let outside = input
         .outside_thickness
         .as_ref()
+        .filter(|_| outside > ZERO_THICKNESS)
         .map(|v| comp.allocate_param(OUTER_ROLE, &value_text(v)));
     comp.set_sketch_driven_state(
         id,
         SketchDrivenState::Shell(ShellState {
-            input_entities: input.input_entities.clone(),
+            input_entities: entities,
             is_tangent_chain: input.is_tangent_chain,
             shell_type: input.shell_type,
             inside,
@@ -820,7 +1624,10 @@ impl<'a> ShellFeature<'a> {
     }
 
     /// `setInputEntities(inputEntities, isTangentChain)` (gated): null → code
-    /// 3; a face with its own body → false.
+    /// 3, then the roll-back gate; a direct feature reports false. A face
+    /// together with its own body is accepted (the face wins: the body is
+    /// shelled open through it). The stored face set is tangent-expanded when
+    /// the chain flag is set.
     ///
     /// # Errors
     /// Code 3 for a null collection, a feature that cannot be edited, or a
@@ -833,10 +1640,15 @@ impl<'a> ShellFeature<'a> {
     ) -> Result<bool, FeatureError> {
         let entities = entities.ok_or(FeatureError::NullArgument("inputEntities"))?;
         comp.rollback_state(feature).check()?;
-        if face_with_owner(&entities) {
+        if comp.shell_state(feature).is_none() {
             return Ok(false);
         }
         comp.check_body_inputs(&entity_bodies(&entities))?;
+        let entities = if is_tangent_chain {
+            expand_tangent_faces(comp, &entities)
+        } else {
+            entities
+        };
         if let Some(state) = comp.shell_state_mut(feature) {
             state.input_entities = entities;
             state.is_tangent_chain = is_tangent_chain;
@@ -845,11 +1657,13 @@ impl<'a> ShellFeature<'a> {
     }
 
     /// `setThicknesses(inside, outside)` (gated): two nulls → code 3 before
-    /// anything changes; then the gate; a null side loses its parameter, a
-    /// given side gets (or rewrites) one.
+    /// anything changes; then the gate. A null side, or a side at or below
+    /// [`ZERO_THICKNESS`], loses its parameter; a side above it gets (or
+    /// rewrites) one.
     ///
     /// # Errors
-    /// Code 3 for two nulls or a feature that cannot be edited.
+    /// Code 3 for two nulls or a feature that cannot be edited; code 6 for a
+    /// thickness that does not evaluate.
     pub fn set_thicknesses(
         comp: &mut Component,
         feature: FeatureId,
@@ -864,6 +1678,15 @@ impl<'a> ShellFeature<'a> {
         else {
             return Ok(false);
         };
+        let keep =
+            |comp: &Component, v: Option<ValueInput>| -> Result<Option<ValueInput>, FeatureError> {
+                match v {
+                    Some(v) if input_value(comp, Some(&v))? > ZERO_THICKNESS => Ok(Some(v)),
+                    _ => Ok(None),
+                }
+            };
+        let inside = keep(comp, inside)?;
+        let outside = keep(comp, outside)?;
         let mut apply = |old: Option<ParamId>, value: Option<ValueInput>, role: &'static str| match (
             old, value,
         ) {
@@ -1000,7 +1823,7 @@ mod tests {
         let computed = compute_shell(&comp, id).unwrap();
         assert_eq!(computed.bodies.len(), 1);
         assert_eq!(computed.bodies[0].faces, 12);
-        assert!((computed.bodies[0].volume - 11.264).abs() < 1e-9);
+        assert!((computed.bodies[0].volume.unwrap() - 11.264).abs() < 1e-9);
         let topo_volume = crate::polyhedral::signed_volume(&computed.bodies[0].topology).unwrap();
         assert!((topo_volume - 11.264).abs() < 1e-9);
 
@@ -1019,7 +1842,7 @@ mod tests {
         let id = shell(&mut comp, all, Some(0.2), None).unwrap();
         let computed = compute_shell(&comp, id).unwrap();
         assert_eq!(computed.bodies[0].faces, 12);
-        assert!((computed.bodies[0].volume - 11.264).abs() < 1e-9);
+        assert!((computed.bodies[0].volume.unwrap() - 11.264).abs() < 1e-9);
     }
 
     #[test]
@@ -1038,7 +1861,7 @@ mod tests {
         let computed = compute_shell(&comp, id).unwrap();
         let slab = &computed.bodies[0];
         assert_eq!(slab.faces, 6);
-        assert!((slab.volume - 3.2).abs() < 1e-9);
+        assert!((slab.volume.unwrap() - 3.2).abs() < 1e-9);
         let zs: Vec<f64> = slab
             .topology
             .parts()
@@ -1071,7 +1894,7 @@ mod tests {
         let computed = compute_shell(&comp, id).unwrap();
         // Five outer faces, the rim, five cavity faces.
         assert_eq!(computed.bodies[0].faces, 11);
-        assert!((computed.bodies[0].volume - 8.672).abs() < 1e-9);
+        assert!((computed.bodies[0].volume.unwrap() - 8.672).abs() < 1e-9);
         let topo_volume = crate::polyhedral::signed_volume(&computed.bodies[0].topology).unwrap();
         assert!((topo_volume - 8.672).abs() < 1e-9);
     }
@@ -1090,7 +1913,9 @@ mod tests {
                 outside,
             )
             .unwrap();
-            assert!((compute_shell(&comp, id).unwrap().bodies[0].volume - volume).abs() < 1e-9);
+            assert!(
+                (compute_shell(&comp, id).unwrap().bodies[0].volume.unwrap() - volume).abs() < 1e-9
+            );
             let view = ShellFeature::new(&comp, id);
             assert_eq!(view.inside_thickness().is_some(), inside.is_some());
             assert_eq!(view.outside_thickness().is_some(), outside.is_some());
@@ -1139,31 +1964,38 @@ mod tests {
     }
 
     #[test]
-    fn a_face_with_its_own_body_is_refused() {
+    fn a_face_with_its_own_body_opens_the_body_through_the_face() {
         let mut comp = Component::new();
         let body = box_body(&mut comp);
-        let face = comp.body_geometry(body).unwrap().faces()[0];
+        let top = faces_with_normals(&comp, body)
+            .into_iter()
+            .find(|(_, n)| n.z > 0.5)
+            .unwrap()
+            .0;
         let both = vec![
-            ShellInputEntity::Face { body, face },
+            ShellInputEntity::Face { body, face: top },
             ShellInputEntity::Body(body),
         ];
         assert!(face_with_owner(&both));
-        assert!(matches!(
-            shell(&mut comp, both.clone(), Some(0.2), None),
-            Err(FeatureError::InvalidArgument("inputEntities"))
-        ));
-        let id = shell(
+        let id = shell(&mut comp, both.clone(), Some(0.2), None).unwrap();
+        let computed = compute_shell(&comp, id).unwrap();
+        assert_eq!(computed.bodies.len(), 1);
+        // Open through the top: 4·4·2 − 3.6·3.6·1.8.
+        assert!((computed.bodies[0].volume.unwrap() - 8.672).abs() < 1e-9);
+        let closed = shell(
             &mut comp,
             vec![ShellInputEntity::Body(body)],
             Some(0.2),
             None,
         )
         .unwrap();
-        comp.roll_to(id).unwrap();
-        assert!(!ShellFeature::set_input_entities(&mut comp, id, Some(both), true).unwrap());
+        comp.roll_to(closed).unwrap();
+        assert!(
+            ShellFeature::set_input_entities(&mut comp, closed, Some(both.clone()), false).unwrap()
+        );
         assert_eq!(
-            ShellFeature::new(&comp, id).input_entities(),
-            &[ShellInputEntity::Body(body)]
+            ShellFeature::new(&comp, closed).input_entities(),
+            both.as_slice()
         );
     }
 
@@ -1201,15 +2033,22 @@ mod tests {
         let view = ShellFeature::new(&comp, id);
         assert!(view.inside_thickness().is_none());
         assert_eq!(view.outside_thickness().unwrap().name(), "d2");
-        assert!((compute_shell(&comp, id).unwrap().bodies[0].volume - 14.464).abs() < 1e-9);
-        // Rounded outward is not settled; rounded inward equals sharp.
-        ShellFeature::set_shell_type(&mut comp, id, 1).unwrap();
-        assert_eq!(
-            compute_shell(&comp, id).unwrap_err().code(),
-            FeatureErrorCode::BadApiCallError
+        assert!(
+            (compute_shell(&comp, id).unwrap().bodies[0].volume.unwrap() - 14.464).abs() < 1e-9
         );
+        // Rounded outward on a closed convex body: the skin is the true
+        // distance offset (6 planes, 12 cylinders, 8 sphere corners) over a
+        // sharp cavity; rounded inward equals sharp.
+        ShellFeature::set_shell_type(&mut comp, id, 1).unwrap();
+        let rounded = compute_shell(&comp, id).unwrap();
+        assert_eq!(rounded.bodies[0].faces, 26 + 6);
+        let pi = std::f64::consts::PI;
+        let expected = 64.0 * 0.2 + 40.0 * pi / 4.0 * 0.04 + 4.0 / 3.0 * pi * 0.008;
+        assert!((rounded.bodies[0].volume.unwrap() - expected).abs() < 1e-9);
         assert!(ShellFeature::set_thicknesses(&mut comp, id, r(0.2), None).unwrap());
-        assert!((compute_shell(&comp, id).unwrap().bodies[0].volume - 11.264).abs() < 1e-9);
+        assert!(
+            (compute_shell(&comp, id).unwrap().bodies[0].volume.unwrap() - 11.264).abs() < 1e-9
+        );
         assert!(matches!(
             ShellFeature::set_shell_type(&mut comp, id, 2),
             Err(FeatureError::EnumOutOfRange("shellType"))
