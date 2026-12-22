@@ -27,11 +27,11 @@ fn add_coedge_grows_a_stale_cache_instead_of_dropping_incidence() {
     let (_face, loop_id) = ladder(&mut topo);
     let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
     let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
-    topo.parts_mut().edges.push(Edge {
-        curve: line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)),
-        start: v0,
-        end: v1,
-    });
+    topo.parts_mut().edges.push(Edge::new(
+        line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)),
+        v0,
+        v1,
+    ));
     let new_edge = EdgeId::new((topo.parts().edges.len() - 1) as u32);
     // ... then a co-edge is added on the new edge: the incidence must take
     // effect even though the cache had no slot for it.
@@ -59,6 +59,8 @@ fn rebuild_index_picks_up_coedges_appended_through_parts_mut() {
         surface: unit_z_plane(),
         shell,
         loops: Vec::new(),
+        reversed: false,
+        double_sided: true,
     });
     let face1 = FaceId::new((topo.parts().faces.len() - 1) as u32);
     let loop1 = cw_topology::LoopId::new(topo.parts().loops.len() as u32);
@@ -70,11 +72,9 @@ fn rebuild_index_picks_up_coedges_appended_through_parts_mut() {
     topo.parts_mut().faces[face1.index() as usize]
         .loops
         .push(loop1);
-    topo.parts_mut().coedges.push(CoEdge {
-        edge,
-        in_loop: loop1,
-        forward: false,
-    });
+    topo.parts_mut()
+        .coedges
+        .push(CoEdge::in_loop_of(edge, loop1, false));
 
     // Before the rebuild the cache misses the appended use ...
     assert_eq!(topo.edge_coedges(edge), &[cw_topology::CoEdgeId::new(0)]);
@@ -101,6 +101,7 @@ fn body_faces_dedups_repeated_lumps_and_shells() {
     let parts = TopologyParts {
         bodies: vec![Body {
             lumps: vec![lump, lump, lump],
+            wires: Vec::new(),
         }],
         lumps: vec![Lump {
             shells: vec![shell, shell],
@@ -108,6 +109,7 @@ fn body_faces_dedups_repeated_lumps_and_shells() {
         }],
         shells: vec![Shell {
             faces: vec![FaceId::new(0), FaceId::new(1), FaceId::new(2)],
+            wires: Vec::new(),
             lump,
             closed: false,
             void: false,
@@ -117,6 +119,8 @@ fn body_faces_dedups_repeated_lumps_and_shells() {
                 surface: unit_z_plane(),
                 shell,
                 loops: Vec::new(),
+                reversed: false,
+                double_sided: true,
             })
             .collect(),
         ..TopologyParts::default()
@@ -139,9 +143,11 @@ fn body_faces_requires_reciprocal_ownership_and_resolution() {
         bodies: vec![
             Body {
                 lumps: vec![LumpId::new(1), LumpId::new(0)],
+                wires: Vec::new(),
             },
             Body {
                 lumps: vec![LumpId::new(1)],
+                wires: Vec::new(),
             },
         ],
         lumps: vec![
@@ -157,12 +163,14 @@ fn body_faces_requires_reciprocal_ownership_and_resolution() {
         shells: vec![
             Shell {
                 faces: vec![FaceId::new(0), FaceId::new(9)],
+                wires: Vec::new(),
                 lump: LumpId::new(0),
                 closed: false,
                 void: false,
             },
             Shell {
                 faces: vec![FaceId::new(1)],
+                wires: Vec::new(),
                 lump: LumpId::new(1),
                 closed: false,
                 void: false,
@@ -173,11 +181,15 @@ fn body_faces_requires_reciprocal_ownership_and_resolution() {
                 surface: unit_z_plane(),
                 shell: ShellId::new(0),
                 loops: Vec::new(),
+                reversed: false,
+                double_sided: true,
             },
             Face {
                 surface: unit_z_plane(),
                 shell: ShellId::new(1),
                 loops: Vec::new(),
+                reversed: false,
+                double_sided: true,
             },
         ],
         ..TopologyParts::default()
