@@ -951,7 +951,7 @@ fn migrate_history(
     0
 }
 
-/// The in-process branch (§9.1, dispatch lines 14155–14179): the default result is 1;
+/// The in-process branch (§9.1): the default result is 1;
 /// the gate [`gate`] runs first and every step must succeed, otherwise the result stays 1
 /// and no platform action runs. When the gate succeeds, `migrate` → [`run_migrate`],
 /// `export` → [`run_export`], any other command stays at 1.

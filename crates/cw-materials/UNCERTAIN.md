@@ -125,7 +125,7 @@ merge — an unframed key let `A1` + Poisson `2` collide with `A` + ratio `12` (
 `A12`) — and a test pins the collision case.
 
 Resolved 2026-12-22 from the decompiled encoders. The native key is built by
-`PhysicalMaterialExtensionData2::ChangeKey`: when the name is non-empty it appends the
+the extension-data change-key builder: when the name is non-empty it appends the
 name, then calls a per-type helper for each type in the order 0, 1, 4, 5, 3, 2, 6, 7.
 That helper walks the property map and, for a type whose value is specified (unit
 non-empty, or the type is outside 0-7, or the type is 1 — the exact rule the port's
