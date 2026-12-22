@@ -4,4 +4,5 @@
 pub mod dimension;
 pub mod filters;
 pub mod recognition;
+pub mod segment;
 pub mod signature;
