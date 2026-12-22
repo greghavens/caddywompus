@@ -364,3 +364,66 @@ fn revision_zone_option_is_stored() {
     d.set_revision_auto_update_zone(t, false).unwrap();
     assert!(!d.revision_auto_update_zone(t).unwrap());
 }
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn linear_direction_follows_the_placement() {
+    use cw_drawing::dimension::linear_is_horizontal;
+    let (a, b) = (Point2::new(0.0, 0.0), Point2::new(10.0, 10.0));
+    assert!(linear_is_horizontal(a, b, Point2::new(5.0, 20.0)));
+    assert!(!linear_is_horizontal(a, b, Point2::new(20.0, 5.0)));
+    assert!(linear_is_horizontal(a, b, Point2::new(20.0, 20.0)));
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn reserved_title_blocks_refuse_attributes() {
+    let mut d = iso();
+    let name = d.title_block_item(0).unwrap().name().to_string();
+    let mut p = d.create_title_block_attribute_parameter();
+    p.set_attribute_name("TITLE_1").unwrap();
+    assert!(!d.set_title_block_attributes(&name, &[p]).unwrap());
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn dimensions_follow_a_design_update() {
+    /// A design whose length can be edited after it was bound to the drawing.
+    #[derive(Debug)]
+    struct Editable(std::sync::Mutex<(u64, f64)>);
+    impl cw_drawing::model::ModelSource for Editable {
+        fn name(&self) -> String {
+            "P".into()
+        }
+        fn revision(&self) -> u64 {
+            self.0.lock().unwrap().0
+        }
+        fn bodies(&self, _configuration: Option<&str>) -> Vec<ModelBody> {
+            let l = self.0.lock().unwrap().1;
+            vec![ModelBody::new("b", "c", block(l, 6.0, 2.0))]
+        }
+        fn property(&self, _name: &str) -> Option<String> {
+            None
+        }
+    }
+    let model = std::sync::Arc::new(Editable(std::sync::Mutex::new((1, 10.0))));
+    let mut d = iso();
+    d.set_model_reference(model.clone(), None);
+    let s = d.active_sheet();
+    let mut input = d.create_base_view_input();
+    input.placement_point = Some(DrawingPoint::create(Point2::new(200.0, 150.0)));
+    input.view_parameters.set_scale_value(1.0).unwrap();
+    let v = d.add_base_view(s, &input).unwrap();
+    let mut ad = d.create_auto_dimension_input(s).unwrap();
+    ad.set_view(Some(v)).unwrap();
+    d.auto_dimension(s, Some(&ad)).unwrap();
+    let values = |d: &Drawing| -> Vec<f64> {
+        (0..2)
+            .map(|i| d.dimension_value(d.dimension_item(s, i).unwrap()).unwrap())
+            .collect()
+    };
+    assert!(values(&d).iter().any(|x| (x - 100.0).abs() < 1e-6));
+    *model.0.lock().unwrap() = (2, 12.0);
+    d.update_all_references().unwrap();
+    assert!(values(&d).iter().any(|x| (x - 120.0).abs() < 1e-6));
+}
