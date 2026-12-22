@@ -1,6 +1,6 @@
 //! The §8 curve creators and the §8.2 polygon/rectangle helpers. Every factory validates in
 //! the order that matches the reference behaviour, and every rejection returns the error code
-//! Fusion reports for it (see `error.rs` for the mapping).
+//! the original reports for it (see `error.rs` for the mapping).
 //!
 //! Point inputs follow §2.3/§2.4: a `Point3D` input creates a fresh point (the raw path), and a
 //! `SketchPoint` input shares the existing point and checks it belongs to this sketch (the
@@ -18,7 +18,7 @@ use crate::error::SketchError;
 use crate::sketch::{ForeignStyle, PointArg, Sketch, SketchPointHandle};
 
 /// The degenerate-input tolerances, chosen to match the reference behaviour (all lengths in
-/// centimetres, the Fusion unit).
+/// centimetres, the API unit).
 const GEOMETRY_TOL: f64 = Tolerance::GLOBAL.equal_point;
 const ANGLE_TOL: f64 = 1e-5;
 
@@ -680,7 +680,7 @@ impl Sketch {
         vertices: &[Point3],
         centre: PointArg,
     ) -> Result<Vec<EntityId>, SketchError> {
-        // Fusion refuses a second polygon constraint on the
+        // The original refuses a second polygon constraint on the
         // same polygon points with code 3 and leaves nothing behind. It matches the existing
         // constraint by object identity of the polygon's points; the crate's fresh entities
         // per call can never match by identity, so the equivalent check is the geometric
@@ -715,7 +715,7 @@ impl Sketch {
     }
 
     /// The polygon duplicate check: true when an existing Polygon constraint already
-    /// covers `vertices` — the same line chain with exactly equal endpoints. Fusion
+    /// covers `vertices` — the same line chain with exactly equal endpoints. The original
     /// decides by object identity; the crate's per-call entity ids are always fresh, so
     /// exact geometric identity is the faithful equivalent.
     fn has_polygon_constraint(&self, vertices: &[Point3]) -> bool {
