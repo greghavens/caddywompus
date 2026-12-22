@@ -33,7 +33,7 @@ pub use design::{DEFAULT_NEW_DESIGN_INTENT, Design, NewDesignOptions, ROLL_LABEL
 pub use document::{Document, Snapshot};
 pub use error::{DesignError, DesignResult, ErrorCode, last_error};
 pub use events::{DesignEvent, SubscriptionId};
-pub use recompute::{ComputeInput, ComputeOutput, DefaultComputer, FeatureComputer};
+pub use recompute::{BodyExtent, ComputeInput, ComputeOutput, DefaultComputer, FeatureComputer};
 pub use types::{
     BodyKey, Color, ComponentFolder, ComponentKey, DesignIntent, DesignType, Entity, EntryKey,
     EntryKind, GroupFamily, GroupItem, GroupKey, HealthState, OccurrenceKey, OccurrencePath,

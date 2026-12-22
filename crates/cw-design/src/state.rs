@@ -152,6 +152,8 @@ pub(crate) struct EntryResult {
     pub values: Vec<(String, f64)>,
     /// The bodies the entry produced.
     pub bodies: u32,
+    /// The size box of each body, when the compute reported one.
+    pub extents: Vec<crate::recompute::BodyExtent>,
     /// How many times the entry was computed.
     pub computations: u64,
 }

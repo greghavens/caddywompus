@@ -351,6 +351,35 @@ pub struct ComputeOutput {
     pub statuses: Vec<ComputeStatus>,
     /// The bodies the entry produces.
     pub bodies: u32,
+    /// The size box of each body it produces, in the order of the bodies, in the space
+    /// of the component the entry belongs to (cm). A body without a box has no known
+    /// size.
+    pub extents: Vec<BodyExtent>,
+}
+
+/// An axis-aligned box around a body (cm).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BodyExtent {
+    /// The minimum corner.
+    pub min: [f64; 3],
+    /// The maximum corner.
+    pub max: [f64; 3],
+}
+
+impl BodyExtent {
+    /// The length of the box diagonal (cm).
+    #[must_use]
+    pub fn diagonal(&self) -> f64 {
+        (0..3)
+            .map(|k| (self.max[k] - self.min[k]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    }
+}
+
+/// The value of a parameter role, when the entry has it.
+fn role_value(parameters: &[(String, f64)], role: &str) -> Option<f64> {
+    parameters.iter().find(|(r, _)| r == role).map(|(_, v)| *v)
 }
 
 /// The per-entry compute and its hooks. The geometry compute of each feature class plugs
@@ -379,6 +408,33 @@ impl FeatureComputer for DefaultComputer {
         match input.kind {
             EntryKind::Feature(FeatureClass::BaseFeature) => out.bodies = input.held_bodies,
             EntryKind::Feature(class) if BODY_CLASSES.contains(&class) => out.bodies = 1,
+            _ => {}
+        }
+        // The primitives' sizes follow from their parameters: a box spans its three
+        // distances, a cylinder its diameter across and its height along Z.
+        let p = input.parameters;
+        match input.kind {
+            EntryKind::Feature(FeatureClass::Box) => {
+                if let (Some(x), Some(y), Some(z)) = (
+                    role_value(p, "DistanceX"),
+                    role_value(p, "DistanceY"),
+                    role_value(p, "DistanceZ"),
+                ) {
+                    out.extents.push(BodyExtent {
+                        min: [0.0; 3],
+                        max: [x.abs(), y.abs(), z.abs()],
+                    });
+                }
+            }
+            EntryKind::Feature(FeatureClass::Cylinder) => {
+                if let (Some(h), Some(d)) = (role_value(p, "Height"), role_value(p, "Diameter")) {
+                    let r = d.abs() / 2.0;
+                    out.extents.push(BodyExtent {
+                        min: [-r, -r, 0.0],
+                        max: [r, r, h.abs()],
+                    });
+                }
+            }
             _ => {}
         }
         out
@@ -451,11 +507,13 @@ fn compute_edited(
         }
         if !lost.is_empty() {
             output.bodies = 0;
+            output.extents.clear();
         }
         computer.post_compute(key, &output);
         let r = state.results.entry(index).or_default();
         r.statuses = output.statuses;
         r.bodies = output.bodies;
+        r.extents = output.extents;
         r.values = parameters;
         r.computations += 1;
         state.edited.remove(&Node::Entry(index));
