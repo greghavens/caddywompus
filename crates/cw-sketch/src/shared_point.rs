@@ -6,26 +6,18 @@
 //! [`GeometricConstraints`](crate::collections::GeometricConstraints) — the crate's
 //! type separation settles that ([`GeometricConstraint`](crate::constraints::GeometricConstraint)
 //! is a closed enum of real constraints; this object is a separate selection-only type).
-//! The API class derives from `adsk::core::Base` (constructor 0x1800_1d1e0) and has no
-//! proxy members (the §3 table: SharedPointCoincident has none of the three).
+//! The API class derives from `adsk::core::Base` and has no proxy members (the §3 table:
+//! SharedPointCoincident has none of the three).
 //!
-//! # Absent: the UI glyph and the delete request
+//! # Absent: the UI glyph and its delete behaviour
 //!
-//! The glyph object is `SKs::Geometry::SharedPointCoincident` (`point1`, `point2`,
-//! `geometries`, `onProvideDeleteRequest` at 0x1801_56c80) in `NaSketch10`; deleting
-//! it submits `SKs::DeleteSharedPointCoincidentRequest` (`onExecute` 0x1801_d00f0): the
-//! request takes the glyph's geometries, checks for control-point splines (and their
-//! control edges) and handles them on their own path
-//! (`DeleteCoincidentRequest::handleCVSplineCoincident` / `deleteCVSplineCoincident`);
-//! for ordinary curves it removes the point from the sketch's coincident bookkeeping
-//! (`MSketch::removeCoincident`), removes the constraints on the affected geometry
-//! (`SketchRequest::removeConstraintOnGeometry`), and gives one curve a fresh end point
-//! at the same position (`DeleteCoincidentRequest::replaceEndForCurve`, which treats
-//! circular arcs and elliptical arcs specially). Which of the two curves is chosen, and
-//! how a point shared by three or more curves behaves, is not settled from the
-//! decompiled control flow (U-89, item 84); the selection computation itself is UI-level
-//! (the adorner `SharedPointCoincidentAdorner`), so the crate models the object, not the
-//! request.
+//! Deleting the glyph in Fusion splits the shared point: control-point splines (and their
+//! control edges) are handled on their own path; for ordinary curves the point is removed
+//! from the coincident bookkeeping, the constraints on the affected geometry are removed,
+//! and one curve gets a fresh end point at the same position (circular and elliptical arcs
+//! are treated specially). Which of the two curves is chosen, and how a point shared by
+//! three or more curves behaves, is not settled (U-89, item 84); the selection computation
+//! itself is UI-level, so the crate models the object, not the delete behaviour.
 
 use crate::entity::{SketchCurve, SketchPoint};
 
@@ -120,9 +112,9 @@ mod tests {
     }
 
     /// Item 84 pin (U-89): the glyph exposes exactly the two highlighted curves; which
-    /// curve the UI delete request gives the fresh end point — and how a point shared by
+    /// curve a UI delete gives the fresh end point — and how a point shared by
     /// three or more curves behaves — is not settled (U-89, Partial), so the crate does
-    /// not model the delete request.
+    /// not model the delete.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn delete_choice_unconfirmed() {
