@@ -46,7 +46,7 @@
 //! stable while the body is unchanged. The reference orders its collections by
 //! object identity, which no caller can rely on; compare by geometry.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cw_math::tolerance::kernel;
@@ -571,6 +571,47 @@ pub(crate) struct Records {
     pub grips: RecordPool,
 }
 
+/// The radial symmetry a revolved primitive carries (§5.4 symmetry records):
+/// the frame of the pattern, its segment count and sweep, the isolated faces,
+/// and for faces, edges and vertices the map from each element to its
+/// partner one segment further counter-clockwise. Elements of the last
+/// segment have no forward partner (nothing wraps). Maps and the isolated
+/// faces are kept by slot, so they survive renumbering; an element that is
+/// removed leaves the maps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Radial {
+    /// The frame origin, X axis and Y axis, each as `x y z w`.
+    pub plane: [f64; 12],
+    /// The number of segments.
+    pub segments: i32,
+    /// The sweep, as a fraction of a full turn.
+    pub sweep: f64,
+    /// The isolated faces, by slot.
+    pub isolate: Vec<u32>,
+    /// Forward partners of faces, by slot.
+    pub faces: BTreeMap<u32, u32>,
+    /// Forward partners of edges, by slot.
+    pub edges: BTreeMap<u32, u32>,
+    /// Forward partners of vertices, by slot.
+    pub vertices: BTreeMap<u32, u32>,
+}
+
+impl Radial {
+    fn transform(&mut self, matrix: &Matrix4) {
+        let p = &mut self.plane;
+        let origin = matrix.transform_point(Point3::new(p[0], p[1], p[2]));
+        let x = matrix.transform_vector(Vector3::new(p[4], p[5], p[6]));
+        let y = matrix.transform_vector(Vector3::new(p[8], p[9], p[10]));
+        *p = [
+            origin.x, origin.y, origin.z, p[3], x.x, x.y, x.z, p[7], y.x, y.y, y.z, p[11],
+        ];
+    }
+
+    fn forget(map: &mut BTreeMap<u32, u32>, slot: u32) {
+        map.retain(|&a, &mut b| a != slot && b != slot);
+    }
+}
+
 /// The control frame of a T-Spline body (§4): the four entity collections.
 #[derive(Debug)]
 pub struct Cage {
@@ -580,6 +621,8 @@ pub struct Cage {
     vertices: Vec<Option<CageVertex>>,
     grips: Vec<Option<CageGrip>>,
     records: Records,
+    /// The radial symmetry record, if the cage has one.
+    radial: Option<Radial>,
     /// Whether the cage carries crease records (set by the first crease edit
     /// or read from a description); once present they are written even
     /// when nothing is creased.
@@ -608,6 +651,7 @@ impl PartialEq for Cage {
         let b = other.clone_with_uid(0);
         a.faces == b.faces && a.edges == b.edges && a.vertices == b.vertices && a.grips == b.grips
             && a.crease_records == b.crease_records
+            && a.radial == b.radial
     }
 }
 
@@ -632,6 +676,7 @@ impl Cage {
             grips: Vec::new(),
             records: Records::default(),
             crease_records: false,
+            radial: None,
         }
     }
 
@@ -692,6 +737,7 @@ impl Cage {
                 .collect(),
             records: self.records.clone(),
             crease_records: self.crease_records,
+            radial: self.radial.clone(),
         }
     }
 
@@ -1149,6 +1195,17 @@ impl Cage {
         self.records = records;
     }
 
+    /// The radial symmetry record, if any.
+    #[must_use]
+    pub fn radial(&self) -> Option<&Radial> {
+        self.radial.as_ref()
+    }
+
+    /// Sets the radial symmetry record.
+    pub(crate) fn set_radial(&mut self, radial: Option<Radial>) {
+        self.radial = radial;
+    }
+
     /// Whether the cage carries crease records.
     pub(crate) const fn has_crease_records(&self) -> bool {
         self.crease_records
@@ -1201,6 +1258,7 @@ impl Cage {
             grips: Vec::with_capacity(grips.len()),
             records: Records::default(),
             crease_records,
+            radial: None,
         };
         for (index, slot) in vertices.into_iter().enumerate() {
             cage.vertices.push(slot.map(|v| CageVertex {
@@ -1423,6 +1481,9 @@ impl Cage {
         for grip in self.grips.iter_mut().flatten() {
             grip.position = matrix.transform_point(grip.position);
         }
+        if let Some(radial) = self.radial.as_mut() {
+            radial.transform(matrix);
+        }
     }
 
     /// Whether every vertex and grip position is finite.
@@ -1592,6 +1653,10 @@ impl Cage {
         }
         let record = self.raw_face(face).expect("live face").record;
         self.records.faces.release(record);
+        if let Some(radial) = self.radial.as_mut() {
+            Radial::forget(&mut radial.faces, face);
+            radial.isolate.retain(|&f| f != face);
+        }
         self.faces[face as usize] = None;
     }
 
@@ -1605,6 +1670,9 @@ impl Cage {
         self.records.edges.release(record);
         self.records.links.release(links[0]);
         self.records.links.release(links[1]);
+        if let Some(radial) = self.radial.as_mut() {
+            Radial::forget(&mut radial.edges, edge);
+        }
         self.vertex_mut(start).edges.retain(|&x| x != edge);
         self.vertex_mut(end).edges.retain(|&x| x != edge);
         self.edges[edge as usize] = None;
