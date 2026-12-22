@@ -1,6 +1,6 @@
 //! Number formats and the numeric formatting core of the material engine.
 //!
-//! A value goes through rendering and post-processing (both recorded in the registry).
+//! A value goes through rendering and post-processing (recorded in the registry).
 
 use core::fmt::Write as _;
 
@@ -236,10 +236,10 @@ pub(crate) struct NumberStyle<'a> {
 }
 
 /// Rewrites raw `printf` text (`[+-]digits[.digits][(e|E)[+-]digits]`, or an infinity / NaN
-/// word) with the style's signs, separators, grouping and native digits. The decoded defaults
-/// (precision 2, positive sign not included in the exponent, two-digit exponents allowed) are
-/// recorded in the registry. In the asserted case, `12345.678` in the Exponential format
-/// renders as `1.23E04`. The remaining sign and exponent edge cases are not decoded
+/// word) with the style's signs, separators, grouping and native digits. The formatter's fixed
+/// defaults (precision 2, positive sign not included in the exponent, two-digit exponents allowed)
+/// determine the asserted case: `12345.678` in the Exponential format renders as `1.23E04`
+/// (recorded in the registry). The remaining sign and exponent edge cases are not decoded
 /// (UNCERTAIN.md item 18, resolved for the asserted case).
 pub(crate) fn post_process<W: core::fmt::Write>(
     out: &mut W,

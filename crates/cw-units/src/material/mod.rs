@@ -1,6 +1,6 @@
 //! Material-property unit engine.
 //!
-//! This is the second, independent unit engine of the product. It serves physical and
+//! This is the second, independent unit engine of the crate. It serves physical and
 //! appearance material properties (density, thermal, optical and carbon-footprint values) and
 //! does not share tables with the parameter unit system of the crate root.
 //!

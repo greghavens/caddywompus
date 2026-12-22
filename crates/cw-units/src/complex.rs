@@ -339,7 +339,7 @@ impl ComplexUnit {
 /// the first power carries it. Inside a compound unit (`C/s`) the unit acts as a difference.
 /// Confirmed result: 1.0 C/s converts to 1.0 K/s by difference while 1.0 C converts to 274.15 K
 /// (recorded in the registry). This port's
-/// predicate is equivalent (UNCERTAIN.md item 6, resolved).
+/// predicate implements that rule (UNCERTAIN.md item 6, resolved).
 #[inline]
 #[must_use]
 pub fn offset_applies(u: &ComplexUnit) -> bool {

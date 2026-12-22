@@ -660,8 +660,8 @@ fn pattern_formatting() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn kind_one_symbol_display_matches_fusion() {
-    // Decoded parse side: the bare-number path follows a fallback priority recorded in the
-    // registry, and a failing parse-symbol check makes the parser fail.
+    // Decoded parse side: the bare-number path follows a fallback priority (recorded in the
+    // registry), and a failing parse-symbol check makes the parser fail.
     // The display fallback to the global name for units whose catalog starts at kind 2 is not
     // decoded. Format a metre value with no default symbol set; this port shows the global name
     // for the kind-1 symbol. Compare with the reference formatter's output in a harness.
@@ -685,9 +685,9 @@ fn carbon_per_energy_tags_match_fusion() {
 
 #[test]
 fn number_post_processing_matches_fusion() {
-    // The asserted case is fully determined by the decoded number pipeline: its defaults
-    // (precision 2, positive sign not included in the exponent, two-digit exponents) give
-    // "1.23E04" (recorded in the registry). The remaining sign and exponent
+    // The asserted case follows from the formatter's fixed defaults
+    // (precision 2, positive sign not included in the exponent, two-digit exponents): the
+    // Exponential format renders "1.23E04" (recorded in the registry). The remaining sign and exponent
     // edge cases stay an open question in the decoded reference.
     let mut f = UnitsFormatter::default();
     f.set_numeric_format(NumberFormat::Exponential);
@@ -698,7 +698,7 @@ fn number_post_processing_matches_fusion() {
 #[ignore = "needs differential confirmation"]
 fn parse_edge_cases_match_fusion() {
     // Confirmed: empty text fails with the parse error; the bare-number path follows a fallback
-    // priority recorded in the registry; ambiguous symbols
+    // priority (recorded in the registry); ambiguous symbols
     // resolve dimension-driven. Unconfirmed: the first-in-table-order fallback, sign-at-start-only,
     // segment summing and whitespace trim.
     // Parse with empty text, a bare negative number and ambiguous symbols (″ for inch, arc

@@ -71,8 +71,8 @@ pub struct DisplaySettings {
 }
 
 impl Default for DisplaySettings {
-    /// The default preferences. The field list and the 0..9 precision range are confirmed
-    /// against the decoded reference, but no default values are recorded anywhere, so these
+    /// The default preferences. The settings fields and the 0..9 precision range are confirmed
+    /// (recorded in the registry), but no default values are recorded anywhere, so these
     /// values are the port's choice (UNCERTAIN.md item 9).
     fn default() -> Self {
         Self {
@@ -110,8 +110,8 @@ pub const INTERNAL_VALUE_PRECISION: u32 = 7;
 pub const INTERNAL_VALUE_BARE_DIGITS: usize = 17;
 
 /// Whether an explicit `precision` argument of `formatValue` also replaces the angular
-/// precision. In this crate the call replaces only a subset of the fields of the display
-/// settings (recorded in the registry); angle values are shown with the angular precision
+/// precision. In this crate the explicit precision replaces only the general precision of the
+/// display settings (recorded in the registry); angle values are shown with the angular precision
 /// and an explicit precision does not reach angle values (recorded proof:
 /// formatting pi/4 degrees with general precision 4 and angular precision 1 gives `45.0 deg`,
 /// not `45.000 deg`). Resolved (UNCERTAIN.md item 13). Precision is clamped to [`MAX_PRECISION`], minimum precision to
@@ -452,9 +452,9 @@ fn resolve_precision(
     }
 }
 
-/// Whether a value is shown in scientific notation under the settings. The threshold fields
+/// Whether a value is shown in scientific notation under the settings. The thresholds
 /// (more whole digits than the "above" setting, or a value below `10^-below`) are confirmed
-/// against the decoded reference, but the units-manager scientific layout was never recorded —
+/// (recorded in the registry), but the units-manager scientific layout was never recorded —
 /// it is a different engine from the decoded number formatter — so the `E+06` rendering below
 /// is the port's choice (UNCERTAIN.md item 11).
 #[must_use]

@@ -264,8 +264,8 @@ fn format_internal_value_empty_units_prints_bare_number() {
 #[test]
 fn format_internal_value_angle_precision_matches_fusion() {
     // Confirmed: formatInternalValue forces the general precision (7) with trailing zeros hidden
-    // and keeps the angular precision; in this crate the call replaces only a subset of the
-    // display settings fields (recorded in the registry).
+    // and keeps the angular precision; in this crate the call replaces only the
+    // general-precision and trailing-zeros settings (recorded in the registry).
     // formatInternalValue(0.5, "deg") with angular precision 1 gives "28.6 deg"; a forced
     // precision 7 would give "28.6478898 deg".
     let ctx = UnitContext::for_system(UnitSystem::MillimeterGram);
@@ -325,8 +325,8 @@ fn explicit_precision_replaces_general_precision_only() {
 
 #[test]
 fn explicit_precision_on_angles_matches_fusion() {
-    // Confirmed: formatValue keeps the angular precision; in this crate the call replaces only
-    // a subset of the display settings fields (recorded in the registry), and an explicit
+    // Confirmed: formatValue keeps the angular precision; in this crate the explicit precision
+    // replaces only the general precision of the display settings (recorded in the registry), and an explicit
     // precision does not reach angles. Recorded proof: formatValue of pi/4 "deg" with general
     // precision 4 and angular precision 1 gives "45.0 deg", not "45.000 deg".
     let s = DisplaySettings {
@@ -525,8 +525,8 @@ fn scientific_layout_matches_fusion() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn default_display_preferences_match_fusion() {
-    // The field list and the 0..9 precision range are confirmed, but no default values are
-    // recorded anywhere: the reference's defaults are an open question. Read the Unit and Value
+    // The settings fields and the 0..9 precision range are confirmed (recorded in the
+    // registry), but no default values are recorded anywhere: the reference's defaults are an open question. Read the Unit and Value
     // Display preferences of a fresh profile and compare.
     let d = DisplaySettings::default();
     assert_eq!(

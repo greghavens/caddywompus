@@ -1,6 +1,6 @@
 //! Units of measure: definitions, conversion, parsing and formatting.
 //!
-//! The crate holds two independent unit engines, matching Fusion:
+//! The crate holds two independent unit engines:
 //!
 //! * The **parameter unit system** (crate root): 93 simple units, magnitude prefixes, complex
 //!   units built with `*`, `/` and `^`, conversion through internal units (length cm, mass kg,
