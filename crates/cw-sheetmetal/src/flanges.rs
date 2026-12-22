@@ -20,10 +20,10 @@
 //! Units: lengths in cm, angles in radians (§1.5). The edge-flange `angle` reads a real
 //! in radians and a string in degrees (§6.5).
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::cell::{OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 
-use cw_features::extrude::{ProfileId, ProfileShape};
+use cw_features::extrude::{ProfileGeometry, ProfileId, ProfileShape};
 use cw_features::{Component, ExtentEntity, ValueInput};
 use cw_math::tolerance::application_point_tolerance;
 use cw_topology::EdgeId;
@@ -34,11 +34,12 @@ use crate::enums::{
     ThreeBendReliefShapes, TwoBendReliefShapes,
 };
 use crate::error::{SheetMetalError, failure};
+use crate::geometry;
 use crate::overrides::{
     BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
 };
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::timeline::{CANNOT_BE_EDITED_MSG, Timeline, TimelineObject};
+use crate::timeline::{BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, Timeline, TimelineObject};
 use crate::value::{self, api};
 
 /// Identity of a created flange feature, allocated by [`FlangeFeatures::add`].
@@ -70,6 +71,8 @@ impl FlangeId {
 const PROFILES_EMPTY_MSG: &str = "profiles must contain at least one profile";
 /// A profile that does not resolve to geometry in the given component (code 3).
 const PROFILE_UNRESOLVED_MSG: &str = "profile does not resolve to geometry in this component";
+/// Profiles whose planes are not parallel (§6.1; code 3).
+const PROFILES_NOT_PARALLEL_MSG: &str = "the profiles must lie in parallel planes";
 /// A base flange profile that is open (§6.3: base flange profiles are closed; code 3).
 const BASE_PROFILE_OPEN_MSG: &str = "base flange profiles must be closed";
 /// A contour flange profile that is closed (§6.4: contour flange profiles are open; code 3).
@@ -89,10 +92,11 @@ fn check_profiles(
     component: &Component,
     profiles: &[ProfileId],
     closed: bool,
-) -> Result<(), SheetMetalError> {
+) -> Result<Vec<ProfileGeometry>, SheetMetalError> {
     if profiles.is_empty() {
         return Err(SheetMetalError::BadApi(PROFILES_EMPTY_MSG));
     }
+    let mut geometry = Vec::with_capacity(profiles.len());
     for &id in profiles {
         let is_closed = match component.profile(id).map(|geometry| &geometry.shape) {
             Some(ProfileShape::Circle { .. }) => true,
@@ -107,6 +111,29 @@ fn check_profiles(
             } else {
                 CONTOUR_PROFILE_CLOSED_MSG
             }));
+        }
+        geometry.push(
+            component
+                .profile(id)
+                .cloned()
+                .expect("the profile resolved above"),
+        );
+    }
+    check_parallel(&geometry)?;
+    Ok(geometry)
+}
+
+/// The profiles must lie in parallel planes (§6.1, §6.3, §6.4): every profile normal is
+/// parallel to the first one (either sense).
+fn check_parallel(geometry: &[ProfileGeometry]) -> Result<(), SheetMetalError> {
+    let Some(first) = geometry.first() else {
+        return Ok(());
+    };
+    let n0 = first.normal.normalized();
+    for profile in &geometry[1..] {
+        let n = profile.normal.normalized();
+        if n0.cross(n).length() > 1e-9 {
+            return Err(SheetMetalError::BadApi(PROFILES_NOT_PARALLEL_MSG));
         }
     }
     Ok(())
@@ -128,6 +155,7 @@ fn length_of(value: &ValueInput, message: &'static str) -> Result<f64, SheetMeta
 #[derive(Clone, Debug)]
 pub struct BaseFlangeInput {
     profiles: Vec<ProfileId>,
+    geometry: Vec<ProfileGeometry>,
     orientation: FlangeOrientations,
     operation: FeatureOperations,
 }
@@ -141,9 +169,10 @@ impl BaseFlangeInput {
     /// # Errors
     /// [`SheetMetalError::BadApi`] for an empty list, an unresolvable or an open profile.
     pub fn new(component: &Component, profiles: Vec<ProfileId>) -> Result<Self, SheetMetalError> {
-        check_profiles(component, &profiles, true)?;
+        let geometry = check_profiles(component, &profiles, true)?;
         Ok(Self {
             profiles,
+            geometry,
             orientation: FlangeOrientations::SideOne,
             operation: FeatureOperations::NewBody,
         })
@@ -167,7 +196,7 @@ impl BaseFlangeInput {
         profiles: Vec<ProfileId>,
     ) -> Result<bool, SheetMetalError> {
         api(|| {
-            check_profiles(component, &profiles, true)?;
+            self.geometry = check_profiles(component, &profiles, true)?;
             self.profiles = profiles;
             Ok(true)
         })
@@ -224,6 +253,7 @@ impl BaseFlangeInput {
 #[derive(Clone, Debug)]
 pub struct ContourFlangeInput {
     profiles: Vec<ProfileId>,
+    geometry: Vec<ProfileGeometry>,
     direction: FlangeDirections,
     distance: ValueInput,
     distance_two: Option<ValueInput>,
@@ -247,9 +277,10 @@ impl ContourFlangeInput {
         profiles: Vec<ProfileId>,
         distance: ValueInput,
     ) -> Result<Self, SheetMetalError> {
-        check_profiles(component, &profiles, false)?;
+        let geometry = check_profiles(component, &profiles, false)?;
         Ok(Self {
             profiles,
+            geometry,
             direction: FlangeDirections::OneSide,
             distance,
             distance_two: None,
@@ -277,7 +308,7 @@ impl ContourFlangeInput {
         profiles: Vec<ProfileId>,
     ) -> Result<bool, SheetMetalError> {
         api(|| {
-            check_profiles(component, &profiles, false)?;
+            self.geometry = check_profiles(component, &profiles, false)?;
             self.profiles = profiles;
             Ok(true)
         })
@@ -962,6 +993,9 @@ struct FlangeRecord {
     name: String,
     kind: FlangeFeatureDefinitionTypes,
     input: FlangeFeatureInput,
+    /// The definition the geometric step computes: the input as given, before its edge
+    /// definitions and overrides became feature-side copies.
+    definition: FlangeFeatureInput,
     timeline: TimelineObject,
 }
 
@@ -1068,6 +1102,7 @@ impl FlangeFeature {
             let name = shared.next_name(kind);
             let mut record = self.record.borrow_mut();
             record.kind = kind;
+            record.definition = input.clone();
             record.input = input.materialized();
             record.name = name;
             Ok(true)
@@ -1564,6 +1599,43 @@ fn validate_input(
     Ok(())
 }
 
+/// The geometric step of a flange feature: the feature's current definition (the input
+/// it was added with until the record exists) applied with the collection's active rule.
+struct FlangeStep {
+    record: OnceCell<Weak<RefCell<FlangeRecord>>>,
+    initial: FlangeFeatureInput,
+    shared: Weak<RefCell<FlangeShared>>,
+}
+
+impl ComputeStep for FlangeStep {
+    fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
+        let input = match self.record.get().and_then(Weak::upgrade) {
+            Some(record) => record.borrow().definition.clone(),
+            None => self.initial.clone(),
+        };
+        let rule = self
+            .shared
+            .upgrade()
+            .map_or_else(SheetMetalRule::fail_safe, |shared| {
+                effective_rule(shared.borrow().active_rule.rule())
+            });
+        validate_input(&input, &rule)?;
+        let thickness = rule.thickness().value()?;
+        match &input {
+            FlangeFeatureInput::Base(base) => {
+                for profile in &base.geometry {
+                    let key = bodies.new_key();
+                    let body =
+                        geometry::base_flange_body(key, profile, base.orientation, thickness)?;
+                    bodies.insert(body)?;
+                }
+                Ok(())
+            }
+            FlangeFeatureInput::Contour(_) | FlangeFeatureInput::Edge(_) => Ok(()),
+        }
+    }
+}
+
 /// §6.1 FlangeFeatures: the flange collection with the three factories and `add`.
 ///
 /// The collection lists features in creation order (§22.1 measured); `itemByName` is an
@@ -1690,17 +1762,28 @@ impl FlangeFeatures {
     /// the marker.
     pub fn add(&mut self, input: FlangeFeatureInput) -> Result<FlangeFeature, SheetMetalError> {
         api(|| {
+            let rule = effective_rule(self.shared.borrow().active_rule.rule());
+            validate_input(&input, &rule)?;
+            let definition = input.clone();
+            let input = input.materialized();
+            let step = Rc::new(FlangeStep {
+                record: OnceCell::new(),
+                initial: definition.clone(),
+                shared: Rc::downgrade(&self.shared),
+            });
+            let timeline = self.timeline.add_step(step.clone())?;
             let mut shared = self.shared.borrow_mut();
-            validate_input(&input, &effective_rule(shared.active_rule.rule()))?;
             let kind = input.definition_type();
             let name = shared.next_name(kind);
             let record = Rc::new(RefCell::new(FlangeRecord {
                 id: FlangeId::new(shared.records.len() as u32),
                 name,
                 kind,
-                input: input.materialized(),
-                timeline: self.timeline.insert(),
+                input,
+                definition,
+                timeline,
             }));
+            let _ = step.record.set(Rc::downgrade(&record));
             shared.records.push(Rc::clone(&record));
             drop(shared);
             Ok(self.handle(record))
@@ -2394,5 +2477,75 @@ mod tests {
             FlangeFeatureDefinitionTypes::Base
         );
         assert_eq!(feature.name(), "BaseFlange");
+    }
+
+    #[test]
+    fn a_base_flange_builds_the_measured_plate_in_its_timeline() {
+        // §22.1: the rectangle (0,0)-(10,6) gives a 0.25 cm plate from z = 0 up.
+        let mut component = Component::new();
+        let rect = component.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: Point3::ORIGIN,
+            shape: ProfileShape::Polygon {
+                points: vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(10.0, 0.0, 0.0),
+                    Point3::new(10.0, 6.0, 0.0),
+                    Point3::new(0.0, 6.0, 0.0),
+                ],
+                closed: true,
+            },
+        });
+        let timeline = Timeline::new();
+        let mut flanges = FlangeFeatures::with_timeline(&timeline);
+        let input = flanges
+            .create_base_flange_input(&component, vec![rect])
+            .unwrap();
+        let feature = flanges.add(FlangeFeatureInput::Base(input)).unwrap();
+        assert!(feature.timeline_object().compute_error().is_none());
+        let bodies = timeline.bodies();
+        assert_eq!(bodies.len(), 1);
+        let bb = bodies[0].bounding_box();
+        assert_eq!(
+            [bb.min.x, bb.min.y, bb.min.z, bb.max.x, bb.max.y, bb.max.z],
+            [0.0, 0.0, 0.0, 10.0, 6.0, 0.25]
+        );
+        // Rolled back before the flange, the body is gone; at the end it is back.
+        feature.timeline_object().roll_to(true);
+        assert!(timeline.bodies().is_empty());
+        timeline.move_to_end();
+        assert_eq!(timeline.bodies().len(), 1);
+        // Suppressed, it builds nothing.
+        feature.timeline_object().set_suppressed(true);
+        assert!(timeline.bodies().is_empty());
+    }
+
+    #[test]
+    fn profiles_in_planes_that_are_not_parallel_are_refused() {
+        let mut component = Component::new();
+        let make = |component: &mut Component, normal: Vector3| {
+            component.add_profile(ProfileGeometry {
+                normal,
+                origin: Point3::ORIGIN,
+                shape: ProfileShape::Circle {
+                    center: Point3::ORIGIN,
+                    radius: 1.0,
+                },
+            })
+        };
+        let a = make(&mut component, Vector3::new(0.0, 0.0, 1.0));
+        let b = make(&mut component, Vector3::new(0.0, 0.0, -1.0));
+        let c = make(&mut component, Vector3::new(1.0, 0.0, 0.0));
+        let flanges = FlangeFeatures::new();
+        assert!(
+            flanges
+                .create_base_flange_input(&component, vec![a, b])
+                .is_ok()
+        );
+        let err = flanges
+            .create_base_flange_input(&component, vec![a, c])
+            .unwrap_err();
+        assert_eq!(err.message(), PROFILES_NOT_PARALLEL_MSG);
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     }
 }
