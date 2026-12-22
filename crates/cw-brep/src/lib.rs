@@ -21,6 +21,7 @@ pub mod error;
 pub mod manager;
 
 mod extent;
+mod face_eval;
 mod file_io;
 mod kernel;
 mod prism;
@@ -38,4 +39,5 @@ pub use conventions::{
     vectors_perpendicular,
 };
 pub use error::{BRepError, GenericErrorCode};
+pub use face_eval::FaceEvaluator;
 pub use manager::{ImprintOutput, TemporaryBRepManager};
