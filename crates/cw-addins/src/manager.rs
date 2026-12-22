@@ -52,7 +52,7 @@ use crate::events::{CustomEvents, Event, EventHub};
 use crate::hosts::{
     Console, HostEnvironment, InterpretedHost, ModuleLoader, NativeHost, ProgramSpec, ScriptHost,
 };
-use crate::json::{JsonObject, JsonValue, to_formatted};
+use crate::json::{JsonValue, to_formatted};
 use crate::manifest::{Manifest, ReaderSettings, manifest_path_for, probe_manifest_file};
 use crate::paths::{EntryPath, HostPaths};
 use crate::store::{self, StoreLine};
@@ -891,46 +891,51 @@ impl ScriptManager {
             None => return Err(AddinError::internal("the linked program was not recorded")),
         };
         if host_type == HostType::Python {
-            self.write_launch_config(folder);
+            let port = if self.ui_available {
+                self.debug_port
+            } else {
+                0
+            };
+            self.write_launch_config(folder, port);
         }
         self.save_state();
         Ok(entry)
     }
 
-    /// The editor launch configuration written into a Python program folder.
+    /// The Python editor launch template: `<templates>/Python/vscode/launch.json`.
     #[must_use]
-    pub fn launch_config(port: i32) -> JsonObject {
-        let mapping = JsonObject::new()
-            .with("localRoot", "${workspaceFolder}")
-            .with("remoteRoot", "${workspaceFolder}");
-        let configuration = JsonObject::new()
-            .with("name", "Attach to the running program")
-            .with("type", "python")
-            .with("request", "attach")
-            .with("pathMappings", JsonValue::Array(vec![mapping.into()]))
-            .with("osx", JsonObject::new().with("filePath", "${file}"))
-            .with("windows", JsonObject::new().with("filePath", "${file}"))
-            .with("port", port)
-            .with("host", "localhost");
-        JsonObject::new().with("version", "0.2.0").with(
-            "configurations",
-            JsonValue::Array(vec![configuration.into()]),
-        )
+    pub fn launch_template(&self) -> std::path::PathBuf {
+        self.paths
+            .templates
+            .join("Python")
+            .join("vscode")
+            .join("launch.json")
     }
 
-    /// Writes `<folder>/.vscode/launch.json` unless it exists; the port is the debugging
-    /// port when a UI exists, else 0.
-    pub fn write_launch_config(&self, folder: &Path) {
+    /// Writes `<folder>/.vscode/launch.json` unless it exists: the Python launch template
+    /// with only the `port` of its first configuration set. A missing or unparsable
+    /// template writes nothing.
+    pub fn write_launch_config(&self, folder: &Path, port: i32) {
         let target = folder.join(".vscode").join("launch.json");
         if target.exists() {
             return;
         }
-        let port = if self.ui_available {
-            self.debug_port
-        } else {
-            0
+        let Some(mut template) = std::fs::read_to_string(self.launch_template())
+            .ok()
+            .and_then(|text| JsonValue::parse(&text).ok())
+        else {
+            return;
         };
-        let text = to_formatted(&Self::launch_config(port).into());
+        if let Some(first) = template
+            .as_object_mut()
+            .and_then(|root| root.get_mut("configurations"))
+            .and_then(JsonValue::as_array_mut)
+            .and_then(|configurations| configurations.first_mut())
+            .and_then(JsonValue::as_object_mut)
+        {
+            first.set("port", port);
+        }
+        let text = to_formatted(&template);
         let written = std::fs::create_dir_all(folder.join(".vscode"))
             .and_then(|()| std::fs::write(&target, text));
         if let Err(error) = written {
@@ -1072,7 +1077,8 @@ pub(crate) mod tests {
             for host_type in [HostType::Python, HostType::TypeScript, HostType::Cpp] {
                 loaders.insert(host_type, loader.clone());
             }
-            let paths = HostPaths::under(dir.path());
+            let mut paths = HostPaths::under(dir.path());
+            paths.templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
             for folder in [
                 &paths.user_data,
                 &paths.internal_addins,
@@ -1690,6 +1696,30 @@ pub(crate) mod tests {
                 .code(),
             ErrorCode::BadApiCall
         );
+    }
+
+    #[test]
+    fn launch_configuration_follows_the_template() {
+        let mut fixture = Fixture::new();
+        let folder = fixture.dir.path().join("P");
+        std::fs::create_dir_all(&folder).unwrap();
+        fixture.manager.write_launch_config(&folder, 4321);
+        let written = std::fs::read_to_string(folder.join(".vscode/launch.json")).unwrap();
+        let value = JsonValue::parse(&written).unwrap();
+        let root = value.as_object().unwrap();
+        assert_eq!(
+            root.keys().collect::<Vec<_>>(),
+            ["version", "configurations"]
+        );
+        assert!(written.contains("\"port\":\t4321,\n\t\t\t\"host\""));
+        assert!(!written.ends_with('\n'));
+        let mut paths = fixture.manager.paths().clone();
+        paths.templates = fixture.dir.path().join("no-templates");
+        fixture.manager.set_paths(paths);
+        let other = fixture.dir.path().join("Q");
+        std::fs::create_dir_all(&other).unwrap();
+        fixture.manager.write_launch_config(&other, 1);
+        assert!(!other.join(".vscode").exists());
     }
 
     #[test]
