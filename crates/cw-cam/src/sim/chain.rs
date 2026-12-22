@@ -35,17 +35,6 @@ pub enum TiltedWorkPlane {
     ByAlignToPose,
 }
 
-/// Cutter compensation side.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Compensation {
-    /// Off.
-    Off,
-    /// Tool left of the path.
-    Left,
-    /// Tool right of the path.
-    Right,
-}
-
 /// An event of the chain.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -55,8 +44,8 @@ pub enum Event {
     TcpMode(bool),
     /// Tilted work plane change.
     TiltedWorkPlane(TiltedWorkPlane),
-    /// Cutter compensation change with the tool radius.
-    Compensation(Compensation, f64),
+    /// The tool of the coming section (from the tool-insertion stage).
+    NcTool(super::radius::SimTool),
     /// Retract along the tool axis to the machine limit.
     RetractAlongToolAxisToLimit,
     /// Tool change: number and whether it is a turning tool.
@@ -187,74 +176,7 @@ impl Stage for CatchErrors {
     }
 }
 
-/// Offsets linear XY moves by the tool radius while compensation is on, joining consecutive
-/// offset segments at the intersection of their offset lines; refuses TCP and work plane
-/// changes while active.
-#[derive(Debug)]
-pub struct RadiusCompensation {
-    side: Compensation,
-    radius: f64,
-    last: Option<[f64; 3]>,
-    pending: Option<(Record, [f64; 3], [f64; 3])>,
-}
-
-impl Default for RadiusCompensation {
-    fn default() -> Self {
-        RadiusCompensation {
-            side: Compensation::Off,
-            radius: 0.0,
-            last: None,
-            pending: None,
-        }
-    }
-}
-
-fn offset_segment(a: [f64; 3], b: [f64; 3], d: f64) -> ([f64; 3], [f64; 3]) {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let l = dx.hypot(dy);
-    if l < 1e-12 {
-        return (a, b);
-    }
-    let (nx, ny) = (-dy / l * d, dx / l * d);
-    ([a[0] + nx, a[1] + ny, a[2]], [b[0] + nx, b[1] + ny, b[2]])
-}
-
-fn line_intersection(p1: [f64; 3], p2: [f64; 3], q1: [f64; 3], q2: [f64; 3]) -> Option<[f64; 2]> {
-    let (r, s) = (
-        [p2[0] - p1[0], p2[1] - p1[1]],
-        [q2[0] - q1[0], q2[1] - q1[1]],
-    );
-    let den = r[0] * s[1] - r[1] * s[0];
-    if den.abs() < 1e-12 {
-        return None;
-    }
-    let t = ((q1[0] - p1[0]) * s[1] - (q1[1] - p1[1]) * s[0]) / den;
-    Some([p1[0] + t * r[0], p1[1] + t * r[1]])
-}
-
-impl RadiusCompensation {
-    /// True when a side is commanded and the radius is at least 1e-9.
-    #[must_use]
-    pub fn is_compensating(&self) -> bool {
-        self.side != Compensation::Off && self.radius >= 1e-9
-    }
-
-    fn signed(&self) -> f64 {
-        match self.side {
-            Compensation::Left => self.radius,
-            Compensation::Right => -self.radius,
-            Compensation::Off => 0.0,
-        }
-    }
-
-    fn flush(&mut self, out: &mut Vec<Event>) {
-        if let Some((rec, _, end)) = self.pending.take() {
-            out.push(Event::Record(with_target(rec, end)));
-        }
-    }
-}
-
-fn target_of(r: &Record) -> Option<[f64; 3]> {
+pub(crate) fn target_of(r: &Record) -> Option<[f64; 3]> {
     match r {
         Record::Linear { target, .. }
         | Record::Linear5D { target, .. }
@@ -262,59 +184,6 @@ fn target_of(r: &Record) -> Option<[f64; 3]> {
         | Record::Rapid5D { target, .. } => Some(*target),
         Record::Helical { end, .. } => Some(*end),
         _ => None,
-    }
-}
-
-fn with_target(mut r: Record, p: [f64; 3]) -> Record {
-    match &mut r {
-        Record::Linear { target, .. }
-        | Record::Linear5D { target, .. }
-        | Record::Rapid { target, .. }
-        | Record::Rapid5D { target, .. } => *target = p,
-        Record::Helical { end, .. } => *end = p,
-        _ => {}
-    }
-    r
-}
-
-impl Stage for RadiusCompensation {
-    fn process(&mut self, ev: Event, out: &mut Vec<Event>) {
-        match ev {
-            Event::Compensation(side, radius) => {
-                self.flush(out);
-                self.side = side;
-                self.radius = radius;
-                out.push(Event::Compensation(side, radius));
-            }
-            // Mode changes pass at once, ahead of any held move.
-            ev @ (Event::TcpMode(_) | Event::TiltedWorkPlane(_)) => out.push(ev),
-            Event::Record(r @ Record::Linear { .. }) if self.side != Compensation::Off => {
-                let to = target_of(&r).unwrap_or([0.0; 3]);
-                let Some(from) = self.last.replace(to) else {
-                    out.push(Event::Record(r));
-                    return;
-                };
-                let (s, e) = offset_segment(from, to, self.signed());
-                if let Some((prev, ps, pe)) = self.pending.take() {
-                    let corner =
-                        line_intersection(ps, pe, s, e).map_or(pe, |c| [c[0], c[1], pe[2]]);
-                    out.push(Event::Record(with_target(prev, corner)));
-                }
-                self.pending = Some((r, s, e));
-            }
-            Event::Record(r) => {
-                self.flush(out);
-                if let Some(t) = target_of(&r) {
-                    self.last = Some(t);
-                }
-                out.push(Event::Record(r));
-            }
-            other => out.push(other),
-        }
-    }
-
-    fn finish(&mut self, out: &mut Vec<Event>) {
-        self.flush(out);
     }
 }
 
@@ -379,21 +248,27 @@ impl Stage for TurningThreading {
     }
 }
 
-/// Emits a `LOAD_TOOL` command at the first operation section after each tool change.
+/// Before every section that is not a no-tool section, emits the tool of the operation named
+/// by the last `OperationId` record (0 at first); an operation without a known tool gives an
+/// empty tool. Nothing else is added.
 #[derive(Debug, Default)]
 pub struct NcToolInsertion {
-    pending_tool: bool,
+    operation_id: i32,
+    /// Tool of each operation id.
+    pub tools: std::collections::BTreeMap<i32, super::radius::SimTool>,
 }
 
 impl Stage for NcToolInsertion {
     fn process(&mut self, ev: Event, out: &mut Vec<Event>) {
         match &ev {
-            Event::ToolChange(..) => self.pending_tool = true,
-            Event::Record(Record::Section(SectionType::Operation)) if self.pending_tool => {
-                self.pending_tool = false;
-                out.push(ev);
-                out.push(Event::Record(Record::Command(9)));
-                return;
+            Event::Record(Record::OperationId(id)) => self.operation_id = *id,
+            Event::Record(Record::Section(t)) if *t != SectionType::NoTool => {
+                let tool = self
+                    .tools
+                    .get(&self.operation_id)
+                    .copied()
+                    .unwrap_or_default();
+                out.push(Event::NcTool(tool));
             }
             _ => {}
         }
@@ -827,7 +702,7 @@ pub struct ProcessingChain {
     /// Mode checks.
     pub catch_errors: CatchErrors,
     /// Radius compensation.
-    pub compensation: RadiusCompensation,
+    pub compensation: super::radius::RadiusCompensation,
     /// Turning threads.
     pub threading: TurningThreading,
     /// Tool insertion.
@@ -847,7 +722,7 @@ impl ProcessingChain {
     pub fn new(solver: Option<MachineSolver>, turning_spindle: &str) -> Self {
         ProcessingChain {
             catch_errors: CatchErrors::default(),
-            compensation: RadiusCompensation::default(),
+            compensation: super::radius::RadiusCompensation::default(),
             threading: TurningThreading::new(turning_spindle),
             tool_insertion: NcToolInsertion::default(),
             solver: solver.map(SolverStage::new),
@@ -952,7 +827,8 @@ mod tests {
     #[test]
     fn mode_changes_under_compensation_have_their_own_codes() {
         let mut c = ProcessingChain::new(None, "C");
-        c.push(Event::Compensation(Compensation::Left, 1.0));
+        c.push(Event::Record(Record::Section(SectionType::Operation)));
+        c.push(lin_f(0.0, 0.0, crate::sim::radius::FLAG_LEFT));
         c.push(Event::TcpMode(false));
         c.push(Event::TiltedWorkPlane(TiltedWorkPlane::ByAlignToPose));
         let codes: Vec<i32> = c
@@ -969,21 +845,51 @@ mod tests {
         );
     }
 
+    fn lin_f(x: f64, y: f64, flags: u32) -> Event {
+        Event::Record(Record::Linear {
+            target: [x, y, 0.0],
+            feed: 100.0,
+            flags,
+        })
+    }
+
     #[test]
-    fn radius_compensation_offsets_and_joins_corners() {
+    fn radius_compensation_offsets_and_trims_inside_corners() {
+        let left = crate::sim::radius::FLAG_LEFT;
         let mut c = ProcessingChain::new(None, "C");
+        c.push(Event::Record(Record::Section(SectionType::Operation)));
+        c.push(Event::NcTool(crate::sim::radius::SimTool {
+            number: 1,
+            diameter: 2.0,
+            inches: false,
+        }));
         c.push(lin(0.0, 0.0));
-        c.push(Event::Compensation(Compensation::Left, 1.0));
-        c.push(lin(10.0, 0.0));
-        c.push(lin(10.0, 10.0));
+        c.push(lin_f(10.0, 0.0, left));
+        c.push(lin_f(10.0, 10.0, left));
+        // Mode changes overtake held moves.
         c.push(Event::TcpMode(true));
+        c.push(lin(20.0, 10.0));
         let out = c.finish();
         let targets: Vec<[f64; 3]> = out.iter().filter_map(target_of).collect();
-        assert_eq!(targets[0], [0.0, 0.0, 0.0]);
-        // Corner of the two offset lines (y = 1 and x = 9).
-        assert!((targets[1][0] - 9.0).abs() < 1e-12 && (targets[1][1] - 1.0).abs() < 1e-12);
-        assert_eq!(targets[2], [9.0, 10.0, 0.0]);
-        assert_eq!(c.issues.issues.len(), 1);
+        assert_eq!(
+            targets,
+            vec![
+                [0.0, 0.0, 0.0],
+                [9.0, 0.0, 0.0],
+                [9.0, 10.0, 0.0],
+                [20.0, 10.0, 0.0]
+            ]
+        );
+        let issue = out
+            .iter()
+            .position(|r| matches!(r, Record::Issue { code: 16, .. }))
+            .unwrap();
+        assert_eq!(issue, 2);
+        // The side bits are cleared on everything written.
+        assert!(out.iter().all(|r| !matches!(
+            r,
+            Record::Linear { flags, .. } if flags & crate::sim::radius::FLAG_SIDE_MASK != 0
+        )));
     }
 
     #[test]
@@ -1054,7 +960,7 @@ mod tests {
             flags: 0,
         }));
         let out = c.finish();
-        assert!(out.contains(&Record::Command(9)));
+        assert!(!out.contains(&Record::Command(9)));
         assert!(out.contains(&Record::AxisOrdering(ordering)));
         let values: Vec<&Vec<f64>> = out
             .iter()
