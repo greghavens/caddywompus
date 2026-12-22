@@ -324,12 +324,34 @@ and each has a test in `tests/uncertain.rs` marked
     one half is snapped to it, so `floor(43 mm)` is 43 mm although 4.3 cm converts back to
     42.99999999999999 mm. `policy::snap_for_rounding`, `policy::ROUNDING_SNAP_EPSILONS`;
     test `rounding_ignores_conversion_noise`.
+    RESOLVED WITH DIVERGENCE: the native rounding functions act on the value converted into
+    the argument's own unit and absorb noise with a fixed absolute shift instead of a relative
+    snap — floor adds and ceil subtracts a tolerance (the global tolerance constant, 1e-8, for
+    current-version expressions; ten machine epsilons absolute for older versions) before
+    rounding, and round treats a fractional part within that same absolute window of one half
+    as a tie and rounds away from zero (the away-direction for negative halves flips at a
+    later version boundary; the truncation goes through a 32-bit integer, so values beyond its
+    range wrap). The pin's four values agree under both mechanisms — their noise distances are
+    far below both windows and 2.5 is a tie in both — but the mechanisms diverge for values
+    whose fractional part sits between the two windows: `ceil(5.0000000000001)` is 5 natively
+    and 6 here (cw snaps only real unit conversions, and 5.0000000000001 is far outside its
+    relative window), `floor(4.9999999999999)` is 5 and 4, `round(2.499999999)` is 3 and 2.
+    Pin stays ignored (asserts cw's side).
 
 ## Text
 
 27. **Text concatenation** of a number formats it in its unit with the display settings
     (`'w = ' + 10 mm` is `w = 10.000 mm` with default settings); a boolean gives `true` or
     `false`. `policy::TEXT_CONCAT_FORMATS_NUMBERS`; test `text_concatenation_of_numbers`.
+    RESOLVED WITH DIVERGENCE: the native `+` dispatch accepts only numeric and text operands;
+    a boolean operand on either side is a type error before any text-concatenation path runs,
+    while cw admits boolean operands and concatenates `true` or `false` — the boolean half of
+    the documented contract diverges. The numeric half delegates to the unit library: the
+    number is formatted in the node's cached unit with the standard display settings — a
+    runtime singleton the expression tree does not carry — and the text-concatenation path
+    forces the settings' minimum-precision field to zero before formatting, so the pin's
+    forced-decimals expectation (`w = 10.000 mm`) is cw's default-settings behavior, not
+    statically confirmable against the reference. Pin stays ignored (asserts cw's side).
 28. **Text comparisons.** `==` and `<>` compare texts; ordering comparisons on text do not
     evaluate. Compiler `binary`; test `text_comparisons`.
     RESOLVED: the equality dispatch compares two text operands by exact case-sensitive byte

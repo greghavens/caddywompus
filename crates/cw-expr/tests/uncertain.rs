@@ -217,7 +217,7 @@ fn booleans_and_conditions() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21: native's plus kind gate accepts only numeric/text operands and rejects a boolean operand on either side with a type error, while cw concatenates true/false (TEXT_CONCAT_FORMATS_NUMBERS); the numeric half delegates formatting to the unit library's standard display settings (a runtime singleton the expression tree does not carry; the text-concat path forces the minimum-precision field to zero), so the 3-decimal expectation is cw default-settings behavior not statically confirmable; pin asserts cw's side"]
 fn text_concatenation_of_numbers() {
     // A text parameter "'w = ' + 10 mm" has the value "w = 10.000 mm" with default display
     // preferences.
@@ -369,7 +369,7 @@ fn offset_literal_in_a_compound_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21: native's floor/ceil/round act on the value converted into the argument's own unit and absorb noise with a fixed absolute shift (floor adds and ceil subtract the global 1e-8 tolerance constant; round treats a fraction within that window of one half as a tie and rounds away from zero, with the negative-half direction flipping at a version boundary and the truncation going through a 32-bit integer), while cw snaps only real unit conversions to the nearest multiple of one half within 8 machine epsilons relative; the pin's four values agree under both mechanisms (noise is far below both windows; 2.5 is a tie in both), but values between the windows diverge (ceil(5.0000000000001) = 5 native vs 6 cw; floor(4.9999999999999) = 5 vs 4; round(2.499999999) = 3 vs 2); pin asserts cw's side"]
 fn rounding_ignores_conversion_noise() {
     // evaluateExpression("floor(43 mm)", "mm") : 4.3 here (43 mm); a plain round trip through
     // centimetres would give 42.99999999999999 mm and floor to 42 mm.
