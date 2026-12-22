@@ -1,0 +1,12 @@
+[package]
+name = "cw-cam"
+description = "Manufacture (CAM) core: setups, operations, parameters, toolpaths, machines, simulation streams, post-processing contract and additive setups."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cw-math = { path = "../cw-math" }
+
+[lints]
+workspace = true
