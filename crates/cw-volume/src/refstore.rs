@@ -58,8 +58,13 @@ pub trait GeometryResolver: Send + Sync {
 
     /// The length along the referenced curve to the point closest to `q` (normalised to the
     /// curve length, or the curve parameter, when asked).
-    fn curve_length(&self, paths: &[StoredPath], q: Point3D, normalize: bool, use_param: bool)
-    -> f64;
+    fn curve_length(
+        &self,
+        paths: &[StoredPath],
+        q: Point3D,
+        normalize: bool,
+        use_param: bool,
+    ) -> f64;
 
     /// The curve coordinates of `q` about the referenced curve.
     fn curve_uvw(&self, paths: &[StoredPath], q: Point3D, normalize_length: bool) -> Point3D;
@@ -241,7 +246,13 @@ impl ReferenceStore {
     /// The signed distance of the entry at `(x, y, z)`: `None` when no entry has the id;
     /// 0 for a blank entry; otherwise the handler's value unchanged. A handler that panics
     /// fails with code 1.
-    pub fn signed_distance(&self, id: &str, x: f64, y: f64, z: f64) -> Option<Result<f64, VolumeError>> {
+    pub fn signed_distance(
+        &self,
+        id: &str,
+        x: f64,
+        y: f64,
+        z: f64,
+    ) -> Option<Result<f64, VolumeError>> {
         let entry = self.entries.iter().find(|e| e.id == id)?;
         Some(match &entry.handler {
             None => Ok(0.0),
@@ -487,12 +498,26 @@ mod tests {
     #[test]
     fn distance_is_passed_through_unclipped_and_the_box_is_read_back() {
         let mut store = ReferenceStore::new();
-        store.register_callback("cb", CountingHandler::new()).unwrap();
-        assert_eq!(store.signed_distance("cb", 1.0, 1.0, 1.0).unwrap().unwrap(), 3.0);
+        store
+            .register_callback("cb", CountingHandler::new())
+            .unwrap();
+        assert_eq!(
+            store.signed_distance("cb", 1.0, 1.0, 1.0).unwrap().unwrap(),
+            3.0
+        );
         // Far outside any box: no clipping.
-        assert_eq!(store.signed_distance("cb", 100.0, 0.0, 0.0).unwrap().unwrap(), 100.0);
+        assert_eq!(
+            store
+                .signed_distance("cb", 100.0, 0.0, 0.0)
+                .unwrap()
+                .unwrap(),
+            100.0
+        );
         // A handler that writes nothing reads back the box at the origin.
-        assert_eq!(store.bounding_box("cb").unwrap().unwrap(), BoundingBoxOut::new());
+        assert_eq!(
+            store.bounding_box("cb").unwrap().unwrap(),
+            BoundingBoxOut::new()
+        );
         assert!(store.signed_distance("other", 0.0, 0.0, 0.0).is_none());
     }
 
@@ -502,17 +527,36 @@ mod tests {
         store.restore_blank("saved");
         assert!(store.contains("saved"));
         assert!(store.get("saved").is_none());
-        assert_eq!(store.signed_distance("saved", 5.0, 6.0, 7.0).unwrap().unwrap(), 0.0);
+        assert_eq!(
+            store
+                .signed_distance("saved", 5.0, 6.0, 7.0)
+                .unwrap()
+                .unwrap(),
+            0.0
+        );
         let b = store.bounding_box("saved").unwrap().unwrap();
         assert_eq!(b.min, Point3D::new(0.0, 0.0, 0.0));
         assert_eq!(b.max, Point3D::new(1.0, 1.0, 1.0));
         // Registering the id again replaces the blank entry.
-        store.register_callback("saved", CountingHandler::new()).unwrap();
-        assert_eq!(store.signed_distance("saved", 1.0, 2.0, 3.0).unwrap().unwrap(), 6.0);
+        store
+            .register_callback("saved", CountingHandler::new())
+            .unwrap();
+        assert_eq!(
+            store
+                .signed_distance("saved", 1.0, 2.0, 3.0)
+                .unwrap()
+                .unwrap(),
+            6.0
+        );
         assert_eq!(store.len(), 1);
         // A panicking handler fails with code 1.
-        store.register_callback("bad", Arc::new(PanickingHandler)).unwrap();
-        let err = store.signed_distance("bad", 0.0, 0.0, 0.0).unwrap().unwrap_err();
+        store
+            .register_callback("bad", Arc::new(PanickingHandler))
+            .unwrap();
+        let err = store
+            .signed_distance("bad", 0.0, 0.0, 0.0)
+            .unwrap()
+            .unwrap_err();
         assert_eq!(err.code(), crate::error::VolumeErrorCode::UnexpectedError);
         let err = store.bounding_box("bad").unwrap().unwrap_err();
         assert_eq!(err.code(), crate::error::VolumeErrorCode::UnexpectedError);
