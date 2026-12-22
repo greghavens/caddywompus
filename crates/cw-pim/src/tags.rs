@@ -564,10 +564,11 @@ pub struct ThreadFaceData {
     pub bottom_point: Point3,
     /// Thread end point.
     pub end_point: Point3,
-    /// Offset start point (payload version 3 and later).
-    pub offset_start: Point3,
-    /// Whether the local offset applies (payload version 3 and later).
-    pub use_local_offset: i32,
+    /// The point the thread is offset from (payload version 3 and later).
+    pub start_offset_point: Point3,
+    /// Nonzero when the thread offset is measured locally on the face (payload version 3
+    /// and later).
+    pub local_offset_flag: i32,
 }
 
 impl Default for ThreadFaceData {
@@ -576,8 +577,8 @@ impl Default for ThreadFaceData {
             base: FeatureData::default(),
             bottom_point: Point3::ORIGIN,
             end_point: Point3::ORIGIN,
-            offset_start: Point3::ORIGIN,
-            use_local_offset: 0,
+            start_offset_point: Point3::ORIGIN,
+            local_offset_flag: 0,
         }
     }
 }
@@ -589,8 +590,8 @@ impl ThreadFaceData {
         self.base.save(writer);
         writer.write_position(self.bottom_point);
         writer.write_position(self.end_point);
-        writer.write_position(self.offset_start);
-        writer.write_int(self.use_local_offset);
+        writer.write_position(self.start_offset_point);
+        writer.write_int(self.local_offset_flag);
     }
 
     /// Reads the bottom and end points. Below payload version 3 it stops there and upgrades
@@ -608,8 +609,8 @@ impl ThreadFaceData {
             self.base.version = THREAD_FACE_PAYLOAD_VERSION;
             return Ok(());
         }
-        self.offset_start = reader.read_position()?;
-        self.use_local_offset = reader.read_int()?;
+        self.start_offset_point = reader.read_position()?;
+        self.local_offset_flag = reader.read_int()?;
         Ok(())
     }
 }
@@ -1373,8 +1374,8 @@ mod tests {
                 base: FeatureData::new(303, 0x200000, 0x76d, 6),
                 bottom_point: Point3::new(0.0, 0.0, 0.15),
                 end_point: Point3::new(0.0, 0.0, -1.165),
-                offset_start: Point3::ORIGIN,
-                use_local_offset: 0,
+                start_offset_point: Point3::ORIGIN,
+                local_offset_flag: 0,
             },
         )))
     }
