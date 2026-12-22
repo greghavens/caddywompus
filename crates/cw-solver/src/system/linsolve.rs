@@ -186,7 +186,10 @@ pub fn solve(a: &[f64], b: &[f64], rows: usize, cols: usize) -> Result<Vec<f64>,
             row.a[l] = 0.0;
         }
         row.lead = Some(g);
-        let at = piv.iter().position(|p| p.lead > Some(g)).unwrap_or(piv.len());
+        let at = piv
+            .iter()
+            .position(|p| p.lead > Some(g))
+            .unwrap_or(piv.len());
         piv.insert(at, row);
     }
     // Back-substitution on the square triangle.
@@ -316,7 +319,7 @@ pub fn solve_column_pivoting(
                 z.iter_mut().zip(q).for_each(|(a, b)| *a -= d * b);
             }
             let n = z.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if !(n > TOL1) {
+            if n.is_nan() || n <= TOL1 {
                 ok = false;
                 break;
             }
