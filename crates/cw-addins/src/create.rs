@@ -483,6 +483,10 @@ pub const TYPESCRIPT_FALLBACK: &str = "// A TypeScript program\n";
 /// declarations folder.
 pub const API_FOLDER_PLACEHOLDER: &str = "<path-to-api-folder>";
 
+/// The placeholder of the TypeScript launch template that becomes the TypeScript
+/// debugging port. It is filled only in the launch file, never in `tsconfig.json`.
+pub const TS_DEBUG_PORT_PLACEHOLDER: &str = "<ts-debug-port>";
+
 fn typescript_files(
     manager: &ScriptManager,
     input: &ScriptInput,
@@ -507,6 +511,13 @@ fn typescript_files(
     let launch = vscode.join("launch.json");
     if !launch.exists() {
         copy_new(&languages.join("vscode").join("launch.json"), &launch)?;
+    }
+    let launch_text = std::fs::read_to_string(&launch)
+        .map_err(|error| io_error("could not read", &launch, &error))?;
+    if launch_text.contains(TS_DEBUG_PORT_PLACEHOLDER) {
+        let port = manager.ts_debug_port().to_string();
+        std::fs::write(&launch, launch_text.replace(TS_DEBUG_PORT_PLACEHOLDER, &port))
+            .map_err(|error| io_error("could not write", &launch, &error))?;
     }
     let config_template = languages.join("tsconfig.template.json");
     let text = std::fs::read_to_string(&config_template).map_err(|error| {
