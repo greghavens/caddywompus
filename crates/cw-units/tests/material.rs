@@ -697,10 +697,10 @@ fn number_post_processing_matches_fusion() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn parse_edge_cases_match_fusion() {
-    // Confirmed: empty text fails with the parse error; a bare number parses to a value
+    // Empty text fails with the parse error; a bare number parses to a value
     // (recorded parse statuses and values); ambiguous symbols
-    // resolve dimension-driven. Unconfirmed: the first-in-table-order fallback, sign-at-start-only,
-    // segment summing and whitespace trim.
+    // resolve dimension-driven. The first-in-table-order fallback, sign-at-start-only,
+    // segment summing and whitespace trim remain unconfirmed.
     // Parse with empty text, a bare negative number and ambiguous symbols (″ for inch, arc
     // second and second), and record the status and out value.
     let f = UnitsFormatter::default();

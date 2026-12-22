@@ -164,10 +164,10 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
     grad) resolve to the unit whose dimension matches the target, else the first in table order;
     the stand-alone `°` is the degree; a negative or positive sign is only accepted at the start
     of the text; several `number unit` segments (feet-inch, degree-minute) are summed; leading
-    and trailing whitespace is ignored; empty text fails. Confirmed: empty text fails with the
-    parse error; a bare number parses to a value (recorded parse statuses and values);
-    ambiguous symbols resolve dimension-driven. Unconfirmed: the
-    first-in-table-order fallback, sign-at-start-only, segment summing and whitespace trim.
+    and trailing whitespace is ignored; empty text fails with the parse error; a bare number
+    parses to a value (recorded parse statuses and values); ambiguous symbols resolve
+    dimension-driven. The first-in-table-order fallback, sign-at-start-only, segment summing
+    and whitespace trim remain unconfirmed.
     Isolated in `UnitsFormatter::{longest_unit, lookup_exact, tokenize}` and `evaluate`. In
     this crate, for a bare number an explicitly set default symbol must pass a parse-symbol
     check, while the kind-1 fallback always parses
