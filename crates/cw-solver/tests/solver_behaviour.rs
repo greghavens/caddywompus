@@ -162,6 +162,80 @@ fn the_offset_phase_is_never_produced_here() {
     }
 }
 
+// ------------------------------------------------------------------ constraint-set solve
+
+/// Body 0 grounded at the origin, body 1 free at (3, 4), h1 = 5 (met) and h2 = 6
+/// between them; bodies 2 and 3 apart from them with an unmet distance h3.
+fn set_fixture() -> (SketchSolveBridge, [usize; 3]) {
+    let mut s = SketchSolveBridge::new();
+    let sys = s.system_mut();
+    sys.add_body(grounded(0, 0.0, 0.0));
+    sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    sys.add_body(RigidBody::new(2, 10.0, 0.0, 0.0));
+    sys.add_body(RigidBody::new(3, 11.0, 0.0, 0.0));
+    let h1 = sys.add_constraint(dist(5.0)).unwrap().id;
+    let h2 = sys.add_constraint(dist(6.0)).unwrap().id;
+    let h3 = sys.add_constraint(dist_between(2, 3, 4.0)).unwrap().id;
+    (s, [h1, h2, h3])
+}
+
+#[test]
+fn a_constraint_set_solve_works_on_the_touched_clusters_only() {
+    for set in [vec![0usize, 1], vec![0]] {
+        let (mut s, [h1, h2, h3]) = set_fixture();
+        s.system_mut().set_status(h1, ConstraintStatus::Solved).unwrap();
+        let before: Vec<_> = (0..4).map(|i| pose(s.system(), i)).collect();
+        assert!(!s.solve_subset(&set));
+        assert_eq!(
+            s.solve_transitions(),
+            &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
+        );
+        assert_eq!(s.error_code(), 11);
+        assert_eq!(s.error(), Some(FailureClass::SolvingFailed));
+        let after: Vec<_> = (0..4).map(|i| pose(s.system(), i)).collect();
+        assert_eq!(before, after);
+        let sys = s.system();
+        assert_eq!(sys.rejected_constraints(), &[h2]);
+        assert_eq!(sys.handle(h1).unwrap().status, ConstraintStatus::Solved);
+        assert_eq!(sys.handle(h2).unwrap().status, ConstraintStatus::Inconsistent);
+        // The untouched cluster is left alone.
+        assert_eq!(sys.handle(h3).unwrap().status, ConstraintStatus::NotSolved);
+        assert!(sys.body(0).unwrap().grounded && !sys.body(1).unwrap().grounded);
+    }
+}
+
+#[test]
+fn a_constraint_set_solve_puts_compatible_constraints_back_in_creation_order() {
+    let build = || {
+        let mut s = SketchSolveBridge::new();
+        let sys = s.system_mut();
+        sys.add_body(grounded(0, 0.0, 0.0));
+        sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+        let a = sys.add_constraint(dist(8.0)).unwrap().id;
+        let b = sys.add_constraint(on_x_axis()).unwrap().id;
+        (s, a, b)
+    };
+    let (mut fwd, a, b) = build();
+    assert!(fwd.solve_subset(&[a, b]));
+    let (mut rev, a2, b2) = build();
+    assert!(rev.solve_subset(&[b2, a2]));
+    assert_eq!(pose(fwd.system(), 1), pose(rev.system(), 1));
+    assert!(fwd.all_constraints_met());
+    assert_eq!(
+        fwd.system().handle(a).unwrap().status,
+        ConstraintStatus::Solved
+    );
+    // Solving the untouched cluster leaves the first one as it is.
+    let (mut s, [_, h2, h3]) = set_fixture();
+    s.system_mut().set_value(h2, 5.0).unwrap();
+    assert!(s.solve_subset(&[h3]));
+    assert_eq!(pose(s.system(), 1), (3.0, 4.0, 0.0));
+    assert_eq!(s.system().handle(h2).unwrap().status, ConstraintStatus::NotSolved);
+    let (x2, _, _) = pose(s.system(), 2);
+    let (x3, _, _) = pose(s.system(), 3);
+    assert!(((x3 - x2).abs() - 4.0).abs() < 1e-5);
+}
+
 // ------------------------------------------------------------------ convergence
 
 #[test]
