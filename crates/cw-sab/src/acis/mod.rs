@@ -10,14 +10,14 @@
 //! * [`layout`]: the save version table and the field layouts shared by several record
 //!   kinds (B-spline data blocks, enumeration words).
 //!
-//! These modules know records and fields only; turning bodies into records and back is
-//! the job of the entity layer above them.
+//! * [`entities`]: kernel bodies to records and back, through a neutral body form.
 
 use std::fmt;
 
 use crate::SabError;
 
 pub mod binary;
+pub mod entities;
 pub mod layout;
 pub mod model;
 pub mod text;
@@ -34,6 +34,9 @@ pub enum AcisError {
     /// A request the format cannot carry out (an unknown save version, a value out of
     /// range).
     Invalid(String),
+    /// A geometry or topology operation failed on otherwise valid input (a curve or
+    /// surface the NURBS layer refuses, a topology the kernel rejects).
+    Failed(String),
     /// The binary token layer refused the stream.
     Sab(SabError),
 }
@@ -44,6 +47,7 @@ impl fmt::Display for AcisError {
             Self::Malformed(m) => write!(f, "ACIS: {m}"),
             Self::Unsupported(m) => write!(f, "ACIS: unsupported: {m}"),
             Self::Invalid(m) => write!(f, "ACIS: invalid: {m}"),
+            Self::Failed(m) => write!(f, "ACIS: failed: {m}"),
             Self::Sab(e) => write!(f, "ACIS binary stream: {e}"),
         }
     }
