@@ -94,6 +94,9 @@ pub struct PinSpec {
     pub pad_numbers: Vec<String>,
     /// The electrical direction (§4); `NC` pins cannot be connected (§9.1).
     pub direction: PinDirections,
+    /// The pin line's length in internal units (0 for a point pin); `addByPins`
+    /// starts its escape stubs this far beyond the connection point.
+    pub length: i32,
 }
 
 /// One gate of a device set (§14.8 / §8.4): its add level and symbol pins.
@@ -522,6 +525,7 @@ pub struct Schematic {
     pub(crate) classes: Classes,
     pub(crate) errors: Vec<Error>,
     pub(crate) frames: Vec<crate::frame::SheetFrame>,
+    pub(crate) auto_junction: bool,
 }
 
 impl Schematic {
@@ -561,6 +565,7 @@ impl Schematic {
             classes: Classes::new(),
             errors: Vec::new(),
             frames: Vec::new(),
+            auto_junction: true,
         };
         s.sheets
             .push(Sheet::new(None, String::new(), String::new()));
@@ -665,6 +670,19 @@ impl Schematic {
     #[must_use]
     pub fn linked(&self) -> bool {
         self.linked
+    }
+
+    /// The auto-junction preference (on by default): when on, routing adds a
+    /// junction dot where three or more connections of the routed net meet and
+    /// removes a dot at a path point left with two or fewer.
+    #[must_use]
+    pub fn auto_junction(&self) -> bool {
+        self.auto_junction
+    }
+
+    /// Turns the auto-junction preference on or off.
+    pub fn set_auto_junction(&mut self, on: bool) {
+        self.auto_junction = on;
     }
 
     /// The layer table.
@@ -1571,6 +1589,7 @@ pub(crate) mod fixtures {
             outward,
             pad_numbers: vec![pad.to_owned()],
             direction: PinDirections::PasPinDirection,
+            length: 0,
         }
     }
 
