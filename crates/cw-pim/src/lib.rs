@@ -9,13 +9,14 @@
 //! - [`properties`]: component product properties and default part numbers;
 //! - [`configuration`]: configured-design tables loaded from the design itself;
 //! - [`pim_blob`]: the product-data blob part of a design archive, which saves drop;
-//! - [`forge`]: product-data asset JSON;
 //! - [`export`]: the assembly-relationship export of the active document, with its hashes;
 //! - [`json_text`]: JSON text byte-exact with the original's JSON library;
-//! - [`schema`]: product-data schema records and JSON Schema validation.
+//! - [`schema`]: product-data schema records and JSON Schema validation;
+//! - [`cjson`]: decimal numbers read as C `strtod` reads them.
 //!
-//! Cloud product data (item numbers, releases, change orders, bills of materials, sync) has
-//! no local effect and is not part of this crate.
+//! Cloud product data (item numbers, releases, change orders, bills of materials, sync,
+//! asset JSON and the cloud store's local cache) has no local effect and is not part of this
+//! crate.
 
 #![warn(missing_docs)]
 
@@ -23,7 +24,6 @@ pub mod cjson;
 pub mod configuration;
 pub mod enums;
 pub mod export;
-pub mod forge;
 pub mod json_text;
 pub mod pim_blob;
 pub mod properties;
