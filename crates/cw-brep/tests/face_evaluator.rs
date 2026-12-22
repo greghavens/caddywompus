@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 
 use cw_brep::{BRepBody, BRepBodyDefinition, OrientedBoundingBox3D, TemporaryBRepManager};
 use cw_geom::{Circle3D, Curve3D, Line3D, Plane, Sphere, Surface};
-use cw_math::eval::{IsoDirection, SurfaceEvaluator};
+use cw_math::eval::{EvalError, IsoDirection, SurfaceEvaluator};
 use cw_math::{Matrix4, Point2, Point3, Vector3};
 use cw_topology::FaceId;
 
@@ -625,3 +625,94 @@ fn torus_band_winding_both_ways() {
 }
 
 const TAU_F: f64 = 2.0 * PI;
+
+/// A meridian edge at major angle `theta`: a full tube circle, running towards
+/// increasing minor angle (the face on its decreasing-θ side) when `rising`.
+fn meridian(def: &BRepBodyDefinition, theta: f64, rising: bool) -> cw_brep::BRepEdgeDefinition {
+    let radial = Vector3::new(theta.cos(), theta.sin(), 0.0);
+    // Counter-clockwise about the normal: normal × radial is the circle's travel at
+    // the outer equator, so the travel is +Z when the normal is radial × Z.
+    let normal = radial.cross(Vector3::Z);
+    let normal = if rising { normal } else { -normal };
+    circle_edge(def, Point3::ORIGIN + radial * MAJOR, normal, MINOR)
+}
+
+/// A parallel edge at minor angle `phi`, with the face on its +φ side when `face_above`
+/// (counter-clockwise seen from +Z on a forward face).
+fn parallel(def: &BRepBodyDefinition, phi: f64, face_above: bool) -> cw_brep::BRepEdgeDefinition {
+    let normal = if face_above { Vector3::Z } else { -Vector3::Z };
+    circle_edge(
+        def,
+        Point3::new(0.0, 0.0, MINOR * phi.sin()),
+        normal,
+        MAJOR + MINOR * phi.cos(),
+    )
+}
+
+fn torus_area_result(body: &BRepBody) -> Result<f64, EvalError> {
+    body.face_evaluator(first_face(body))
+        .expect("evaluator")
+        .area()
+}
+
+fn assert_rel(area: f64, want: f64) {
+    assert!(
+        (area - want).abs() <= 1e-9 * want.abs(),
+        "area {area}, want {want}"
+    );
+}
+
+/// A meridian loop and a parallel loop wrap different directions and cross: the area is
+/// the torus boundary integral plus the seam term as it stands, valid face or not.
+/// With R = 5 and r = 1, a meridian at θ = π/2 and a parallel at φ = π/2.
+#[test]
+fn torus_meridian_and_parallel_loops() {
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let build = |rising: bool, face_above: bool| {
+        let def = BRepBodyDefinition::create();
+        let m = meridian(&def, quarter, rising);
+        let p = parallel(&def, quarter, face_above);
+        torus_face(&def, vec![vec![(m, false)], vec![(p, false)]])
+    };
+    let pi2 = PI * PI;
+    assert_rel(
+        torus_area_result(&build(true, true)).expect("area"),
+        10.0 * pi2 - 2.0 * PI,
+    );
+    assert!((10.0 * pi2 - 2.0 * PI - 92.412_859).abs() < 1e-6);
+    // Above the whole torus (20π²): returned as it is.
+    assert_rel(
+        torus_area_result(&build(true, false)).expect("area"),
+        20.0 * pi2 + 2.0 * PI,
+    );
+    assert_rel(
+        torus_area_result(&build(false, false)).expect("area"),
+        10.0 * pi2 + 2.0 * PI,
+    );
+    // −2π: at or below −1e-12, an internal failure.
+    assert_eq!(
+        torus_area_result(&build(false, true)),
+        Err(EvalError::NoSolution)
+    );
+}
+
+/// Two meridians (at π/2 and 3π/2) and a parallel (at π/2) in one face: 15π² − 2π when
+/// the meridians run opposite ways round the tube, a failure when both run down.
+#[test]
+fn torus_two_meridians_and_a_parallel() {
+    let build = |second_rising: bool| {
+        let def = BRepBodyDefinition::create();
+        let m1 = meridian(&def, 0.5 * PI, false);
+        let m2 = meridian(&def, 1.5 * PI, second_rising);
+        let p = parallel(&def, 0.5 * PI, true);
+        torus_face(
+            &def,
+            vec![vec![(m1, false)], vec![(m2, false)], vec![(p, false)]],
+        )
+    };
+    assert_rel(
+        torus_area_result(&build(true)).expect("area"),
+        15.0 * PI * PI - 2.0 * PI,
+    );
+    assert_eq!(torus_area_result(&build(false)), Err(EvalError::NoSolution));
+}
