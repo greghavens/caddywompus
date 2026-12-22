@@ -94,7 +94,7 @@ fn rational_derivatives_match_finite_differences() {
         5.0,
     )
     .unwrap();
-    // Only the first two orders: a rational curve's third derivative follows the product's
+    // Only the first two orders: a rational curve's third derivative follows its own
     // formula, which is not the exact quotient-rule derivative.
     let h = 1e-5;
     // Sample away from the knots (the derivatives are only one-sided there).
