@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+cw-app = { path = "../../crates/cw-app" }
 
 [lints]
 workspace = true
