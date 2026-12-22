@@ -10,8 +10,7 @@
 use super::definition::{AngleFrame, AxisDef, PlaneDef, PointDef};
 use super::entity::PathDistanceType;
 use super::geometry::{
-    self, AxisLine, CurveGeometry, PlaneFrame, RuleFailure, SurfaceGeometry, p3, pa,
-    unit, v3, va,
+    self, AxisLine, CurveGeometry, PlaneFrame, RuleFailure, SurfaceGeometry, p3, pa, unit, v3, va,
 };
 use super::messages::{self as m, KeyedMessage};
 
@@ -384,7 +383,11 @@ fn carried_normal(f: &AngleFrame, d: cw_math::Vector3) -> cw_math::Vector3 {
 
 /// The plane tangent to a cylindrical or conical face, turned about the face axis by the
 /// angle from the reference (the face's own frame with no reference).
-fn tangent_plane(face: Option<&Geo>, reference: Option<&Geo>, angle: f64) -> Result<PlaneFrame, Failure> {
+fn tangent_plane(
+    face: Option<&Geo>,
+    reference: Option<&Geo>,
+    angle: f64,
+) -> Result<PlaneFrame, Failure> {
     let Some(Geo::Face {
         surface,
         reversed,
@@ -468,7 +471,11 @@ pub(crate) fn path_fraction(
     if let Some(p) = target {
         let base = geometry::chain_fraction_of(chain, p).unwrap_or(0.0);
         let shift = offset.unwrap_or(0.0);
-        return if total > 0.0 { base + shift / total } else { 0.0 };
+        return if total > 0.0 {
+            base + shift / total
+        } else {
+            0.0
+        };
     }
     match distance_type {
         PathDistanceType::Proportional => distance,
@@ -664,7 +671,8 @@ pub(crate) fn point(def: &PointDef, refs: &[Geo], values: &[f64], mode: Mode) ->
             }
         }
         PointDef::ThreePlanes { .. } => {
-            let planes: Option<Vec<PlaneFrame>> = (0..3).map(|i| get(i).and_then(Geo::plane)).collect();
+            let planes: Option<Vec<PlaneFrame>> =
+                (0..3).map(|i| get(i).and_then(Geo::plane)).collect();
             let Some(planes) = planes else {
                 return fail(m::POINT_THREE_PLANES_FAILED);
             };
@@ -764,8 +772,12 @@ mod tests {
             planar: r(),
             offset: Value::Real(3.0),
         };
-        let Ok(Shape::Plane(f)) = plane(&def, &[Geo::Plane(PlaneFrame::XY)], &[3.0], Mode::Parametric)
-        else {
+        let Ok(Shape::Plane(f)) = plane(
+            &def,
+            &[Geo::Plane(PlaneFrame::XY)],
+            &[3.0],
+            Mode::Parametric,
+        ) else {
             panic!("offset");
         };
         assert!(close(f.origin, [0.0, 0.0, 3.0]));
@@ -797,7 +809,10 @@ mod tests {
             panic!("parametric");
         };
         assert!(close(param.direction, [0.0, -1.0, 0.0]));
-        let parallel = [Geo::Plane(PlaneFrame::XY), Geo::Plane(PlaneFrame::XY.offset(1.0))];
+        let parallel = [
+            Geo::Plane(PlaneFrame::XY),
+            Geo::Plane(PlaneFrame::XY.offset(1.0)),
+        ];
         assert_eq!(
             axis(&def, &parallel, Mode::Direct),
             Err(Failure::from(m::AXIS_PLANES_PARALLEL))
