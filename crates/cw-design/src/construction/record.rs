@@ -187,8 +187,12 @@ pub(crate) fn parameter_plan(def: &Definition) -> Vec<PlannedParameter> {
     match def {
         Definition::Plane(p) => match p {
             PlaneDef::Offset { .. } => vec![planned(ALONG_DISTANCE, Length, Some(0)), extra],
-            PlaneDef::OffsetThroughPoint { .. } => vec![planned(ALONG_DISTANCE, Length, None), extra],
-            PlaneDef::AtAngle { .. } | PlaneDef::AtAngleOnCurvedFace { .. } | PlaneDef::Tangent { .. } => {
+            PlaneDef::OffsetThroughPoint { .. } => {
+                vec![planned(ALONG_DISTANCE, Length, None), extra]
+            }
+            PlaneDef::AtAngle { .. }
+            | PlaneDef::AtAngleOnCurvedFace { .. }
+            | PlaneDef::Tangent { .. } => {
                 vec![planned(ROTATE_ANGLE, Angle, Some(0)), extra]
             }
             PlaneDef::Path {
@@ -202,13 +206,19 @@ pub(crate) fn parameter_plan(def: &Definition) -> Vec<PlannedParameter> {
                 planned(DISTANCE, Length, distance.as_ref().map(|_| 0)),
                 planned(ARC_LENGTH, Length, None),
             ],
-            PlaneDef::ThreePoints { .. } | PlaneDef::TwoEdges { .. } | PlaneDef::TangentAtPoint { .. } => {
+            PlaneDef::ThreePoints { .. }
+            | PlaneDef::TwoEdges { .. }
+            | PlaneDef::TangentAtPoint { .. } => {
                 vec![extra]
             }
             PlaneDef::Midplane { .. } | PlaneDef::ByPlane(_) => Vec::new(),
         },
         Definition::Point(PointDef::Path { distance_type, .. }) => {
-            vec![planned(PATH_DISTANCE, path_slot_unit(*distance_type), Some(0))]
+            vec![planned(
+                PATH_DISTANCE,
+                path_slot_unit(*distance_type),
+                Some(0),
+            )]
         }
         _ => Vec::new(),
     }
@@ -354,7 +364,9 @@ impl State {
             ConstructionOp::SetFixed { index, definition } => {
                 let r = self.record_mut(*index)?;
                 if r.parametric || !definition.is_fixed() {
-                    return Err(DesignError::internal("fixed definition on a parametric entity"));
+                    return Err(DesignError::internal(
+                        "fixed definition on a parametric entity",
+                    ));
                 }
                 r.shape = fixed_shape(definition);
                 r.definition = definition.clone();
@@ -366,26 +378,36 @@ impl State {
                 Ok(())
             }
             ConstructionOp::SetOriginBulb(component, item, on) => {
-                self.construction.origin_bulbs.insert((*component, *item), *on);
+                self.construction
+                    .origin_bulbs
+                    .insert((*component, *item), *on);
                 events.push(DesignEvent::DisplayChanged);
                 Ok(())
             }
             ConstructionOp::SetOriginBounds(component, item, bounds) => {
                 if item.kind() != ConstructionKind::Plane {
-                    return Err(DesignError::internal("display bounds of an origin axis or point"));
+                    return Err(DesignError::internal(
+                        "display bounds of an origin axis or point",
+                    ));
                 }
-                self.construction.origin_bounds.insert((*component, *item), *bounds);
+                self.construction
+                    .origin_bounds
+                    .insert((*component, *item), *bounds);
                 Ok(())
             }
             ConstructionOp::AddUcs(add) => self.apply_add_ucs(add, events),
-            ConstructionOp::RedefineUcs { index, definition } => self.apply_redefine_ucs(*index, definition),
+            ConstructionOp::RedefineUcs { index, definition } => {
+                self.apply_redefine_ucs(*index, definition)
+            }
             ConstructionOp::RenameUcs(index, name) => {
                 let r = self
                     .construction
                     .ucs
                     .records
                     .get_mut(index)
-                    .ok_or_else(|| DesignError::internal("rename of an unknown coordinate system"))?;
+                    .ok_or_else(|| {
+                        DesignError::internal("rename of an unknown coordinate system")
+                    })?;
                 r.name.clone_from(name);
                 Ok(())
             }
@@ -395,14 +417,24 @@ impl State {
                     .ucs
                     .records
                     .get_mut(index)
-                    .ok_or_else(|| DesignError::internal("light bulb of an unknown coordinate system"))?;
+                    .ok_or_else(|| {
+                        DesignError::internal("light bulb of an unknown coordinate system")
+                    })?;
                 r.light_bulb = *on;
                 events.push(DesignEvent::DisplayChanged);
                 Ok(())
             }
             ConstructionOp::DeleteUcs(index) => {
-                if self.construction.ucs.records.get(index).is_none_or(|r| r.parametric) {
-                    return Err(DesignError::internal("a parametric coordinate system is deleted by its entry"));
+                if self
+                    .construction
+                    .ucs
+                    .records
+                    .get(index)
+                    .is_none_or(|r| r.parametric)
+                {
+                    return Err(DesignError::internal(
+                        "a parametric coordinate system is deleted by its entry",
+                    ));
                 }
                 self.forget_ucs(*index);
                 Ok(())
@@ -422,13 +454,16 @@ impl State {
                     .get(index)
                     .ok_or_else(|| DesignError::internal("delete of an unknown entity"))?;
                 if r.parametric {
-                    return Err(DesignError::internal("a parametric entity is deleted by its entry"));
+                    return Err(DesignError::internal(
+                        "a parametric entity is deleted by its entry",
+                    ));
                 }
                 self.forget_construction(*index);
                 Ok(())
             }
             ConstructionOp::SetFeatureEditing { entry, editing } => {
-                let Some(EntryData::Feature { fid, class }) = self.entry(*entry).map(|e| e.data.clone())
+                let Some(EntryData::Feature { fid, class }) =
+                    self.entry(*entry).map(|e| e.data.clone())
                 else {
                     return Err(DesignError::internal("edit state of a non-feature entry"));
                 };
@@ -448,7 +483,11 @@ impl State {
                                 .map_err(|e| DesignError::bad_call(e.message()))?;
                         }
                     }
-                    _ => return Err(DesignError::internal("edit state of a non-editable feature")),
+                    _ => {
+                        return Err(DesignError::internal(
+                            "edit state of a non-editable feature",
+                        ));
+                    }
                 }
                 events.push(DesignEvent::DisplayChanged);
                 Ok(())
@@ -484,13 +523,21 @@ impl State {
     /// Takes the next number of a counter slot of a component: every component numbers
     /// its planes, axes, points and user coordinate systems on its own.
     pub(crate) fn next_construction_number(&mut self, component: u64, slot: usize) -> u64 {
-        let n = self.construction.counters.entry((component, slot)).or_insert(0);
+        let n = self
+            .construction
+            .counters
+            .entry((component, slot))
+            .or_insert(0);
         *n += 1;
         *n
     }
 
     /// Takes the next default name of a kind in a component.
-    pub(crate) fn next_construction_name(&mut self, component: u64, kind: ConstructionKind) -> String {
+    pub(crate) fn next_construction_name(
+        &mut self,
+        component: u64,
+        kind: ConstructionKind,
+    ) -> String {
         let n = self.next_construction_number(component, kind_slot(kind));
         default_name(kind, n)
     }
@@ -502,7 +549,9 @@ impl State {
     ) -> DesignResult<()> {
         let kind = add.definition.kind();
         if !self.components.contains_key(&add.component) {
-            return Err(DesignError::internal("construction in an unknown component"));
+            return Err(DesignError::internal(
+                "construction in an unknown component",
+            ));
         }
         let parametric = self.parametric() && add.base_feature.is_none();
         if !parametric && !add.definition.is_fixed() {
@@ -711,7 +760,9 @@ impl State {
         let new_plan = parameter_plan(&new);
         let keep: BTreeMap<&'static str, u64> = old_params
             .iter()
-            .filter(|(role, (_, unit))| new_plan.iter().any(|p| p.role == **role && p.unit == *unit))
+            .filter(|(role, (_, unit))| {
+                new_plan.iter().any(|p| p.role == **role && p.unit == *unit)
+            })
             .map(|(role, (p, _))| (*role, *p))
             .collect();
         let extras = self.bind_parameters(index, &mut new, &keep, events)?;
@@ -762,9 +813,7 @@ impl State {
             .construction
             .records
             .iter()
-            .filter(|(_, r)| {
-                r.definition.refs().iter().any(|s| references(s, index))
-            })
+            .filter(|(_, r)| r.definition.refs().iter().any(|s| references(s, index)))
             .map(|(i, _)| *i)
             .collect();
         let maps = self.path_cache();
@@ -773,7 +822,13 @@ impl State {
             let Some(r) = self.construction.records.get_mut(&c) else {
                 continue;
             };
-            freeze(&mut r.definition, index, gone.shape, &maps, to_target.as_ref());
+            freeze(
+                &mut r.definition,
+                index,
+                gone.shape,
+                &maps,
+                to_target.as_ref(),
+            );
         }
         self.touch(gone.component);
     }
@@ -901,7 +956,10 @@ impl State {
                 planar: None,
                 frame,
                 ..
-            } => (self.resolve_ref(linear, to_target).and_then(|g| g.line()), frame),
+            } => (
+                self.resolve_ref(linear, to_target).and_then(|g| g.line()),
+                frame,
+            ),
             PlaneDef::AtAngleOnCurvedFace {
                 face,
                 planar: None,
@@ -963,7 +1021,11 @@ impl State {
     }
 
     /// The recompute of a parametric construction entry.
-    pub(crate) fn compute_construction(&mut self, index: u64, lost: &[&'static str]) -> ComputeOutput {
+    pub(crate) fn compute_construction(
+        &mut self,
+        index: u64,
+        lost: &[&'static str],
+    ) -> ComputeOutput {
         let mut out = ComputeOutput::default();
         let Some(r) = self.construction.records.get(&index) else {
             return out;
@@ -1054,9 +1116,21 @@ struct PathMaps(BTreeMap<Vec<u64>, Transform>);
 
 /// Replaces every reference to user entity `index` with its last geometry as a transient
 /// value in the consumer's space.
-fn freeze(def: &mut Definition, index: u64, shape: Option<Shape>, maps: &PathMaps, to_target: Option<&Transform>) {
+fn freeze(
+    def: &mut Definition,
+    index: u64,
+    shape: Option<Shape>,
+    maps: &PathMaps,
+    to_target: Option<&Transform>,
+) {
     let replace = |r: &mut RefSpec| {
-        fn walk(r: &mut RefSpec, index: u64, shape: Option<Shape>, maps: &PathMaps, to_target: Option<&Transform>) {
+        fn walk(
+            r: &mut RefSpec,
+            index: u64,
+            shape: Option<Shape>,
+            maps: &PathMaps,
+            to_target: Option<&Transform>,
+        ) {
             match r {
                 RefSpec::Construction {
                     target: Target::User(i),
@@ -1112,7 +1186,8 @@ pub(crate) fn for_each_ref_mut(def: &mut Definition, mut f: impl FnMut(&mut RefS
                     f(p);
                 }
             }
-            PlaneDef::AtAngleOnCurvedFace { face, planar, .. } | PlaneDef::Tangent { face, planar, .. } => {
+            PlaneDef::AtAngleOnCurvedFace { face, planar, .. }
+            | PlaneDef::Tangent { face, planar, .. } => {
                 f(face);
                 if let Some(p) = planar {
                     f(p);
@@ -1214,6 +1289,11 @@ fn display_unit(state: &State, unit: SlotUnit) -> String {
 /// Evaluates an expression for a slot, in the design's display unit of its kind.
 pub(crate) fn evaluate(state: &State, expression: &str, unit: SlotUnit) -> Result<f64, String> {
     let units = display_unit(state, unit);
-    cw_expr::evaluate_expression(expression, &units, &state.units.context(), state.params.table())
-        .map_err(|e| e.to_string())
+    cw_expr::evaluate_expression(
+        expression,
+        &units,
+        &state.units.context(),
+        state.params.table(),
+    )
+    .map_err(|e| e.to_string())
 }
