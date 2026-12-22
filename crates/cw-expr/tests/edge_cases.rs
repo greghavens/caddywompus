@@ -21,6 +21,16 @@ fn on_small_stack(f: impl FnOnce() + Send + 'static) {
         .unwrap();
 }
 
+/// The generator behind `random()` is process-global (`set_random_seed` stores into one
+/// process-wide state), and the tests of one binary run in parallel threads. The three tests
+/// here that seed it take this lock, so one test's seed and draws cannot interleave with
+/// another seeded test's (a re-seed landing mid-test makes the draws repeat or change).
+static RNG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_rng_test() -> std::sync::MutexGuard<'static, ()> {
+    RNG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn long_operator_chains_fail_cleanly() {
     on_small_stack(|| {
@@ -272,6 +282,7 @@ fn batch_rolls_back_when_an_existing_dependent_fails() {
 
 #[test]
 fn empty_batch_succeeds_and_recomputes() {
+    let _rng = lock_rng_test();
     let mut t = ParameterTable::new(mm());
     set_random_seed(7);
     let r = t.add("r", "random()", "", "").unwrap();
@@ -282,6 +293,7 @@ fn empty_batch_succeeds_and_recomputes() {
 
 #[test]
 fn failed_rename_changes_nothing() {
+    let _rng = lock_rng_test();
     // `area`'s unit depends on `n`'s value. Moving `n` to 3 in a full recompute (a random
     // value) makes `area` a volume, which fails to recompile, so `area` keeps its value;
     // renaming `n` then fails to recompile `area` and must leave every name and expression as
@@ -381,6 +393,7 @@ fn standardized_text_reads_back_the_same_value() {
 
 #[test]
 fn full_recompute_recompiles_a_unit_that_moved_with_a_value() {
+    let _rng = lock_rng_test();
     // `ratio` is unitless whatever `n` is; when a full recompute moves `n` from 2 to 3 the
     // ratio follows (9 to 27) instead of keeping a stale value.
     let mut t = ParameterTable::new(mm());
