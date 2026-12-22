@@ -145,7 +145,8 @@ fn push_merged(out: &mut PointHits, p: Point3) {
 /// - Ellipse, elliptical arc or NURBS curve: the hits in line-parameter order, each the
 ///   midpoint of the line point and its closest curve point; a run where the curve lies on
 ///   the line gives one point at its start in line order.
-/// - Polyline: one point per segment crossing, merged within the tolerance, in line order.
+/// - Polyline: one point per segment crossing, in the polyline's order; a crossing at a joint
+///   reported by both segments that meet there is kept once, at the earlier segment's point.
 pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {
     if let Some(other) = LineRef::of(curve) {
         let mut out = PointHits::new();
@@ -155,8 +156,12 @@ pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {
         return out;
     }
     if let Curve3D::Polyline(poly) = curve {
-        let mut hits: Vec<(f64, Point3)> = Vec::new();
-        for w in poly.points().windows(2) {
+        // Segment by segment in the polyline's order. A hit on the joint shared with the
+        // previous segment, within the tolerance of that segment's hit, is the same point and
+        // is dropped; the earlier segment's point is kept.
+        let mut out = PointHits::new();
+        let mut last: Option<(usize, Point3)> = None;
+        for (i, w) in poly.points().windows(2).enumerate() {
             let seg = LineRef {
                 origin: w[0],
                 dir: w[1] - w[0],
@@ -166,16 +171,17 @@ pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {
             if seg.dir.length_squared() == 0.0 {
                 continue;
             }
-            if let Some(t) = line_line(line, &seg)
-                && let Some(p) = line.point_in_range(t)
+            let Some(p) = line_line(line, &seg).and_then(|t| line.point_in_range(t)) else {
+                continue;
+            };
+            if let Some((j, q)) = last
+                && j + 1 == i
+                && q.distance_to(p) <= INTERSECTION_TOLERANCE
             {
-                hits.push((t, p));
+                continue;
             }
-        }
-        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut out = PointHits::new();
-        for (_, p) in hits {
-            push_merged(&mut out, p);
+            out.push(p);
+            last = Some((i, p));
         }
         return out;
     }
@@ -556,7 +562,7 @@ mod tests {
         );
         let g = Line3D::create(p(1.0 + 1e-9, 0.0, 0.0), p(2.0, 0.0, 0.0)).unwrap();
         assert!(a.intersect_with_curve(&Curve3D::Line(g)).is_empty());
-        // A polyline: one point per segment crossing, in line order.
+        // A polyline: one point per segment crossing, in the polyline's order.
         let poly = crate::curve3d::Polyline3D::create(vec![
             p(0.2, -1.0, 0.0),
             p(0.2, 1.0, 0.0),
@@ -568,7 +574,16 @@ mod tests {
         assert!(close(h[0], p(0.2, 0.0, 0.0)) && close(h[1], p(0.3, 0.0, 0.0)));
         let back = Line3D::create(p(1.0, 0.0, 0.0), p(-1.0, 0.0, 0.0)).unwrap();
         let h = back.intersect_with_curve(&Curve3D::Polyline(poly));
-        assert!(close(h[0], p(0.3, 0.0, 0.0)) && close(h[1], p(0.2, 0.0, 0.0)));
+        assert!(close(h[0], p(0.2, 0.0, 0.0)) && close(h[1], p(0.3, 0.0, 0.0)));
+        // Through a joint: one point, from the earlier segment.
+        let vee = crate::curve3d::Polyline3D::create(vec![
+            p(0.5, 1.0, 0.0),
+            p(0.5, 0.0, 0.0),
+            p(0.7, 1.0, 0.0),
+        ])
+        .unwrap();
+        let h = a.intersect_with_curve(&Curve3D::Polyline(vee));
+        assert_eq!(h.as_slice(), &[p(0.5, 0.0, 0.0)]);
     }
 
     #[test]
