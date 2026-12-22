@@ -14,11 +14,13 @@
 //! save is one commit of the container, so earlier versions stay readable
 //! ([`Document::open_version`]).
 //!
-//! An `.f3d` export is a well-formed archive (document manifest, properties, the active
-//! sub-asset with its manifest and a design segment) whose design segment holds one
-//! record naming a blob part; the blob part carries the same three sections as one JSON
-//! object. Import reads that part back. Whether the reference application can open such
-//! an archive is an open question (`UNCERTAIN.md`).
+//! An `.f3d` export is a caddywompus-only archive in the current archive grammar
+//! (document manifest, properties, the active sub-asset with its manifest and a design
+//! segment) whose design segment holds one record naming a blob part; the blob part
+//! carries the same three sections as one JSON object. Import reads that part back. The
+//! reference application does not open the design: the record's type and root name are
+//! this format's own, so the reference drops the record and its blob part. Writing the
+//! reference's own record model is the archive writer's work, not this module's.
 
 use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
@@ -27,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cw_c3d::Container;
+use cw_f3d::manifest::{DESIGN_SEGMENT_TYPE, FORMAT_CONSTANT_2707};
 use cw_f3d::{
     BlobName, Design as F3dDesign, F3dDocument, Manifest, MetaHeader, ModuleVersions, Properties,
     RecordData, SaveOptions, Segment, SubAssetManifest, TypeEntry,
@@ -57,12 +60,19 @@ const PAYLOAD_FOLDER: &str = "CaddywompusDesign.BlobParts";
 /// The blob file-name prefix and extension of the design payload.
 const PAYLOAD_PREFIX: &str = "CWDESIGN";
 const PAYLOAD_EXTENSION: &str = "json";
-/// The record type of the payload reference (an identifier of this format).
+/// The record type of the payload reference (an identifier of this format, unknown to
+/// the reference application).
 const PAYLOAD_TYPE_ID: &str = "4F1C9A62-7B3E-4D85-A0C2-6E19B7D3F508";
-/// The record type of the asset settings root.
-const SETTINGS_TYPE_ID: &str = "98542EB9-A4F2-4137-A808-DBB5B3CD6159";
-/// The build stamp written into exports.
-const EXPORT_BUILD_STAMP: u32 = 0x0800_0001;
+/// The root name of the payload record (no root name of the reference application).
+const PAYLOAD_ROOT: &str = "CaddywompusDesign";
+/// The build stamp of the current archive grammar: a fixed placeholder in the document
+/// manifest and every stream header.
+const EXPORT_BUILD_STAMP: u32 = 1234;
+/// The two words after the format constant of the current grammar, in the document
+/// manifest and the stream header (they encode the writing build).
+const FORMAT_WORDS: [u32; 2] = [38, 0x2A4C_0040];
+/// The trailing name of a document manifest written by an export.
+const EXPORT_TRAILING_NAME: &str = "NA_EXPORT";
 
 /// The `design/meta` section.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -464,6 +474,16 @@ impl Document {
     }
 }
 
+/// The design segment of a design first written in the current grammar: its name and
+/// type are both the design segment type, so its folder is that name with the suffix 1.
+fn design_segment() -> Segment {
+    Segment {
+        index: 0,
+        name: DESIGN_SEGMENT_TYPE.into(),
+        segment_type: DESIGN_SEGMENT_TYPE.into(),
+    }
+}
+
 /// A random GUID in the 8-4-4-4-12 layout (version 4, variant bits set).
 fn random_guid() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -520,7 +540,7 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
     let asset_id = random_guid();
     let blob_name = BlobName::format(PAYLOAD_PREFIX, &random_guid(), PAYLOAD_EXTENSION);
     let mut doc = F3dDocument::new();
-    let manifest = Manifest::new_design(
+    let mut manifest = Manifest::new_design(
         random_guid().as_str().into(),
         random_guid().as_str().into(),
         EXPORT_BUILD_STAMP,
@@ -528,6 +548,9 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
         asset_id.as_str().into(),
         vec!["FusionAssetName".into()],
     );
+    manifest.format_constant = FORMAT_CONSTANT_2707;
+    manifest.format_words = Some(FORMAT_WORDS);
+    manifest.trailing_name = Some(EXPORT_TRAILING_NAME.into());
     doc.set_manifest(manifest);
     doc.set_properties(Properties::default());
     doc.set_sub_asset_manifest(
@@ -537,48 +560,37 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
             asset_id: asset_id.as_str().into(),
             version_id: random_guid().as_str().into(),
             asset_type: "FusionAssetType".into(),
-            format_constant: 14,
+            format_constant: FORMAT_CONSTANT_2707,
             modules: ModuleVersions::default(),
             base_asset_type: "Neutron3DAssetType".into(),
             flag: 0,
             sub_type: Default::default(),
             dependencies: Vec::new(),
-            counter: 1,
+            counter: 0,
             extended: None,
-            counter2: None,
-            segments: vec![Segment::design()],
+            // The number the next segment would get: the design segment is the only one.
+            counter2: Some(1),
+            segments: vec![design_segment()],
         },
     );
-    let types = vec![
-        TypeEntry {
-            id: SETTINGS_TYPE_ID.into(),
-            ..TypeEntry::default()
-        },
-        TypeEntry {
-            id: PAYLOAD_TYPE_ID.into(),
-            ..TypeEntry::default()
-        },
-    ];
+    let types = vec![TypeEntry {
+        id: PAYLOAD_TYPE_ID.into(),
+        ..TypeEntry::default()
+    }];
     let body = wide(&blob_name);
-    let records = [
-        RecordData {
-            type_index: 0,
-            id: 0,
-            root_name: Cow::Borrowed(b"AssetSettings"),
-            body: Cow::Borrowed(&[0]),
-            section: None,
-        },
-        RecordData {
-            type_index: 1,
-            id: 1,
-            root_name: Cow::Borrowed(b"CaddywompusDesign"),
-            body: Cow::Owned(body),
-            section: None,
-        },
-    ];
-    let segment = F3dDesign::build(MetaHeader::design(EXPORT_BUILD_STAMP), types, &records, 2)
+    let records = [RecordData {
+        type_index: 0,
+        id: 0,
+        root_name: Cow::Borrowed(PAYLOAD_ROOT.as_bytes()),
+        body: Cow::Owned(body),
+        section: None,
+    }];
+    let mut header = MetaHeader::design_2707(EXPORT_BUILD_STAMP);
+    header.segment_name = DESIGN_SEGMENT_TYPE.into();
+    header.format_words = Some(FORMAT_WORDS);
+    let segment = F3dDesign::build(header, types, &records, 1)
         .map_err(|e| DesignError::internal(format!("cannot build the design segment: {e}")))?;
-    doc.set_design(ACTIVE_FOLDER, "Design1", segment);
+    doc.set_design(ACTIVE_FOLDER, &design_segment().folder(), segment);
     doc.set_member(
         &format!("{ACTIVE_FOLDER}/{PAYLOAD_FOLDER}/{blob_name}"),
         json,
@@ -606,7 +618,7 @@ pub fn import_f3d_bytes(bytes: &[u8]) -> DesignResult<Design> {
         .active_sub_asset()
         .ok_or_else(|| DesignError::bad_call("the archive has no active design"))?;
     let segment = active
-        .design()
+        .design_in(&design_segment().folder())
         .map_err(|e| DesignError::bad_call(format!("the design segment cannot be read: {e}")))?;
     let name = segment
         .blob_references()
