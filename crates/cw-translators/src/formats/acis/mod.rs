@@ -1,19 +1,26 @@
 //! ACIS bodies in the save-file format: SAT text and SAB binary records.
 
-pub mod binary;
-pub mod layout;
-pub mod model;
-pub mod read;
-pub mod text;
-pub mod write;
-
 use cw_brep::BRepBody;
+use cw_sab::acis::entities::form::XBody;
+use cw_sab::acis::entities::{read, topology, write};
+use cw_sab::acis::layout::{self, Target};
+use cw_sab::acis::model::{self, Decoded, Header};
+use cw_sab::acis::{AcisError, binary, text};
 
 use crate::clock::LocalTime;
 use crate::error::{Result, TranslatorError};
-use crate::formats::exchange::{XBody, from_body, to_body};
-use layout::Target;
-use model::{Decoded, Header, bad};
+use crate::formats::exchange::finish_body;
+
+/// An error of the save-format layer as a translator error.
+fn acis_err(e: AcisError) -> TranslatorError {
+    match e {
+        AcisError::Malformed(m) => TranslatorError::parse(format!("ACIS: {m}")),
+        AcisError::Unsupported(m) => TranslatorError::unsupported(format!("ACIS: {m}")),
+        AcisError::Invalid(m) => TranslatorError::invalid(format!("ACIS: {m}")),
+        AcisError::Failed(m) => TranslatorError::failed(format!("ACIS: {m}")),
+        AcisError::Sab(e) => TranslatorError::parse(format!("ACIS binary stream: {e}")),
+    }
+}
 
 /// What a save writes besides the bodies.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,10 +63,27 @@ fn target(version: i32) -> Result<Target> {
         .ok_or_else(|| TranslatorError::invalid(format!("invalid SAT version enum {version}")))
 }
 
+/// The save form of a kernel body.
+///
+/// # Errors
+/// A dangling reference or a loop whose side cannot be found.
+pub fn from_body(body: &BRepBody) -> Result<XBody> {
+    topology::from_topology(body.topology(), body.body_id()).map_err(acis_err)
+}
+
+/// A kernel body from its save form.
+///
+/// # Errors
+/// An inconsistent form or a topology the validity check refuses.
+pub fn to_body(x: &XBody) -> Result<BRepBody> {
+    let built = topology::to_topology(x).map_err(acis_err)?;
+    Ok(finish_body(built.topology, &built.points))
+}
+
 fn prepare(bodies: &[BRepBody], o: &SaveOptions) -> Result<(Header, Vec<model::Record>, Target)> {
     let t = target(o.version)?;
     let xs: Vec<XBody> = bodies.iter().map(from_body).collect::<Result<_>>()?;
-    let recs = write::Records::build(&xs, t)?;
+    let recs = write::Records::build(&xs, t).map_err(acis_err)?;
     let header = Header {
         version: t.header,
         records: 0,
@@ -91,7 +115,7 @@ pub fn sat_text(bodies: &[BRepBody], o: &SaveOptions) -> Result<String> {
 /// An invalid version, or geometry the format cannot carry.
 pub fn sab_bytes(bodies: &[BRepBody], o: &SaveOptions) -> Result<Vec<u8>> {
     let (h, recs, t) = prepare(bodies, o)?;
-    binary::encode(&h, &recs, t.legacy_magic(), t.end_word())
+    binary::encode(&h, &recs, t.legacy_magic(), t.end_word()).map_err(acis_err)
 }
 
 /// Decodes text or binary records.
@@ -100,11 +124,13 @@ pub fn sab_bytes(bodies: &[BRepBody], o: &SaveOptions) -> Result<Vec<u8>> {
 /// Data in neither encoding, or a malformed stream.
 pub fn decode(data: &[u8]) -> Result<Decoded> {
     if binary::is_binary(data) {
-        binary::decode(data)
+        binary::decode(data).map_err(acis_err)
     } else if text::is_text(data) {
-        text::decode(data)
+        text::decode(data).map_err(acis_err)
     } else {
-        Err(bad("neither text nor binary ACIS data"))
+        Err(TranslatorError::parse(
+            "ACIS: neither text nor binary ACIS data",
+        ))
     }
 }
 
@@ -113,7 +139,10 @@ pub fn decode(data: &[u8]) -> Result<Decoded> {
 #[must_use]
 pub fn exchange_bodies(d: &Decoded) -> Vec<Result<XBody>> {
     let r = read::Reader::new(d);
-    r.bodies().into_iter().map(|b| r.body(b)).collect()
+    r.bodies()
+        .into_iter()
+        .map(|b| r.body(b).map_err(acis_err))
+        .collect()
 }
 
 /// The bodies of text or binary ACIS data, in file order; bodies without faces are left

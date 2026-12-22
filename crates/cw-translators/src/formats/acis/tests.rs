@@ -7,10 +7,10 @@ use cw_math::{Point3, Vector3};
 use super::layout::{SUBTYPE_TAG, Target};
 use super::*;
 use crate::atf::settings::TessellationSettings;
-use crate::formats::exchange::{
-    XCoedge, XEdge, XFace, XShell, face_walk, surface_as_nurbs, trim_curve,
-};
+use crate::formats::exchange::face_walk;
 use crate::tess::{mesh_volume, tessellate_body};
+use cw_sab::acis::entities::form::{XCoedge, XEdge, XFace, XShell};
+use cw_sab::acis::entities::geometry::{surface_as_nurbs, trim_curve};
 
 const DATE: &str = "Tue Dec 22 10:00:00 2026";
 
