@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Member, for_each_member};
-use cw_sab::header::{FUSION_PRODUCT_ID, FUSION_RESABS, FUSION_RESNOR, history_units};
+use cw_sab::header::{FUSION_PRODUCT_ID, FUSION_RESABS, FUSION_RESNOR};
 use cw_sab::{Format, Item, SabFile, Section, Token, Tokenizer, Writer};
 
 /// Rewrites `file` item by item, decoding and re-encoding every token of every record.
@@ -96,7 +96,12 @@ fn check_member(m: &Member, totals: &mut Totals) {
         "{}: history section",
         m.name
     );
-    assert_eq!(h.format_revision(), 2, "{}", m.name);
+    // Ground truth (every recovered member, kernel 229.10): revision 1. The writer stores the
+    // kernel's save file-format version in flags bits 1-7 (@1804c06f0, written as the fourth
+    // header int @1804bd9e0), and the reader folds the revision into the full version for
+    // comparison only (@1801159f0, restore gates @180113cd0), so the value tracks the writing
+    // kernel rather than a fixed constant.
+    assert_eq!(h.format_revision(), 1, "{}", m.name);
     assert_eq!(h.record_count, 0, "{}", m.name);
     assert_eq!(
         h.product_id.bytes,
@@ -106,13 +111,25 @@ fn check_member(m: &Member, totals: &mut Totals) {
     );
     assert_eq!(h.resabs, FUSION_RESABS, "{}", m.name);
     assert_eq!(h.resnor, FUSION_RESNOR, "{}", m.name);
+    // Ground truth (kernel 229.10): history bodies (.smbh) store the writing kernel's minor
+    // version × 10.0 (= 100.0 here); ordinary bodies (.smb) always store 10.0. The save path
+    // passes minor × 10.0 for history bodies (@180069140 → @1805c7670) and a fixed value for
+    // ordinary ones (@1800694d0). `history_units`'s coarse 226/227-era rule gives 30.0 for
+    // 229.10 and is not the stored contract.
     let units = if m.history {
-        history_units(h.kernel_version.bytes)
+        let version = h.kernel_version.as_str().unwrap_or("");
+        let minor = version
+            .split(' ')
+            .nth(1)
+            .and_then(|v| v.split('.').nth(1))
+            .and_then(|part| part.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        minor * 10.0
     } else {
         10.0
     };
     assert_eq!(h.units, units, "{}", m.name);
-    assert_eq!(h.full_version(), h.version * 100 + 2);
+    assert_eq!(h.full_version(), h.version * 100 + 1);
 
     // The first record is `asmheader` with the bare kernel version.
     let first = file.records().next().unwrap();
