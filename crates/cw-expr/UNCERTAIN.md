@@ -211,6 +211,16 @@ and each has a test in `tests/uncertain.rs` marked
     expected in mm is 5 mm), and a product of bare numbers takes it once (`2 * 3` is 6 mm).
     `policy::DIMENSIONLESS_RESULT_TAKES_EXPECTED_UNIT`; test
     `dimensionless_result_takes_expected_unit`.
+    RESOLVED IN PART, PIN STANDS: the native evaluate path checks the result's dimension against
+    the expected units and, when the result is unitless while the expected unit is not, a
+    unitless-rescue path assigns the expected units as the node's default unit (only when its
+    current default is unitless), turns on convert-to-default and re-evaluates, so a dimensionless
+    result takes the expected unit; a variable-node check gates the rescue and non-variable nodes
+    such as a product always take it. cw matches the mechanism — `2 * 3` is 6 mm and
+    `10 mm / 2 mm` is 5 mm — but the evaluateExpression API's exact return convention (expected
+    units vs internal units) is caller-injected and not derivable from the expression text, so
+    cw's internal-unit values (0.6 / 0.5) still need differential confirmation; the pin stands
+    ignored.
 21. **Unitless parameters next to dimensioned values** are read in the sibling's unit like a
     bare number (`n + 1 mm`). Compiler `unify`; test `unitless_parameter_next_to_length`.
 22. **Booleans and conditions.** Booleans act as 1 and 0 in arithmetic; a dimensionless number

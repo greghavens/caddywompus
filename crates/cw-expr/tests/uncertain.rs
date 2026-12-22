@@ -198,7 +198,7 @@ fn random_form() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native evaluate checks the result dimension against the expected units and a unitless-rescue path assigns the expected units as the default unit of a dimensionless result and re-evaluates, so 2 * 3 is 6 mm and 10 mm / 2 mm is 5 mm; but the evaluateExpression return convention (expected vs internal units) is caller-injected, so cw's internal-unit values 0.6 / 0.5 still need differential confirmation"]
 fn dimensionless_result_takes_expected_unit() {
     // evaluateExpression("2 * 3", "mm") 0.6; ("10 mm / 2 mm", "mm") 0.5.
     close(ev("2 * 3", "mm").unwrap(), 0.6);
