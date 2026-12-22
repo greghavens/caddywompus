@@ -3893,3 +3893,254 @@ mod r2007 {
         crc64_mirrored(!r1, &bytes)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::cad::{CadLayer, LwVertex};
+
+    const ALL: [CadVersion; 4] = [
+        CadVersion::R2007,
+        CadVersion::R2010,
+        CadVersion::R2013,
+        CadVersion::R2018,
+    ];
+
+    fn stamp() -> Stamp {
+        Stamp {
+            day: 2_461_000,
+            ms: 43_200_000,
+            seed: 0x1234_5678_9abc_def0,
+        }
+    }
+
+    /// A database with every entity kind, a block and its insert, an off layer, a frozen
+    /// layer, an extra linetype and a true-colour entity.
+    fn sample() -> CadDatabase {
+        let mut db = CadDatabase::new();
+        db.insunits = 4;
+        db.surfu = 9;
+        db.surfv = 11;
+        let mut off = CadLayer::new("Hidden");
+        off.on = false;
+        off.color = 3;
+        off.linetype = "DASHED".into();
+        db.layers.push(off);
+        let mut frozen = CadLayer::new("Frozen");
+        frozen.frozen = true;
+        frozen.plot = false;
+        frozen.true_color = Some([10, 200, 30]);
+        frozen.line_weight = 50;
+        db.layers.push(frozen);
+        let z = Vector3::new(0.0, 0.0, 1.0);
+        let p = Point3::new;
+        db.blocks.push(CadBlock {
+            name: "Bolt".into(),
+            base: p(1.0, 1.0, 0.0),
+            entities: vec![
+                CadEntity::new(
+                    0,
+                    CadKind::Circle {
+                        center: p(1.0, 1.0, 0.0),
+                        radius: 0.5,
+                        normal: z,
+                    },
+                ),
+                CadEntity::new(
+                    0,
+                    CadKind::Line {
+                        start: p(0.0, 1.0, 0.0),
+                        end: p(2.0, 1.0, 0.0),
+                    },
+                ),
+            ],
+        });
+        let mut ents = vec![
+            CadEntity::new(
+                0,
+                CadKind::Line {
+                    start: p(0.0, 0.0, 0.0),
+                    end: p(10.0, 5.0, 0.0),
+                },
+            ),
+            CadEntity::new(
+                0,
+                CadKind::Line {
+                    start: p(1.0, 2.0, 3.0),
+                    end: p(4.0, 5.0, 6.5),
+                },
+            ),
+            CadEntity::new(
+                1,
+                CadKind::Circle {
+                    center: p(5.0, 5.0, 0.0),
+                    radius: 2.5,
+                    normal: z,
+                },
+            ),
+            CadEntity::new(
+                0,
+                CadKind::Arc {
+                    center: p(0.0, 0.0, 1.0),
+                    radius: 3.0,
+                    start_angle: 0.25,
+                    end_angle: 2.0,
+                    normal: Vector3::new(0.0, 0.6, 0.8),
+                },
+            ),
+            CadEntity::new(
+                0,
+                CadKind::Ellipse {
+                    center: p(20.0, 0.0, 0.0),
+                    major_axis: Vector3::new(4.0, 0.0, 0.0),
+                    normal: z,
+                    ratio: 0.5,
+                    start: 0.0,
+                    end: std::f64::consts::TAU,
+                },
+            ),
+            CadEntity::new(
+                0,
+                CadKind::Spline {
+                    degree: 3,
+                    knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                    control_points: vec![
+                        p(0.0, 10.0, 0.0),
+                        p(1.0, 12.0, 0.0),
+                        p(3.0, 12.0, 0.0),
+                        p(4.0, 10.0, 0.0),
+                    ],
+                    weights: vec![1.0, 0.7, 0.7, 1.0],
+                    closed: false,
+                    periodic: false,
+                },
+            ),
+            CadEntity::new(
+                0,
+                CadKind::Spline {
+                    degree: 2,
+                    knots: vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+                    control_points: vec![
+                        p(10.0, 10.0, 0.0),
+                        p(11.0, 12.0, 0.0),
+                        p(13.0, 12.0, 0.0),
+                        p(14.0, 10.0, 1.0),
+                    ],
+                    weights: Vec::new(),
+                    closed: false,
+                    periodic: false,
+                },
+            ),
+            CadEntity::new(
+                0,
+                CadKind::LwPolyline {
+                    vertices: vec![
+                        LwVertex {
+                            x: 0.0,
+                            y: 0.0,
+                            bulge: 0.0,
+                        },
+                        LwVertex {
+                            x: 5.0,
+                            y: 0.0,
+                            bulge: 0.5,
+                        },
+                        LwVertex {
+                            x: 5.0,
+                            y: 5.0,
+                            bulge: 0.0,
+                        },
+                    ],
+                    elevation: 2.0,
+                    normal: z,
+                    closed: true,
+                },
+            ),
+            CadEntity::new(
+                0,
+                CadKind::LwPolyline {
+                    vertices: vec![
+                        LwVertex {
+                            x: 1.0,
+                            y: 1.0,
+                            bulge: 0.0,
+                        },
+                        LwVertex {
+                            x: 2.0,
+                            y: 3.0,
+                            bulge: 0.0,
+                        },
+                    ],
+                    elevation: 0.0,
+                    normal: Vector3::new(1.0, 0.0, 0.0),
+                    closed: false,
+                },
+            ),
+            CadEntity::new(
+                0,
+                CadKind::Polyline3d {
+                    points: vec![p(0.0, 0.0, 0.0), p(1.0, 0.0, 1.0), p(1.0, 1.0, 2.0)],
+                    closed: true,
+                },
+            ),
+            CadEntity::new(
+                0,
+                CadKind::PolyfaceMesh {
+                    vertices: vec![
+                        p(0.0, 0.0, 0.0),
+                        p(1.0, 0.0, 0.0),
+                        p(1.0, 1.0, 0.0),
+                        p(0.0, 1.0, 0.0),
+                        p(0.5, 0.5, 1.0),
+                    ],
+                    faces: vec![[1, 2, 3, 4], [1, 2, 5, 0], [2, 3, 5, 0]],
+                },
+            ),
+            CadEntity::new(0, CadKind::Point(p(7.0, 8.0, 9.0))),
+            CadEntity::new(
+                0,
+                CadKind::Insert {
+                    block: 0,
+                    position: p(30.0, 30.0, 0.0),
+                    scale: [2.0, 2.0, 2.0],
+                    rotation: 0.5,
+                    normal: z,
+                },
+            ),
+            CadEntity::new(
+                2,
+                CadKind::Insert {
+                    block: 0,
+                    position: p(40.0, 30.0, 0.0),
+                    scale: [1.0, 1.5, 1.0],
+                    rotation: 0.0,
+                    normal: z,
+                },
+            ),
+        ];
+        ents[0].color = CadColor::Rgb([255, 128, 0]);
+        ents[1].color = CadColor::Index(1);
+        ents[3].color = CadColor::ByBlock;
+        ents[11].invisible = true;
+        db.entities = ents;
+        db
+    }
+
+    /// Writes the sample for every release into the directory `CW_DWG_SAMPLE_DIR` names,
+    /// for checking with other readers; does nothing when it is unset.
+    #[test]
+    fn dwg_dump_samples_when_asked() {
+        let Some(dir) = std::env::var_os("CW_DWG_SAMPLE_DIR") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let mut empty = CadDatabase::new();
+        empty.measurement = 0;
+        for v in ALL {
+            let bytes = write_indexed(&sample(), v, stamp()).unwrap().0;
+            std::fs::write(dir.join(format!("sample_{}.dwg", v.acadver())), bytes).unwrap();
+            let bytes = write_indexed(&empty, v, stamp()).unwrap().0;
+            std::fs::write(dir.join(format!("empty_{}.dwg", v.acadver())), bytes).unwrap();
+        }
+    }
+}
