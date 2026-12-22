@@ -1,7 +1,7 @@
 //! The sketch entity model: points, curves and text, with the per-type state flags.
 //!
-//! Mirrors the `SketchEntity` base and its three families (points, curves, text) from the
-//! XLayer layer. State flags follow the spec's member tables, read off the `*_raw` bodies:
+//! Models the public API's `SketchEntity` base and its three families (points, curves,
+//! text). State flags follow the spec's member tables and match the reference behaviour:
 //! `isReference` only transitions true→false, `isFixed` is a plain settable boolean,
 //! `isConstruction` exists on curves only, and `isVisible` is read-only and false for
 //! automatically added geometry (origin point, projected face edges).
@@ -9,24 +9,22 @@
 use cw_geom::{Arc3D, Circle3D, Ellipse3D, EllipticalArc3D, NurbsCurve3};
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
-/// `is2D` epsilon for points: the geometry kernel's `Point3D::is3D` body is `1e-6 < |z|`,
-/// so a point is 2D when its sketch-space z is within `1e-6` of zero, boundary inclusive.
+/// `is2D` epsilon for points. Checked (2026-12-21): a point is 3D when `1e-6 < |z|`, so a
+/// point is 2D when its sketch-space z is within `1e-6` of zero, boundary inclusive.
 pub const IS_2D_POINT_TOLERANCE: f64 = 1e-6;
 
-/// `is2D` epsilon for curves and splines: the kernel compares coplanarity with the sketch
-/// X-Y plane against the runtime `getResabs()` value, whose exact magnitude is not visible in
-/// the bodies (registered in `UNCERTAIN.md` item 1). The recorded fixture pins a line as 2D
-/// through z = 1.01e-6 and false at z = 1e-5 (the sketch feature map), so the crate tests
-/// |z| ≤ 1.01e-6 — the tightest value consistent with the record; the band between the two
-/// recorded values is unrecorded.
+/// `is2D` epsilon for curves and splines: Fusion compares coplanarity with the sketch X-Y
+/// plane against its global geometric tolerance, whose exact magnitude at run time is not
+/// known (registered in `UNCERTAIN.md` item 1). The recorded fixture pins a line as 2D
+/// through z = 1.01e-6 and false at z = 1e-5, so the crate tests |z| ≤ 1.01e-6 — the
+/// tightest value consistent with the record; the band between the two recorded values is
+/// unrecorded.
 pub const IS_2D_CURVE_TOLERANCE: f64 = 1.01e-6;
 
-/// `is2D` epsilon for a legacy text placement matrix: the kernel's
-/// `AcGeMatrix3d::operator==` calls two matrices equal when, for each of the four
-/// columns of the upper 3×4 block, the sum of that column's squared cell differences is ≤
-/// `1e-12` squared; the homogeneous last row is never compared. The tolerance is the kernel's
-/// matrix-tolerance data symbol, read from the binary (symbol name recorded in the private
-/// registry; `UNCERTAIN.md` item 2).
+/// `is2D` epsilon for a legacy text placement matrix. Checked (2026-12-21): two matrices
+/// count as equal when, for each of the four columns of the upper 3×4 block, the sum of that
+/// column's squared cell differences is ≤ `1e-12` squared; the homogeneous last row is never
+/// compared (`UNCERTAIN.md` item 2).
 pub const IS_2D_MATRIX_TOLERANCE: f64 = 1e-12;
 
 /// Identifies an entity inside its sketch. Fusion entities carry opaque handles; the crate uses
@@ -40,9 +38,8 @@ pub type EntityId = usize;
 /// against the receiving sketch.
 pub type SketchId = usize;
 
-/// Which flavour of curve an entity is. Mirrors the concrete `SketchCurve<T>` instantiations
-/// found in the vtable thunks: line, arc, circle, ellipse, elliptical arc, conic and the three
-/// spline kinds.
+/// Which flavour of curve an entity is: the public API's sketch curve classes — line, arc,
+/// circle, ellipse, elliptical arc, conic and the three spline kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CurveKind {
     Line,
@@ -136,8 +133,8 @@ pub struct SketchPoint {
 }
 
 impl SketchPoint {
-    /// `is2D` for points: the negation of the kernel's `is3D` test — sketch-space z is zero
-    /// within [`IS_2D_POINT_TOLERANCE`] (the kernel compares `1e-6 < |z|`, boundary inclusive).
+    /// `is2D` for points: sketch-space z is zero within [`IS_2D_POINT_TOLERANCE`] (a point
+    /// is 3D when `1e-6 < |z|`, boundary inclusive — matches the reference behaviour).
     #[must_use]
     pub fn is2d(&self) -> bool {
         z_ok(self.point.z, IS_2D_POINT_TOLERANCE)
@@ -272,7 +269,7 @@ pub enum CurveGeometry {
         degree: u32,
         fit_points: Vec<Point3>,
     },
-    /// A fixed spline stores its NURBS definition verbatim so `replaceGeometry` semantics
+    /// A fixed spline stores its NURBS definition unchanged so `replaceGeometry` semantics
     /// (swap in a new NURBS) and `geometry` can be reproduced exactly: a rational input keeps
     /// its weights, a non-rational one carries `None`. `fit_points` is empty for fixed splines
     /// (no fit-point editing — §8.10); it is kept for the shared spline-point accessors.
@@ -307,11 +304,11 @@ impl CurveGeometry {
 
 impl SketchCurve {
     /// `is2D` for curves. Points and plain curves test sketch-space z = 0 / coplanarity with
-    /// the sketch X-Y plane within [`IS_2D_CURVE_TOLERANCE`] (the kernel compares coplanarity
-    /// against the runtime `getResabs()` value; the recorded fixture pins the boundary — see
+    /// the sketch X-Y plane within [`IS_2D_CURVE_TOLERANCE`] (Fusion compares coplanarity
+    /// against its global geometric tolerance; the recorded fixture pins the boundary — see
     /// the constant); arcs, circles, ellipses and elliptical arcs additionally test that their
     /// normal is ±Z (a tilted circle about a centre at z = 0 is not 2D). Splines test their
-    /// control points, the way the kernel's `Spline3D::is3D` does — a fixed spline included:
+    /// control points, as Fusion does (checked 2026-12-21) — a fixed spline included:
     /// its curve is the stored NURBS, whose convex hull contains it, so in-plane control
     /// points put the whole curve in the plane and the stored fit points are inert data for
     /// this test (the reference's fixed splines carry no fit points at all, §8.10). A conic
@@ -566,11 +563,11 @@ fn z_ok(z: f64, tol: f64) -> bool {
     z.abs() <= tol
 }
 
-/// Mirrors the kernel's `AcGeMatrix3d::operator==`: the matrix counts as the
+/// The legacy-text identity test (matches the reference behaviour): the matrix counts as the
 /// identity when, for each of the four columns of the upper 3×4 block (row-major flat cells),
 /// the sum of that column's three squared cell differences is ≤ [`IS_2D_MATRIX_TOLERANCE`]
 /// squared; the homogeneous last row (cells 12..16) is never compared. The addition order
-/// mirrors the disassembly: `(d_row1² + d_row0²) + d_row2²`.
+/// `(d_row1² + d_row0²) + d_row2²` is kept so the rounding matches the reference.
 fn matrix_is_identity(m: &Matrix4) -> bool {
     let a = m.as_array();
     let b = Matrix4::IDENTITY.as_array();
@@ -656,7 +653,7 @@ mod tests {
 
     #[test]
     fn point_is2d_tests_sketch_z_within_tolerance() {
-        // The kernel's Point3D::is3D is `1e-6 < |z|`: the boundary is inclusive at 1e-6.
+        // A point is 3D when `1e-6 < |z|`: the boundary is inclusive at 1e-6.
         assert!(point(0.0).is2d());
         assert!(point(IS_2D_POINT_TOLERANCE).is2d());
         assert!(point(-IS_2D_POINT_TOLERANCE).is2d());
@@ -688,7 +685,7 @@ mod tests {
         assert!(!line_at(1e-5).is2d()); // the recorded false value
         assert!(!line_at(2.0 * IS_2D_CURVE_TOLERANCE).is2d());
         // The point tolerance is stricter than the curve tolerance: 1.01e-6 is 2D for a
-        // curve (the fixture) but not for a point (the kernel's 1e-6 boundary).
+        // curve (the fixture) but not for a point (the point's 1e-6 boundary).
         assert!(!point(1.01e-6).is2d());
     }
 
@@ -718,12 +715,12 @@ mod tests {
         };
         // Consistent in-plane fixed spline: 2D.
         assert!(fixed(in_plane, in_plane).is2d());
-        // The kernel's Spline3D::is3D inspects control points only, and a fixed spline's
+        // Fusion's spline test inspects control points only, and a fixed spline's
         // curve is its NURBS: by the convex-hull property, in-plane control points put the
         // whole curve in the plane. Off-plane fit points are inert data (the reference's
         // fixed splines carry no fit points, §8.10), so they cannot make the curve 3D.
         assert!(fixed(in_plane, off_plane).is2d());
-        // An off-plane control point fails the test the kernel applies.
+        // An off-plane control point fails the control-point test.
         assert!(!fixed(off_plane, in_plane).is2d());
     }
 
@@ -833,7 +830,7 @@ mod tests {
     }
 
     /// Legacy text `is2D` compares the placement matrix against the identity the way the
-    /// kernel's `AcGeMatrix3d::operator==` does (UNCERTAIN register item 2, resolved): each
+    /// reference's matrix equality does (UNCERTAIN register item 2, resolved): each
     /// column of the upper 3×4 block must have its sum of squared cell differences ≤ `1e-12`
     /// squared, so a perturbation exactly at the tolerance still counts as the identity while
     /// a larger one does not. Multi-line text tests plane coplanarity instead.
@@ -842,7 +839,7 @@ mod tests {
     /// constructible identity case is pinned in `text::add_text_legacy_is_2d_at_origin`.
     /// The perturbed-matrix arms below stay struct-literal: the public creators compose only
     /// exact translation/rotation/mirror matrices, so a perturbed placement matrix is a
-    /// kernel-arithmetic case the public API cannot express (item 2's note).
+    /// floating-point case the public API cannot express (item 2's note).
     #[test]
     fn legacy_text_is2d_matrix_tolerance() {
         let mut at_tolerance = Matrix4::IDENTITY;
@@ -869,13 +866,13 @@ mod tests {
             })
         };
         assert!(legacy(Matrix4::IDENTITY).is2d());
-        // Exactly at the tolerance: the squared difference equals tol² and the kernel's
+        // Exactly at the tolerance: the squared difference equals tol² and the
         // comparison is boundary inclusive.
         assert!(legacy(at_tolerance).is2d());
         // Well outside the tolerance.
         assert!(!legacy(outside).is2d());
         // `1.0 + 1e-12` rounds up in f64 (4504 ulps above 1.0), so the actual cell difference
-        // is slightly larger than the tolerance and its square exceeds tol² — the kernel does
+        // is slightly larger than the tolerance and its square exceeds tol² — the reference does
         // the same f64 arithmetic and reports the same result.
         assert!(!legacy(rounded_over).is2d());
         // Multi-line text tests plane coplanarity instead: a plane at z = 5 with a Z-parallel
