@@ -774,6 +774,7 @@ impl<'a> CircularPatternFeature<'a> {
         entities: Vec<CircularPatternEntity>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        require_circular_pattern(comp, feature)?;
         validate_entity_kinds(&entities)?;
         if let Some(s) = comp.circular_pattern_state_mut(feature) {
             s.input_entities = entities;
@@ -788,6 +789,7 @@ impl<'a> CircularPatternFeature<'a> {
         axis: PatternAxis,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        require_circular_pattern(comp, feature)?;
         if let Some(s) = comp.circular_pattern_state_mut(feature) {
             s.axis = axis;
         }
@@ -801,6 +803,7 @@ impl<'a> CircularPatternFeature<'a> {
         symmetric: bool,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        require_circular_pattern(comp, feature)?;
         if let Some(s) = comp.circular_pattern_state_mut(feature) {
             s.set_is_symmetric(symmetric);
         }
@@ -814,6 +817,7 @@ impl<'a> CircularPatternFeature<'a> {
         ids: Vec<u64>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        require_circular_pattern(comp, feature)?;
         if let Some(s) = comp.circular_pattern_state_mut(feature) {
             s.set_suppressed_element_ids(ids);
         }
@@ -835,6 +839,7 @@ impl<'a> CircularPatternFeature<'a> {
         suppressed: bool,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        require_circular_pattern(comp, feature)?;
         if let Some(s) = comp.circular_pattern_state_mut(feature) {
             if suppressed {
                 if !s.suppressed_element_ids.contains(&element_id) {
@@ -865,6 +870,9 @@ impl<'a> CircularPatternFeature<'a> {
         feature: FeatureId,
         value: i32,
     ) -> Result<(), FeatureError> {
+        // A dead, foreign or wrong-class handle is rejected before the
+        // direct-design no-op can report success.
+        require_circular_pattern(comp, feature)?;
         // Direct design: the setter is a no-op (§9.3).
         if !comp.feature(feature).is_some_and(|f| f.is_parametric()) {
             return Ok(());
@@ -898,6 +906,18 @@ impl<'a> CircularPatternFeature<'a> {
                 .find(|pid| self.comp.param(**pid).is_some_and(|p| p.role() == role))
                 .and_then(|pid| self.comp.param(*pid))
         })
+    }
+}
+
+/// Ownership and class check shared by the gated setters: the handle must
+/// name a live circular-pattern feature of this component. A dead, foreign
+/// or wrong-class handle fails with code 3 instead of reporting success
+/// without editing anything (the typed API cannot hold such a handle, so the
+/// edit has no target).
+fn require_circular_pattern(comp: &Component, feature: FeatureId) -> Result<(), FeatureError> {
+    match comp.feature(feature) {
+        Some(f) if f.class() == FeatureClass::CircularPattern => Ok(()),
+        _ => Err(FeatureError::InvalidArgument("feature")),
     }
 }
 
@@ -1597,6 +1617,57 @@ mod tests {
             features.item(0).unwrap().pattern_compute_option(),
             Some(PatternComputeOptions::OptimizedPatternCompute)
         );
+    }
+
+    #[test]
+    fn the_feature_setters_reject_a_wrong_class_or_foreign_handle() {
+        // A rolled-to feature of another class passes the roll-back gate; the
+        // setters must still refuse it (code 3) instead of reporting success
+        // without editing anything.
+        let mut comp = Component::new();
+        let input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
+        let pattern = add_circular_pattern(&mut comp, &input).unwrap();
+        let other = comp.add_feature(FeatureClass::Extrude);
+        comp.roll_to(other).unwrap();
+        let invalid = |r: Result<(), FeatureError>| {
+            matches!(r, Err(FeatureError::InvalidArgument("feature")))
+        };
+        assert!(invalid(CircularPatternFeature::set_input_entities(
+            &mut comp,
+            other,
+            entities()
+        )));
+        assert!(invalid(CircularPatternFeature::set_axis(
+            &mut comp,
+            other,
+            axis()
+        )));
+        assert!(invalid(CircularPatternFeature::set_is_symmetric(
+            &mut comp, other, true
+        )));
+        assert!(invalid(CircularPatternFeature::set_suppressed_element_ids(
+            &mut comp,
+            other,
+            vec![1]
+        )));
+        assert!(invalid(CircularPatternFeature::set_element_suppressed(
+            &mut comp, other, 1, true
+        )));
+        assert!(invalid(
+            CircularPatternFeature::set_pattern_compute_option_raw(&mut comp, other, 0)
+        ));
+        // A foreign handle (a pattern of another component) is not a
+        // direct-design no-op either.
+        let mut foreign_comp = Component::new();
+        let foreign = add_circular_pattern(&mut foreign_comp, &input).unwrap();
+        assert!(invalid(
+            CircularPatternFeature::set_pattern_compute_option_raw(&mut comp, foreign, 0)
+        ));
+        // The real pattern is untouched by the refused edits.
+        let features = CircularPatternFeatures::new(&comp);
+        let feature = features.item(0).unwrap();
+        assert_eq!(feature.id(), pattern);
+        assert_eq!(feature.suppressed_element_ids(), Some(&[][..]));
     }
 
     #[test]
