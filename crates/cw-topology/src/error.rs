@@ -72,7 +72,7 @@ pub enum TopologyError {
     /// an unused-edge situation, or a seam on a non-periodic surface.
     /// Crate-owned slug `broken-coedge-structure`. The index is the offending
     /// co-edge, edge or loop.
-    InconsistentCoedges {
+    BrokenCoedgeStructure {
         /// Raw index of the offending entity.
         index: u32,
     },
@@ -80,7 +80,7 @@ pub enum TopologyError {
     /// closed shell run the same way, or a seam's co-edges are not opposed.
     /// Crate-owned slug `misoriented-faces`. The index is the
     /// offending edge or co-edge.
-    InconsistentOrientation {
+    MisorientedFaces {
         /// Raw index of the offending entity.
         index: u32,
     },
@@ -88,7 +88,7 @@ pub enum TopologyError {
     /// `edge-used-more-than-twice`; the manifold counterpart is
     /// [`Topology::is_manifold`](crate::Topology::is_manifold), true when
     /// the body is manifold.
-    NonManifoldEdge {
+    EdgeUsedMoreThanTwice {
         /// Raw index of the edge.
         index: u32,
     },
@@ -96,14 +96,14 @@ pub enum TopologyError {
     /// disconnected fans (faces meeting at the vertex without sharing an
     /// edge) or a branching fan. An ordinary manifold vertex has one cycle
     /// (interior) or one path (sheet boundary).
-    NonManifoldVertex {
+    BrokenVertexFan {
         /// Raw index of the vertex.
         index: u32,
     },
     /// A shell marked closed has a boundary edge (an edge with a single
     /// co-edge reachable from its faces). Crate-owned slug
     /// `closed-shell-with-boundary`.
-    SheetNotClosed {
+    ClosedShellWithBoundary {
         /// Raw index of the shell.
         index: u32,
     },
@@ -116,13 +116,13 @@ pub enum TopologyError {
     },
     /// A body claimed solid has no closed shell. Crate-owned slug
     /// `solid-without-closed-shell`.
-    NoOutsideShell {
+    SolidWithoutClosedShell {
         /// Raw index of the body.
         index: u32,
     },
     /// A degenerate (zero-length) edge used from both sides: its co-edges run
     /// in both directions. Crate-owned slug `degenerate-edge-used-both-ways`.
-    SpurAtBothEnds {
+    DegenerateEdgeUsedBothWays {
         /// Raw index of the edge.
         index: u32,
     },
@@ -194,7 +194,7 @@ pub enum TopologyError {
         second: u32,
     },
     /// A query on a body that is missing or has no lumps.
-    BodyHasNoGeometry {
+    MissingOrEmptyBody {
         /// Raw index of the body.
         index: u32,
     },
@@ -237,13 +237,13 @@ impl TopologyError {
     #[must_use]
     pub fn spec_identifier(&self) -> Option<&'static str> {
         match self {
-            Self::InconsistentCoedges { .. } => Some("broken-coedge-structure"),
-            Self::InconsistentOrientation { .. } => Some("misoriented-faces"),
-            Self::NonManifoldEdge { .. } => Some("edge-used-more-than-twice"),
-            Self::SheetNotClosed { .. } => Some("closed-shell-with-boundary"),
+            Self::BrokenCoedgeStructure { .. } => Some("broken-coedge-structure"),
+            Self::MisorientedFaces { .. } => Some("misoriented-faces"),
+            Self::EdgeUsedMoreThanTwice { .. } => Some("edge-used-more-than-twice"),
+            Self::ClosedShellWithBoundary { .. } => Some("closed-shell-with-boundary"),
             Self::ShellNotConnected { .. } => Some("shell-not-connected"),
-            Self::NoOutsideShell { .. } => Some("solid-without-closed-shell"),
-            Self::SpurAtBothEnds { .. } => Some("degenerate-edge-used-both-ways"),
+            Self::SolidWithoutClosedShell { .. } => Some("solid-without-closed-shell"),
+            Self::DegenerateEdgeUsedBothWays { .. } => Some("degenerate-edge-used-both-ways"),
             Self::InnerLoopOutsideOuter { .. } => Some("inner-loop-outside-outer"),
             Self::FaceWithoutLoops { .. } => Some("outcome code 33: face has no loops"),
             Self::LoopWithoutEdges { .. } => Some("outcome code 43: loop has no edges"),
@@ -253,10 +253,10 @@ impl TopologyError {
             }
             Self::MissingReference { .. }
             | Self::DegenerateEdgeOnRegularSurface { .. }
-            | Self::BodyHasNoGeometry { .. }
+            | Self::MissingOrEmptyBody { .. }
             | Self::DanglingReference { .. }
             | Self::HierarchyMismatch { .. }
-            | Self::NonManifoldVertex { .. }
+            | Self::BrokenVertexFan { .. }
             | Self::SelfIntersectingLoop { .. }
             | Self::HolesIntersecting { .. }
             | Self::ArenaCapacityExceeded { .. } => None,
@@ -270,31 +270,31 @@ impl fmt::Display for TopologyError {
             Self::MissingReference { kind, index } => {
                 write!(f, "missing {kind} {index}")
             }
-            Self::InconsistentCoedges { index } => {
+            Self::BrokenCoedgeStructure { index } => {
                 write!(f, "co-edge structure broken at entity {index}")
             }
-            Self::InconsistentOrientation { index } => {
+            Self::MisorientedFaces { index } => {
                 write!(f, "faces misoriented at entity {index}")
             }
-            Self::NonManifoldEdge { index } => {
+            Self::EdgeUsedMoreThanTwice { index } => {
                 write!(f, "edge {index} is used more than twice")
             }
-            Self::NonManifoldVertex { index } => {
+            Self::BrokenVertexFan { index } => {
                 write!(
                     f,
                     "non-manifold vertex {index}: its incident faces do not form one fan"
                 )
             }
-            Self::SheetNotClosed { index } => {
+            Self::ClosedShellWithBoundary { index } => {
                 write!(f, "shell {index} is marked closed but has a boundary edge")
             }
             Self::ShellNotConnected { index } => {
                 write!(f, "shell {index} is not a connected sheet")
             }
-            Self::NoOutsideShell { index } => {
+            Self::SolidWithoutClosedShell { index } => {
                 write!(f, "body {index} has no closed shell")
             }
-            Self::SpurAtBothEnds { index } => {
+            Self::DegenerateEdgeUsedBothWays { index } => {
                 write!(f, "degenerate edge {index} used from both sides")
             }
             Self::FaceWithoutLoops { index } => {
@@ -327,7 +327,7 @@ impl fmt::Display for TopologyError {
             Self::HolesIntersecting { first, second } => {
                 write!(f, "holes {first} and {second} intersect")
             }
-            Self::BodyHasNoGeometry { index } => {
+            Self::MissingOrEmptyBody { index } => {
                 write!(f, "body {index} is missing or empty")
             }
             Self::DanglingReference { entity, reference } => {
