@@ -190,9 +190,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     element** (earlier writes remain; contract stated in the body and in `run_batch`), and an
     empty batch succeeds. Where: `run_batch`, `check_batch`.
     Test: `evaluator_out_of_range_fails`.
-    CONFIRMED-DIVERGENT. The reference single-point body range-checks its parameter and
-    throws; the batch bodies validate every parameter in the batch (the same range check per
-    element) and an empty batch never validates. The 2D bodies follow the same pattern. Two
+    CONFIRMED-DIVERGENT. The reference single-point evaluation range-checks its parameter and
+    throws; the batch evaluation validates every parameter in the batch (the same range check per
+    element) and an empty batch never validates. The 2D evaluation follows the same pattern. Two
     scope notes: the cited range check is the curve's own validation (call path and test
     identity in the review registry) — it establishes fail-not-extrapolate but does NOT
     establish cw-math's relative `1e-10` slack (a cw-math design choice); and the reference
@@ -215,18 +215,17 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 20. **Length between parameters is never negative**, and **parameter at length fails when it
     runs past a bounded end**. Where: `numeric::arc_length`, `numeric::parameter_at_length`.
     Test: `length_sign_and_overrun`.
-    PINNED (the bodies did not answer the 3D case). What was checked: the reference
+    PINNED (the recorded evidence did not answer the 3D case). What was checked: the reference
     length-at-parameter validates BOTH parameters, throwing an invalid-argument error per
     parameter (call paths and test identity in the review registry), so the sign
     convention of length(from, to) is not statically recoverable. Parameter-at-length: the 3D
-    body validates its parameters before delegating to the kernel routine (name, call flag
+    evaluation validates its parameters and delegates to the kernel routine (name, call flag
     and validation details in the review registry) — 3D overrun behaviour remains unverified;
-    the 2D body DOES clamp:
+    the 2D evaluation DOES clamp:
     when the requested length exceeds the remaining length to a bounded end it returns that end
     (upper or lower bound) with success, no error. The 2D clamp structure also implies a DIRECTIONAL
-    (signed) length: the clamp's comparison against the signed length toward the bound only
-    makes sense if that length is negative when the bound lies before the parameter (the exact
-    branch comparison is in the review registry).
+    (signed) length: the signed length toward the bound is negative when the bound lies before
+    the parameter (the exact branch comparison is in the review registry).
     cw-math's "never negative" + "fail on overrun" likely diverges from the 2D contract, but the
     pin's scenario is a 3D curve whose path has no recoverable behaviour. Pin stands.
 
@@ -235,7 +234,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     placement will differ from Fusion's; a tolerance of 0 is rejected. Where:
     `numeric::adaptive_strokes`. Test: `strokes_point_counts`.
     PINNED (point count not recoverable). What was checked: the reference stroker rejects
-    `tolerance <= 0` with an invalid-argument error in both the 2D and 3D bodies, and validates
+    `tolerance <= 0` with an invalid-argument error in both the 2D and 3D evaluations, and validates
     from/to (test identity in the review registry) — cw-math's `Err(InvalidTolerance)` for
     tol 0 matches. The
     exact point count depends on the kernel sampling, which is not statically
@@ -256,10 +255,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     mechanics in the review registry). Exact sphere and umbilic parity is OPEN pending a
     reference fixture — `+1/r` is cw-math's own convention (sign = -1), and the sphere test is
     kept as a local regression of it, together with the local umbilic fallback (max tangent =
-    unit `du`). EDGE DIVERGENCE: at an umbilic the reference's tangent candidates can both
-    degenerate — Fusion diverges there (candidate selection and normalisation mechanics in
-    the review registry) while
-    cw-math falls back to du. Model kept.
+    unit `du`). EDGE DIVERGENCE: at an umbilic Fusion diverges (tangent-candidate degeneration
+    and selection mechanics in the review registry) while cw-math falls back to du. Model kept.
 
 23. **Iso curves**: the U-direction flag set to true means the curve runs along U with V fixed,
     and geometry evaluators do return an (untrimmed) curve. Where: `iso_direction_from_flag`,
@@ -268,9 +265,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     ALWAYS reports no iso curve (surface-validation sequencing, implementation-count evidence,
     body-index notes and wrapper behaviour in the review registry).
     The flag semantics are therefore unobservable THROUGH THE GEOMETRY API. The FACE evaluator
-    USES the flag: the flag selects the u-parameter line
-    (true) or the v-parameter line (false) before curves are trimmed to the face (forwarding
-    call in the review registry), and there can be several pieces (on the top XY face of a box,
+    USES the flag: the flag selects the u-parameter line (true) or the v-parameter line (false)
+    (forwarding call and trimming sequence in the review registry), and there can be several
+    pieces (on the top XY face of a box,
     true runs along +X and false along +Y). cw-math's true→U mapping already agrees with
     the face behaviour; the divergence is limited to geometry evaluators, where Fusion reports
     no iso curve and cw-math returns the untrimmed curve. Model kept; test un-pinned as its

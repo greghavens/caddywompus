@@ -295,7 +295,7 @@ fn projective_point_transform() {
 
 #[test]
 fn evaluator_out_of_range_fails() {
-    // Confirmed-divergent: single-point and batch bodies throw on the first failing element;
+    // Confirmed-divergent: single-point and batch evaluations throw on the first failing element;
     // the reference publishes no output on failure, while cw-math keeps the earlier successful
     // writes in the caller's slice (partial-write contract, pinned below). Empty batch succeeds.
     // Item 18.
@@ -414,11 +414,10 @@ fn iso_curve_flag_and_support() {
 }
 
 #[test]
-#[ignore = "UNCERTAIN.md item 26: the normal comes from the surface's own evaluation; generic degenerate-partials rule not recoverable"]
+#[ignore = "UNCERTAIN.md item 26: generic degenerate-partials rule not recoverable"]
 fn surface_normal_degeneracy_rule() {
-    // PINNED: Fusion's normal export takes the normal from the surface's own evaluation — no
-    // generic du x dv tolerance rule observed; the relative-1e-12 rule is a cw-math design
-    // choice. Item 26.
+    // PINNED: no generic du x dv tolerance rule observed; the relative-1e-12 rule is a cw-math
+    // design choice (evaluation source and delegation path in the review registry). Item 26.
     assert_eq!(SURFACE_NORMAL_RELATIVE_TOLERANCE, 1e-12);
     let s = Sphere {
         center: Point3::ORIGIN,
