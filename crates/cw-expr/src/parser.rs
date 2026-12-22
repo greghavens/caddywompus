@@ -447,8 +447,16 @@ impl Parser<'_, '_> {
         } else if name == "true" || name == "false" {
             NodeKind::Bool(name == "true")
         } else if unit_name(name).is_some() {
-            let (u, end) = self.unit()?.ok_or_else(|| Fail::Hard(self.hard_here()))?;
-            return self.push(NodeKind::Unit(u), t.start, end);
+            let (unit, factors, end) =
+                self.unit()?.ok_or_else(|| Fail::Hard(self.hard_here()))?;
+            return self.push(
+                NodeKind::Unit {
+                    unit,
+                    factors: factors.into(),
+                },
+                t.start,
+                end,
+            );
         } else if found == Lookup::Unchecked {
             NodeKind::Name
         } else {
@@ -512,9 +520,11 @@ impl Parser<'_, '_> {
             })
         });
         let mut lent_unit = None;
+        let mut unit_factors = Vec::new();
         if unit.is_none() {
-            if let Some((u, e)) = self.unit()? {
+            if let Some((u, factors, e)) = self.unit()? {
                 unit = Some(u);
+                unit_factors = factors;
                 end = e;
             } else if *self.peek() == Tok::Name {
                 // A name right after a number that is not a unit.
@@ -533,6 +543,7 @@ impl Parser<'_, '_> {
                 value,
                 negative: false,
                 unit,
+                unit_factors: unit_factors.into(),
                 details,
                 lent_unit,
             },
@@ -541,10 +552,10 @@ impl Parser<'_, '_> {
         )
     }
 
-    /// A unit expression at the current token, with the byte offset after it; `None` (and
-    /// nothing consumed) when no unit starts here.
-    fn unit(&mut self) -> PResult<Option<(ComplexUnit, u32)>> {
-        let Some(mut u) = self.unit_factor()? else {
+    /// A unit expression at the current token, with its factors as written and the byte
+    /// offset after it; `None` (and nothing consumed) when no unit starts here.
+    fn unit(&mut self) -> PResult<Option<(ComplexUnit, Vec<UnitFactor>, u32)>> {
+        let Some((mut u, mut factors)) = self.unit_factor()? else {
             return Ok(None);
         };
         let mut end = self.toks[self.i - 1].end;
@@ -559,11 +570,14 @@ impl Parser<'_, '_> {
                 self.bump();
             }
             let at = self.tok().start;
-            let Some(f) = self.unit_factor()? else {
+            let Some((f, mut more)) = self.unit_factor()? else {
                 self.reset(m);
                 break;
             };
             let combined = if divide == Some(true) {
+                for g in &mut more {
+                    g.power = -g.power;
+                }
                 u.divide_by(&f)
             } else {
                 u.multiply_by(&f)
@@ -574,30 +588,31 @@ impl Parser<'_, '_> {
                     self.index_of(at),
                 )));
             }
+            factors.extend(more);
             end = self.toks[self.i - 1].end;
         }
-        Ok(Some((u, end)))
+        Ok(Some((u, factors, end)))
     }
 
     /// One unit factor: a unit name or a parenthesised unit expression, with an optional
     /// power `^n` (n a whole number from 1).
-    fn unit_factor(&mut self) -> PResult<Option<ComplexUnit>> {
+    fn unit_factor(&mut self) -> PResult<Option<(ComplexUnit, Vec<UnitFactor>)>> {
         let t = self.tok().clone();
-        let mut u = match t.tok {
+        let (mut u, mut factors) = match t.tok {
             Tok::Name => {
                 let Some(f) = unit_name(&self.src[t.start as usize..t.end as usize]) else {
                     return Ok(None);
                 };
                 self.bump();
-                factor_unit(f)
+                (factor_unit(f), vec![f])
             }
             Tok::LParen => {
                 let m = self.mark();
                 self.bump();
                 match self.unit()? {
-                    Some((u, _)) if *self.peek() == Tok::RParen => {
+                    Some((u, factors, _)) if *self.peek() == Tok::RParen => {
                         self.bump();
-                        u
+                        (u, factors)
                     }
                     _ => {
                         self.reset(m);
@@ -624,17 +639,23 @@ impl Parser<'_, '_> {
                     let caret = self.tok().start;
                     self.bump();
                     self.bump();
-                    if u.powi(n).is_err() {
-                        return Err(Fail::Hard(ExprError::at(
+                    let too_big = || {
+                        Fail::Hard(ExprError::at(
                             ErrorKind::FailedToParse,
-                            self.index_of(caret),
-                        )));
+                            utf16_index(self.src, caret as usize),
+                        ))
+                    };
+                    if u.powi(n).is_err() {
+                        return Err(too_big());
+                    }
+                    for f in &mut factors {
+                        f.power = i8::try_from(i32::from(f.power) * n).map_err(|_| too_big())?;
                     }
                 }
                 _ => return Err(Fail::Hard(self.hard_here())),
             }
         }
-        Ok(Some(u))
+        Ok(Some((u, factors)))
     }
 }
 
@@ -682,36 +703,48 @@ pub fn unit_name(name: &str) -> Option<UnitFactor> {
     }
 }
 
-/// Parses `name = expression`. Returns the name's byte range and the expression's syntax tree.
+/// Parses the text of a value input, which may define a new parameter: `name = expression`
+/// records `name` (it must be a valid name for a new parameter: see `is_new_name`) and parses
+/// the expression after the `=`. Text starting with `=` is empty. Creating the parameter is
+/// the caller's work.
 ///
 /// # Errors
-/// [`ErrorKind::FailedToParse`] when the text does not start with a name and `=`; the errors of
-/// [`parse`] for the expression. Error positions are indexes in the whole equation text; node
-/// positions in the returned tree are relative to the expression part.
-pub fn parse_equation(src: &str) -> Result<(core::ops::Range<usize>, Ast), ExprError> {
-    let toks = tokenize(src, LexOptions::default());
-    match (toks.first(), toks.get(1)) {
-        (
-            Some(Token {
-                tok: Tok::Name,
-                start,
-                end,
-            }),
-            Some(Token {
-                tok: Tok::Assign,
-                end: eq_end,
-                ..
-            }),
-        ) => {
-            let offset = utf16_index(src, *eq_end as usize);
-            let ast = parse(&src[*eq_end as usize..]).map_err(|mut e| {
-                if e.kind.is_positional() {
-                    e.position += offset;
-                }
-                e
-            })?;
-            Ok((*start as usize..*end as usize, ast))
-        }
-        _ => Err(ExprError::at(ErrorKind::FailedToParse, 0)),
+/// [`ErrorKind::ExpressionIsEmpty`] for blank text or text starting with `=`;
+/// [`ErrorKind::FailedToParse`] at the name when it is not a valid new name; the errors of
+/// [`parse_with`] for the expression (positions are indexes in the whole text).
+pub fn parse_value_input(
+    src: &str,
+    opts: &ParseOptions,
+    is_new_name: &dyn Fn(&str) -> bool,
+    lookup: &mut dyn FnMut(&str) -> Result<Lookup, ExprError>,
+) -> Result<(Option<String>, Ast), ExprError> {
+    let toks = tokenize(
+        src,
+        LexOptions {
+            fractional_lengths: opts.fractional_lengths,
+        },
+    );
+    if toks.first().is_some_and(|t| t.tok == Tok::Assign) {
+        return Err(ExprError::new(ErrorKind::ExpressionIsEmpty));
     }
+    if let (Some(name), Some(eq)) = (toks.first(), toks.get(1))
+        && eq.tok == Tok::Assign
+    {
+        let text = &src[name.start as usize..name.end as usize];
+        if !is_new_name(text) {
+            return Err(ExprError::at(
+                ErrorKind::FailedToParse,
+                utf16_index(src, name.start as usize),
+            ));
+        }
+        let offset = utf16_index(src, eq.end as usize);
+        let ast = parse_with(&src[eq.end as usize..], opts, lookup).map_err(|mut e| {
+            if e.kind.is_positional() {
+                e.position += offset;
+            }
+            e
+        })?;
+        return Ok((Some(text.to_owned()), ast));
+    }
+    Ok((None, parse_with(src, opts, lookup)?))
 }

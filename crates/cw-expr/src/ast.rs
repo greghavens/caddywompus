@@ -1,6 +1,6 @@
 //! Syntax tree of a parsed expression, stored as a flat node arena.
 
-use cw_units::ComplexUnit;
+use cw_units::{ComplexUnit, UnitFactor};
 
 use crate::functions::{Constant, Function};
 
@@ -156,6 +156,9 @@ pub enum NodeKind {
         /// The unit written after the number (`10 mm`, `5"`, `10 m / s`, `mm^2`), or carried
         /// by a special form (`1' 2"` is in feet).
         unit: Option<ComplexUnit>,
+        /// The unit's factors as written, in order (a negative power is in the denominator);
+        /// rebuilt text writes these. Empty for a special form's unit.
+        unit_factors: Box<[UnitFactor]>,
         /// Display hints.
         details: NumericDetails,
         /// Byte span of a parameter name written right after the number that lends its unit to
@@ -171,7 +174,12 @@ pub enum NodeKind {
     /// A name standing alone: a parameter reference, decided when the expression is compiled.
     Name,
     /// A unit standing alone, worth one of the unit (`mm`, `m / s`).
-    Unit(ComplexUnit),
+    Unit {
+        /// The unit.
+        unit: ComplexUnit,
+        /// Its factors as written, in order.
+        factors: Box<[UnitFactor]>,
+    },
     /// Unary minus.
     Neg(NodeId),
     /// Parentheses (kept so that they survive re-formatting).
