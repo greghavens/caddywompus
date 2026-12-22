@@ -219,8 +219,10 @@ pub(crate) fn apply_binary(op: Op, a: f64, b: f64) -> Result<f64, ErrorKind> {
 }
 
 std::thread_local! {
-    /// The state of the C runtime's linear congruential generator behind `random()`. Like that
-    /// generator, each thread has its own, seeded on the thread's first draw.
+    /// The state of the C runtime's linear congruential generator behind `random()`. The C
+    /// runtime keeps that generator's state per thread, and `random()` seeds it once per
+    /// thread, on the thread's first draw, so the state here is per thread as well: draws on
+    /// one thread never advance another thread's sequence.
     static RANDOM_STATE: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
@@ -334,8 +336,11 @@ pub(crate) fn run<V: VariableValues + ?Sized>(
                 stack[sp - 1] = apply_binary(op, stack[sp - 1], stack[sp])?;
             }
         }
-        // A non-finite intermediate fails the whole evaluation, so a later comparison, `max`,
-        // `min` or condition cannot hide it.
+        // Every node's successful result is checked: one that is not finite (not-a-number or
+        // an infinity, such as `sqrt(-1)`, `ln(0)` or `exp(1000)`) is the non-finite compute
+        // error, never a successful value, and it fails the whole evaluation, so a later
+        // comparison, `max`, `min` or condition cannot hide it. A domain check of the function
+        // itself (`acos(2)`) fires first, with its own kind.
         if !stack[sp - 1].is_finite() {
             return Err(ErrorKind::NonFiniteResult);
         }
