@@ -371,24 +371,6 @@ pub(crate) fn transform_vector(m: &Transform, v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// The inverse of a rigid placement (rotation and translation).
-pub(crate) fn rigid_inverse(m: &Transform) -> Transform {
-    let r = [
-        [m[0], m[1], m[2]],
-        [m[4], m[5], m[6]],
-        [m[8], m[9], m[10]],
-    ];
-    let t = [m[3], m[7], m[11]];
-    let mut out = crate::types::IDENTITY;
-    for i in 0..3 {
-        for j in 0..3 {
-            out[i * 4 + j] = r[j][i];
-        }
-        out[i * 4 + 3] = -(r[0][i] * t[0] + r[1][i] * t[1] + r[2][i] * t[2]);
-    }
-    out
-}
-
 /// Whether a placement is rigid: orthonormal right-handed rotation columns, no scale,
 /// a bottom row of (0, 0, 0, 1), within the point tolerance.
 #[must_use]
@@ -1089,8 +1071,6 @@ pub(crate) enum RuleFailure {
     EqualPoints,
     /// Three input points are collinear.
     Collinear,
-    /// The inputs are coplanar.
-    Coplanar,
     /// The inputs are parallel.
     Parallel,
     /// Two lines neither meet nor run parallel.
