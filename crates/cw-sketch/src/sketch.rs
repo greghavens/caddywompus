@@ -1104,7 +1104,7 @@ impl Sketch {
 
     /// `Sketch::move(sketchEntities, transform)` — §6.5. Applies a rigid-plus-uniform-scale
     /// transform to the entities in place; the supported way to move and rotate text.
-    /// Validation (§6.5 [X]): an empty collection or a transform that is not
+    /// Validation (§6.5): an empty collection or a transform that is not
     /// rigid-plus-uniform-scale (non-uniform scale or shear) fails with code 3; the
     /// unusable entries (null, foreign, an id that does not resolve) are filtered — the
     /// call fails only when nothing usable remains. In Fusion the solver still enforces the
@@ -1155,7 +1155,7 @@ impl Sketch {
     /// `Sketch::copy(sketchEntities, transform, targetSketch)` — §6.5. Duplicates the
     /// entities with the transform applied, into this sketch (`targetSketch` = null) or
     /// into `targetSketch`; the entities must all belong to this sketch. Validation
-    /// (§6.5 [X]): an empty collection or a non-similarity transform fails with code 3;
+    /// (§6.5): an empty collection or a non-similarity transform fails with code 3;
     /// every entry must be a usable sketch entity of this sketch (null or foreign fails).
     /// The copies keep the originals' flags (UNCERTAIN item 43). Constraints whose
     /// entities are all copied are remapped onto the copies — every geometric-constraint
@@ -1242,7 +1242,7 @@ impl Sketch {
     }
 
     /// `Sketch::scale(sketchEntities, referencePoint, scaleFactor)` — §6.5. Uniform scale
-    /// of points and curves about the reference point. Validation (§6.5 [X]), checked in
+    /// of points and curves about the reference point. Validation (§6.5), checked in
     /// this order, each failing with code 3: an empty/null entity array; a null
     /// referencePoint; `scaleFactor <= 0`; an entry from another sketch; a `SketchText`
     /// entry; a fixed entry (`isFixed`); and finally nothing left to scale.
