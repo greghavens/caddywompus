@@ -9,7 +9,7 @@ rust-version.workspace = true
 # SPD segments are raw zlib streams (RFC 1950) inside a custom `spd!` container — not ZIP
 # members — so the container code talks to zlib directly (flate2's zlib backend, statically
 # linked), mirroring cw-zip's byte-exact zlib pinning. cw-zip is a dependency for the §7.4
-# `.adsklib` containers, which are ZIP archives with every member deflated.
+# material-library containers (`.matlib`), which are ZIP archives with every member deflated.
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib"] }
 cw-zip = { path = "../cw-zip" }
 # Stock zlib, built from source and linked statically (same pin as cw-zip): the system
