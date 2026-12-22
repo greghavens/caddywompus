@@ -673,9 +673,9 @@ known bend faces, computed flat layout) and refold pairing through recompute.
 ### SM-46 — flat-pattern naming and lifecycle
 The flat pattern's default feature name is unmeasured (the model uses "FlatPattern").
 The lifecycle beyond the factory order and `deleteMe` is unmodeled: the
-one-per-component rule is modeled through the factory's `existing` argument, but the
-component API's `flatPattern` getter (the refusal message points at it), the
-product's `deleteMe` semantics beyond dropping the held pattern, the automatic
+one-per-component rule and the component API's `flatPattern` getter (the refusal message
+points at it) are modeled through the component's flat-pattern state
+(`ComponentFlatPattern`), but the product's `deleteMe` semantics beyond dropping the held pattern, the automatic
 update tail of model compute (when the flat-update flag is set, every out-of-date flat
 pattern is updated, with the `FlatPatternUpdateNULLAsset` /
 `FlatPatternUpdateInvalidAsset` / `FlatPatternUpdateNULLDocument` /
@@ -712,7 +712,9 @@ null-edge check of `getBendInfo` are unmodeled. The compute failures `FLATPATTER
 `FLATPATTERN_FEATURE_NO_ALIGN_FACE` and the warning `FLATPATTERN_USING_CACHE_ALIGN_FACE`
 are status-level, not API exceptions.
 **Modeled:** the `getBendInfo` validation order (no-bend-lines-body →
-edge ownership → stored tag, `None` = the API's false return) and the §16 math
+edge ownership → stored tag, `None` = the API's false return; the edge carries the
+identity of its bend-lines body, so another body's edge with the same id fails the
+ownership check) and the §16 math
 as free functions: the allowance θ × (R + K × T) measured by §22.1 (straight 7
 plus π/2 × (0.25 + 0.44 × 0.25) = 7.565486677646163), the linear-K supply
 (both hooks receive the same K and return it unchanged; the spline factor 0.5
