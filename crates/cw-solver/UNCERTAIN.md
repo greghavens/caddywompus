@@ -104,7 +104,7 @@ entry points as separate per-DOF-kind operations whose removals accumulate
 encoding behind `setDOFMode` is not captured. The native sourcing: registry §11.
 **Checked 2026-12-21 — error codes (stands):** the crate's 0–4 code
 strings are crate-assigned and not verified against the native error-code
-container (its location and component: registry §11).
+container (registry §11).
 **Unknown (stands):** the preference enum behind `setSolvePreference`; the
 wire format / binary serialization of the typed transcript records (P-F8: how
 VCS serializes a replay record is not verified).
@@ -130,8 +130,8 @@ review):** both crate replay entries take the modelled input lists below —
 the crate models the min-movement replay as taking the constraint handles,
 excluded bodies, the additional-option input, the redundancy-check flag, the
 disturbance tolerance and the restore flag (restore-on is the crate convenience
-wrapper's default); the native read list and the call destination are
-internal (registry §11). The crate models the equal-cons replay as taking the two
+wrapper's default); the native input routing is internal
+(registry §11). The crate models the equal-cons replay as taking the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
 flag, the disturbance tolerance and the restore field (registry §11). The crate models both replays as taking the restore value from
 the transcript's restore record, so the
@@ -177,12 +177,10 @@ what the equal-cons slot does with the recorded flag is unverified.
 ## U-SOL-5 — Offset phase
 
 **Resolved (2026-12-21), refined on review:** `(1,0,1)` is the
-observed offset phase (all native entry assignments and write routing —
-write-site count, source lines, predicates and placement details: registry
-§11). The crate has no offsets and no
-offset solver, so no current crate path produces `(1,0,1)`; the active
-regression keeps the crate-level claim honest. Native entry-assignment
-details: registry §11.
+observed offset phase (the native write routing: registry §11). The crate has
+no offsets and no offset solver, so no current crate path produces `(1,0,1)`;
+the active regression keeps the crate-level claim honest. Native
+entry-assignment details: registry §11.
 **Modelled:** the triple is defined for parity with the observed shape, but no
 solve path in this crate produces it; every modelled path ends at `(0,0,0)`,
 success or failure, and records its local transition sequence separately.
@@ -200,9 +198,12 @@ crate convention; further binary version-string evidence: registry §11.
 ## U-TOL-1 — Tolerance defaults
 
 **Resolved (2026-12-21):** the linear tolerance starts at `1e-5`, the angular
-tolerance at `1e-4` (native storage: registry §11). The `linTol` / `angTol` getters return the current
-tolerance values and `setTol` updates them — the observable update behavior:
-the getters and `setTol` share one pair of fields (the getter read order: registry §11). The native transcript sourcing: registry §11.
+tolerance at `1e-4` (native storage: registry §11). The `linTol` / `angTol`
+getters return the current tolerance values: after `setTol`, subsequent
+`linTol` and `angTol` calls return the updated values — that is the observable
+update behavior. In the Rust implementation the getters and `setTol` share one
+pair of fields (the getter read order: registry §11). The native transcript
+sourcing: registry §11.
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
 1e-7 pair, which the verified defaults contradict).
 **Pins:** `pin_default_tolerances` (active).

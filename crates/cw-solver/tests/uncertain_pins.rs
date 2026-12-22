@@ -329,7 +329,7 @@ fn pin_transcript_records_structured_calls() {
 }
 
 /// U-SOL-3: the error codes reported through `errorCode` map to 0–4. Checked
-/// 2026-12-21: the native error-code container's location and component
+/// 2026-12-21: the native error-code container
 /// (registry §11); the 0–4 strings are crate-assigned and not verified
 /// against the native container.
 #[test]

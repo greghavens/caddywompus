@@ -649,8 +649,7 @@ impl VcssSystem {
 
     /// `minMovementSolve`: solve with minimal body movement. Replay shape: the crate
     /// entry takes the disturbance tolerance and the restore flag and **returns true
-    /// unconditionally** (the native destination, replay lifecycle, the slot call's argument
-    /// shape, the native read list and the status-check mechanics: registry §11). The crate's assembly-side wrapper
+    /// unconditionally** (the native replay provenance: registry §11). The crate's assembly-side wrapper
     /// passes option 0, redundancy check on, disturbance tolerance 0.0002 and restore on (the
     /// assembly wrapper's native argument list: registry §11).
     ///
@@ -1303,7 +1302,7 @@ impl VcssSystem {
             moved.push(i);
         }
         // F8: structured record — call name plus the arguments and the affected bodies
-        // (the record-read mechanism and field offset: registry §11).
+        // (the native record sourcing: registry §11).
         let ids = if moved.is_empty() {
             "none".to_string()
         } else {

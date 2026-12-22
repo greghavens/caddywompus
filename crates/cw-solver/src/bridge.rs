@@ -72,7 +72,7 @@ impl SolvePhase {
 }
 
 /// Error codes reported through `errorCode` after a failed solve. UNCERTAIN (U-SOL-3): the
-/// native error-code container's location and component: registry §11; its code strings
+/// native error-code container: registry §11; its code strings
 /// are not verified against the crate's — the observable failure classes are modelled here
 /// as crate-assigned codes, native parity unverified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,7 +252,7 @@ impl SketchConstraintSolver {
     /// this entry is `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)` (the native
     /// write placement of the entered transition relative to the solve: registry §11).
     /// Unlike the single-constraint path there is no abort-boundary re-set on this path
-    /// (the reference's abort sites — presence, actions, count and placement: registry §11), and
+    /// (the reference's abort sites: registry §11), and
     /// every exit of this entry — success or failure — ends at the `(0,0,0)` phase with
     /// the outcome returned. The entry takes the constraint set it operates on
     /// (the crate models the set as the handle slice `cons: &[usize]`; the native
@@ -665,8 +665,8 @@ mod tests {
     fn constraint_overload_has_its_own_entered_transition() {
         // F5: the multi-constraint path has its own recorded phase sequence — entry,
         // entered, then the (0,0,0) terminus — with no abort-boundary re-set
-        // (the reference's abort sites — presence, actions, count and placement:
-        // registry §11), and every exit of this entry ends at the (0,0,0) phase.
+        // (the reference's abort sites: registry §11), and every exit of this
+        // entry ends at the (0,0,0) phase.
         let mut s = solver_with_distance(10.0);
         assert!(s.solve_with_multi_cons(&[]));
         assert_eq!(
