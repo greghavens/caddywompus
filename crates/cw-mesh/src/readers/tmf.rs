@@ -511,7 +511,7 @@ fn emit_leaves(
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "MeshBody".to_string()),
     );
-    *body.mesh_mut() = mesh;
+    body.set_mesh(mesh);
     bodies.push(body);
 }
 
