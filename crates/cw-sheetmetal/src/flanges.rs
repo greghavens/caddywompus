@@ -4,7 +4,7 @@
 //!
 //! The [`FlangeFeatures`] collection owns the three factories (§6.1) and `add`; the input
 //! objects are plain value objects (Fusion's null-on-failure factories are this crate's
-//! [`Result`], and the message is the exact literal of the throw site). The created
+//! [`Result`], and the message is the one Fusion logs). The created
 //! [`FlangeFeature`] keeps the input snapshot; Fusion's ModelParameters (U-4, U-30) are
 //! not modeled here — parameter naming is registered in `UNCERTAIN.md`.
 //!
@@ -67,7 +67,7 @@ pub struct BaseFlangeInput {
 
 impl BaseFlangeInput {
     /// `createBaseFlangeInput(profiles)` (§6.1). The profiles are closed and must lie in
-    /// parallel planes; an empty list fails with the verified factory literal. A null
+    /// parallel planes; an empty list fails with code 3. A null
     /// profile element ("profile must not be null") cannot be represented by `ProfileId`
     /// (UNCERTAIN SM-24).
     pub fn new(profiles: Vec<ProfileId>) -> Result<Self, SheetMetalError> {
@@ -118,7 +118,7 @@ impl BaseFlangeInput {
     }
 
     /// `setOperation` (§6.3, §1.10): Join, Cut and Intersect are rejected on this input
-    /// with the verified base-flange literal.
+    /// with the base-flange message (code 3).
     pub fn set_operation(&mut self, operation: FeatureOperations) -> Result<bool, SheetMetalError> {
         match operation {
             FeatureOperations::NewBody | FeatureOperations::NewComponent => {
@@ -158,8 +158,8 @@ pub struct ContourFlangeInput {
 impl ContourFlangeInput {
     /// `createContourFlangeInput(profiles, distance)` (§6.1). `distance` is a length (a
     /// real is in cm) and becomes the flange length for a one-sided extent; the factory
-    /// sets direction OneSide with it. The verified `"distance must not be null"` factory
-    /// literal and the `setOneSideDirection_raw` internal-validation literal cannot fire:
+    /// sets direction OneSide with it. The null-distance factory failure
+    /// and the one-sided direction's internal-validation failure cannot fire:
     /// [`ValueInput`] has no null variant (UNCERTAIN SM-24).
     #[must_use]
     pub fn new(profiles: Vec<ProfileId>, distance: ValueInput) -> Self {
@@ -245,9 +245,9 @@ impl ContourFlangeInput {
     }
 
     /// `distanceTwo(value)` setter (§6.4, U-27 resolved): in any mode other than TwoSides
-    /// the setter throws BadApiCallError (the verified fragment below; the message prefix
+    /// the setter fails with BadApiCallError (the message fragment below; the message prefix
     /// is UNCERTAIN SM-22) and nothing changes; in TwoSides mode a null value is also
-    /// rejected (code 3) — the modeled message is the verified definition-side literal
+    /// rejected (code 3) — the modeled message is the definition-side null message
     /// (UNCERTAIN SM-22).
     pub fn set_distance_two(&mut self, value: Option<ValueInput>) -> Result<bool, SheetMetalError> {
         if self.direction != FlangeDirections::TwoSides {
@@ -281,7 +281,7 @@ impl ContourFlangeInput {
     }
 
     /// `setOperation` (§6.4, §1.10): Join, Cut and Intersect are rejected on this input
-    /// with the verified contour literal.
+    /// with the contour message (code 3).
     pub fn set_operation(&mut self, operation: FeatureOperations) -> Result<bool, SheetMetalError> {
         match operation {
             FeatureOperations::NewBody | FeatureOperations::NewComponent => {
@@ -323,7 +323,7 @@ impl ContourFlangeInput {
 /// feature the `xxxValue` accessors read null and the read-only `xxx` (ModelParameter)
 /// side becomes valid. The crate cannot construct ModelParameters outside `cw-features`,
 /// so the feature-side getters read the stored value (as in `overrides`). The feature-side
-/// `xxxValue` setter literals are modeled after the verified override shape and are
+/// `xxxValue` setter messages are modeled after the override messages and are
 /// registered in UNCERTAIN SM-23.
 #[derive(Clone, Debug)]
 pub struct FlangeEdgeDefinition {
@@ -339,7 +339,7 @@ pub struct FlangeEdgeDefinition {
 }
 
 /// Modeled feature-side setter literals for the edge-definition `xxxValue` setters
-/// (UNCERTAIN SM-23; the verified override shape of §1.6 is the pattern).
+/// (UNCERTAIN SM-23; the override messages of §1.6 are the pattern).
 const WIDTH_VALUE_MSG: &str = "widthValue can only be set on temporary (input) edge definitions";
 const DISTANCE_ONE_VALUE_MSG: &str =
     "distanceOneValue can only be set on temporary (input) edge definitions";
@@ -612,7 +612,7 @@ impl EdgeFlangeInput {
 
     /// `setToObjectExtent(toEntity, offset)` (§6.5): sets extent = ToObject. `toEntity`
     /// must be one of: a planar BRepFace, a ConstructionPlane parallel to the edge, a
-    /// BRepVertex or a ConstructionPoint. The kind check uses the verified literal; the
+    /// BRepVertex or a ConstructionPoint. The kind check fails with code 3; the
     /// planarity/parallelism geometry checks are UNCERTAIN SM-20 (measured: an edge target
     /// with offset −1 fails at set time with code 3, the XY construction plane succeeds,
     /// and a two-edge input accepts plane + −1 at set time). `offset` is a length: positive
@@ -857,7 +857,7 @@ impl FlangeFeature {
 // §6.11 flange-angle test and contour profile validation
 // ---------------------------------------------------------------------------
 
-/// §6.11 the flange-angle test outcome (`ST::SimpleFlangeOptions::validate_inputs`).
+/// §6.11 the flange-angle test outcome.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FlangeAngleOutcome {
     /// The angle passes: the toolkit accepts every angle whose magnitude differs from π
@@ -974,7 +974,7 @@ impl Default for EffectiveRuleValues {
     }
 }
 
-/// §6.10 `Na::EdgeFlangeComputeUtil::validateRuleOverrides`: the fixed-order checks over
+/// §6.10 the edge-flange rule/override validation: the fixed-order checks over
 /// the effective values (all lengths internal cm; the first failing check ends
 /// validation). Returns the first failing failure identifier, or `None` when all pass.
 #[must_use]
@@ -1087,7 +1087,7 @@ fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
         }
         seen.push(def.edge());
     }
-    // The extent gates (verified literals, leading spaces verbatim).
+    // The extent gates (the messages keep their leading space).
     match input.extent_type() {
         FlangeExtentTypes::Distance => {
             if input.distance().is_none() {
@@ -1218,7 +1218,7 @@ impl FlangeFeatures {
     }
 
     /// `add(input)` (§6.1): validates the input and records the feature; null on failure
-    /// is this crate's `Err`, with the verified throw-site literal. The angle test of
+    /// is this crate's `Err`, with the logged message. The angle test of
     /// §6.11 runs at add for edge flanges (§22.1 measured the π failure at add).
     pub fn add(&mut self, input: FlangeFeatureInput) -> Result<FlangeFeature, SheetMetalError> {
         match &input {
@@ -1397,7 +1397,7 @@ mod tests {
     #[test]
     fn contour_bend_radius_override_gates_at_add() {
         // §6.4/§5.6: the contour input supports only the bend-radius override; the add
-        // literals are the verified ones.
+        // failures carry their add-time messages.
         let mut features = FlangeFeatures::new();
         let mut input = features.create_contour_flange_input(vec![], ValueInput::Real(1.0));
         input
@@ -1427,7 +1427,7 @@ mod tests {
 
     #[test]
     fn operation_setters_reject_join_cut_intersect() {
-        // §6.3/§6.4, §1.10: the verified literals.
+        // §6.3/§6.4, §1.10: the operation messages.
         let mut base = BaseFlangeInput::new(profile_ids(1)).unwrap();
         let err = base.set_operation(FeatureOperations::Cut).unwrap_err();
         assert_eq!(
@@ -1449,7 +1449,7 @@ mod tests {
 
     #[test]
     fn edge_add_rejects_missing_extent_and_duplicates() {
-        // §6.1/§6.9, U-31, §22.1: the add-time gates with the verified literals.
+        // §6.1/§6.9, U-31, §22.1: the add-time gates with their messages.
         let mut features = FlangeFeatures::new();
 
         // No edges at all.
@@ -1495,7 +1495,7 @@ mod tests {
 
     #[test]
     fn to_object_extent_kind_gate() {
-        // §6.5: the verified kind literal; the accepted kinds pass the set (planarity is
+        // §6.5: the kind message; the accepted kinds pass the set (planarity is
         // UNCERTAIN SM-20).
         let mut input = edge_input();
         let err = input
