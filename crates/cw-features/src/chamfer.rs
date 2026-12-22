@@ -17,9 +17,9 @@
 //!   (§8.1, §8.5), including the retired single-type members with the settled
 //!   failure codes (§24.7, U-CH1).
 //!
-//! The compute layer has no blend support yet (`cw-geom`/`cw-topology` model no
-//! chamfer), so the compute seam registers the fillet/chamfer gap in
-//! `UNCERTAIN.md` (CF-47); the stored state is the settled API observable.
+//! The chamfer compute ([`Component::compute_chamfer`]) removes the chamfer from
+//! the registered body that owns the chamfered edges; see
+//! [`crate::compute::compute_blend`].
 
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
@@ -53,6 +53,18 @@ impl ChamferCornerTypes {
     #[must_use]
     pub const fn api_value(self) -> i32 {
         self as i32
+    }
+
+    /// The corner a raw value becomes when the chamfer is built: 1 is a miter,
+    /// 2 a blend, and every other value (0, negatives, anything past 2) the
+    /// plain chamfer corner. There is no range check anywhere.
+    #[must_use]
+    pub const fn from_applied_value(value: i32) -> Self {
+        match value {
+            1 => Self::MiterCornerType,
+            2 => Self::BlendCornertype,
+            _ => Self::ChamferCornerType,
+        }
     }
 
     /// Builds the enum from the raw API integer; out of range gives `None`.
@@ -135,13 +147,12 @@ impl ChamferEdgeSetKind {
 // The §24.6 parameter roles
 // ---------------------------------------------------------------------------
 
-/// The §24.6 parameter roles one edge set creates at `add`, in creation order.
-/// §24.6 settles the chamfer role strings (`Distance`, `Distance 1`, `Distance 2`,
-/// `Rotate Angle` — the last three contain a space exactly as shown) but not which
-/// set kind uses which; the per-kind mapping is an inference registered in
-/// UNCERTAIN.md (CF-51): equal distance is `Distance`; two distances are
-/// `Distance 1` then `Distance 2`; distance-and-angle is `Distance` then
-/// `Rotate Angle`.
+/// The §24.6 parameter roles one edge set creates at `add`, in creation order
+/// (the last three contain a space exactly as shown): equal distance is
+/// `Distance`; two distances are `Distance 1` then `Distance 2`;
+/// distance-and-angle is `Distance` then `Rotate Angle` (an angle). The sets are
+/// built in input order, and an edit that changes a set's kind gives the kept
+/// parameter the new kind's role.
 fn edge_set_roles(kind: ChamferEdgeSetKind) -> &'static [&'static str] {
     match kind {
         ChamferEdgeSetKind::EqualDistance => &["Distance"],
@@ -292,8 +303,7 @@ impl ChamferEdgeSetInput {
     }
 
     /// `angle` (set, §24.7): null fails code 3. The angle cannot be negative is a
-    /// geometry convention (§8.2), not an add-time check; the kernel's
-    /// `CHAMFER_INVALID_DISTANCE` health surfaces at recompute (§24.5).
+    /// geometry convention (§8.2), not an add-time check.
     pub fn set_angle(&mut self, value: Option<ValueInput>) -> Result<(), FeatureError> {
         let Some(value) = value else {
             return Err(FeatureError::NullArgument("angle"));
@@ -401,9 +411,9 @@ impl ChamferEdgeSetInputs {
 
 /// The retired single-type setting of the input (§8.2 `setToEqualDistance` /
 /// `setToTwoDistances` / `setToDistanceAndAngle`): one chamfer type for all edges.
-/// The settled surface settles only the null checks (§24.7: null distances or
-/// angle fail code 3); how the setting interacts with `chamferEdgeSets` at `add`
-/// is registered (UNCERTAIN.md CF-50) and the creation path ignores it.
+/// The setters reject null values with code 3 (§24.7). The setting is used only
+/// when the retired input `edges` were set: `add` then ignores the edge sets and
+/// builds one set from the retired edges and this setting.
 #[derive(Clone, Debug)]
 pub enum LegacyChamferSetting {
     /// `setToEqualDistance(distance)`.
@@ -436,7 +446,9 @@ pub enum LegacyChamferSetting {
 #[derive(Clone, Debug)]
 pub struct ChamferFeatureInput {
     chamfer_edge_sets: ChamferEdgeSetInputs,
-    corner_type: ChamferCornerTypes,
+    // The raw corner value as set; `add` maps it (see
+    // [`ChamferCornerTypes::from_applied_value`]).
+    corner_type: i32,
     is_tangent_chain: bool,
     // RETIRED `edges` (§8.2): the getter reports code 2 if unset;
     // the setter rejects a null assignment with code 3 (the
@@ -452,7 +464,7 @@ impl ChamferFeatureInput {
         Self {
             chamfer_edge_sets: ChamferEdgeSetInputs::new(),
             // U-CH2: the ctor zeroes cornerType and sets isTangentChain true.
-            corner_type: ChamferCornerTypes::default(),
+            corner_type: 0,
             is_tangent_chain: true,
             edges: None,
             legacy_setting: None,
@@ -470,17 +482,29 @@ impl ChamferFeatureInput {
         &mut self.chamfer_edge_sets
     }
 
-    /// `cornerType` (get, §8.2): default `ChamferCornerType` (0), U-CH2.
+    /// `cornerType` (get, §8.2): default `ChamferCornerType` (0), U-CH2; the
+    /// corner the stored raw value becomes when the chamfer is built.
     #[must_use]
     pub const fn corner_type(&self) -> ChamferCornerTypes {
+        ChamferCornerTypes::from_applied_value(self.corner_type)
+    }
+
+    /// `cornerType` (set, §8.2).
+    pub const fn set_corner_type(&mut self, value: ChamferCornerTypes) {
+        self.corner_type = value.api_value();
+    }
+
+    /// The raw `cornerType` integer as stored.
+    #[must_use]
+    pub const fn corner_type_raw(&self) -> i32 {
         self.corner_type
     }
 
-    /// `cornerType` (set, §8.2): the enum carries exactly the three settled values
-    /// (0/1/2), so no range failure is representable here; whether the raw-value
-    /// path range-checks is unsettled (UNCERTAIN.md CF-53).
-    pub const fn set_corner_type(&mut self, value: ChamferCornerTypes) {
+    /// `cornerType` (set) with a raw integer: stored as given and never
+    /// rejected; `add` maps it with [`ChamferCornerTypes::from_applied_value`].
+    pub const fn set_corner_type_raw(&mut self, value: i32) -> bool {
         self.corner_type = value;
+        true
     }
 
     /// `isTangentChain` (get, §8.2 RETIRED row): default true (U-CH2).
@@ -553,8 +577,8 @@ impl ChamferFeatureInput {
         Ok(true)
     }
 
-    /// The retired single-type setting, if one was stored (UNCERTAIN.md CF-50:
-    /// the creation path ignores it).
+    /// The retired single-type setting, if one was stored (used by `add` only
+    /// with the retired input `edges`).
     #[must_use]
     pub const fn legacy_setting(&self) -> Option<&LegacyChamferSetting> {
         self.legacy_setting.as_ref()
@@ -583,6 +607,10 @@ pub struct ChamferState {
     // `createInput2` keeps true); U-CH1: a mixed-set chamfer reads chain true.
     is_tangent_chain: bool,
     edge_sets: Vec<ChamferEdgeSet>,
+    // Whether the chamfer belongs to a parametric design. A direct chamfer keeps
+    // its sets for the compute and the retired type read, but exposes no
+    // parametric state.
+    parametric: bool,
 }
 
 impl ChamferState {
@@ -591,7 +619,14 @@ impl ChamferState {
             corner_type,
             is_tangent_chain,
             edge_sets: Vec::new(),
+            parametric: true,
         }
+    }
+
+    /// Whether the chamfer belongs to a parametric design.
+    #[must_use]
+    pub const fn is_parametric(&self) -> bool {
+        self.parametric
     }
 
     /// `cornerType` (§8.5): the corner treatment.
@@ -745,23 +780,27 @@ impl ChamferEdgeSet {
 // ---------------------------------------------------------------------------
 
 /// Builds one feature-side edge set from its input (§24.6): the set's parameters
-/// are allocated in the settled creation order (the roles of [`edge_set_roles`],
-/// CF-51), the settled expressions overwrite the "0" placeholders, and the
-/// parameter ids are registered on the feature so [`ChamferEdgeSet`'s `deleteMe`]
-/// and [`Component::delete_me`] free them with it.
+/// are allocated in the settled creation order (the roles of [`edge_set_roles`]),
+/// the settled expressions overwrite the "0" placeholders, and the parameter ids
+/// are registered on the feature so [`ChamferEdgeSet`'s `deleteMe`] and
+/// [`Component::delete_me`] free them with it.
 ///
 /// §24.7's general rules: the ValueInput arguments are checked **only for null** at
 /// this layer — no range check lives here ("the angle cannot be negative" is a
-/// geometry convention, §8.2; the kernel's `CHAMFER_INVALID_DISTANCE` health
-/// (§24.5) surfaces at recompute).
+/// geometry convention, §8.2). A distance the body cannot take fails the
+/// compute instead.
 fn build_chamfer_edge_set(
     comp: &mut Component,
     feature: FeatureId,
     input: &ChamferEdgeSetInput,
 ) -> Result<ChamferEdgeSet, FeatureError> {
-    // The internal sanity check: every value the kind requires is present (the
-    // input setters null-check; this guards the direct-record path). It runs
-    // before any allocation so a failure leaves no parameters behind.
+    check_chamfer_edge_set(input)?;
+    build_checked_edge_set(comp, feature, input)
+}
+
+/// The internal sanity check of an edge-set input: every value the kind requires
+/// is present (the input setters null-check; this guards the direct-record path).
+fn check_chamfer_edge_set(input: &ChamferEdgeSetInput) -> Result<(), FeatureError> {
     match input.kind {
         ChamferEdgeSetKind::EqualDistance | ChamferEdgeSetKind::DistanceAndAngle => {
             if input.distance.is_none() {
@@ -783,7 +822,15 @@ fn build_chamfer_edge_set(
             "distance-and-angle chamfer edge set without an angle",
         ));
     }
+    Ok(())
+}
 
+/// Allocates and fills the parameters of a checked edge-set input.
+fn build_checked_edge_set(
+    comp: &mut Component,
+    feature: FeatureId,
+    input: &ChamferEdgeSetInput,
+) -> Result<ChamferEdgeSet, FeatureError> {
     // The §24.6 parameters of this set, in creation order.
     let roles = edge_set_roles(input.kind);
     let mut params = Vec::with_capacity(roles.len());
@@ -833,6 +880,28 @@ fn mark_recompute(comp: &mut Component, id: FeatureId) {
     }
 }
 
+/// Frees parameters a chamfer owned: they leave the registry (the names stay
+/// burned, U-GEN4) and the feature's parameter list.
+fn free_params(comp: &mut Component, feature: FeatureId, pids: &[ParamId]) {
+    for pid in pids {
+        comp.remove_param(*pid);
+    }
+    if let Some(f) = comp.feature_mut(feature) {
+        f.param_ids.retain(|pid| !pids.contains(pid));
+    }
+}
+
+/// The retired single-type setters rebuild the chamfer from a single-type
+/// input, which carries the plain corner and no flip.
+fn reset_corner_and_flip(comp: &mut Component, feature: FeatureId) {
+    if let Some(state) = comp.chamfer_state_mut(feature) {
+        state.corner_type = ChamferCornerTypes::ChamferCornerType;
+        for set in &mut state.edge_sets {
+            set.is_flipped = false;
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ChamferEdgeSets (§8.3): the feature-side edge-set collection
 // ---------------------------------------------------------------------------
@@ -875,6 +944,14 @@ impl<'a> ChamferEdgeSets<'a> {
         self.comp
             .chamfer_state(self.feature)
             .map_or_else(Vec::new, |state| state.edge_sets.iter().collect())
+    }
+
+    /// The `edges` read of the set at `index` (§8.4): gated, so it fails with
+    /// code 3 unless the design is rolled back to the chamfer. The set's
+    /// `isFlipped` and `isTangentChain` reads are not gated.
+    pub fn edges(&self, index: usize) -> Result<&'a [BlendEntity], FeatureError> {
+        self.comp.rollback_state(self.feature).check()?;
+        Ok(self.item(index)?.entities())
     }
 
     /// `addEqualDistanceChamferEdgeSet(entities, distance, isTangentChain)` (§8.3):
@@ -961,12 +1038,11 @@ impl<'a> ChamferEdgeSets<'a> {
 
 impl ChamferEdgeSet {
     /// §8.4 `deleteMe` **[RB]**: removes the set at `index` from the chamfer and
-    /// frees its parameters with it.
+    /// frees its parameters with it; the surviving sets keep theirs.
     ///
-    /// Whether the last set of a chamfer may be deleted is **not settled** for
-    /// chamfers (the fillet lane's keep-at-least-one-set guard is a fillet
-    /// fixture, §7.7); the model removes any set and the question is registered
-    /// (UNCERTAIN.md CF-52).
+    /// The gate runs first (code 3). The edit re-applies the surviving sets, so
+    /// deleting the only set fails with code 2 before anything runs: the set, its
+    /// parameters and the health stay.
     pub fn delete_me(
         comp: &mut Component,
         feature: FeatureId,
@@ -979,18 +1055,16 @@ impl ChamferEdgeSet {
         if index >= state.edge_sets.len() {
             return Err(FeatureError::BadIndex);
         }
+        if state.edge_sets.len() == 1 {
+            return Err(FeatureError::InternalValidation(
+                "a chamfer needs at least one edge set",
+            ));
+        }
         let Some(state) = comp.chamfer_state_mut(feature) else {
             return Err(FeatureError::EmptySlot);
         };
         let set = state.edge_sets.remove(index);
-        // Free the set's parameters with it (names stay burned, U-GEN4).
-        let pids = set.all_param_ids();
-        for pid in &pids {
-            comp.remove_param(*pid);
-        }
-        if let Some(f) = comp.feature_mut(feature) {
-            f.param_ids.retain(|pid| !pids.contains(pid));
-        }
+        free_params(comp, feature, &set.all_param_ids());
         mark_recompute(comp, feature);
         Ok(true)
     }
@@ -1110,12 +1184,11 @@ impl ChamferTypeDefinition {
 // ---------------------------------------------------------------------------
 
 /// `ChamferFeature` (§8.5): the typed view of one live chamfer feature. Getters
-/// return `None` when the feature carries no chamfer state (a direct design, the
-/// §6.3 state pattern); mutators are associated functions taking `&mut Component`
-/// (the hole pattern), each running the roll-back gate first where §8.5 marks it
-/// **[RB]** (§1.6: the crate models gates on setters only; the gated-getter
-/// behaviour of the retired `edges` and the edge-set `edges`/`isFlipped` getters is
-/// registered in UNCERTAIN.md CF-55).
+/// return `None` when the feature has no parametric chamfer state (a direct
+/// design, the §6.3 state pattern); mutators are associated functions taking
+/// `&mut Component` (the hole pattern), each running the roll-back gate first where
+/// §8.5 marks it **[RB]**. Of the getters, the retired `edges` read and the edge
+/// set's own `edges` read are gated; the type reads and the chain flag are not.
 #[derive(Clone, Copy, Debug)]
 pub struct ChamferFeature<'a> {
     comp: &'a Component,
@@ -1139,10 +1212,13 @@ impl<'a> ChamferFeature<'a> {
         self.comp.feature(self.feature)
     }
 
-    /// The stored chamfer state, when the feature is a live chamfer.
+    /// The stored chamfer state, when the feature is a live chamfer of a
+    /// parametric design.
     #[must_use]
     pub fn state(&self) -> Option<&'a ChamferState> {
-        self.comp.chamfer_state(self.feature)
+        self.comp
+            .chamfer_state(self.feature)
+            .filter(|state| state.parametric)
     }
 
     /// §8.5 `edgeSets` (§8.3).
@@ -1158,31 +1234,45 @@ impl<'a> ChamferFeature<'a> {
         self.state().map(|s| s.corner_type())
     }
 
-    /// §8.5 `cornerType` (set **[RB]**, §1.6): the enum carries exactly the three
-    /// settled values, so no range failure is representable here (UNCERTAIN.md
-    /// CF-53 registers the unsettled raw-value path).
+    /// §8.5 `cornerType` (set **[RB]**, §1.6): see
+    /// [`set_corner_type_raw`](Self::set_corner_type_raw).
     pub fn set_corner_type(
         comp: &mut Component,
         feature: FeatureId,
         value: ChamferCornerTypes,
-    ) -> Result<(), FeatureError> {
-        comp.rollback_state(feature).check()?;
-        if let Some(state) = comp.chamfer_state_mut(feature) {
-            state.corner_type = value;
-        }
-        mark_recompute(comp, feature);
-        Ok(())
+    ) -> Result<bool, FeatureError> {
+        Self::set_corner_type_raw(comp, feature, value.api_value())
     }
 
-    /// §8.5 retired `isTangentChain` (get): the stored legacy flag (U-CH2: true
-    /// after `createInput2`; U-CH1: a mixed-set chamfer reads true). A feature
-    /// without stored state fails code 2 (UNCERTAIN.md CF-54 registers the
-    /// U-CH4 non-parametric readback, which observed false).
+    /// §8.5 `cornerType` (set **[RB]**) with a raw integer. A chamfer of a
+    /// direct design returns `false` without an error; then the gate runs
+    /// (code 3); then the chamfer takes the corner the value maps to (1 miter,
+    /// 2 blend, anything else the plain chamfer corner — no value is rejected)
+    /// and the call returns `true`.
+    pub fn set_corner_type_raw(
+        comp: &mut Component,
+        feature: FeatureId,
+        value: i32,
+    ) -> Result<bool, FeatureError> {
+        if !comp.chamfer_state(feature).is_some_and(|s| s.parametric) {
+            return Ok(false);
+        }
+        comp.rollback_state(feature).check()?;
+        if let Some(state) = comp.chamfer_state_mut(feature) {
+            state.corner_type = ChamferCornerTypes::from_applied_value(value);
+        }
+        mark_recompute(comp, feature);
+        Ok(true)
+    }
+
+    /// §8.5 retired `isTangentChain` (get, not gated): the stored legacy flag
+    /// (U-CH2: true after `createInput2`; U-CH1: a mixed-set chamfer reads true).
+    /// A chamfer of a direct design reads `false`.
     pub fn is_tangent_chain(&self) -> Result<bool, FeatureError> {
         let Some(state) = self.comp.chamfer_state(self.feature) else {
             return Err(FeatureError::EmptySlot);
         };
-        Ok(state.is_tangent_chain())
+        Ok(state.parametric && state.is_tangent_chain())
     }
 
     /// §8.5 retired `isTangentChain` (set **[RB]**). U-CH1 E: setting chain true on
@@ -1201,28 +1291,21 @@ impl<'a> ChamferFeature<'a> {
         Ok(())
     }
 
-    /// §8.5 retired `edges` (get; **[RB]** getter per §1.6 — the model leaves the
-    /// gate to the register, CF-55). A non-parametric chamfer reports null (§8.5,
-    /// U-CH4). A single-set chamfer reports the set's entities (an inference,
-    /// CF-55); a mixed-set chamfer fails code 3 (a conservative reading of U-CH1's
-    /// mixed-set failures, CF-55).
+    /// §8.5 retired `edges` (get, gated on parametric chamfers): a chamfer of a
+    /// direct design reads null with no error; otherwise the gate runs (code 3
+    /// unless rolled back to the chamfer) and the read returns the first edge
+    /// set's entities, whatever the number of sets.
     pub fn edges(&self) -> Result<Option<&'a [BlendEntity]>, FeatureError> {
-        let Some(state) = self.comp.chamfer_state(self.feature) else {
-            // §8.5: null for non-parametric.
+        let Some(state) = self.state() else {
             return Ok(None);
         };
-        match state.edge_sets.len() {
-            0 => Ok(None),
-            1 => Ok(Some(state.edge_sets[0].entities())),
-            _ => Err(FeatureError::RequestFailed(
-                "the chamfer has mixed edge sets",
-            )),
-        }
+        self.comp.rollback_state(self.feature).check()?;
+        Ok(state.edge_sets.first().map(ChamferEdgeSet::entities))
     }
 
-    /// §8.5 retired `edges` (set **[RB]**). U-CH1 E: replacing the edges of a
-    /// mixed-set chamfer failed code 2 (settled). A single-set chamfer's set takes
-    /// the new entities (an inference, CF-55).
+    /// §8.5 retired `edges` (set **[RB]**): the gate runs first (code 3); a
+    /// chamfer with more than one set cannot be turned back into a single-type
+    /// chamfer (code 2); a single-set chamfer's set takes the new entities.
     pub fn set_edges(
         comp: &mut Component,
         feature: FeatureId,
@@ -1243,8 +1326,7 @@ impl<'a> ChamferFeature<'a> {
         };
         match state.edge_sets.first_mut() {
             Some(set) => set.entities = entities,
-            // A chamfer without edge sets has no entities to replace; the settled
-            // surface says nothing (CF-48).
+            // A chamfer always has at least one set (add and deleteMe keep one).
             None => {
                 return Err(FeatureError::InternalValidation(
                     "the chamfer has no edge sets",
@@ -1255,30 +1337,32 @@ impl<'a> ChamferFeature<'a> {
         Ok(())
     }
 
-    /// §8.5 retired `chamferType` (get). A single-set chamfer reports the kind's
-    /// discriminant (an inference, CF-55); U-CH1 B (settled): both type getters of
-    /// a mixed-set chamfer failed code 2. A feature without stored state fails code
-    /// 2 (CF-54 registers the U-CH4 non-parametric readback, which observed 1).
+    /// §8.5 retired `chamferType` (get, not gated): the kind of the edge set.
+    /// A chamfer with more than one set fails with code 2 (even when every set
+    /// has the same kind). A chamfer of a direct design reports its first set's
+    /// kind with no such check. A chamfer without sets fails with code 2.
     pub fn chamfer_type(&self) -> Result<ChamferTypes, FeatureError> {
         let Some(state) = self.comp.chamfer_state(self.feature) else {
             return Err(FeatureError::EmptySlot);
         };
-        match state.edge_sets.len() {
-            0 => Err(FeatureError::InternalValidation(
+        let Some(first) = state.edge_sets.first() else {
+            return Err(FeatureError::InternalValidation(
                 "the chamfer has no edge sets",
-            )),
-            1 => Ok(state.edge_sets[0].kind().chamfer_type()),
-            _ => Err(FeatureError::InternalValidation(
+            ));
+        };
+        if state.parametric && state.edge_sets.len() > 1 {
+            return Err(FeatureError::InternalValidation(
                 "the chamfer has mixed edge sets",
-            )),
+            ));
         }
+        Ok(first.kind().chamfer_type())
     }
 
     /// §8.5 retired `chamferTypeDefinition` (get; null for non-parametric, §8.5).
     /// A mixed-set chamfer fails code 2 (U-CH1 B, settled). The definition
     /// describes the single set's kind (§8.6, RETIRED).
     pub fn chamfer_type_definition(&self) -> Result<Option<ChamferTypeDefinition>, FeatureError> {
-        let Some(state) = self.comp.chamfer_state(self.feature) else {
+        let Some(state) = self.state() else {
             // §8.5: null for non-parametric.
             return Ok(None);
         };
@@ -1299,75 +1383,80 @@ impl<'a> ChamferFeature<'a> {
         }))
     }
 
-    /// §8.5 retired `setEqualDistance(distance)` **[RB]**: null fails code 3
-    /// (§24.7); U-CH1 B (settled): on a mixed-set chamfer it failed code 2. §24.7
-    /// does **not** list it as failing on a chamfer of another type, so the model
-    /// converts: the chamfer keeps one equal-distance set (the previous single
-    /// set's entities survive; the conversion semantics are registered, CF-50).
+    /// §8.5 retired `setEqualDistance(distance)` **[RB]**. The checks run in this
+    /// order: a null distance (code 3); a chamfer of a direct design returns
+    /// `false` without an error; the gate (code 3); a chamfer with more than one
+    /// set, or none, cannot be turned into a single-type chamfer (code 2).
+    ///
+    /// There is no type check: the one set becomes an equal-distance set and
+    /// reuses its record. Its first parameter keeps its id and name, takes the
+    /// role `Distance` and the new value; the second parameter (`Distance 2` or
+    /// `Rotate Angle`) is freed, its name burned. The entities and the chain flag
+    /// are kept; the corner resets to the plain chamfer corner and the flip flag
+    /// to false.
     pub fn set_equal_distance(
         comp: &mut Component,
         feature: FeatureId,
         distance: Option<ValueInput>,
     ) -> Result<bool, FeatureError> {
-        comp.rollback_state(feature).check()?;
         let Some(distance) = distance else {
             return Err(FeatureError::NullArgument("distance"));
         };
+        if !comp.chamfer_state(feature).is_some_and(|s| s.parametric) {
+            return Ok(false);
+        }
+        comp.rollback_state(feature).check()?;
         let Some(state) = comp.chamfer_state(feature) else {
             return Err(FeatureError::EmptySlot);
         };
-        if state.edge_sets.len() > 1 {
-            // U-CH1 B (settled): code 2 on a mixed-set chamfer.
+        if state.edge_sets.len() != 1 {
             return Err(FeatureError::InternalValidation(
-                "the chamfer has mixed edge sets",
+                "the chamfer cannot be turned into a single-type chamfer",
             ));
         }
-        // The conversion: free the old set(s) and build the single equal-distance
-        // set from the surviving entities (CF-50).
-        let entities = state.edge_sets.first().map(|set| set.entities().to_vec());
-        let is_tangent_chain = state.is_tangent_chain();
-        let old: Vec<ChamferEdgeSet> = {
-            let Some(state) = comp.chamfer_state_mut(feature) else {
-                return Err(FeatureError::EmptySlot);
-            };
-            std::mem::take(&mut state.edge_sets)
-        };
-        for set in &old {
-            let pids = set.all_param_ids();
-            for pid in &pids {
-                comp.remove_param(*pid);
+        let set = state.edge_sets[0].clone();
+        let first = set.distance_param.or(set.distance_one_param);
+        let second: Vec<ParamId> = [set.distance_two_param, set.angle_param]
+            .into_iter()
+            .flatten()
+            .collect();
+        free_params(comp, feature, &second);
+        if let Some(pid) = first {
+            if let Some(param) = comp.param_mut(pid) {
+                param.set_role("Distance");
             }
-            if let Some(f) = comp.feature_mut(feature) {
-                f.param_ids.retain(|pid| !pids.contains(pid));
-            }
+            comp.write_value(pid, &distance);
         }
-        let mut input = ChamferEdgeSetInput::new(ChamferEdgeSetKind::EqualDistance);
-        input.set_entities(entities.unwrap_or_default());
-        input.distance = Some(distance);
-        input.is_tangent_chain = is_tangent_chain;
-        let set = build_chamfer_edge_set(comp, feature, &input)?;
         if let Some(state) = comp.chamfer_state_mut(feature) {
-            state.edge_sets.push(set);
+            let stored = &mut state.edge_sets[0];
+            stored.kind = ChamferEdgeSetKind::EqualDistance;
+            stored.distance_param = first;
+            stored.distance_one_param = None;
+            stored.distance_two_param = None;
+            stored.angle_param = None;
+            stored.is_flipped = false;
+            state.corner_type = ChamferCornerTypes::ChamferCornerType;
         }
         mark_recompute(comp, feature);
         Ok(true)
     }
 
     /// §8.5 retired `setTwoDistances(distanceOne, distanceTwo)` **[RB]**: null
-    /// distances fail code 3 (§24.7); U-CH1 E (settled): on a mixed-set chamfer it
-    /// failed code 3. §24.7: a chamfer of another type fails (InvalidArgument);
-    /// the settled two-distances set's `Distance 1` / `Distance 2` expressions are
-    /// overwritten. A chamfer without edge sets fails code 2 (CF-50 registers it).
+    /// distances fail code 3 (§24.7), then the gate runs (code 3); a chamfer of
+    /// another type, or with more than one set, fails code 3; a chamfer without
+    /// edge sets fails code 2. On success the set's `Distance 1` / `Distance 2`
+    /// are overwritten in place, the corner resets to the plain chamfer corner
+    /// and the flip flag to false.
     pub fn set_two_distances(
         comp: &mut Component,
         feature: FeatureId,
         distance_one: Option<ValueInput>,
         distance_two: Option<ValueInput>,
     ) -> Result<bool, FeatureError> {
-        comp.rollback_state(feature).check()?;
         let (Some(distance_one), Some(distance_two)) = (distance_one, distance_two) else {
             return Err(FeatureError::NullArgument("distance"));
         };
+        comp.rollback_state(feature).check()?;
         let Some(state) = comp.chamfer_state(feature) else {
             return Err(FeatureError::EmptySlot);
         };
@@ -1402,25 +1491,27 @@ impl<'a> ChamferFeature<'a> {
         };
         comp.write_value(one, &distance_one);
         comp.write_value(two, &distance_two);
+        reset_corner_and_flip(comp, feature);
         mark_recompute(comp, feature);
         Ok(true)
     }
 
-    /// §8.5 retired `setDistanceAndAngle(distance, angle)` **[RB]**: null distance
-    /// or angle fails code 3 (§24.7); U-CH1 E (settled): on a mixed-set chamfer it
-    /// failed code 3. §24.7: a chamfer of another type fails (InvalidArgument);
-    /// the settled distance-and-angle set's `Distance` / `Rotate Angle` expressions
-    /// are overwritten. A chamfer without edge sets fails code 2 (CF-50).
+    /// §8.5 retired `setDistanceAndAngle(distance, angle)` **[RB]**: a null
+    /// distance or angle fails code 3 (§24.7), then the gate runs (code 3); a
+    /// chamfer of another type, or with more than one set, fails code 3; a
+    /// chamfer without edge sets fails code 2. On success the set's `Distance` /
+    /// `Rotate Angle` are overwritten in place, the corner resets to the plain
+    /// chamfer corner and the flip flag to false.
     pub fn set_distance_and_angle(
         comp: &mut Component,
         feature: FeatureId,
         distance: Option<ValueInput>,
         angle: Option<ValueInput>,
     ) -> Result<bool, FeatureError> {
-        comp.rollback_state(feature).check()?;
         let (Some(distance), Some(angle)) = (distance, angle) else {
             return Err(FeatureError::NullArgument("distance"));
         };
+        comp.rollback_state(feature).check()?;
         let Some(state) = comp.chamfer_state(feature) else {
             return Err(FeatureError::EmptySlot);
         };
@@ -1455,6 +1546,7 @@ impl<'a> ChamferFeature<'a> {
         };
         comp.write_value(dist, &distance);
         comp.write_value(ang, &angle);
+        reset_corner_and_flip(comp, feature);
         mark_recompute(comp, feature);
         Ok(true)
     }
@@ -1532,11 +1624,9 @@ impl<'a> ChamferFeatures<'a> {
         ChamferFeatureInput::new()
     }
 
-    /// §8.1 `add(input)`: creates the chamfer. §8.1 settles only "Null on failure";
-    /// unlike the fillet §7.1 rule there is **no settled "no edge sets → code 3"
-    /// condition**, so the model creates the feature even with zero edge sets
-    /// (UNCERTAIN.md CF-48). Failed calls are recorded into the last-error sink
-    /// (§24) before they are returned.
+    /// §8.1 `add(input)`: creates the chamfer (see [`add_chamfer`] for the
+    /// checks). Failed calls are recorded into the last-error sink (§24) before
+    /// they are returned.
     pub fn add(
         comp: &mut Component,
         input: &ChamferFeatureInput,
@@ -1564,28 +1654,87 @@ pub fn add_chamfer(
     }
 }
 
-/// The creation path (§8.1, §24.7). A null input fails code 3 (§24.7) — the
-/// reference form cannot carry null. The chamfer class creates no class-level
-/// parameters (§24.6: Chamfer's initial roles are empty; the roles belong to the
-/// edge sets). The retired single-type setting of the input is **not consumed**
-/// (UNCERTAIN.md CF-50).
+/// The creation path (§8.1, §24.7). The checks run in this order:
+///
+/// 1. the target base feature, when one is set (§1.4);
+/// 2. the sets: without the retired input `edges`, the input's edge sets in
+///    order, and none at all fails with code 2. With the retired `edges` the edge
+///    sets are ignored and one set is built from those edges and the retired
+///    `setTo*` setting (an equal distance uses its one value; no flip; the input's
+///    chain flag); retired edges without a setting fail with code 2;
+/// 3. every set carries the values its kind needs (code 2).
+///
+/// A failure creates no feature and no parameter. The corner type is applied on
+/// both paths. The chamfer class creates no class-level parameters (§24.6: the
+/// roles belong to the edge sets).
 fn create_chamfer(
     comp: &mut Component,
     input: &ChamferFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
+    if let Some(target) = input.target_base_feature() {
+        comp.check_target_base_feature(target)?;
+    }
+    let set_inputs: Vec<ChamferEdgeSetInput> = match &input.edges {
+        Some(edges) => {
+            let Some(setting) = input.legacy_setting() else {
+                return Err(FeatureError::InternalValidation(
+                    "the retired chamfer edges need a chamfer type",
+                ));
+            };
+            vec![legacy_edge_set(edges, setting, input.is_tangent_chain())]
+        }
+        None => input.chamfer_edge_sets().as_slice().to_vec(),
+    };
+    if set_inputs.is_empty() {
+        return Err(FeatureError::InternalValidation(
+            "the chamfer input has no edge sets",
+        ));
+    }
+    for set_input in &set_inputs {
+        check_chamfer_edge_set(set_input)?;
+    }
     let id = comp.add_feature_with_roles(FeatureClass::Chamfer, &[]);
-    // Build the edge sets with their §24.6 parameters.
     let mut edge_sets = Vec::new();
-    for set_input in input.chamfer_edge_sets().as_slice() {
+    for set_input in &set_inputs {
         edge_sets.push(build_chamfer_edge_set(comp, id, set_input)?);
     }
-    // The state is stored on parametric designs only (the §6.3 state pattern).
-    if comp.is_parametric_component() {
-        let mut state = ChamferState::new(input.corner_type(), input.is_tangent_chain());
-        state.edge_sets = edge_sets;
-        comp.set_chamfer_state(id, state);
-    }
+    let mut state = ChamferState::new(input.corner_type(), input.is_tangent_chain());
+    state.edge_sets = edge_sets;
+    state.parametric = comp.is_parametric_component();
+    comp.set_chamfer_state(id, state);
     Ok(id)
+}
+
+/// The one set the retired input members describe: the retired edges, the kind
+/// and values of the `setTo*` setting, no flip and the input's chain flag.
+fn legacy_edge_set(
+    edges: &[BlendEntity],
+    setting: &LegacyChamferSetting,
+    is_tangent_chain: bool,
+) -> ChamferEdgeSetInput {
+    let mut set = match setting {
+        LegacyChamferSetting::EqualDistance(distance) => {
+            let mut set = ChamferEdgeSetInput::new(ChamferEdgeSetKind::EqualDistance);
+            set.distance = Some(distance.clone());
+            set
+        }
+        LegacyChamferSetting::TwoDistances(one, two) => {
+            let mut set = ChamferEdgeSetInput::new(ChamferEdgeSetKind::TwoDistances);
+            set.distance_one = Some(one.clone());
+            set.distance_two = Some(two.clone());
+            set
+        }
+        LegacyChamferSetting::DistanceAndAngle(distance, angle) => {
+            let mut set = ChamferEdgeSetInput::new(ChamferEdgeSetKind::DistanceAndAngle);
+            set.distance = Some(distance.clone());
+            set.angle = Some(angle.clone());
+            set
+        }
+    };
+    set.entities = edges.to_vec();
+    set.is_tangent_chain = is_tangent_chain;
+    set.is_flipped = false;
+    set
 }
 
 // ---------------------------------------------------------------------------
@@ -1653,7 +1802,7 @@ mod tests {
     }
 
     /// The two-distances and distance-and-angle sets allocate the §24.6 parameters
-    /// (CF-51 mapping) with the settled expressions.
+    /// with the settled expressions.
     #[test]
     fn add_builds_two_distances_and_angle_sets() {
         let mut comp = Component::new();
@@ -1790,9 +1939,8 @@ mod tests {
         );
     }
 
-    /// `deleteMe` frees the set's parameters with it (names stay burned, U-GEN4).
-    /// The chamfer last-set question is unsettled (CF-52): the model removes any
-    /// set.
+    /// `deleteMe` frees the set's parameters with it (names stay burned, U-GEN4);
+    /// the last set cannot be deleted.
     #[test]
     fn delete_me_frees_params() {
         let mut comp = Component::new();
@@ -1820,6 +1968,9 @@ mod tests {
             state.edge_sets()[0].kind(),
             ChamferEdgeSetKind::TwoDistances
         );
+        let err = ChamferEdgeSet::delete_me(&mut comp, id, 0).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+        assert_eq!(comp.params().len(), 2);
         // The feature delete frees the rest with it.
         assert!(comp.delete_me(id).unwrap());
         assert_eq!(comp.params().len(), 0);
@@ -1899,8 +2050,7 @@ mod tests {
             .code(),
             FeatureErrorCode::BadApiCallError
         );
-        // setEqualDistance is not listed as failing on another type (§24.7): the
-        // model converts (CF-50).
+        // setEqualDistance has no type check: it rewrites the one set.
         assert!(
             ChamferFeature::set_equal_distance(&mut comp, id, Some(ValueInput::Real(1.5))).unwrap()
         );
@@ -1972,9 +2122,8 @@ mod tests {
         assert_eq!(comp.chamfer_state(id).unwrap().edge_sets().len(), 2);
     }
 
-    /// The retired `edges` member (§8.5): null for a non-parametric chamfer; a
-    /// single-set chamfer's set carries its entities (inference, CF-55); a
-    /// mixed-set chamfer's setter fails code 2 (U-CH1 E, settled).
+    /// The retired `edges` member (§8.5): the getter is gated and reads the first
+    /// set's entities; a mixed-set chamfer's setter fails code 2 (U-CH1 E).
     #[test]
     fn retired_edges_member() {
         let mut comp = Component::new();
@@ -1990,10 +2139,19 @@ mod tests {
                 .item(0)
                 .unwrap()
                 .edges()
+                .unwrap_err()
+                .code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        comp.roll_to(id).unwrap();
+        assert_eq!(
+            ChamferFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .edges()
                 .unwrap(),
             Some(&[entity(0)][..])
         );
-        comp.roll_to(id).unwrap();
         ChamferEdgeSet::set_edges(&mut comp, id, 0, vec![entity(7)]).unwrap();
         assert_eq!(
             ChamferFeatures::new(&comp)
@@ -2024,22 +2182,21 @@ mod tests {
                 .code(),
             FeatureErrorCode::InternalValidationError
         );
-        // The mixed-set getter fails code 3 (conservative reading, CF-55).
+        // The rolled-back mixed-set getter reads the first set's entities.
         assert_eq!(
             ChamferFeatures::new(&comp)
                 .item(1)
                 .unwrap()
                 .edges()
-                .unwrap_err()
-                .code(),
-            FeatureErrorCode::BadApiCallError
+                .unwrap(),
+            Some(&[entity(2)][..])
         );
     }
 
     /// The retired type reads (§8.5): a single-set chamfer reports its kind's
-    /// discriminant (inference, CF-55); mixed sets fail code 2 (U-CH1 B); a
-    /// non-parametric chamfer reports null for the definition and code 2 for the
-    /// type (CF-54 registers the U-CH4 divergence).
+    /// discriminant; mixed sets fail code 2 (U-CH1 B); a chamfer of a direct
+    /// design reports null for the definition and the first set's kind for the
+    /// type.
     #[test]
     fn retired_type_reads() {
         let mut comp = Component::new();
@@ -2087,7 +2244,7 @@ mod tests {
             FeatureErrorCode::InternalValidationError
         );
 
-        // A direct (non-parametric) chamfer stores no state (§6.3 pattern).
+        // A direct (non-parametric) chamfer exposes no parametric state.
         let mut direct = Component::new_direct();
         let mut input3 = ChamferFeatures::create_input2();
         input3.chamfer_edge_sets_mut().add_equal_distance_edge_set(
@@ -2096,18 +2253,19 @@ mod tests {
             true,
         );
         let id3 = ChamferFeatures::add(&mut direct, &input3).unwrap();
-        assert!(direct.chamfer_state(id3).is_none());
+        assert!(!direct.chamfer_state(id3).unwrap().is_parametric());
         let feature3 = ChamferFeatures::new(&direct).item(0).unwrap();
+        assert!(feature3.state().is_none());
         assert_eq!(feature3.edges().unwrap(), None); // §8.5: null for non-parametric
         assert!(feature3.chamfer_type_definition().unwrap().is_none());
         assert_eq!(
-            feature3.chamfer_type().unwrap_err().code(),
-            FeatureErrorCode::InternalValidationError
+            feature3.chamfer_type().unwrap(),
+            ChamferTypes::EqualDistanceChamferType
         );
     }
 
     /// The retired input `setTo*` methods store the single-type setting (§8.2) and
-    /// null-check (§24.7); the creation path ignores the setting (CF-50).
+    /// null-check (§24.7); without the retired edges the edge sets win.
     #[test]
     fn legacy_input_setting_is_stored_and_ignored() {
         let mut input = ChamferFeatures::create_input2();
@@ -2134,22 +2292,20 @@ mod tests {
         );
         let id = ChamferFeatures::add(&mut comp, &input).unwrap();
         // The stored state carries the edge set only; the legacy setting left no
-        // trace (CF-50).
+        // trace.
         let state = comp.chamfer_state(id).unwrap();
         assert_eq!(state.edge_sets().len(), 1);
         assert_eq!(comp.params().len(), 1);
     }
 
-    /// The add path records failed calls into the last-error sink (§24): a direct
-    /// input without edge sets still creates the feature (CF-48 — the fillet
-    /// §7.1 no-sets rule is fillet-only).
+    /// An input without edge sets fails with code 2 and creates nothing.
     #[test]
-    fn add_without_edge_sets_succeeds() {
+    fn add_without_edge_sets_fails_with_code_2() {
         let mut comp = Component::new();
         let input = ChamferFeatures::create_input2();
-        let id = ChamferFeatures::add(&mut comp, &input).expect("CF-48: no settled failure");
-        let state = comp.chamfer_state(id).unwrap();
-        assert_eq!(state.edge_sets().len(), 0);
+        let err = ChamferFeatures::add(&mut comp, &input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+        assert_eq!(ChamferFeatures::new(&comp).count(), 0);
         assert_eq!(comp.params().len(), 0);
     }
 }
