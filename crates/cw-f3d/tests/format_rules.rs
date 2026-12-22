@@ -1,6 +1,6 @@
-//! Choices the samples support but Fusion's current behavior has not confirmed (see
-//! `UNCERTAIN.md`). Each test pins the current choice and is ignored until a differential run
-//! against Fusion confirms it.
+//! Format rules of the documents the application writes and reads, checked through the
+//! crate's API: type-table sections, segment folders, previews, properties and component
+//! references, manifests, images, the 2707 header and compression, and the `.c3d` mapping.
 
 mod common;
 
@@ -336,7 +336,7 @@ fn compression_cutoff_2707() {
 fn scratch(tag: &str) -> PathBuf {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "cw-f3d-c3d-uncertain-{}-{}-{}",
+        "cw-f3d-format-rules-{}-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed),
         tag
@@ -345,11 +345,10 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
-/// Compare: the `blob_refs` of a native container Fusion writes for a document whose preview
-/// and `PersistMembers.physmat` are referenced by no record. The mapping references every
-/// `blob/*` section it stages, so the container's set-membership save policy passes.
+/// The `.c3d` mapping references every `blob/*` section it stages, including the preview and
+/// `PersistMembers.physmat` that no record references, so the container's set-membership
+/// save policy holds.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cw-f3d design decision for this workspace's .c3d format (see the private registry, M3)"]
 fn c3d_references_every_blob_section() {
     let mut doc = build::document(&[build::BODY]);
     // The physical-material member no known document references, and the preview (not a blob
@@ -364,7 +363,7 @@ fn c3d_references_every_blob_section() {
     .unwrap();
     let dir = scratch("blob-refs");
     let path = dir.join("doc.c3d");
-    cw_f3d::to_c3d(&path, &doc, "pin").unwrap();
+    cw_f3d::to_c3d(&path, &doc, "test").unwrap();
     let container = Container::open(&path).unwrap();
     let head = container.head().cloned().expect("head commit");
     let mut refs = head.blob_refs;
@@ -383,16 +382,15 @@ fn c3d_references_every_blob_section() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// Compare: the section ids a native container carries alongside the content sections. The
-/// mapping adds `doc/layout` (the ordered member list, folders included) and `doc/writer-options`
-/// so the rebuild reproduces member order and the uniform save time.
+/// Besides the content sections the `.c3d` mapping stores `doc/layout` (the ordered member
+/// list, folders included) and `doc/writer-options`, so the rebuild reproduces member order
+/// and the uniform save time.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cw-f3d design decision for this workspace's .c3d format (see the private registry, M3)"]
 fn c3d_extra_section_ids() {
     let doc = build::document(&[build::BODY]);
     let dir = scratch("section-ids");
     let path = dir.join("doc.c3d");
-    cw_f3d::to_c3d(&path, &doc, "pin").unwrap();
+    cw_f3d::to_c3d(&path, &doc, "test").unwrap();
     let container = Container::open(&path).unwrap();
     let head = container.head().cloned().expect("head commit");
     assert!(head.sections.contains_key(cw_f3d::c3d::DOC_LAYOUT));
@@ -407,15 +405,14 @@ fn c3d_extra_section_ids() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// Compare: the bytes a native container stores for a section. The mapping stores every member
-/// verbatim, so a section's content equals its member's bytes exactly.
+/// The `.c3d` mapping stores every member verbatim, so a section's content equals its
+/// member's bytes exactly and the rebuilt archive is byte-identical.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cw-f3d design decision for this workspace's .c3d format (see the private registry, M3)"]
 fn c3d_sections_are_verbatim() {
     let doc = build::document(&[build::BODY]);
     let dir = scratch("verbatim");
     let path = dir.join("doc.c3d");
-    cw_f3d::to_c3d(&path, &doc, "pin").unwrap();
+    cw_f3d::to_c3d(&path, &doc, "test").unwrap();
     let container = Container::open(&path).unwrap();
     let head = container.head().cloned().expect("head commit");
     let meta = container
