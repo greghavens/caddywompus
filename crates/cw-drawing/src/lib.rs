@@ -11,8 +11,9 @@
 //!
 //! Open questions are registered in `UNCERTAIN.md` with ignored pins
 //! (`#[ignore = "needs differential confirmation"]`).
-pub mod error;
 pub mod enums;
-pub mod units;
-pub mod model;
+pub mod error;
 pub mod geometry2d;
+pub mod model;
+pub mod projection;
+pub mod units;

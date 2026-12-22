@@ -98,7 +98,10 @@ impl Placement {
 }
 
 fn polar(center: Point2, radius: f64, angle: f64) -> Point2 {
-    Point2::new(center.x + radius * angle.cos(), center.y + radius * angle.sin())
+    Point2::new(
+        center.x + radius * angle.cos(),
+        center.y + radius * angle.sin(),
+    )
 }
 
 fn ellipse_point(center: Point2, major: Vector2, ratio: f64, t: f64) -> Point2 {
@@ -363,9 +366,9 @@ impl ViewGeometry {
     #[must_use]
     pub fn extent(&self) -> Option<(Point2, Point2)> {
         let pts = match self {
-            ViewGeometry::Line { .. } | ViewGeometry::Spline { .. } | ViewGeometry::Polyline { .. } => {
-                self.samples(1)
-            }
+            ViewGeometry::Line { .. }
+            | ViewGeometry::Spline { .. }
+            | ViewGeometry::Polyline { .. } => self.samples(1),
             _ => self.samples(128),
         };
         extent_of(&pts)
@@ -590,7 +593,10 @@ mod tests {
     #[test]
     fn fitting_finds_lines_arcs_and_circles() {
         let line: Vec<Point2> = (0..=10).map(|i| p(i as f64, 2.0 * i as f64)).collect();
-        assert!(matches!(fit_chain(&line, 1e-9), Some(ViewGeometry::Line { .. })));
+        assert!(matches!(
+            fit_chain(&line, 1e-9),
+            Some(ViewGeometry::Line { .. })
+        ));
         let arc: Vec<Point2> = (0..=20)
             .map(|i| {
                 let t = std::f64::consts::PI * i as f64 / 20.0;
@@ -622,9 +628,21 @@ mod tests {
                 p(1.0 + t.cos(), t.sin())
             })
             .collect();
-        assert!(matches!(fit_chain(&circle, 1e-9), Some(ViewGeometry::Circle { .. })));
-        let wiggle = vec![p(0.0, 0.0), p(1.0, 1.0), p(2.0, 0.0), p(3.0, 1.0), p(4.0, -3.0)];
-        assert!(matches!(fit_chain(&wiggle, 1e-6), Some(ViewGeometry::Spline { .. })));
+        assert!(matches!(
+            fit_chain(&circle, 1e-9),
+            Some(ViewGeometry::Circle { .. })
+        ));
+        let wiggle = vec![
+            p(0.0, 0.0),
+            p(1.0, 1.0),
+            p(2.0, 0.0),
+            p(3.0, 1.0),
+            p(4.0, -3.0),
+        ];
+        assert!(matches!(
+            fit_chain(&wiggle, 1e-6),
+            Some(ViewGeometry::Spline { .. })
+        ));
         // A chain that runs out and back along one line spans its extreme points.
         let back = vec![p(0.0, 0.0), p(2.0, 0.0), p(1.0, 0.0)];
         match fit_chain(&back, 1e-9) {

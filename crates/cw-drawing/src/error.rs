@@ -207,7 +207,9 @@ pub fn status_error(status: EngineStatus, op: &str) -> Option<DrawingError> {
         EngineStatus::DocumentRejected => {
             format!("the drawing document rejected the request: {op}.")
         }
-        EngineStatus::TransportError => format!("communication with the drawing engine failed: {op}."),
+        EngineStatus::TransportError => {
+            format!("communication with the drawing engine failed: {op}.")
+        }
         EngineStatus::InvalidTableHandle => format!("the table handle is not valid: {op}."),
         EngineStatus::InvalidRowIndex => format!("the row index is not valid: {op}."),
         EngineStatus::InvalidViewCurve => format!("the view curve is not valid: {op}."),
@@ -267,7 +269,9 @@ mod tests {
 
     #[test]
     fn status_mapping_round_trips_and_terminates() {
-        for raw in [0, 1, 2, 3, 4, 0x0c, 0x11, 0x12, 0x13, 0x14, 0x16, 0x17, 0x18, 0x19, 99] {
+        for raw in [
+            0, 1, 2, 3, 4, 0x0c, 0x11, 0x12, 0x13, 0x14, 0x16, 0x17, 0x18, 0x19, 99,
+        ] {
             assert_eq!(EngineStatus::from_raw(raw).raw(), raw);
         }
         assert!(status_error(EngineStatus::Ok, "op").is_none());

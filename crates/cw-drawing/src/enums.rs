@@ -151,7 +151,8 @@ impl DrawingViewStyleTypes {
     pub fn shows_hidden(self) -> bool {
         matches!(
             self,
-            DrawingViewStyleTypes::VisibleAndHiddenEdges | DrawingViewStyleTypes::ShadedAndHiddenEdges
+            DrawingViewStyleTypes::VisibleAndHiddenEdges
+                | DrawingViewStyleTypes::ShadedAndHiddenEdges
         )
     }
 }
@@ -627,9 +628,15 @@ mod tests {
     fn defaults_follow_the_semantics_table() {
         assert_eq!(DrawingStandardTypes::default(), DrawingStandardTypes::Iso);
         assert_eq!(DrawingUnitTypes::default(), DrawingUnitTypes::Millimeter);
-        assert_eq!(PerspectiveLensLengthTypes::default(), PerspectiveLensLengthTypes::Lens90mm);
+        assert_eq!(
+            PerspectiveLensLengthTypes::default(),
+            PerspectiveLensLengthTypes::Lens90mm
+        );
         assert_eq!(LineTypes::default(), LineTypes::Continuous);
-        assert_eq!(EdgeSymbolDirectionTypes::default(), EdgeSymbolDirectionTypes::NoDefined);
+        assert_eq!(
+            EdgeSymbolDirectionTypes::default(),
+            EdgeSymbolDirectionTypes::NoDefined
+        );
         assert_eq!(SheetSizes::default(), SheetSizes::A3Iso);
     }
 

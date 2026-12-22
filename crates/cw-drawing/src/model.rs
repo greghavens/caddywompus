@@ -306,7 +306,10 @@ mod tests {
     fn static_model_answers_its_data() {
         let m = StaticModel::new("Plate")
             .with_property("PartNumber", "P-1")
-            .with_configuration("Long", vec![ModelBody::new("b", "c", BRepBody::new_empty())])
+            .with_configuration(
+                "Long",
+                vec![ModelBody::new("b", "c", BRepBody::new_empty())],
+            )
             .with_active_configuration("Long");
         assert_eq!(m.name(), "Plate");
         assert_eq!(m.file_extension(), "f3d");
