@@ -21,7 +21,7 @@ use cw_zip::format::{
 };
 use cw_zip::names::UNICODE_PATH_EXTRA_ID;
 use cw_zip::{
-    ArchiveBuilder, DEFAULT_FLAGS, DEFLATE_LEVEL, Deflater, DosDateTime, Inflater, MEM_LEVEL,
+    ArchiveBuilder, Clock, DEFLATE_LEVEL, Deflater, DosDateTime, FLAGS, Inflater, MEM_LEVEL,
     Method, STORED_MAX_SIZE, SeekArchive, WINDOW_BITS, WriterOptions, ZSTD_WINDOW_LOG_MAX,
     ZipArchive, ZipError, ZipWriter, ZstdDeflater, archive_method_for_extension, method_for,
     method_for_size,
@@ -29,7 +29,7 @@ use cw_zip::{
 
 fn options() -> WriterOptions {
     WriterOptions {
-        modified: DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap(),
+        clock: Clock::Fixed(DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap()),
         ..WriterOptions::default()
     }
 }
@@ -199,7 +199,7 @@ fn noise(len: usize) -> Vec<u8> {
 fn general_purpose_flags() {
     // Fusion writes flags 0 on every entry: no UTF-8 flag, no data descriptor, and no deflate
     // option bits at level 6.
-    assert_eq!(DEFAULT_FLAGS, 0);
+    assert_eq!(FLAGS, 0);
     let mut w = ZipWriter::new(Vec::new(), WriterOptions::default());
     w.add_directory("D/").unwrap();
     w.add_file("D/f", b"data").unwrap();
@@ -396,7 +396,7 @@ fn names_outside_ascii() {
     let archive = ZipArchive::new(&bytes).unwrap();
     for e in archive.entries() {
         let name = e.name().unwrap();
-        assert_eq!(e.flags(), DEFAULT_FLAGS);
+        assert_eq!(e.flags(), FLAGS);
         assert_eq!(e.decoded_name(), name);
         if name.is_ascii() {
             assert!(e.extra().is_empty(), "{name}");
