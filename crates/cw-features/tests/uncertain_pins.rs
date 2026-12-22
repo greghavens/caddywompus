@@ -1119,105 +1119,237 @@ fn hole_redefine_undo_label() {
     assert_eq!(comp.undo_log(), ["Make clearance hole"]);
 }
 
-/// CF-25: the face-target extent stores its entity class and the match-shape flag as
-/// an `OneSideToExtentDefinition`; the cut itself is the UNCERTAIN seam (cw-topology
-/// has no boolean ops yet), and sketch-point orientation / vertex resolution ride with
-/// the geometry layer.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn hole_face_target_extent_stored_uncomputed() {
+/// A component with a 4 × 4 × 2 box under the sketch plane z = 2 (sketch 0, normal
+/// +Z).
+fn hole_box_component() -> Component {
     let mut comp = Component::new();
-    let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
-    input
-        .set_position(HolePositionDefinition::SketchPoint {
-            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
-        })
-        .unwrap();
-    input
-        .set_one_side_to_extent(
-            cw_features::extent::GeometryIdentity::Face(cw_topology::FaceId::new(0)),
-            true,
-        )
-        .unwrap();
-    HoleFeatures::add(&mut comp, &input).unwrap();
-    let view = HoleFeatures::new(&comp).item(0).unwrap();
-    let def = view.extent_definition().expect("extent definition");
-    assert_eq!(
-        def.one_side_to(),
-        Some((Some(ExtentEntity::BRepFace), true)),
-        "the entity class and the match-shape flag round-trip"
-    );
-    // The model stops here: there is no hole-cut API yet (cw-topology has no
-    // boolean operations), so the face-target edit is stored, not computed.
+    comp.register_body_geometry(cw_topology::BodyId::new(1), z_box(0.0, 2.0));
+    comp.register_sketch_normal(SketchRef::new(0), Vector3::new(0.0, 0.0, 1.0));
+    comp
 }
 
-/// CF-26: the two U-HO2 combinations the fixtures do not cover — multi-point +
-/// positive through, and single point + negative through — are modelled as succeeding;
-/// only the fixture pair (multi-point + negative) fails with code 2.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn the_uncovered_u_ho2_combinations_succeed() {
-    // Multi-point + positive through.
-    let mut comp = Component::new();
-    let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
-    input
-        .set_position(HolePositionDefinition::SketchPoints {
-            points: vec![
-                SketchPoint::new(Point3::new(-1.0, 0.0, 2.0), SketchRef::new(0)),
-                SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
-                SketchPoint::new(Point3::new(1.0, 0.0, 2.0), SketchRef::new(0)),
-            ],
-        })
-        .unwrap();
-    input
-        .set_all_extent(cw_features::ExtentDirection::Positive)
-        .unwrap();
-    assert!(HoleFeatures::add(&mut comp, &input).is_ok());
-
-    // Single point + negative through.
-    let mut comp = Component::new();
-    let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
-    input
-        .set_position(HolePositionDefinition::SketchPoint {
-            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
-        })
-        .unwrap();
-    input
-        .set_all_extent(cw_features::ExtentDirection::Negative)
-        .unwrap();
-    assert!(HoleFeatures::add(&mut comp, &input).is_ok());
-}
-
-/// CF-27: the counterbore/countersink factories carry only the hole diameter — the
-/// feature keeps the three base roles (HoleDepth, HoleDiameter, TipAngle) and the
-/// counterbore/countersink parameters are on-demand roles that allocate at the type
-/// conversion (§6.3, U-GEN4/B), not at creation.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn counterbore_countersink_factories_carry_only_the_diameter() {
-    let mut comp = Component::new();
-    let mut input =
-        HoleFeatureInput::create_counterbore_input(ValueInput::Real(1.0), true).unwrap();
-    assert_eq!(input.hole_type(), HoleTypes::CounterboreHoleType);
-    assert_eq!(input.diameter(), Some(&ValueInput::Real(1.0)));
-    input
-        .set_position(HolePositionDefinition::SketchPoint {
-            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
-        })
-        .unwrap();
-    let id = HoleFeatures::add(&mut comp, &input).unwrap();
-    let roles: Vec<&str> = comp
-        .feature(id)
+fn hole_roles(comp: &Component, id: cw_features::feature::FeatureId) -> Vec<&'static str> {
+    comp.feature(id)
         .unwrap()
         .parameters()
         .iter()
         .map(|pid| comp.param(*pid).unwrap().role())
-        .collect();
-    assert_eq!(roles, vec!["HoleDepth", "HoleDiameter", "TipAngle"]);
+        .collect()
+}
 
-    // The countersink factory: same shape, CountersinkHoleType.
-    let input = HoleFeatureInput::create_countersink_input(ValueInput::Real(1.0), true).unwrap();
+/// The face-target extent keeps the face itself, resets `isDefaultDirection`, seeds a
+/// 1.0 cm depth and creates no `HoleDepth`; the cut depth runs to the target face.
+#[test]
+fn hole_face_target_extent() {
+    let mut comp = hole_box_component();
+    let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
+    input
+        .set_position(HolePositionDefinition::SketchPoint {
+            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+        })
+        .unwrap();
+    input.set_is_default_direction(false).unwrap();
+    assert_eq!(
+        input
+            .set_one_side_to_extent(None, true, None)
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    // The bottom face of the box.
+    let body = comp.body_geometry(cw_topology::BodyId::new(1)).unwrap();
+    let bottom = body
+        .faces()
+        .into_iter()
+        .find(|f| match &body.face(*f).unwrap().surface {
+            cw_geom::Surface::Plane(p) => p.unit_normal().z < -0.5,
+            _ => false,
+        })
+        .unwrap();
+    input
+        .set_one_side_to_extent(
+            Some(cw_features::extent::GeometryIdentity::Face(bottom)),
+            true,
+            None,
+        )
+        .unwrap();
+    assert!(input.is_default_direction());
+    assert_eq!(input.depth(), Some(&ValueInput::Real(1.0)));
+    let id = HoleFeatures::add(&mut comp, &input).unwrap();
+    assert_eq!(hole_roles(&comp, id), vec!["HoleDiameter", "TipAngle"]);
+    let view = HoleFeatures::new(&comp).item(0).unwrap();
+    let def = view.extent_definition().expect("extent definition");
+    assert_eq!(
+        def.one_side_to(),
+        Some((Some(ExtentEntity::BRepFace), true))
+    );
+    assert_eq!(
+        def.one_side_to_target(),
+        Some((
+            Some(cw_features::extent::GeometryIdentity::Face(bottom)),
+            None
+        ))
+    );
+    // The bore runs 2 cm down to the bottom face, plus the 118° tip.
+    let r: f64 = 0.5;
+    let tip = r / (118.0_f64.to_radians() / 2.0).tan();
+    let expected = std::f64::consts::PI * r * r * (2.0 + tip / 3.0);
+    assert!((comp.compute_hole(id).unwrap().volume - expected).abs() < 1e-9);
+}
+
+/// A through-all hole searches along its direction from all its origins: drilling
+/// into the box succeeds for any number of points, drilling out of it is code 2.
+#[test]
+fn through_all_holes_need_a_body_along_them() {
+    let three = || HolePositionDefinition::SketchPoints {
+        points: vec![
+            SketchPoint::new(Point3::new(-1.0, 0.0, 2.0), SketchRef::new(0)),
+            SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+            SketchPoint::new(Point3::new(1.0, 0.0, 2.0), SketchRef::new(0)),
+        ],
+    };
+    let one = || HolePositionDefinition::SketchPoint {
+        sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+    };
+    for (position, direction, ok) in [
+        (three(), cw_features::ExtentDirection::Positive, true),
+        (one(), cw_features::ExtentDirection::Negative, false),
+        (three(), cw_features::ExtentDirection::Negative, false),
+    ] {
+        let mut comp = hole_box_component();
+        let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
+        input.set_position(position).unwrap();
+        input.set_all_extent(direction).unwrap();
+        assert_eq!(
+            input.is_default_direction(),
+            direction == cw_features::ExtentDirection::Positive
+        );
+        assert_eq!(input.depth(), Some(&ValueInput::Real(1.0)));
+        match HoleFeatures::add(&mut comp, &input) {
+            Ok(id) => {
+                assert!(ok);
+                assert_eq!(hole_roles(&comp, id), vec!["HoleDiameter", "TipAngle"]);
+                assert!(matches!(
+                    HoleFeatures::new(&comp)
+                        .item(0)
+                        .unwrap()
+                        .extent_definition()
+                        .unwrap()
+                        .kind(),
+                    cw_features::ExtentKindData::All { .. }
+                ));
+            }
+            Err(err) => {
+                assert!(!ok);
+                assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+            }
+        }
+    }
+}
+
+/// The counterbore and countersink factories store all three values; `add` creates
+/// the head parameters after the base roles.
+#[test]
+fn counterbore_countersink_factories_seed_the_head() {
+    let at = |input: &mut HoleFeatureInput| {
+        input
+            .set_position(HolePositionDefinition::SketchPoint {
+                sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+            })
+            .unwrap();
+        input.set_distance_extent(ValueInput::Real(1.5)).unwrap();
+    };
+    let mut comp = hole_box_component();
+    let mut input = HoleFeatureInput::create_counterbore_input(
+        Some(ValueInput::Real(1.0)),
+        Some(ValueInput::Real(2.0)),
+        Some(ValueInput::Real(0.5)),
+        true,
+    )
+    .unwrap();
+    assert_eq!(input.hole_type(), HoleTypes::CounterboreHoleType);
+    at(&mut input);
+    let id = HoleFeatures::add(&mut comp, &input).unwrap();
+    assert_eq!(
+        hole_roles(&comp, id),
+        vec![
+            "HoleDepth",
+            "HoleDiameter",
+            "TipAngle",
+            "CBDepth",
+            "CBDiameter"
+        ]
+    );
+    let state = comp.hole_state(id).unwrap();
+    let ctx = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+    assert!(
+        (comp
+            .param(state.cb_depth.unwrap())
+            .unwrap()
+            .value(&ctx)
+            .unwrap()
+            - 0.5)
+            .abs()
+            < 1e-12
+    );
+    assert!(
+        (comp
+            .param(state.cb_diameter.unwrap())
+            .unwrap()
+            .value(&ctx)
+            .unwrap()
+            - 2.0)
+            .abs()
+            < 1e-12
+    );
+
+    let mut input = HoleFeatureInput::create_countersink_input(
+        Some(ValueInput::Real(1.0)),
+        Some(ValueInput::Real(2.0)),
+        Some(ValueInput::Real(1.5708)),
+        true,
+    )
+    .unwrap();
     assert_eq!(input.hole_type(), HoleTypes::CountersinkHoleType);
+    at(&mut input);
+    let id = HoleFeatures::add(&mut comp, &input).unwrap();
+    assert_eq!(
+        hole_roles(&comp, id),
+        vec![
+            "HoleDepth",
+            "HoleDiameter",
+            "TipAngle",
+            "CSDiameter",
+            "CSAngle"
+        ]
+    );
+
+    // A null second or third argument is code 3.
+    for err in [
+        HoleFeatureInput::create_counterbore_input(
+            Some(ValueInput::Real(1.0)),
+            None,
+            Some(ValueInput::Real(0.5)),
+            true,
+        )
+        .unwrap_err(),
+        HoleFeatureInput::create_counterbore_input(
+            Some(ValueInput::Real(1.0)),
+            Some(ValueInput::Real(2.0)),
+            None,
+            true,
+        )
+        .unwrap_err(),
+        HoleFeatureInput::create_countersink_input(
+            Some(ValueInput::Real(1.0)),
+            None,
+            Some(ValueInput::Real(1.0)),
+            true,
+        )
+        .unwrap_err(),
+    ] {
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
 }
 
 /// CF-39: the settled head frusta (`buildToolBody` unions them with the bore
@@ -1229,8 +1361,13 @@ fn counterbore_countersink_factories_carry_only_the_diameter() {
 #[ignore = "needs differential confirmation"]
 fn hole_compute_heads_need_landed_dimensions() {
     let mut comp = Component::new();
-    let mut input =
-        HoleFeatureInput::create_counterbore_input(ValueInput::Real(1.0), true).unwrap();
+    let mut input = HoleFeatureInput::create_counterbore_input(
+        Some(ValueInput::Real(1.0)),
+        Some(ValueInput::Real(2.0)),
+        Some(ValueInput::Real(1.0)),
+        true,
+    )
+    .unwrap();
     input
         .set_position(HolePositionDefinition::SketchPoint {
             sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
@@ -1283,8 +1420,13 @@ fn hole_compute_heads_need_landed_dimensions() {
     // The countersink hole: CSDiameter 2 cm (radius 1 > 0.5), CSAngle 1 rad →
     // the cone frustum tapers from the CS radius to the bore radius, height
     // (1 - 0.5) / tan(0.5).
-    let mut input =
-        HoleFeatureInput::create_countersink_input(ValueInput::Real(1.0), true).unwrap();
+    let mut input = HoleFeatureInput::create_countersink_input(
+        Some(ValueInput::Real(1.0)),
+        Some(ValueInput::Real(2.0)),
+        Some(ValueInput::Real(1.0)),
+        true,
+    )
+    .unwrap();
     input
         .set_position(HolePositionDefinition::SketchPoint {
             sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
