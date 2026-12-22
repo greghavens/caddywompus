@@ -264,4 +264,63 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    #[test]
+    fn round_trip_keeps_annotations_tables_symbols_and_images() {
+        use crate::model::{ModelBody, StaticModel};
+        use crate::view::DrawingPoint;
+        use cw_math::Point2;
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let model = StaticModel::new("P").with_body(ModelBody::new(
+            "b",
+            "c",
+            crate::test_support::block(4.0, 2.0, 1.0),
+        ));
+        d.set_model_reference(model.into_ref(), None);
+        let s = d.active_sheet();
+        let mut input = d.create_base_view_input();
+        input.placement_point = Some(DrawingPoint::create(Point2::new(150.0, 150.0)));
+        input.view_parameters.set_scale_value(1.0).unwrap();
+        let v = d.add_base_view(s, &input).unwrap();
+        let mut ad = d.create_auto_dimension_input(s).unwrap();
+        ad.set_view(Some(v)).unwrap();
+        d.auto_dimension(s, Some(&ad)).unwrap();
+        d.auto_break(s, Some(&[Some(v)])).unwrap();
+        let mut ct = d.create_custom_table_input();
+        ct.row_count = 1;
+        ct.column_count = 1;
+        let t = d.add_custom_table(s, Some(&ct)).unwrap();
+        d.set_custom_table_cell(t, 0, 0, "kept").unwrap();
+        let mut di = d.create_datum_identifier_input();
+        di.base
+            .set_view_curve(Some(d.view_curve_item(v, 0).unwrap()))
+            .unwrap();
+        let pts = [
+            Some(DrawingPoint::create(Point2::new(100.0, 100.0))),
+            Some(DrawingPoint::create(Point2::new(110.0, 110.0))),
+        ];
+        di.base.set_leader_points(Some(&pts)).unwrap();
+        di.base
+            .set_placement_point(Some(DrawingPoint::create(Point2::new(120.0, 120.0))))
+            .unwrap();
+        d.add_datum_identifier(s, Some(&di)).unwrap();
+        let dir = std::env::temp_dir().join(format!("cw-drawing-rt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("i.png");
+        std::fs::write(&png, crate::image::tests::tiny_png()).unwrap();
+        let mut ii = d.create_image_insert_input();
+        ii.set_image_file_path(png.to_str());
+        d.insert_image(s, Some(&ii)).unwrap();
+        let bytes = d.to_bytes(FileKind::Drawing).unwrap();
+        let (back, _) = Drawing::from_bytes(&bytes).unwrap();
+        let a = &d.sheet(s).unwrap().content;
+        let b = &back.sheet(s).unwrap().content;
+        assert_eq!(a.dimensions().len(), b.dimensions().len());
+        assert_eq!(a.tables(), b.tables());
+        assert_eq!(a.symbols(), b.symbols());
+        assert_eq!(a.images, b.images);
+        assert_eq!(a.views()[0].breaks(), b.views()[0].breaks());
+        assert_eq!(back.custom_table_cell(t, 0, 0), "kept");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
