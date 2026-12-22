@@ -10,6 +10,7 @@
 pub mod api;
 pub(crate) mod compute;
 pub mod definition;
+pub mod defs;
 pub mod entity;
 pub mod geometry;
 pub mod input;
