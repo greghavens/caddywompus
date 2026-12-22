@@ -42,6 +42,100 @@ impl PrintSetting {
         let m = machine.ok_or_else(|| CamError::bad_call("a machine is required"))?;
         Ok(iequals(&self.workspace_uuid, &m.identifier()))
     }
+
+    /// Makes extruder-dependent data follow the machine (`syncWithMachine`). Only FFF
+    /// settings change: in every body preset the `Extruder k` groups are duplicated or
+    /// removed until there is one per machine extruder, and every parameter whose id contains
+    /// `extruder_id` gets the choices `Extruder 1` … `Extruder n`. False for other
+    /// technologies and for a machine without extruders.
+    ///
+    /// # Errors
+    /// Code 3 for a missing machine.
+    pub fn sync_with_machine(&mut self, machine: Option<&dyn PrintMachine>) -> CamResult<bool> {
+        let m = machine.ok_or_else(|| CamError::bad_call("a machine is required"))?;
+        if self.technology != "FFF" {
+            return Ok(false);
+        }
+        let n = m.extruder_count();
+        if n == 0 {
+            return Ok(false);
+        }
+        let is_extruder = |id: &str| {
+            id.strip_prefix("Extruder ")
+                .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
+        };
+        for set in self
+            .sets
+            .iter_mut()
+            .filter(|x| x.kind == super::print_setting_doc::SetKind::BodyPreset)
+        {
+            let positions: Vec<usize> = (0..set.groups.len())
+                .filter(|&i| is_extruder(&set.groups[i].group_id))
+                .collect();
+            if let Some(&last) = positions.last() {
+                let mut count = positions.len();
+                let mut insert_at = last + 1;
+                while count < n {
+                    let mut g = set.groups[last].clone();
+                    count += 1;
+                    g.group_id = format!("Extruder {count}");
+                    g.orig_group_id.clone_from(&g.group_id);
+                    set.groups.insert(insert_at, g);
+                    insert_at += 1;
+                }
+                while count > n {
+                    let remove = (0..set.groups.len())
+                        .rev()
+                        .find(|&i| is_extruder(&set.groups[i].group_id))
+                        .expect("counted");
+                    set.groups.remove(remove);
+                    count -= 1;
+                }
+            }
+            let choices: Vec<String> = (1..=n).map(|k| format!("Extruder {k}")).collect();
+            for p in set.groups.iter_mut().flat_map(|g| g.parameters.iter_mut()) {
+                if p.id.contains("extruder_id") {
+                    p.options.clone_from(&choices);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// The print setting of a setup (`Setup.printSetting`), `None` when it has none.
+///
+/// # Errors
+/// Code 3 for an unknown object.
+pub fn setup_print_setting(
+    doc: &crate::document::CamDocument,
+    setup: crate::document::ObjectId,
+) -> CamResult<Option<&PrintSetting>> {
+    Ok(doc.object(setup)?.print_setting.as_ref())
+}
+
+/// Assigns a print setting to a setup (`Setup.printSetting`): the setup stores a clone. An
+/// FFF setting is first synchronised with the setup's machine on that clone. There is no
+/// check of the technology against the setup type.
+///
+/// # Errors
+/// Code 3 for a missing setting or an unknown object; code 2 for an FFF setting when the
+/// setup has no machine.
+pub fn set_setup_print_setting(
+    doc: &mut crate::document::CamDocument,
+    setup: crate::document::ObjectId,
+    setting: Option<&PrintSetting>,
+    machine: Option<&dyn PrintMachine>,
+) -> CamResult<()> {
+    let setting = setting.ok_or_else(|| CamError::bad_call("a print setting is required"))?;
+    doc.object(setup)?;
+    let mut copy = setting.clone();
+    if copy.technology == "FFF" {
+        let m = machine.ok_or_else(|| CamError::internal("the setup has no machine"))?;
+        copy.sync_with_machine(Some(m))?;
+    }
+    doc.object_mut(setup)?.print_setting = Some(copy);
+    Ok(())
 }
 
 /// The `.printsetting` files of a folder (not recursive), in case-insensitive name order.
@@ -289,6 +383,80 @@ mod tests {
         );
         let e = setting("A", "SLS", "", "");
         assert!(e.is_compatible_with_machine(Some(&M(""))).unwrap());
+    }
+
+    struct Two;
+    impl PrintMachine for Two {
+        fn identifier(&self) -> String {
+            String::new()
+        }
+        fn extruder_count(&self) -> usize {
+            2
+        }
+    }
+
+    #[test]
+    fn syncing_follows_the_machine_extruders() {
+        let body = "<additional_parameters strategy=\"P\">\
+                    <parameter_group group_id=\"Extruder 1\"><parameter parameter_id=\"a\"/>\
+                    </parameter_group><parameter_group group_id=\"other\">\
+                    <parameter parameter_id=\"prm_extruder_id_support\"/></parameter_group>\
+                    </additional_parameters>";
+        let mut s = setting("F", "FFF", "", body);
+        assert_eq!(
+            s.sync_with_machine(None).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
+        assert!(
+            !setting("A", "SLS", "", "")
+                .sync_with_machine(Some(&M("x")))
+                .is_err()
+        );
+        assert!(
+            !setting("A", "SLS", "", "")
+                .sync_with_machine(Some(&Two))
+                .unwrap()
+        );
+        assert!(s.sync_with_machine(Some(&Two)).unwrap());
+        let p = s.sets.iter().find(|x| x.name == "P").unwrap();
+        let ids: Vec<&str> = p.groups.iter().map(|g| g.group_id.as_str()).collect();
+        assert_eq!(ids, vec!["Extruder 1", "Extruder 2", "other"]);
+        assert_eq!(
+            p.parameter("prm_extruder_id_support").unwrap().options,
+            vec!["Extruder 1", "Extruder 2"]
+        );
+        assert!(s.sync_with_machine(Some(&M("x"))).unwrap());
+        let p = s.sets.iter().find(|x| x.name == "P").unwrap();
+        assert_eq!(p.groups.len(), 2);
+    }
+
+    #[test]
+    fn setups_store_a_synchronised_copy() {
+        use crate::document::CamDocument;
+        use crate::enums::OperationTypes;
+        let mut doc = CamDocument::new();
+        // No technology check exists, so any setup takes a print setting.
+        let input = doc.create_setup_input(OperationTypes::MillingOperation);
+        let setup = doc.add_setup(input).unwrap();
+        assert!(setup_print_setting(&doc, setup).unwrap().is_none());
+        assert_eq!(
+            set_setup_print_setting(&mut doc, setup, None, None)
+                .unwrap_err()
+                .code,
+            ErrorCode::BadApiCall
+        );
+        let fff = setting("F", "FFF", "", "");
+        assert_eq!(
+            set_setup_print_setting(&mut doc, setup, Some(&fff), None)
+                .unwrap_err()
+                .code,
+            ErrorCode::InternalValidation
+        );
+        let sls = setting("S", "SLS", "", "");
+        set_setup_print_setting(&mut doc, setup, Some(&sls), None).unwrap();
+        assert_eq!(setup_print_setting(&doc, setup).unwrap().unwrap().name, "S");
+        set_setup_print_setting(&mut doc, setup, Some(&fff), Some(&Two)).unwrap();
+        assert_eq!(setup_print_setting(&doc, setup).unwrap().unwrap().name, "F");
     }
 
     #[test]
