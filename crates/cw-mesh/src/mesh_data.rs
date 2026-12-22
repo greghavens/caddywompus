@@ -476,10 +476,11 @@ impl PolygonMesh {
 
     /// The per-node wall thickness, cm (§9.5 `wallThickness`).
     ///
-    /// Produced by `AMM::MMI_THICKNESS` (`mmsdk`, not decompiled): the ray
-    /// direction (inward normal [I]) and the value when there is no hit are
-    /// UNCERTAIN-48. The native getter forwards a constant **float** argument
-    /// 1.0 (its meaning is not named in the binary).
+    /// Produced by `AMM::MMI_THICKNESS`, whose compute step is an RPC
+    /// dispatch: the ray direction (inward normal [I]) and the no-hit value
+    /// are server-side (UNCERTAIN-48 parity target). The native getter
+    /// hard-codes the float argument to 1.0 — the X-layer raw getter calls
+    /// `getWallThickness(body, 1.0, &out)`, and a false result throws code 2.
     #[must_use]
     pub fn wall_thickness(&self) -> &[f32] {
         &self.wall_thickness
@@ -544,8 +545,8 @@ impl PolygonMesh {
     /// live vertex to 32-bit floats and **fails (false) when there are no
     /// vertices**; on failure both caller arrays stay untouched and data is
     /// never returned with `false`. Hull orientation and the internal id order
-    /// come from `AMM::GEOM::create_3d_convex_hull` (UNCERTAIN-49, needs
-    /// `mmsdk`).
+    /// come from `AMM::GEOM::create_3d_convex_hull`, itself an RPC dispatch
+    /// (UNCERTAIN-49 parity target).
     ///
     /// # Errors
     /// Code 2 when there are no vertices, and for the unreproduced hull kernel

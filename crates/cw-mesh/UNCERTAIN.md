@@ -134,15 +134,24 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    with no groups (optional runtime differential). Isolated in `PolygonMesh`;
    test `ungrouped_temp_ids_stored_as_given` (active regression).
 10. **`wallThickness` direction and no-hit value** (register 48). Computed by
-    `AMM::MMI_THICKNESS` with a float argument 1.0 and the body transform; the
-    ray direction (inward normal [I]) and the value when there is no hit are in
-    `mmsdk` (no output). The crate stores the per-node values as given,
-    signs accepted. Compare: an open mesh under Wine. Isolated in
+    `AMM::MMI_THICKNESS`, whose compute step is an RPC dispatch (the request
+    is serialized with the operation tag "compute"), so the ray direction
+    (inward normal [I]) and the no-hit value are server-side — no thickness
+    kernel exists in any decompiled bridge — and stay a Wine-differential
+    parity target. The API contract is settled from the callers: the X-layer
+    raw getter calls `getWallThickness(body, 1.0, &out)` with the float
+    argument hard-coded to 1.0 (its error string names it literally), the body
+    4×4 transform rides along through `duplicateGeometry`, and a false result
+    throws code 2 `"InternalValidationError :
+    meshBody->getWallThickness(1, wallthickness)"`. The crate stores the
+    per-node values as given, signs accepted. Compare: an open mesh under Wine. Isolated in
     `PolygonMesh`; test `wall_thickness_round_trips`.
 11. **`convexHull` vertex and triangle ordering** (register 49). Hull vertices
     are float-rounded, the hull comes from `AMM::GEOM::create_3d_convex_hull`,
-    and the arrays are in hull-mesh id order; the id order and winding come
-    from `mmsdk` (no output) — a parity target. Settled: no vertices is
+    and the arrays are in hull-mesh id order. The id order and winding are
+    server-side: `create_3d_convex_hull` is an RPC dispatch tagged
+    "create_3d_convex_hull" and no hull kernel exists in any decompiled
+    bridge — a Wine-differential parity target. Settled: no vertices is
     false (code 2 here) with both caller arrays untouched. The crate reproduces
     the no-vertices failure and leaves the hull kernel a known gap. Compare:
     record the original arrays on fixed fixtures. Isolated in `PolygonMesh`;
