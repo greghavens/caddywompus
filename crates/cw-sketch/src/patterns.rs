@@ -573,30 +573,52 @@ fn translate_entity(e: &SketchEntity, delta: Vector3) -> Result<SketchEntity, Sk
 
 impl Sketch {
     /// `addRectangularPattern(input)` (§11.2): apply a rectangular-pattern input,
-    /// creating the instance copies and the constraint record. Every check runs before any
-    /// mutation (the mirror precedent): a failure leaves the sketch untouched.
+    /// creating the instance copies and the constraint record. Every check runs and every
+    /// copy is built before any mutation (the mirror precedent): a failure leaves the
+    /// sketch untouched.
     ///
     /// Check order (all code 3):
-    /// 1. direction one must have a deducible axis — a zero-length direction line fails
+    /// 1. every input entity must name an entity of the same kind in this sketch
+    ///    (`entities`); the copies are made from the entities' current geometry.
+    /// 2. direction one must have a deducible axis — a zero-length direction line fails
     ///    (`zero_length`); an unset direction one falls back to the sketch X axis (§12.1);
     ///    direction two (set) resolves the same way, unset falls back to the perpendicular
     ///    of direction one (§12.1; the sign is item 24).
-    /// 2. quantityOne/distanceOne must be set and evaluate (§12.1: the quantity is
+    /// 3. quantityOne/distanceOne must be set and evaluate (§12.1: the quantity is
     ///    evaluated and must be ≥ 1; an unset or unevaluable input fails — the unset case
-    ///    is extrapolated from §22.4's unused-direction-two rule, item 24).
-    /// 3. direction two unset → quantity 1 and distance 0 parameters (§22.4: an unused
+    ///    is extrapolated from §22.4's unused-direction-two rule, item 24); a quantity above
+    ///    [`MAX_PATTERN_AXIS_COUNT`] and a non-finite distance fail too.
+    /// 4. direction two unset → quantity 1 and distance 0 parameters (§22.4: an unused
     ///    second direction is still given those two parameters).
-    /// 4. a real step of 0 collapses the recorded quantity to 1 with no copies on that
-    ///    axis (§22.5; verified for direction one only — item 27).
+    /// 5. an assigned mask must still match the input's grid (`isSuppressed`); a grid or a
+    ///    copy count beyond the crate's limits fails (`pattern_too_large`).
+    /// 6. a real step of 0 collapses the recorded quantity to 1 with no copies on that
+    ///    axis (§22.5; verified for direction one only — item 27); the mask is carried over
+    ///    to the collapsed grid entry by entry.
+    /// 7. every copy must stay finite (`pattern_out_of_range`).
     ///
     /// Suppressed instances are created hidden (`is_visible = false`, §12.1: a set flag
     /// hides its instance) and omitted from `createdEntities` (§22.6); whether Fusion keeps
-    /// the hidden geometry in the sketch at all is item 25.
+    /// the hidden geometry in the sketch at all is item 25. The recorded mask always has
+    /// one entry per instance of the effective grid (all false when none was assigned).
     pub fn add_rectangular_pattern(
         &mut self,
         input: &RectangularPatternConstraintInput,
     ) -> Result<RectangularPatternConstraint, SketchError> {
-        // --- 1. Directions. ---
+        // --- 1. Live sources. ---
+        let mut sources: Vec<SketchEntity> = Vec::with_capacity(input.entities.len());
+        for entry in &input.entities {
+            match self.entity_by_id(entry.id()) {
+                Some(live)
+                    if same_kind(live, entry) =>
+                {
+                    sources.push(live.clone());
+                }
+                _ => return Err(SketchError::InvalidArgument("entities")),
+            }
+        }
+
+        // --- 2. Directions. ---
         let axis_one = match input.direction_one.as_ref() {
             Some(line) if !line.is_zero_length() => line.direction().normalized(),
             Some(_) => return Err(SketchError::InvalidGeometry("zero_length")),
@@ -610,52 +632,55 @@ impl Sketch {
             None => Vector3::Z.cross(axis_one).normalized(),
         };
 
-        // --- 2. Quantity/distance evaluation (§12.1: the quantity is evaluated and
-        // must be ≥ 1; an unset input fails, an unevaluable expression fails — item 22). ---
+        // --- 3. Quantity/distance evaluation (§12.1: the quantity is evaluated and must be
+        // ≥ 1; an unset input fails, an unevaluable expression fails — item 22). ---
         let quantity_one = match input.quantity_one.as_ref() {
             None => return Err(SketchError::InvalidParameter("quantityOne")),
-            Some(v) => match v.as_real() {
-                Some(x) => instance_count(x).ok_or(SketchError::InvalidArgument("quantityOne"))?,
-                None => return Err(SketchError::InvalidArgument("quantityOne")),
-            },
+            Some(v) => v
+                .as_real()
+                .and_then(instance_count)
+                .ok_or(SketchError::InvalidArgument("quantityOne"))?,
         };
-        let recorded_distance_one = match input.distance_one.as_ref() {
+        let distance_one_value = match input.distance_one.as_ref() {
             None => return Err(SketchError::InvalidParameter("distanceOne")),
             Some(v) => match v.as_real() {
-                Some(x) => ValueInput::Real(x),
-                None => return Err(SketchError::InvalidArgument("distanceOne")),
+                Some(x) if x.is_finite() => x,
+                _ => return Err(SketchError::InvalidArgument("distanceOne")),
             },
         };
-        let ValueInput::Real(distance_one_value) = recorded_distance_one else {
-            unreachable!("recorded distance is Real by construction")
-        };
 
-        // --- 3. Direction two: unset → quantity 1 and distance 0 (§22.4: an unused second
+        // --- 4. Direction two: unset → quantity 1 and distance 0 (§22.4: an unused second
         // direction is still given those two parameters). ---
-        let (quantity_two, recorded_distance_two) =
+        let (quantity_two, distance_two_value) =
             match (input.quantity_two.as_ref(), input.distance_two.as_ref()) {
                 (Some(q), Some(d)) => {
-                    let q = match q.as_real() {
-                        Some(v) => {
-                            instance_count(v).ok_or(SketchError::InvalidArgument("quantityTwo"))?
-                        }
-                        None => return Err(SketchError::InvalidArgument("quantityTwo")),
-                    };
+                    let q = q
+                        .as_real()
+                        .and_then(instance_count)
+                        .ok_or(SketchError::InvalidArgument("quantityTwo"))?;
                     let d = match d.as_real() {
-                        Some(v) => ValueInput::Real(v),
-                        None => return Err(SketchError::InvalidArgument("distanceTwo")),
+                        Some(v) if v.is_finite() => v,
+                        _ => return Err(SketchError::InvalidArgument("distanceTwo")),
                     };
                     (q, d)
                 }
-                _ => (1, ValueInput::Real(0.0)),
+                _ => (1, 0.0),
             };
-        let ValueInput::Real(distance_two_value) = recorded_distance_two else {
-            unreachable!("recorded distance is Real by construction")
+
+        // --- 5. The input grid and its mask. ---
+        let input_cells = mask_len(quantity_one, quantity_two)
+            .ok_or(SketchError::InvalidGeometry("pattern_too_large"))?;
+        let input_mask = match &input.suppressed {
+            Some(flags) if flags.len() != input_cells => {
+                return Err(SketchError::InvalidArgument("isSuppressed"));
+            }
+            Some(flags) => flags.clone(),
+            None => vec![false; input_cells],
         };
 
-        // --- 4. Steps: spacing is the pitch; in extent mode the distance covers the whole
-        // run from the first instance to the last (§12.1). The extent step extent/(n−1) is
-        // the crate's inference (item 23). ---
+        // --- Steps: spacing is the pitch; in extent mode the distance covers the whole run
+        // from the first instance to the last (§12.1). The extent step extent/(n−1) is the
+        // crate's inference (item 23). ---
         let (step1, step2) = match input.distance_type {
             PatternDistanceType::Spacing => (distance_one_value, distance_two_value),
             PatternDistanceType::Extent => (
@@ -672,29 +697,52 @@ impl Sketch {
             ),
         };
 
-        // --- 5. Zero-step collapse (§22.5): a real step of 0 makes every instance on
-        // that axis coincide with the original, so the recorded quantity becomes 1 and no
-        // copies are created on that axis. Verified for direction one only (item 27). ---
-        let quantity_one = if step1 == 0.0 { 1 } else { quantity_one };
-        let quantity_two = if step2 == 0.0 { 1 } else { quantity_two };
-
-        let cells = pattern_cells(
+        // --- 6. Zero-step collapse (§22.5): a real step of 0 makes every instance on that
+        // axis coincide with the original, so the recorded quantity becomes 1 and no copies
+        // are created on that axis. Verified for direction one only (item 27). The mask
+        // keeps the entries of the instances that survive (those in the original's row or
+        // column of the collapsed axis), in scan order. ---
+        let effective_one = if step1 == 0.0 { 1 } else { quantity_one };
+        let effective_two = if step2 == 0.0 { 1 } else { quantity_two };
+        let input_grid = grid_cells(
             quantity_one,
             quantity_two,
-            step1,
-            step2,
             input.symmetric_one,
             input.symmetric_two,
         );
+        let cells = grid_cells(
+            effective_one,
+            effective_two,
+            input.symmetric_one,
+            input.symmetric_two,
+        );
+        let mask: Vec<bool> = cells
+            .iter()
+            .map(|cell| {
+                input_grid
+                    .iter()
+                    .position(|c| c == cell)
+                    .and_then(|i| input_mask.get(i).copied())
+                    .unwrap_or(false)
+            })
+            .collect();
+        let copy_count = cells
+            .len()
+            .checked_mul(sources.len())
+            .filter(|n| *n <= MAX_PATTERN_COPIES)
+            .ok_or(SketchError::InvalidGeometry("pattern_too_large"))?;
 
-        // --- 6. Create the copies: row-major scan order (§22.6), suppressed instances
-        // created hidden and omitted from createdEntities. ---
-        let mut created_entities: Vec<EntityId> = Vec::with_capacity(cells.len());
-        for (index, (o1, o2)) in cells.iter().enumerate() {
-            let delta = axis_one * (*o1) + axis_two * (*o2);
-            let hidden = input.suppressed.get(index).copied().unwrap_or(false);
-            for source in &input.entities {
-                let mut copy = translate_entity(source, delta);
+        // --- 7. Build every copy before any mutation: row-major scan order (§22.6),
+        // suppressed instances hidden. ---
+        let mut copies: Vec<(SketchEntity, bool)> = Vec::with_capacity(copy_count);
+        for (index, (k1, k2)) in cells.iter().enumerate() {
+            let delta = axis_one * (*k1 as f64 * step1) + axis_two * (*k2 as f64 * step2);
+            if !(delta.x.is_finite() && delta.y.is_finite() && delta.z.is_finite()) {
+                return Err(SketchError::InvalidGeometry("pattern_out_of_range"));
+            }
+            let hidden = mask[index];
+            for source in &sources {
+                let mut copy = translate_entity(source, delta)?;
                 if hidden {
                     match &mut copy {
                         SketchEntity::Curve(c) => c.is_visible = false,
@@ -702,32 +750,49 @@ impl Sketch {
                         SketchEntity::Text(_) => {}
                     }
                 }
-                let id = self.alloc();
-                copy.set_id(id);
-                if !hidden {
-                    created_entities.push(id);
-                }
-                self.entities.push(copy);
+                copies.push((copy, hidden));
             }
         }
 
+        // --- Commit. ---
+        let mut created_entities: Vec<EntityId> = Vec::with_capacity(copies.len());
+        for (mut copy, hidden) in copies {
+            let id = self.alloc();
+            copy.set_id(id);
+            if !hidden {
+                created_entities.push(id);
+            }
+            self.entities.push(copy);
+        }
+
         let constraint = RectangularPatternConstraint {
-            entities: input.entities.clone(),
+            entities: sources.iter().map(SketchEntity::id).collect(),
             created_entities,
             direction_one: input.direction_one,
             direction_two: input.direction_two,
-            quantity_one,
-            quantity_two,
-            distance_one: recorded_distance_one,
-            distance_two: recorded_distance_two,
+            quantity_one: effective_one,
+            quantity_two: effective_two,
+            distance_one: ValueInput::Real(distance_one_value),
+            distance_two: ValueInput::Real(distance_two_value),
             symmetric_one: input.symmetric_one,
             symmetric_two: input.symmetric_two,
             distance_type: input.distance_type,
-            suppressed: input.suppressed.clone(),
+            suppressed: mask,
         };
         self.patterns.push(constraint.clone());
         Ok(constraint)
     }
+}
+
+/// True when the live entity and the input entry are the same kind of entity (a point
+/// entry must still name a point, a curve entry a curve).
+fn same_kind(live: &SketchEntity, entry: &SketchEntity) -> bool {
+    matches!(
+        (live, entry),
+        (SketchEntity::Point(_), SketchEntity::Point(_))
+            | (SketchEntity::Curve(_), SketchEntity::Curve(_))
+            | (SketchEntity::Text(_), SketchEntity::Text(_))
+    )
 }
 
 #[cfg(test)]
