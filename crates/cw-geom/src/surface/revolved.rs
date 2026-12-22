@@ -145,6 +145,15 @@ impl SurfaceEvaluator for Sphere {
         Some(TAU)
     }
 
+    /// See [`closed_by_ends`](crate::surface::closed_by_ends).
+    fn is_closed_in_u(&self) -> bool {
+        crate::surface::closed_by_ends(self, true)
+    }
+
+    fn is_closed_in_v(&self) -> bool {
+        crate::surface::closed_by_ends(self, false)
+    }
+
     fn singularities_u(&self) -> Singularities {
         Singularities::new(&[SPHERE_LATITUDE_RANGE.0, SPHERE_LATITUDE_RANGE.1])
     }
@@ -421,6 +430,15 @@ impl SurfaceEvaluator for Torus {
     #[inline]
     fn period_v(&self) -> Option<f64> {
         Some(TAU)
+    }
+
+    /// See [`closed_by_ends`](crate::surface::closed_by_ends).
+    fn is_closed_in_u(&self) -> bool {
+        crate::surface::closed_by_ends(self, true)
+    }
+
+    fn is_closed_in_v(&self) -> bool {
+        crate::surface::closed_by_ends(self, false)
     }
 
     /// The tube angles where the whole circle around the axis collapses onto the axis: none
