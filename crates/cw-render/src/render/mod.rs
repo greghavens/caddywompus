@@ -179,22 +179,27 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_scene_conversions_and_unchecked_ranges() {
-        // U-REN-2: focal length ↔ stored angle (32-bit). U-REN-4: background and camera
-        // mapping of a new design, exposure reported as stored. U-RND-REN-GROUND: ground
-        // projection 150 cm along the up axis. U-RND-REN-RANGES: exposure and blur unchecked.
+    fn scene_conversions_and_unchecked_ranges() {
+        // Focal length is stored as 2*atan(18 / f) (32-bit) with no range check: zero gives
+        // pi, a negative length a negative angle. Exposure is stored as a 32-bit float. The
+        // blur and the centre of focus are ignored, still reporting success, while depth of
+        // field is off; the blur is stored as a 32-bit float.
         let mut s = SceneSettings::constructed(Vector3::new(0.0, 0.0, 1.0));
-        s.set_camera_focal_length(50.0).unwrap();
+        assert!(s.set_camera_focal_length(50.0));
         assert!((s.camera_focal_length() - 50.0).abs() < 1e-4);
         assert_eq!(
             s.perspective_angle(),
             f64::from(scene::perspective_angle_for_focal_length(50.0))
         );
+        assert!(s.set_camera_focal_length(0.0));
+        assert_eq!(s.perspective_angle(), f64::from(std::f64::consts::PI as f32));
+        assert!(s.set_camera_focal_length(-50.0));
+        assert!(s.perspective_angle() < 0.0);
         assert_eq!(
             s.background_type(),
             crate::enums::RenderSceneBackgroundType::SolidColor
         );
+        // The ground projection starts 150 cm along the scene's up axis.
         s.set_ground_flattened(true);
         assert_eq!(
             s.ground_position().unwrap(),
@@ -202,8 +207,19 @@ mod tests {
         );
         s.set_camera_exposure(-1e9);
         assert_eq!(s.camera_exposure(), f64::from(-1e9f32));
-        s.set_depth_of_field_blur(-3.0);
-        assert_eq!(s.depth_of_field_blur(), -3.0);
+        s.set_depth_of_field_enabled(false);
+        let blur = s.depth_of_field_blur();
+        let focus = s.center_of_focus();
+        assert!(s.set_depth_of_field_blur(-3.0));
+        assert!(s.set_center_of_focus(cw_math::Point3::new(1.0, 2.0, 3.0)));
+        assert_eq!(s.depth_of_field_blur(), blur);
+        assert_eq!(s.center_of_focus(), focus);
+        assert!(!s.is_depth_of_field_enabled());
+        s.set_depth_of_field_enabled(true);
+        s.set_depth_of_field_blur(0.1);
+        assert_eq!(s.depth_of_field_blur(), f64::from(0.1f32));
+        s.set_center_of_focus(cw_math::Point3::new(1.0, 2.0, 3.0));
+        assert_eq!(s.center_of_focus(), cw_math::Point3::new(1.0, 2.0, 3.0));
         let fresh = SceneSettings::for_new_design(
             &RenderPreferences::factory(),
             &RenderEnvironments::builtin(),

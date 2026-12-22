@@ -18,6 +18,9 @@ use crate::host::{Color, ColorF};
 /// Half the height of the 36 mm reference frame (mm).
 pub const HALF_FRAME_MM: f64 = 18.0;
 
+/// Centimetres per millimetre: the unit factor the focal-length setter divides by.
+pub const MM_TO_CM: f64 = 0.1;
+
 /// Degrees per radian as the environment-angle conversion spells it.
 pub const DEGREES_PER_RADIAN_F: f64 = 57.295_78;
 
@@ -294,7 +297,7 @@ pub struct SceneSettings {
     environment_angle: f64,
     center_of_focus: Point3,
     depth_of_field: bool,
-    dof_blur: f64,
+    dof_blur: f32,
     saved_defaults: Option<Box<SceneSettings>>,
 }
 
@@ -583,16 +586,14 @@ impl SceneSettings {
         focal_length_for_angle(self.perspective_angle)
     }
 
-    /// `cameraFocalLength` (set): stored as the perspective angle.
-    ///
-    /// # Errors
-    /// Code 3 for a focal length that is not positive and finite.
-    pub fn set_camera_focal_length(&mut self, mm: f64) -> ApiResult<bool> {
-        if !(mm > 0.0 && mm.is_finite()) {
-            return Err(ApiError::bad_call("the focal length must be positive"));
-        }
-        self.perspective_angle = perspective_angle_for_focal_length(mm);
-        Ok(true)
+    /// `cameraFocalLength` (set): stored as the perspective angle with no range check. The
+    /// value goes through centimetres and back to millimetres before the angle is taken, so
+    /// zero gives an angle of pi and a negative length a negative angle.
+    pub fn set_camera_focal_length(&mut self, mm: f64) -> bool {
+        let cm = mm / 10.0;
+        let back_to_mm = cm / MM_TO_CM;
+        self.perspective_angle = (2.0 * (HALF_FRAME_MM / back_to_mm).atan()) as f32;
+        true
     }
 
     /// The stored perspective angle (rad).
@@ -607,8 +608,7 @@ impl SceneSettings {
         f64::from(self.exposure)
     }
 
-    /// `cameraExposure` (set): stored without a range check (`UNCERTAIN.md`
-    /// U-RND-REN-RANGES).
+    /// `cameraExposure` (set): stored as a 32-bit float without a range check.
     pub fn set_camera_exposure(&mut self, v: f64) -> bool {
         self.exposure = v as f32;
         true
@@ -632,24 +632,26 @@ impl SceneSettings {
         self.center_of_focus
     }
 
-    /// `centerOfFocus` (set): also enables depth of field.
+    /// `centerOfFocus` (set): ignored (still reporting success) while depth of field is off.
     pub fn set_center_of_focus(&mut self, p: Point3) -> bool {
-        self.center_of_focus = p;
-        self.depth_of_field = true;
+        if self.depth_of_field {
+            self.center_of_focus = p;
+        }
         true
     }
 
     /// `depthOfFieldBlur`.
     #[must_use]
-    pub const fn depth_of_field_blur(&self) -> f64 {
-        self.dof_blur
+    pub fn depth_of_field_blur(&self) -> f64 {
+        f64::from(self.dof_blur)
     }
 
-    /// `depthOfFieldBlur` (set): also enables depth of field; stored without a range check
-    /// (`UNCERTAIN.md` U-RND-REN-RANGES).
+    /// `depthOfFieldBlur` (set): the camera lens radius as a 32-bit float, without a range
+    /// check; ignored (still reporting success) while depth of field is off.
     pub fn set_depth_of_field_blur(&mut self, v: f64) -> bool {
-        self.dof_blur = v;
-        self.depth_of_field = true;
+        if self.depth_of_field {
+            self.dof_blur = v as f32;
+        }
         true
     }
 
@@ -786,11 +788,11 @@ mod tests {
         assert!(s.set_ground_roughness(0.5).is_err());
         s.set_ground_reflections(true);
         s.set_ground_roughness(0.5).unwrap();
-        s.set_center_of_focus(Point3::ORIGIN);
-        assert!(s.is_depth_of_field_enabled());
         s.set_depth_of_field_enabled(false);
+        s.set_center_of_focus(Point3::new(1.0, 0.0, 0.0));
         s.set_depth_of_field_blur(3.0);
-        assert!(s.is_depth_of_field_enabled());
+        assert!(!s.is_depth_of_field_enabled());
+        assert_ne!(s.depth_of_field_blur(), 3.0);
         assert!(s.set_background_solid_color(None).is_err());
         assert!(s.set_background_environment(None).is_err());
     }
