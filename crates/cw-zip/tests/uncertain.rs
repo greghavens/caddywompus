@@ -1,14 +1,39 @@
-//! Behaviors chosen without confirmation against the current Fusion build. Each test states
-//! what the crate does today and what to compare in a differential run; see `UNCERTAIN.md`.
+//! Behaviors behind the choices in `UNCERTAIN.md`. Items confirmed against the 2707 corpus run
+//! normally and re-check the corpus whenever `CW_TEST_F3D_DIR` is set; the rest await a
+//! differential run against the current Fusion build and are `#[ignore]`d. Each test states
+//! what the crate does today and what to compare; see `UNCERTAIN.md`.
 
+mod common;
+
+use std::fs;
 use std::io::Read;
 
-use cw_zip::format::{DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE};
+use common::{samples, short};
+use cw_zip::format::{DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE, DOS_DIRECTORY_ATTRIBUTE};
 use cw_zip::layout::TOP_LEVEL_FILE_ORDER;
 use cw_zip::{
     ArchiveBuilder, DEFAULT_FLAGS, DEFLATE_LEVEL, Inflater, MEM_LEVEL, Method, STORED_MAX_SIZE,
     WINDOW_BITS, WriterOptions, ZipArchive, ZipError, ZipWriter, ZstdDeflater, method_for_size,
 };
+
+/// Re-checks a confirmed claim against every sample archive when `CW_TEST_F3D_DIR` is set (see
+/// `common`); `check` verifies one archive and returns the number of members it checked. The
+/// run reports the totals, so a reader can see what the test actually verified.
+fn recheck_confirmed(claim: &str, check: impl Fn(&ZipArchive<'_>, &str) -> usize) {
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut checked = 0;
+    for path in &paths {
+        let bytes = fs::read(path).unwrap();
+        let archive = ZipArchive::new(&bytes).unwrap();
+        checked += check(&archive, &short(&root, path));
+    }
+    eprintln!(
+        "{claim}: verified on {checked} members of {} sample archives",
+        paths.len()
+    );
+}
 
 #[test]
 fn general_purpose_flags() {
@@ -16,6 +41,24 @@ fn general_purpose_flags() {
     // by build 2707.1.38 carry flags 0 (raw central-directory bytes), not the UTF-8 flag 0x0800
     // seen in one older sample.
     assert_eq!(DEFAULT_FLAGS, 0);
+    // The writer must emit those flags on every entry, not merely hold the constant.
+    let mut w = ZipWriter::new(Vec::new(), WriterOptions::default());
+    w.add_directory("D/").unwrap();
+    w.add_file("D/f", b"data").unwrap();
+    let bytes = w.finish().unwrap();
+    let archive = ZipArchive::new(&bytes).unwrap();
+    assert_eq!(archive.entries().len(), 2);
+    for e in archive.entries() {
+        assert_eq!(e.flags(), 0, "{}", e.name().unwrap());
+    }
+    recheck_confirmed("general_purpose_flags: flags 0", |archive, at| {
+        let mut members = 0;
+        for e in archive.entries() {
+            members += 1;
+            assert_eq!(e.flags(), 0, "{at} {}", e.name().unwrap());
+        }
+        members
+    });
 }
 
 #[test]
@@ -73,11 +116,45 @@ fn deflate_parameters_of_the_current_build() {
 
 #[test]
 fn default_unix_modes() {
-    // Confirmed 2026-12-21 against the 2707 corpus: every external attribute of the 221
-    // archives saved by build 2707.1.38 is 0x41fd (directories 040775) or 0x81b4 (files
-    // 100664), uniformly.
+    // Confirmed 2026-12-21 against the 2707 corpus: the upper 16 bits (the Unix mode) of the
+    // external attribute of every entry of the 221 archives saved by build 2707.1.38 is
+    // 0x41fd (directories 040775) or 0x81b4 (files 100664), uniformly; folder entries carry
+    // the DOS directory bit 0x10 in the low bits as well.
     assert_eq!(DEFAULT_DIRECTORY_MODE, 0o040_775);
     assert_eq!(DEFAULT_FILE_MODE, 0o100_664);
+    // The writer must emit those modes in the upper 16 bits of the external attributes.
+    let mut w = ZipWriter::new(Vec::new(), WriterOptions::default());
+    w.add_directory("D/").unwrap();
+    w.add_file("D/f", b"data").unwrap();
+    let bytes = w.finish().unwrap();
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let dir = archive.by_name("D/").unwrap();
+    let file = archive.by_name("D/f").unwrap();
+    assert_eq!(dir.external_attributes(), (0o040_775 << 16) | 0x10);
+    assert_eq!(file.external_attributes(), 0o100_664 << 16);
+    recheck_confirmed(
+        "default_unix_modes: 040775/0x10 folders, 100664/0 files",
+        |archive, at| {
+            let mut members = 0;
+            for e in archive.entries() {
+                members += 1;
+                let ext = e.external_attributes();
+                if e.is_dir() {
+                    assert_eq!(e.unix_mode(), Some(0o040_775), "{at} {}", e.name().unwrap());
+                    assert_eq!(
+                        ext & 0xff,
+                        DOS_DIRECTORY_ATTRIBUTE,
+                        "{at} {}",
+                        e.name().unwrap()
+                    );
+                } else {
+                    assert_eq!(e.unix_mode(), Some(0o100_664), "{at} {}", e.name().unwrap());
+                    assert_eq!(ext & 0xffff, 0, "{at} {}", e.name().unwrap());
+                }
+            }
+            members
+        },
+    );
 }
 
 #[test]
@@ -101,11 +178,25 @@ fn zstd_version_needed() {
     // saved by build 2707.1.38 record version needed 20 (raw central-directory bytes).
     // APPNOTE's version-needed table does not list Zstandard, so it does not pin a version
     // for method 93.
-    let mut w = cw_zip::ZipWriter::new(Vec::new(), cw_zip::WriterOptions::default());
+    let mut w = ZipWriter::new(Vec::new(), WriterOptions::default());
     w.add_file_with_method("m", b"data", Method::Zstd).unwrap();
     let bytes = w.finish().unwrap();
-    let archive = cw_zip::ZipArchive::new(&bytes).unwrap();
-    assert_eq!(archive.entries()[0].version_needed(), 20);
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let e = &archive.entries()[0];
+    // Every method uses version needed 20, so the version alone does not pin the method.
+    assert_eq!(e.method(), Some(Method::Zstd));
+    assert_eq!(e.method().map(Method::code), Some(93));
+    assert_eq!(e.version_needed(), 20);
+    recheck_confirmed("zstd_version_needed: version 20", |archive, at| {
+        let mut zstd = 0;
+        for e in archive.entries() {
+            if e.method() == Some(Method::Zstd) {
+                zstd += 1;
+                assert_eq!(e.version_needed(), 20, "{at} {}", e.name().unwrap());
+            }
+        }
+        zstd
+    });
 }
 
 #[test]
@@ -121,24 +212,70 @@ fn zstd_stored_cutoff() {
     assert_ne!(method_for_size(60), Method::Zstd);
 }
 
+/// True for members strictly inside an `OGS.BlobFolder`, mirroring `layout`'s rule.
+fn inside_ogs_blob_folder(name: &str) -> bool {
+    name.find("/OGS.BlobFolder/")
+        .is_some_and(|i| !name[i + "/OGS.BlobFolder/".len()..].is_empty())
+}
+
 #[test]
 fn ogs_member_order_rule() {
     // Confirmed 2026-12-21 against the 2707 corpus: in all 221 archives saved by build
     // 2707.1.38 every OGS.BlobFolder file follows every other file (zero order violations).
     // Why Fusion writes them last is not known.
+    // The fixture holds an equally deep non-OGS file and a competing nested folder in the
+    // same sub-asset, so the OGS file being last in its class is not trivially true: a
+    // depth-only sort, or one that postpones the OGS folder entry itself, fails it.
     let mut b = ArchiveBuilder::new();
     b.add_file("A/OGS.BlobFolder/g.b", b"g").unwrap();
+    b.add_file("A/Design1/deep.b", b"d").unwrap();
     b.add_file("B/data.b", b"d").unwrap();
+    b.add_file("B/other.b", b"o").unwrap();
     assert_eq!(
         b.ordered_names(),
         [
             "A/",
             "B/",
             "A/OGS.BlobFolder/",
+            "A/Design1/",
+            "A/Design1/deep.b",
             "B/data.b",
+            "B/other.b",
             "A/OGS.BlobFolder/g.b",
         ]
     );
+    // The serialized central directory must hold the same order.
+    let bytes = b.to_vec(WriterOptions::default()).unwrap();
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let written: Vec<&str> = archive
+        .entries()
+        .iter()
+        .map(|e| e.name().unwrap())
+        .collect();
+    assert_eq!(written, b.ordered_names());
+    recheck_confirmed("ogs_member_order_rule: OGS files last", |archive, at| {
+        let entries = archive.entries();
+        let mut last_other_file = usize::MAX;
+        let mut saw_other_file = false;
+        for (i, e) in entries.iter().enumerate() {
+            if !e.is_dir() && !inside_ogs_blob_folder(e.name().unwrap()) {
+                last_other_file = i;
+                saw_other_file = true;
+            }
+        }
+        let mut ogs = 0;
+        for (i, e) in entries.iter().enumerate() {
+            if !e.is_dir() && inside_ogs_blob_folder(e.name().unwrap()) {
+                ogs += 1;
+                assert!(
+                    !saw_other_file || i > last_other_file,
+                    "{at} {}: an OGS member does not follow every other file",
+                    e.name().unwrap()
+                );
+            }
+        }
+        ogs
+    });
 }
 
 #[test]

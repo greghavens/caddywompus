@@ -1,12 +1,13 @@
 # Unconfirmed behavior in cw-zip
 
 Each item below is the choice the sample archives support where the current Fusion build's
-exact behavior is not yet confirmed. Every choice is isolated behind one named constant or
-function, and each has a test in `tests/uncertain.rs` marked
-`#[ignore = "needs differential confirmation"]` that states what to compare against Fusion.
-Items marked **CONFIRMED** have been verified against the 2707 corpus (the 221 designs
-re-saved by build 2707.1.38, harness run `20261221T020350Z`); their tests are no longer
-ignored.
+exact behavior may not yet be confirmed. Every choice is isolated behind one named constant or
+function, and each has a test in `tests/uncertain.rs` that states what to compare against
+Fusion; the tests for items still awaiting confirmation are marked
+`#[ignore = "needs differential confirmation"]`. Items marked **CONFIRMED** have been verified
+against the 2707 corpus (the 221 designs re-saved by build 2707.1.38, harness run
+`20261221T020350Z`); their tests are no longer ignored and re-check the corpus whenever
+`CW_TEST_F3D_DIR` is set.
 
 1. **General-purpose flags.** **CONFIRMED** (2026-12-21): every one of the 6890 members of the
    221 archives saved by build 2707.1.38 carries flags 0 (raw central-directory bytes). Entries
@@ -34,13 +35,15 @@ ignored.
    older builds; that the current build still produces the same bytes is not confirmed.
    Isolated in `deflate::DEFLATE_LEVEL`, `deflate::WINDOW_BITS`, `deflate::MEM_LEVEL`; test
    `deflate_parameters_of_the_current_build`.
-5. **Default Unix modes.** **CONFIRMED** (2026-12-21): every external attribute of the 221
-   archives saved by build 2707.1.38 is 0x41fd (directories 040775) or 0x81b4 (files 100664),
-   uniformly. The permission bits follow the saving process's umask and carry no
-   meaning. Most samples record directories as 040775 and files as 100664; one records
-   040755 and 100644. The defaults are the former; callers can override them through
-   `WriterOptions`. Isolated in `format::DEFAULT_DIRECTORY_MODE` and
-   `format::DEFAULT_FILE_MODE`; test `default_unix_modes`.
+5. **Default Unix modes.** **CONFIRMED** (2026-12-21): the upper 16 bits (the Unix mode) of the
+   external attribute of every entry of the 221 archives saved by build 2707.1.38 is 0x41fd
+   (directories 040775) or 0x81b4 (files 100664), uniformly; folder entries carry the DOS
+   directory bit 0x10 in the low bits as well (full values 0x41fd0010 and 0x81b40000). The
+   defaults are the former; callers can override them through `WriterOptions`. Isolated in
+   `format::DEFAULT_DIRECTORY_MODE` and `format::DEFAULT_FILE_MODE`; test `default_unix_modes`.
+   Older samples vary — most record directories as 040775 and files as 100664, one records
+   040755 and 100644 — possibly following the saving process's umask, which no controlled save
+   has confirmed.
 6. **Names outside ASCII.** Every name in the samples is ASCII. The writer accepts any UTF-8
    name and writes its bytes unchanged with the archive's flags, so with the default flags 0 a
    non-ASCII name (for example a sub-asset named after a design with accented letters) is not

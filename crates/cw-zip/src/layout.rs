@@ -35,6 +35,12 @@ pub const TOP_LEVEL_FILE_ORDER: [&str; 3] = [
 /// File name of the manifest of the archive and of each sub-asset.
 pub const MANIFEST_NAME: &str = "Manifest.dat";
 
+/// Initial capacity of [`ArchiveBuilder::to_vec`]'s output buffer. The buffer grows as the
+/// archive is written; the cap keeps a handful of deeply nested names — whose auto-added parent
+/// folders contribute header bytes growing with the sum of all their prefix lengths — from
+/// pre-reserving a buffer far larger than the archive.
+const START_CAPACITY: usize = 1 << 20;
+
 /// The group a member belongs to in the archive order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MemberClass {
@@ -253,7 +259,8 @@ impl<'d> ArchiveBuilder<'d> {
         writer.finish()
     }
 
-    /// Write the archive into a new buffer.
+    /// Write the archive into a new buffer. The buffer starts at a modest capacity (at most
+    /// [`START_CAPACITY`]) and grows as the archive is written.
     ///
     /// # Errors
     ///
@@ -264,7 +271,8 @@ impl<'d> ArchiveBuilder<'d> {
             .iter()
             .map(|m| 76 + 2 * m.name.len() + m.data.map_or(0, <[u8]>::len))
             .fold(22, usize::saturating_add)
-            .min(u32::MAX as usize);
+            .min(u32::MAX as usize)
+            .min(START_CAPACITY);
         self.write(Vec::with_capacity(capacity), options)
     }
 }
