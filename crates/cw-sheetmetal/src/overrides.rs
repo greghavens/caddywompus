@@ -68,11 +68,14 @@ const TWO_BEND_SIZE_NEEDED_MSG: &str = "a round or square corner relief override
 const THREE_BEND_RADIUS_NEEDED_MSG: &str =
     "a round-with-radius corner relief override needs its radius";
 
+/// How a feature-side override applies a change to its feature, as a feature edit.
+type HostWrite<T> = dyn Fn(&mut dyn FnMut(&mut T)) -> Result<(), SheetMetalError>;
+
 /// The link between a feature-side override and the feature it belongs to: `read` gives
 /// the feature's current override, `write` applies a change to it as a feature edit.
 pub(crate) struct OverrideHost<T> {
     read: Rc<dyn Fn() -> T>,
-    write: Rc<dyn Fn(&mut dyn FnMut(&mut T)) -> Result<(), SheetMetalError>>,
+    write: Rc<HostWrite<T>>,
 }
 
 impl<T> Clone for OverrideHost<T> {
