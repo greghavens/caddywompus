@@ -205,24 +205,7 @@ pub(crate) fn scale(s: f64, a: Homogeneous) -> Homogeneous {
     [s * a[0], s * a[1], s * a[2], s * a[3]]
 }
 
-/// `a − b`.
-#[inline(always)]
-pub(crate) fn sub(a: Homogeneous, b: Homogeneous) -> Homogeneous {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]]
-}
 
-/// Euclidean length of the 4-vector, computed with scaling so that tiny or huge components
-/// neither underflow nor overflow when squared.
-#[inline]
-pub(crate) fn norm4(a: Homogeneous) -> f64 {
-    let m = a.iter().fold(0.0f64, |m, &x| m.max(x.abs()));
-    if m == 0.0 || !m.is_finite() {
-        return m;
-    }
-    let inv = 1.0 / m;
-    let s: f64 = a.iter().map(|&x| (x * inv) * (x * inv)).sum();
-    m * s.sqrt()
-}
 
 /// Homogeneous control points `(w·x, w·y, w·z, w)` of `points` with `weights` (all 1 when
 /// `None`). Each product is formed once in double precision and kept as it is: a product
