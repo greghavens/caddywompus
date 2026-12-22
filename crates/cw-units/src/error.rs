@@ -30,7 +30,7 @@ pub enum UnitError {
 }
 
 impl UnitError {
-    /// The API error code the native call records with this failure:
+    /// The API error code Fusion records with this failure:
     /// [`EXPRESSION_ERROR_CODE`] (6) for unit-string and dimension errors,
     /// [`INVALID_ARGUMENT_ERROR_CODE`] (3) for out-of-range arguments and
     /// [`INTERNAL_ERROR_CODE`] (2) for missing state.
@@ -66,7 +66,7 @@ impl fmt::Display for UnitError {
 
 impl std::error::Error for UnitError {}
 
-/// The value the native API returns from a failed numeric call (`evaluateExpression`,
+/// The value the Fusion API returns from a failed numeric call (`evaluateExpression`,
 /// `convert`) together with an expression error.
 pub const API_FAILURE_VALUE: f64 = -1.0;
 
