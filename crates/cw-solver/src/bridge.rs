@@ -749,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn assembly_bridge_least_motion_uses_the_replay_arguments() {
+    fn assembly_bridge_least_motion_uses_the_given_arguments() {
         let mut i = AssemblySolveBridge::new();
         i.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
         i.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
