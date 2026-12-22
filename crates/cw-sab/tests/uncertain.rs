@@ -1,6 +1,6 @@
 //! Choices the samples support where Fusion's exact behavior was not confirmed when the item
 //! was raised (see `UNCERTAIN.md`). Each test pins the current choice; the active tests are
-//! resolved against the native kernel and the recovered corpus, and the ignored ones record
+//! resolved against the kernel's checked behaviour and the recovered corpus, and the ignored ones record
 //! settled divergences or open questions.
 
 use cw_sab::format::LEGACY_FORMAT;
@@ -21,7 +21,7 @@ fn accepted_magic_variants() {
 }
 
 /// Compare: a stream with the legacy magic as Fusion's kernel reads it (integer width, byte
-/// order, marker spelling). The kernel's marker selection input is recorded in the registry
+/// order, marker spelling). What the kernel keys the marker word off is not confirmed
 /// (UNCERTAIN item 2); this pin checks the magic-based helper, so its parity claim covers
 /// only the cases where the two readings agree.
 #[test]
@@ -34,11 +34,11 @@ fn legacy_magic_format_and_markers() {
 /// Compare: the header units value of `.smbh` members saved by the current build, with and
 /// without history-heavy designs. The ignore string below states the settled divergence.
 /// Evidence separation (UNCERTAIN item 3): the × 10.0 history multiplier and the 10.0
-/// ordinary-body value are registry-backed relationships, not observations across kernels;
+/// ordinary-body value are checked relationships, not observations across kernels;
 /// the corpus evidence is separate — the recovered 229.10 members store 100.0 (history
 /// bodies) and 10.0 (ordinary ones), where the crate's rule gives 30.0 for that kernel.
 #[test]
-#[ignore = "settled with divergence — re-checked 2026-12-22: corpus-scoped evidence: the recovered 229.10 members store 100.0 in history bodies and 10.0 in ordinary bodies, while the crate's rule (227.2.x→20.0, else→30.0) gives 30.0 for that kernel; the units relationship is registry-backed and not observed across kernels, pin stands"]
+#[ignore = "settled with divergence — re-checked 2026-12-22: corpus-scoped evidence: the recovered 229.10 members store 100.0 in history bodies and 10.0 in ordinary bodies, while the crate's rule (227.2.x→20.0, else→30.0) gives 30.0 for that kernel; the units relationship is a checked relationship not observed across kernels, pin stands"]
 fn history_units_value() {
     assert_eq!(history_units(b"ASM 227.2.0.65535 NT"), 20.0);
     assert_eq!(history_units(b"ASM 227.3.1.65535 NT"), 30.0);
@@ -48,7 +48,7 @@ fn history_units_value() {
 /// Compare: save a design whose body carries a string longer than 255 bytes (for example a
 /// long attribute name) and inspect the tag used.
 #[test]
-#[ignore = "settled with divergence — re-checked 2026-12-22: the native long-string forms are tags 7/8/9 with a stream-width length on tag 9 (selection rules in the registry); the crate uses tag 0x12 with a u32 length and thresholds ≤255/≤65535, and its reader rejects the native tag-9 form with UnknownTag(9), pin stands"]
+#[ignore = "settled with divergence — re-checked 2026-12-22: the kernel's long-string forms are tags 7/8/9 with a stream-width length on tag 9; the crate uses tag 0x12 with a u32 length and thresholds ≤255/≤65535, and its reader rejects the kernel's tag-9 form with UnknownTag(9), pin stands"]
 fn string_form_for_long_strings() {
     assert_eq!(StrForm::for_len(255), Some(StrForm::Short));
     assert_eq!(StrForm::for_len(256), Some(StrForm::Medium));
@@ -64,9 +64,9 @@ fn history_index_space() {
 
 /// Compare: save a body with the current build and inspect the file-format revision the writer
 /// puts in the header flags. The writer stores `FUSION_FORMAT_REVISION` (2) in flags bits 1-7;
-/// every recovered ground-truth member (kernel 229.10) carries revision 1, and the native
-/// kernel writes its own save-file-format version there (the computation, its input and the
-/// arithmetic are in the registry; UNCERTAIN item 6). This pin records the current contract:
+/// every recovered ground-truth member (kernel 229.10) carries revision 1, and the kernel
+/// writes its own save-file-format version there (UNCERTAIN item 6). This pin records the
+/// current contract:
 /// the revision lands in bits 1-7 of flags and is independent of the history bit.
 #[test]
 #[ignore = "needs differential confirmation"]
