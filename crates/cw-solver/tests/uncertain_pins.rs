@@ -125,8 +125,8 @@ fn pin_abort_resets_phase_and_keeps_system() {
 /// VCS solving-failed error code (native symbols and source lines: registry
 /// §11). Modelled: a valid
 /// set produces the same outcome as the empty set — the VCS-level subset effect
-/// is unverified, the reference's iteration of the set is offset discovery, which
-/// the crate does not model — and an unknown handle fails the entry closed before
+/// is unverified, the reference's set walk has an internal purpose the crate
+/// does not model (registry §11) — and an unknown handle fails the entry closed before
 /// the solve (the crate's handle-validation convention).
 #[test]
 #[ignore = "U-SOL-1: multi-cons set effect unverified"]
@@ -227,10 +227,11 @@ fn pin_light_status_analysis_is_projected_motion() {
 /// U-SOL-3: the constraint status enum carries the four observable states; a
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
 /// constraint Met. Checked 2026-12-21 (revised on review): the native status
-/// formatter is a case switch over the same status enum that the
+/// formatter is a case dispatch over the same status enum that the
 /// constraint-handle status getter returns and that
 /// the transcript-manager status logger accepts — one shared enum, not two
-/// candidates (the exact case count and labels: registry §11) — so the
+/// candidates (the dispatch mechanism, the exact case count and labels:
+/// registry §11) — so the
 /// crate's four states are a projection of the native enum; the full enum
 /// stays unverified against crate behaviour.
 #[test]
@@ -346,9 +347,10 @@ fn pin_error_code_mapping() {
 /// delegates with restore on. Checked 2026-12-21 (refined on review): the
 /// replay shapes are verified — the first replay reads its six inputs and
 /// calls the min-movement slot with a reserved zero argument (ABI position:
-/// registry §11); the equal-cons replay initialises restore to true, then
-/// forwards the transcript's recorded restore value to its slot (it does not
-/// force restore on internally; native slot offsets: registry §11);
+/// registry §11); the equal-cons replay forwards the transcript's recorded
+/// restore value to its slot (it does not
+/// force restore on internally; init/overwrite order and native slot offsets:
+/// registry §11);
 /// the internal semantics of the slot calls stay unverified.
 #[test]
 #[ignore = "U-SOL-4: assembly min-movement rule unverified"]
@@ -365,7 +367,7 @@ fn pin_min_movement_replay_shape() {
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
 /// written on DISTINCT paths — `solveWithMultiCons` has two direct writes
 /// (write-site source lines, branch predicates and the second write's
-/// placement relative to the offset-constraint-type scan: registry §11),
+/// placement relative to the scan: registry §11),
 /// and `solveWithOffsets` enters offset processing through either entry
 /// family (the entry predicates, source lines and the binding/write
 /// ordering: registry §11).
@@ -419,9 +421,8 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
 
 /// U-SOL-8 (resolved): the version number defaults to the crate's own package
 /// version (`env!("CARGO_PKG_VERSION")`); the native build-string literal is
-/// in registry §11. The binary's second version-like string and the evidence
-/// that it carries no solver-version role: registry §11 — so the override
-/// value is just an arbitrary crate-owned string. The host-settable round
+/// in registry §11. The binary's second version-like string: registry §11 — so
+/// the override value is just an arbitrary crate-owned string. The host-settable round
 /// trip stays a crate convention: the export table carries no version setter.
 #[test]
 fn pin_version_string_roundtrip() {

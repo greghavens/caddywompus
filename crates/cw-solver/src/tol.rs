@@ -3,7 +3,8 @@
 //! Exports verified: `setTol`, `linTol`, `angTol`, `isEqual`, `isMultipleOf`, `angle0`,
 //! `angle90`, `angle0Or180`. The tolerance values themselves are settable; the defaults are
 //! verified (U-TOL-1, resolved): the library's thread-local template initialises the linear
-//! slot to `1e-5` and the angular slot to `1e-4` (see `UNCERTAIN.md`).
+//! tolerance to `1e-5` and the angular tolerance to `1e-4` (storage and provenance:
+//! registry §11; see `UNCERTAIN.md`).
 
 /// Linear tolerance (distance comparisons).
 #[derive(Clone, Copy, Debug)]
@@ -14,10 +15,11 @@ pub struct VcsMathTol {
 
 impl Default for VcsMathTol {
     fn default() -> Self {
-        // U-TOL-1 (resolved): the library's TLS template block initialises the linear slot
-        // (read by `linTol`) to 1e-5 and the angular slot (read by `angTol`)
-        // to 1e-4; the template's internal writer path is verified (template/getter
-        // addresses, slot offsets and write-path mechanism: private registry §11).
+        // U-TOL-1 (resolved): the library's TLS template block initialises the linear
+        // tolerance (read by `linTol`) to 1e-5 and the angular tolerance (read by
+        // `angTol`) to 1e-4; the template's internal writer path is verified
+        // (template/getter addresses, slot offsets and write-path mechanism: private
+        // registry §11).
         Self {
             lin: 1e-5,
             ang: 1e-4,

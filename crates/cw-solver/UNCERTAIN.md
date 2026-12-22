@@ -30,8 +30,8 @@ reaches the epilogue unchanged and is reported via the status object's
 error-add method with the VCS solving-failed error code (native symbols
 and source lines: registry §11). What a non-empty
 constraint set does to the solved subset at the VCS level is still
-unverified: the reference's iteration of the set is offset discovery, which
-the crate does not model.
+unverified: the reference's set walk has an internal purpose the crate
+does not model (registry §11).
 **Modelled (verified transition shapes):** the single-constraint path enters
 `(1,0,0)`; a failure passes the abort boundary — status re-set `(1,0,0)`,
 transaction aborted with false, sketch graph cleared (modelled as: all derived
@@ -84,7 +84,8 @@ rank-wise reading stays open (Unknown above).
 ## U-SOL-3 — Status, preference and encoding enums
 
 **Resolved (2026-12-21) — transcript record shape:** the VCS replay bodies read
-the transcript's structured records — call name plus the complete argument list.
+the transcript's structured records (record-read dispatch: registry §11) — call
+name plus the complete argument list.
 Confirmed on the DOF replays (`removeRotationFreedom`, `removeTranslationFreedom`, `restoreDOF`,
 `setDOFMode`; the records read named arguments — body handle,
 grounded body, constraint handles via a DOF transcript field; native replay
@@ -92,10 +93,10 @@ function names and the field offset: registry §11) and on the min-movement repl
 journaling convention; the wire format / binary serialization of the typed
 records remains unverified (P-F8).
 **Checked 2026-12-21 — status enum (revised on review):** the status
-formatter is a case switch over the status enum, with a fixed
-fallback string for values without a case (the exact case count, native case
-labels, numeric ranges, the unenumerated case and the fallback string:
-registry §11). The
+formatter is a case dispatch over the status enum, with a fixed
+fallback string for values without a case (the dispatch mechanism, the exact
+case count, native case labels, numeric ranges, the unenumerated case and
+the fallback string: registry §11). The
 same type is the return type of the
 constraint-handle status getter AND the argument
 type of the transcript-manager status logger (vtable index: registry §11),
@@ -135,16 +136,16 @@ classes.
 review):** both replays are verified —
 the min-movement replay reads the constraint handles,
 excluded bodies, the additional-option slot, the redundancy-check flag, the
-disturbance tolerance and the restore flag (default on), and calls the virtual
+disturbance tolerance and the restore flag (default on), and calls the
 min-movement slot with a reserved zero argument (ABI position: registry §11); the equal-cons replay reads the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
 flag, the disturbance tolerance and the restore field, and calls its slot
 with the RECORDED restore value (native replay names and slot offsets:
-registry §11). Both replays initialise restore to
-true as a default, then overwrite it from the transcript's restore
-record, so the equal variant forwards the recorded flag and does NOT
+registry §11). Both replays initialise restore from
+the transcript's restore record (init/overwrite order: registry §11), so the
+equal variant forwards the recorded flag and does NOT
 force restore on internally. The read order matches the record shape the
-crate journals. What the slot calls do internally — which constraint set the
+crate journals (native read sequence: registry §11). What the slot calls do internally — which constraint set the
 redundancy check covers, what the option slot selects, what the equal-cons slot
 does with the restore flag — is not visible from the replay bodies.
 **Unknown:** the exact solve order of joints versus assembly constraints, which
@@ -159,8 +160,8 @@ constraint handles, redundancy-check flag, disturbance tolerance, restore
 flag) and the begin journal record writes them. The third field is the
 replay's "additional option" slot — the option argument of the min-movement
 slot call; the crate models it as disturbed constraint handles. The verified
-assembly-side path passes the option as 0, and the slot call additionally
-inserts a reserved zero argument (an ABI constant, not a replay input, so the
+assembly-side path passes the option as 0, and the slot call carries
+a reserved zero argument (an ABI constant, not a replay input, so the
 record omits it; its position in the call: registry §11); what the option
 slot selects is internal to VCS. The disturbance band snaps back bodies that
 moved less than the tolerance only while the result still satisfies the active
@@ -172,8 +173,8 @@ convenience wrapper (`minMovementSolveForEqualCons`) delegates to the same
 replay shape with restore on — that forced restore (and the 0.0002 tolerance
 the assembly-side wrapper passes) is the wrapper's default, NOT a verified
 property of the equal variant: the replay itself takes the restore flag and
-tolerance as inputs (verified: restore defaults to true, then is overwritten
-from the transcript's restore record and forwarded), and what the
+tolerance as inputs (verified: restore is forwarded from the transcript's
+restore record — init/overwrite order: registry §11), and what the
 equal-cons slot does with the recorded flag is unverified.
 **Pins:** `pin_min_movement_replay_shape`
 
@@ -182,13 +183,12 @@ equal-cons slot does with the recorded flag is unverified.
 **Resolved (2026-12-21), refined on review:** `(1,0,1)` is written on
 DISTINCT paths — the exclusive-gate reading was too strong.
 `solveWithMultiCons` writes `(1,0,1)` directly at TWO sites of its own body —
-one branch per state of the walked-set collection built while walking the
-entered set (write-site source lines, the full branch predicates including
+one branch per state of an internal collection (write-site source lines, the
+full branch predicates including
 the legacy-offset check, and the second write's placement relative to the
 offset-constraint-type scan: registry §11). `solveWithOffsets` enters offset
-processing through either entry family, binds the offset solver
-(native binding call) and sets the triple via
-the status-update call (the entry predicates, source lines and the
+processing through either entry family and reaches the triple (the entry
+predicates, source lines and the
 binding/write ordering: registry §11). The crate has no offsets and no
 offset solver, so no modelled path can produce `(1,0,1)`; the active
 regression keeps the crate-level claim honest, and a future offset
@@ -204,8 +204,7 @@ success or failure, and records its local transition sequence separately.
 returning a fixed build string (native literal: registry §11) — the crate's
 default is its own package version (`env!("CARGO_PKG_VERSION")`). The export
 table carries no version setter, so the host-settable round trip stays a
-crate convention; the binary's second version-like string and the evidence
-that it carries no solver-version role: registry §11.
+crate convention; the binary's second version-like string: registry §11.
 **Pins:** `pin_version_string_roundtrip` (active).
 
 ## U-TOL-1 — Tolerance defaults
@@ -214,10 +213,11 @@ that it carries no solver-version role: registry §11.
 off the library's TLS template block (TLS-directory field identity and slot
 offsets: registry §11): the linear slot starts at `1e-5`, the angular slot
 at `1e-4`. The `linTol` / `angTol` getters read those
-two slots; `setTol` writes angle first, linear second — confirmed by the
+two slots and `setTol` writes them (getter read order and `setTol` write
+order: registry §11) — confirmed by the
 set-tolerance replay transcript field order (reads `angTol` then
 `linTol`). The `VCSMathTol` constructor reads the two getters at
-construction time, angle first, linear second. The template's internal
+construction time (access order: registry §11). The template's internal
 writer path is verified (mechanism and provenance: registry §11).
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
 1e-7 pair, which the template evidence contradicts).

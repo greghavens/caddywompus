@@ -26,7 +26,8 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 ///   graph effects).
 /// - `solveWithMultiCons`: `(1,0,0)` on entry, `(1,1,0)` when the solve proper starts,
 ///   `(1,0,1)` written at two branches of the entry's own body — not only under the
-///   legacy-offset gate (UNCERTAIN U-SOL-5); no abort or graph-clear site — failures
+///   internal offset gate (write-site count and gate naming: registry §11;
+///   UNCERTAIN U-SOL-5); no abort or graph-clear site — failures
 ///   reach the same `(0,0,0)` epilogue.
 ///
 /// This crate has no legacy-offset concept, so `(1,0,1)` is never produced by the modelled
@@ -246,7 +247,8 @@ impl SketchConstraintSolver {
     /// entered transition is set inside this entry's body (attribution verified).
     /// Unlike the single-constraint path there is no abort or graph-clear site:
     /// the reference's two abort sites (phase re-set `(1,0,0)`, abort with false,
-    /// sketch-graph clear) sit in the one-constraint overload body, and every exit
+    /// sketch-graph clear) sit in the one-constraint overload (placement:
+    /// registry §11), and every exit
     /// of this entry — success or failure — ends at the `(0,0,0)` epilogue with
     /// the outcome returned. The entry takes the constraint set it operates on
     /// (verified signature: a vector of constraint pointers plus a status object);
@@ -476,8 +478,8 @@ impl VCSInterface {
     }
 
     /// The min-movement solve slot: option 0, redundancy check on, disturbance
-    /// tolerance 0.0002 and restore on, plus the reserved ABI zero the slot call
-    /// inserts (position: registry §11). The slot's own return is true without
+    /// tolerance 0.0002 and restore on, plus a reserved ABI zero (position:
+    /// registry §11). The slot's own return is true without
     /// checking solve status; the wrapper returns false only when the system is null.
     pub fn min_movement_solve(&mut self) -> bool {
         // The assembly-side wrapper's verified arguments (F9).
@@ -650,7 +652,8 @@ mod tests {
     fn constraint_overload_has_its_own_entered_transition() {
         // F5: the multi-constraint path has its own verified sequence — entry, entered,
         // epilogue — with no abort boundary: the reference's abort sites sit in the
-        // one-constraint overload, and every exit of this entry ends at the epilogue.
+        // one-constraint overload (placement: registry §11), and every exit of this
+        // entry ends at the epilogue.
         let mut s = solver_with_distance(10.0);
         assert!(s.solve_with_multi_cons(&[]));
         assert_eq!(

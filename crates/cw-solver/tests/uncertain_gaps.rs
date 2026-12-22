@@ -191,10 +191,9 @@ const EXPORT_GAPS_REPRESENTATIVE: &[&str] = &[
 ];
 
 /// Modelled variants with no `create2d*` export (P-F11: checked against the
-/// export table — there is no `create2dMatePtPt`, `create2dPerpendicular`,
-/// `create2dParallel` or `create2dPointOnLine`). They come from the
-/// sketch-palette side and are kept, but they are not create2d creators
-/// (UNCERTAIN U-CRT-1).
+/// export table — none of the four has a `create2d*` export). They come from
+/// the sketch-palette side and are kept, but they are not create2d creators
+/// (UNCERTAIN U-CRT-1; export-table comparison: registry §11).
 const PALETTE_SIDE_VARIANTS: &[&str] = &["MatePtPt", "Perpendicular", "Parallel", "PointOnLine"];
 
 /// U-CRT-1: every confirmed gap family is still absent from the modelled

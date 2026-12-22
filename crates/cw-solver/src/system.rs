@@ -647,7 +647,7 @@ impl VcssSystem {
     /// `minMovementSolve`: solve with minimal body movement. Replay shape: reconstructs the
     /// constraint handle and excluded-body collection, reads the replay inputs (an
     /// additional option, the redundancy check, the disturbance tolerance and the restore
-    /// flag) and invokes the min-movement solve slot — the slot call additionally inserts
+    /// flag) and invokes the min-movement solve slot — the slot call carries
     /// a reserved zero argument (an ABI constant, not a replay input; its position in the
     /// call: registry §11) — then destroys the temporary collection and **returns true
     /// without checking solve status**. The assembly-side wrapper passes option 0,
@@ -671,9 +671,9 @@ impl VcssSystem {
     /// P-F9 field mapping (reference min-movement replay entry, native function name:
     /// private registry §11): the third
     /// field is the replay's "additional option" slot — the option argument of the
-    /// min-movement virtual slot call. The crate models that slot as disturbed constraint handles;
+    /// min-movement slot call. The crate models that slot as disturbed constraint handles;
     /// the verified assembly-side path passes the option as 0, and the slot call
-    /// additionally inserts a reserved zero (an ABI constant, not a replay input,
+    /// carries a reserved zero (an ABI constant, not a replay input,
     /// so the record omits it; its position in the call: registry §11). What
     /// the option slot selects is internal to VCS.
     #[allow(clippy::too_many_arguments)]
@@ -753,7 +753,7 @@ impl VcssSystem {
         // P-F9: the argument order is the reference's replay read order — handle
         // collection, excluded-body collection, the additional-option slot (modelled as
         // disturbed constraint handles), redundancy check, disturbance tolerance, restore
-        // flag. The slot call additionally inserts a reserved zero (position in the
+        // flag. The slot call carries a reserved zero (position in the
         // call: registry §11); that zero is an ABI constant of the slot
         // call, not a replay input, so the record does not carry it.
         let mut args: Vec<JournalArg> =
@@ -1939,10 +1939,9 @@ impl VcssSystem {
 
     /// `versionNumber`. Verified (F12): the native static getter returns a fixed
     /// build string (native literal: private registry §11); the crate default is
-    /// its own package version. The binary's second version-like string and the
-    /// evidence that it carries no solver-version role: private registry §11;
-    /// the export table carries no version setter, so the host-settable round
-    /// trip stays a crate convention (U-SOL-8, resolved).
+    /// its own package version. The binary's second version-like string: private
+    /// registry §11; the export table carries no version setter, so the
+    /// host-settable round trip stays a crate convention (U-SOL-8, resolved).
     #[must_use]
     pub fn version_number(&self) -> &str {
         &self.version
