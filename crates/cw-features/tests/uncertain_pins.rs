@@ -5375,3 +5375,205 @@ fn unstitch_default_name_key_provisional() {
             .is_some()
     );
 }
+
+/// CF-195: the provisional default-name key (Revolve precedent) — the
+/// instantiated timeline name carries the per-class running number.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn web_default_name_key_provisional() {
+    let mut comp = Component::new();
+    let id = cw_features::web::add_web(
+        &mut comp,
+        &cw_features::web::WebFeatures::create_input(
+            Vec::new(),
+            ValueInput::Real(0.5),
+            cw_topology::BodyId::new(1),
+        ),
+    )
+    .unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "Web1");
+    assert!(
+        cw_features::web::WebFeatures::new(&comp)
+            .item_by_name("Web1")
+            .is_some()
+    );
+}
+
+/// CF-196: the provisional roles — the add path allocates the four
+/// `DcRibFeature`-derived role parameters (thicken `rThickness`/CF-151
+/// precedent), and `initial_parameter_roles` has no Web arm.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn web_parameter_roles_provisional() {
+    let mut comp = Component::new();
+    let id = cw_features::web::add_web(
+        &mut comp,
+        &cw_features::web::WebFeatures::create_input(
+            Vec::new(),
+            ValueInput::Real(0.5),
+            cw_topology::BodyId::new(1),
+        ),
+    )
+    .unwrap();
+    assert!(FeatureClass::Web.initial_parameter_roles().is_empty());
+    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
+    let param = view.thickness().expect("the rThickness parameter");
+    assert_eq!(param.role(), "rThickness");
+    // The four provisional roles in the DcRibFeature field order (§21.3
+    // lines 1883-1884): rThickness, rDepth, rDraftAngle, rFilletRadius.
+    let roles: Vec<String> = comp
+        .feature(id)
+        .unwrap()
+        .parameters()
+        .iter()
+        .filter_map(|pid| comp.param(*pid).map(|p| p.role().to_owned()))
+        .collect();
+    assert_eq!(
+        roles,
+        vec![
+            "rThickness".to_owned(),
+            "rDepth".to_owned(),
+            "rDraftAngle".to_owned(),
+            "rFilletRadius".to_owned()
+        ]
+    );
+}
+
+/// CF-197: the chain grouping is a kernel property — the model stores the
+/// curve array as given (the unstitch CF-188 precedent), no filtering or
+/// grouping at set or add. (SketchCurveId has no public constructor, so the
+/// pin exercises the empty path — the line-1840 precedent.)
+#[test]
+#[ignore = "needs differential confirmation"]
+fn web_chain_grouping_kernel_property() {
+    let mut comp = Component::new();
+    let input = cw_features::web::WebFeatures::create_input(
+        Vec::new(),
+        ValueInput::Real(0.5),
+        cw_topology::BodyId::new(1),
+    );
+    // An empty curve list is accepted: no value filter at set or add.
+    let id = cw_features::web::add_web(&mut comp, &input).unwrap();
+    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.curves(), Some(&[][..]));
+    // A non-null array replaces it as given (the setter runs no grouping).
+    comp.roll_to(id).unwrap();
+    cw_features::web::WebFeature::set_curves(&mut comp, id, Some(Vec::new())).unwrap();
+    assert_eq!(
+        cw_features::web::WebFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .curves(),
+        Some(&[][..])
+    );
+}
+
+/// CF-198: the targetBaseFeature vtable gap (47/48, ≙ RibFeatureInput 49/50)
+/// — a plain stored field with a public input getter/setter; the
+/// `checkTargetBaseFeature` step is not modelled at add (CF-20 store-only
+/// precedent), so the add succeeds with the reference set.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn web_target_base_feature_vtable_gap() {
+    let mut comp = Component::new();
+    let mut input = cw_features::web::WebFeatures::create_input(
+        Vec::new(),
+        ValueInput::Real(0.5),
+        cw_topology::BodyId::new(1),
+    );
+    // Null is the default read-back; the setter stores the reference.
+    assert!(input.target_base_feature().is_none());
+    let first = cw_features::web::add_web(&mut comp, &input).unwrap();
+    input.set_target_base_feature(Some(first));
+    assert_eq!(input.target_base_feature(), Some(first));
+    // The add succeeds with the reference set: no check at add.
+    let second = cw_features::web::add_web(&mut comp, &input).unwrap();
+    assert_ne!(first, second);
+}
+
+/// CF-199: the §22.1 line-2130 zero-to-null rule — a missing value or
+/// |value| < 1e-8 reads null; a nonzero value reads back. Exactly 1e-8 is
+/// **not** zero (the `essentiallyZero` threshold). The code-2 wrapper path
+/// is unreachable in the model.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn web_draft_fillet_zero_to_null() {
+    let mut comp = Component::new();
+    let mut input = cw_features::web::WebFeatures::create_input(
+        Vec::new(),
+        ValueInput::Real(0.5),
+        cw_topology::BodyId::new(1),
+    );
+    input.set_draft_angle(Some(ValueInput::Real(0.0))).unwrap();
+    input
+        .set_fillet_radius(Some(ValueInput::Real(1e-9)))
+        .unwrap();
+    cw_features::web::add_web(&mut comp, &input).unwrap();
+    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.draft_angle(), None);
+    assert_eq!(view.fillet_radius(), None);
+
+    let mut comp2 = Component::new();
+    let mut input2 = cw_features::web::WebFeatures::create_input(
+        Vec::new(),
+        ValueInput::Real(0.5),
+        cw_topology::BodyId::new(1),
+    );
+    input2.set_draft_angle(Some(ValueInput::Real(5.0))).unwrap();
+    input2
+        .set_fillet_radius(Some(ValueInput::Real(1e-8)))
+        .unwrap();
+    cw_features::web::add_web(&mut comp2, &input2).unwrap();
+    let view2 = cw_features::web::WebFeatures::new(&comp2).item(0).unwrap();
+    assert_eq!(view2.draft_angle(), Some(ValueInput::Real(5.0)));
+    assert_eq!(view2.fillet_radius(), Some(ValueInput::Real(1e-8)));
+}
+
+/// CF-200: the modelled readings — `createInput` null-checks in argument
+/// order (curves, thickness, targetBody, code 3 each), the gated extent
+/// methods reject a null distance with code 3 before the roll-back gate, and
+/// both return `Result<(), FeatureError>`.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn web_null_rejections_and_extent_returns() {
+    assert!(matches!(
+        cw_features::web::WebFeatures::create_input_raw(
+            None,
+            Some(ValueInput::Real(0.5)),
+            Some(cw_topology::BodyId::new(1))
+        ),
+        Err(FeatureError::NullArgument("curves"))
+    ));
+    assert!(matches!(
+        cw_features::web::WebFeatures::create_input_raw(
+            Some(Vec::new()),
+            None,
+            Some(cw_topology::BodyId::new(1))
+        ),
+        Err(FeatureError::NullArgument("thickness"))
+    ));
+    assert!(matches!(
+        cw_features::web::WebFeatures::create_input_raw(
+            Some(Vec::new()),
+            Some(ValueInput::Real(0.5)),
+            None
+        ),
+        Err(FeatureError::NullArgument("targetBody"))
+    ));
+
+    let mut comp = Component::new();
+    let id = cw_features::web::add_web(
+        &mut comp,
+        &cw_features::web::WebFeatures::create_input(
+            Vec::new(),
+            ValueInput::Real(0.5),
+            cw_topology::BodyId::new(1),
+        ),
+    )
+    .unwrap();
+    // The null check runs before the roll-back gate (§1.6 precedent): code 3
+    // either way, NullArgument first.
+    let err = cw_features::web::WebFeature::set_distance_extent(&mut comp, id, None).unwrap_err();
+    assert!(matches!(err, FeatureError::NullArgument("distance")));
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}

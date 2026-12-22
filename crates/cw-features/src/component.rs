@@ -68,6 +68,7 @@ use crate::thread::ThreadState;
 use crate::trim::TrimState;
 use crate::unstitch::UnstitchState;
 use crate::untrim::UntrimState;
+use crate::web::WebState;
 
 /// Process-wide component id allocator (finding 2): component ids are unique across
 /// components, so every owner-qualified handle names exactly one component. Ids start
@@ -337,6 +338,10 @@ pub struct Component {
     /// for features that are not untrims or that have been deleted. Stored
     /// on parametric designs only (§6.3 state pattern).
     untrim_states: Vec<Option<UntrimState>>,
+    /// The stored web state (M-Z §20), indexed by [`FeatureId`]; `None`
+    /// for features that are not webs or that have been deleted. Stored on
+    /// parametric designs only (§6.3 state pattern).
+    web_states: Vec<Option<WebState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -402,6 +407,7 @@ impl Component {
             trim_states: Vec::new(),
             unstitch_states: Vec::new(),
             untrim_states: Vec::new(),
+            web_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
         }
@@ -2072,6 +2078,43 @@ impl Component {
         self.untrim_states[idx] = Some(state);
     }
 
+    /// The stored web state of a live web feature (M-Z §20), when it has one.
+    /// Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn web_state(&self, id: FeatureId) -> Option<&WebState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.web_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored web state of a live web feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn web_state_mut(&mut self, id: FeatureId) -> Option<&mut WebState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.web_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the web state of a web feature (the web `add` path allocates
+    /// the state; the table is parallel to the feature arena, `None` for
+    /// non-webs). A foreign handle stores nothing here (finding 2).
+    pub fn set_web_state(&mut self, id: FeatureId, state: WebState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.web_states.len() <= idx {
+            self.web_states.resize(idx + 1, None);
+        }
+        self.web_states[idx] = Some(state);
+    }
+
     /// The settled compute result of a live extrude feature, when the compute layer has
     /// run for it. Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -2425,6 +2468,10 @@ impl Component {
         }
         // The untrim table loses the feature with it too (M-Z §17.3).
         if let Some(slot) = self.untrim_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The web table loses the feature with it too (M-Z §20).
+        if let Some(slot) = self.web_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

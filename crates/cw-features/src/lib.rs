@@ -89,6 +89,7 @@ pub mod thread_add;
 pub mod trim;
 pub mod unstitch;
 pub mod untrim;
+pub mod web;
 
 pub use assembly::{OccurrenceId, ProxyHandle, ProxyResult};
 pub use base_feature::{BaseFeature, BaseFeatureFeatures, BaseFeatureState, add_base_feature};
@@ -239,3 +240,4 @@ pub use unstitch::{
 pub use untrim::{
     UntrimFeature, UntrimFeatureInput, UntrimFeatures, UntrimLoopTypes, UntrimState, add_untrim,
 };
+pub use web::{RibWebExtentTypes, WebFeature, WebFeatureInput, WebFeatures, WebState, add_web};

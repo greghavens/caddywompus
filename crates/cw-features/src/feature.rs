@@ -81,6 +81,7 @@ pub enum FeatureClass {
     Trim,
     Unstitch,
     Untrim,
+    Web,
 }
 
 impl FeatureClass {
@@ -130,11 +131,12 @@ impl FeatureClass {
             Self::Trim => 36,
             Self::Unstitch => 37,
             Self::Untrim => 38,
+            Self::Web => 39,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 39;
+    pub const COUNT: usize = 40;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -180,6 +182,7 @@ impl FeatureClass {
             Self::Trim => "adsk::fusion::TrimFeature",
             Self::Unstitch => "adsk::fusion::UnstitchFeature",
             Self::Untrim => "adsk::fusion::UntrimFeature",
+            Self::Web => "adsk::fusion::WebFeature",
         }
     }
 
@@ -286,6 +289,10 @@ impl FeatureClass {
             // precedent (provisional).
             Self::Unstitch => "FeatureUnstitch",
             Self::Untrim => "FeatureUntrim",
+            // Web's key is not in the §23.3 table either (capture item,
+            // `UNCERTAIN.md`); the key below follows the Revolve precedent
+            // (provisional).
+            Self::Web => "FeatureWeb",
         }
     }
 
@@ -359,6 +366,9 @@ impl FeatureClass {
             // as the keys above; `UNCERTAIN.md`).
             Self::Unstitch => "Unstitch",
             Self::Untrim => "Untrim",
+            // Provisional display string for Web (same reason as the key above;
+            // `UNCERTAIN.md`).
+            Self::Web => "Web",
         }
     }
 

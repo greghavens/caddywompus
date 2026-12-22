@@ -1908,3 +1908,65 @@ number ("Unstitch1", ...). Open question: the real key may differ.
 **Needs:** differential confirmation of the unstitch family's
 default-name key.
 **Pin:** `unstitch_default_name_key_provisional`.
+
+### CF-195 — Web default-name key is provisional
+§20 documents no default-name key for the web family. The model follows
+the Revolve precedent: key `FeatureWeb`, display name "Web". The
+instantiated timeline names carry the per-class running number
+("Web1", ...). Open question: the real key may differ.
+**Needs:** differential confirmation of the web family's default-name
+key.
+**Pin:** `web_default_name_key_provisional`.
+
+### CF-196 — Web roles are provisional
+§24.6 has no Web row. The persisted `DcWebFeature` derives from
+`DcRibFeature`, whose §21.3 fields include `rThickness`, `rDepth`,
+`rDraftAngle` and `rFilletRadius`; the model allocates four role
+parameters in that order, following the thicken `rThickness`/CF-151
+precedent. Open question: the real role names, the allocation order and
+the conditional roles (a ToNext extent may skip `rDepth`).
+**Needs:** differential confirmation of the web family's parameter roles.
+**Pin:** `web_parameter_roles_provisional`.
+
+### CF-197 — Web curve chain grouping is a kernel property
+§20: consecutive curves that meet end to end form one chain and each
+chain produces its own web. The model stores the curve array as given
+(the unstitch CF-188 precedent); the grouping is left to the kernel.
+Open question: the exact chain-detection rule and whether a single web
+feature carries all chains or one feature per chain.
+**Needs:** differential confirmation of the chain grouping.
+**Pin:** `web_chain_grouping_kernel_property`.
+
+### CF-198 — WebFeatureInput targetBaseFeature vtable gap
+The §21.2 `WebFeatureInput` vtable has a 47/48 gap exactly where
+`targetBaseFeature` belongs (≙ the RibFeatureInput 49/50 gap): the
+property is not a vtable member in either family, so the model stores it
+as a plain field (the CF-191 precedent). The `checkTargetBaseFeature`
+step (line 138; Web is in that family list) is not modelled at `add`
+(the CF-20 store-only precedent). Open question: whether the property
+exists under another name or the vtable listing is incomplete.
+**Needs:** differential confirmation of the targetBaseFeature surface.
+**Pin:** `web_target_base_feature_vtable_gap`.
+
+### CF-199 — Web draft/fillet zero-to-null getters
+§22.1 line 2130: the draft-angle and fillet-radius getters test the
+stored numeric value on every read; a missing value or |value| < 1e-8
+(`essentiallyZero` `180269c20`) returns null; a nonzero value without a
+usable wrapper raises code 2. The model treats the §21.1a constructor's
+"0" as unset and reuses the `circular_pattern::essentially_zero`
+threshold (exactly 1e-8 is not zero); the code-2 wrapper path is
+unreachable in the model (an expression value reads back as its stored
+value). Open question: the wrapper condition and whether the backing
+parameter survives a zeroed value.
+**Needs:** differential confirmation of the zero-to-null getters.
+**Pin:** `web_draft_fillet_zero_to_null`.
+
+### CF-200 — Web null rejections and extent-method returns are modelled readings
+The §25 matrix lists `setDistanceExtent`/`setToNextExtent` as methods
+without documenting their argument null behavior or return type. The
+model rejects a null `targetBody` (createInput) and a null distance
+(setDistanceExtent) with code 3 (§24.7 general rule) and returns
+`Result<(), FeatureError>` from both extent methods. Open question: the
+real return type and whether the null rejection exists.
+**Needs:** differential confirmation of the extent-method shapes.
+**Pin:** `web_null_rejections_and_extent_returns`.
