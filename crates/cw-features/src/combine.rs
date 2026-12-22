@@ -6,7 +6,7 @@
 // stores and the feature readback surface (the §10 member tables + the §28
 // member listing).
 //
-// Modelled exactly from the ground truth:
+// The behaviour modelled:
 //
 // - §10 (collection): `item`, `count`, `createInput(targetBody, toolBodies)`,
 //   `add(input)`, `itemByName`. `createInput`: a null target body fails with
@@ -67,15 +67,14 @@
 //    setters, after the gate on the feature side (U-CB1; §24.7's general rule:
 //    edits run the roll-back gate first).
 //
-// Divergences from the original (deliberate, recorded):
+// 4. An empty (non-null) tool collection is accepted by `createInput`; `add`
+//    rejects it with code 3 and creates no feature.
 //
-// - An empty (non-null) tool collection is accepted at `createInput`/`add`:
-//   §10's prose says "one or more tool bodies" but the settled behaviour list
-//   fixes only the null checks; the ground truth is silent on the empty
-//   collection — CF-74.
+// Model-layer notes:
+//
 // - The input's `targetBody` has no null representation in the model layer
-//   (the typed `BodyId`); the constructor's zero-init value is `BodyId(0)`
-//   (the pipe CF-62 constructor precedent). The API's null target fails
+//   (the typed `BodyId`); the constructor's zero-init value is `BodyId(0)`.
+//   The API's null target fails
 //   `createInput` with code 3 — modelled by `create_input_raw`.
 // - `isNewComponent` "not supported inside a base feature" is unmodelled: the
 //   base-feature edit state is not modelled at this layer (the pipe/split
@@ -114,8 +113,7 @@ impl Default for CombineFeatureInput {
         Self {
             // The constructor zero-inits the fields (§10):
             // operation 0 = Join, both flags false. The target body comes from
-            // createInput; BodyId(0) is the zero-init value (the pipe CF-62
-            // precedent).
+            // createInput; BodyId(0) is the zero-init value.
             target_body: BodyId::new(0),
             tool_bodies: Vec::new(),
             operation: FeatureOperations::default(),
@@ -155,8 +153,8 @@ impl CombineFeatureInput {
     }
 
     /// `toolBodies(value)` (§10): a null collection fails with code 3. An
-    /// empty (non-null) collection is accepted (the ground truth is silent —
-    /// CF-74).
+    /// empty (non-null) collection is accepted here; `add` rejects it with
+    /// code 3.
     pub fn set_tool_bodies(&mut self, bodies: Option<Vec<BodyId>>) -> Result<(), FeatureError> {
         let Some(bodies) = bodies else {
             return Err(FeatureError::NullArgument("toolBodies"));
@@ -634,6 +632,12 @@ fn create_combine(
     // §3.5: a target or tool body an active Remove has removed is absent in
     // the current timeline state (code 3).
     comp.check_body_inputs(std::iter::once(&input.target_body).chain(&input.tool_bodies))?;
+    // A combine needs at least one tool body (code 3).
+    if input.tool_bodies.is_empty() {
+        return Err(FeatureError::RequestFailed(
+            "a combine needs at least one tool body",
+        ));
+    }
 
     let id = comp.add_feature_with_roles(FeatureClass::Combine, &[]);
     if comp.feature(id).is_none() {
