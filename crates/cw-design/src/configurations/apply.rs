@@ -83,6 +83,9 @@ pub enum ConfigOp {
         target: Target,
         /// The initial snaps of a joint snap column.
         snaps: Vec<Snap>,
+        /// The original design file of an insert-standard-design column.
+        #[serde(default)]
+        original: Option<String>,
     },
     /// Deletes a column.
     DeleteColumn(String),
@@ -129,6 +132,8 @@ pub enum ConfigOp {
     },
     /// Deletes a built-in theme table's columns and its theme column.
     ClearBuiltin(TableKind),
+    /// A reference (configured or replaced design) operation.
+    Reference(super::insert::ReferenceOp),
     /// A joint snap operation.
     Snap(super::snaps::SnapOp),
     /// Deletes a custom theme table, deleting its columns or moving them back.
@@ -322,6 +327,7 @@ impl State {
             cells: vec![cell; rows],
             snaps: snaps.to_vec(),
             replaces: Vec::new(),
+            original: None,
         }
     }
 
@@ -353,6 +359,7 @@ impl State {
                     cells: vec![Cell::Text(part_number.clone())],
                     snaps: Vec::new(),
                     replaces: Vec::new(),
+                    original: None,
                 });
                 self.configs = ConfigStore {
                     tables: vec![top],
@@ -453,9 +460,14 @@ impl State {
                 id,
                 target,
                 snaps,
+                original,
             } => {
                 let t = self.config_table_index(table)?;
-                let column = self.config_new_column(t, id, target, snaps);
+                let mut column = self.config_new_column(t, id, target, snaps);
+                column.original.clone_from(original);
+                if let Target::InsertStandard(_) = target {
+                    column.cells.fill(Cell::Replace(None));
+                }
                 self.configs.tables[t].columns.push(column);
             }
             ConfigOp::DeleteColumn(id) => {
@@ -507,6 +519,7 @@ impl State {
                     .map_err(|_| DesignError::internal("the theme table could not be made"))?;
             }
             ConfigOp::Snap(s) => self.apply_snap(s)?,
+            ConfigOp::Reference(r) => self.apply_reference(r, events)?,
             ConfigOp::AddBuiltin { kind, row, column } => {
                 let (id, name) = kind
                     .builtin()
@@ -530,6 +543,7 @@ impl State {
                     cells: vec![Cell::Row(row.clone()); rows],
                     snaps: Vec::new(),
                     replaces: Vec::new(),
+                    original: None,
                 });
             }
             ConfigOp::ClearBuiltin(kind) => {
