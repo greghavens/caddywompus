@@ -437,10 +437,11 @@ and each has a test in `tests/uncertain.rs` marked
     the private registry). The one-space operators, the argument separator,
     the implicit-unit placement on the first factor of a product, the equation separator and
     the re-reading parentheses are emitted by that per-node reconstruction walk, so the
-    layout contract matches the mechanism; the exact strings the walk emits for the pin's six
-    expressions are not decoded from the tree, so the pin stays a differential target.
-    Remaining observable check: the exact standardization output strings for the pin's six
-    expressions stay differential targets.
+    layout contract matches the mechanism; the exact strings the walk emits for the pin's
+    standardizer assertions are not decoded from the tree (the pin's sixth assertion builds
+    its text through the equation constructor, not the standardizer), so the pin stays a
+    differential target. Remaining observable check: the exact standardization output strings
+    for the pin's standardizer assertions stay differential targets.
 
 ## Parameters
 
@@ -485,7 +486,8 @@ and each has a test in `tests/uncertain.rs` marked
     expression edit (the full validation order and write path are recorded in the private
     registry). So the written text comes from the fixed-precision standardization scheme, NOT from a
     shortest-round-trip formatter. cw's shape (shortest read-back text, space, canonical unit)
-    coincides with native for the pin's simple values but diverges in general — native truncates
+    may coincide with native for the pin's simple values, but the exact readback is not
+    decoded, so agreement is not established; the shapes diverge in general — native truncates
     at 7 significant digits while cw keeps full round-trip precision — so the pin is a
     divergence candidate, not a confirmed match; the exact unit interpretation and the precise
     strings are not decoded. Addresses and member spellings: registry §9. Remaining observable

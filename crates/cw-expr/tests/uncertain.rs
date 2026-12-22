@@ -262,7 +262,7 @@ fn result_code_values() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: standardization is parse + evaluate + a per-node reconstruction walk (the full execution sequence — the validation stages, the parse-context build, the walk's precision configuration and the unparseable-units-string, failed-parse and failed-evaluation diagnostics — is recorded in the private registry); the walk's exact output strings for the pin's expressions are not decoded from the tree and stay differential targets"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: standardization is parse + evaluate + a per-node reconstruction walk (the full execution sequence — the validation stages, the parse-context build, the walk's precision configuration and the unparseable-units-string, failed-parse and failed-evaluation diagnostics — is recorded in the private registry); the walk's exact output strings for the pin's standardizer assertions are not decoded from the tree and stay differential targets (the equation-constructor assertion is separate)"]
 fn standardized_layout() {
     // The standardization entry's outputs, mm document.
     let s = |e: &str, units: &str| standardize_expression(e, units, &mm(), &NoVariables).unwrap();
