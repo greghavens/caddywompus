@@ -3375,9 +3375,9 @@ mod tests {
         );
     }
 
-    /// P-F9: the begin record's typed arguments — handle collection, excluded-body collection, the additional-option input
-    /// (modelled as the disturbed handles), redundancy flag, tolerance, restore flag
-    /// (the journal write order).
+    /// The begin record's typed arguments in journal order: new constraint handles,
+    /// excluded bodies, disturbed constraint handles, redundancy flag, tolerance, restore
+    /// flag.
     #[test]
     fn least_motion_begin_record_arguments_follow_the_journal_order() {
         let mut s = two_bodies();
