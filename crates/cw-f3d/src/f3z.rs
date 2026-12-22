@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use cw_zip::{WriterOptions, ZipArchive, ZipError, ZipWriter};
 use serde_json::Value;
 
-use crate::document::dos_time_now;
 use crate::error::{F3dError, Result};
 
 /// The member naming the root design.
@@ -194,13 +193,7 @@ pub fn write_f3z(out: &Path, root: &Path, children: &[PathBuf], description: &[u
         .ok_or_else(|| invalid(format!("{} has no file name", root.display())))?
         .to_owned();
     let base = root.parent().unwrap_or_else(|| Path::new(""));
-    let mut writer = ZipWriter::new(
-        Vec::new(),
-        WriterOptions {
-            modified: dos_time_now(),
-            ..WriterOptions::default()
-        },
-    );
+    let mut writer = ZipWriter::new(Vec::new(), WriterOptions::default());
     writer.add_file(&root_name, &fs::read(root)?)?;
     for child in children {
         let rel = child
