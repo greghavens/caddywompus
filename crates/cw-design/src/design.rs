@@ -18,6 +18,7 @@ use cw_expr::is_valid_parameter_name;
 use cw_features::{Component, FeatureClass, FeatureId};
 use cw_units::{DEFAULT_DISTANCE, DistanceUnits, MassUnits, UnitContext, UnitSystem};
 
+use crate::components::NewComponentKind;
 use crate::error::{DesignError, DesignResult, api};
 use crate::events::{DesignEvent, EventBus, SubscriptionId};
 use crate::health::{DefaultCatalog, MessageCatalog, error_or_warning_message};
@@ -768,13 +769,17 @@ impl Design {
             if name.is_some_and(str::is_empty) {
                 return Err(DesignError::bad_call("a component name must not be empty"));
             }
-            let before = self.state.next_index;
+            // The component takes the first index, its occurrence the next.
+            let before = self.state.next_index + 1;
             self.commit(
                 "new component",
                 true,
                 vec![Op::AddOccurrence {
                     name: name.map(str::to_owned),
                     transform,
+                    parent: self.state.active_component(),
+                    id: Some(crate::document::random_guid()),
+                    kind: NewComponentKind::Local,
                 }],
             )?;
             Ok(self.state.occurrence_key(before))
@@ -1658,7 +1663,9 @@ impl Design {
     pub fn occurrence_name(&self, key: OccurrenceKey) -> DesignResult<String> {
         api(|| {
             let i = self.occurrence_index(key)?;
-            Ok(format!("{}:1", self.state.occurrences[&i].component_name))
+            self.state
+                .occurrence_name(i)
+                .ok_or_else(|| DesignError::internal("the occurrence has no component"))
         })
     }
 

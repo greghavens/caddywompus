@@ -9,6 +9,7 @@
 //! Behaviour the specification leaves open was settled against the reference application;
 //! `tests/reference.rs` tests each settled rule.
 
+pub mod components;
 pub mod csv;
 pub mod design;
 pub mod document;
@@ -25,6 +26,7 @@ pub(crate) mod timeline;
 pub mod types;
 pub mod units;
 
+pub use components::NewComponentKind;
 pub use csv::{ImportReport, RowStatus};
 pub use design::{DEFAULT_NEW_DESIGN_INTENT, Design, NewDesignOptions, ROLL_LABEL};
 pub use document::{Document, Snapshot};

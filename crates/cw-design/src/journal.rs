@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::components::NewComponentKind;
 use crate::types::{DesignIntent, DesignType, SketchDimensionKind, Transform, VisibilityFlag};
 
 /// The starting point of a design's history.
@@ -121,12 +122,21 @@ pub enum Op {
         /// The dimension's expression.
         expression: String,
     },
-    /// Create an occurrence of a new child component at a placement.
+    /// Create a new component and its first occurrence at a placement.
     AddOccurrence {
         /// An explicit component name, or the default.
         name: Option<String>,
-        /// The initial placement.
+        /// The initial placement, relative to the holding component.
         transform: Transform,
+        /// The component that holds the new occurrence.
+        #[serde(default)]
+        parent: u64,
+        /// The new component's persistent id.
+        #[serde(default)]
+        id: Option<String>,
+        /// How the component is created.
+        #[serde(default)]
+        kind: NewComponentKind,
     },
     /// Record that `consumer` consumes `supplier` with these dependency bits.
     AddDependency {

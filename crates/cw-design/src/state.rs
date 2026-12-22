@@ -17,6 +17,7 @@ use std::sync::{Mutex, OnceLock};
 use cw_features::{Component, FeatureClass, FeatureId, role_units};
 use cw_units::{ComplexUnit, DistanceUnits, MassUnits, UnitContext, UnitSystem};
 
+use crate::components::{ComponentData, NewComponentKind, ROOT, ROOT_NAME, fallback_component_id};
 use crate::error::{DesignError, DesignResult};
 use crate::events::DesignEvent;
 use crate::health::ComputeStatus;
@@ -89,6 +90,8 @@ pub(crate) struct Entry {
     pub suppressed: bool,
     /// The group whose expanded/collapsed state decides whether the entry is shown.
     pub parent_group: Option<u64>,
+    /// The component the entry belongs to (the component active when it was created).
+    pub component: u64,
 }
 
 impl Entry {
@@ -109,12 +112,17 @@ impl Entry {
     }
 }
 
-/// An occurrence of a child component.
+/// An occurrence: one placement of a component inside another component.
 #[derive(Clone, Debug)]
 pub(crate) struct Occurrence {
-    /// The child component's name.
-    pub component_name: String,
-    /// The placement at creation (or the baked placement in a direct design).
+    /// The component that holds the occurrence.
+    pub parent: u64,
+    /// The component the occurrence places.
+    pub component: u64,
+    /// The instance number (the `N` of `<component>:N`).
+    pub instance: u64,
+    /// The placement relative to the holding component at creation (or the baked
+    /// placement in a direct design).
     pub base: Transform,
     /// A moved placement not yet captured by a snapshot.
     pub pending: Option<Transform>,
@@ -190,6 +198,11 @@ pub(crate) struct State {
     /// The last parameter number consumed.
     pub param_counter: u64,
     pub occurrences: BTreeMap<u64, Occurrence>,
+    /// The components, by index; the root component is [`ROOT`].
+    pub components: BTreeMap<u64, ComponentData>,
+    /// The active edit target: the occurrence path of the active occurrence, empty when
+    /// the root component is active.
+    pub active: Vec<u64>,
     pub deps: Vec<Dependency>,
     pub results: HashMap<u64, EntryResult>,
     /// Nodes edited since their last compute.
@@ -319,6 +332,16 @@ impl State {
             lost_references: BTreeMap::new(),
             param_counter: 0,
             occurrences: BTreeMap::new(),
+            components: BTreeMap::from([(
+                ROOT,
+                ComponentData::new(
+                    ROOT_NAME.to_owned(),
+                    fallback_component_id(ROOT),
+                    0,
+                    NewComponentKind::Local,
+                ),
+            )]),
+            active: Vec::new(),
             deps: Vec::new(),
             results: HashMap::new(),
             edited: BTreeSet::new(),
@@ -402,11 +425,9 @@ impl State {
             EntryData::Sketch { name, .. }
             | EntryData::Snapshot { name, .. }
             | EntryData::Group { name, .. } => name.clone(),
-            EntryData::Occurrence { occurrence } => self
-                .occurrences
-                .get(occurrence)
-                .map(|o| format!("{}:1", o.component_name))
-                .unwrap_or_default(),
+            EntryData::Occurrence { occurrence } => {
+                self.occurrence_name(*occurrence).unwrap_or_default()
+            }
         }
     }
 
@@ -430,11 +451,21 @@ impl State {
         Some(t)
     }
 
-    /// Whether an occurrence exists at the current marker (its creation entry is live).
+    /// The name of an occurrence: its component's name, a colon and its instance
+    /// number.
+    pub fn occurrence_name(&self, occurrence: u64) -> Option<String> {
+        let o = self.occurrences.get(&occurrence)?;
+        let c = self.components.get(&o.component)?;
+        Some(format!("{}:{}", c.name, o.instance))
+    }
+
+    /// Whether an occurrence exists at the current marker: its creation entry is live
+    /// and the component that holds it exists.
     pub fn occurrence_live(&self, occurrence: u64) -> bool {
-        self.occurrences
-            .get(&occurrence)
-            .is_some_and(|o| o.entry.is_none_or(|e| !self.is_rolled_back(e)))
+        self.occurrences.get(&occurrence).is_some_and(|o| {
+            o.entry.is_none_or(|e| !self.is_rolled_back(e))
+                && (o.parent == ROOT || self.component_live(o.parent))
+        })
     }
 
     /// Whether any live occurrence has a pending placement that differs from its computed
@@ -466,12 +497,9 @@ impl State {
         })
     }
 
-    /// The number of child components (one per live occurrence).
+    /// The number of components other than the root component.
     pub fn child_component_count(&self) -> usize {
-        self.occurrences
-            .keys()
-            .filter(|i| self.occurrence_live(**i))
-            .count()
+        self.live_components().len() - 1
     }
 
     // ------------------------------------------------------------------ apply
@@ -565,19 +593,39 @@ impl State {
             } => {
                 self.apply_sketch_dimension(*sketch, *kind, expression, &mut events)?;
             }
-            Op::AddOccurrence { name, transform } => {
+            Op::AddOccurrence {
+                name,
+                transform,
+                parent,
+                id,
+                kind,
+            } => {
+                if !self.component_live(*parent) {
+                    return Err(DesignError::internal(
+                        "new component in a missing component",
+                    ));
+                }
+                self.names.component += 1;
                 let component_name = match name {
                     Some(n) => n.clone(),
-                    None => {
-                        self.names.component += 1;
-                        format!("Component{}", self.names.component)
-                    }
+                    None => format!("Component{}", self.names.component),
                 };
+                let component = self.alloc();
+                let id = id
+                    .clone()
+                    .unwrap_or_else(|| fallback_component_id(component));
+                self.components.insert(
+                    component,
+                    ComponentData::new(component_name, id, self.names.component, kind.clone()),
+                );
                 let occurrence = self.alloc();
+                let instance = self.take_instance(component);
                 self.occurrences.insert(
                     occurrence,
                     Occurrence {
-                        component_name,
+                        parent: *parent,
+                        component,
+                        instance,
                         base: *transform,
                         pending: None,
                         light_bulb: true,
@@ -816,6 +864,23 @@ impl State {
         Ok(events)
     }
 
+    /// The component the active edit target refers to.
+    pub fn active_component(&self) -> u64 {
+        self.active
+            .last()
+            .and_then(|o| self.occurrences.get(o))
+            .map_or(ROOT, |o| o.component)
+    }
+
+    /// Takes the next instance number of a component.
+    pub fn take_instance(&mut self, component: u64) -> u64 {
+        self.components.get_mut(&component).map_or(1, |c| {
+            let n = c.next_instance;
+            c.next_instance += 1;
+            n
+        })
+    }
+
     /// Consumes the next parameter number of the root component's counter.
     fn burn_number(&mut self) -> u64 {
         let pid = self.component.allocate_param("UserParameter", "0");
@@ -897,6 +962,7 @@ impl State {
             data,
             suppressed: false,
             parent_group: None,
+            component: self.active_component(),
         };
         let kind = entry.kind();
         let at = self.marker.min(self.entries.len());
@@ -1157,8 +1223,9 @@ impl State {
                 // The timeline name of an occurrence entry is the occurrence's name; the
                 // component name is the part before the instance counter.
                 let component_name = name.rsplit_once(':').map_or(name, |(c, _)| c);
-                if let Some(o) = self.occurrences.get_mut(&occurrence) {
-                    o.component_name = component_name.to_owned();
+                let component = self.occurrences.get(&occurrence).map(|o| o.component);
+                if let Some(c) = component.and_then(|c| self.components.get_mut(&c)) {
+                    c.name = component_name.to_owned();
                 }
             }
             _ => {
@@ -1207,6 +1274,7 @@ impl State {
                 },
                 suppressed: false,
                 parent_group: None,
+                component: ROOT,
             },
         );
         if first < self.marker {

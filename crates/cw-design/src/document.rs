@@ -485,7 +485,7 @@ fn design_segment() -> Segment {
 }
 
 /// A random GUID in the 8-4-4-4-12 layout (version 4, variant bits set).
-fn random_guid() -> String {
+pub(crate) fn random_guid() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut bytes = [0u8; 16];
     for (k, half) in bytes.as_chunks_mut::<8>().0.iter_mut().enumerate() {
