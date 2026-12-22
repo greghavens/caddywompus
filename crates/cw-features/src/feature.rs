@@ -73,6 +73,7 @@ pub enum FeatureClass {
     PathPattern,
     RectangularPattern,
     Move,
+    Offset,
 }
 
 impl FeatureClass {
@@ -112,11 +113,12 @@ impl FeatureClass {
             Self::PathPattern => 28,
             Self::RectangularPattern => 29,
             Self::Move => 30,
+            Self::Offset => 31,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 31;
+    pub const COUNT: usize = 32;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -154,6 +156,7 @@ impl FeatureClass {
             Self::PathPattern => "adsk::fusion::PathPatternFeature",
             Self::RectangularPattern => "adsk::fusion::RectangularPatternFeature",
             Self::Move => "adsk::fusion::MoveFeature",
+            Self::Offset => "adsk::fusion::OffsetFeature",
         }
     }
 
@@ -231,6 +234,10 @@ impl FeatureClass {
             // `UNCERTAIN.md`); the key below follows the Revolve precedent
             // (provisional).
             Self::Move => "FeatureMove",
+            // Offset's key is not in the §23.3 table either (capture item,
+            // `UNCERTAIN.md`); the key below follows the Revolve precedent
+            // (provisional).
+            Self::Offset => "FeatureOffset",
         }
     }
 
@@ -282,6 +289,9 @@ impl FeatureClass {
             // Provisional display string for Move (same reason as the key
             // above; `UNCERTAIN.md`).
             Self::Move => "Move",
+            // Provisional display string for Offset (same reason as the key
+            // above; `UNCERTAIN.md`).
+            Self::Offset => "Offset",
         }
     }
 
@@ -730,7 +740,7 @@ mod tests {
         assert!(FeatureClass::Sweep.is_proxyable());
         assert!(FeatureClass::Pipe.is_proxyable());
         // The table covers every modelled class: the six exceptions are the only
-        // non-proxyable classes among the 27 modelled variants (dense indices 0..=26).
+        // non-proxyable classes among the 32 modelled variants (dense indices 0..=31).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);

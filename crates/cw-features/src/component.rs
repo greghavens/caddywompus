@@ -46,6 +46,7 @@ use crate::hole::HoleState;
 use crate::loft::LoftState;
 use crate::mirror::MirrorState;
 use crate::r#move::MoveState;
+use crate::offset::OffsetState;
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::path_pattern::PathPatternState;
 use crate::pipe::PipeState;
@@ -228,6 +229,10 @@ pub struct Component {
     /// features that are not moves or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
     move_states: Vec<Option<MoveState>>,
+    /// The stored offset state (M-Z §5.1), indexed by [`FeatureId`]; `None` for
+    /// features that are not offsets or that have been deleted. Stored on
+    /// parametric designs only (§6.3 state pattern).
+    offset_states: Vec<Option<OffsetState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -275,6 +280,7 @@ impl Component {
             path_pattern_states: Vec::new(),
             rectangular_pattern_states: Vec::new(),
             move_states: Vec::new(),
+            offset_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1297,6 +1303,43 @@ impl Component {
         self.move_states[idx] = Some(state);
     }
 
+    /// The stored offset state of a live offset feature (M-Z §5.1), when it has
+    /// one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn offset_state(&self, id: FeatureId) -> Option<&OffsetState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.offset_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored offset state of a live offset feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn offset_state_mut(&mut self, id: FeatureId) -> Option<&mut OffsetState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.offset_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the offset state of an offset feature (the offset `add` path
+    /// allocates the state; the table is parallel to the feature arena, `None`
+    /// for non-offsets). A foreign handle stores nothing here (finding 2).
+    pub fn set_offset_state(&mut self, id: FeatureId, state: OffsetState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.offset_states.len() <= idx {
+            self.offset_states.resize(idx + 1, None);
+        }
+        self.offset_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1610,6 +1653,10 @@ impl Component {
         }
         // The move table loses the feature with it too (M-Z §4.2).
         if let Some(slot) = self.move_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The offset table loses the feature with it too (M-Z §5.1).
+        if let Some(slot) = self.offset_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

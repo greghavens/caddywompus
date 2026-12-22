@@ -63,6 +63,7 @@ pub mod hole_tables;
 pub mod loft;
 pub mod mirror;
 pub mod r#move;
+pub mod offset;
 pub mod parameter;
 pub mod path_pattern;
 pub mod pattern_elements;
@@ -149,6 +150,9 @@ pub use mirror::{
 pub use r#move::{
     MoveEntity, MoveFeature, MoveFeatureDefinition, MoveFeatureInput, MoveFeatures,
     MoveLinearEntity, MovePointEntity, MoveState, MoveTransform, MoveType, add_move,
+};
+pub use offset::{
+    OffsetFeature, OffsetFeatureInput, OffsetFeatures, OffsetState, OffsetTypes, add_offset,
 };
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
 pub use path_pattern::{

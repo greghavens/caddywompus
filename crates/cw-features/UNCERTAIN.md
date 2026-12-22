@@ -1306,3 +1306,36 @@ kind passes vacuously) and fails at `add`.
 **Needs:** differential confirmation of `createInput2` with an empty entity
 list.
 **Pin:** `move_create_input2_empty`.
+
+### CF-131 — Offset default-name key
+Offset is not in the §23.3 name-key table. The model follows the Revolve
+precedent: the provisional key "FeatureOffset" and the per-class running
+display name "Offset1". The key is unsettled.
+**Needs:** differential confirmation of the Offset default-name key and
+display name.
+**Pin:** `offset_default_name_key`.
+
+### CF-132 — Offset provisional ModelParameter role name
+§24.6 does not mention the offset family; §5.1 states `distance` is a
+`ModelParameter` but names no role string. The model allocates the single
+distance parameter with the provisional role "OffsetDistance" (`role_units`
+falls back to "cm", so the parameter is a length). The role name is
+unsettled.
+**Needs:** differential confirmation of the Offset parameter role name.
+**Pin:** `offset_parameter_roles_provisional`.
+
+### CF-133 — Offset empty entity list at add
+§5.1 states no empty-entity rule for the offset family (unlike the mirror
+same-kind rule or the move empty-input failure). The model accepts an empty
+entity list at `createInput` and at `add`.
+**Needs:** differential confirmation of an offset with an empty entity list.
+**Pin:** `offset_add_empty_entities`.
+
+### CF-134 — Offset edit-mode operation rebuild
+§5.1 settles that the creation helper rejects NewComponent (4) in edit mode
+(the gated setters, §1.6) but not which operation value the rebuild passes.
+The model passes the feature's stored operation, so a NewComponent feature
+fails its own gated setters even after the roll.
+**Needs:** differential confirmation of the gated setters on a
+NewComponent offset feature.
+**Pin:** `offset_edit_mode_operation_rebuild`.
