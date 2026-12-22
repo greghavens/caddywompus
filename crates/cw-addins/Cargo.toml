@@ -1,0 +1,11 @@
+[package]
+name = "cw-addins"
+description = "The script and add-in host: discovery, manifests, the run/stop lifecycle, run-on-startup, events, the script-management API objects and the language binding object model."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

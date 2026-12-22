@@ -1,0 +1,9 @@
+//! `cw-addins`: the script and add-in host of caddywompus.
+//!
+//! A user program (a script or an add-in) is a folder holding a JSON manifest and an entry
+//! file written in Python, TypeScript or C++. This crate finds such programs in the standard
+//! and linked folders, reads their manifests, runs and stops them through pluggable language
+//! hosts, remembers per-user choices (run on startup, favourites, removal), delivers the
+//! events programs subscribe to, and exposes the script-management objects (`Scripts`,
+//! `Script`, `ScriptInput`, `APIPreferences`) together with the object, error and collection
+//! conventions every language binding shares.
