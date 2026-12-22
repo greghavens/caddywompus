@@ -699,7 +699,6 @@ mod tests {
         let mut input = s.create_auto_constrain_input();
         input.set_datum_point(Some(point)).unwrap();
         assert!(input.validate().is_ok());
-        drop(input);
         // Delete the datum's point, then reproduce the stale-input state.
         assert!(s.delete_entity(point_id));
         let mut input = s.create_auto_constrain_input();
@@ -770,7 +769,6 @@ mod tests {
             input.validate().expect_err("strategy without Option2"),
             SketchError::AutoConstrainInput("strategy_requires_option2")
         ));
-        drop(input);
         assert!(s.delete_entity(0));
         let input = s.create_auto_constrain_input();
         let err = input.validate().expect_err("empty sketch");
