@@ -54,6 +54,9 @@ pub struct DofState {
     pub limits: Limits,
     /// The current value (rad or cm).
     pub value: f64,
+    /// The model parameters of the enabled minimum, maximum and rest values.
+    #[serde(default)]
+    pub limit_params: [Option<u64>; 3],
 }
 
 /// A joint origin.
