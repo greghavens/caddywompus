@@ -477,7 +477,6 @@ impl Schematic {
                 "the module size {dx} x {dy} is outside 0..{RADIUS_LIMIT_U}"
             )));
         }
-        self.check_sheet_room()?;
         let module = Module {
             id: ModuleId::fresh(),
             name: store_upper(name),
