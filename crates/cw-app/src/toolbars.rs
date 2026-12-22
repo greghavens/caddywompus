@@ -1097,21 +1097,27 @@ impl Layout {
             if self.tabs.iter().any(|t| t.id == id) {
                 return Err(AppError::bad_call("a tab with this id exists"));
             }
-            self.tabs.push(ToolbarTab {
-                id: id.to_owned(),
-                name: name.to_owned(),
-                asset: ws.asset.clone(),
-                environments: vec![ws.id.clone()],
-                tab_environment: String::new(),
-                contextual_finish_id: String::new(),
-                applicable_modes: Vec::new(),
-                panels: Vec::new(),
-                is_native: false,
-                is_visible: true,
-                product_type: ws.product_type,
-            });
-            Ok(self.tabs.len() - 1)
+            Ok(self.push_tab(&ws, id, name))
         })
+    }
+
+    /// Appends a tab to a workspace without the uniqueness check (the utilities tab a
+    /// workspace gets for loose panels shares its id with the other workspaces' ones).
+    fn push_tab(&mut self, ws: &Workspace, id: &str, name: &str) -> usize {
+        self.tabs.push(ToolbarTab {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            asset: ws.asset.clone(),
+            environments: vec![ws.id.clone()],
+            tab_environment: String::new(),
+            contextual_finish_id: String::new(),
+            applicable_modes: Vec::new(),
+            panels: Vec::new(),
+            is_native: false,
+            is_visible: true,
+            product_type: ws.product_type.clone(),
+        });
+        self.tabs.len() - 1
     }
 
     /// `ToolbarTab.move`: places the tab before or after a sibling tab of the workspace.
