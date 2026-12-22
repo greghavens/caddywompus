@@ -3,6 +3,11 @@
 //! the temporary `BRepBody` it produces, and the `TemporaryBRepManager` singleton with
 //! the kernel operations on temporary bodies.
 //!
+//! The transient points, vectors, matrices, curves, surfaces and evaluators themselves
+//! live in `cw-math`, `cw-geom` and `cw-nurbs`; construction geometry (planes, axes,
+//! points, user coordinate systems) lives in the design crates. This crate covers the
+//! body layer built on them.
+//!
 //! Source of truth: the B-Rep construction feature map (§§2, 5, 7, 8 and the §15.2
 //! catalogue).
 //!
