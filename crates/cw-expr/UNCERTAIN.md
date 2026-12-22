@@ -179,23 +179,17 @@ and each has a test in `tests/uncertain.rs` marked
 16. **Rounding.** `round` rounds halves away from zero; `floor`, `ceil`, `round` and `sign` act
     in the argument's own unit. `policy::round_half`, `policy::rounding_unit`; test
     `rounding_rules`.
-    RESOLVED IN PART, PIN STANDS: `round` truncates toward zero and a tie (fraction 0.5) goes
-    away from zero — `round(2.5)` is 3 and `round(-2.5)` is -3; both hold in every version
-    branch (the exact tie sits inside both tolerance windows, and the two direction rules
-    agree on ±2.5). `floor`/`ceil` nudge by a tolerance first (`floor(EPS + x)`,
-    `ceil(x - EPS)`). The unit-path half is unconfirmed: `floor(1.5 in)` needs the argument's
-    unit to flow through the rounding helper's unit conversion, which is not fully traced.
-    `sign` diverges: native sign is 1.0 for x > 0 and 0.0 otherwise — never -1 — so cw's -1
-    (pinned as -2.54 cm in an inch document) has no native counterpart. Version-sensitive
-    case the pin does not test: `round(-0.5)` is 1 below version 5 (the direction rule reads
-    the sign of the truncated value, which is +0 for -0.5) and -1 from version 5 on.
     RESOLVED WITH DIVERGENCE: the rounding helpers act in the argument's own unit — the value is
     converted to the argument's unit, floored/ceiled/rounded there within a hair of tolerance
-    around exact halves, and converted back to the internal unit — so `round(2.5)` = 3,
-    `round(-2.5)` = −3 and `floor(1.5 in)` = 1 in match cw. `sign` diverges: the native sign
-    returns only 0 or 1 (a value above zero gives 1; zero, a negative value or not-a-number give
-    0), never −1, and native function results carry no unit at all, so `sign(-2 in)` is 0
-    unitless in Fusion where cw gives −1 in (−2.54 cm). The pin stays ignored.
+    around exact halves (`floor` nudges by the tolerance first, `ceil` by the same amount the
+    other way; an exact tie sits inside both tolerance windows and the direction rules agree on
+    ±2.5), and converted back to the internal unit — so `round(2.5)` = 3, `round(-2.5)` = −3 and
+    `floor(1.5 in)` = 1 in match cw. `sign` diverges: the native sign returns only 0 or 1 (a
+    value above zero gives 1; zero, a negative value or not-a-number give 0), never −1, and
+    native function results carry no unit at all, so `sign(-2 in)` is 0 unitless in Fusion where
+    cw gives −1 in (−2.54 cm). Version-sensitive case the pin does not test: `round(-0.5)` is 1
+    below version 5 (the direction rule reads the sign of the truncated value, which is +0 for
+    -0.5) and -1 from version 5 on. The pin stays ignored.
 17. **Modulo** takes the sign of the dividend and is computed in internal units.
     `policy::modulo`; test `modulo_rules`.
 18. **`max` / `min`** take one or more arguments; the result has the first dimensioned

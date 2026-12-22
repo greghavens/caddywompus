@@ -189,7 +189,7 @@ fn max_min_arity_and_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native random dispatch case returns before the child-evaluation preamble, so the argument list is never evaluated and any arity is accepted, and it returns rand()/32767.0, which lies in [0, 1] inclusive; cw enforces arity 0 at compile time and draws in [0, 1), so both the argument handling and the upper endpoint diverge"]
 fn random_form() {
     // "random()" takes no argument and lies in [0, 1).
     assert_eq!(policy::RANDOM_ARITY, 0);
@@ -224,7 +224,7 @@ fn text_concatenation_of_numbers() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native numeric equality is version-gated — below version 6 it is exact IEEE equality so 0.1 + 0.2 == 0.3 is false (matching cw), from version 6 it is a |difference| < 1e-8 tolerance comparison so the same expression is true (the 0.1+0.2 gap is ~5.5e-17); cw pins the exact branch and the document version is caller-injected, not derivable from the expression text"]
 fn exact_equality() {
     // "0.1 + 0.2 == 0.3" is false (no tolerance).
     assert_eq!(ev("0.1 + 0.2 == 0.3", "").unwrap(), 0.0);
