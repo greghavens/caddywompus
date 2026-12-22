@@ -44,6 +44,7 @@
 
 #![warn(missing_docs)]
 
+mod collections;
 mod entities;
 mod error;
 mod face_checks;
