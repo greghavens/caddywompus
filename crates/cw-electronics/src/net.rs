@@ -2748,9 +2748,12 @@ impl RouteGrid {
         )
     }
 
+    /// Marks a cell; a blocked cell stays blocked.
     fn set_kind(&mut self, c: Cell, kind: u8) {
-        if let Some(i) = self.index(c) {
-            self.kind[i] = self.kind[i].max(kind);
+        if let Some(i) = self.index(c)
+            && self.kind[i] != CELL_BLOCKED
+        {
+            self.kind[i] = kind;
         }
     }
 
@@ -4860,34 +4863,321 @@ mod tests {
         assert_eq!(e.kind(), Some("net.create_failed"));
     }
     #[test]
-    fn add_by_pins_refusals() {
+    fn add_by_pins_checks_run_in_their_fixed_order() {
         let (mut sch, s) = sch1();
         let r1 = place(&mut sch, s, "R", 0, 0);
         let r2 = place(&mut sch, s, "R", 40 * IN, 0);
         let a = pin_of(&sch, r1, "2");
         let b = pin_of(&sch, r2, "1");
-        assert!(sch.add_by_pins(s, &[a], "", None, FAIL).is_err());
-        assert!(sch.add_by_pins(s, &[a, a], "", None, FAIL).is_err());
-        // A wall of another net, longer than the search box, blocks every route.
-        path(
-            &mut sch,
-            s,
-            &[p(20 * IN, -200 * IN), p(20 * IN, 200 * IN)],
-            "WALL",
-            FAIL,
-        )
-        .unwrap();
-        let before = sch.clone();
-        assert!(sch.add_by_pins(s, &[a, b], "", None, FAIL).is_err());
-        assert_eq!(sch, before);
         let c = pin_of(&sch, r1, "1");
         sch.add_unconnect_marks(s, &[c]).unwrap();
-        assert!(sch.add_by_pins(s, &[c, a], "", None, FAIL).is_err());
+        let foreign = Schematic::new("x.sch").sheets()[0].id();
+        let kind = |sch: &mut Schematic, sheet, pins: &[PinId], name: &str, class| {
+            sch.add_by_pins(sheet, pins, name, class, FAIL).unwrap_err().kind()
+        };
+        assert_eq!(kind(&mut sch, foreign, &[a], "A B", Some(-1)), Some("net.sheet_not_found"));
+        assert_eq!(kind(&mut sch, s, &[a], "A B", Some(-1)), Some("name.forbidden_char"));
+        assert_eq!(kind(&mut sch, s, &[a], "N$2", Some(-1)), Some("net.reserved_name"));
+        assert_eq!(kind(&mut sch, s, &[a], "", Some(-1)), Some("net.unknown_class"));
+        assert_eq!(kind(&mut sch, s, &[a], "", None), Some("value.too_few_items"));
+        // Pin rows: instance on the sheet, pin of its gate, not repeated; all rows
+        // before any mark or NC check.
         let s2 = sch.add_sheet("", "").unwrap();
         let r3 = place(&mut sch, s2, "R", 0, 0);
-        assert!(
-            sch.add_by_pins(s, &[a, pin_of(&sch, r3, "1")], "", None, FAIL)
-                .is_err()
-        );
+        let far = pin_of(&sch, r3, "1");
+        assert_eq!(kind(&mut sch, s, &[c, far], "", None), Some("net.instance_not_found"));
+        assert_eq!(kind(&mut sch, s, &[c, a, a], "", None), Some("net.pin_twice"));
+        let mut odd = sch.clone();
+        odd.pins.iter_mut().find(|x| x.id == b).unwrap().spec.name = "9".into();
+        assert_eq!(kind(&mut odd, s, &[c, b], "", None), Some("net.pin_not_on_instance"));
+        assert_eq!(kind(&mut sch, s, &[a, c], "", None), Some("net.pin_has_mark"));
+        let nc = place(&mut sch, s, "NC", 80 * IN, 0);
+        let ncp = sch.instance_pins(nc)[0].id();
+        assert_eq!(kind(&mut sch, s, &[a, ncp], "", None), Some("net.nc_pin"));
+        // Pins already sharing a net: that net, untouched, name and class ignored.
+        let first = sch.add_by_pins(s, &[a, b], "", None, FAIL).unwrap();
+        let before = sch.clone();
+        let again = sch.add_by_pins(s, &[b, a], "OTHER", Some(0), FAIL).unwrap();
+        assert_eq!(again.net, first.net);
+        assert!(again.wires.is_empty() && !again.created_net);
+        assert_eq!(sch, before);
+    }
+
+    #[test]
+    fn escape_points_follow_the_pin_axis_and_snap_twice() {
+        let inch = 10 * i64::from(IN);
+        let at = |x: f64, y: f64| {
+            EcadPoint2D::create(
+                i32::try_from((x * inch as f64).round() as i64).unwrap(),
+                i32::try_from((y * inch as f64).round() as i64).unwrap(),
+            )
+        };
+        let long = PinLengths::LongPinLength;
+        // Tip (2.05, 1.00) escaping towards -X with a long pin: the length adds its
+        // enum value (3 units), then two snaps.
+        assert_eq!(escape_point(at(2.05, 1.0), 180, long, 1), at(2.0, 1.0));
+        assert_eq!(escape_point(at(2.05, 1.0), 180, long, 2), at(1.9, 1.0));
+        assert_eq!(escape_point(at(1.0, 1.0), 0, PinLengths::PointPinLength, 1), at(1.1, 1.0));
+        assert_eq!(escape_point(at(1.0, 1.0), 90, long, 3), at(1.0, 1.3));
+        assert_eq!(escape_point(at(1.0, -1.0), 270, long, 5), at(1.0, -1.5));
+        // Not a quarter turn: the tip itself, unsnapped.
+        assert_eq!(escape_point(at(2.05, 1.0), 45, long, 1), at(2.05, 1.0));
+        // Halves round away from zero, on both sides of zero.
+        assert_eq!(snap_half_away(406_400, 812_800), 812_800);
+        assert_eq!(snap_half_away(-406_400, 812_800), -812_800);
+        assert_eq!(snap_half_away(406_399, 812_800), 0);
+        assert_eq!(snap_half_away(-40_640, 81_280), -81_280);
+    }
+
+    #[test]
+    fn grid_cells_are_absolute_with_row_zero_on_top() {
+        assert_eq!(cell_of(p(0, 0)), (0, 0));
+        assert_eq!(cell_of(p(IN - 1, -1)), (0, -1), "floor, not rounding");
+        assert_eq!(cell_of(p(-IN, 3 * IN)), (-1, 3));
+        let grid = RouteGrid::new(CellBox {
+            lo: (-2, -1),
+            hi: (3, 4),
+        })
+        .unwrap();
+        assert_eq!(grid.index((-2, 4)), Some(0), "top-left first");
+        assert_eq!(grid.index((3, 4)), Some(5));
+        assert_eq!(grid.index((-2, 3)), Some(6), "next row is lower");
+        assert_eq!(grid.index((-2, -1)), Some(30));
+        assert_eq!(grid.cell(30), (-2, -1));
+        assert_eq!(grid.index((4, 0)), None);
+        // More than 160 000 cells in a dimension or in total.
+        let too = |w: i64, h: i64| {
+            RouteGrid::new(CellBox {
+                lo: (0, 0),
+                hi: (w - 1, h - 1),
+            })
+            .map(|_| ())
+            .unwrap_err()
+            .kind()
+        };
+        assert_eq!(too(400, 401), Some("net.grid_too_large"));
+        assert_eq!(too(160_001, 1), Some("net.grid_too_large"));
+        assert_eq!(too(1, 160_001), Some("net.grid_too_large"));
+        assert!(RouteGrid::new(CellBox { lo: (0, 0), hi: (399, 399) }).is_ok());
+    }
+
+    #[test]
+    fn the_search_heap_pops_ties_like_the_standard_heap() {
+        let mut heap = StdHeap::default();
+        for (state, f) in [(0, 5), (1, 3), (2, 3), (3, 1), (4, 3)] {
+            heap.push(SearchNode {
+                f,
+                g: (0, 0, 0),
+                state,
+            });
+        }
+        let order: Vec<usize> = std::iter::from_fn(|| heap.pop()).map(|n| n.state).collect();
+        assert_eq!(order, [3, 2, 4, 1, 0]);
+    }
+
+    fn open_grid() -> RouteGrid {
+        RouteGrid::new(CellBox {
+            lo: (-20, -20),
+            hi: (40, 40),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn the_search_prefers_length_then_turns_then_penalties() {
+        let grid = open_grid();
+        // Equal length, equal turns: neighbour order −X, +X, +Y, −Y and the heap
+        // decide which L is taken.
+        let path = search_route(&grid, &[(0, 0)], &[(3, 3)], false).unwrap();
+        assert_eq!(path.len(), 7, "shortest");
+        let turns = path
+            .windows(3)
+            .filter(|w| (w[1].0 - w[0].0, w[1].1 - w[0].1) != (w[2].0 - w[1].0, w[2].1 - w[1].1))
+            .count();
+        assert_eq!(turns, 1, "fewest turns among the shortest");
+        assert_eq!(path[1], (0, 1), "+Y is tried before +X wins the tie");
+        // A small penalty next to a body steers between equal (length, turns).
+        let mut near = open_grid();
+        let i = near.index((0, 2)).unwrap();
+        near.near[i] = true;
+        let path = search_route(&near, &[(0, 0)], &[(3, 3)], false).unwrap();
+        assert!(!path.contains(&(0, 2)));
+        assert_eq!(path.len(), 7);
+        // Never straight back, never along a foreign wire, crossing allowed.
+        let mut runs = open_grid();
+        runs.mark_run(&[(1, 0), (2, 0), (3, 0)]);
+        let path = search_route(&runs, &[(0, 0)], &[(4, 0)], false).unwrap();
+        assert!(path.windows(2).all(|w| !(w[0].1 == 0 && w[1].1 == 0 && w[0].0 >= 1 && w[1].0 >= 1 && w[0].0 <= 3 && w[1].0 <= 3)));
+        let mut cross = open_grid();
+        cross.mark_run(&[(2, -2), (2, -1), (2, 0), (2, 1), (2, 2)]);
+        let path = search_route(&cross, &[(0, 0)], &[(4, 0)], false).unwrap();
+        assert_eq!(path, [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0)]);
+        // Bodies of routed parts: blocked first, a large penalty in the second pass.
+        let mut body = open_grid();
+        for y in -20..=40 {
+            body.set_kind((2, y), CELL_ROUTED_BODY);
+        }
+        assert!(search_route(&body, &[(0, 0)], &[(4, 0)], false).is_none());
+        let path = search_route(&body, &[(0, 0)], &[(4, 0)], true).unwrap();
+        assert_eq!(path.len(), 5);
+        for y in -20..=40 {
+            body.set_kind((2, y), CELL_BLOCKED);
+        }
+        assert!(search_route(&body, &[(0, 0)], &[(4, 0)], true).is_none());
+    }
+
+    #[test]
+    fn crossing_a_foreign_wire_is_allowed_and_bus_cells_are_free() {
+        let (mut sch, s) = sch1();
+        let r1 = place(&mut sch, s, "R", 0, 0);
+        let r2 = place(&mut sch, s, "R", 10 * IN, 0);
+        let (a, b) = (pin_of(&sch, r1, "2"), pin_of(&sch, r2, "1"));
+        let wall = path(&mut sch, s, &[p(5 * IN, -200 * IN), p(5 * IN, 200 * IN)], "WALL", FAIL)
+            .unwrap();
+        let mut crossed = sch.clone();
+        let r = crossed.add_by_pins(s, &[a, b], "", None, FAIL).unwrap();
+        assert_ne!(r.net, wall.net, "a crossing does not connect");
+        assert!(r.wires.iter().all(|w| crossed.wire(*w).unwrap().start().y() == 0));
+        // A foreign wire along the straight run forces a detour...
+        let mut along = sch.clone();
+        path(&mut along, s, &[p(4 * IN, 0), p(6 * IN, 0)], "F", FAIL).unwrap();
+        let mut detour = along.clone();
+        let r = detour.add_by_pins(s, &[a, b], "", None, FAIL).unwrap();
+        assert!(r.wires.iter().any(|w| detour.wire(*w).unwrap().start().y() != 0));
+        // ...unless a bus wire lies on those cells.
+        along
+            .insert_bus(s, "D[0..1]", &[(p(4 * IN, 0), p(6 * IN, 0))])
+            .unwrap();
+        let r = along.add_by_pins(s, &[a, b], "", None, FAIL).unwrap();
+        assert!(r.wires.iter().all(|w| along.wire(*w).unwrap().start().y() == 0));
+        assert_eq!(along.nets().len(), 3, "F stays its own net");
+    }
+
+    #[test]
+    fn other_bodies_block_every_attempt() {
+        let (mut sch, s) = sch1();
+        let r1 = place(&mut sch, s, "R", 0, 0);
+        let r2 = place(&mut sch, s, "R", 40 * IN, 0);
+        let (a, b) = (pin_of(&sch, r1, "2"), pin_of(&sch, r2, "1"));
+        // A column of upright resistors covers x = 20 over the whole grid height.
+        for k in -5..=5 {
+            let w = place(&mut sch, s, "R", 20 * IN, 5 * IN * k);
+            sch.set_instance_angle(w, 90.0).unwrap();
+        }
+        let before = sch.clone();
+        let e = sch.add_by_pins(s, &[a, b], "", None, FAIL).unwrap_err();
+        assert_eq!(e.kind(), Some("net.no_route"));
+        assert_eq!(sch, before);
+    }
+
+    #[test]
+    fn a_later_attempt_moves_the_escape_one_step_further() {
+        let (mut sch, s) = sch1();
+        let r1 = place(&mut sch, s, "R", 0, 0);
+        let r2 = place(&mut sch, s, "R", 10 * IN, 0);
+        let (a, b) = (pin_of(&sch, r1, "2"), pin_of(&sch, r2, "1"));
+        // Upright resistors wall in the first escape point (3, 0) of pin a.
+        for (x, y) in [(3, 3), (3, -3), (4, 0)] {
+            let w = place(&mut sch, s, "R", x * IN, y * IN);
+            sch.set_instance_angle(w, 90.0).unwrap();
+        }
+        let r = sch.add_by_pins(s, &[a, b], "", None, FAIL).unwrap();
+        let ends: Vec<(EcadPoint2D, EcadPoint2D)> = r
+            .wires
+            .iter()
+            .map(|w| {
+                let w = sch.wire(*w).unwrap();
+                (w.start(), w.end())
+            })
+            .collect();
+        assert!(ends.contains(&(p(2 * IN, 0), p(4 * IN, 0))), "{ends:?}");
+        assert!(ends.contains(&(p(6 * IN, 0), p(8 * IN, 0))), "{ends:?}");
+    }
+
+    #[test]
+    fn a_too_large_first_grid_fails_and_bounds_are_per_batch() {
+        let (mut sch, s) = sch1();
+        let r1 = place(&mut sch, s, "R", 0, 0);
+        let r2 = place(&mut sch, s, "R", 420 * IN, 420 * IN);
+        let e = sch
+            .add_by_pins(s, &[pin_of(&sch, r1, "2"), pin_of(&sch, r2, "1")], "", None, FAIL)
+            .unwrap_err();
+        assert_eq!(e.kind(), Some("net.grid_too_large"));
+        // Ten resistors along a diagonal to (200, 200) and one at (400, 400): one
+        // box around all would exceed the limit, the two batch boxes do not.
+        let (mut sch, s) = sch1();
+        let mut pins = Vec::new();
+        for k in 0..10 {
+            let r = place(&mut sch, s, "R", 22 * IN * k, 22 * IN * k);
+            pins.push(pin_of(&sch, r, "1"));
+            pins.push(pin_of(&sch, r, "2"));
+        }
+        let r = place(&mut sch, s, "R", 390 * IN, 390 * IN);
+        pins.push(pin_of(&sch, r, "1"));
+        let r = sch.add_by_pins(s, &pins, "", None, FAIL).unwrap();
+        for pin in &pins {
+            assert_eq!(sch.pin_net(*pin), Some(r.net));
+        }
+    }
+
+    #[test]
+    fn the_final_check_refuses_a_vertex_on_another_net_unless_a_bus_passes() {
+        let (mut sch, s) = sch1();
+        let r1 = place(&mut sch, s, "R", 0, 0);
+        let r2 = place(&mut sch, s, "R", 10 * IN, 0);
+        let (a, b) = (pin_of(&sch, r1, "2"), pin_of(&sch, r2, "1"));
+        // A foreign wire through pin a's escape point (3, 0) for every attempt.
+        path(&mut sch, s, &[p(3 * IN, -100 * IN), p(3 * IN, 100 * IN)], "F", FAIL).unwrap();
+        let mut bussed = sch.clone();
+        let before = sch.clone();
+        let e = sch.add_by_pins(s, &[a, b], "", None, FAIL).unwrap_err();
+        assert_eq!(e.kind(), Some("net.no_route"));
+        assert_eq!(sch, before, "nothing created");
+        bussed
+            .insert_bus(s, "D[0..1]", &[(p(3 * IN, -IN), p(3 * IN, IN))])
+            .unwrap();
+        assert!(bussed.add_by_pins(s, &[a, b], "", None, FAIL).is_ok());
+    }
+
+    #[test]
+    fn connections_are_polylines_with_tip_stubs_and_dots() {
+        let (mut sch, s) = sch1();
+        let inch = 10 * IN;
+        // P1, P2 escape towards +X from (1.0, 1.0) and (1.0, 2.0); P3 towards −X
+        // from (3.0, 1.5).
+        let r1 = place(&mut sch, s, "R", 8 * IN, inch);
+        let r2 = place(&mut sch, s, "R", 8 * IN, 2 * inch);
+        let r3 = place(&mut sch, s, "R", 32 * IN, 15 * IN);
+        let pins = [pin_of(&sch, r1, "2"), pin_of(&sch, r2, "2"), pin_of(&sch, r3, "1")];
+        assert_eq!(sch.pin_position(pins[2]), Some(p(30 * IN, 15 * IN)));
+        let r = sch.add_by_pins(s, &pins, "", None, FAIL).unwrap();
+        let seg = sch.net_segments(r.net)[0];
+        assert_eq!(sch.net_segments(r.net).len(), 1);
+        assert_eq!(seg.wires().len(), 6);
+        assert_eq!(seg.junctions().len(), 1);
+        assert_eq!(sch.junction(seg.junctions()[0]).unwrap().position(), p(11 * IN, 15 * IN));
+        let ends: Vec<(EcadPoint2D, EcadPoint2D)> = seg
+            .wires()
+            .iter()
+            .map(|w| {
+                let w = sch.wire(*w).unwrap();
+                (w.start(), w.end())
+            })
+            .collect();
+        // The first connection starts at P1's tip; P3's starts at its tip.
+        assert_eq!(ends[0], (p(10 * IN, 10 * IN), p(11 * IN, 10 * IN)));
+        assert!(ends.contains(&(p(30 * IN, 15 * IN), p(29 * IN, 15 * IN))), "{ends:?}");
+        assert!(ends.contains(&(p(29 * IN, 15 * IN), p(11 * IN, 15 * IN))), "{ends:?}");
+    }
+
+    #[test]
+    fn a_stub_stays_its_own_wire_when_collinear() {
+        let (mut sch, s) = sch1();
+        let r1 = place(&mut sch, s, "R", 0, 0);
+        let r2 = place(&mut sch, s, "R", 10 * IN, 0);
+        let (a, b) = (pin_of(&sch, r1, "2"), pin_of(&sch, r2, "1"));
+        let r = sch.add_by_pins(s, &[a, b], "", None, FAIL).unwrap();
+        // Tip → escape, escape → escape, escape → tip: three wires on one line.
+        assert_eq!(r.wires.len(), 3);
     }
 }
