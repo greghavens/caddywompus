@@ -30,6 +30,7 @@ use cw_expr::{Variable, VariableKind, VariableResolver, VariableValues, evaluate
 use cw_features::ValueInput;
 use cw_units::{ComplexUnit, SimpleUnit, UnitContext, UnitSystem};
 
+use crate::timeline::Timeline;
 use crate::value::{ANGLE, LENGTH, UNITLESS};
 
 /// What a parameter measures, which fixes the unit its expression must evaluate to.
@@ -89,6 +90,9 @@ pub(crate) struct Entry {
     pub(crate) owner: Owner,
     /// The parameter's place in its feature's listing; `None` keeps it out of every listing.
     pub(crate) rank: Option<u32>,
+    /// The exact value of a parameter made from a real, until its expression is edited: the
+    /// expression shows the real rounded for display, and the value stays the real itself.
+    pub(crate) exact: Option<f64>,
 }
 
 /// The parameters of one design.
@@ -125,6 +129,7 @@ impl ParameterStore {
             expression: thickness.to_owned(),
             owner: Owner::Rule(key),
             rank: None,
+            exact: None,
         })
     }
 
@@ -169,7 +174,14 @@ impl ParameterStore {
                 .entries
                 .iter()
                 .filter(|(_, entry)| matches!(entry.owner, Owner::Node(_)))
-                .map(|(&number, entry)| (number, (entry.quantity, entry.expression.clone())))
+                .map(|(&number, entry)| {
+                    let value = Stored {
+                        quantity: entry.quantity,
+                        expression: entry.expression.clone(),
+                        exact: entry.exact,
+                    };
+                    (number, value)
+                })
                 .collect(),
             visiting: RefCell::new(Vec::new()),
         }
@@ -181,13 +193,224 @@ pub(crate) fn parameter_name(number: u64) -> String {
     format!("d{number}")
 }
 
+/// The number in a feature parameter name `dN` (no leading zeros); `None` for any other text.
+pub(crate) fn parameter_number(name: &str) -> Option<u64> {
+    let digits = name.strip_prefix('d')?;
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// A feature's `ModelParameter`: a handle onto one parameter of a design, by number. The
+/// handle stays the same parameter while the feature keeps it; once the parameter is
+/// deleted (its feature dropped the role, or the feature was deleted) the handle is
+/// invalid and its getters read nothing.
+#[derive(Clone, Debug)]
+pub struct SheetMetalParameter {
+    timeline: Timeline,
+    number: u64,
+}
+
+impl PartialEq for SheetMetalParameter {
+    fn eq(&self, other: &Self) -> bool {
+        self.timeline.ptr_eq(&other.timeline) && self.number == other.number
+    }
+}
+
+impl SheetMetalParameter {
+    pub(crate) const fn new(timeline: Timeline, number: u64) -> Self {
+        Self { timeline, number }
+    }
+
+    fn entry(&self) -> Option<Entry> {
+        self.timeline
+            .with_parameters(|store| store.get(self.number).cloned())
+    }
+
+    /// `name`: `d` followed by the parameter's number.
+    #[must_use]
+    pub fn name(&self) -> String {
+        parameter_name(self.number)
+    }
+
+    /// `isValid`: the parameter still exists.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.entry().is_some()
+    }
+
+    /// `role`: what the parameter holds for its feature (`FlangeHeight`, `HemGap`, ...).
+    #[must_use]
+    pub fn role(&self) -> Option<&'static str> {
+        self.entry().map(|entry| entry.role)
+    }
+
+    /// `expression`: the parameter's expression text.
+    #[must_use]
+    pub fn expression(&self) -> Option<String> {
+        self.entry().map(|entry| entry.expression)
+    }
+
+    /// `unit`: the internal unit of the value (`cm`, `rad`, or empty for a count or a
+    /// fraction).
+    #[must_use]
+    pub fn unit(&self) -> Option<&'static str> {
+        self.entry().map(|entry| entry.quantity.unit_name())
+    }
+
+    /// `value`: the evaluated expression in internal units; `None` when it does not
+    /// evaluate.
+    #[must_use]
+    pub fn value(&self) -> Option<f64> {
+        let entry = self.entry()?;
+        self.timeline
+            .scope(None)
+            .evaluate(&ValueInput::Expression(self.name()), entry.quantity.units())
+    }
+}
+
+/// How a real value is written into a new parameter's expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Display {
+    /// A length shown in millimetres.
+    Millimetres,
+    /// A length shown in centimetres.
+    Centimetres,
+    /// An angle shown in degrees.
+    Degrees,
+    /// A count or fraction: the bare number.
+    Bare,
+}
+
+/// `number` written with at most 15 significant digits, without trailing zeros.
+fn format_number(number: f64) -> String {
+    if number == 0.0 {
+        return "0".to_owned();
+    }
+    let rounded: f64 = format!("{number:.14e}").parse().unwrap_or(number);
+    format!("{rounded}")
+}
+
+/// The expression text a value becomes: a real is written in the display unit of its
+/// role, an expression string is kept as given.
+pub(crate) fn expression_text(value: &ValueInput, display: Display) -> String {
+    match value {
+        ValueInput::Expression(text) => text.clone(),
+        ValueInput::Real(number) => match display {
+            Display::Millimetres => format!("{} mm", format_number(number * 10.0)),
+            Display::Centimetres => format!("{} cm", format_number(*number)),
+            Display::Degrees => format!("{} deg", format_number(number.to_degrees())),
+            Display::Bare => format!("{number}"),
+        },
+    }
+}
+
+/// One value of a feature that is held by a parameter.
+pub(crate) struct Slot<'a> {
+    /// The parameter's role.
+    pub(crate) role: &'static str,
+    /// Which one of the role's parameters this is, when a feature has several (one per
+    /// edge or bend line); 0 otherwise.
+    pub(crate) ordinal: usize,
+    pub(crate) quantity: Quantity,
+    pub(crate) display: Display,
+    /// The place in the feature's listing; `None` keeps the parameter unlisted.
+    pub(crate) rank: Option<u32>,
+    /// The feature's value; it is left naming its parameter.
+    pub(crate) value: &'a mut ValueInput,
+}
+
+/// The parameters a feature holds, by role and ordinal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Numbers(Vec<((&'static str, usize), u64)>);
+
+impl Numbers {
+    /// The number of the parameter for `role` and `ordinal`.
+    pub(crate) fn get(&self, role: &'static str, ordinal: usize) -> Option<u64> {
+        self.0
+            .iter()
+            .find(|(key, _)| *key == (role, ordinal))
+            .map(|&(_, number)| number)
+    }
+
+    /// The parameter for `role` and `ordinal`, as a handle.
+    pub(crate) fn parameter(
+        &self,
+        timeline: &Timeline,
+        role: &'static str,
+        ordinal: usize,
+    ) -> Option<SheetMetalParameter> {
+        self.get(role, ordinal)
+            .map(|number| SheetMetalParameter::new(timeline.clone(), number))
+    }
+
+    /// Brings the feature's parameters in line with the values it now holds. `slots` lists
+    /// those values in creation order. A role and ordinal the feature already has keeps
+    /// its parameter, whose expression becomes the slot's value unless the slot still
+    /// names it; a new one gets the next number; a parameter whose role the feature no
+    /// longer holds is deleted. Every slot is left naming its parameter.
+    pub(crate) fn reconcile(&mut self, timeline: &Timeline, node: usize, slots: Vec<Slot<'_>>) {
+        timeline.with_parameters(|store| {
+            let mut kept = Vec::with_capacity(slots.len());
+            for slot in slots {
+                let key = (slot.role, slot.ordinal);
+                let existing = self.get(slot.role, slot.ordinal);
+                let names_itself = matches!(
+                    (&*slot.value, existing),
+                    (ValueInput::Expression(text), Some(number)) if *text == parameter_name(number)
+                );
+                let exact = match &*slot.value {
+                    ValueInput::Real(number) => Some(*number),
+                    ValueInput::Expression(_) => None,
+                };
+                let number = match existing.and_then(|number| store.get_mut(number).map(|e| (number, e))) {
+                    Some((number, entry)) => {
+                        if !names_itself {
+                            entry.expression = expression_text(slot.value, slot.display);
+                            entry.exact = exact;
+                        }
+                        entry.rank = slot.rank;
+                        number
+                    }
+                    None => store.allocate(Entry {
+                        role: slot.role,
+                        quantity: slot.quantity,
+                        expression: expression_text(slot.value, slot.display),
+                        owner: Owner::Node(node),
+                        rank: slot.rank,
+                        exact,
+                    }),
+                };
+                *slot.value = ValueInput::Expression(parameter_name(number));
+                kept.push((key, number));
+            }
+            for &(key, number) in &self.0 {
+                if !kept.iter().any(|&(kept_key, _)| kept_key == key) {
+                    store.remove(number);
+                }
+            }
+            self.0 = kept;
+        });
+    }
+}
+
 /// The variable id of `Thickness`; feature parameters use their number, which starts at 1.
 const THICKNESS_ID: u32 = 0;
+
+/// A feature parameter as a scope sees it.
+#[derive(Clone, Debug)]
+struct Stored {
+    quantity: Quantity,
+    expression: String,
+    exact: Option<f64>,
+}
 
 /// The names a feature expression can use, with their values.
 pub(crate) struct Scope {
     thickness: Option<f64>,
-    parameters: BTreeMap<u64, (Quantity, String)>,
+    parameters: BTreeMap<u64, Stored>,
     /// The parameters being evaluated, to stop a reference cycle.
     visiting: RefCell<Vec<u64>>,
 }
@@ -238,14 +461,17 @@ impl Scope {
 
     /// The value of feature parameter `number`; NaN when it does not evaluate.
     fn parameter_value(&self, number: u64) -> f64 {
-        let Some((quantity, expression)) = self.parameters.get(&number) else {
+        let Some(stored) = self.parameters.get(&number) else {
             return f64::NAN;
         };
+        if let Some(exact) = stored.exact {
+            return exact;
+        }
         if self.visiting.borrow().contains(&number) {
             return f64::NAN;
         }
         self.visiting.borrow_mut().push(number);
-        let value = self.evaluate_text(expression, quantity.units());
+        let value = self.evaluate_text(&stored.expression, stored.quantity.units());
         self.visiting.borrow_mut().pop();
         value.unwrap_or(f64::NAN)
     }
@@ -261,16 +487,12 @@ impl VariableResolver for Scope {
                 value: Some(thickness),
             });
         }
-        let digits = name.strip_prefix('d')?;
-        if digits.starts_with('0') || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        let number: u64 = digits.parse().ok()?;
+        let number = parameter_number(name)?;
         let id = u32::try_from(number).ok()?;
-        let (quantity, _) = self.parameters.get(&number)?;
+        let stored = self.parameters.get(&number)?;
         Some(Variable {
             id,
-            kind: VariableKind::Number(quantity.unit()),
+            kind: VariableKind::Number(stored.quantity.unit()),
             configured: false,
             value: Some(self.parameter_value(number)),
         })
@@ -298,6 +520,7 @@ mod tests {
             expression: expression.to_owned(),
             owner: Owner::Node(0),
             rank: Some(rank),
+            exact: None,
         }
     }
 
@@ -362,6 +585,107 @@ mod tests {
         assert_eq!(scope.evaluate(&text("d02"), LENGTH), None);
         // Without a rule there is no Thickness.
         assert_eq!(store.scope(None).evaluate(&text("Thickness"), LENGTH), None);
+    }
+
+    fn slot<'a>(
+        role: &'static str,
+        rank: u32,
+        display: Display,
+        value: &'a mut ValueInput,
+    ) -> Slot<'a> {
+        let quantity = if display == Display::Degrees {
+            Quantity::Angle
+        } else {
+            Quantity::Length
+        };
+        Slot {
+            role,
+            ordinal: 0,
+            quantity,
+            display,
+            rank: Some(rank),
+            value,
+        }
+    }
+
+    #[test]
+    fn reals_become_expressions_in_their_display_unit() {
+        let real = ValueInput::Real;
+        assert_eq!(expression_text(&real(2.0), Display::Millimetres), "20 mm");
+        assert_eq!(expression_text(&real(0.07), Display::Millimetres), "0.7 mm");
+        assert_eq!(expression_text(&real(2.0), Display::Centimetres), "2 cm");
+        assert_eq!(
+            expression_text(&real(std::f64::consts::FRAC_PI_2), Display::Degrees),
+            "90 deg"
+        );
+        assert_eq!(expression_text(&real(-0.5), Display::Bare), "-0.5");
+        assert_eq!(expression_text(&real(0.0), Display::Millimetres), "0 mm");
+        // A string is kept as given.
+        assert_eq!(
+            expression_text(&text("Thickness / 2"), Display::Millimetres),
+            "Thickness / 2"
+        );
+    }
+
+    #[test]
+    fn reconcile_keeps_shared_roles_and_numbers_new_ones() {
+        let timeline = Timeline::new();
+        timeline.use_rule(1, "2.5 mm", 0.25);
+        let mut numbers = Numbers::default();
+        let mut length = ValueInput::Real(2.0);
+        numbers.reconcile(
+            &timeline,
+            0,
+            vec![slot("HemLength", 0, Display::Millimetres, &mut length)],
+        );
+        assert_eq!(length, text("d2"));
+        let parameter = numbers.parameter(&timeline, "HemLength", 0).unwrap();
+        assert_eq!(parameter.name(), "d2");
+        assert_eq!(parameter.expression().as_deref(), Some("20 mm"));
+        // The value is the real itself.
+        assert_eq!(parameter.value(), Some(2.0));
+        assert_eq!(parameter.unit(), Some("cm"));
+        // A redefine that adds a gap keeps the length's number and gives the gap the next.
+        let mut gap = text("Thickness");
+        numbers.reconcile(
+            &timeline,
+            0,
+            vec![
+                slot("HemGap", 0, Display::Millimetres, &mut gap),
+                slot("HemLength", 1, Display::Millimetres, &mut length),
+            ],
+        );
+        assert_eq!(gap, text("d3"));
+        assert_eq!(parameter.expression().as_deref(), Some("20 mm"));
+        let names: Vec<String> = timeline.with_parameters(|store| {
+            store.listed(0).into_iter().map(parameter_name).collect()
+        });
+        assert_eq!(names, ["d3", "d2"]);
+        assert_eq!(
+            numbers.parameter(&timeline, "HemGap", 0).unwrap().value(),
+            Some(0.25)
+        );
+        // A new value for a kept role edits that parameter in place.
+        let mut length = ValueInput::Real(3.0);
+        numbers.reconcile(
+            &timeline,
+            0,
+            vec![slot("HemLength", 0, Display::Millimetres, &mut length)],
+        );
+        assert_eq!(length, text("d2"));
+        assert_eq!(parameter.expression().as_deref(), Some("30 mm"));
+        // The dropped gap is gone, and its number stays used.
+        assert!(timeline.parameter_by_name("d3").is_none());
+        let mut angle = ValueInput::Real(1.0);
+        numbers.reconcile(
+            &timeline,
+            0,
+            vec![
+                slot("HemLength", 0, Display::Millimetres, &mut length),
+                slot("HemAngle", 1, Display::Degrees, &mut angle),
+            ],
+        );
+        assert_eq!(angle, text("d4"));
     }
 
     #[test]
