@@ -277,8 +277,9 @@ fn tsm_settled_items_and_nonempty_import() {
 }
 
 /// Item 10: the kernel bounds refuse with code 3 and create nothing; a
-/// torus with `minorRadius ≥ majorRadius` builds; an infinite box or plane
-/// size cannot be built and is refused (model choice).
+/// torus with `minorRadius ≥ majorRadius` builds, and so do an infinite box
+/// size and an infinite plane size (sizes are only checked for > 0; the cage
+/// they build is not finite).
 #[test]
 fn kernel_limits_and_unusual_inputs() {
     let (origin, x, y) = frame();
@@ -286,9 +287,16 @@ fn kernel_limits_and_unusual_inputs() {
     let torus = TorusInput::new(origin, x, y, 1.0, 5.0).expect("valid");
     create(&mut collection, ShapeInput::Torus(torus));
     assert!(collection.item(0).unwrap().cage().vertex_count() > 0);
-    let refused = [
+    let built = [
         ShapeInput::Box(BoxInput::new(origin, x, y, f64::INFINITY, 1.0, 1.0).unwrap()),
         ShapeInput::Plane(PlaneInput::new(origin, x, y, f64::INFINITY, 2.0).unwrap()),
+    ];
+    for input in built {
+        let body = collection.add_by_shape_input(Some(&input)).expect("created");
+        assert!(!body.cage().is_finite());
+    }
+    assert_eq!(collection.count(), 3);
+    let refused = [
         ShapeInput::Sphere(SphereInput::new(origin, x, y, 0.0005).unwrap()),
         ShapeInput::Sphere(SphereInput::new(origin, x, y, 1.0e8 + 1.0).unwrap()),
     ];
@@ -296,7 +304,7 @@ fn kernel_limits_and_unusual_inputs() {
         let error = collection.add_by_shape_input(Some(&input)).unwrap_err();
         assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
         assert_eq!(error.message(), KERNEL_REFUSAL_TEXT);
-        assert_eq!(collection.count(), 1);
+        assert_eq!(collection.count(), 3);
     }
 }
 
