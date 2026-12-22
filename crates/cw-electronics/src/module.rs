@@ -348,9 +348,19 @@ pub fn port_tip(side: PortBorderSides, coord: i32, dx: i32, dy: i32) -> (i32, i3
     }
 }
 
-/// The net names a port name stands for.
+/// True when a port name is read as a bus specification: it holds `[`, `]` or `,`.
+fn port_name_is_bus_spec(name: &str) -> bool {
+    name.contains(['[', ']', ','])
+}
+
+/// The net names a port name stands for: the members of a bus specification, or
+/// the name itself.
 fn port_nets(name: &str) -> Vec<String> {
-    BusSpec::parse(name).map(|s| s.nets()).unwrap_or_default()
+    if port_name_is_bus_spec(name) {
+        BusSpec::parse(name).map(|s| s.nets()).unwrap_or_default()
+    } else {
+        vec![name.to_owned()]
+    }
 }
 
 /// The §10.3 name conflict between a new port name and another port's name: the
