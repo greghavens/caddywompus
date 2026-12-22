@@ -14,9 +14,8 @@ use cw_math::{Matrix3, Point2, Vector2};
 use cw_nurbs::NurbsCurve2;
 
 use crate::dispatch::dispatch_curve_evaluator;
-use crate::error::{GeomError, invalid};
+use crate::error::GeomError;
 use crate::types::Curve2DType;
-use crate::util::MATRIX_MESSAGE;
 
 /// Any 2D curve (Fusion's abstract `Curve2D`).
 ///
@@ -58,11 +57,10 @@ impl Curve2D {
     }
 
     /// Transforms the curve in place (see each type's `transform_by`; a NURBS curve accepts
-    /// any matrix that keeps it valid).
+    /// any matrix).
     ///
     /// # Errors
-    /// As the variant's `transform_by` (`argument matrix is invalid` for a NURBS curve);
-    /// unchanged on error.
+    /// As the variant's `transform_by`; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
         match self {
             Curve2D::Line(c) => c.transform_by(matrix),
@@ -71,7 +69,10 @@ impl Curve2D {
             Curve2D::Ellipse(c) => c.transform_by(matrix),
             Curve2D::EllipticalArc(c) => c.transform_by(matrix),
             Curve2D::Polyline(c) => c.transform_by(matrix),
-            Curve2D::Nurbs(c) => c.transform_by(matrix).or_else(|_| invalid(MATRIX_MESSAGE)),
+            Curve2D::Nurbs(c) => {
+                c.transform_by(matrix);
+                Ok(())
+            }
         }
     }
 
