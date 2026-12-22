@@ -1329,7 +1329,9 @@ impl Drawing {
         let content = &mut self.sheet_mut(sheet)?.content;
         content.views.retain(|v| !ids.contains(&v.id));
         content.dimensions.retain(|d| !ids.contains(&d.view));
-        content.center_marks.retain(|m| !ids.contains(&m.curve.view));
+        content
+            .center_marks
+            .retain(|m| !ids.contains(&m.curve.view));
         Ok(())
     }
 
@@ -1384,9 +1386,7 @@ impl Drawing {
             Some(list) if list.len() > 1 => K::SubAssembly,
             Some(_) => K::Component,
             None if r.model.flat_pattern().is_some() => K::FoldedModel,
-            None if !r.model.components(r.configuration.as_deref()).is_empty() => {
-                K::MainAssembly
-            }
+            None if !r.model.components(r.configuration.as_deref()).is_empty() => K::MainAssembly,
             None => K::Component,
         }
     }
