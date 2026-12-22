@@ -562,17 +562,13 @@ mod tests {
 
     /// U-81 (item 9): the pickup mechanism is settled; the eval-time behaviour stands.
     /// Settled (2026-12-21): occurrence transforms are not read live at
-    /// evaluation. The recompute runs a revalidation (the transform-ref-list
-    /// revalidation recorded in the
-    /// registry): an empty path gives false, a dead path leaf resolves to a
-    /// nil UUID, and the recompute ends on a notification (the
-    /// terminal call recorded in the registry). Without a volumetric model: the no-model diagnostic, recorded in the
-    /// registry. Moves are therefore picked up at
-    /// the design-capture recompute boundary, and a deleted occurrence fails the liveness
-    /// check (`getTransformRefForAvkUuid` yields an empty ObjectPath). The
-    /// transaction path (`setTransformReference`, `onExecute`)
-    /// fails a null model ref with the transform-ref diagnostic recorded in the
-    /// registry and throws code 3 on a request error. Open: what evaluation does with a
+    /// evaluation. The recompute revalidates the transform references: an empty path
+    /// gives false, a dead path leaf resolves to a nil UUID, and the recompute ends on a
+    /// notification. Without a volumetric model the original reports a no-model
+    /// diagnostic. Moves are therefore picked up at the design-capture recompute
+    /// boundary, and a deleted occurrence fails the liveness check (its UUID maps to an
+    /// empty object path). Setting a transform reference fails a null model ref with a
+    /// transform-ref diagnostic and throws code 3 on a request error. Open: what evaluation does with a
     /// nil/stale ref, and the exact timing of a move pickup relative to a given evaluation.
     /// The crate reads the occurrence's current transform at evaluation time and a removed
     /// occurrence is unknown. Compare against Fusion: move an occurrence between two
