@@ -1,0 +1,867 @@
+//! Open documents: creation, local open and save, close with the save prompt, activation,
+//! and the undo history of command steps (core-app-ui.md §5.2, §5.4, §10A).
+//!
+//! A new design is named "Untitled" (every new document has that name; there is no number
+//! suffix); a saved or opened document takes its file name without the extension. A name can
+//! be set only while the document was never saved.
+//!
+//! Files: `.c3d` is the native format (every save appends a version); `.f3d` is imported into
+//! a new, unsaved, modified document and written by export.
+//!
+//! Notices follow the reference order. Adding a document: Created, then the activation
+//! switch. Opening a file: Opening twice (no document yet), the activation switch, Opened.
+//! Closing: Closing, the switch to the next document, Closed. The activation switch is
+//! Deactivating, Deactivated, Activating, Activated, Deactivated, Activated.
+//!
+//! Undo: everything a command commits is one step; an edit made outside a command is a step
+//! of its own. Undo takes the latest step, redo the latest undone one; new work clears redo.
+
+use std::path::{Path, PathBuf};
+
+use cw_design::{Design, Document};
+
+use crate::camera::{Camera, SceneOrientation};
+use crate::commands::CommandHost;
+use crate::error::{AppError, AppResult, ErrorCode, api};
+use crate::selection::Selections;
+
+/// The name of every new, never-saved document.
+pub const DEFAULT_DOCUMENT_NAME: &str = "Untitled";
+
+/// The workspace a design opens in when nothing else applies.
+pub const DEFAULT_WORKSPACE: &str = "FusionSolidEnvironment";
+
+/// The render workspace, the only one a design remembers.
+pub const RENDER_WORKSPACE: &str = "FusionRenderEnvironment";
+
+/// A handle on an open document, stable while it is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DocId(pub u64);
+
+/// A document notice, in firing order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocumentNotice {
+    /// `documentOpening` (no document yet): the file.
+    Opening(PathBuf),
+    /// `documentOpened`.
+    Opened(DocId),
+    /// `documentCreated`.
+    Created(DocId),
+    /// `documentClosing`.
+    Closing(DocId),
+    /// `documentClosed`.
+    Closed(DocId),
+    /// `documentSaving`.
+    Saving(DocId),
+    /// `documentSaved`.
+    Saved(DocId),
+    /// `documentActivating`.
+    Activating(DocId),
+    /// `documentActivated`.
+    Activated(DocId),
+    /// `documentDeactivating`.
+    Deactivating(DocId),
+    /// `documentDeactivated`.
+    Deactivated(DocId),
+}
+
+/// The answer to the save prompt of a modified document being closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveChoice {
+    /// Save, then close.
+    Save,
+    /// Discard the changes and close.
+    DontSave,
+    /// Keep the document open.
+    Cancel,
+}
+
+/// The user's answers during a close or save.
+pub trait Prompter {
+    /// The save prompt for a modified document.
+    fn save_changes(&mut self, name: &str) -> SaveChoice;
+    /// The file for a first save; `None` when the dialog is cancelled.
+    fn save_path(&mut self, suggested_name: &str) -> Option<PathBuf>;
+}
+
+/// One undo step of a command: its label and how many design transactions it spans, with
+/// the position in the undoable history it ends at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Step {
+    label: String,
+    count: usize,
+    end: usize,
+}
+
+/// One open document.
+pub struct OpenDocument {
+    id: DocId,
+    /// The design and its file.
+    pub doc: Document,
+    name: String,
+    creation_id: String,
+    /// The active workspace of this document.
+    pub workspace: String,
+    /// The current camera.
+    pub camera: Camera,
+    /// The home view.
+    pub home: Camera,
+    /// The scene orientation.
+    pub scene: SceneOrientation,
+    /// The active selection.
+    pub selection: Selections,
+    steps: Vec<Step>,
+    redo_steps: Vec<Step>,
+}
+
+impl std::fmt::Debug for OpenDocument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenDocument")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("path", &self.doc.path())
+            .finish_non_exhaustive()
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+}
+
+impl OpenDocument {
+    fn new(id: DocId, doc: Document, scene: SceneOrientation) -> Self {
+        let root = doc.design().root_component_key();
+        let creation_id = doc.design().component_id(root).unwrap_or_default();
+        let name = doc.path().map_or_else(|| DEFAULT_DOCUMENT_NAME.to_owned(), file_name);
+        let camera = Camera::new_design(&scene, 1.0);
+        Self {
+            id,
+            doc,
+            name,
+            creation_id,
+            workspace: DEFAULT_WORKSPACE.to_owned(),
+            camera,
+            home: camera,
+            scene,
+            selection: Selections::new(),
+            steps: Vec::new(),
+            redo_steps: Vec::new(),
+        }
+    }
+
+    /// The handle.
+    #[must_use]
+    pub const fn id(&self) -> DocId {
+        self.id
+    }
+
+    /// The display name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The unique id made when the design was created (kept by copies).
+    #[must_use]
+    pub fn creation_id(&self) -> &str {
+        &self.creation_id
+    }
+
+    /// The design.
+    #[must_use]
+    pub const fn design(&self) -> &Design {
+        self.doc.design()
+    }
+
+    /// The design, for editing.
+    pub const fn design_mut(&mut self) -> &mut Design {
+        self.doc.design_mut()
+    }
+
+    /// Whether the design changed since it was last saved or opened.
+    #[must_use]
+    pub fn is_modified(&self) -> bool {
+        self.doc.is_dirty()
+    }
+
+    /// Whether the document has a file.
+    #[must_use]
+    pub fn is_saved(&self) -> bool {
+        self.doc.path().is_some()
+    }
+
+    /// `Document.name` setter: only while never saved.
+    ///
+    /// # Errors
+    /// Code 3 for an empty name or a saved document.
+    pub fn set_name(&mut self, name: &str) -> AppResult<bool> {
+        api(|| {
+            if name.is_empty() {
+                return Err(AppError::bad_call("the name is empty"));
+            }
+            if self.is_saved() {
+                return Err(AppError::bad_call("a saved document takes its file name"));
+            }
+            name.clone_into(&mut self.name);
+            Ok(true)
+        })
+    }
+
+    fn undoable_len(&self) -> usize {
+        self.design().undo_labels().len()
+    }
+
+    /// The label of the step undo would take.
+    #[must_use]
+    pub fn undo_label(&self) -> Option<String> {
+        let top = self.undoable_len();
+        if top == 0 {
+            return None;
+        }
+        match self.steps.last() {
+            Some(s) if s.end == top => Some(s.label.clone()),
+            _ => self.design().undo_labels().last().cloned(),
+        }
+    }
+
+    /// The label of the step redo would take.
+    #[must_use]
+    pub fn redo_label(&self) -> Option<String> {
+        self.redo_steps.last().map(|s| s.label.clone())
+    }
+
+    /// Undoes the latest step. False when there is nothing to undo.
+    ///
+    /// # Errors
+    /// The design's failure when the remaining history does not replay.
+    pub fn undo(&mut self) -> AppResult<bool> {
+        api(|| {
+            let top = self.undoable_len();
+            if top == 0 {
+                return Ok(false);
+            }
+            let step = match self.steps.last() {
+                Some(s) if s.end == top => self.steps.pop().unwrap_or_else(|| unreachable!()),
+                _ => Step {
+                    label: self.design().undo_labels().last().cloned().unwrap_or_default(),
+                    count: 1,
+                    end: top,
+                },
+            };
+            for _ in 0..step.count {
+                if !self.design_mut().undo()? {
+                    break;
+                }
+            }
+            self.redo_steps.push(step);
+            Ok(true)
+        })
+    }
+
+    /// Redoes the latest undone step. False when there is nothing to redo (new work since
+    /// the undo cleared it).
+    ///
+    /// # Errors
+    /// The design's failure when a transaction no longer applies.
+    pub fn redo(&mut self) -> AppResult<bool> {
+        api(|| {
+            let Some(step) = self.redo_steps.pop() else {
+                return Ok(false);
+            };
+            for _ in 0..step.count {
+                if !self.design_mut().redo()? {
+                    self.redo_steps.clear();
+                    return Ok(false);
+                }
+            }
+            if step.count > 1 {
+                let end = self.undoable_len();
+                self.steps.push(Step { end, ..step });
+            }
+            Ok(true)
+        })
+    }
+}
+
+impl CommandHost for OpenDocument {
+    fn mark(&mut self) -> usize {
+        self.design().history().len()
+    }
+
+    fn rollback_to(&mut self, mark: usize) {
+        while self.design().history().len() > mark {
+            if !matches!(self.design_mut().undo(), Ok(true)) {
+                break;
+            }
+        }
+    }
+
+    fn commit_since(&mut self, mark: usize, label: &str) {
+        let count = self.design().history().len().saturating_sub(mark);
+        if count == 0 {
+            return;
+        }
+        self.redo_steps.clear();
+        let end = self.undoable_len();
+        self.steps.push(Step {
+            label: label.to_owned(),
+            count,
+            end,
+        });
+    }
+
+    fn input_settings(&self) -> (cw_units::UnitContext, cw_units::DisplaySettings) {
+        (self.design().unit_context(), cw_units::DisplaySettings::default())
+    }
+}
+
+/// Every open document and the active one.
+#[derive(Debug, Default)]
+pub struct Documents {
+    docs: Vec<OpenDocument>,
+    active: Option<DocId>,
+    next_id: u64,
+    notices: Vec<DocumentNotice>,
+    /// The scene orientation new designs get.
+    pub new_scene: Option<SceneOrientation>,
+    /// The documents that remember the render workspace, by creation id.
+    pub render_documents: Vec<String>,
+    /// A `documentSaving` hook: returning true cancels the save.
+    saving_hook: Option<fn(DocId) -> bool>,
+}
+
+impl Documents {
+    /// No documents.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The number of open documents.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.docs.len()
+    }
+
+    /// The documents in opening order.
+    pub fn iter(&self) -> impl Iterator<Item = &OpenDocument> {
+        self.docs.iter()
+    }
+
+    /// The document at `index`.
+    ///
+    /// # Errors
+    /// Code 3 for an index at or beyond the count.
+    pub fn item(&self, index: usize) -> AppResult<&OpenDocument> {
+        api(|| {
+            self.docs
+                .get(index)
+                .ok_or_else(|| AppError::bad_call("the index is out of range"))
+        })
+    }
+
+    /// The document with `id`.
+    #[must_use]
+    pub fn get(&self, id: DocId) -> Option<&OpenDocument> {
+        self.docs.iter().find(|d| d.id == id)
+    }
+
+    /// The document with `id`, for editing.
+    pub fn get_mut(&mut self, id: DocId) -> Option<&mut OpenDocument> {
+        self.docs.iter_mut().find(|d| d.id == id)
+    }
+
+    /// The active document.
+    #[must_use]
+    pub fn active(&self) -> Option<&OpenDocument> {
+        self.active.and_then(|id| self.get(id))
+    }
+
+    /// The active document, for editing.
+    pub fn active_mut(&mut self) -> Option<&mut OpenDocument> {
+        let id = self.active?;
+        self.get_mut(id)
+    }
+
+    /// The active document's handle.
+    #[must_use]
+    pub const fn active_id(&self) -> Option<DocId> {
+        self.active
+    }
+
+    /// Takes the notices recorded since the last call.
+    pub fn take_notices(&mut self) -> Vec<DocumentNotice> {
+        std::mem::take(&mut self.notices)
+    }
+
+    /// Installs the `documentSaving` hook (returning true cancels the save).
+    pub fn set_saving_hook(&mut self, hook: fn(DocId) -> bool) {
+        self.saving_hook = Some(hook);
+    }
+
+    fn scene(&self) -> SceneOrientation {
+        self.new_scene.unwrap_or_else(SceneOrientation::z_up)
+    }
+
+    fn push(&mut self, doc: Document) -> DocId {
+        self.next_id += 1;
+        let id = DocId(self.next_id);
+        let mut open = OpenDocument::new(id, doc, self.scene());
+        if self.render_documents.contains(&open.creation_id) {
+            RENDER_WORKSPACE.clone_into(&mut open.workspace);
+        }
+        self.docs.push(open);
+        id
+    }
+
+    fn switch_to(&mut self, new: Option<DocId>) {
+        let old = self.active;
+        if old == new {
+            return;
+        }
+        match (old, new) {
+            (Some(o), Some(n)) => {
+                self.notices.extend([
+                    DocumentNotice::Deactivating(o),
+                    DocumentNotice::Deactivated(o),
+                    DocumentNotice::Activating(n),
+                    DocumentNotice::Activated(n),
+                    DocumentNotice::Deactivated(o),
+                    DocumentNotice::Activated(n),
+                ]);
+            }
+            (Some(o), None) => {
+                self.notices
+                    .extend([DocumentNotice::Deactivating(o), DocumentNotice::Deactivated(o)]);
+            }
+            (None, Some(n)) => {
+                self.notices
+                    .extend([DocumentNotice::Activating(n), DocumentNotice::Activated(n)]);
+            }
+            (None, None) => {}
+        }
+        self.active = new;
+    }
+
+    /// `Documents.add`: a new design (direct when `direct`), made active.
+    pub fn add(&mut self, design: Design) -> DocId {
+        let id = self.push(Document::new(design));
+        self.notices.push(DocumentNotice::Created(id));
+        self.switch_to(Some(id));
+        id
+    }
+
+    /// `Document.activate`.
+    ///
+    /// # Errors
+    /// Code 4 for a closed document.
+    pub fn activate(&mut self, id: DocId) -> AppResult<bool> {
+        api(|| {
+            if self.get(id).is_none() {
+                return Err(AppError::deleted("the document is closed"));
+            }
+            self.switch_to(Some(id));
+            Ok(true)
+        })
+    }
+
+    /// Opens a local file: `.f3d` is imported as a new unsaved document, anything else is
+    /// opened as a design file. A file already open is activated instead. Returns the
+    /// document and whether a new one was opened.
+    ///
+    /// # Errors
+    /// Code 200 (`DocumentNotFoundError`) for a missing file; the design layer's error when
+    /// the file cannot be read.
+    pub fn open(&mut self, path: &Path) -> AppResult<(DocId, bool)> {
+        api(|| {
+            if !path.is_file() {
+                return Err(AppError::new(ErrorCode::DocumentNotFound, "the file does not exist"));
+            }
+            if let Some(d) = self.docs.iter().find(|d| d.doc.path() == Some(path)) {
+                let id = d.id;
+                self.switch_to(Some(id));
+                return Ok((id, false));
+            }
+            self.notices.push(DocumentNotice::Opening(path.to_path_buf()));
+            self.notices.push(DocumentNotice::Opening(path.to_path_buf()));
+            let is_f3d = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));
+            let doc = if is_f3d {
+                Document::import_f3d(path)?
+            } else {
+                Document::open(path)?
+            };
+            let id = self.push(doc);
+            if is_f3d && let Some(d) = self.get_mut(id) {
+                d.name = file_name(path);
+            }
+            self.switch_to(Some(id));
+            self.notices.push(DocumentNotice::Opened(id));
+            Ok((id, true))
+        })
+    }
+
+    fn fire_saving(&mut self, id: DocId) -> bool {
+        self.notices.push(DocumentNotice::Saving(id));
+        self.saving_hook.is_some_and(|h| h(id))
+    }
+
+    /// `Document.save`: a new version of a saved document. An unchanged document returns
+    /// true without saving.
+    ///
+    /// # Errors
+    /// Code 4 for a closed document; code 3 for a never-saved document or a save cancelled
+    /// by `documentSaving`; the design layer's error when writing fails.
+    pub fn save(&mut self, id: DocId, description: &str) -> AppResult<bool> {
+        api(|| {
+            let d = self
+                .get(id)
+                .ok_or_else(|| AppError::deleted("the document is closed"))?;
+            if !d.is_saved() {
+                return Err(AppError::bad_call("the document was never saved; save it as a file first"));
+            }
+            if !d.is_modified() {
+                return Ok(true);
+            }
+            if self.fire_saving(id) {
+                return Err(AppError::bad_call("the save was cancelled"));
+            }
+            let d = self.get_mut(id).ok_or_else(|| AppError::deleted("the document is closed"))?;
+            d.doc.save(description)?;
+            self.notices.push(DocumentNotice::Saved(id));
+            Ok(true)
+        })
+    }
+
+    /// Save as: writes the design into a new `.c3d` file, which the document then uses; or
+    /// exports an `.f3d` archive (the document keeps its file). Returns whether the document
+    /// now has a new file (what adds a recent entry).
+    ///
+    /// # Errors
+    /// Code 4 for a closed document; code 3 for a save cancelled by `documentSaving`; the
+    /// design layer's error when writing fails (code 3 when the file exists).
+    pub fn save_as(&mut self, id: DocId, path: &Path, description: &str) -> AppResult<bool> {
+        api(|| {
+            if self.get(id).is_none() {
+                return Err(AppError::deleted("the document is closed"));
+            }
+            if self.fire_saving(id) {
+                return Err(AppError::bad_call("the save was cancelled"));
+            }
+            let d = self.get_mut(id).ok_or_else(|| AppError::deleted("the document is closed"))?;
+            let is_f3d = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));
+            if is_f3d {
+                d.doc.export_f3d(path)?;
+                self.notices.push(DocumentNotice::Saved(id));
+                return Ok(false);
+            }
+            d.doc.save_as(path, description)?;
+            d.name = file_name(path);
+            self.notices.push(DocumentNotice::Saved(id));
+            Ok(true)
+        })
+    }
+
+    /// `Document.close(save_changes)`: an unmodified document closes; a modified one is
+    /// discarded when `save_changes` is false and prompts otherwise. Closing the last
+    /// document leaves a new empty design. Returns the path of a first save made through the
+    /// prompt, if any.
+    ///
+    /// # Errors
+    /// Code 4 for a closed document; code 3 when the user cancels (the document stays open).
+    pub fn close(
+        &mut self,
+        id: DocId,
+        save_changes: bool,
+        prompter: &mut dyn Prompter,
+        new_design: &dyn Fn() -> Design,
+    ) -> AppResult<Option<PathBuf>> {
+        api(|| {
+            let d = self
+                .get(id)
+                .ok_or_else(|| AppError::deleted("the document is closed"))?;
+            let mut first_save = None;
+            if save_changes && d.is_modified() {
+                // The document is brought to the front before the prompt.
+                self.switch_to(Some(id));
+                let name = self.get(id).map(|d| d.name.clone()).unwrap_or_default();
+                match prompter.save_changes(&name) {
+                    SaveChoice::Cancel => {
+                        return Err(AppError::bad_call("the user cancelled the close"));
+                    }
+                    SaveChoice::DontSave => {}
+                    SaveChoice::Save => {
+                        if self.get(id).is_some_and(OpenDocument::is_saved) {
+                            self.save(id, "")?;
+                        } else {
+                            let Some(path) = prompter.save_path(&name) else {
+                                return Err(AppError::bad_call("the user cancelled the close"));
+                            };
+                            self.save_as(id, &path, "")?;
+                            first_save = Some(path);
+                        }
+                    }
+                }
+            }
+            self.notices.push(DocumentNotice::Closing(id));
+            let at = self
+                .docs
+                .iter()
+                .position(|d| d.id == id)
+                .ok_or_else(|| AppError::deleted("the document is closed"))?;
+            if self.active == Some(id) {
+                let next = self
+                    .docs
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| *k != at)
+                    .map(|(_, d)| d.id)
+                    .next_back();
+                self.switch_to(next);
+            }
+            self.docs.remove(at);
+            self.notices.push(DocumentNotice::Closed(id));
+            if self.docs.is_empty() {
+                self.add(new_design());
+            }
+            Ok(first_save)
+        })
+    }
+
+    /// Records the workspace of a document (activating Render remembers it for the
+    /// design; any other workspace forgets it).
+    pub fn set_workspace(&mut self, id: DocId, workspace: &str) {
+        let Some(d) = self.get_mut(id) else {
+            return;
+        };
+        workspace.clone_into(&mut d.workspace);
+        let creation = d.creation_id.clone();
+        let remembered = self.render_documents.contains(&creation);
+        if workspace == RENDER_WORKSPACE && !remembered {
+            self.render_documents.push(creation);
+        } else if workspace != RENDER_WORKSPACE && remembered {
+            self.render_documents.retain(|c| *c != creation);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::last_error;
+    use cw_design::types::Entity;
+
+    struct Answers {
+        choice: SaveChoice,
+        path: Option<PathBuf>,
+        asked: usize,
+    }
+
+    impl Prompter for Answers {
+        fn save_changes(&mut self, _: &str) -> SaveChoice {
+            self.asked += 1;
+            self.choice
+        }
+        fn save_path(&mut self, _: &str) -> Option<PathBuf> {
+            self.path.clone()
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cw-app-docs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    fn edit(d: &mut OpenDocument) {
+        d.design_mut().add_user_parameter("p", &cw_design::ValueSpec::Real(1.0), "cm", "").unwrap();
+    }
+
+    #[test]
+    fn add_names_and_activation_notices() {
+        let mut docs = Documents::new();
+        let a = docs.add(Design::new_parametric());
+        assert_eq!(
+            docs.take_notices(),
+            [
+                DocumentNotice::Created(a),
+                DocumentNotice::Activating(a),
+                DocumentNotice::Activated(a)
+            ]
+        );
+        let b = docs.add(Design::new_parametric());
+        assert_eq!(
+            docs.take_notices(),
+            [
+                DocumentNotice::Created(b),
+                DocumentNotice::Deactivating(a),
+                DocumentNotice::Deactivated(a),
+                DocumentNotice::Activating(b),
+                DocumentNotice::Activated(b),
+                DocumentNotice::Deactivated(a),
+                DocumentNotice::Activated(b),
+            ]
+        );
+        assert_eq!(docs.get(a).unwrap().name(), DEFAULT_DOCUMENT_NAME);
+        assert_eq!(docs.get(b).unwrap().name(), DEFAULT_DOCUMENT_NAME);
+        assert_eq!(docs.active_id(), Some(b));
+        assert!(!docs.get(a).unwrap().creation_id().is_empty());
+        assert_ne!(docs.get(a).unwrap().creation_id(), docs.get(b).unwrap().creation_id());
+        assert!(docs.get_mut(a).unwrap().set_name("").is_err());
+        assert!(docs.get_mut(a).unwrap().set_name("Bracket").unwrap());
+        assert_eq!(docs.get(a).unwrap().name(), "Bracket");
+        assert!(docs.item(2).is_err());
+        assert_eq!(docs.get(a).unwrap().workspace, DEFAULT_WORKSPACE);
+        let _ = Entity::Occurrence;
+    }
+
+    #[test]
+    fn save_open_and_close_flow() {
+        let path = scratch("flow.c3d");
+        let mut docs = Documents::new();
+        let a = docs.add(Design::new_parametric());
+        assert!(docs.save(a, "").is_err());
+        assert_eq!(last_error().0, 3);
+        edit(docs.get_mut(a).unwrap());
+        assert!(docs.get(a).unwrap().is_modified());
+        docs.take_notices();
+        assert!(docs.save_as(a, &path, "first").unwrap());
+        assert_eq!(docs.take_notices(), [DocumentNotice::Saving(a), DocumentNotice::Saved(a)]);
+        assert_eq!(docs.get(a).unwrap().name(), "flow");
+        assert!(!docs.get(a).unwrap().is_modified());
+        assert!(docs.get_mut(a).unwrap().set_name("x").is_err());
+        // An unchanged save returns true without notices.
+        assert!(docs.save(a, "").unwrap());
+        assert!(docs.take_notices().is_empty());
+        let mut answers = Answers {
+            choice: SaveChoice::Cancel,
+            path: None,
+            asked: 0,
+        };
+        // Unmodified: closes without asking; the last document leaves a new design.
+        docs.close(a, true, &mut answers, &Design::new_parametric).unwrap();
+        assert_eq!(answers.asked, 0);
+        assert_eq!(docs.count(), 1);
+        assert_eq!(docs.active().unwrap().name(), DEFAULT_DOCUMENT_NAME);
+        docs.take_notices();
+        let (b, fresh) = docs.open(&path).unwrap();
+        assert!(fresh);
+        let n = docs.take_notices();
+        assert_eq!(n[0], DocumentNotice::Opening(path.clone()));
+        assert_eq!(n[1], DocumentNotice::Opening(path.clone()));
+        assert_eq!(n.last(), Some(&DocumentNotice::Opened(b)));
+        assert_eq!(n.len(), 9);
+        assert_eq!(docs.get(b).unwrap().name(), "flow");
+        // Opening it again activates the open document.
+        let (again, fresh) = docs.open(&path).unwrap();
+        assert_eq!(again, b);
+        assert!(!fresh);
+        assert!(docs.open(Path::new("no-such-file.c3d")).is_err());
+        assert_eq!(last_error().0, 200);
+        // Modified + cancel keeps it open with code 3.
+        edit(docs.get_mut(b).unwrap());
+        assert!(docs.close(b, true, &mut answers, &Design::new_parametric).is_err());
+        assert_eq!(last_error().0, 3);
+        assert!(docs.get(b).is_some());
+        // Save from the prompt saves in place, then closes.
+        answers.choice = SaveChoice::Save;
+        docs.close(b, true, &mut answers, &Design::new_parametric).unwrap();
+        assert!(docs.get(b).is_none());
+        let (c, _) = docs.open(&path).unwrap();
+        let c_doc = docs.get(c).unwrap();
+        assert!(c_doc.design().user_parameter_by_name(Some("p")).unwrap().is_some());
+        assert_eq!(c_doc.doc.versions().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn prompt_first_save_and_discard() {
+        let path = scratch("prompted.c3d");
+        let mut docs = Documents::new();
+        let a = docs.add(Design::new_parametric());
+        edit(docs.get_mut(a).unwrap());
+        let mut answers = Answers {
+            choice: SaveChoice::Save,
+            path: None,
+            asked: 0,
+        };
+        // Cancelling the file dialog cancels the close.
+        assert!(docs.close(a, true, &mut answers, &Design::new_parametric).is_err());
+        answers.path = Some(path.clone());
+        let saved = docs.close(a, true, &mut answers, &Design::new_parametric).unwrap();
+        assert_eq!(saved, Some(path.clone()));
+        assert!(path.is_file());
+        let b = docs.active_id().unwrap();
+        edit(docs.get_mut(b).unwrap());
+        answers.choice = SaveChoice::DontSave;
+        docs.close(b, true, &mut answers, &Design::new_parametric).unwrap();
+        // close(false) discards without asking.
+        let c = docs.active_id().unwrap();
+        edit(docs.get_mut(c).unwrap());
+        let asked = answers.asked;
+        docs.close(c, false, &mut answers, &Design::new_parametric).unwrap();
+        assert_eq!(answers.asked, asked);
+    }
+
+    #[test]
+    fn command_steps_undo_as_one() {
+        let mut docs = Documents::new();
+        let a = docs.add(Design::new_parametric());
+        let d = docs.get_mut(a).unwrap();
+        let mark = d.mark();
+        edit(d);
+        d.design_mut().add_user_parameter("q", &cw_design::ValueSpec::Real(2.0), "cm", "").unwrap();
+        d.commit_since(mark, "Two parameters");
+        // An edit outside a command is a step of its own.
+        d.design_mut().add_user_parameter("r", &cw_design::ValueSpec::Real(3.0), "cm", "").unwrap();
+        assert_eq!(d.design().user_parameters().len(), 3);
+        assert!(d.undo().unwrap());
+        assert_eq!(d.design().user_parameters().len(), 2);
+        assert_eq!(d.undo_label().as_deref(), Some("Two parameters"));
+        assert!(d.undo().unwrap());
+        assert_eq!(d.design().user_parameters().len(), 0);
+        assert!(!d.undo().unwrap());
+        assert_eq!(d.redo_label().as_deref(), Some("Two parameters"));
+        assert!(d.redo().unwrap());
+        assert_eq!(d.design().user_parameters().len(), 2);
+        assert_eq!(d.undo_label().as_deref(), Some("Two parameters"));
+        // New work clears redo.
+        let m = d.mark();
+        d.design_mut().add_user_parameter("s", &cw_design::ValueSpec::Real(4.0), "cm", "").unwrap();
+        d.commit_since(m, "One more");
+        assert!(!d.redo().unwrap());
+        // A preview rolled back leaves nothing.
+        let m = d.mark();
+        edit_named(d, "t");
+        d.rollback_to(m);
+        assert_eq!(d.design().user_parameters().len(), 3);
+    }
+
+    fn edit_named(d: &mut OpenDocument, name: &str) {
+        d.design_mut().add_user_parameter(name, &cw_design::ValueSpec::Real(1.0), "cm", "").unwrap();
+    }
+
+    #[test]
+    fn render_workspace_is_remembered_per_design() {
+        let path = scratch("render.c3d");
+        let mut docs = Documents::new();
+        let a = docs.add(Design::new_parametric());
+        docs.set_workspace(a, RENDER_WORKSPACE);
+        docs.save_as(a, &path, "").unwrap();
+        let mut answers = Answers {
+            choice: SaveChoice::DontSave,
+            path: None,
+            asked: 0,
+        };
+        docs.close(a, false, &mut answers, &Design::new_parametric).unwrap();
+        let (b, _) = docs.open(&path).unwrap();
+        assert_eq!(docs.get(b).unwrap().workspace, RENDER_WORKSPACE);
+        docs.set_workspace(b, DEFAULT_WORKSPACE);
+        assert!(docs.render_documents.is_empty());
+    }
+}
