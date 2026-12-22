@@ -48,8 +48,8 @@ impl TemporaryBRepManager {
     ///
     /// # Errors
     /// A validation failure for `bRepEntity` when the entity does not resolve (a dangling
-    /// face, loop or edge id); a copy failure (`Body copy failed`, code 5 — the recorded
-    /// code is open, §17 #1) when the kernel copy fails.
+    /// face, loop or edge id); a copy failure (`Body copy failed`, code 2) when the kernel
+    /// copy fails.
     pub fn copy(&self, entity: BRepEntity<'_>) -> Result<BRepBody, BRepError> {
         match entity {
             BRepEntity::Body(body) => Ok(kernel::copy_body(body)),
