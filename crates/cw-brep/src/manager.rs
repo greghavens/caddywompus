@@ -2637,9 +2637,8 @@ mod tests {
 
     #[test]
     fn silhouette_plane_edge_on_and_face_on() {
-        // The unit box's +length face (normal +X): viewed along Y the face is
-        // edge-on and its boundary edges are the curve form of the whole-surface
-        // locus; the coincident rule then decides whether they come back.
+        // A plane has no silhouette whatever the view: edge-on or face-on, with
+        // or without the coincident curves, the result is an empty body.
         let mgr = TemporaryBRepManager::get();
         let obb = OrientedBoundingBox3D::create(
             Point3::new(0.5, 0.5, 0.5),
@@ -2652,23 +2651,13 @@ mod tests {
         .expect("valid oriented box");
         let box_body = mgr.create_box(&obb).expect("the box builds");
         let x_face = box_body.faces()[5]; // the recorded order ends with +length
-        // Edge-on (view along Y): the boundary comes back with the flag on.
-        let out = mgr
-            .create_silhouette_curves(&box_body, x_face, Vector3::Y, true)
-            .expect("the edge-on silhouette builds");
-        assert_eq!(out.edges().len(), 4);
-        // The boundary edges are the face's own edges: with the flag off they
-        // are all dropped — no curves, an empty body.
-        let out = mgr
-            .create_silhouette_curves(&box_body, x_face, Vector3::Y, false)
-            .expect("the coincident-drop call builds");
-        assert_eq!(out.edges().len(), 0);
-        // Face-on (view along X): the locus is empty — no curves, empty body.
-        let out = mgr
-            .create_silhouette_curves(&box_body, x_face, Vector3::X, true)
-            .expect("the face-on call builds");
-        assert_eq!(out.edges().len(), 0);
-        assert!(out.faces().is_empty());
+        for (view, coincident) in [(Vector3::Y, true), (Vector3::Y, false), (Vector3::X, true)] {
+            let out = mgr
+                .create_silhouette_curves(&box_body, x_face, view, coincident)
+                .expect("the plane silhouette builds");
+            assert_eq!(out.edges().len(), 0);
+            assert!(out.faces().is_empty());
+        }
     }
 
     #[test]
@@ -2709,26 +2698,57 @@ mod tests {
     }
 
     #[test]
-    fn silhouette_unsupported_surfaces_give_no_curves() {
-        // Cone and torus faces have no analytic silhouette at this layer
-        // (UNCERTAIN.md item 11): no curves — an empty body, not null.
+    fn silhouette_cone_and_torus_give_curves() {
         let mgr = TemporaryBRepManager::get();
+        // The cone (radius 1 at z=0, 0.5 at z=2) viewed along +X: two generator
+        // lines, the +Y one first, running from the base towards the top.
         let cone = mgr
             .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 0.5)
             .expect("the cone builds");
         let out = mgr
             .create_silhouette_curves(&cone, cone.faces()[0], Vector3::X, true)
             .expect("the cone call builds");
-        assert_eq!(out.edges().len(), 0);
-        assert!(out.faces().is_empty());
+        let lines: Vec<(Point3, Point3)> = out
+            .edges()
+            .iter()
+            .map(|&e| {
+                let Curve3D::Line(l) = out.edge(e).expect("edge").curve.clone() else {
+                    panic!("the cone silhouette is straight");
+                };
+                (l.start_point(), l.end_point())
+            })
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].0.distance_to(Point3::new(0.0, 1.0, 0.0)) < 1e-9);
+        assert!(lines[0].1.distance_to(Point3::new(0.0, 0.5, 2.0)) < 1e-9);
+        assert!(lines[1].0.distance_to(Point3::new(0.0, -1.0, 0.0)) < 1e-9);
+        assert!(lines[1].1.distance_to(Point3::new(0.0, -0.5, 2.0)) < 1e-9);
+        // The torus (major 2, minor 0.5) viewed along its axis: the circles of
+        // radius 2.5 and 1.5.
         let torus = mgr
-            .create_torus(Point3::ORIGIN, Vector3::Z, 1.0, 0.5)
+            .create_torus(Point3::ORIGIN, Vector3::Z, 2.0, 0.5)
             .expect("the torus builds");
         let out = mgr
-            .create_silhouette_curves(&torus, torus.faces()[0], Vector3::X, true)
+            .create_silhouette_curves(&torus, torus.faces()[0], Vector3::Z, true)
             .expect("the torus call builds");
-        assert_eq!(out.edges().len(), 0);
-        assert!(out.faces().is_empty());
+        let mut radii: Vec<f64> = out
+            .edges()
+            .iter()
+            .map(|&e| {
+                let Curve3D::Circle(c) = out.edge(e).expect("edge").curve.clone() else {
+                    panic!("the axial torus silhouette is circular");
+                };
+                c.radius()
+            })
+            .collect();
+        radii.sort_by(f64::total_cmp);
+        assert_eq!(radii.len(), 2);
+        assert!((radii[0] - 1.5).abs() < 1e-12 && (radii[1] - 2.5).abs() < 1e-12);
+        // A general view gives two closed loops.
+        let out = mgr
+            .create_silhouette_curves(&torus, torus.faces()[0], Vector3::new(1.0, 0.0, 1.0), true)
+            .expect("the oblique torus call builds");
+        assert_eq!(out.edges().len(), 2);
     }
 
     #[test]
