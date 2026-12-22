@@ -267,7 +267,10 @@ impl Application {
     /// A new design with the default design type of the design preferences.
     #[must_use]
     pub fn new_design_value(&self) -> Design {
-        new_design_of(self.new_designs_are_direct(), self.preferences.default_units)
+        new_design_of(
+            self.new_designs_are_direct(),
+            self.preferences.default_units,
+        )
     }
 
     /// File → New Design: a new design, made active in the Design workspace.
@@ -336,9 +339,7 @@ impl Application {
             }
             let reopened = doc.path().is_some();
             let id = self.documents.add_recovered(doc, &entry.name);
-            if !reopened
-                && let Some(d) = self.documents.get_mut(id)
-            {
+            if !reopened && let Some(d) = self.documents.get_mut(id) {
                 d.recovered_from.clone_from(&entry.original);
             }
             self.sync_workspace();
