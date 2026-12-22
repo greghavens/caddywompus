@@ -14,7 +14,7 @@ use std::fmt;
 
 /// The compute failure codes of the sheet-metal area, as reported into the compute status.
 ///
-/// [`code`] gives the feature-layer error code a failure code surfaces with when it reaches
+/// `code` gives the feature-layer error code a failure code surfaces with when it reaches
 /// the API layer.
 pub mod failure {
     use super::FeatureErrorCode;
