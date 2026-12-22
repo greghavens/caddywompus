@@ -23,6 +23,7 @@
 //! - [`toolpath`]: toolpath data, simplified generators and machining time.
 //! - [`nci`]: the Compact NCI intermediate stream writer and reader.
 //! - [`post`]: post engine command line, option parser, exit codes and properties.
+//! - [`sandvik`]: the Sandvik Coromant integration hooks (settings, stock material, events).
 //! - [`additive`]: build platform, arranging, and support generation.
 //! - [`document`]: the CAM product tree, generation, validity and machining time.
 //! - [`template`]: CAM templates and their XML.
@@ -49,6 +50,7 @@ pub mod nci;
 pub mod nesting;
 pub mod params;
 pub mod post;
+pub mod sandvik;
 pub mod selection;
 pub mod sim;
 pub mod strategy;
