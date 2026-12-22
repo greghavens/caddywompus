@@ -1128,7 +1128,7 @@ mod tests {
         let input = OffsetConstraintInput::new(vec![curve_of(&s, id)], ValueInput::Real(-0.5))
             .expect("input");
         let err = s.add_offset2(&input).expect_err("vanished");
-        assert_eq!(err.message(), "Offset curve vanishes");
+        assert_eq!(err.message(), "an offset curve would shrink to nothing");
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     }
 
