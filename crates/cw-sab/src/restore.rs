@@ -14,7 +14,10 @@
 //!   way.
 //!
 //! Fusion restores the body parts of its archives without history and the history parts with
-//! it, both carrying on past problems ([`Restore::FUSION_BODY`], [`Restore::FUSION_HISTORY`]).
+//! it, both carrying on past problems ([`Restore::FUSION_BODY`], [`Restore::FUSION_HISTORY`]),
+//! and standalone body files without history, stopping on problems ([`Restore::FUSION_FILE`]).
+//! It restores a file again and again from where the last restore ended, until one fails
+//! ([`crate::SabFile::parse_all`]).
 
 /// What a restore does with a problem it can carry on from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -54,6 +57,13 @@ impl Restore {
     pub const FUSION_HISTORY: Self = Self {
         history: true,
         problems: Problems::Continue,
+    };
+
+    /// Fusion's restore of a standalone body file (`.sab`): without history, stopping on
+    /// problems.
+    pub const FUSION_FILE: Self = Self {
+        history: false,
+        problems: Problems::Stop,
     };
 }
 
