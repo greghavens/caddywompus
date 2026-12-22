@@ -129,8 +129,8 @@ fn is2d_epsilon() {
 }
 
 /// The midpoint constraint target: the outcome depends on whether
-/// the midPoint input is a SketchPoint. Raw input → Fusion makes a point at the line's middle
-/// and constrains it to the new line; a SketchPoint input → Fusion constrains the caller's
+/// the midPoint input is a SketchPoint. Raw input → the original makes a point at the line's middle
+/// and constrains it to the new line; a SketchPoint input → the original constrains the caller's
 /// point. Both branches create a MidPoint constraint; the crate matches.
 #[test]
 fn midpoint_constraint_target() {
@@ -183,7 +183,7 @@ fn midpoint_constraint_target() {
     assert_eq!(constrained, caller);
 }
 
-/// The off-circle projection is checked: Fusion builds the circle from (centre, normal,
+/// The off-circle projection is checked: the original builds the circle from (centre, normal,
 /// |start − centre|), takes its closest point to the given end — the radial projection along
 /// the centre→end ray — and shares the caller's SketchPoint only when the computed point
 /// equals the given one within the tolerance; otherwise a fresh point is created at the
@@ -782,8 +782,8 @@ fn mirror_symmetry_attaches_to_curves() {
     );
 }
 
-/// Fusion's per-check mirror failures (§6.6). Every check fails with code 3 and an empty
-/// result. Fusion validates the entries in input order before resolving the axis, so a
+/// The original's per-check mirror failures (§6.6). Every check fails with code 3 and an empty
+/// result. The original validates the entries in input order before resolving the axis, so a
 /// simultaneous entry-and-axis fault reports the entry error. The messages are the crate's
 /// own wording.
 #[test]
@@ -943,7 +943,7 @@ fn point_check_keys() {
     assert_eq!(s.entity_count(), before);
 }
 
-/// The polygon duplicate error: Fusion refuses to add a polygon
+/// The polygon duplicate error: the original refuses to add a polygon
 /// constraint identical to one already present, and the add fails code 3 with a message
 /// naming the duplicate constraint (the crate's own wording). The failed add leaves nothing
 /// behind (the fixture leaves one polygon), so the crate aborts before pushing entities.
@@ -988,8 +988,8 @@ fn polygon_duplicate_constraint_error() {
     assert_eq!(s.constraints().len(), constraints_after_first + 1);
 }
 
-/// The conic rho failure: Fusion rejects `rho <= 0.0 || 1.0 <= rho` with
-/// code 3 — the strict open interval (0, 1). The crate's `InvalidArgument("rhoValue")` fails
+/// The conic rho failure: a rho outside the strict open interval (0, 1) fails with
+/// code 3. The crate's `InvalidArgument("rhoValue")` fails
 /// with the same code, and rejects a non-finite rho the same way.
 #[test]
 fn conic_rho_boundaries() {
@@ -1110,7 +1110,7 @@ fn fillet_line_line_trim_and_tangents() {
 
 /// Blend-curve validation and construction. The blend is a constrained spline
 /// (`SketchFittedSpline` at the API level), not
-/// a tangent arc; Fusion adds one continuity constraint per end (tangent under G1,
+/// a tangent arc; the original adds one continuity constraint per end (tangent under G1,
 /// curvature under G2) and no trims; every failure is code 3 — a null curve or point, the
 /// same curve twice, a foreign curve, a closed curve, an uncomputable blend. The validation
 /// arms below pin the checked reference behaviour; the last part builds a valid blend.
