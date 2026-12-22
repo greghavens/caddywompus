@@ -883,8 +883,11 @@ impl MeshCombineFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshCombine{}", self.entries.len() + 1));
-        self.entries
-            .push(MeshCombineFeature::from_input(&self.timeline, index, &input));
+        self.entries.push(MeshCombineFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -1108,8 +1111,11 @@ impl MeshCombineFaceGroupsFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshCombineFaceGroups{}", self.entries.len() + 1));
-        self.entries
-            .push(MeshCombineFaceGroupsFeature::from_input(&self.timeline, index, &input));
+        self.entries.push(MeshCombineFaceGroupsFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -1506,8 +1512,11 @@ impl MeshConvertFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshConvert{}", self.entries.len() + 1));
-        self.entries
-            .push(MeshConvertFeature::from_input(&self.timeline, index, &input));
+        self.entries.push(MeshConvertFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -1806,8 +1815,11 @@ impl MeshGenerateFaceGroupsFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshGenerateFaceGroups{}", self.entries.len() + 1));
-        self.entries
-            .push(MeshGenerateFaceGroupsFeature::from_input(&self.timeline, index, &input));
+        self.entries.push(MeshGenerateFaceGroupsFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -2093,8 +2105,11 @@ impl MeshPlaneCutFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshPlaneCut{}", self.entries.len() + 1));
-        self.entries
-            .push(MeshPlaneCutFeature::from_input(&self.timeline, index, &input));
+        self.entries.push(MeshPlaneCutFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -3562,8 +3577,11 @@ impl MeshReverseNormalFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshReverseNormal{}", self.entries.len() + 1));
-        self.entries
-            .push(MeshReverseNormalFeature::from_input(&self.timeline, index, &input));
+        self.entries.push(MeshReverseNormalFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -3846,8 +3864,11 @@ impl MeshSeparateFeatures {
         let index = self
             .timeline
             .push_feature(format!("MeshSeparate{}", self.entries.len() + 1));
-        self.entries
-            .push(MeshSeparateFeature::from_input(&self.timeline, index, &input));
+        self.entries.push(MeshSeparateFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -4811,7 +4832,10 @@ mod tests {
         );
         let display = reversed.display_meshes().item(0).unwrap();
         assert_eq!(display.node_indices(), &[0, 2, 1, 3, 5, 4]);
-        assert_eq!(display.normal_vectors_as_double(), vec![[0.0, 0.0, -1.0]; 6]);
+        assert_eq!(
+            display.normal_vectors_as_double(),
+            vec![[0.0, 0.0, -1.0]; 6]
+        );
         assert_eq!(coll.count(), 1);
 
         // Direct modeling: `add` returns null, but the body is reversed.
