@@ -2214,6 +2214,10 @@ name = "cw-sab"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "cw-geom",
+ "cw-math",
+ "cw-nurbs",
+ "cw-topology",
  "cw-zip",
  "proptest",
 ]
