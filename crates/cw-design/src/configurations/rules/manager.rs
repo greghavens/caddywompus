@@ -179,11 +179,9 @@ fn collect_condition_ids(c: &Condition, out: &mut Vec<String>) {
                 collect_condition_ids(x, out);
             }
         }
-        Condition::Not { operand, .. } => {
-            if let Some(x) = operand {
-                collect_condition_ids(x, out);
-            }
-        }
+        Condition::Not {
+            operand: Some(x), ..
+        } => collect_condition_ids(x, out),
         _ => {}
     }
 }
