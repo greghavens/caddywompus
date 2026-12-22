@@ -4889,3 +4889,47 @@ fn form_finish_edit_outside_edit_mode() {
         cw_features::error::FeatureErrorCode::BadApiCallError
     );
 }
+
+/// CF-177: §22.2's `iconFolder` get/set row documents no behaviour and
+/// §24.7 lists no throw site for the setter, while `create` requires a
+/// non-empty folder on a new registration (finding B). The model stores
+/// `Option<String>` and treats a null setter value as clearing the folder.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn custom_definition_icon_folder_setter_null_unsettled() {
+    use cw_features::CustomFeatureDefinition;
+
+    let def = CustomFeatureDefinition::create("acme.CF177", "Gear", "/icons").unwrap();
+    assert_eq!(def.icon_folder().as_deref(), Some("/icons"));
+
+    // The modelled null semantics: a null setter value clears the folder.
+    assert!(def.set_icon_folder(None));
+    assert_eq!(def.icon_folder(), None);
+
+    // An empty setter value stores as given (create's empty check does not
+    // apply to the setter — it is a separate, undocumented site).
+    assert!(def.set_icon_folder(Some("")));
+    assert_eq!(def.icon_folder().as_deref(), Some(""));
+}
+
+/// CF-178: §22.2 documents `editCommandId` only as the add-in command id run
+/// when the user edits the feature — no default, no setter failure mode, and
+/// the original's signature returns a string. The model reports the unset
+/// state as the empty string.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn custom_definition_edit_command_id_unsettled() {
+    use cw_features::CustomFeatureDefinition;
+
+    let def = CustomFeatureDefinition::create("acme.CF178", "Gear", "/icons").unwrap();
+
+    // The unset state reads back as the empty string (the original's
+    // `-> string` signature).
+    assert_eq!(def.edit_command_id(), "");
+
+    // The setter accepts a value and a null (storing the unset state).
+    assert!(def.set_edit_command_id(Some("acme.GearEdit")));
+    assert_eq!(def.edit_command_id(), "acme.GearEdit");
+    assert!(def.set_edit_command_id(None));
+    assert_eq!(def.edit_command_id(), "");
+}

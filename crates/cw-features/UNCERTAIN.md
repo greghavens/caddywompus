@@ -1726,3 +1726,22 @@ edit") but not the status text. The model reports
 capture item.
 **Needs:** differential confirmation of the failure text.
 **Pin:** `form_finish_edit_outside_edit_mode`.
+
+### CF-177 — iconFolder setter null semantics
+§22.2's `iconFolder` get/set row documents no behaviour and §24.7 lists no
+throw site for the setter, while `create` requires a non-empty folder on a
+new registration (finding B). The model stores `Option<String>` and treats a
+null setter value as clearing the stored folder; an empty setter value stores
+as given. **Needs:** differential confirmation of the null/empty setter
+behaviour.
+**Pin:** `custom_definition_icon_folder_setter_null_unsettled`.
+
+### CF-178 — editCommandId representation
+§22.2 documents `editCommandId` only as the add-in command id run when the
+user edits the feature: no default, no setter failure mode (§24.7 lists
+none), and the original's signature returns a string. The model stores the
+unset state as `None` internally and reports it as the empty string; the
+setter accepts a null value and stores the unset state. **Needs:**
+differential confirmation of the unset representation and the setter's null
+semantics.
+**Pin:** `custom_definition_edit_command_id_unsettled`.

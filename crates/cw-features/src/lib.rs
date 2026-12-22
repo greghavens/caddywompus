@@ -50,6 +50,7 @@ pub mod combine;
 pub mod component;
 pub mod compute;
 pub mod copy_paste;
+pub mod custom_feature;
 pub mod delete_face;
 pub mod derive;
 pub mod draft;
@@ -111,6 +112,9 @@ pub use component::{Component, ComponentId, DesignId, TimelineNode};
 pub use copy_paste::{
     CopyPasteBodies, CopyPasteBody, CopyPasteState, CutPasteBodies, CutPasteBody, CutPasteState,
     add_copy_paste_bodies, add_cut_paste_bodies,
+};
+pub use custom_feature::{
+    CustomFeatureDefinition, CustomFeatureEvent, CustomFeatureEventArgs, CustomFeatureEventHandler,
 };
 pub use delete_face::{DeleteFaceFeature, DeleteFaceFeatures, DeleteFaceState, add_delete_face};
 pub use derive::{
