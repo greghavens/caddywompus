@@ -317,12 +317,21 @@ impl JointGeometry {
             match face_kind(face) {
                 Some(SurfaceKind::Cylinder | SurfaceKind::Cone) if kp != KeyPoint::Center => {}
                 Some(SurfaceKind::Sphere | SurfaceKind::Torus) if kp == KeyPoint::Center => {}
-                Some(SurfaceKind::Cylinder | SurfaceKind::Cone | SurfaceKind::Sphere | SurfaceKind::Torus) => {
+                Some(
+                    SurfaceKind::Cylinder
+                    | SurfaceKind::Cone
+                    | SurfaceKind::Sphere
+                    | SurfaceKind::Torus,
+                ) => {
                     return Err(bad("invalid parameter keyPointType"));
                 }
                 _ => return Err(bad("the face is not a supported non-planar face")),
             }
-            Ok(Self::new(JointGeometryType::NonPlanarBRepFace, kp, face.clone()))
+            Ok(Self::new(
+                JointGeometryType::NonPlanarBRepFace,
+                kp,
+                face.clone(),
+            ))
         })
     }
 
@@ -345,7 +354,11 @@ impl JointGeometry {
             if p.curves.len() == 1 && p.curves[0].curve.is_linear() {
                 return Err(bad("an open profile cannot define a joint"));
             }
-            let mut g = Self::new(JointGeometryType::Profile, kp, ConstructionEntity::Profile(p.clone()));
+            let mut g = Self::new(
+                JointGeometryType::Profile,
+                kp,
+                ConstructionEntity::Profile(p.clone()),
+            );
             if kp == KeyPoint::Center {
                 return Ok(g);
             }
@@ -370,7 +383,10 @@ impl JointGeometry {
     /// Code 3: not an edge or sketch curve; for an edge, Center on an edge that is not
     /// circular or another key point on a closed circle or ellipse; for a sketch curve,
     /// Center on an open curve or another key point on a closed one.
-    pub fn create_by_curve(curve: Option<&ConstructionEntity>, key_point: i32) -> DesignResult<Self> {
+    pub fn create_by_curve(
+        curve: Option<&ConstructionEntity>,
+        key_point: i32,
+    ) -> DesignResult<Self> {
         api(|| {
             let kp = KeyPoint::from_api(key_point)?;
             null(curve, "curve")?;
@@ -444,10 +460,14 @@ impl JointGeometry {
                 entity_one.unwrap_or(&ConstructionEntity::Point([0.0; 3])),
             );
             if !is_plane(p1) || !is_plane(p2) {
-                return Err(bad("the planes must be planar faces or construction planes"));
+                return Err(bad(
+                    "the planes must be planar faces or construction planes",
+                ));
             }
             let stored = match (e1, entity_two) {
-                (ConstructionEntity::Construction(k), None) if k.kind() == ConstructionKind::Point => {
+                (ConstructionEntity::Construction(k), None)
+                    if k.kind() == ConstructionKind::Point =>
+                {
                     JointGeometryType::ConstructionPoint
                 }
                 (ConstructionEntity::SketchPoint(_), None) => JointGeometryType::SketchPoint,
@@ -495,7 +515,9 @@ impl JointGeometry {
         api(|| {
             null(edge_one, "edgeOne")?;
             null(edge_two, "edgeTwo")?;
-            let (Some(ConstructionEntity::Edge(a)), Some(ConstructionEntity::Edge(b))) = (edge_one, edge_two) else {
+            let (Some(ConstructionEntity::Edge(a)), Some(ConstructionEntity::Edge(b))) =
+                (edge_one, edge_two)
+            else {
                 return Err(bad("the arguments must be BRepEdges"));
             };
             let (Some(la), Some(lb)) = (a.curve.line(), b.curve.line()) else {
@@ -505,7 +527,9 @@ impl JointGeometry {
                 return Err(bad("the edges must be on the same body or occurrence"));
             }
             if line_intersection(la.origin, la.direction, lb.origin, lb.direction).is_none() {
-                return Err(bad("the edges must be coplanar and intersecting, not parallel"));
+                return Err(bad(
+                    "the edges must be coplanar and intersecting, not parallel",
+                ));
             }
             let mut g = Self::new(
                 JointGeometryType::ByTwoEdgeIntersection,
@@ -529,7 +553,11 @@ impl JointGeometry {
         if !face_kind(face).is_some_and(|k| kinds.contains(&k)) {
             return Err(bad("the face is not of the required surface kind"));
         }
-        let mut g = Self::new(JointGeometryType::TangentBRepFace, KeyPoint::Center, face.clone());
+        let mut g = Self::new(
+            JointGeometryType::TangentBRepFace,
+            KeyPoint::Center,
+            face.clone(),
+        );
         g.tangent_face = tangent;
         g.param_one = one;
         g.param_two = two;
@@ -548,7 +576,13 @@ impl JointGeometry {
         api(|| {
             let a = quadrant(angle, "angle")?;
             let h = fraction(height, "height")?;
-            Self::tangent(face, &[SurfaceKind::Cylinder, SurfaceKind::Cone], TangentFaceType::CylinderOrCone, a, h)
+            Self::tangent(
+                face,
+                &[SurfaceKind::Cylinder, SurfaceKind::Cone],
+                TangentFaceType::CylinderOrCone,
+                a,
+                h,
+            )
         })
     }
 
@@ -642,7 +676,11 @@ impl JointGeometry {
                 (false, 4) => 1.0,
                 _ => return Err(bad("invalid parameter edgePointType")),
             };
-            let mut g = Self::new(JointGeometryType::TangentBRepFaceEdge, KeyPoint::Center, face.cloned().unwrap_or(ConstructionEntity::Point([0.0; 3])));
+            let mut g = Self::new(
+                JointGeometryType::TangentBRepFaceEdge,
+                KeyPoint::Center,
+                face.cloned().unwrap_or(ConstructionEntity::Point([0.0; 3])),
+            );
             g.entity_two = edge.cloned();
             g.param_one = fraction;
             Ok(g)
@@ -732,7 +770,9 @@ impl JointGeometry {
 #[must_use]
 pub fn entity_context(e: &ConstructionEntity) -> Vec<u64> {
     match e {
-        ConstructionEntity::Construction(k) => k.assembly_context().map(|p| p.path).unwrap_or_default(),
+        ConstructionEntity::Construction(k) => {
+            k.assembly_context().map(|p| p.path).unwrap_or_default()
+        }
         ConstructionEntity::Face(f) => f.context.clone(),
         ConstructionEntity::Edge(x) => x.context.clone(),
         ConstructionEntity::Vertex(v) => v.context.clone(),
@@ -768,7 +808,12 @@ fn native(r: &RefSpec) -> RefSpec {
 /// The meeting point of two coplanar, non-parallel lines (`None` for parallel, coincident
 /// or skew lines).
 #[must_use]
-pub fn line_intersection(o1: [f64; 3], d1: [f64; 3], o2: [f64; 3], d2: [f64; 3]) -> Option<[f64; 3]> {
+pub fn line_intersection(
+    o1: [f64; 3],
+    d1: [f64; 3],
+    o2: [f64; 3],
+    d2: [f64; 3],
+) -> Option<[f64; 3]> {
     let (d1, d2) = (unit(d1)?, unit(d2)?);
     let n = cross(d1, d2);
     if norm(n) <= 1e-9 {
@@ -845,7 +890,10 @@ impl Local<'_> {
                     RefSpec::Point(p) => *p,
                     _ => self.construction_point(one)?,
                 };
-                Some(Frame { origin: p, ..Frame::WORLD })
+                Some(Frame {
+                    origin: p,
+                    ..Frame::WORLD
+                })
             }
             RefSpec::SketchPoint { point, .. } => Frame::from_z(*point, [0.0, 0.0, 1.0], None),
             RefSpec::Edge { curve, .. } | RefSpec::SketchCurve { curve, .. } => {
@@ -865,7 +913,9 @@ impl Local<'_> {
                 axial_extent,
                 ..
             } => self.face_frame(surface, *reversed, *centroid, *axial_extent, two, kp),
-            RefSpec::Profile { plane, centroid, .. } => {
+            RefSpec::Profile {
+                plane, centroid, ..
+            } => {
                 let z = plane_normal(plane);
                 match (kp, two) {
                     (KeyPoint::Center, _) | (_, None) => Frame::from_z(*centroid, z, None),
@@ -903,7 +953,8 @@ impl Local<'_> {
                     _ => None,
                 }
             }
-            SurfaceGeometry::Cylinder { origin, axis, .. } | SurfaceGeometry::Cone { origin, axis, .. } => {
+            SurfaceGeometry::Cylinder { origin, axis, .. }
+            | SurfaceGeometry::Cone { origin, axis, .. } => {
                 let a = unit(*axis)?;
                 let [s, e] = axial_extent.unwrap_or([0.0, 0.0]);
                 let t = match kp {
@@ -913,7 +964,10 @@ impl Local<'_> {
                 };
                 Frame::from_z(add(*origin, scale(a, t)), a, None)
             }
-            SurfaceGeometry::Sphere { center, .. } => Some(Frame { origin: *center, ..Frame::WORLD }),
+            SurfaceGeometry::Sphere { center, .. } => Some(Frame {
+                origin: *center,
+                ..Frame::WORLD
+            }),
             SurfaceGeometry::Torus { center, axis, .. } => Frame::from_z(*center, *axis, None),
             SurfaceGeometry::Nurbs { .. } => None,
         }
@@ -940,8 +994,17 @@ impl Local<'_> {
             return Frame::from_z(p, scale(n, sign), None);
         }
         match surface {
-            SurfaceGeometry::Cylinder { origin, axis, radius }
-            | SurfaceGeometry::Cone { origin, axis, radius, .. } => {
+            SurfaceGeometry::Cylinder {
+                origin,
+                axis,
+                radius,
+            }
+            | SurfaceGeometry::Cone {
+                origin,
+                axis,
+                radius,
+                ..
+            } => {
                 let a = unit(*axis)?;
                 // Angle zero lies along the secondary axis the rule gives the axis.
                 let e1 = super::frame::secondary_axis(a, None);
@@ -975,7 +1038,9 @@ impl Local<'_> {
                 let d = add(scale(radial, two.cos()), scale(a, two.sin()));
                 Frame::from_z(add(tube, scale(d, *minor_radius)), d, None)
             }
-            SurfaceGeometry::Nurbs { knots_u, knots_v, .. } => {
+            SurfaceGeometry::Nurbs {
+                knots_u, knots_v, ..
+            } => {
                 let span = |k: &[f64], f: f64| {
                     let (a, b) = (*k.first()?, *k.last()?);
                     Some(a + (b - a) * f)
@@ -991,7 +1056,8 @@ impl Local<'_> {
         if let (Some(p1), Some(p2)) = (&spec.plane_one, &spec.plane_two) {
             let (a, b) = (self.plane_of(p1)?, self.plane_of(p2)?);
             let mid = mid_plane(&a, &b)?;
-            let inner = self.entity_frame(&spec.entity_one, spec.entity_two.as_ref(), spec.key_point)?;
+            let inner =
+                self.entity_frame(&spec.entity_one, spec.entity_two.as_ref(), spec.key_point)?;
             let n = mid.normal();
             let origin = mid.project(inner.origin);
             let strip = |v: [f64; 3]| sub(v, scale(n, dot(v, n)));
@@ -1006,7 +1072,9 @@ impl Local<'_> {
             });
         }
         match spec.stored {
-            JointGeometryType::TangentBRepFace | JointGeometryType::TangentBRepFaceEdge => self.tangent_frame(spec),
+            JointGeometryType::TangentBRepFace | JointGeometryType::TangentBRepFaceEdge => {
+                self.tangent_frame(spec)
+            }
             JointGeometryType::ByTwoEdgeIntersection => {
                 let (RefSpec::Edge { curve: c1, .. }, Some(RefSpec::Edge { curve: c2, .. })) =
                     (&spec.entity_one, &spec.entity_two)
@@ -1040,7 +1108,12 @@ pub fn mid_plane(a: &PlaneFrame, b: &PlaneFrame) -> Option<PlaneFrame> {
     let k = unit(axis)?;
     let angle = dot(cross(na, nb), k).atan2(dot(na, nb)) * 0.5;
     let (s, c) = angle.sin_cos();
-    let rot = |v: [f64; 3]| add(add(scale(v, c), scale(cross(k, v), s)), scale(k, dot(k, v) * (1.0 - c)));
+    let rot = |v: [f64; 3]| {
+        add(
+            add(scale(v, c), scale(cross(k, v), s)),
+            scale(k, dot(k, v) * (1.0 - c)),
+        )
+    };
     // A point on the intersection line.
     let p = {
         let d1 = dot(na, a.origin);
@@ -1123,7 +1196,11 @@ impl Design {
             let t = self
                 .spec_context_transform(&spec)
                 .ok_or_else(|| DesignError::internal("the occurrence path is not valid"))?;
-            Ok(if t == IDENTITY { local } else { local.transformed(&t) })
+            Ok(if t == IDENTITY {
+                local
+            } else {
+                local.transformed(&t)
+            })
         })
     }
 }
@@ -1131,7 +1208,10 @@ impl Design {
 /// The placement that takes frame `from` onto frame `to` (`to · from⁻¹`).
 #[must_use]
 pub fn frame_delta(from: &Frame, to: &Frame) -> Option<Transform> {
-    Some(matrix::multiply(&to.to_transform(), &matrix::inverse(&from.to_transform())?))
+    Some(matrix::multiply(
+        &to.to_transform(),
+        &matrix::inverse(&from.to_transform())?,
+    ))
 }
 
 impl crate::state::State {
