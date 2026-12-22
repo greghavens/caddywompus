@@ -184,12 +184,13 @@ impl Sketch {
         Ok(())
     }
 
-    /// Commit every planned replacement.
+    /// Commit every planned replacement; path text then takes the new plane of its path.
     pub(crate) fn commit_plan(&mut self, plan: EditPlan) {
         for (id, entity) in plan.entities {
             if let Some(index) = self.entity_index(id) {
                 self.entities[index] = entity;
             }
         }
+        self.refresh_path_text_planes();
     }
 }
