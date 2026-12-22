@@ -350,6 +350,18 @@ impl ZstdInflater {
         expected_len: usize,
         out: &mut Vec<u8>,
     ) -> Result<()> {
+        self.inflate_member(input, expected_len, out).map(|_| ())
+    }
+
+    /// As [`Self::inflate_into`], returning how many bytes of `input` were loaded in
+    /// [`INPUT_CHUNK`]-byte pieces by the time the frame ended (where Fusion's reader stands
+    /// in the member afterwards).
+    pub(crate) fn inflate_member(
+        &mut self,
+        input: &[u8],
+        expected_len: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<usize> {
         let start = out.len();
         let result = self.inflate_inner(input, expected_len, start, out);
         if result.is_err() {
@@ -364,7 +376,7 @@ impl ZstdInflater {
         expected_len: usize,
         start: usize,
         out: &mut Vec<u8>,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         self.frame.reset()?;
         out.reserve(INITIAL_RESERVE.min(expected_len));
         let mut offset = 0;
@@ -396,7 +408,7 @@ impl ZstdInflater {
                 actual: produced as u64,
             });
         }
-        Ok(())
+        Ok(offset + piece.len())
     }
 }
 
@@ -409,6 +421,7 @@ pub(crate) struct ZstdSource<R> {
     pos: usize,
     out_start: usize,
     out_end: usize,
+    loaded: u64,
 }
 
 impl<R: Read> ZstdSource<R> {
@@ -421,7 +434,18 @@ impl<R: Read> ZstdSource<R> {
             pos: 0,
             out_start: 0,
             out_end: 0,
+            loaded: 0,
         }
+    }
+
+    /// Bytes of the member read so far, in pieces of at most [`INPUT_CHUNK`] bytes.
+    pub(crate) const fn loaded(&self) -> u64 {
+        self.loaded
+    }
+
+    /// The source of the member's stored bytes, positioned after the bytes loaded so far.
+    pub(crate) fn raw_mut(&mut self) -> &mut R {
+        &mut self.raw
     }
 }
 
@@ -443,6 +467,7 @@ impl<R: Read> Read for ZstdSource<R> {
                 (&mut self.raw)
                     .take(INPUT_CHUNK as u64)
                     .read_to_end(&mut self.piece)?;
+                self.loaded += self.piece.len() as u64;
                 if self.piece.is_empty() {
                     return Err(ZipError::Corrupt("zstd stream ends early").into());
                 }
