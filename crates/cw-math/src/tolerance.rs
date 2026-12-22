@@ -46,7 +46,7 @@ impl Tolerance {
     ///
     /// Confirmed against the reference evidence (UNCERTAIN.md item 1): the reference equal-point
     /// tolerance is 1e-10 and the equal-vector tolerance is 1e-12, and neither changes at run
-    /// time (details in the review registry). This constant
+    /// time. This constant
     /// is the single place to change if that ever diverges.
     pub const GLOBAL: Tolerance = Tolerance {
         equal_point: Self::DEFAULT_EQUAL_POINT,
