@@ -1,15 +1,17 @@
 //! Conventions whose exact form is not confirmed against the design's alternatives.
 //!
-//! Each item mirrors an entry in `UNCERTAIN.md`. Items 1–9 are ignored pins: re-examined
-//! 2026-12-21 against the cited decompiled targets (registry §4), every pin stands with an
-//! annotation in the ignore string; the doc comment states what to compare against. Item 10
-//! is settled by the design decision of 2026-12-20 and runs as an active regression test.
+//! Each item mirrors an entry in `UNCERTAIN.md`. Items 1–6 and 9 are ignored pins:
+//! re-examined 2026-12-21 against the cited decompiled targets (registry §4), every pin
+//! stands with an annotation in the ignore string; the doc comment states what to compare
+//! against. Items 7, 8 and 10 are settled by the design draft (blob-reference rule §3,
+//! verify-on-read default §6, non-destructive re-point restore §12.5) and run as active
+//! regression tests.
 
 use std::fs;
 use std::path::PathBuf;
 
 use cw_c3d::chunk;
-use cw_c3d::{COMMIT_FLAG_RESTORED, Container, RECORD_GROUP};
+use cw_c3d::{COMMIT_FLAG_RESTORED, Container, HEADER_SIZE, RECORD_GROUP};
 
 /// Scratch directory under the maintainer's sanctioned scratch area (never `/tmp`).
 fn scratch(name: &str) -> PathBuf {
@@ -73,13 +75,38 @@ fn wall_time_is_epoch_millis() {
 
 /// Item 4. zstd frames follow the locked libzstd (1.5.7 via Cargo.lock).
 ///
-/// Compare against: frames emitted by another libzstd build (still valid, different bytes).
+/// The emitted frame is compared byte-for-byte against a golden frame captured from the
+/// locked stack at the stated configuration, so a compression-level or stack change fails
+/// the test. Compare against: frames emitted by another libzstd build (still valid,
+/// different bytes) — provenance beyond the locked build stays untested.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-4): level and BLAKE3 identity are settled by design; frame provenance is a construction fact of this crate's zstd stack"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-4): level and BLAKE3 identity are settled by design; the golden frame pins the locked stack's output; frame provenance against another libzstd build stays unconfirmed"]
 fn zstd_frames_follow_the_lock() {
     let data: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
     let (comp, flags) = chunk::compress_chunk(&data).unwrap();
     assert_eq!(flags, 0);
+    // Golden frame: the 271 bytes the locked zstd stack (libzstd 1.5.7, level 3) emitted
+    // for this exact input on 2026-12-21. Any change to the level or the stack breaks the
+    // byte comparison below.
+    const GOLDEN_HEX: &str = concat!(
+        "28b52ffd6010262d0800b40f000102030405060708090a0b0c0d0e",
+        "0f101112131415161718191a1b1c1d1e1f20212223242526272829",
+        "2a2b2c2d2e2f303132333435363738393a3b3c3d3e3f4041424344",
+        "45464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+        "606162636465666768696a6b6c6d6e6f707172737475767778797a",
+        "7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495",
+        "969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0",
+        "b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacb",
+        "cccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6",
+        "e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa01007b09e3e78d",
+        "14",
+    );
+    let golden: Vec<u8> = (0..GOLDEN_HEX.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&GOLDEN_HEX[i..i + 2], 16).unwrap())
+        .collect();
+    assert_eq!(comp.len(), golden.len());
+    assert_eq!(comp, golden);
     let hash = *blake3::hash(&data).as_bytes();
     let out = chunk::decompress_chunk(&comp, data.len() as u64, flags, &hash).unwrap();
     assert_eq!(out, data);
@@ -133,10 +160,11 @@ fn writer_lock_is_taken() {
 
 /// Item 7. Blob references are enforced at least once, not exactly once.
 ///
-/// Compare against: a save that also rejects a blob referenced twice, or a mapping layer that
-/// counts references itself.
+/// Settled by the design draft §3 (blob-reference rule): a save checks that every `blob/*`
+/// section is referenced at least once and rejects the rest; exactly-once is the mapping
+/// layer's rule, so a duplicate reference is accepted here. Compare against: a save that
+/// also rejects a blob referenced twice, or a mapping layer that counts references itself.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-7): the design states the existence-check rule verbatim; duplicate acceptance follows from that wording"]
 fn blob_refs_are_at_least_once() {
     let path = scratch("blob_refs.c3d");
     let _ = fs::remove_file(&path);
@@ -160,9 +188,11 @@ fn blob_refs_are_at_least_once() {
 
 /// Item 8. Chunks are verified when read, not at open; `verify_all` is the full check.
 ///
-/// Compare against: a reader that verifies every chunk at open (slow but stricter).
+/// Settled by the design draft §6: verify-on-read for the chunks actually accessed is the
+/// default integrity policy, the full-file check stays an explicit operation, and
+/// [`cw_c3d::Container::open_strict`] is the optional strict mode. Compare against: a reader
+/// that verifies every chunk at open (slow but stricter).
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (registry cw-c3d-8): open verifies records not chunks matches the design default; verify_all stays the explicit full-file check"]
 fn chunks_verified_on_read() {
     let path = scratch("verify_on_read.c3d");
     let _ = fs::remove_file(&path);
@@ -208,7 +238,7 @@ fn empty_section_has_no_chunks() {
 /// Settled by the design decision of 2026-12-20 (design draft §12.5 "non-destructive
 /// re-point restore", with §2 and §7): this test is an active regression, not a pin.
 /// Compare against: a restore that re-chunks the content (same hashes, possibly
-/// different arena placement).
+/// different arena placement) or rewrites earlier records in place.
 #[test]
 fn restore_appends_without_rewriting() {
     let path = scratch("restore.c3d");
@@ -219,6 +249,10 @@ fn restore_appends_without_rewriting() {
     c.set_section("index/main", b"changed").unwrap();
     c.save("v2").unwrap();
     let len_before_restore = c.file_len();
+    // Snapshot the on-disk image before the restore: everything from the end of the
+    // mutable header to the current EOF must come back byte-identical afterwards.
+    let disk_before = fs::read(&path).unwrap();
+    assert_eq!(disk_before.len() as u64, len_before_restore);
     let restored = c.restore(1).unwrap();
     assert_eq!(restored.flags & COMMIT_FLAG_RESTORED, COMMIT_FLAG_RESTORED);
     // The arena grew only by the new commit record: the restored commit starts exactly
@@ -233,5 +267,32 @@ fn restore_appends_without_rewriting() {
         b"original".to_vec()
     );
     assert_eq!(c.versions().unwrap().len(), 3);
+    // On-disk regression: the restore appended one commit record and rewrote nothing.
+    // Every byte from the end of the mutable header to the pre-restore EOF is unchanged
+    // (the header's latest-commit hint moves, so the header itself is excluded), and the
+    // new record sits exactly after the old EOF.
+    let disk_after = fs::read(&path).unwrap();
+    assert_eq!(disk_after.len() as u64, restored.end);
+    assert_eq!(
+        &disk_after[HEADER_SIZE..len_before_restore as usize],
+        &disk_before[HEADER_SIZE..len_before_restore as usize]
+    );
+    // Reopen from disk: every version is still readable, including the two originals.
+    drop(c);
+    let reopened = Container::open(&path).unwrap();
+    let versions = reopened.versions().unwrap();
+    assert_eq!(versions.len(), 3);
+    assert_eq!(
+        reopened.read_section(&versions[0], "index/main").unwrap(),
+        b"original".to_vec()
+    );
+    assert_eq!(
+        reopened.read_section(&versions[1], "index/main").unwrap(),
+        b"changed".to_vec()
+    );
+    assert_eq!(
+        reopened.read_section(&versions[2], "index/main").unwrap(),
+        b"original".to_vec()
+    );
     let _ = fs::remove_file(&path);
 }

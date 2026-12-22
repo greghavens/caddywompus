@@ -2,23 +2,23 @@
 
 Each item below is a convention this crate implements where the intended format (or the observed
 Fusion behaviour) leaves room for a different choice. Every choice is isolated behind one
-constant, function or code path, and each has a test in `tests/uncertain.rs` marked
-`#[ignore = "needs differential confirmation"]` that states what to compare against
-(item 10 is the exception: settled by the design decision of 2026-12-20, its test is an
-active regression).
+constant, function or code path. Items 1–6 and 9 each have a test in `tests/uncertain.rs`
+marked `#[ignore = "needs differential confirmation"]` that states what to compare against.
+Items 7, 8 and 10 are settled by the design draft (blob-reference rule §3, verify-on-read
+default §6, non-destructive re-point restore §12.5): their tests are active regressions.
 
-Resolution wave 2026-12-21 (consolidated registry §4): every item was re-examined against the
-cited decompiled targets NsArchive10 and NsDataModel10. Neither contains .c3d container code:
-the archive target is interface-only (abstract stream/storage base classes, version 8.2.2.0,
-"Neutron" product stamp), and the data-model target is the product's in-memory document model
-— its "c3d" substring hits are all address-table coincidences, its "design" strings belong to
-the product's own document model (design segments, recovery documents), and its "commit" and
-"append" exports are document transactions and migrator registrations, not file-container
-operations. `.c3d` is this project's format — the design draft states it does not need
-Fusion's parameters — so the product never wrote one and no decompiled body can settle a
-container question. Items 1–9 therefore keep their pins (registry §9.3) with the per-item
-annotations below; item 10 is settled by the maintainer's design decision and its test is an
-active regression.
+Resolution wave 2026-12-21 (consolidated registry §4; full evidence map in the registry's
+cw-c3d evidence appendix): every item was re-examined against the cited decompiled targets.
+Neither contains .c3d container code: the archive target is interface-only (abstract
+stream/storage base classes), and the data-model target is the product's in-memory document
+model — its "c3d" substring hits are all address-table coincidences, its "design" strings
+belong to the product's own document model (design segments, recovery documents), and its
+"commit" and "append" exports are document transactions and migrator registrations, not
+file-container operations. `.c3d` is this project's format — the design draft states it does
+not need Fusion's parameters — so the product never wrote one and no decompiled body can
+settle a container question. Items 1–6 and 9 therefore keep their pins (registry §9.3) with
+the per-item annotations below; items 7, 8 and 10 are settled by the design draft (registry
+§2) and their tests are active regressions.
 
 1. **Record groups are sized by bytes, not by N records.** `segment/*/records` sections split
    at [`crate::RECORD_GROUP`] (256 KiB) boundaries. A record-count split ("or N records,
@@ -49,9 +49,11 @@ active regression.
    format stays readable across builds because the chunk hash, not the frame bytes, is the
    identity. Isolated in [`crate::chunk::compress_chunk`]; test `zstd_frames_follow_the_lock`.
    **Re-checked (2026-12-21, decompiled; registry cw-c3d-4):** pin stands. Design section 12.2
-   (level 3) and section 6 (BLAKE3 identity) settle the model; frame provenance is a
-   construction fact of this crate's zstd stack. The product's own zstd parameters live in
-   the archive-extraction parity scope, explicitly outside .c3d.
+   (level 3) and section 6 (BLAKE3 identity) settle the model; the test compares the emitted
+   frame against a golden frame captured from the locked stack at the stated configuration, so
+   a compression-level or stack change fails it. Frame provenance against any other libzstd
+   build stays unconfirmed: the product's own zstd parameters live in the archive-extraction
+   parity scope, explicitly outside .c3d.
 5. **`header.commit_count` is informational.** It is the count at the last save; history is
    derived by walking the commit chain, so a stale value (crash between append and header
    update) is harmless and readers never enforce it. Isolated in the header codec; test
@@ -71,22 +73,20 @@ active regression.
    **Re-checked (2026-12-21, decompiled; registry cw-c3d-6):** pin stands. The design settles
    the one-writer advisory-lock model; the fail-fast `Error::Locked` enforcement detail is
    this crate's choice, and neither cited target addresses container writer locks.
-7. **Blob references are enforced at-least-once, not exactly-once.** A save rejects a
+7. **Blob references are enforced at-least-once, not exactly-once.** — **SETTLED by design
+   draft (2026-12-21 fix cycle, §3 blob-reference rule); no pin remains.** A save rejects a
    `blob/*` section no `segment/*/records` section references
    ([`crate::Error::UnreferencedBlob`]), but does not check that each blob is referenced
    exactly once; "exactly once" is the mapping layer's job. Isolated in
-   [`crate::Container::save`]; test `blob_refs_are_at_least_once`.
-   **Re-checked (2026-12-21, decompiled; registry cw-c3d-7):** pin stands. The design states
-   the rule verbatim — reject unreferenced blobs, existence check only — and duplicate
-   acceptance follows from that wording; no body contradicts it.
-8. **Chunks are read lazily and verified on read.** Open verifies every commit record (hashes,
-   bounds) but not chunk contents; [`crate::Container::verify_all`] is the explicit full-file
-   check. Reading a version always verifies the chunks it touches. Isolated in
+   [`crate::Container::save`]; test `blob_refs_are_at_least_once` is an active regression
+   test, not an ignored pin.
+8. **Chunks are read lazily and verified on read.** — **SETTLED by design draft (2026-12-21
+   fix cycle, §6 verify-on-read default); no pin remains.** Open verifies every commit record
+   (hashes, bounds) but not chunk contents; [`crate::Container::verify_all`] is the explicit
+   full-file check, and [`crate::Container::open_strict`] the optional strict mode. Reading a
+   version always verifies the chunks it touches. Isolated in
    [`crate::Container::open`] vs [`crate::Container::verify_all`]; test
-   `chunks_verified_on_read`.
-   **Re-checked (2026-12-21, decompiled; registry cw-c3d-8):** pin stands. The design's
-   default sentence (open verifies records, not chunks) and the record-verification model
-   match the implementation; `verify_all` stays the explicit full-file check.
+   `chunks_verified_on_read` is an active regression test, not an ignored pin.
 9. **The empty-section representation is zero chunks.** A section whose content is empty has
    no chunk references; the alternative (one stored empty chunk) is rejected because the
    mapping layer needs to distinguish "no content" from "content". Isolated in
