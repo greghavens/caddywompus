@@ -328,6 +328,19 @@ pub struct Environment {
     pub grid: Color32,
     /// Work plane fill (opacity included).
     pub work_plane: Color32,
+    /// Sketch curves.
+    pub sketch_line: Color32,
+    /// Sketch profile fill (opacity included).
+    pub sketch_profile: Color32,
+    /// The rubber band of a sketch tool.
+    pub sketch_preview: Color32,
+}
+
+/// A colour from 0–1 channels.
+fn unit_rgba(r: f32, g: f32, b: f32, a: f32) -> Color32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let c = |v: f32| (v * 255.0).round() as u8;
+    rgba(c(r), c(g), c(b), a)
 }
 
 /// Photo Booth: the light theme's environment.
@@ -345,36 +358,54 @@ pub fn environments() -> [Environment; 6] {
             background: hex(0xFF_FFFF),
             grid: rgba(0x33, 0x33, 0x33, 0.08),
             work_plane: light_plane,
+            sketch_line: unit_rgba(0.02, 0.59, 0.84, 1.0),
+            sketch_profile: unit_rgba(0.02, 0.59, 0.84, 0.2),
+            sketch_preview: unit_rgba(0.5, 0.09, 0.16, 1.0),
         },
         Environment {
             id: RIVER_RUBICON,
             background: hex(0x2E_3440),
             grid: rgba(0xE6, 0xE6, 0xE6, 0.15),
             work_plane: rgba(0xF5, 0xB5, 0x87, 0.375),
+            sketch_line: unit_rgba(0.22, 0.67, 0.87, 1.0),
+            sketch_profile: unit_rgba(0.42, 0.75, 0.91, 0.2),
+            sketch_preview: unit_rgba(0.92, 0.33, 0.33, 1.0),
         },
         Environment {
             id: "DarkSky",
             background: hex(0x2A_2A2A),
             grid: rgba(0xCC, 0xCC, 0xCC, 0.1),
             work_plane: rgba(0xF5, 0xB5, 0x87, 0.375),
+            sketch_line: unit_rgba(0.02, 0.59, 0.84, 1.0),
+            sketch_profile: unit_rgba(0.42, 0.75, 0.91, 0.2),
+            sketch_preview: unit_rgba(0.92, 0.33, 0.33, 1.0),
         },
         Environment {
             id: "GreyRoom",
             background: hex(0x81_8181),
             grid: rgba(0xCC, 0xCC, 0xCC, 0.1),
             work_plane: light_plane,
+            sketch_line: unit_rgba(0.416, 0.753, 0.906, 1.0),
+            sketch_profile: unit_rgba(0.416, 0.753, 0.906, 0.2),
+            sketch_preview: unit_rgba(1.0, 0.0, 0.0, 1.0),
         },
         Environment {
             id: "InfinityPool",
             background: hex(0xFF_FFFF),
             grid: rgba(0x33, 0x33, 0x33, 0.08),
             work_plane: light_plane,
+            sketch_line: unit_rgba(0.416, 0.753, 0.906, 1.0),
+            sketch_profile: unit_rgba(0.416, 0.753, 0.906, 0.2),
+            sketch_preview: unit_rgba(1.0, 0.0, 0.0, 1.0),
         },
         Environment {
             id: "TranquilityBlue",
             background: hex(0x00_54A6),
             grid: rgba(0xE6, 0xE6, 0xE6, 0.15),
             work_plane: rgba(0xF5, 0xB5, 0x87, 0.375),
+            sketch_line: unit_rgba(0.416, 0.753, 0.906, 1.0),
+            sketch_profile: unit_rgba(0.416, 0.753, 0.906, 0.2),
+            sketch_preview: unit_rgba(1.0, 0.0, 0.0, 1.0),
         },
     ]
 }
