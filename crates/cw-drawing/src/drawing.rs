@@ -291,6 +291,20 @@ pub struct Drawing {
     pub(crate) sketch_symbols: Vec<crate::sketch::SketchSymbol>,
     /// Counter behind default sketch names; it only grows, so numbers are never reused.
     pub(crate) sketch_counter: u64,
+    /// Author shown in the drawn-by field (the local user name at creation).
+    pub(crate) author: String,
+    /// Creation time, seconds since 1970 (UTC).
+    pub(crate) created: Option<i64>,
+    /// Time of the last save, seconds since 1970 (UTC).
+    pub(crate) modified: Option<i64>,
+}
+
+/// The current time in seconds since 1970 (UTC), if the clock is readable.
+pub(crate) fn now_seconds() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
 }
 
 impl Drawing {
@@ -331,6 +345,9 @@ impl Drawing {
             stored_model: None,
             sketch_symbols: Vec::new(),
             sketch_counter: 0,
+            author: std::env::var("USER").unwrap_or_default(),
+            created: now_seconds(),
+            modified: None,
         };
         let (paper, zones, size, orientation) = match custom_mm {
             Some((w, h, zh, zv)) if size == SheetSizes::Custom => (
@@ -370,6 +387,17 @@ impl Drawing {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The author shown in the drawn-by field.
+    #[must_use]
+    pub fn author(&self) -> &str {
+        &self.author
+    }
+
+    /// Sets the author shown in the drawn-by field.
+    pub fn set_author(&mut self, author: &str) {
+        self.author = author.to_string();
     }
 
     /// Renames the document.
