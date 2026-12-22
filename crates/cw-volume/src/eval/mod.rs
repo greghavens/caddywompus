@@ -7,8 +7,6 @@
 
 pub mod sdf;
 
-pub use sdf::{BoxSdf, CapStyle, CylinderSdf, PlaneSdf, SphereSdf, TorusSdf};
-
 use cw_math::Matrix4;
 
 use crate::error::VolumeError;
@@ -624,6 +622,7 @@ pub fn matrix_has_nan(m: &Matrix4) -> bool {
 /// `TransformCoords` (properties `translation`, `rotation` in degrees, `scaling`, `inverse`,
 /// default true): the point mapped by [`transform_coords_matrix`].
 #[must_use]
+#[cfg(test)]
 pub fn transform_coords(
     p: Point3D,
     translation: Vector3D,
