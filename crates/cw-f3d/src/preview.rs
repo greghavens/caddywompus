@@ -565,7 +565,12 @@ impl<'p> Png<'p> {
         out
     }
 
-    /// The pixels as 8-bit RGBA rows, for 8-bit RGB or RGBA non-interlaced images.
+    /// The pixels as 8-bit RGBA rows, for 8-bit RGB or RGBA non-interlaced images (the format
+    /// of every stored preview, which [`encode_rgba8`] writes).
+    ///
+    /// This is a helper for re-encoding and comparing stored previews, not part of reading a
+    /// document: previews are kept as opaque bytes, and no load, check of readability or save
+    /// decodes them.
     ///
     /// # Errors
     ///
