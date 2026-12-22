@@ -9,8 +9,7 @@
 //! component pair a relationship hash, computed by [`joint_hash`], [`constraint_hash`] and
 //! [`relationship_hash`].
 //!
-//! The export is an internal tool in the original: a production build refuses it unless
-//! the user holds an internal licence. It runs on any design with a root component,
+//! The export is open to every user and runs on any design with a root component,
 //! single-part designs included.
 
 use std::path::{Path, PathBuf};
@@ -23,12 +22,6 @@ use crate::json_text::Json;
 /// The folder, under `derivative` in the export temporary directory, that receives exports
 /// written without an explicit path.
 pub const DEFAULT_EXPORT_FOLDER: &str = "AssemblyRelationshipsInfo";
-
-/// Whether the export may run: always outside production builds, and in a production build
-/// only with an internal licence.
-pub fn export_allowed(production_build: bool, internal_licence: bool) -> bool {
-    !production_build || internal_licence
-}
 
 /// The stem of a default export file. The display name loses a trailing `.f3d` (letter
 /// case ignored); then an empty name becomes `Unnamed`, characters below U+0020 are
@@ -1791,8 +1784,6 @@ pub fn group_pairs(joints: &[[String; 2]], constraints: &[[String; 2]]) -> Vec<P
 /// Why an export did not run or did not complete.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExportError {
-    /// A production build without an internal licence.
-    NotAllowed,
     /// There is no active document.
     NoActiveDocument,
     /// The active document has no design (a drawing, for example).
@@ -1841,11 +1832,7 @@ pub fn export_active_document(
     document: ActiveDocument<'_>,
     output: Option<&Path>,
     temp_dir: &Path,
-    allowed: bool,
 ) -> Result<ExportOutcome, ExportError> {
-    if !allowed {
-        return Err(ExportError::NotAllowed);
-    }
     let (display_name, root_id, data, issues) = match document {
         ActiveDocument::None => return Err(ExportError::NoActiveDocument),
         ActiveDocument::NotADesign => return Err(ExportError::NoDesign),
