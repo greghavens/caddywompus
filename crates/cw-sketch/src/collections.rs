@@ -1,13 +1,13 @@
-//! Typed sketch collections with the exact `item` / `itemByName` semantics read off the
-//! decompiled bodies: the shared type-filtered lookup and the `Sketches` name lookup.
+//! Typed sketch collections with `item` / `itemByName` semantics that match the reference
+//! behaviour: the shared type-filtered lookup and the `Sketches` name lookup.
 //!
 //! Two index spaces exist and must not be conflated:
 //! - collection indices are positional (`item(index)` is 0-based over the collection's own
 //!   members, recomputed whenever membership changes);
 //! - entity ids are stable per entity and never reused.
 //!
-//! An out-of-range index fails with a recorded message and code 3 (verified for `Sketches`,
-//! `SketchCurves` and every typed curve collection through the shared lookup).
+//! An out-of-range index fails with code 3 (checked for `Sketches`, `SketchCurves` and every
+//! typed curve collection through the shared lookup).
 
 use crate::entity::{CurveKind, EntityId, SketchCurve, SketchEntity};
 use crate::error::SketchError;
@@ -36,8 +36,8 @@ impl<'a> SketchCurves<'a> {
     }
 
     /// `item(index)`: positional over the curves; out of range records
-    /// [`SketchError::BadIndex`] (code 3, `"Bad index parameter"` — the shared type-filtered
-    /// lookup's verified behaviour).
+    /// [`SketchError::BadIndex`] (code 3 — the shared type-filtered lookup's checked
+    /// behaviour).
     pub fn item(&self, index: usize) -> Result<&SketchCurve, SketchError> {
         self.curve_at(index).ok_or(SketchError::BadIndex)
     }
@@ -261,7 +261,7 @@ mod tests {
         let err = c.item(3).unwrap_err();
         assert_eq!(err, SketchError::BadIndex);
         assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Bad index parameter");
+        assert_eq!(err.message(), "the index is out of range");
     }
 
     #[test]
@@ -290,7 +290,10 @@ mod tests {
             SketchError::InvalidName.code(),
             crate::error::SketchErrorCode::BadApiCallError
         );
-        assert_eq!(SketchError::InvalidName.message(), "invalid argument name");
+        assert_eq!(
+            SketchError::InvalidName.message(),
+            "the name is missing or empty"
+        );
     }
 
     #[test]
