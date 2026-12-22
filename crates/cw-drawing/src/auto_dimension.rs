@@ -87,7 +87,7 @@ pub fn break_gap_mm(standard: DrawingStandardTypes) -> f64 {
 }
 
 /// The kind of design a view shows; each kind has its own auto-dimension preferences.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AutoDimensionModelType {
     /// The main assembly.
     MainAssembly,
