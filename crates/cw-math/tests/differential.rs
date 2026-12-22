@@ -372,14 +372,18 @@ fn strokes_point_counts() {
 fn surface_curvature_sign() {
     // Confirmed-divergent (mechanism): the reference core requests the normal through surface
     // evaluation and negates the normal-curvature quotient; exact sphere/umbilic parity is OPEN
-    // pending a reference fixture. This sphere assertion is kept as a local regression of
-    // cw-math's own convention. Item 22.
+    // pending a reference fixture. These sphere assertions are local regressions of cw-math's
+    // own convention: the +1/r value AND the umbilic max-tangent fallback (a sphere is umbilic
+    // everywhere, so the max tangent must be the unit du). Item 22.
     let s = Sphere {
         center: Point3::ORIGIN,
         radius: 2.0,
     };
-    let c = s.curvature(Point2::new(0.3, 0.4)).unwrap();
+    let uv = Point2::new(0.3, 0.4);
+    let c = s.curvature(uv).unwrap();
     assert!((c.max_curvature - 0.5).abs() < 1e-14);
+    let d = s.evaluate(uv, 1).unwrap();
+    assert!(c.max_tangent.is_equal_to(d.du.normalized()));
 }
 
 #[test]
