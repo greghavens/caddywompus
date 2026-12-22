@@ -196,7 +196,7 @@ fn evaluate_output(
             let b = scalar(1)?;
             let kind = SmoothKind::from_name(text("type")).ok_or(VolumeError::BadProperty)?;
             let tolerance = num("tolerance", 0.1);
-            if !(tolerance >= 0.0) {
+            if tolerance.is_nan() || tolerance < 0.0 {
                 return Err(VolumeError::BadProperty);
             }
             Ok(FieldValue::Scalar(eval::smooth_minimum(
