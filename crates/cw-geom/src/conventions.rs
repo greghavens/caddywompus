@@ -272,11 +272,6 @@ pub fn normalize_angle(a: f64) -> f64 {
     if r >= TAU { 0.0 } else { r }
 }
 
-/// Most chords the stroker of a circle or circular arc produces. A request whose span and
-/// tolerance need more (a tolerance far below the radius, or a span of many turns on a full
-/// circle) fails with `EvalError::InvalidTolerance` instead of allocating without bound.
-pub const MAX_STROKE_SEGMENTS: usize = 1 << 20;
-
 /// Whether `Line3D.asInfiniteLine` normalises the direction. Current choice: no, the direction
 /// is `end − start` as is.
 pub const AS_INFINITE_LINE_NORMALIZES: bool = false;
