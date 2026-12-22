@@ -50,8 +50,8 @@ pub use error::{VolumeError, VolumeErrorCode};
 pub use eval::sdf::{BoxSdf, CapStyle, CylinderSdf, PlaneSdf, SphereSdf, TorusSdf};
 pub use eval::{
     BinaryOp, CellNoiseParams, FalloffShape, PerlinParams, SmoothKind, VoronoiParams,
-    binary_operator_color, binary_operator_scalar,
-    binary_operator_vector, combine_scalars_to_color, combine_scalars_to_vector, constant_scalar,
+    binary_operator_color, binary_operator_scalar, binary_operator_vector,
+    combine_scalars_to_color, combine_scalars_to_vector, constant_scalar,
     control_point_map_scalar_to_color, control_point_map_scalar_to_scalar, cylinder_uvw,
     falloff_mapping, function_binary_scalar, function_binary_vector_scalar,
     function_scalar_to_scalar, function_vector_to_color, function_vector_to_scalar,
