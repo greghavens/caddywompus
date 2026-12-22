@@ -505,9 +505,9 @@ impl<'a> VolumetricSampler<'a> {
     /// otherwise `B = boundary_sdf`; with neither lattice nor texture, `B` itself
     /// (unreachable for the three model types). Graph-evaluation failure is code 3,
     /// evaluator-creation failure code 2. The original's `evaluateLevelSet_raw`
-    /// (0x1800_627e0) instead evaluates the volume's `field_ref_for_boundary` field per
+    /// instead evaluates the volume's `field_ref_for_boundary` field per
     /// point (the portable formula is built only by the export path
-    /// `make_portable_representation`, 0x1801_ce040); whether that field evaluates to the
+    /// `make_portable_representation`); whether that field evaluates to the
     /// same values is kernel-level and untraced — UNCERTAIN item 7 (settled).
     pub fn evaluate_level_set(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
         let lattice = matches!(
@@ -808,7 +808,7 @@ mod tests {
         // (`NaN <= 0` is false); the quotient saturates to INT64_MIN under the unsigned
         // `≥ 2` count test, the three-count product wraps to 0 (2^126 mod 2^64), and the
         // fill loop — bounded by 2^63 per axis — ends in an escaping std::bad_alloc that
-        // `setBoundingBoxSampling_raw` (0x1800_649a0) does not catch. The crate's code-2
+        // `setBoundingBoxSampling_raw` does not catch. The crate's code-2
         // allocation failure is a local model (POINT_BUDGET); what code the host logs for
         // the escaping allocation exception (its bridge model suggests 1, UnexpectedError)
         // is runtime-only. Isolated in `sampler::set_bounding_box_sampling`; the same
@@ -935,8 +935,8 @@ mod tests {
     fn uncertain_plane_sampling_zero_axis() {
         // UNCERTAIN item 11 (U-86, settled): a zero-length `primaryAxis` reaches the core
         // `isPerpendicularTo` test and its code 100 propagates out of
-        // `setPlaneSampling_raw` (0x1800_65050) unwrapped — the call site (vtable slot
-        // 0x108 = `isPerpendicularTo_raw` 0x1801_64670) has no try/catch. The host's
+        // `setPlaneSampling_raw` unwrapped — the call site (vtable slot
+        // 0x108 = `isPerpendicularTo_raw`) has no try/catch. The host's
         // null/`isValid` guards pass a zero-length axis (`isValid` is the proxy-state
         // check, not a magnitude check), and the normalised copy of the axis stays
         // zero-length (`normalize_raw` ignores the kernel's failure), so the test runs on
@@ -1094,13 +1094,13 @@ mod tests {
         // UNCERTAIN item 7 (U-66, settled): the crate evaluates the portable formula —
         // with a texture, B = boundary_sdf + cell shape × density (product first); with
         // a lattice, level = max(1 − clamp(density, 0, 1) − clamp(cell shape, 0, 1), B).
-        // The original's `evaluateLevelSet_raw` (0x1800_627e0) does not inline the formula:
-        // it takes `field_ref_for_boundary` (0x1801_cd7c0) from the volume and evaluates
+        // The original's `evaluateLevelSet_raw` does not inline the formula:
+        // it takes `field_ref_for_boundary` from the volume and evaluates
         // that field per point with `Evaluator::evaluate_1d`. The formula is built only by
         // the export path `TexturedLatticeVolume::make_portable_representation`
-        // (0x1801_ce040 → 0x1801_c9460 → 0x1800_4cfa0). The crate's hard-coded formula is a
+        // and its builder chain. The crate's hard-coded formula is a
         // reimplementation-level equivalence assumption; whether the boundary field
-        // (`avk::TexturedLatticeField`, built at 0x1801_c8750) evaluates to the same values
+        // (`avk::TexturedLatticeField`) evaluates to the same values
         // is kernel-level and untraced. See UNCERTAIN item 7.
         let mut model = VolFieldModel::new(VolFieldModelType::TexturedLattice);
         let b = add(&mut model, GraphTypes::Primary, "b", "ConstantScalar");
@@ -1284,8 +1284,8 @@ mod tests {
     /// the BoundarySDF output node. Settled in the crate: the evaluation fails with code 3
     /// (no synthesis from the boundary body, which would need the geometry crates).
     /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): the level-set builder
-    /// (0x1801_c9460) reads the `boundary_sdf` channel, and Fusion wires a geometry
-    /// reference into that channel (`setBoundaryBodyDesc` → FUN_18003aed0 → channel
+    /// reads the `boundary_sdf` channel, and Fusion wires a geometry
+    /// reference into that channel (`setBoundaryBodyDesc` → wiring helper → channel
     /// connect). Open: whether Fusion fills it from the boundary body's own SDF when the
     /// output node is unconnected. Compare against Fusion with a boundary body and an
     /// unconnected BoundarySDF output node: evaluate the level set and check whether the

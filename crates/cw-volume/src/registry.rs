@@ -1184,13 +1184,13 @@ mod tests {
 
     /// U-54: the order mechanism is settled; the exact sequence stands open. Settled
     /// (2026-12-21, decompiled): the native registry is a name-keyed MSVC unordered_map
-    /// inserted by FNV-1a hash (0xcbf29ce484222325 / 0x100000001b3; insert 0x1801_8c4d0,
-    /// registration helper 0x1801_87f80), with load-factor growth ("unordered_map/set too
+    /// inserted by FNV-1a hash (0xcbf29ce484222325 / 0x100000001b3; insert and
+    /// registration-helper bodies located), with load-factor growth ("unordered_map/set too
     /// long"); a parallel uuid-keyed map (16-byte uuid hashed with 0xd96aaa55) backs
-    /// 0x1801_8c200. Per-node registration records name + uuid + create/deserialise
-    /// functors only. `allPossibleNodeTypes_raw` (Graph::vfunction26 0x1800_218a0)
-    /// iterates the vector returned by `avksdk::get_node_descriptions` (0x1801_8a4a0),
-    /// built by 0x1801_87fd0 walking the name-map's node chain — 0x38-byte nodes:
+    /// a uuid-keyed lookup helper. Per-node registration records name + uuid + create/deserialise
+    /// functors only. `allPossibleNodeTypes_raw` (Graph::vfunction26)
+    /// iterates the vector returned by `avksdk::get_node_descriptions`,
+    /// built by a helper walking the name-map's node chain — 0x38-byte nodes:
     /// backward link 0x0, forward link 0x8, name string 0x10, description pointer 0x30
     /// (matching the insert's writes). The crate returns the static registration order.
     /// Open: the bucket count and rehash history at enumeration time fix the chain order,
@@ -1212,13 +1212,13 @@ mod tests {
 
     /// U-55: the tuples are runtime-only; the inferred names stand. Settled
     /// (2026-12-21, decompiled): registration records name + uuid + create/deserialise
-    /// functors only (e.g. 0x1800_234e0 for "PerlinNoiseScalar", 0x1801_8c780 for
-    /// AVKBinaryOperator); pins live in the node implementation classes and the TS bridge
+    /// functors only (e.g. the "PerlinNoiseScalar" and AVKBinaryOperator records);
+    /// pins live in the node implementation classes and the TS bridge
     /// reads the runtime graph node model through the object creator
-    /// (`GraphNode::inputPins__get` 0x1800_1f900, `outputPins__get` 0x1800_20810), so
+    /// (`GraphNode::inputPins__get`, `outputPins__get`), so
     /// ordered tuples are not statically enumerable from the dump. The literals
     /// "sdf_a"/"sdf_b" are absent from every string pool — the crate's SmoothMinimum pin
-    /// names are a local convention. The old note's addresses 0x1800_3c930/0x1800_5c7c0 do
+    /// names are a local convention. The old note's addresses do
     /// not exist anywhere in the decompiled tree (stale note; do not cite). Compare
     /// against Fusion: for each of those node types, the ordered (name, value type, input
     /// kind) pin tuples and the property ranges as the native registry declares them.

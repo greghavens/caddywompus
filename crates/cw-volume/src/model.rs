@@ -561,18 +561,18 @@ mod tests {
 
     /// U-81 (item 9): the pickup mechanism is settled; the eval-time behaviour stands.
     /// Settled (2026-12-21, decompiled): occurrence transforms are not read live at
-    /// evaluation. `DcVolFieldCustomModel::compute` (0x1800_7ab10) revalidates the
-    /// transform-ref list (field 0x2b0) via `updateTransformRef` (0x1800_7d030) — an
+    /// evaluation. `DcVolFieldCustomModel::compute` revalidates the
+    /// transform-ref list (field 0x2b0) via `updateTransformRef` — an
     /// FNV-1a map lookup of the stored old UUID (offsets 0xc8/0xd0), empty path → false —
-    /// then `AvkRefStore::ensureRefFromObjectPath` (0x1800_54820), which requires the path
+    /// then `AvkRefStore::ensureRefFromObjectPath`, which requires the path
     /// leaf to be a live `Ns::Entity` (vtable +0x10 and `PassiveRefBase::isNull`, else a
     /// nil UUID), revalidated via `AvkRefWrapper::isAvkRefUpToDate`; geometry refs (field
     /// 0x270) go through `updateGeometryRef`, then `VolFieldModel::onGraphChanged(true,
     /// false)`. Without a volumetric model: "No volumetric model found. A
     /// VolumetricModelFeature must precede this feature." Moves are therefore picked up at
     /// the design-capture recompute boundary, and a deleted occurrence fails the liveness
-    /// check (`getTransformRefForAvkUuid` 0x1800_7b990 yields an empty ObjectPath). The
-    /// transaction path (`setTransformReference` 0x1800_ea550, `onExecute` 0x1800_e8cc0)
+    /// check (`getTransformRefForAvkUuid` yields an empty ObjectPath). The
+    /// transaction path (`setTransformReference`, `onExecute`)
     /// fails a null model ref with "Custom model is not available for transform reference
     /// update." and throws code 3 on a request error. Open: what evaluation does with a
     /// nil/stale ref, and the exact timing of a move pickup relative to a given evaluation.
@@ -599,12 +599,12 @@ mod tests {
     /// the BoundarySDF output node. Settled in the crate: evaluation fails with code 3
     /// (no synthesis from the boundary body, which would need the geometry crates).
     /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): Fusion does wire a
-    /// geometry reference into the channel — `setBoundaryBodyDesc` (0x1800_621c0/
-    /// 0x1800_66ab0) stores the boundary body as a `GeomRefDesc`, then FUN_18003aed0
-    /// validates the reference, checks the `boundary_sdf` channel descriptor, sets the
-    /// object path and connects it via `FieldGraph::get_channel`; the body is also fed as
-    /// an AvkRef by `updateBoundaryBodyAvkRef` (0x1800_e0d50). Open: the three callers of
-    /// FUN_18003aed0 are model-update helpers whose exact trigger is untraced, and the
+    /// geometry reference into the channel — `setBoundaryBodyDesc` (BaseModelDesc /
+    /// VolumetricModelDesc) stores the boundary body as a `GeomRefDesc`, then a wiring
+    /// helper validates the reference, checks the `boundary_sdf` channel descriptor, sets
+    /// the object path and connects it via `FieldGraph::get_channel`; the body is also
+    /// fed as an AvkRef by `updateBoundaryBodyAvkRef`. Open: the three callers of
+    /// the wiring helper are model-update helpers whose exact trigger is untraced, and the
     /// body's own SDF is computed in the geometry kernel. Compare against Fusion with a
     /// boundary body and an unconnected BoundarySDF output node: evaluate the level set
     /// and check whether the body's SDF fills the channel.

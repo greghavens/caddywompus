@@ -690,8 +690,8 @@ impl Graph {
     /// `Ok(false)` does not occur in this implementation — `canEvaluateGraph` is true only
     /// when every required channel passes.
     ///
-    /// Settled against the decompiled `canEvaluateGraph_raw` (0x1800_21fc0,
-    /// `VolumetricXLayer10`): the original loops the model's channel nodes and, per node,
+    /// Settled against the decompiled `canEvaluateGraph_raw`
+    /// (`VolumetricXLayer10`): the original loops the model's channel nodes and, per node,
     /// calls `field_ref_for_channel` on its descriptor (vtable slot 0x58). Types 1/2 only
     /// check nodes whose descriptor is in the required set (others are skipped) and require
     /// `Outcome::ok` with a non-null payload; type 3 checks every channel node and requires
@@ -700,7 +700,7 @@ impl Graph {
     /// required channel with no channel node is never checked. The original can therefore
     /// return false where this implementation returns `Ok(true)` or an `Err`, and returns
     /// true where this implementation reports `ChannelNotPresent` for a missing required
-    /// channel. `field_ref_for_channel` (0x1801_cda70) resolves the descriptor against the
+    /// channel. `field_ref_for_channel` resolves the descriptor against the
     /// volume's registry: not found gives outcome 6, an out-of-range entry code 9 (see
     /// UNCERTAIN item 14).
     pub fn can_evaluate_graph(
@@ -1228,8 +1228,8 @@ mod tests {
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
     /// U-56 (item 6): the gate mechanism is settled; the per-node rules stand open.
-    /// Settled (2026-12-21, decompiled): `node_has_good_inputs` (0x1802_910f0) →
-    /// FUN_180291970 → FUN_180289f30 (0x1802_89f30): the last fetches the node's
+    /// Settled (2026-12-21, decompiled): `node_has_good_inputs` → two helper calls:
+    /// the last fetches the node's
     /// property object through vtable 0x10, then its usability bool through vtable 0x50;
     /// false throws code 0x16 = 22, an input UUID absent from the graph throws code
     /// 0x18 = 24. The dumped bodies do not enumerate each node type's rule, and the
@@ -1252,8 +1252,8 @@ mod tests {
     }
 
     /// UNCERTAIN-13: the built-in output nodes are instances of the hidden channel node
-    /// types. Settled (2026-12-21, decompiled): `outputNode_raw` (0x1800_4bfd0 →
-    /// 0x1800_23530) maps the ordinal to a channel-descriptor factory — primary graph:
+    /// types. Settled (2026-12-21, decompiled): `outputNode_raw` maps the ordinal to
+    /// a channel-descriptor factory — primary graph:
     /// 0→boundary_sdf, 1→lattice_density, 2→color, 3→lattice_cellmapping, 4→voltex_density,
     /// 5→voltex_cellmapping; cell graph: 1/6→lattice_cellshape, 4/7→voltex_cellshape (the
     /// cell graph also accepts ordinals 1/4, aliasing them to the cellshape channels — the
@@ -1282,7 +1282,7 @@ mod tests {
         // Open part: the original's name strings (the descriptor mapping is settled).
     }
 
-    /// UNCERTAIN-14 (settled): the decompiled `canEvaluateGraph_raw` (0x1800_21fc0) checks
+    /// UNCERTAIN-14 (settled): the decompiled `canEvaluateGraph_raw` checks
     /// every channel node for `VolFieldModelType::TexturedLattice` (type 3) with no
     /// descriptor filter and no required-channel presence test — each channel node's
     /// descriptor is passed to `field_ref_for_channel` (vtable 0x58) and only

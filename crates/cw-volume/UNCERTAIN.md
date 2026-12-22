@@ -67,15 +67,15 @@ feature map (section 12) where an item exists there.
    `avkTest::PortableRepresentationEval::process_scalar_function` — harness-only, not
    production. The crate's parse-time `Err` is a local design; the host surfaces the failure
    at eval-time (harness) or silently (production) — divergence. `rnd` evaluator (180375250,
-   registered as "rnd" @1806045c0): 0 args → 53-bit uniform [0,1) from a 624-word TLS table
+   registered as "rnd"): 0 args → 53-bit uniform [0,1) from a 624-word TLS table
    seeded by `std::_Random_device()` (non-reproducible across runs); 1 arg → uniform [min(x,0),
    max(x,0)]; 2+ args → `(hi−lo)·u + lo` (1800b1210 — the same formula as the crate's
    `lo + u*(hi−lo)`); the seeding is runtime-only and the crate's system random device matches
-   in spirit. Variable names: `FunctionBinaryVectorScalar` (name @1805ee430, signature string
-   "f(xyz, t)" @1805ee450); the node's evaluator vfunction18 (1800905d0) pushes 0x78/0x79/
+   in spirit. Variable names: `FunctionBinaryVectorScalar` (name and signature string
+   "f(xyz, t)" registered); the node's evaluator vfunction18 (1800905d0) pushes 0x78/0x79/
    0x7a/0x74 = x/y/z/t — the crate's `t` binding matches; the doc string "'x', 'y' and 'z'
-   should be used for the 3 components of the input" (@1805ee170) corroborates the vector
-   names, and the x/y/z function properties are @1805ee230-250. Bonus: the registered name
+   should be used for the 3 components of the input" corroborates the vector
+   names, and the x/y/z function properties sit in the same string region. Bonus: the registered name
    set matches the crate's `Function::from_name` exactly — atan, atan2, exp, log, sqrt, pow,
    abs, floor, ceil, round, isnan, min, max, mod, rnd, sum, product, norm, norm2, sin, cos,
    tan, sinh, cosh, tanh, acos, asin, clamp, select, plus constants pi/pi2/e (180372610) and
@@ -90,8 +90,8 @@ feature map (section 12) where an item exists there.
    difference tangents, and nearest-ties-to-left. Isolated in `properties::cpmap_eval`; test
    `uncertain_interpolator_maths`.
    **Checked (2026-12-21, decompiled): the segment evaluator is settled; the per-type maths
-   stands open.** FUN_180295030 (AVKCoreGraph 180295030) is the control-point-map segment
-   evaluator — the caller at dump line 75689 names the struct `ControlPointMapEval<double>`;
+   stands open.** The AVKCoreGraph control-point-map segment evaluator — the caller at
+   dump line 75689 names the struct `ControlPointMapEval<double>`;
    other callers at dump lines 12480, 143211 and 70891/70892/71013/71014 (two-map component
    evals). Structure: empty map → 0.0;
    clamp at both ends (x ≤ first key → first value; x ≥ last key → last value); entries are
@@ -99,8 +99,8 @@ feature map (section 12) where an item exists there.
    offset 7 (byte 0x38), called as (x, map_ptr); the scan picks the first entry with key ≥ x.
    The interpolation-type strings exist ("CtrlPtMap" 1805f5ec8, "Unsupported interpolation
    type" 1805f5ed8, "cubic" 1805f5f74, "smooth" 1805f5f7c, "linear" 1805f5f84, "nearest"
-   1805f5f90), and a callable region 1800b49b0..1800b4d60 (DAT_1800b4ca0, LAB_1800b49b0,
-   LAB_1800b4d60) is referenced as stored function pointers (1800b3c90 at dump lines
+   1805f5f90), and a callable region 1800b49b0..1800b4d60 is referenced as stored function
+   pointers (1800b3c90 at dump lines
    13870/13895; dump line 145627 builds a "linear" record) — but
    the bodies are not emitted in the dump, so the tangent rules, the Cubic/Smooth Hermite
    assignment and Nearest's midpoint tie remain open. Caution: 1800b3c90/1800b3f90 may be
@@ -148,14 +148,14 @@ feature map (section 12) where an item exists there.
    property value as usable. Isolated in `graph::has_good_inputs`; test
    `uncertain_property_usability`.
    **Checked (2026-12-21, decompiled):** the original does gate on per-node property usability.
-   `FieldGraph::node_has_good_inputs` (1802910f0) → `FUN_180291970` (180291970) →
-   `FUN_180289f30` (180289f30): the last fetches the node's property object through a virtual
+   `FieldGraph::node_has_good_inputs` (1802910f0) → (180291970) →
+   (180289f30): the last fetches the node's property object through a virtual
    call (vtable offset 0x10), then calls its virtual (vtable offset 0x50) returning a bool; if
    that bool is false it throws an `AvkException` with code 0x16 = 22 (the bad-property outcome),
    and a second path throws code 0x18 = 24 when an input UUID is absent from the graph. So
    outcome 22 is real and per node type (the offset-0x50 virtual is polymorphic); the dumped
    bodies do not enumerate each node type's usability rule, and the exact 22 message literal is
-   not pinned (the exception is built from `DAT_1805ec299`, which falls between the `"bad cast"`
+   not pinned (the exception is built from a datum that falls between the `"bad cast"`
    and `"Bad any_cast"` string-table entries). The crate's always-usable stance simplifies this
    gate; the pin stands.
 7. **U-66 — level-set formula link.** The portable level-set formula is settled
@@ -333,15 +333,14 @@ feature map (section 12) where an item exists there.
     **Checked (2026-12-21, decompiled):** Fusion does wire a geometry reference into the
     `boundary_sdf` channel, so the channel is not necessarily empty when the BoundarySDF output
     node is unconnected. `NaVF::VolFieldModel::setBoundaryBodyDesc` (BaseModelDesc 1800621c0,
-    VolumetricModelDesc 180066ab0) stores the boundary body as a `GeomRefDesc`; `FUN_18003aed0`
-    (18003aed0) then wires that reference to the channel — it validates the reference, checks the
-    `boundary_sdf` channel descriptor, sets the object path (`FUN_180040030`, identity or the
-    supplied transform), fetches the channel via `FieldGraph::get_channel` and connects it
-    (`FUN_180036c90`). The boundary body is also fed to the model as an AvkRef (object path +
+    VolumetricModelDesc 180066ab0) stores the boundary body as a `GeomRefDesc`; a wiring
+    helper (18003aed0) then wires that reference to the channel — it validates the reference, checks the
+    `boundary_sdf` channel descriptor, sets the object path (identity or the
+    supplied transform), fetches the channel via `FieldGraph::get_channel` and connects it. The boundary body is also fed to the model as an AvkRef (object path +
     transform) by `updateBoundaryBodyAvkRef` (1800e0d50), and a `ReferencedGeometrySDF` node type
     is registered (180131bc0) with reference-geometry and source/target-transform properties; the
     level-set builder (1801c9460) reads the `boundary_sdf` channel. Still not settled: the three
-    callers of `FUN_18003aed0` (1800389b0, 180038b10, 180039370) are model-update helpers and the
+    callers of the wiring helper (1800389b0, 180038b10, 180039370) are model-update helpers and the
     dumped bodies do not trace the exact trigger, so whether the boundary body auto-fills the
     channel when the BoundarySDF output node is unconnected is unconfirmed; and the body's own SDF
     is computed in the geometry kernel, outside this crate's evidence base. The crate's code-3
