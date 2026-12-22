@@ -1,5 +1,5 @@
 //! §4 Sheet-metal rules: the two collections, the rules, the value objects with the §4.3
-//! set-time checks, the built-in library (ADSKRule1–6 with their fixed GUIDs) and the
+//! set-time checks, the built-in library (six materials with their fixed GUIDs) and the
 //! fail-safe rule.
 //!
 //! Ownership model: a collection owns its rules (`Rc<RefCell<RuleData>>`); a [`SheetMetalRule`]
@@ -34,7 +34,7 @@ const BAD_DESIGN_INDEX_MSG: &str = "the design has no rule at that index";
 /// A rule of that name already exists.
 const NAME_TAKEN_MSG: &str = "a rule of that name already exists";
 /// A rule name cannot be empty.
-const EMPTY_NAME_MSG: &str = "a rule name cannot be empty";
+const EMPTY_NAME_MSG: &str = "the rule could not be updated: its name cannot be blank";
 /// The K factor must lie between 0 and 1.
 const K_FACTOR_RANGE_MSG: &str = "the K factor must lie between 0 and 1";
 /// Unknown bend relief shape.
@@ -90,6 +90,18 @@ pub enum RuleValueKind {
 }
 
 impl RuleValueKind {
+    /// Every kind, thickness first.
+    const ALL: [Self; 8] = [
+        Self::Thickness,
+        Self::BendRadius,
+        Self::ReliefWidth,
+        Self::ReliefDepth,
+        Self::ReliefRemnant,
+        Self::TwoBendSize,
+        Self::ThreeBendRadius,
+        Self::Gap,
+    ];
+
     /// The index of this kind in [`RuleData::values`].
     const fn index(self) -> usize {
         match self {
@@ -145,7 +157,8 @@ pub const DEFAULT_SPLINE_FACTOR: f64 = 0.5;
 pub const LINEAR_UNFOLD_METHOD: i32 = 1;
 
 /// The unfold-method record of a rule (§4.2). The JSON keys are `type`, `kFactor`,
-/// `splineFactor`; only the linear method is modelled (UNCERTAIN.md SM-2).
+/// `splineFactor`; only the linear method is reachable, so the spline factor is stored but
+/// never used.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnfoldMethod {
     /// The method type; 1 is the linear K-factor method.
@@ -179,6 +192,9 @@ struct RuleData {
     guid: Option<String>,
     /// The eight value expressions in [`RuleValueKind::index`] order.
     values: [String; 8],
+    /// The value of each expression in cm, worked out when the expression was written;
+    /// the `value` getter reads it without evaluating anything.
+    cached: [f64; 8],
     relief_shape: BendReliefShapes,
     two_bend_shape: TwoBendReliefShapes,
     /// The two-bend placement as stored internally (Intersection 0, Tangent 1, Vertex 2);
@@ -213,6 +229,7 @@ impl RuleData {
                 String::new(),
                 String::new(),
             ],
+            cached: [0.0; 8],
             relief_shape: BendReliefShapes::Straight,
             two_bend_shape: TwoBendReliefShapes::TrimToBend,
             two_bend_placement: 0,
@@ -221,6 +238,16 @@ impl RuleData {
             users: Vec::new(),
             deleted: false,
             change_version: 0,
+        }
+    }
+
+    /// Works out the value of every expression again after a write. An expression that
+    /// does not evaluate keeps the value it had.
+    fn refresh_cache(&mut self) {
+        for kind in RuleValueKind::ALL {
+            if let Ok(value) = evaluate(self, kind) {
+                self.cached[kind.index()] = value;
+            }
         }
     }
 }
@@ -331,8 +358,7 @@ fn set_rule_value(
     //    short-circuiting at the first violation, which fails the set and names that
     //    value. The refresh bounds are strict (`value < min` fails), unlike the at-or-below set-time check, and the bend radius additionally
     //    rejects values within 1e-6 of its 0.001 bound. On success the re-evaluated values are
-    //    written back; that write-back is not observable here because the model evaluates
-    //    expressions on demand. A failure fails the call and changes nothing.
+    //    written back with the new thickness. A failure fails the call and changes nothing.
     if kind == RuleValueKind::Thickness {
         for &dependent in &REFRESH_CHECK_ORDER {
             let value = evaluate_with(&data, dependent, thickness)?;
@@ -381,6 +407,7 @@ fn set_rule_value(
 
     // Commit: every check passed, so the value is written.
     data.values[kind.index()] = text.to_owned();
+    data.refresh_cache();
     data.change_version += 1;
     Ok(())
 }
@@ -516,6 +543,7 @@ fn parse_library(text: &str) -> Option<(Vec<Rc<RefCell<RuleData>>>, Option<Strin
         if data.name.is_empty() || !matches!(data.units.as_str(), "mm" | "in") {
             return None;
         }
+        data.refresh_cache();
         rules.push(Rc::new(RefCell::new(data)));
     }
     Some((rules, default))
@@ -613,7 +641,7 @@ impl SheetMetalRules {
 
     /// The local rule library with the six built-in rules (§4.4) in file order, opened on a
     /// fresh store. The clean-profile end state is modelled directly: the active-rule
-    /// preference is filled with the first rule read successfully, ADSKRule1 (§4.4, U-19).
+    /// preference is filled with the first rule read successfully, the first built-in rule (§4.4, U-19).
     #[must_use]
     pub fn library() -> Self {
         Self::open_library(&RuleLibraryStore::new())
@@ -785,7 +813,7 @@ impl SheetMetalRule {
         })
     }
 
-    /// The fail-safe rule (§4.4): equals ADSKRule1 — the same name
+    /// The fail-safe rule (§4.4): equals the first built-in rule — the same name
     /// and GUID, Steel, thickness `2.50 mm`, Straight relief, and so on. Built when the
     /// library cannot supply a rule; detached from any collection here.
     #[must_use]
@@ -809,26 +837,22 @@ impl SheetMetalRule {
         self.data.borrow().name.clone()
     }
 
-    /// `name` setter (§4.2, §1.10): rejects a name already used by **any** rule of the
-    /// owning collection, itself included (`NAME_TAKEN_MSG`, code 3;
-    /// the duplicate check is a pure name lookup with no self-exclusion — UNCERTAIN.md
-    /// SM-14). An empty rename fails with code 3 and preserves the name (§22.1); its exact
-    /// message is unconfirmed, so it is modelled with the null-name message and pinned
-    /// (UNCERTAIN.md SM-12). Renaming a rule never moves the library
-    /// default preference: it is stored by **name**, so after renaming the rule the
-    /// preference still names the old name and `defaultRule` reads None (UNCERTAIN.md
-    /// SM-13, settled 2026-12-21).
+    /// `name` setter (§4.2, §1.10). The checks run in this order: a name already used by
+    /// **any** rule of the owning collection, itself included, fails with
+    /// `NAME_TAKEN_MSG` (code 3; renaming a rule to its own name fails too); then the rule
+    /// update runs, and a name that is empty or made only of spaces cannot be stored, so
+    /// the update fails with `EMPTY_NAME_MSG` (code 3) and the name is kept. A name with
+    /// spaces around other text is stored as given. Renaming a rule never moves the
+    /// library default: the default is kept by **name**, so after renaming the default
+    /// rule `defaultRule` reads None.
+    ///
+    /// # Errors
+    /// Code 2 when the rule has no collection; code 3 for a duplicate or blank name.
     pub fn set_name(&self, name: &str) -> Result<(), SheetMetalError> {
         self.api(|| {
             let Some(shared) = self.collection.upgrade() else {
                 return Err(SheetMetalError::InternalValidation(NO_COLLECTION));
             };
-            if name.is_empty() {
-                return Err(SheetMetalError::BadApi(EMPTY_NAME_MSG));
-            }
-            // The duplicate check is the collection's name lookup (`itemByName`): a pure name
-            // match with no self-exclusion, so renaming a rule to its own name fails
-            // (UNCERTAIN.md SM-14, settled 2026-12-21). The check runs before the write.
             let duplicate = shared
                 .borrow()
                 .rules
@@ -836,6 +860,9 @@ impl SheetMetalRule {
                 .any(|rule| rule.borrow().name == name);
             if duplicate {
                 return Err(SheetMetalError::BadApi(NAME_TAKEN_MSG));
+            }
+            if name.chars().all(|c| c == ' ') {
+                return Err(SheetMetalError::BadApi(EMPTY_NAME_MSG));
             }
             let mut data = self.data.borrow_mut();
             data.name = name.to_owned();
@@ -1268,14 +1295,15 @@ impl SheetMetalRuleValue {
             .api(|| set_rule_value(&self.rule, self.kind, text))
     }
 
-    /// `value` getter (§4.3): the evaluated value in **cm**. Stored expressions stay
-    /// evaluatable (set-time checks plus the thickness refresh), so this evaluates the
-    /// current text against the current thickness.
+    /// `value` getter (§4.3): the value in **cm** worked out when the expression was last
+    /// written. Reading it evaluates nothing, so an expression that no longer evaluates
+    /// still reads its last value without an error.
+    ///
+    /// # Errors
+    /// Code 2 when the rule has left its collection.
     pub fn value(&self) -> Result<f64, SheetMetalError> {
-        self.rule.api(|| {
-            let data = self.rule.data.borrow();
-            evaluate(&data, self.kind)
-        })
+        self.rule
+            .api(|| Ok(self.rule.data.borrow().cached[self.kind.index()]))
     }
 
     /// `value` setter (§4.3): replaces the expression with a constant **in cm** — the number
@@ -1334,16 +1362,16 @@ impl Drop for RuleBinding {
     }
 }
 
-/// The six built-in library rules (§4.4, schema version 2), in library order. The display
-/// names are the rule keys here; the localized display texts are resolved at run time by the
-/// host and are not part of this crate.
+/// The six built-in library rules (§4.4, schema version 2), in library order, by the
+/// display names a rule's `name` reads in English: the material, then the units in
+/// parentheses. The fail-safe rule carries the first name.
 const BUILT_IN_NAMES: [&str; 6] = [
-    "ADSKRule1",
-    "ADSKRule2",
-    "ADSKRule3",
-    "ADSKRule4",
-    "ADSKRule5",
-    "ADSKRule6",
+    "Steel (mm)",
+    "Stainless Steel (mm)",
+    "Aluminum (mm)",
+    "Steel (in)",
+    "Stainless Steel (in)",
+    "Aluminum (in)",
 ];
 
 /// The fixed GUIDs of the built-in rules (§4.4), in the same order as [`BUILT_IN_NAMES`].
@@ -1396,6 +1424,7 @@ fn built_in_rule(index: usize) -> Rc<RefCell<RuleData>> {
         k_factor: DEFAULT_K_FACTOR,
         spline_factor: DEFAULT_SPLINE_FACTOR,
     });
+    data.refresh_cache();
     Rc::new(RefCell::new(data))
 }
 
@@ -1411,7 +1440,7 @@ mod tests {
     #[test]
     fn every_member_call_leaves_a_consistent_last_error() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("ADSKRule1");
+        let rule = library.item(0).expect("first built-in rule");
         // A failure records its message.
         rule.set_k_factor(2.0).expect_err("out of range");
         assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
@@ -1442,8 +1471,8 @@ mod tests {
     fn built_in_library_shape() {
         let library = SheetMetalRules::library();
         assert_eq!(library.count(), 6);
-        let rule1 = library.item(0).expect("ADSKRule1");
-        assert_eq!(rule1.name(), "ADSKRule1");
+        let rule1 = library.item(0).expect("first built-in rule");
+        assert_eq!(rule1.name(), "Steel (mm)");
         assert_eq!(rule1.units(), "mm");
         assert_eq!(
             rule1.guid().as_deref(),
@@ -1453,7 +1482,7 @@ mod tests {
         // Thickness 2.50 mm = 0.25 cm.
         assert!((rule1.thickness().value().expect("evaluates") - 0.25).abs() < 1e-12);
         // Round rules read back their placement as Intersection; Straight/Tear shapes mask.
-        let rule4 = library.item(3).expect("ADSKRule4");
+        let rule4 = library.item(3).expect("built-in rule 4");
         assert_eq!(rule4.units(), "in");
         assert_eq!(rule4.relief_shape(), BendReliefShapes::Round);
         assert_eq!(rule4.two_bend_relief_shape(), TwoBendReliefShapes::Round);
@@ -1461,20 +1490,23 @@ mod tests {
             rule4.two_bend_relief_placement(),
             TwoBendReliefPlacements::Intersection
         );
-        let rule3 = library.item(2).expect("ADSKRule3");
+        let rule3 = library.item(2).expect("built-in rule 3");
         assert_eq!(
             rule3.two_bend_relief_placement(),
             TwoBendReliefPlacements::No
         );
-        // The clean-profile default is ADSKRule1 (§4.4, U-19).
-        assert_eq!(library.active_rule_name().as_deref(), Some("ADSKRule1"));
-        assert_eq!(library.default_rule().expect("default").name(), "ADSKRule1");
+        // The clean-profile default is the first built-in rule (§4.4, U-19).
+        assert_eq!(library.active_rule_name().as_deref(), Some("Steel (mm)"));
+        assert_eq!(
+            library.default_rule().expect("default").name(),
+            "Steel (mm)"
+        );
     }
 
     #[test]
     fn value_set_roundtrip_and_formatting() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("ADSKRule1");
+        let rule = library.item(0).expect("first built-in rule");
         let thickness = rule.thickness();
         // §22.1: 0.1234567891234 reads back 0.123457 cm and 0.123457.
         thickness.set_value(0.1234567891234).expect("in range");
@@ -1488,7 +1520,7 @@ mod tests {
     #[test]
     fn thickness_self_reference_is_rejected() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("ADSKRule1");
+        let rule = library.item(0).expect("first built-in rule");
         let err = rule
             .thickness()
             .set_expression("Thickness / 2")
@@ -1507,7 +1539,7 @@ mod tests {
     #[test]
     fn bound_failures_carry_their_messages() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("ADSKRule1");
+        let rule = library.item(0).expect("first built-in rule");
         let err = rule.bend_radius().set_value(0.0).expect_err("below min");
         assert_eq!(
             err.message(),
@@ -1532,7 +1564,7 @@ mod tests {
     #[test]
     fn round_relief_whole_rule_check() {
         let library = SheetMetalRules::library();
-        let rule = library.item(3).expect("ADSKRule4: Round relief");
+        let rule = library.item(3).expect("built-in rule 4: Round relief");
         // Width Thickness, depth Thickness * 0.5: equality passes (0.127 >= 0.5 * 0.254).
         // Raise the depth so a later width increase trips the check.
         rule.relief_depth().set_value(1.0).expect("depth raised");
@@ -1556,7 +1588,7 @@ mod tests {
     #[test]
     fn two_bend_placement_rules() {
         let library = SheetMetalRules::library();
-        let rule = library.item(3).expect("ADSKRule4: Round two-bend");
+        let rule = library.item(3).expect("built-in rule 4: Round two-bend");
         // Round accepts Intersection/Tangent/Vertex; No throws.
         rule.set_two_bend_relief_placement(TwoBendReliefPlacements::Vertex)
             .expect("Vertex accepted");
@@ -1603,14 +1635,14 @@ mod tests {
     #[test]
     fn k_factor_bounds() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("ADSKRule1");
+        let rule = library.item(0).expect("first built-in rule");
         rule.set_k_factor(0.0).expect("lower bound allowed");
         rule.set_k_factor(1.0).expect("upper bound allowed");
         let err = rule.set_k_factor(1.5).expect_err("above range");
         assert_eq!(err.message(), K_FACTOR_RANGE_MSG);
         assert!(rule.set_k_factor(f64::NAN).is_err(), "NaN rejected");
         assert_eq!(rule.k_factor(), 1.0, "the failed sets changed nothing");
-        // The fail-safe rule carries a copy of the ADSKRule1 record (K 0.44), not a
+        // The fail-safe rule carries a copy of the the first built-in rule record (K 0.44), not a
         // record-less rule; a record-less rule reads DEFAULT_K_FACTOR (§4.2 getter).
         let detached = SheetMetalRule::fail_safe();
         assert_eq!(detached.k_factor(), DEFAULT_K_FACTOR);
@@ -1632,7 +1664,7 @@ mod tests {
         let record = cw_features::get_last_error();
         assert_eq!(record.message(), BAD_DESIGN_INDEX_MSG);
 
-        let rule1 = library.item(0).expect("ADSKRule1");
+        let rule1 = library.item(0).expect("first built-in rule");
         let copy = design.add_by_copy(&rule1, "MyRule").expect("unique name");
         assert_eq!(copy.name(), "MyRule");
         assert_eq!(copy.units(), "mm");
@@ -1657,10 +1689,10 @@ mod tests {
     #[test]
     fn default_and_used_and_delete() {
         let library = SheetMetalRules::library();
-        let rule1 = library.item(0).expect("ADSKRule1");
+        let rule1 = library.item(0).expect("first built-in rule");
         assert!(rule1.is_default().expect("library getter"));
         // Setting a new default clears the previous one (single preference slot, U-14).
-        let rule2 = library.item(1).expect("ADSKRule2");
+        let rule2 = library.item(1).expect("built-in rule 2");
         assert!(rule2.set_is_default(true).expect("library setter"));
         assert!(!rule1.is_default().expect("library getter"));
         assert!(rule2.is_default().expect("library getter"));
@@ -1669,7 +1701,7 @@ mod tests {
             rule2.delete_me().expect_err("default").message(),
             DELETE_DEFAULT_MSG
         );
-        let rule3 = library.item(2).expect("ADSKRule3");
+        let rule3 = library.item(2).expect("built-in rule 3");
         rule3.delete_me().expect("non-default library rule");
         assert_eq!(library.count(), 5);
         // isUsed on a library rule throws (§1.10).
@@ -1706,7 +1738,7 @@ mod tests {
     fn a_component_binding_marks_the_rule_used_until_released() {
         let library = SheetMetalRules::library();
         let design = SheetMetalRules::design("TestDesign");
-        let source = library.item(0).expect("ADSKRule1");
+        let source = library.item(0).expect("first built-in rule");
         let rule = design.add_by_copy(&source, "R").expect("added");
         let other = design.add_by_copy(&source, "S").expect("added");
         let mut first = RuleBinding::default();
@@ -1733,7 +1765,7 @@ mod tests {
     fn a_deleted_rule_handle_cannot_edit_the_detached_rule() {
         let design = SheetMetalRules::design("TestDesign");
         let library = SheetMetalRules::library();
-        let source = library.item(0).expect("ADSKRule1");
+        let source = library.item(0).expect("first built-in rule");
         let rule = design.add_by_copy(&source, "R").expect("added");
         let stale = rule.clone();
         rule.delete_me().expect("deleted");
@@ -1769,13 +1801,13 @@ mod tests {
         let store = RuleLibraryStore::new();
         {
             let library = SheetMetalRules::open_library(&store);
-            let rule = library.item(1).expect("ADSKRule2");
+            let rule = library.item(1).expect("built-in rule 2");
             rule.set_name("Mine").expect("renamed");
             rule.thickness().set_expression("3 mm").expect("thickness");
             assert!(rule.set_is_default(true).expect("default"));
             library
                 .item(5)
-                .expect("ADSKRule6")
+                .expect("built-in rule 6")
                 .delete_me()
                 .expect("deleted");
         }
@@ -1785,7 +1817,7 @@ mod tests {
         assert_eq!(rule.thickness().expression(), "3 mm");
         assert!(rule.is_default().expect("default"));
         assert_eq!(reopened.active_rule_name().as_deref(), Some("Mine"));
-        assert!(reopened.item_by_name("ADSKRule6").is_none());
+        assert!(reopened.item_by_name("Aluminum (in)").is_none());
         // A fresh store is the clean profile again.
         assert_eq!(SheetMetalRules::library().count(), 6);
     }
@@ -1851,29 +1883,34 @@ mod tests {
     fn name_setter_rules() {
         let design = SheetMetalRules::design("TestDesign");
         let library = SheetMetalRules::library();
-        let rule1 = library.item(0).expect("ADSKRule1");
+        let rule1 = library.item(0).expect("first built-in rule");
         let rule = design.add_by_copy(&rule1, "R").expect("added");
         let other = design.add_by_copy(&rule1, "R2").expect("added");
         // A name taken by another rule of the collection fails.
         let err = rule.set_name("R2").expect_err("taken by another");
         assert_eq!(err.message(), NAME_TAKEN_MSG);
         assert_eq!(rule.name(), "R");
-        // Renaming to the same name: the uniqueness check is a pure name lookup with no
-        // self-exclusion, so it fails with the duplicate literal (UNCERTAIN.md SM-14).
+        // Renaming a rule to its own name fails like any other taken name.
         let err = rule.set_name("R").expect_err("rename-to-self fails");
         assert_eq!(err.message(), NAME_TAKEN_MSG);
         assert_eq!(rule.name(), "R");
-        // Empty rename fails with code 3 and preserves the name (§22.1).
-        let err = rule.set_name("").expect_err("empty");
-        assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
-        assert_eq!(rule.name(), "R");
+        // An empty or all-space name fails with code 3 and keeps the name.
+        for blank in ["", "   "] {
+            let err = rule.set_name(blank).expect_err("blank");
+            assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+            assert_eq!(err.message(), EMPTY_NAME_MSG);
+            assert_eq!(rule.name(), "R");
+        }
+        // Spaces around other text are kept.
+        rule.set_name(" R3 ").expect("padded name");
+        assert_eq!(rule.name(), " R3 ");
         drop(other);
     }
 
     #[test]
     fn thickness_refresh_runs_on_thickness_sets() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("ADSKRule1");
+        let rule = library.item(0).expect("first built-in rule");
         // A dependent expression survives a thickness change.
         rule.bend_radius()
             .set_expression("Thickness / 2")
@@ -1887,7 +1924,7 @@ mod tests {
     #[test]
     fn fail_safe_rule_equals_adsk_rule1() {
         let fail_safe = SheetMetalRule::fail_safe();
-        assert_eq!(fail_safe.name(), "ADSKRule1");
+        assert_eq!(fail_safe.name(), "Steel (mm)");
         assert_eq!(fail_safe.units(), "mm");
         assert_eq!(
             fail_safe.guid().as_deref(),
