@@ -337,30 +337,45 @@ fn is_suppressed_setter_gating() {
     assert!(!c.set_suppressed(g, true).unwrap());
 }
 
-/// CF-10: `Extrude1` confirmed; the other display values are provisional strings.
+/// Default names are the class base name followed directly by a number counted per base
+/// name.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn default_name_display_values() {
     let mut c = Component::new();
     let a = c.add_feature(FeatureClass::Extrude);
-    assert_eq!(c.name(a).unwrap(), "Extrude1"); // confirmed (U-NM2)
+    assert_eq!(c.name(a).unwrap(), "Extrude1");
     let b = c.add_feature(FeatureClass::Extrude);
-    assert_eq!(c.name(b).unwrap(), "Extrude2"); // provisional display value
-    // Provisional display values (capture items):
-    assert_eq!(FeatureClass::Hole.default_name(), "Hole");
-    assert_eq!(FeatureClass::Fillet.default_name(), "Fillet");
-    assert_eq!(
-        FeatureClass::CircularPattern.default_name(),
-        "Circular Pattern"
-    );
-    assert_eq!(FeatureClass::BoundaryFill.default_name(), "Sculpt");
+    assert_eq!(c.name(b).unwrap(), "Extrude2");
     let h = c.add_feature(FeatureClass::Hole);
     assert_eq!(c.name(h).unwrap(), "Hole1");
+    let x = c.add_feature(FeatureClass::Box);
+    assert_eq!(c.name(x).unwrap(), "BoxPrimitive1");
+    for (class, base) in [
+        (FeatureClass::Hole, "Hole"),
+        (FeatureClass::Fillet, "Fillet"),
+        (FeatureClass::BaseFeature, "Base Feature"),
+        (FeatureClass::CircularPattern, "C-Pattern"),
+        (FeatureClass::RectangularPattern, "R-Pattern"),
+        (FeatureClass::PathPattern, "PathPattern"),
+        (FeatureClass::BoundaryFill, "BoundaryFill"),
+        (FeatureClass::Extend, "SurfaceExtend"),
+        (FeatureClass::CopyPasteBodies, "CopyPasteBodies"),
+        (FeatureClass::CutPasteBodies, "CutPasteBodies"),
+        (FeatureClass::DeleteFace, "DeleteFace"),
+        (FeatureClass::SurfaceDeleteFace, "SurfaceDeleteFace"),
+        (FeatureClass::SplitFace, "SplitFace"),
+        (FeatureClass::OffsetFaces, "OffsetFaces"),
+        (FeatureClass::ReplaceFace, "ReplaceFace"),
+        (FeatureClass::Box, "BoxPrimitive"),
+        (FeatureClass::Cylinder, "CylinderPrimitive"),
+        (FeatureClass::Coil, "CoilPrimitive"),
+    ] {
+        assert_eq!(class.default_name(), base);
+    }
 }
 
-/// CF-11: past the 8,192-counter exhaustion the modeled suffix is opaque ("uuid").
+/// Past the 8,192-counter exhaustion the suffix is a random version-4 UUID.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn unique_name_uuid_fallback_shape() {
     let mut taken = std::collections::HashSet::new();
     taken.insert("Extrude1".to_owned());
@@ -368,7 +383,19 @@ fn unique_name_uuid_fallback_shape() {
         taken.insert(format!("Extrude1 ({i})"));
     }
     let name = unique_name("Extrude1", &taken);
-    assert!(name.contains("uuid"));
+    let inner = name
+        .strip_prefix("Extrude1 (")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap();
+    assert_eq!(inner.len(), 36);
+    for (i, ch) in inner.chars().enumerate() {
+        match i {
+            8 | 13 | 18 | 23 => assert_eq!(ch, '-'),
+            14 => assert_eq!(ch, '4'),
+            _ => assert!(ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()),
+        }
+    }
+    assert_ne!(unique_name("Extrude1", &taken), name);
 }
 
 /// CF-12: fresh parameters carry the placeholder expression "0".
