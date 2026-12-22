@@ -1355,6 +1355,9 @@ fn create_remove(
 
     // The request executes (`Na::SoftDeleteRequest` — compute layer). The
     // direct branch above is unreachable, so the feature is always parametric.
+    // The settled §3.5 timeline effect is modelled on the component: the
+    // removed body or occurrence is absent from the end of this node onward
+    // and rolls back with it (`Component::is_item_removed`).
     let id = comp.add_feature_with_roles(FeatureClass::Remove, &[]);
 
     let state = RemoveState::new(item);
@@ -1963,5 +1966,62 @@ mod tests {
         assert!(comp.delete_me(id).unwrap());
         assert!(comp.remove_state(id).is_none());
         assert_eq!(RemoveFeatures::new(&comp).count(), 0);
+    }
+
+    #[test]
+    fn remove_timeline_effect_hides_and_restores_the_item() {
+        let mut comp = Component::new();
+        let occ = comp.allocate_occurrence();
+        let body_item = RemoveItem::Body(body(7));
+        let id = add_remove(&mut comp, Some(RemoveItem::Occurrence(occ))).unwrap();
+        let id2 = add_remove(&mut comp, Some(body_item)).unwrap();
+
+        // No rollback is active (the marker sits at the end): both nodes are
+        // active, so both items are absent from the end of their Remove nodes
+        // onward (§3.5). An item no Remove targets stays visible.
+        assert!(comp.is_item_removed(RemoveItem::Occurrence(occ)));
+        assert!(comp.is_item_removed(body_item));
+        assert!(!comp.is_item_removed(RemoveItem::Body(body(8))));
+
+        // Rolling back before the second Remove restores its item; the first
+        // node is still ahead of the marker, so its item stays removed.
+        comp.roll_to(id2).unwrap();
+        assert!(comp.is_item_removed(RemoveItem::Occurrence(occ)));
+        assert!(!comp.is_item_removed(body_item));
+
+        // Rolling back before the first Remove restores both items (the second
+        // node now sits behind the marker).
+        comp.roll_to(id).unwrap();
+        assert!(!comp.is_item_removed(RemoveItem::Occurrence(occ)));
+        assert!(!comp.is_item_removed(body_item));
+
+        // A marker before every node (node 0) leaves the whole timeline
+        // rolled back: nothing is removed.
+        comp.set_timeline_marker(Some(0));
+        assert!(!comp.is_item_removed(RemoveItem::Occurrence(occ)));
+        assert!(!comp.is_item_removed(body_item));
+    }
+
+    #[test]
+    fn suppressed_remove_removes_nothing() {
+        let mut comp = Component::new();
+        let id = add_remove(&mut comp, Some(RemoveItem::Body(body(1)))).unwrap();
+        assert!(comp.is_item_removed(RemoveItem::Body(body(1))));
+
+        // A suppressed Remove is excluded from compute (§3.1): its item stays.
+        comp.set_suppressed(id, true).unwrap();
+        assert!(!comp.is_item_removed(RemoveItem::Body(body(1))));
+
+        comp.set_suppressed(id, false).unwrap();
+        assert!(comp.is_item_removed(RemoveItem::Body(body(1))));
+    }
+
+    #[test]
+    fn deleted_remove_restores_its_item() {
+        let mut comp = Component::new();
+        let id = add_remove(&mut comp, Some(RemoveItem::Body(body(2)))).unwrap();
+        assert!(comp.is_item_removed(RemoveItem::Body(body(2))));
+        assert!(comp.delete_me(id).unwrap());
+        assert!(!comp.is_item_removed(RemoveItem::Body(body(2))));
     }
 }

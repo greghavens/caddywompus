@@ -39,7 +39,9 @@ use crate::copy_paste::{CopyPasteState, CutPasteState};
 use crate::custom_feature::CustomFeatureState;
 use crate::delete_face::DeleteFaceState;
 use crate::derive::DeriveState;
-use crate::direct_edit::{OffsetFacesState, RemoveState, ReplaceFaceState, ReverseNormalState};
+use crate::direct_edit::{
+    OffsetFacesState, RemoveItem, RemoveState, ReplaceFaceState, ReverseNormalState,
+};
 use crate::draft::DraftState;
 use crate::emboss::EmbossState;
 use crate::error::{FeatureError, call_member};
@@ -2436,6 +2438,45 @@ impl Component {
             self.remove_states.resize(idx + 1, None);
         }
         self.remove_states[idx] = Some(state);
+    }
+
+    // ---------------------------------------------------------------------
+    // §3.5 Remove timeline effect
+    // ---------------------------------------------------------------------
+
+    /// Whether a Remove node at timeline slot `slot` is active in the current
+    /// timeline state: the marker has passed it (`slot < marker`), or no
+    /// rollback is active and the design has a timeline (the marker sits at
+    /// the end, so every node is ahead of it).
+    fn remove_node_active(&self, slot: usize) -> bool {
+        match self.marker {
+            Some(m) => slot < m,
+            None => true,
+        }
+    }
+
+    /// §3.5 timeline effect: whether `item` is removed in the current timeline
+    /// state. The removed body or occurrence stays in earlier timeline states
+    /// and is absent from the end of the Remove feature onward: the item is
+    /// removed only while a Remove node targeting it is active (the marker has
+    /// passed it, or no rollback is active). Rolling back before the node (the
+    /// marker at or before it) restores the item. A suppressed Remove is
+    /// excluded from compute (§3.1) and removes nothing; a direct design has
+    /// no timeline and no Remove feature (§3.5: `add` always fails there).
+    #[must_use]
+    pub fn is_item_removed(&self, item: RemoveItem) -> bool {
+        if !self.parametric {
+            return false;
+        }
+        self.features.iter().flatten().any(|f| {
+            f.class() == FeatureClass::Remove
+                && !f.is_suppressed()
+                && f.timeline_slot
+                    .is_some_and(|slot| self.remove_node_active(slot))
+                && self
+                    .remove_state(f.id())
+                    .is_some_and(|state| state.item() == &item)
+        })
     }
 
     /// The settled compute result of a live extrude feature, when the compute layer has
