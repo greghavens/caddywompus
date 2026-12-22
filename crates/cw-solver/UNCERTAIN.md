@@ -84,20 +84,22 @@ rank-wise reading stays open (Unknown above).
 
 **Resolved (2026-12-21) — transcript record shape:** the transcript's structured
 records carry the call name plus the complete argument list — the DOF records
-carry named arguments (body handle, grounded body, constraint handles) — confirmed
-on the DOF replays (`removeRotationFreedom`, `removeTranslationFreedom`, `restoreDOF`,
-`setDOFMode`) and on the min-movement replays (native replay
+carry named arguments (body handle, grounded body, constraint handles) — and
+the native record sourcing behind that shape (the DOF replays
+`removeRotationFreedom`, `removeTranslationFreedom`, `restoreDOF`,
+`setDOFMode` and the min-movement replays; native replay
 function names, the read mechanism and the field offset: registry §11). The record shape (name + arguments) is the crate's
 journaling convention; the wire format / binary serialization of the typed
 records remains unverified (P-F8).
 **Checked 2026-12-21 — status enum (revised on review):** the status
 formatter maps the status enum to strings, with a fixed
 fallback string for unrecognized values (the dispatch mechanism and case
-structure: registry §11). The same type serves the constraint-handle status
-getter AND the transcript-manager status logger (the type-level routing —
-return type, argument type and vtable index: registry §11),
+structure: registry §11). One shared status enum covers both status roles —
+the shared-type relationship (the formatter, the constraint-handle status
+getter and the transcript status logger route through the one type; return
+type, argument type and vtable index: registry §11),
 so the earlier "per-constraint vs system-level" framing was a false
-choice: one shared status enum covers both roles. The crate's four states are a projection of the native
+choice. The crate's four states are a projection of the native
 enum; the full enum stays unverified against crate behaviour, and the
 pin below remains ignored.
 **Checked 2026-12-21 — DOF-mode encoding (stands):** the four DOF entry points
@@ -129,13 +131,13 @@ classes.
 
 **Checked 2026-12-21 — replay shape (stands; restore mechanism refined on
 review):** both replays are verified —
-the min-movement replay reads the constraint handles,
+the crate models the min-movement replay as taking the constraint handles,
 excluded bodies, the additional-option slot, the redundancy-check flag, the
 disturbance tolerance and the restore flag (restore-on is the crate convenience
-wrapper's default); the call destination is
-internal (argument shape and ABI position: registry §11). The equal-cons replay reads the two
+wrapper's default); the native read list and the call destination are
+internal (argument shape and ABI position: registry §11). The crate models the equal-cons replay as taking the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
-flag, the disturbance tolerance and the restore field (native replay names and slot offsets:
+flag, the disturbance tolerance and the restore field (native replay names, slot offsets and read lists:
 registry §11). The crate models both replays as taking the restore value from
 the transcript's restore record, so the
 equal variant uses the recorded flag — the native restore-flag routing
@@ -152,7 +154,7 @@ constraint handles) selects.
 (new constraint handles, excluded bodies, disturbed
 constraint handles, redundancy-check flag, disturbance tolerance, restore
 flag) and the begin journal record writes them in that order. The option field is the
-replay's "additional option" slot (the field-to-call mapping: registry §11); the crate
+crate's model of the replay's "additional option" input (the field-to-slot mapping: registry §11); the crate
 models it as disturbed constraint handles. The crate models the
 assembly-side path as passing the option as 0 (the assembly wrapper's native
 argument list: registry §11), and the slot call's argument shape
@@ -180,8 +182,8 @@ observed offset phase (all native entry assignments and write routing —
 write-site count, source lines, predicates and placement details: registry
 §11). The crate has no offsets and no
 offset solver, so no current crate path produces `(1,0,1)`; the active
-regression keeps the crate-level claim honest, and the entry assignments a
-future offset implementation would follow: registry §11.
+regression keeps the crate-level claim honest. Native entry-assignment
+details: registry §11.
 **Modelled:** the triple is defined for parity with the observed shape, but no
 solve path in this crate produces it; every modelled path ends at `(0,0,0)`,
 success or failure, and records its local transition sequence separately.
@@ -203,9 +205,8 @@ tolerance at `1e-4` (native storage, field identity and slot
 offsets: registry §11). The `linTol` / `angTol` getters return the current
 tolerance values and `setTol` updates them (shared-field identity, getter read
 order and `setTol` write
-order: registry §11) — confirmed by the
-set-tolerance replay's transcript field order (native read order: registry
-§11). The native tolerance access and the internal writer path:
+order: registry §11) — the observable update behavior; the native transcript
+field order and read order behind it: registry §11. The native tolerance access and the internal writer path:
 registry §11 (read timing, mechanism and provenance).
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
 1e-7 pair, which the verified defaults contradict).

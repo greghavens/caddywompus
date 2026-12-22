@@ -647,11 +647,11 @@ impl VcssSystem {
         Ok(order)
     }
 
-    /// `minMovementSolve`: solve with minimal body movement. Replay shape: reads the
-    /// replay inputs (an additional option, the redundancy check, the disturbance tolerance
+    /// `minMovementSolve`: solve with minimal body movement. Replay shape: the replay
+    /// entry takes the inputs (an additional option, the redundancy check, the disturbance tolerance
     /// and the restore flag) and **returns true
     /// unconditionally** (the native destination, replay lifecycle, the slot call's argument
-    /// shape and the status-check mechanics: registry §11). The crate's assembly-side wrapper
+    /// shape, the native read list and the status-check mechanics: registry §11). The crate's assembly-side wrapper
     /// passes option 0, redundancy check on, disturbance tolerance 0.0002 and restore on (the
     /// assembly wrapper's native argument list: registry §11).
     ///
@@ -671,8 +671,8 @@ impl VcssSystem {
     /// the handle/body lists beyond the disturbance band is unverified (U-SOL-4).
     ///
     /// P-F9 field mapping (reference min-movement replay entry — native function name and
-    /// the field-to-call mapping: private registry §11): the option field
-    /// is the replay's "additional option" slot. The crate models that slot as disturbed
+    /// the field-to-slot mapping: private registry §11): the crate models the option field
+    /// as the replay's "additional option" input. The crate models that input as disturbed
     /// constraint handles; the crate models the assembly-side path as passing the option as
     /// 0 (the assembly wrapper's native argument list: registry §11), and the slot call's
     /// argument shape is likewise registry §11. What
@@ -752,7 +752,7 @@ impl VcssSystem {
         // F8/F9: the begin record carries all six verified inputs — typed (P-F8: each
         // handle, body, flag and number as its own argument) plus the legacy projection.
         // P-F9: the begin record's argument order — handle collection, excluded-body
-        // collection, the additional-option slot (modelled as disturbed constraint
+        // collection, the additional-option input (modelled as disturbed constraint
         // handles), redundancy check, disturbance tolerance, restore flag (native read
         // sequence: registry §11). The slot call's argument shape (registry §11).
         let mut args: Vec<JournalArg> =
@@ -1800,7 +1800,8 @@ impl VcssSystem {
         self.need_check_overconstraint
     }
 
-    /// `birthday`: the system's creation instant (VCS journals it).
+    /// `birthday`: the system's creation instant (crate-stored; the native logging
+    /// relationship is unregistered).
     pub fn set_birthday(&mut self, t: std::time::SystemTime) {
         self.birthday = Some(t);
     }
@@ -3390,7 +3391,7 @@ mod tests {
         );
     }
 
-    /// P-F9: the begin record's typed arguments — handle collection, excluded-body collection, the additional-option slot
+    /// P-F9: the begin record's typed arguments — handle collection, excluded-body collection, the additional-option input
     /// (modelled as the disturbed handles), redundancy flag, tolerance, restore flag
     /// (native read sequence: registry §11).
     #[test]

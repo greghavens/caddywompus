@@ -226,12 +226,12 @@ fn pin_light_status_analysis_is_projected_motion() {
 
 /// U-SOL-3: the constraint status enum carries the four observable states; a
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
-/// constraint Met. Checked 2026-12-21 (revised on review): the native status
-/// formatter maps the same status enum the
-/// constraint-handle status getter and the
-/// transcript-manager status logger share — one shared enum, not two
-/// candidates (the dispatch mechanism, case structure and the
-/// getter/logger type routing: registry §11) — so the
+/// constraint Met. Checked 2026-12-21 (revised on review): one shared status
+/// enum covers both status roles — not two candidates (the shared-type
+/// relationship: the formatter, the constraint-handle status getter and the
+/// transcript status logger route through the one enum; the dispatch
+/// mechanism, case structure, return type, argument type and vtable index:
+/// registry §11) — so the
 /// crate's four states are a projection of the native enum; the full enum
 /// stays unverified against crate behaviour.
 #[test]
@@ -307,8 +307,8 @@ fn pin_dof_mode_removals_accumulate() {
 
 /// U-SOL-3 (resolved): the transcript journals structured calls — the verified
 /// call name plus the arguments/mutations (handles, counts). The record shape
-/// is confirmed on the VCS replays (DOF replays; min-movement replays — the
-/// record sourcing: registry §11). The wire
+/// is the crate's journaling convention (the native record sourcing behind
+/// it — DOF replays; min-movement replays: registry §11). The wire
 /// format of
 /// the typed records stays unverified (P-F8); the pin checks the record shape.
 #[test]
@@ -347,8 +347,8 @@ fn pin_error_code_mapping() {
 /// mechanics: registry §11); the crate restores the pre-solve poses on failure, and the crate's
 /// equal-constraint convenience wrapper forwards with restore on as its default (native
 /// delegation routing: registry §11). Checked 2026-12-21 (refined on review): the
-/// replay shapes are verified — the first replay reads its six inputs
-/// (the slot call's argument shape — registry §11); the crate models the equal-cons replay as
+/// replay shapes are verified — the crate models the first replay as carrying its six inputs
+/// (the native read list and the slot call's argument shape — registry §11); the crate models the equal-cons replay as
 /// using the transcript's recorded restore value (native restore-flag routing —
 /// init/overwrite order, override behaviour and native slot offsets:
 /// registry §11);
