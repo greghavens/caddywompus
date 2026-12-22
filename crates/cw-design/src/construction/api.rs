@@ -401,6 +401,8 @@ impl Design {
             .map_err(request_failure)?;
         let index = self.state.next_index;
         let definition = if parametric {
+            let mut def = def;
+            self.state.fix_angle_frame(&mut def, to_target.as_ref());
             def
         } else {
             fixed_definition(shape)
