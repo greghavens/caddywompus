@@ -577,41 +577,48 @@ impl Design {
         })
     }
 
-    /// `isAdaptiveGroundPlane`.
+    /// `isAdaptiveGroundPlane`: true exactly when the stored offset is 0.
     #[must_use]
-    pub const fn is_adaptive_ground_plane(&self) -> bool {
-        self.state.adaptive_ground
+    pub fn is_adaptive_ground_plane(&self) -> bool {
+        self.state.ground_offset == 0.0
     }
 
-    /// `isAdaptiveGroundPlane` setter.
+    /// `isAdaptiveGroundPlane` setter: true resets the offset to 0. Only
+    /// `setGroundPlaneOffset` leaves adaptive mode, so false is refused. Not an undo
+    /// step.
     ///
     /// # Errors
-    /// None in this model.
+    /// Code 3 for false.
     pub fn set_adaptive_ground_plane(&mut self, on: bool) -> DesignResult<bool> {
         api(|| {
-            self.commit("ground plane", false, vec![Op::SetAdaptiveGround(on)])?;
+            if !on {
+                return Err(DesignError::bad_call(
+                    "adaptive mode ends only by offsetting the ground plane",
+                ));
+            }
+            self.commit("ground plane", false, vec![Op::SetAdaptiveGround])?;
             Ok(true)
         })
     }
 
     /// The ground plane's offset from its reference position (cm, positive toward the
-    /// geometry).
+    /// geometry), kept in single precision.
     #[must_use]
-    pub const fn ground_plane_offset(&self) -> f64 {
-        self.state.ground_offset
+    pub fn ground_plane_offset(&self) -> f64 {
+        f64::from(self.state.ground_offset)
     }
 
-    /// `setGroundPlaneOffset`: moves the plane **relative** to its current position and
-    /// turns adaptive off.
+    /// `setGroundPlaneOffset`: adds the offset, in single precision, to the stored one.
+    /// The argument is not checked: an infinite or NaN offset is stored as such. An
+    /// offset of 0 keeps an adaptive plane adaptive. Not an undo step.
     ///
     /// # Errors
-    /// Code 3 for a non-finite offset.
+    /// None in this model.
     pub fn set_ground_plane_offset(&mut self, offset: f64) -> DesignResult<bool> {
         api(|| {
-            if !offset.is_finite() {
-                return Err(DesignError::bad_call("the offset must be finite"));
-            }
-            self.commit("ground plane", false, vec![Op::OffsetGround(offset)])?;
+            #[allow(clippy::cast_possible_truncation)]
+            let single = offset as f32;
+            self.commit("ground plane", false, vec![Op::OffsetGround(single)])?;
             Ok(true)
         })
     }
