@@ -474,3 +474,208 @@ fn facade_gpu_matches_cpu_reference() {
         assert!(cells_same(&d, &expect_dot), "{target:?} dot mismatch");
     }
 }
+
+/// The GPU minimum-distance reduction picks the same pair as the CPU fold when NaN pairs are
+/// present: a NaN pair never hides a finite minimum (whichever side of a reduction step it
+/// lands on), a NaN pair 0 is never displaced, and an infinite pair 0 beats NaN pairs.
+#[test]
+fn gpu_min_distance_non_finite_matches_cpu() {
+    let nan = f64::NAN;
+    let inf = f64::INFINITY;
+    let mut batches: Vec<Vec<[f64; 3]>> = vec![
+        vec![
+            [3.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [nan, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ],
+        vec![[nan, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        vec![[inf, 0.0, 0.0], [nan, 0.0, 0.0]],
+        vec![[inf, 0.0, 0.0], [nan, 0.0, 0.0], [inf, 0.0, 0.0]],
+    ];
+    // A large batch with NaN pairs on both sides of the reduction steps.
+    let mut big: Vec<[f64; 3]> = (0..10_000).map(|i| [10.0 + i as f64, 0.0, 0.0]).collect();
+    for i in (1..big.len()).step_by(3) {
+        big[i][0] = nan;
+    }
+    big[7777] = [0.5, 0.0, 0.0];
+    batches.push(big.clone());
+    big[0][0] = nan;
+    batches.push(big);
+    each_gpu(|selected, client| {
+        for (k, pts) in batches.iter().enumerate() {
+            let a = vec![0.0f64; 3 * pts.len()];
+            let b: Vec<f64> = pts.iter().flatten().copied().collect();
+            let expect = cpu::min_distance(&a, &b).expect("cpu min_distance");
+            let got = gpu::min_distance(client, &a, &b).expect("gpu min_distance");
+            assert_eq!(
+                got.index, expect.index,
+                "{:?} batch {k}: GPU picked another pair",
+                selected.backend
+            );
+            assert!(
+                same_bits(got.distance, expect.distance),
+                "{:?} batch {k}: distance {} vs {}",
+                selected.backend,
+                got.distance,
+                expect.distance
+            );
+        }
+        // The first batch's winner is pair 3 at distance 1.
+        let a = vec![0.0f64; 12];
+        let b: Vec<f64> = batches[0].iter().flatten().copied().collect();
+        let got = gpu::min_distance(client, &a, &b).expect("gpu min_distance");
+        assert_eq!((got.index, got.distance), (3, 1.0));
+    });
+}
+
+/// Matrices whose determinant is exactly 0 when every product is rounded on its own but about
+/// -1.8e-12 when a multiply-add is fused — on the far side of the 1e-12 singularity line. The
+/// GPU must compute the CPU's determinant bits and classify them alike, together with a matrix
+/// at exactly the threshold and one just above it.
+#[test]
+fn gpu_singularity_matches_cpu_where_fusion_would_flip_it() {
+    let a = 2f64.powi(21) * (1.0 + 2f64.powi(-30));
+    let b = 2f64.powi(21);
+    let d = 1.0 - 2f64.powi(-30);
+    let s = 3.375_306_508_913_026e-5f64; // 26 s³ lands near 1e-12
+    let general = [1.0, 2.0, 3.0, 0.0, 1.0, 4.0, 5.0, 0.0, 1.0];
+    let mut m3 = vec![a, b, 0.0, 1.0, d, 0.0, 0.0, 0.0, 1.0];
+    m3.extend([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1e-12]);
+    m3.extend(general.iter().map(|c| c * s));
+    m3.extend([2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    let mut m4 = vec![0.0f64; 16 * 2];
+    m4[..16].copy_from_slice(&[
+        a, b, 0.0, 0.0, 1.0, d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]);
+    for k in 0..4 {
+        m4[16 + 5 * k] = 2.0;
+    }
+
+    let mut det3 = vec![f64::NAN; 4];
+    cpu::determinant3(&m3, &mut det3);
+    let mut det4 = vec![f64::NAN; 2];
+    cpu::determinant4(&m4, &mut det4);
+    assert_eq!((det3[0], det4[0]), (0.0, 0.0), "CPU reference determinants");
+    let mut inv3 = vec![f64::NAN; m3.len()];
+    let sing3 = cpu::inverse3(&m3, &mut inv3);
+    let mut inv4 = vec![f64::NAN; m4.len()];
+    let sing4 = cpu::inverse4(&m4, &mut inv4);
+    assert_eq!(
+        sing3[..2],
+        [0, 1],
+        "fused-sensitive and at-threshold 3×3 are singular"
+    );
+    assert!(!sing3.contains(&3));
+    assert_eq!(sing4, [0]);
+
+    each_gpu(|selected, client| {
+        let backend = selected.backend;
+        let mut got = vec![f64::NAN; 4];
+        gpu::determinant3(client, &m3, &mut got).expect("gpu determinant3");
+        assert!(
+            cells_same(&got, &det3),
+            "{backend:?} determinant3 {got:?} vs {det3:?}"
+        );
+        let mut got = vec![f64::NAN; 2];
+        gpu::determinant4(client, &m4, &mut got).expect("gpu determinant4");
+        assert!(
+            cells_same(&got, &det4),
+            "{backend:?} determinant4 {got:?} vs {det4:?}"
+        );
+        let mut got = vec![f64::NAN; m3.len()];
+        let s = gpu::inverse3(client, &m3, &mut got).expect("gpu inverse3");
+        assert_eq!(s, sing3, "{backend:?} inverse3 singular indices");
+        assert!(cells_same(&got, &inv3), "{backend:?} inverse3 cells");
+        let mut got = vec![f64::NAN; m4.len()];
+        let s = gpu::inverse4(client, &m4, &mut got).expect("gpu inverse4");
+        assert_eq!(s, sing4, "{backend:?} inverse4 singular indices");
+        assert!(cells_same(&got, &inv4), "{backend:?} inverse4 cells");
+    });
+}
+
+/// Knot spans and basis rows are bit-identical between GPU and CPU: spans at exact interior
+/// knots and both domain ends, and a sweep of 1,000,003 evenly spaced parameters (both ends
+/// included) through a cubic with derivative orders up to 3.
+#[test]
+fn gpu_basis_rows_match_cpu_bit_for_bit() {
+    each_gpu(|selected, client| {
+        let backend = selected.backend;
+        // Degree 2, knots [0,0,0,0.5,1,1,1]: an interior knot belongs to the span on its right,
+        // the end parameter to the last non-empty span.
+        let knots = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+        let params = [1.0, 0.5, 0.0, 0.5 - 1e-13];
+        let mut got = vec![f64::NAN; params.len()];
+        gpu::find_spans(client, 2, &knots, 4, &params, &mut got).expect("gpu find_spans");
+        let mut want = vec![f64::NAN; params.len()];
+        cpu::find_spans(2, &knots, 4, &params, &mut want);
+        assert_eq!(want, [3.0, 3.0, 2.0, 2.0], "CPU reference spans");
+        assert_eq!(got, want, "{backend:?} spans");
+
+        let degree = 3;
+        let knots = [0.0, 0.0, 0.0, 0.0, 0.1, 0.35, 0.7, 1.0, 1.0, 1.0, 1.0];
+        let n = knots.len() - degree - 1;
+        let count = 1_000_003usize;
+        let params: Vec<f64> = (0..count).map(|i| i as f64 / (count - 1) as f64).collect();
+        let mut spans = vec![f64::NAN; count];
+        gpu::find_spans(client, degree, &knots, n, &params, &mut spans).expect("gpu find_spans");
+        let mut cpu_spans = vec![f64::NAN; count];
+        cpu::find_spans(degree, &knots, n, &params, &mut cpu_spans);
+        assert_eq!(spans, cpu_spans, "{backend:?} sweep spans");
+        for order in 0..=3 {
+            let row = (order + 1) * (degree + 1);
+            let mut got = vec![f64::NAN; count * row];
+            gpu::basis_derivatives(client, degree, &knots, &spans, &params, order, &mut got)
+                .expect("gpu basis_derivatives");
+            let mut want = vec![f64::NAN; count * row];
+            cpu::basis_derivatives(degree, &knots, &cpu_spans, &params, order, &mut want);
+            let mismatches = got
+                .iter()
+                .zip(&want)
+                .filter(|(g, w)| !same_bits(**g, **w))
+                .count();
+            assert_eq!(mismatches, 0, "{backend:?} order {order}: cells differ");
+        }
+    });
+}
+
+/// A NaN cell or a determinant that overflows to infinity makes a matrix singular on the GPU
+/// exactly as on the CPU; the finite neighbours of those matrices still invert bit for bit.
+#[test]
+fn gpu_non_finite_determinants_are_singular_like_cpu() {
+    let mut m3 = vec![f64::NAN, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    m3.extend([1e300, 0.0, 0.0, 0.0, 1e300, 0.0, 0.0, 0.0, 1e300]);
+    m3.extend([2.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 8.0]);
+    let mut m4 = vec![0.0f64; 16 * 3];
+    for k in 0..4 {
+        m4[5 * k] = 1.0;
+        m4[16 + 5 * k] = 1e200;
+        m4[32 + 5 * k] = 0.5;
+    }
+    m4[3] = f64::NAN;
+    let mut inv3 = vec![0.0f64; m3.len()];
+    let sing3 = cpu::inverse3(&m3, &mut inv3);
+    let mut inv4 = vec![0.0f64; m4.len()];
+    let sing4 = cpu::inverse4(&m4, &mut inv4);
+    assert_eq!(
+        sing3,
+        [0, 1],
+        "CPU reference: NaN and overflowing 3×3 are singular"
+    );
+    assert_eq!(
+        sing4,
+        [0, 1],
+        "CPU reference: NaN and overflowing 4×4 are singular"
+    );
+    each_gpu(|selected, client| {
+        let backend = selected.backend;
+        let mut got = vec![0.0f64; m3.len()];
+        let s = gpu::inverse3(client, &m3, &mut got).expect("gpu inverse3");
+        assert_eq!(s, sing3, "{backend:?} inverse3 singular indices");
+        assert!(cells_same(&got, &inv3), "{backend:?} inverse3 cells");
+        let mut got = vec![0.0f64; m4.len()];
+        let s = gpu::inverse4(client, &m4, &mut got).expect("gpu inverse4");
+        assert_eq!(s, sing4, "{backend:?} inverse4 singular indices");
+        assert!(cells_same(&got, &inv4), "{backend:?} inverse4 cells");
+    });
+}
