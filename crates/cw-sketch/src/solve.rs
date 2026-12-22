@@ -33,7 +33,7 @@ fn conflict() -> SketchError {
 /// The defining points of a curve in a fixed order (line ends; arc centre and ends; circle
 /// and ellipse centre; elliptical-arc centre and ends; control and fit points), used to
 /// carry the sketch points that sit on them through a reshape.
-fn features(g: &CurveGeometry) -> Vec<Point3> {
+pub(crate) fn features(g: &CurveGeometry) -> Vec<Point3> {
     match g {
         CurveGeometry::Line(l) => vec![l.start(), l.end()],
         CurveGeometry::Arc(a) => vec![a.center(), a.start_point(), a.end_point()],
