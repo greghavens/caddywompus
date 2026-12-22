@@ -3907,6 +3907,19 @@ impl Component {
         }
     }
 
+    /// Writes a value the way a value given without a unit string shows: the
+    /// shortest text that reads back to the same number
+    /// ([`crate::parameter::format_bare_value`]); an expression input is kept.
+    pub(crate) fn write_bare_value(&mut self, id: ParamId, value: &crate::ValueInput) {
+        match value {
+            crate::ValueInput::Real(v) => {
+                let text = crate::parameter::format_bare_value(*v);
+                self.write_real_text(id, &text, *v);
+            }
+            crate::ValueInput::Expression(_) => self.write_value(id, value),
+        }
+    }
+
     /// Writes a real value in an explicitly named unit
     /// ([`crate::parameter::format_value_with_unit`]); an expression input is kept.
     pub(crate) fn write_value_in(
