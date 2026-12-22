@@ -58,7 +58,7 @@ pub fn types() -> Vec<TypeEntry> {
     };
     vec![
         t(BASE_TYPE, "", "", 0),
-        t(CORE_TYPE, BASE_TYPE, "CommonData", 3),
+        t(CORE_TYPE, BASE_TYPE, "CommonData", 1),
         t(APP_TYPE, CORE_TYPE, "Fusion", 2),
     ]
 }
