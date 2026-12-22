@@ -609,6 +609,48 @@ impl CamDocument {
         out
     }
 
+    fn by_name(&self, ids: &[ObjectId], name: &str) -> CamResult<ObjectId> {
+        if name.is_empty() {
+            return Err(bad("the name is empty"));
+        }
+        ids.iter()
+            .copied()
+            .find(|i| self.objects[i].name == name)
+            .ok_or_else(|| CamError::internal(format!("no object is named {name}")))
+    }
+
+    /// `Setups.itemByName`: the first setup with that name.
+    ///
+    /// # Errors
+    /// Code 3 for an empty name; code 2 when no setup has the name.
+    pub fn setup_by_name(&self, name: &str) -> CamResult<ObjectId> {
+        self.by_name(&self.setups(), name)
+    }
+
+    /// `SetupGroups.itemByName`: the first setup group with that name.
+    ///
+    /// # Errors
+    /// Code 3 for an empty name; code 2 when no group has the name.
+    pub fn setup_group_by_name(&self, name: &str) -> CamResult<ObjectId> {
+        self.by_name(&self.setup_groups(), name)
+    }
+
+    /// `Operations.itemByName`: the first operation directly under `container` with that name.
+    ///
+    /// # Errors
+    /// Code 3 for an unknown container or an empty name; code 2 when no operation there has
+    /// the name.
+    pub fn operation_by_name(&self, container: ObjectId, name: &str) -> CamResult<ObjectId> {
+        let ops: Vec<ObjectId> = self
+            .object(container)?
+            .children
+            .iter()
+            .copied()
+            .filter(|c| self.objects[c].kind == ObjectKind::Operation)
+            .collect();
+        self.by_name(&ops, name)
+    }
+
     /// Top-level setup groups.
     #[must_use]
     pub fn setup_groups(&self) -> Vec<ObjectId> {
