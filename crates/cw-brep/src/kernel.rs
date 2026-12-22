@@ -1,7 +1,7 @@
 //! The kernel boundary (§8): the operations `TemporaryBRepManager` delegates to, read
 //! from the reference kernel call sets. Every function here works
 //! on whole topologies (the kernel's own bodies) and never mutates its inputs: the
-//! manager copies first (`copyBody`) exactly as the implementation does.
+//! manager copies first exactly as the implementation does.
 //!
 //! A wire body — the result of copying a loop or an edge, and of the wire-building
 //! operations — is represented as a body whose edges are free entities (no faces, loops
@@ -30,7 +30,7 @@ const POINT_EQUALITY_TOL_SQ: f64 = POINT_EQUALITY_TOL * POINT_EQUALITY_TOL;
 /// self-intersection check (64 spans per curve).
 const POLYLINE_SAMPLES: usize = 65;
 
-/// `copyBody`: the full copy of a body (§8 `copy`). The copy is a new
+/// The full copy of a body (§8 `copy`). The copy is a new
 /// temporary body; the input is never touched. The transient flags are forced on (a
 /// copied body is temporary whatever the source was), the assembly-context transform
 /// and the extent ride along.
@@ -136,7 +136,7 @@ pub fn copy_edge_entity(body: &BRepBody, edge: EdgeId) -> Result<BRepBody, BRepE
     Ok(finish(out))
 }
 
-/// `transformBody`: applies the 4×4 homogeneous `matrix` to every vertex,
+/// Applies the 4×4 homogeneous `matrix` to every vertex,
 /// edge curve and face surface of the body, in place (§8 `transform`). The identity matrix
 /// is skipped (the interface layer skips it before the kernel call). Scale, reflection and
 /// shear are all accepted — the layer makes no rigidity check. The body is left unchanged
@@ -169,8 +169,7 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
     Ok(())
 }
 
-/// `createBlock` (then transform, which here is the oriented box itself):
-/// the temporary solid box of §8 `createBox`. The faces are added in the recorded order
+/// The temporary solid box of §8 `createBox`. The faces are added in the recorded order
 /// (+height, −height, −width, −length, +width, +length) and every edge is referenced by
 /// exactly the two faces it bounds, so the single shell is closed and the body is a
 /// solid. A zero height collapses the box to its mid-plane rectangle: one planar face,
@@ -3766,8 +3765,7 @@ pub fn silhouette_wire_body(curves: Vec<Curve3D>) -> Result<BRepBody, BRepError>
     Ok(finish(topo))
 }
 
-/// `getBodyApproximateOutline(body, plane, tolerance, true, &result,
-/// &containsApproximation, false)` (§8 `createProjectedBodyOutline`): the
+/// The approximate body outline (§8 `createProjectedBodyOutline`): the
 /// non-occluded silhouette curves of the body, projected onto the plane, as the
 /// boundary loops of a planar-face body. The tolerance passes through unchanged
 /// (item 14); this layer performs no occlusion analysis and no tolerance-driven
