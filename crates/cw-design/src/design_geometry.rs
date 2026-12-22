@@ -2,6 +2,7 @@
 //! circular patterns with their geometry, and read the solid bodies the timeline builds.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use cw_brep::BRepBody;
 use cw_features::FeatureClass;
@@ -9,9 +10,10 @@ use cw_features::FeatureClass;
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::geometry::{
-    BodyOperation, FeatureGeometry, LiveFeature, SketchCurve, SketchGeometry, SketchPlane,
-    SketchProfile, build_bodies, exceeds,
+    BodyOperation, FeatureGeometry, LiveFeature, SketchPlane, SketchProfile, SketchShapes,
+    build_bodies, curve_shape, exceeds, profiles_of,
 };
+use crate::sketch_geometry::SketchOp;
 use crate::journal::Op;
 use crate::state::EntryData;
 use crate::types::EntryKey;
@@ -25,11 +27,12 @@ thread_local! {
 }
 
 impl Design {
-    /// Adds a sketch on a plane at the marker.
+    /// Adds a sketch at the marker placed on a plane given by its frame (a planar face's
+    /// plane): sketch X along the plane's X axis, sketch Y along its Y axis.
     ///
     /// # Errors
-    /// Code 3 in a direct design; code 3 for an empty explicit name.
-    pub fn add_sketch_on_plane(
+    /// Code 3 in a direct design or for an empty explicit name.
+    pub fn add_sketch_on_frame(
         &mut self,
         name: Option<&str>,
         plane: SketchPlane,
@@ -39,104 +42,49 @@ impl Design {
             if name.is_some_and(str::is_empty) {
                 return Err(DesignError::bad_call("a sketch name must not be empty"));
             }
+            let sketch = self.state.next_index;
             self.commit(
                 "create sketch",
                 true,
-                vec![Op::AddSketchOnPlane {
-                    name: name.map(str::to_owned),
-                    plane,
-                }],
+                vec![
+                    Op::AddSketch(name.map(str::to_owned)),
+                    Op::Sketch(SketchOp::Place {
+                        sketch,
+                        plane_entry: None,
+                        frame: plane.into(),
+                    }),
+                ],
             )?;
-            let index = self
-                .state
-                .marker
-                .checked_sub(1)
-                .and_then(|at| self.state.entries.get(at))
-                .map(|e| e.index)
-                .ok_or_else(|| DesignError::internal("the sketch was not added"))?;
-            Ok(self.state.entry_key(index))
+            Ok(self.state.entry_key(sketch))
         })
     }
 
-    /// The plane and curves of a sketch entry.
+    /// The plane, curve shapes and profile shapes of a placed sketch, in sketch space.
     ///
     /// # Errors
-    /// Code 3 for a stale or non-sketch entry.
-    pub fn sketch_geometry(&self, sketch: EntryKey) -> DesignResult<SketchGeometry> {
+    /// Code 3 for a stale handle or a sketch without a plane.
+    pub fn sketch_shapes(&self, sketch: EntryKey) -> DesignResult<SketchShapes> {
         api(|| {
-            let index = self.sketch_index(sketch)?;
-            Ok(self
+            let index = self.entry_index(sketch)?;
+            let g = self
                 .state
-                .sketch_geometry
+                .sketches
+                .sketches
                 .get(&index)
-                .cloned()
-                .unwrap_or_default())
-        })
-    }
-
-    /// Adds a curve to a sketch: one undo step.
-    ///
-    /// # Errors
-    /// Code 3 for a stale or non-sketch entry or a degenerate curve.
-    pub fn add_sketch_curve(&mut self, sketch: EntryKey, curve: SketchCurve) -> DesignResult<()> {
-        api(|| {
-            let index = self.sketch_index(sketch)?;
-            let degenerate = match curve {
-                SketchCurve::Line { start, end } => {
-                    !exceeds((start[0] - end[0]).hypot(start[1] - end[1]), 1e-9)
-                }
-                SketchCurve::Circle { radius, .. } => !exceeds(radius, 1e-9),
-            };
-            if degenerate {
-                return Err(DesignError::bad_call("the curve has no size"));
-            }
-            self.commit(
-                "sketch curve",
-                true,
-                vec![Op::AddSketchCurve {
-                    sketch: index,
-                    curve,
-                }],
-            )
-        })
-    }
-
-    /// The profiles of a sketch, in the sketch layer's order.
-    ///
-    /// # Errors
-    /// Code 3 for a stale or non-sketch entry.
-    pub fn sketch_profiles(&self, sketch: EntryKey) -> DesignResult<Vec<SketchProfile>> {
-        Ok(self.sketch_geometry(sketch)?.profiles())
-    }
-
-    /// Adds an extrude of a sketch profile by a distance expression: one undo step.
-    ///
-    /// # Errors
-    /// Code 3 for a stale or non-sketch entry, a profile index out of range or a distance
-    /// that does not evaluate to a length.
-    pub fn add_extrude(
-        &mut self,
-        sketch: EntryKey,
-        profile: usize,
-        distance: &str,
-        operation: BodyOperation,
-    ) -> DesignResult<EntryKey> {
-        api(|| {
-            self.timeline_check()?;
-            let index = self.sketch_index(sketch)?;
-            if profile >= self.sketch_profiles(sketch)?.len() {
-                return Err(DesignError::bad_call("the sketch has no such profile"));
-            }
-            self.add_feature_with_geometry(
-                FeatureClass::Extrude,
-                &["AlongDistance", "TaperAngle"],
-                &[distance, "0 deg"],
-                FeatureGeometry::Extrude {
-                    sketch: index,
-                    profile,
-                    operation,
-                },
-            )
+                .ok_or_else(|| DesignError::bad_call("the sketch has no plane"))?;
+            let curves = g
+                .curves
+                .iter()
+                .filter_map(|id| match g.sketch.entity_by_id(*id) {
+                    Some(cw_sketch::SketchEntity::Curve(c)) => Some(curve_shape(c.geometry())),
+                    _ => None,
+                })
+                .collect();
+            Ok(SketchShapes {
+                plane: g.frame.into(),
+                curves,
+                profiles: profiles_of(&g.sketch),
+            })
         })
     }
 
@@ -223,6 +171,23 @@ impl Design {
         }) {
             return found;
         }
+        // A profile extrude's geometry comes from its profile input.
+        let extrudes: BTreeMap<u64, FeatureGeometry> = self
+            .state
+            .sketches
+            .profile_inputs
+            .iter()
+            .map(|(feature, p)| {
+                (
+                    *feature,
+                    FeatureGeometry::Extrude {
+                        sketch: p.sketch,
+                        profile: p.profile,
+                        operation: BodyOperation::from_api(p.operation),
+                    },
+                )
+            })
+            .collect();
         let live: Vec<LiveFeature<'_>> = self
             .state
             .entries
@@ -230,7 +195,11 @@ impl Design {
             .take(self.state.marker)
             .filter(|e| !e.suppressed)
             .filter_map(|e| {
-                let geometry = self.state.feature_geometry.get(&e.index)?;
+                let geometry = self
+                    .state
+                    .feature_geometry
+                    .get(&e.index)
+                    .or_else(|| extrudes.get(&e.index))?;
                 Some(LiveFeature {
                     index: e.index,
                     geometry,
@@ -239,18 +208,9 @@ impl Design {
             })
             .collect();
         let state = &self.state;
-        let lookup = |index: u64| -> Option<SketchGeometry> {
-            matches!(
-                state.entry(index).map(|e| &e.data),
-                Some(EntryData::Sketch { .. })
-            )
-            .then(|| {
-                state
-                    .sketch_geometry
-                    .get(&index)
-                    .cloned()
-                    .unwrap_or_default()
-            })
+        let lookup = |index: u64| -> Option<(SketchPlane, Vec<SketchProfile>)> {
+            let g = state.sketches.sketches.get(&index)?;
+            Some((g.frame.into(), profiles_of(&g.sketch)))
         };
         let bodies = std::rc::Rc::new(build_bodies(&live, &lookup));
         BODIES.with(|cache| {
@@ -305,14 +265,5 @@ impl Design {
             .map(|e| e.index)
             .ok_or_else(|| DesignError::internal("the feature was not added"))?;
         Ok(self.state.entry_key(index))
-    }
-
-    /// The index of a live sketch entry.
-    fn sketch_index(&self, sketch: EntryKey) -> DesignResult<u64> {
-        let index = self.entry_index(sketch)?;
-        match self.state.entry(index).map(|e| &e.data) {
-            Some(EntryData::Sketch { .. }) => Ok(index),
-            _ => Err(DesignError::bad_call("the entry is not a sketch")),
-        }
     }
 }
