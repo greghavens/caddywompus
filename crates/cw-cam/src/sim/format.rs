@@ -11,7 +11,13 @@ pub fn format_g17(v: f64) -> String {
 #[must_use]
 pub fn format_g(v: f64, precision: usize) -> String {
     if v.is_nan() {
-        return if v.is_sign_negative() { "-nan" } else { "nan" }.to_string();
+        // The C runtime of the original writes a negative NaN as "-nan(ind)".
+        return if v.is_sign_negative() {
+            "-nan(ind)"
+        } else {
+            "nan"
+        }
+        .to_string();
     }
     if v.is_infinite() {
         return if v < 0.0 { "-inf" } else { "inf" }.to_string();
@@ -156,17 +162,80 @@ impl<'a> LineCursor<'a> {
         String::from_utf8_lossy(&self.read_string()).into_owned()
     }
 
-    /// Reads a real with `strtod` semantics: the longest numeric prefix of the next token, 0
-    /// when there is none.
-    pub fn read_f64(&mut self) -> f64 {
-        let tok = self.read_string();
-        strtod_prefix(&String::from_utf8_lossy(&tok)).0
+    fn rest(&self) -> String {
+        String::from_utf8_lossy(&self.bytes[self.pos..]).into_owned()
     }
 
-    /// Reads an integer with `strtoll` semantics (0 when there is no digit), truncated to i64.
+    /// Reads a real with C `strtod` at the current position: leading white space is skipped,
+    /// the longest number is taken (hex floats included); with no number the value is 0 and the
+    /// position does not move, so every later number on the line reads 0 too.
+    pub fn read_f64(&mut self) -> f64 {
+        let rest = self.rest();
+        let (v, n) = strtod_prefix(&rest);
+        self.pos += rest[..n].len();
+        v
+    }
+
+    fn read_integer(&mut self) -> Option<(bool, u128)> {
+        let b = self.bytes;
+        let mut i = self.pos;
+        while i < b.len() && matches!(b[i], b' ' | 0x09..=0x0D) {
+            i += 1;
+        }
+        let neg = if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
+            b[i - 1] == b'-'
+        } else {
+            false
+        };
+        let start = i;
+        let mut v: u128 = 0;
+        while i < b.len() && b[i].is_ascii_digit() {
+            v = (v * 10 + u128::from(b[i] - b'0')).min(u128::from(u64::MAX) * 4);
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
+        self.pos = i;
+        Some((neg, v))
+    }
+
+    /// Reads a 32-bit `long` with C `strtol` (base 10) semantics: saturates at the 32-bit
+    /// limits; 0 without moving when there is no digit.
+    pub fn read_long(&mut self) -> i32 {
+        match self.read_integer() {
+            None => 0,
+            Some((neg, v)) => {
+                let v = if neg { -(v as i128) } else { v as i128 };
+                v.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
+            }
+        }
+    }
+
+    /// Reads a 32-bit `unsigned long` with C `strtoul` semantics: saturates at the 32-bit
+    /// maximum; a minus sign negates modulo 2³²; 0 without moving when there is no digit.
+    pub fn read_ulong(&mut self) -> u32 {
+        match self.read_integer() {
+            None => 0,
+            Some((_, v)) if v > u128::from(u32::MAX) => u32::MAX,
+            Some((neg, v)) => {
+                let v = v as u32;
+                if neg { v.wrapping_neg() } else { v }
+            }
+        }
+    }
+
+    /// Reads an integer with C `strtoll` semantics (saturating at the 64-bit limits; 0 without
+    /// moving when there is no digit).
     pub fn read_i64(&mut self) -> i64 {
-        let tok = self.read_string();
-        strtoll_prefix(&String::from_utf8_lossy(&tok))
+        match self.read_integer() {
+            None => 0,
+            Some((neg, v)) => {
+                let v = if neg { -(v as i128) } else { v as i128 };
+                v.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+            }
+        }
     }
 
     /// True when nothing but blanks is left.
@@ -179,23 +248,78 @@ impl<'a> LineCursor<'a> {
 /// `strtod` on a prefix: returns the value and the number of bytes consumed (0 when no number).
 #[must_use]
 pub fn strtod_prefix(s: &str) -> (f64, usize) {
-    let t = s.trim_start();
+    let t = s.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
     let lead = s.len() - t.len();
     let lower = t.to_ascii_lowercase();
-    for (word, v) in [
-        ("-infinity", f64::NEG_INFINITY),
-        ("+infinity", f64::INFINITY),
-        ("infinity", f64::INFINITY),
-        ("-inf", f64::NEG_INFINITY),
-        ("+inf", f64::INFINITY),
-        ("inf", f64::INFINITY),
-        ("-nan", -f64::NAN),
-        ("+nan", f64::NAN),
-        ("nan", f64::NAN),
-    ] {
-        if lower.starts_with(word) {
-            return (v, lead + word.len());
+    let (neg, body) = match lower.as_bytes().first() {
+        Some(b'-') => (true, &lower[1..]),
+        Some(b'+') => (false, &lower[1..]),
+        _ => (false, &lower[..]),
+    };
+    let sign_len = lower.len() - body.len();
+    let signed = |v: f64| if neg { -v } else { v };
+    if body.starts_with("infinity") {
+        return (signed(f64::INFINITY), lead + sign_len + 8);
+    }
+    if body.starts_with("inf") {
+        return (signed(f64::INFINITY), lead + sign_len + 3);
+    }
+    if body.starts_with("nan") {
+        let mut n = 3;
+        // An optional "(chars)" of letters, digits and underscores.
+        if body[3..].starts_with('(')
+            && let Some(close) = body[4..].find(')')
+            && body[4..4 + close]
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            n += close + 2;
         }
+        return (signed(f64::NAN), lead + sign_len + n);
+    }
+    if body.starts_with("0x") {
+        let hb = body.as_bytes();
+        let mut i = 2;
+        let mut mant: f64 = 0.0;
+        let mut digits = 0;
+        let mut exp: i64 = 0;
+        while i < hb.len() && hb[i].is_ascii_hexdigit() {
+            mant = mant * 16.0 + f64::from((hb[i] as char).to_digit(16).unwrap_or(0));
+            digits += 1;
+            i += 1;
+        }
+        if i < hb.len() && hb[i] == b'.' {
+            i += 1;
+            while i < hb.len() && hb[i].is_ascii_hexdigit() {
+                mant = mant * 16.0 + f64::from((hb[i] as char).to_digit(16).unwrap_or(0));
+                exp -= 4;
+                digits += 1;
+                i += 1;
+            }
+        }
+        if digits == 0 {
+            // Only the leading 0 is a number.
+            return (signed(0.0), lead + sign_len + 1);
+        }
+        if i < hb.len() && hb[i] == b'p' {
+            let mut j = i + 1;
+            let eneg = j < hb.len() && hb[j] == b'-';
+            if j < hb.len() && (hb[j] == b'+' || hb[j] == b'-') {
+                j += 1;
+            }
+            let ds = j;
+            let mut e: i64 = 0;
+            while j < hb.len() && hb[j].is_ascii_digit() {
+                e = (e * 10 + i64::from(hb[j] - b'0')).min(100_000);
+                j += 1;
+            }
+            if j > ds {
+                exp += if eneg { -e } else { e };
+                i = j;
+            }
+        }
+        let v = mant * 2f64.powi(exp.clamp(-2000, 2000) as i32);
+        return (signed(v), lead + sign_len + i);
     }
     let b = t.as_bytes();
     let mut i = 0;
@@ -322,5 +446,29 @@ mod tests {
         assert_eq!(strtoll_prefix("-12x"), -12);
         assert_eq!(strtoll_prefix(""), 0);
         assert_eq!(strtoll_prefix("99999999999999999999"), i64::MAX);
+        assert_eq!(strtod_prefix("0x1p3"), (8.0, 5));
+        assert_eq!(strtod_prefix("-0x.8"), (-0.5, 5));
+        assert_eq!(strtod_prefix("0xg"), (0.0, 1));
+        assert!(strtod_prefix("-nan(ind) 1").0.is_nan());
+        assert_eq!(strtod_prefix("-nan(ind) 1").1, 9);
+        assert_eq!(strtod_prefix("\x0c 2"), (2.0, 3));
+    }
+
+    #[test]
+    fn cursor_numbers_read_from_the_position() {
+        // "1.5x" stops at the x: every later number on the line reads 0.
+        let mut c = LineCursor::new(b" 1.5x 2 3");
+        assert_eq!(c.read_f64(), 1.5);
+        assert_eq!(c.read_f64(), 0.0);
+        assert_eq!(c.read_long(), 0);
+        let mut c = LineCursor::new(b"99999999999 -99999999999 7");
+        assert_eq!(c.read_long(), i32::MAX);
+        assert_eq!(c.read_long(), i32::MIN);
+        assert_eq!(c.read_ulong(), 7);
+        let mut c = LineCursor::new(b"99999999999 -1");
+        assert_eq!(c.read_ulong(), u32::MAX);
+        assert_eq!(c.read_ulong(), u32::MAX);
+        assert_eq!(format_g17(-f64::NAN), "-nan(ind)");
+        assert_eq!(format_g17(f64::NAN.copysign(1.0)), "nan");
     }
 }
