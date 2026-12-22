@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+cw-brep = { path = "../cw-brep" }
 cw-c3d = { path = "../cw-c3d" }
 cw-expr = { path = "../cw-expr" }
 cw-f3d = { path = "../cw-f3d" }

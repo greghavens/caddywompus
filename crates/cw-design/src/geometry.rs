@@ -447,7 +447,7 @@ fn apply_tool(bodies: &mut Vec<BRepBody>, tool: &Tool) {
                     if manager
                         .boolean_operation(Some(&mut target), Some(&other), kind.to_raw())
                         .is_ok()
-                        && target.lumps_count() == 1
+                        && target.shells().len() == 1
                     {
                         bodies[i] = target;
                         bodies.remove(j);
