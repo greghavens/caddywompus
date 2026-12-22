@@ -458,6 +458,9 @@ impl<'a> TrimFeature<'a> {
         tool: TrimTool,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        if let TrimTool::PatchBody(body) = tool {
+            comp.check_body_inputs([&body])?;
+        }
         if let Some(state) = comp.trim_state_mut(feature) {
             state.set_trim_tool(tool);
         }
@@ -610,6 +613,11 @@ fn create_trim(comp: &mut Component, input: &TrimFeatureInput) -> Result<Feature
         return Err(FeatureError::RequestFailed(
             "trim add without a selected cell",
         ));
+    }
+    // §3.5: a patch-body tool an active Remove has removed is absent
+    // (code 3).
+    if let TrimTool::PatchBody(body) = input.trim_tool {
+        comp.check_body_inputs([&body])?;
     }
     // The persisted trim feature (§21.2)
     // carries no §24.6 role parameters.
@@ -871,5 +879,35 @@ mod tests {
         assert!(comp.delete_me(id).unwrap());
         assert!(comp.trim_state(id).is_none());
         assert_eq!(TrimFeatures::new(&comp).count(), 0);
+    }
+
+    /// §3.5: a patch-body tool an active Remove has removed is absent from
+    /// the end of the Remove onward: add and the gated setter refuse it
+    /// (code 3); rolled back before the Remove it is a tool again.
+    #[test]
+    fn a_patch_body_a_remove_has_removed_is_refused() {
+        let mut comp = Component::new();
+        let gone = BodyId::new(9);
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        let mut input = TrimFeatures::create_input(TrimTool::PatchBody(gone));
+        input.b_rep_cells().set_selected(0, true).unwrap();
+        let err = add_trim(&mut comp, &mut input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        let mut ok = open_input();
+        ok.b_rep_cells().set_selected(0, true).unwrap();
+        let id = add_trim(&mut comp, &mut ok).unwrap();
+        comp.roll_to(id).unwrap();
+        let err = TrimFeature::set_trim_tool(&mut comp, id, TrimTool::PatchBody(gone)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(remove).unwrap();
+        let mut input = TrimFeatures::create_input(TrimTool::PatchBody(gone));
+        input.b_rep_cells().set_selected(0, true).unwrap();
+        assert!(add_trim(&mut comp, &mut input).is_ok());
     }
 }
