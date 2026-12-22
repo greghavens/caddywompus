@@ -158,17 +158,18 @@ impl TemporaryBRepManager {
     /// tool copy from the target, Intersection takes the operands as (tool copy,
     /// target) — the operand order the implementation swaps to — and Union
     /// unites the target with the tool copy. The target is modified in place and the
-    /// tool is not changed. The extent follows the new topology's vertices
-    /// (the crate's sampling rule, the same rule `transform` applies).
+    /// tool is not changed. The result has its exact extent. Multi-loop faces,
+    /// sheets and coplanar or touching faces are handled; faces on one surface
+    /// across a new edge merge, and so do collinear edges. Operands with
+    /// cylinder faces run through the prism engine.
     ///
     /// # Errors
     /// A validation failure for `targetBody` (code 3) when the target is null
     /// or its `isTemporary` flag is false; a validation failure for `toolBody`
     /// when the tool is null; a validation failure for `booleanType` (code 3)
-    /// when the raw value is unknown. The engine's own rejections — a
-    /// non-planar or curved face, a multi-loop face, a coplanar face overlap —
-    /// propagate as internal errors (code 2); the recorded behaviour for those
-    /// operand classes is pinned in `UNCERTAIN.md`.
+    /// when the raw value is unknown. An operand outside the engines' classes
+    /// (a face that is neither planar nor a prismatic cylinder, a curved
+    /// boundary on a planar face) is an internal error (code 2).
     pub fn boolean_operation(
         &self,
         target_body: Option<&mut BRepBody>,
@@ -230,8 +231,7 @@ impl TemporaryBRepManager {
     /// 0 or −1 fails with code 2 (§16.1a), while the surface class accepts a zero
     /// radius. The §8 row puts the validation on `center`: a non-finite centre raises
     /// a validation failure for `center` (code 3). A radius that is not finite and
-    /// strictly positive fails with code 2 as well (the torus radii rule applied for
-    /// consistency; the non-finite cases are not recorded).
+    /// strictly positive fails with code 2 as well (the torus radii rule).
     ///
     /// # Errors
     /// A validation failure for `center` (code 3) for a non-finite centre; an internal
@@ -372,19 +372,21 @@ impl TemporaryBRepManager {
     /// `createWireFromCurves(curves, out edgeMap, allowSelfIntersections = false)`
     /// (§8): the wire body of the input curves — one free edge per curve, no
     /// faces, loops or lumps. `edgeMap[i]` is the edge built from `curves[i]`
-    /// (the edges come back in curve order). The recorded valid curve types are
-    /// the bounded edge geometry — arc, circle, ellipse, elliptical arc, line
-    /// and NURBS (the record names the quadratic NURBS case); an infinite line
-    /// or a polyline fails validation. With `allowSelfIntersections` false,
-    /// self-intersecting input fails (code 3 on `curves`; the contact rule and
-    /// the failure code are open — `UNCERTAIN.md` item 24): a contact that is a
-    /// shared endpoint of both curves is a legitimate junction, so a chain of
-    /// curves joined end to end succeeds. Two separated collinear segments on
-    /// the X axis produce two wires in one body.
+    /// (the edges come back in curve order). The valid curve types are the
+    /// bounded edge geometry — arc, circle, ellipse, elliptical arc, line and
+    /// NURBS; an infinite line or a polyline fails validation. With
+    /// `allowSelfIntersections` false, self-intersecting input fails with a
+    /// kernel failure (code 3, no parameter named): a contact within the kernel
+    /// point tolerance of a vertex of both curves is a junction, so chains and
+    /// branches succeed, while T-junctions, overlaps, tangencies and crossings
+    /// fail. Two separated collinear segments on the X axis produce two wires
+    /// in one body.
     ///
     /// # Errors
-    /// `a validation failure for `curves`` (code 3) for an invalid curve type
-    /// or, when the flag is false, for self-intersecting input.
+    /// A validation failure for `curves` (code 3) for an empty list or an
+    /// invalid curve type; a kernel failure (code 3) for self-intersecting input
+    /// (flag false) or all-degenerate input; an internal error (code 2) when
+    /// only some curves are degenerate.
     pub fn create_wire_from_curves(
         &self,
         curves: &[Curve3D],
@@ -455,7 +457,7 @@ impl TemporaryBRepManager {
     /// non-finite or zero-length (`≤ 1e-12`, the gTol inclusive) direction gives
     /// one for `viewDirection`. A direction of length L with `1e-12 < L ≤ 1e-6`
     /// passes the API and then fails in the kernel with an error-3 exception
-    /// carrying the mapped kernel message (the two-stage behaviour is pinned).
+    /// carrying the mapped kernel message.
     /// The view is always parallel (the sign of the direction does not matter),
     /// and no curves give an empty body, not null.
     ///
@@ -491,8 +493,10 @@ impl TemporaryBRepManager {
     /// `createProjectedBodyOutline(body, projectionPlane, tolerance)` (§8): the
     /// non-occluded silhouette curves of the body, projected onto the plane, as
     /// the boundary loops of a planar-face body. The tolerance passes through
-    /// unchanged (no negative-means-default rule and no threshold check at this
-    /// layer — item 14); `containsApproximation` reports the straight-segment
+    /// this layer unchanged; the kernel uses it when it is at least the floor
+    /// (the larger of 2e-6 and 1e-5 × the body's box diagonal) and the default
+    /// (1/1000 of the diagonal) otherwise, zero and negative values included.
+    /// `containsApproximation` reports the straight-segment
     /// replacements, which this layer makes only for curves it cannot project
     /// exactly. A null body or plane has no representation at this layer (the
     /// arguments are references); a degenerate projection plane (zero normal)
@@ -512,18 +516,19 @@ impl TemporaryBRepManager {
     }
 
     /// `createRuledSurface(sectionOne, sectionTwo)` (§8): the ruled sheet
-    /// between two wire bodies. The wires' edges are matched by index — pairs
-    /// up to the smaller count, the surplus edges dropped (the matching rule
-    /// is not recorded; pinned in `UNCERTAIN.md`) — and each matched pair
-    /// becomes one bilinear face with the two sections and the two rulings as
-    /// its boundary. The sheet is one open shell.
+    /// between two wire bodies, each taken as its whole chain of edges. When
+    /// the edge counts differ, the chain with fewer edges is split by
+    /// arc-length proportion at the points matching the other chain's joints,
+    /// so no edge is dropped; each matched pair becomes one face bounded by the
+    /// two curves and the two rulings. Curved sections are ruled the same way.
+    /// The sheet is one open shell.
     ///
     /// # Errors
-    /// A validation failure for `sectionOne`/"sectionTwo" (code 3) when a
-    /// section carries no edges. The M1 engine's rejections — a non-straight
-    /// section edge, a zero-length section — are internal errors (code 2);
-    /// the recorded behaviour for those operand classes is not known
-    /// (`UNCERTAIN.md`).
+    /// A validation failure for `sectionOne`/`sectionTwo` (code 3) when a
+    /// section is seen through an occurrence or carries no edges; an internal
+    /// error (code 2) for a section that is not a wire; a kernel failure
+    /// (code 3) when a section branches or is not connected, when one section
+    /// is closed and the other open, or when a section edge has no length.
     pub fn create_ruled_surface(
         &self,
         section_one: &BRepBody,
@@ -586,20 +591,20 @@ impl TemporaryBRepManager {
     /// out resultBodyOne, out resultBodyTwo, out bodyOneOverlappingFaces,
     /// out bodyTwoOverlappingFaces, out bodyOneOverlappingEdges, out
     /// bodyTwoOverlappingEdges, tolerance = 0.0)`: copies both bodies and
-    /// splits their faces along the boundaries of the regions where they
-    /// overlap. The four out arrays are parallel — index `i` of one body
-    /// overlaps index `i` of the other — and the input bodies are never
-    /// modified. The tolerance is the coincidence tolerance: the recorded
-    /// default `0.0` selects the kernel's point tolerance; a positive finite
-    /// value replaces it (the application of a non-zero tolerance is
-    /// unrecorded — `UNCERTAIN.md`).
+    /// splits their coincident faces (one surface within the tolerance, facing
+    /// either way, sharing area) along each other's boundaries. The four out
+    /// arrays are parallel — index `i` of one body overlaps index `i` of the
+    /// other — and the input bodies are never modified. `imprintCoincidentEdges`
+    /// filters the edge arrays only: with it every coincident edge pair, without
+    /// it only the pairs bounding an overlapping face pair. The tolerance is
+    /// never below the kernel point tolerance: a smaller value, zero, a
+    /// negative value or NaN uses 1e-6.
     ///
     /// # Errors
     /// A code-3 validation failure for `bodyOne` or `bodyTwo` when that
-    /// operand is null, and — the M1 planar engine refuses the operand
-    /// classes it cannot represent, as `booleanOperation` does — a code-2
-    /// internal error for a non-planar, multi-loop or curved-boundary
-    /// operand face.
+    /// operand is null; a kernel failure (code 3) when an operand has no faces;
+    /// an internal error (code 2) for an operand outside the planar engine's
+    /// class (a non-planar face or a curved boundary).
     pub fn imprint_overlap_bodies(
         &self,
         body_one: Option<&BRepBody>,
