@@ -616,63 +616,99 @@ impl Topology {
         faces
     }
 
-    /// True when the body is manifold: every edge is used by at most two
-    /// co-edges, and every vertex's fan is one cycle or one path on the
-    /// directed edge-end occurrences. The use-count guard also covers an
-    /// over-used edge whose end vertices are dangling, which the per-vertex
-    /// fan pass never queries.
+    /// True when the topology is manifold: every edge is used by at most two
+    /// co-edges (of loops or wires), and the co-edge ends at every vertex
+    /// form one group ([`validity::vertex_fan_is_manifold`](crate::validity::vertex_fan_is_manifold)):
+    /// faces meeting only at a vertex, or a wire edge ending at a face
+    /// vertex, make it non-manifold.
     #[must_use]
     pub fn is_manifold(&self) -> bool {
         self.edge_coedges.iter().all(|list| list.len() <= 2) && {
-            let fans = crate::validity::FanIndex::build(self);
-            (0..self.parts().vertices.len()).all(|index| fans.fan_is_manifold(self, index))
+            let mut fans = crate::validity::FanIndex::build(self);
+            (0..self.parts().vertices.len()).all(|index| fans.groups_at(index) <= 1)
         }
     }
 
-    /// True when the body is a closed solid: it has at least one lump, every
-    /// lump has at least one shell and every shell is closed. Fails with
-    /// `MissingOrEmptyBody` when the body has no lumps (an empty body is
-    /// not a solid, and this crate reports it as an error).
+    /// True when the body is a solid (`BRepBody.isSolid`): it has a face, no
+    /// wire anywhere (on the body or in a shell), none of its shells is a
+    /// sheet ([`validity::shell_is_closed`](crate::validity::shell_is_closed)),
+    /// and not every face is double-sided. When the first shell of the first
+    /// lump has no face, the shells are not tested. Neither connectivity, an
+    /// exterior shell, the shells' stored closed flags nor face orientation
+    /// is required: an inside-out closed shell is a solid. A body without
+    /// lumps is not a solid. Fails with `MissingOrEmptyBody` only when the
+    /// body id does not resolve.
     pub fn is_solid(&self, body: BodyId) -> Result<bool, TopologyError> {
         let Some(part) = self.body(body) else {
             return Err(TopologyError::MissingOrEmptyBody {
                 index: body.index(),
             });
         };
-        if part.lumps.is_empty() {
-            return Err(TopologyError::MissingOrEmptyBody {
-                index: body.index(),
-            });
-        }
-        let mut solid = true;
-        for &lump in &part.lumps {
-            let Some(lump) = self.lump(lump) else {
-                solid = false;
-                continue;
-            };
-            // A solid lump needs an exterior (non-void) shell, and every
-            // shell must be closed by its own faces — the stored `closed`
-            // flag alone is not enough.
-            let has_exterior = lump
-                .shells
+        let shells: Vec<ShellId> = part
+            .lumps
+            .iter()
+            .filter_map(|&l| self.lump(l))
+            .flat_map(|l| l.shells.iter().copied())
+            .collect();
+        let faces = self.body_faces(body);
+        let has_wire = !part.wires.is_empty()
+            || shells
                 .iter()
-                .any(|&s| self.shell(s).is_some_and(|sh| !sh.void));
-            if !has_exterior {
-                solid = false;
-                continue;
-            }
-            for &shell in &lump.shells {
-                let index = shell.index() as usize;
-                if !self
-                    .shell(shell)
-                    .is_some_and(|s| s.closed && crate::validity::shell_is_closed(self, index))
-                    || !crate::validity::shell_is_connected(self, index)
-                {
-                    solid = false;
-                }
-            }
+                .any(|&s| self.shell(s).is_some_and(|sh| !sh.wires.is_empty()));
+        if faces.is_empty() || has_wire {
+            return Ok(false);
         }
-        Ok(solid)
+        let first_shell_has_face = part
+            .lumps
+            .first()
+            .and_then(|&l| self.lump(l))
+            .and_then(|l| l.shells.first())
+            .and_then(|&s| self.shell(s))
+            .is_some_and(|s| !s.faces.is_empty());
+        if first_shell_has_face
+            && shells
+                .iter()
+                .any(|&s| !crate::validity::shell_is_closed(self, s.index() as usize))
+        {
+            return Ok(false);
+        }
+        Ok(!faces
+            .iter()
+            .all(|&f| self.face(f).is_some_and(|face| face.sides.is_double_sided())))
+    }
+
+    /// True when the lump is closed (`BRepLump.isClosed`): when its body is a
+    /// solid; otherwise false when the body has a single lump, and true for
+    /// one of several lumps unless one of its own shells is a sheet. Fails
+    /// with `MissingReference` when the lump or its body does not resolve.
+    pub fn lump_is_closed(&self, lump: LumpId) -> Result<bool, TopologyError> {
+        let missing = |kind, index| TopologyError::MissingReference { kind, index };
+        let part = self
+            .lump(lump)
+            .ok_or(missing(EntityKind::Lump, lump.index()))?;
+        let body = self
+            .body(part.body)
+            .ok_or(missing(EntityKind::Body, part.body.index()))?;
+        if self.is_solid(part.body)? {
+            return Ok(true);
+        }
+        if body.lumps.len() == 1 {
+            return Ok(false);
+        }
+        Ok(part
+            .shells
+            .iter()
+            .all(|&s| crate::validity::shell_is_closed(self, s.index() as usize)))
+    }
+
+    /// True when the body is connected: it has exactly one lump. Fails with
+    /// `MissingOrEmptyBody` when the body id does not resolve.
+    pub fn is_connected(&self, body: BodyId) -> Result<bool, TopologyError> {
+        self.body(body)
+            .map(|b| b.lumps.len() == 1)
+            .ok_or(TopologyError::MissingOrEmptyBody {
+                index: body.index(),
+            })
     }
 
     /// The faces of a body (lumps to shells to faces), in insertion order.
