@@ -2946,12 +2946,12 @@ mod tests {
         assert!(sheet.validate().is_empty());
     }
 
-    /// The matching rule for wires with different edge counts is not recorded
-    /// (§8): the crate matches by index up to the smaller count and drops
-    /// the surplus edges (`UNCERTAIN.md` entry 27).
+    /// Sections with different edge counts: the segment is split, by
+    /// arc-length proportion, at the point matching the L's corner, so no
+    /// edge is dropped — 2 faces, 7 edges (two pieces of the segment, the
+    /// L's two edges, three rulings), 6 vertices, a valid sheet.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn create_ruled_surface_surplus_edges_are_dropped() {
+    fn create_ruled_surface_splits_the_shorter_section() {
         let mgr = TemporaryBRepManager::get();
         let seg =
             |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
@@ -2965,26 +2965,36 @@ mod tests {
         let two = mgr
             .create_wire_from_curves(
                 &[
-                    seg(Point3::new(0.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
-                    seg(Point3::new(2.0, 1.0, 0.0), Point3::new(3.0, 1.0, 0.0)),
+                    seg(Point3::new(0.0, 1.0, 1.0), Point3::new(1.0, 1.0, 1.0)),
+                    seg(Point3::new(1.0, 1.0, 1.0), Point3::new(1.0, 2.0, 1.0)),
                 ],
                 false,
             )
             .expect("the wire builds")
             .0;
-        let sheet = mgr
-            .create_ruled_surface(&one, &two)
-            .expect("the sheet builds");
-        assert_eq!(sheet.faces().len(), 1);
-        assert!(sheet.validate().is_empty());
+        for (first, second) in [(&one, &two), (&two, &one)] {
+            let sheet = mgr
+                .create_ruled_surface(first, second)
+                .expect("the sheet builds");
+            assert_eq!(sheet.faces().len(), 2);
+            assert_eq!(sheet.edges().len(), 7);
+            assert_eq!(sheet.vertices().len(), 6);
+            assert!(sheet.validate().is_empty());
+            // The split point sits halfway along the segment.
+            assert!(sheet.vertices().iter().any(|&v| {
+                sheet
+                    .vertex(v)
+                    .expect("the vertex resolves")
+                    .point
+                    .distance_to(Point3::new(0.5, 0.0, 0.0))
+                    <= 1e-12
+            }));
+        }
     }
 
-    /// The M1 engine takes straight section edges: a curved section is an
-    /// internal error, code 2 (§8 records no behaviour for the operand class;
-    /// `UNCERTAIN.md` entry 27).
+    /// A closed section against an open one is a kernel failure (code 3).
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn create_ruled_surface_rejects_curved_sections() {
+    fn create_ruled_surface_refuses_a_closed_and_an_open_section() {
         let mgr = TemporaryBRepManager::get();
         let seg =
             |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
@@ -2996,14 +3006,89 @@ mod tests {
             )
             .expect("the wire builds")
             .0;
-        let err = mgr
-            .create_ruled_surface(&curved, &straight)
-            .expect_err("the curved section is refused");
-        assert_eq!(
-            err.code(),
-            crate::error::GenericErrorCode::InternalValidationError
+        for (first, second) in [(&curved, &straight), (&straight, &curved)] {
+            let err = mgr
+                .create_ruled_surface(first, second)
+                .expect_err("closure must match");
+            assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        }
+    }
+
+    /// Curved sections are ruled too: two coaxial unit circles one apart give
+    /// one face — the band between them, area 2π — bounded by the two circles
+    /// and the seam ruling used on both sides.
+    #[test]
+    fn create_ruled_surface_between_coaxial_circles() {
+        use cw_math::eval::SurfaceEvaluator;
+        let mgr = TemporaryBRepManager::get();
+        let bottom = circle_wire(1.0, Point3::ORIGIN);
+        let top = circle_wire(1.0, Point3::new(0.0, 0.0, 1.0));
+        let sheet = mgr
+            .create_ruled_surface(&bottom, &top)
+            .expect("the band builds");
+        assert_eq!(sheet.faces().len(), 1);
+        assert_eq!(sheet.edges().len(), 3);
+        assert!(sheet.validate().is_empty());
+        let face = sheet.face(sheet.faces()[0]).expect("the face resolves");
+        // The area by Gauss–Legendre quadrature over the surface's domain.
+        let (nodes, weights) = gauss_legendre_16();
+        let (ur, vr) = (face.surface.u_range(), face.surface.v_range());
+        let spans = 64;
+        let mut area = 0.0;
+        for s in 0..spans {
+            let (u0, u1) = (
+                ur.start + ur.length() * s as f64 / spans as f64,
+                ur.start + ur.length() * (s + 1) as f64 / spans as f64,
+            );
+            for (&xu, &wu) in nodes.iter().zip(&weights) {
+                let u = 0.5 * (u0 + u1) + 0.5 * (u1 - u0) * xu;
+                for (&xv, &wv) in nodes.iter().zip(&weights) {
+                    let v = 0.5 * (vr.start + vr.end) + 0.5 * vr.length() * xv;
+                    let d = face
+                        .surface
+                        .evaluate(cw_math::Point2::new(u, v), 1)
+                        .expect("evaluates");
+                    area += wu * wv * d.du.cross(d.dv).length() * 0.25 * (u1 - u0) * vr.length();
+                }
+            }
+        }
+        assert!(
+            (area - std::f64::consts::TAU).abs() <= 1e-9,
+            "area {area}"
         );
-        assert!(err.message().contains("straight"), "got: {}", err.message());
+    }
+
+    /// The 16-point Gauss–Legendre nodes and weights on [−1, 1].
+    fn gauss_legendre_16() -> ([f64; 16], [f64; 16]) {
+        let half_nodes = [
+            0.095_012_509_837_637_44,
+            0.281_603_550_779_258_9,
+            0.458_016_777_657_227_4,
+            0.617_876_244_402_643_8,
+            0.755_404_408_355_003,
+            0.865_631_202_387_831_8,
+            0.944_575_023_073_232_6,
+            0.989_400_934_991_649_9,
+        ];
+        let half_weights = [
+            0.189_450_610_455_068_5,
+            0.182_603_415_044_923_6,
+            0.169_156_519_395_002_5,
+            0.149_595_988_816_576_7,
+            0.124_628_971_255_533_9,
+            0.095_158_511_682_492_78,
+            0.062_253_523_938_647_89,
+            0.027_152_459_411_754_1,
+        ];
+        let mut nodes = [0.0; 16];
+        let mut weights = [0.0; 16];
+        for i in 0..8 {
+            nodes[i] = -half_nodes[i];
+            weights[i] = half_weights[i];
+            nodes[8 + i] = half_nodes[i];
+            weights[8 + i] = half_weights[i];
+        }
+        (nodes, weights)
     }
 
     /// A box of the given dimensions centred at `center` (the same convention
