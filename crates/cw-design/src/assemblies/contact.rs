@@ -71,6 +71,8 @@ pub(crate) struct ContactStore {
     pub analysis_enabled: bool,
     /// `Design.isContactSetAnalysis`.
     pub set_analysis: bool,
+    /// The last number used in a default name.
+    pub counter: u64,
 }
 
 /// The contact-set operations of the history.
@@ -104,10 +106,9 @@ impl State {
         match op {
             ContactOp::Add(members) => {
                 let index = self.alloc();
-                let n = (1u64..)
-                    .map(|k| format!("{BASE_NAME}{k}"))
-                    .find(|n| !self.contacts.sets.values().any(|s| &s.name == n))
-                    .unwrap_or_default();
+                // The contact sets have their own counter; numbers are never reused.
+                self.contacts.counter += 1;
+                let n = format!("{BASE_NAME}{}", self.contacts.counter);
                 self.contacts.sets.insert(
                     index,
                     ContactSetRecord {
