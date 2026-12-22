@@ -340,6 +340,41 @@ impl SketchCurve {
     }
 }
 
+/// A fitted spline's condition at one of its fit points: a tangent in handle space (a
+/// tangent handle's half-length vector over the spline's handle scale, or a blend's
+/// continuity vector) and, beside it, an optional curvature vector (towards the centre of
+/// curvature, of length 1/radius).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FitCondition {
+    /// The fit point's index.
+    pub index: usize,
+    /// The tangent in handle space.
+    pub tangent: Vector3,
+    /// The curvature vector, if any.
+    pub curvature: Option<Vector3>,
+}
+
+impl FitCondition {
+    /// The condition carried through the similarity `m`: the tangent turns with it, the
+    /// curvature also shrinks by its scale.
+    #[must_use]
+    pub fn transformed(&self, m: &Matrix4) -> Self {
+        let turn = |v: Vector3| m.transform_vector(v);
+        let scale = turn(Vector3::X).length();
+        Self {
+            index: self.index,
+            tangent: {
+                let t = turn(self.tangent);
+                if scale > 0.0 { t * (1.0 / scale) } else { t }
+            },
+            curvature: self.curvature.map(|k| {
+                let k = turn(k);
+                if scale > 0.0 { k * (1.0 / (scale * scale)) } else { k }
+            }),
+        }
+    }
+}
+
 /// The analytic backing of a sketch curve. Lines and arcs/circles are stored in sketch space;
 /// ellipses, elliptical arcs and conics carry their defining geometry (a conic stores its
 /// rational NURBS form plus rho and the three defining points); splines store their control
@@ -364,9 +399,15 @@ pub enum CurveGeometry {
         control_points: Vec<Point3>,
         knots: Vec<f64>,
     },
+    /// A fitted spline (§8.10): the minimum-energy quintic through its fit points under its
+    /// fit conditions (closed when the last fit point lies on the first). `curve` holds the
+    /// stored curve when it is not that fit — a piece of a split or trimmed spline keeps the
+    /// exact part of the original until its fit points next change.
     FittedSpline {
         degree: u32,
         fit_points: Vec<Point3>,
+        conditions: Vec<FitCondition>,
+        curve: Option<NurbsCurve3>,
     },
     /// A fixed spline stores its NURBS definition unchanged so `replaceGeometry` semantics
     /// (swap in a new NURBS) and `geometry` can be reproduced exactly: a rational input keeps
