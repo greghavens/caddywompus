@@ -130,7 +130,7 @@ impl Prim {
 
     /// The direction an angle constraint measures: a plane's normal, a line's direction
     /// or a circle's normal.
-    fn direction(&self) -> Option<[f64; 3]> {
+    pub(crate) fn direction(&self) -> Option<[f64; 3]> {
         match self {
             Self::Plane { normal, .. } | Self::Circle { normal, .. } => Some(*normal),
             Self::Axis { dir, .. } => Some(*dir),
