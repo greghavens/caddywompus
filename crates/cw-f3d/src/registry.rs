@@ -8,7 +8,7 @@
 //! included (some ids do not have the usual GUID shape).
 
 /// Registered type ids and their current versions, sorted by id bytes.
-pub const REGISTERED_TYPES: [(&str, u32); 1926] = [
+pub static REGISTERED_TYPES: [(&str, u32); 1926] = [
     ("002B4C56-3CF5-477F-8AD4-DACC374E88C5", 0),
     ("00681B69-7479-43FC-84C9-27C5A7B38027", 0),
     ("0088A0D1-D93D-4F2A-823C-816822DA8FDA", 0),
