@@ -64,7 +64,7 @@ use std::io::Read;
 
 use cw_math::Point3;
 
-use crate::cage::{Cage, Radial, RawEdge, RawFace, RawGrip, RawVertex};
+use crate::cage::{Cage, Mirror, Radial, RawEdge, RawFace, RawGrip, RawVertex};
 
 /// The seven-byte version tag (§5.4). The reader reads exactly these seven
 /// bytes and refuses anything else ([`TsmErrorKind::BadTag`]).
@@ -342,6 +342,18 @@ pub struct RadialRecords {
     pub maps: [BTreeMap<i32, i32>; 6],
 }
 
+/// A mirror symmetry record (extension 105, `105sym 0`) as written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MirrorRecords {
+    /// The frame origin, first axis and second axis, each as `x y z w`.
+    pub plane: [f64; 12],
+    /// The isolated faces.
+    pub isolate: Vec<i32>,
+    /// Element and image maps, in the order `fr`, `er`, `vr` (elements on
+    /// the positive side of the plane), then `f`, `e`, `v` (the others).
+    pub maps: [BTreeMap<i32, i32>; 6],
+}
+
 /// The frozen entities (extension 50001).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FrozenRecords {
@@ -396,6 +408,8 @@ pub struct TsmSurface {
     pub creases: Option<CreaseRecords>,
     /// Extension 105, when present.
     pub radial: Option<RadialRecords>,
+    /// Extension 105: the mirror symmetry records, in order.
+    pub mirrors: Vec<MirrorRecords>,
     /// Extension 50000: the linked grips.
     pub linked_grips: Vec<i32>,
     /// Extension 50001: the frozen entities.
@@ -438,6 +452,7 @@ impl TsmSurface {
             grips: Vec::new(),
             creases: None,
             radial: None,
+            mirrors: Vec::new(),
             linked_grips: Vec::new(),
             frozen: FrozenRecords::default(),
             tol: DEFAULT_TOLERANCE,
@@ -691,6 +706,27 @@ pub fn write_tsm(surface: &TsmSurface) -> String {
             out.push('\n');
         }
     }
+    for mirror in &surface.mirrors {
+        out.push_str("105sym 0\n105plane");
+        for c in &mirror.plane {
+            let _ = write!(out, " {}", fmt_real_18(*c));
+        }
+        out.push('\n');
+        if !mirror.isolate.is_empty() {
+            out.push_str("105isolate");
+            for f in &mirror.isolate {
+                let _ = write!(out, " {f}");
+            }
+            out.push('\n');
+        }
+        for (keyword, map) in MIRROR_MAP_KEYWORDS.iter().zip(&mirror.maps) {
+            let _ = write!(out, "105a {keyword}");
+            for (id, value) in map {
+                let _ = write!(out, "  {id} {value}");
+            }
+            out.push('\n');
+        }
+    }
     for g in &surface.linked_grips {
         let _ = writeln!(out, "50000grip {g}");
     }
@@ -725,6 +761,9 @@ pub fn write_tsm(surface: &TsmSurface) -> String {
 
 /// The keywords of the six radial partner maps, in written order.
 const RADIAL_MAP_KEYWORDS: [&str; 6] = ["ef", "er", "ff", "fr", "vf", "vr"];
+
+/// The keywords of the six mirror maps, in written order.
+const MIRROR_MAP_KEYWORDS: [&str; 6] = ["fr", "er", "vr", "f", "e", "v"];
 
 /// The `end-conditions` header text (§5.4).
 #[must_use]
@@ -832,16 +871,18 @@ pub fn read_tsm(text: &str) -> Result<TsmSurface, TsmError> {
         compat_version: 0,
         ..TsmSurface::new()
     };
-    let mut radial = RadialBuilder::default();
+    let mut symmetry: Vec<SymmetryBuilder> = Vec::new();
     for line in text[TSM_TAG.len()..].lines() {
         let mut tokens = line.split_whitespace();
         let Some(keyword) = tokens.next() else {
             continue;
         };
         let rest: Vec<&str> = tokens.collect();
-        read_line(&mut surface, &mut radial, keyword, &rest)?;
+        read_line(&mut surface, &mut symmetry, keyword, &rest)?;
     }
-    surface.radial = radial.finish();
+    for record in symmetry {
+        record.finish(&mut surface);
+    }
     if surface.behavior_version < 4_002_000
         && (surface.creases.is_some() || surface.end_conditions == 2)
     {
@@ -859,26 +900,41 @@ pub fn read_tsm(text: &str) -> Result<TsmSurface, TsmError> {
     Ok(surface)
 }
 
-/// The radial symmetry lines as they are read.
+/// One symmetry record (a `105sym` line and the lines after it) as it is
+/// read.
 #[derive(Default)]
-struct RadialBuilder {
-    kind: Option<i32>,
+struct SymmetryBuilder {
+    kind: i32,
     plane: Option<[f64; 12]>,
     isolate: Vec<i32>,
     segments: i32,
     sweep: Option<f64>,
     maps: [BTreeMap<i32, i32>; 6],
+    mirror_maps: [BTreeMap<i32, i32>; 6],
 }
 
-impl RadialBuilder {
-    fn finish(self) -> Option<RadialRecords> {
-        (self.kind == Some(1)).then(|| RadialRecords {
-            plane: self.plane.unwrap_or([0.0; 12]),
-            isolate: self.isolate,
-            segments: self.segments,
-            sweep: self.sweep.unwrap_or(1.0),
-            maps: self.maps,
-        })
+impl SymmetryBuilder {
+    /// Adds the record to the surface: kind 1 is radial (the first one is
+    /// kept), kind 0 a mirror; other kinds are skipped.
+    fn finish(self, surface: &mut TsmSurface) {
+        let plane = self.plane.unwrap_or([0.0; 12]);
+        match self.kind {
+            1 if surface.radial.is_none() => {
+                surface.radial = Some(RadialRecords {
+                    plane,
+                    isolate: self.isolate,
+                    segments: self.segments,
+                    sweep: self.sweep.unwrap_or(1.0),
+                    maps: self.maps,
+                });
+            }
+            0 => surface.mirrors.push(MirrorRecords {
+                plane,
+                isolate: self.isolate,
+                maps: self.mirror_maps,
+            }),
+            _ => {}
+        }
     }
 }
 
@@ -902,7 +958,7 @@ fn ints(fields: &[&str], what: &str) -> Result<Vec<i32>, TsmError> {
 
 fn read_line(
     surface: &mut TsmSurface,
-    radial: &mut RadialBuilder,
+    symmetry: &mut Vec<SymmetryBuilder>,
     keyword: &str,
     rest: &[&str],
 ) -> Result<(), TsmError> {
@@ -918,10 +974,14 @@ fn read_line(
             let text = first.ok_or_else(|| bad("cap-type is missing a field"))?;
             surface.cap_type = CapType::from_text(text)
                 .or_else(|| {
-                    text.parse::<i32>()
-                        .ok()
-                        .and_then(|v| [-1, 0, 1, 2].contains(&v).then_some(v))
-                        .map(CapType::from_raw)
+                    // A stored value of 3 or more is replaced by the default, G1.
+                    text.parse::<i32>().ok().map(|v| {
+                        if v >= 3 {
+                            CapType::G1
+                        } else {
+                            CapType::from_raw(v)
+                        }
+                    })
                 })
                 .ok_or_else(|| bad("unknown cap-type"))?;
         }
@@ -1007,16 +1067,22 @@ fn read_line(
             surface.creases.get_or_insert_with(Default::default).vertices =
                 ints(rest, "100verts")?;
         }
-        "105sym" => radial.kind = Some(int(first, "105sym")?),
+        "105sym" => symmetry.push(SymmetryBuilder {
+            kind: int(first, "105sym")?,
+            ..SymmetryBuilder::default()
+        }),
+        "105plane" | "105isolate" | "105r" | "105a" if symmetry.is_empty() => {}
         "105plane" => {
+            let radial = symmetry.last_mut().expect("checked above");
             let mut plane = [0.0; 12];
             for (i, cell) in plane.iter_mut().enumerate() {
                 *cell = real(rest.get(i), "105plane")?;
             }
             radial.plane = Some(plane);
         }
-        "105isolate" => radial.isolate = ints(rest, "105isolate")?,
+        "105isolate" => symmetry.last_mut().expect("checked above").isolate = ints(rest, "105isolate")?,
         "105r" => {
+            let radial = symmetry.last_mut().expect("checked above");
             let key = first.ok_or_else(|| bad("105r is missing a field"))?;
             match *key {
                 "segments" => radial.segments = int(rest.get(1), "105r segments")?,
@@ -1030,6 +1096,17 @@ fn read_line(
                         radial.maps[at] = values.chunks(2).map(|p| (p[0], p[1])).collect();
                     }
                 }
+            }
+        }
+        "105a" => {
+            let record = symmetry.last_mut().expect("checked above");
+            let key = first.ok_or_else(|| bad("105a is missing a field"))?;
+            if let Some(at) = MIRROR_MAP_KEYWORDS.iter().position(|k| k == key) {
+                let values = ints(&rest[1..], "105a map")?;
+                if values.len() % 2 != 0 {
+                    return Err(bad("a 105a map entry is missing its value"));
+                }
+                record.mirror_maps[at] = values.chunks(2).map(|p| (p[0], p[1])).collect();
             }
         }
         "50000grip" => surface.linked_grips.push(int(first, "50000grip")?),
@@ -1312,6 +1389,31 @@ pub fn encode_cage(cage: &Cage, meta: &TsmSurface) -> TsmSurface {
             maps: [ef, er, ff, fr, vf, vr],
         });
     }
+    out.mirrors = cage
+        .mirrors()
+        .iter()
+        .map(|mirror| {
+            let split = |map: &BTreeMap<u32, (u32, bool)>, record: &dyn Fn(u32) -> i32| {
+                let mut flagged = BTreeMap::new();
+                let mut plain = BTreeMap::new();
+                for (&a, &(b, flag)) in map {
+                    let side = if flag { &mut flagged } else { &mut plain };
+                    side.insert(record(a), record(b));
+                }
+                (flagged, plain)
+            };
+            let (fr, f) = split(&mirror.faces, &face_record);
+            let (er, e) = split(&mirror.edges, &edge_record);
+            let (vr, v) = split(&mirror.vertices, &vertex_record);
+            let mut isolate: Vec<i32> = mirror.isolate.iter().map(|&f| face_record(f)).collect();
+            isolate.sort_unstable();
+            MirrorRecords {
+                plane: mirror.plane,
+                isolate,
+                maps: [fr, er, vr, f, e, v],
+            }
+        })
+        .collect();
     let sorted = |mut v: Vec<i32>| {
         v.sort_unstable();
         v
@@ -1639,8 +1741,36 @@ pub fn decode_cage(surface: &TsmSurface) -> Result<Cage, TsmError> {
         }
         None => None,
     };
+    let mut mirrors = Vec::new();
+    for m in &surface.mirrors {
+        let join = |flagged: &BTreeMap<i32, i32>, plain: &BTreeMap<i32, i32>, table: usize| -> Result<BTreeMap<u32, (u32, bool)>, TsmError> {
+            let mut out = BTreeMap::new();
+            for (map, flag) in [(flagged, true), (plain, false)] {
+                for (&a, &b) in map {
+                    if a < 0 || b < 0 || a as usize >= table || b as usize >= table {
+                        return Err(bad("a 105a map entry names a record that does not exist"));
+                    }
+                    out.insert(a as u32, (b as u32, flag));
+                }
+            }
+            Ok(out)
+        };
+        let isolate = m
+            .isolate
+            .iter()
+            .map(|&f| live_record(&surface.faces, f, "a 105isolate record"))
+            .collect::<Result<Vec<u32>, TsmError>>()?;
+        mirrors.push(Mirror {
+            plane: m.plane,
+            isolate,
+            faces: join(&m.maps[0], &m.maps[3], surface.faces.len())?,
+            edges: join(&m.maps[1], &m.maps[4], surface.edges.len())?,
+            vertices: join(&m.maps[2], &m.maps[5], surface.vertices.len())?,
+        });
+    }
     let mut cage = Cage::from_raw_parts(faces, edges, vertices, grips, surface.creases.is_some());
     cage.set_radial(radial);
+    cage.set_mirrors(mirrors);
     Ok(cage)
 }
 
