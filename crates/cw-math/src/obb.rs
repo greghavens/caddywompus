@@ -24,7 +24,7 @@ pub fn is_valid_obb_size(value: f64) -> bool {
 /// Confirmed against Fusion (UNCERTAIN.md item 17): the reference constructor accepted the
 /// tested perpendicular pair and the tested near-perpendicular width direction, rejected
 /// the tested width direction further off a right angle than the accepted near-perpendicular
-/// one, and callers read back normalised direction values (details in the review registry).
+/// one, and callers read back normalised direction values.
 /// Local formula: cw-math decides the check as a
 /// dot-product test (`|dot| <= 1e-12`). Storage difference: cw-math additionally squares
 /// the accepted width up to the length direction (a local width adjustment), which can
@@ -64,7 +64,7 @@ impl OrientedBoundingBox3 {
     ///   [`is_valid_obb_size`].
     ///
     /// The payloads are this crate's parameter names; the reference message spells the two
-    /// direction labels camel-case (mapping in the review registry), which the API layer
+    /// direction labels camel-case, which the API layer
     /// applies when translating.
     pub fn new(
         center: Point3,
@@ -230,7 +230,7 @@ impl OrientedBoundingBox3 {
     ///
     /// Confirmed against Fusion (UNCERTAIN.md item 17): the recorded reference outcomes are
     /// that the tested point exactly on a face was contained and the tested point just
-    /// beyond the bound was not (details in the review registry).
+    /// beyond the bound was not.
     #[inline]
     #[must_use]
     pub fn contains(&self, p: Point3) -> bool {
