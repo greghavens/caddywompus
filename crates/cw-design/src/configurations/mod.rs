@@ -8,5 +8,6 @@ pub mod insert;
 pub mod limit;
 pub mod part_number;
 pub mod rules;
+pub mod rules_api;
 pub mod snaps;
 pub mod table;
