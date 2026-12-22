@@ -3,13 +3,14 @@
 //!
 //! `registerCustomSDFCallback(id, callback)` registers a client-implemented SDF provider
 //! under a string id, referenced by `GeometryGraphNodeProperty.customSDFCallbackID`. The
-//! id is hashed and looked up in the model's reference store, which **reuses the existing
-//! entry for an id that is already registered**: the new handler replaces the old one on
-//! that entry, so a duplicate id silently rebinds and the call returns true (UNCERTAIN-51
-//! resolved). Registration is per model (per reference store), not global, and the call
-//! has **no timeline-marker precondition**. The raw API stores a non-owning raw pointer,
-//! so the client must keep the handler alive until it is unregistered — modelled here
-//! with the `'store` lifetime on [`AvkRefStore`].
+//! id is hashed and looked up in the model's reference store (lookup layout and
+//! **existing-entry reuse** recorded in the registry): the new handler replaces the old
+//! one on that entry, so a duplicate id silently rebinds and the call returns true
+//! (UNCERTAIN-51 resolved). Registration is per model (per reference store), not global,
+//! and the call has **no timeline-marker precondition**. The raw API stores a non-owning
+//! raw pointer (storage recorded in the registry), so the client must keep the handler
+//! alive until it is unregistered — modelled here with the `'store` lifetime on
+//! [`AvkRefStore`].
 //!
 //! The handler's two pure virtuals (§10.2): `boundingBox` writes the extent of the field
 //! into a box object and returns true when that extent is meaningful (the host queries it
@@ -43,7 +44,8 @@ pub trait CustomSDFCallbackEventHandler: Send + Sync {
 
 /// The box object the host passes to `boundingBox` (§10.2). The box adapter creates it
 /// with both corner points at (0, 0, 0), passes it to the handler, ignores the returned
-/// bool and then reads the minimum and maximum points back (six doubles, min first).
+/// bool and then reads the corner points back (the adapter sequence and readback layout
+/// recorded in the registry).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoundingBoxOut {
     /// The minimum corner.

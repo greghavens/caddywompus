@@ -88,7 +88,7 @@ const POINT_BUDGET: u64 = 1 << 24;
 
 /// The grid count from an `extent / elementSize` quotient: truncated toward zero; a NaN or
 /// overflowing quotient becomes an enormous count (the conversion recorded in the registry), which
-/// passes the `≥ 2` test and then fails the allocation.
+/// passes the `≥ 2` test and fails the allocation (the guard path recorded in the registry).
 fn count_of(quotient: f64) -> u64 {
     if quotient.is_nan() {
         u64::MAX
@@ -808,7 +808,7 @@ mod tests {
         // (`NaN <= 0` is false); the resulting counts pass the unsigned `≥ 2` count test,
         // and the fill ends in an escaping std::bad_alloc that
         // `setBoundingBoxSampling_raw` does not catch (the NaN count conversion, guard and
-        // allocation path recorded in the registry). The crate's code-2
+        // allocation path — the full trace recorded in the registry). The crate's code-2
         // allocation failure is a local model (POINT_BUDGET); what code the host logs for
         // the escaping allocation exception (its bridge model suggests 1, UnexpectedError)
         // is runtime-only. Isolated in `sampler::set_bounding_box_sampling`; the same
@@ -937,8 +937,8 @@ mod tests {
         // `isPerpendicularTo` test and its code 100 propagates out of
         // `setPlaneSampling_raw` unwrapped — the call site (`isPerpendicularTo_raw`,
         // vtable slot recorded in the registry) has no try/catch. The host's
-        // guards pass a zero-length axis (recorded in the registry; `isValid` is the
-        // proxy-state check, not a magnitude check), and the
+        // guards pass a zero-length axis (recorded in the registry; the validity guard is
+        // the proxy-state check, not a magnitude check), and the
         // normalised copy of the axis stays zero-length (recorded in the registry), so the
         // test runs on the zero vector. The host's code-3 non-orthogonal-axis branch is only reached for
         // non-zero non-perpendicular axes. Isolated in `sampler::set_plane_sampling`.
@@ -1286,8 +1286,8 @@ mod tests {
     /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): Fusion wires a geometry
     /// reference into that channel (recorded in the registry); the sampling evidence is item 7's evaluation — `evaluateLevelSet_raw`
     /// evaluates `field_ref_for_boundary` per point, and that boundary field is built
-    /// from the volume's boundary_sdf descriptor (the export-path builder is export-only,
-    /// recorded in the registry). Open: whether Fusion fills it from the boundary body's
+    /// from the volume's boundary_sdf descriptor (the evaluation and construction recorded
+    /// in the registry; the export-path builder is export-only, recorded in the registry). Open: whether Fusion fills it from the boundary body's
     /// own SDF when the output node is unconnected. Compare against Fusion with a
     /// boundary body and an unconnected BoundarySDF output node: evaluate the level set
     /// and check whether the body's SDF fills the channel. Both pins stand; the

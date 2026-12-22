@@ -10,10 +10,10 @@
 //! Edit flow per section 10: every mutating method first runs the shared edit preconditions
 //! (code 3), then the API-layer checks, then the undoable request (modelled in
 //! [`crate::requests`]) runs its own re-checks. AVK's `add_connector` outcome codes are
-//! reproduced in order: source/destination node present (6), no self-join and no cycle (24),
+//! reproduced (the check order recorded in the registry): source/destination node present (6), no self-join and no cycle (24),
 //! pin indexes in range (9), equal value types (10), destination input unconnected (11 —
-//! unreachable through the API because the request removes the old connector first) and the
-//! connector not already present (8 — likewise unreachable). Outcomes 6/9/10/11/8 are reported
+//! unreachable through the API, recorded in the registry) and the connector not already
+//! present (8 — likewise unreachable). Outcomes 6/9/10/11/8 are reported
 //! as code 3 carrying the request's status text.
 
 use crate::error::VolumeError;
@@ -507,8 +507,8 @@ impl Graph {
     /// preconditions; the argument pin null or not a pin of this implementation (a handle
     /// that does not resolve here); both pins the same direction (argument order does not
     /// matter); the pins belong to different graph types. Then the undoable
-    /// `VolFieldGraphConnectRequest`: the input pin's existing connector is removed first
-    /// and the new one replaces it; if AVK refuses the new connector the request fails and
+    /// `VolFieldGraphConnectRequest`: the input pin's existing connector is removed and
+    /// the new one replaces it (the request sequence recorded in the registry); if AVK refuses the new connector the request fails and
     /// the earlier connector comes back (inferred: the undoable transaction rolls back).
     pub fn connect(&mut self, a: PinRef, b: PinRef, ctx: &EditContext) -> Result<(), VolumeError> {
         ctx.check()?;
@@ -696,7 +696,8 @@ impl Graph {
     /// (recorded in the registry). Types 1/2 only
     /// check nodes whose descriptor is in the required set (others are skipped) and require
     /// `Outcome::ok` with a non-null payload; type 3 checks every channel node and requires
-    /// `Outcome::ok` alone; any other model type breaks on the first channel node. An empty
+    /// `Outcome::ok` alone; any other model type breaks (the first-channel-node early exit
+    /// recorded in the registry). An empty
     /// channel-node list returns the initial true. There is no presence test anywhere: a
     /// required channel with no channel node is never checked. The original can therefore
     /// return false where this implementation returns `Ok(true)` or an `Err`, and returns
@@ -1230,7 +1231,7 @@ mod tests {
 
     /// U-56 (item 6): the gate mechanism is settled; the per-node rules stand open.
     /// Settled (2026-12-21, decompiled): `node_has_good_inputs` gates on a property fetch
-    /// and a usability check (recorded in the registry); false throws code 0x16 = 22, an input UUID absent from the graph throws code
+    /// and a usability check (the gate order recorded in the registry); false throws code 0x16 = 22, an input UUID absent from the graph throws code
     /// 0x18 = 24. The dumped bodies do not enumerate each node type's rule, and the
     /// outcome-22 message literal is not pinned. The crate treats every stored property
     /// value as usable, so `has_valid_properties` is always true and outcome 22 never
@@ -1259,8 +1260,8 @@ mod tests {
     /// crate's cell graph creates only 6/7). Outside the graph's set → null without an
     /// exception; a missing channel node throws code 2 with the node validation diagnostic
     /// (recorded in the registry). Each descriptor carries a kind tag ("density" = scalar,
-    /// "lattice_coords" = vector); the cell-mapping names are stored truncated
-    /// (recorded in the registry). The scalar/vector/colour
+    /// "lattice_coords" = vector) — the factory tag assignment recorded in the registry;
+    /// the cell-mapping names are stored truncated (recorded in the registry). The scalar/vector/colour
     /// split matches the kind tags and the output-channel type assertions. Open part: the
     /// original's name strings — in Fusion a node's name is the optional "name" property
     /// (the read path and change notification recorded in the registry), `outputNode_raw` never assigns one, and VolumetricXLayer10
@@ -1283,7 +1284,7 @@ mod tests {
     /// UNCERTAIN-14 (settled): the decompiled `canEvaluateGraph_raw` checks
     /// every channel node for `VolFieldModelType::TexturedLattice` (type 3) with no
     /// descriptor filter and no required-channel presence test — each channel node's
-    /// descriptor is resolved through the registry lookup (recorded in the registry) and only
+    /// descriptor is resolved (the per-descriptor resolution recorded in the registry) and only
     /// `Outcome::ok` is required (types 1/2 additionally require a non-null payload and
     /// skip descriptors outside their set). The crate checks every channel node for type 3
     /// via the input walk. Divergences: the original has no presence test (a missing

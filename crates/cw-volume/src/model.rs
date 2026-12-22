@@ -564,7 +564,7 @@ mod tests {
     /// evaluation. `DcVolFieldCustomModel::compute` revalidates the
     /// transform-ref list (the revalidation call chain recorded in the
     /// registry): an empty path gives false, a dead path leaf resolves to a
-    /// nil UUID, and the recompute ends with the graph-changed notification (the
+    /// nil UUID, and the recompute ends with a terminal notification (the
     /// terminal call recorded in the registry). Without a volumetric model: the no-model diagnostic, recorded in the
     /// registry. Moves are therefore picked up at
     /// the design-capture recompute boundary, and a deleted occurrence fails the liveness
@@ -597,8 +597,9 @@ mod tests {
     /// (no synthesis from the boundary body, which would need the geometry crates).
     /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): Fusion does wire a
     /// geometry reference into the channel — `setBoundaryBodyDesc` (BaseModelDesc /
-    /// VolumetricModelDesc) stores the boundary body as a `GeomRefDesc`, then a wiring
-    /// helper wires that reference to the channel (recorded in the registry); the body is also
+    /// VolumetricModelDesc) stores the boundary body as a `GeomRefDesc`, and a wiring
+    /// helper wires that reference to the channel (the store-then-wire sequence recorded
+    /// in the registry); the body is also
     /// fed as an AvkRef by `updateBoundaryBodyAvkRef`. Open: the three callers of
     /// the wiring helper are model-update helpers whose exact trigger is untraced, and the
     /// body's own SDF is computed in the geometry kernel. Compare against Fusion with a

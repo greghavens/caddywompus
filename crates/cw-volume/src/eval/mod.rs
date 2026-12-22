@@ -1050,7 +1050,7 @@ mod tests {
     /// persistence 0.35) where the crate runs value noise with a quintic fade, weight
     /// persistence^d and defaults stride 1, persistence 0.5; Voronoi returns raw
     /// n-th-closest distances (FNumber = selection index over the 27-cell neighbourhood,
-    /// sqrt after selection, Manhattan = L1 without sqrt, weight (2p)^i;
+    /// the selection and sqrt-after-selection order recorded in the registry; Manhattan = L1 without sqrt, weight (2p)^i;
     /// persistence default 0.35) where the crate maps distances onto
     /// [-1, 1] and reads FNumber as features per axis; SmoothMinimum selects a body by
     /// the `type` property (six-entry registry recorded in the registry; unknown → first
@@ -1062,8 +1062,8 @@ mod tests {
     /// evaluates to nothing via a validity gate) where the crate normalises, applies
     /// +shift and switches to cos — the pin's values use unit directions and shift 0,
     /// so they hold under both conventions. Open: the six smooth-min bodies (located,
-    /// not transcribed), SphereUVW, TransformCoords/
-    /// HomogenousTransformCoords, FalloffMapping and BinaryOperatorScalar (bodies not
+    /// not transcribed), SphereUVW, TransformCoords (the dump's companion
+    /// coordinate-mapper name recorded in the registry), FalloffMapping and BinaryOperatorScalar (bodies not
     /// traced), and ReferencedGeometrySDF (resolves in the geometry kernel). The crate
     /// implements the reference maths pinned by the tests above; compare each value
     /// below against Fusion for the same inputs and properties.

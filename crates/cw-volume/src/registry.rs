@@ -2,7 +2,7 @@
 //!
 //! The registry holds **53** node descriptions. Each description carries a name, a UUID, a
 //! list of input pins, a list of output pins and a list of property declarations. Lookup by
-//! name (`avksdk::get_node_descriptions`, name lookup `get_node_description_by_name`) hashes the name bytes
+//! name (the lookup helpers recorded in the registry) hashes the name bytes
 //! (the hash is recorded in the registry), so the match is exact and case-sensitive.
 //!
 //! `Graph::all_possible_node_types` copies the registry names out **unless** they are in a
@@ -1185,9 +1185,9 @@ mod tests {
     /// U-54: the order mechanism is settled; the exact sequence stands open. Settled
     /// (2026-12-21, decompiled): the native registry is a name-keyed hash map (hash constants,
     /// growth guard, the uuid-map seed and the chain-node layout recorded in the registry); a
-    /// parallel uuid-keyed map backs a uuid-keyed lookup helper. Per-node registration records
-    /// name + uuid + create/deserialise functors only. `allPossibleNodeTypes_raw`
-    /// (Graph::vfunction26) iterates the vector returned by `avksdk::get_node_descriptions`
+    /// parallel uuid-keyed map backs a uuid-keyed lookup helper (map layouts recorded in the
+    /// registry). Per-node registration record contents (recorded in the registry).
+    /// `allPossibleNodeTypes_raw` iterates the description vector returned by the name lookup
     /// (chain traversal recorded in the registry). The crate
     /// returns the static registration order.
     /// Open: the exact chain order is runtime-only. Compare against Fusion: enumerate `allPossibleNodeTypes` on
@@ -1207,8 +1207,8 @@ mod tests {
     }
 
     /// U-55: the tuples are runtime-only; the inferred names stand. Settled
-    /// (2026-12-21, decompiled): registration records name + uuid + create/deserialise
-    /// functors only (record examples recorded in the registry);
+    /// (2026-12-21, decompiled): registration record contents (record examples recorded in the
+    /// registry);
     /// pins live in the node implementation classes and the TS bridge
     /// reads the runtime graph node model through the object creator
     /// (accessor names recorded in the registry), so

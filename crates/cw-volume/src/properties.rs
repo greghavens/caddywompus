@@ -1073,20 +1073,18 @@ mod tests {
 
     /// UNCERTAIN-62 (item 4): the segment evaluator is settled; the per-type maths stands.
     /// Settled (2026-12-21, decompiled): the AVKCoreGraph control-point-map segment
-    /// evaluator — a caller names
-    /// the struct `ControlPointMapEval<double>`; also called from two-map
+    /// evaluator (the struct name recorded in the registry); also called from two-map
     /// component evals (dump-line locators recorded in the registry). Structure: empty → 0.0; clamp at both ends (x ≤ first key → first
-    /// value; x ≥ last key → last value); the first entry with key ≥ x supplies the
+    /// value; x ≥ last key → last value); the entry-selection rule supplies the
     /// evaluation (the entry scan, record layout and call convention recorded in the
     /// registry). The
     /// interpolation-type strings exist (type name, unsupported-type diagnostic and the
     /// cubic/smooth/linear/nearest kind names — recorded in the registry), and a callable region is
-    /// referenced (locators recorded in the registry; one site builds a
-    /// "linear" record)
+    /// referenced (locators and the record-building site recorded in the registry)
     /// — but the bodies are not emitted in the dump. Open: which of Cubic and Smooth uses
     /// the Hermite form, each one's tangent rule, and Nearest's tie at the midpoint.
-    /// Caution: the pointer-reference bodies may be VolCircle-related (RTTI
-    /// `VolCircleEvalImpl`) — verify linkage before citing them (addresses recorded in the
+    /// Caution: the pointer-reference bodies may be VolCircle-related (the RTTI name
+    /// recorded in the registry) — verify linkage before citing them (addresses recorded in the
     /// registry). The crate uses the
     /// Hermite form with central-difference neighbour tangents for Cubic and Smooth
     /// (m0 forced to 0 on the first segment, m1 forced to 0 on the last), and
@@ -1121,11 +1119,11 @@ mod tests {
 
     /// U-63 (item 10): settled (2026-12-21, decompiled): `BeamNetworkData` stores the
     /// segments and the radii (element types, accessors and object offsets recorded in the
-    /// registry); `operator_bool` is a null check (recorded in the registry). No explicit odd-length
+    /// registry); the stored data's null check is recorded in the registry. No explicit odd-length
     /// rejection appears in the dumped constructors or accessors, and the stored segments
     /// are consistent with left-to-right pair reading where a trailing odd index
-    /// is left unpaired; the pair iteration lives in the SDF consumer (recorded in the
-    /// registry), outside the dumped accessors. See UNCERTAIN.md item 10.
+    /// is left unpaired; the pair iteration is located outside the dumped accessors
+    /// (consumer location recorded in the registry). See UNCERTAIN.md item 10.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_odd_beams() {
