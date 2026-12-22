@@ -13,6 +13,8 @@ pub const CENTRAL_HEADER_SIGNATURE: u32 = 0x0201_4b50;
 pub const END_OF_CENTRAL_DIRECTORY_SIGNATURE: u32 = 0x0605_4b50;
 /// Signature of the ZIP64 end-of-central-directory locator.
 pub const ZIP64_LOCATOR_SIGNATURE: u32 = 0x0706_4b50;
+/// Signature of the ZIP64 end-of-central-directory record.
+pub const ZIP64_END_SIGNATURE: u32 = 0x0606_4b50;
 
 /// Length of the fixed part of a local file header.
 pub const LOCAL_HEADER_LEN: usize = 30;
@@ -22,6 +24,18 @@ pub const CENTRAL_HEADER_LEN: usize = 46;
 pub const END_OF_CENTRAL_DIRECTORY_LEN: usize = 22;
 /// Length of the ZIP64 end-of-central-directory locator.
 pub const ZIP64_LOCATOR_LEN: usize = 20;
+/// Length of the fixed part of the ZIP64 end-of-central-directory record.
+pub const ZIP64_END_LEN: usize = 56;
+/// Longest stretch at the end of an archive searched for the end-of-central-directory
+/// record: the record and the longest comment.
+pub const END_SEARCH_LEN: usize = END_OF_CENTRAL_DIRECTORY_LEN + MAX_COMMENT_LEN;
+
+/// Header id of the ZIP64 extended information extra field.
+pub const ZIP64_EXTRA_ID: u16 = 0x0001;
+/// Header id of the WinZip AES extra field.
+pub const AES_EXTRA_ID: u16 = 0x9901;
+/// Method code of an AES-encrypted entry; the real method is in its AES extra field.
+pub const METHOD_AES: u16 = 99;
 /// Longest archive comment the format allows.
 pub const MAX_COMMENT_LEN: usize = u16::MAX as usize;
 
@@ -67,6 +81,8 @@ pub enum Method {
     Stored,
     /// Method 8: raw deflate.
     Deflated,
+    /// Method 12: bzip2. Read, never written.
+    Bzip2,
     /// Method 93: Zstandard (APPNOTE 6.3.41), as written by Fusion for many of its members.
     Zstd,
 }
@@ -78,6 +94,7 @@ impl Method {
         match self {
             Self::Stored => 0,
             Self::Deflated => 8,
+            Self::Bzip2 => 12,
             Self::Zstd => 93,
         }
     }
@@ -88,6 +105,7 @@ impl Method {
         match code {
             0 => Some(Self::Stored),
             8 => Some(Self::Deflated),
+            12 => Some(Self::Bzip2),
             93 => Some(Self::Zstd),
             _ => None,
         }
@@ -248,6 +266,11 @@ const fn days_in_month(year: u16, month: u8) -> u8 {
 #[inline]
 pub(crate) fn u16_at(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+#[inline]
+pub(crate) fn u64_at(b: &[u8], at: usize) -> u64 {
+    u64::from(u32_at(b, at)) | (u64::from(u32_at(b, at + 4)) << 32)
 }
 
 #[inline]
