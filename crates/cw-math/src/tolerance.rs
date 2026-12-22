@@ -5,7 +5,9 @@
 //! 1. The **global geometric tolerance** ([`Tolerance::GLOBAL`]): an equal-point tolerance of
 //!    `1e-10` cm and an equal-vector tolerance of `1e-12`. Every transient-geometry predicate
 //!    (point and vector `is_equal_to`, `is_parallel_to`, `is_perpendicular_to`, zero-length
-//!    tests, vector normalisation, matrix comparison) uses this pair, matching Fusion.
+//!    tests, vector normalisation, matrix comparison) uses this pair; the shared dependency
+//!    is cw-math's own. Parity with Fusion is confirmed at the outcome level (UNCERTAIN.md
+//!    item 1): the values are `1e-10`/`1e-12` and never change at run time.
 //! 2. The **modelling-kernel tolerances** ([`kernel`], cw-math's own settings): `resabs`
 //!    (absolute positional tolerance, `1e-6` cm by default, per thread), `resnor`
 //!    (normal/angular tolerance and relative zero, `1e-10`, process-wide), `resfit` (fitting

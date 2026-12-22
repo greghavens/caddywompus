@@ -6,8 +6,9 @@
 //! - [`Point2`], [`Point3`], [`Vector2`], [`Vector3`]: coordinates in centimetres, angles in
 //!   radians.
 //! - [`Matrix3`] (2D homogeneous, 3×3) and [`Matrix4`] (3D homogeneous, 4×4). Both use the
-//!   column-vector convention (`p' = M · p`), store cells row-major (`m[row][column]`) and keep
-//!   the translation in the last column.
+//!   column-vector convention (`p' = M · p`) and keep the translation in the last column;
+//!   the array export is row-major with the translation at cells 3/7/11 (UNCERTAIN.md item
+//!   6); the internal row-major storage (`m[row][column]`) is cw-math's own.
 //! - [`BoundingBox2`], [`BoundingBox3`] and [`OrientedBoundingBox3`].
 //! - [`tolerance`]: the global geometric tolerance used by every predicate (equal point
 //!   `1e-10`, equal vector `1e-12`); the modelling-kernel tolerances (`resabs`, `resnor`,

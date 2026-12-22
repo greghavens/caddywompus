@@ -345,9 +345,10 @@ fn tangent_and_curvature_conventions() {
 #[test]
 #[ignore = "UNCERTAIN.md item 20: curve-length call paths unresolved; sign/overrun not recoverable"]
 fn length_sign_and_overrun() {
-    // PINNED: the 2D parameter-at-length clamps at bounded ends without error; inspecting
-    // the implementation, a signed length follows; the 3D path is unrecoverable. The cw-math
-    // contract (never negative, Err on overrun) likely diverges from Fusion's 2D path. Item 20.
+    // PINNED: the 2D parameter-at-length clamps at bounded ends without error (the 2D path's
+    // signed-length mechanics are in the review registry); the 3D path is unrecoverable. The
+    // cw-math contract (never negative, Err on overrun) likely diverges from Fusion's 2D
+    // path. Item 20.
     let h = Helix3 {
         radius: 1.0,
         rise_per_radian: 0.0,
