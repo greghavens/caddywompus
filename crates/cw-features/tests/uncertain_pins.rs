@@ -6548,7 +6548,7 @@ fn custom_compute_event_document_open_unsettled() {
 
     use cw_features::{
         Component, CustomFeatureDefinition, CustomFeatureEventArgs, CustomFeatureEventHandler,
-        CustomFeatures, add_custom, dispatch_custom_compute, mark_ui_thread,
+        CustomFeatures, add_custom, dispatch_custom_compute,
     };
 
     #[derive(Debug)]
@@ -6563,23 +6563,25 @@ fn custom_compute_event_document_open_unsettled() {
         }
     }
 
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let handler = OpenLogHandler(log.clone());
-    let definition = CustomFeatureDefinition::create("acme.OpenPin1", "OpenPin", "/icons").unwrap();
-    definition.custom_feature_compute().add(Arc::new(handler));
+    on_ui_thread(|| {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let handler = OpenLogHandler(log.clone());
+        let definition =
+            CustomFeatureDefinition::create("acme.OpenPin1", "OpenPin", "/icons").unwrap();
+        definition.custom_feature_compute().add(Arc::new(handler));
 
-    let mut comp = Component::new();
-    let input = CustomFeatures::create_input(definition);
-    let id = add_custom(&mut comp, Some(&input)).unwrap();
+        let mut comp = Component::new();
+        let input = CustomFeatures::create_input(definition);
+        let id = add_custom(&mut comp, Some(&input)).unwrap();
 
-    // Nothing fired: the model's dispatch paths (the explicit hook and the
-    // timeline pass) fire nothing by themselves.
-    assert!(log.lock().unwrap().is_empty());
-    // An explicit dispatch is the modelled fire (§22.9); the document-open
-    // question stays open.
-    mark_ui_thread();
-    assert!(dispatch_custom_compute(&mut comp, id).is_ok());
-    assert_eq!(log.lock().unwrap().len(), 1);
+        // Nothing fired: the model's dispatch paths (the explicit hook and the
+        // timeline pass) fire nothing by themselves.
+        assert!(log.lock().unwrap().is_empty());
+        // An explicit dispatch is the modelled fire (§22.9); the document-open
+        // question stays open.
+        assert!(dispatch_custom_compute(&mut comp, id).is_ok());
+        assert_eq!(log.lock().unwrap().len(), 1);
+    });
 }
 
 /// CF-224: whether edits made inside the handler are recorded in the
@@ -6595,7 +6597,7 @@ fn custom_compute_handler_edits_unsettled() {
 
     use cw_features::{
         Component, CustomFeatureDefinition, CustomFeatureEventArgs, CustomFeatureEventHandler,
-        CustomFeatures, add_custom, dispatch_custom_compute, mark_ui_thread,
+        CustomFeatures, add_custom, dispatch_custom_compute,
     };
 
     #[derive(Debug)]
@@ -6612,25 +6614,27 @@ fn custom_compute_handler_edits_unsettled() {
         }
     }
 
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let handler = EditingHandler(log.clone());
-    let definition = CustomFeatureDefinition::create("acme.EditPin1", "EditPin", "/icons").unwrap();
-    definition.custom_feature_compute().add(Arc::new(handler));
+    on_ui_thread(|| {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let handler = EditingHandler(log.clone());
+        let definition =
+            CustomFeatureDefinition::create("acme.EditPin1", "EditPin", "/icons").unwrap();
+        definition.custom_feature_compute().add(Arc::new(handler));
 
-    let mut comp = Component::new();
-    let input = CustomFeatures::create_input(definition);
-    let id = add_custom(&mut comp, Some(&input)).unwrap();
+        let mut comp = Component::new();
+        let input = CustomFeatures::create_input(definition);
+        let id = add_custom(&mut comp, Some(&input)).unwrap();
 
-    let before: Vec<u64> = comp.iter_creation_order().map(|f| f.id().index()).collect();
-    mark_ui_thread();
-    assert!(dispatch_custom_compute(&mut comp, id).is_ok());
-    let after: Vec<u64> = comp.iter_creation_order().map(|f| f.id().index()).collect();
+        let before: Vec<u64> = comp.iter_creation_order().map(|f| f.id().index()).collect();
+        assert!(dispatch_custom_compute(&mut comp, id).is_ok());
+        let after: Vec<u64> = comp.iter_creation_order().map(|f| f.id().index()).collect();
 
-    // The dispatch recorded nothing in the timeline: the creation order is
-    // unchanged and the feature is still live.
-    assert_eq!(before, after);
-    assert!(comp.is_live(id));
-    assert_eq!(log.lock().unwrap().len(), 1);
+        // The dispatch recorded nothing in the timeline: the creation order is
+        // unchanged and the feature is still live.
+        assert_eq!(before, after);
+        assert!(comp.is_live(id));
+        assert_eq!(log.lock().unwrap().len(), 1);
+    });
 }
 
 /// CF-225: whether a registered handler setting only a warning or an error
@@ -6649,7 +6653,6 @@ fn custom_compute_child_health_unsettled() {
         COMPUTE_STATUS_ERROR, COMPUTE_STATUS_WARNING, Component, CustomDependencyEntity,
         CustomFeatureDefinition, CustomFeatureEventArgs, CustomFeatureEventHandler, CustomFeatures,
         FeatureHealthState, add_custom, compute_status_to_health, dispatch_custom_compute,
-        mark_ui_thread,
     };
     use cw_topology::BodyId;
 
@@ -6671,54 +6674,55 @@ fn custom_compute_child_health_unsettled() {
         }
     }
 
-    let warn_definition =
-        CustomFeatureDefinition::create("acme.ChildPin1", "ChildPin1", "/icons").unwrap();
-    warn_definition
-        .custom_feature_compute()
-        .add(Arc::new(WarnHandler));
-    let err_definition =
-        CustomFeatureDefinition::create("acme.ChildPin2", "ChildPin2", "/icons").unwrap();
-    err_definition
-        .custom_feature_compute()
-        .add(Arc::new(ErrHandler));
+    on_ui_thread(|| {
+        let warn_definition =
+            CustomFeatureDefinition::create("acme.ChildPin1", "ChildPin1", "/icons").unwrap();
+        warn_definition
+            .custom_feature_compute()
+            .add(Arc::new(WarnHandler));
+        let err_definition =
+            CustomFeatureDefinition::create("acme.ChildPin2", "ChildPin2", "/icons").unwrap();
+        err_definition
+            .custom_feature_compute()
+            .add(Arc::new(ErrHandler));
 
-    let mut comp = Component::new();
-    let mut warn_input = CustomFeatures::create_input(warn_definition);
-    // The dependency spec carries no health: there is nothing for an
-    // unhealthy child to contribute through.
-    warn_input
-        .add_dependency(
-            Some("dep1"),
-            Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
-        )
-        .unwrap();
-    let warn_id = add_custom(&mut comp, Some(&warn_input)).unwrap();
-    let err_input = CustomFeatures::create_input(err_definition);
-    let err_id = add_custom(&mut comp, Some(&err_input)).unwrap();
+        let mut comp = Component::new();
+        let mut warn_input = CustomFeatures::create_input(warn_definition);
+        // The dependency spec carries no health: there is nothing for an
+        // unhealthy child to contribute through.
+        warn_input
+            .add_dependency(
+                Some("dep1"),
+                Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
+            )
+            .unwrap();
+        let warn_id = add_custom(&mut comp, Some(&warn_input)).unwrap();
+        let err_input = CustomFeatures::create_input(err_definition);
+        let err_id = add_custom(&mut comp, Some(&err_input)).unwrap();
 
-    // Warning-only handler → health 1; error-only handler → health 2 —
-    // whatever the dependency says (the child contribution stays unmodelled).
-    mark_ui_thread();
-    assert_eq!(
-        dispatch_custom_compute(&mut comp, warn_id).unwrap(),
-        COMPUTE_STATUS_WARNING
-    );
-    assert_eq!(
-        comp.feature(warn_id).unwrap().health_state(),
-        FeatureHealthState::WarningFeatureHealthState
-    );
-    assert_eq!(
-        dispatch_custom_compute(&mut comp, err_id).unwrap(),
-        COMPUTE_STATUS_ERROR
-    );
-    assert_eq!(
-        comp.feature(err_id).unwrap().health_state(),
-        FeatureHealthState::ErrorFeatureHealthState
-    );
-    assert_eq!(
-        compute_status_to_health(COMPUTE_STATUS_WARNING),
-        FeatureHealthState::WarningFeatureHealthState
-    );
+        // Warning-only handler → health 1; error-only handler → health 2 —
+        // whatever the dependency says (the child contribution stays unmodelled).
+        assert_eq!(
+            dispatch_custom_compute(&mut comp, warn_id).unwrap(),
+            COMPUTE_STATUS_WARNING
+        );
+        assert_eq!(
+            comp.feature(warn_id).unwrap().health_state(),
+            FeatureHealthState::WarningFeatureHealthState
+        );
+        assert_eq!(
+            dispatch_custom_compute(&mut comp, err_id).unwrap(),
+            COMPUTE_STATUS_ERROR
+        );
+        assert_eq!(
+            comp.feature(err_id).unwrap().health_state(),
+            FeatureHealthState::ErrorFeatureHealthState
+        );
+        assert_eq!(
+            compute_status_to_health(COMPUTE_STATUS_WARNING),
+            FeatureHealthState::WarningFeatureHealthState
+        );
+    });
 }
 
 /// CF-226: §18.1 D-B2 settles the refusals at the command layer (a source
@@ -6987,4 +6991,46 @@ fn colliding_foreign_body_resolves_as_local() {
     let err = add_volumetric_model(&mut comp_c, &VolumetricModelFeatures::create_input(body0))
         .unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+type UiJob = Box<dyn FnOnce() + Send>;
+
+/// Runs `job` on the process's UI thread (§22.9): one long-lived thread that
+/// claims the process-wide UI-thread identity first (the host's role), so the
+/// pins that dispatch the custom compute event share it while the harness's
+/// own test threads stay parallel compute contexts. A panic inside `job` is
+/// re-raised on the calling thread.
+fn on_ui_thread<R: Send + 'static>(job: impl FnOnce() -> R + Send + 'static) -> R {
+    use std::sync::mpsc::{Sender, channel};
+    use std::sync::{Mutex, OnceLock};
+
+    static UI: OnceLock<Mutex<Sender<UiJob>>> = OnceLock::new();
+    let sender = UI
+        .get_or_init(|| {
+            let (tx, rx) = channel::<UiJob>();
+            std::thread::spawn(move || {
+                assert!(
+                    cw_features::claim_ui_thread(),
+                    "the test host claims the UI thread"
+                );
+                for job in rx {
+                    job();
+                }
+            });
+            Mutex::new(tx)
+        })
+        .lock()
+        .expect("the UI-thread sender is not poisoned")
+        .clone();
+    let (result_tx, result_rx) = channel();
+    sender
+        .send(Box::new(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            let _ = result_tx.send(outcome);
+        }))
+        .expect("the UI thread is running");
+    match result_rx.recv().expect("the UI thread answers") {
+        Ok(value) => value,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
 }
