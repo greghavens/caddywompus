@@ -40,8 +40,8 @@ use crate::datafile::DataFile;
 use crate::drawing::{CustomSheetSize, Drawing, SheetId, SheetInput, ViewId};
 use crate::enums::{
     BaseDocumentTypes, DrawingContentTypes, DrawingCreationModes, DrawingStandardTypes,
-    DrawingUnitTypes, SheetCreationTypes, SheetOrientationTypes, SheetSizes,
-    TableLocationTypes, ViewOrientationTypes,
+    DrawingUnitTypes, SheetCreationTypes, SheetOrientationTypes, SheetSizes, TableLocationTypes,
+    ViewOrientationTypes,
 };
 use crate::error::{DrawingError, DrawingResult};
 use crate::model::{ModelComponent, ModelRef};
@@ -1326,7 +1326,10 @@ mod tests {
         let d = create(model_of("Bracket", l_bracket()), |_| {});
         assert_eq!(names(&d), ["Bracket"]);
         assert_eq!(zones(&d, d.sheet_ids()[0]), [(0, -2), (2, 0)]);
-        let block = create(model_of("Block", vec![bx(0.0, 0.0, 0.0, 6.0, 5.0, 4.0)]), |_| {});
+        let block = create(
+            model_of("Block", vec![bx(0.0, 0.0, 0.0, 6.0, 5.0, 4.0)]),
+            |_| {},
+        );
         assert_eq!(zones(&block, block.sheet_ids()[0]), [(0, 2), (2, 0)]);
     }
 
@@ -1386,15 +1389,14 @@ mod tests {
         let d = create(browser_model(), |i| i.set_sheet_creation_type(1).unwrap());
         assert_eq!(
             names(&d),
-            ["Root", "Root_2", "SubA", "SubA_2", "P1", "SubB", "SubB_2", "P2"]
+            [
+                "Root", "Root_2", "SubA", "SubA_2", "P1", "SubB", "SubB_2", "P2"
+            ]
         );
         // Assembly sheets: isometric (no dimensions, parts list on the main assembly), then
         // orthogonal (dimensioned).
         let iso = sheet_named(&d, "Root");
-        assert_eq!(
-            root(&d, iso).orientation,
-            ViewOrientationTypes::IsoTopRight
-        );
+        assert_eq!(root(&d, iso).orientation, ViewOrientationTypes::IsoTopRight);
         assert_eq!(d.view_count(iso).unwrap(), 1);
         assert_eq!(d.dimension_count(iso).unwrap(), 0);
         assert_eq!(
@@ -1434,7 +1436,11 @@ mod tests {
     fn omitted_components_still_have_their_children_drawn() {
         let model = StaticModel::new("Root")
             .with_body(ModelBody::new("p", "Pin", bx(0.0, 0.0, 0.0, 1.0, 1.0, 4.0)))
-            .with_body(ModelBody::new("q", "Plate", bx(3.0, 0.0, 0.0, 6.0, 4.0, 1.0)))
+            .with_body(ModelBody::new(
+                "q",
+                "Plate",
+                bx(3.0, 0.0, 0.0, 6.0, 4.0, 1.0),
+            ))
             .with_component(comp("Kit A", "Kit A:1", 1))
             .with_component(comp("Pin", "Pin:1", 2))
             .with_component(comp("Plate", "Plate:1", 1));
@@ -1452,7 +1458,11 @@ mod tests {
     fn sheet_names_are_cleaned_and_numbered() {
         let model = StaticModel::new("Root")
             .with_body(ModelBody::new("a", "A/B", bx(0.0, 0.0, 0.0, 2.0, 2.0, 2.0)))
-            .with_body(ModelBody::new("r", "Root", bx(4.0, 0.0, 0.0, 2.0, 2.0, 2.0)))
+            .with_body(ModelBody::new(
+                "r",
+                "Root",
+                bx(4.0, 0.0, 0.0, 2.0, 2.0, 2.0),
+            ))
             .with_component(comp("A/B", "A/B:1", 1))
             .with_component(comp("Root", "Root:1", 1));
         let d = create(model, |_| {});
@@ -1468,8 +1478,16 @@ mod tests {
         assert_eq!(root(&d, fp).view_type(), ViewTypes::FlatPattern);
         // A sheet-metal component in an assembly.
         let model = StaticModel::new("Root")
-            .with_body(ModelBody::new("b", "Bracket", bx(0.0, 0.0, 0.0, 6.0, 4.0, 0.2)))
-            .with_body(ModelBody::new("c", "Cover", bx(8.0, 0.0, 0.0, 3.0, 3.0, 1.0)))
+            .with_body(ModelBody::new(
+                "b",
+                "Bracket",
+                bx(0.0, 0.0, 0.0, 6.0, 4.0, 0.2),
+            ))
+            .with_body(ModelBody::new(
+                "c",
+                "Cover",
+                bx(8.0, 0.0, 0.0, 3.0, 3.0, 1.0),
+            ))
             .with_component(comp("Bracket", "Bracket:1", 1))
             .with_component(comp("Cover", "Cover:1", 1))
             .with_component_flat_pattern("Bracket", flat(9.0, 2));
@@ -1558,7 +1576,10 @@ mod tests {
 
     #[test]
     fn a_small_part_is_drawn_at_the_largest_scale_that_fits() {
-        let d = create(model_of("Pin", vec![bx(0.0, 0.0, 0.0, 2.0, 1.0, 1.0)]), |_| {});
+        let d = create(
+            model_of("Pin", vec![bx(0.0, 0.0, 0.0, 2.0, 1.0, 1.0)]),
+            |_| {},
+        );
         let s = d.sheet_ids()[0];
         let v = root(&d, s);
         // The automatic scale of the part, then stepped up along the list.
@@ -1574,16 +1595,20 @@ mod tests {
         );
         assert!(v.effective_scale() > first);
         assert!(crate::view::ISO_SCALES.contains(&v.effective_scale()));
-        assert!(d
-            .sheet_views_fit(s, crate::preferences::NestTargetTypes::MiddleCenter)
-            .unwrap());
+        assert!(
+            d.sheet_views_fit(s, crate::preferences::NestTargetTypes::MiddleCenter)
+                .unwrap()
+        );
         // With automatic scaling off the views keep the automatic scale.
-        let d = create(model_of("Pin", vec![bx(0.0, 0.0, 0.0, 2.0, 1.0, 1.0)]), |i| {
-            i.automation_preferences()
-                .component_preferences
-                .auto_dimension_preferences
-                .is_auto_scale_views_enabled = false;
-        });
+        let d = create(
+            model_of("Pin", vec![bx(0.0, 0.0, 0.0, 2.0, 1.0, 1.0)]),
+            |i| {
+                i.automation_preferences()
+                    .component_preferences
+                    .auto_dimension_preferences
+                    .is_auto_scale_views_enabled = false;
+            },
+        );
         let s = d.sheet_ids()[0];
         assert!((root(&d, s).effective_scale() - first).abs() < 1e-12);
     }
@@ -1621,10 +1646,8 @@ mod tests {
     }
 
     fn template_from(d: &mut Drawing, tag: &str) -> (std::path::PathBuf, DataFile) {
-        let dir = std::env::temp_dir().join(format!(
-            "cw-drawing-create-{}-{tag}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("cw-drawing-create-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("layout.f2t");
         d.save(&path).unwrap();
@@ -1702,8 +1725,16 @@ mod tests {
     fn assembly_and_sheet_metal_template_sheets() {
         let target = || {
             StaticModel::new("Machine")
-                .with_body(ModelBody::new("b", "Bracket", bx(0.0, 0.0, 0.0, 6.0, 4.0, 0.2)))
-                .with_body(ModelBody::new("c", "Cover", bx(8.0, 0.0, 0.0, 3.0, 3.0, 1.0)))
+                .with_body(ModelBody::new(
+                    "b",
+                    "Bracket",
+                    bx(0.0, 0.0, 0.0, 6.0, 4.0, 0.2),
+                ))
+                .with_body(ModelBody::new(
+                    "c",
+                    "Cover",
+                    bx(8.0, 0.0, 0.0, 3.0, 3.0, 1.0),
+                ))
                 .with_component(comp("Bracket", "Bracket:1", 1))
                 .with_component(comp("Cover", "Cover:1", 1))
                 .with_component_flat_pattern("Bracket", flat(9.0, 2))
@@ -1711,7 +1742,11 @@ mod tests {
         // Assembly sheets show the main assembly; the component sheet repeats for both
         // parts, the sheet-metal one included.
         let asm = StaticModel::new("Asm")
-            .with_body(ModelBody::new("a", "Base", bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0)))
+            .with_body(ModelBody::new(
+                "a",
+                "Base",
+                bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0),
+            ))
             .with_component(comp("Base", "Base:1", 1));
         let mut t = create(asm, |_| {});
         assert_eq!(names(&t), ["Asm", "Asm_2", "Base"]);
