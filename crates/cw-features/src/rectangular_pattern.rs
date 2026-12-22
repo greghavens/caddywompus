@@ -1278,6 +1278,7 @@ impl<'a> RectangularPatternFeature<'a> {
         entities: Vec<RectangularPatternEntity>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        require_rectangular_pattern(comp, feature)?;
         validate_rectangular_entities(&entities)?;
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.input_entities = entities;
@@ -1292,6 +1293,7 @@ impl<'a> RectangularPatternFeature<'a> {
         entity: RectangularDirectionEntity,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        require_rectangular_pattern(comp, feature)?;
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.direction_one_entity = Some(entity);
         }
@@ -1306,6 +1308,7 @@ impl<'a> RectangularPatternFeature<'a> {
         entity: Option<RectangularDirectionEntity>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        require_rectangular_pattern(comp, feature)?;
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.direction_two_entity = entity;
         }
@@ -1320,6 +1323,7 @@ impl<'a> RectangularPatternFeature<'a> {
         symmetric: bool,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        require_rectangular_pattern(comp, feature)?;
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.set_is_symmetric_in_direction_one(symmetric);
         }
@@ -1334,6 +1338,7 @@ impl<'a> RectangularPatternFeature<'a> {
         symmetric: bool,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        require_rectangular_pattern(comp, feature)?;
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.set_is_symmetric_in_direction_two(symmetric);
         }
@@ -1362,6 +1367,7 @@ impl<'a> RectangularPatternFeature<'a> {
             return Err(FeatureError::EnumOutOfRange("patternDistanceType"));
         }
         comp.rollback_state(feature).check()?;
+        require_rectangular_pattern(comp, feature)?;
         let distance_type = match value {
             0 => PatternDistanceType::ExtentPatternDistanceType,
             _ => PatternDistanceType::SpacingPatternDistanceType,
@@ -1379,6 +1385,7 @@ impl<'a> RectangularPatternFeature<'a> {
         ids: Vec<u64>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        require_rectangular_pattern(comp, feature)?;
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.set_suppressed_element_ids(ids);
         }
@@ -1397,6 +1404,7 @@ impl<'a> RectangularPatternFeature<'a> {
         suppressed: bool,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        require_rectangular_pattern(comp, feature)?;
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             if suppressed {
                 if !s.suppressed_element_ids.contains(&element_id) {
@@ -1431,6 +1439,7 @@ impl<'a> RectangularPatternFeature<'a> {
             return Err(FeatureError::EnumOutOfRange("patternComputeOption"));
         }
         comp.rollback_state(feature).check()?;
+        require_rectangular_pattern(comp, feature)?;
         let option = match value {
             0 => PatternComputeOptions::OptimizedPatternCompute,
             1 => PatternComputeOptions::IdenticalPatternCompute,
@@ -1440,6 +1449,18 @@ impl<'a> RectangularPatternFeature<'a> {
             s.set_pattern_compute_option(option);
         }
         Ok(())
+    }
+}
+
+/// Ownership and class check shared by the gated setters: the handle must
+/// name a live rectangular-pattern feature of this component. A wrong-class
+/// handle that passes the roll-back gate fails with code 3 instead of
+/// reporting success without editing anything (the typed API cannot hold
+/// such a handle, so the edit has no target).
+fn require_rectangular_pattern(comp: &Component, feature: FeatureId) -> Result<(), FeatureError> {
+    match comp.feature(feature) {
+        Some(f) if f.class() == FeatureClass::RectangularPattern => Ok(()),
+        _ => Err(FeatureError::InvalidArgument("feature")),
     }
 }
 
@@ -1925,6 +1946,52 @@ mod tests {
         assert!(elements.item(1).unwrap().is_suppressed());
         assert!(elements.item(4).unwrap().is_suppressed());
         assert!(!elements.item(0).unwrap().is_suppressed());
+    }
+
+    #[test]
+    fn the_feature_setters_reject_a_wrong_class_handle() {
+        // A rolled-to feature of another class passes the roll-back gate; the
+        // setters must still refuse it (code 3) instead of reporting success
+        // without editing anything.
+        let mut comp = Component::new();
+        let id = add_rectangular_pattern(&mut comp, &full_input()).unwrap();
+        let other = comp.add_feature(FeatureClass::Extrude);
+        comp.roll_to(other).unwrap();
+        let invalid = |r: Result<(), FeatureError>| {
+            matches!(r, Err(FeatureError::InvalidArgument("feature")))
+        };
+        type F = RectangularPatternFeature<'static>;
+        assert!(invalid(F::set_input_entities(&mut comp, other, entities())));
+        assert!(invalid(F::set_direction_one_entity(
+            &mut comp,
+            other,
+            direction_one()
+        )));
+        assert!(invalid(F::set_direction_two_entity(&mut comp, other, None)));
+        assert!(invalid(F::set_is_symmetric_in_direction_one(
+            &mut comp, other, true
+        )));
+        assert!(invalid(F::set_is_symmetric_in_direction_two(
+            &mut comp, other, true
+        )));
+        assert!(invalid(F::set_pattern_distance_type_raw(
+            &mut comp, other, 1
+        )));
+        assert!(invalid(F::set_suppressed_element_ids(
+            &mut comp,
+            other,
+            vec![1]
+        )));
+        assert!(invalid(F::set_element_suppressed(
+            &mut comp, other, 1, true
+        )));
+        assert!(invalid(F::set_pattern_compute_option_raw(
+            &mut comp, other, 0
+        )));
+        // The real pattern is untouched by the refused edits.
+        let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(feature.id(), id);
+        assert_eq!(feature.suppressed_element_ids(), Some(&[][..]));
     }
 
     #[test]
