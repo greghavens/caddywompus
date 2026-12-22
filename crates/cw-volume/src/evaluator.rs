@@ -151,9 +151,9 @@ fn evaluate_output(
                 start_radius: num("start radius", 0.1),
                 end_radius: num("end radius", 0.1),
                 cap_style: match int("cap style", 2) {
-                    0 => sdf::CapStyle::NoCaps,
-                    1 => sdf::CapStyle::FlatCaps,
-                    _ => sdf::CapStyle::RoundCaps,
+                    0 => sdf::CapStyle::Open,
+                    1 => sdf::CapStyle::Flat,
+                    _ => sdf::CapStyle::Round,
                 },
             };
             Ok(FieldValue::Scalar(s.evaluate(xyz()?)))
