@@ -1,19 +1,27 @@
 //! Lexer: expression text to tokens.
+//!
+//! At every position (after blanks) the operators are tried first: `<= <> < >= > == = % ( ) * +
+//! - / ; ^`, and the lowercase words `and` / `or` when a blank, `(` or the end of the text
+//! follows. Otherwise the longest of these wins, the earlier one on a tie: a decimal number, a
+//! whole number with a fraction (`1 1/2"`), the feet-and-inches form (`1' 2"`), the
+//! degrees-minutes-seconds form (`30° 15'`), a name, a single-quoted text. When nothing matches,
+//! the rest of the text is one unknown token.
 
-use cw_units::{SimpleUnit, Spelling, UnitFactor};
-
-use crate::error::{ErrorKind, ExprError};
+use crate::ast::{NumberForm, NumericDetails};
 use crate::policy;
 
 /// A token kind.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Tok {
-    /// A non-negative number literal.
-    Num(f64),
+    /// A non-negative number literal; `unit` is the unit a special form carries (inches after a
+    /// fraction, feet for the feet-and-inches form, degrees for degrees-minutes-seconds).
+    Num {
+        value: f64,
+        details: NumericDetails,
+        unit: Option<SpecialUnit>,
+    },
     /// A name: parameter, unit, function, constant or `true` / `false`.
     Name,
-    /// A unit written with a symbol character (`"`, `°`, `$`, a percent sign after a number).
-    UnitSym(UnitFactor),
     Plus,
     Minus,
     Modulo,
@@ -31,13 +39,20 @@ pub(crate) enum Tok {
     Or,
     LParen,
     RParen,
-    LBrace,
-    RBrace,
     Semi,
-    Comma,
-    /// Quoted text, unescaped.
+    /// Single-quoted text, unescaped.
     Text(Box<str>),
+    /// Text that no rule reads; it runs to the end of the input.
+    Unknown,
     End,
+}
+
+/// The unit a special number form carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpecialUnit {
+    Inch,
+    Foot,
+    Degree,
 }
 
 /// A token with its byte span.
@@ -48,56 +63,350 @@ pub(crate) struct Token {
     pub end: u32,
 }
 
-/// Character index of a byte offset.
-pub(crate) fn char_index(s: &str, byte: usize) -> usize {
-    s[..byte.min(s.len())].chars().count()
+/// Index, in UTF-16 code units, of a byte offset: error positions count UTF-16 code units.
+pub(crate) fn utf16_index(s: &str, byte: usize) -> usize {
+    s[..byte.min(s.len())].encode_utf16().count()
 }
 
-fn unit_sym(unit: SimpleUnit, spelling: Spelling) -> Tok {
-    Tok::UnitSym(UnitFactor {
-        unit,
-        prefix: None,
-        power: 1,
-        spelling,
-    })
+/// Options of the tokenizer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LexOptions {
+    /// Lengths are displayed as fractions: a lone `N/D` (with N not above D) is one number.
+    pub fractional_lengths: bool,
 }
 
-/// Whether the text at `rest` (after optional whitespace) starts an operand other than a
-/// signed one.
-fn operand_follows(rest: &str) -> bool {
-    let rest = rest.trim_start();
-    match rest.chars().next() {
-        Some(c) if policy::is_name_start(c) => {
-            // `and` / `or` are operators, not operands (`50% and true`).
-            let word_len: usize = rest
-                .chars()
-                .take_while(|&c| policy::is_name_continue(c))
-                .map(char::len_utf8)
-                .sum();
-            !matches!(&rest[..word_len], "and" | "or")
+fn digits(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    i
+}
+
+fn blanks(s: &str, mut i: usize) -> usize {
+    while let Some(c) = s[i..].chars().next() {
+        if !c.is_whitespace() {
+            break;
         }
-        Some(c) => c.is_ascii_digit() || c == '.' || c == '(' || c == '\'',
-        None => false,
+        i += c.len_utf8();
+    }
+    i
+}
+
+/// A decimal number at the start of `s`: digits, an optional `.` or `,` with digits, an optional
+/// exponent. Returns its length, value and details; `None` when no number starts here (also
+/// when an exponent marker is not followed by what it needs).
+pub(crate) fn scan_decimal(s: &str) -> Option<(usize, f64, NumericDetails)> {
+    let b = s.as_bytes();
+    let int_end = digits(b, 0);
+    let mut i = int_end;
+    let mut decimals = 0usize;
+    if i < b.len() && (b[i] == b'.' || b[i] == b',') {
+        let f = digits(b, i + 1);
+        if int_end == 0 && f == i + 1 {
+            return None;
+        }
+        decimals = f - i - 1;
+        i = f;
+    }
+    if i == 0 {
+        return None;
+    }
+    let mantissa_end = i;
+    let mut exponent = None;
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        let j = i + 1;
+        if j == b.len() {
+            return None;
+        }
+        if b[j] == b'+' || b[j] == b'-' {
+            if j + 1 == b.len() {
+                // A sign at the very end: the number ends after the marker.
+                i = j;
+            } else if b[j + 1].is_ascii_digit() {
+                let e = digits(b, j + 1);
+                exponent = Some((j, e));
+                i = e;
+            } else {
+                return None;
+            }
+        } else if b[j].is_ascii_digit() {
+            let e = digits(b, j);
+            exponent = Some((j, e));
+            i = e;
+        } else {
+            return None;
+        }
+    }
+    let mut text: String = s[..mantissa_end].replace(',', ".");
+    let mut exp_value = None;
+    if let Some((from, to)) = exponent {
+        text.push('e');
+        text.push_str(&s[from..to]);
+        exp_value = Some(s[from..to].parse::<i32>().unwrap_or(i32::MAX));
+    }
+    let value: f64 = text.parse().ok()?;
+    Some((
+        i,
+        value,
+        NumericDetails {
+            precision: decimals.min(u16::MAX as usize) as u16,
+            form: NumberForm::Decimal {
+                exponent: exp_value,
+            },
+        },
+    ))
+}
+
+/// Whether `d` is a fraction denominator the language reads: 2, 4, 8, 16, 32, 64 or 128.
+fn fraction_denominator(d: u64) -> bool {
+    matches!(d, 2 | 4 | 8 | 16 | 32 | 64 | 128)
+}
+
+/// Decimals of `1 / d` for a fraction denominator.
+fn fraction_precision(d: u64) -> u16 {
+    d.trailing_zeros() as u16
+}
+
+fn parse_digits(s: &str) -> Option<u64> {
+    s.parse::<u64>().ok()
+}
+
+/// `N/D` at `i` (blanks allowed around `/`). Returns the end, N and D.
+fn scan_fraction(s: &str, i: usize) -> Option<(usize, u64, u64)> {
+    let b = s.as_bytes();
+    let n_end = digits(b, i);
+    if n_end == i {
+        return None;
+    }
+    let j = blanks(s, n_end);
+    if b.get(j) != Some(&b'/') {
+        return None;
+    }
+    let k = blanks(s, j + 1);
+    let d_end = digits(b, k);
+    if d_end == k {
+        return None;
+    }
+    let n = parse_digits(&s[i..n_end])?;
+    let d = parse_digits(&s[k..d_end])?;
+    fraction_denominator(d).then_some((d_end, n, d))
+}
+
+/// An inch marker after optional blanks: `inch`, `in` or `"` (prefix match, case-sensitive).
+fn scan_inch_suffix(s: &str, i: usize) -> Option<usize> {
+    let j = blanks(s, i);
+    ["inch", "in", "\""]
+        .into_iter()
+        .find(|m| s[j..].starts_with(m))
+        .map(|m| j + m.len())
+}
+
+/// The whole-and-fraction form `W N/D` with an optional inch marker; with fractional length
+/// display also a lone `N/D` with N not above D.
+fn scan_whole_fraction(s: &str, opts: LexOptions) -> Option<(usize, Tok)> {
+    let b = s.as_bytes();
+    let w_end = digits(b, 0);
+    if w_end == 0 {
+        return None;
+    }
+    let lone = |s: &str| -> Option<(usize, u64, u64)> {
+        let (end, n, d) = scan_fraction(s, 0)?;
+        (n <= d).then_some((end, n, d))
+    };
+    let (end, whole, n, d) = match blanks(s, w_end) {
+        j if j > w_end => match scan_fraction(s, j) {
+            Some((end, n, d)) => (end, Some(parse_digits(&s[..w_end])?), n, d),
+            None if opts.fractional_lengths => {
+                let (end, n, d) = lone(s)?;
+                (end, None, n, d)
+            }
+            None => return None,
+        },
+        _ if opts.fractional_lengths => {
+            let (end, n, d) = lone(s)?;
+            (end, None, n, d)
+        }
+        _ => return None,
+    };
+    let (end, unit) = match scan_inch_suffix(s, end) {
+        Some(e) => (e, Some(SpecialUnit::Inch)),
+        None => (end, None),
+    };
+    let value = whole.unwrap_or(0) as f64 + n as f64 / d as f64;
+    Some((
+        end,
+        Tok::Num {
+            value,
+            details: NumericDetails {
+                precision: fraction_precision(d),
+                form: NumberForm::Fraction {
+                    whole,
+                    numerator: n,
+                    denominator: d,
+                },
+            },
+            unit,
+        },
+    ))
+}
+
+/// The feet-and-inches form: `F'` optionally followed by inches `I`, `I N/D` or `N/D` closed by
+/// `"` (a `-` may separate feet and inches), or a lone `N/D"` with N not above D.
+fn scan_feet_inches(s: &str) -> Option<(usize, Tok)> {
+    let b = s.as_bytes();
+    let f_end = digits(b, 0);
+    if f_end == 0 {
+        return None;
+    }
+    let tok = |end: usize, feet: Option<u64>, inches: Option<(u64, u64, u64)>| {
+        let (i, n, d) = inches.unwrap_or((0, 0, 1));
+        let total_inches = i as f64 + n as f64 / d as f64;
+        let value = feet.unwrap_or(0) as f64 + total_inches / 12.0;
+        Some((
+            end,
+            Tok::Num {
+                value,
+                details: NumericDetails {
+                    precision: if n == 0 { 0 } else { fraction_precision(d) },
+                    form: NumberForm::FeetInches {
+                        feet,
+                        inches: inches.map(|(i, _, _)| i),
+                        numerator: n,
+                        denominator: d,
+                    },
+                },
+                unit: Some(SpecialUnit::Foot),
+            },
+        ))
+    };
+    let after_feet = blanks(s, f_end);
+    if b.get(after_feet) != Some(&b'\'') {
+        // A lone `N/D"`.
+        let (end, n, d) = scan_fraction(s, 0)?;
+        if n > d {
+            return None;
+        }
+        let close = blanks(s, end);
+        if b.get(close) != Some(&b'"') {
+            return None;
+        }
+        return tok(close + 1, None, Some((0, n, d)));
+    }
+    let feet = parse_digits(&s[..f_end])?;
+    let feet_end = after_feet + 1;
+    // The inches part counts only when it is complete up to its closing `"`.
+    let inches = (|| {
+        let mut j = blanks(s, feet_end);
+        if b.get(j) == Some(&b'-') {
+            j = blanks(s, j + 1);
+        }
+        let (end, whole, n, d) = if let Some((end, n, d)) = scan_fraction(s, j) {
+            (end, 0, n, d)
+        } else {
+            let i_end = digits(b, j);
+            if i_end == j {
+                return None;
+            }
+            let whole = parse_digits(&s[j..i_end])?;
+            let k = blanks(s, i_end);
+            match (k > i_end).then(|| scan_fraction(s, k)).flatten() {
+                Some((end, n, d)) => (end, whole, n, d),
+                None => (i_end, whole, 0, 1),
+            }
+        };
+        let close = blanks(s, end);
+        (b.get(close) == Some(&b'"')).then_some((close + 1, (whole, n, d)))
+    })();
+    match inches {
+        Some((end, i)) => tok(end, Some(feet), Some(i)),
+        None => tok(feet_end, Some(feet), None),
     }
 }
 
-/// Scans a quoted text starting after the opening quote. Returns the unescaped text and the
-/// byte length consumed including the closing quote.
-fn scan_text(rest: &str, quote: char) -> Option<(String, usize)> {
+/// The degrees-minutes-seconds form: `D` then `deg`, `degree` or `°`, then `M'`, optionally
+/// `S"`.
+fn scan_dms(s: &str) -> Option<(usize, Tok)> {
+    let b = s.as_bytes();
+    let d_end = digits(b, 0);
+    if d_end == 0 {
+        return None;
+    }
+    let j = blanks(s, d_end);
+    let marker = ["degree", "deg", "°"]
+        .into_iter()
+        .find(|m| s[j..].starts_with(m))?;
+    let m_start = blanks(s, j + marker.len());
+    let m_end = digits(b, m_start);
+    if m_end == m_start {
+        return None;
+    }
+    let q = blanks(s, m_end);
+    if b.get(q) != Some(&b'\'') {
+        return None;
+    }
+    let mut end = q + 1;
+    let degrees = parse_digits(&s[..d_end])?;
+    let minutes = parse_digits(&s[m_start..m_end])?;
+    let mut seconds = None;
+    let s_start = blanks(s, end);
+    let s_end = digits(b, s_start);
+    if s_end > s_start {
+        let close = blanks(s, s_end);
+        if b.get(close) == Some(&b'"') {
+            seconds = parse_digits(&s[s_start..s_end]);
+            end = close + 1;
+        }
+    }
+    let value = degrees as f64 + minutes as f64 / 60.0 + seconds.unwrap_or(0) as f64 / 3600.0;
+    Some((
+        end,
+        Tok::Num {
+            value,
+            details: NumericDetails {
+                precision: 0,
+                form: NumberForm::DegreesMinutesSeconds {
+                    degrees,
+                    minutes,
+                    seconds,
+                },
+            },
+            unit: Some(SpecialUnit::Degree),
+        },
+    ))
+}
+
+/// Length of a name at the start of `s` (0 when no name starts here).
+pub(crate) fn scan_name(s: &str) -> usize {
+    let mut cs = s.chars();
+    match cs.next() {
+        Some(c) if policy::is_name_start(c) => {}
+        _ => return 0,
+    }
+    s.char_indices()
+        .find(|&(i, c)| i > 0 && !policy::is_name_continue(c))
+        .map_or(s.len(), |(i, _)| i)
+}
+
+/// Scans a single-quoted text starting at its opening quote. Returns the unescaped text and the
+/// byte length including both quotes; `None` when the text is not closed.
+pub(crate) fn scan_text(s: &str) -> Option<(String, usize)> {
     let mut out = String::new();
-    let mut it = rest.char_indices();
+    let mut it = s.char_indices().skip(1);
     while let Some((i, c)) = it.next() {
         if c == policy::ESCAPE_CHAR {
-            match it.next() {
-                Some((_, n)) if n == quote || n == policy::ESCAPE_CHAR => out.push(n),
-                Some((_, n)) => {
+            let (_, n) = it.next()?;
+            match n {
+                '\'' => out.push('\''),
+                '\\' => out.push('\\'),
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                _ => {
                     out.push(c);
                     out.push(n);
                 }
-                None => return None,
             }
-        } else if c == quote {
-            return Some((out, i + c.len_utf8()));
+        } else if c == '\'' {
+            return Some((out, i + 1));
         } else {
             out.push(c);
         }
@@ -105,164 +414,113 @@ fn scan_text(rest: &str, quote: char) -> Option<(String, usize)> {
     None
 }
 
-/// Length of a number literal at the start of `s` (which starts with a digit or `.digit`).
-pub(crate) fn scan_number(s: &str) -> usize {
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() && b[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i < b.len() && b[i] == b'.' {
-        i += 1;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-    }
-    // Exponent: `e` or `E`, an optional sign, then at least one digit. Otherwise the letter
-    // starts a unit (`1Em` is one exametre).
-    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
-        let mut j = i + 1;
-        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
-            j += 1;
-        }
-        if j < b.len() && b[j].is_ascii_digit() {
-            while j < b.len() && b[j].is_ascii_digit() {
-                j += 1;
+/// An operator at the start of `s`.
+fn scan_operator(s: &str) -> Option<(Tok, usize)> {
+    let two = s.get(..2);
+    let t = match two {
+        Some("<=") => (Tok::Le, 2),
+        Some("<>") => (Tok::Ne, 2),
+        Some(">=") => (Tok::Ge, 2),
+        Some("==") => (Tok::EqEq, 2),
+        _ => match s.as_bytes().first()? {
+            b'<' => (Tok::Lt, 1),
+            b'>' => (Tok::Gt, 1),
+            b'=' => (Tok::Assign, 1),
+            b'%' => (Tok::Modulo, 1),
+            b'(' => (Tok::LParen, 1),
+            b')' => (Tok::RParen, 1),
+            b'*' => (Tok::Star, 1),
+            b'+' => (Tok::Plus, 1),
+            b'-' => (Tok::Minus, 1),
+            b'/' => (Tok::Slash, 1),
+            b';' => (Tok::Semi, 1),
+            b'^' => (Tok::Caret, 1),
+            _ => {
+                for (word, tok) in [("and", Tok::And), ("or", Tok::Or)] {
+                    if let Some(rest) = s.strip_prefix(word)
+                        && rest
+                            .chars()
+                            .next()
+                            .is_none_or(|c| c.is_whitespace() || c == '(')
+                    {
+                        return Some((tok, word.len()));
+                    }
+                }
+                return None;
             }
-            i = j;
-        }
-    }
-    i
+        },
+    };
+    Some(t)
 }
 
-/// Tokenizes an expression. The last token is always [`Tok::End`].
-pub(crate) fn tokenize(src: &str) -> Result<Vec<Token>, ExprError> {
-    // Token spans are 32-bit byte offsets; longer text cannot be represented.
-    if u32::try_from(src.len()).is_err() {
-        return Err(ExprError::at(ErrorKind::FailedToParse, 0));
+/// The longest token among numbers, special forms, names and text at the start of `s`.
+fn scan_longest(s: &str, opts: LexOptions) -> Option<(Tok, usize)> {
+    let mut best: Option<(Tok, usize)> = None;
+    let mut offer = |t: Option<(usize, Tok)>| {
+        if let Some((n, tok)) = t
+            && n > 0
+            && best.as_ref().is_none_or(|(_, m)| n > *m)
+        {
+            best = Some((tok, n));
+        }
+    };
+    offer(scan_decimal(s).map(|(n, value, details)| {
+        (
+            n,
+            Tok::Num {
+                value,
+                details,
+                unit: None,
+            },
+        )
+    }));
+    offer(scan_whole_fraction(s, opts));
+    offer(scan_feet_inches(s));
+    offer(scan_dms(s));
+    let n = scan_name(s);
+    offer((n > 0).then_some((n, Tok::Name)));
+    if s.starts_with('\'') {
+        offer(scan_text(s).map(|(t, n)| (n, Tok::Text(t.into()))));
     }
+    best
+}
+
+/// Tokenizes an expression. The last token is always [`Tok::End`]; text that no rule reads
+/// becomes one [`Tok::Unknown`] token running to the end.
+pub(crate) fn tokenize(src: &str, opts: LexOptions) -> Vec<Token> {
     // Reserve for typical text only: huge text (mostly blanks) must not reserve gigabytes.
     let mut toks: Vec<Token> = Vec::with_capacity((src.len() / 2 + 2).min(4096));
-    let mut pos = 0usize;
-    let bytes = src.as_bytes();
+    // Token spans are 32-bit byte offsets; longer text is one unknown token.
+    if u32::try_from(src.len()).is_err() {
+        toks.push(Token {
+            tok: Tok::Unknown,
+            start: 0,
+            end: 0,
+        });
+        toks.push(Token {
+            tok: Tok::End,
+            start: 0,
+            end: 0,
+        });
+        return toks;
+    }
+    let mut pos = blanks(src, 0);
     while pos < src.len() {
         let rest = &src[pos..];
-        let c = rest.chars().next().unwrap_or(' ');
-        if c.is_whitespace() {
-            pos += c.len_utf8();
-            continue;
-        }
-        let start = pos;
-        let prev_num = matches!(
-            toks.last(),
-            Some(Token {
-                tok: Tok::Num(_),
-                ..
-            })
-        );
-        let (tok, len) = if c.is_ascii_digit()
-            || (c == '.' && bytes.get(pos + 1).is_some_and(u8::is_ascii_digit))
-        {
-            let n = scan_number(rest);
-            let v: f64 = rest[..n]
-                .parse()
-                .map_err(|_| ExprError::at(ErrorKind::FailedToParse, char_index(src, start)))?;
-            (Tok::Num(v), n)
-        } else if policy::is_name_start(c) {
-            let n: usize = rest
-                .chars()
-                .take_while(|&c| policy::is_name_continue(c))
-                .map(char::len_utf8)
-                .sum();
-            let t = match &rest[..n] {
-                "and" => Tok::And,
-                "or" => Tok::Or,
-                _ => Tok::Name,
-            };
-            (t, n)
-        } else {
-            match c {
-                '\'' => {
-                    let (t, n) = scan_text(&rest[1..], '\'').ok_or_else(|| {
-                        ExprError::at(ErrorKind::AbruptTermination, src.chars().count())
-                    })?;
-                    (Tok::Text(t.into()), 1 + n)
-                }
-                '"' => {
-                    if policy::double_quote_is_inch(prev_num) {
-                        (unit_sym(SimpleUnit::Inch, Spelling::Alternative), 1)
-                    } else {
-                        let (t, n) = scan_text(&rest[1..], '"').ok_or_else(|| {
-                            ExprError::at(ErrorKind::AbruptTermination, src.chars().count())
-                        })?;
-                        (Tok::Text(t.into()), 1 + n)
-                    }
-                }
-                '°' => (
-                    unit_sym(SimpleUnit::Degree, Spelling::Alternative),
-                    c.len_utf8(),
-                ),
-                '$' => (unit_sym(SimpleUnit::Dollar, Spelling::Alternative), 1),
-                '%' => {
-                    if policy::percent_sign_is_unit(prev_num, operand_follows(&rest[1..])) {
-                        (unit_sym(SimpleUnit::Percentage, Spelling::Symbol), 1)
-                    } else {
-                        (Tok::Modulo, 1)
-                    }
-                }
-                '+' => (Tok::Plus, 1),
-                '-' => (Tok::Minus, 1),
-                '*' => (Tok::Star, 1),
-                '/' => (Tok::Slash, 1),
-                '^' => (Tok::Caret, 1),
-                '>' => {
-                    if rest[1..].starts_with('=') {
-                        (Tok::Ge, 2)
-                    } else {
-                        (Tok::Gt, 1)
-                    }
-                }
-                '<' => {
-                    if rest[1..].starts_with('=') {
-                        (Tok::Le, 2)
-                    } else if rest[1..].starts_with('>') {
-                        (Tok::Ne, 2)
-                    } else {
-                        (Tok::Lt, 1)
-                    }
-                }
-                '=' => {
-                    if rest[1..].starts_with('=') {
-                        (Tok::EqEq, 2)
-                    } else {
-                        (Tok::Assign, 1)
-                    }
-                }
-                '(' => (Tok::LParen, 1),
-                ')' => (Tok::RParen, 1),
-                '{' => (Tok::LBrace, 1),
-                '}' => (Tok::RBrace, 1),
-                ';' => (Tok::Semi, 1),
-                ',' => (Tok::Comma, 1),
-                _ => {
-                    return Err(ExprError::at(
-                        ErrorKind::FailedToParse,
-                        char_index(src, start),
-                    ));
-                }
-            }
-        };
-        pos += len;
+        let (tok, len) = scan_operator(rest)
+            .or_else(|| scan_longest(rest, opts))
+            .unwrap_or((Tok::Unknown, rest.len()));
         toks.push(Token {
             tok,
-            start: start as u32,
-            end: pos as u32,
+            start: pos as u32,
+            end: (pos + len) as u32,
         });
+        pos = blanks(src, pos + len);
     }
     toks.push(Token {
         tok: Tok::End,
         start: src.len() as u32,
         end: src.len() as u32,
     });
-    Ok(toks)
+    toks
 }
