@@ -8,6 +8,7 @@ pub mod sat;
 pub mod step;
 pub mod stl;
 pub mod tmf;
+pub mod ttf;
 pub mod usd;
 pub mod usdc;
 
