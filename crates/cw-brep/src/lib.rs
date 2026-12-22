@@ -18,6 +18,7 @@ pub mod manager;
 mod extent;
 mod file_io;
 mod kernel;
+mod prism;
 
 pub use bbox::{BoundingBox3D, OrientedBoundingBox3D};
 pub use body::{BRepBody, BRepEntity, BooleanType, FaceRef};
