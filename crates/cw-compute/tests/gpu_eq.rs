@@ -5,7 +5,7 @@
 //! `cpu_semantics.rs` always run regardless.
 //!
 //! Every kernel keeps its products from fusing into multiply-adds, so results are compared bit
-//! for bit, as are the singular-index lists.
+//! for bit.
 //!
 //! Every available GPU backend is selected once and its client reused across all cases (the
 //! [`Compute`] facade re-selects per call, which would measure device opening, not kernels);
