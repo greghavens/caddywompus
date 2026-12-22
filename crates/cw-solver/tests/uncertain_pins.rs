@@ -341,10 +341,12 @@ fn pin_error_code_mapping() {
 
 /// U-SOL-4: the min-movement slot returns true without checking solve status,
 /// restores the pre-solve poses on failure, and the equal-constraint variant
-/// delegates with restore on. Checked 2026-12-21: the replay shapes are
-/// verified (reads the six inputs and calls the +0x890 slot with a
-/// reserved zero; calls +0x8b8 with restore on); the internal
-/// semantics of the slot calls stay unverified.
+/// delegates with restore on. Checked 2026-12-21 (refined on review): the
+/// replay shapes are verified — the first replay reads its six inputs and
+/// calls the +0x890 slot with a reserved zero; the equal-cons replay
+/// initialises restore to true, then forwards the transcript's recorded
+/// `needRestore` value to +0x8b8 (it does not force restore on internally);
+/// the internal semantics of the slot calls stay unverified.
 #[test]
 #[ignore = "U-SOL-4: assembly min-movement rule unverified"]
 fn pin_min_movement_replay_shape() {

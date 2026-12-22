@@ -130,23 +130,28 @@ classes.
 
 ## U-SOL-4 — Assembly-side min-movement rule
 
-**Checked 2026-12-21 — replay shape (stands):** both replays are verified —
+**Checked 2026-12-21 — replay shape (stands; restore mechanism refined on
+review):** both replays are verified —
 `replay_VCSSystem_minMovementSolve` reads the constraint handles,
 excluded bodies, the additional-option slot, the redundancy-check flag, the
 disturbance tolerance and the restore flag (default on), and calls the virtual
 slot at +0x890 with a reserved zero between the redundancy and tolerance
-arguments; `replay_VCSSystem_minMovementSolveForEqualCons` reads
-two constraint-handle groups and calls the slot at +0x8b8 with restore on. The
-read order matches the record shape the crate journals. What the slot calls do
-internally — which constraint set the redundancy check covers, what the option
-slot selects, whether the equal variant forces restore internally — is not
-visible from the replay bodies.
+arguments; `replay_VCSSystem_minMovementSolveForEqualCons` reads the two
+constraint-handle groups plus the excluded bodies, the option, the redundancy
+flag, the disturbance tolerance and the restore field, and calls the slot at
++0x8b8 with the RECORDED restore value. Both replays initialise restore to
+true as a default, then overwrite it from the transcript's `needRestore`
+record (+0x638), so the equal variant forwards the recorded flag and does NOT
+force restore on internally. The read order matches the record shape the
+crate journals. What the slot calls do internally — which constraint set the
+redundancy check covers, what the option slot selects, what the +0x8b8 slot
+does with the restore flag — is not visible from the replay bodies.
 **Unknown:** the exact solve order of joints versus assembly constraints, which
 constraint set the redundancy check covers for `minMovementSolveForEqualCons`,
-whether the equal variant forces restore internally, the internal effect of the
-handle/body lists beyond the disturbance band, and what the additional-option
-slot (the third replay field, modelled as the disturbed constraint handles)
-selects.
+what the +0x8b8 slot does internally with the recorded restore flag, the
+internal effect of the handle/body lists beyond the disturbance band, and what
+the additional-option slot (the third replay field, modelled as the disturbed
+constraint handles) selects.
 **Modelled:** the min-movement replay carries all six verified inputs in the
 reference's read order (new constraint handles, excluded bodies, disturbed
 constraint handles, redundancy-check flag, disturbance tolerance, restore
@@ -166,8 +171,9 @@ convenience wrapper (`minMovementSolveForEqualCons`) delegates to the same
 replay shape with restore on — that forced restore (and the 0.0002 tolerance
 the assembly-side wrapper passes) is the wrapper's default, NOT a verified
 property of the equal variant: the replay itself takes the restore flag and
-tolerance as inputs, and whether the VCS equal variant forces restore
-internally is unverified.
+tolerance as inputs (verified: restore defaults to true, then is overwritten
+from the transcript's `needRestore` record and forwarded), and what the
++0x8b8 slot does with the recorded flag is unverified.
 **Pins:** `pin_min_movement_replay_shape`
 
 ## U-SOL-5 — Offset phase
