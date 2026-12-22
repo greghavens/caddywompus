@@ -12,7 +12,7 @@ fn dependencies_are_wired() {
     let _topology = cw_topology::Topology::new();
     // cw-geom: the surface-type enum used for face classification.
     let _: fn(cw_geom::SurfaceType) = |_| {};
-    // cw-math: the per-thread kernel resabs is the SMTK tolerance window's source.
+    // cw-math: the per-thread kernel resabs is the sheet-metal tolerance window's source.
     assert!(cw_math::tolerance::kernel::resabs() > 0.0);
     // cw-units: the simple-unit enum the rule units (mm/in) map onto.
     let _: fn(cw_units::SimpleUnit) = |_| {};
