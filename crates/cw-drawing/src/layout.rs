@@ -975,16 +975,23 @@ mod tests {
         // Same frame as a projection toward the upper-right diagonal.
         let expected = d.view(v).unwrap().frame().projected(1, 1, false).unwrap();
         assert!((view.frame().z - expected.z).length() < 1e-12);
-        // Toward the lower left the corner point (30, 60) would leave the paper: the view is
-        // moved in until its extent touches the edge.
+        // The other corners mirror the signs.
+        let iso = d
+            .add_corner_isometric(s, v, IsometricCornerTypes::TopLeft)
+            .unwrap()
+            .unwrap();
+        assert!(close(d.view(iso).unwrap().center_mm(), Point2::new(30.0, 220.0)));
+        // From a base view near the lower-left paper corner, the corner point (-20, -10)
+        // would leave the paper: the view is moved in until its extent touches the edges.
+        let (mut d, s) = block_drawing(6.0, 4.0, 1.0);
+        let v = base(&mut d, s, (100.0, 70.0), 1.0, ViewOrientationTypes::Front);
         let iso = d
             .add_corner_isometric(s, v, IsometricCornerTypes::BottomLeft)
             .unwrap()
             .unwrap();
-        let (lo, hi) = d.view(iso).unwrap().extent_mm().unwrap();
-        assert!(lo.x.abs() < 1e-6 || lo.y.abs() < 1e-6, "{lo:?}");
-        assert!(lo.x >= -1e-6 && lo.y >= -1e-6 && hi.x <= 420.0 && hi.y <= 297.0);
+        let (lo, _) = d.view(iso).unwrap().extent_mm().unwrap();
+        assert!(lo.x.abs() < 1e-6 && lo.y.abs() < 1e-6, "{lo:?}");
         let c = d.view(iso).unwrap().center_mm();
-        assert!(c.x < 150.0 && c.y < 140.0);
+        assert!(c.x < 100.0 && c.y < 70.0);
     }
 }
