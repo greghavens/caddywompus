@@ -20,7 +20,6 @@ use cw_units::{DistanceUnits, UnitSystem};
 use crate::components::ROOT;
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
-use crate::matrix;
 use crate::state::BodyRecord;
 use crate::types::{
     BodyKey, ComponentKey, EntryKey, EntryKind, IDENTITY, OccurrencePath, Transform,
@@ -588,10 +587,9 @@ impl Design {
     /// visibility.
     pub(crate) fn geometry_bodies(&self, geometry: &ExportGeometry) -> Vec<ExportBody> {
         let bodies = self.state.bodies();
-        let path_shown = |path: &[u64]| {
-            path.iter()
-                .all(|o| self.state.occurrences.get(o).is_some_and(|o| o.light_bulb))
-        };
+        // A path is shown when every light bulb along it is on, seen from the context
+        // of the exported geometry (proxy bulb records included).
+        let path_shown = |path: &[u64]| self.state.path_visible(path);
         let in_component = |component: u64, transform: &Transform, shown: bool| {
             bodies
                 .iter()
@@ -605,25 +603,28 @@ impl Design {
                 })
                 .collect::<Vec<_>>()
         };
-        let under = |component: u64, base: &Transform, shown: bool| {
-            let mut out = in_component(component, base, shown);
+        // Everything below `prefix` (a path in the geometry's context, empty for a
+        // component), placed by the prefix's placement.
+        let under = |component: u64, prefix: &[u64]| {
+            let base = if prefix.is_empty() {
+                IDENTITY
+            } else {
+                self.state.path_transform(prefix).unwrap_or(IDENTITY)
+            };
+            let mut out = in_component(component, &base, path_shown(prefix));
             for path in self.state.all_paths(component) {
-                let t = self.state.path_transform(&path).unwrap_or(IDENTITY);
+                let full: Vec<u64> = prefix.iter().chain(&path).copied().collect();
+                let t = self.state.path_transform(&full).unwrap_or(IDENTITY);
                 let leaf = self.state.occurrences[&path[path.len() - 1]].component;
-                out.extend(in_component(
-                    leaf,
-                    &matrix::multiply(base, &t),
-                    shown && path_shown(&path),
-                ));
+                out.extend(in_component(leaf, &t, path_shown(&full)));
             }
             out
         };
         match geometry {
-            ExportGeometry::Component(c) => under(c.index, &IDENTITY, true),
+            ExportGeometry::Component(c) => under(c.index, &[]),
             ExportGeometry::Occurrence(p) => {
                 let leaf = self.state.occurrences[&p.path[p.path.len() - 1]].component;
-                let t = self.state.path_transform(&p.path).unwrap_or(IDENTITY);
-                under(leaf, &t, path_shown(&p.path))
+                under(leaf, &p.path)
             }
             ExportGeometry::Body(k) => bodies
                 .iter()
