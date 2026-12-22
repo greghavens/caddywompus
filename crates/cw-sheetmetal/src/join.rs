@@ -54,7 +54,7 @@ use crate::enums::BendReliefShapes;
 use crate::error::{SheetMetalError, failure};
 use crate::flanges::{EffectiveRuleValues, effective_rule};
 use crate::overrides::{BendRadiusOverride, BendReliefOverride};
-use crate::rules::SheetMetalRule;
+use crate::rules::{RuleBinding, SheetMetalRule};
 use crate::timeline::{Timeline, TimelineObject};
 use crate::value::api;
 
@@ -296,7 +296,7 @@ struct JoinRecord {
 struct JoinShared {
     records: Vec<Rc<RefCell<JoinRecord>>>,
     count: u32,
-    active_rule: Option<SheetMetalRule>,
+    active_rule: RuleBinding,
 }
 
 /// The modelable compute pass of a join (§11): the effective bend radius — the active
@@ -449,8 +449,11 @@ impl JoinByBendFeatures {
 
     /// Sets the rule `add` validates against; `None` falls back to the fail-safe rule
     /// (§4.4).
+    ///
+    /// While set, the rule is used by the component: its `isUsed` reads true and its
+    /// `deleteMe` is refused (§4.2).
     pub fn set_active_rule(&mut self, rule: Option<SheetMetalRule>) {
-        self.shared.borrow_mut().active_rule = rule;
+        self.shared.borrow_mut().active_rule.set(rule);
     }
 
     /// `count` (§11).
@@ -530,7 +533,7 @@ impl JoinByBendFeatures {
     /// [`SheetMetalError::BadApi`] with the radius failure identifier.
     pub fn add(&mut self, input: JoinBendFeatureInput) -> Result<JoinBendFeature, SheetMetalError> {
         api(|| {
-            let rule = effective_rule(self.shared.borrow().active_rule.as_ref());
+            let rule = effective_rule(self.shared.borrow().active_rule.rule());
             join_compute(&input.bend_radius_override, &rule)?;
             let timeline = self.timeline.insert();
             let mut shared = self.shared.borrow_mut();
