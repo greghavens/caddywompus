@@ -791,8 +791,7 @@ impl TsplineBody {
             if serial != self.serial {
                 return (false, Some(TsplineError::validation("entity")));
             }
-            return match self.transform_in_context(entity.occurrence, matrix, next_transaction())
-            {
+            return match self.transform_in_context(entity.occurrence, matrix, next_transaction()) {
                 Ok(()) => (true, None),
                 Err(error) => (false, Some(error)),
             };
@@ -832,7 +831,11 @@ impl TsplineBody {
     /// Translates a face, edge, vertex or grip (or the body) by a vector, on
     /// the shared transform path. A non-finite or zero-length vector is
     /// code 3.
-    pub fn move_entity(&mut self, entity: &Entity, vector: Vector3) -> (bool, Option<TsplineError>) {
+    pub fn move_entity(
+        &mut self,
+        entity: &Entity,
+        vector: Vector3,
+    ) -> (bool, Option<TsplineError>) {
         if !is_finite_vector(vector) || vector.is_zero_length() {
             return (false, Some(TsplineError::validation("vector")));
         }
@@ -904,7 +907,11 @@ impl TsplineBody {
     /// Moves a grip to a position (§4.5: moving a grip unlinks it). The
     /// vertex, the bounding box and the smooth geometry follow. A grip of
     /// another body or a non-finite position is code 3.
-    pub fn move_grip(&mut self, grip: CageGripId, position: Point3) -> (bool, Option<TsplineError>) {
+    pub fn move_grip(
+        &mut self,
+        grip: CageGripId,
+        position: Point3,
+    ) -> (bool, Option<TsplineError>) {
         match self.move_grip_to(grip, position, next_transaction()) {
             Ok(()) => (true, None),
             Err(error) => (false, Some(error)),
@@ -1234,7 +1241,10 @@ mod tests {
     #[test]
     fn transform_validates_axes_and_finiteness() {
         let mut body = quad_body();
-        assert!(body.transform(&Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0))).0);
+        assert!(
+            body.transform(&Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)))
+                .0
+        );
         assert!(
             body.transform(&Matrix4::rotation_about_unit_axis(
                 std::f64::consts::FRAC_PI_4,
@@ -1337,7 +1347,10 @@ mod tests {
         let smooth_before = body.vertex_smooth_geometry(vertex).unwrap();
         let (ok, _) = body.move_grip(grip, Point3::new(1.0, 1.0, 5.0));
         assert!(ok);
-        assert_eq!(body.vertex(vertex).unwrap().position(), Point3::new(1.0, 1.0, 5.0));
+        assert_eq!(
+            body.vertex(vertex).unwrap().position(),
+            Point3::new(1.0, 1.0, 5.0)
+        );
         assert_eq!(body.bounding_box().unwrap().max().z, 5.0);
         let face = body.cage().faces().next().unwrap().id();
         let patch = &body.face_patches(face).unwrap()[0];
@@ -1347,10 +1360,16 @@ mod tests {
         let (ok, error) = body.move_grip(grip, Point3::new(f64::NAN, 0.0, 0.0));
         assert!(!ok);
         assert_eq!(code(error), ErrorCode::BadApiCallError);
-        assert_eq!(body.vertex(vertex).unwrap().position(), Point3::new(1.0, 1.0, 5.0));
+        assert_eq!(
+            body.vertex(vertex).unwrap().position(),
+            Point3::new(1.0, 1.0, 5.0)
+        );
         // Undo restores the original position.
         assert!(body.undo());
-        assert_eq!(body.vertex(vertex).unwrap().position(), Point3::new(1.0, 1.0, 0.0));
+        assert_eq!(
+            body.vertex(vertex).unwrap().position(),
+            Point3::new(1.0, 1.0, 0.0)
+        );
     }
 
     #[test]
