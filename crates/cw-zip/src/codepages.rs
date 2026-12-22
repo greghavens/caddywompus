@@ -44,6 +44,24 @@ macro_rules! tables {
     };
 }
 
+/// The encoding side of an ANSI page: `count`, the default byte, `count` `(character, bytes)`
+/// pairs in increasing character order (bytes above 0xFF are a lead byte and a trail byte), a
+/// 256-bit set of the single bytes that decode without error, and one 256-bit set of valid
+/// trail bytes per lead byte, in increasing lead byte order.
+fn encoding_table(number: u16) -> Option<&'static [u8]> {
+    macro_rules! wc {
+        ($($cp:literal),*) => {
+            match number {
+                $($cp => Some(include_bytes!(concat!("codepages/cp", $cp, ".wc.bin"))),)*
+                _ => None,
+            }
+        };
+    }
+    wc!(
+        874, 932, 936, 949, 950, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258
+    )
+}
+
 tables!(
     437, 720, 737, 775, 850, 852, 855, 857, 858, 860, 861, 862, 863, 864, 865, 866, 869, 874, 932,
     936, 949, 950, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258,
@@ -111,6 +129,123 @@ impl CodePage {
         let Some(table) = self.table else {
             return String::from_utf8_lossy(bytes);
         };
+        // Every table character is a single UTF-16 unit outside the surrogate range.
+        Cow::Owned(
+            char::decode_utf16(Self::decode_units(table, bytes))
+                .map(|c| c.unwrap_or('\u{fffd}'))
+                .collect(),
+        )
+    }
+
+    /// True when `byte` starts a multi-byte character: the lead bytes of a double-byte page,
+    /// or 0xC2–0xF4 in UTF-8.
+    #[must_use]
+    pub fn is_lead_byte(self, byte: u8) -> bool {
+        match self.table {
+            None => (0xC2..=0xF4).contains(&byte),
+            Some(t) => word(t, 1) != 0 && t[2 * 258 + usize::from(byte)] != 0,
+        }
+    }
+
+    /// The UTF-16 units of `bytes`, decoded as [`Self::decode`] does.
+    pub(crate) fn decode_lossy_units(self, bytes: &[u8]) -> Vec<u16> {
+        match self.table {
+            None => String::from_utf8_lossy(bytes).encode_utf16().collect(),
+            Some(table) => Self::decode_units(table, bytes),
+        }
+    }
+
+    /// Decode `bytes` as Windows does when asked to fail on invalid input: `None` when a byte
+    /// or pair is not assigned in the page, a lead byte is not followed by a valid trail byte,
+    /// or (UTF-8) the bytes are not well formed. Only the ANSI pages and UTF-8 are supported.
+    #[must_use]
+    pub fn decode_strict(self, bytes: &[u8]) -> Option<Vec<u16>> {
+        let Some(table) = self.table else {
+            return std::str::from_utf8(bytes)
+                .ok()
+                .map(|s| s.encode_utf16().collect());
+        };
+        let wc = encoding_table(self.number)?;
+        let count = usize::from(word(wc, 0));
+        let sets = &wc[4 + 4 * count..];
+        let has = |set: &[u8], b: u8| set[usize::from(b >> 3)] & (1 << (b & 7)) != 0;
+        let mut i = 0;
+        let mut lead_rank = [0usize; 256];
+        let mut rank = 0;
+        for b in 0..=255u8 {
+            if self.is_lead_byte(b) {
+                rank += 1;
+                lead_rank[usize::from(b)] = rank;
+            }
+        }
+        // A sequence that decodes to the default character is invalid unless it is that
+        // character's own encoding.
+        let default = word(table, 0);
+        let own = self.encode(&[default]);
+        while i < bytes.len() {
+            let b = bytes[i];
+            let r = lead_rank[usize::from(b)];
+            let len = if r == 0 { 1 } else { 2 };
+            if r == 0 {
+                if !has(&sets[..32], b) {
+                    return None;
+                }
+            } else {
+                let &trail = bytes.get(i + 1)?;
+                if !has(&sets[32 * r..32 * (r + 1)], trail) {
+                    return None;
+                }
+            }
+            let sequence = &bytes[i..i + len];
+            if Self::decode_units(table, sequence) == [default] && sequence != own.as_slice() {
+                return None;
+            }
+            i += len;
+        }
+        Some(Self::decode_units(table, bytes))
+    }
+
+    /// Encode UTF-16 `units` as Windows does without flags: each character in the page's
+    /// table (best-fit mappings included), anything else as the default character. Only the
+    /// ANSI pages and UTF-8 (lone surrogates as U+FFFD) are supported.
+    #[must_use]
+    pub fn encode(self, units: &[u16]) -> Vec<u8> {
+        if self.table.is_none() {
+            return String::from_utf16_lossy(units).into_bytes();
+        }
+        let Some(wc) = encoding_table(self.number) else {
+            return Vec::new();
+        };
+        let count = usize::from(word(wc, 0));
+        let default = wc[2];
+        let pair = |i: usize| (word(wc, 2 + 2 * i), word(wc, 3 + 2 * i));
+        let mut out = Vec::with_capacity(units.len());
+        for &u in units {
+            let (mut lo, mut hi) = (0, count);
+            let mut found = None;
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                let (c, bytes) = pair(mid);
+                match c.cmp(&u) {
+                    std::cmp::Ordering::Less => lo = mid + 1,
+                    std::cmp::Ordering::Greater => hi = mid,
+                    std::cmp::Ordering::Equal => {
+                        found = Some(bytes);
+                        break;
+                    }
+                }
+            }
+            match found {
+                Some(b) if b > 0xFF => out.extend_from_slice(&b.to_be_bytes()),
+                Some(b) => out.push(b as u8),
+                None => out.push(default),
+            }
+        }
+        out
+    }
+
+    /// The UTF-16 units of `bytes` in the page whose decoding table is `table`.
+    fn decode_units(table: &[u8], bytes: &[u8]) -> Vec<u16> {
         let default = word(table, 0);
         let single = |b: u8| word(table, 2 + usize::from(b));
         let mut units = Vec::with_capacity(bytes.len());
@@ -138,12 +273,7 @@ impl CodePage {
                 }
             }
         }
-        // Every table character is a single UTF-16 unit outside the surrogate range.
-        Cow::Owned(
-            char::decode_utf16(units)
-                .map(|c| c.unwrap_or('\u{fffd}'))
-                .collect(),
-        )
+        units
     }
 }
 
