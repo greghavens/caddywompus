@@ -48,7 +48,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use cw_topology::EdgeId;
+use crate::body::EdgeRef;
 
 use crate::enums::BendReliefShapes;
 use crate::error::{SheetMetalError, failure};
@@ -231,15 +231,15 @@ pub const fn join_shape_toolkit_kind(shape: BendReliefShapes) -> i32 {
 /// modeled API — the typed factory requires them).
 #[derive(Clone, Debug)]
 pub struct JoinBendFeatureInput {
-    edge_one: EdgeId,
-    edge_two: EdgeId,
+    edge_one: EdgeRef,
+    edge_two: EdgeRef,
     bend_radius_override: BendRadiusOverride,
     bend_relief_override: BendReliefOverride,
 }
 
 impl JoinBendFeatureInput {
     /// Builds the input from the factory (both edges required — §11).
-    fn new(edge_one: EdgeId, edge_two: EdgeId) -> Self {
+    fn new(edge_one: EdgeRef, edge_two: EdgeRef) -> Self {
         Self {
             edge_one,
             edge_two,
@@ -285,8 +285,8 @@ struct JoinRecord {
     id: JoinBendId,
     name: String,
     timeline: TimelineObject,
-    edge_one: EdgeId,
-    edge_two: EdgeId,
+    edge_one: EdgeRef,
+    edge_two: EdgeRef,
     bend_radius_override: BendRadiusOverride,
     bend_relief_override: BendReliefOverride,
 }
@@ -360,7 +360,7 @@ impl JoinBendFeature {
 
     /// `edgeOne` (§11): get.
     #[must_use]
-    pub fn edge_one(&self) -> EdgeId {
+    pub fn edge_one(&self) -> EdgeRef {
         self.record.borrow().edge_one
     }
 
@@ -376,13 +376,13 @@ impl JoinBendFeature {
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] (code 3) with the roll-back message.
-    pub fn set_edge_one(&self, edge: EdgeId) -> Result<bool, SheetMetalError> {
+    pub fn set_edge_one(&self, edge: EdgeRef) -> Result<bool, SheetMetalError> {
         self.set_edge(|record| record.edge_one = edge)
     }
 
     /// `edgeTwo` (§11): get.
     #[must_use]
-    pub fn edge_two(&self) -> EdgeId {
+    pub fn edge_two(&self) -> EdgeRef {
         self.record.borrow().edge_two
     }
 
@@ -390,7 +390,7 @@ impl JoinBendFeature {
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] (code 3) with the roll-back message.
-    pub fn set_edge_two(&self, edge: EdgeId) -> Result<bool, SheetMetalError> {
+    pub fn set_edge_two(&self, edge: EdgeRef) -> Result<bool, SheetMetalError> {
         self.set_edge(|record| record.edge_two = edge)
     }
 
@@ -495,8 +495,8 @@ impl JoinByBendFeatures {
     /// (code 3).
     pub fn create_join_by_bend_feature_input(
         &self,
-        edge_one: Option<EdgeId>,
-        edge_two: Option<EdgeId>,
+        edge_one: Option<EdgeRef>,
+        edge_two: Option<EdgeRef>,
     ) -> Result<JoinBendFeatureInput, SheetMetalError> {
         api(|| {
             let Some(edge_one) = edge_one else {
@@ -574,12 +574,12 @@ mod tests {
         // §11 messages: edge one first, then edge two.
         let features = JoinByBendFeatures::new();
         let err = features
-            .create_join_by_bend_feature_input(None, Some(EdgeId::new(2)))
+            .create_join_by_bend_feature_input(None, Some(crate::testing::loose_edge(2)))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), "invalid argument edgeOne");
         let err = features
-            .create_join_by_bend_feature_input(Some(EdgeId::new(1)), None)
+            .create_join_by_bend_feature_input(Some(crate::testing::loose_edge(1)), None)
             .unwrap_err();
         assert_eq!(err.message(), "invalid argument edgeTwo");
     }
@@ -590,7 +590,10 @@ mod tests {
         // inactive at creation.
         let features = JoinByBendFeatures::new();
         let input = features
-            .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .create_join_by_bend_feature_input(
+                Some(crate::testing::loose_edge(1)),
+                Some(crate::testing::loose_edge(2)),
+            )
             .unwrap();
         assert!(input.bend_radius_override().is_temporary());
         assert!(!input.bend_radius_override().is_overridden());
@@ -610,15 +613,21 @@ mod tests {
         // (UNCERTAIN SM-41).
         let mut features = JoinByBendFeatures::new();
         let input = features
-            .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .create_join_by_bend_feature_input(
+                Some(crate::testing::loose_edge(1)),
+                Some(crate::testing::loose_edge(2)),
+            )
             .unwrap();
         let first = features.add(input).unwrap();
-        assert_eq!(first.edge_one(), EdgeId::new(1));
-        assert_eq!(first.edge_two(), EdgeId::new(2));
+        assert_eq!(first.edge_one(), crate::testing::loose_edge(1));
+        assert_eq!(first.edge_two(), crate::testing::loose_edge(2));
         assert_eq!(first.name(), "JoinByBend");
         assert_eq!(first.id(), JoinBendId::new(0));
         let input = features
-            .create_join_by_bend_feature_input(Some(EdgeId::new(3)), Some(EdgeId::new(4)))
+            .create_join_by_bend_feature_input(
+                Some(crate::testing::loose_edge(3)),
+                Some(crate::testing::loose_edge(4)),
+            )
             .unwrap();
         let second = features.add(input).unwrap();
         assert_eq!(second.name(), "JoinByBend2");
@@ -628,19 +637,24 @@ mod tests {
         let feature = features
             .add(
                 features
-                    .create_join_by_bend_feature_input(Some(EdgeId::new(5)), Some(EdgeId::new(6)))
+                    .create_join_by_bend_feature_input(
+                        Some(crate::testing::loose_edge(5)),
+                        Some(crate::testing::loose_edge(6)),
+                    )
                     .unwrap(),
             )
             .unwrap();
-        let err = feature.set_edge_one(EdgeId::new(7)).unwrap_err();
+        let err = feature
+            .set_edge_one(crate::testing::loose_edge(7))
+            .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), ROLL_BACK_MSG);
-        assert_eq!(feature.edge_one(), EdgeId::new(5));
+        assert_eq!(feature.edge_one(), crate::testing::loose_edge(5));
         assert!(feature.timeline_object().roll_to(true));
-        assert!(feature.set_edge_one(EdgeId::new(7)).unwrap());
-        assert!(feature.set_edge_two(EdgeId::new(8)).unwrap());
-        assert_eq!(feature.edge_one(), EdgeId::new(7));
-        assert_eq!(feature.edge_two(), EdgeId::new(8));
+        assert!(feature.set_edge_one(crate::testing::loose_edge(7)).unwrap());
+        assert!(feature.set_edge_two(crate::testing::loose_edge(8)).unwrap());
+        assert_eq!(feature.edge_one(), crate::testing::loose_edge(7));
+        assert_eq!(feature.edge_two(), crate::testing::loose_edge(8));
     }
 
     #[test]
@@ -649,7 +663,10 @@ mod tests {
         // the same values; an inactive one stays inactive.
         let mut features = JoinByBendFeatures::new();
         let mut input = features
-            .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .create_join_by_bend_feature_input(
+                Some(crate::testing::loose_edge(1)),
+                Some(crate::testing::loose_edge(2)),
+            )
             .unwrap();
         assert!(
             input
@@ -680,7 +697,10 @@ mod tests {
         // A fresh input without overrides: the feature's overrides stay inactive.
         let mut features = JoinByBendFeatures::new();
         let input = features
-            .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .create_join_by_bend_feature_input(
+                Some(crate::testing::loose_edge(1)),
+                Some(crate::testing::loose_edge(2)),
+            )
             .unwrap();
         let feature = features.add(input).unwrap();
         assert!(!feature.bend_radius_override().is_overridden());
@@ -785,7 +805,10 @@ mod tests {
         // radius is evaluated ("0.05 mm" is 0.005 cm, so it passes).
         let mut features = JoinByBendFeatures::new();
         let mut input = features
-            .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .create_join_by_bend_feature_input(
+                Some(crate::testing::loose_edge(1)),
+                Some(crate::testing::loose_edge(2)),
+            )
             .unwrap();
         input
             .bend_radius_override_mut()
@@ -795,7 +818,10 @@ mod tests {
         assert_eq!(err.message(), failure::JOIN_BY_BEND_INVALID_BEND_RADIUS);
         assert_eq!(features.count(), 0);
         let mut input = features
-            .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .create_join_by_bend_feature_input(
+                Some(crate::testing::loose_edge(1)),
+                Some(crate::testing::loose_edge(2)),
+            )
             .unwrap();
         input
             .bend_radius_override_mut()
@@ -803,7 +829,10 @@ mod tests {
         assert!(features.add(input).is_ok());
         // The fail-safe rule's own radius passes.
         let input = features
-            .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .create_join_by_bend_feature_input(
+                Some(crate::testing::loose_edge(1)),
+                Some(crate::testing::loose_edge(2)),
+            )
             .unwrap();
         assert!(features.add(input).is_ok());
     }
@@ -815,16 +844,22 @@ mod tests {
         let feature = features
             .add(
                 features
-                    .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+                    .create_join_by_bend_feature_input(
+                        Some(crate::testing::loose_edge(1)),
+                        Some(crate::testing::loose_edge(2)),
+                    )
                     .unwrap(),
             )
             .unwrap();
         feature.timeline_object().roll_to(true);
-        feature.set_edge_two(EdgeId::new(9)).unwrap();
-        assert_eq!(features.item(0).unwrap().edge_two(), EdgeId::new(9));
+        feature.set_edge_two(crate::testing::loose_edge(9)).unwrap();
+        assert_eq!(
+            features.item(0).unwrap().edge_two(),
+            crate::testing::loose_edge(9)
+        );
         assert_eq!(
             features.item_by_name("JoinByBend").unwrap().edge_two(),
-            EdgeId::new(9)
+            crate::testing::loose_edge(9)
         );
     }
 }
