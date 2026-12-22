@@ -329,13 +329,13 @@ pub fn repeated_member(first: &EdgeGrid, second: &EdgeGrid) -> Option<PairMember
     })
 }
 
-/// The candidate projections of a base view, by sheet zone.
+/// The projected views of a base view that survived repeat detection, by sheet zone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Projections {
     /// Right of the base view.
     pub right: Option<ViewId>,
-    /// Four widths right of the base view (or four widths left when the right-hand view was
-    /// dropped): the view from behind.
+    /// Four widths right of the base view, a projection of the right-hand view: the view
+    /// from behind.
     pub back: Option<ViewId>,
     /// Left of the base view.
     pub left: Option<ViewId>,
@@ -343,6 +343,8 @@ pub struct Projections {
     pub top: Option<ViewId>,
     /// Below the base view.
     pub bottom: Option<ViewId>,
+    /// Whether the base view was turned to look from behind because its back showed more.
+    pub swapped: bool,
 }
 
 impl Projections {
@@ -353,6 +355,57 @@ impl Projections {
             .into_iter()
             .flatten()
             .collect()
+    }
+}
+
+/// The views of one repeat-detection step and their grids.
+struct RepeatStep {
+    grids: Vec<(ViewId, Option<EdgeGrid>)>,
+    removed: Vec<ViewId>,
+}
+
+impl RepeatStep {
+    fn grid(&self, v: ViewId) -> Option<&EdgeGrid> {
+        self.grids
+            .iter()
+            .find(|(id, _)| *id == v)
+            .and_then(|(_, g)| g.as_ref())
+    }
+
+    /// Runs a test on a pair unless either view is already going or draws nothing, and
+    /// puts the losing view on the removal list. Returns whether a view was put there.
+    fn judge(
+        &mut self,
+        first: ViewId,
+        second: ViewId,
+        test: impl Fn(&EdgeGrid, &EdgeGrid) -> Option<PairMember>,
+    ) -> bool {
+        if self.removed.contains(&first) || self.removed.contains(&second) {
+            return false;
+        }
+        let (Some(a), Some(b)) = (self.grid(first), self.grid(second)) else {
+            return false;
+        };
+        match test(a, b) {
+            Some(PairMember::First) => self.removed.push(first),
+            Some(PairMember::Second) => self.removed.push(second),
+            None => return false,
+        }
+        true
+    }
+
+    /// A side stage over `[front, c0, c1]`: containment on (front, c0), (front, c1) and
+    /// (c0, c1), then the percentage test on (c0, c1) when neither candidate goes.
+    fn side_stage(&mut self, front: ViewId, c0: ViewId, c1: ViewId) {
+        if self.grid(c0).is_none() || self.grid(c1).is_none() {
+            return;
+        }
+        for (a, b) in [(front, c0), (front, c1), (c0, c1)] {
+            self.judge(a, b, contained_member);
+        }
+        if !self.removed.contains(&c0) && !self.removed.contains(&c1) {
+            self.judge(c0, c1, repeated_member);
+        }
     }
 }
 
@@ -369,38 +422,84 @@ impl Drawing {
         Ok((Point2::ORIGIN, Point2::new(w, h)))
     }
 
-    /// Which view of a pair repeats the other and goes: `None` when the smaller one-sided
-    /// difference is at least [`DEDUP_THRESHOLD_PERCENT`]. Otherwise the view that adds the
-    /// least to the other goes; the preferred view is tested first and stays on a tie.
-    pub fn repeated_view(&self, preferred: ViewId, other: ViewId) -> DrawingResult<Option<ViewId>> {
-        let Some((p, o)) = view_difference(self.view(preferred)?, self.view(other)?) else {
-            return Ok(None);
-        };
-        if p.min(o) >= DEDUP_THRESHOLD_PERCENT {
-            return Ok(None);
+    /// The repeat grids of some views on one square cell: [`REPEAT_CELLS`] cells along the
+    /// longer side of the view whose visible extent covers the largest area.
+    pub fn repeat_grids(&self, views: &[ViewId]) -> DrawingResult<Vec<Option<EdgeGrid>>> {
+        let mut largest: Option<(f64, f64)> = None;
+        for v in views {
+            if let Some((lo, hi)) = visible_extent(self.view(*v)?) {
+                let (w, h) = (hi.x - lo.x, hi.y - lo.y);
+                if largest.is_none_or(|(area, _)| w * h > area) {
+                    largest = Some((w * h, w.max(h)));
+                }
+            }
         }
-        Ok(Some(if p < o { preferred } else { other }))
+        let cell = largest.map_or(0.0, |(_, side)| side / REPEAT_CELLS);
+        views
+            .iter()
+            .map(|v| Ok(EdgeGrid::of(self.view(*v)?, cell)))
+            .collect()
     }
 
-    /// Adds the candidate projections of a base view (§6 automatic layout) and removes those
-    /// that repeat another view. With the base view's centre `(x, y)` and its on-sheet size
+    /// Turns a root view to look from the opposite side: eye and target swap, up stays.
+    pub(crate) fn reverse_view_camera(&mut self, id: ViewId) -> DrawingResult<()> {
+        use ViewOrientationTypes as O;
+        let v = self.view_mut(id)?;
+        let f = v.frame;
+        v.frame = crate::projection::ViewFrame {
+            x: -f.x,
+            y: f.y,
+            z: -f.z,
+        };
+        v.orientation = match v.orientation {
+            O::Front => O::Back,
+            O::Back => O::Front,
+            O::Left => O::Right,
+            O::Right => O::Left,
+            O::Top => O::Bottom,
+            O::Bottom => O::Top,
+            _ => O::Unknown,
+        };
+        self.regenerate_view(id)
+    }
+
+    /// Adds the projected views of a base view (§6 automatic layout) and removes those that
+    /// repeat another view. With the base view's centre `(x, y)` and its on-sheet size
     /// `w x h`, the right view goes to `x + 2w`, the back view to `x + 4w` (a projection of the
     /// right view toward the right, which looks from behind), the left view to `x - 2w`, the
     /// top view to `y + 2h` and the bottom view to `y - 2h`; a candidate that would cross the
     /// printable area is moved in until its extent (taken as the base view's half size) touches
     /// the edge. The projection angle only decides what each zone shows.
     ///
-    /// Pairs are then compared with [`repeated_view`](Self::repeated_view): base and back
-    /// (the back view goes when it repeats the front), left and right, top and bottom.
-    /// `kept` (bits [`KEEP_TOP`], [`KEEP_LEFT`], [`KEEP_BOTTOM`], [`KEEP_RIGHT`]) names the
-    /// preferred member of each pair; with both or neither bit set the right and top views
-    /// are preferred. A back view whose right-hand parent goes is made again as a projection
-    /// of the left view, four widths to the left.
+    /// Repeats are found on [`repeat_grids`](Self::repeat_grids) in one pass per stage, the
+    /// losing views collected and erased at the end; a pair is skipped once either view is
+    /// going:
+    /// 1. back: containment on (front, back), then the percentage test when neither went.
+    ///    When the front loses, the base view is turned to look from behind, the projections
+    ///    are made again and the step runs once more without this turn;
+    /// 2. horizontal, over the right and left views (left first when the back view goes and
+    ///    `kept` has [`KEEP_LEFT`]): containment on (front, h0), (front, h1), (h0, h1), then
+    ///    the percentage test on (h0, h1) when neither went;
+    /// 3. vertical the same, top first when `kept` has [`KEEP_TOP`], else bottom first;
+    /// 4. cross: each horizontal view turned a quarter turn against each vertical view,
+    ///    containment only, the vertical view second.
+    ///
+    /// The base view is never erased, nor the right view while the back view stays.
     pub fn add_projections(
         &mut self,
         sheet: SheetId,
         base: ViewId,
         kept: u8,
+    ) -> DrawingResult<Projections> {
+        self.add_projections_pass(sheet, base, kept, true)
+    }
+
+    fn add_projections_pass(
+        &mut self,
+        sheet: SheetId,
+        base: ViewId,
+        kept: u8,
+        may_swap: bool,
     ) -> DrawingResult<Projections> {
         let b = self.view(base)?;
         let Some((lo, hi)) = b.extent_mm() else {
@@ -423,59 +522,63 @@ impl Drawing {
         let top = self.add_projected_view_toward(sheet, base, (0, 1), Point2::new(c.x, top_y))?;
         let bottom =
             self.add_projected_view_toward(sheet, base, (0, -1), Point2::new(c.x, bottom_y))?;
-        let mut out = Projections {
-            right: Some(right),
-            back: Some(back),
-            left: Some(left),
-            top: Some(top),
-            bottom: Some(bottom),
+        let ids = [base, right, back, left, top, bottom];
+        let grids = self.repeat_grids(&ids)?;
+        let mut step = RepeatStep {
+            grids: ids.into_iter().zip(grids).collect(),
+            removed: Vec::new(),
         };
-        let prefer = |first: u8, second: u8| -> bool {
-            // True when the first member of the pair is preferred.
-            !(kept & second != 0 && kept & first == 0)
-        };
-        // The back view goes when it repeats the front.
-        if self.repeated_view(base, back)?.is_some() {
-            self.remove_view_chain(back)?;
-            out.back = None;
+        // 1. Back.
+        if !step.judge(base, back, contained_member) {
+            step.judge(base, back, repeated_member);
         }
-        let (pref, other) = if prefer(KEEP_RIGHT, KEEP_LEFT) {
-            (right, left)
-        } else {
+        if may_swap && step.removed.contains(&base) {
+            for v in [right, left, top, bottom] {
+                self.remove_view_chain(v)?;
+            }
+            self.reverse_view_camera(base)?;
+            let mut out = self.add_projections_pass(sheet, base, kept, false)?;
+            out.swapped = true;
+            return Ok(out);
+        }
+        let back_goes = step.removed.contains(&back);
+        // 2. Horizontal.
+        let (h0, h1) = if back_goes && kept & KEEP_LEFT != 0 {
             (left, right)
+        } else {
+            (right, left)
         };
-        if let Some(gone) = self.repeated_view(pref, other)? {
-            if gone == right && out.back.is_some() {
-                // The back view depends on the right view: it is made again from the left
-                // view, whose own left-hand projection also looks from behind.
-                self.remove_view_chain(right)?;
-                let x = (c.x - 4.0 * w).max(plo.x + w / 2.0);
-                out.back = Some(self.add_projected_view_toward(
-                    sheet,
-                    left,
-                    (-1, 0),
-                    Point2::new(x, c.y),
-                )?);
-            } else {
-                self.remove_view_chain(gone)?;
-            }
-            if gone == right {
-                out.right = None;
-            } else {
-                out.left = None;
-            }
-        }
-        let (pref, other) = if prefer(KEEP_TOP, KEEP_BOTTOM) {
+        step.side_stage(base, h0, h1);
+        // 3. Vertical.
+        let (v0, v1) = if kept & KEEP_TOP != 0 {
             (top, bottom)
         } else {
             (bottom, top)
         };
-        if let Some(gone) = self.repeated_view(pref, other)? {
-            self.remove_view_chain(gone)?;
-            if gone == top {
-                out.top = None;
+        step.side_stage(base, v0, v1);
+        // 4. Cross.
+        if [h0, h1, v0, v1].iter().all(|v| step.grid(*v).is_some()) {
+            for hv in [h0, h1] {
+                for vv in [v0, v1] {
+                    step.judge(hv, vv, |a, b| contained_member(&a.turned(), b));
+                }
+            }
+        }
+        let goes = |v: ViewId| {
+            step.removed.contains(&v) && v != base && !(v == right && !back_goes)
+        };
+        let mut out = Projections::default();
+        for (v, slot) in [
+            (back, &mut out.back),
+            (left, &mut out.left),
+            (right, &mut out.right),
+            (top, &mut out.top),
+            (bottom, &mut out.bottom),
+        ] {
+            if goes(v) {
+                self.remove_view_chain(v)?;
             } else {
-                out.bottom = None;
+                *slot = Some(v);
             }
         }
         Ok(out)
