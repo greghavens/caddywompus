@@ -3,8 +3,8 @@
 //! options and the collision checker ([`engine`]).
 
 pub mod chain;
-pub mod euler;
 pub mod engine;
+pub mod euler;
 pub mod format;
 pub mod radius;
 
