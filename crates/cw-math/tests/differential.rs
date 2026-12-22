@@ -1,6 +1,6 @@
 //! Regression tests for the behaviours recorded in `UNCERTAIN.md`.
 //!
-//! Each test was resolved against the reference evidence recorded in the review registry: most
+//! Each test was resolved against recorded reference evidence: most
 //! are confirmed or confirmed-divergent (model kept) and run
 //! un-pinned. The tests that remain `#[ignore]` cover items the recorded evidence could not
 //! answer (UNCERTAIN.md items 20, 21, 26).
@@ -21,7 +21,7 @@ use cw_math::{
 fn global_tolerance_is_never_changed() {
     // Confirmed: the reference equal-point tolerance is 1e-10 and the equal-vector tolerance
     // is 1e-12, and point equality's observable boundary is Euclidean distance <= the
-    // equal-point tolerance, boundary inclusive (details in the review registry). cw-math
+    // equal-point tolerance, boundary inclusive. cw-math
     // computes that boundary as a sum-of-squared-differences comparison. Item 1.
     assert!(Point3::ORIGIN.is_equal_to(Point3::new(0.9e-10, 0.0, 0.0)));
     assert!(!Point3::ORIGIN.is_equal_to(Point3::new(1.1e-10, 0.0, 0.0)));
@@ -59,8 +59,8 @@ fn matrix_transform_by_order() {
 
 #[test]
 fn matrix_array_layout() {
-    // Confirmed for Matrix4 only: row-major layout with the translation at cells 3/7/11
-    // (details in the review registry). The Matrix3 translation at cells 2/5 is cw-math's own
+    // Confirmed for Matrix4 only: row-major layout with the translation at cells 3/7/11.
+    // The Matrix3 translation at cells 2/5 is cw-math's own
     // layout, kept as a local regression here — not part of the reference confirmation.
     // Item 6.
     let m = Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)).as_array();
@@ -72,7 +72,7 @@ fn matrix_array_layout() {
 #[test]
 fn matrix_cell_out_of_range() {
     // Divergent: for the recorded 3D cell operations the evidence records the observed
-    // absence of a reported error for out-of-range cells (details in the review registry);
+    // absence of a reported error for out-of-range cells;
     // cw-math rejects them with IndexOutOfRange on every matrix type — cw-math's own
     // rejection. The Matrix3 assertion is local cw-math (no 2D reference evidence). Item 7.
     assert!(matches!(
@@ -133,7 +133,7 @@ fn matrix_singular_threshold() {
 fn non_orthogonal_coordinate_systems() {
     // Confirmed-divergent: the reference returns an alignment matrix mapping the from frame
     // onto the to frame and fails only on zero-length axes — a coplanar-but-nonzero frame yields
-    // non-finite cells there (details in the review registry) — while cw-math returns
+    // non-finite cells there — while cw-math returns
     // SingularMatrix; cw-math computes the matrix as M = M_to · inverse(M_from). Item 10.
     let m = Matrix4::from_coordinate_system(
         Point3::ORIGIN,
@@ -173,8 +173,7 @@ fn matrix2d_rotate_to_sign() {
 
 #[test]
 fn rotation_with_zero_axis() {
-    // Divergent: Fusion yields the exact identity rotation for a zero axis (details in the
-    // review registry); the InvalidArgument("axis") rejection is stricter. Item 12.
+    // Divergent: Fusion yields the exact identity rotation for a zero axis; the InvalidArgument("axis") rejection is stricter. Item 12.
     assert_eq!(
         Matrix4::rotation(1.0, Vector3::ZERO, Point3::ORIGIN),
         Err(MathError::InvalidArgument("axis"))
@@ -183,8 +182,8 @@ fn rotation_with_zero_axis() {
 
 #[test]
 fn rotate_to_fallback_uses_unnormalised_from() {
-    // Mechanism confirmed: antiparallel yields a π rotation about a perpendicular axis
-    // (details in the review registry); Fusion's exact perpendicular axis is not recoverable. Item 13.
+    // Mechanism confirmed: antiparallel yields a π rotation about a perpendicular axis;
+    // Fusion's exact perpendicular axis is not recoverable. Item 13.
     let from = Vector3::new(0.01, 0.0, 0.1);
     let m = Matrix4::rotate_to(from, -from, None).unwrap();
     let axis = Vector3::new(0.1, 0.0, -0.01).normalized();
@@ -197,7 +196,7 @@ fn rotate_to_fallback_uses_unnormalised_from() {
 #[test]
 fn set_with_array_lengths() {
     // Divergent: for the 3D setters the reference rejects only too-SHORT arrays (extra values
-    // ignored) (details in the review registry); cw-math also rejects too-long on every type.
+    // ignored); cw-math also rejects too-long on every type.
     // The Vector2 setter and Matrix4::from_array assertions below are local cw-math contracts
     // of the same rule. Item 3.
     let mut p = Point3::ORIGIN;
@@ -229,7 +228,7 @@ fn non_finite_inputs_are_stored() {
 fn bounding_box_corner_order() {
     // Confirmed for 3D: the reference 3D bounding-box constructor returns ordered corners
     // per axis so min <= max, and the 3D bound-setting entry points also return ordered
-    // corners (details in the review registry). The 2D constructor and setter re-ordering
+    // corners. The 2D constructor and setter re-ordering
     // below are cw-math's contract — the same per-axis rule, kept locally. Item 15.
     let b = BoundingBox3::new(Point3::new(1.0, 0.0, 5.0), Point3::new(0.0, 1.0, 2.0));
     assert_eq!(
@@ -247,7 +246,7 @@ fn bounding_box_corner_order() {
 #[test]
 fn bounding_box_3d_boundaries() {
     // Confirmed-divergent: contains is boundary-inclusive and admits points slightly beyond
-    // the exact bounds (details in the review registry); cw-math's exact rule = tol 0. The
+    // the exact bounds; cw-math's exact rule = tol 0. The
     // touching-box intersects assertions below are cw-math's local contract — no reference
     // intersects outcome is recorded. Item 16.
     let b = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
@@ -269,7 +268,7 @@ fn oriented_box_rules() {
     // the perpendicular and near-perpendicular width directions were accepted, the direction
     // further off a right angle than the accepted near-perpendicular one was rejected — and
     // so do the tested containment outcomes: the face point was contained, the point beyond
-    // the bound was not (details in the review registry). Two differences remain — the
+    // the bound was not. Two differences remain — the
     // reference's direction read-back is normalised (cw-math also squares the width up, which
     // can affect containment), and it accepts positive infinite dimensions while cw-math
     // rejects every non-finite size. Item 17.
@@ -303,7 +302,7 @@ fn oriented_box_rules() {
 #[test]
 fn projective_point_transform() {
     // Confirmed for 3D: the reference 3D point transform returns the transformed point divided
-    // by its resulting w component (details in the review registry); this Matrix4 fixture
+    // by its resulting w component; this Matrix4 fixture
     // (w = 2) returns the same divided coordinates in cw-math. The `w != 1` guard is a cw-math
     // implementation choice (dividing by 1 is identity). Item 14.
     let mut m = Matrix4::IDENTITY;
@@ -366,8 +365,7 @@ fn tangent_and_curvature_conventions() {
 #[test]
 #[ignore = "UNCERTAIN.md item 20: curve-length call paths unresolved; sign/overrun not recoverable"]
 fn length_sign_and_overrun() {
-    // PINNED: the 2D parameter-at-length clamps at bounded ends without error (details in
-    // the review registry); the 3D path is unrecoverable. The observed difference is the
+    // PINNED: the 2D parameter-at-length clamps at bounded ends without error; the 3D path is unrecoverable. The observed difference is the
     // 2D clamp (bounded end returned with success) versus cw-math's Err on overrun; the
     // length sign convention stays unresolved separately. Item 20.
     let h = Helix3 {
@@ -386,7 +384,7 @@ fn length_sign_and_overrun() {
 #[ignore = "UNCERTAIN.md item 21: Fusion stroke point count depends on kernel sampling, not recoverable"]
 fn strokes_point_counts() {
     // PINNED: tol <= 0 rejection matches Fusion, but the 9-point count is cw-math's own
-    // sampler — Fusion's point count is not recoverable (details in the review registry). Item 21.
+    // sampler — Fusion's point count is not recoverable. Item 21.
     let c = Circle2 {
         center: Point2::ORIGIN,
         radius: 1.0,
@@ -404,8 +402,7 @@ fn strokes_point_counts() {
 #[test]
 fn surface_curvature_sign() {
     // Mechanism confirmed (parity open): exact sphere/umbilic parity is OPEN pending a
-    // reference fixture (the open parity question and the recorded curvature observations
-    // are in the review registry). These sphere assertions are active local regressions of
+    // reference fixture (UNCERTAIN.md item 22). These sphere assertions are active local regressions of
     // cw-math's own convention: the +1/r value AND the umbilic max-tangent fallback (a sphere
     // is umbilic everywhere, so the max tangent must be the unit du). Item 22.
     let s = Sphere {
@@ -441,7 +438,7 @@ fn iso_curve_flag_and_support() {
 #[ignore = "UNCERTAIN.md item 26: generic degenerate-partials rule not recoverable"]
 fn surface_normal_degeneracy_rule() {
     // PINNED: the recorded reference evidence is an invalid-parameter rejection of the
-    // reference normal export (details in the review registry); the generic-degeneracy rule
+    // reference normal export; the generic-degeneracy rule
     // is not recoverable, and cw-math's relative-1e-12 du x dv rule is a design choice.
     // Item 26.
     assert_eq!(SURFACE_NORMAL_RELATIVE_TOLERANCE, 1e-12);
@@ -475,7 +472,7 @@ fn param_anomaly_array_length() {
 #[test]
 fn area_on_geometry_evaluator() {
     // Confirmed: the reference area export ALWAYS throws that area is only valid when the
-    // evaluator is associated with a face (details in the review registry) — both report the
+    // evaluator is associated with a face — both report the
     // operation as unsupported on a generic evaluator; cw-math's error is Err(NotSupported).
     // Item 25.
     let s = Sphere {
