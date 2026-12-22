@@ -33,6 +33,7 @@ use cw_features::RollBackState;
 
 use crate::body::{BodyKey, EdgeRef, FaceRef, SheetBody, VertexRef};
 use crate::error::SheetMetalError;
+use crate::parameters::{Owner, ParameterStore, Scope, SheetMetalParameter};
 
 /// The guard message of an edit whose feature is not rolled back to (§1.4).
 pub(crate) const CANNOT_BE_EDITED_MSG: &str =
@@ -123,9 +124,13 @@ impl BodySet {
 
 /// The geometric step of a feature node.
 pub(crate) trait ComputeStep {
-    /// Applies the feature to `bodies`; on failure `bodies` may be partly edited (the
-    /// timeline restores them).
-    fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError>;
+    /// Applies the feature to `bodies`, evaluating its values against the design's
+    /// `parameters`; on failure `bodies` may be partly edited (the timeline restores them).
+    fn compute(
+        &self,
+        bodies: &mut BodySet,
+        parameters: &ParameterStore,
+    ) -> Result<(), SheetMetalError>;
 }
 
 struct Node {
@@ -159,6 +164,11 @@ struct TimelineState {
     bodies: BodySet,
     /// The last number each naming class gave out.
     name_numbers: [u32; NameClass::COUNT],
+    /// The design's model parameters.
+    parameters: ParameterStore,
+    /// The thickness (cm) of the rule the design last used, which `Thickness` names in a
+    /// parameter's expression.
+    thickness: Option<f64>,
 }
 
 /// The classes of feature whose default names count together: a design numbers each
@@ -190,6 +200,8 @@ impl Default for TimelineState {
                 ..BodySet::default()
             },
             name_numbers: [0; NameClass::COUNT],
+            parameters: ParameterStore::default(),
+            thickness: None,
         }
     }
 }
@@ -221,7 +233,7 @@ impl TimelineState {
             };
             let before_bodies = bodies.bodies.clone();
             let before_next = bodies.next_index;
-            let failure = step.compute(&mut bodies).err();
+            let failure = step.compute(&mut bodies, &self.parameters).err();
             if failure.is_some() {
                 bodies.bodies = before_bodies;
                 bodies.next_index = before_next;
@@ -296,6 +308,51 @@ impl Timeline {
         let mut state = self.state.borrow_mut();
         state.name_numbers[class as usize] += 1;
         state.name_numbers[class as usize]
+    }
+
+    /// Notes that the design uses the rule `key` with thickness `expression` (`value` in
+    /// cm): the rule's hidden `Thickness` parameter takes a number the first time, and
+    /// `Thickness` in an expression evaluates to `value` from now on.
+    pub(crate) fn use_rule(&self, key: usize, expression: &str, value: f64) {
+        let mut state = self.state.borrow_mut();
+        state.parameters.rule_parameter(key, expression);
+        state.thickness = Some(value);
+    }
+
+    /// The scope a value is evaluated in: the design's parameters, and `Thickness` set to
+    /// `thickness` (cm) — or, when `None`, to the thickness of the rule the design last used.
+    pub(crate) fn scope(&self, thickness: Option<f64>) -> Scope {
+        let state = self.state.borrow();
+        state.parameters.scope(thickness.or(state.thickness))
+    }
+
+    /// Runs `edit` on the design's parameters.
+    pub(crate) fn with_parameters<R>(&self, edit: impl FnOnce(&mut ParameterStore) -> R) -> R {
+        edit(&mut self.state.borrow_mut().parameters)
+    }
+
+    /// `Design.allParameters` for the sheet-metal features: the listed parameters of every
+    /// feature, in timeline order, each feature's in its own listing order.
+    #[must_use]
+    pub fn all_parameters(&self) -> Vec<SheetMetalParameter> {
+        let state = self.state.borrow();
+        state
+            .order
+            .iter()
+            .flat_map(|&entry| state.parameters.listed(entry))
+            .map(|number| SheetMetalParameter::new(self.clone(), number))
+            .collect()
+    }
+
+    /// The feature parameter named `name` (exact case), listed or not; `None` when no
+    /// live parameter has that name.
+    #[must_use]
+    pub fn parameter_by_name(&self, name: &str) -> Option<SheetMetalParameter> {
+        let number = crate::parameters::parameter_number(name)?;
+        let state = self.state.borrow();
+        let entry = state.parameters.get(number)?;
+        matches!(entry.owner, Owner::Node(_))
+            .then(|| SheetMetalParameter::new(self.clone(), number))
     }
 
     /// Adds a node with no geometric step at the marker; the marker moves past it (the
@@ -423,7 +480,7 @@ impl TimelineObject {
         true
     }
 
-    /// Removes the node from its timeline and recomputes.
+    /// Removes the node from its timeline, deletes its parameters and recomputes.
     pub fn delete_me(&self) -> bool {
         let mut state = self.timeline.state.borrow_mut();
         let Some(position) = state.position(self.entry) else {
@@ -431,6 +488,7 @@ impl TimelineObject {
         };
         state.order.remove(position);
         state.nodes[self.entry].deleted = true;
+        state.parameters.remove_owned_by(Owner::Node(self.entry));
         if let Some(m) = state.marker
             && m > position
         {
@@ -450,6 +508,11 @@ impl TimelineObject {
         self.timeline.state.borrow().nodes[self.entry]
             .failure
             .clone()
+    }
+
+    /// The node's id within its timeline (the owner of its parameters).
+    pub(crate) const fn entry(&self) -> usize {
+        self.entry
     }
 
     /// The roll-back state of the node (the edit gate's input).
@@ -554,7 +617,7 @@ mod tests {
 
     struct Fails;
     impl ComputeStep for Fails {
-        fn compute(&self, _: &mut BodySet) -> Result<(), SheetMetalError> {
+        fn compute(&self, _: &mut BodySet, _: &ParameterStore) -> Result<(), SheetMetalError> {
             Err(SheetMetalError::Compute("always fails"))
         }
     }
