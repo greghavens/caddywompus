@@ -202,11 +202,14 @@ impl DeckCard {
     }
 }
 
+/// One `*STLM` row: configuration, PRM id, material id, volume fraction.
+pub type StlMapRow = (i32, i32, i32, f64);
+
 /// Rows of an `*STLM` card (`AdditiveFEASTLMap`): configuration, PRM id, material id, volume
 /// fraction, stored as given (no checks). Clones name the same map.
 #[derive(Clone, Debug, Default)]
 pub struct StlMap {
-    rows: Rc<RefCell<Vec<(i32, i32, i32, f64)>>>,
+    rows: Rc<RefCell<Vec<StlMapRow>>>,
 }
 
 impl StlMap {
@@ -219,7 +222,7 @@ impl StlMap {
 
     /// The rows in append order.
     #[must_use]
-    pub fn rows(&self) -> Vec<(i32, i32, i32, f64)> {
+    pub fn rows(&self) -> Vec<StlMapRow> {
         self.rows.borrow().clone()
     }
 }
