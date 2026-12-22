@@ -328,9 +328,8 @@ impl<'a> Manager<'a> {
             return Ok(());
         }
         let to_world = self.context_matrix(index, occurrence)?;
-        let to_body = to_world
-            .inverse()
-            .map_err(|_| TsplineError::internal("the occurrence transform is singular"))?;
+        let to_body = crate::body::finite_inverse(&to_world)
+            .ok_or_else(|| TsplineError::internal("the occurrence transform is singular"))?;
         for position in positions.values_mut() {
             let world = to_world.transform_point(*position);
             let snapped = ops::snap(&self.snap_targets, world, offset);
@@ -397,10 +396,8 @@ impl<'a> Manager<'a> {
         };
         // The axes are given in the context's space; the walk runs in body
         // space.
-        let to_body = self
-            .context_matrix(index, occurrence)?
-            .inverse()
-            .map_err(|_| TsplineError::internal("the occurrence transform is singular"))?;
+        let to_body = crate::body::finite_inverse(&self.context_matrix(index, occurrence)?)
+            .ok_or_else(|| TsplineError::internal("the occurrence transform is singular"))?;
         let tol = Tolerance::GLOBAL;
         let x_axis = to_body.transform_vector(x_axis).normalized_with(tol);
         let y_axis = to_body.transform_vector(y_axis).normalized_with(tol);
@@ -1459,9 +1456,9 @@ impl FormInsertPointInput {
             _ => return (false, Some(outside())),
         };
         let body_point = match manager.context_matrix(index, edge.occurrence) {
-            Ok(m) => match m.inverse() {
-                Ok(inverse) => inverse.transform_point(point),
-                Err(_) => {
+            Ok(m) => match crate::body::finite_inverse(&m) {
+                Some(inverse) => inverse.transform_point(point),
+                None => {
                     return (
                         false,
                         Some(TsplineError::internal(
