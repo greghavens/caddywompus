@@ -862,10 +862,14 @@ impl AnimationManager {
             if !has_transforms(p) {
                 continue;
             }
-            let inverse = sb
-                .animation_transform(p, l)
-                .inverse()
-                .map_err(|_| ApiError::internal("the animated transform cannot be undone"))?;
+            // Inversion always yields a matrix; a singular transform inverts to
+            // non-finite cells and cannot be undone.
+            let inverse = sb.animation_transform(p, l).inverse();
+            if !inverse.m.iter().flatten().all(|c| c.is_finite()) {
+                return Err(ApiError::internal(
+                    "the animated transform cannot be undone",
+                ));
+            }
             let rotation_left = (0..3).any(|r| {
                 (0..3).any(|c| (inverse.m[r][c] - if r == c { 1.0 } else { 0.0 }).abs() > 1e-12)
             });
