@@ -620,6 +620,14 @@ fn create_combine(
     comp: &mut Component,
     input: &mut CombineFeatureInput,
 ) -> Result<Option<FeatureId>, FeatureError> {
+    // The target base feature is checked before anything else, on direct and
+    // parametric designs alike.
+    if let Some(target) = input.target_base_feature {
+        comp.check_target_base_feature(target)?;
+        // Inside a base-feature edit the combine runs as a direct operation
+        // and creates no timeline feature.
+        return Ok(None);
+    }
     if !comp.is_parametric_component() {
         return Ok(None);
     }

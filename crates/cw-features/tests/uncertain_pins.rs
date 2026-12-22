@@ -2876,28 +2876,44 @@ fn combine_empty_tool_collection_accepted() {
     assert!(feature.tool_bodies().unwrap().is_empty());
 }
 
-/// CF-75: §10 marks `isNewComponent` "Not supported inside a base feature",
-/// but the base-feature edit state (§1.4) has no model at this layer (the
-/// CF-20 precedent) and §10 records no check at add: the flag is copied into
-/// the request unchecked.
+/// A combine with a target base feature checks it first: not a base feature
+/// or not in edit is code 3; inside the edit the combine runs as a direct
+/// operation and creates no timeline feature. `isNewComponent` is never
+/// checked.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn combine_is_new_component_base_feature_unmodelled() {
+fn combine_target_base_feature_and_new_component() {
+    use cw_features::base_feature::BaseFeature;
     use cw_features::combine::CombineFeatures;
-    use cw_features::{Component, add_combine};
+    use cw_features::{Component, add_base_feature, add_combine};
     use cw_topology::BodyId;
 
     let mut comp = Component::new();
+    let bf = add_base_feature(&mut comp).unwrap();
     let mut input = CombineFeatures::create_input(BodyId::new(0), vec![BodyId::new(1)]);
     input.set_is_new_component(true);
-    // The model accepts the flag; the base-feature-edit constraint has no
-    // surface to run on at this layer.
-    let id = add_combine(&mut comp, &mut input).unwrap().unwrap();
-    let feature = CombineFeatures::new(&comp).item(0).unwrap().unwrap();
-    assert_eq!(feature.is_new_component(), Some(true));
-    assert_eq!(feature.id(), id);
-}
+    input.set_target_base_feature(Some(bf));
+    let err = add_combine(&mut comp, &mut input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(CombineFeatures::new(&comp).count(), 0);
 
+    assert!(BaseFeature::start_edit(&mut comp, bf));
+    assert_eq!(add_combine(&mut comp, &mut input).unwrap(), None);
+    assert_eq!(CombineFeatures::new(&comp).count(), 0);
+    BaseFeature::finish_edit(&mut comp, bf);
+
+    let mut extrude_like = CombineFeatures::create_input(BodyId::new(0), vec![BodyId::new(1)]);
+    let other = add_combine(&mut comp, &mut extrude_like).unwrap().unwrap();
+    input.set_target_base_feature(Some(other));
+    let err = add_combine(&mut comp, &mut input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    input.set_target_base_feature(None);
+    let id = add_combine(&mut comp, &mut input).unwrap().unwrap();
+    let feature = CombineFeatures::new(&comp)
+        .item_by_name(&comp.feature(id).unwrap().name())
+        .unwrap();
+    assert_eq!(feature.is_new_component(), Some(true));
+}
 /// CF-76: the loft family has no compute seam — `LoftFeatures::add` records
 /// the settled state but the compute layer models no loft (the CF-47
 /// fillet/chamfer precedent); the handle-only state cannot resolve the
