@@ -428,13 +428,14 @@ fn the_parameter_counter_survives_a_type_switch() {
 }
 
 #[test]
-fn a_non_finite_expression_is_refused_and_dependents_keep_their_last_value() {
+fn a_failing_evaluation_keeps_the_last_good_value_everywhere() {
     let mut d = Design::new_parametric();
     let count = d.user_parameters().len();
+    // Creation with a unit evaluates the text: a division by zero is an expression error.
     let err = d
         .add_user_parameter("p", &ValueInput::Expression("1 mm / 0".into()), "mm", "")
         .unwrap_err();
-    assert_eq!(err.code().value(), 3);
+    assert_eq!(err.code().value(), 6);
     assert_eq!(d.user_parameters().len(), count);
     let p = d
         .add_user_parameter("p", &ValueInput::Real(2.0), "", "")
@@ -444,24 +445,27 @@ fn a_non_finite_expression_is_refused_and_dependents_keep_their_last_value() {
         .add_user_parameter("q", &ValueInput::Expression("10 mm / p".into()), "mm", "")
         .unwrap();
     assert!((d.parameter_value(q).unwrap() - 0.5).abs() < 1e-12);
-    // A direct non-finite edit is refused with code 3 and changes nothing.
-    assert_eq!(
-        d.set_parameter_expression(p, "1 / 0")
-            .unwrap_err()
-            .code()
-            .value(),
-        3
-    );
+    // The expression setter only parses: a division by zero is accepted, the text reads
+    // back, and the value stays the last good one.
+    assert!(d.set_parameter_expression(p, "1 / 0").unwrap());
+    assert_eq!(d.parameter_expression(p).unwrap(), "1 / 0");
+    assert_eq!(d.parameter_value(p).unwrap(), 2.0);
+    assert!((d.parameter_value(q).unwrap() - 0.5).abs() < 1e-12);
+    assert!(d.undo().unwrap());
     assert_eq!(d.parameter_expression(p).unwrap(), expression);
     let e = feature(&mut d, FeatureClass::Extrude, &["q"]);
     // An edit that leaves a dependent without a finite value succeeds; the dependent
     // keeps its last value and the feature stays healthy.
     assert!(d.set_parameter_expression(p, "0").unwrap());
     assert!((d.parameter_value(q).unwrap() - 0.5).abs() < 1e-12);
+    assert_eq!(d.parameter_expression(q).unwrap(), "10 mm / p");
     assert_eq!(
         d.health_state(e).unwrap(),
         HealthState::HealthyFeatureHealthState
     );
+    // The dependent recovers once it evaluates again.
+    assert!(d.set_parameter_expression(p, "4").unwrap());
+    assert!((d.parameter_value(q).unwrap() - 0.25).abs() < 1e-12);
 }
 
 #[test]
