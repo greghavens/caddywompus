@@ -601,8 +601,19 @@ pub struct FileProperties {
     pub originating_system: String,
     /// Copyright notice.
     pub copyright: String,
-    /// Licence terms.
-    pub license_terms: String,
+    /// Custom string properties (name, value), in order.
+    pub custom: Vec<(String, String)>,
+}
+
+impl FileProperties {
+    /// The value of a custom string property.
+    #[must_use]
+    pub fn custom(&self, name: &str) -> Option<&str> {
+        self.custom
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 /// `IFile`: the root of a translated file.

@@ -5,13 +5,17 @@ use std::path::{Path, PathBuf};
 
 use cw_zip::{Method, WriterOptions, ZipWriter};
 
-use super::mesh::{MeshCollector, MeshItem, cm_to, unique_names};
+use super::mesh::{MeshCollector, MeshItem, cm_to, per_body_file};
+use crate::atf::extension::ExtensionData as _;
 use crate::atf::model::{AtfData, AtfMesh, AtfNode, FileProperties, Rgba, Universe};
 use crate::atf::processor::{
     ConsumeContext, Consumer, ConsumptionReturn, EventManager, Producer, Severity,
 };
 use crate::atf::settings::TessellationSettings;
 use crate::error::{Result, TranslatorError};
+use crate::ext::tmf::{
+    RESOURCE_OBJECT_TYPE_ID, ResourceObjectType, ResourceObjectTypeExtensionData,
+};
 use crate::options::{C3mfConsumerOptions, C3mfProducerOptions};
 use crate::units::AtfUnit;
 
@@ -19,6 +23,8 @@ use crate::units::AtfUnit;
 pub const CORE_NS: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
 /// The model part.
 pub const MODEL_PART: &str = "3D/3dmodel.model";
+/// The materials extension namespace (colour groups).
+pub const MATERIAL_NS: &str = "http://schemas.microsoft.com/3dmanufacturing/material/2015/02";
 /// The thumbnail part.
 pub const THUMBNAIL_PART: &str = "Metadata/thumbnail.png";
 
@@ -153,47 +159,56 @@ fn hex_color(c: Rgba) -> String {
     format!("#{:02X}{:02X}{:02X}{:02X}", c.r, c.g, c.b, c.a)
 }
 
-/// The metadata entries written from the file properties (`Designer` is read only).
+/// The metadata entries: `Title`, `Designer` (the author), `Copyright` and `Description`
+/// from the file properties, `LicenseTerms` and `Application` from custom string
+/// properties of those names; each only when it has a value.
 #[must_use]
-pub fn metadata(props: &FileProperties, application: &str) -> Vec<(&'static str, String)> {
+pub fn metadata(props: &FileProperties) -> Vec<(&'static str, String)> {
     let mut m = Vec::new();
     for (k, v) in [
-        ("Title", &props.title),
-        ("Copyright", &props.copyright),
-        ("Description", &props.description),
-        ("LicenseTerms", &props.license_terms),
+        ("Title", props.title.as_str()),
+        ("Designer", props.author.as_str()),
+        ("Copyright", props.copyright.as_str()),
+        ("Description", props.description.as_str()),
+        ("LicenseTerms", props.custom("LicenseTerms").unwrap_or("")),
+        ("Application", props.custom("Application").unwrap_or("")),
     ] {
         if !v.is_empty() {
-            m.push((k, v.clone()));
+            m.push((k, v.to_string()));
         }
-    }
-    if !application.is_empty() {
-        m.push(("Application", application.to_string()));
     }
     m
 }
 
-/// The model part XML for the items in `unit`. With `components`, each item becomes a
-/// mesh object wrapped by a components object per instance path root; otherwise every
-/// item is its own build item.
+/// One mesh object of the model part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelObject<'a> {
+    /// The mesh item.
+    pub item: &'a MeshItem,
+    /// The object type, when the mesh carries the object-type extension.
+    pub object_type: Option<ResourceObjectType>,
+}
+
+/// The model part XML. Each mesh is one object named after it (names are not made
+/// unique) with its own colour group: every triangle gets the group and one index on
+/// all three corners (triangle colour, else the mesh colour), and the object's own
+/// `pid`/`pindex` is the last coloured triangle's. In the flat structure each object is
+/// a build item; with `components` the objects are gathered under one components object
+/// per top-level instance, unscaled in millimetres.
 #[must_use]
 pub fn model_xml(
-    items: &[MeshItem],
+    objects: &[ModelObject<'_>],
     unit: AtfUnit,
     meta: &[(&str, String)],
     want_color: bool,
     components: bool,
 ) -> String {
+    let unit = if components {
+        AtfUnit::Millimeter
+    } else {
+        unit
+    };
     let scale = cm_to(unit);
-    let names = unique_names(items);
-    let mut colors: Vec<Rgba> = Vec::new();
-    if want_color {
-        for c in items.iter().filter_map(|i| i.color) {
-            if !colors.contains(&c) {
-                colors.push(c);
-            }
-        }
-    }
     let mut s = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     let _ = writeln!(
         s,
@@ -201,35 +216,62 @@ pub fn model_xml(
         unit_name(unit).unwrap_or("millimeter")
     );
     for (k, v) in meta {
-        let _ = writeln!(s, " <metadata name=\"{k}\">{}</metadata>", xml_escape(v));
+        let _ = writeln!(
+            s,
+            " <metadata name=\"{k}\" preserve=\"1\" type=\"QName\">{}</metadata>",
+            xml_escape(v)
+        );
     }
     s.push_str(" <resources>\n");
-    let material_id = 1;
-    if !colors.is_empty() {
-        let _ = writeln!(s, "  <basematerials id=\"{material_id}\">");
-        for c in &colors {
-            let _ = writeln!(
-                s,
-                "   <base name=\"{}\" displaycolor=\"{}\"/>",
-                hex_color(*c),
-                hex_color(*c)
-            );
+    let mut next_id = 1u32;
+    let mut object_ids = Vec::with_capacity(objects.len());
+    for o in objects {
+        let it = o.item;
+        let m = &it.mesh;
+        // The colour of each triangle and the group's colour list.
+        let tri_colors: Vec<Option<Rgba>> = (0..m.triangles.len())
+            .map(|k| {
+                if want_color {
+                    m.triangle_colors.get(k).copied().or(it.color)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut group: Vec<Rgba> = Vec::new();
+        for c in tri_colors.iter().flatten() {
+            if !group.contains(c) {
+                group.push(*c);
+            }
         }
-        s.push_str("  </basematerials>\n");
-    }
-    let mut next_id = if colors.is_empty() { 1 } else { 2 };
-    let mut object_ids = Vec::with_capacity(items.len());
-    for (it, name) in items.iter().zip(&names) {
+        let group_id = if group.is_empty() {
+            None
+        } else {
+            let id = next_id;
+            next_id += 1;
+            let _ = writeln!(s, "  <m:colorgroup id=\"{id}\" xmlns:m=\"{MATERIAL_NS}\">");
+            for c in &group {
+                let _ = writeln!(s, "   <m:color color=\"{}\"/>", hex_color(*c));
+            }
+            s.push_str("  </m:colorgroup>\n");
+            Some(id)
+        };
         let id = next_id;
         next_id += 1;
         object_ids.push(id);
-        let mut attrs = format!("id=\"{id}\" type=\"model\" name=\"{}\"", xml_escape(name));
-        if let Some(c) = it.color.filter(|_| want_color) {
-            let idx = colors.iter().position(|x| *x == c).unwrap_or(0);
-            let _ = write!(attrs, " pid=\"{material_id}\" pindex=\"{idx}\"");
+        // The type comes from the object-type extension; the default is `model`.
+        let kind = o.object_type.unwrap_or_default();
+        let mut attrs = format!(
+            "id=\"{id}\" name=\"{}\" type=\"{}\"",
+            xml_escape(&it.name),
+            kind.as_str()
+        );
+        let index_of = |c: Rgba| group.iter().position(|x| *x == c).unwrap_or(0);
+        if let (Some(g), Some(last)) = (group_id, tri_colors.iter().rev().flatten().next()) {
+            let _ = write!(attrs, " pid=\"{g}\" pindex=\"{}\"", index_of(*last));
         }
         let _ = writeln!(s, "  <object {attrs}>\n   <mesh>\n    <vertices>");
-        for p in &it.mesh.positions {
+        for p in &m.positions {
             let _ = writeln!(
                 s,
                 "     <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>",
@@ -239,21 +281,32 @@ pub fn model_xml(
             );
         }
         s.push_str("    </vertices>\n    <triangles>\n");
-        for t in &it.mesh.triangles {
-            let _ = writeln!(
-                s,
-                "     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>",
-                t[0], t[1], t[2]
-            );
+        for (k, t) in m.triangles.iter().enumerate() {
+            match (group_id, tri_colors[k]) {
+                (Some(g), Some(c)) => {
+                    let i = index_of(c);
+                    let _ = writeln!(
+                        s,
+                        "     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\" pid=\"{g}\" p1=\"{i}\" p2=\"{i}\" p3=\"{i}\"/>",
+                        t[0], t[1], t[2]
+                    );
+                }
+                _ => {
+                    let _ = writeln!(
+                        s,
+                        "     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>",
+                        t[0], t[1], t[2]
+                    );
+                }
+            }
         }
         s.push_str("    </triangles>\n   </mesh>\n  </object>\n");
     }
     let mut build_ids = Vec::new();
     if components {
-        // One components object per top-level instance (or the whole file).
         let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
-        for (k, it) in items.iter().enumerate() {
-            let key = it.instance_names.first().cloned().unwrap_or_default();
+        for (k, o) in objects.iter().enumerate() {
+            let key = o.item.instance_names.first().cloned().unwrap_or_default();
             match groups.iter_mut().find(|g| g.0 == key) {
                 Some(g) => g.1.push(k),
                 None => groups.push((key, vec![k])),
@@ -262,15 +315,10 @@ pub fn model_xml(
         for (key, members) in groups {
             let id = next_id;
             next_id += 1;
-            let name = if key.is_empty() {
-                "Components".to_string()
-            } else {
-                key
-            };
             let _ = writeln!(
                 s,
-                "  <object id=\"{id}\" type=\"model\" name=\"{}\">\n   <components>",
-                xml_escape(&name)
+                "  <object id=\"{id}\" name=\"{}\">\n   <components>",
+                xml_escape(&key)
             );
             for k in members {
                 let _ = writeln!(s, "    <component objectid=\"{}\"/>", object_ids[k]);
@@ -315,30 +363,38 @@ pub fn root_rels(thumbnail: bool) -> String {
     s
 }
 
-/// The whole package.
+/// The whole package: every part raw-deflated at level 1.
 ///
 /// # Errors
 /// A ZIP writing failure.
 pub fn package(model: &str, thumbnail: Option<&[u8]>) -> Result<Vec<u8>> {
+    use std::io::Write as _;
     let mut z = ZipWriter::new(Vec::new(), WriterOptions::default());
     let zerr = |e: cw_zip::ZipError| TranslatorError::failed(format!("3MF package: {e}"));
-    z.add_file_with_method(
+    let mut add = |name: &str, data: &[u8]| -> Result<()> {
+        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(1));
+        enc.write_all(data)
+            .map_err(|e| TranslatorError::failed(format!("3MF package: {e}")))?;
+        let raw = enc
+            .finish()
+            .map_err(|e| TranslatorError::failed(format!("3MF package: {e}")))?;
+        z.add_raw_file(
+            name,
+            Method::Deflated,
+            crc32fast::hash(data),
+            data.len() as u64,
+            &raw,
+        )
+        .map_err(zerr)
+    };
+    add(
         "[Content_Types].xml",
         content_types(thumbnail.is_some()).as_bytes(),
-        Method::Deflated,
-    )
-    .map_err(zerr)?;
-    z.add_file_with_method(
-        "_rels/.rels",
-        root_rels(thumbnail.is_some()).as_bytes(),
-        Method::Deflated,
-    )
-    .map_err(zerr)?;
-    z.add_file_with_method(MODEL_PART, model.as_bytes(), Method::Deflated)
-        .map_err(zerr)?;
+    )?;
+    add("_rels/.rels", root_rels(thumbnail.is_some()).as_bytes())?;
+    add(MODEL_PART, model.as_bytes())?;
     if let Some(t) = thumbnail {
-        z.add_file_with_method(THUMBNAIL_PART, t, Method::Stored)
-            .map_err(zerr)?;
+        add(THUMBNAIL_PART, t)?;
     }
     z.finish().map_err(zerr)
 }
@@ -350,6 +406,7 @@ pub struct C3mfConsumer {
     options: C3mfConsumerOptions,
     collector: MeshCollector,
     written: Vec<PathBuf>,
+    one_file_per_body: bool,
 }
 
 impl C3mfConsumer {
@@ -367,7 +424,16 @@ impl C3mfConsumer {
             options,
             collector: MeshCollector::new(settings),
             written: Vec::new(),
+            one_file_per_body: false,
         }
+    }
+
+    /// Writes one package per body (named as [`per_body_file`] gives, without a
+    /// thumbnail) instead of one package.
+    #[must_use]
+    pub fn with_one_file_per_body(mut self, on: bool) -> Self {
+        self.one_file_per_body = on;
+        self
     }
 
     /// The files written by the last run.
@@ -396,16 +462,28 @@ impl C3mfConsumer {
         items: &[MeshItem],
         u: &Universe,
         events: &mut EventManager,
+        with_thumbnail: bool,
     ) -> Result<()> {
-        let meta = metadata(&u.file.properties, &u.file.properties.originating_system);
+        let meta = metadata(&u.file.properties);
+        let objects: Vec<ModelObject<'_>> = items
+            .iter()
+            .map(|item| ModelObject {
+                item,
+                object_type: u
+                    .get(item.node)
+                    .and_then(|n| n.extension(RESOURCE_OBJECT_TYPE_ID))
+                    .and_then(|e| ResourceObjectTypeExtensionData::from_bytes(&e.data).ok())
+                    .and_then(|d| d.0),
+            })
+            .collect();
         let model = model_xml(
-            items,
+            &objects,
             self.unit(u),
             &meta,
             self.options.want_color,
             self.options.want_3mf_component_structure,
         );
-        let thumb = if self.options.path_to_thumbnail.is_empty() {
+        let thumb = if !with_thumbnail || self.options.path_to_thumbnail.is_empty() {
             None
         } else {
             match std::fs::read(&self.options.path_to_thumbnail) {
@@ -447,10 +525,16 @@ impl Consumer for C3mfConsumer {
             events.object(Severity::Warning, None, "no mesh to export");
             return Ok(());
         }
-        // One package per run; the one-file-per-body mode of the export command runs the
-        // consumer once per body.
+        if self.one_file_per_body {
+            for it in &items {
+                let occurrence = it.instance_names.last().map_or("", String::as_str);
+                let p = per_body_file(&self.path, &u.file.name, occurrence, &it.name, "3mf");
+                self.emit(&p, std::slice::from_ref(it), u, events, false)?;
+            }
+            return Ok(());
+        }
         let p = self.path.clone();
-        self.emit(&p, &items, u, events)
+        self.emit(&p, &items, u, events, true)
     }
 }
 
@@ -601,37 +685,72 @@ mod tests {
             b: 0,
             a: 255,
         };
+        let blue = Rgba {
+            r: 0,
+            g: 0,
+            b: 255,
+            a: 128,
+        };
         let props = FileProperties {
             title: "T&C".into(),
+            author: "me".into(),
+            custom: vec![
+                ("Application".into(), "app".into()),
+                ("Other".into(), "x".into()),
+            ],
             ..FileProperties::default()
         };
-        let meta = metadata(&props, "app");
-        let xml = model_xml(
-            &[item("A", Some(red), "Asm"), item("B", None, "Asm")],
-            AtfUnit::Millimeter,
-            &meta,
-            true,
-            true,
+        let meta = metadata(&props);
+        assert_eq!(
+            meta.iter().map(|m| m.0).collect::<Vec<_>>(),
+            ["Title", "Designer", "Application"]
         );
-        assert!(xml.contains("unit=\"millimeter\""));
-        assert!(xml.contains("<metadata name=\"Title\">T&amp;C</metadata>"));
-        assert!(xml.contains("<base name=\"#FF0000FF\" displaycolor=\"#FF0000FF\"/>"));
-        assert!(xml.contains("pid=\"1\" pindex=\"0\""));
-        assert!(xml.contains("<vertex x=\"10\" y=\"0\" z=\"0\"/>"));
+        let mut a = item("A", Some(red), "Asm");
+        a.mesh.triangle_colors = vec![red, red, red, blue];
+        let b = item("A", None, "Asm");
+        let objs = [
+            ModelObject {
+                item: &a,
+                object_type: Some(ResourceObjectType::Support),
+            },
+            ModelObject {
+                item: &b,
+                object_type: None,
+            },
+        ];
+        let xml = model_xml(&objs, AtfUnit::Inch, &meta, true, false);
+        assert!(xml.contains("unit=\"inch\""));
         assert!(
-            xml.contains("<component objectid=\"2\"/>")
-                && xml.contains("<component objectid=\"3\"/>")
+            xml.contains(
+                "<metadata name=\"Title\" preserve=\"1\" type=\"QName\">T&amp;C</metadata>"
+            )
         );
-        assert_eq!(xml.matches("<item ").count(), 1);
+        assert!(xml.contains("<m:colorgroup id=\"1\""));
+        assert!(
+            xml.contains("<m:color color=\"#FF0000FF\"/>")
+                && xml.contains("<m:color color=\"#0000FF80\"/>")
+        );
+        // The last coloured triangle sets the object's own property.
+        assert!(
+            xml.contains("<object id=\"2\" name=\"A\" type=\"support\" pid=\"1\" pindex=\"1\">")
+        );
+        assert!(xml.contains("pid=\"1\" p1=\"0\" p2=\"0\" p3=\"0\"/>"));
+        assert!(xml.contains("<object id=\"3\" name=\"A\" type=\"model\">"));
+        assert_eq!(xml.matches("<item ").count(), 2);
+        // Component structure: millimetres, one components object per top-level instance.
+        let comp = model_xml(&objs, AtfUnit::Inch, &meta, true, true);
+        assert!(
+            comp.contains("unit=\"millimeter\"")
+                && comp.contains("<vertex x=\"10\" y=\"0\" z=\"0\"/>")
+        );
+        assert!(
+            comp.contains("<component objectid=\"2\"/>")
+                && comp.contains("<component objectid=\"3\"/>")
+        );
+        assert_eq!(comp.matches("<item ").count(), 1);
+        let flat = model_xml(&objs[1..], AtfUnit::Millimeter, &meta, true, false);
         // The mesh reader resolves plain build items (its components handling is the
         // mesh crate's own); round-trip the flat structure.
-        let flat = model_xml(
-            &[item("A", Some(red), "")],
-            AtfUnit::Millimeter,
-            &meta,
-            true,
-            false,
-        );
         assert_eq!(flat.matches("<item ").count(), 1);
         let pkg = package(&flat, Some(&[1, 2, 3])).unwrap();
         assert_eq!(model_unit(&pkg), AtfUnit::Millimeter);
