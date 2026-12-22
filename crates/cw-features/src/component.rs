@@ -54,6 +54,7 @@ use crate::pipe::PipeState;
 use crate::rectangular_pattern::RectangularPatternState;
 use crate::rollback::RollBackState;
 use crate::split::{SplitBodyState, SplitFaceState};
+use crate::stitch::StitchState;
 use crate::sweep::SweepState;
 use crate::thread::ThreadState;
 
@@ -238,6 +239,10 @@ pub struct Component {
     /// features that are not patches or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
     patch_states: Vec<Option<PatchState>>,
+    /// The stored stitch state (M-Z §11.1), indexed by [`FeatureId`]; `None`
+    /// for features that are not stitches or that have been deleted. Stored on
+    /// parametric designs only (§6.3 state pattern).
+    stitch_states: Vec<Option<StitchState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -287,6 +292,7 @@ impl Component {
             move_states: Vec::new(),
             offset_states: Vec::new(),
             patch_states: Vec::new(),
+            stitch_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1383,6 +1389,43 @@ impl Component {
         self.patch_states[idx] = Some(state);
     }
 
+    /// The stored stitch state of a live stitch feature (M-Z §11.1), when it
+    /// has one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn stitch_state(&self, id: FeatureId) -> Option<&StitchState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.stitch_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored stitch state of a live stitch feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub fn stitch_state_mut(&mut self, id: FeatureId) -> Option<&mut StitchState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.stitch_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the stitch state of a stitch feature (the stitch `add` path
+    /// allocates the state; the table is parallel to the feature arena, `None`
+    /// for non-stitches). A foreign handle stores nothing here (finding 2).
+    pub fn set_stitch_state(&mut self, id: FeatureId, state: StitchState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.stitch_states.len() <= idx {
+            self.stitch_states.resize(idx + 1, None);
+        }
+        self.stitch_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1704,6 +1747,10 @@ impl Component {
         }
         // The patch table loses the feature with it too (M-Z §5.2).
         if let Some(slot) = self.patch_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The stitch table loses the feature with it too (M-Z §11.1).
+        if let Some(slot) = self.stitch_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

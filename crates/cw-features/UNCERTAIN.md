@@ -1434,3 +1434,38 @@ property: the model accepts any collection unchanged.
 **Needs:** differential confirmation with a collection whose entities do not
 meet end to end.
 **Pin:** `path_collection_end_to_end`.
+
+### CF-146 — Stitch default name key
+§23.3 has no key for the stitch family; the model follows the Revolve
+precedent with the provisional key `FeatureStitch` and the provisional
+display name `Stitch`.
+**Needs:** differential confirmation of the localized name of a stitch
+feature created through the API.
+**Pin:** `stitch_default_name_key`.
+
+### CF-147 — Stitch tolerance role provisional
+§24.6 has no row for the stitch family, but §11.1 makes the feature's
+`tolerance` a `ModelParameter` and §21.2 names the persisted
+`DcSurfaceStitchFeature` field `stitchingTol`. The model allocates the
+tolerance parameter with the provisional role `stitchingTol` (the persisted
+field name is the best evidence; the mirror internal-name precedent).
+**Needs:** differential confirmation of the role string on an API-created
+stitch feature.
+**Pin:** `stitch_tolerance_role_provisional`.
+
+### CF-148 — Stitch operation filter and constructor default
+§11.1 documents no value filter for the `operation` argument of the stitch
+family (unlike the §5.1 offset rule, where `add` rejects values outside
+{3, 4}), and the input constructor default is not stated anywhere. The
+model stores the raw integer everywhere and defaults the constructor to 0.
+**Needs:** differential confirmation of `add` with an out-of-range operation
+and of a bare-input `createInput`/`add` operation value.
+**Pin:** `stitch_operation_filter_unconfirmed`.
+
+### CF-149 — Stitch empty surface list at add
+§11.1 states no empty-list rule for the stitch family (unlike the mirror
+same-kind rule or the move empty-input failure). The model accepts an empty
+surface list at `createInput` and at `add`.
+**Needs:** differential confirmation of a stitch with an empty surface list.
+**Pin:** `stitch_add_empty_surfaces`.
+

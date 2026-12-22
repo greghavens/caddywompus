@@ -74,6 +74,7 @@ pub mod primitives;
 pub mod rectangular_pattern;
 pub mod rollback;
 pub mod split;
+pub mod stitch;
 pub mod sweep;
 pub mod thread;
 pub mod thread_add;
@@ -188,6 +189,7 @@ pub use split::{
     SplitFaceFeature, SplitFaceFeatureInput, SplitFaceFeatures, SplitFaceSplitTypes,
     SplitFaceState, SplitTool, SplitToolSource, add_split_body, add_split_face,
 };
+pub use stitch::{StitchFeature, StitchFeatureInput, StitchFeatures, StitchState, add_stitch};
 pub use sweep::{
     ConstructionAxisId, SweepAxisSource, SweepExtentTypes, SweepFeature, SweepFeatureInput,
     SweepFeatures, SweepOrientationTypes, SweepProfile, SweepProfileMember,

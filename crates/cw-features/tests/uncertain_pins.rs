@@ -4100,3 +4100,101 @@ fn path_collection_end_to_end() {
     .unwrap();
     assert_eq!(path.entities(), entities.as_slice());
 }
+
+/// CF-146: Stitch is not in the §23.3 name-key table; the model follows the
+/// Revolve precedent (provisional key and display name).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn stitch_default_name_key() {
+    use cw_features::FeatureClass;
+
+    assert_eq!(FeatureClass::Stitch.default_name_key(), "FeatureStitch");
+    assert_eq!(
+        FeatureClass::Stitch.class_type(),
+        "adsk::fusion::StitchFeature"
+    );
+    assert_eq!(FeatureClass::Stitch.default_name(), "Stitch");
+    assert!(FeatureClass::Stitch.is_proxyable());
+}
+
+/// CF-147: §24.6 has no stitch row; the model allocates the tolerance
+/// ModelParameter with the provisional role "stitchingTol" (the §21.2
+/// persisted field name of `DcSurfaceStitchFeature`).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn stitch_tolerance_role_provisional() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, StitchFeatures, ValueInput, add_stitch};
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let input = StitchFeatures::create_input(
+        vec![BodyId::new(0)],
+        ValueInput::Real(0.01),
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    add_stitch(&mut comp, &input).unwrap();
+    let feature = StitchFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.tolerance().unwrap().role(), "stitchingTol");
+}
+
+/// CF-148: §11.1 documents no value filter for the stitch operation (unlike
+/// the §5.1 offset rule); the model stores any raw integer and defaults the
+/// bare input to 0.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn stitch_operation_filter_unconfirmed() {
+    use cw_features::{Component, StitchFeatureInput, StitchFeatures, ValueInput, add_stitch};
+    use cw_topology::BodyId;
+
+    // The bare input carries the constructor default 0 through add.
+    let mut comp = Component::new();
+    let mut input = StitchFeatureInput::new();
+    input
+        .set_stitch_surfaces(Some(vec![BodyId::new(0)]))
+        .unwrap();
+    input.set_tolerance(Some(ValueInput::Real(0.01))).unwrap();
+    add_stitch(&mut comp, &input).unwrap();
+    assert_eq!(
+        StitchFeatures::new(&comp).item(0).unwrap().operation(),
+        Some(0)
+    );
+
+    // An out-of-range operation passes createInput_raw and add untouched.
+    let mut comp = Component::new();
+    let input = StitchFeatures::create_input_raw(
+        Some(vec![BodyId::new(0)]),
+        Some(ValueInput::Real(0.01)),
+        9,
+    )
+    .unwrap();
+    add_stitch(&mut comp, &input).unwrap();
+    assert_eq!(
+        StitchFeatures::new(&comp).item(0).unwrap().operation(),
+        Some(9)
+    );
+}
+
+/// CF-149: §11.1 states no empty-list rule for the stitch family; the model
+/// accepts an empty surface list at createInput and add.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn stitch_add_empty_surfaces() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, StitchFeatures, ValueInput, add_stitch};
+
+    let mut comp = Component::new();
+    let input = StitchFeatures::create_input(
+        Vec::new(),
+        ValueInput::Real(0.01),
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    add_stitch(&mut comp, &input).unwrap();
+    assert_eq!(
+        StitchFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .stitch_surfaces(),
+        Some(&[][..])
+    );
+}

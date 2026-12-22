@@ -75,6 +75,7 @@ pub enum FeatureClass {
     Move,
     Offset,
     Patch,
+    Stitch,
 }
 
 impl FeatureClass {
@@ -116,11 +117,12 @@ impl FeatureClass {
             Self::Move => 30,
             Self::Offset => 31,
             Self::Patch => 32,
+            Self::Stitch => 33,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 33;
+    pub const COUNT: usize = 34;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -160,6 +162,7 @@ impl FeatureClass {
             Self::Move => "adsk::fusion::MoveFeature",
             Self::Offset => "adsk::fusion::OffsetFeature",
             Self::Patch => "adsk::fusion::PatchFeature",
+            Self::Stitch => "adsk::fusion::StitchFeature",
         }
     }
 
@@ -245,6 +248,10 @@ impl FeatureClass {
             // `UNCERTAIN.md`); the key below follows the Revolve precedent
             // (provisional).
             Self::Patch => "FeaturePatch",
+            // Stitch's key is not in the §23.3 table either (capture item,
+            // `UNCERTAIN.md`); the key below follows the Revolve precedent
+            // (provisional).
+            Self::Stitch => "FeatureStitch",
         }
     }
 
@@ -302,6 +309,9 @@ impl FeatureClass {
             // Provisional display string for Patch (same reason as the key
             // above; `UNCERTAIN.md`).
             Self::Patch => "Patch",
+            // Provisional display string for Stitch (same reason as the key
+            // above; `UNCERTAIN.md`).
+            Self::Stitch => "Stitch",
         }
     }
 
