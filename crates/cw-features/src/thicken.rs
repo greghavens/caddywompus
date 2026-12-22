@@ -45,8 +45,8 @@
 //!   the enum setters range-check 0..=1 (§24.7 general rule).
 //! - Divergences (settled precedents applied): the §21.1c member listing for
 //!   `ThickenFeatureInput` names no `targetBaseFeature` member, but §11.3
-//!   and the §21.1 property table list the property RW — the model stores the field (CF-154). Line 138's
-//!   target-base-feature check is not modelled at `add` (store-only precedent).
+//!   and the §21.1 property table list the property RW — the model stores
+//!   the field (CF-154). Line 138's target-base-feature check is not modelled at `add` (store-only precedent).
 //!
 //! Open items (pins in `tests/uncertain_pins.rs`, register in
 //! `UNCERTAIN.md`): the default-name key (CF-150), the provisional thickness
