@@ -2348,3 +2348,15 @@ no modelled state makes the readback null.
 offset-0x58 flag (the §6.2 oracle: read `curve` on every entity of a
 fixture path and assert non-null).
 **Pin:** `path_entity_curve_null_flag_state`.
+
+### CF-229 — Pattern element transform matrix values
+M-Z §4.6: `PatternElement.transform` (Matrix3D) is the element's position
+relative to the parent objects, and the first element is always identity.
+The model reads the settled identity matrix for the first element and
+`None` for the remaining elements: their matrix values are kernel output
+the model layer cannot settle from opaque entity handles (the same
+capture-item position as `faces` and `occurrences`).
+**Needs:** differential confirmation of the Matrix3D values for elements
+1..n of a circular-pattern fixture (position relative to the parent
+objects).
+**Pin:** `pattern_element_transform_values`.

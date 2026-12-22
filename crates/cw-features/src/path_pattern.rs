@@ -1185,6 +1185,30 @@ impl<'a> PathPatternFeature<'a> {
         Ok(())
     }
 
+    /// `PatternElement.isSuppressed` (set, §4.6) routed through the owning
+    /// feature by element id (finding 9): suppressing adds the id to
+    /// `suppressedElementsIds`, unsuppressing removes it — the edit survives
+    /// the next `pattern_elements` re-read (the element copy's own setter
+    /// mutates the copy alone). The roll-back gate runs first.
+    pub fn set_element_suppressed(
+        comp: &mut Component,
+        feature: FeatureId,
+        element_id: u64,
+        suppressed: bool,
+    ) -> Result<(), FeatureError> {
+        comp.rollback_state(feature).check()?;
+        if let Some(s) = comp.path_pattern_state_mut(feature) {
+            if suppressed {
+                if !s.suppressed_element_ids.contains(&element_id) {
+                    s.suppressed_element_ids.push(element_id);
+                }
+            } else {
+                s.suppressed_element_ids.retain(|id| *id != element_id);
+            }
+        }
+        Ok(())
+    }
+
     /// `patternComputeOption` (set [RB on set], §4.4): delegates to the raw
     /// setter, so the range check runs (values above 2 fail with code 3).
     pub fn set_pattern_compute_option(
@@ -1624,6 +1648,40 @@ mod tests {
         // The suppression flag reaches the element list.
         let elements = feature.pattern_elements().unwrap();
         assert!(elements.item(1).unwrap().is_suppressed());
+    }
+
+    #[test]
+    fn element_suppression_routes_through_the_feature() {
+        // Finding 9: the routed element edit survives the pattern_elements
+        // re-read (the owned copy's own setter lost it). The fixture quantity
+        // is 3 (ids 0..2, §4.4: the count includes the seed).
+        let mut comp = Component::new();
+        let id = add_path_pattern(&mut comp, &full_input()).unwrap();
+        comp.roll_to(id).unwrap();
+        PathPatternFeature::set_element_suppressed(&mut comp, id, 2, true).unwrap();
+        {
+            let feature = PathPatternFeatures::new(&comp).item(0).unwrap();
+            assert!(
+                feature
+                    .pattern_elements()
+                    .unwrap()
+                    .by_id(2)
+                    .unwrap()
+                    .is_suppressed()
+            );
+            assert_eq!(feature.suppressed_element_ids(), Some(&[2u64][..]));
+        }
+        PathPatternFeature::set_element_suppressed(&mut comp, id, 2, false).unwrap();
+        let feature = PathPatternFeatures::new(&comp).item(0).unwrap();
+        assert!(
+            !feature
+                .pattern_elements()
+                .unwrap()
+                .by_id(2)
+                .unwrap()
+                .is_suppressed()
+        );
+        assert!(feature.suppressed_element_ids().unwrap().is_empty());
     }
 
     #[test]

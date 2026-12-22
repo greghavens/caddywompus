@@ -6680,3 +6680,46 @@ fn path_entity_curve_null_flag_state() {
     // return null without an error, and whether a fixture path ever reaches
     // one (§6.2's oracle: read `curve` on every entity and assert non-null).
 }
+
+/// CF-229: §4.6 `PatternElement.transform` (Matrix3D — the element's position
+/// relative to the parent objects). The first element is always identity
+/// (settled): the readback returns the identity matrix. The matrix values of
+/// the remaining elements are kernel output the model layer cannot settle
+/// from opaque entity handles: the readback returns `None` there (the same
+/// capture-item position as `faces` and `occurrences`).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pattern_element_transform_values() {
+    use cw_features::circular_pattern::{
+        CircularPatternEntity, CircularPatternFeatures, PatternAxis,
+    };
+    use cw_features::{Component, add_circular_pattern};
+    use cw_math::Matrix4;
+    use cw_topology::{BodyId, EdgeId};
+
+    let mut comp = Component::new();
+    let mut input = CircularPatternFeatures::create_input(
+        vec![CircularPatternEntity::BRepBody(BodyId::new(0))],
+        PatternAxis::BRepEdge(EdgeId::new(1)),
+    )
+    .unwrap();
+    input.set_quantity(ValueInput::Real(3.0)).unwrap();
+    let id = add_circular_pattern(&mut comp, &input).unwrap();
+    let feature = CircularPatternFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.id(), id);
+    let elements = feature.pattern_elements().unwrap();
+    // The modelled state: the first element reads the identity matrix, the
+    // rest read None (the kernel matrix values are not modelled).
+    assert_eq!(
+        elements.item(0).unwrap().transform(),
+        Some(Matrix4::IDENTITY)
+    );
+    assert!(elements.item(1).unwrap().transform().is_none());
+    assert!(elements.item(2).unwrap().transform().is_none());
+    assert_eq!(elements.by_id(1).unwrap().parent_feature(), id);
+
+    // The open question (differential confirmation): the Matrix3D values the
+    // original returns for elements 1..n of a circular-pattern fixture
+    // (position relative to the parent objects, composed through the
+    // pattern's base transform).
+}

@@ -818,6 +818,33 @@ impl<'a> CircularPatternFeature<'a> {
         Ok(())
     }
 
+    /// `PatternElement.isSuppressed` (set, §4.6) routed through the owning
+    /// feature by element id (finding 9): suppressing adds the id to
+    /// `suppressedElementsIds`, unsuppressing removes it — the value space
+    /// §4.6 ties to the element ids — so the edit survives the next
+    /// `pattern_elements` re-read (the element copy's own setter mutates the
+    /// copy alone). The roll-back gate runs first. An id beyond the settled
+    /// quantity is stored but never read back (the span view enumerates
+    /// `0..quantity`).
+    pub fn set_element_suppressed(
+        comp: &mut Component,
+        feature: FeatureId,
+        element_id: u64,
+        suppressed: bool,
+    ) -> Result<(), FeatureError> {
+        comp.rollback_state(feature).check()?;
+        if let Some(s) = comp.circular_pattern_state_mut(feature) {
+            if suppressed {
+                if !s.suppressed_element_ids.contains(&element_id) {
+                    s.suppressed_element_ids.push(element_id);
+                }
+            } else {
+                s.suppressed_element_ids.retain(|id| *id != element_id);
+            }
+        }
+        Ok(())
+    }
+
     /// `patternComputeOption` (set [RB on set], §9.3): on an existing feature the
     /// setter is a no-op in a direct design, otherwise checks the value (code 3
     /// above 2) and then the roll-back gate.
@@ -1443,6 +1470,69 @@ mod tests {
         assert!(!elements.item(1).unwrap().is_suppressed());
         assert!(elements.by_id(2).unwrap().is_suppressed());
         assert_eq!(elements.by_id(2).unwrap().parent_feature(), id);
+    }
+
+    #[test]
+    fn element_suppression_routes_through_the_feature() {
+        // Finding 9: the element edit routes through the owning feature by
+        // element id — suppressing adds the id to suppressedElementsIds and
+        // the flag survives the pattern_elements re-read; unsuppressing
+        // removes it (the owned copy's own setter lost it).
+        let mut comp = Component::new();
+        let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
+        input.set_quantity(ValueInput::Real(4.0)).unwrap();
+        let id = add_circular_pattern(&mut comp, &input).unwrap();
+        // The roll-back gate runs first (§1.6).
+        assert!(matches!(
+            CircularPatternFeature::set_element_suppressed(&mut comp, id, 2, true).unwrap_err(),
+            FeatureError::NotRolledBack
+        ));
+        comp.roll_to(id).unwrap();
+        assert!(CircularPatternFeature::set_element_suppressed(&mut comp, id, 2, true).is_ok());
+        {
+            let feature = CircularPatternFeatures::new(&comp).item(0).unwrap();
+            assert!(
+                feature
+                    .pattern_elements()
+                    .unwrap()
+                    .by_id(2)
+                    .unwrap()
+                    .is_suppressed()
+            );
+            assert_eq!(feature.suppressed_element_ids(), Some(&[2u64][..]));
+        }
+        // Unsuppressing removes the id again.
+        assert!(CircularPatternFeature::set_element_suppressed(&mut comp, id, 2, false).is_ok());
+        let feature = CircularPatternFeatures::new(&comp).item(0).unwrap();
+        assert!(
+            !feature
+                .pattern_elements()
+                .unwrap()
+                .by_id(2)
+                .unwrap()
+                .is_suppressed()
+        );
+        assert!(feature.suppressed_element_ids().unwrap().is_empty());
+        // The transform readback on the same elements: the first element's
+        // identity matrix, None for the rest (finding 9).
+        assert_eq!(
+            feature
+                .pattern_elements()
+                .unwrap()
+                .item(0)
+                .unwrap()
+                .transform(),
+            Some(cw_math::Matrix4::IDENTITY)
+        );
+        assert!(
+            feature
+                .pattern_elements()
+                .unwrap()
+                .item(1)
+                .unwrap()
+                .transform()
+                .is_none()
+        );
     }
 
     #[test]

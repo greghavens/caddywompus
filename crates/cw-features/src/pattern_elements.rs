@@ -15,16 +15,22 @@
 // - A fresh rectangular pattern enumerates zero-based ids along the first direction
 //   first; quantity edits can change ids and break index/id equality (§22.1).
 //
-// The settled surface here is the id list, the parent, the suppression flag and the
-// name. `faces`, `transform` and `occurrences` are compute-layer surfaces the model
-// layer cannot settle from opaque entity handles: they are capture items
-// (`UNCERTAIN.md`), and the identity transform of the first element is modelled as
-// a settled flag rather than a matrix value.
+// The settled surface here is the id list, the parent, the suppression flag,
+// the name and the first element's identity transform (§4.6: the first element
+// is always identity — `PatternElement::transform` reads it as a matrix).
+// `faces` and `occurrences` are compute-layer surfaces the model layer cannot
+// settle from opaque entity handles: they are capture items (`UNCERTAIN.md`),
+// and a non-first element's transform matrix is kernel output too (CF-229).
+// Suppression edits route through the owning pattern feature by element id
+// (`set_element_suppressed`, finding 9): the element copy's own setter mutates
+// the copy alone, so the routed edit is what survives a re-read.
 //
 // The element views are lazy (finding 5): a pattern quantity cast from a real
 // saturates at `i64::MAX`, so the pattern features enumerate through a span view
 // that allocates nothing until an element is read — a huge count stays readable
 // without exhausting memory.
+
+use cw_math::Matrix4;
 
 use crate::feature::FeatureId;
 
@@ -81,7 +87,12 @@ impl PatternElement {
         self.is_suppressed
     }
 
-    /// Sets the suppression flag.
+    /// Sets the suppression flag. The element is an owned copy (finding 9):
+    /// this mutation is lost on the next `pattern_elements` read. To persist
+    /// the edit, route it through the owning pattern feature by element id
+    /// (`set_element_suppressed` on the circular/path/rectangular features),
+    /// which updates `suppressedElementIds` — the value space §4.6 ties to
+    /// the element ids.
     pub const fn set_is_suppressed(&mut self, suppressed: bool) {
         self.is_suppressed = suppressed;
     }
@@ -98,6 +109,18 @@ impl PatternElement {
     #[must_use]
     pub const fn is_identity_transform(&self) -> bool {
         self.is_identity_transform
+    }
+
+    /// §4.6 `transform` (Matrix3D — cw-math's [`Matrix4`], row-major with the
+    /// translation at cells 3/7/11): the element's position relative to the
+    /// parent objects. The first element is always identity (§4.6, settled):
+    /// the readback returns [`Matrix4::IDENTITY`]. A non-first element's
+    /// matrix is kernel output the model layer cannot settle from opaque
+    /// entity handles: the readback returns `None` (pin CF-229,
+    /// `UNCERTAIN.md`).
+    #[must_use]
+    pub fn transform(&self) -> Option<Matrix4> {
+        self.is_identity_transform.then_some(Matrix4::IDENTITY)
     }
 }
 
@@ -286,6 +309,23 @@ mod tests {
         let elements = PatternElements::new(vec![element(0), element(1)]);
         assert!(elements.item(0).unwrap().is_identity_transform());
         assert!(!elements.item(1).unwrap().is_identity_transform());
+    }
+
+    #[test]
+    fn the_transform_readback_covers_the_first_element() {
+        // Finding 9 / §4.6: the first element is always identity — the matrix
+        // readback returns it; a non-first element's matrix is kernel output
+        // (CF-229), so the readback reads None there.
+        let elements = PatternElements::new(vec![element(0), element(1)]);
+        assert_eq!(
+            elements.item(0).unwrap().transform(),
+            Some(Matrix4::IDENTITY)
+        );
+        assert!(elements.item(1).unwrap().transform().is_none());
+        // The span view reads the same settled flag.
+        let span = PatternElements::span(FeatureId(ComponentId::NULL, 0), 3, vec![]);
+        assert_eq!(span.item(0).unwrap().transform(), Some(Matrix4::IDENTITY));
+        assert!(span.item(2).unwrap().transform().is_none());
     }
 
     #[test]
