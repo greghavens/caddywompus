@@ -1650,7 +1650,6 @@ name = "cw-nurbs"
 version = "0.1.0"
 dependencies = [
  "criterion",
- "cw-compute",
  "cw-math",
  "proptest",
 ]
