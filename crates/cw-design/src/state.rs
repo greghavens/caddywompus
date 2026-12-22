@@ -238,6 +238,8 @@ pub(crate) struct EntryResult {
     pub solids: Vec<crate::properties::solid::BodySolid>,
     /// How many times the entry was computed.
     pub computations: u64,
+    /// The wall-clock seconds the last compute of the entry took.
+    pub compute_seconds: f64,
 }
 
 /// The running numbers of default names.
@@ -334,6 +336,10 @@ pub(crate) struct State {
     pub results: HashMap<u64, EntryResult>,
     /// Nodes edited since their last compute.
     pub edited: BTreeSet<Node>,
+    /// The entries the last compute computed, in compute order.
+    pub last_computed: Vec<u64>,
+    /// Whether nodes that project faces are computed as early as their inputs allow.
+    pub compute_earliest_for_project_face: bool,
     pub next_index: u64,
     pub names: NameCounters,
     /// The construction entities.
@@ -510,6 +516,8 @@ impl State {
             deps: Vec::new(),
             results: HashMap::new(),
             edited: BTreeSet::new(),
+            last_computed: Vec::new(),
+            compute_earliest_for_project_face: false,
             next_index: 1,
             names: NameCounters::default(),
             construction: crate::construction::record::ConstructionStore::default(),
