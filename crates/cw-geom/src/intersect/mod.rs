@@ -23,6 +23,7 @@
 //! [`Plane::intersect_with_line`]: crate::Plane::intersect_with_line
 
 mod hits;
+mod kernel_cone;
 mod line;
 mod nurbs;
 mod plane;
