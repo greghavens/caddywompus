@@ -1,7 +1,9 @@
 //! Configured designs (design-structure.md §17) and configuration rules (§18).
 
+pub mod api;
 pub mod apply;
 pub mod extra;
 pub mod limit;
-pub mod table;
+pub mod part_number;
 pub mod rules;
+pub mod table;
