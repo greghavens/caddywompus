@@ -63,6 +63,7 @@ fn tag_name(token: &Token<'_>) -> &'static str {
         Token::Position(_) => "position",
         Token::Vector(_) => "vector",
         Token::Enum(_) => "enumeration",
+        Token::Unknown(_) => "no token tag",
     }
 }
 
