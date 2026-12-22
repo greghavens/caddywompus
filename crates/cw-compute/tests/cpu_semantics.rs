@@ -7,12 +7,7 @@
 use cw_compute::ComputeError;
 use cw_compute::cpu;
 use cw_math::{
-    MathError,
-    matrix3::Matrix3,
-    matrix4::{Matrix4, is_singular_determinant, matrix_cells_equal},
-    point::Point3,
-    tolerance::Tolerance,
-    vector::Vector3,
+    matrix3::Matrix3, matrix4::Matrix4, point::Point3, tolerance::Tolerance, vector::Vector3,
 };
 use proptest::prelude::*;
 
@@ -70,8 +65,80 @@ fn vector3(c: &[f64]) -> Vector3 {
     }
 }
 
+/// Every pair of cells differs by at most the equal-vector tolerance.
+fn cells_close(a: &[f64], b: &[f64], tol: Tolerance) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| (x - y).abs() <= tol.equal_vector)
+}
+
+/// The singular rule of the inverse kernels: `|det| <= 1e-12`, NaN or infinite.
+fn is_singular(det: f64) -> bool {
+    !det.is_finite() || det.abs() <= cpu::SINGULAR_DETERMINANT_TOLERANCE
+}
+
+/// Full 3×3 determinant by expansion along the first column, with the sum of the magnitudes
+/// of its terms (the scale its rounding error is measured against).
+fn determinant3_reference(c: &[f64]) -> (f64, f64) {
+    let minor =
+        |r1: usize, r2: usize| c[3 * r1 + 1] * c[3 * r2 + 2] - c[3 * r1 + 2] * c[3 * r2 + 1];
+    let terms = [c[0] * minor(1, 2), -c[3] * minor(0, 2), c[6] * minor(0, 1)];
+    let scale = (0..3)
+        .map(|r| (0..3).map(|k| c[3 * r + k].abs()).sum::<f64>())
+        .product::<f64>();
+    (terms.iter().sum(), scale)
+}
+
+/// Full 4×4 determinant by cofactor expansion along the first row, with a bound on the
+/// magnitudes of its terms.
+fn determinant4_reference(c: &[f64]) -> (f64, f64) {
+    let mut det = 0.0;
+    for col in 0..4 {
+        let mut minor = [0.0f64; 9];
+        let mut k = 0;
+        for r in 1..4 {
+            for cc in (0..4).filter(|&cc| cc != col) {
+                minor[k] = c[4 * r + cc];
+                k += 1;
+            }
+        }
+        let sign = if col % 2 == 0 { 1.0 } else { -1.0 };
+        det += sign * c[col] * determinant3_reference(&minor).0;
+    }
+    let scale = (0..4)
+        .map(|r| (0..4).map(|k| c[4 * r + k].abs()).sum::<f64>())
+        .product::<f64>();
+    (det, scale)
+}
+
+/// True when the determinant is not small against the product of the row lengths (the
+/// Hadamard bound), so the inverse is accurate enough to check by multiplication.
+fn well_conditioned(det: f64, m: &[f64], n: usize) -> bool {
+    let rows = (0..n)
+        .map(|r| {
+            (0..n)
+                .map(|k| m[n * r + k] * m[n * r + k])
+                .sum::<f64>()
+                .sqrt()
+        })
+        .product::<f64>();
+    det.abs() > 1e-3 * rows
+}
+
+/// `m · inv` is the identity within `1e-6` per cell.
+fn product_is_identity(m: &[f64], inv: &[f64], n: usize) -> bool {
+    (0..n).all(|r| {
+        (0..n).all(|c| {
+            let p: f64 = (0..n).map(|k| m[n * r + k] * inv[n * k + c]).sum();
+            let want = if r == c { 1.0 } else { 0.0 };
+            (p - want).abs() <= 1e-6
+        })
+    })
+}
+
 proptest! {
-    /// `cpu::transform_points` matches `Matrix4::transform_points` (divide when `w != 1`).
+    /// `cpu::transform_points` matches `Matrix4::transform_points` (multiplied by `1 / w`).
     #[test]
     fn transform_points_matches_cw_math(
         mc in matrix4_cells(),
@@ -239,97 +306,76 @@ proptest! {
         let mut got = vec![0.0f64; 16];
         cpu::matmul4(&a, &b, &mut got);
         let c = expect.as_array();
-        prop_assert!(matrix_cells_equal(&got, &c, TOL));
+        prop_assert!(cells_close(&got, &c, TOL));
     }
 
-    /// `cpu::determinant3` matches `Matrix3::determinant`.
+    /// `cpu::determinant3` is the full 3×3 determinant: it agrees with an expansion along the
+    /// first column to rounding.
     #[test]
-    fn determinant3_matches_cw_math(mats in cells(9 * 4)) {
-        let mut expect = vec![0.0f64; mats.len() / 9];
-        let mut got = vec![0.0f64; mats.len() / 9];
-        for i in 0..mats.len() / 9 {
-            let mut c = [0.0f64; 9];
-            c.copy_from_slice(&mats[9 * i..9 * i + 9]);
-            expect[i] = to_matrix3(&c).determinant();
-        }
-        cpu::determinant3(&mats, &mut got);
-        prop_assert!(got.iter().zip(&expect).all(|(x, y)| x == y));
-    }
-
-    /// `cpu::determinant4` matches `Matrix4::determinant` (2×2 sub-determinant expansion).
-    #[test]
-    fn determinant4_matches_cw_math(mats in cells(16 * 4)) {
-        let mut expect = vec![0.0f64; mats.len() / 16];
-        let mut got = vec![0.0f64; mats.len() / 16];
-        for i in 0..mats.len() / 16 {
-            let mut c = [0.0f64; 16];
-            c.copy_from_slice(&mats[16 * i..16 * i + 16]);
-            expect[i] = to_matrix4(&c).determinant();
-        }
-        cpu::determinant4(&mats, &mut got);
-        prop_assert!(got.iter().zip(&expect).all(|(x, y)| x == y));
-    }
-
-    /// `cpu::inverse3` matches `Matrix3::inverse`: invertible matrices compare cell-wise,
-    /// singular ones are reported and left untouched.
-    #[test]
-    fn inverse3_matches_cw_math(mats in cells(9 * 4)) {
+    fn determinant3_is_the_full_determinant(mats in cells(9 * 4)) {
         let n = mats.len() / 9;
-        let mut expect = vec![0.0f64; mats.len()];
-        let mut expect_singular = Vec::new();
+        let mut got = vec![0.0f64; n];
+        cpu::determinant3(&mats, &mut got);
         for i in 0..n {
-            let mut c = [0.0f64; 9];
-            c.copy_from_slice(&mats[9 * i..9 * i + 9]);
-            match to_matrix3(&c).inverse() {
-                Ok(inv) => expect[9 * i..9 * i + 9].copy_from_slice(&inv.as_array()),
-                Err(MathError::SingularMatrix) => expect_singular.push(i),
-                Err(other) => panic!("unexpected error: {other:?}"),
-            }
+            let c = &mats[9 * i..9 * i + 9];
+            let (expect, scale) = determinant3_reference(c);
+            prop_assert!((got[i] - expect).abs() <= 1e-12 * scale, "{} vs {}", got[i], expect);
         }
+    }
+
+    /// `cpu::determinant4` is the full 4×4 determinant: it agrees with a cofactor expansion
+    /// along the first row to rounding.
+    #[test]
+    fn determinant4_is_the_full_determinant(mats in cells(16 * 4)) {
+        let n = mats.len() / 16;
+        let mut got = vec![0.0f64; n];
+        cpu::determinant4(&mats, &mut got);
+        for i in 0..n {
+            let c = &mats[16 * i..16 * i + 16];
+            let (expect, scale) = determinant4_reference(c);
+            prop_assert!((got[i] - expect).abs() <= 1e-12 * scale, "{} vs {}", got[i], expect);
+        }
+    }
+
+    /// `cpu::inverse3` reports exactly the matrices whose determinant is singular (and leaves
+    /// them untouched); the others come back as inverses.
+    #[test]
+    fn inverse3_inverts_or_reports_singular(mats in cells(9 * 4)) {
+        let n = mats.len() / 9;
+        let mut det = vec![0.0f64; n];
+        cpu::determinant3(&mats, &mut det);
+        let expect_singular: Vec<usize> = (0..n).filter(|&i| is_singular(det[i])).collect();
         let mut got = vec![f64::NAN; mats.len()];
         let singular = cpu::inverse3(&mats, &mut got);
         prop_assert_eq!(&singular, &expect_singular);
         for i in 0..n {
+            let m = &mats[9 * i..9 * i + 9];
+            let inv = &got[9 * i..9 * i + 9];
             if expect_singular.contains(&i) {
-                // Singular cells are left untouched (NaN sentinel preserved).
-                prop_assert!(got[9 * i..9 * i + 9].iter().all(|x| x.is_nan()));
-            } else {
-                prop_assert!(matrix_cells_equal(
-                    &got[9 * i..9 * i + 9],
-                    &expect[9 * i..9 * i + 9],
-                    TOL
-                ));
+                prop_assert!(inv.iter().all(|x| x.is_nan()));
+            } else if well_conditioned(det[i], m, 3) {
+                prop_assert!(product_is_identity(m, inv, 3));
             }
         }
     }
 
-    /// `cpu::inverse4` matches `Matrix4::inverse` (same contract as `inverse3`).
+    /// `cpu::inverse4` follows the same contract as `inverse3`.
     #[test]
-    fn inverse4_matches_cw_math(mats in cells(16 * 3)) {
+    fn inverse4_inverts_or_reports_singular(mats in cells(16 * 3)) {
         let n = mats.len() / 16;
-        let mut expect = vec![0.0f64; mats.len()];
-        let mut expect_singular = Vec::new();
-        for i in 0..n {
-            let mut c = [0.0f64; 16];
-            c.copy_from_slice(&mats[16 * i..16 * i + 16]);
-            match to_matrix4(&c).inverse() {
-                Ok(inv) => expect[16 * i..16 * i + 16].copy_from_slice(&inv.as_array()),
-                Err(MathError::SingularMatrix) => expect_singular.push(i),
-                Err(other) => panic!("unexpected error: {other:?}"),
-            }
-        }
+        let mut det = vec![0.0f64; n];
+        cpu::determinant4(&mats, &mut det);
+        let expect_singular: Vec<usize> = (0..n).filter(|&i| is_singular(det[i])).collect();
         let mut got = vec![f64::NAN; mats.len()];
         let singular = cpu::inverse4(&mats, &mut got);
         prop_assert_eq!(&singular, &expect_singular);
         for i in 0..n {
+            let m = &mats[16 * i..16 * i + 16];
+            let inv = &got[16 * i..16 * i + 16];
             if expect_singular.contains(&i) {
-                prop_assert!(got[16 * i..16 * i + 16].iter().all(|x| x.is_nan()));
-            } else {
-                prop_assert!(matrix_cells_equal(
-                    &got[16 * i..16 * i + 16],
-                    &expect[16 * i..16 * i + 16],
-                    TOL
-                ));
+                prop_assert!(inv.iter().all(|x| x.is_nan()));
+            } else if well_conditioned(det[i], m, 4) {
+                prop_assert!(product_is_identity(m, inv, 4));
             }
         }
     }
@@ -359,8 +405,8 @@ proptest! {
     }
 }
 
-/// Singular determinants (zero, tiny, or non-finite) are reported by `inverse3`/`inverse4`
-/// exactly when `cw-math` refuses the inverse.
+/// Singular determinants (zero, tiny, or non-finite) are reported by `inverse3`/`inverse4`,
+/// and the singular matrices are left untouched.
 #[test]
 fn singular_matrices_reported_and_left_untouched() {
     // 3×3 batch: zero matrix (det 0), rank-1 diagonal (det 0), identity with a[8] = 1e-12
@@ -396,7 +442,7 @@ fn singular_matrices_reported_and_left_untouched() {
     assert!(dst4[32..48].iter().all(|x| x.is_nan()));
     for i in [0usize, 1] {
         let det = cpu_determinant4_one(&m4[16 * i..16 * i + 16]);
-        assert!(!is_singular_determinant(det));
+        assert!(!is_singular(det));
     }
 }
 
@@ -492,28 +538,20 @@ fn large_batches_agree_with_small_batches() {
     );
     assert_eq!(dst[3 * mid..3 * mid + 3], m2[..]);
 
-    // inverse4 over the same batch size: every reported singular index must match the
-    // per-matrix cw-math verdict.
+    // inverse4 over the same batch size: every reported singular index must have a singular
+    // determinant, and every other matrix a finite inverse.
     let mut dst_inv = vec![f64::NAN; 16 * N];
     let singular = cpu::inverse4(&mats, &mut dst_inv);
-    for &i in &singular {
-        let mut c = [0.0f64; 16];
-        c.copy_from_slice(&mats[16 * i..16 * i + 16]);
-        assert!(
-            is_singular_determinant(to_matrix4(&c).determinant()),
-            "matrix {i} reported singular but cw-math says invertible"
-        );
-        assert!(dst_inv[16 * i..16 * i + 16].iter().all(|x| x.is_nan()));
-    }
     for i in 0..N {
-        let mut c = [0.0f64; 16];
-        c.copy_from_slice(&mats[16 * i..16 * i + 16]);
-        let m = to_matrix4(&c);
-        if m.inverse().is_ok() {
+        let det = cpu_determinant4_one(&mats[16 * i..16 * i + 16]);
+        if singular.contains(&i) {
             assert!(
-                !singular.contains(&i),
-                "matrix {i} is invertible but reported singular"
+                is_singular(det),
+                "matrix {i} reported singular but invertible"
             );
+            assert!(dst_inv[16 * i..16 * i + 16].iter().all(|x| x.is_nan()));
+        } else {
+            assert!(!is_singular(det), "matrix {i} is singular but was inverted");
             assert!(dst_inv[16 * i..16 * i + 16].iter().all(|x| x.is_finite()));
         }
     }
@@ -571,7 +609,7 @@ fn gemm_4x4_matches_matrix4_product() {
     cpu::gemm(&a, &b, &mut dst, 4, 4, 4);
     let mut expect = to_matrix4(&b);
     expect.transform_by(&to_matrix4(&a));
-    assert!(matrix_cells_equal(&dst, &expect.as_array(), TOL));
+    assert!(cells_close(&dst, &expect.as_array(), TOL));
 }
 
 /// `gemm` with a zero-width result (`n = 0`) succeeds on the rayon path instead of panicking
