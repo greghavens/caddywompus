@@ -748,7 +748,12 @@ impl Drawing {
             };
             self.place_table_corner(t, corner, at)?;
         }
-        self.finish_layout_sheet(sheet, Some(v), &prefs.auto_dimension_preferences)
+        self.finish_layout_sheet(
+            sheet,
+            Some(v),
+            &prefs.auto_dimension_preferences,
+            AutoDimensionModelType::FlatPattern,
+        )
     }
 
     /// Lays out the sheets of an automatic drawing.
