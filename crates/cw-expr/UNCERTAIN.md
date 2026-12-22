@@ -36,7 +36,7 @@ and each has a test in `tests/uncertain.rs` marked
    does not count, so `7 % -3` is `7% - 3`, not a modulo by -3 (write `7 % (-3)`).
    `policy::percent_sign_is_unit`; test `percent_sign_versus_modulo`.
    RESOLVED WITH DIVERGENCE: `%` is always tokenized as an operator type and is never a unit
-   factor (the tokenize loop's scanner dispatch priority, the token string table
+   factor (the tokenize loop's scanner dispatch priority, the token table
    and the parser's token acceptance are recorded in the private registry) — so the
    percent reading of `50%` is cw-specific.
    `50%`: the expression resolves to no value (the evaluation mechanics are recorded in the
@@ -52,8 +52,8 @@ and each has a test in `tests/uncertain.rs` marked
 5. **Double quote versus text.** `"` after a number is the inch; anywhere else it starts quoted
    text. `policy::double_quote_is_inch`; test `double_quote_versus_text`.
    RESOLVED WITH DIVERGENCE: Fusion text is single-quoted. The quoted-text scanner's opening
-   character is the string-table entry for `'`, it closes only with that same character, and a
-   backslash escapes inside it (the string-table entry and the escape handling are recorded at
+   character is the table entry for `'`, it closes only with that same character, and a
+   backslash escapes inside it (the table entry and the escape handling are recorded at
    registry r2 item 5). `"` is the inch only when it directly follows a number. A bare `"`
    matches no tokenizer candidate, so it fails to tokenize (or falls to a flag-gated
    single-character fallback — recorded at registry r2 item 5) — it does not start text. The
@@ -308,7 +308,7 @@ and each has a test in `tests/uncertain.rs` marked
     caches — cache invalidation happens on a node only when it adopts a unit or is marked to
     convert to its default unit (both variable-node-only; the invalidation triggers are
     recorded at registry r2 item 25). Rejecting a parameter change whose dependent fails is
-    therefore a parameter-table policy; no decompiled parameter layer shows it, so the pin's
+    therefore a parameter-table policy; no reference parameter layer shows it, so the pin's
     `set_expression` error remains a differential-confirmation target. PIN STANDS. Remaining
     observable check: `set_expression` rejection of a broken dependent stays a
     differential-confirmation target.
