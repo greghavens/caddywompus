@@ -2,8 +2,7 @@
 //! (§9.4), [`PolygonMesh`] (§9.5), [`TextureImage`] (§9.6, hidden) and the
 //! [`TriangleMeshCalculator`] (§9.2).
 //!
-//! Coordinates are stored as `f32` (the native mesh-layer width — registry
-//! D9: §7.1 `addByTriangleMeshData` narrows coordinates to 32-bit floats
+//! Coordinates are stored as `f32` (Fusion's mesh width — §7.1 `addByTriangleMeshData` narrows coordinates to 32-bit floats
 //! before storing, and the API exposes widened `double` views of the same
 //! data). Node normals are **per node**, not per triangle (§9.3). Units:
 //! lengths cm, angles radians (dispatch Conventions).
@@ -308,7 +307,7 @@ impl PolygonFace {
 ///
 /// The triangle, quad and polygon index arrays index **both** the node array and
 /// the normal array with the same value (§9.5 [H]), so the normal array is
-/// addressed per node and its length equals `nodeCount` (registry D5). Storage
+/// addressed per node and its length equals `nodeCount`. Storage
 /// holds exactly one normal per vertex — there is no
 /// crease mechanism in mesh storage —
 /// so a node that needs two normals (sharp edge) must appear twice in the
@@ -323,7 +322,7 @@ pub struct PolygonMesh {
     /// `triangleNodeIndices` (§9.5 `triangleFaceGroupTempIds`): one entry per
     /// triangle in increasing triangle-id order. Group ids are 1-based; the
     /// value 0 marks a triangle with no group (the mesh's group counter
-    /// starts at 1, reserving 0 — registry D11). Native getters pass recorded values
+    /// starts at 1, reserving 0). Fusion's getters pass recorded values
     /// through unchanged at every layer (UNCERTAIN-47, resolved 2026-12-22).
     triangle_face_group_temp_ids: Vec<i32>,
     /// Per-node wall thickness, cm (§9.5 `wallThickness`).
@@ -474,13 +473,13 @@ impl PolygonMesh {
 
     /// The per-node wall thickness, cm (§9.5 `wallThickness`).
     ///
-    /// Produced by the native thickness kernel (registry D4; UNCERTAIN-48,
+    /// Produced by Fusion's thickness kernel (UNCERTAIN-48,
     /// resolved 2026-12-22): a ray kernel around the flipped
     /// (inward) vertex normal stores the minimum unsigned ray-hit distance
     /// per vertex; a vertex no ray hits keeps FLT_MAX ("infinitely thick").
     /// The returned array is that per-vertex vector copied verbatim; the
     /// call's float argument feeds coloring/defect thresholds only, not the
-    /// values (code 2 on a false result; registry D4).
+    /// values (code 2 on a false result).
     #[must_use]
     pub fn wall_thickness(&self) -> &[f32] {
         &self.wall_thickness
@@ -516,9 +515,8 @@ impl PolygonMesh {
     ///
     /// The settled validation: a null `otherMesh` is an error (code 3); the other
     /// mesh must be a mesh-body `PolygonMesh` (a mesh of another implementation
-    /// class is an error, code 2). The comparison itself runs in the native
-    /// mesh-comparison library (the library attribution lands in registry
-    /// D11): a known gap, recorded as such.
+    /// class is an error, code 2). The comparison itself runs in Fusion's
+    /// mesh-comparison library: a known gap, recorded as such.
     ///
     /// # Errors
     /// Code 3 for a null `other`; code 2 for the unreproduced comparison kernel
@@ -542,8 +540,8 @@ impl PolygonMesh {
     ///
     /// Applies `transform` (null means identity) to each vertex — widened
     /// f32→f64, transformed in f64, narrowed back to f32 (the precision
-    /// conversions before the kernel — UNCERTAIN-49; registry A18)
-    /// — and computes the hull with the ported GTE kernel ([`crate::hull`]).
+    /// conversions before the kernel — UNCERTAIN-49)
+    /// — and computes the hull with the ported GeometricTools kernel ([`crate::hull`]).
     /// The model side narrows every live vertex to 32-bit floats and **fails
     /// (false) when there are no vertices**; on failure both caller arrays
     /// stay untouched and data is never returned with `false`.
@@ -552,9 +550,9 @@ impl PolygonMesh {
     /// (the kernel's input indices = ascending vertex id), widened to
     /// `double` as a flat xyz array; triangles follow the kernel's
     /// deterministic order with indices remapped through the compact
-    /// old-id→new-index table (registry A18). Degenerate hulls (dimension
-    /// below 3 — a point, segment or planar polygon) are discarded by the
-    /// native wrapper: they fail here as well.
+    /// old-id→new-index table. Degenerate hulls (dimension
+    /// below 3 — a point, segment or planar polygon) are discarded by
+    /// Fusion's wrapper: they fail here as well.
     ///
     /// # Errors
     /// Code 2 when there are no vertices, and code 2 for a degenerate hull.
@@ -716,8 +714,8 @@ impl TriangleMeshCalculator {
     }
 
     /// The surface tolerance, cm (§9.2), or `None` when unset. A fresh
-    /// calculator leaves this unset: the native default is indeterminate
-    /// (registry D7) — so
+    /// calculator leaves this unset: Fusion's default is indeterminate
+    /// — so
     /// `None` ("never set") is the faithful encoding (UNCERTAIN-44).
     #[must_use]
     pub fn surface_tolerance(&self) -> Option<f64> {
@@ -784,12 +782,12 @@ impl TriangleMeshCalculator {
     /// Computes a new mesh (§9.2 `calculate`): null on failure; does not change
     /// the display meshes [I].
     ///
-    /// The native path requires at least one face to mesh (internal error
-    /// otherwise) and runs the native triangle mesher (registry D8;
-    /// not reproduced in this lane) with the settled
+    /// Fusion requires at least one face to mesh (internal error
+    /// otherwise) and runs its triangle mesher (not reproduced in this
+    /// lane) with the settled
     /// configuration values. This lane has no faceter
     /// and no parent `MeshManager` (§9.1 is scene-geometry integration), so the
-    /// call fails with the internal error the native path reports for "no face
+    /// call fails with the internal error Fusion reports for "no face
     /// to mesh"; the mesher itself is a known gap (section 14 parity caveat).
     ///
     /// # Errors
