@@ -465,6 +465,8 @@ pub enum EntryKind {
     Group,
     /// The grounding or ungrounding of an occurrence.
     Ground,
+    /// A construction plane, axis or point feature.
+    Construction(crate::construction::ConstructionKind),
 }
 
 /// An entity passed to the bulk members (`setLightBulbOn`, `setSuppressed`).
