@@ -147,6 +147,9 @@ pub mod failure {
     pub const LOFT_SELECTION_UNUSABLE: &str = "loft_selection_unusable";
     /// Lofted flange (§7.1): the two sketch profiles could not be merged.
     pub const LOFT_PROFILES_NOT_MERGED: &str = "loft_profiles_not_merged";
+    /// Lofted flange (§7.1): a Cut or Intersect lofted flange reaches another body, and
+    /// cutting or intersecting a sheet body with it is not supported.
+    pub const LOFT_BOOLEAN_NOT_SUPPORTED: &str = "loft_boolean_not_supported";
     /// Hem (§8.4): the flat-hem inputs failed the compute validation.
     pub const HEM_FLAT_VALUES_REJECTED: &str = "hem_flat_values_rejected";
     /// Hem (§8.4): the open-hem inputs failed the compute validation.
