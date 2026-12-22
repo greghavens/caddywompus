@@ -12,35 +12,22 @@
 //!
 //! - `createInput` null edges: the edge-one message first, then the edge-two
 //!   message;
-//! - the request checks, in order: edge one unset, edge two unset, the parent
-//!   bodies of the input edges cannot be determined, both edges on the same body;
-//! - [`JoinBendFeatures::add`]: an input not made by `createInput`;
+//! - [`JoinBendFeatures::add`], in order: an edge that does not resolve to a body
+//!   of the design, both edges on the same body, then the compute's value passes
+//!   (radius, then relief);
 //! - the feature edge setters: the timeline must be rolled to immediately before
-//!   the feature;
-//! - the create and edge-edit failure wrappers (a prefix plus the status);
-//! - an entitlement refusal — out of scope (caddywompus never refuses for a
-//!   missing entitlement).
+//!   the feature.
 //!
-//! The compute: without a valid compute context the feature fails with
-//! `JOIN_CONTEXT_MISSING`; otherwise the passes run in order:
-//! the two selected edges (a failure ends the compute), the bend radius, the
-//! face-extension choice and the bend relief, then the bend itself; any failure
-//! is reported the same way. The modelable
-//! parts are the free functions [`join_bend_compute_check`],
-//! [`join_toolkit_relief_depth`], [`join_toolkit_relief_check`] and
-//! [`join_shape_toolkit_kind`]; the geometric steps (context, selection,
-//! extension choice) need the component and are unmodeled (UNCERTAIN SM-39). `add`
-//! runs the radius pass over the effective radius (the collection's active rule, or the
-//! fail-safe rule, with an active override applied).
-//!
-//! The geometry (U-41): the request unites a copy of body two into body one on
-//! the successful distinct-body branch; the original first body survives; the
-//! joining bend's geometry (which edge moves, bend angle sign) and the feature's
-//! created parameters are unsettled (U-41), and the request-level failure strings
-//! (`JOIN_BODY_SPLIT`, `JOIN_EDGE_LOST`,
-//! `JOIN_BEND_CONSUMES_PLATE`, `JOIN_MERGE_FAILED`)
-//! need real bodies — all unmodeled (UNCERTAIN SM-39). The edge order is part of
-//! the request identity, modeled here as the `edge_one`/`edge_two` fields.
+//! The compute runs the value passes ([`join_bend_compute_check`]: the effective
+//! radius, then the effective relief sized by [`join_toolkit_relief_size`], kinded
+//! by [`join_shape_toolkit_kind`] and checked by [`join_toolkit_relief_check`]),
+//! then resolves both edges (`JOIN_EDGE_LOST` when one no longer resolves) and
+//! refuses two edges on one body (`JOIN_SAME_BODY`). It then builds the bend on a
+//! copy of the first body, joins the second body's plate to it
+//! (`JOIN_BEND_CONSUMES_PLATE` when the bend would use up a plate,
+//! `JOIN_MERGE_FAILED` when the pieces do not unite) and removes the second body;
+//! the first body keeps its identity. The edge order is part of the feature,
+//! kept as the `edge_one`/`edge_two` fields.
 //!
 //! The standard feature members (`nativeObject`, `createForAssemblyContext`) are
 //! not modeled, mirroring the crate's other feature types.
@@ -59,43 +46,21 @@ use crate::rules::{RuleBinding, SheetMetalRule};
 use crate::timeline::{BodySet, ComputeStep, NameClass, Timeline, TimelineObject};
 use crate::value::api;
 
-/// The `createInput` null-edge message (first edge).
+/// The null-edge message (first edge), from `createInput` and the feature setter.
 const INVALID_EDGE_ONE_MSG: &str = "a join needs its first edge";
-/// The `createInput` null-edge message (second edge).
+/// The null-edge message (second edge), from `createInput` and the feature setter.
 const INVALID_EDGE_TWO_MSG: &str = "a join needs its second edge";
-/// The request's unset-edge message (edge one).
-#[allow(dead_code)]
-const EDGE_ONE_NOT_SET_MSG: &str = "the join has no first edge";
-/// The request's unset-edge message (edge two).
-#[allow(dead_code)]
-const EDGE_TWO_NOT_SET_MSG: &str = "the join has no second edge";
-/// The request's parent-body failure.
-#[allow(dead_code)]
+/// The add refusal for an edge that does not resolve to a body of the design.
 const PARENT_BODIES_MSG: &str = "the joined edges do not lie on sheet-metal bodies";
-/// The request's same-body failure.
-#[allow(dead_code)]
+/// The add refusal for two edges on one body.
 const DIFFERENT_BODIES_MSG: &str = "the joined edges must lie on two different bodies";
-/// The add's non-`createInput` message.
-#[allow(dead_code)]
-const INPUT_NOT_FROM_CREATE_MSG: &str = "the input must come from this collection's factory";
 /// The feature edge setters' roll-back message.
 const ROLL_BACK_MSG: &str = "roll the timeline back to just before this join to change its edges";
-/// The create-failure wrapper prefix.
-#[allow(dead_code)]
-const FAILED_CREATE_PREFIX: &str = "the join could not be built: ";
-/// The edge-edit-failure wrapper prefix.
-#[allow(dead_code)]
-const FAILED_EDIT_EDGE_PREFIX: &str = "the join edge could not be changed: ";
-/// The entitlement refusal — out of scope (caddywompus never refuses for a
-/// missing entitlement); never raised.
-#[allow(dead_code)]
-const ENTITLEMENT_MSG: &str = "joins are not available";
 /// §11 the join compute's radius floor (cm) — an effective radius below it, or
 /// not finite, fails with `JOIN_RADIUS_TOO_SMALL`.
 const MIN_JOIN_BEND_RADIUS_CM: f64 = 0.001;
-/// §11: the fixed relief depth handed to the toolkit for the **Tear** shape
-/// (internal value 1) — `0.001` cm replaces the relief depth.
-const TEAR_TOOLKIT_DEPTH_CM: f64 = 0.001;
+/// §11: the fixed relief width and depth a **Tear** relief is built with, cm.
+const TEAR_TOOLKIT_SIZE_CM: f64 = 0.001;
 
 /// [`JoinBendId`]: the feature identity of a created join.
 ///
@@ -155,45 +120,51 @@ impl Default for JoinBendComputeValues {
     }
 }
 
-/// §11 the modelable radius pass of the join compute: the effective radius (the
-/// override when active, otherwise the
-/// component rule's `bendRadius`) fails when it is below **0.001 cm** (0.01 mm)
-/// or not finite. Returns the first failing failure identifier, or `None` when
-/// the radius passes.
-///
-/// The passes the compute runs before and after this one (the two selected
-/// edges, the face-extension choice, and the relief check) are geometric and
-/// need the component; the relief side is modeled by
-/// [`join_toolkit_relief_depth`] and [`join_toolkit_relief_check`]. Without a
-/// valid compute context the feature fails with
-/// `JOIN_CONTEXT_MISSING` — unrepresentable standalone
-/// (UNCERTAIN SM-39).
+/// §11 the value passes of the join compute, in order: the effective radius
+/// (the override when active, otherwise the component rule's `bendRadius`)
+/// fails with `JOIN_RADIUS_TOO_SMALL` when it is below **0.001 cm** (0.01 mm)
+/// or not finite; then the effective relief, sized by
+/// [`join_toolkit_relief_size`] and kinded by [`join_shape_toolkit_kind`],
+/// fails with `JOIN_RELIEF_INVALID` when [`join_toolkit_relief_check`] refuses
+/// it. Returns the first failing identifier, or `None` when both pass.
 #[must_use]
 pub fn join_bend_compute_check(values: &JoinBendComputeValues) -> Option<&'static str> {
     if !values.bend_radius.is_finite() || values.bend_radius < MIN_JOIN_BEND_RADIUS_CM {
         return Some(failure::JOIN_RADIUS_TOO_SMALL);
     }
+    let (width, depth) = join_toolkit_relief_size(
+        values.relief_shape,
+        values.relief_width,
+        values.relief_depth,
+    );
+    let kind = join_shape_toolkit_kind(values.relief_shape);
+    if !join_toolkit_relief_check(kind, width, depth, values.relief_remnant) {
+        return Some(failure::JOIN_RELIEF_INVALID);
+    }
     None
 }
 
-/// §11: the relief depth handed to the toolkit. For the **Tear** shape (internal
-/// value 1) the depth is replaced by a fixed **0.001 cm**; the
-/// other shapes keep their depth.
+/// §11: the relief width and depth the bend is built with. A **Tear** relief
+/// replaces both with a fixed **0.001 cm**; the other shapes keep their values.
+/// The remnant is always used as stored.
 #[must_use]
-pub const fn join_toolkit_relief_depth(shape: BendReliefShapes, depth: f64) -> f64 {
+pub const fn join_toolkit_relief_size(
+    shape: BendReliefShapes,
+    width: f64,
+    depth: f64,
+) -> (f64, f64) {
     if matches!(shape, BendReliefShapes::Tear) {
-        TEAR_TOOLKIT_DEPTH_CM
+        (TEAR_TOOLKIT_SIZE_CM, TEAR_TOOLKIT_SIZE_CM)
     } else {
-        depth
+        (width, depth)
     }
 }
 
-/// The relief check of the bend geometry (a failure is reported as a compute
-/// status): rejects any
-/// negative width, depth or remnant and any relief kind outside 0 to 3; for
-/// toolkit kind 0 it also needs width ≠ 0 and depth ≥ width/2, and for kind 1
-/// width ≠ 0 and depth ≠ 0 (which the fixed Tear depth satisfies). Kinds 2 and 3
-/// carry no further requirement. Returns true when the check passes.
+/// The relief check of the bend geometry: rejects any negative width, depth or
+/// remnant and any relief kind outside 0 to 3; kind 0 (Round) also needs
+/// width ≠ 0 and depth ≥ width/2, and kind 1 (Straight) needs width ≠ 0 and
+/// depth ≠ 0. Kinds 2 (Tear) and 3 carry no further requirement. Returns true
+/// when the check passes.
 #[must_use]
 pub const fn join_toolkit_relief_check(kind: i32, width: f64, depth: f64, remnant: f64) -> bool {
     if width < 0.0 || depth < 0.0 || remnant < 0.0 {
@@ -207,16 +178,14 @@ pub const fn join_toolkit_relief_check(kind: i32, width: f64, depth: f64, remnan
     }
 }
 
-/// The Fusion shape → relief kind mapping. The mapping is not confirmed, so it is
-/// UNCERTAIN (SM-40): the Tear
-/// depth substitution suggests kind 1 is Tear; Straight → 0 and Round → 2 are
-/// modeled by the internal enum order (Straight = 0, Tear = 1, Round = 2).
+/// The relief shape → relief kind the bend check uses: Round 0, Straight 1,
+/// Tear 2.
 #[must_use]
 pub const fn join_shape_toolkit_kind(shape: BendReliefShapes) -> i32 {
     match shape {
-        BendReliefShapes::Straight => 0,
-        BendReliefShapes::Tear => 1,
-        BendReliefShapes::Round => 2,
+        BendReliefShapes::Round => 0,
+        BendReliefShapes::Straight => 1,
+        BendReliefShapes::Tear => 2,
     }
 }
 
@@ -298,19 +267,22 @@ struct JoinShared {
     active_rule: RuleBinding,
 }
 
-/// The modelable compute pass of a join (§11): the effective bend radius — the active
-/// override's evaluated value, otherwise the rule's `bendRadius` — through
-/// [`join_bend_compute_check`]. The relief pass depends on the unsettled shape → kind
-/// mapping (UNCERTAIN SM-40) and the geometric passes need real bodies (UNCERTAIN SM-39),
-/// so neither runs here.
+/// The value passes of a join's compute (§11): the effective bend radius (the active
+/// override's evaluated value, otherwise the rule's `bendRadius`) and the effective
+/// bend relief (the active relief override, otherwise the rule's relief) through
+/// [`join_bend_compute_check`]. Returns the effective radius.
 fn join_compute(
     bend_radius_override: &BendRadiusOverride,
+    bend_relief_override: &BendReliefOverride,
     rule: &SheetMetalRule,
 ) -> Result<f64, SheetMetalError> {
     let mut effective = EffectiveRuleValues::from_rule(rule)?;
     effective
         .apply_bend_radius(bend_radius_override)
         .map_err(|_| SheetMetalError::BadApi(failure::JOIN_RADIUS_TOO_SMALL))?;
+    effective
+        .apply_bend_relief(bend_relief_override)
+        .map_err(|_| SheetMetalError::BadApi(failure::JOIN_RELIEF_INVALID))?;
     let values = JoinBendComputeValues {
         bend_radius: effective.bend_radius,
         relief_shape: effective.relief_shape,
@@ -328,30 +300,32 @@ fn join_compute(
 /// body with a bend of the effective radius, and the second body goes away.
 struct JoinStep {
     record: OnceCell<Weak<RefCell<JoinRecord>>>,
-    initial: (EdgeRef, EdgeRef, BendRadiusOverride),
+    initial: (EdgeRef, EdgeRef, BendRadiusOverride, BendReliefOverride),
     shared: Weak<RefCell<JoinShared>>,
 }
 
 impl ComputeStep for JoinStep {
     fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
-        let (one, two, radius_override) = match self.record.get().and_then(Weak::upgrade) {
-            Some(record) => {
-                let record = record.borrow();
-                (
-                    record.edge_one,
-                    record.edge_two,
-                    record.bend_radius_override.clone(),
-                )
-            }
-            None => self.initial.clone(),
-        };
+        let (one, two, radius_override, relief_override) =
+            match self.record.get().and_then(Weak::upgrade) {
+                Some(record) => {
+                    let record = record.borrow();
+                    (
+                        record.edge_one,
+                        record.edge_two,
+                        record.bend_radius_override.clone(),
+                        record.bend_relief_override.clone(),
+                    )
+                }
+                None => self.initial.clone(),
+            };
         let rule = self
             .shared
             .upgrade()
             .map_or_else(SheetMetalRule::fail_safe, |shared| {
                 effective_rule(shared.borrow().active_rule.rule())
             });
-        let radius = join_compute(&radius_override, &rule)?;
+        let radius = join_compute(&radius_override, &relief_override, &rule)?;
         let lost = || SheetMetalError::Compute(failure::JOIN_EDGE_LOST);
         bodies.body_of_edge(one).ok_or_else(lost)?;
         let other = bodies.body_of_edge(two).ok_or_else(lost)?.clone();
@@ -377,12 +351,10 @@ impl ComputeStep for JoinStep {
 /// §11: the created join feature — a handle onto the one record the collection keeps,
 /// so `add`, `item`, `itemByName` and every clone see the same state.
 ///
-/// The edge setters need the timeline marker immediately before the feature
-/// ([`JoinBendFeature::timeline_object`] → `roll_to(true)`); otherwise they fail with
-/// `ROLL_BACK_MSG` (code 3) and
-/// change nothing. The edit-failure wrapper `FAILED_EDIT_EDGE_PREFIX`
-/// covers the geometric edit failure — unmodeled (UNCERTAIN SM-39). The null
-/// handling of the edge setters was not captured.
+/// The edge setters refuse a null edge, then need the timeline marker immediately
+/// before the feature ([`JoinBendFeature::timeline_object`] → `roll_to(true)`);
+/// otherwise they fail with `ROLL_BACK_MSG` (code 3) and change nothing. A changed
+/// edge is checked when the timeline next computes the join.
 #[derive(Clone, Debug)]
 pub struct JoinBendFeature {
     record: Rc<RefCell<JoinRecord>>,
@@ -413,20 +385,32 @@ impl JoinBendFeature {
         self.record.borrow().edge_one
     }
 
-    fn set_edge(&self, set: impl FnOnce(&mut JoinRecord)) -> Result<bool, SheetMetalError> {
+    fn set_edge(
+        &self,
+        edge: Option<EdgeRef>,
+        missing: &'static str,
+        set: impl FnOnce(&mut JoinRecord, EdgeRef),
+    ) -> Result<bool, SheetMetalError> {
         api(|| {
+            let Some(edge) = edge else {
+                return Err(SheetMetalError::BadApi(missing));
+            };
             self.record.borrow().timeline.edit_gate(ROLL_BACK_MSG)?;
-            set(&mut self.record.borrow_mut());
+            set(&mut self.record.borrow_mut(), edge);
             Ok(true)
         })
     }
 
-    /// `edgeOne(value)` (§11): set — needs the roll-back.
+    /// `edgeOne(value)` (§11): set. A null edge is refused first, then the edit
+    /// gate needs the roll-back.
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] (code 3) with the roll-back message.
-    pub fn set_edge_one(&self, edge: EdgeRef) -> Result<bool, SheetMetalError> {
-        self.set_edge(|record| record.edge_one = edge)
+    /// [`SheetMetalError::BadApi`] (code 3) with the edge-one message for a null
+    /// edge, otherwise the roll-back or suppressed message.
+    pub fn set_edge_one(&self, edge: Option<EdgeRef>) -> Result<bool, SheetMetalError> {
+        self.set_edge(edge, INVALID_EDGE_ONE_MSG, |record, edge| {
+            record.edge_one = edge;
+        })
     }
 
     /// `edgeTwo` (§11): get.
@@ -435,12 +419,16 @@ impl JoinBendFeature {
         self.record.borrow().edge_two
     }
 
-    /// `edgeTwo(value)` (§11): set — needs the roll-back.
+    /// `edgeTwo(value)` (§11): set. A null edge is refused first, then the edit
+    /// gate needs the roll-back.
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] (code 3) with the roll-back message.
-    pub fn set_edge_two(&self, edge: EdgeRef) -> Result<bool, SheetMetalError> {
-        self.set_edge(|record| record.edge_two = edge)
+    /// [`SheetMetalError::BadApi`] (code 3) with the edge-two message for a null
+    /// edge, otherwise the roll-back or suppressed message.
+    pub fn set_edge_two(&self, edge: Option<EdgeRef>) -> Result<bool, SheetMetalError> {
+        self.set_edge(edge, INVALID_EDGE_TWO_MSG, |record, edge| {
+            record.edge_two = edge;
+        })
     }
 
     /// `bendRadiusOverride` (§11): the feature's override, a live view whose changes edit
@@ -549,15 +537,11 @@ impl JoinByBendFeatures {
     }
 
     /// `createInput(edgeOne, edgeTwo)` (§11): the factory — both edges required
-    /// (`INVALID_EDGE_ONE_MSG` checked first, then
-    /// `INVALID_EDGE_TWO_MSG`, code 3). Both must be straight
-    /// sheet-metal edges and `edgeTwo` must be on a **different body** from
-    /// `edgeOne` (`JOIN_SAME_BODY` is the matching failure) — the
-    /// straightness and the body resolution are geometric and unmodeled
-    /// (UNCERTAIN SM-39), so arbitrary edge ids pass.
+    /// (`INVALID_EDGE_ONE_MSG` checked first, then `INVALID_EDGE_TWO_MSG`,
+    /// code 3). The factory does not look at the bodies; `add` does.
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the first failing null-edge literal
+    /// [`SheetMetalError::BadApi`] with the first failing null-edge message
     /// (code 3).
     pub fn create_join_by_bend_feature_input(
         &self,
@@ -577,34 +561,48 @@ impl JoinByBendFeatures {
 
     /// `add(input)` (§11): creates the join feature.
     ///
-    /// The execute path runs first the refusals: the non-`createInput` input
-    /// ("input must be created by calling
-    /// joinByBendFeatures.createInput()") and the unset edges
-    /// (`EDGE_ONE_NOT_SET_MSG`/`EDGE_TWO_NOT_SET_MSG`) —
-    /// unreachable here, the typed factory requires both edges — then the
-    /// parent-body resolution ("Could not determine parent bodies of the input
-    /// edges") and the distinct-body check ("edgeOne and edgeTwo must belong to
-    /// different bodies") — geometric and unmodeled (UNCERTAIN SM-39). The
-    /// create-failure wrapper is `FAILED_CREATE_PREFIX`.
-    ///
-    /// The compute's radius pass then runs over the effective radius (the active
-    /// override's evaluated value, otherwise the rule's): a radius below 0.001 cm, or
-    /// one that does not evaluate, fails with
-    /// `JOIN_RADIUS_TOO_SMALL` (code 3) and nothing is added.
+    /// The checks run in order, all code 3: both edges must resolve to bodies of
+    /// the design at the marker (`PARENT_BODIES_MSG`), the two bodies must differ
+    /// (`DIFFERENT_BODIES_MSG`), then the compute's value passes run over the
+    /// effective radius and relief: a radius below 0.001 cm, or one that does not
+    /// evaluate, fails with `JOIN_RADIUS_TOO_SMALL`, and a relief the bend check
+    /// refuses fails with `JOIN_RELIEF_INVALID`. The unset-edge checks cannot be
+    /// reached, since the typed factory requires both edges. Nothing is added on a
+    /// failure.
     ///
     /// The feature keeps feature-side copies of the input's overrides (`isTemporary`
     /// false, §1.6) and goes into the timeline at the marker.
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the radius failure identifier.
+    /// [`SheetMetalError::BadApi`] with the first failing check.
     pub fn add(&mut self, input: JoinBendFeatureInput) -> Result<JoinBendFeature, SheetMetalError> {
         api(|| {
+            let (one, two) = (input.edge_one, input.edge_two);
+            self.timeline.with_bodies(|bodies| {
+                if bodies.body_of_edge(one).is_none() || bodies.body_of_edge(two).is_none() {
+                    return Err(SheetMetalError::BadApi(PARENT_BODIES_MSG));
+                }
+                if one.body() == two.body() {
+                    return Err(SheetMetalError::BadApi(DIFFERENT_BODIES_MSG));
+                }
+                Ok(())
+            })?;
             let rule = effective_rule(self.shared.borrow().active_rule.rule());
-            join_compute(&input.bend_radius_override, &rule)?;
+            join_compute(
+                &input.bend_radius_override,
+                &input.bend_relief_override,
+                &rule,
+            )?;
             let bend_radius_override = input.bend_radius_override.materialized();
+            let bend_relief_override = input.bend_relief_override.materialized();
             let step = Rc::new(JoinStep {
                 record: OnceCell::new(),
-                initial: (input.edge_one, input.edge_two, bend_radius_override.clone()),
+                initial: (
+                    one,
+                    two,
+                    bend_radius_override.clone(),
+                    bend_relief_override.clone(),
+                ),
                 shared: Rc::downgrade(&self.shared),
             });
             let timeline = self.timeline.add_step(step.clone())?;
@@ -620,7 +618,7 @@ impl JoinByBendFeatures {
                 edge_one: input.edge_one,
                 edge_two: input.edge_two,
                 bend_radius_override,
-                bend_relief_override: input.bend_relief_override.materialized(),
+                bend_relief_override,
             }));
             let _ = step.record.set(Rc::downgrade(&record));
             shared.records.push(Rc::clone(&record));
@@ -705,14 +703,31 @@ mod tests {
             )
             .unwrap();
         let err = feature
-            .set_edge_one(crate::testing::loose_edge(7))
+            .set_edge_one(Some(crate::testing::loose_edge(7)))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), ROLL_BACK_MSG);
         assert_eq!(feature.edge_one(), one);
+        // A null edge is refused before the roll-back is looked at.
+        assert_eq!(
+            feature.set_edge_two(None).unwrap_err().message(),
+            INVALID_EDGE_TWO_MSG
+        );
         assert!(feature.timeline_object().roll_to(true));
-        assert!(feature.set_edge_one(crate::testing::loose_edge(7)).unwrap());
-        assert!(feature.set_edge_two(crate::testing::loose_edge(8)).unwrap());
+        assert_eq!(
+            feature.set_edge_one(None).unwrap_err().message(),
+            INVALID_EDGE_ONE_MSG
+        );
+        assert!(
+            feature
+                .set_edge_one(Some(crate::testing::loose_edge(7)))
+                .unwrap()
+        );
+        assert!(
+            feature
+                .set_edge_two(Some(crate::testing::loose_edge(8)))
+                .unwrap()
+        );
         assert_eq!(feature.edge_one(), crate::testing::loose_edge(7));
         assert_eq!(feature.edge_two(), crate::testing::loose_edge(8));
     }
@@ -814,20 +829,22 @@ mod tests {
             Some(failure::JOIN_RADIUS_TOO_SMALL)
         );
     }
-
     #[test]
-    fn tear_depth_substitution() {
-        // §11: the Tear depth handed to the toolkit is the fixed 0.001 cm; the
-        // other shapes keep their depth.
+    fn tear_size_substitution() {
+        // §11: a Tear relief is built with width and depth both 0.001 cm; the
+        // other shapes keep their sizes.
         assert_eq!(
-            join_toolkit_relief_depth(BendReliefShapes::Tear, 5.0),
-            0.001
+            join_toolkit_relief_size(BendReliefShapes::Tear, 5.0, 4.0),
+            (0.001, 0.001)
         );
         assert_eq!(
-            join_toolkit_relief_depth(BendReliefShapes::Straight, 5.0),
-            5.0
+            join_toolkit_relief_size(BendReliefShapes::Straight, 5.0, 4.0),
+            (5.0, 4.0)
         );
-        assert_eq!(join_toolkit_relief_depth(BendReliefShapes::Round, 0.0), 0.0);
+        assert_eq!(
+            join_toolkit_relief_size(BendReliefShapes::Round, 0.0, 0.0),
+            (0.0, 0.0)
+        );
     }
 
     #[test]
@@ -845,7 +862,7 @@ mod tests {
         assert!(!join_toolkit_relief_check(0, 1.0, 0.49, 0.0));
         assert!(join_toolkit_relief_check(0, 1.0, 0.5, 0.0));
         assert!(join_toolkit_relief_check(0, 1.0, 2.0, 0.0));
-        // Kind 1: width ≠ 0 and depth ≠ 0 — the fixed Tear depth satisfies it.
+        // Kind 1: width ≠ 0 and depth ≠ 0.
         assert!(!join_toolkit_relief_check(1, 0.0, 0.001, 0.0));
         assert!(!join_toolkit_relief_check(1, 1.0, 0.0, 0.0));
         assert!(join_toolkit_relief_check(1, 1.0, 0.001, 0.0));
@@ -856,12 +873,108 @@ mod tests {
 
     #[test]
     fn shape_kind_mapping() {
-        // UNCERTAIN SM-40: only the Tear → 1 suggestion is settled; the rest is
-        // the internal enum order.
-        assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Straight), 0);
-        assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Tear), 1);
-        assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Round), 2);
+        // §11: Round is kind 0, Straight kind 1, Tear kind 2.
+        assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Round), 0);
+        assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Straight), 1);
+        assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Tear), 2);
     }
+
+    #[test]
+    fn compute_check_runs_the_relief_after_the_radius() {
+        // A Round relief shallower than half its width fails the relief pass; a
+        // bad radius is reported first. A Tear relief always passes, whatever
+        // its stored sizes, since both are replaced.
+        let round = JoinBendComputeValues {
+            bend_radius: 0.1,
+            relief_shape: BendReliefShapes::Round,
+            relief_width: 1.0,
+            relief_depth: 0.4,
+            relief_remnant: 0.0,
+        };
+        assert_eq!(
+            join_bend_compute_check(&round),
+            Some(failure::JOIN_RELIEF_INVALID)
+        );
+        let bad_radius = JoinBendComputeValues {
+            bend_radius: 0.0,
+            ..round.clone()
+        };
+        assert_eq!(
+            join_bend_compute_check(&bad_radius),
+            Some(failure::JOIN_RADIUS_TOO_SMALL)
+        );
+        let tear = JoinBendComputeValues {
+            relief_shape: BendReliefShapes::Tear,
+            relief_width: 0.0,
+            relief_depth: 0.0,
+            ..round.clone()
+        };
+        assert_eq!(join_bend_compute_check(&tear), None);
+        // Straight needs a nonzero width and depth.
+        let straight = JoinBendComputeValues {
+            relief_shape: BendReliefShapes::Straight,
+            relief_width: 0.2,
+            relief_depth: 0.0,
+            ..round
+        };
+        assert_eq!(
+            join_bend_compute_check(&straight),
+            Some(failure::JOIN_RELIEF_INVALID)
+        );
+    }
+
+    #[test]
+    fn add_checks_the_bodies_before_the_values() {
+        // §11 at add: an edge that is not on a body of the design is refused, then
+        // two edges on one body; nothing is added.
+        let timeline = Timeline::new();
+        let mut features = JoinByBendFeatures::with_timeline(&timeline);
+        let (one, two) = crate::testing::join_pair(&timeline, 0.0);
+        let input = features
+            .create_join_by_bend_feature_input(Some(one), Some(crate::testing::loose_edge(9)))
+            .unwrap();
+        let err = features.add(input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), PARENT_BODIES_MSG);
+        let other_edge_of_one =
+            crate::testing::edge_anywhere(&timeline, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+        let input = features
+            .create_join_by_bend_feature_input(Some(one), Some(other_edge_of_one))
+            .unwrap();
+        let err = features.add(input).unwrap_err();
+        assert_eq!(err.message(), DIFFERENT_BODIES_MSG);
+        assert_eq!(features.count(), 0);
+        let input = features
+            .create_join_by_bend_feature_input(Some(one), Some(two))
+            .unwrap();
+        assert!(features.add(input).is_ok());
+    }
+
+    #[test]
+    fn add_runs_the_relief_pass() {
+        // An active Round relief override shallower than half its width fails the
+        // relief pass at add (code 3); nothing is added.
+        let timeline = Timeline::new();
+        let mut features = JoinByBendFeatures::with_timeline(&timeline);
+        let (one, two) = crate::testing::join_pair(&timeline, 0.0);
+        let mut input = features
+            .create_join_by_bend_feature_input(Some(one), Some(two))
+            .unwrap();
+        input
+            .bend_relief_override_mut()
+            .set_override(
+                BendReliefShapes::Round,
+                Some(real(0.2)),
+                Some(real(0.05)),
+                Some(real(0.0)),
+            )
+            .unwrap();
+        let err = features.add(input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), failure::JOIN_RELIEF_INVALID);
+        assert_eq!(features.count(), 0);
+    }
+
     #[test]
     fn add_runs_the_radius_pass() {
         // §11 at add: an override radius of 0.0005 cm is below the 0.001 cm floor and
@@ -920,22 +1033,44 @@ mod tests {
         let allowance = std::f64::consts::FRAC_PI_2 * 0.36;
         let expected = 10.0 * (6.75 + allowance + 4.5);
         assert!((bodies[0].flat_area() - expected).abs() < 1e-9);
-        // Both edges on one body fail.
+        // Both edges on one body: add refuses them.
         let timeline = crate::testing::plate();
         let mut features = JoinByBendFeatures::with_timeline(&timeline);
+        let near = crate::testing::edge(&timeline, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
         let input = features
             .create_join_by_bend_feature_input(
                 Some(crate::testing::far_bottom_edge(&timeline)),
-                Some(crate::testing::edge(
-                    &timeline,
-                    [0.0, 0.0, 0.0],
-                    [10.0, 0.0, 0.0],
-                )),
+                Some(near),
             )
             .unwrap();
         assert_eq!(
             features.add(input).unwrap_err().message(),
-            failure::JOIN_SAME_BODY
+            DIFFERENT_BODIES_MSG
+        );
+    }
+
+    #[test]
+    fn an_edit_onto_one_body_fails_the_compute() {
+        // An edge edited onto the first edge's body passes the setter; the next
+        // compute reports the same-body failure.
+        let timeline = Timeline::new();
+        let mut features = JoinByBendFeatures::with_timeline(&timeline);
+        let (one, two) = crate::testing::join_pair(&timeline, 0.0);
+        let feature = features
+            .add(
+                features
+                    .create_join_by_bend_feature_input(Some(one), Some(two))
+                    .unwrap(),
+            )
+            .unwrap();
+        assert!(feature.timeline_object().compute_error().is_none());
+        assert!(feature.timeline_object().roll_to(true));
+        let near = crate::testing::edge_anywhere(&timeline, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+        assert!(feature.set_edge_two(Some(near)).unwrap());
+        timeline.move_to_end();
+        assert_eq!(
+            feature.timeline_object().compute_error(),
+            Some(SheetMetalError::Compute(failure::JOIN_SAME_BODY))
         );
     }
 
@@ -953,7 +1088,9 @@ mod tests {
             )
             .unwrap();
         feature.timeline_object().roll_to(true);
-        feature.set_edge_two(crate::testing::loose_edge(9)).unwrap();
+        feature
+            .set_edge_two(Some(crate::testing::loose_edge(9)))
+            .unwrap();
         assert_eq!(
             features.item(0).unwrap().edge_two(),
             crate::testing::loose_edge(9)
