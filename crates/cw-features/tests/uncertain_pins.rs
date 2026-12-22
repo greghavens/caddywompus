@@ -646,14 +646,12 @@ fn two_sided_compute_not_settled() {
     assert!(err.message().contains("two-sided"));
 }
 
-/// CF-18: the modeled health message is the bare ASM_* key (RequestFailed passes the text
-/// through verbatim; the exact captured shape is the open part).
+/// A kernel failure reports the key, a spaced hyphen and a two-line explanation.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn asm_health_message_is_the_bare_key() {
     let add_with_thickness = |thickness: f64| {
         let mut comp = Component::new();
-        let profile = comp.add_profile(circle_geometry());
+        let profile = comp.add_profile(square_geometry(2.0));
         let mut input = distance_input(&comp, profile);
         input
             .set_thin_extrude(
@@ -663,13 +661,20 @@ fn asm_health_message_is_the_bare_key() {
                 None,
             )
             .unwrap();
-        ExtrudeFeatures::add(&mut comp, &input)
-            .unwrap_err()
-            .message()
+        ExtrudeFeatures::add(&mut comp, &input).unwrap_err()
     };
-    assert_eq!(add_with_thickness(0.0), "ASM_API_FAILED");
-    assert_eq!(add_with_thickness(-0.2), "ASM_API_FAILED");
-    assert_eq!(add_with_thickness(3.0), "ASM_LOP_OFF_BAD_OFFSET");
+    for (thickness, key) in [
+        (0.0, "ASM_API_FAILED - "),
+        (-0.2, "ASM_API_FAILED - "),
+        (3.0, "ASM_LOP_OFF_BAD_OFFSET - "),
+    ] {
+        let err = add_with_thickness(thickness);
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let message = err.message();
+        assert!(message.starts_with(key), "{message}");
+        assert_eq!(message.matches('\n').count(), 1);
+        assert!(message.contains("\n    "));
+    }
 }
 
 /// CF-19: the coil class carries no class-level parameter roles (the per-type coil role
@@ -707,57 +712,40 @@ fn target_base_feature_edit_state_unmodelled() {
     );
 }
 
-/// CF-21: the modeled closed boundary at exact equality — the circle (radius − thickness
-/// ≤ 0) reports ASM_LOP_OFF_BAD_OFFSET, while the square's collapsed offset still clips
-/// to ≥ 3 coincident points and the add succeeds. The exact-equality behaviour is the
-/// open part.
+/// The thin-wall boundary: a polygon is refused once twice the inward depth reaches the
+/// width between two parallel walls; a circle is refused once the inner radius vanishes,
+/// with the face-removal key. Side2 walls go outward and never fail this way.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn thin_thickness_boundary_at_inradius() {
-    // Circle r = 1: thickness exactly 1.0.
-    let mut comp = Component::new();
-    let profile = comp.add_profile(circle_geometry());
-    let mut input = distance_input(&comp, profile);
-    input
-        .set_thin_extrude(
-            ThinExtrudeWallLocation::Side1,
-            Some(ValueInput::Real(1.0)),
-            ThinExtrudeWallLocation::Side1,
-            None,
-        )
-        .unwrap();
-    let err = ExtrudeFeatures::add(&mut comp, &input).unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "ASM_LOP_OFF_BAD_OFFSET");
-
-    // Square 4 × 4 (inradius 2): thickness exactly 2.0 — the collapsed inward offset
-    // still clips to three or more coincident points, so the check passes and the add
-    // succeeds. The asymmetry with the circle is the open part.
-    let mut comp = Component::new();
-    let square = ProfileGeometry {
-        normal: Vector3::new(0.0, 0.0, 1.0),
-        origin: Point3::new(-2.0, -2.0, 0.0),
-        shape: ProfileShape::Polygon {
-            points: vec![
-                Point3::new(-2.0, -2.0, 0.0),
-                Point3::new(2.0, -2.0, 0.0),
-                Point3::new(2.0, 2.0, 0.0),
-                Point3::new(-2.0, 2.0, 0.0),
-            ],
-            closed: true,
-        },
+    let add = |geometry: ProfileGeometry, location: ThinExtrudeWallLocation, t: f64| {
+        let mut comp = Component::new();
+        let profile = comp.add_profile(geometry);
+        let mut input = distance_input(&comp, profile);
+        input
+            .set_thin_extrude(
+                location,
+                Some(ValueInput::Real(t)),
+                ThinExtrudeWallLocation::Side1,
+                None,
+            )
+            .unwrap();
+        ExtrudeFeatures::add(&mut comp, &input).map(|id| (comp, id))
     };
-    let profile = comp.add_profile(square);
-    let mut input = distance_input(&comp, profile);
-    input
-        .set_thin_extrude(
-            ThinExtrudeWallLocation::Side1,
-            Some(ValueInput::Real(2.0)),
-            ThinExtrudeWallLocation::Side1,
-            None,
-        )
-        .unwrap();
-    assert!(ExtrudeFeatures::add(&mut comp, &input).is_ok());
+    let refused = |result: Result<(Component, FeatureId), FeatureError>, key: &str| {
+        let err = result.err().unwrap();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(err.message().starts_with(key), "{}", err.message());
+    };
+    use ThinExtrudeWallLocation::{Center, Side1, Side2};
+    refused(add(square_geometry(2.0), Side1, 2.0), "ASM_LOP_OFF_BAD_OFFSET - ");
+    refused(add(square_geometry(2.0), Side1, 3.0), "ASM_LOP_OFF_BAD_OFFSET - ");
+    refused(add(square_geometry(2.0), Center, 4.0), "ASM_LOP_OFF_BAD_OFFSET - ");
+    let (mut comp, id) = add(square_geometry(2.0), Side1, 1.9).unwrap();
+    assert!((comp.compute_extrude(id).unwrap().volume - 47.88).abs() < 1e-9);
+    refused(add(circle_geometry(), Side1, 1.0), "ASM_REM_NO_SOLUTION - ");
+    refused(add(circle_geometry(), Center, 2.0), "ASM_REM_NO_SOLUTION - ");
+    assert!(add(circle_geometry(), Side1, 0.999).is_ok());
+    assert!(add(circle_geometry(), Side2, 2.0).is_ok());
 }
 
 /// CF-22: circular results carry no face topology, so sideFaces reads None; the U-EX9
