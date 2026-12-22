@@ -166,7 +166,7 @@ fn duplicate_corner_vertices_break_the_chain() {
 
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::InconsistentCoedges {
+        problems.contains(&TopologyError::BrokenCoedgeStructure {
             index: loop_id.index()
         }),
         "loop with duplicate corner vertices must be rejected: {problems:?}"
@@ -248,7 +248,7 @@ fn weld_vertices_merges_duplicate_corners() {
     assert_eq!(welded.parts().edges[3].end, va);
     let problems = validity::check(&welded);
     assert!(
-        !problems.contains(&TopologyError::InconsistentCoedges {
+        !problems.contains(&TopologyError::BrokenCoedgeStructure {
             index: loop_id.index()
         }),
         "the welded topology must chain: {problems:?}"
