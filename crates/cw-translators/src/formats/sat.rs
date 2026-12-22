@@ -1,10 +1,12 @@
 //! SAT / SMT output and input (ui-commands-file-io.md §10.2, `atf_sat_consumer`): the
-//! version rules of the ATF layer on top of the kernel's own SAT/SMT file I/O.
+//! version rules of the ATF layer on top of the ACIS text writer and reader in
+//! [`super::acis`].
 
 use std::path::{Path, PathBuf};
 
 use cw_brep::{BRepBody, TemporaryBRepManager};
 
+use super::acis;
 use crate::atf::model::{AtfData, AtfNode, Universe};
 use crate::atf::processor::{
     ConsumeContext, Consumer, ConsumptionReturn, EventManager, Producer, Severity,
@@ -147,13 +149,12 @@ impl Consumer for SatConsumer {
     }
 
     fn end_process(&mut self, _u: &Universe, _e: &mut EventManager) -> Result<()> {
-        TemporaryBRepManager::get()
-            .export_to_file(&self.bodies, &self.path)
-            .map_err(|e| {
-                TranslatorError::failed(e.to_string())
-                    .with_message_id(export_error_message(&self.path))
-            })?;
-        Ok(())
+        let fail = |e: String| {
+            TranslatorError::failed(e).with_message_id(export_error_message(&self.path))
+        };
+        let options = acis::SaveOptions::now(self.options.sat_version);
+        let text = acis::sat_text(&self.bodies, &options).map_err(|e| fail(e.to_string()))?;
+        std::fs::write(&self.path, text).map_err(|e| fail(format!("{}: {e}", self.path.display())))
     }
 }
 
@@ -188,9 +189,9 @@ impl SatProducer {
 
 impl Producer for SatProducer {
     fn load_universe(&mut self, _e: &mut EventManager) -> Result<Universe> {
-        let bodies = TemporaryBRepManager::get()
-            .create_from_file(&self.path)
-            .map_err(|e| TranslatorError::parse(e.to_string()))?;
+        let data = std::fs::read(&self.path)
+            .map_err(|e| TranslatorError::parse(format!("{}: {e}", self.path.display())))?;
+        let bodies = acis::read_bodies(&data)?;
         if bodies.is_empty() {
             return Err(TranslatorError::file(
                 crate::error::FileErrorCode::EmptyFile,
