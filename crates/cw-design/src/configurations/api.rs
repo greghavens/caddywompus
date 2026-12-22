@@ -954,28 +954,24 @@ impl Design {
         })
     }
 
-    /// `ConfigurationColumns.addFeatureAspectColumn(feature, aspectType)` for a joint:
-    /// `JointFlip`, `JointSnapOne` or `JointSnapTwo`.
+    /// `ConfigurationColumns.addFeatureAspectColumn(feature, aspectType)` for a joint or
+    /// an as-built joint: `JointFlip`, and for a joint `JointSnapOne` / `JointSnapTwo`.
     ///
     /// # Errors
-    /// Code 3 for an entity that is not a joint or an aspect a joint does not have;
+    /// Code 3 for another kind of assembly object or an aspect the joint does not have;
     /// code 4 for a deleted table.
-    pub fn add_config_aspect_column(
+    pub fn add_config_joint_aspect_column(
         &mut self,
         k: &ConfigTableKey,
-        feature: crate::types::EntryKey,
+        joint: &crate::assemblies::api::AssemblyKey,
         aspect: FeatureAspect,
     ) -> DesignResult<ConfigColumnKey> {
         api(|| {
-            let i = self.entry_index(feature)?;
-            let is_joint = self
-                .state()
-                .assemblies
-                .joints
-                .get(&i)
-                .is_some_and(|j| !j.as_built || aspect == FeatureAspect::JointFlip);
-            if !(is_joint && aspect.is_joint()) {
-                return Err(invalid("the feature does not have that aspect"));
+            use crate::assemblies::store::AssemblyKind;
+            let i = self.assembly_index(joint, &[AssemblyKind::Joint, AssemblyKind::AsBuiltJoint])?;
+            let as_built = self.state().assemblies.joints.get(&i).is_none_or(|j| j.as_built);
+            if !aspect.is_joint() || (as_built && aspect != FeatureAspect::JointFlip) {
+                return Err(invalid("the joint does not have that aspect"));
             }
             self.add_config_column(k, Target::Aspect(i, aspect))
         })
@@ -1323,7 +1319,7 @@ impl Design {
         Ok((col.target.clone(), col.cells[p].clone()))
     }
 
-    fn set_cell(&mut self, k: &ConfigCellKey, cell: Cell) -> DesignResult<bool> {
+    pub(crate) fn set_config_cell(&mut self, k: &ConfigCellKey, cell: Cell) -> DesignResult<bool> {
         let (_, current) = self.cell_value(k)?;
         if current == cell {
             return Ok(true);
@@ -1406,7 +1402,7 @@ impl Design {
             {
                 return Err(invalid("the expression is not valid for the parameter"));
             }
-            self.set_cell(k, Cell::Expression(expression.to_owned()))
+            self.set_config_cell(k, Cell::Expression(expression.to_owned()))
         })
     }
 
@@ -1450,7 +1446,7 @@ impl Design {
                 .param(i)
                 .map(|p| p.expression().to_owned())
                 .unwrap_or_default();
-            self.set_cell(k, Cell::Expression(e))
+            self.set_config_cell(k, Cell::Expression(e))
         })
     }
 
@@ -1495,7 +1491,7 @@ impl Design {
                 .param(i)
                 .map(|p| p.expression().to_owned())
                 .unwrap_or_default();
-            self.set_cell(k, Cell::Expression(e))
+            self.set_config_cell(k, Cell::Expression(e))
         })
     }
 
@@ -1528,7 +1524,7 @@ impl Design {
         v: bool,
     ) -> DesignResult<bool> {
         self.bool_cell(k, want)?;
-        self.set_cell(k, Cell::Bool(v))
+        self.set_config_cell(k, Cell::Bool(v))
     }
 
     /// `ConfigurationSuppressCell.isSuppressed`.
@@ -1673,7 +1669,7 @@ impl Design {
     ) -> DesignResult<bool> {
         api(|| {
             self.config_cell_property(k)?;
-            self.set_cell(k, Cell::Text(value.to_owned()))
+            self.set_config_cell(k, Cell::Text(value.to_owned()))
         })
     }
 
@@ -1706,7 +1702,7 @@ impl Design {
             if table.id != t || table.rows[p].test {
                 return Err(invalid("the row does not belong to the referenced table"));
             }
-            self.set_cell(k, Cell::Row(row.id.clone()))
+            self.set_config_cell(k, Cell::Row(row.id.clone()))
         })
     }
 
