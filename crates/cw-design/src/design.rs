@@ -45,8 +45,8 @@ pub struct NewDesignOptions {
     pub units: DefaultUnitsPreferences,
 }
 
-/// The intent of a new design under the out-of-box settings (registered in
-/// `UNCERTAIN.md`).
+/// The intent of a new design under the out-of-box settings: a new design carries no
+/// intent of its own and reads as Hybrid, so setting Hybrid on it changes nothing.
 pub const DEFAULT_NEW_DESIGN_INTENT: DesignIntent = DesignIntent::Hybrid;
 
 /// The undo label of every marker move: each real move is one undo step under the same
