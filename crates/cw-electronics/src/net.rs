@@ -1681,9 +1681,12 @@ impl Schematic {
         }
         let end = wire.end;
         wire.end = p;
-        let locked = wire.locked;
-        let mut piece = Wire::new(p, end);
-        piece.locked = locked;
+        let piece = Wire {
+            id: WireId::fresh(),
+            start: p,
+            end,
+            ..wire.clone()
+        };
         let id = piece.id;
         self.wires.push(piece);
         Some(id)
