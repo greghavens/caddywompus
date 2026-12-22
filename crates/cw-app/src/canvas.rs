@@ -529,6 +529,14 @@ impl Shell {
                     crate::grid_dialogs::GridValues::of(&self.app.preferences.grid, unit),
                 ));
             }
+            "SetOrbitCenterCommand" => {
+                self.picking_orbit_center = true;
+                self.status = "Click the point to orbit about".to_owned();
+            }
+            "ResetOrbitCenterCommand" => {
+                self.orbit_center = None;
+                self.picking_orbit_center = false;
+            }
             "ToggleIncrementalMoveCmd" => {
                 self.canvas.incremental_move = !self.canvas.incremental_move;
             }
@@ -748,6 +756,18 @@ impl Shell {
             self.chrome.marking = response.interact_pointer_pos();
             self.marking_sketch = false;
         }
+        // Set Orbit Center: the next click picks the centre.
+        let picking_center = self.picking_orbit_center;
+        if picking_center
+            && response.clicked_by(egui::PointerButton::Primary)
+            && let Some(p) = response.interact_pointer_pos()
+            && let Some(d) = self.app.documents.active()
+        {
+            let at = [f64::from(p.x - origin.x), f64::from(p.y - origin.y)];
+            self.orbit_center = Some(viewport::point_under(&d.camera, rect, at));
+            self.picking_orbit_center = false;
+        }
+        let pivot = self.orbit_center;
         let Some(doc) = self.app.documents.active_mut() else {
             return;
         };
@@ -775,7 +795,7 @@ impl Shell {
                 }
                 Some(NavMode::Orbit) => {
                     let scene = doc.scene;
-                    viewport::orbit(&mut doc.camera, &scene, dx, dy, constrained);
+                    viewport::orbit_about(&mut doc.camera, &scene, dx, dy, constrained, pivot);
                 }
                 Some(NavMode::Pan) => viewport::pan(&mut doc.camera, rect, dx, dy),
                 Some(NavMode::ZoomWindow) | None => {}
@@ -798,7 +818,7 @@ impl Shell {
                     let (dx, dy) = (f64::from(d.x), f64::from(d.y));
                     if mods.shift {
                         let scene = doc.scene;
-                        viewport::orbit(&mut doc.camera, &scene, dx, dy, constrained);
+                        viewport::orbit_about(&mut doc.camera, &scene, dx, dy, constrained, pivot);
                     } else {
                         viewport::pan(&mut doc.camera, rect, dx, dy);
                     }
@@ -844,7 +864,7 @@ impl Shell {
         }
         let grid_count = prims.len() - origins.len();
         // Selection.
-        let selecting = nav_mode.is_none();
+        let selecting = nav_mode.is_none() && !picking_center;
         if selecting
             && response.clicked_by(egui::PointerButton::Primary)
             && let Some(p) = response.interact_pointer_pos()
