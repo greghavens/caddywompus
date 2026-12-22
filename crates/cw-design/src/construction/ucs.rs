@@ -20,10 +20,14 @@ use serde::{Deserialize, Serialize};
 
 use super::compute::{Geo, Shape};
 use super::definition::{RefSpec, SlotUnit, Value};
-use super::entity::{ConstructionEntity, ConstructionKey, ConstructionKind, OriginItem, Target, UcsKey};
+use super::entity::{
+    ConstructionEntity, ConstructionKey, ConstructionKind, OriginItem, Target, UcsKey,
+};
 use super::geometry::{self, AxisLine, PlaneFrame, SurfaceGeometry, p3, pa, unit, v3};
 use super::messages::{self as m, KeyedMessage};
-use super::record::{ConstructionOp, ConstructionRecord, fixed_definition, real_literal, transform_shape};
+use super::record::{
+    ConstructionOp, ConstructionRecord, fixed_definition, real_literal, transform_shape,
+};
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, ErrorCode, api};
 use crate::events::DesignEvent;
@@ -108,10 +112,16 @@ pub enum UcsValue {
 }
 
 impl UcsValue {
-    const ROLES: [&'static str; 6] = ["OffsetX", "OffsetY", "OffsetZ", "AngleX", "AngleY", "AngleZ"];
+    const ROLES: [&'static str; 6] = [
+        "OffsetX", "OffsetY", "OffsetZ", "AngleX", "AngleY", "AngleZ",
+    ];
 
     const fn unit(slot: usize) -> SlotUnit {
-        if slot < 3 { SlotUnit::Length } else { SlotUnit::Angle }
+        if slot < 3 {
+            SlotUnit::Length
+        } else {
+            SlotUnit::Angle
+        }
     }
 }
 
@@ -182,7 +192,10 @@ impl UserCoordinateSystemInput {
     ///
     /// # Errors
     /// Code 3 for a null geometry or one of another design.
-    pub fn set_geometry(&mut self, geometry: Option<&UserCoordinateSystemGeometry>) -> DesignResult<bool> {
+    pub fn set_geometry(
+        &mut self,
+        geometry: Option<&UserCoordinateSystemGeometry>,
+    ) -> DesignResult<bool> {
         api(|| {
             let g = geometry.ok_or_else(|| DesignError::bad_call(m::invalid_argument("value")))?;
             if g.design != self.design {
@@ -204,7 +217,12 @@ impl UserCoordinateSystemInput {
     ///
     /// # Errors
     /// Code 3 for a boolean, a non-finite real or an expression of the wrong kind.
-    pub fn set_value(&mut self, design: &Design, which: UcsValue, value: &ValueInput) -> DesignResult<bool> {
+    pub fn set_value(
+        &mut self,
+        design: &Design,
+        which: UcsValue,
+        value: &ValueInput,
+    ) -> DesignResult<bool> {
         api(|| {
             let slot = which as usize;
             design.check_value(value, UcsValue::unit(slot), UcsValue::ROLES[slot])?;
@@ -225,7 +243,11 @@ impl UserCoordinateSystemInput {
     /// Code 3 for a null entity.
     pub fn set_x_axis_entity(&mut self, entity: Option<&ConstructionEntity>) -> DesignResult<bool> {
         api(|| {
-            self.x_axis = Some(entity.cloned().ok_or_else(|| DesignError::bad_call(m::invalid_argument("value")))?);
+            self.x_axis = Some(
+                entity
+                    .cloned()
+                    .ok_or_else(|| DesignError::bad_call(m::invalid_argument("value")))?,
+            );
             Ok(true)
         })
     }
@@ -242,7 +264,11 @@ impl UserCoordinateSystemInput {
     /// Code 3 for a null entity.
     pub fn set_z_axis_entity(&mut self, entity: Option<&ConstructionEntity>) -> DesignResult<bool> {
         api(|| {
-            self.z_axis = Some(entity.cloned().ok_or_else(|| DesignError::bad_call(m::invalid_argument("value")))?);
+            self.z_axis = Some(
+                entity
+                    .cloned()
+                    .ok_or_else(|| DesignError::bad_call(m::invalid_argument("value")))?,
+            );
             Ok(true)
         })
     }
@@ -258,7 +284,12 @@ impl UserCoordinateSystemInput {
     ///
     /// # Errors
     /// Code 3 for a boolean or a non-finite real.
-    pub fn set_global_orient_parameter(&mut self, design: &Design, second: bool, value: &ValueInput) -> DesignResult<bool> {
+    pub fn set_global_orient_parameter(
+        &mut self,
+        design: &Design,
+        second: bool,
+        value: &ValueInput,
+    ) -> DesignResult<bool> {
         api(|| {
             design.check_value(value, SlotUnit::Angle, "globalOrientParameter")?;
             self.global[usize::from(second)] = value.clone();
@@ -276,7 +307,11 @@ impl UserCoordinateSystemInput {
     ///
     /// # Errors
     /// Code 3 for an occurrence of another design or one that no longer exists.
-    pub fn set_creation_occurrence(&mut self, design: &Design, occurrence: Option<OccurrencePath>) -> DesignResult<bool> {
+    pub fn set_creation_occurrence(
+        &mut self,
+        design: &Design,
+        occurrence: Option<OccurrencePath>,
+    ) -> DesignResult<bool> {
         api(|| {
             if let Some(o) = &occurrence {
                 design
@@ -434,7 +469,9 @@ fn natural_axis(g: &Geo) -> Option<Vector3> {
         Geo::Plane(f) => Some(v3(f.normal())),
         Geo::Axis(a) => Some(v3(a.direction)),
         Geo::Profile { plane, .. } | Geo::Sketch { plane, .. } => Some(v3(plane.normal())),
-        Geo::Face { surface, reversed, .. } => match surface {
+        Geo::Face {
+            surface, reversed, ..
+        } => match surface {
             SurfaceGeometry::Plane(f) => {
                 let n = v3(f.normal());
                 Some(if *reversed { -n } else { n })
@@ -457,7 +494,11 @@ fn natural_axis(g: &Geo) -> Option<Vector3> {
 
 /// The key point of a curve: its start or end, the midpoint of its chord (`chord`) or
 /// of its parameter range, or its centre.
-fn curve_key_point(c: &geometry::CurveGeometry, key: UcsKeyPointType, chord: bool) -> Option<[f64; 3]> {
+fn curve_key_point(
+    c: &geometry::CurveGeometry,
+    key: UcsKeyPointType,
+    chord: bool,
+) -> Option<[f64; 3]> {
     match key {
         UcsKeyPointType::Start => c.start_point(),
         UcsKeyPointType::End => c.end_point(),
@@ -524,8 +565,14 @@ impl State {
     }
 
     /// The origin, natural Z and X reference of a definition's geometry and key point.
-    fn ucs_base(&self, def: &UcsDef, to_target: Option<&Transform>) -> Result<([f64; 3], Vector3, Vector3), UcsFailure> {
-        let entity = self.resolve_ref(&def.entity, to_target).ok_or(UcsFailure::Origin)?;
+    fn ucs_base(
+        &self,
+        def: &UcsDef,
+        to_target: Option<&Transform>,
+    ) -> Result<([f64; 3], Vector3, Vector3), UcsFailure> {
+        let entity = self
+            .resolve_ref(&def.entity, to_target)
+            .ok_or(UcsFailure::Origin)?;
         let edge = match &def.edge {
             Some(e) => Some(self.resolve_ref(e, to_target).ok_or(UcsFailure::Origin)?),
             None => None,
@@ -564,12 +611,17 @@ impl State {
                 }
             }
             UcsGeometryType::NonPlanarFace => {
-                let Geo::Face { surface, centroid, .. } = &entity else {
+                let Geo::Face {
+                    surface, centroid, ..
+                } = &entity
+                else {
                     return Err(UcsFailure::Origin);
                 };
                 match surface {
                     SurfaceGeometry::Sphere { center, .. } => Ok((*center, world_z, world_x)),
-                    SurfaceGeometry::Torus { center, axis, .. } => Ok((*center, v3(*axis), world_x)),
+                    SurfaceGeometry::Torus { center, axis, .. } => {
+                        Ok((*center, v3(*axis), world_x))
+                    }
                     SurfaceGeometry::Cylinder { .. } | SurfaceGeometry::Cone { .. } => {
                         let a = surface.axis().ok_or(UcsFailure::Origin)?;
                         let extent = match &def.entity {
@@ -597,9 +649,11 @@ impl State {
                 let z = z.ok_or(UcsFailure::Origin)?;
                 match (def.key, edge.as_ref()) {
                     (UcsKeyPointType::Center, _) | (_, None) => Ok((*point, z, world_x)),
-                    (key, Some(Geo::Curve(c))) => {
-                        Ok((curve_key_point(c, key, false).ok_or(UcsFailure::Internal)?, z, world_x))
-                    }
+                    (key, Some(Geo::Curve(c))) => Ok((
+                        curve_key_point(c, key, false).ok_or(UcsFailure::Internal)?,
+                        z,
+                        world_x,
+                    )),
                     _ => Err(UcsFailure::Internal),
                 }
             }
@@ -610,7 +664,9 @@ impl State {
                 let o = curve_key_point(c, def.key, false).ok_or(UcsFailure::Internal)?;
                 Ok((o, z.unwrap_or(world_z), world_x))
             }
-            UcsGeometryType::ConstructionPoint | UcsGeometryType::SketchPoint | UcsGeometryType::Vertex => {
+            UcsGeometryType::ConstructionPoint
+            | UcsGeometryType::SketchPoint
+            | UcsGeometryType::Vertex => {
                 let p = entity.point().ok_or(UcsFailure::Origin)?;
                 Ok((p, world_z, world_x))
             }
@@ -619,7 +675,11 @@ impl State {
 
     /// The placement of a definition in the space an entity created through `to_target`
     /// lives in.
-    pub(crate) fn ucs_placement(&self, def: &UcsDef, to_target: Option<&Transform>) -> Result<Transform, UcsFailure> {
+    pub(crate) fn ucs_placement(
+        &self,
+        def: &UcsDef,
+        to_target: Option<&Transform>,
+    ) -> Result<Transform, UcsFailure> {
         let (origin, z, xref) = self.ucs_base(def, to_target)?;
         let [mut x, _, mut z] = frame_from(z, x_reference(z, xref)).ok_or(UcsFailure::Internal)?;
         let axis_of = |r: &Option<RefSpec>| -> Result<Option<Vector3>, UcsFailure> {
@@ -704,9 +764,15 @@ impl State {
         }
     }
 
-    pub(crate) fn apply_add_ucs(&mut self, add: &AddUcs, events: &mut Vec<DesignEvent>) -> DesignResult<()> {
+    pub(crate) fn apply_add_ucs(
+        &mut self,
+        add: &AddUcs,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
         if !self.components.contains_key(&add.component) {
-            return Err(DesignError::internal("coordinate system in an unknown component"));
+            return Err(DesignError::internal(
+                "coordinate system in an unknown component",
+            ));
         }
         let parametric = self.parametric();
         let n = self.next_construction_number(add.component, UCS_SLOT);
@@ -727,7 +793,13 @@ impl State {
                     Value::Real(v) => real_literal(*v, UcsValue::unit(k)),
                     Value::Param(_) => continue,
                 };
-                let p = self.new_model_parameter(index, UcsValue::ROLES[k], &expression, UcsValue::unit(k), events)?;
+                let p = self.new_model_parameter(
+                    index,
+                    UcsValue::ROLES[k],
+                    &expression,
+                    UcsValue::unit(k),
+                    events,
+                )?;
                 *value = Value::Param(p);
             }
             self.write_through();
@@ -800,7 +872,9 @@ impl State {
             .records
             .get_mut(&index)
             .filter(|r| r.parametric)
-            .ok_or_else(|| DesignError::internal("redefine of a coordinate system without history"))?;
+            .ok_or_else(|| {
+                DesignError::internal("redefine of a coordinate system without history")
+            })?;
         let mut new = def.clone();
         new.values.clone_from(&r.definition.values);
         r.definition = new.clone();
@@ -873,7 +947,8 @@ impl Design {
     // =================================================================== geometry
 
     fn ucs_key_point(value: i32) -> DesignResult<UcsKeyPointType> {
-        UcsKeyPointType::from_api(value).ok_or_else(|| DesignError::bad_call(m::invalid_argument("keyPointType")))
+        UcsKeyPointType::from_api(value)
+            .ok_or_else(|| DesignError::bad_call(m::invalid_argument("keyPointType")))
     }
 
     fn ucs_geometry(
@@ -932,7 +1007,9 @@ impl Design {
             };
             if key != UcsKeyPointType::Center {
                 let Some(e) = edge_ref else {
-                    return Err(DesignError::bad_call("the key point must be Center when the edge is null"));
+                    return Err(DesignError::bad_call(
+                        "the key point must be Center when the edge is null",
+                    ));
                 };
                 if e.body != f.body || (!f.edge_ids.is_empty() && !f.edge_ids.contains(&e.id)) {
                     return Err(DesignError::bad_call("the edge is not an edge of the face"));
@@ -943,7 +1020,12 @@ impl Design {
                     ));
                 }
             }
-            self.ucs_geometry(UcsGeometryType::PlanarFace, key, face.expect("a face"), edge)
+            self.ucs_geometry(
+                UcsGeometryType::PlanarFace,
+                key,
+                face.expect("a face"),
+                edge,
+            )
         })
     }
 
@@ -965,7 +1047,9 @@ impl Design {
             self.check_handle(e, "face")?;
             let center = key == UcsKeyPointType::Center;
             match &f.surface {
-                SurfaceGeometry::Plane(_) => return Err(DesignError::bad_call("the face should be non-planar")),
+                SurfaceGeometry::Plane(_) => {
+                    return Err(DesignError::bad_call("the face should be non-planar"));
+                }
                 SurfaceGeometry::Sphere { .. } | SurfaceGeometry::Torus { .. } if !center => {
                     return Err(DesignError::bad_call(
                         "the key point must be Center for a spherical or toroidal face",
@@ -1012,15 +1096,28 @@ impl Design {
                 return self.ucs_geometry(UcsGeometryType::Profile, key, e, curve);
             }
             let c = match curve {
-                None => return Err(DesignError::bad_call("the key point must be Center when the sketch curve is null")),
+                None => {
+                    return Err(DesignError::bad_call(
+                        "the key point must be Center when the sketch curve is null",
+                    ));
+                }
                 Some(ConstructionEntity::SketchCurve(c)) => c,
-                Some(_) => return Err(DesignError::new(ErrorCode::InternalValidation, "the curve is not a sketch curve")),
+                Some(_) => {
+                    return Err(DesignError::new(
+                        ErrorCode::InternalValidation,
+                        "the curve is not a sketch curve",
+                    ));
+                }
             };
             if !p.curves.iter().any(|pc| pc.curve == c.curve) {
-                return Err(DesignError::bad_call("the sketch curve is not on the profile"));
+                return Err(DesignError::bad_call(
+                    "the sketch curve is not on the profile",
+                ));
             }
             if c.curve.is_closed() {
-                return Err(DesignError::bad_call("the key point must be Center for a closed curve"));
+                return Err(DesignError::bad_call(
+                    "the key point must be Center for a closed curve",
+                ));
             }
             self.ucs_geometry(UcsGeometryType::Profile, key, e, curve)
         })
@@ -1041,7 +1138,9 @@ impl Design {
             let key = Self::ucs_key_point(key_point)?;
             let center = key == UcsKeyPointType::Center;
             let (kind, e, c) = match curve {
-                Some(e @ ConstructionEntity::SketchCurve(c)) => (UcsGeometryType::SketchCurve, e, &c.curve),
+                Some(e @ ConstructionEntity::SketchCurve(c)) => {
+                    (UcsGeometryType::SketchCurve, e, &c.curve)
+                }
                 Some(e @ ConstructionEntity::Edge(edge)) => (UcsGeometryType::Edge, e, &edge.curve),
                 _ => return Err(DesignError::bad_call(m::invalid_argument("curve"))),
             };
@@ -1049,10 +1148,14 @@ impl Design {
             match kind {
                 UcsGeometryType::SketchCurve => {
                     if c.is_closed() && !center {
-                        return Err(DesignError::bad_call("the key point must be Center for a closed curve"));
+                        return Err(DesignError::bad_call(
+                            "the key point must be Center for a closed curve",
+                        ));
                     }
                     if !c.is_closed() && center {
-                        return Err(DesignError::bad_call("the key point cannot be Center for an open curve"));
+                        return Err(DesignError::bad_call(
+                            "the key point cannot be Center for an open curve",
+                        ));
                     }
                 }
                 _ => {
@@ -1062,7 +1165,9 @@ impl Design {
                         ));
                     }
                     if center && !c.is_circular() {
-                        return Err(DesignError::bad_call("the key point cannot be Center for a non-circular edge"));
+                        return Err(DesignError::bad_call(
+                            "the key point cannot be Center for a non-circular edge",
+                        ));
                     }
                 }
             }
@@ -1075,10 +1180,15 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for another kind of argument.
-    pub fn create_ucs_geometry_by_point(&self, point: Option<&ConstructionEntity>) -> DesignResult<UserCoordinateSystemGeometry> {
+    pub fn create_ucs_geometry_by_point(
+        &self,
+        point: Option<&ConstructionEntity>,
+    ) -> DesignResult<UserCoordinateSystemGeometry> {
         api(|| {
             let (kind, e) = match point {
-                Some(e @ ConstructionEntity::Construction(k)) if k.kind() == ConstructionKind::Point => {
+                Some(e @ ConstructionEntity::Construction(k))
+                    if k.kind() == ConstructionKind::Point =>
+                {
                     (UcsGeometryType::ConstructionPoint, e)
                 }
                 Some(e @ ConstructionEntity::SketchPoint(_)) => (UcsGeometryType::SketchPoint, e),
@@ -1173,7 +1283,9 @@ impl Design {
         let value = |v: &ValueInput| super::input::value(v);
         let global = |k: usize| match &input.global[k] {
             ValueInput::Real(r) => *r,
-            v => self.check_value(v, SlotUnit::Angle, "globalOrientParameter").unwrap_or(0.0),
+            v => self
+                .check_value(v, SlotUnit::Angle, "globalOrientParameter")
+                .unwrap_or(0.0),
         };
         Ok(UcsDef {
             kind: g.kind,
@@ -1181,8 +1293,16 @@ impl Design {
             entity: self.ref_spec(&g.entity)?,
             edge: g.edge.as_ref().map(|e| self.ref_spec(e)).transpose()?,
             values: std::array::from_fn(|k| value(&input.values[k])),
-            x_axis: input.x_axis.as_ref().map(|e| self.ref_spec(e)).transpose()?,
-            z_axis: input.z_axis.as_ref().map(|e| self.ref_spec(e)).transpose()?,
+            x_axis: input
+                .x_axis
+                .as_ref()
+                .map(|e| self.ref_spec(e))
+                .transpose()?,
+            z_axis: input
+                .z_axis
+                .as_ref()
+                .map(|e| self.ref_spec(e))
+                .transpose()?,
             global: [global(0), global(1)],
         })
     }
@@ -1195,7 +1315,9 @@ impl Design {
             Err(UcsFailure::Origin) => Err(DesignError::bad_call(
                 "a valid coordinate system definition was not provided",
             )),
-            Err(UcsFailure::Internal) => Err(DesignError::internal("the key point cannot be placed on its geometry")),
+            Err(UcsFailure::Internal) => Err(DesignError::internal(
+                "the key point cannot be placed on its geometry",
+            )),
         }
     }
 
@@ -1214,7 +1336,12 @@ impl Design {
     pub fn user_coordinate_systems(&self, component: ComponentKey) -> DesignResult<Vec<UcsKey>> {
         api(|| {
             let c = self.component_index(component)?;
-            Ok(self.state.live_ucs(c).into_iter().map(|i| self.ucs_key(i)).collect())
+            Ok(self
+                .state
+                .live_ucs(c)
+                .into_iter()
+                .map(|i| self.ucs_key(i))
+                .collect())
         })
     }
 
@@ -1223,14 +1350,21 @@ impl Design {
     /// # Errors
     /// As [`Design::user_coordinate_systems`].
     pub fn ucs_item(&self, component: ComponentKey, index: usize) -> DesignResult<Option<UcsKey>> {
-        Ok(self.user_coordinate_systems(component)?.into_iter().nth(index))
+        Ok(self
+            .user_coordinate_systems(component)?
+            .into_iter()
+            .nth(index))
     }
 
     /// `UserCoordinateSystems.itemByName(name)`: the first with exactly this name.
     ///
     /// # Errors
     /// As [`Design::user_coordinate_systems`].
-    pub fn ucs_item_by_name(&self, component: ComponentKey, name: &str) -> DesignResult<Option<UcsKey>> {
+    pub fn ucs_item_by_name(
+        &self,
+        component: ComponentKey,
+        name: &str,
+    ) -> DesignResult<Option<UcsKey>> {
         Ok(self
             .user_coordinate_systems(component)?
             .into_iter()
@@ -1310,7 +1444,10 @@ impl Design {
     /// As [`Design::ucs_name`].
     pub fn ucs_transform(&self, k: &UcsKey) -> DesignResult<Transform> {
         api(|| {
-            let t = self.ucs_record(k)?.transform.unwrap_or(crate::types::IDENTITY);
+            let t = self
+                .ucs_record(k)?
+                .transform
+                .unwrap_or(crate::types::IDENTITY);
             if k.context.is_empty() {
                 return Ok(t);
             }
@@ -1334,7 +1471,11 @@ impl Design {
             let origin = self
                 .state
                 .ucs_base(def, to_target.as_ref())
-                .map_err(|_| DesignError::internal("the defining geometry of the coordinate system no longer exists"))?
+                .map_err(|_| {
+                    DesignError::internal(
+                        "the defining geometry of the coordinate system no longer exists",
+                    )
+                })?
                 .0;
             Ok(UserCoordinateSystemGeometry {
                 design: self.state.uid,
@@ -1352,7 +1493,14 @@ impl Design {
     /// # Errors
     /// As [`Design::ucs_name`].
     pub fn ucs_x_axis_entity(&self, k: &UcsKey) -> DesignResult<Option<ConstructionEntity>> {
-        api(|| Ok(self.ucs_record(k)?.definition.x_axis.as_ref().map(|r| self.ref_entity(r))))
+        api(|| {
+            Ok(self
+                .ucs_record(k)?
+                .definition
+                .x_axis
+                .as_ref()
+                .map(|r| self.ref_entity(r)))
+        })
     }
 
     /// `zAxisEntity` (`None` when no Z entity is recorded).
@@ -1360,7 +1508,14 @@ impl Design {
     /// # Errors
     /// As [`Design::ucs_name`].
     pub fn ucs_z_axis_entity(&self, k: &UcsKey) -> DesignResult<Option<ConstructionEntity>> {
-        api(|| Ok(self.ucs_record(k)?.definition.z_axis.as_ref().map(|r| self.ref_entity(r))))
+        api(|| {
+            Ok(self
+                .ucs_record(k)?
+                .definition
+                .z_axis
+                .as_ref()
+                .map(|r| self.ref_entity(r)))
+        })
     }
 
     /// The model parameter of one of the six values (`angleX` … `offsetZ`); `None` in a
@@ -1370,10 +1525,12 @@ impl Design {
     /// As [`Design::ucs_name`].
     pub fn ucs_parameter(&self, k: &UcsKey, which: UcsValue) -> DesignResult<Option<ParamKey>> {
         api(|| {
-            Ok(match &self.ucs_record(k)?.definition.values[which as usize] {
-                Value::Param(p) => Some(self.state.param_key(*p)),
-                _ => None,
-            })
+            Ok(
+                match &self.ucs_record(k)?.definition.values[which as usize] {
+                    Value::Param(p) => Some(self.state.param_key(*p)),
+                    _ => None,
+                },
+            )
         })
     }
 
@@ -1409,13 +1566,19 @@ impl Design {
             .get(&k.index)
             .ok_or_else(|| DesignError::new(ErrorCode::ObjectDeleted, m::DELETED))?;
         if !r.parametric || self.state.entry(k.index).is_none() {
-            return Err(DesignError::bad_call("the coordinate system cannot be edited"));
+            return Err(DesignError::bad_call(
+                "the coordinate system cannot be edited",
+            ));
         }
         if self.state.entry(k.index).is_some_and(|e| e.suppressed) {
-            return Err(DesignError::bad_call("the coordinate system cannot be edited until it is unsuppressed"));
+            return Err(DesignError::bad_call(
+                "the coordinate system cannot be edited until it is unsuppressed",
+            ));
         }
         if !self.state.is_rolled_back(k.index) {
-            return Err(DesignError::bad_call("the coordinate system cannot be edited before rolling back"));
+            return Err(DesignError::bad_call(
+                "the coordinate system cannot be edited before rolling back",
+            ));
         }
         let mut def = r.definition.clone();
         // An edit rebuilds the input from the current values; the global orientation
@@ -1425,7 +1588,9 @@ impl Design {
     }
 
     fn redefine_ucs(&mut self, k: &UcsKey, def: UcsDef) -> DesignResult<bool> {
-        let creation_path = self.state.construction.ucs.records[&k.index].creation_path.clone();
+        let creation_path = self.state.construction.ucs.records[&k.index]
+            .creation_path
+            .clone();
         let to_target = self.state.ucs_target_map(&creation_path);
         self.check_placement(&def, to_target.as_ref())?;
         self.commit(
@@ -1444,7 +1609,11 @@ impl Design {
     /// # Errors
     /// Code 3 for a null geometry, a direct design, a suppressed feature or a marker
     /// after the feature; as `add` for a geometry that cannot place it.
-    pub fn set_ucs_geometry(&mut self, k: &UcsKey, geometry: Option<&UserCoordinateSystemGeometry>) -> DesignResult<bool> {
+    pub fn set_ucs_geometry(
+        &mut self,
+        k: &UcsKey,
+        geometry: Option<&UserCoordinateSystemGeometry>,
+    ) -> DesignResult<bool> {
         api(|| {
             let g = geometry.ok_or_else(|| DesignError::bad_call(m::invalid_argument("value")))?;
             let mut def = self.ucs_editable(k)?;
@@ -1463,7 +1632,11 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::set_ucs_geometry`].
-    pub fn set_ucs_x_axis_entity(&mut self, k: &UcsKey, entity: Option<&ConstructionEntity>) -> DesignResult<bool> {
+    pub fn set_ucs_x_axis_entity(
+        &mut self,
+        k: &UcsKey,
+        entity: Option<&ConstructionEntity>,
+    ) -> DesignResult<bool> {
         api(|| {
             let e = entity.ok_or_else(|| DesignError::bad_call(m::invalid_argument("value")))?;
             let mut def = self.ucs_editable(k)?;
@@ -1476,7 +1649,11 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::set_ucs_geometry`].
-    pub fn set_ucs_z_axis_entity(&mut self, k: &UcsKey, entity: Option<&ConstructionEntity>) -> DesignResult<bool> {
+    pub fn set_ucs_z_axis_entity(
+        &mut self,
+        k: &UcsKey,
+        entity: Option<&ConstructionEntity>,
+    ) -> DesignResult<bool> {
         api(|| {
             let e = entity.ok_or_else(|| DesignError::bad_call(m::invalid_argument("value")))?;
             let mut def = self.ucs_editable(k)?;
@@ -1579,7 +1756,11 @@ mod tests {
     fn the_angles_turn_x_first_then_the_turned_y_then_the_turned_z() {
         // The reference result of angles 0.2, 0.4 and 0.8 rad, which it kept as 11.5,
         // 22.9 and 45.8 degrees.
-        let r = intrinsic_rotation(11.5f64.to_radians(), 22.9f64.to_radians(), 45.8f64.to_radians());
+        let r = intrinsic_rotation(
+            11.5f64.to_radians(),
+            22.9f64.to_radians(),
+            45.8f64.to_radians(),
+        );
         let expected = [
             [0.642_218_318, -0.660_407_589, 0.389_123_950],
             [0.756_603_674, 0.627_552_215, -0.183_654_832],
@@ -1587,7 +1768,11 @@ mod tests {
         ];
         for i in 0..3 {
             for j in 0..3 {
-                assert!((r[i][j] - expected[i][j]).abs() < 1e-8, "{i}{j}: {}", r[i][j]);
+                assert!(
+                    (r[i][j] - expected[i][j]).abs() < 1e-8,
+                    "{i}{j}: {}",
+                    r[i][j]
+                );
             }
         }
     }
@@ -1595,9 +1780,17 @@ mod tests {
     #[test]
     fn the_x_reference_falls_back_when_it_runs_along_z() {
         let z = v3([1.0, 0.0, 0.0]);
-        assert!(geometry::parallel(x_reference(z, v3(WORLD_X)), v3(WORLD_Z), 1e-12));
+        assert!(geometry::parallel(
+            x_reference(z, v3(WORLD_X)),
+            v3(WORLD_Z),
+            1e-12
+        ));
         let z = v3([0.0, 1.0, 0.0]);
-        assert!(geometry::parallel(x_reference(z, v3([0.0, 2.0, 0.0])), v3(WORLD_X), 1e-12));
+        assert!(geometry::parallel(
+            x_reference(z, v3([0.0, 2.0, 0.0])),
+            v3(WORLD_X),
+            1e-12
+        ));
         let [x, y, z] = frame_from(v3(WORLD_Z), v3([1.0, 1.0, 1.0])).unwrap();
         assert!(x.dot(z).abs() < 1e-12 && y.dot(z).abs() < 1e-12);
         assert!((va(x)[0] - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
