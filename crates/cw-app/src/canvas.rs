@@ -529,7 +529,7 @@ impl Shell {
             }
             "ViewCubeSizeCommand" => {
                 if let Ok(v) = arg.parse::<i32>() {
-                    self.chrome.view_cube_size = v;
+                    let _ = self.app.preferences.general.set_view_cube_size(v);
                 }
             }
             "RepeatCommand" => {
@@ -1317,7 +1317,7 @@ impl Shell {
             return;
         };
         let side = view_cube::size(
-            self.chrome.view_cube_size,
+            self.app.preferences.general.view_cube_size(),
             inner.width().min(inner.height()),
         );
         let area = Rect::from_min_size(pos2(inner.right() - side, inner.top()), vec2(side, side));
@@ -1504,7 +1504,8 @@ impl Shell {
                     .iter()
                     .enumerate()
                 {
-                    let on = usize::try_from(self.chrome.view_cube_size).ok() == Some(i);
+                    let on = usize::try_from(self.app.preferences.general.view_cube_size()).ok()
+                        == Some(i);
                     if ui.radio(on, *text).clicked() {
                         acts.push(Act::Run("ViewCubeSizeCommand".to_owned(), i.to_string()));
                     }
