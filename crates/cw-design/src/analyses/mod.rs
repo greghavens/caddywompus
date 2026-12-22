@@ -317,7 +317,7 @@ fn tightest_radius(s: &SurfaceGeometry, axial: Option<[f64; 2]>) -> Option<f64> 
         } => Some(minor_radius.abs().min((major_radius - minor_radius).abs())),
         SurfaceGeometry::Nurbs { .. } => {
             let n = s.nurbs()?;
-            let (ru, rv) = n.parameter_ranges();
+            let (ru, rv) = (n.u_range(), n.v_range());
             const SAMPLES: usize = 33;
             let mut best: Option<f64> = None;
             for i in 0..SAMPLES {
