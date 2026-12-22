@@ -698,7 +698,7 @@ mod tests {
         assert_eq!(policy.check_text_command("Fusion.Open"), Ok(()));
         assert_eq!(
             policy
-                .check_text_command("Fusion.SampleCommand")
+                .check_text_command("Fusion.ShowSample")
                 .unwrap_err()
                 .stage,
             DenialStage::Blocked
