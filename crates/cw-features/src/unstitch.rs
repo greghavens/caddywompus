@@ -157,6 +157,7 @@ impl<'a> UnstitchFeature<'a> {
         is_chain_selection: bool,
     ) -> Result<bool, FeatureError> {
         comp.rollback_state(feature).check()?;
+        comp.check_body_inputs(&entity_bodies(faces))?;
         if let Some(state) = comp.unstitch_state_mut(feature) {
             state.set_input_faces(faces, is_chain_selection);
         }
@@ -260,12 +261,26 @@ fn create_unstitch(
     faces: &[UnstitchEntity],
     is_chain_selection: bool,
 ) -> Result<FeatureId, FeatureError> {
+    // §3.5: a body an active Remove has removed is absent (code 3).
+    comp.check_body_inputs(&entity_bodies(faces))?;
     let id = comp.add_feature(FeatureClass::Unstitch);
     if comp.is_parametric_component() {
         let state = UnstitchState::new(faces, is_chain_selection);
         comp.set_unstitch_state(id, state);
     }
     Ok(id)
+}
+
+/// The BRep bodies among unstitch entities (§3.5: the removed-body check
+/// reads them).
+fn entity_bodies(faces: &[UnstitchEntity]) -> Vec<BodyId> {
+    faces
+        .iter()
+        .filter_map(|entity| match entity {
+            UnstitchEntity::Body(body) => Some(*body),
+            UnstitchEntity::Face(_) => None,
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -365,5 +380,29 @@ mod tests {
         assert!(comp.delete_me(id).unwrap());
         assert!(comp.unstitch_state(id).is_none());
         assert_eq!(UnstitchFeatures::new(&comp).count(), 0);
+    }
+
+    /// §3.5: a body an active Remove has removed is absent from the end of
+    /// the Remove onward: add and the gated setter refuse it (code 3);
+    /// rolled back before the Remove it is an input again.
+    #[test]
+    fn a_body_a_remove_has_removed_is_refused() {
+        let mut comp = Component::new();
+        let gone = UnstitchEntity::Body(BodyId::new(9));
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(BodyId::new(9))),
+        )
+        .unwrap();
+        let err = add_unstitch(&mut comp, vec![face(1), gone], false).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        let id = add_unstitch(&mut comp, vec![face(1)], false).unwrap();
+        comp.roll_to(id).unwrap();
+        let err = UnstitchFeature::set_input_faces(&mut comp, id, &[gone], false).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(remove).unwrap();
+        assert!(add_unstitch(&mut comp, vec![gone], false).is_ok());
     }
 }
