@@ -3,8 +3,8 @@
 //! refuses.
 
 use cw_zip::{
-    Clock, CodePages, DosDateTime, FileData, Method, OpenOptions, Package, WriterOptions,
-    ZipArchive, ZipError,
+    CLocale, CaseFolding, Clock, CodePage, CodePages, DosDateTime, FileData, Method, OpenOptions,
+    Package, Runtime, WriterOptions, ZipArchive, ZipError,
 };
 
 /// One member of a hand-built archive, Stored.
@@ -375,9 +375,11 @@ fn names_decode_with_the_system_code_pages() {
     );
 }
 
-/// Open `members` and save them; returns each saved entry as `(name, external attributes,
-/// version needed, data)`.
-fn save(members: &[M]) -> Result<Vec<(String, u32, u16, Vec<u8>)>, ZipError> {
+/// A saved entry: name, external attributes, version needed and data.
+type Saved = (String, u32, u16, Vec<u8>);
+
+/// Open `members` and save them.
+fn save(members: &[M]) -> Result<Vec<Saved>, ZipError> {
     let bytes = build(members);
     let archive = ZipArchive::new(&bytes)?;
     let package = Package::open(&archive)?;
@@ -401,7 +403,7 @@ fn save(members: &[M]) -> Result<Vec<(String, u32, u16, Vec<u8>)>, ZipError> {
         .collect())
 }
 
-fn names(saved: &[(String, u32, u16, Vec<u8>)]) -> Vec<&str> {
+fn names(saved: &[Saved]) -> Vec<&str> {
     saved.iter().map(|e| e.0.as_str()).collect()
 }
 
@@ -521,4 +523,53 @@ fn unread_members_are_saved_as_zeros_and_odd_names_verbatim() {
         ["odd/", "odd/./", "odd/a:b", "odd/x*?y", "odd/./con"]
     );
     assert_eq!(saved[2].3, vec![0; 6]);
+}
+
+fn under(runtime: Runtime, locale: CLocale) -> OpenOptions {
+    OpenOptions {
+        case: CaseFolding { runtime, locale },
+        ..OpenOptions::default()
+    }
+}
+
+#[test]
+fn a_changed_locale_keeps_only_the_low_byte_in_the_duplicate_file_key() {
+    let members = || {
+        [
+            folder("d/"),
+            file("d/\u{141}.txt", b"1"),
+            file("d/a.txt", b"2"),
+        ]
+    };
+    // Never changed: both survive.
+    assert_eq!(open(&members()).unwrap().len(), 3);
+    let latin = CLocale::Named(CodePage::new(1252).unwrap());
+    for runtime in [Runtime::Microsoft, Runtime::Wine] {
+        for locale in [latin, CLocale::BackToC] {
+            assert_eq!(
+                open_with(&members(), under(runtime, locale)).unwrap(),
+                ["d\\", "d\\\u{141}.txt=1"],
+                "{runtime:?} {locale:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_named_locale_folds_folder_names_beyond_ascii() {
+    let members = || [folder("\u{c0}/"), folder("\u{e0}/"), file("\u{c0}/x", b"1")];
+    // ASCII folding: two folders, the file in the first that sorts at or after "À\".
+    assert_eq!(
+        open(&members()).unwrap(),
+        ["\u{e0}\\", "\u{c0}\\", "\u{c0}\\x=1"]
+    );
+    let latin = CLocale::Named(CodePage::new(1252).unwrap());
+    for runtime in [Runtime::Microsoft, Runtime::Wine] {
+        // Equal ignoring case: the later survives, empty.
+        assert_eq!(
+            open_with(&members(), under(runtime, latin)).unwrap(),
+            ["\u{e0}\\"],
+            "{runtime:?}"
+        );
+    }
 }
