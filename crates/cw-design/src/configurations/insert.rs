@@ -298,8 +298,29 @@ pub(crate) fn materialise(file: &str, row: Option<&str>) -> DesignResult<Compone
 impl Design {
     /// The history steps that record, for every insert column, what each file and
     /// configuration its cells name gives, when not recorded yet.
-    pub(crate) fn prepare_references(&self) -> DesignResult<Vec<Op>> {
+    pub(crate) fn prepare_references(&self, op: Option<&ConfigOp>) -> DesignResult<Vec<Op>> {
         let mut wanted: Vec<(String, Option<String>)> = Vec::new();
+        // What every referenced configured design shows now, so it can be shown again.
+        for (c, r) in &self.configs().reference_rows {
+            if let Some(file) = self.state().reference_path(*c) {
+                wanted.push((file, Some(r.clone())));
+            }
+        }
+        // The configuration a cell edit is about to name.
+        if let Some(ConfigOp::SetCell {
+            column,
+            cell: Cell::Row(r),
+            ..
+        }) = op
+            && let Some((t, c)) = self.configs().find_column(column)
+            && let Target::Insert(path) = &self.configs().tables[t].columns[c].target
+            && let Some(file) = path
+                .last()
+                .and_then(|o| self.state().occurrences.get(o))
+                .and_then(|o| self.state().reference_path(o.component))
+        {
+            wanted.push((file, Some(r.clone())));
+        }
         for table in &self.configs().tables {
             for col in &table.columns {
                 match &col.target {
