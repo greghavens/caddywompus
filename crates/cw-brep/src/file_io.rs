@@ -1148,19 +1148,23 @@ impl<'a> Decoder<'a> {
         let mut f = Fields::of(record);
         let bad = |_| unreadable();
         let curve = match record.name.as_str() {
-            "line" => Curve3D::Line(Line3D::create(f.point()?, f.point()?).map_err(bad)?),
+            "line" => Curve3D::Line(Line3D::create_proper(f.point()?, f.point()?).map_err(bad)?),
             "infinite-line" => {
-                Curve3D::InfiniteLine(InfiniteLine3D::create(f.point()?, f.vector()?).map_err(bad)?)
+                let (o, d) = (f.point()?, f.vector()?);
+                if !finite_point(o) || !usable(d) {
+                    return Err(unreadable());
+                }
+                Curve3D::InfiniteLine(InfiniteLine3D::create(o, d).map_err(bad)?)
             }
             "arc" => {
                 let (c, n, r) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(3)?;
-                Curve3D::Arc(Arc3D::create_by_center(c, n, r, v[0], v[1], v[2]).map_err(bad)?)
+                Curve3D::Arc(Arc3D::create_proper(c, n, r, v[0], v[1], v[2]).map_err(bad)?)
             }
             "circle" => {
                 let (c, n, r) = (f.point()?, f.vector()?, f.vector()?);
                 let radius = f.real()?;
-                let mut circle = Circle3D::create_by_center(c, n, radius).map_err(bad)?;
+                let mut circle = Circle3D::create_proper(c, n, radius).map_err(bad)?;
                 if let Some(m) = turn_onto(circle.reference_vector(), r, circle.normal(), c) {
                     circle.transform_by(&m).map_err(bad)?;
                 }
@@ -1169,13 +1173,13 @@ impl<'a> Decoder<'a> {
             "ellipse" => {
                 let (c, n, a) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(2)?;
-                Curve3D::Ellipse(Ellipse3D::create(c, n, a, v[0], v[1]).map_err(bad)?)
+                Curve3D::Ellipse(Ellipse3D::create_proper(c, n, a, v[0], v[1]).map_err(bad)?)
             }
             "elliptical-arc" => {
                 let (c, n, a) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(4)?;
                 Curve3D::EllipticalArc(
-                    EllipticalArc3D::create(c, n, a, v[0], v[1], v[2], v[3]).map_err(bad)?,
+                    EllipticalArc3D::create_proper(c, n, a, v[0], v[1], v[2], v[3]).map_err(bad)?,
                 )
             }
             "polyline" => {
@@ -1183,6 +1187,9 @@ impl<'a> Decoder<'a> {
                 let mut points = Vec::new();
                 for _ in 0..n {
                     points.push(f.point()?);
+                }
+                if points.len() < 2 || !points.iter().all(|&p| finite_point(p)) {
+                    return Err(unreadable());
                 }
                 Curve3D::Polyline(Polyline3D::create(points).map_err(bad)?)
             }
@@ -1216,13 +1223,19 @@ impl<'a> Decoder<'a> {
         let mut f = Fields::of(record);
         let bad = |_| unreadable();
         let surface = match record.name.as_str() {
-            "plane" => Surface::Plane(
-                Plane::create_using_directions(f.point()?, f.vector()?, f.vector()?)
-                    .map_err(bad)?,
-            ),
+            "plane" => {
+                let (o, u, v) = (f.point()?, f.vector()?, f.vector()?);
+                if !surface_record_ok("plane", o, &[u, v], &[]) {
+                    return Err(unreadable());
+                }
+                Surface::Plane(Plane::create_using_directions(o, u, v).map_err(bad)?)
+            }
             "cylinder" => {
                 let (o, a, r) = (f.point()?, f.vector()?, f.vector()?);
                 let radius = f.real()?;
+                if !surface_record_ok("cylinder", o, &[a], &[radius]) {
+                    return Err(unreadable());
+                }
                 let mut c = Cylinder::create(o, a, radius).map_err(bad)?;
                 if let Some(m) = turn_onto(c.reference_direction(), r, c.axis(), o) {
                     c.transform_by(&m).map_err(bad)?;
@@ -1232,6 +1245,9 @@ impl<'a> Decoder<'a> {
             "cone" => {
                 let (o, a, r) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(2)?;
+                if !surface_record_ok("cone", o, &[a], &v) {
+                    return Err(unreadable());
+                }
                 let mut c = Cone::create(o, a, v[0], v[1]).map_err(bad)?;
                 if let Some(m) = turn_onto(c.reference_direction(), r, c.axis(), o) {
                     c.transform_by(&m).map_err(bad)?;
@@ -1239,12 +1255,18 @@ impl<'a> Decoder<'a> {
                 Surface::Cone(c)
             }
             "sphere" => {
-                let o = f.point()?;
-                Surface::Sphere(Sphere::create(o, f.real()?).map_err(bad)?)
+                let (o, radius) = (f.point()?, f.real()?);
+                if !surface_record_ok("sphere", o, &[], &[radius]) {
+                    return Err(unreadable());
+                }
+                Surface::Sphere(Sphere::create(o, radius).map_err(bad)?)
             }
             "torus" => {
                 let (o, a, r) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(2)?;
+                if !surface_record_ok("torus", o, &[a], &v) {
+                    return Err(unreadable());
+                }
                 let mut t = Torus::create(o, a, v[0], v[1]).map_err(bad)?;
                 if let Some(m) = turn_onto(t.reference_direction(), r, t.axis(), o) {
                     t.transform_by(&m).map_err(bad)?;
@@ -1254,6 +1276,9 @@ impl<'a> Decoder<'a> {
             "elliptical-cylinder" => {
                 let (o, a, m) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(2)?;
+                if !surface_record_ok("elliptical-cylinder", o, &[a, m], &v) {
+                    return Err(unreadable());
+                }
                 Surface::EllipticalCylinder(
                     EllipticalCylinder::create(o, a, m, v[0], v[1]).map_err(bad)?,
                 )
@@ -1261,6 +1286,9 @@ impl<'a> Decoder<'a> {
             "elliptical-cone" => {
                 let (o, a, m) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(3)?;
+                if !surface_record_ok("elliptical-cone", o, &[a, m], &v) {
+                    return Err(unreadable());
+                }
                 Surface::EllipticalCone(
                     EllipticalCone::create(o, a, m, v[0], v[1], v[2]).map_err(bad)?,
                 )
@@ -1318,6 +1346,61 @@ fn turn_onto(current: Vector3, target: Vector3, axis: Vector3, origin: Point3) -
     Some(Matrix4::rotation(angle, k, origin))
 }
 
+/// Every coordinate of `p` is finite.
+fn finite_point(p: Point3) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+/// `v` can serve as a direction: finite and not zero-length under the global tolerance.
+fn usable(v: Vector3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite() && !v.is_zero_length()
+}
+
+/// `a` and `b` are usable and perpendicular under the global tolerance.
+fn usable_frame(a: Vector3, b: Vector3) -> bool {
+    usable(a)
+        && usable(b)
+        && a.normalized()
+            .is_perpendicular_to_with(b.normalized(), cw_math::Tolerance::GLOBAL)
+}
+
+/// `r` is finite and positive.
+fn positive(r: f64) -> bool {
+    r.is_finite() && r > 0.0
+}
+
+/// `r` is finite and not negative.
+fn non_negative(r: f64) -> bool {
+    r.is_finite() && r >= 0.0
+}
+
+/// The rules a stored surface record must meet. The geometry factories accept degenerate
+/// input (non-finite values, zero axes, zero or negative radii); a body read from a file
+/// must not carry it, so the reader checks: a finite origin; a usable axis, and for the
+/// elliptical surfaces a usable major axis perpendicular to it; plane directions that are
+/// usable and perpendicular; a cylinder radius at least 0, a circular cone radius at least
+/// 0, a sphere radius above 0, torus radii above 0, elliptical
+/// cylinder radii at least 0 and elliptical cone radii above 0. Every half-angle is
+/// accepted.
+fn surface_record_ok(name: &str, origin: Point3, vectors: &[Vector3], reals: &[f64]) -> bool {
+    if !finite_point(origin) {
+        return false;
+    }
+    match name {
+        "plane" => usable_frame(vectors[0], vectors[1]),
+        "cylinder" => usable(vectors[0]) && non_negative(reals[0]),
+        "cone" => usable(vectors[0]) && non_negative(reals[0]),
+        "sphere" => positive(reals[0]),
+        "torus" => usable(vectors[0]) && positive(reals[0]) && positive(reals[1]),
+        "elliptical-cylinder" => {
+            usable_frame(vectors[0], vectors[1]) && non_negative(reals[0]) && non_negative(reals[1])
+        }
+        "elliptical-cone" => {
+            usable_frame(vectors[0], vectors[1]) && positive(reals[0]) && positive(reals[1])
+        }
+        _ => false,
+    }
+}
 #[cfg(test)]
 mod tests {
     use std::fs;
