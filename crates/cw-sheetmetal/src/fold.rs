@@ -23,8 +23,9 @@
 //!   — the typed model cannot hold a null or wrong-type input;
 //! - the fold request, in order: the direct-modeling refusal (unmodeled
 //!   standalone), no stationary face, no bend lines, then per line an invalid
-//!   definition, definition type, line or angle — the per-line checks are
+//!   definition, definition type, line or angle — the first three are
 //!   unrepresentable in the typed model (a line is always well-formed once added);
+//!   the angle fails when it does not evaluate as an angle;
 //! - [`FoldBendLineDefinition::set_bend_angle_value`]: a null angle (its message
 //!   differs from the collection add's); the feature path also has the roll-back
 //!   guard and internal-validation failures (code 2, the edit pattern of §1.10);
@@ -35,7 +36,10 @@
 //!   no-bend-lines message and leaves the fold unchanged (§1.10).
 //!
 //! §12.6 compute-time input validation runs before the fold geometry is built;
-//! on the first failure it adds one ID to the compute status and stops. The
+//! on the first failure it adds one ID to the compute status and stops. `add` and
+//! every feature edit run it over the evaluated angles and the effective values (the
+//! collection's active rule, or the fail-safe rule, with the active overrides applied)
+//! and fail with the identifier (code 3). The
 //! modelable steps are the free functions [`fold_validate_inputs`],
 //! [`fold_angle_check`] and [`fold_compute_version`]; steps 1–3 (the
 //! stationary-face reference, the sheet-metal body type, the unfold stationary-face
@@ -50,17 +54,24 @@
 //! crate's other feature types. Fusion's ModelParameters are not modeled (U-4,
 //! U-30): the `bendAngle` ModelParameter getter of §12.4 is unmodeled.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use cw_features::ValueInput;
+use cw_math::tolerance::kernel;
 use cw_topology::FaceId;
 
 use crate::enums::{BendReliefShapes, FoldBendLinePositionTypes, TwoBendReliefShapes};
 use crate::error::{SheetMetalError, failure};
+use crate::flanges::{EffectiveRuleValues, effective_rule};
 use crate::overrides::{BendRadiusOverride, BendReliefOverride, TwoBendCornerOverride};
+use crate::rules::SheetMetalRule;
+use crate::timeline::{CANNOT_BE_EDITED_MSG, Timeline, TimelineObject};
+use crate::value::{self, api};
 
 /// The null-stationary-face message (createInput and the input's setter).
 const INVALID_STATIONARY_FACE_ARG_MSG: &str = "Invalid stationaryFace argument";
 /// The fold request's missing-stationary-face message.
-#[allow(dead_code)]
 const STATIONARY_FACE_MUST_BE_SET_MSG: &str = "Stationary face must be set";
 /// The fold request's zero-bend-lines message (also surfaces from the
 /// feature-side `deleteMe` of the last line, §1.10).
@@ -76,6 +87,8 @@ const INVALID_BEND_ANGLE_VALUE_ARG_MSG: &str = "Invalid bend angle argument";
 /// The input-path deleteMe's not-attached message.
 const DELETE_NOT_ATTACHED_MSG: &str =
     "deleteMe is only supported for temporary (input) bend line definitions";
+/// The feature-path deleteMe's message when the line is not in the feature.
+const BEND_LINE_NOT_FOUND_MSG: &str = "Bend line not found in feature";
 /// The collection add's null-input message. The typed API passes the input by
 /// value, so the null path is unrepresentable.
 #[allow(dead_code)]
@@ -92,7 +105,7 @@ const INVALID_BEND_LINE_DEFINITION_MSG: &str = "Invalid bend line definition";
 const INVALID_BEND_LINE_DEFINITION_TYPE_MSG: &str = "Invalid bend line definition type";
 #[allow(dead_code)]
 const INVALID_BEND_LINE_MSG: &str = "Invalid bend line";
-#[allow(dead_code)]
+/// The fold request's per-line angle message: an angle that does not evaluate.
 const INVALID_BEND_ANGLE_MSG: &str = "Invalid bend angle";
 /// §12.6 step 6: the fold radius floor (cm) — `r <= 0.001 && r != 0.001` fails
 /// (so 0.001 itself passes; NaN passes both comparisons).
@@ -154,195 +167,263 @@ impl FoldSketchLineId {
 // §12.3/§12.4 FoldBendLineDefinitions and FoldBendLineDefinition
 // ---------------------------------------------------------------------------
 
-/// §12.4: one bend line of a fold.
-///
-/// `temporary` is true while the definition belongs to an input (§1.6); the
-/// created feature's definitions are not temporary. `serial` uniquely
-/// identifies the definition within its collection — the reference API hands
-/// out shared references to the collection's entries, so a handle always
-/// addresses its own entry;
-/// `delete_me` resolves the entry by serial, which stays correct after
-/// earlier entries were removed.
+/// One stored bend line. `serial` identifies it within its owner and is never reused, so a
+/// handle to a removed line finds nothing.
 #[derive(Clone, Debug)]
-pub struct FoldBendLineDefinition {
+struct LineData {
+    serial: u64,
     bend_line: FoldSketchLineId,
     angle: ValueInput,
     position: FoldBendLinePositionTypes,
     allow_relief: bool,
-    temporary: bool,
-    serial: u64,
 }
 
-impl FoldBendLineDefinition {
-    /// Builds a definition (the collection's `add` is the only entry point).
-    fn new(
+/// The bend lines of one input or one feature.
+#[derive(Clone, Debug, Default)]
+struct LinesState {
+    lines: Vec<LineData>,
+    next_serial: u64,
+}
+
+impl LinesState {
+    fn position(&self, serial: u64) -> Option<usize> {
+        self.lines.iter().position(|line| line.serial == serial)
+    }
+
+    fn push(
+        &mut self,
         bend_line: FoldSketchLineId,
         angle: ValueInput,
         position: FoldBendLinePositionTypes,
         allow_relief: bool,
-        temporary: bool,
-        serial: u64,
-    ) -> Self {
-        Self {
+    ) -> u64 {
+        let serial = self.next_serial;
+        self.next_serial += 1;
+        self.lines.push(LineData {
+            serial,
             bend_line,
             angle,
             position,
             allow_relief,
-            temporary,
-            serial,
+        });
+        serial
+    }
+}
+
+/// Who owns a bend-line collection: an input (the lines are temporary) or a created
+/// feature (the lines are the feature's, edited through the roll-back).
+#[derive(Clone, Debug)]
+enum LinesOwner {
+    Input(Rc<RefCell<LinesState>>),
+    Feature(FoldFeature),
+}
+
+impl LinesOwner {
+    fn read<R>(&self, read: impl FnOnce(&LinesState) -> R) -> R {
+        match self {
+            Self::Input(lines) => read(&lines.borrow()),
+            Self::Feature(feature) => read(&feature.record.borrow().state.lines),
         }
+    }
+
+    /// Applies `edit` to the lines: directly on an input; on a feature through the edit
+    /// pattern (§1.10) — the roll-back gate, then the edit on a candidate copy of the
+    /// feature, which is validated like `add` before it is written.
+    fn edit<R>(
+        &self,
+        edit: impl FnOnce(&mut LinesState) -> Result<R, SheetMetalError>,
+    ) -> Result<R, SheetMetalError> {
+        match self {
+            Self::Input(lines) => edit(&mut lines.borrow_mut()),
+            Self::Feature(feature) => feature.edit(|state| edit(&mut state.lines)),
+        }
+    }
+
+    const fn is_temporary(&self) -> bool {
+        matches!(self, Self::Input(_))
+    }
+}
+
+/// §12.4: one bend line of a fold — a handle onto the entry in its owner's collection.
+///
+/// `isTemporary` is true while the definition belongs to an input (§1.6); the created
+/// feature's definitions are not temporary. The handle addresses its own entry in its own
+/// collection: a line of another input or feature with the same position is never
+/// touched, and a removed line is never found again.
+#[derive(Clone, Debug)]
+pub struct FoldBendLineDefinition {
+    owner: LinesOwner,
+    serial: u64,
+}
+
+impl FoldBendLineDefinition {
+    fn read<R>(&self, read: impl FnOnce(&LineData) -> R) -> Result<R, SheetMetalError> {
+        self.owner.read(|lines| {
+            lines
+                .position(self.serial)
+                .map(|index| read(&lines.lines[index]))
+                .ok_or(SheetMetalError::Deleted)
+        })
+    }
+
+    fn edit_line(&self, edit: impl FnOnce(&mut LineData)) -> Result<bool, SheetMetalError> {
+        api(|| {
+            self.owner.edit(|lines| {
+                let index = lines
+                    .position(self.serial)
+                    .ok_or(SheetMetalError::Deleted)?;
+                edit(&mut lines.lines[index]);
+                Ok(true)
+            })
+        })
     }
 
     /// `bendLine` (§12.4): read-only. The getter fails when no curve path
     /// can be resolved (§1.10) — geometric and unmodeled (UNCERTAIN SM-43).
-    #[must_use]
-    pub const fn bend_line(&self) -> FoldSketchLineId {
-        self.bend_line
+    ///
+    /// # Errors
+    /// [`SheetMetalError::Deleted`] when the line was removed.
+    pub fn bend_line(&self) -> Result<FoldSketchLineId, SheetMetalError> {
+        self.read(|line| line.bend_line)
     }
 
-    /// `bendAngle` (§12.4): the ModelParameter getter, feature context only.
-    /// Fusion's ModelParameters are not modeled (U-4, U-30) — unmodeled.
+    /// The stored angle in either context (the `bendAngle` ModelParameter of §12.4 is not
+    /// modeled, U-4/U-30); §12.6 step 4 validates the evaluated angle.
     ///
-    /// §12.6 step 4 validates the resolved angle; use [`fold_angle_check`] with
-    /// the resolved real.
-    ///
-    /// [`fold_angle_check`]: crate::fold::fold_angle_check
-    #[must_use]
-    pub const fn bend_angle_value_stored(&self) -> &ValueInput {
-        &self.angle
+    /// # Errors
+    /// [`SheetMetalError::Deleted`] when the line was removed.
+    pub fn bend_angle_value_stored(&self) -> Result<ValueInput, SheetMetalError> {
+        self.read(|line| line.angle.clone())
     }
 
     /// `bendAngleValue` (§12.4): get — **null on a feature** (the getter
     /// returns null there); the stored input on an input definition.
     #[must_use]
-    pub fn bend_angle_value(&self) -> Option<&ValueInput> {
-        self.temporary.then_some(()).and(Some(&self.angle))
+    pub fn bend_angle_value(&self) -> Option<ValueInput> {
+        if !self.owner.is_temporary() {
+            return None;
+        }
+        self.read(|line| line.angle.clone()).ok()
     }
 
     /// `bendAngleValue` (§12.4): set — works in both contexts. The setter
     /// null-checks the value ("Invalid bend angle argument"); the typed
     /// `ValueInput` cannot be null, so that check is unrepresentable. On a
-    /// feature it needs the roll-back ("The feature cannot be edited") and
-    /// edits through a rebuilt input; the
-    /// standalone model applies it immediately.
+    /// feature it needs the roll-back ("The feature cannot be edited", code 3) and the
+    /// edited fold must pass the `add` validation (§12.6) before it is written.
     ///
     /// # Errors
-    /// Never — the null check is unrepresentable in the typed model.
-    pub fn set_bend_angle_value(&mut self, value: ValueInput) -> Result<bool, SheetMetalError> {
-        self.angle = value;
-        Ok(true)
+    /// [`SheetMetalError::BadApi`] (code 3) for the roll-back gate or a failing
+    /// validation; [`SheetMetalError::Deleted`] when the line was removed.
+    pub fn set_bend_angle_value(&self, value: ValueInput) -> Result<bool, SheetMetalError> {
+        self.edit_line(|line| line.angle = value)
     }
 
     /// `linePosition` (§12.4): get — whether the sketch line marks the
     /// beginning, middle or end of the bend region as seen in the flattened
     /// part.
-    #[must_use]
-    pub const fn line_position(&self) -> FoldBendLinePositionTypes {
-        self.position
+    ///
+    /// # Errors
+    /// [`SheetMetalError::Deleted`] when the line was removed.
+    pub fn line_position(&self) -> Result<FoldBendLinePositionTypes, SheetMetalError> {
+        self.read(|line| line.position)
     }
 
-    /// `linePosition` (§12.4): set — needs the roll-back on a feature (the
-    /// same edit pattern as `bendAngleValue`); applied immediately here.
-    pub const fn set_line_position(&mut self, position: FoldBendLinePositionTypes) -> bool {
-        self.position = position;
-        true
+    /// `linePosition` (§12.4): set — on a feature, the same edit pattern as
+    /// `bendAngleValue` (roll-back, validated before it is written).
+    ///
+    /// # Errors
+    /// As [`Self::set_bend_angle_value`].
+    pub fn set_line_position(
+        &self,
+        position: FoldBendLinePositionTypes,
+    ) -> Result<bool, SheetMetalError> {
+        self.edit_line(|line| line.position = position)
     }
 
     /// `isBendReliefAllowed` (§12.4): get — bend relief at the ends of the line.
-    #[must_use]
-    pub const fn is_bend_relief_allowed(&self) -> bool {
-        self.allow_relief
+    ///
+    /// # Errors
+    /// [`SheetMetalError::Deleted`] when the line was removed.
+    pub fn is_bend_relief_allowed(&self) -> Result<bool, SheetMetalError> {
+        self.read(|line| line.allow_relief)
     }
 
-    /// `isBendReliefAllowed` (§12.4): set — needs the roll-back on a feature;
-    /// applied immediately here.
-    pub const fn set_is_bend_relief_allowed(&mut self, allow: bool) -> bool {
-        self.allow_relief = allow;
-        true
+    /// `isBendReliefAllowed` (§12.4): set — on a feature, the same edit pattern as
+    /// `bendAngleValue`.
+    ///
+    /// # Errors
+    /// As [`Self::set_bend_angle_value`].
+    pub fn set_is_bend_relief_allowed(&self, allow: bool) -> Result<bool, SheetMetalError> {
+        self.edit_line(|line| line.allow_relief = allow)
     }
 
     /// `isTemporary` (§12.4, §1.6).
     #[must_use]
     pub const fn is_temporary(&self) -> bool {
-        self.temporary
+        self.owner.is_temporary()
     }
 
-    /// `deleteMe` (§12.4): removes the line from its collection.
+    /// `deleteMe` (§12.4): removes the line from its own collection.
     ///
     /// The member has two paths:
     ///
-    /// - **Input path** (temporary): the definition detaches and is removed from
-    ///   the input's collection; when it is not attached to any input the call
-    ///   fails with "deleteMe is only supported for temporary (input) bend line
-    ///   definitions" (code 3).
-    /// - **Feature path**: the roll-back guard ("The feature cannot be edited"
-    ///   — unmodeled standalone), then the line is found in the feature ("Bend
-    ///   line not found in feature" when absent — the caller passes the
-    ///   feature's own collection here, so it is always found), then a rebuilt
-    ///   temporary line is deleted through the fold request — which refuses
-    ///   zero bend lines, so deleting the **last** line of an existing fold
-    ///   fails with code 3 ("At least one bend line must be defined") and
-    ///   leaves the fold unchanged (§1.10).
+    /// - **Input path** (temporary): the definition is removed from its input's
+    ///   collection; when it is no longer there the call fails with "deleteMe is only
+    ///   supported for temporary (input) bend line definitions" (code 3).
+    /// - **Feature path**: the roll-back guard ("The feature cannot be edited", code 3),
+    ///   then the line is found in the feature ("Bend line not found in feature" when
+    ///   absent), then the deletion goes through the fold request — which refuses zero
+    ///   bend lines, so deleting the **last** line of an existing fold fails with code 3
+    ///   ("At least one bend line must be defined") and leaves the fold unchanged
+    ///   (§1.10).
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the not-attached literal (the handle
-    /// addresses no live entry), or — for a feature-side last line — the
-    /// builder's zero-bend-lines literal.
-    pub fn delete_me(
-        &mut self,
-        lines: &mut FoldBendLineDefinitions,
-    ) -> Result<bool, SheetMetalError> {
-        if !self.temporary && lines.count() <= 1 {
-            // The feature path edits through the builder, which refuses zero
-            // bend lines (§1.10): the fold stays unchanged.
-            return Err(SheetMetalError::BadApi(AT_LEAST_ONE_BEND_LINE_MSG));
-        }
-        let Some(index) = lines
-            .lines
-            .iter()
-            .position(|line| line.serial == self.serial)
-        else {
-            return Err(SheetMetalError::BadApi(DELETE_NOT_ATTACHED_MSG));
-        };
-        lines.remove_at(index);
-        // Invalidate the handle: a second deleteMe finds no entry.
-        self.serial = u64::MAX;
-        Ok(true)
+    /// [`SheetMetalError::BadApi`] with the literal of the failing step.
+    pub fn delete_me(&self) -> Result<bool, SheetMetalError> {
+        api(|| {
+            let not_found = if self.is_temporary() {
+                DELETE_NOT_ATTACHED_MSG
+            } else {
+                BEND_LINE_NOT_FOUND_MSG
+            };
+            self.owner.edit(|lines| {
+                let index = lines
+                    .position(self.serial)
+                    .ok_or(SheetMetalError::BadApi(not_found))?;
+                lines.lines.remove(index);
+                Ok(true)
+            })
+        })
     }
 }
 
-/// §12.3: the bend-line collection of an input (and the feature's snapshot).
-#[derive(Clone, Debug, Default)]
+/// §12.3: the bend-line collection of an input or of a created feature — a handle onto
+/// the owner's lines.
+#[derive(Clone, Debug)]
 pub struct FoldBendLineDefinitions {
-    lines: Vec<FoldBendLineDefinition>,
-    next_serial: u64,
+    owner: LinesOwner,
 }
 
 impl FoldBendLineDefinitions {
-    /// An empty collection.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// `count` (§12.3).
     #[must_use]
-    pub const fn count(&self) -> usize {
-        self.lines.len()
+    pub fn count(&self) -> usize {
+        self.owner.read(|lines| lines.lines.len())
     }
 
     /// `item` (§12.3): the definition at `index`, null out of range. The raw
     /// member throws BadApiCallError out of range (§1.10 `add` preconditions);
     /// the typed model returns null, mirroring the crate's other collections.
     #[must_use]
-    pub fn item(&self, index: usize) -> Option<&FoldBendLineDefinition> {
-        self.lines.get(index)
-    }
-
-    /// The mutable definition at `index` (for the definition-side edits).
-    #[must_use]
-    pub fn item_mut(&mut self, index: usize) -> Option<&mut FoldBendLineDefinition> {
-        self.lines.get_mut(index)
+    pub fn item(&self, index: usize) -> Option<FoldBendLineDefinition> {
+        let serial = self
+            .owner
+            .read(|lines| lines.lines.get(index).map(|line| line.serial))?;
+        Some(FoldBendLineDefinition {
+            owner: self.owner.clone(),
+            serial,
+        })
     }
 
     /// `add(bendLine, bendAngle, linePosition, allowBendRelief)` (§12.3):
@@ -351,45 +432,37 @@ impl FoldBendLineDefinitions {
     /// The member checks the line first ("Invalid bendLine argument") and then
     /// the angle ("Invalid bendAngle argument") — code 3; **there is no angle
     /// range check in the API**
-    /// (U-43; the range is checked only at compute, §12.6 step 4). The
-    /// `bendLine` must sit on a sheet-metal face the fold can use, otherwise the
-    /// compute reports `BEND_LINE_OUTSIDE_FACE_ERROR` — geometric and unmodeled
-    /// (UNCERTAIN SM-43).
+    /// (U-43; the range is checked at compute, §12.6 step 4, which runs at the fold's
+    /// `add`). The `bendLine` must sit on a sheet-metal face the fold can use, otherwise
+    /// the compute reports `BEND_LINE_OUTSIDE_FACE_ERROR` — geometric and unmodeled
+    /// (UNCERTAIN SM-43). On a feature's collection the addition is an edit (roll-back,
+    /// validated before it is written).
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the first failing null literal.
+    /// [`SheetMetalError::BadApi`] with the first failing null literal, or a feature
+    /// edit's failure.
     pub fn add(
-        &mut self,
+        &self,
         bend_line: Option<FoldSketchLineId>,
         bend_angle: Option<ValueInput>,
         line_position: FoldBendLinePositionTypes,
         allow_bend_relief: bool,
     ) -> Result<FoldBendLineDefinition, SheetMetalError> {
-        let Some(bend_line) = bend_line else {
-            return Err(SheetMetalError::BadApi(INVALID_BEND_LINE_ARG_MSG));
-        };
-        let Some(bend_angle) = bend_angle else {
-            return Err(SheetMetalError::BadApi(INVALID_BEND_ANGLE_ARG_MSG));
-        };
-        let definition = FoldBendLineDefinition::new(
-            bend_line,
-            bend_angle,
-            line_position,
-            allow_bend_relief,
-            true,
-            self.next_serial,
-        );
-        self.next_serial += 1;
-        self.lines.push(definition.clone());
-        Ok(definition)
-    }
-
-    /// Removes the definition at `index` (the serials of the remaining
-    /// entries are untouched — a handle resolves its entry by serial).
-    fn remove_at(&mut self, index: usize) {
-        if index < self.lines.len() {
-            self.lines.remove(index);
-        }
+        api(|| {
+            let Some(bend_line) = bend_line else {
+                return Err(SheetMetalError::BadApi(INVALID_BEND_LINE_ARG_MSG));
+            };
+            let Some(bend_angle) = bend_angle else {
+                return Err(SheetMetalError::BadApi(INVALID_BEND_ANGLE_ARG_MSG));
+            };
+            let serial = self.owner.edit(|lines| {
+                Ok(lines.push(bend_line, bend_angle, line_position, allow_bend_relief))
+            })?;
+            Ok(FoldBendLineDefinition {
+                owner: self.owner.clone(),
+                serial,
+            })
+        })
     }
 }
 
@@ -406,7 +479,7 @@ impl FoldBendLineDefinitions {
 #[derive(Clone, Debug)]
 pub struct FoldFeatureInput {
     stationary_face: Option<FaceId>,
-    bend_lines: FoldBendLineDefinitions,
+    bend_lines: Rc<RefCell<LinesState>>,
     is_use_corner_relief: bool,
     bend_radius_override: BendRadiusOverride,
     bend_relief_override: BendReliefOverride,
@@ -418,7 +491,7 @@ impl FoldFeatureInput {
     fn new(stationary_face: FaceId) -> Self {
         Self {
             stationary_face: Some(stationary_face),
-            bend_lines: FoldBendLineDefinitions::new(),
+            bend_lines: Rc::default(),
             is_use_corner_relief: true,
             bend_radius_override: BendRadiusOverride::input(),
             bend_relief_override: BendReliefOverride::input(),
@@ -443,24 +516,22 @@ impl FoldFeatureInput {
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the null-face literal.
     pub fn set_stationary_face(&mut self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
-        let Some(face) = face else {
-            return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
-        };
-        self.stationary_face = Some(face);
-        Ok(true)
+        api(|| {
+            let Some(face) = face else {
+                return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
+            };
+            self.stationary_face = Some(face);
+            Ok(true)
+        })
     }
 
     /// `bendLines` (§12.2): the bend-line collection (empty at creation); add
     /// the lines before `add`.
     #[must_use]
-    pub const fn bend_lines(&self) -> &FoldBendLineDefinitions {
-        &self.bend_lines
-    }
-
-    /// The mutable bend-line collection, for adding lines before `add`.
-    #[must_use]
-    pub fn bend_lines_mut(&mut self) -> &mut FoldBendLineDefinitions {
-        &mut self.bend_lines
+    pub fn bend_lines(&self) -> FoldBendLineDefinitions {
+        FoldBendLineDefinitions {
+            owner: LinesOwner::Input(Rc::clone(&self.bend_lines)),
+        }
     }
 
     /// `isUseCornerRelief` (§12.2): get — default true (U-42 resolved).
@@ -517,104 +588,245 @@ impl FoldFeatureInput {
 }
 
 // ---------------------------------------------------------------------------
-// §12.5 FoldFeature
+// The fold request: the validation `add` and every feature edit run
 // ---------------------------------------------------------------------------
 
-/// §12.5: the created fold feature.
-///
-/// The feature keeps the input snapshot: the stationary face, the bend lines
-/// (not temporary any more), the corner-relief flag and the three overrides.
-/// The setters need the roll-back in Fusion (the edit pattern of §1.10); the
-/// standalone model applies them immediately.
+/// The state of a fold: what `add` validates and a created feature stores.
 #[derive(Clone, Debug)]
-pub struct FoldFeature {
-    id: FoldId,
-    name: String,
+struct FoldState {
     stationary_face: Option<FaceId>,
-    bend_lines: FoldBendLineDefinitions,
+    lines: LinesState,
     is_use_corner_relief: bool,
     bend_radius_override: BendRadiusOverride,
     bend_relief_override: BendReliefOverride,
     two_bend_corner_override: TwoBendCornerOverride,
 }
 
+/// The fold request and compute validation (§1.10, §12.6): a missing stationary face,
+/// zero bend lines, a bend angle that does not evaluate as an angle (a real in radians, a
+/// string with bare numbers in degrees), then [`fold_validate_inputs`] over the
+/// effective values — `rule` with the active overrides applied. The first failure is
+/// returned with code 3 (the compute identifier is the message).
+fn validate_fold(state: &FoldState, rule: &SheetMetalRule) -> Result<(), SheetMetalError> {
+    if state.stationary_face.is_none() {
+        return Err(SheetMetalError::BadApi(STATIONARY_FACE_MUST_BE_SET_MSG));
+    }
+    if state.lines.lines.is_empty() {
+        return Err(SheetMetalError::BadApi(AT_LEAST_ONE_BEND_LINE_MSG));
+    }
+    let bend_angles = state
+        .lines
+        .lines
+        .iter()
+        .map(|line| {
+            value::evaluate(&line.angle, value::ANGLE)
+                .ok_or(SheetMetalError::BadApi(INVALID_BEND_ANGLE_MSG))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut effective = EffectiveRuleValues::from_rule(rule)?;
+    effective
+        .apply_bend_radius(&state.bend_radius_override)
+        .and_then(|()| effective.apply_bend_relief(&state.bend_relief_override))
+        .and_then(|()| effective.apply_two_bend(&state.two_bend_corner_override))
+        .map_err(SheetMetalError::BadApi)?;
+    let values = FoldComputeValues {
+        bend_angles,
+        k_factor: rule.k_factor(),
+        bend_radius: effective.bend_radius,
+        relief_shape: effective.relief_shape,
+        relief_width: effective.relief_width,
+        relief_depth: effective.relief_depth,
+        relief_allowed: state.lines.lines.iter().any(|line| line.allow_relief),
+        is_use_corner_relief: state.is_use_corner_relief,
+        two_bend_shape: effective.two_bend_shape,
+        two_bend_size: effective.two_bend_size,
+        compute_version: None,
+        resabs: kernel::resabs(),
+    };
+    match fold_validate_inputs(&values) {
+        Some(failure) => Err(SheetMetalError::BadApi(failure)),
+        None => Ok(()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// §12.5 FoldFeature
+// ---------------------------------------------------------------------------
+
+/// The one record every handle of a created fold shares.
+#[derive(Debug)]
+struct FoldRecord {
+    id: FoldId,
+    name: String,
+    timeline: TimelineObject,
+    state: FoldState,
+}
+
+/// The collection state the feature handles see.
+#[derive(Debug, Default)]
+struct FoldShared {
+    records: Vec<Rc<RefCell<FoldRecord>>>,
+    count: u32,
+    active_rule: Option<SheetMetalRule>,
+}
+
+/// §12.5: the created fold feature — a handle onto the one record the collection keeps,
+/// so `add`, `item`, `itemByName` and every clone see the same state.
+///
+/// The setters edit an existing feature (§1.10): they need the timeline marker
+/// immediately before the feature ([`FoldFeature::timeline_object`] → `roll_to(true)`),
+/// otherwise they fail with code 3 ("The feature cannot be edited") and change nothing;
+/// the edited fold must then pass the `add` validation before it is written.
+#[derive(Clone, Debug)]
+pub struct FoldFeature {
+    record: Rc<RefCell<FoldRecord>>,
+    shared: Rc<RefCell<FoldShared>>,
+}
+
 impl FoldFeature {
+    /// The edit pattern (§1.10): the roll-back gate, `edit` on a candidate copy of the
+    /// fold, the fold validation of the candidate, then the write.
+    fn edit<R>(
+        &self,
+        edit: impl FnOnce(&mut FoldState) -> Result<R, SheetMetalError>,
+    ) -> Result<R, SheetMetalError> {
+        self.record
+            .borrow()
+            .timeline
+            .edit_gate(CANNOT_BE_EDITED_MSG)?;
+        let mut candidate = self.record.borrow().state.clone();
+        let result = edit(&mut candidate)?;
+        let rule = effective_rule(self.shared.borrow().active_rule.as_ref());
+        validate_fold(&candidate, &rule)?;
+        self.record.borrow_mut().state = candidate;
+        Ok(result)
+    }
+
     /// The feature identity.
     #[must_use]
-    pub const fn id(&self) -> FoldId {
-        self.id
+    pub fn id(&self) -> FoldId {
+        self.record.borrow().id
     }
 
     /// The timeline name (modeled by convention — UNCERTAIN SM-42).
     #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn name(&self) -> String {
+        self.record.borrow().name.clone()
+    }
+
+    /// `timelineObject`: the feature's node in its timeline.
+    #[must_use]
+    pub fn timeline_object(&self) -> TimelineObject {
+        self.record.borrow().timeline.clone()
     }
 
     /// `stationaryFace` (§12.5): get.
     #[must_use]
-    pub const fn stationary_face(&self) -> Option<FaceId> {
-        self.stationary_face
+    pub fn stationary_face(&self) -> Option<FaceId> {
+        self.record.borrow().state.stationary_face
     }
 
-    /// `stationaryFace` (§12.5): set — roll-back in Fusion; applied immediately
-    /// here. Same validation as the input's setter (UNCERTAIN SM-43 for the
-    /// geometric half).
+    /// `stationaryFace` (§12.5): set — the roll-back edit; the same validation as the
+    /// input's setter (UNCERTAIN SM-43 for the geometric half).
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the null-face literal.
-    pub fn set_stationary_face(&mut self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
-        let Some(face) = face else {
-            return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
-        };
-        self.stationary_face = Some(face);
-        Ok(true)
+    /// [`SheetMetalError::BadApi`] (code 3) for the roll-back gate or the null face.
+    pub fn set_stationary_face(&self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
+        api(|| {
+            self.edit(|state| {
+                let Some(face) = face else {
+                    return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
+                };
+                state.stationary_face = Some(face);
+                Ok(true)
+            })
+        })
     }
 
     /// `bendLines` (§12.5): the feature's bend lines (not temporary).
     #[must_use]
-    pub const fn bend_lines(&self) -> &FoldBendLineDefinitions {
-        &self.bend_lines
-    }
-
-    /// The mutable bend-line collection (for the definition-side `deleteMe`).
-    #[must_use]
-    pub fn bend_lines_mut(&mut self) -> &mut FoldBendLineDefinitions {
-        &mut self.bend_lines
+    pub fn bend_lines(&self) -> FoldBendLineDefinitions {
+        FoldBendLineDefinitions {
+            owner: LinesOwner::Feature(self.clone()),
+        }
     }
 
     /// `isUseCornerRelief` (§12.5): get.
     #[must_use]
-    pub const fn is_use_corner_relief(&self) -> bool {
-        self.is_use_corner_relief
+    pub fn is_use_corner_relief(&self) -> bool {
+        self.record.borrow().state.is_use_corner_relief
     }
 
-    /// `isUseCornerRelief` (§12.5): set — roll-back in Fusion; applied
-    /// immediately here.
-    pub const fn set_is_use_corner_relief(&mut self, use_corner_relief: bool) -> bool {
-        self.is_use_corner_relief = use_corner_relief;
-        true
+    /// `isUseCornerRelief` (§12.5): set — the roll-back edit.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] (code 3) for the roll-back gate or a failing
+    /// validation.
+    pub fn set_is_use_corner_relief(
+        &self,
+        use_corner_relief: bool,
+    ) -> Result<bool, SheetMetalError> {
+        api(|| {
+            self.edit(|state| {
+                state.is_use_corner_relief = use_corner_relief;
+                Ok(true)
+            })
+        })
     }
 
     /// `bendRadiusOverride` (§12.5): the feature-side override (not temporary —
     /// §5.2/§1.6); active only when the input override was active at `add`.
     #[must_use]
-    pub const fn bend_radius_override(&self) -> &BendRadiusOverride {
-        &self.bend_radius_override
+    pub fn bend_radius_override(&self) -> BendRadiusOverride {
+        self.record.borrow().state.bend_radius_override.clone()
+    }
+
+    /// Edits the bend-radius override through the roll-back edit pattern.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] (code 3) for the roll-back gate or a failing
+    /// validation.
+    pub fn edit_bend_radius_override<R>(
+        &self,
+        edit: impl FnOnce(&mut BendRadiusOverride) -> R,
+    ) -> Result<R, SheetMetalError> {
+        api(|| self.edit(|state| Ok(edit(&mut state.bend_radius_override))))
     }
 
     /// `bendReliefOverride` (§12.5): the feature-side override (not temporary —
     /// §5.3/§1.6).
     #[must_use]
-    pub const fn bend_relief_override(&self) -> &BendReliefOverride {
-        &self.bend_relief_override
+    pub fn bend_relief_override(&self) -> BendReliefOverride {
+        self.record.borrow().state.bend_relief_override.clone()
+    }
+
+    /// Edits the bend-relief override through the roll-back edit pattern.
+    ///
+    /// # Errors
+    /// As [`Self::edit_bend_radius_override`].
+    pub fn edit_bend_relief_override<R>(
+        &self,
+        edit: impl FnOnce(&mut BendReliefOverride) -> R,
+    ) -> Result<R, SheetMetalError> {
+        api(|| self.edit(|state| Ok(edit(&mut state.bend_relief_override))))
     }
 
     /// `twoBendCornerOverride` (§12.5): the feature-side override (not temporary
     /// — §5.4/§1.6).
     #[must_use]
-    pub const fn two_bend_corner_override(&self) -> &TwoBendCornerOverride {
-        &self.two_bend_corner_override
+    pub fn two_bend_corner_override(&self) -> TwoBendCornerOverride {
+        self.record.borrow().state.two_bend_corner_override.clone()
+    }
+
+    /// Edits the two-bend corner override through the roll-back edit pattern.
+    ///
+    /// # Errors
+    /// As [`Self::edit_bend_radius_override`].
+    pub fn edit_two_bend_corner_override<R>(
+        &self,
+        edit: impl FnOnce(&mut TwoBendCornerOverride) -> R,
+    ) -> Result<R, SheetMetalError> {
+        api(|| self.edit(|state| Ok(edit(&mut state.two_bend_corner_override))))
     }
 }
 
@@ -624,35 +836,69 @@ impl FoldFeature {
 
 /// §12.1: the fold feature collection (`item`, `count`, `itemByName`,
 /// `createInput`, `add`).
-#[derive(Clone, Debug, Default)]
+///
+/// `add` and the feature edits validate against the rule set with
+/// [`FoldFeatures::set_active_rule`], or the fail-safe rule when none is set (§4.4).
+#[derive(Debug, Default)]
 pub struct FoldFeatures {
-    features: Vec<FoldFeature>,
-    count: u32,
+    shared: Rc<RefCell<FoldShared>>,
+    timeline: Timeline,
 }
 
 impl FoldFeatures {
-    /// An empty collection.
+    /// An empty collection with a timeline of its own.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// An empty collection whose features go into `timeline`.
+    #[must_use]
+    pub fn with_timeline(timeline: &Timeline) -> Self {
+        Self {
+            shared: Rc::default(),
+            timeline: timeline.clone(),
+        }
+    }
+
+    /// The timeline the collection's features sit in.
+    #[must_use]
+    pub fn timeline(&self) -> Timeline {
+        self.timeline.clone()
+    }
+
+    /// Sets the rule `add` and the edits validate against; `None` falls back to the
+    /// fail-safe rule (§4.4).
+    pub fn set_active_rule(&mut self, rule: Option<SheetMetalRule>) {
+        self.shared.borrow_mut().active_rule = rule;
+    }
+
     /// `count` (§12.1).
     #[must_use]
-    pub const fn count(&self) -> usize {
-        self.features.len()
+    pub fn count(&self) -> usize {
+        self.shared.borrow().records.len()
     }
 
     /// `item` (§12.1): the feature at `index`, null out of range.
     #[must_use]
-    pub fn item(&self, index: usize) -> Option<&FoldFeature> {
-        self.features.get(index)
+    pub fn item(&self, index: usize) -> Option<FoldFeature> {
+        let record = Rc::clone(self.shared.borrow().records.get(index)?);
+        Some(FoldFeature {
+            record,
+            shared: Rc::clone(&self.shared),
+        })
     }
 
     /// `itemByName` (§12.1): exact-name match, null when absent.
     #[must_use]
-    pub fn item_by_name(&self, name: &str) -> Option<&FoldFeature> {
-        self.features.iter().find(|feature| feature.name == name)
+    pub fn item_by_name(&self, name: &str) -> Option<FoldFeature> {
+        let index = self
+            .shared
+            .borrow()
+            .records
+            .iter()
+            .position(|record| record.borrow().name == name)?;
+        self.item(index)
     }
 
     /// `createInput(stationaryFace)` (§12.1): the factory — the face that does
@@ -667,10 +913,12 @@ impl FoldFeatures {
         &self,
         stationary_face: Option<FaceId>,
     ) -> Result<FoldFeatureInput, SheetMetalError> {
-        let Some(stationary_face) = stationary_face else {
-            return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
-        };
-        Ok(FoldFeatureInput::new(stationary_face))
+        api(|| {
+            let Some(stationary_face) = stationary_face else {
+                return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
+            };
+            Ok(FoldFeatureInput::new(stationary_face))
+        })
     }
 
     /// `add(input)` (§12.1): creates the fold feature.
@@ -679,85 +927,53 @@ impl FoldFeatures {
     /// (unmodeled standalone), a missing stationary face (unreachable here, the
     /// factory requires one), **zero bend lines** ("At least one bend line must
     /// be defined"), then per line a missing definition, a definition of the
-    /// wrong type, a null sketch line and a null angle (unrepresentable in the
-    /// typed model). So `add` with an
-    /// empty `bendLines` fails with code 3 (§1.10).
+    /// wrong type, a null sketch line (unrepresentable in the typed model) and an
+    /// angle that does not evaluate ("Invalid bend angle"). The compute validation of
+    /// §12.6 then runs over the evaluated angles and the effective rule/override values,
+    /// so a fold at angle 0 fails with `FOLD_INVALID_ANGLE` (code 3).
     ///
     /// The feature then copies the input: the stationary face, the bend lines
     /// (not temporary any more), the corner-relief flag and the three overrides
-    /// (an active input override activates the feature-side override with the
-    /// same stored values — the §1.6 transfer pattern).
+    /// (feature-side copies, §1.6), and goes into the timeline at the marker.
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the zero-bend-lines literal (the only
-    /// reachable refusal; the geometric refusals are unmodeled, UNCERTAIN
-    /// SM-43).
+    /// [`SheetMetalError::BadApi`] with the first failing literal or compute identifier
+    /// (the geometric refusals are unmodeled, UNCERTAIN SM-43).
     pub fn add(&mut self, input: FoldFeatureInput) -> Result<FoldFeature, SheetMetalError> {
-        if input.stationary_face.is_none() {
-            return Err(SheetMetalError::BadApi(STATIONARY_FACE_MUST_BE_SET_MSG));
-        }
-        if input.bend_lines.count() == 0 {
-            return Err(SheetMetalError::BadApi(AT_LEAST_ONE_BEND_LINE_MSG));
-        }
-        // §1.6 override transfer: an active input override activates the
-        // feature-side override with the same stored values.
-        let mut bend_radius_override = BendRadiusOverride::feature();
-        if input.bend_radius_override.is_overridden()
-            && let Some(radius) = input.bend_radius_override.bend_radius_value()
-        {
-            bend_radius_override.set_override(Some(radius.clone()));
-        }
-        let mut bend_relief_override = BendReliefOverride::feature();
-        if input.bend_relief_override.is_overridden() {
-            bend_relief_override.set_override(
-                input.bend_relief_override.shape(),
-                input.bend_relief_override.width_value().cloned(),
-                input.bend_relief_override.depth_value().cloned(),
-                input.bend_relief_override.remnant_value().cloned(),
-            );
-        }
-        let mut two_bend_corner_override = TwoBendCornerOverride::feature();
-        if input.two_bend_corner_override.is_overridden() {
-            two_bend_corner_override.set_override(
-                input.two_bend_corner_override.shape(),
-                input.two_bend_corner_override.size_value().cloned(),
-                input.two_bend_corner_override.placement(),
-            );
-        }
-        // The bend lines become the feature's snapshot (not temporary). Each
-        // entry gets a fresh serial in the feature's own collection.
-        let mut bend_lines = FoldBendLineDefinitions::new();
-        for line in &input.bend_lines.lines {
-            bend_lines.lines.push(FoldBendLineDefinition::new(
-                line.bend_line,
-                line.angle.clone(),
-                line.position,
-                line.allow_relief,
-                false,
-                bend_lines.next_serial,
-            ));
-            bend_lines.next_serial += 1;
-        }
-        self.count += 1;
-        // Naming by the flange/hem convention (first plain, nth "Fold{n}") —
-        // unmeasured for folds (UNCERTAIN SM-42).
-        let name = if self.count <= 1 {
-            "Fold".to_owned()
-        } else {
-            format!("Fold{}", self.count)
-        };
-        let feature = FoldFeature {
-            id: FoldId::new(self.features.len() as u32),
-            name,
-            stationary_face: input.stationary_face,
-            bend_lines,
-            is_use_corner_relief: input.is_use_corner_relief,
-            bend_radius_override,
-            bend_relief_override,
-            two_bend_corner_override,
-        };
-        self.features.push(feature.clone());
-        Ok(feature)
+        api(|| {
+            let state = FoldState {
+                stationary_face: input.stationary_face,
+                lines: input.bend_lines.borrow().clone(),
+                is_use_corner_relief: input.is_use_corner_relief,
+                bend_radius_override: input.bend_radius_override.materialized(),
+                bend_relief_override: input.bend_relief_override.materialized(),
+                two_bend_corner_override: input.two_bend_corner_override.materialized(),
+            };
+            let rule = effective_rule(self.shared.borrow().active_rule.as_ref());
+            validate_fold(&state, &rule)?;
+            let timeline = self.timeline.insert();
+            let mut shared = self.shared.borrow_mut();
+            shared.count += 1;
+            // Naming by the flange/hem convention (first plain, nth "Fold{n}") —
+            // unmeasured for folds (UNCERTAIN SM-42).
+            let name = if shared.count <= 1 {
+                "Fold".to_owned()
+            } else {
+                format!("Fold{}", shared.count)
+            };
+            let record = Rc::new(RefCell::new(FoldRecord {
+                id: FoldId::new(shared.records.len() as u32),
+                name,
+                timeline,
+                state,
+            }));
+            shared.records.push(Rc::clone(&record));
+            drop(shared);
+            Ok(FoldFeature {
+                record,
+                shared: Rc::clone(&self.shared),
+            })
+        })
     }
 }
 
@@ -931,8 +1147,8 @@ pub fn fold_validate_inputs(values: &FoldComputeValues) -> Option<&'static str> 
             return Some(failure::INVALID_BENDRELIEF_DEPTH);
         }
     }
-    // 7 (cont.). Round relief: depth ≥ width/2
-    //    (`validateRoundBendReliefInputs`; the other shapes pass).
+    // 7 (cont.). Round relief: depth ≥ width/2 (the shared round-relief check; the
+    //    other shapes pass).
     if values.relief_allowed
         && values.relief_shape == BendReliefShapes::Round
         && values.relief_width * 0.5 > values.relief_depth
@@ -972,9 +1188,9 @@ mod tests {
 
     /// An input with one valid bend line, ready for `add`.
     fn one_line_input(features: &FoldFeatures) -> FoldFeatureInput {
-        let mut input = features.create_fold_feature_input(Some(face(1))).unwrap();
+        let input = features.create_fold_feature_input(Some(face(1))).unwrap();
         input
-            .bend_lines_mut()
+            .bend_lines()
             .add(
                 Some(line(7)),
                 Some(real(-std::f64::consts::FRAC_PI_2)),
@@ -1028,9 +1244,9 @@ mod tests {
     fn bend_line_add_null_literals() {
         // §12.3: the line first, then the angle.
         let features = FoldFeatures::new();
-        let mut input = features.create_fold_feature_input(Some(face(1))).unwrap();
+        let input = features.create_fold_feature_input(Some(face(1))).unwrap();
         let err = input
-            .bend_lines_mut()
+            .bend_lines()
             .add(
                 None,
                 Some(real(0.5)),
@@ -1041,13 +1257,13 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), "Invalid bendLine argument");
         let err = input
-            .bend_lines_mut()
+            .bend_lines()
             .add(Some(line(1)), None, FoldBendLinePositionTypes::Start, true)
             .unwrap_err();
         assert_eq!(err.message(), "Invalid bendAngle argument");
         // No angle range check in the API (U-43): any angle stores.
         input
-            .bend_lines_mut()
+            .bend_lines()
             .add(
                 Some(line(1)),
                 Some(real(f64::NAN)),
@@ -1057,9 +1273,12 @@ mod tests {
             .unwrap();
         assert_eq!(input.bend_lines().count(), 1);
         let stored = input.bend_lines().item(0).unwrap();
-        assert_eq!(stored.bend_line(), line(1));
-        assert_eq!(stored.line_position(), FoldBendLinePositionTypes::End);
-        assert!(!stored.is_bend_relief_allowed());
+        assert_eq!(stored.bend_line().unwrap(), line(1));
+        assert_eq!(
+            stored.line_position().unwrap(),
+            FoldBendLinePositionTypes::End
+        );
+        assert!(!stored.is_bend_relief_allowed().unwrap());
         assert!(stored.is_temporary());
     }
 
@@ -1139,11 +1358,11 @@ mod tests {
         let mut features = FoldFeatures::new();
         let input = one_line_input(&features);
         let stored = input.bend_lines().item(0).unwrap().bend_angle_value();
-        assert_eq!(stored, Some(&real(-std::f64::consts::FRAC_PI_2)));
+        assert_eq!(stored, Some(real(-std::f64::consts::FRAC_PI_2)));
         // The setter (typed model: no null path — U-43-adjacent literal).
-        let mut def = input.bend_lines().item(0).unwrap().clone();
+        let def = input.bend_lines().item(0).unwrap();
         assert!(def.set_bend_angle_value(real(1.0)).unwrap());
-        assert_eq!(def.bend_angle_value(), Some(&real(1.0)));
+        assert_eq!(def.bend_angle_value(), Some(real(1.0)));
         // The feature's definitions return null from the getter.
         let feature = features.add(input).unwrap();
         assert!(
@@ -1161,9 +1380,9 @@ mod tests {
         // §12.4: the input path removes the line; a second deleteMe throws the
         // not-attached message.
         let features = FoldFeatures::new();
-        let mut input = features.create_fold_feature_input(Some(face(1))).unwrap();
-        let mut first = input
-            .bend_lines_mut()
+        let input = features.create_fold_feature_input(Some(face(1))).unwrap();
+        let first = input
+            .bend_lines()
             .add(
                 Some(line(1)),
                 Some(real(0.5)),
@@ -1171,8 +1390,8 @@ mod tests {
                 true,
             )
             .unwrap();
-        let mut second = input
-            .bend_lines_mut()
+        let second = input
+            .bend_lines()
             .add(
                 Some(line(2)),
                 Some(real(0.5)),
@@ -1181,13 +1400,16 @@ mod tests {
             )
             .unwrap();
         // Deleting the first re-indexes the remaining owner.
-        assert!(first.delete_me(input.bend_lines_mut()).unwrap());
+        assert!(first.delete_me().unwrap());
         assert_eq!(input.bend_lines().count(), 1);
-        assert_eq!(input.bend_lines().item(0).unwrap().bend_line(), line(2));
-        assert!(second.delete_me(input.bend_lines_mut()).unwrap());
+        assert_eq!(
+            input.bend_lines().item(0).unwrap().bend_line().unwrap(),
+            line(2)
+        );
+        assert!(second.delete_me().unwrap());
         assert_eq!(input.bend_lines().count(), 0);
         // The detached definition refuses a second deleteMe.
-        let err = first.delete_me(input.bend_lines_mut()).unwrap_err();
+        let err = first.delete_me().unwrap_err();
         assert_eq!(
             err.message(),
             "deleteMe is only supported for temporary (input) bend line definitions"
@@ -1201,9 +1423,9 @@ mod tests {
         let mut features = FoldFeatures::new();
         let input = one_line_input(&features);
         let feature = features.add(input).unwrap();
-        let mut lines = feature.bend_lines.clone();
-        let mut def = lines.item_mut(0).unwrap().clone();
-        let err = def.delete_me(&mut lines).unwrap_err();
+        assert!(feature.timeline_object().roll_to(true));
+        let def = feature.bend_lines().item(0).unwrap();
+        let err = def.delete_me().unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), "At least one bend line must be defined");
         // The fold itself is unchanged.
@@ -1403,5 +1625,144 @@ mod tests {
         values.is_use_corner_relief = true;
         values.two_bend_shape = TwoBendReliefShapes::Tear;
         assert_eq!(fold_validate_inputs(&values), None);
+    }
+    #[test]
+    fn add_runs_the_compute_validation() {
+        // §12.6 at add: a fold at angle 0 fails with FOLD_INVALID_ANGLE (code 3) and is
+        // not added; an angle string reads degrees, so "90" passes and "180" fails.
+        let mut features = FoldFeatures::new();
+        for (angle, expected) in [
+            (real(0.0), Some(failure::FOLD_INVALID_ANGLE)),
+            (
+                ValueInput::Expression("180".to_owned()),
+                Some(failure::FOLD_INVALID_ANGLE),
+            ),
+            (
+                ValueInput::Expression("2 cm".to_owned()),
+                Some(INVALID_BEND_ANGLE_MSG),
+            ),
+            (ValueInput::Expression("90".to_owned()), None),
+        ] {
+            let input = features.create_fold_feature_input(Some(face(1))).unwrap();
+            input
+                .bend_lines()
+                .add(
+                    Some(line(1)),
+                    Some(angle),
+                    FoldBendLinePositionTypes::Center,
+                    true,
+                )
+                .unwrap();
+            match expected {
+                Some(message) => {
+                    let err = features.add(input).unwrap_err();
+                    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+                    assert_eq!(err.message(), message);
+                }
+                None => assert!(features.add(input).is_ok()),
+            }
+        }
+        assert_eq!(features.count(), 1);
+        // An override radius below the 0.001 cm floor fails step 6.
+        let mut input = one_line_input(&features);
+        input
+            .bend_radius_override_mut()
+            .set_override(Some(real(0.0005)));
+        assert_eq!(
+            features.add(input).unwrap_err().message(),
+            failure::FOLD_INVALID_RADIUS
+        );
+    }
+
+    #[test]
+    fn feature_edits_need_the_roll_back_and_pass_the_validation() {
+        // §1.10: at the timeline end setting the bend angle fails with code 3 and the
+        // line keeps its angle; rolled back, an invalid angle is refused and a valid one
+        // stored.
+        let mut features = FoldFeatures::new();
+        let feature = features.add(one_line_input(&features)).unwrap();
+        let def = feature.bend_lines().item(0).unwrap();
+        let err = def.set_bend_angle_value(real(1.0)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), CANNOT_BE_EDITED_MSG);
+        assert!(feature.set_is_use_corner_relief(false).is_err());
+        assert!(feature.is_use_corner_relief());
+        assert!(feature.timeline_object().roll_to(true));
+        let err = def.set_bend_angle_value(real(0.0)).unwrap_err();
+        assert_eq!(err.message(), failure::FOLD_INVALID_ANGLE);
+        assert_eq!(
+            def.bend_angle_value_stored().unwrap(),
+            real(-std::f64::consts::FRAC_PI_2)
+        );
+        assert!(def.set_bend_angle_value(real(1.0)).unwrap());
+        // The edit is visible through every handle of the feature.
+        let again = features.item(0).unwrap();
+        assert_eq!(
+            again
+                .bend_lines()
+                .item(0)
+                .unwrap()
+                .bend_angle_value_stored()
+                .unwrap(),
+            real(1.0)
+        );
+        assert!(
+            again
+                .bend_lines()
+                .item(0)
+                .unwrap()
+                .bend_angle_value()
+                .is_none()
+        );
+        // A feature-side line addition is an edit too.
+        let added = feature
+            .bend_lines()
+            .add(
+                Some(line(9)),
+                Some(real(0.5)),
+                FoldBendLinePositionTypes::End,
+                false,
+            )
+            .unwrap();
+        assert!(!added.is_temporary());
+        assert_eq!(features.item(0).unwrap().bend_lines().count(), 2);
+        assert!(added.delete_me().unwrap());
+        assert_eq!(feature.bend_lines().count(), 1);
+    }
+
+    #[test]
+    fn a_line_handle_only_touches_its_own_collection() {
+        // The first line of input A cannot delete the first line of input B.
+        let features = FoldFeatures::new();
+        let a = one_line_input(&features);
+        let b = one_line_input(&features);
+        let line_a = a.bend_lines().item(0).unwrap();
+        assert!(line_a.delete_me().unwrap());
+        assert_eq!(a.bend_lines().count(), 0);
+        assert_eq!(b.bend_lines().count(), 1);
+        // The removed handle finds nothing any more.
+        assert!(line_a.delete_me().is_err());
+        assert_eq!(line_a.bend_line().unwrap_err(), SheetMetalError::Deleted);
+        // A feature-side handle refuses to delete a line removed from the feature.
+        let mut features = FoldFeatures::new();
+        let input = one_line_input(&features);
+        input
+            .bend_lines()
+            .add(
+                Some(line(8)),
+                Some(real(0.5)),
+                FoldBendLinePositionTypes::Start,
+                true,
+            )
+            .unwrap();
+        let feature = features.add(input).unwrap();
+        feature.timeline_object().roll_to(true);
+        let first = feature.bend_lines().item(0).unwrap();
+        let stale = first.clone();
+        assert!(first.delete_me().unwrap());
+        assert_eq!(
+            stale.delete_me().unwrap_err().message(),
+            BEND_LINE_NOT_FOUND_MSG
+        );
     }
 }
