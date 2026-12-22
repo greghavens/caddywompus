@@ -26,7 +26,6 @@ use cw_units::{UnitContext, UnitSystem};
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
-use crate::extrude::value_text;
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::ParamId;
 
@@ -1542,14 +1541,6 @@ fn mark_recompute(comp: &mut Component, id: FeatureId) {
     }
 }
 
-/// Overwrites one parameter's expression with the settled text (the creation path
-/// writes the settled values over the "0" placeholders, §24.6).
-fn write_expr(comp: &mut Component, pid: ParamId, text: &str) {
-    if let Some(param) = comp.param_mut(pid) {
-        param.set_expression(text);
-    }
-}
-
 /// Builds one feature-side edge set from its input (§24.6): the add-time checks
 /// run first, then the set's parameters are allocated in the settled creation
 /// order (the roles of [`edge_set_roles`]), the settled expressions overwrite the
@@ -1574,44 +1565,44 @@ fn build_edge_set(
     // The settled expressions overwrite the "0" placeholders (§24.6).
     let mut it = params.iter().copied();
     if let (Some(pid), Some(weight)) = (it.next(), input.tangency_weight.as_ref()) {
-        write_expr(comp, pid, &value_text(weight));
+        comp.write_value(pid, weight);
     }
     match input.kind {
         FilletEdgeSetKind::ConstantRadius => {
             if let (Some(pid), Some(radius)) = (it.next(), input.radius.as_ref()) {
-                write_expr(comp, pid, &value_text(radius));
+                comp.write_value(pid, radius);
             }
         }
         FilletEdgeSetKind::ChordLength => {
             if let (Some(pid), Some(chord)) = (it.next(), input.chord_length.as_ref()) {
-                write_expr(comp, pid, &value_text(chord));
+                comp.write_value(pid, chord);
             }
         }
         FilletEdgeSetKind::Asymmetric => {
             if let (Some(pid), Some(offset)) = (it.next(), input.offset_one.as_ref()) {
-                write_expr(comp, pid, &value_text(offset));
+                comp.write_value(pid, offset);
             }
             if let (Some(pid), Some(offset)) = (it.next(), input.offset_two.as_ref()) {
-                write_expr(comp, pid, &value_text(offset));
+                comp.write_value(pid, offset);
             }
         }
         FilletEdgeSetKind::VariableRadius => {
             if let (Some(pid), Some(radius)) = (it.next(), input.start_radius.as_ref()) {
-                write_expr(comp, pid, &value_text(radius));
+                comp.write_value(pid, radius);
             }
             if let (Some(pid), Some(radius)) = (it.next(), input.end_radius.as_ref()) {
-                write_expr(comp, pid, &value_text(radius));
+                comp.write_value(pid, radius);
             }
             // The radius loop: one `MidRadius` per mid point; then one `MidParams`
             // per mid point, holding the mid point's position (m-z §24.6).
             for radius in &input.mid_radii {
                 if let Some(pid) = it.next() {
-                    write_expr(comp, pid, &value_text(radius));
+                    comp.write_value(pid, radius);
                 }
             }
             for position in &input.mid_positions {
                 if let Some(pid) = it.next() {
-                    write_expr(comp, pid, &value_text(position));
+                    comp.write_value(pid, position);
                 }
             }
         }
@@ -1950,8 +1941,8 @@ impl FilletEdgeSet {
         // The new point's parameters (§24.6 roles; CF-45).
         let radius_pid = comp.allocate_param("MidRadius", "0");
         let position_pid = comp.allocate_param("MidParams", "0");
-        write_expr(comp, radius_pid, &value_text(&radius));
-        write_expr(comp, position_pid, &value_text(&position));
+        comp.write_value(radius_pid, &radius);
+        comp.write_value(position_pid, &position);
         let Some(state) = comp.fillet_state_mut(feature) else {
             return Err(FeatureError::InternalValidation("no fillet state"));
         };
