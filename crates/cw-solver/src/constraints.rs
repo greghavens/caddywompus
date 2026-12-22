@@ -526,7 +526,7 @@ impl Constraint2D {
         }
     }
 
-    /// P1: the safe public evaluator — the same rows as [`Self::residuals`], but an
+    /// The safe public evaluator — the same rows as [`Self::residuals`], but an
     /// invalid operand index (the pose closure answers `None`) or a `row_offset` whose
     /// end overflows is reported as [`SolverError::InvalidHandle`] instead of panicking
     /// on slice indexing / resize. Valid input produces exactly the unchecked rows.
@@ -568,7 +568,7 @@ pub fn pose_fn(bodies: &[RigidBody], radii: &[f64]) -> impl Fn(usize) -> (f64, f
     }
 }
 
-/// P1: the safe companion to [`pose_fn`] — the closure answers `None` for an index
+/// The safe companion to [`pose_fn`] — the closure answers `None` for an index
 /// outside `bodies` instead of panicking on slice indexing. Feed it to
 /// [`Constraint2D::try_residuals`].
 pub fn pose_fn_checked(
