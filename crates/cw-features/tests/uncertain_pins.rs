@@ -1352,114 +1352,109 @@ fn counterbore_countersink_factories_seed_the_head() {
     }
 }
 
-/// CF-39: the settled head frusta (`buildToolBody` unions them with the bore
-/// frustum) compute from the landed on-demand parameters; while no API path has
-/// landed them (the current model state: the factories carry only the diameter,
-/// CF-27) the compute skips the head frustum. The health gates apply to landed
-/// dimensions only.
+/// The counterbore and countersink heads join the bore: the part of the bore the
+/// head covers counts once. A head no wider than the bore fails the health gate
+/// whatever its depth or angle; a zero depth or angle builds no head.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn hole_compute_heads_need_landed_dimensions() {
-    let mut comp = Component::new();
-    let mut input = HoleFeatureInput::create_counterbore_input(
-        Some(ValueInput::Real(1.0)),
-        Some(ValueInput::Real(2.0)),
-        Some(ValueInput::Real(1.0)),
-        true,
-    )
-    .unwrap();
-    input
-        .set_position(HolePositionDefinition::SketchPoint {
-            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
-        })
-        .unwrap();
-    input
-        .set_all_extent(cw_features::ExtentDirection::Negative)
-        .unwrap();
-    let id = HoleFeatures::add(&mut comp, &input).unwrap();
+fn hole_heads_join_the_bore() {
+    use std::f64::consts::PI;
 
-    // The base roles settle: depth 3 cm, diameter 1 cm (radius 0.5), tip angle
-    // 2 rad (the tip cone: height 0.5 / tan(1)).
-    let pids: Vec<ParamId> = comp.feature(id).unwrap().parameters().to_vec();
-    comp.param_mut(pids[0]).unwrap().set_expression("3");
-    comp.param_mut(pids[1]).unwrap().set_expression("1");
-    comp.param_mut(pids[2]).unwrap().set_expression("2");
-    let bore_tip = std::f64::consts::PI * 0.5 * 0.5 * 3.0
-        + std::f64::consts::PI * 0.5 * 0.5 * (0.5 / (2.0_f64 / 2.0).tan()) / 3.0;
+    // Depth 3 cm, bore diameter 1 cm (radius 0.5), tip angle 2 rad.
+    let add = |head: (f64, f64), counterbore: bool| {
+        let mut comp = hole_box_component();
+        let mut input = if counterbore {
+            HoleFeatureInput::create_counterbore_input(
+                Some(ValueInput::Real(1.0)),
+                Some(ValueInput::Real(head.0)),
+                Some(ValueInput::Real(head.1)),
+                true,
+            )
+        } else {
+            HoleFeatureInput::create_countersink_input(
+                Some(ValueInput::Real(1.0)),
+                Some(ValueInput::Real(head.0)),
+                Some(ValueInput::Real(head.1)),
+                true,
+            )
+        }
+        .unwrap();
+        input
+            .set_position(HolePositionDefinition::SketchPoint {
+                sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+            })
+            .unwrap();
+        input.set_distance_extent(ValueInput::Real(3.0)).unwrap();
+        input.set_tip_angle(ValueInput::Real(2.0)).unwrap();
+        let id = HoleFeatures::add(&mut comp, &input).unwrap();
+        (comp, id)
+    };
+    let bore_tip = PI * 0.25 * 3.0 + PI * 0.25 * (0.5 / 1.0_f64.tan()) / 3.0;
 
-    // No head dimensions landed: the head frustum is skipped (bore + tip only),
-    // the topology stays None (the CF-25 seam).
+    // Counterbore diameter 2, depth 1: the head cylinder (π) minus the covered
+    // bore (0.25π).
+    let (mut comp, id) = add((2.0, 1.0), true);
+    assert_eq!(
+        hole_roles(&comp, id),
+        vec![
+            "HoleDepth",
+            "HoleDiameter",
+            "TipAngle",
+            "CBDepth",
+            "CBDiameter"
+        ]
+    );
     let computed = comp.compute_hole(id).unwrap();
-    assert!(computed.topology.is_none());
-    assert!((computed.volume - bore_tip).abs() < 1e-9);
+    assert!((computed.volume - (bore_tip + 0.75 * PI)).abs() < 1e-9);
 
-    // The dimensions land (the conversion path's allocation, U-GEN4/B):
-    // CBDiameter 2 cm (radius 1 > the bore radius), CBDepth 1 cm → the
-    // counterbore cylinder unions in.
-    let cb_depth = comp.allocate_param("CBDepth", "1");
-    let cb_diameter = comp.allocate_param("CBDiameter", "2");
-    let state = comp.hole_state_mut(id).unwrap();
-    state.cb_depth = Some(cb_depth);
-    state.cb_diameter = Some(cb_diameter);
-    let cb_cylinder = std::f64::consts::PI * 1.0 * 1.0 * 1.0;
+    // A zero counterbore depth builds no head.
+    let (mut comp, id) = add((2.0, 0.0), true);
+    assert!((comp.compute_hole(id).unwrap().volume - bore_tip).abs() < 1e-9);
+
+    // A counterbore no wider than the bore fails the gate, even at depth 0.
+    for depth in [1.0, 0.0] {
+        let (mut comp, id) = add((1.0, depth), true);
+        let err = comp.compute_hole(id).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    }
+
+    // Countersink diameter 2, angle 1 rad: the frustum from radius 1 down to the
+    // bore radius, height 0.5 / tan(0.5), minus the covered bore.
+    let (mut comp, id) = add((2.0, 1.0), false);
+    assert_eq!(
+        hole_roles(&comp, id),
+        vec![
+            "HoleDepth",
+            "HoleDiameter",
+            "TipAngle",
+            "CSDiameter",
+            "CSAngle"
+        ]
+    );
+    let h = 0.5 / 0.5_f64.tan();
+    let frustum = PI * h / 3.0 * (1.0 + 0.5 + 0.25);
     let computed = comp.compute_hole(id).unwrap();
-    assert!((computed.volume - (bore_tip + cb_cylinder)).abs() < 1e-9);
+    assert!((computed.volume - (bore_tip + frustum - 0.25 * PI * h)).abs() < 1e-9);
 
-    // A zero counterbore depth skips the frustum (no error).
-    comp.param_mut(cb_depth).unwrap().set_expression("0");
-    let computed = comp.compute_hole(id).unwrap();
-    assert!((computed.volume - bore_tip).abs() < 1e-9);
+    // A zero countersink angle builds no head.
+    let (mut comp, id) = add((2.0, 0.0), false);
+    assert!((comp.compute_hole(id).unwrap().volume - bore_tip).abs() < 1e-9);
 
-    // HOLE_CBORE_DEPTH_ERROR: the counterbore diameter must exceed the bore
-    // diameter (code 2).
-    comp.param_mut(cb_depth).unwrap().set_expression("1");
-    comp.param_mut(cb_diameter).unwrap().set_expression("1");
-    let err = comp.compute_hole(id).unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    // A countersink no wider than the bore fails the gate, even at angle 0.
+    for angle in [1.0, 0.0] {
+        let (mut comp, id) = add((1.0, angle), false);
+        let err = comp.compute_hole(id).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    }
 
-    // The countersink hole: CSDiameter 2 cm (radius 1 > 0.5), CSAngle 1 rad →
-    // the cone frustum tapers from the CS radius to the bore radius, height
-    // (1 - 0.5) / tan(0.5).
-    let mut input = HoleFeatureInput::create_countersink_input(
-        Some(ValueInput::Real(1.0)),
-        Some(ValueInput::Real(2.0)),
-        Some(ValueInput::Real(1.0)),
-        true,
-    )
-    .unwrap();
-    input
-        .set_position(HolePositionDefinition::SketchPoint {
-            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
-        })
-        .unwrap();
-    input
-        .set_all_extent(cw_features::ExtentDirection::Negative)
-        .unwrap();
-    let cs_id = HoleFeatures::add(&mut comp, &input).unwrap();
-    let pids: Vec<ParamId> = comp.feature(cs_id).unwrap().parameters().to_vec();
-    comp.param_mut(pids[0]).unwrap().set_expression("3");
-    comp.param_mut(pids[1]).unwrap().set_expression("1");
-    comp.param_mut(pids[2]).unwrap().set_expression("2");
-    let cs_diameter = comp.allocate_param("CSDiameter", "2");
-    let cs_angle = comp.allocate_param("CSAngle", "1");
-    let state = comp.hole_state_mut(cs_id).unwrap();
-    state.cs_diameter = Some(cs_diameter);
-    state.cs_angle = Some(cs_angle);
-    let cs_h = (1.0 - 0.5) / (1.0_f64 / 2.0).tan();
-    let cs_frustum = std::f64::consts::PI * cs_h / 3.0 * (1.0 * 1.0 + 1.0 * 0.5 + 0.5 * 0.5);
-    let computed = comp.compute_hole(cs_id).unwrap();
-    assert!((computed.volume - (bore_tip + cs_frustum)).abs() < 1e-9);
-
-    // A countersink angle outside (0, π) skips the frustum (no error).
-    comp.param_mut(cs_angle).unwrap().set_expression("0");
-    let computed = comp.compute_hole(cs_id).unwrap();
-    assert!((computed.volume - bore_tip).abs() < 1e-9);
-
-    // HOLE_CSUNK_DEPTH_ERROR: the countersink diameter must exceed the bore
-    // diameter (code 2).
-    comp.param_mut(cs_diameter).unwrap().set_expression("1");
-    let err = comp.compute_hole(cs_id).unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    // A missing value in any factory position is code 3.
+    let r = || Some(ValueInput::Real(1.0));
+    for (a, b, c) in [(None, r(), r()), (r(), None, r()), (r(), r(), None)] {
+        let err = HoleFeatureInput::create_counterbore_input(a.clone(), b.clone(), c.clone(), true)
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = HoleFeatureInput::create_countersink_input(a, b, c, true).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
 }
 
 // Thread tests
@@ -1721,12 +1716,11 @@ fn owned_thread_redefine() {
     assert_eq!(stored.thread_designation(), "M10x1.5");
 }
 
-/// CF-34: a designation duplicated across two sizes of one family resolves to
-/// the first size in storage order — even when that first occurrence is
-/// obsolete ('1 9/16-6 UN' under '1.5' (obsolete) and '1.5625' in ANSI Unified).
+/// A designation listed under two sizes of one family resolves to the first
+/// size in code-unit order of the size string; an obsolete copy is never
+/// found, and the designation match is case-sensitive.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn duplicate_designation_first_size_wins() {
+fn duplicate_designation_resolves_to_first_live_size() {
     let info = ThreadInfo::create(
         false,
         true,
@@ -1736,80 +1730,109 @@ fn duplicate_designation_first_size_wins() {
         true,
     )
     .unwrap();
-    assert_eq!(info.thread_size(), "1.5");
-}
-
-/// CF-35: the empty face list fails with code 3 (the real behaviour — null,
-/// empty thread, or the uniformity error — is unsettled).
-#[test]
-#[ignore = "needs differential confirmation"]
-fn empty_face_list_fails_code3() {
-    let info = ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "6H", true).unwrap();
-    let err = ThreadFeatureInput::new(vec![], info).unwrap_err();
+    assert_eq!(info.thread_size(), "1.5625");
+    let info = ThreadInfo::create(false, true, "GB Metric profile", "M330x6", "6H", true).unwrap();
+    assert_eq!(info.thread_size(), "330.0");
+    let err =
+        ThreadInfo::create(false, true, "ISO Metric profile", "m6x1", "6H", true).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-36: a class matching no entry falls back to the first gender-matching
-/// entry in table order (M10x1.5 internal: the entries are 6g, 6H, 4g6g; the
-/// first internal entry is 6H).
+/// The thread input accepts an empty face list; adding it creates nothing and
+/// fails with code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn class_mismatch_falls_back_to_first_gender_match() {
+fn thread_without_faces_fails_add_with_code_2() {
+    let info = ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "6H", true).unwrap();
+    let input = ThreadFeatureInput::new(vec![], info).expect("an empty list is stored");
+    assert!(input.input_cylindrical_faces().is_empty());
+    let mut comp = Component::new();
+    let err = add_thread(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(cw_features::thread::ThreadFeatures::new(&comp).count(), 0);
+    assert_eq!(
+        get_last_error().code(),
+        FeatureErrorCode::InternalValidationError
+    );
+}
+
+/// The class is looked up exactly in the table of the info's gender; a class
+/// that is missing there fails with code 3 and there is no fallback.
+#[test]
+fn thread_class_must_match_exactly() {
+    for class in ["9H", "6h"] {
+        let err = ThreadInfo::create(false, true, "ISO Metric profile", "M10x1.5", class, true)
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
     let info =
-        ThreadInfo::create(false, true, "ISO Metric profile", "M10x1.5", "9H", true).unwrap();
+        ThreadInfo::create(false, true, "ISO Metric profile", "M10x1.5", "6H", true).unwrap();
     assert_eq!(info.thread_class(), "6H");
 }
 
-/// CF-37: the tapped record carries no family key; the hidden-thread path
-/// resolves the family by table order — 'M6x1' lives in ANSI Metric M Profile,
-/// GB Metric profile and ISO Metric profile, and the first wins.
+/// A tapped hole's thread is the thread information the hole was given: the
+/// family comes from the info, not from a search of the tables.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn tapped_designation_resolves_to_first_family() {
-    let mut comp = Component::new();
+fn tapped_hole_thread_keeps_the_given_family() {
+    let tapped_family = |family: &str| {
+        let info = ThreadInfo::create(false, true, family, "M6x1", "6H", true).unwrap();
+        let mut comp = hole_box_component();
+        let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
+        input
+            .set_position(HolePositionDefinition::SketchPoint {
+                sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+            })
+            .unwrap();
+        input.set_distance_extent(ValueInput::Real(1.0)).unwrap();
+        input.set_to_tapped_hole(Some(&info)).unwrap();
+        assert_eq!(input.tap_type(), cw_features::HoleTapType::Tapped);
+        let id = HoleFeatures::add(&mut comp, &input).unwrap();
+        let thread = tapped_thread(&comp, id).expect("the tapped hole owns its hidden thread");
+        let info = thread.thread_info();
+        assert_eq!(info.thread_designation(), "M6x1");
+        assert_eq!(info.thread_class(), "6H");
+        info.thread_type().to_owned()
+    };
+    assert_eq!(tapped_family("GB Metric profile"), "GB Metric profile");
+    assert_eq!(tapped_family("ISO Metric profile"), "ISO Metric profile");
+
+    // A missing info is code 3.
     let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
-    input
-        .set_position(HolePositionDefinition::SketchPoint {
-            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
-        })
-        .unwrap();
-    input.set_to_tapped_hole("M6", "M6x1").unwrap();
-    let id = HoleFeatures::add(&mut comp, &input).unwrap();
-    let thread = tapped_thread(&comp, id).expect("the tapped hole owns its hidden thread");
-    assert_eq!(thread.thread_info().thread_type(), "ANSI Metric M Profile");
+    let err = input.set_to_tapped_hole(None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-38: an unresolvable tapped designation leaves the hole threadless — the
-/// hole addition still succeeds, and the compute seam fails with code 2. The
-/// hole.rs doc example's "M6x1.0" form is exactly such a designation (the
-/// tables carry "M6x1", not "M6x1.0").
+/// A designation the tables do not list ("M6x1.0") fails the thread info with
+/// code 3, so a tapped hole always has a resolved thread.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn unresolvable_tapped_designation_leaves_hole_threadless() {
-    let mut comp = Component::new();
+fn unlisted_tapped_designation_fails_the_thread_info() {
+    let err =
+        ThreadInfo::create(false, true, "ISO Metric profile", "M6x1.0", "6H", true).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let mut comp = hole_box_component();
     let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
     input
         .set_position(HolePositionDefinition::SketchPoint {
             sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
         })
         .unwrap();
-    input.set_to_tapped_hole("M6", "M6x1.0").unwrap();
+    input.set_distance_extent(ValueInput::Real(1.0)).unwrap();
+    input.set_to_tapped_hole(Some(&m6_internal())).unwrap();
     let id = HoleFeatures::add(&mut comp, &input).expect("the hole addition succeeds");
-    assert!(tapped_thread(&comp, id).is_none());
-    let err = tapped_thread_info(&comp, id).unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert!(tapped_thread(&comp, id).is_some());
+    assert!(tapped_thread_info(&comp, id).is_ok());
 }
 
-/// CF-40: the cosmetic straight readback is settled for NPT (M–Z §22.1);
-/// whether it generalizes to the other tapered families (BSP and friends)
-/// is unsettled. The modelled behaviour: the flag applies to every cosmetic
-/// tapered add.
+/// An attached thread info reads tapered only when its thread belongs to a
+/// taper-tapped hole; a thread feature that belongs to no hole reads straight
+/// whatever its family, and a standalone info keeps the flag it was created
+/// with.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn cosmetic_tapered_readback_straight() {
+fn attached_thread_info_taper_follows_the_owner() {
     let info = ThreadInfo::create(true, true, "BSP Taper Internal", "Rc 1/4", "", true).unwrap();
-    let input =
-        ThreadFeatureInput::new(vec![ThreadFace::new(true, false, 2.0)], info).expect("uniform");
+    assert!(info.is_tapered(), "a standalone tapered info reads true");
+    let input = ThreadFeatureInput::new(vec![ThreadFace::new(true, false, 2.0)], info.clone())
+        .expect("uniform");
     let mut comp = Component::new();
     cw_features::thread::ThreadFeatures::add(&mut comp, &input).expect("cosmetic add");
     let thread = cw_features::thread::ThreadFeatures::new(&comp)
@@ -1817,21 +1840,54 @@ fn cosmetic_tapered_readback_straight() {
         .unwrap();
     assert!(!thread.is_tapered());
     assert!(!thread.thread_info().is_tapered());
+
+    // The hidden thread of a taper-tapped hole reads true.
+    let mut comp = hole_box_component();
+    let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
+    input
+        .set_position(HolePositionDefinition::SketchPoint {
+            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+        })
+        .unwrap();
+    input.set_distance_extent(ValueInput::Real(1.0)).unwrap();
+    input.set_to_tapped_hole(Some(&m6_internal())).unwrap();
+    input
+        .set_length_and_offset(ValueInput::Real(0.5), ValueInput::Real(0.1))
+        .unwrap();
+    input.set_is_modeled(true).unwrap();
+    assert!(!input.is_full_length());
+    input.set_to_tapped_hole(Some(&info)).unwrap();
+    assert_eq!(input.tap_type(), cw_features::HoleTapType::TaperTapped);
+    assert!(input.is_full_length());
+    assert!(!input.is_modeled());
+    assert!(input.thread_length().is_none());
+    let id = HoleFeatures::add(&mut comp, &input).unwrap();
+    let thread = tapped_thread(&comp, id).expect("the hidden thread");
+    assert!(thread.is_tapered());
+    assert!(thread.thread_info().is_tapered());
+    assert!(tapped_thread_info(&comp, id).unwrap().is_tapered());
 }
 
-/// CF-41: the empty hub library id yields the public-library display name —
-/// the fixture confirms the shape but not the string; the model returns the
-/// empty string as a placeholder. An unknown id fails with code 3
-/// (fixture-confirmed).
+/// The built-in thread tables belong to the empty library id, whose display
+/// name is a fixed two-word, 14-character name in both modes; an unknown id
+/// fails with code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn empty_hub_id_display_name() {
-    let q = ThreadDataQuery::create(false);
-    assert_eq!(q.get_hub_library_display_name("").unwrap(), "");
-    let err = q
-        .get_hub_library_display_name("no-such-library")
-        .unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    for tapered in [false, true] {
+        let q = ThreadDataQuery::create(tapered);
+        let name = q.get_hub_library_display_name("").unwrap();
+        assert_eq!(name.chars().count(), 14);
+        let words: Vec<&str> = name.split(' ').collect();
+        assert_eq!(words.len(), 2);
+        for word in words {
+            assert!(word.chars().next().unwrap().is_uppercase());
+        }
+        assert_eq!(name, cw_features::thread::SHARED_THREAD_LIBRARY_NAME);
+        let err = q
+            .get_hub_library_display_name("no-such-library")
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
 }
 
 use cw_features::fillet::{
