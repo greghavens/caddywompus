@@ -153,8 +153,10 @@ impl Prompter for DesktopPrompter {
     fn save_changes(&mut self, name: &str) -> SaveChoice {
         let answer = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
-            .set_title("caddywompus")
-            .set_description(format!("Save the changes to {name} before closing?"))
+            .set_title("Unsaved changes")
+            .set_description(format!(
+                "Changes to {name} have not been saved. They are lost unless you save them now."
+            ))
             .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
                 "Save".to_owned(),
                 "Don't Save".to_owned(),
@@ -172,7 +174,7 @@ impl Prompter for DesktopPrompter {
 
     fn save_path(&mut self, suggested_name: &str) -> Option<PathBuf> {
         rfd::FileDialog::new()
-            .set_title("Save")
+            .set_title("Save Document As")
             .add_filter("caddywompus design", &["c3d"])
             .set_file_name(format!("{suggested_name}.c3d"))
             .save_file()
