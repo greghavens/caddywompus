@@ -171,8 +171,8 @@ fn rotation_with_zero_axis() {
 
 #[test]
 fn rotate_to_fallback_uses_unnormalised_from() {
-    // Mechanism confirmed: antiparallel falls back to a perpendicular axis (details in the
-    // review registry); Fusion's exact perpendicular axis is not recoverable. Item 13.
+    // Mechanism confirmed: antiparallel yields a π rotation about a perpendicular axis
+    // (details in the review registry); Fusion's exact perpendicular axis is not recoverable. Item 13.
     let from = Vector3::new(0.01, 0.0, 0.1);
     let m = Matrix4::rotate_to(from, -from, None).unwrap();
     let axis = Vector3::new(0.1, 0.0, -0.01).normalized();
@@ -213,8 +213,8 @@ fn non_finite_inputs_are_stored() {
 
 #[test]
 fn bounding_box_corner_order() {
-    // Confirmed: the reference bounding-box constructor swaps per axis; setters re-order too.
-    // Item 15.
+    // Confirmed: the reference bounding-box constructor swaps per axis; bound-setting entry
+    // points re-order too (setter identity in the review registry). Item 15.
     let b = BoundingBox3::new(Point3::new(1.0, 0.0, 5.0), Point3::new(0.0, 1.0, 2.0));
     assert_eq!(
         (b.min, b.max),
@@ -232,7 +232,7 @@ fn bounding_box_corner_order() {
 fn bounding_box_3d_boundaries() {
     // Confirmed-divergent: contains is boundary-inclusive but Fusion applies an outer tolerance
     // (details in the review registry); cw-math's exact rule = tol 0. The reference intersects
-    // check is identified in the review registry. Item 16.
+    // rule is recorded in the review registry. Item 16.
     let b = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
     assert!(b.contains(Point3::new(1.0, 1.0, 1.0)));
     assert!(!b.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));
@@ -249,7 +249,7 @@ fn bounding_box_3d_boundaries() {
 #[test]
 fn oriented_box_rules() {
     // Confirmed-divergent: all acceptance rules match the reference constructor, with two
-    // differences — the reference stores both directions normalised (details in the
+    // differences — the reference's direction read-back is normalised (storage details in the
     // review registry; cw-math also squares the width up, which can affect containment), and it
     // accepts positive infinite dimensions while cw-math rejects every non-finite size. Item 17.
     let c = Point3::ORIGIN;
@@ -318,8 +318,9 @@ fn evaluator_out_of_range_fails() {
 
 #[test]
 fn tangent_and_curvature_conventions() {
-    // Divergent (tangent): Fusion returns the RAW derivative, no normalisation, no zero error;
-    // cw-math's unit tangent + Err(Degenerate) is stricter. Curvature matches. Item 19.
+    // Divergent (tangent): Fusion's tangent output is unnormalised (the raw first derivative),
+    // and a zero derivative is not an error; cw-math's unit tangent + Err(Degenerate) is
+    // stricter. Curvature matches. Item 19.
     let c = Circle2 {
         center: Point2::ORIGIN,
         radius: 2.0,
@@ -361,7 +362,7 @@ fn length_sign_and_overrun() {
 #[ignore = "UNCERTAIN.md item 21: Fusion stroke point count depends on kernel sampling, not recoverable"]
 fn strokes_point_counts() {
     // PINNED: tol <= 0 rejection matches Fusion, but the 9-point count is cw-math's own
-    // sampler — Fusion's depends on unrecoverable kernel sampling. Item 21.
+    // sampler — Fusion's point count is not recoverable (details in the review registry). Item 21.
     let c = Circle2 {
         center: Point2::ORIGIN,
         radius: 1.0,

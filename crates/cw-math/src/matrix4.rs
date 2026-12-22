@@ -21,9 +21,9 @@ use crate::vector::Vector3;
 /// Determinant magnitude at or below which a matrix counts as singular for inversion.
 ///
 /// Confirmed-divergent (UNCERTAIN.md item 9): Fusion never rejects a singular matrix — its
-/// inverse copies the inf/NaN result cells and reports success — so cw-math's absolute
-/// `|det| <= 1e-12` rejection is stricter. This constant and [`is_singular_determinant`] are
-/// the single place that decides it, for both matrix types.
+/// inverse reports success with the inf/NaN result cells (details in the review registry) — so
+/// cw-math's absolute `|det| <= 1e-12` rejection is stricter. This constant and
+/// [`is_singular_determinant`] are the single place that decides it, for both matrix types.
 pub const SINGULAR_DETERMINANT_TOLERANCE: f64 = 1e-12;
 
 /// True when a determinant makes a matrix non-invertible: `|det| <= 1e-12`, NaN, or infinite.

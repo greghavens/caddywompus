@@ -50,7 +50,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    from normalisation. Test: `non_finite_inputs_are_stored`.
    CONFIRMED. No storage path rejects non-finite input, and both infinities are preserved as
    given. The guarded normalisation cw-math keeps divides only when |v| exceeds the
-   equal-vector tolerance, exactly as the reference does (details in the review registry): a
+   equal-vector tolerance (the reference's guard rule is recorded in the review registry): a
    NaN length fails the guard and the vector is returned unchanged, but an infinite length
    passes it and scales the vector — an infinite component can become NaN (inf · 0) while
    finite components are zeroed.
@@ -70,7 +70,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 7. **`get_cell`/`set_cell` out of range** fail with an index error. Test:
    `matrix_cell_out_of_range`.
-   CONFIRMED-DIVERGENT. Fusion never range-checks a cell: no bounds check (details in the
+   CONFIRMED-DIVERGENT. Fusion never range-checks a cell index (bounds-check details in the
    review registry).
    cw-math keeps `IndexOutOfRange` as the safe-Rust equivalent — it rejects
    out-of-range cell indices.
@@ -88,18 +88,17 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    overflowing infinite determinant); the matrix is left unchanged. Where:
    `SINGULAR_DETERMINANT_TOLERANCE`, `is_singular_determinant`. Test:
    `matrix_singular_threshold`.
-   CONFIRMED-DIVERGENT. Fusion never rejects a singular matrix: the reference invert copies all
-   16 result cells (inf/NaN included) and returns true. The kernel inverse is identified in
-   the review registry. cw-math's
-   absolute `|det| <= 1e-12`
+   CONFIRMED-DIVERGENT. Fusion never rejects a singular matrix: the reference invert returns
+   the inf/NaN-filled result and true (inverse-path and result details in the review registry).
+   cw-math's absolute `|det| <= 1e-12`
    rejection is stricter; kept (the cw-compute consumers keep compiling unchanged).
 
 10. **Non-orthogonal coordinate systems** are accepted as given by the coordinate-system
     setter, and the align-coordinate-systems operation uses the inverse of the "from"
     frame (it fails only when that frame is singular). Test: `non_orthogonal_coordinate_systems`.
-    CONFIRMED-DIVERGENT. The reference coordinate-system setter null-checks its arguments with
+    CONFIRMED-DIVERGENT. The reference coordinate-system setter validates its arguments with
     no axis validation (details in the review registry); the coordinate-system getters
-    likewise do no validation; the align-coordinate-systems builder null-checks its arguments,
+    likewise do no validation; the align-coordinate-systems builder validates its arguments,
     throws per axis on a zero-length axis, and produces `M = M_to · inverse(M_from)` — the same
     formula as cw-math's `to * from.inverse()` (details in the review registry). Divergence: the
     reference fails ONLY on zero-length axes; a coplanar-but-nonzero frame yields inf/NaN cells,
@@ -115,18 +114,18 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 12. **3D rotation with a zero axis** is rejected as an invalid `axis`. Where:
     `Matrix4::rotation`. Test: `rotation_with_zero_axis`.
-    CONFIRMED-DIVERGENT. The reference set-to-rotation has NO zero-axis check: the global
-    equal-vector tolerance is confirmed as 1e-12; with a zero axis the result is the EXACT
-    identity rotation, no error (details in the review registry). cw-math's
+    CONFIRMED-DIVERGENT. The reference set-to-rotation yields the EXACT identity rotation for a
+    zero axis, no error; the global equal-vector tolerance is confirmed as 1e-12 (zero-axis
+    handling details in the review registry). cw-math's
     `InvalidArgument("axis")` rejection is stricter; kept.
 
 13. **Anti-parallel rotate-to fallback axis** is the arbitrary perpendicular of `from`
     computed from its raw (unnormalised) components. Where: `Matrix4::rotate_to_raw`. Test:
     `rotate_to_fallback_uses_unnormalised_from`.
     MECHANISM CONFIRMED (one disposition — not also a divergence), exact axis not recoverable.
-    The reference rotation builder takes (from, to, hint): for antiparallel vectors the
-    rotation is a π rotation about an arbitrary perpendicular of `from` (details in the review
-    registry). Any perpendicular maps from→to under a π rotation but yields a different full
+    For antiparallel vectors the reference rotation is a π rotation about an arbitrary
+    perpendicular of `from` (builder signature and hint handling in the review registry). Any
+    perpendicular maps from→to under a π rotation but yields a different full
     matrix;
     cw-math's raw-component perpendicular is one consistent choice. Test un-pinned as an
     active regression of that choice.
@@ -134,8 +133,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 14. **Point transform with a projective bottom row** divides by `w` when `w != 1`. Where:
     `Matrix4::transform_point`, `Matrix3::transform_point`. Test:
     `projective_point_transform`.
-    CONFIRMED. The reference point transform multiplies the point as a 4-vector and divides by
-    the resulting w — cw-math's `w != 1` guard is the same behaviour (dividing by 1 is identity).
+    CONFIRMED. The reference point transform divides the transformed point by its resulting w
+    component (operation details in the review registry) — cw-math's `w != 1` guard is the same
+    behaviour (dividing by 1 is identity).
 
 ## Bounding boxes
 
@@ -143,14 +143,15 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     setters re-order too. Where: `order_corners_2d`, `order_corners_3d`. Test:
     `bounding_box_corner_order`.
     CONFIRMED. The reference bounding-box constructor swaps per axis so min <= max; the default
-    constructor is the empty sentinel (min = +DBL_MAX, max = -DBL_MAX); the bound-block setter
-    re-orders too (order-independent; details in the review registry).
+    constructor is the empty sentinel (min = +DBL_MAX, max = -DBL_MAX); the reference's
+    bound-setting entry points re-order too (order-independent; setter identity in the review
+    registry).
 
 16. **3D box `contains`** uses the same exact, boundary-inclusive test as 2D; `intersects` is
     true for touching boxes (both dimensions). Test: `bounding_box_3d_boundaries`.
     CONFIRMED-DIVERGENT (partially unrecoverable). The reference 3D box contains is
     boundary-inclusive but applies an outer tolerance (details in the review registry). The
-    intersects check is identified in the review registry.
+    reference's intersects rule is recorded in the review registry.
     cw-math's exact boundary-inclusive rule corresponds to tolerance 0; kept, with
     the unrecovered tolerance noted.
 
@@ -163,14 +164,14 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     CONFIRMED-DIVERGENT. The reference constructor rejects zero-length length/width directions,
     rejects non-perpendicular width directions under the equal-vector tolerance (details in the
     review registry — matches cw-math's thresholds exactly), rejects negative
-    sizes, allows zero sizes; contains is the strict 3-plane test |signed distance| <= size/2;
-    the orientation setter repeats the zero-length and perpendicularity validation. Two concrete
-    differences: (1) the reference stores both directions normalised (details in the review
-    registry), while cw-math additionally squares the accepted width up
-    to the length direction — the squaring
+    sizes, allows zero sizes; contains is the strict rule |signed distance| <= size/2 (test
+    structure in the review registry); the orientation setter re-validates (zero-length and
+    perpendicularity). Two concrete differences: (1) the reference's direction read-back is
+    normalised (storage details in the review registry), while cw-math additionally squares the
+    accepted width up to the length direction — the squaring
     can affect containment as well as direction read-back (a raw near-perpendicular width
-    overshoots the 3-plane width test at the corners by length·dot/2); (2) the reference accepts
-    positive infinite dimensions at its size checks, while cw-math rejects every non-finite size.
+    overshoots the width test at the corners by length·dot/2); (2) the reference accepts
+    positive infinite dimensions, while cw-math rejects every non-finite size.
     Model kept; divergences recorded.
 
 ## Evaluators
@@ -183,12 +184,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     Test: `evaluator_out_of_range_fails`.
     CONFIRMED-DIVERGENT. The reference single-point evaluation range-checks its parameter and
     throws; the batch evaluation throws on the first out-of-range parameter, and an empty batch
-    throws nothing. The 2D evaluation follows the same pattern. Two
-    scope notes: the cited range check is on the curve evaluation path (details in the review
-    registry) — it establishes fail-not-extrapolate but does NOT
-    establish cw-math's relative `1e-10` slack (a cw-math design choice); and the reference
-    throw discards every
-    provided batch method's output, so its batch publishes nothing on failure, while cw-math's
+    throws nothing. The 2D evaluation follows the same pattern (validation-path details in the
+    review registry). Two scope notes: the cited range check establishes fail-not-extrapolate
+    but does NOT establish cw-math's relative `1e-10` slack (a cw-math design choice); and the
+    reference's batch publishes nothing on failure, while cw-math's
     `run_batch` writes each
     successful result directly into the caller's slice and stops at the first error — earlier
     writes remain observable (the sentinel-output test pins this contract). Model kept.
@@ -197,10 +196,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     centre; zero direction and zero curvature on straight pieces; an exactly zero first
     derivative is an error. Where: `curve_curvature`, `CurveEvaluator::tangent`. Test:
     `tangent_and_curvature_conventions`.
-    CONFIRMED-DIVERGENT (tangent). The reference tangent returns the RAW first derivative from
-    curve evaluation — no normalisation, no zero-derivative error; cw-math's unit tangent +
+    CONFIRMED-DIVERGENT (tangent). The reference tangent output is the RAW first derivative —
+    unnormalised, and a zero derivative is not an error; cw-math's unit tangent +
     `Err(Degenerate)` is stricter. Curvature matches: unsigned |cross(d1, d2)| / |d1|^3 with the
-    direction the unit perpendicular toward the centre (from evaluation second derivatives),
+    direction the unit perpendicular toward the centre,
     zero on straight pieces. Model kept.
 
 20. **Length between parameters is never negative**, and **parameter at length fails when it
@@ -210,8 +209,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     length-at-parameter validates BOTH parameters, throwing an invalid-argument error per
     parameter (details in the review registry), so the sign
     convention of length(from, to) remains open. Parameter-at-length: the 3D
-    evaluation validates its parameters and delegates to the kernel routine (details in the
-    review registry) — 3D overrun behaviour remains unverified;
+    evaluation's validation and delegation details are in the review registry — 3D overrun
+    behaviour remains unverified;
     the 2D evaluation DOES clamp:
     when the requested length exceeds the remaining length to a bounded end it returns that end
     (upper or lower bound) with success, no error. The 2D clamp structure also implies a DIRECTIONAL
@@ -228,7 +227,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     `tolerance <= 0` with an invalid-argument error in both the 2D and 3D evaluations, and validates
     from/to (details in the review registry) — cw-math's `Err(InvalidTolerance)` for
     tol 0 matches. The
-    exact point count depends on the kernel sampling (details in the review registry); the
+    exact point count is not recoverable (details in the review registry); the
     pin's 9-point expectation is a cw-math sampler value, not a Fusion value.
     Pin stands.
 
@@ -237,12 +236,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     algebraically larger value. Where: `surface_curvature_sign`, `principal_curvatures`. Test:
     `surface_curvature_sign`.
     CONFIRMED-DIVERGENT (mechanism confirmed; parity open; one edge divergence). The reference
-    principal-curvature core evaluates the surface and sources its sign from the surface's own
-    evaluation (details in the review registry; the earlier derivation from an internally
-    constructed normal and an inferred geographic parametrisation is WITHDRAWN;
-    the six sphere exports remain unconfirmed as a parametrisation source (details in the
-    review registry). The maximum-curvature output is the algebraically larger root and both
-    curvatures are written out (details in the review registry). Exact sphere and
+    principal-curvature core's evaluation path and sign sourcing are recorded in the review
+    registry (the earlier derivation is WITHDRAWN; the sphere-parametrisation question remains
+    open — details in the review registry). The maximum-curvature output is the algebraically
+    larger root and both curvatures are written out. Exact sphere and
     umbilic parity is OPEN pending a
     reference fixture — `+1/r` is cw-math's own convention (sign = -1), and the sphere test is
     kept as a local regression of it, together with the local umbilic fallback (max tangent =
@@ -284,11 +281,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     exactly zero, gets the limit normal). Where: `surface_normal`,
     `SURFACE_NORMAL_RELATIVE_TOLERANCE`. Test: `surface_normal_degeneracy_rule`.
     PINNED (generic rule not recoverable). What was checked: the reference normal export
-    validates its parameter argument (details in the review registry) and sources
-    the normal through the surface's OWN evaluation — not from a du x dv cross product with a
-    tolerance. The sphere's analytic normal path likely never
-    fails at the poles, but the generic degenerate-partials case is surface-specific (details
-    in the review registry);
+    validates its parameter argument (details in the review registry), and its normal is NOT a
+    du x dv cross product with a tolerance (sourcing recorded in the review registry). The
+    sphere's analytic normal path likely never
+    fails at the poles, but the generic degenerate-partials case is surface-specific;
     cw-math's relative 1e-12 du x dv rule is a design choice with no observed Fusion
     counterpart. Pin stands.
 
@@ -297,7 +293,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 The two open questions previously listed under this heading were answered by this pass:
 
 - Singular `invert`: Fusion reports NO error (it returns the inf/NaN result and true) — item 9.
-- Out-of-range cell indices: Fusion performs NO check, so no error code exists — item 7.
+- Out-of-range cell indices: Fusion never produces an error code for them — item 7.
 
 The error enum keeps these cases distinct so the API layer can map them; Fusion simply never
 produces them.

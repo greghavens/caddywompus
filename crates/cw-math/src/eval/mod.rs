@@ -189,8 +189,8 @@ pub fn check_batch(input_len: usize, output_len: usize) -> Result<(), EvalError>
 /// Confirmed against Fusion (UNCERTAIN.md item 18): the reference batch fails as a whole on the
 /// first invalid element and publishes no output at all in that case — cw-math keeps the
 /// earlier successful writes (divergence recorded, sentinel-output regression pins it). Scope
-/// note: the reference range check is on the curve evaluation path (details in the review
-/// registry) — it establishes fail-not-extrapolate but not cw-math's relative
+/// note: the reference's range-check details are in the review registry — they establish
+/// fail-not-extrapolate but not cw-math's relative
 /// `1e-10` slack (a cw-math design choice).
 ///
 /// # Errors

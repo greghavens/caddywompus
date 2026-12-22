@@ -157,8 +157,9 @@ pub struct PrincipalCurvatures {
 /// reports `+1/r` in both directions for a sphere with outward normals.
 ///
 /// The reference core's details are recorded in the review registry, consistent with this sign
-/// convention. The reference's exact sphere value stays OPEN pending a fixture (the sphere
-/// exports remain unconfirmed as a parametrisation source) — see `UNCERTAIN.md` item 22; the
+/// convention. The reference's exact sphere value stays OPEN pending a fixture (the
+/// sphere-parametrisation question is recorded in the review registry) — see `UNCERTAIN.md`
+/// item 22; the
 /// `+1/r` above is cw-math's own result. This function is the single place that decides the
 /// sign.
 #[inline]
