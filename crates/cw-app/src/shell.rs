@@ -321,6 +321,8 @@ pub struct Shell {
     pub(crate) meshes: crate::modeling::MeshCache,
     /// The sketch whose contextual tab was last brought forward.
     pub(crate) sketch_tab_for: Option<String>,
+    /// The open Hole command has sized itself to its first face.
+    pub(crate) hole_sized: bool,
 }
 
 impl std::fmt::Debug for Shell {
@@ -402,6 +404,7 @@ impl Shell {
             pending_tool: None,
             meshes: None,
             sketch_tab_for: None,
+            hole_sized: false,
         }
     }
 
