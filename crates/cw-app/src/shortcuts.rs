@@ -158,7 +158,13 @@ pub fn parse_key_sequence(text: &str) -> Option<u32> {
 #[must_use]
 pub fn key_sequence_text(value: u32) -> String {
     let mut out = String::new();
-    for (bit, name) in [(CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, "Shift"), (META, "Meta"), (KEYPAD, "Num")] {
+    for (bit, name) in [
+        (CTRL, "Ctrl"),
+        (ALT, "Alt"),
+        (SHIFT, "Shift"),
+        (META, "Meta"),
+        (KEYPAD, "Num"),
+    ] {
         if value & bit != 0 {
             out.push_str(name);
             out.push('+');
@@ -191,7 +197,13 @@ pub fn key_sequence_text(value: u32) -> String {
 #[must_use]
 pub fn stored_key_text(value: u32) -> String {
     let mut out = String::new();
-    for (bit, name) in [(SHIFT, "shift"), (CTRL, "ctrl"), (ALT, "alt"), (META, "meta"), (KEYPAD, "num")] {
+    for (bit, name) in [
+        (SHIFT, "shift"),
+        (CTRL, "ctrl"),
+        (ALT, "alt"),
+        (META, "meta"),
+        (KEYPAD, "num"),
+    ] {
         if value & bit != 0 {
             out.push_str(name);
             out.push('+');
@@ -203,7 +215,9 @@ pub fn stored_key_text(value: u32) -> String {
         KEY_DELETE => "delete".to_owned(),
         0x20 => "space".to_owned(),
         k if (0x0100_0030..=0x0100_0052).contains(&k) => format!("f{}", k - 0x0100_0030 + 1),
-        k if k < 0x7f => char::from_u32(k).map_or_else(String::new, |c| c.to_ascii_lowercase().to_string()),
+        k if k < 0x7f => {
+            char::from_u32(k).map_or_else(String::new, |c| c.to_ascii_lowercase().to_string())
+        }
         k => NAMED_KEYS
             .iter()
             .find(|(_, c)| *c == k)
@@ -301,13 +315,12 @@ impl HotKeys {
             .filter(|(_, l)| l.iter().any(|(c, a)| c == command_id && a == argument))
             .map(|(k, _)| *k);
         let first = keys.next()?;
-        Some(
-            if first & !MODIFIER_MASK == KEY_BACKSPACE {
-                keys.find(|k| k & !MODIFIER_MASK == KEY_DELETE).unwrap_or(first)
-            } else {
-                first
-            },
-        )
+        Some(if first & !MODIFIER_MASK == KEY_BACKSPACE {
+            keys.find(|k| k & !MODIFIER_MASK == KEY_DELETE)
+                .unwrap_or(first)
+        } else {
+            first
+        })
     }
 
     /// Every key and its commands.
@@ -393,7 +406,9 @@ impl HotKeys {
                         continue;
                     };
                     let arg = if version > 1 {
-                        c.get("command_argument").and_then(Value::as_str).unwrap_or("")
+                        c.get("command_argument")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
                     } else {
                         ""
                     };
@@ -485,11 +500,27 @@ pub const CODE_DEFAULTS: [(&str, &str, &str); 10] = [
     ("UndoCommand", "", "ctrl+z"),
     ("RedoCommand", "", "ctrl+y"),
     ("ViewVisualStyleCommand", "ShadedVisualStyle", "ctrl+4"),
-    ("ViewVisualStyleCommand", "ShadedWithHiddenEdgesVisualStyle", "ctrl+5"),
-    ("ViewVisualStyleCommand", "ShadedWithVisibleEdgesOnlyVisualStyle", "ctrl+6"),
+    (
+        "ViewVisualStyleCommand",
+        "ShadedWithHiddenEdgesVisualStyle",
+        "ctrl+5",
+    ),
+    (
+        "ViewVisualStyleCommand",
+        "ShadedWithVisibleEdgesOnlyVisualStyle",
+        "ctrl+6",
+    ),
     ("ViewVisualStyleCommand", "WireframeVisualStyle", "ctrl+7"),
-    ("ViewVisualStyleCommand", "WireframeWithHiddenEdgesVisualStyle", "ctrl+8"),
-    ("ViewVisualStyleCommand", "WireframeWithVisibleEdgesOnlyVisualStyle", "ctrl+9"),
+    (
+        "ViewVisualStyleCommand",
+        "WireframeWithHiddenEdgesVisualStyle",
+        "ctrl+8",
+    ),
+    (
+        "ViewVisualStyleCommand",
+        "WireframeWithVisibleEdgesOnlyVisualStyle",
+        "ctrl+9",
+    ),
     ("PreferencesCommand", "", "ctrl+,"),
     ("NewDocumentCommand", "", "shift+ctrl+n"),
 ];
@@ -525,7 +556,9 @@ impl HotKeys {
     #[must_use]
     pub fn is_default(&self, command_id: &str, argument: &str) -> bool {
         let b = (command_id.to_owned(), argument.to_owned());
-        self.default_keys.get(&b).is_some_and(|k| self.key_of(command_id, argument) == Some(*k))
+        self.default_keys
+            .get(&b)
+            .is_some_and(|k| self.key_of(command_id, argument) == Some(*k))
     }
 
     /// The default shortcut table, registered module by module in start-up order, then the
@@ -535,7 +568,10 @@ impl HotKeys {
         let table = default_bindings();
         let mut h = Self::new();
         for module in MODULE_ORDER {
-            for b in table.iter().filter(|b| b.module == module && !b.key.is_empty()) {
+            for b in table
+                .iter()
+                .filter(|b| b.module == module && !b.key.is_empty())
+            {
                 if let Some(key) = parse_key_sequence(&b.key) {
                     h.register_default(key, &b.command_id, "");
                 }
@@ -573,7 +609,10 @@ mod tests {
 
     #[test]
     fn key_sequence_syntax() {
-        assert_eq!(parse_key_sequence("Ctrl+Shift+S"), Some(CTRL | SHIFT | 0x53));
+        assert_eq!(
+            parse_key_sequence("Ctrl+Shift+S"),
+            Some(CTRL | SHIFT | 0x53)
+        );
         assert_eq!(parse_key_sequence("Alt+Ctrl+c"), Some(ALT | CTRL | 0x43));
         assert_eq!(parse_key_sequence("ctrl+w"), Some(CTRL | 0x57));
         assert_eq!(parse_key_sequence("Ctrl+bracketright"), Some(CTRL | 0x5d));
@@ -585,7 +624,14 @@ mod tests {
         assert_eq!(parse_key_sequence(""), None);
         assert_eq!(parse_key_sequence("Hyper+x"), None);
         assert_eq!(parse_key_sequence("Ctrl+nosuchkey"), None);
-        for text in ["Ctrl+Shift+S", "Alt+Ctrl+V", "F6", "Del", "Ctrl+bracketleft", "Shift+J"] {
+        for text in [
+            "Ctrl+Shift+S",
+            "Alt+Ctrl+V",
+            "F6",
+            "Del",
+            "Ctrl+bracketleft",
+            "Shift+J",
+        ] {
             let k = parse_key_sequence(text).unwrap();
             assert_eq!(parse_key_sequence(&key_sequence_text(k)), Some(k), "{text}");
         }
@@ -601,7 +647,13 @@ mod tests {
         h.register(e, "A", "");
         h.register(e, "B", "");
         h.register(e, "A", "");
-        assert_eq!(h.bindings(e), [("B".to_owned(), String::new()), ("A".to_owned(), String::new())]);
+        assert_eq!(
+            h.bindings(e),
+            [
+                ("B".to_owned(), String::new()),
+                ("A".to_owned(), String::new())
+            ]
+        );
         h.register(f, "A", "");
         assert_eq!(h.bindings(e), [("B".to_owned(), String::new())]);
         assert_eq!(h.key_of("A", ""), Some(f));
@@ -609,9 +661,15 @@ mod tests {
         h.register(e, "A", "arg");
         assert_eq!(h.bindings(e).len(), 2);
         h.register(KEY_DELETE, "Del", "");
-        assert_eq!(h.bindings(KEY_BACKSPACE), [("Del".to_owned(), String::new())]);
+        assert_eq!(
+            h.bindings(KEY_BACKSPACE),
+            [("Del".to_owned(), String::new())]
+        );
         h.register(CTRL | KEY_BACKSPACE, "Back", "");
-        assert_eq!(h.bindings(CTRL | KEY_DELETE), [("Back".to_owned(), String::new())]);
+        assert_eq!(
+            h.bindings(CTRL | KEY_DELETE),
+            [("Back".to_owned(), String::new())]
+        );
         assert_eq!(h.key_of("Del", ""), Some(KEY_DELETE));
         h.register(CTRL | SHIFT | KEY_TAB, "T", "");
         assert_eq!(h.bindings(CTRL | SHIFT | KEY_BACKTAB).len(), 1);
@@ -637,8 +695,14 @@ mod tests {
             h.key_press(KEY_DELETE, false, &generic_only, None),
             KeyOutcome::Run("DeleteCommand".into(), String::new())
         );
-        assert_eq!(h.key_press(KEY_DELETE, false, &none, None), KeyOutcome::Unhandled);
-        assert_eq!(h.key_press(KEY_DELETE, true, &all, None), KeyOutcome::Unhandled);
+        assert_eq!(
+            h.key_press(KEY_DELETE, false, &none, None),
+            KeyOutcome::Unhandled
+        );
+        assert_eq!(
+            h.key_press(KEY_DELETE, true, &all, None),
+            KeyOutcome::Unhandled
+        );
         assert_eq!(
             h.key_press(KEY_ENTER, false, &all, None),
             KeyOutcome::Run("CommitCommand".into(), String::new())
@@ -665,7 +729,10 @@ mod tests {
             KeyOutcome::Run("FusionDeleteCommand".into(), String::new())
         );
         h.disabled = true;
-        assert_eq!(h.key_press(KEY_DELETE, false, &all, None), KeyOutcome::Unhandled);
+        assert_eq!(
+            h.key_press(KEY_DELETE, false, &all, None),
+            KeyOutcome::Unhandled
+        );
     }
 
     #[test]
@@ -694,12 +761,17 @@ mod tests {
     #[test]
     fn default_registration_order() {
         let h = HotKeys::defaults();
-        let names = |key: u32| -> Vec<String> { h.bindings(key).iter().map(|(c, _)| c.clone()).collect() };
+        let names =
+            |key: u32| -> Vec<String> { h.bindings(key).iter().map(|(c, _)| c.clone()).collect() };
         // Generic first, design next, drawing last: the drawing command wins when it is
         // available, then the design one.
         assert_eq!(
             names(KEY_DELETE),
-            ["DeleteCommand", "FusionDeleteCommand", "FusionDrawingEraseCmd"]
+            [
+                "DeleteCommand",
+                "FusionDeleteCommand",
+                "FusionDrawingEraseCmd"
+            ]
         );
         assert_eq!(names(KEY_BACKSPACE), names(KEY_DELETE));
         // The paste command keeps the key of the first module that bound it.
@@ -748,15 +820,24 @@ mod tests {
         assert_eq!(h.key_of("UndoCommand", ""), Some(CTRL | u32::from(b'Z')));
         assert_eq!(h.key_of("RedoCommand", ""), Some(CTRL | u32::from(b'Y')));
         assert_eq!(h.key_of("PreferencesCommand", ""), Some(CTRL | 0x2c));
-        assert_eq!(h.key_of("NewDocumentCommand", ""), Some(SHIFT | CTRL | u32::from(b'N')));
+        assert_eq!(
+            h.key_of("NewDocumentCommand", ""),
+            Some(SHIFT | CTRL | u32::from(b'N'))
+        );
         assert_eq!(
             h.bindings(CTRL | u32::from(b'6')),
-            [("ViewVisualStyleCommand".to_owned(), "ShadedWithVisibleEdgesOnlyVisualStyle".to_owned())]
+            [(
+                "ViewVisualStyleCommand".to_owned(),
+                "ShadedWithVisibleEdgesOnlyVisualStyle".to_owned()
+            )]
         );
         assert!(h.bindings(SHIFT | CTRL | u32::from(b'Z')).is_empty());
         assert_eq!(h.key_of("CancelCommand", ""), Some(KEY_ESCAPE));
         assert_eq!(stored_key_text(CTRL | u32::from(b'Z')), "ctrl+z");
-        assert_eq!(stored_key_text(SHIFT | CTRL | u32::from(b'S')), "shift+ctrl+s");
+        assert_eq!(
+            stored_key_text(SHIFT | CTRL | u32::from(b'S')),
+            "shift+ctrl+s"
+        );
         assert_eq!(stored_key_text(CTRL | ALT | u32::from(b'C')), "ctrl+alt+c");
         assert_eq!(stored_key_text(SHIFT | CTRL | 0x0100_0030), "shift+ctrl+f1");
         assert_eq!(stored_key_text(CTRL | 0x2c), "ctrl+,");
@@ -773,9 +854,15 @@ mod tests {
         assert!(!h2.is_default("UndoCommand", ""));
         let v: Value = serde_json::from_str(&h2.write_stored()).unwrap();
         let list = v["hotkeys"].as_array().unwrap();
-        let undo = list.iter().find(|e| e["hotkey_sequence"] == "ctrl+u").unwrap();
+        let undo = list
+            .iter()
+            .find(|e| e["hotkey_sequence"] == "ctrl+u")
+            .unwrap();
         assert_eq!(undo["commands"][0]["isDefault"], false);
-        let redo = list.iter().find(|e| e["hotkey_sequence"] == "ctrl+y").unwrap();
+        let redo = list
+            .iter()
+            .find(|e| e["hotkey_sequence"] == "ctrl+y")
+            .unwrap();
         assert_eq!(redo["commands"][0]["isDefault"], true);
         let mut back = HotKeys::new();
         back.read_stored(&h2.write_stored()).unwrap();
