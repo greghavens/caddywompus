@@ -1230,7 +1230,7 @@ impl Layout {
                 if tab.is_some() {
                     return Err(AppError::deleted("the tab no longer exists"));
                 }
-                self.add_tab(workspace, "ToolsTab", "Tools")?;
+                self.push_tab(&ws, "ToolsTab", "Tools");
             }
             let at = self
                 .tab_index(workspace, tab_id)
