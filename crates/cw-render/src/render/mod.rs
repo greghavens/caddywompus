@@ -177,4 +177,133 @@ mod tests {
         m.restore_scene_defaults();
         assert_eq!(m.scene.light_angle(), 0.0);
     }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn pin_scene_conversions_and_unchecked_ranges() {
+        // U-REN-2: focal length ↔ stored angle (32-bit). U-REN-4: background and camera
+        // mapping of a new design, exposure reported as stored. U-RND-REN-GROUND: ground
+        // projection 150 cm along the up axis. U-RND-REN-RANGES: exposure and blur unchecked.
+        let mut s = SceneSettings::constructed(Vector3::new(0.0, 0.0, 1.0));
+        s.set_camera_focal_length(50.0).unwrap();
+        assert!((s.camera_focal_length() - 50.0).abs() < 1e-4);
+        assert_eq!(
+            s.perspective_angle(),
+            f64::from(scene::perspective_angle_for_focal_length(50.0))
+        );
+        assert_eq!(
+            s.background_type(),
+            crate::enums::RenderSceneBackgroundType::SolidColor
+        );
+        s.set_ground_flattened(true);
+        assert_eq!(
+            s.ground_position().unwrap(),
+            cw_math::Point3::new(0.0, 0.0, 150.0)
+        );
+        s.set_camera_exposure(-1e9);
+        assert_eq!(s.camera_exposure(), f64::from(-1e9f32));
+        s.set_depth_of_field_blur(-3.0);
+        assert_eq!(s.depth_of_field_blur(), -3.0);
+        let fresh = SceneSettings::for_new_design(
+            &RenderPreferences::factory(),
+            &RenderEnvironments::builtin(),
+            Vector3::new(0.0, 0.0, 1.0),
+        );
+        assert_eq!(fresh.camera_type(), crate::enums::CameraType::Perspective);
+        assert_eq!(fresh.camera_exposure(), f64::from(9.5f32));
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn pin_environments() {
+        // U-REN-5: the offline library. U-REN-6: custom environments are .hdr or .exr.
+        let lib = RenderEnvironments::builtin();
+        let ids: Vec<_> = (0..lib.count() as i32)
+            .map(|i| lib.item(i).unwrap().id.clone())
+            .collect();
+        assert_eq!(ids, ["GridLight", "Plaza", "Snowfield", "WarmLight"]);
+        assert_eq!(scene::CUSTOM_ENVIRONMENT_EXTENSIONS, ["hdr", "exr"]);
+        assert!(RenderEnvironment::load_custom(std::path::Path::new("sky.png")).is_none());
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn pin_lights() {
+        // U-RND-REN-LIGHTNAME: creation-index names, uniquified with " (n)"; renaming to a
+        // taken name is refused. U-REN-13: a web distribution without a profile is stored.
+        // U-REN-20: temperatures are not range-checked.
+        let mut l = Lights::new(true);
+        let a = l.add_point_light(cw_math::Point3::ORIGIN).unwrap();
+        let b = l
+            .add_photometric_light(cw_math::Point3::ORIGIN, Vector3::new(0.0, 0.0, -1.0))
+            .unwrap();
+        assert_eq!(l.get(a).unwrap().name(), "Light1");
+        assert_eq!(l.get(b).unwrap().name(), "Light2");
+        assert_eq!(l.set_name(b, "Light1").unwrap_err().code_value(), 3);
+        l.set_name(a, "Light3").unwrap();
+        let c = l.add_point_light(cw_math::Point3::ORIGIN).unwrap();
+        assert_eq!(l.get(c).unwrap().name(), "Light3 (1)");
+        assert_eq!(
+            l.set_distribution(b, 3).unwrap(),
+            crate::enums::LightDistributionType::Web
+        );
+        assert_eq!(l.ies_profile_data(b).unwrap(), "");
+        l.set_temperature(b, -40.0).unwrap();
+        assert_eq!(l.temperature(b).unwrap(), -40.0);
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn pin_in_canvas_session_and_events() {
+        // U-REN-21: a start resets the counters; a stop before convergence fires nothing;
+        // one event per converged start. U-GEN-4: handlers run in registration order.
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let mut r = InCanvasRendering::new();
+        r.set_advanced(true);
+        for tag in [1, 2] {
+            let o = order.clone();
+            r.render_complete.add(move |_| o.borrow_mut().push(tag));
+        }
+        r.start(0.5, 9, (100, 50)).unwrap();
+        r.report_progress(3, 10, false);
+        r.start(0.5, 9, (100, 50)).unwrap();
+        assert_eq!((r.elapsed_time(), r.iterations()), (0, 0));
+        r.stop();
+        r.report_progress(4, 11, true);
+        assert!(order.borrow().is_empty());
+        r.start(0.5, 9, (100, 50)).unwrap();
+        r.report_progress(4, 11, true);
+        r.report_progress(5, 12, true);
+        assert_eq!(*order.borrow(), vec![1, 2]);
+    }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn pin_future_progress_above_one() {
+        // U-REN-22: a host progress above 1 reads as 0.5.
+        let view = FixedView {
+            width: 800,
+            height: 600,
+        };
+        let m = RenderManager::new(
+            &RenderPreferences::factory(),
+            RenderEnvironments::builtin(),
+            Vector3::new(0.0, 0.0, 1.0),
+        );
+        let r = m.rendering(Some(&view)).unwrap();
+        let req = r
+            .start_local_render("", None, std::path::Path::new("x"))
+            .unwrap();
+        let f = RenderFuture::new(1, &req, std::time::Duration::ZERO);
+        let st = rendering::JobStatus {
+            status: "InProgress".into(),
+            progress: Some(1.2),
+        };
+        assert_eq!(
+            f.progress(Some(&st), std::time::Duration::from_secs(60)),
+            Ok(0.5)
+        );
+    }
 }
