@@ -23,6 +23,9 @@ const GEOMETRY_TOL: f64 = Tolerance::GLOBAL.equal_point;
 const ANGLE_TOL: f64 = 1e-5;
 const FILLET_MIN_RADIUS: f64 = 1e-6;
 
+/// A chamfer input line: its id and its current geometry.
+type ChamferLine = (EntityId, SketchLine);
+
 /// The largest polygon edge count the crate accepts. The reference records no upper bound
 /// (U-38); the crate refuses larger counts (code 3) so a huge count cannot exhaust memory
 /// before any geometry is created.
@@ -397,7 +400,7 @@ impl Sketch {
         &self,
         line_one: Option<EntityId>,
         line_two: Option<EntityId>,
-    ) -> Result<((EntityId, SketchLine), (EntityId, SketchLine)), SketchError> {
+    ) -> Result<(ChamferLine, ChamferLine), SketchError> {
         let get = |s: &Sketch,
                    id: Option<EntityId>,
                    name: &'static str|
