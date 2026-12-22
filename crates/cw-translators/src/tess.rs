@@ -704,8 +704,24 @@ fn cross(o: Point2, a: Point2, b: Point2) -> f64 {
     (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
 }
 
+/// Sine of the turn at `b` on the path a→b→c: positive for a left turn. Being relative
+/// to the edge lengths, it tells a convex corner from a collinear one at any scale.
+fn turn(a: Point2, b: Point2, c: Point2) -> f64 {
+    let l = a.distance_to(b) * b.distance_to(c);
+    if l <= 0.0 { 0.0 } else { cross(a, b, c) / l }
+}
+
+/// Turns smaller than this are treated as straight.
+const STRAIGHT_TURN: f64 = 1e-9;
+
+/// Whether `p` is inside the counter-clockwise triangle or on (or within rounding of) its
+/// boundary: a boundary point a hair outside an edge still blocks an ear through it.
 fn point_in_triangle(p: Point2, a: Point2, b: Point2, c: Point2) -> bool {
-    cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0
+    let inside = |x: Point2, y: Point2| {
+        let l = x.distance_to(y);
+        cross(x, y, p) >= -STRAIGHT_TURN * l * l
+    };
+    inside(a, b) && inside(b, c) && inside(c, a)
 }
 
 fn segments_cross(p1: Point2, p2: Point2, q1: Point2, q2: Point2) -> bool {
@@ -795,7 +811,7 @@ fn ear_clip(uv: &[Point2], ring: &[usize]) -> Vec<[usize; 3]> {
         for i in 0..n {
             let (ia, ib, ic) = (poly[(i + n - 1) % n], poly[i], poly[(i + 1) % n]);
             let (a, b, c) = (uv[ia], uv[ib], uv[ic]);
-            if cross(a, b, c) <= 1e-18 {
+            if turn(a, b, c) <= STRAIGHT_TURN {
                 continue;
             }
             let blocked = poly.iter().any(|&j| {
@@ -816,13 +832,13 @@ fn ear_clip(uv: &[Point2], ring: &[usize]) -> Vec<[usize; 3]> {
             // Degenerate remainder: drop a collinear vertex or fan the rest.
             if let Some(i) = (0..poly.len()).find(|&i| {
                 let n = poly.len();
-                cross(
+                turn(
                     uv[poly[(i + n - 1) % n]],
                     uv[poly[i]],
                     uv[poly[(i + 1) % n]],
                 )
                 .abs()
-                    <= 1e-18
+                    <= STRAIGHT_TURN
             }) {
                 poly.remove(i);
                 continue;
@@ -833,7 +849,7 @@ fn ear_clip(uv: &[Point2], ring: &[usize]) -> Vec<[usize; 3]> {
             return tris;
         }
     }
-    if poly.len() == 3 && cross(uv[poly[0]], uv[poly[1]], uv[poly[2]]) > 0.0 {
+    if poly.len() == 3 && turn(uv[poly[0]], uv[poly[1]], uv[poly[2]]) > STRAIGHT_TURN {
         tris.push([poly[0], poly[1], poly[2]]);
     }
     tris
@@ -1581,5 +1597,51 @@ mod tests {
         assert_eq!(unwrap(&mut v, Some(tau)).abs(), 1);
         let mut w = vec![0.1, 0.2, 0.3, 0.2];
         assert_eq!(unwrap(&mut w, Some(tau)), 0);
+    }
+
+    #[test]
+    fn ear_clip_keeps_every_boundary_edge_of_a_rounded_straight_side() {
+        // A 2π × √10 rectangle whose top side has 50 points, one of them a rounding step
+        // below the line: the clipper must not cut across the side.
+        let top = 10f64.sqrt();
+        let mut uv = Vec::new();
+        for k in 0..=20 {
+            uv.push(Point2::new(
+                std::f64::consts::PI * (1.0 + k as f64 / 10.0),
+                0.0,
+            ));
+        }
+        for k in (0..50).rev() {
+            let x = std::f64::consts::PI * (1.0 + 2.0 * k as f64 / 49.0);
+            let y = if k == 30 { top - 4.4e-16 } else { top };
+            uv.push(Point2::new(x, y));
+        }
+        // The top side runs from u = 3π down to u = π; its first point sits above the last
+        // bottom point.
+        let ring: Vec<usize> = (0..uv.len()).collect();
+        let tris = ear_clip(&uv, &ring);
+        let edges: HashSet<(usize, usize)> = tris
+            .iter()
+            .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+            .collect();
+        let n = ring.len();
+        for k in 0..n {
+            assert!(
+                edges.contains(&(ring[k], ring[(k + 1) % n])),
+                "edge {k} lost"
+            );
+        }
+        let area: f64 = tris
+            .iter()
+            .map(|t| cross(uv[t[0]], uv[t[1]], uv[t[2]]) / 2.0)
+            .sum();
+        assert!(
+            (area - 2.0 * std::f64::consts::PI * top).abs() < 1e-9,
+            "area {area}"
+        );
+        assert!(
+            tris.iter()
+                .all(|t| cross(uv[t[0]], uv[t[1]], uv[t[2]]) > 0.0)
+        );
     }
 }
