@@ -2,6 +2,7 @@
 //! the text writer and the reader (with tail mode for a stream still being written).
 
 pub mod chain;
+pub mod euler;
 pub mod format;
 
 use std::io::{self, BufRead, Read, Write};
