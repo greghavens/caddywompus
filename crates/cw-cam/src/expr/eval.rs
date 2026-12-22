@@ -149,7 +149,7 @@ fn logical(op: BinOp, left: Value, right: &Node, scope: &mut dyn Resolver) -> Va
 /// Applies a binary operator to two valid values.
 #[must_use]
 pub fn binary(op: BinOp, l: &Value, r: &Value) -> Value {
-    use Value::{Double, Int, Str};
+    use Value::{Int, Str};
     match op {
         BinOp::Add => match (l, r) {
             (Int(a), Int(b)) => Int(a.wrapping_add(*b)),

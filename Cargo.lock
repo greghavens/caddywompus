@@ -1466,6 +1466,7 @@ dependencies = [
 name = "cw-cam"
 version = "0.1.0"
 dependencies = [
+ "cw-brep",
  "cw-math",
 ]
 
