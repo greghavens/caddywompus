@@ -102,7 +102,7 @@ fn component_reference_formatting() {
 
 /// Compare: open in Fusion a document whose container version is not `3-2-0-0`.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: 3-2-0-0 not a literal; meta-stream version gate in the registry (H2); different field from the container-version string"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: native version-check branching in the registry (H2)"]
 fn unknown_container_versions_are_accepted() {
     assert!(container_version_supported(&NarrowString::from("9-9-9-9")));
 }

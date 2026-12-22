@@ -132,7 +132,7 @@ impl ComponentReference {
         self.entity_id.parse().ok()
     }
 
-    /// Whether the entry is usable: Fusion only uses entries that carry a lineage URN.
+    /// Whether the entry is usable: cw-f3d's check for the presence of a lineage URN.
     #[must_use]
     pub fn is_usable(&self) -> bool {
         self.lineage_urn.is_some()

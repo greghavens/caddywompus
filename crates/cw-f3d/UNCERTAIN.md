@@ -71,10 +71,9 @@ project-owned choices, differential checks and dispositions.
 7. **Unknown container versions.** Every sample has container version `3-2-0-0`; documents
    with any other value are accepted and the value is written back unchanged. Isolated in
    `manifest::container_version_supported`; test `unknown_container_versions_are_accepted`.
-   **Checked (2026-12-21, decompiled):** the container version `3-2-0-0` is not a literal in
-   the data-model strings; the meta-stream load path's version gate is in the registry (H2),
-   and it gates a different field from the manifest container-version string; the pin stands.
-   Needs a document saved with a non-`3-2-0-0` container version.
+   **Checked (2026-12-21, decompiled):** the native version-check branching is in the
+   registry (H2); the pin stands. Needs a document saved with a non-`3-2-0-0` container
+   version.
 8. **Member order after edits.** The order of members inside one sub-asset differs between
    similar samples and follows no visible rule. Saving keeps the opened archive's order; once
    members are added or removed, the archive is regrouped in Fusion's order (folders, top-level
