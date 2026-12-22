@@ -60,11 +60,7 @@ fn dangling_references_are_reported() {
     // though the shell arena is empty — and the co-edge's dangling edge
     // reference, which sits outside the hierarchy, is named the same way.
     let parts = TopologyParts {
-        coedges: vec![CoEdge {
-            edge: EdgeId::new(9),
-            in_loop: LoopId::new(0),
-            forward: true,
-        }],
+        coedges: vec![CoEdge::in_loop_of(EdgeId::new(9), LoopId::new(0), true)],
         loops: vec![Loop {
             face: FaceId::new(9),
             coedges: vec![CoEdgeId::new(0)],
@@ -73,6 +69,8 @@ fn dangling_references_are_reported() {
             surface: unit_z_plane(),
             shell: ShellId::new(9),
             loops: vec![LoopId::new(0)],
+            reversed: false,
+            double_sided: true,
         }],
         ..TopologyParts::default()
     };
@@ -166,12 +164,12 @@ fn cross_shell_edge_does_not_close_either_shell() {
 }
 
 #[test]
-fn degenerate_stand_in_does_not_certify_shell_closure() {
-    // A line stand-in with one shared vertex on a plane, one use in one
-    // loop, shell marked closed: edge validation reports
-    // DegenerateEdgeOnRegularSurface, and closure must not exempt the
-    // collapse on a surface without a singular locus. The empty tally must
-    // not pass, and is_solid must not certify the body.
+fn open_curve_with_one_vertex_does_not_close_a_shell() {
+    // A line with one shared vertex on a plane, one use in one loop, shell
+    // marked closed: the edge has a curve, so it is no degenerate edge — its
+    // far end disagrees with the vertex (outcome code 37), and its single
+    // use is a boundary that keeps the shell open. is_solid must not
+    // certify the body.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -185,18 +183,18 @@ fn degenerate_stand_in_does_not_certify_shell_closure() {
     topo.add_coedge(edge, loop_id, true).unwrap();
     let problems = validity::check(&topo);
     assert!(
-        problems
-            .iter()
-            .any(|p| matches!(p, TopologyError::DegenerateEdgeOnRegularSurface { .. })),
+        problems.contains(&TopologyError::EdgeGeometryMismatch {
+            index: edge.index()
+        }),
         "{problems:?}"
     );
     assert!(
         !validity::shell_is_closed(&topo, shell.index() as usize),
-        "a rejected collapse must not close the shell, got {problems:?}"
+        "a single use of a curved edge must not close the shell, got {problems:?}"
     );
     assert!(
         !topo.is_solid(body).unwrap(),
-        "is_solid must not certify a rejected collapse"
+        "is_solid must not certify an open shell"
     );
 }
 
@@ -397,24 +395,16 @@ fn a_dangling_parent_is_reported_once_per_orphan_child() {
 }
 
 #[test]
-fn edge_used_more_than_twice_is_rejected() {
-    let mut topo = Topology::new();
-    let body = topo.add_body();
-    let lump = topo.add_lump(body).unwrap();
-    let shell = topo.add_shell(lump, false).unwrap();
-    let face = topo.add_face(unit_z_plane(), shell).unwrap();
-    let loop_id = topo.add_loop(face).unwrap();
-    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
-    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
-    let e = topo
-        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
-        .unwrap();
-    topo.add_coedge(e, loop_id, true).unwrap();
-    topo.add_coedge(e, loop_id, true).unwrap();
-    topo.add_coedge(e, loop_id, true).unwrap();
+fn non_manifold_edge_needs_alternating_uses() {
+    // Three single-sided faces around one edge: an edge may have more than
+    // two uses, but around it the uses must alternate in direction, which
+    // an odd count cannot do. The body is not manifold.
+    let (topo, edge, _) = common::half_plane_fan(&[(0.0, true), (2.0, false), (4.0, true)]);
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::EdgeUsedMoreThanTwice { index: e.index() }),
+        problems.contains(&TopologyError::MisorientedFaces {
+            index: edge.index()
+        }),
         "{problems:?}"
     );
     assert!(!topo.is_manifold());
@@ -1106,10 +1096,9 @@ fn closed_nurbs_curve_with_shared_vertex_is_accepted() {
 
 #[test]
 fn open_edge_claiming_closure_is_rejected() {
-    // start == end with an open curve: a collapsed-pole claim. The agreement
-    // check skips degenerate edges (their curve is a stand-in), so the
-    // rejection comes from the singularity rule — a plane carries no
-    // singularity, so the edge is degenerate on a regular surface.
+    // start == end with an open curve: the edge has a curve, so it is not
+    // degenerate, and the curve's far end disagrees with the shared vertex
+    // (outcome code 37).
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -1121,12 +1110,10 @@ fn open_edge_claiming_closure_is_rejected() {
         .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), w0, w0)
         .unwrap();
     topo.add_coedge(e, loop_id, true).unwrap();
+    assert!(!topo.edge(e).unwrap().is_degenerate());
     let problems = validity::check(&topo);
     assert!(
-        problems.iter().any(|p| matches!(
-            p,
-            TopologyError::DegenerateEdgeOnRegularSurface { edge, .. } if *edge == e.index()
-        )),
+        problems.contains(&TopologyError::EdgeGeometryMismatch { index: e.index() }),
         "open edge with coincident vertices must be rejected: {problems:?}"
     );
 }
