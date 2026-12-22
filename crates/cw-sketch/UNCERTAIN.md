@@ -69,12 +69,13 @@ what to compare against Fusion.
    original's constraint transfer. Trimming a closed curve adds a coincident constraint at
    each cut — the §22.6 fixture's two coincidences. The previous "coincident, tangent or
    smooth" premise is refuted: tangent/smooth belong to fillet/blend (items 17/18). The crate
-   mirrors these kinds: split adds Concentric for arcs and nothing for lines; a middle line
-   cut adds Collinear between the two pieces (a single-piece cut keeps the per-piece
-   Coincident stand-in — collinear needs two curves); end cuts and the circle trim keep
-   Coincident (the reference ties a point at the cut; the crate ties the curve to its cutter
-   — it creates no point entity). Active regression `split_and_trim_constraint_kinds` in
-   `tests/uncertain.rs`. What stays open is the result order: for a non-closed split the
+   mirrors these kinds: split adds Concentric for arcs and nothing for lines; a middle cut
+   adds Collinear between two line pieces and Concentric between two arc pieces (a
+   single-piece cut keeps the per-piece Coincident stand-in — the pair constraints need two
+   curves); end cuts and closed-curve trims keep Coincident (the reference ties a point at
+   the cut; the crate ties the curve to its cutter — it creates no point entity). Active
+   regression `split_and_trim_constraint_kinds` in `tests/uncertain.rs`. What stays open is
+   the result order: for a non-closed split the
    original is trimmed in place and the new curve is created separately, so the order of the
    returned collection is not settled and remains U-32. Isolated in `Sketch::split` and
    `Sketch::trim`; order pins `split_result_order_and_constraint` and
@@ -86,12 +87,12 @@ what to compare against Fusion.
    Differential confirmation of the rebuild is the only path to closing it. Isolated in the
    spline branch of `Sketch::split`; pinned by the ignored unit test
    `spline_split_is_divergence` in `sketch.rs` (the public API has no spline creator).
-8. **Arc trim boundaries are a divergence. Pin stands (annotated).** `trim` computes
-   boundaries from intersections with line and circle curves only; an arc target is returned
-   with an empty result (the arc boundary computation is not implemented). Fusion does trim
-   arcs — the end cuts trim the arc in place and the middle cut builds two new pieces tied by
-   a concentric constraint — so the divergence is real and stays registered. Isolated in the
-   arc branch of `Sketch::trim`; test `arc_trim_is_divergence`.
+8. **Arc trims. RESOLVED.** `trim` computes boundaries on arc targets (and with arc
+   cutters) and follows the recorded cases: an end cut trims the arc in place and returns it,
+   a middle cut builds two new arcs tied by a concentric constraint, both keeping the
+   original centre point. Active regressions `arc_trim_keeps_the_unpicked_quarter`
+   (`tests/uncertain.rs`), `trim_arc_end_portion_keeps_the_rest_in_place` and
+   `trim_arc_middle_returns_two_concentric_arcs` (`sketch.rs`).
 9. **Mirrored copies get fresh flags. Pin stands (annotated).** The exact flag values a mirror
    copy carries are DT; the crate gives copies the fresh-geometry defaults (visible, not fixed,
    not a reference, not construction, not projected) rather than the source's flags. Nothing
@@ -118,17 +119,22 @@ what to compare against Fusion.
     `center_point_unresolved`, …) in the `InternalValidation` arms of `SketchError::message`;
     active regression `point_check_keys` drives a real creator path (a handle naming a deleted
     point) in `tests/uncertain.rs`.
-13. **Spline trims are a divergence. Pin stands (annotated).** `trim` computes boundaries
-    from intersections with line and circle curves only: a spline target never finds a
-    boundary, so it is deleted with an empty result (the no-intersections case), and a spline
-    as a cutter is ignored. Fusion computes spline boundaries and rebuilds the trimmed spline:
-    it trims the spline's ends, rebuilds the pieces, transfers the constraints (no new
-    constraint) and deletes the original, as split does. The crate cannot build splines, so
-    the divergence stands. Isolated in `Sketch::trim` and `Sketch::boundaries_for`; pinned by
-    the ignored in-crate test `spline_trim_is_divergence` in `sketch.rs` (the public API has
-    no spline creator). The related active test
-    `trim_new_kinds_deletes_original_and_returns_empty` covers the ellipse, elliptical-arc and
-    conic targets; the arc-target divergence is registered separately (item 8).
+13. **Spline, conic and ellipse trims; fitted splines refused.** `trim` intersects every
+    curve kind with a parametric form — lines, arcs and circles in closed form, every other
+    pair by sampling both curves and refining each crossing with Newton steps. A spline or
+    conic target is replaced by new curves of its kind (case d), an ellipse leaves an
+    elliptical arc, and an elliptical arc is trimmed in place at an end. Two choices are the
+    crate's own: the sampled search (256 segments per curve) can miss a tangential touch,
+    and a fitted spline has no parametric form here (item 70), so a trim whose target is a
+    fitted spline, or whose sketch holds one that might cut the target, fails code 3
+    (`InvalidGeometry("trim_unsupported_curve")`) before anything changes. A spline middle
+    cut ties the pieces to their cutters with Coincident constraints; Fusion transfers the
+    original's constraints instead, which the crate does not model. Active regressions
+    `trim_ellipse_leaves_an_elliptical_arc`,
+    `trim_elliptical_arc_end_portion_keeps_the_rest_in_place`,
+    `trim_conic_returns_a_conic_piece_on_the_original_curve`,
+    `trim_spline_middle_returns_two_splines`, `a_spline_cuts_a_line` and
+    `a_trim_needing_a_fitted_spline_fails_before_any_edit` (`sketch.rs`).
 14. **Polygon duplicate-constraint error. RESOLVED (checked).** The §22.1 fixture — two calls
     with the same inscribed constraint leave one polygon and the second reports a duplicate
     constraint — is checked end to end: Fusion refuses a polygon constraint whose type matches
@@ -178,46 +184,59 @@ what to compare against Fusion.
     computes line-arc, arc-arc and spline-plus-any pairs and rejects everything else with
     code 3; (c) the trim rule (replace the corner-side endpoint) is checked on §22.1 only.
     The previous register text's premises were stale: the crate added no constraints at all
-    and its trim was a no-op (stub side-ids returned entity 0).
+    and its trim was a no-op (stub side-ids returned entity 0). The trimmed ends keep their
+    sketch points when no other curve uses them (a point shared with another curve stays put
+    and the input gets a fresh point), and the arc uses the two tangency points plus a centre
+    point of its own; the same rules apply to the chamfer line. Active regressions in
+    `creators.rs` cover both.
 
-18. **Blend-curve geometry, trims, and G2 constraint type. RESOLVED (checked) — the crate's
-    blend is a registered stub, and the reference produces a spline, not an arc.** Fusion
+18. **Blend-curve geometry, trims, and continuity constraints. RESOLVED (checked).** Fusion
     builds the blend as a constrained spline (the API's return type is `SketchFittedSpline`)
     and adds one curve-continuity constraint per end — no trims. Under G1 the two tangent
     magnitudes are equalized; the curvature constraint is added only under G2, and the handle
-    scale is a tenth of the end-to-end distance; the spec's U-49 resolution records the G2
-    result as two smooth constraints, and §22.1's default blend adds two tangencies. All
-    failure modes are code 3: a null curve or point, the same curve twice, a foreign curve, a
-    closed curve, an uncomputable blend. The crate's `add_blend_curve` is an always-Err stub:
-    it validates the points and both curves (a missing curve →
-    `InvalidParameter("firstCurve")`; the same curve twice →
-    `InvalidGeometry("blend_curves_must_differ")`; a closed kind →
-    `InvalidGeometry("blend_failed")`) and then rejects every otherwise-valid pair with the
-    solver-failure error, adding no entities or constraints. The previous register text's
-    premises were stale: the crate models no tangent arc and adds no Smooth constraints (the
-    stub adds nothing); when the solver lands it must build a spline and add the continuity
-    constraints, not an arc. Active regression `blend_curve_validation_and_stub` in
-    `tests/uncertain.rs`.
+    scale is a tenth of the end-to-end distance; the G2 result is two smooth constraints, and
+    §22.1's default blend adds two tangencies. All failure modes are code 3: a null curve or
+    point, the same curve twice, a foreign curve, a closed curve, an uncomputable blend. The
+    crate's `add_blend_curve` builds a fitted spline through the two chosen ends and one
+    handle point per end on its outward tangent at a tenth of the end-to-end distance (equal
+    at both ends), shares the inputs' end points, and adds one Tangent (G1) or Smooth (G2)
+    constraint per end. Closedness comes from the geometry: circles and ellipses, and any
+    curve whose ends meet, are closed; an elliptical arc is open. The fitted spline's
+    interpolation is not modelled (item 70), so the blend's interior shape is the crate's
+    fit-point reading. Active regressions `blend_curve_validation_and_construction` and
+    `blend_accepts_an_elliptical_arc_and_rejects_coincident_ends` in `tests/uncertain.rs`.
 
 19. **§11.2 kind-gate rejections.** The §11.2 add* kind gates are checked as code-3 failures
     (`addConcentric` rejects a non-circle-family entity; `addEqual` rejects mismatched kinds;
     `addPerpendicular2` rejects an unsupported curve kind), but which argument each failure
     names is not recorded. The creators use the keys `"not_a_line"`,
     `"unsupported_curve_kind"`, `"kind_mismatch"` and `"entity_not_a_curve"`; differential
-    confirmation should check the failing call. The null-argument failures use
-    `InvalidParameter(<name>)`, as the §8 creators do; the §11.2 names are added to the
-    `message()` table on that convention. Pinned by `constraint_rejection_strings_unconfirmed`
-    (ignored, `constraint_creators.rs`); the crate's current behavior is guarded by the active
-    tests in the same module.
+    confirmation should check the failing call. `addEqual` equates line–line (length) or
+    circle/arc–circle/arc (radius) only, so an ellipse or elliptical arc paired with a circle
+    or arc is a kind mismatch. The null-argument failures use `InvalidParameter(<name>)`, as
+    the §8 creators do. Active regressions
+    `constraint_kind_gates_report_code_3_and_record_nothing` and
+    `equal_requires_lines_or_circles_and_arcs` (`constraint_creators.rs`).
 
-20. **Constraint creators record without moving geometry.** Creating a constraint runs the
-    solver in the reference, so geometry moves to satisfy it (§11.2; which entity moves is
-    U-63, and API-created constraints solve with no temporary grounding — §11.2). The
-    crate's sketch layer has no solver, so the add* creators only record the constraint and
-    the geometry stays put. Pinned by `constraint_creators_record_without_moving_geometry`
-    (ignored, `constraint_creators.rs`), which states the comparison; when the solver lands,
-    the creators must solve (and the pin must be re-run against the reference's moved
-    geometry).
+20. **Constraint creators and driven dimension values move geometry locally.** Creating a
+    constraint, or setting a driving dimension's value, moves geometry before the record is
+    stored, using the §22.5 rules rather than a general solver: the first entity stays and
+    the second moves — parallel and perpendicular turn the second line about its midpoint
+    keeping its length, equal keeps the second line's start (or a circle's centre) and sets
+    its length (radius), horizontal and vertical keep the line's midpoint and length,
+    collinear and concentric move the second entity onto the first. A dimension value moves
+    the second point (or line, or circle radius) to the new value. Curves sharing a moved
+    point follow it (lines stretch; other kinds and fixed entities refuse), and every
+    existing constraint and driving dimension on the moved entities is re-checked; any
+    conflict fails code 3 (`InvalidGeometry("constraint_conflict")`) and leaves the sketch,
+    earlier accepted edits included, as it was. Where the §22.5 rules do not reach — which
+    entity moves when both are free in a chain, partial motion, the solver's choice among
+    several solutions (U-63) — the crate's local rules are its own reading. Tangent,
+    coincident and the other kinds are recorded without moving geometry. Active regressions
+    in `constraint_creators.rs` (`parallel_turns_the_second_line_about_its_midpoint`,
+    `equal_keeps_the_second_start_and_sets_its_length`,
+    `a_conflicting_constraint_fails_and_keeps_the_accepted_edit`, …) and `dimensions.rs`
+    (`a_driven_value_that_breaks_another_dimension_fails_and_changes_nothing`, …).
 
 21. **PointOn/OnSurface/Axis/Lock have no API producer.** The four re-added variants have no
     API class and no `add*` member in Fusion's public API: there is no `addEndpointOnCurve`,
@@ -265,14 +284,26 @@ what to compare against Fusion.
     instances (§12.1: a true entry hides its instance) are created hidden
     (`is_visible = false`) and omitted from `createdEntities` (§22.6 pins the omission without
     reordering); whether Fusion keeps the hidden geometry in the sketch document at all is not
-    recorded. Pinned by `pattern_copy_flags_and_hidden_instances_are_unconfirmed` (ignored,
-    `patterns.rs`).
+    recorded. The record keeps its sources and copies as live ids: deleting a source or a
+    copy drops its id, and a pattern left without sources is retired (the crate's
+    reading of the dangling-reference invariant; Fusion's behaviour is not recorded). An
+    unassigned mask reads as the default all-false mask of the current quantities, and the
+    applied record stores the full mask, remapped onto the surviving cells when an axis
+    collapses. Pinned by `pattern_copy_flags_and_hidden_instances_are_unconfirmed` (ignored,
+    `patterns.rs`); active regressions `unassigned_mask_is_materialized_on_the_constraint`,
+    `collapsed_axis_keeps_the_mask_entries_of_the_surviving_instances` and
+    `a_deleted_source_is_rejected_and_copies_follow_live_geometry`.
 
 26. **§12 rejection arguments are unconfirmed.** The §12 setters' rejections are checked as
     code-3 failures (§12.1, §22.3, §22.4, §22.6) but which member each names is not recorded.
     The crate reports null → `InvalidParameter(<name>)` and value rejection →
-    `InvalidArgument(<name>)`, with `_` fallback arms in `message()`. Pinned by
-    `pattern_rejection_strings_unconfirmed` (ignored, `patterns.rs`).
+    `InvalidArgument(<name>)`. Its own limits are checked the same way before any copy is
+    made: a grid beyond the crate's resource limits (`pattern_too_large`), a non-finite
+    distance or a copy outside the finite range (`pattern_out_of_range`), and a mask assigned
+    for other quantities (`isSuppressed`). Active regressions
+    `pattern_rejections_report_code_3_and_leave_the_sketch_untouched`,
+    `huge_and_nonfinite_inputs_are_rejected_before_any_copy` and
+    `mask_assigned_for_other_quantities_is_rejected_untouched` (`patterns.rs`).
 
 27. **The zero-step collapse of direction two is extrapolated.** §22.5 records that a real
     step of 0 makes the recorded quantity become 1 with no copies created — checked for
@@ -301,17 +332,22 @@ what to compare against Fusion.
     allows a zero distance (children coincide with the parents) and does not detect
     self-intersecting results. §13.2 does not record the children's entity flags: the crate
     gives them fresh flags (the mirror/pattern precedent) and empty point references. The
-    record's `dimension` member (SketchOffsetCurvesDimension, or null after the user deletes
-    it) is unrepresentable until the §10 dimension step; the record omits it (reported, not
-    pinned). Pinned by `offset_children_are_fresh_flags` (ignored, `offsets.rs`).
+    record holds its parents and children as live curve ids and its dimension as a
+    dimension id: deleting a parent or a child drops its id, a record left without parents
+    or without children is retired together with its dimension, and deleting the dimension
+    nulls the link (§13.2's null arm). The retirement rule is the crate's reading of the
+    dangling-reference invariant. Pinned by `offset_children_are_fresh_flags` (ignored,
+    `offsets.rs`); active regressions `offset_parents_are_live_and_deletion_updates_the_constraint`
+    and `deleting_one_child_of_a_chain_keeps_the_rest`.
 
 31. **The vanish failure's error type is unconfirmed.** §13.1 checks that an offset in which a
     curve vanishes (arc/circle radius non-positive after the offset) fails when
     `isTopologyMatched` is true, but the exact error type is not recorded. The crate maps it
-    to `InvalidGeometry("offset_curve_vanished")` ("Offset curve vanishes"). With
+    to `InvalidGeometry("offset_curve_vanished")`, code 3, and changes nothing. With
     `isTopologyMatched = false` such curves drop from the child list and the parents are kept
-    (§13.1: the result may then have fewer segments). Pinned by
-    `offset_vanished_curve_strings_unconfirmed` (ignored, `offsets.rs`).
+    (§13.1: the result may then have fewer segments). Active regressions
+    `a_vanishing_offset_fails_and_leaves_the_sketch_untouched` and
+    `unmatched_drops_vanished_child` (`offsets.rs`).
 
 32. **Chain children are offset per curve; corner handling is unevidenced.** §13.1's
     per-curve counterpart rule (`isTopologyMatched` guarantees each input curve's own
@@ -331,8 +367,11 @@ what to compare against Fusion.
     or unevaluable offset, null input, a dimensionPoint not on any input curve; the retired
     addOffset's null curves/offset/basePoint family) but which argument each names is not
     recorded. The crate reports null → `InvalidParameter(<name>)` and value rejection →
-    `InvalidArgument(<name>)`; null/foreign entries are unrepresentable in Rust (owned
-    values). Pinned by `offset_rejection_strings_unconfirmed` (ignored, `offsets.rs`).
+    `InvalidArgument(<name>)`; an input curve that is not a curve of this sketch (deleted,
+    a point, or another sketch's) fails code 3, and a non-finite offset fails like an
+    unevaluable one. Active regressions `empty_curves_fail_code_3`,
+    `unevaluable_offset_fails_code_3`, `dimension_point_off_curve_fails_code_3` and
+    `offset_rejections_report_code_3_and_leave_the_sketch_untouched` (`offsets.rs`).
 
 35. **§6.4 projection/inclusion/intersection result flags.** §6.4's working assumption:
     linked results of project, project2(isLinked=true), include, intersectWithSketchPlane
@@ -380,9 +419,10 @@ what to compare against Fusion.
 40. **Text placement composition under `move`.** §6.5 records that `move` is also the
     supported way to move and rotate text, but not how the placement updates. The crate
     composes the transform in front of the stored placement (legacy text:
-    `placement' = transform · placement`; multi-line/path text: the plane's origin moves
-    as a point, its normal as a vector). Fusion's composition order (and whether a
-    placement plane's normal is renormalised) is not recorded. Pinned by
+    `placement' = transform · placement`; multi-line text: the plane's origin moves as a
+    point, its normal as a vector, and the box corners move with it; path text follows its
+    path curve, which moves on its own). Fusion's composition order (and whether a placement
+    plane's normal is renormalised) is not recorded. Pinned by
     `text_placement_composition_unconfirmed` (ignored, `sketch.rs`).
 
 41. **§6.5 rejections and check order.** The §6.5-specific code-3 failures — null/non-similarity
@@ -404,10 +444,10 @@ what to compare against Fusion.
 
 43. **`copy` constraint validity and entity flags.** §6.5 copies the constraints and dimensions
     among the copied entities when they stay valid under the transform (a horizontal
-    dimension is dropped if the transform rotates). Every geometric-constraint kind the crate
-    carries is similarity-invariant, so the crate copies them all whenever every referenced
-    entity is copied; dimensions are §10 and not represented yet, so the dimension arm is
-    unrepresentable rather than dropped. The copies keep the originals' flags
+    dimension is dropped if the transform rotates). The crate copies every constraint whose
+    entities are all copied, except a horizontal or vertical constraint when the transform
+    turns the sketch axes; dimensions are not copied (which ones Fusion re-validates is not
+    recorded). The copies keep the originals' flags
     (construction/reference/visible/fixed/centerline), and point references remap to copied
     points (a reference to a point that was not copied is dropped — no dangling references).
     Pinned by `copy_constraint_validity_under_transform_unconfirmed` (ignored, `sketch.rs`).
@@ -420,12 +460,17 @@ what to compare against Fusion.
     curve once). Pinned by `find_connected_curves_chain_order_unconfirmed` (ignored,
     `sketch.rs`).
 
-45. **`move` does not solve constraints (U-24 divergence).** §22.3 measured a successful
-    partial motion with a fixed line: Fusion's solver enforces the existing constraints
-    during the move, so a forbidden move fails or is limited. The crate records the
-    geometry edit without solving — every usable entry moves in full, the record-
-    without-moving divergence of the constraint creators. Pinned by
-    `move_partial_motion_under_constraints_unconfirmed` (ignored, `sketch.rs`).
+45. **`move` and `scale` carry attached curves; no partial motion (U-24).** §22.3 measured a
+    successful partial motion with a fixed line: Fusion's solver enforces the existing
+    constraints during the move, so the free geometry moves as far as they allow. The crate
+    plans the edit against the shared points instead: the moved entities' sketch points move
+    with them, a line sharing a moved point stretches to follow it, a curve whose every
+    defining point moves is carried by the transform, and a fixed curve or point that would
+    have to follow — or any other attached curve kind — refuses the whole edit with code 3
+    and changes nothing. Pinned by `move_partial_motion_under_constraints_unconfirmed`
+    (ignored, `sketch.rs`); active regressions
+    `moving_a_line_stretches_a_line_sharing_its_endpoint` and
+    `a_move_blocked_by_a_fixed_attached_curve_changes_nothing`.
 
 46. **Bulk state setters skip non-curve entries.** `setConstructionState`/
     `setCenterlineState` take `vector<SketchCurve>`/`vector<SketchLine>` in Fusion's API, so
@@ -469,14 +514,16 @@ what to compare against Fusion.
 51. **The §9 text inputs' rejection arguments.** §9.2 records the code-3 rejections
     (createInput/createInput2: null text or `height ≤ 0`; the angle setter outside
     `[0, 2π]`) but not which argument each names; the crate reports
-    `InvalidArgument("height")` and `InvalidArgument("angle")`. Pinned by
-    `text_rejection_message_strings_unconfirmed` (ignored, `text.rs`).
+    `InvalidArgument("height")` and `InvalidArgument("angle")`, code 3, and keeps the input
+    unchanged. Active regression `text_rejections_report_code_3_and_keep_the_input`
+    (`text.rs`).
 
 52. **`setAsMultiLine`'s point rejection and alignment tolerance.** §9.2 records code 3 for a
     null/invalid corner or diagonal, an alignment outside its enum, or a diagonal
     axis-aligned with the corner; the alignment tolerance is not recorded. The crate uses its
-    own `InvalidGeometry` message and an `f64::EPSILON` axis-alignment test. Pinned by
-    `multi_line_point_rejection_message_unconfirmed` (ignored, `text.rs`).
+    own `InvalidGeometry("invalid_text_box_point")` and an `f64::EPSILON` axis-alignment
+    test; a rejected call leaves the input without a definition. Active regression
+    `multi_line_point_rejection_reports_code_3_and_keeps_the_input` (`text.rs`).
 
 53. **The legacy text placement matrix's composition.** §9.1/§9.2 record the retired
     position (X-Y, z forced 0), the angle (0 ≤ angle ≤ 2π) and the two flips; the matrix
@@ -493,19 +540,26 @@ what to compare against Fusion.
     `text.rs`).
 
 55. **Path text's `is2D` and path association.** §9.3 records `is2D` only for the legacy
-    identity test and the plane-coplanarity test; the crate's `PathText` entity has no path
-    field and an unset plane, so its `is2D` reads false, and Fusion's path-text `is2D`
-    behaviour is not recorded. The path itself is kept on the `TextDefinition` (the entity has
-    no path field — absence registered with the §6.4 BRep precedent). Pinned by
-    `path_text_is2d_unrecorded` (ignored, `text.rs`).
+    identity test and the plane-coplanarity test. The crate's path text follows its path
+    curve and has no plane of its own, so its `is2D` reads false; Fusion's path-text `is2D`
+    behaviour is not recorded. The entity keeps the input's height, font, angle, flips and
+    layout (`SketchText::format`), with the path as the id of a curve of the same sketch: a
+    path from another sketch fails code 3 (`InvalidGeometry("text_path_not_in_sketch")`),
+    moving the path keeps the association, and deleting the path deletes the text that
+    follows it — the last is the crate's own choice (Fusion's behaviour is not recorded).
+    Pinned by `path_text_is2d_unrecorded` (ignored, `text.rs`); active regressions
+    `path_text_keeps_its_definition_and_style`,
+    `multi_line_text_keeps_its_box_alignment_and_spacing` and
+    `a_path_from_another_sketch_is_rejected`.
 
 56. **The §10 dimension creators' rejection errors.** §10.1 records the failure modes
     (unsupported entity types fail code 3; the over-constraint fixture of §22.1 fails code 3)
     and §22.1 records code 2 for an elliptical arc in the ellipse-radius creators, but not
-    which error each reports; the crate uses its own `InvalidGeometry` messages ("Dimension
-    would over-constrain the sketch", "Dimension curve geometry is degenerate", the kind-gate
-    messages) and `InternalValidation("ellipse_required")`. Pinned by
-    `dimension_creator_message_strings_unconfirmed` (ignored, `dimensions.rs`).
+    which error each reports; the crate uses its own `InvalidGeometry` keys
+    (`dimension_over_constrained`, `degenerate_dimension_curve`, the kind-gate keys) and
+    `InternalValidation("ellipse_required")`, and a rejected call adds nothing. Active
+    regression `dimension_creator_rejections_report_their_codes_and_add_nothing`
+    (`dimensions.rs`).
 
 57. **The orientation measurement's absolute value.** §10.2 records the three orientations
     (Aligned/Horizontal/Vertical) but not the measurement's sign: the crate measures
@@ -544,10 +598,13 @@ what to compare against Fusion.
 
 62. **The driven dimensions' set errors and the toggle re-check.** §10.1 records that a driven
     dimension's `value` is read-only but not which error an edit reports; the crate fails
-    code 3 with `InvalidArgument("dimensionValue")`. The `isDriving` setter's duplicate
-    re-check (setting true fails when another driving dimension carries the same signature)
-    is the crate's solver-free reading. Pinned by
-    `driven_toggle_and_value_messages_unconfirmed` (ignored, `dimensions.rs`).
+    code 3 with `InvalidArgument("dimensionValue")`, as it does for a value that is not
+    finite and positive. Setting a driving value moves the geometry (item 20). The
+    `isDriving` setter's duplicate re-check (setting true fails when another driving
+    dimension carries the same signature) is the crate's reading. Active regressions
+    `a_driven_value_set_fails_code_3_and_changes_nothing` and
+    `a_driven_value_that_breaks_another_dimension_fails_and_changes_nothing`
+    (`dimensions.rs`).
 
 63. **The `isDeletable` default.** §10.1 records the `isDeletable` member but not what
     makes it false; every crate dimension is created deletable and
@@ -585,12 +642,13 @@ what to compare against Fusion.
     `then_with` + `partial_cmp`, f64 not being `Ord`). Fusion's exact tie-break behaviour is
     unknown. Pinned by `enumeration_order_unconfirmed` (ignored, `profiles.rs`).
 
-68. **The loop's starting curve and the inner-first order (U-72).** The crate emits each
-    profile's loops inner-first (hole before outer, per the §22.4 fixture), and within a loop
-    the orbit-traversal order starting at the first seed dart of the orbit walk. The §22.1
-    fixture's rectangle orbit starts at EA; the engine starts at AB. Which curve a loop starts
-    on, and whether Fusion fixes any other starting convention, is unknown. Pinned by
-    `orbit_starting_curve_unconfirmed` (ignored, `profiles.rs`).
+68. **The loop's starting curve (U-72).** Each profile lists its void loops first and its
+    outer loop last (§22.4: inner then outer), and `outer_loop` returns the loop flagged
+    outer wherever it sits. Within a loop the curves follow the orbit traversal from the
+    first seed dart of the orbit walk. The §22.1 fixture's rectangle orbit starts at EA; the
+    engine starts at AB. Which curve a loop starts on, and whether Fusion fixes any other
+    starting convention, is unknown. Pinned by `orbit_starting_curve_unconfirmed` (ignored,
+    `profiles.rs`); the loop order by the active `void_loops_precede_the_outer_loop`.
 
 69. **The merge tolerance.** Vertex merging uses `MERGE_TOL_CM = 1e-4` cm (the spec's
     absolute merge tolerance); its exact application inside the profile engine — whether
@@ -622,11 +680,16 @@ what to compare against Fusion.
     the crate skips components whose curves are not all coplanar with the sketch plane
     (documented, no pin — a skip of uncomputable input, not an unconfirmed convention).
 
-74. **The calculation-accuracy tier is inert.** `AreaProperties`/profile area computation
-    takes a `CalculationAccuracy` tier (Low default, Medium, High, VeryHigh) but computes
-    analytically at every tier — the engine is exact everywhere, so the tier changes nothing.
-    Fusion's tier-dependent behaviour (if any) is unknown. Pinned by
-    `accuracy_tier_inert_unconfirmed` (ignored, `profiles.rs`).
+74. **The lower accuracy tiers' tessellation.** §22.5 records, for the 3×2 ellipse, the same
+    area 18.84955592153876 at all four `CalculationAccuracy` tiers and two perimeters:
+    15.86518922775601 at the lower two tiers and 15.865439589197788 at the upper two. The
+    crate computes the area exactly at every tier and the perimeter precisely at the upper
+    tiers; at the lower tiers it measures the perimeter along a polyline whose chords stay
+    within the merge tolerance (`MERGE_TOL_CM`) of the curve. Fusion's tessellation rule is
+    not recorded: the crate's reading lands within the spread between the fixture's two
+    tiers (about 1.5e-4 from the lower value, which is itself 2.5e-4 below the precise
+    one). Pinned by `coarse_perimeter_tessellation_unconfirmed` (ignored, `profiles.rs`);
+    the fixture by the active `ellipse_area_and_perimeter`.
 
 75. **The engine-side constants.** The face-acceptance area threshold (`1e-14` doubled
     Green's area), the representative-point offset (adaptive: at least the chord-sagitta
@@ -636,14 +699,11 @@ what to compare against Fusion.
     equivalents are unknown. Pinned by `engine_side_constants_unconfirmed`
     (ignored, `profiles.rs`).
 
-76. **The ellipse perimeter is an approximation.** Circle perimeters are exact
-    (`2πr` on the family); ellipse perimeters integrate the speed numerically (adaptive
-    Simpson on the circle-family speed integral), so the value is an approximation whose
-    exact digits depend on the sampling. The §22.5 fixture records two perimeters
-    (15.86518922775601 at accuracy 0/1, 15.865439589197788 at accuracy 2/3) for the 3×2
-    ellipse; the computed true value is 15.865439589290744 and the active test tolerates
-    5e-5 against it. Pinned by `ellipse_perimeter_approximation_unconfirmed`
-    (ignored, `profiles.rs`).
+76. **The precise ellipse perimeter is numerical.** Circle perimeters are exact (`2πr` on
+    the family); ellipse perimeters integrate the speed numerically, so the upper-tier value
+    for the 3×2 ellipse is 15.865439589290744 — about 9e-11 above the fixture's
+    15.865439589197788. Pinned by `ellipse_perimeter_approximation_unconfirmed` (ignored,
+    `profiles.rs`).
 
 77. **The spun-profile constructor-gate errors.** §16.1 records that `createSpunProfileInput`
     fails code 3 with a null result for an empty entities array, an array whose entries are
@@ -670,17 +730,23 @@ what to compare against Fusion.
 80. **The §17.2 auto-constrain setter-gate errors.** §17.2 records code 3 for the datumPoint
     membership rejection, the four hidden strategy setters (each failing unless
     `useExperimentalAPIs` is on and the value is not above its type's last enum value) and
-    the resultOption rejection (values other than 0, 1, 2), but not the messages; the crate
-    reports `AutoConstrainInput(<name>)` in its own wording. The option-off/Default
-    interaction is also unrecorded: the crate models the literal reading (with the option
-    off, every value including Default fails). Pinned by `setter_gate_messages_unconfirmed`
-    (ignored, `auto_constrain.rs`).
+    the resultOption rejection (values other than 0, 1, 2), but not which member each
+    names; the crate reports `AutoConstrainInput(<name>)`, code 3, and keeps the input. The
+    datum point is an owner-bearing handle: its sketch must be the parent sketch and its id
+    must resolve there to a SketchPoint, so another sketch's point with a colliding id is
+    refused. The option-off/Default interaction is also unrecorded: the crate models the
+    literal reading (with the option off, every value including Default fails). Active
+    regressions `datum_point_from_another_sketch_with_a_colliding_id_is_refused`,
+    `strategy_setter_gates`, `result_option_setter` and
+    `auto_constrain_rejections_report_code_3_and_keep_the_input` (`auto_constrain.rs`).
 
 81. **The §17.3 validator-gate errors.** §17.3 records null + code 3 for the empty-sketch check
-    (no points and fewer than two curves), the entity limit (C + P > L, L = 250 default), the
-    invalid datum point and the strategy-members-outside-Option2 rule, but not the messages;
-    the crate uses its own descriptive messages. Pinned by
-    `validator_gate_messages_unconfirmed` (ignored, `auto_constrain.rs`).
+    (no points and fewer than two curves), the entity limit (C + P > L, L = 250 default), a
+    datum point that is not a point of the sketch and the strategy-members-outside-Option2
+    rule, but not which member each names; the crate reports code 3 with its own keys, and
+    the validator resolves the datum handle against the live sketch as the setter does.
+    Active regressions `validate_entity_limit`, `validate_datum_point` and
+    `auto_constrain_rejections_report_code_3_and_keep_the_input` (`auto_constrain.rs`).
 
 82. **Absence register: the §17.3 fully-constrained check.** The input validator's
     already-fully-constrained gate needs the sketch's degrees-of-freedom analysis,
