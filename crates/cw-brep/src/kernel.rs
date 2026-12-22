@@ -1128,32 +1128,6 @@ fn curve_polyline(curve: &Curve3D, samples: usize) -> Vec<Point3> {
     points
 }
 
-/// Whether a polyline crosses or touches itself under `tol`: two non-adjacent
-/// segments contact. Adjacent segments meet only at their shared sample; when the
-/// first and last samples coincide (a closed curve) the first and last segments
-/// also share the seam sample, so that pair is adjacent too.
-fn polyline_self_crosses(points: &[Point3], tol: f64) -> bool {
-    let n = points.len();
-    if n < 4 {
-        return false;
-    }
-    let seam = points[0].distance_to(points[n - 1]) <= tol;
-    let n_segments = n - 1;
-    for i in 0..n_segments {
-        for j in i + 2..n_segments {
-            if seam && i == 0 && j == n_segments - 1 {
-                continue;
-            }
-            if !segment_contacts_3d(points[i], points[i + 1], points[j], points[j + 1], tol)
-                .is_empty()
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// The contacts of two 3D segments under the distance tolerance `tol`. Segments
 /// that run along one line (each end of one within `tol` of the other's line) give
 /// their shared interval — an overlap when it is longer than `tol`, a single point
@@ -2729,28 +2703,19 @@ struct PlanarWire {
     points: Vec<Point3>,
     /// The same points projected onto the shared plane (2D, loop order).
     plane_points: Vec<(f64, f64)>,
-    /// The wire's circle, when the wire is exactly one closed circle edge —
-    /// a pair of circle wires gets the exact overlap test.
-    circle: Option<(Point3, f64)>,
 }
 
-/// The smallest cross-product length that counts as three non-collinear
-/// points when fitting the shared plane (world-scale; the recorded wires are
-/// unit-scale circles).
-const PLANE_FIT_MIN_CROSS: f64 = 1e-9;
-
-/// The closed planar wires of the input bodies (§8 `createFaceFromPlanarWires`):
-/// every edge of every body, grouped into connected components. Each component
-/// must be a single closed loop — every one of its vertices has degree two —
-/// the recorded "closed wire" requirement; an open chain or a higher-degree
-/// vertex is rejected as a code-3 validation failure for `wireBodies`.
+/// The closed wire of each input body (§8 `createFaceFromPlanarWires`), in input
+/// order. Each body must hold exactly one connected wire, and that wire must be a
+/// single closed loop — every one of its junctions has degree two. An open chain,
+/// a branch or a second wire in the body is the kernel's code-3 refusal; a body
+/// without edges fails validation on `wireBodies`. Ends within the kernel point
+/// tolerance are one junction.
 fn collect_planar_wires(bodies: &[BRepBody]) -> Result<Vec<PlanarWire>, BRepError> {
+    let not_one_closed_wire =
+        || BRepError::validation_message("a wire body does not hold exactly one closed wire");
     let mut wires = Vec::new();
     for body in bodies {
-        // Junction positions: the wire body's edges may carry separate
-        // vertices at the same point (the wire builder gives every curve its
-        // own end vertices), so edges are grouped by their end positions,
-        // not by vertex ids.
         let mut edge_list: Vec<(Curve3D, Point3, Point3)> = Vec::new();
         let mut positions: Vec<Point3> = Vec::new();
         let mut parent: Vec<usize> = Vec::new();
@@ -2773,6 +2738,9 @@ fn collect_planar_wires(bodies: &[BRepBody]) -> Result<Vec<PlanarWire>, BRepErro
             adjacency[ei].push(edge_list.len());
             edge_list.push((edge.curve.clone(), s, e));
         }
+        if edge_list.is_empty() {
+            return Err(BRepError::validation("wireBodies"));
+        }
         for (_, s, e) in &edge_list {
             let ra = find_root(&mut parent, position_of(&positions, *s));
             let rb = find_root(&mut parent, position_of(&positions, *e));
@@ -2780,96 +2748,93 @@ fn collect_planar_wires(bodies: &[BRepBody]) -> Result<Vec<PlanarWire>, BRepErro
                 parent[rb] = ra;
             }
         }
-        let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for (ei, (_, s, _)) in edge_list.iter().enumerate() {
-            let root = find_root(&mut parent, position_of(&positions, *s));
-            components.entry(root).or_default().push(ei);
+        let roots: HashSet<usize> = edge_list
+            .iter()
+            .map(|(_, s, _)| find_root(&mut parent, position_of(&positions, *s)))
+            .collect();
+        if roots.len() != 1 {
+            return Err(not_one_closed_wire());
         }
-        for comp in components.values() {
-            // Every junction of the component must have degree two: a single
-            // closed loop (a closed edge contributes twice at its one
-            // junction).
-            for &ei in comp {
-                let (_, s, e) = &edge_list[ei];
-                if adjacency[position_of(&positions, *s)].len() != 2
-                    || adjacency[position_of(&positions, *e)].len() != 2
-                {
-                    return Err(BRepError::validation("wireBodies"));
-                }
+        for (_, s, e) in &edge_list {
+            if adjacency[position_of(&positions, *s)].len() != 2
+                || adjacency[position_of(&positions, *e)].len() != 2
+            {
+                return Err(not_one_closed_wire());
             }
-            // Walk the loop: start at the first edge and leave each edge at
-            // the junction the walk arrives at; the co-edge direction records
-            // whether the walk runs the edge forwards or backwards.
-            let mut used = vec![false; edge_list.len()];
-            used[comp[0]] = true;
-            let mut ordered: Vec<(usize, bool)> = vec![(comp[0], true)];
-            let mut cur = position_of(&positions, edge_list[comp[0]].2);
-            while let Some(e) = adjacency[cur].iter().copied().find(|&e| !used[e]) {
-                used[e] = true;
-                let (s, t) = (edge_list[e].1, edge_list[e].2);
-                if position_of(&positions, s) == cur {
-                    ordered.push((e, true));
-                    cur = position_of(&positions, t);
-                } else {
-                    ordered.push((e, false));
-                    cur = position_of(&positions, s);
-                }
-            }
-            if ordered.len() != comp.len() {
-                // Degree two and connected, so the walk covers the component;
-                // a mismatch would mean it is not one loop.
-                return Err(BRepError::validation("wireBodies"));
-            }
-            // Sample the loop in walk order: each edge's polyline, reversed
-            // when the walk runs the edge backwards, junction duplicates
-            // removed, the closing duplicate removed at the end.
-            let mut edges: Vec<(Curve3D, bool)> = Vec::with_capacity(ordered.len());
-            let mut points: Vec<Point3> = Vec::new();
-            for (ei, forward) in &ordered {
-                let curve = &edge_list[*ei].0;
-                edges.push((curve.clone(), *forward));
-                let mut seg = curve_polyline(curve, POLYLINE_SAMPLES);
-                if seg.is_empty() {
-                    continue;
-                }
-                if !*forward {
-                    seg.reverse();
-                }
-                if !points.is_empty() && points_equal(*points.last().expect("non-empty"), seg[0]) {
-                    seg.remove(0);
-                }
-                points.extend(seg);
-            }
-            if points.len() > 1 && points_equal(points[0], *points.last().expect("non-empty")) {
-                points.pop();
-            }
-            if points.is_empty() {
-                return Err(BRepError::validation("wireBodies"));
-            }
-            let circle = match (edges.len(), edges.first()) {
-                (1, Some((Curve3D::Circle(c), _))) => Some((c.center(), c.radius())),
-                _ => None,
-            };
-            wires.push(PlanarWire {
-                edges,
-                points,
-                plane_points: Vec::new(),
-                circle,
-            });
         }
+        // Walk the loop: start at the first edge and leave each edge at the
+        // junction the walk arrives at; the co-edge direction records whether
+        // the walk runs the edge forwards or backwards.
+        let mut used = vec![false; edge_list.len()];
+        used[0] = true;
+        let mut ordered: Vec<(usize, bool)> = vec![(0, true)];
+        let mut cur = position_of(&positions, edge_list[0].2);
+        while let Some(e) = adjacency[cur].iter().copied().find(|&e| !used[e]) {
+            used[e] = true;
+            let (s, t) = (edge_list[e].1, edge_list[e].2);
+            if position_of(&positions, s) == cur {
+                ordered.push((e, true));
+                cur = position_of(&positions, t);
+            } else {
+                ordered.push((e, false));
+                cur = position_of(&positions, s);
+            }
+        }
+        if ordered.len() != edge_list.len() {
+            return Err(not_one_closed_wire());
+        }
+        // Sample the loop in walk order: each edge's polyline, reversed when the
+        // walk runs the edge backwards, junction duplicates removed, the closing
+        // duplicate removed at the end.
+        let mut edges: Vec<(Curve3D, bool)> = Vec::with_capacity(ordered.len());
+        let mut points: Vec<Point3> = Vec::new();
+        for (ei, forward) in &ordered {
+            let curve = &edge_list[*ei].0;
+            edges.push((curve.clone(), *forward));
+            let mut seg = curve_polyline(curve, POLYLINE_SAMPLES);
+            if seg.is_empty() {
+                continue;
+            }
+            if !*forward {
+                seg.reverse();
+            }
+            if points
+                .last()
+                .is_some_and(|last| last.distance_to(seg[0]) <= KERNEL_POINT_TOL)
+            {
+                seg.remove(0);
+            }
+            points.extend(seg);
+        }
+        if points.len() > 1
+            && points[0].distance_to(*points.last().expect("non-empty")) <= KERNEL_POINT_TOL
+        {
+            points.pop();
+        }
+        if points.len() < 3 {
+            return Err(BRepError::validation_message("a wire has no plane"));
+        }
+        wires.push(PlanarWire {
+            edges,
+            points,
+            plane_points: Vec::new(),
+        });
     }
     Ok(wires)
 }
 
 /// The local index of the junction position `p`, creating it when absent
-/// (positions equal within the point tolerance are the one junction).
+/// (positions within the kernel point tolerance are the one junction).
 fn position_index(
     positions: &mut Vec<Point3>,
     parent: &mut Vec<usize>,
     adjacency: &mut Vec<Vec<usize>>,
     p: Point3,
 ) -> usize {
-    if let Some(i) = positions.iter().position(|&q| points_equal(q, p)) {
+    if let Some(i) = positions
+        .iter()
+        .position(|&q| q.distance_to(p) <= KERNEL_POINT_TOL)
+    {
         return i;
     }
     let i = positions.len();
@@ -2885,26 +2850,39 @@ fn position_index(
 fn position_of(positions: &[Point3], p: Point3) -> usize {
     positions
         .iter()
-        .position(|&q| points_equal(q, p))
+        .position(|&q| q.distance_to(p) <= KERNEL_POINT_TOL)
         .expect("the edge's junction position was registered")
 }
 
-/// The shared plane of the wires: the first wire with three non-collinear
-/// sample points gives it (origin, unit normal). `None` when no wire carries
-/// such a triple — the wires are degenerate and no plane can be fitted.
-fn fit_plane(wires: &[PlanarWire]) -> Option<(Point3, Vector3)> {
-    for wire in wires {
-        let pts = &wire.points;
-        for i in 1..pts.len() {
-            for j in i + 1..pts.len() {
-                let cross = (pts[i] - pts[0]).cross(pts[j] - pts[0]);
-                if cross.length() > PLANE_FIT_MIN_CROSS {
-                    return Some((pts[0], cross.normalized()));
-                }
-            }
-        }
+/// The plane of one closed wire: its centroid and its unit normal by Newell's
+/// method, oriented so the wire runs counter-clockwise about it. `None` when the
+/// wire encloses no area (a collinear chain) or a sample lies farther than the
+/// kernel point tolerance from that plane (a non-planar wire).
+fn wire_plane(points: &[Point3]) -> Option<(Point3, Vector3)> {
+    let n = points.len();
+    let mut normal = Vector3::ZERO;
+    let mut sum = Vector3::ZERO;
+    for i in 0..n {
+        let p = points[i];
+        let q = points[(i + 1) % n];
+        normal = normal
+            + Vector3::new(
+                (p.y - q.y) * (p.z + q.z),
+                (p.z - q.z) * (p.x + q.x),
+                (p.x - q.x) * (p.y + q.y),
+            );
+        sum = sum + Vector3::new(p.x, p.y, p.z);
     }
-    None
+    let normal = normal.try_normalized()?;
+    let c = sum / n as f64;
+    let origin = Point3::new(c.x, c.y, c.z);
+    if points
+        .iter()
+        .any(|&p| (p - origin).dot(normal).abs() > KERNEL_POINT_TOL)
+    {
+        return None;
+    }
+    Some((origin, normal))
 }
 
 /// The temporary sheet body of §8 `createFaceFromPlanarWires`: the input wire
@@ -2916,51 +2894,64 @@ fn fit_plane(wires: &[PlanarWire]) -> Option<(Point3, Vector3)> {
 /// outer radius 3 (area 5π), the annulus listing the inner loop first
 /// (§16.1a).
 ///
-/// Face order: descending nesting depth of the face's outer wire, then input
-/// order — the order-independent rule that reproduces the recorded (3, 2, 1)
-/// and (3, 1, 2) outcomes. Within a face the hole loops come first and the
-/// outer loop last (recorded), holes in input order.
+/// Every face lies on the first wire's plane, with that wire's normal (the one
+/// about which it runs counter-clockwise). The loops are taken in input order and
+/// grouped into faces by containment. Face order: descending nesting depth of the
+/// face's outer wire, then input order — the rule that reproduces the recorded
+/// (3, 2, 1) and (3, 1, 2) outcomes. Within a face the hole loops come first, in
+/// input order, and the outer loop last (recorded).
 ///
-/// The result is a sheet: one lump with one open shell (§7.2). Fusion also
-/// marks it double-sided (`makeSheetDoubleSided`); cw-brep has no
-/// double-sided representation, a divergence noted rather than pinned.
-///
-/// Overlap is exact for two circle wires (centre distance against the radius
-/// sum and difference, within the vector tolerance) and goes through the 2D
-/// polyline approximation otherwise, so a tangency of two non-circle wires can
-/// be missed. The extent samples the wires' points: for circle wires the
-/// 65-sample polygon reaches the extreme coordinates the samples cover, but
-/// the rule is approximate in general.
+/// The result is a sheet — one lump with one open shell (§7.2) — and every face
+/// is double-sided. The extent is the exact extent of the wires' curves.
 ///
 /// # Errors
-/// Code 3 (`wireBodies`) when a wire is not a single closed loop, when the
-/// wires are not coplanar, or when two wires cross or touch — the recorded
-/// centre separations 1 and 2 both raise 3. A self-crossing wire is also
-/// rejected (unrecorded; pinned in `UNCERTAIN.md`), as is a wire whose curves
-/// cannot be sampled. No wires at all gives the empty body (unrecorded;
-/// pinned).
+/// A validation failure for `wireBodies` (code 3) for an empty list or a body
+/// without edges. The kernel's refusals, each code 3 naming no parameter, in
+/// order: a body that does not hold exactly one closed, unbranched wire; a wire
+/// with no plane (collinear or non-planar beyond the kernel point tolerance);
+/// wires that are not coplanar (normals not parallel within the tolerance, or
+/// plane offset beyond it); a wire that crosses or touches itself; two wires that
+/// cross or touch each other (the recorded centre separations 1 and 2).
 pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody, BRepError> {
+    if wire_bodies.is_empty() {
+        return Err(BRepError::validation("wireBodies"));
+    }
     let mut wires = collect_planar_wires(wire_bodies)?;
-    if wires.is_empty() {
-        return Ok(BRepBody::new_empty());
-    }
-    // A wire that crosses itself is rejected: the faces it would bound are
-    // not well-defined (the record does not say; pinned in `UNCERTAIN.md`).
+    let mut planes: Vec<(Point3, Vector3)> = Vec::with_capacity(wires.len());
     for wire in &wires {
-        let mut closed = wire.points.clone();
-        if let Some(&first) = closed.first() {
-            closed.push(first);
-        }
-        if polyline_self_crosses(&closed, KERNEL_POINT_TOL) {
-            return Err(BRepError::validation("wireBodies"));
+        planes.push(
+            wire_plane(&wire.points)
+                .ok_or_else(|| BRepError::validation_message("a wire has no plane"))?,
+        );
+    }
+    let (origin, normal) = planes[0];
+    for &(o, n) in &planes[1..] {
+        let parallel = (n.dot(normal).abs() - 1.0).abs() <= KERNEL_POINT_TOL;
+        if !parallel || (o - origin).dot(normal).abs() > KERNEL_POINT_TOL {
+            return Err(BRepError::validation_message("the wires are not coplanar"));
         }
     }
-    let (origin, normal) = fit_plane(&wires).ok_or_else(|| BRepError::validation("wireBodies"))?;
-    // Coplanarity: every sample within the point tolerance of the plane.
     for wire in &wires {
-        for &p in &wire.points {
-            if (p - origin).dot(normal).abs() > POINT_EQUALITY_TOL {
-                return Err(BRepError::validation("wireBodies"));
+        let curves: Vec<Curve3D> = wire.edges.iter().map(|(c, _)| c.clone()).collect();
+        let ends: Vec<(Point3, Point3)> = curves
+            .iter()
+            .map(curve_endpoints)
+            .collect::<Result<Vec<_>, _>>()?;
+        if curves_self_intersect(&curves, &ends) {
+            return Err(BRepError::validation_message("a wire crosses itself"));
+        }
+    }
+    // Any contact between two wires — a crossing or a touch — is refused.
+    for i in 0..wires.len() {
+        for j in i + 1..wires.len() {
+            let touching = wires[i].edges.iter().any(|(a, _)| {
+                wires[j]
+                    .edges
+                    .iter()
+                    .any(|(b, _)| !pair_contacts(a, b).is_empty())
+            });
+            if touching {
+                return Err(BRepError::validation_message("two wires touch"));
             }
         }
     }
@@ -2982,23 +2973,6 @@ pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody
                 (d.dot(u), d.dot(v))
             })
             .collect();
-    }
-    // Non-overlap: exact for circle pairs, the 2D polygons otherwise. Any
-    // contact — crossing or tangency — is the recorded raise-3 case.
-    for i in 0..wires.len() {
-        for j in i + 1..wires.len() {
-            let overlap = match (&wires[i].circle, &wires[j].circle) {
-                (Some((c1, r1)), Some((c2, r2))) => {
-                    let d = (*c1 - *c2).length();
-                    let m = VECTOR_EQUALITY_TOL;
-                    d <= r1 + r2 + m && d >= (r1 - r2).abs() - m
-                }
-                _ => polygons_intersect_2d(&wires[i].plane_points, &wires[j].plane_points),
-            };
-            if overlap {
-                return Err(BRepError::validation("wireBodies"));
-            }
-        }
     }
     // Nesting: the wires are disjoint, so each pair is nested or separate.
     // The containers of a wire form a chain; its depth is the container count
@@ -3030,15 +3004,15 @@ pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody
         .add_shell(lump, false)
         .expect("the lump was just added");
     let plane = Plane::create(origin, normal).map_err(|_| BRepError::internal("sheet plane"))?;
+    let mut faces: Vec<FaceId> = Vec::with_capacity(face_order.len());
+    let mut extent = BoundingBox3::EMPTY;
     for &i in &face_order {
         let face = topo
             .add_face(Surface::Plane(plane), shell)
             .map_err(|_| BRepError::internal("sheet face"))?;
+        faces.push(face);
         // The holes first, then the outer loop (recorded: the annulus lists
-        // the inner loop first). cw-topology documents loops[0] as the outer
-        // loop, so the recorded order makes its planar-containment check flag
-        // the face (InnerLoopOutsideOuter — advisory); the recorded order
-        // wins.
+        // the inner loop first).
         let holes: Vec<usize> = (0..n).filter(|&j| parent[j] == Some(i)).collect();
         for &wire_idx in holes.iter().chain(std::iter::once(&i)) {
             let loop_id = topo
@@ -3055,21 +3029,24 @@ pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody
                     .map_err(|_| BRepError::internal("sheet wire edge"))?;
                 topo.add_coedge(edge, loop_id, *forward)
                     .map_err(|_| BRepError::internal("sheet coedge"))?;
+                extent.combine(&curve_extent(curve));
             }
         }
     }
-    let all_points: Vec<Point3> = wires
-        .iter()
-        .flat_map(|w| w.points.iter().copied())
-        .collect();
-    let extent = BoundingBox3::from_points(&all_points).unwrap_or(BoundingBox3::EMPTY);
-    Ok(BRepBody::from_topology(topo, extent))
+    let mut out = BRepBody::from_topology(topo, extent);
+    for face in faces {
+        out.mark_double_sided(face);
+    }
+    Ok(out)
 }
 
 /// The vertex at `p`, creating it when the wire does not carry it yet (the
 /// loop's consecutive edges share their junction positions).
 fn vertex_at(verts: &mut Vec<(Point3, VertexId)>, topo: &mut Topology, p: Point3) -> VertexId {
-    if let Some(&(_, vid)) = verts.iter().find(|&&(q, _)| points_equal(q, p)) {
+    if let Some(&(_, vid)) = verts
+        .iter()
+        .find(|&&(q, _)| q.distance_to(p) <= KERNEL_POINT_TOL)
+    {
         return vid;
     }
     let vid = topo.add_vertex(p);
