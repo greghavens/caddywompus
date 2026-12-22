@@ -308,10 +308,13 @@ impl PolygonFace {
 ///
 /// The triangle, quad and polygon index arrays index **both** the node array and
 /// the normal array with the same value (§9.5 [H]), so the normal array is
-/// addressed per node (k expected to equal `nodeCount`); a node that needs two
-/// normals (sharp edge) must appear twice in the node array (whether k always
-/// equals `nodeCount` and whether nodes are duplicated at creases:
-/// UNCERTAIN-46).
+/// addressed per node and its length equals `nodeCount`: the native
+/// `nodeCount` getter and the normal count are the same counter (identical
+/// code folding). Storage holds exactly one normal per vertex — there is no
+/// crease mechanism in mesh storage (creases live in the selection tool) —
+/// so a node that needs two normals (sharp edge) must appear twice in the
+/// node array as distinct vertices; the normal array is never longer than
+/// the node array (UNCERTAIN-46, resolved 2026-12-22).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PolygonMesh {
     nodes: Vec<[f32; 3]>,

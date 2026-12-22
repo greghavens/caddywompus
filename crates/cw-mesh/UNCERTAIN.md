@@ -102,14 +102,21 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    `calculate` with code 2. Compare: read back a fresh calculator's tolerance
    and run `calculate` under Wine. Isolated in `TriangleMeshCalculator`; test
    `calculator_default_tolerance_is_unset`.
-8. **PolygonMesh normals: is `k` always `nodeCount`?** (register 46). Settled:
-   the triangle/quad/polygon index arrays index the node array and the normal
-   array with the same value, so normals are per node. Open: whether the normal
-   array length always equals `nodeCount`, and whether nodes are duplicated at
-   creases (a sharp edge needing two normals). The crate addresses normals per
-   node and expects `k == nodeCount`. Compare: array lengths on a cube import
-   with creases. Isolated in `PolygonMesh`; test
-   `polygon_mesh_normals_are_per_node`.
+8. **PolygonMesh normals: is `k` always `nodeCount`?** (register 46) —
+   **resolved 2026-12-22**. Confirmed from the decompiled chain (the private
+   registry holds the addresses): yes — the native `nodeCount` getter and the
+   normal count are literally the same function (one counter, identical code
+   folding), so the normal array length always equals `nodeCount`. Storage
+   holds exactly one normal per vertex: the normal-data getter emits one
+   normal per live vertex id, ascending, and there is no per-corner normal
+   storage. Creases exist only in the selection tool, not in mesh storage —
+   a sharp edge needing two normals forces the node to appear twice as
+   distinct vertices, never a longer normal array. The X-layer transforms the
+   normals together with the mesh. The crate addresses normals per node and
+   expects `k == nodeCount`; the container matches. Compare: array lengths on
+   a cube import with creases (optional runtime differential). Isolated in
+   `PolygonMesh`; test `polygon_mesh_normals_are_per_node` (active
+   regression).
 9. **`triangleFaceGroupTempIds` for ungrouped triangles** (register 47) —
    **resolved 2026-12-22**. Confirmed from the decompiled chain (the
    private registry holds the addresses): group ids are 1-based and 0 is

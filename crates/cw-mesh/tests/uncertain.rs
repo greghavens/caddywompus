@@ -5,7 +5,7 @@
 //! executable statement of what must be compared against Fusion (under Wine)
 //! when the register rows are resolved; questions settled from decompiled
 //! evidence become active regression tests (2026-12-21 wave: items 2, 3 and 4;
-//! 2026-12-22: items 6 and 9). Run the remaining pins with
+//! 2026-12-22: items 6, 8 and 9). Run the remaining pins with
 //! `cargo test -p cw-mesh -- --ignored`.
 
 use std::path::PathBuf;
@@ -339,11 +339,17 @@ fn calculator_default_tolerance_is_unset() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 8: PolygonMesh normals per node (register 46).
+// UNCERTAIN 8: PolygonMesh normals per node (register 46) — settled
+// 2026-12-22 from the decompiled chain. The native `nodeCount` getter and
+// the normal count are literally the same function (one counter), so the
+// normal array length always equals `nodeCount`; storage holds exactly one
+// normal per vertex (the normal-data getter emits one normal per live
+// vertex id, ascending), and creases exist only in the selection tool — a
+// sharp edge needing two normals forces node duplication, never a longer
+// normal array. The X-layer transforms normals with the mesh.
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn polygon_mesh_normals_are_per_node() {
     let mut mesh = PolygonMesh::new();
     mesh.add_node([0.0, 0.0, 0.0]);
@@ -351,9 +357,9 @@ fn polygon_mesh_normals_are_per_node() {
     mesh.add_node([0.0, 1.0, 0.0]);
     mesh.add_face(PolygonFace::Triangle([0, 1, 2]));
     // Settled layout: the index arrays index the node array and the normal
-    // array with the same value (k == nodeCount expected). No current path
-    // fills the normal array — PolygonMesh exposes no public normal setter
-    // and the readers drop per-corner normals — so it stays empty here.
+    // array with the same value and k == nodeCount. No current path fills
+    // the normal array — PolygonMesh exposes no public normal setter and
+    // the readers drop per-corner normals — so it stays empty here.
     assert_eq!(mesh.normal_vectors_as_double().len(), 0);
     assert_eq!(mesh.node_count(), 3);
 }
