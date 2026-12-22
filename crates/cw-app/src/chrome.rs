@@ -635,7 +635,7 @@ impl Shell {
     pub(crate) fn item_text(&self, id: &str) -> String {
         let text = menu_label(id);
         if id == "NotifyAutoSaveFilesCommand" {
-            text.replace("%1%", &self.recovered.to_string())
+            text.replace("%1%", &self.chrome.recovered.to_string())
         } else {
             text
         }

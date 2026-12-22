@@ -178,7 +178,7 @@ impl Shell {
         let mut close = false;
         let mut recover = false;
         let mut delete = false;
-        let modal = egui::Modal::new(egui::Id::new("recovered-documents")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("recovered-documents")).show(ctx, |ui| {
             ui.set_width(560.0);
             // Header: colour bar, warning icon, title and close button.
             ui.horizontal(|ui| {
