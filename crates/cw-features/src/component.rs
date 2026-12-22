@@ -2705,7 +2705,11 @@ impl Component {
 
     /// The registered construction planes in plane-id order.
     pub(crate) fn plane_geometries_by_id(&self) -> Vec<(crate::extent::PlaneId, &cw_geom::Plane)> {
-        let mut out: Vec<_> = self.plane_geometries.iter().map(|(id, p)| (*id, p)).collect();
+        let mut out: Vec<_> = self
+            .plane_geometries
+            .iter()
+            .map(|(id, p)| (*id, p))
+            .collect();
         out.sort_by_key(|(id, _)| *id);
         out
     }
