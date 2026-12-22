@@ -145,8 +145,8 @@ fn thickness_refresh_report_text() {
 #[ignore = "needs differential confirmation"]
 fn empty_rename_message() {
     // SM-12: the modeled reading — an empty rename fails with the null-check literal
-    // "Invalid name" (code 3) and preserves the name; the exact Fusion literal is not in
-    // the dumped string table.
+    // "Invalid name" (code 3) and preserves the name; the exact Fusion message is not
+    // known.
     let library = SheetMetalRules::library();
     let design = SheetMetalRules::design("TestDesign");
     let rule = design
