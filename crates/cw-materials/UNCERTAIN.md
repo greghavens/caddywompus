@@ -48,16 +48,39 @@ atom documents is still open. `spd` keeps stored bytes verbatim and `document::p
 names, attributes and text through the atom table; a re-encode path for atom documents is not
 implemented, so nothing pins record-level round-trip fidelity yet.
 
-## U-AL-3 — ChangeKey value encoding in physical ATF (§7)
+## U-AL-3 — ChangeKey value encoding in physical ATF (§7) — RESOLVED
 
 The settled ChangeKey order (name, then types 0, 1, 4, 5, 3, 2, 6, 7) is implemented
 in `physical::PhysicalMaterialExtensionData::change_key` and pinned by a test. The local
 key frames every part with its byte length (`<len>:<bytes>`) so adjacent parts cannot
 merge — an unframed key let `A1` + Poisson `2` collide with `A` + ratio `12` (both
-`A12`) — and a test pins the collision case. Still open: the product's native byte
-encoding — the separator between name and values and the number spelling (nlohmann
-shortest form vs. something else) — is not recorded, so the framing is a local convention
-pending a sample ChangeKey.
+`A12`) — and a test pins the collision case.
+
+Resolved 2026-12-22 from the decompiled encoders. The native key is built by
+`PhysicalMaterialExtensionData2::ChangeKey` (atf_physical_material_extension_data,
+`FUN_18000c1a0`, lines 8286-8319): when the name is non-empty it appends the name, then
+calls `FUN_18000bb00` for each type in the order 0, 1, 4, 5, 3, 2, 6, 7. That helper
+(lines 8003-8047) walks the property map and, for a type whose value is specified (unit
+non-empty, or the type is outside 0-7, or the type is 1 — the exact rule the port's
+`is_value_specified` implements and a test pins), appends the value then the unit (unit
+only when non-empty); otherwise it appends `ChangeKeyUtil::s_placeholder`, the single
+character `#` (an atf_api static, export 180f04ba8, initialised to `"#"`). Every
+`ChangeKeyUtil::Append` overload (atf_api, `FUN_18002b510`..`FUN_18002c760`) concatenates
+through `UTF8String::operator+=`, so there is **no separator** between the name, the
+values and the units — the only token in the key is the `#` missing-property marker. The
+value itself is spelled by `StringUtil::FromDouble` (`FUN_18006d880`), a bounded
+`SafeString::sprintf_sf` (printf-style, 350-byte buffer) — **not** the nlohmann shortest
+round-trip form; `FromDoubleClassic` (`FUN_18006d8f0`, a stringstream + `setprecision`
+path) exists but is not used here. The `Append(double)` wrapper (`FUN_18002bc90`)
+compares against `1e-13` before formatting (a tiny-value clamp; the decompiler's sign
+handling is incomplete).
+
+The port's key is a local change-detection fingerprint (it is not yet compared against a
+native ChangeKey), so three deliberate divergences are documented rather than changed:
+the `<len>:<bytes>` framing (native concatenates bare), the Rust `f64` Display spelling
+(native is printf `sprintf_sf`), and unspecified properties contributing nothing (native
+spends a `#` for each). The settled type order and the value-specified rule match the
+native code exactly.
 
 ## U-AL-4 — binary assets live outside library.spdc (§4)
 

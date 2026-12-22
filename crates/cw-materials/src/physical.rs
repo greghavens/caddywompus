@@ -165,8 +165,12 @@ impl PhysicalMaterialExtensionData {
     /// length (`<len>:<bytes>`) so adjacent parts cannot merge: a material named `A1` with
     /// a unitless Poisson's ratio of `2` no longer produces the same key as one named `A`
     /// with a ratio of `12` (both spelled `A12` unframed). The framing and the number
-    /// spelling are local conventions; the product's native byte encoding is not recorded —
-    /// see UNCERTAIN.md (U-AL-3).
+    /// spelling are local conventions; the native key is now recorded (UNCERTAIN.md
+    /// U-AL-3): bare concatenation with no separator, a `#` marker for each unspecified
+    /// property, and printf-style number spelling (`SafeString::sprintf_sf`), not the
+    /// nlohmann shortest form. This port's framing, Rust `f64` Display spelling and
+    /// omission of unspecified properties are the local choices for an internal
+    /// fingerprint.
     pub fn change_key(&self) -> Option<String> {
         if self.name.is_empty() {
             return None;
