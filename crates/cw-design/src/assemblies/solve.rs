@@ -25,14 +25,17 @@ const STEP: f64 = 1e-7;
 /// The iteration limit.
 const MAX_ITERATIONS: usize = 200;
 
+/// Writes a relation's residual rows from the placements of all slots.
+pub type ResidualFn = Box<dyn Fn(&[Transform], &mut [f64])>;
+
 /// One relation: residual rows computed from the slot placements.
 pub struct Relation {
     /// The slots whose placements the rows read.
     pub slots: Vec<usize>,
     /// The number of rows.
     pub rows: usize,
-    /// Writes the rows from the placements of all slots.
-    pub residual: Box<dyn Fn(&[Transform], &mut [f64])>,
+    /// Writes the rows.
+    pub residual: ResidualFn,
 }
 
 impl std::fmt::Debug for Relation {
