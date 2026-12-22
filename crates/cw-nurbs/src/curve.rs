@@ -61,10 +61,10 @@ struct OwnEval {
     power_mode: bool,
 }
 
-/// The curve's own evaluator behind a lock. A copy of a curve starts with a fresh one, and
-/// it takes no part in comparisons.
+/// The curve's own evaluator behind a lock, boxed to keep curves small. A copy of a curve
+/// starts with a fresh one, and it takes no part in comparisons.
 #[derive(Debug, Default)]
-struct OwnState(std::sync::Mutex<OwnEval>);
+struct OwnState(Box<std::sync::Mutex<OwnEval>>);
 
 impl OwnState {
     fn lock(&self) -> std::sync::MutexGuard<'_, OwnEval> {
