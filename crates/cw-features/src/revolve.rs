@@ -1310,7 +1310,6 @@ fn create_revolve(
     if !input.is_solid && !surface_allows(input.operation) {
         return Err(FeatureError::InvalidArgument("operation"));
     }
-    let axis = input.axis.ok_or(FeatureError::InvalidArgument("axis"))?;
     let mut bodies: Vec<BodyId> = profile
         .iter()
         .filter_map(|p| match p {
@@ -1324,6 +1323,8 @@ fn create_revolve(
     // Profiles, then to-entities, then the axis (the helper's check order).
     let regions = resolve_regions(comp, &profile, input.is_solid)?;
     check_to_entities(comp, &input.extent)?;
+    // An unset axis is axis information that cannot be resolved.
+    let axis = input.axis.ok_or(FeatureError::InvalidArgument("axis"))?;
     let line = resolve_line(comp, axis, input.is_project_axis, &regions[0])?;
     // The request: the compute runs before anything is created, so a failed
     // request leaves no feature and no parameter.
@@ -2067,6 +2068,29 @@ mod tests {
         .unwrap();
         input.set_angle_extent(false, Some(deg(90.0))).unwrap();
         input.set_is_project_axis(true);
+        assert!(matches!(
+            add_revolve(&mut comp, &input),
+            Err(FeatureError::InvalidArgument("axis"))
+        ));
+    }
+
+    #[test]
+    fn an_unset_axis_is_checked_after_the_profile() {
+        let mut comp = Component::new();
+        let mut input = RevolveFeatureInput::new();
+        input
+            .set_profile(Some(vec![RevolveProfileItem::Face {
+                body: BodyId::new(30),
+                face: FaceId::new(0),
+            }]))
+            .unwrap();
+        input.set_angle_extent(false, Some(deg(90.0))).unwrap();
+        assert!(matches!(
+            add_revolve(&mut comp, &input),
+            Err(FeatureError::InvalidArgument("profile"))
+        ));
+        let d = disk(&mut comp);
+        input.set_profile(Some(vec![d])).unwrap();
         assert!(matches!(
             add_revolve(&mut comp, &input),
             Err(FeatureError::InvalidArgument("axis"))
