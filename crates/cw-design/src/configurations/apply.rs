@@ -22,13 +22,11 @@ use crate::state::State;
 /// so that replaying the history gives the same ids.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ConfigOp {
-    /// Creates the top table with its first row, its hidden test row and the root
-    /// component's part-number column.
+    /// Creates the top table with its first row and the root component's part-number
+    /// column.
     Create {
         /// The first row's id.
         row: String,
-        /// The test row's id.
-        test_row: String,
         /// The property column's id.
         column: String,
         /// The first row's part number.
@@ -322,7 +320,6 @@ impl State {
         match op {
             ConfigOp::Create {
                 row,
-                test_row,
                 column,
                 part_number,
             } => {
@@ -335,16 +332,11 @@ impl State {
                     name: format!("{} 1", super::table::ROW_BASE),
                     test: false,
                 });
-                top.rows.push(Row {
-                    id: test_row.clone(),
-                    name: String::new(),
-                    test: true,
-                });
                 top.columns.push(Column {
                     id: column.clone(),
                     title: None,
                     target: Target::Property(ROOT, PropertyKind::PartNumber),
-                    cells: vec![Cell::Text(part_number.clone()); 2],
+                    cells: vec![Cell::Text(part_number.clone())],
                     snaps: Vec::new(),
                     replaces: Vec::new(),
                 });
@@ -453,7 +445,10 @@ impl State {
                 self.configs.tables[t].columns.push(column);
             }
             ConfigOp::DeleteColumn(id) => {
-                let (t, c) = self.configs.find_column(id).ok_or_else(|| missing("column"))?;
+                let (t, c) = self
+                    .configs
+                    .find_column(id)
+                    .ok_or_else(|| missing("column"))?;
                 let column = self.configs.tables[t].columns.remove(c);
                 if let Target::Theme(theme) = column.target
                     && let Ok(i) = self.config_table_index(&theme)
@@ -462,7 +457,10 @@ impl State {
                 }
             }
             ConfigOp::SetTitle(id, title) => {
-                let (t, c) = self.configs.find_column(id).ok_or_else(|| missing("column"))?;
+                let (t, c) = self
+                    .configs
+                    .find_column(id)
+                    .ok_or_else(|| missing("column"))?;
                 self.configs.tables[t].columns[c].title = Some(title.clone());
             }
             ConfigOp::SetCell { column, row, cell } => {
@@ -500,7 +498,10 @@ impl State {
             }
             ConfigOp::MoveColumns { columns, to, ids } => {
                 let first = columns.first().ok_or_else(|| missing("column"))?;
-                let (from, _) = self.configs.find_column(first).ok_or_else(|| missing("column"))?;
+                let (from, _) = self
+                    .configs
+                    .find_column(first)
+                    .ok_or_else(|| missing("column"))?;
                 let positions = columns
                     .iter()
                     .map(|c| {
@@ -551,7 +552,10 @@ impl State {
             .into_iter()
             .filter_map(|(target, cell)| {
                 let cell = cell?;
-                let before = old.iter().find(|(t, _)| *t == target).and_then(|(_, c)| c.as_ref());
+                let before = old
+                    .iter()
+                    .find(|(t, _)| *t == target)
+                    .and_then(|(_, c)| c.as_ref());
                 (before != Some(&cell)).then_some((target, cell))
             })
             .collect();
