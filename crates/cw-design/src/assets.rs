@@ -16,7 +16,7 @@ use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::journal::Op;
 use crate::state::State;
-use crate::types::{BodyKey, ComponentKey, OccurrencePath};
+use crate::types::{BodyKey, ComponentKey};
 
 /// The physical material of a new component.
 pub const DEFAULT_MATERIAL: &str = "Steel";
@@ -223,10 +223,6 @@ impl Design {
             )?;
             Ok(true)
         })
-    }
-
-    pub(crate) fn appearance_owner_of_path(&self, path: &OccurrencePath) -> DesignResult<AppearanceOwner> {
-        Ok(AppearanceOwner::Occurrence(self.path_indices(path)?))
     }
 
     /// The appearance override of the root occurrence, an occurrence or a body
