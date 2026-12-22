@@ -350,7 +350,12 @@ fn closed_and_periodic() {
     assert_eq!(e.parameter_range().end, 8.0);
     for i in 0..=10 {
         let t = 6.0 + 0.2 * i as f64;
-        assert!(e.point_at(t).unwrap().distance_to(c.evaluate(t, 0).unwrap().point) < 1e-12);
+        assert!(
+            e.point_at(t)
+                .unwrap()
+                .distance_to(c.evaluate(t, 0).unwrap().point)
+                < 1e-12
+        );
     }
     // Equal parameters give one full period.
     let full = c.extract(4.5, 4.5).unwrap();
@@ -839,7 +844,12 @@ fn periodic_extract_through_the_seam() {
     assert_eq!(part.knot_multiplicity(7.0), 1);
     for i in 0..=20 {
         let t = 6.5 + 0.1 * i as f64;
-        assert!(dist(part.point_at(t).unwrap(), periodic.evaluate(t, 0).unwrap().point) < 1e-12);
+        assert!(
+            dist(
+                part.point_at(t).unwrap(),
+                periodic.evaluate(t, 0).unwrap().point
+            ) < 1e-12
+        );
     }
 }
 
@@ -1172,7 +1182,10 @@ fn periodic_length_is_the_integral_over_the_given_span() {
     // The inverse removes whole periods first, so a length of several periods comes back
     // into one period from the start.
     let t = c.parameter_at_length(3.5, 2.0 * one + 0.3).unwrap();
-    assert!((c.length_between(3.5, t).unwrap() - 0.3).abs() < 1e-9, "{t}");
+    assert!(
+        (c.length_between(3.5, t).unwrap() - 0.3).abs() < 1e-9,
+        "{t}"
+    );
 }
 
 #[test]
