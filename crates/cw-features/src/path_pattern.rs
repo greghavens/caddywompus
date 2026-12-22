@@ -52,8 +52,8 @@
 //!   `PatternEntityTypes`.
 //! - §24.6 is silent on the path-pattern roles. The shared pattern base
 //!   data confirms the `countU` role for the quantity parameter; the
-//!   distance parameter (the path-pattern distance field) gets the provisional role `Distance` (capture item,
-//!   `UNCERTAIN.md`). The model allocates `countU` first, then `Distance`
+//!   distance parameter (the path-pattern distance field) gets the
+//!   provisional role `Distance` (capture item, `UNCERTAIN.md`). The model allocates `countU` first, then `Distance`
 //!   (the circular-pattern order precedent).
 //! - §6.3 state pattern: the state readbacks return null for a direct feature;
 //!   the role parameters are allocated on both design kinds (the shared add
