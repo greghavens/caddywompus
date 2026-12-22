@@ -7,6 +7,7 @@
 //! direct design, or inside a base or form feature, it is made once from its inputs and
 //! keeps the resulting geometry with no timeline entry.
 
+pub(crate) mod definition;
 pub mod entity;
 pub mod geometry;
 pub mod messages;
