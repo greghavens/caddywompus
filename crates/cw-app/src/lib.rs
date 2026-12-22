@@ -12,6 +12,7 @@ pub mod events;
 pub mod ids;
 pub mod inputs;
 pub mod selection;
+pub mod shortcuts;
 pub mod toolbars;
 pub mod uitree;
 pub mod values;
