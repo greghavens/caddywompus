@@ -215,6 +215,8 @@ pub struct Component {
     class_counters: [u64; FeatureClass::COUNT],
     /// The names in use, for the unique-name helper on `add` and rename.
     taken_names: HashSet<String>,
+    /// The classes of deleted features: a stale handle still knows what it pointed at.
+    deleted_classes: HashMap<FeatureId, FeatureClass>,
     /// Whether this component has a timeline (a parametric design). A direct design has
     /// none: its features carry no timeline object and `isParametric` is false.
     parametric: bool,
@@ -439,6 +441,7 @@ impl Component {
             params: ParameterRegistry::new(id),
             class_counters: [0; FeatureClass::COUNT],
             taken_names: HashSet::new(),
+            deleted_classes: HashMap::new(),
             parametric: true,
             document_units: UnitContext::for_system(cw_units::UnitSystem::CentimeterGram),
             display_settings: default_display_settings(),
@@ -2993,6 +2996,7 @@ impl Component {
         let param_ids = f.param_ids.clone();
         let timeline_slot = f.timeline_slot;
         let is_derive = f.class() == FeatureClass::Derive;
+        self.deleted_classes.insert(id, f.class());
         // The delete request: no request failure is settled, so the model executes it.
         self.features[id.index() as usize] = None;
         self.taken_names.remove(&name);
@@ -3223,6 +3227,7 @@ impl Component {
         let name = f.name().to_owned();
         let param_ids = f.param_ids.clone();
         let is_derive = f.class() == FeatureClass::Derive;
+        self.deleted_classes.insert(id, f.class());
         self.features[id.index() as usize] = None;
         self.taken_names.remove(&name);
         for pid in param_ids {
@@ -3546,6 +3551,35 @@ impl Component {
     /// thicknesses, counterbore/countersink hole parameters, ...).
     pub fn allocate_param(&mut self, role: &'static str, expression: &str) -> ParamId {
         self.params.allocate(role, expression)
+    }
+
+    /// The `targetBaseFeature` check of a feature input (§1.4), in order: a target that is
+    /// not a base feature is code 3; a base feature that no longer exists is code 2; a
+    /// base feature not between `startEdit` and `finishEdit` is code 3.
+    pub fn check_target_base_feature(&self, target: FeatureId) -> Result<(), FeatureError> {
+        let class = self
+            .feature(target)
+            .map(Feature::class)
+            .or_else(|| self.deleted_classes.get(&target).copied());
+        if class != Some(FeatureClass::BaseFeature) {
+            return Err(FeatureError::RequestFailed(
+                "the target base feature is not a base feature",
+            ));
+        }
+        if self.feature(target).is_none() {
+            return Err(FeatureError::InternalValidation(
+                "the target base feature no longer exists",
+            ));
+        }
+        let editing = self
+            .base_feature_state(target)
+            .is_some_and(BaseFeatureState::is_editing);
+        if !editing {
+            return Err(FeatureError::RequestFailed(
+                "the target base feature must be in an edit state before items are added",
+            ));
+        }
+        Ok(())
     }
 
     /// Sets the document units real input values are written in (a millimetre document
