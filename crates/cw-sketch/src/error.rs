@@ -278,28 +278,28 @@ impl SketchError {
                 // curve variants are rejected by the crate (item 28); a line parallel to the
                 // sketch normal has no in-plane perpendicular (item 29's extrapolation
                 // family).
-                "offset_curve_vanished" => "Offset curve vanishes",
-                "offset_unsupported_curve" => "Offset curve variant is not supported",
-                "offset_direction_undefined" => "Offset direction is undefined",
+                "offset_curve_vanished" => "an offset curve would shrink to nothing",
+                "offset_unsupported_curve" => "this curve kind cannot be offset",
+                "offset_direction_undefined" => "the offset side cannot be determined",
                 // The retired GeometricConstraints.addOffset's basePoint check.
                 "base_point_not_on_curve" => "basePoint does not lie on any of the curves",
                 // The §9.2 setAsMultiLine point rejections (null/invalid corner or
                 // diagonal, off the X-Y plane, or axis-aligned with the other point:
                 // code 3 — UNCERTAIN item 52).
-                "invalid_text_box_point" => "Text box corner or diagonal point is invalid",
+                "invalid_text_box_point" => "the text box corner or diagonal point is not usable",
                 // The §6.3–6.4 helper failures (items 35–38).
-                "sketch_placement_not_invertible" => "Sketch placement is not invertible",
-                "project_unsupported_entity" => "Projected entity kind is not supported",
-                "project_curve_not_in_plane" => "Projected curve is not in the sketch plane",
-                "intersect_unsupported_curve" => "Intersection curve variant is not supported",
+                "sketch_placement_not_invertible" => "the sketch placement cannot be inverted",
+                "project_unsupported_entity" => "this entity kind cannot be projected",
+                "project_curve_not_in_plane" => "the curve to project does not lie in the sketch plane",
+                "intersect_unsupported_curve" => "this curve kind cannot be intersected with the sketch plane",
                 // The §10 dimension creators' kind gates and geometry failures (§10.1
                 // failure modes; §22.1's over-constraint fixture — UNCERTAIN items 56/65).
-                "dimension_over_constrained" => "Dimension would over-constrain the sketch",
-                "degenerate_dimension_curve" => "Dimension curve geometry is degenerate",
-                "not_parallel" => "Dimension lines are not parallel",
-                "entity_not_a_point" => "Entity is not a point",
-                "entity_not_a_line" => "Entity is not a line",
-                "unsupported_curve_kind" => "Curve kind is not supported by this dimension",
+                "dimension_over_constrained" => "a matching driving dimension already exists; the sketch would be over-constrained",
+                "degenerate_dimension_curve" => "the dimensioned curve has no usable length",
+                "not_parallel" => "the two lines must be parallel",
+                "entity_not_a_point" => "a sketch point is required",
+                "entity_not_a_line" => "a sketch line is required",
+                "unsupported_curve_kind" => "this curve kind is not accepted here",
                 _ => "the geometry is not usable",
             },
             Self::MirrorInput(cond) => match *cond {
@@ -329,9 +329,9 @@ impl SketchError {
                 "null_reference_point" => "referencePoint was not supplied",
                 "nonfinite_reference_point" => "referencePoint must be finite",
                 "nonpositive_scale_factor" => "scaleFactor must be positive",
-                "text_entry" => "SketchText entries cannot be scaled",
-                "fixed_entry" => "Fixed entities cannot be scaled",
-                "nothing_left" => "No entities left to scale",
+                "text_entry" => "sketch text cannot be scaled",
+                "fixed_entry" => "fixed entities cannot be scaled",
+                "nothing_left" => "nothing usable remains in sketchEntities",
                 "degenerate_transform" => "transform produces degenerate geometry",
                 // The retired Sketch.offset's null arguments.
                 "bad_curves" => "curves was not supplied",
@@ -355,7 +355,7 @@ impl SketchError {
                 // The §17.3 validator gates (code 3 with a null result — UNCERTAIN item 81).
                 "empty_sketch" => "sketch must contain points or at least two curves",
                 "entity_limit" => "sketch has too many points and curves",
-                "datum_point" => "invalid datum point",
+                "datum_point" => "datumPoint is not a point of this sketch",
                 "strategy_requires_option2" => "dimension strategies require Option2",
                 _ => "an argument has an unacceptable value",
             },
