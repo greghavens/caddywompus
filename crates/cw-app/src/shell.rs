@@ -197,6 +197,19 @@ impl Prompter for DesktopPrompter {
             == rfd::MessageDialogResult::Yes
     }
 
+    fn close_conflicting_document(&mut self, name: &str) -> bool {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title("Recovery conflicts with open document")
+            .set_description(format!(
+                "The file of {name} is open. Close it so the recovered document can open in \
+                 its place?"
+            ))
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes
+    }
+
     fn confirm_delete_recovered(&mut self, names: &[String]) -> bool {
         let (title, text) = if let [one] = names {
             ("Delete recovery document", format!("Delete {one}?"))
