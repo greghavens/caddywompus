@@ -14,10 +14,14 @@ pub const REVISION_MASK: i64 = 0xFE;
 /// The product id Fusion writes in every stream.
 pub const FUSION_PRODUCT_ID: &str = "Autodesk Neutron";
 
-/// The save version (divided by 100) in the headers of Fusion's current files (kernel 227).
+/// The save version (divided by 100) [`version_for_kernel`] falls back to for a kernel version
+/// string it cannot parse — the crate's current default, not a confirmed universal value (the
+/// recovered corpus is kernel 229.10, version 22900; UNCERTAIN item 6).
 pub const FUSION_VERSION: i64 = 22700;
 
-/// The file-format revision in the flags of every file Fusion writes.
+/// The file-format revision this crate's writer stores in flags bits 1-7 of new headers — the
+/// crate's current writer default, not a confirmed universal value (the native kernel writes
+/// its own save-file-format version there instead; UNCERTAIN item 6).
 pub const FUSION_FORMAT_REVISION: i64 = 2;
 
 /// Millimetres per model unit in the header of a body without history: Fusion's model unit is
@@ -30,11 +34,11 @@ pub const FUSION_RESABS: f64 = 1e-6;
 /// The normal resolution in every header Fusion writes.
 pub const FUSION_RESNOR: f64 = 1e-10;
 
-/// The units value Fusion writes in the header of a body with modelling history.
+/// The units value this crate's writer stores in the header of a body with modelling history.
 ///
-/// It is not the model unit and its origin is not confirmed. The samples show 20.0 with kernel
-/// version `ASM 227.2.x` and 30.0 with every other version (227.3 and 226.3), which is the rule
-/// used here.
+/// It is not the model unit. The recovered rule is the kernel's minor version × 10.0 (the
+/// 229.10 corpus stores 100.0); the rule used here (`227.2.x`→20.0, else→30.0) is a coarse
+/// approximation that only holds for 226.x/227.x-era kernels (UNCERTAIN item 3).
 pub fn history_units(kernel_version: &[u8]) -> f64 {
     if kernel_version.starts_with(b"ASM 227.2.") {
         20.0

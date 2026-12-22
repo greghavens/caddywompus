@@ -35,15 +35,16 @@ pub const END_HISTORY_MARKER: [&[u8]; 5] = [b"End", b"of", b"ASM", b"History", b
 /// Whether records inside the history section are numbered from 0 in an index space of their
 /// own, with the records after the section continuing the numbering of those before it.
 ///
-/// In every sample, pointers in records outside the section stay below the number of records
-/// outside it, and the records after the section are referenced by indexes that continue the
-/// count from before the section.
+/// In the recovered samples, pointers in records outside the section stay below the number of
+/// records outside it, and the records after the section are referenced by indexes that
+/// continue the count from before the section.
 pub const HISTORY_HAS_OWN_INDEX_SPACE: bool = true;
 
 /// The word that names the product in the markers of a stream with `magic`: `ASM` for the
 /// current magics and `ACIS` for the legacy one.
 ///
-/// Only the current magics occur in Fusion's files; the legacy word is not confirmed.
+/// Only the current magics occur in the recovered corpus; the legacy reading is confirmed
+/// (UNCERTAIN item 2).
 pub const fn marker_word(magic: Magic) -> &'static [u8] {
     match magic {
         Magic::Asm(_) => b"ASM",

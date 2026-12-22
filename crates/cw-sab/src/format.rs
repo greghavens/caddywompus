@@ -68,8 +68,8 @@ impl Format {
     }
 }
 
-/// The format assumed for the legacy magic, which states neither width nor byte order:
-/// 4-byte little-endian integers. No sample uses this magic.
+/// The format the legacy magic reads as: 4-byte little-endian integers, even though the magic
+/// states neither width nor byte order. No recovered sample uses this magic (UNCERTAIN item 2).
 pub const LEGACY_FORMAT: Format = Format::LE4;
 
 impl Magic {

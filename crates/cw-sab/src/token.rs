@@ -72,8 +72,9 @@ impl StrForm {
 
     /// The form a writer uses for a new string of `len` bytes: the smallest that fits.
     ///
-    /// Fusion's files only contain strings shorter than 256 bytes, all in the short form; which
-    /// form it uses for longer ones is not confirmed. `None` when `len` exceeds `u32::MAX`.
+    /// The recovered files only contain strings shorter than 256 bytes, all in the short form;
+    /// the native writer uses tag 8 below 32,767 and tag 9 with a stream-width length above
+    /// (UNCERTAIN item 4, registry). `None` when `len` exceeds `u32::MAX`.
     pub const fn for_len(len: usize) -> Option<Self> {
         if len <= Self::Short.max_len() {
             Some(Self::Short)

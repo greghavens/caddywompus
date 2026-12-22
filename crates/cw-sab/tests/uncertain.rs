@@ -1,6 +1,7 @@
-//! Choices the samples support but Fusion's current behavior has not confirmed (see
-//! `UNCERTAIN.md`). Each test pins the current choice and is ignored until a differential run
-//! against Fusion confirms it.
+//! Choices the samples support where Fusion's exact behavior was not confirmed when the item
+//! was raised (see `UNCERTAIN.md`). Each test pins the current choice; the active tests are
+//! resolved against the native kernel and the recovered corpus, and the ignored ones record
+//! settled divergences or open questions.
 
 use cw_sab::format::LEGACY_FORMAT;
 use cw_sab::header::{FUSION_FORMAT_REVISION, HISTORY_FLAG, Header, REVISION_MASK, history_units};
@@ -20,7 +21,9 @@ fn accepted_magic_variants() {
 }
 
 /// Compare: a stream with the legacy magic as Fusion's kernel reads it (integer width, byte
-/// order, marker spelling).
+/// order, marker spelling). The kernel selects the marker spelling by the saved version number
+/// (threshold `0x2143a5`, registry); this pin checks the magic-based helper, so its parity
+/// claim covers only the cases where the two readings agree.
 #[test]
 fn legacy_magic_format_and_markers() {
     assert_eq!(LEGACY_FORMAT, Format::new(4, Endian::Little).unwrap());
@@ -41,7 +44,7 @@ fn history_units_value() {
 /// Compare: save a design whose body carries a string longer than 255 bytes (for example a
 /// long attribute name) and inspect the tag used.
 #[test]
-#[ignore = "settled with divergence — re-checked 2026-12-22: the native long-string form is tag 9 with a 4-byte length (thresholds <255/<32767); the crate uses tag 0x12 with a u32 length and thresholds ≤255/≤65535, and its reader rejects the native tag-9 form, pin stands"]
+#[ignore = "settled with divergence — re-checked 2026-12-22: the native long-string form is tag 9 with a stream-width length (thresholds <255/<32767); the crate uses tag 0x12 with a u32 length and thresholds ≤255/≤65535, and its reader rejects the native tag-9 form, pin stands"]
 fn string_form_for_long_strings() {
     assert_eq!(StrForm::for_len(255), Some(StrForm::Short));
     assert_eq!(StrForm::for_len(256), Some(StrForm::Medium));
@@ -58,9 +61,9 @@ fn history_index_space() {
 /// Compare: save a body with the current build and inspect the file-format revision the writer
 /// puts in the header flags. The writer stores `FUSION_FORMAT_REVISION` (2) in flags bits 1-7;
 /// every recovered ground-truth member (kernel 229.10) carries revision 1, and the native
-/// kernel writes its own save-file-format version there (UNCERTAIN item 6). This pin records
-/// the current contract: the revision lands in bits 1-7 of flags and is independent of the
-/// history bit.
+/// kernel writes its own save-file-format version there — the writing kernel's packed save
+/// version % 100 (@1804c06f0; UNCERTAIN item 6). This pin records the current contract: the
+/// revision lands in bits 1-7 of flags and is independent of the history bit.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn writer_revision_contract() {
