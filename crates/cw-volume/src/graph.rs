@@ -892,12 +892,12 @@ mod tests {
             assert!(primary.output_node(ty).is_none());
             assert!(cell().output_node(ty).is_some());
         }
-        // Output nodes are instances of the hidden channel node types, named
-        // "output:<TypeName>" (`UNCERTAIN.md` item 13), and are counted and listed like any node.
+        // Output nodes are instances of the hidden channel node types, have no name, and are
+        // counted and listed like any node.
         let density = primary
             .output_node(GraphOutputNodeTypes::LatticeDensity)
             .unwrap();
-        assert_eq!(density.name(), "output:LatticeDensity");
+        assert_eq!(density.name(), "");
         assert_eq!(density.node_type(), "ScalarChannel");
         assert!(density.is_output_node());
         assert_eq!(
@@ -1010,7 +1010,7 @@ mod tests {
             .unwrap();
         // The setter performs no duplicate-name check, no precondition check and opens no
         // request: renaming onto an existing name succeeds even with a blocked context.
-        graph.node_by_id_mut(a.id()).unwrap().set_name("second");
+        assert!(graph.node_by_id_mut(a.id()).unwrap().set_name("second"));
         assert_eq!(graph.node_count(), 8);
         assert_eq!(graph.request_log().count(), 2); // no request for the rename
         // itemByName returns the first in node order.
@@ -1221,63 +1221,74 @@ mod tests {
         assert!(constant.input_pins().is_empty());
     }
 
+    fn env() -> ReferenceEnv<'static> {
+        ReferenceEnv::empty()
+    }
+
+    fn set(graph: &mut Graph, id: NodeId, name: &str, value: NodePropertyValue) {
+        graph
+            .node_by_id_mut(id)
+            .unwrap()
+            .properties_mut()
+            .set_value(name, value, &EditContext::editable())
+            .unwrap();
+    }
+
+    fn channel_in(graph: &Graph, output: GraphOutputNodeTypes) -> PinRef {
+        inp(graph.output_node(output).unwrap().id(), graph)
+    }
+
     #[test]
-    fn can_evaluate_graph_walks_upstream() {
+    fn can_evaluate_graph_checks_the_model_type_channels() {
         let mut p = primary();
         let mut c = cell();
         let ctx = EditContext::editable();
-        // A fully wired lattice model: constants feed the density, coordinates and cell
-        // shape channels.
-        let c1 = p
-            .add_node(Some("c1"), Some("ConstantScalar"), &ctx)
-            .unwrap();
-        let c2 = p
-            .add_node(Some("c2"), Some("ConstantVector"), &ctx)
-            .unwrap();
-        let c3 = c
-            .add_node(Some("c3"), Some("ConstantScalar"), &ctx)
-            .unwrap();
-        let (id1, id2, id3) = (c1.id(), c2.id(), c3.id());
-        let density_in = inp(
-            p.output_node(GraphOutputNodeTypes::LatticeDensity)
-                .unwrap()
-                .id(),
-            &p,
-        );
-        let coords_in = inp(
-            p.output_node(GraphOutputNodeTypes::LatticeCoordinates)
-                .unwrap()
-                .id(),
-            &p,
-        );
-        let shape_in = inp(
-            c.output_node(GraphOutputNodeTypes::CellLatticeShape)
-                .unwrap()
-                .id(),
-            &c,
-        );
-        p.connect(out(id1, &p), density_in, &ctx).unwrap();
-        p.connect(out(id2, &p), coords_in, &ctx).unwrap();
-        c.connect(out(id3, &c), shape_in, &ctx).unwrap();
-        {
-            let graphs: [&Graph; 2] = [&p, &c];
-            assert!(Graph::can_evaluate_graph(&graphs, VolFieldModelType::Lattice).unwrap());
+        // Fresh graphs: the checked channels' required inputs are unconnected.
+        for ty in [
+            VolFieldModelType::Lattice,
+            VolFieldModelType::Textured,
+            VolFieldModelType::TexturedLattice,
+        ] {
+            assert!(!p.can_evaluate_graph(ty, &env()));
         }
-        // An unconnected required input on the path fails with outcome 20: drop the
-        // density connection.
-        p.disconnect(out(id1, &p), density_in, &ctx).unwrap();
-        {
-            let graphs: [&Graph; 2] = [&p, &c];
-            let err = Graph::can_evaluate_graph(&graphs, VolFieldModelType::Lattice).unwrap_err();
-            assert_eq!(err, VolumeError::MissingRequiredInput);
-        }
-        // A required channel missing from the graph set gives outcome 6: check the lattice
-        // model against the cell graph alone (it has no density channel).
-        {
-            let cell_only: [&Graph; 1] = [&c];
-            let err =
-                Graph::can_evaluate_graph(&cell_only, VolFieldModelType::Lattice).unwrap_err();
-            assert_eq!(err, VolumeError::ChannelNotPresent);
+        let d = p.add_node(Some("d"), Some("ConstantScalar"), &ctx).unwrap().id();
+        let m = p.add_node(Some("m"), Some("ConstantVector"), &ctx).unwrap().id();
+        let density_in = channel_in(&p, GraphOutputNodeTypes::LatticeDensity);
+        let mapping_in = channel_in(&p, GraphOutputNodeTypes::LatticeCoordinates);
+        p.connect(out(d, &p), density_in, &ctx).unwrap();
+        p.connect(out(m, &p), mapping_in, &ctx).unwrap();
+        // The lattice channels are wired; boundary_sdf and color are not.
+        assert!(p.can_evaluate_graph(VolFieldModelType::Lattice, &env()));
+        assert!(!p.can_evaluate_graph(VolFieldModelType::TexturedLattice, &env()));
+        assert!(!p.can_evaluate_graph(VolFieldModelType::Textured, &env()));
+        // The cell graph with only the lattice cell shape wired.
+        let s = c.add_node(Some("s"), Some("ConstantScalar"), &ctx).unwrap().id();
+        let shape_in = channel_in(&c, GraphOutputNodeTypes::CellLatticeShape);
+        c.connect(out(s, &c), shape_in, &ctx).unwrap();
+        assert!(c.can_evaluate_graph(VolFieldModelType::Lattice, &env()));
+        assert!(!c.can_evaluate_graph(VolFieldModelType::Textured, &env()));
+        // A bad property upstream fails the check without an error.
+        let f = p
+            .add_node(Some("f"), Some("FunctionScalarToScalar"), &ctx)
+            .unwrap()
+            .id();
+        p.connect(out(d, &p), inp(f, &p), &ctx).unwrap();
+        p.connect(out(f, &p), density_in, &ctx).unwrap();
+        assert!(!p.can_evaluate_graph(VolFieldModelType::Lattice, &env()));
+        set(&mut p, f, "function", NodePropertyValue::Str("x".to_owned()));
+        assert!(p.can_evaluate_graph(VolFieldModelType::Lattice, &env()));
+    }
+
+    #[test]
+    fn can_evaluate_graph_without_channel_nodes_is_true() {
+        let mut g = primary();
+        g.nodes.clear();
+        for ty in [
+            VolFieldModelType::Lattice,
+            VolFieldModelType::Textured,
+            VolFieldModelType::TexturedLattice,
+        ] {
+            assert!(g.can_evaluate_graph(ty, &env()));
         }
     }
 
@@ -1301,6 +1312,9 @@ mod tests {
             .add_node(Some("top"), Some("MultiplyScalar"), &ctx)
             .unwrap();
         let (base_id, mid1_id, mid2_id, top_id) = (base.id(), mid1.id(), mid2.id(), top.id());
+        for mid in [mid1_id, mid2_id] {
+            set(&mut graph, mid, "function", NodePropertyValue::Str("x".to_owned()));
+        }
         graph
             .connect(out(base_id, &graph), inp(mid1_id, &graph), &ctx)
             .unwrap();
@@ -1313,64 +1327,202 @@ mod tests {
         graph
             .connect(out(mid2_id, &graph), inp_at(top_id, 1, &graph), &ctx)
             .unwrap();
-        assert!(graph.node_has_good_inputs(top_id).is_ok());
         // base reaches top through two paths but is never twice on one path.
+        assert!(graph.node_has_good_inputs(top_id, &env()).is_ok());
+        // A missing node is outcome 1.
+        let err = graph.node_has_good_inputs(999, &env()).unwrap_err();
+        assert_eq!(err.code(), crate::error::VolumeErrorCode::UnexpectedError);
+        // Unusable properties are found before the inputs.
+        set(&mut graph, mid1_id, "function", NodePropertyValue::Str("sin(".to_owned()));
+        let err = graph.node_has_good_inputs(top_id, &env()).unwrap_err();
+        assert_eq!(err, VolumeError::BadProperty);
     }
 
-    // --- UNCERTAIN pins -------------------------------
+    /// Whether a fresh node of `ty` with `edits` applied is usable.
+    fn usable(ty: &str, edits: &[(&str, NodePropertyValue)]) -> bool {
+        let mut graph = primary();
+        let id = graph
+            .add_node(Some("n"), Some(ty), &EditContext::editable())
+            .unwrap()
+            .id();
+        for (name, value) in edits {
+            set(&mut graph, id, name, value.clone());
+        }
+        graph.node_by_id(id).unwrap().has_valid_properties(&env())
+    }
 
-    /// `UNCERTAIN.md` item 6: Fusion reports code 22 for a node whose own properties are not
-    /// usable, with a rule per node type. The crate treats every stored property value as
-    /// usable, so `has_valid_properties` is always true and outcome 22 never fires. Compare
-    /// against Fusion: find property values (for example an empty or malformed value) that
-    /// Fusion reports as code 22 for each node type.
+    fn v(x: f64, y: f64, z: f64) -> NodePropertyValue {
+        NodePropertyValue::Vector(Vector3D::new(x, y, z))
+    }
+
+    fn num(x: f64) -> NodePropertyValue {
+        NodePropertyValue::Scalar(x)
+    }
+
+    fn text(x: &str) -> NodePropertyValue {
+        NodePropertyValue::Str(x.to_owned())
+    }
+
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn uncertain_property_usability() {
+    fn property_usability_per_node_type() {
+        use NodePropertyValue::{Bool, Int};
+        // Fresh nodes.
+        assert!(usable("SphereSDF", &[]));
+        assert!(usable("SineWaveVectorScalar", &[]));
+        assert!(usable("SmoothMinimum", &[]));
+        assert!(usable("FalloffMapping", &[]));
+        assert!(usable("TransformCoords", &[]));
+        assert!(!usable("FunctionScalarToScalar", &[]));
+        assert!(!usable("ControlPointMapScalarToScalar", &[]));
+        assert!(!usable("ReferencedGeometrySDF", &[]));
+        assert!(!usable("Texture2dScalar", &[]));
+        // SineWaveVectorScalar.
+        assert!(!usable("SineWaveVectorScalar", &[("direction", v(0.0, 0.0, 0.0))]));
+        assert!(!usable("SineWaveVectorScalar", &[("wavelength", num(0.0))]));
+        assert!(!usable("SineWaveVectorScalar", &[("wavelength", num(-0.0))]));
+        assert!(!usable("SineWaveVectorScalar", &[("direction", v(1e-200, 0.0, 0.0))]));
+        assert!(usable("SineWaveVectorScalar", &[("wavelength", num(f64::NAN))]));
+        // SmoothMinimum.
+        assert!(usable("SmoothMinimum", &[("tolerance", num(0.0))]));
+        assert!(usable("SmoothMinimum", &[("tolerance", num(-0.0))]));
+        assert!(!usable("SmoothMinimum", &[("tolerance", num(-0.01))]));
+        assert!(!usable("SmoothMinimum", &[("tolerance", num(f64::NAN))]));
+        assert!(!usable("SmoothMinimum", &[("type", text("Root"))]));
+        assert!(!usable("SmoothMinimum", &[("type", text(""))]));
+        assert!(usable("SmoothMinimum", &[("type", text("sigmoid"))]));
+        // FalloffMapping.
+        assert!(!usable("FalloffMapping", &[("shape", text("Quadric"))]));
+        assert!(!usable("FalloffMapping", &[("shape", text("foo"))]));
+        assert!(usable("FalloffMapping", &[("shape", text("inverse square"))]));
+        // Function nodes.
+        for bad in ["", "  ", "+", "()", "sin()", "sin(x", "sin x", "atan2(x)", "clamp(x,1)", "select(1,2,3)"] {
+            assert!(!usable("FunctionScalarToScalar", &[("function", text(bad))]), "{bad:?}");
+        }
+        for good in [
+            "x", "x+1", "1 +", "(1", "x)", "foo", "y", "X", "sign(x)", "x y", "x,y", "sin(x,1)",
+            "2^3^2", "1/0", "rnd()", "min()", "-x", "x--1", "1e3", "pi",
+        ] {
+            assert!(usable("FunctionScalarToScalar", &[("function", text(good))]), "{good:?}");
+        }
+        assert!(!usable("FunctionVectorToVector", &[("x", text("x")), ("y", text("y"))]));
+        assert!(usable(
+            "FunctionVectorToVector",
+            &[("x", text("x")), ("y", text("y")), ("z", text("z"))]
+        ));
+        // TransformCoords.
+        assert!(!usable("TransformCoords", &[("scaling", v(0.0, 1.0, 1.0))]));
+        assert!(!usable("TransformCoords", &[("scaling", v(0.0, 0.0, 0.0))]));
+        assert!(!usable("TransformCoords", &[("scaling", v(1e-200, 1e-200, 1e-200))]));
+        assert!(usable("TransformCoords", &[("scaling", v(1e-300, 1.0, 1.0))]));
+        assert!(usable("TransformCoords", &[("inverse", Bool(false)), ("scaling", v(0.0, 1.0, 1.0))]));
+        assert!(!usable("TransformCoords", &[("translation", v(f64::NAN, 0.0, 0.0))]));
+        assert!(usable("TransformCoords", &[("inverse", Bool(false)), ("translation", v(f64::INFINITY, 0.0, 0.0))]));
+        assert!(!usable("TransformCoords", &[("translation", v(f64::INFINITY, 0.0, 0.0))]));
+        assert!(!usable("TransformCoords", &[("rotation", v(f64::INFINITY, 0.0, 0.0))]));
+        // Referenced axial distance: the axis must be 0, 1 or 2 (and the geometry resolve).
+        assert!(!usable("ReferencedAxialDistance", &[("axis", Int(3))]));
+        // Never 22, whatever the values.
+        assert!(usable("CylinderSDF", &[("cap style", Int(7))]));
+        assert!(usable("PlaneSDF", &[("normal", v(0.0, 0.0, 0.0))]));
+        assert!(usable("VoronoiNoise", &[("FNumber", Int(100)), ("Stride", v(0.0, 0.0, 0.0))]));
+        assert!(usable("PerlinNoiseCell", &[("CountX", Int(0)), ("FractalDepth", Int(-1))]));
+    }
+
+    #[test]
+    fn control_point_maps_need_two_points() {
         let mut graph = primary();
         let ctx = EditContext::editable();
-        let node = graph.add_node(Some("s"), Some("SphereSDF"), &ctx).unwrap();
-        // Settled part: the walk structure and the always-usable property stance.
-        assert!(graph.node_has_good_inputs(node.id()).is_ok());
-        assert!(graph.node_by_id(node.id()).unwrap().has_valid_properties());
-        // Open part: which property values Fusion reports as unusable, per node type.
+        let id = graph
+            .add_node(Some("m"), Some("ControlPointMapScalarToColor"), &ctx)
+            .unwrap()
+            .id();
+        let mut map = crate::properties::ControlPointMap::new();
+        map.add_point(0.0, crate::types::Color::ZERO, 0, &ctx).unwrap();
+        set(&mut graph, id, "control point map", NodePropertyValue::ColorMap(map.clone()));
+        assert!(!graph.node_by_id(id).unwrap().has_valid_properties(&env()));
+        map.add_point(1.0, crate::types::Color::ZERO, 0, &ctx).unwrap();
+        set(&mut graph, id, "control point map", NodePropertyValue::ColorMap(map));
+        assert!(graph.node_by_id(id).unwrap().has_valid_properties(&env()));
     }
 
-    /// `UNCERTAIN.md` item 13: the built-in output nodes are instances of the hidden channel
-    /// node types. Settled: primary graph ordinals 0 boundary_sdf, 1 lattice_density, 2 color,
-    /// 3 lattice_cellmapping, 4 voltex_density, 5 voltex_cellmapping; cell graph 6
-    /// lattice_cellshape and 7 voltex_cellshape (Fusion's cell graph also accepts 1 and 4 for
-    /// those two channels; the crate's cell graph has only 6/7). An ordinal outside the set
-    /// gives null without an error; a missing channel node gives code 2. Open part: Fusion
-    /// gives the output nodes no name through `outputNode`; the crate's
-    /// `"output:<TypeName>"` naming is its own convention.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn uncertain_output_node_names() {
-        let graph = primary();
-        // Settled part: the local naming convention and channel-type mapping.
+    fn custom_sdf_usability_follows_the_store() {
+        let mut graph = primary();
+        let ctx = EditContext::editable();
+        let id = graph
+            .add_node(Some("r"), Some("ReferencedGeometrySDF"), &ctx)
+            .unwrap()
+            .id();
+        if let Some(NodePropertyValue::Geometry(g)) =
+            graph.node_by_id_mut(id).unwrap().properties_mut().value_mut("geometry")
+        {
+            g.set_custom_sdf_callback_id(Some("cb"), &ctx).unwrap();
+        }
+        let mut store = crate::refstore::ReferenceStore::new();
+        let with = |store: &crate::refstore::ReferenceStore| {
+            graph.node_by_id(id).unwrap().has_valid_properties(&ReferenceEnv {
+                store,
+                geometry: None,
+            })
+        };
+        assert!(!with(&store));
+        // A blank entry restored from a saved model counts as present.
+        store.restore_blank("cb");
+        assert!(with(&store));
+        store.unregister_callback("cb");
+        assert!(!with(&store));
+    }
+
+    #[test]
+    fn output_nodes_are_nameless_channels() {
+        let mut graph = primary();
         let density = graph
             .output_node(GraphOutputNodeTypes::LatticeDensity)
             .unwrap();
-        assert_eq!(density.name(), "output:LatticeDensity");
+        assert_eq!(density.name(), "");
         assert_eq!(density.node_type(), "ScalarChannel");
-        // Open part: Fusion's output-node names (the channel mapping is settled).
-    }
-
-    /// `UNCERTAIN.md` item 14: for `VolFieldModelType::TexturedLattice` (type 3) Fusion checks
-    /// every channel node with no required-channel presence test; the crate checks every
-    /// channel node through the input walk. Known differences: Fusion has no presence test,
-    /// so for types 1/2 it can return true where the crate reports `ChannelNotPresent`.
-    #[test]
-    fn uncertain_can_evaluate_textured_lattice() {
-        let graph = primary();
-        // Settled part: type 3 runs no presence test — the unwired built-in channels fail
-        // only through the walk (the density channel's required input is unconnected).
-        let graphs: [&Graph; 1] = [&graph];
-        let err =
-            Graph::can_evaluate_graph(&graphs, VolFieldModelType::TexturedLattice).unwrap_err();
-        assert_eq!(err, VolumeError::MissingRequiredInput);
-        // Settled part: for type 3 Fusion requires each channel node to evaluate and gives
-        // true for an empty channel-node list.
+        assert_eq!(density.properties().count(), 0);
+        let id = density.id();
+        // Setting the name is refused without an error.
+        assert!(!graph.node_by_id_mut(id).unwrap().set_name("x"));
+        assert_eq!(graph.node_by_id(id).unwrap().name(), "");
+        assert_eq!(
+            graph.output_node(GraphOutputNodeTypes::Color).unwrap().node_type(),
+            "ColorChannel"
+        );
+        assert_eq!(
+            graph
+                .output_node(GraphOutputNodeTypes::LatticeCoordinates)
+                .unwrap()
+                .node_type(),
+            "VectorChannel"
+        );
+        // The primary ordinals 0–5 map to the six channels; others give null.
+        for ordinal in 0..=5 {
+            assert!(graph.output_node_by_ordinal(ordinal).is_some());
+        }
+        assert!(graph.output_node_by_ordinal(6).is_none());
+        assert!(graph.output_node_by_ordinal(-1).is_none());
+        // The cell graph also accepts 1 and 4.
+        let cell = cell();
+        let lattice_shape = cell.output_node(GraphOutputNodeTypes::CellLatticeShape).unwrap().id();
+        let texture_shape = cell.output_node(GraphOutputNodeTypes::CellTextureShape).unwrap().id();
+        for (ordinal, want) in [(1, lattice_shape), (6, lattice_shape), (4, texture_shape), (7, texture_shape)] {
+            assert_eq!(cell.output_node_by_ordinal(ordinal).unwrap().id(), want);
+        }
+        for ordinal in [0, 2, 3, 5, 8] {
+            assert!(cell.output_node_by_ordinal(ordinal).is_none());
+        }
+        // A channel node added by hand has no name either; regular nodes start with their
+        // declared property defaults.
+        let ctx = EditContext::editable();
+        let chan = graph.add_node(Some("chan"), Some("VectorChannel"), &ctx).unwrap();
+        assert_eq!(chan.name(), "");
+        let sphere = graph.add_node(Some("s"), Some("SphereSDF"), &ctx).unwrap();
+        assert_eq!(sphere.properties().count(), 2);
+        assert_eq!(
+            sphere.properties().item_by_name("radius").unwrap().value,
+            NodePropertyValue::Scalar(1.0)
+        );
     }
 }
