@@ -4974,10 +4974,7 @@ fn box_edges_along(
             let edge = topo.edge(*e).unwrap();
             let start = topo.vertex(edge.start).unwrap().point;
             let end = topo.vertex(edge.end).unwrap().point;
-            let forward = topo
-                .coedge(topo.edge_coedges(*e)[0])
-                .unwrap()
-                .forward;
+            let forward = topo.coedge(topo.edge_coedges(*e)[0]).unwrap().forward;
             let d = if forward { end - start } else { start - end };
             let d = d * (1.0 / d.length());
             (d - dir).length() < 1e-9 || (either_sense && (d + dir).length() < 1e-9)
@@ -5031,9 +5028,19 @@ fn rectangular_pattern_directions_resolve_from_registered_edges() {
     assert_eq!(feature.direction_two(), Some(two));
 
     input.set_direction_two_entity(Some(RectangularDirectionEntity::BRepEdge(y_edge)));
-    assert!(close(input.direction_two(&comp).unwrap().unwrap(), 0.0, 1.0, 0.0));
+    assert!(close(
+        input.direction_two(&comp).unwrap().unwrap(),
+        0.0,
+        1.0,
+        0.0
+    ));
     input.set_direction_two_entity(Some(RectangularDirectionEntity::BRepEdge(other_x_edge)));
-    assert!(close(input.direction_two(&comp).unwrap().unwrap(), 0.0, 1.0, 0.0));
+    assert!(close(
+        input.direction_two(&comp).unwrap().unwrap(),
+        0.0,
+        1.0,
+        0.0
+    ));
 
     let unset = RectangularPatternFeatureInput::new();
     let err = unset.direction_one(&comp).unwrap_err();
@@ -5072,8 +5079,14 @@ fn rectangular_pattern_roles_are_counts_then_spacings() {
     assert_eq!(role_units("uSpaceDistance"), "cm");
     assert_eq!(role_units("vSpaceDistance"), "cm");
     assert_eq!(feature.quantity_two_param().unwrap().role(), "CountV");
-    assert_eq!(feature.distance_one_param().unwrap().role(), "uSpaceDistance");
-    assert_eq!(feature.distance_two_param().unwrap().role(), "vSpaceDistance");
+    assert_eq!(
+        feature.distance_one_param().unwrap().role(),
+        "uSpaceDistance"
+    );
+    assert_eq!(
+        feature.distance_two_param().unwrap().role(),
+        "vSpaceDistance"
+    );
 }
 
 /// A rectangular pattern is named from the `FeatureRectangularPattern` key,
