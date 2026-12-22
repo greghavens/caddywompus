@@ -471,7 +471,9 @@ impl Plane {
     ///   are traced as closed cubic NURBS curves.
     /// - NURBS surface: traced as cubic NURBS curves, as for a torus.
     ///
-    /// Result curves lie in this plane and use its normal.
+    /// The closed-form result curves lie in this plane and use its normal; the traced
+    /// branches (oblique torus and NURBS-surface sections) are accepted under the sampled
+    /// fit tolerance (UNCERTAIN item 39) rather than lying in the plane exactly.
     ///
     /// # Errors
     /// As listed.

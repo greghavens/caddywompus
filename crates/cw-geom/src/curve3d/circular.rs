@@ -59,8 +59,10 @@ pub(crate) fn transform_frame(
 /// A full 3D circle (Fusion's `Circle3D`).
 ///
 /// Parameterisation: `C(t) = center + r·(cos t·X + sin t·(N × X))` for `t ∈ [0, 2π]`, where
-/// `N` is the unit normal and `X` the reference direction: the arbitrary perpendicular of the
-/// normal (see [`circle_reference_direction`](crate::conventions::circle_reference_direction)).
+/// `N` is the unit normal and `X` the reference direction: the centre-and-normal constructor
+/// passes the supplied normal components to the arbitrary-perpendicular rule rather than the
+/// unit normal, so inputs with different magnitudes can select different branches (see
+/// [`circle_reference_direction`](crate::conventions::circle_reference_direction)).
 /// Periodic.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Circle3D {

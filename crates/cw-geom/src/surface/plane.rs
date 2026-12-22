@@ -23,10 +23,10 @@ use crate::util::{check_affine4, finite_p3, finite3, normalized_guarded3, unit_s
 /// on `Z`);
 /// [`create_using_directions`](Self::create_using_directions) stores them as given. The
 /// getters normalise on the way out through cw-geom's guarded normalisation: the scaling is
-/// skipped at or below the equal-vector tolerance.
-/// `normal = unit(u × v)`, `uDirection = unit(u)`, `vDirection = unit(normal × u)` — each
+/// skipped at or below the equal-vector tolerance. cw-geom returns
+/// `normal = unit(u × v)`, `uDirection = unit(u)`, `vDirection = unit(normal × u)`; each
 /// returned vector is unit-length above the tolerance and the input vector unchanged at or
-/// below it (registry).
+/// below it. The concrete readbacks of these returned vectors are recorded in the registry.
 ///
 /// Evaluator: `S(s, t) = origin + s·U + t·V` with the unit directions (see
 /// [`PLANE_EVALUATOR_USES_UNIT_DIRECTIONS`](crate::conventions::PLANE_EVALUATOR_USES_UNIT_DIRECTIONS)),

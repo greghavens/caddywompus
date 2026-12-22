@@ -150,7 +150,9 @@ fn oblique_torus_planes_that_miss_or_touch() {
     // deviations are ~2.3e-7 (torus) and ~7.8e-13 (plane); the bounds are deliberately loose —
     // they catch structural breakage (a broken tracer misses by
     // O(1)) without tying the regression to the unconfirmed fit-tolerance convention
-    // (UNCERTAIN item 39, pinned by the ignored `tracer_fit_tolerance`).
+    // (UNCERTAIN item 39). The ignored `tracer_fit_tolerance` pin checks the constant and the
+    // two residuals independently at 201 uniformly spaced samples; it does not confirm the
+    // convention itself.
     let mut worst_surf: f64 = 0.0;
     let mut worst_plane: f64 = 0.0;
     for hit in h.as_slice() {

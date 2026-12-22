@@ -1,5 +1,5 @@
 //! Property tests: round trips, derivatives against finite differences, frames, transforms
-//! and intersection results lying on both inputs.
+//! and intersection results whose residuals from both inputs are asserted independently.
 
 use std::f64::consts::TAU;
 
@@ -280,7 +280,7 @@ proptest! {
     }
 
     #[test]
-    fn plane_section_curves_lie_on_both(o in point(), n in direction(), s in surfaces(), f in 0.0..1.0f64) {
+    fn plane_section_hits_have_bounded_residuals(o in point(), n in direction(), s in surfaces(), f in 0.0..1.0f64) {
         let plane = Plane::create(o, n).unwrap();
         let Ok(hits) = plane.intersect_with_surface(&s) else { return Ok(()) };
         for h in hits.iter() {

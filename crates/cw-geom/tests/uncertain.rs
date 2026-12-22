@@ -1088,9 +1088,10 @@ fn tracer_loop_order_and_start() {
 #[ignore = "needs differential confirmation"]
 fn tracer_fit_tolerance() {
     assert_eq!(TRACER_FIT_TOLERANCE, 1e-6);
-    // The pin checks 201 samples per curve (equally spaced over the curve's parameter
-    // range): every sampled point lies within the fit tolerance of both the torus and the
-    // plane. Sampling does not bound the true error between samples.
+    // The pin checks the constant and the two residuals independently: 201 uniformly spaced
+    // samples per curve must each lie within the tolerance of the torus and of the plane.
+    // It does not confirm the fit convention; sampling does not bound the true error between
+    // samples.
     let n = v3(0.0, 1.0, 1.0);
     let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
     let plane = Plane::create(Point3::ORIGIN, n).unwrap();
