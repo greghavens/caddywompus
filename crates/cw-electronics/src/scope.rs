@@ -290,7 +290,9 @@ pub struct Term {
 }
 
 impl Term {
-    fn new(predicate: Predicate, flag: bool) -> Self {
+    /// A term with no value, negated or with `!=` when `flag` is set.
+    #[must_use]
+    pub fn new(predicate: Predicate, flag: bool) -> Self {
         let (negated, operator) = if predicate.takes_value() {
             (false, flag.then_some(Operator::NotEqual))
         } else {
@@ -504,6 +506,161 @@ fn qt_to_double(s: &str) -> Option<f64> {
     t.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
+// ------------------------------------------------------------- writing --
+
+/// The names a scope shown for display reads from the design.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScopeNames {
+    /// Net class names by number.
+    pub classes: Vec<(i32, String)>,
+    /// Layer names by number.
+    pub layers: Vec<(u16, String)>,
+}
+
+/// Writes a scope, in script form or for display.
+///
+/// Each term is written as its opening bracket, its text, its joining word and its
+/// closing bracket, in that order; the last term has no joining word. The joining
+/// word is `" && "` or `" || "` in script form and `" And "` or `" Or "` for
+/// display. A term's text is the keyword (script) or display name, prefixed with
+/// `!` when a testing term is negated; a comparing term adds its operator (`=` when
+/// none was given) and its value. Values are written as numbers, texts, lower-case
+/// object type names, comma-joined lists, and four lengths for an area
+/// ([`format_length`]). For display with `names`, class and layer numbers are
+/// written as their names (a list leaves out numbers with no name) and object
+/// types by their display names.
+#[must_use]
+pub fn format_scope(terms: &[Term], display: bool, names: Option<&ScopeNames>) -> String {
+    let mut out = String::new();
+    let last = terms.len().saturating_sub(1);
+    for (i, t) in terms.iter().enumerate() {
+        if t.bracket == Bracket::Open {
+            out.push('(');
+        }
+        out.push_str(&term_text(t, display, names.filter(|_| display)));
+        if i < last {
+            out.push_str(match (t.connective == Some(Connective::Or), display) {
+                (false, false) => " && ",
+                (true, false) => " || ",
+                (false, true) => " And ",
+                (true, true) => " Or ",
+            });
+        }
+        if t.bracket == Bracket::Close {
+            out.push(')');
+        }
+    }
+    out
+}
+
+fn term_text(t: &Term, display: bool, names: Option<&ScopeNames>) -> String {
+    let name = if display {
+        t.predicate.display_name()
+    } else {
+        t.predicate.keyword()
+    };
+    if t.predicate.takes_value() {
+        let op = t.operator.unwrap_or(Operator::Equal).text();
+        format!("{name}{op}{}", value_text(t.predicate, &t.value, names))
+    } else if t.negated {
+        format!("!{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+fn value_text(pred: Predicate, v: &ScopeValue, names: Option<&ScopeNames>) -> String {
+    let class_name = |n: &ScopeNames, c: i32| {
+        n.classes
+            .iter()
+            .find(|(k, _)| *k == c)
+            .map(|(_, s)| s.clone())
+    };
+    let layer_name = |n: &ScopeNames, l: u16| {
+        n.layers
+            .iter()
+            .find(|(k, _)| *k == l)
+            .map(|(_, s)| s.clone())
+    };
+    match v {
+        ScopeValue::None => String::new(),
+        ScopeValue::Int(i) => match names {
+            Some(n) if pred == Predicate::CLASS => class_name(n, *i).unwrap_or_default(),
+            Some(n) if pred == Predicate::LAYER || pred == Predicate::SIGNAL_LAYER => {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let l = *i as u16;
+                layer_name(n, l).unwrap_or_default()
+            }
+            _ => i.to_string(),
+        },
+        ScopeValue::Text(s) => s.clone(),
+        ScopeValue::ObjectType(t) => {
+            if names.is_some() {
+                object_type_display_name(*t).to_owned()
+            } else {
+                object_type_name(*t).to_lowercase()
+            }
+        }
+        ScopeValue::Area(a, b, c, d) => [a, b, c, d]
+            .iter()
+            .map(|x| format_length(**x))
+            .collect::<Vec<_>>()
+            .join(" "),
+        ScopeValue::Ints(cs) if pred == Predicate::CLASSES => match names {
+            Some(n) => cs
+                .iter()
+                .filter_map(|c| class_name(n, *c))
+                .collect::<Vec<_>>()
+                .join(","),
+            None => cs.iter().map(i32::to_string).collect::<Vec<_>>().join(","),
+        },
+        ScopeValue::Layers(ls) if matches!(pred.0, 25 | 27 | 28 | 29) => match names {
+            Some(n) => ls
+                .iter()
+                .filter_map(|l| layer_name(n, *l))
+                .collect::<Vec<_>>()
+                .join(","),
+            None => ls.iter().map(u16::to_string).collect::<Vec<_>>().join(","),
+        },
+        ScopeValue::Ints(_) | ScopeValue::Layers(_) => String::new(),
+    }
+}
+
+/// The number of decimals a value needs: written with 10 decimals, the digits left
+/// after the point once trailing zeros are dropped.
+fn decimals(v: f64) -> usize {
+    let s = format!("{v:.10}");
+    s.find('.')
+        .map_or(0, |p| s.trim_end_matches('0').len().saturating_sub(p + 1))
+}
+
+/// Writes a length in internal units the way scopes show it: in millimetres when
+/// that needs fewer decimals than mils, otherwise in mils, with no space before the
+/// unit.
+#[must_use]
+pub fn format_length(v: i32) -> String {
+    let mm = f64::from(v) * 3.125e-6;
+    let mil = f64::from(v) / 8128.0;
+    let (dm, dmil) = (decimals(mm), decimals(mil));
+    if dm < dmil {
+        format!("{mm:.dm$}mm")
+    } else {
+        format!("{mil:.dmil$}mil")
+    }
+}
+
+/// The display name of an object type.
+#[must_use]
+pub fn object_type_display_name(n: i32) -> &'static str {
+    match n {
+        3 => "Board Sketch",
+        5 => "Bus Definition",
+        12 | 17 | 32 => "Component",
+        61 => "DRC Result",
+        _ => object_type_name(n),
+    }
+}
+
 /// The object type names by number; numbers with no name are "None".
 #[must_use]
 pub fn object_type_name(n: i32) -> &'static str {
@@ -651,6 +808,27 @@ pub struct ScopeObject {
     pub bounds: (i32, i32, i32, i32),
 }
 
+/// One via type of the stack-up: the layer pair it drills between, a second pair
+/// it may also stand for, and whether it is a micro via.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViaPair {
+    /// The layer pair.
+    pub pair: (u16, u16),
+    /// The second pair, used only when both its layers are above zero.
+    pub alternate: Option<(u16, u16)>,
+    /// Whether the via type is a micro via.
+    pub micro: bool,
+}
+
+impl ViaPair {
+    /// Whether the type joins the two layers, in either order.
+    #[must_use]
+    pub fn joins(&self, a: u16, b: u16) -> bool {
+        let m = |(x, y): (u16, u16)| (x == a && y == b) || (x == b && y == a);
+        m(self.pair) || self.alternate.is_some_and(|p| p.0 > 0 && p.1 > 0 && m(p))
+    }
+}
+
 /// The design facts the scope predicates read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScopeContext {
@@ -662,8 +840,8 @@ pub struct ScopeContext {
     pub micro_via_drill: Option<i32>,
     /// The rules' default via drill.
     pub default_drill: i32,
-    /// Layer pairs a via may not be a micro via between.
-    pub non_micro_pairs: Vec<(u16, u16)>,
+    /// The via types the stack-up offers, in order.
+    pub via_pairs: Vec<ViaPair>,
     /// Net class numbers that exist with a name.
     pub classes: Vec<i32>,
     /// Layers that exist with a name.
@@ -696,7 +874,13 @@ impl ScopeContext {
         if used >= 3 {
             return false;
         }
-        let allowed = !self.non_micro_pairs.contains(&(v.start, v.end));
+        // The first via type of the stack-up between the two layers decides; with
+        // none, a micro via is allowed.
+        let allowed = self
+            .via_pairs
+            .iter()
+            .find(|p| p.joins(v.start, v.end))
+            .is_none_or(|p| p.micro);
         self.micro_via_drill.is_some_and(|m| drill < m) && allowed
     }
 
@@ -1117,5 +1301,52 @@ mod eval_tests {
             "the class term is left out"
         );
         assert!(!scope_holds(&t, &wire(1), &c));
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    #[test]
+    fn brackets_wrap_the_joining_word() {
+        let mut t = parse_scope("is_via && class=2 && !is_pad").unwrap();
+        t[0].bracket = Bracket::Open;
+        t[1].bracket = Bracket::Close;
+        t[1].connective = Some(Connective::Or);
+        assert_eq!(
+            format_scope(&t, false, None),
+            "(is_via && class=2 || )!is_pad"
+        );
+        assert_eq!(
+            format_scope(&t, true, None),
+            "(Is Via And In Net Class=2 Or )!Is Pad"
+        );
+    }
+
+    #[test]
+    fn display_values_use_names() {
+        let names = ScopeNames {
+            classes: vec![(2, "power".into())],
+            layers: vec![(1, "Top".into())],
+        };
+        let t = parse_scope("class!=2 && layers=1,5 && object_type=Part").unwrap();
+        assert_eq!(
+            format_scope(&t, true, Some(&names)),
+            "In Net Class!=power And On Layers=Top And Object Type=Component"
+        );
+        assert_eq!(
+            format_scope(&t, false, Some(&names)),
+            "class!=2 && layers=1,5 && object_type=part"
+        );
+    }
+
+    #[test]
+    fn lengths_pick_the_shorter_unit() {
+        assert_eq!(format_length(320_000), "1mm");
+        assert_eq!(format_length(8_128_000), "1000mil");
+        assert_eq!(format_length(8128), "1mil");
+        assert_eq!(format_length(0), "0mil");
+        assert_eq!(format_length(160_000), "0.5mm");
     }
 }
