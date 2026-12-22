@@ -56,6 +56,15 @@ pub struct SketchSession {
     pub points: Vec<[f64; 2]>,
 }
 
+/// What a new sketch is placed on.
+#[derive(Clone, Debug, PartialEq)]
+enum PlaceOn {
+    /// A construction plane (origin planes included).
+    Plane(cw_design::construction::ConstructionKey),
+    /// A planar face's plane.
+    Face(SketchPlane),
+}
+
 /// An open feature command.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FeatureDialog {
@@ -140,12 +149,12 @@ fn live_sketches(design: &cw_design::Design) -> Vec<EntryKey> {
 pub fn sketch_scene(design: &cw_design::Design) -> Vec<Primitive> {
     let mut out = Vec::new();
     for key in live_sketches(design) {
-        let Ok(geometry) = design.sketch_geometry(key) else {
+        let Ok(geometry) = design.sketch_shapes(key) else {
             continue;
         };
         let plane = geometry.plane;
         let world = |p: [f64; 2]| p3(plane.to_world(p));
-        for (i, profile) in geometry.profiles().iter().enumerate() {
+        for (i, profile) in geometry.profiles.iter().enumerate() {
             let pts: Vec<Point3> = loop_points(&profile.outer)
                 .into_iter()
                 .map(world)
@@ -171,6 +180,15 @@ pub fn sketch_scene(design: &cw_design::Design) -> Vec<Primitive> {
                     for j in 0..pts.len() {
                         out.push(Primitive {
                             shape: Shape::Line(world(pts[j]), world(pts[(j + 1) % pts.len()])),
+                            source: Source::Sketch(key),
+                            entity: entity.clone(),
+                        });
+                    }
+                }
+                SketchCurve::Polyline(pts) => {
+                    for w in pts.windows(2) {
+                        out.push(Primitive {
+                            shape: Shape::Line(world(w[0]), world(w[1])),
                             source: Source::Sketch(key),
                             entity: entity.clone(),
                         });
@@ -325,7 +343,17 @@ impl Shell {
         };
         let key = session.sketch;
         for curve in curves {
-            if let Err(e) = doc.design_mut().add_sketch_curve(key, curve) {
+            let design = doc.design_mut();
+            let added = match curve {
+                SketchCurve::Line { start, end } => {
+                    design.add_sketch_line(key, [start[0], start[1], 0.0], [end[0], end[1], 0.0])
+                }
+                SketchCurve::Circle { center, radius } => {
+                    design.add_sketch_circle(key, [center[0], center[1], 0.0], radius)
+                }
+                SketchCurve::Polyline(_) => continue,
+            };
+            if let Err(e) = added {
                 self.status = e.message().to_owned();
             }
         }
@@ -440,8 +468,8 @@ impl Shell {
             .collect()
     }
 
-    /// The selected construction plane as a sketch plane, or the first selected planar face.
-    fn selected_sketch_plane(&mut self) -> Option<SketchPlane> {
+    /// The selected construction plane, or the plane of the first selected planar face.
+    fn selected_sketch_plane(&mut self) -> Option<PlaceOn> {
         let faces = self.selected_planar_faces();
         let doc = self.app.documents.active()?;
         let prims = viewport::construction_scene(doc.design());
@@ -453,17 +481,14 @@ impl Shell {
             else {
                 continue;
             };
-            if let Ok(f) = doc.design().construction_plane_geometry(k) {
-                return Some(SketchPlane {
-                    origin: f.origin,
-                    x_axis: f.u_direction,
-                    y_axis: f.v_direction,
-                });
+            if k.kind() == cw_design::construction::ConstructionKind::Plane {
+                return Some(PlaceOn::Plane(k.clone()));
             }
         }
         faces
             .first()
             .and_then(|(at, n)| SketchPlane::from_normal(*at, *n))
+            .map(PlaceOn::Face)
     }
 
     /// The selected construction axis: (origin, direction).
@@ -486,12 +511,18 @@ impl Shell {
     }
 
     /// Starts editing a new sketch on `plane`, looking at it.
-    fn start_sketch(&mut self, plane: SketchPlane) {
+    fn start_sketch(&mut self, on: PlaceOn) {
         let Some(doc) = self.app.documents.active_mut() else {
             return;
         };
-        match doc.design_mut().add_sketch_on_plane(None, plane) {
-            Ok(key) => {
+        let design = doc.design_mut();
+        let added = match &on {
+            PlaceOn::Plane(k) => design.add_sketch_on_plane(None, k),
+            PlaceOn::Face(plane) => design.add_sketch_on_frame(None, *plane),
+        }
+        .and_then(|key| Ok((key, design.sketch_shapes(key)?.plane)));
+        match added {
+            Ok((key, plane)) => {
                 doc.selection.clear();
                 self.sketch = Some(SketchSession {
                     sketch: key,
@@ -651,7 +682,12 @@ impl Shell {
                 } else {
                     profiles.iter().try_for_each(|(sketch, i)| {
                         design
-                            .add_extrude(*sketch, *i, &with_unit(distance), *operation)
+                            .add_extrude_simple(
+                                *sketch,
+                                *i,
+                                &with_unit(distance),
+                                operation.api_value(),
+                            )
                             .map(|_| ())
                             .map_err(|e| e.message().to_owned())
                     })
