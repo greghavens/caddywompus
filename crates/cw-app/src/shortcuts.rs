@@ -441,6 +441,45 @@ pub fn default_bindings() -> Vec<DefaultBinding> {
         .collect()
 }
 
+/// The order in which modules register their default shortcuts at start-up: the generic
+/// application modules, then the design modules, then the drawing module. Within a module
+/// the table order is kept.
+pub const MODULE_ORDER: [&str; 8] = [
+    "Neutron/Commands",
+    "Neutron/Components",
+    "Fusion/FusionSheetMetalUI",
+    "Fusion/FusionSurfaceUI",
+    "Fusion/FusionUI",
+    "Fusion/PlasticFeaturesUI",
+    "Fusion/TSplineUI",
+    "FusionDoc/FusionDocUI",
+];
+
+impl HotKeys {
+    /// Registers a default binding: skipped when the command already has a key (the first
+    /// module to bind a command wins).
+    pub fn register_default(&mut self, key: u32, command_id: &str, argument: &str) {
+        if self.key_of(command_id, argument).is_none() {
+            self.register(key, command_id, argument);
+        }
+    }
+
+    /// The default shortcut table, registered module by module in start-up order.
+    #[must_use]
+    pub fn defaults() -> Self {
+        let table = default_bindings();
+        let mut h = Self::new();
+        for module in MODULE_ORDER {
+            for b in table.iter().filter(|b| b.module == module && !b.key.is_empty()) {
+                if let Some(key) = parse_key_sequence(&b.key) {
+                    h.register_default(key, &b.command_id, "");
+                }
+            }
+        }
+        h
+    }
+}
+
 /// The edit command for a timeline item created by `command_id`: the first of the
 /// creating command's edit ids that `applicable` accepts (for example the direct-modeling
 /// variant in a direct design).
