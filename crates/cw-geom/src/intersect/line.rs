@@ -136,6 +136,62 @@ fn push_merged(out: &mut PointHits, p: Point3) {
     }
 }
 
+/// Line × polyline, segment by segment in the polyline's order.
+///
+/// A hit lies at a joint when it is within the tolerance of its segment's start point and in
+/// the first half of the segment (the joint with the previous segment), or within the
+/// tolerance of its end point and in the second half (the joint with the next segment). The
+/// first and last segments are neighbours only when the polyline closes within the
+/// tolerance. Hits are taken in order; each hit at a joint removes every later hit on the
+/// segments meeting there that lies within the tolerance of it, and its own point is kept.
+fn line_polyline(line: &LineRef, pts: &[Point3]) -> PointHits {
+    let tol2 = INTERSECTION_TOLERANCE * INTERSECTION_TOLERANCE;
+    let segs = pts.len().saturating_sub(1);
+    let mut raw: Vec<(usize, f64, Point3)> = Vec::new();
+    for (i, w) in pts.windows(2).enumerate() {
+        let seg = LineRef {
+            origin: w[0],
+            dir: w[1] - w[0],
+            lo: 0.0,
+            hi: 1.0,
+        };
+        if seg.dir.length_squared() == 0.0 {
+            continue;
+        }
+        let Some(p) = line_line(line, &seg).and_then(|t| line.point_in_range(t)) else {
+            continue;
+        };
+        let t = (p - w[0]).dot(seg.dir) / seg.dir.length_squared();
+        raw.push((i, t, p));
+    }
+    let mut out = PointHits::new();
+    while !raw.is_empty() {
+        let (i, t, p) = raw.remove(0);
+        let (start, end) = (pts[i], pts[i + 1]);
+        let mut lower = i;
+        if p.distance_squared_to(start) <= tol2 && 1.0 - t > t {
+            lower = if i == 0 { segs - 1 } else { i - 1 };
+            if i == 0 && pts[segs].distance_squared_to(start) > tol2 {
+                lower = i;
+            }
+        }
+        let mut upper = i;
+        if p.distance_squared_to(end) <= tol2 && 1.0 - t < t {
+            upper = if i == segs - 1 { 0 } else { i + 1 };
+            if i == segs - 1 && pts[0].distance_squared_to(end) > tol2 {
+                upper = i;
+            }
+        }
+        if lower != i || upper != i {
+            raw.retain(|&(j, _, q)| {
+                !((j == lower || j == upper) && q.distance_squared_to(p) <= tol2)
+            });
+        }
+        out.push(p);
+    }
+    out
+}
+
 /// Points where `line` meets the bounded curve `curve`.
 ///
 /// - Another line: the crossing point; collinear lines give the point where their ranges
@@ -146,7 +202,7 @@ fn push_merged(out: &mut PointHits, p: Point3) {
 ///   midpoint of the line point and its closest curve point; a run where the curve lies on
 ///   the line gives one point at its start in line order.
 /// - Polyline: one point per segment crossing, in the polyline's order; a crossing at a joint
-///   reported by both segments that meet there is kept once, at the earlier segment's point.
+///   reported by both segments that meet there is kept once (see `line_polyline`).
 pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {
     if let Some(other) = LineRef::of(curve) {
         let mut out = PointHits::new();
@@ -156,34 +212,7 @@ pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {
         return out;
     }
     if let Curve3D::Polyline(poly) = curve {
-        // Segment by segment in the polyline's order. A hit on the joint shared with the
-        // previous segment, within the tolerance of that segment's hit, is the same point and
-        // is dropped; the earlier segment's point is kept.
-        let mut out = PointHits::new();
-        let mut last: Option<(usize, Point3)> = None;
-        for (i, w) in poly.points().windows(2).enumerate() {
-            let seg = LineRef {
-                origin: w[0],
-                dir: w[1] - w[0],
-                lo: 0.0,
-                hi: 1.0,
-            };
-            if seg.dir.length_squared() == 0.0 {
-                continue;
-            }
-            let Some(p) = line_line(line, &seg).and_then(|t| line.point_in_range(t)) else {
-                continue;
-            };
-            if let Some((j, q)) = last
-                && j + 1 == i
-                && q.distance_to(p) <= INTERSECTION_TOLERANCE
-            {
-                continue;
-            }
-            out.push(p);
-            last = Some((i, p));
-        }
-        return out;
+        return line_polyline(line, poly.points());
     }
     let mut cands = Cands::new();
     let circular = matches!(curve, Curve3D::Circle(_) | Curve3D::Arc(_));
@@ -584,6 +613,20 @@ mod tests {
         .unwrap();
         let h = a.intersect_with_curve(&Curve3D::Polyline(vee));
         assert_eq!(h.as_slice(), &[p(0.5, 0.0, 0.0)]);
+        // A closed square crossed through two corners: the joint at the closing vertex joins
+        // the last segment to the first, so each corner is reported once.
+        let square = crate::curve3d::Polyline3D::create(vec![
+            p(0.0, 0.0, 0.0),
+            p(1.0, 0.0, 0.0),
+            p(1.0, 1.0, 0.0),
+            p(0.0, 1.0, 0.0),
+            p(0.0, 0.0, 0.0),
+        ])
+        .unwrap();
+        let diag = Line3D::create(p(-1.0, -1.0, 0.0), p(2.0, 2.0, 0.0)).unwrap();
+        let h = diag.intersect_with_curve(&Curve3D::Polyline(square));
+        assert_eq!(h.len(), 2);
+        assert!(close(h[0], p(0.0, 0.0, 0.0)) && close(h[1], p(1.0, 1.0, 0.0)));
     }
 
     #[test]
