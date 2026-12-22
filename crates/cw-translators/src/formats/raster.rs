@@ -584,6 +584,11 @@ fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
 /// The largest coefficient store accepted, in coefficients (256 MiB of `i16`).
 const MAX_COEFFICIENTS: usize = 1 << 27;
 
+/// The most scans accepted in one image. Each scan walks the whole image, so a short file
+/// repeating scan headers could otherwise cost unbounded time; real progressive files use
+/// about ten.
+const MAX_SCANS: usize = 256;
+
 /// Natural (row-major) index of each position of the zig-zag scan order, built by walking
 /// the anti-diagonals of the 8x8 block in alternating directions.
 const ZIGZAG: [usize; 64] = {
@@ -1543,6 +1548,9 @@ pub fn decode_jpeg(data: &[u8]) -> Result<Raster> {
                 let f = frame
                     .as_mut()
                     .ok_or_else(|| TranslatorError::parse("JPEG: scan before frame header"))?;
+                if scans == MAX_SCANS {
+                    return Err(TranslatorError::parse("JPEG: too many scans"));
+                }
                 let scan = parse_sos(seg, f)?;
                 pos = decode_scan(data, pos, f, &tables, &scan, restart_interval)?;
                 scans += 1;
@@ -2258,6 +2266,20 @@ mod tests {
         assert_eq!(
             decode_jpeg(&twelve).unwrap_err().kind,
             ErrorKind::Unsupported
+        );
+        // A short file repeating one scan header without data hits the scan limit.
+        let prog = b64(PROG_JPG);
+        let sos = prog.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        let mut many = prog[..sos].to_vec();
+        for _ in 0..=MAX_SCANS {
+            many.extend_from_slice(&prog[sos..sos + 14]);
+        }
+        many.extend_from_slice(&[0xFF, 0xD9]);
+        assert!(
+            decode_jpeg(&many)
+                .unwrap_err()
+                .detail
+                .contains("too many scans")
         );
         let mut dnl = base;
         dnl[at + 5] = 0;
