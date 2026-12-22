@@ -145,6 +145,7 @@ pub(crate) struct TangentRecord {
 }
 
 /// One side of a stored centered definition.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum StoredCentered {
     /// The midplane of two planes, with its secondary bias point.
