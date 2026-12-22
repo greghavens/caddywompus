@@ -49,11 +49,14 @@ const REFINE_TARGET: f64 = TRACER_FIT_TOLERANCE / 4.0;
 
 /// Enclosed-component search: a section component can lie entirely inside one grid cell
 /// (every corner sample shares one sign, so marching squares sees no crossing). Probe the
-/// centre and the four quarter centres of every monosign cell; a cell whose probe flips
-/// sign is refined on a `SUBDIV × SUBDIV` sub-lattice and re-crossed there, and refinement
-/// propagates across every coarse edge that carries a fine crossing, so an arc cannot end
-/// on an interior grid edge. The cap bounds the extra work on pathological surfaces: at
-/// most this many cells are refined per trace.
+/// centre and the four quarter centres of every monosign cell — a component containing
+/// none of the five probes is missed (UNCERTAIN item 42); a cell whose probe flips sign is
+/// refined on a `SUBDIV × SUBDIV` sub-lattice and re-crossed there. Refinement propagates
+/// across every coarse edge that carries a fine crossing, so an arc continues into a
+/// neighbouring cell rather than ending on an interior grid edge — until the cap stops the
+/// propagation, and a seam-crossing arc can still end at a periodic seam, the fine pass
+/// keying nodes by exact parameter bits (UNCERTAIN item 46). The cap bounds the extra work
+/// on pathological surfaces: at most this many cells are refined per trace.
 const SUBDIV: usize = 8;
 const MAX_REFINED_CELLS: usize = 512;
 
@@ -258,8 +261,9 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
 }
 
 /// Trace the section of the plane `n · (p − o) = 0` against `surface`, as one closed or open
-/// cubic NURBS curve per component, in the order their first crossing is found by the
-/// marching-squares scan. The fit error is the distance from a fitted point to the returned
+/// cubic NURBS curve per detected component — a component containing none of the search's
+/// probes yields no curve (UNCERTAIN item 42) — in the order their first crossing is found
+/// by the marching-squares scan. The fit error is the distance from a fitted point to the returned
 /// projection iterate when the projection returns a point; when the projection returns no
 /// point it falls back to the larger of the point's distance to the plane and its distance
 /// to the surface (`distance`), which can understate the distance to their intersection.
@@ -416,9 +420,10 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
     // last line exactly the coarse endpoint, so two refined cells sharing a coarse edge bisect
     // identical arguments and their crossings on it merge by exact coordinate key. Refinement
     // propagates across every coarse edge that carries a fine crossing (below), so a neighbour
-    // of a refined cell is refined too and the arc continues into it; a refined cell can still
-    // miss a component that never contains one of its probes or sub-lattice samples, and an
-    // open chain that ends away from the patch boundary is rejected rather than returned.
+    // of a refined cell is refined too and the arc continues into it, until the refinement cap
+    // stops the propagation; a refined cell can still miss a component that never contains one
+    // of its probes or sub-lattice samples, and an open chain that ends away from the patch
+    // boundary is rejected rather than returned.
     // Keyed by the exact bit patterns: two cells sharing a sub-lattice edge bisect
     // identical arguments, so their crossing coordinates are bitwise equal.
     let mut fine_ids: HashMap<(bool, u64, u64), usize> = HashMap::new();
@@ -457,7 +462,10 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
     // pulls its neighbouring cell into the refinement set, because that neighbour bisects the
     // identical arguments on the shared edge, so the crossing nodes merge and the arc continues
     // into it instead of ending on an interior grid edge. The cap counts every refined cell,
-    // propagated ones included.
+    // propagated ones included; once the cap is reached, queued cells are skipped, so the
+    // propagation stops and an arc can end on an interior grid edge there. A seam-crossing
+    // arc can still end at a periodic seam: the fine nodes are keyed by exact parameter bits,
+    // so seam-equivalent crossings stay distinct nodes (UNCERTAIN item 46).
     let mut refined: HashSet<(usize, usize)> = HashSet::new();
     let mut queue: Vec<(usize, usize)> = hidden_cells;
     while let Some((ci, cj)) = queue.pop() {

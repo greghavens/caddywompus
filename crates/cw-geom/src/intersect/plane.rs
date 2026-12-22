@@ -423,9 +423,10 @@ fn plane_torus(plane: &Plane, n: Vector3, t: &Torus) -> Result<SurfaceHits, Geom
     }
     // The torus reaches `R·|n⊥| + r` from its centre along the plane normal (n⊥ the part of
     // the normal perpendicular to the axis), at `centre ± (R·m + r·n)` with `m` the unit n⊥.
-    // A plane beyond that misses it, and a plane at that distance touches it at one point;
-    // the remaining oblique sections have no closed form here and are traced numerically
-    // and fitted as cubic NURBS curves (the branch below).
+    // A plane beyond that misses it (nothing returned), and a plane at that distance touches
+    // it at one point; after those two cases and the analytic Villarceau branch below, the
+    // remaining oblique sections have no closed form here and are traced numerically and
+    // fitted as cubic NURBS curves.
     let nz = n.dot(f.z);
     let n_perp = n - f.z * nz;
     let reach = big * n_perp.length() + r;
@@ -487,8 +488,10 @@ impl Plane {
     ///   branch vertex), and the apex point or one or two lines along the generators for a
     ///   plane through the apex.
     /// - Torus: up to two circles for a plane perpendicular to the axis, containing it, or
-    ///   bitangent through the centre (Villarceau, `+` side first); other oblique sections
-    ///   are traced as closed cubic NURBS curves.
+    ///   bitangent through the centre (Villarceau, `+` side first); a plane beyond the
+    ///   torus's reach along the cut normal misses it, and a plane at that reach touches it
+    ///   at one point; the remaining oblique sections are traced as closed cubic NURBS
+    ///   curves.
     /// - NURBS surface: traced as cubic NURBS curves, as for a torus.
     ///
     /// The closed-form circles and ellipses lie in this plane and use its normal, except the

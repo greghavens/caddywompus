@@ -151,10 +151,11 @@ impl SurfaceEvaluator for Sphere {
     }
 
     // Closedness as reported by the differential harness (v3 run): a sphere gives
-    // `isClosedInU = false` and `isClosedInV = true`. V is the periodic direction for every
-    // periodic surface and only the torus is closed in U. Fixed here rather than derived from
-    // periodicity — cw-geom parameterises the sphere with U as the (periodic) angle, yet
-    // Fusion reports the sphere closed in V, not U.
+    // `isClosedInU = false` and `isClosedInV = true`. Fixed here rather than derived from
+    // periodicity — cw-geom parameterises the sphere with U as the (periodic) angle
+    // (`period_u` is `Some(TAU)`, and the provided version would report closed in U), yet
+    // the harness readback reports the sphere closed in V, not U. The closedness flags are
+    // their own readback, not a claim about the evaluator's periods.
     #[inline]
     fn is_closed_in_u(&self) -> bool {
         false

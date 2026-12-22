@@ -145,9 +145,14 @@ needed and remove the `#[ignore]`.
     gives the touching point, not a tiny circle. Confirmed by differential run (tangent
     line→circle gives exactly one point). The NURBS line-surface path diverges: a tangency is
     a singular root of the cross-product system, every Newton seed is rejected and the contact
-    is not reported; the rejection is judged relative to the Jacobian's own scale, so a
-    crossing shallower than that ratio is not reported either (current choice, unresolved
-    against Fusion). Where:
+    is not reported. Two distinct rejections guard the path: in the loop, the singularity is
+    judged by a scale-free sine of the angle between the component-gradient columns, relative
+    to the Jacobian's own scale (`SINGULAR_JACOBIAN_REL`); on the final iterate, the absolute
+    cosine of the line direction with the surface normal is classified inclusively, rejected
+    at or below `TANGENCY_COS_REL`. A crossing shallower than the sine ratio is not reported
+    either, and so is a transversal crossing at a shallow angle — a direction nearly parallel
+    to the surface — whose selected residual coordinates can have orthogonal Jacobian columns
+    (current choice, unresolved against Fusion). Where:
     `INTERSECTION_TOLERANCE`, `src/intersect/nurbs.rs`. Tests: `tangency_gives_one_point`
     (analytic paths, confirmed), `nurbs_tangency_is_not_reported` (ignored NURBS pin).
 25. **Order of results**: points along a line in ascending line parameter, points on a curve
@@ -300,7 +305,11 @@ ignored pending differential confirmation of that path.
     a residual above tolerance, so nothing is reported although the geometric crossing exists
     (knots `[a, a, a', a']` in both directions with unit-square control points: the image is
     the unit square and a vertical line through `(0.5, 0.5)` crosses it, yet no hit is
-    reported). Fusion's treatment of degenerate parameter ranges is untested. Where:
+    reported). Moving the vertical line to `(0.5, 0, 0)` puts the crossing on a patch edge:
+    the boundary sweep samples the edge and seeds Newton, but the crossing's `u` preimage is
+    still the unrepresentable midpoint of the span, the seed lands on a clamped corner whose
+    residual stays above tolerance, and neither line orientation can return it. Fusion's
+    treatment of degenerate parameter ranges is untested. Where:
     `line_nurbs_surface`. Tests: `ulp_width_knot_span_terminates` (active, termination),
     `ulp_span_crossing_reports_nothing` (ignored pin).
 44. **Leaf-cap exhaustion contours the remainder unrefined and may omit crossings**: the
@@ -328,7 +337,8 @@ ignored pending differential confirmation of that path.
     components are nonnegative everywhere, so neither the leaves nor the boundary sweep
     produce a seed and the same geometric crossing goes unreported. Whether Fusion reports a
     transverse corner contact, and in which directions, is untested. The module doc of the
-    NURBS intersection module qualifies the either-orientation boundary sweep with this miss.
+    NURBS intersection module describes the boundary sweep as a seeding pass that does not
+    ensure a reportable root, citing this miss as an example.
     Where: `line_nurbs_surface` (boundary sweep). Tests:
     `corner_contact_hit_is_direction_dependent` (ignored pin).
 46. **Fine refinement cannot merge crossings across a periodic seam**: the coarse pass keys

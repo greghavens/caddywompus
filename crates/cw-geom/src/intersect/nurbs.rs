@@ -17,13 +17,18 @@
 //! descends), cells whose bounds exclude zero are dropped, and survivors are split at
 //! midpoints until they are leaves, whose corners are contoured to seed a 2×2 Newton
 //! iteration on the cross-product system. The parameter-domain boundary edges are
-//! swept explicitly, so a boundary root is found in either line orientation, with one known
-//! miss: a transverse corner contact is reported in one direction only (UNCERTAIN item 45).
+//! swept explicitly: a seeding pass that samples sign changes of the residual components on
+//! the nonperiodic edges and seeds Newton at their interpolated crossings. Seeding is not a
+//! guarantee of a reportable root — a transverse corner contact is reported in one line
+//! direction only (UNCERTAIN item 45), and a crossing on an edge can still go unreported
+//! when its parameter preimage is unrepresentable (item 43).
 //! Acceptance is the final checks on the final iterate — on the step-size break or on budget
 //! exhaustion alike: the perpendicular residual with the unit direction is within
 //! [`INTERSECTION_TOLERANCE`] (plus the distant-origin noise floor of
-//! [`DISTANT_ORIGIN_NOISE_ULPS`]), and the direction is not classified as a tangency
-//! ([`TANGENCY_COS_REL`]). A contained line makes the Jacobian singular everywhere along
+//! [`DISTANT_ORIGIN_NOISE_ULPS`]), and the direction is not classified as a tangency — its
+//! absolute cosine with the surface normal is above [`TANGENCY_COS_REL`], the check
+//! inclusive — a final-iterate classification distinct from the in-loop scale-free Jacobian
+//! guard ([`SINGULAR_JACOBIAN_REL`]). A contained line makes the Jacobian singular everywhere along
 //! it, so every seed is rejected and nothing is reported, matching
 //! [`OVERLAP_REPORTS_NOTHING`](crate::conventions::OVERLAP_REPORTS_NOTHING); a tangency is
 //! singular at its contact point and is not reported (UNCERTAIN items 23 and 24).
@@ -69,11 +74,17 @@ const SURFACE_EDGE_SAMPLES: usize = 256;
 /// tangency, whose perpendicular residual is already within tolerance, and report the contact.
 const SINGULAR_JACOBIAN_REL: f64 = 1e-6;
 
-/// Cosine of the angle between the line direction and the surface normal at the returned
-/// root below which the root is classified as a tangency and not reported: the iteration can
-/// stall at a double root a distance short of a tangency, the perpendicular residual already
-/// within tolerance (the measured stall cosine is ~1e-8), while a transversal crossing keeps a
-/// cosine of order one even when the parameter columns are badly scaled.
+/// Absolute cosine of the angle between the line direction and the surface normal at the
+/// returned root, at or below which the root is classified as a tangency and not reported
+/// (the check is inclusive; UNCERTAIN item 24): the iteration can stall at a double root a
+/// distance short of a tangency, the perpendicular residual already within tolerance (the
+/// measured stall cosine is ~1e-8), while a transversal crossing whose direction is well
+/// away from the surface keeps a cosine of order one even when the parameter columns are
+/// badly scaled. A transversal crossing at a shallow angle — a direction nearly parallel to
+/// the surface, e.g. `(1, 0, 5e-7)` against an XY patch — also falls at or below the
+/// threshold and is not reported, even though the selected residual coordinates have
+/// orthogonal Jacobian columns; that classification is distinct from the in-loop scale-free
+/// Jacobian guard ([`SINGULAR_JACOBIAN_REL`]).
 const TANGENCY_COS_REL: f64 = 1e-6;
 
 /// The Bézier decomposition of `c` with each piece's knot span `[lo, hi]`, in the order
@@ -389,8 +400,12 @@ fn newton_on_line(
     }
     // Tangency classification at the returned root: a double root the iteration stalls at
     // keeps a perpendicular residual within tolerance, but there the direction lies in the
-    // tangent plane, so the cosine between the direction and the surface normal collapses; a
-    // transversal crossing keeps a cosine of order one.
+    // tangent plane, so the absolute cosine between the direction and the surface normal
+    // collapses. The check is inclusive: a transversal crossing at a shallow angle — a
+    // direction nearly parallel to the surface — is rejected here too, even when the
+    // selected residual coordinates have orthogonal Jacobian columns; a final-iterate
+    // classification, distinct from the in-loop scale-free Jacobian guard
+    // ([`SINGULAR_JACOBIAN_REL`], UNCERTAIN item 24).
     let n = cross_comps(dd.du, dd.dv);
     let nn2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
     let cos = if nn2 > 0.0 {
@@ -565,8 +580,9 @@ pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits
     let eps_u = (ur.end - ur.start) * SURFACE_SPLIT_REL;
     let eps_v = (vr.end - vr.start) * SURFACE_SPLIT_REL;
 
-    // The explicit boundary sweep first: edges of the parameter domain, when the direction is
-    // not periodic.
+    // The explicit boundary sweep first: a seeding pass over the edges of the parameter
+    // domain, swept when that parameter is not periodic — sampled sign changes seed Newton,
+    // but a seed need not become a reportable root (UNCERTAIN items 43 and 45).
     let mut seeds: Vec<Point2> = Vec::new();
     if s.period_u().is_none() {
         sweep_edge(surface, line, axes, Some(ur.start), None, vr, &mut seeds);

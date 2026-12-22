@@ -677,8 +677,10 @@ fn nurbs_overlaps_report_nothing() {
 /// Item 24, NURBS line-surface path: a tangent line reports nothing, diverging from the
 /// confirmed analytic behaviour above (a tangent line→circle gives exactly one point). A
 /// tangency is a singular root of the cross-product system, so every Newton seed is rejected
-/// and the contact is not reported. Unresolved against Fusion; compare a tangent line on a
-/// curved NURBS surface.
+/// and the contact is not reported; the final iterate is additionally classified by the
+/// inclusive absolute cosine of the line direction with the surface normal — rejected at or
+/// below the threshold, a classification distinct from the in-loop scale-free Jacobian
+/// guard. Unresolved against Fusion; compare a tangent line on a curved NURBS surface.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn nurbs_tangency_is_not_reported() {

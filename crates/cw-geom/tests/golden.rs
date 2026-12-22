@@ -464,11 +464,11 @@ fn surface_ranges_and_anomalies() {
             let pu = a.periodicity_u.unwrap();
             assert_eq!((pu.period, pu.start), (TAU, 0.0));
         }
-        // Closedness follows the differential harness (v3 run): V is the periodic direction
-        // for every periodic surface, so `isClosedInV` is true for everything but the plane,
-        // and `isClosedInU` is true only for the torus. These are reported independently of
-        // the periodicity above (a cylinder is periodic in `u` yet reports `isClosedInU =
-        // false`).
+        // Closedness is the differential harness readback (v3 run): `isClosedInV` is true
+        // for everything but the plane, and `isClosedInU` is true only for the torus. These
+        // flags are reported independently of the periodicity above — a cylinder is periodic
+        // in `u` yet reports `isClosedInU = false` — so closedness is not a claim about the
+        // evaluator's periods.
         let closed_u = *t == SurfaceType::Torus;
         let closed_v = *t != SurfaceType::Plane;
         assert_eq!(s.is_closed_in_u(), closed_u);
