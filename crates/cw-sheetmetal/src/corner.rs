@@ -61,7 +61,9 @@ use crate::flanges::effective_rule;
 use crate::geometry;
 use crate::overrides::{OverrideHost, ThreeBendCornerOverride, TwoBendCornerOverride};
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::parameters::ParameterStore;
+use crate::parameters::{
+    Display, Numbers, ParameterStore, Quantity, Scope, SheetMetalParameter, Slot, normalize,
+};
 use crate::timeline::{
     BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
 };
@@ -502,8 +504,51 @@ const fn rule_placement(placement: TwoBendReliefPlacements) -> TwoBendCornerOver
 /// A value in its unit context, NaN when it does not evaluate — the §10.4 checks then
 /// report it with the value's own identifier (a non-finite value fails every floor and
 /// range).
-fn evaluated(value: &ValueInput, units: &str) -> f64 {
-    value::evaluate(value, units).unwrap_or(f64::NAN)
+fn evaluated(scope: &Scope, value: &ValueInput, units: &str) -> f64 {
+    scope.evaluate(value, units).unwrap_or(f64::NAN)
+}
+
+impl CornerClosureFeatureInput {
+    /// The corner values parameters hold, in creation order: the overlap of a two-bend
+    /// closure with Overlap alignment, then the size or radius of the active override of
+    /// the closure's kind, then the gap when one was given (a null gap is the rule's and
+    /// has no parameter).
+    fn slots(&mut self) -> Vec<Slot<'_>> {
+        let mut slots = Vec::new();
+        let mut rank = 0;
+        if self.closure_type == CornerClosureTypes::TwoBend
+            && self.alignment == CornerClosureAlignmentTypes::Overlap
+            && let Some(overlap) = self.overlap.as_mut()
+        {
+            slots.push(Slot {
+                role: "Overlap",
+                ordinal: 0,
+                quantity: Quantity::Unitless,
+                display: Display::Bare,
+                rank: Some(rank),
+                value: overlap,
+            });
+            rank += 1;
+        }
+        match self.closure_type {
+            CornerClosureTypes::TwoBend => slots.extend(self.two_bend_override.slots(&mut rank)),
+            CornerClosureTypes::ThreeBend => {
+                slots.extend(self.three_bend_override.slots(&mut rank));
+            }
+            _ => {}
+        }
+        if let Some(gap) = self.gap.as_mut() {
+            slots.push(Slot {
+                role: "Gap",
+                ordinal: 0,
+                quantity: Quantity::Length,
+                display: Display::Millimetres,
+                rank: Some(rank),
+                value: gap,
+            });
+        }
+        slots
+    }
 }
 
 /// Works out the [`CornerValues`] of an input against `rule` (§10.1, §10.4): the
@@ -519,16 +564,17 @@ fn evaluated(value: &ValueInput, units: &str) -> f64 {
 fn build_values(
     input: &CornerClosureFeatureInput,
     rule: &SheetMetalRule,
+    scope: &Scope,
 ) -> Result<CornerValues, SheetMetalError> {
     let overlap = match (&input.alignment, &input.overlap) {
         (CornerClosureAlignmentTypes::Overlap, Some(overlap)) => {
-            evaluated(overlap, value::UNITLESS)
+            evaluated(scope, overlap, value::UNITLESS)
         }
         _ => 1.0,
     };
     let gap = match &input.gap {
         None => rule.gap().value()?,
-        Some(gap) => evaluated(gap, value::LENGTH),
+        Some(gap) => evaluated(scope, gap, value::LENGTH),
     };
     // The two-bend relief: an active override gives its shape, placement and (Round and
     // Square) its size; otherwise the rule's values.
@@ -541,10 +587,9 @@ fn build_values(
                 TwoBendReliefShapes::Round | TwoBendReliefShapes::Square
             ) {
                 let size = two_bend
-                    .size_value()
-                    .or_else(|| two_bend.size())
+                    .stored_size()
                     .ok_or(SheetMetalError::BadApi(TWO_BEND_SIZE_REQUIRED_MSG))?;
-                evaluated(&size, value::LENGTH)
+                evaluated(scope, &size, value::LENGTH)
             } else {
                 rule.two_bend_relief_size().value()?
             };
@@ -563,10 +608,9 @@ fn build_values(
             let shape = three_bend.shape();
             let radius = if shape == ThreeBendReliefShapes::RoundWithRadius {
                 let radius = three_bend
-                    .radius_value()
-                    .or_else(|| three_bend.radius())
+                    .stored_radius()
                     .ok_or(SheetMetalError::BadApi(THREE_BEND_RADIUS_REQUIRED_MSG))?;
-                evaluated(&radius, value::LENGTH)
+                evaluated(scope, &radius, value::LENGTH)
             } else {
                 rule.three_bend_relief_radius().value()?
             };
@@ -601,6 +645,18 @@ struct CornerRecord {
     input: CornerClosureFeatureInput,
     data: CornerValues,
     history_based: bool,
+    /// The parameters that hold the overlap, the gap and the override value.
+    numbers: Numbers,
+}
+
+impl CornerRecord {
+    /// Brings the closure's parameters in line with its input.
+    fn reconcile(&mut self) {
+        let timeline = self.timeline.timeline();
+        let entry = self.timeline.entry();
+        self.numbers
+            .reconcile(&timeline, entry, self.input.slots());
+    }
 }
 
 /// A corner closure's step in the timeline. Each compute rebuilds the feature's values
@@ -641,7 +697,8 @@ impl ComputeStep for CornerStep {
             .map_or_else(SheetMetalRule::fail_safe, |shared| {
                 effective_rule(shared.borrow().active_rule.rule())
             });
-        let data = build_values(&input, &rule)?;
+        let scope = parameters.scope(Some(rule.thickness().value()?));
+        let data = build_values(&input, &rule, &scope)?;
         let mut failures = data.validate_all();
         if let (Some(dominant), Some(submissive)) = (input.dominant_edge, input.submissive_edge) {
             let kind_failure = match geometry::classify_corner(bodies, dominant, submissive) {
@@ -703,12 +760,16 @@ impl CornerClosureFeature {
             .edit_gate(CANNOT_BE_EDITED_MSG)?;
         let mut candidate = self.record.borrow().input.clone();
         let result = edit(&mut candidate)?;
+        normalize(candidate.slots());
         let rule = effective_rule(self.shared.borrow().active_rule.rule());
-        let data = build_values(&candidate, &rule)?;
+        let timeline = self.record.borrow().timeline.timeline();
+        let scope = timeline.scope(Some(rule.thickness().value()?));
+        let data = build_values(&candidate, &rule, &scope)?;
         data.validate()?;
         let mut record = self.record.borrow_mut();
         record.input = candidate;
         record.data = data;
+        record.reconcile();
         Ok(result)
     }
 
@@ -802,15 +863,19 @@ impl CornerClosureFeature {
         api(|| self.edit(|input| Ok(input.set_to_symmetric_gap_alignment_type())))
     }
 
-    /// `overlap` (§10.3): get — a parameter getter; **null unless the
-    /// alignment is Overlap**.
+    /// The parameter of `role`, when the closure holds one.
+    fn parameter(&self, role: &'static str) -> Option<SheetMetalParameter> {
+        let record = self.record.borrow();
+        record
+            .numbers
+            .parameter(&record.timeline.timeline(), role, 0)
+    }
+
+    /// `overlap` (§10.3): the overlap parameter; **null unless the alignment is
+    /// Overlap**.
     #[must_use]
-    pub fn overlap(&self) -> Option<ValueInput> {
-        let input = self.input();
-        if input.alignment_type() != CornerClosureAlignmentTypes::Overlap {
-            return None;
-        }
-        input.overlap().cloned()
+    pub fn overlap(&self) -> Option<SheetMetalParameter> {
+        self.parameter("Overlap")
     }
 
     /// `setToOverlapAlignmentType(overlap, isFlipped)` (§10.3): an edit that switches the
@@ -842,10 +907,10 @@ impl CornerClosureFeature {
         api(|| self.edit(|input| Ok(input.set_is_overlap_flipped(flipped))))
     }
 
-    /// The gap (§10.3): a parameter getter.
+    /// `gap` (§10.3): the gap parameter; null while the closure uses the rule's gap.
     #[must_use]
-    pub fn gap(&self) -> Option<ValueInput> {
-        self.input().gap().cloned()
+    pub fn gap(&self) -> Option<SheetMetalParameter> {
+        self.parameter("Gap")
     }
 
     /// `gap(value)` (§10.3): set — the edit pattern with the input setter's checks.
@@ -915,6 +980,7 @@ impl CornerClosureFeature {
             self.override_gate(CornerClosureTypes::TwoBend, NOT_A_TWO_BEND_CLOSURE_MSG)?;
             let (read, write) = (self.clone(), self.clone());
             Ok(TwoBendCornerOverride::hosted(OverrideHost::new(
+                self.record.borrow().timeline.timeline(),
                 move || read.input().two_bend_override.clone(),
                 move |change| {
                     api(|| {
@@ -938,6 +1004,7 @@ impl CornerClosureFeature {
             self.override_gate(CornerClosureTypes::ThreeBend, NOT_A_THREE_BEND_CLOSURE_MSG)?;
             let (read, write) = (self.clone(), self.clone());
             Ok(ThreeBendCornerOverride::hosted(OverrideHost::new(
+                self.record.borrow().timeline.timeline(),
                 move || read.input().three_bend_override.clone(),
                 move |change| {
                     api(|| {
@@ -1064,9 +1131,12 @@ impl CornerClosureFeatures {
     ) -> Result<CornerClosureFeature, SheetMetalError> {
         api(|| {
             let rule = effective_rule(self.shared.borrow().active_rule.rule());
-            let data = build_values(&input, &rule)?;
-            data.validate()?;
+            // The closure computes with the values its parameters will hold.
             let mut input = input;
+            normalize(input.slots());
+            let scope = self.timeline.scope(Some(rule.thickness().value()?));
+            let data = build_values(&input, &rule, &scope)?;
+            data.validate()?;
             input.two_bend_override = input.two_bend_override.materialized();
             input.three_bend_override = input.three_bend_override.materialized();
             let mut initial = input.clone();
@@ -1089,10 +1159,14 @@ impl CornerClosureFeatures {
                 input,
                 data,
                 history_based: true,
+                numbers: Numbers::default(),
             }));
             let _ = step.record.set(Rc::downgrade(&record));
             shared.records.push(Rc::clone(&record));
+            // The rule enters the design before the closure's values become parameters.
+            shared.active_rule.enter_design(&self.timeline)?;
             drop(shared);
+            record.borrow_mut().reconcile();
             Ok(CornerClosureFeature {
                 record,
                 shared: Rc::clone(&self.shared),
