@@ -48,7 +48,7 @@ fn history_units_value() {
 /// Compare: save a design whose body carries a string longer than 255 bytes (for example a
 /// long attribute name) and inspect the tag used.
 #[test]
-#[ignore = "settled with divergence — re-checked 2026-12-22: the native long-string form is tag 9 with a stream-width length (native thresholds in the registry); the crate uses tag 0x12 with a u32 length and thresholds ≤255/≤65535, and its reader rejects the native tag-9 form, pin stands"]
+#[ignore = "settled with divergence — re-checked 2026-12-22: the native long-string forms are tags 7/8/9 with a stream-width length on tag 9 (selection rules in the registry); the crate uses tag 0x12 with a u32 length and thresholds ≤255/≤65535, and its reader rejects the native tag-9 form with UnknownTag(9), pin stands"]
 fn string_form_for_long_strings() {
     assert_eq!(StrForm::for_len(255), Some(StrForm::Short));
     assert_eq!(StrForm::for_len(256), Some(StrForm::Medium));
@@ -65,10 +65,9 @@ fn history_index_space() {
 /// Compare: save a body with the current build and inspect the file-format revision the writer
 /// puts in the header flags. The writer stores `FUSION_FORMAT_REVISION` (2) in flags bits 1-7;
 /// every recovered ground-truth member (kernel 229.10) carries revision 1, and the native
-/// kernel writes its own save-file-format version there — a value computed at save time (the
-/// computation, its input and the arithmetic are in the registry; UNCERTAIN item 6). This
-/// pin records the current contract: the revision lands in bits 1-7 of flags and is
-/// independent of the history bit.
+/// kernel writes its own save-file-format version there (the computation, its input and the
+/// arithmetic are in the registry; UNCERTAIN item 6). This pin records the current contract:
+/// the revision lands in bits 1-7 of flags and is independent of the history bit.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn writer_revision_contract() {

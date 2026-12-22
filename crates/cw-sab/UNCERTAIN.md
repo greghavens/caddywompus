@@ -49,9 +49,8 @@ against Fusion.
    RESOLVED WITH DIVERGENCE: the native writer emits tag 7 (1-byte length), tag 8 (2-byte
    length) and tag 9 (stream-width length); the reader's accepted-tag dispatch and rejection
    rule, and the 0x12 classification — the native selection, rejection and classification
-   sites are in the registry, together with the writer's exact cutoffs and the reader's
-   accepted-tag set.
-   The crate diverges three ways: its long form is tag 0x12 + u32 length, a different tag
+   sites are in the registry.
+   The crate diverges: its long form is tag 0x12 + u32 length, a different tag
    from the kernel's tag-9 string form; its thresholds are ≤255 for the 1-byte form and
    ≤65,535 for the 2-byte form; and its reader returns `UnknownTag(9)` for the native
    tag-9 form. Pin stays ignored with the settled divergence recorded.
@@ -82,14 +81,11 @@ against Fusion.
    accepts -1 or an index below `next_entity`. The test is active.
  6. **Format revision written by new headers.** `Header::fusion` stores
    `FUSION_FORMAT_REVISION` — currently 2 — in flags bits 1-7 of every new header. The kernel
-   stores its own save-file-format version there instead: a value the writer computes at save
-   time (the computation and its input, the flags-field and fourth-header-int placement, and
-   the reader's use of the revision — the write-site sequencing, flags construction and call
-   sites are in the registry).
-   All 10
-   recovered members (kernel 229.10) carry revision 1, contradicting the constant. Isolated in
-   `header::FUSION_FORMAT_REVISION`; test `writer_revision_contract`.
+   stores its own save-file-format version there instead — a value the writer computes; the
+   native revision handling is recorded in the registry.
+   All 10 recovered members (kernel 229.10) carry revision 1, contradicting the constant.
+   Isolated in `header::FUSION_FORMAT_REVISION`; test `writer_revision_contract`.
    OPEN: whether the writer should write 1 (matching the ground-truth kernel), mirror the
-   kernel-dynamic rule, or keep 2 as a recorded divergence; a behavior change ripples into the
+   writing kernel's value, or keep 2 as a recorded divergence; a behavior change ripples into the
    synthetic tests that pin revision-2 semantics and interacts with `FUSION_VERSION` (22700 vs
    the samples' 22900), so it needs its own wave.
