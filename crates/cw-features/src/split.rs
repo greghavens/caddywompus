@@ -208,6 +208,22 @@ impl SplitToolSource {
             Self::Collection(items) => Some(items),
         }
     }
+
+    /// The BRep bodies among the tool entities (§3.5: the removed-body check
+    /// reads them).
+    pub(crate) fn bodies(&self) -> Vec<BodyId> {
+        let items: &[SplitTool] = match self {
+            Self::Entity(tool) => std::slice::from_ref(tool),
+            Self::Collection(items) => items,
+        };
+        items
+            .iter()
+            .filter_map(|tool| match tool {
+                SplitTool::BRepBody(body) => Some(*body),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 /// The direction entity `setAlongVectorSplitType` accepts (§10.3, round 3):
@@ -479,6 +495,7 @@ impl<'a> SplitBodyFeature<'a> {
         bodies: Vec<BodyId>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        comp.check_body_inputs(&bodies)?;
         if let Some(state) = comp.split_body_state_mut(feature) {
             state.set_split_bodies(bodies);
         }
@@ -503,6 +520,8 @@ impl<'a> SplitBodyFeature<'a> {
             return Err(FeatureError::NullArgument("splittingTool"));
         };
         classify_split_tool(&tool, false)?;
+        // §3.5: a tool body an active Remove has removed is absent (code 3).
+        comp.check_body_inputs(&tool.bodies())?;
         if let Some(state) = comp.split_body_state_mut(feature) {
             state.set_splitting_tool(tool);
             state.set_is_splitting_tool_extended(is_extended);
@@ -657,6 +676,9 @@ fn create_split_body(
         return Err(FeatureError::NullArgument("splittingTool"));
     };
     classify_split_tool(&tool, false)?;
+    // §3.5: a split body or tool body an active Remove has removed is absent
+    // (code 3).
+    comp.check_body_inputs(tool.bodies().iter().chain(&input.split_bodies))?;
 
     let id = comp.add_feature_with_roles(FeatureClass::SplitBody, &[]);
 
@@ -1018,6 +1040,8 @@ impl<'a> SplitFaceFeature<'a> {
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
         classify_split_tool(&tool, true)?;
+        // §3.5: a tool body an active Remove has removed is absent (code 3).
+        comp.check_body_inputs(&tool.bodies())?;
         if let Some(state) = comp.split_face_state_mut(feature) {
             state.set_splitting_tool(tool);
             state.set_is_splitting_tool_extended(is_extended);
@@ -1042,6 +1066,8 @@ impl<'a> SplitFaceFeature<'a> {
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
         classify_split_tool(&tool, true)?;
+        // §3.5: a tool body an active Remove has removed is absent (code 3).
+        comp.check_body_inputs(&tool.bodies())?;
         if let Some(state) = comp.split_face_state_mut(feature) {
             state.set_splitting_tool(tool);
             state.set_direction_entity(Some(direction));
@@ -1062,6 +1088,8 @@ impl<'a> SplitFaceFeature<'a> {
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
         classify_split_tool(&tool, true)?;
+        // §3.5: a tool body an active Remove has removed is absent (code 3).
+        comp.check_body_inputs(&tool.bodies())?;
         if let Some(state) = comp.split_face_state_mut(feature) {
             state.set_splitting_tool(tool);
             state.set_split_type(SplitFaceSplitTypes::ClosestPointSplitType);
@@ -1218,6 +1246,8 @@ fn create_split_face(
         return Err(FeatureError::NullArgument("splittingTool"));
     };
     classify_split_tool(&tool, true)?;
+    // §3.5: a tool body an active Remove has removed is absent (code 3).
+    comp.check_body_inputs(&tool.bodies())?;
 
     let id = comp.add_feature_with_roles(FeatureClass::SplitFace, &[]);
 
@@ -1970,5 +2000,62 @@ mod tests {
         // Neither class creates ModelParameters.
         assert!(FeatureClass::SplitBody.initial_parameter_roles().is_empty());
         assert!(FeatureClass::SplitFace.initial_parameter_roles().is_empty());
+    }
+
+    #[test]
+    fn a_body_a_remove_has_removed_is_refused() {
+        // §3.5: a removed body is absent from the end of its Remove onward.
+        // SplitBody refuses it as a split body or as the tool, SplitFace as
+        // the tool (code 3), and the gated setters refuse it; rolled back
+        // before the Remove it is consumable again.
+        let mut comp = Component::new();
+        let gone = body(9);
+        let gone_tool = SplitToolSource::Entity(SplitTool::BRepBody(gone));
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+
+        let mut input = SplitBodyFeatures::create_input(vec![body(1), gone], body_source(), false);
+        let err = add_split_body(&mut comp, &mut input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let mut input = SplitBodyFeatures::create_input(vec![body(1)], gone_tool.clone(), false);
+        let err = add_split_body(&mut comp, &mut input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let mut input = SplitFaceFeatures::create_input(
+            vec![face(1)],
+            SplitToolSource::Collection(vec![
+                SplitTool::BRepBody(body(1)),
+                SplitTool::BRepBody(gone),
+            ]),
+            false,
+        );
+        let err = add_split_face(&mut comp, &mut input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        let body_feature = add_split_body(&mut comp, &mut body_input()).unwrap();
+        let face_feature = add_split_face(&mut comp, &mut face_input()).unwrap();
+        comp.roll_to(body_feature).unwrap();
+        let err =
+            SplitBodyFeature::set_split_bodies(&mut comp, body_feature, vec![gone]).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = SplitBodyFeature::set_splitting_tool(
+            &mut comp,
+            body_feature,
+            Some(gone_tool.clone()),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        comp.roll_to(face_feature).unwrap();
+        let err =
+            SplitFaceFeature::set_as_closest_point_split_type(&mut comp, face_feature, gone_tool)
+                .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(remove).unwrap();
+        let mut input = SplitBodyFeatures::create_input(vec![gone], body_source(), false);
+        assert!(add_split_body(&mut comp, &mut input).is_ok());
     }
 }
