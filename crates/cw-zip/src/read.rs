@@ -6,18 +6,18 @@ use std::io::{self, BufRead, Read};
 use std::sync::OnceLock;
 
 use flate2::bufread::DeflateDecoder;
-use zstd::stream::{raw, zio};
-use zstd::zstd_safe::DParameter;
 
 use crate::deflate::Inflater;
 use crate::error::{Result, ZipError};
 use crate::format::{
     CENTRAL_HEADER_LEN, CENTRAL_HEADER_SIGNATURE, DosDateTime, END_OF_CENTRAL_DIRECTORY_LEN,
     END_OF_CENTRAL_DIRECTORY_SIGNATURE, FLAG_DATA_DESCRIPTOR, FLAG_ENCRYPTED, FLAG_UTF8, HOST_UNIX,
+    DATA_DESCRIPTOR_LEN, DATA_DESCRIPTOR_MAX_LEN, DATA_DESCRIPTOR_SIGNATURE, LOCAL_FLAG_MASK,
     LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, MAX_COMMENT_LEN, Method, ZIP64_LOCATOR_LEN,
     ZIP64_LOCATOR_SIGNATURE, u16_at, u32_at,
 };
-use crate::zstd::{CountRead, ZSTD_WINDOW_LOG_MAX, ZstdInflater};
+use crate::names::decode_name;
+use crate::zstd::{ZstdInflater, ZstdSource};
 
 /// One central directory entry, borrowing its name, extra field and comment from the archive.
 ///
@@ -101,6 +101,14 @@ impl<'a> Entry<'a> {
     #[must_use]
     pub fn name(&self) -> Option<&'a str> {
         std::str::from_utf8(self.name).ok()
+    }
+
+    /// The member name decoded as Fusion's reader decodes it: from a matching Unicode Path
+    /// extra field, else as UTF-8 when the UTF-8 flag is set, else in the code page of the
+    /// entry's host system (see [`crate::names`]).
+    #[must_use]
+    pub fn decoded_name(&self) -> Cow<'a, str> {
+        decode_name(self.name, self.extra, self.flags, self.host_system())
     }
 
     /// True for a directory entry (name ending in `/`).
@@ -254,6 +262,28 @@ impl<'a> Entry<'a> {
                 "local header and central directory record different methods",
             ));
         }
+        if u16_at(fixed, 6) & LOCAL_FLAG_MASK != self.flags & LOCAL_FLAG_MASK {
+            return Err(ZipError::Inconsistent(
+                "local header and central directory record different flags",
+            ));
+        }
+        if !self.has_data_descriptor() {
+            // Without a data descriptor the local header carries the CRC-32 and sizes; the
+            // compressed size may be left 0.
+            if u32_at(fixed, 14) != self.crc32 {
+                return Err(ZipError::Inconsistent(
+                    "local header and central directory record different CRC-32s",
+                ));
+            }
+            let local_compressed = u32_at(fixed, 18);
+            if u32_at(fixed, 22) != self.size
+                || (local_compressed != 0 && local_compressed != self.compressed_size)
+            {
+                return Err(ZipError::Inconsistent(
+                    "local header and central directory record different sizes",
+                ));
+            }
+        }
         let name_len = usize::from(u16_at(fixed, 26));
         if name_len != self.name.len() {
             return Err(ZipError::Inconsistent(
@@ -261,6 +291,16 @@ impl<'a> Entry<'a> {
             ));
         }
         Ok(name_len)
+    }
+
+    /// The fields a data descriptor must repeat: CRC-32, compressed size and size.
+    pub(crate) const fn descriptor_fields(&self) -> (u32, u32, u32) {
+        (self.crc32, self.compressed_size, self.size)
+    }
+
+    /// Check the data descriptor at the start of `following` against this entry.
+    pub(crate) fn check_data_descriptor(&self, following: &[u8]) -> Result<()> {
+        check_data_descriptor(following, self.descriptor_fields())
     }
 
     /// Check the local name against the central one and return the offset of the data and of
@@ -468,8 +508,15 @@ impl<'a> ZipArchive<'a> {
     ///
     /// [`ZipError::BadSignature`] or [`ZipError::Truncated`] for a damaged local header or data
     /// (the data must end before the central directory), [`ZipError::Inconsistent`] when the
-    /// local header names another member or method than the central directory.
+    /// local header records another name, method or flags than the central directory (or,
+    /// without a data descriptor, another CRC-32 or size).
     pub fn raw_data(&self, entry: &Entry<'_>) -> Result<&'a [u8]> {
+        let (start, end) = self.raw_range(entry)?;
+        Ok(&self.data[start..end])
+    }
+
+    /// The bounds of the entry's stored bytes in the archive, after checking its local header.
+    fn raw_range(&self, entry: &Entry<'_>) -> Result<(usize, usize)> {
         let truncated = || ZipError::Truncated("local header");
         let header_start = usize::try_from(entry.local_header_offset()).map_err(|_| truncated())?;
         let header = self.data.get(header_start..).ok_or_else(truncated)?;
@@ -480,11 +527,18 @@ impl<'a> ZipArchive<'a> {
             .ok_or_else(truncated)?;
         let (start, end) = entry.data_range(header, local_name, self.cd_offset)?;
         // Both bounds are below the central directory offset, which is inside `data`.
-        Ok(&self.data[start as usize..end as usize])
+        Ok((start as usize, end as usize))
     }
 
-    /// A streaming reader of the entry's uncompressed data. It checks the size and CRC-32 when
-    /// it reaches the end and reports a mismatch as an [`io::ErrorKind::InvalidData`] error.
+    /// The bytes a data descriptor is read from when the reader stands at `at`.
+    fn descriptor_bytes(&self, at: usize) -> &'a [u8] {
+        let at = at.min(self.data.len());
+        &self.data[at..(at + DATA_DESCRIPTOR_MAX_LEN).min(self.data.len())]
+    }
+
+    /// A streaming reader of the entry's uncompressed data. It checks the size and CRC-32 —
+    /// and the data descriptor when the entry has one — when it reaches the end and reports a
+    /// mismatch as an [`io::ErrorKind::InvalidData`] error.
     ///
     /// # Errors
     ///
@@ -492,49 +546,46 @@ impl<'a> ZipArchive<'a> {
     /// methods.
     pub fn reader(&self, entry: &Entry<'_>) -> Result<EntryReader<&'a [u8]>> {
         let method = entry.extractable_method()?;
-        EntryReader::new(self.raw_data(entry)?, method, entry)
+        let (start, end) = self.raw_range(entry)?;
+        let descriptor = entry
+            .has_data_descriptor()
+            .then(|| self.descriptor_bytes(end).to_vec());
+        EntryReader::new(&self.data[start..end], method, entry, descriptor)
     }
 
-    /// The entry's uncompressed data, checked against the recorded size and CRC-32. Stored
-    /// entries are borrowed from the archive; deflated and zstd ones are inflated into a new
-    /// buffer.
+    /// The entry's uncompressed data, checked against the recorded size and CRC-32, and against
+    /// the data descriptor when the entry has one. Stored entries are borrowed from the archive;
+    /// deflated and zstd ones are inflated into a new buffer.
     ///
     /// # Errors
     ///
     /// As [`Self::reader`], plus [`ZipError::Corrupt`], [`ZipError::SizeMismatch`] and
     /// [`ZipError::CrcMismatch`].
     pub fn read(&self, entry: &Entry<'_>) -> Result<Cow<'a, [u8]>> {
-        match entry.extractable_method()? {
-            Method::Stored => {
-                let data = self.raw_data(entry)?;
-                if data.len() as u64 != entry.size() {
-                    return Err(ZipError::SizeMismatch {
-                        expected: entry.size(),
-                        actual: data.len() as u64,
-                    });
-                }
-                check_crc(entry, data)?;
-                Ok(Cow::Borrowed(data))
+        if entry.extractable_method()? == Method::Stored {
+            let (start, end) = self.raw_range(entry)?;
+            let data = &self.data[start..end];
+            if data.len() as u64 != entry.size() {
+                return Err(ZipError::SizeMismatch {
+                    expected: entry.size(),
+                    actual: data.len() as u64,
+                });
             }
-            Method::Deflated => {
-                let mut out = Vec::new();
-                self.read_into(entry, &mut Inflater::new(), &mut out)?;
-                Ok(Cow::Owned(out))
+            check_crc(entry, data)?;
+            if entry.has_data_descriptor() {
+                entry.check_data_descriptor(self.descriptor_bytes(end))?;
             }
-            Method::Zstd => {
-                let raw = self.raw_data(entry)?;
-                let mut out = Vec::new();
-                let mut inflater = ZstdInflater::new();
-                inflater.inflate_into(raw, entry.size() as usize, &mut out)?;
-                check_crc(entry, &out)?;
-                Ok(Cow::Owned(out))
-            }
+            return Ok(Cow::Borrowed(data));
         }
+        let mut out = Vec::new();
+        self.read_into(entry, &mut Inflater::new(), &mut out)?;
+        Ok(Cow::Owned(out))
     }
 
     /// Append the entry's uncompressed data to `out`, reusing `inflater`, and check its size and
-    /// CRC-32. On error `out` is left as it was. `inflater` is only used for deflate entries;
-    /// zstd entries are inflated with their own context.
+    /// CRC-32, and its data descriptor when it has one. On error `out` is left as it was.
+    /// `inflater` is only used for deflate entries; zstd entries are inflated with their own
+    /// context.
     ///
     /// # Errors
     ///
@@ -545,9 +596,27 @@ impl<'a> ZipArchive<'a> {
         inflater: &mut Inflater,
         out: &mut Vec<u8>,
     ) -> Result<()> {
-        let method = entry.extractable_method()?;
-        let raw = self.raw_data(entry)?;
         let start = out.len();
+        let result = self.read_inner(entry, inflater, out);
+        if result.is_err() {
+            out.truncate(start);
+        }
+        result
+    }
+
+    fn read_inner(
+        &self,
+        entry: &Entry<'_>,
+        inflater: &mut Inflater,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let method = entry.extractable_method()?;
+        let (data_start, data_end) = self.raw_range(entry)?;
+        let raw = &self.data[data_start..data_end];
+        let start = out.len();
+        // Where the reader stands once the data is read: after the member, except for a zstd
+        // member whose frame ends before its last loaded piece.
+        let mut after = data_end;
         match method {
             Method::Stored => {
                 if raw.len() as u64 != entry.size() {
@@ -560,13 +629,14 @@ impl<'a> ZipArchive<'a> {
             }
             Method::Deflated => inflater.inflate_into(raw, entry.size as usize, out)?,
             Method::Zstd => {
-                let mut zstd_inflater = ZstdInflater::new();
-                zstd_inflater.inflate_into(raw, entry.size as usize, out)?;
+                let loaded =
+                    ZstdInflater::new().inflate_member(raw, entry.size as usize, out)?;
+                after = data_start + loaded;
             }
         }
-        if let Err(e) = check_crc(entry, &out[start..]) {
-            out.truncate(start);
-            return Err(e);
+        check_crc(entry, &out[start..])?;
+        if entry.has_data_descriptor() {
+            entry.check_data_descriptor(self.descriptor_bytes(after))?;
         }
         Ok(())
     }
@@ -595,13 +665,32 @@ fn check_crc(entry: &Entry<'_>, data: &[u8]) -> Result<()> {
     }
 }
 
+/// Check the data descriptor at the start of `following`, the bytes where the reader stands once
+/// it has read a member's data: an optional signature, then the CRC-32, compressed size and
+/// size, which must equal `fields` (the central directory's).
+pub(crate) fn check_data_descriptor(following: &[u8], fields: (u32, u32, u32)) -> Result<()> {
+    let record = match following.get(..4) {
+        Some(sig) if u32_at(sig, 0) == DATA_DESCRIPTOR_SIGNATURE => &following[4..],
+        _ => following,
+    };
+    if record.len() < DATA_DESCRIPTOR_LEN {
+        return Err(ZipError::Truncated("data descriptor"));
+    }
+    if (u32_at(record, 0), u32_at(record, 4), u32_at(record, 8)) != fields {
+        return Err(ZipError::Inconsistent(
+            "data descriptor and central directory disagree",
+        ));
+    }
+    Ok(())
+}
+
 enum Source<R: BufRead> {
     Stored(R),
     Deflated(DeflateDecoder<R>),
-    Zstd(zio::Reader<CountRead<R>, raw::Decoder<'static>>),
+    Zstd(Box<ZstdSource<R>>),
 }
 
-// `zio::Reader` does not implement Debug, so the variants are named without their contents.
+// `ZstdSource` does not implement Debug, so the variants are named without their contents.
 impl<R: BufRead> std::fmt::Debug for Source<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -615,8 +704,9 @@ impl<R: BufRead> std::fmt::Debug for Source<R> {
 /// A streaming reader of one entry's uncompressed data.
 ///
 /// `R` yields exactly the entry's stored bytes. At end of data the reader checks the size and
-/// CRC-32 recorded in the central directory and fails with [`io::ErrorKind::InvalidData`] (the
-/// inner error is a [`ZipError`]) on a mismatch.
+/// CRC-32 recorded in the central directory, and the data descriptor when the entry has one,
+/// and fails with [`io::ErrorKind::InvalidData`] (the inner error is a [`ZipError`]) on a
+/// mismatch.
 #[derive(Debug)]
 pub struct EntryReader<R: BufRead> {
     source: Source<R>,
@@ -626,25 +716,25 @@ pub struct EntryReader<R: BufRead> {
     compressed_size: u64,
     produced: u64,
     verified: bool,
+    /// For an entry with a data descriptor: the bytes following the member's data, up to
+    /// [`DATA_DESCRIPTOR_MAX_LEN`]; `None` otherwise.
+    descriptor: Option<Vec<u8>>,
+    /// The entry's central directory fields the descriptor is checked against.
+    descriptor_fields: (u32, u32, u32),
 }
 
 impl<R: BufRead> EntryReader<R> {
-    pub(crate) fn new(raw: R, method: Method, entry: &Entry<'_>) -> Result<Self> {
+    pub(crate) fn new(
+        raw: R,
+        method: Method,
+        entry: &Entry<'_>,
+        descriptor: Option<Vec<u8>>,
+    ) -> Result<Self> {
         let source = match method {
             Method::Stored => Source::Stored(raw),
             Method::Deflated => Source::Deflated(DeflateDecoder::new(raw)),
-            // The raw reader (a slice or a `Take<BufReader>` from the seek path) is
-            // already the decoder's buffer. The decode context carries the same window
-            // cap as the whole-member inflater, and no `single_frame` limit: libzstd's own
-            // frame concatenation and skippable-frame skipping apply, as they do on the
-            // whole-member path.
-            Method::Zstd => {
-                let mut operation = raw::Decoder::with_dictionary(&[]).map_err(ZipError::Io)?;
-                operation
-                    .set_parameter(DParameter::WindowLogMax(ZSTD_WINDOW_LOG_MAX))
-                    .map_err(ZipError::Io)?;
-                Source::Zstd(zio::Reader::new(CountRead::new(raw), operation))
-            }
+            // Read like the whole-member path: the first frame only, in 128 KiB pieces.
+            Method::Zstd => Source::Zstd(Box::new(ZstdSource::new(raw))),
         };
         Ok(Self {
             source,
@@ -654,6 +744,8 @@ impl<R: BufRead> EntryReader<R> {
             compressed_size: entry.compressed_size(),
             produced: 0,
             verified: false,
+            descriptor,
+            descriptor_fields: entry.descriptor_fields(),
         })
     }
 
@@ -681,14 +773,6 @@ impl<R: BufRead> EntryReader<R> {
             // runs past the end of the data.
             return Err(ZipError::Corrupt("deflate stream does not fill the member").into());
         }
-        if let Source::Zstd(r) = &self.source
-            && r.reader().consumed != self.compressed_size
-        {
-            // The decoder read the member to its end without an error, so a mismatch
-            // means the recorded compressed size disagrees with the bytes the member
-            // holds — for instance a size running past the end of the data.
-            return Err(ZipError::Corrupt("zstd stream does not fill the member").into());
-        }
         let actual = self.hasher.clone().finalize();
         if actual != self.expected_crc {
             return Err(ZipError::CrcMismatch {
@@ -697,11 +781,25 @@ impl<R: BufRead> EntryReader<R> {
             }
             .into());
         }
+        if let Some(following) = &self.descriptor {
+            // A zstd member whose frame ended before its last loaded piece leaves the reader
+            // inside the member: the descriptor is read from there.
+            let mut at = Vec::with_capacity(DATA_DESCRIPTOR_MAX_LEN);
+            if let Source::Zstd(r) = &mut self.source
+                && r.loaded() < self.compressed_size
+            {
+                r.raw_mut()
+                    .take(DATA_DESCRIPTOR_MAX_LEN as u64)
+                    .read_to_end(&mut at)?;
+            }
+            let rest = DATA_DESCRIPTOR_MAX_LEN - at.len();
+            at.extend_from_slice(&following[..rest.min(following.len())]);
+            check_data_descriptor(&at, self.descriptor_fields)?;
+        }
         self.verified = true;
         Ok(())
     }
 }
-
 impl<R: BufRead> Read for EntryReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
