@@ -3,7 +3,7 @@
 //! against Fusion confirms it.
 
 use cw_sab::format::LEGACY_FORMAT;
-use cw_sab::header::history_units;
+use cw_sab::header::{FUSION_FORMAT_REVISION, Header, REVISION_MASK, history_units};
 use cw_sab::record::{HISTORY_HAS_OWN_INDEX_SPACE, marker_word};
 use cw_sab::{Endian, Format, Magic, StrForm};
 

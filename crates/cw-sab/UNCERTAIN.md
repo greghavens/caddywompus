@@ -74,3 +74,15 @@ what to compare against Fusion.
    the pointer space above. cw matches: entity records (before and after the section) share
    `next_entity`, history records count separately in `next_history`, and the pointer check
    accepts -1 or an index below `next_entity`. The test is active.
+ 6. **Format revision written by new headers.** `Header::fusion` stores
+   `FUSION_FORMAT_REVISION` — currently 2 — in flags bits 1-7 of every new header. The kernel
+   stores its own save-file-format version there instead: the save path writes the writing
+   kernel's packed save version % 100 (get_save_fileformat_version @1804c06f0) as the fourth
+   header int (@1804bd9e0), and the reader only folds the revision into the full version for
+   comparison (@1801159f0; restore gates @180113cd0), never checking it for validity. All 10
+   recovered members (kernel 229.10) carry revision 1, contradicting the constant. Isolated in
+   `header::FUSION_FORMAT_REVISION`; test `writer_revision_contract`.
+   OPEN: whether the writer should write 1 (matching the ground-truth kernel), mirror the
+   kernel-dynamic rule, or keep 2 as a recorded divergence; a behavior change ripples into the
+   synthetic tests that pin revision-2 semantics and interacts with `FUSION_VERSION` (22700 vs
+   the samples' 22900), so it needs its own wave.
