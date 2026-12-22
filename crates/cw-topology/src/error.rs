@@ -79,8 +79,13 @@ pub enum FaceLoopProblem {
     /// The two loops separating a periodic face do not each contain the
     /// other, or a hole is not inside both of them.
     SeparationContainment,
-    /// More than two loops separate the periodic face.
+    /// More than two loops separate the periodic face in one direction
+    /// each.
     TooManySeparationLoops,
+    /// A spline face has a separating loop and no outer loop.
+    SeparationOnSpline,
+    /// A torus face is bounded by a single separating loop.
+    LoneSeparation,
     /// Every loop of the face is a hole, which only a closed surface (a
     /// sphere or a torus) can carry.
     AllHoles,
@@ -131,6 +136,8 @@ impl FaceLoopProblem {
             Self::HolesNotDisjoint => "two holes overlap or nest",
             Self::SeparationContainment => "the separating loops do not enclose the face",
             Self::TooManySeparationLoops => "more than two separating loops",
+            Self::SeparationOnSpline => "a separating loop on a spline face without an outer loop",
+            Self::LoneSeparation => "a torus face bounded by one separating loop",
             Self::AllHoles => "every loop is a hole on an open surface",
             Self::SharedVertex => "two loops share a vertex",
             Self::BrokenLoop => "a loop has no co-edges",
