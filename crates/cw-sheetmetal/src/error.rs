@@ -147,6 +147,9 @@ pub mod failure {
     pub const LOFT_SELECTION_UNUSABLE: &str = "loft_selection_unusable";
     /// Lofted flange (§7.1): the two sketch profiles could not be merged.
     pub const LOFT_PROFILES_NOT_MERGED: &str = "loft_profiles_not_merged";
+    /// Lofted flange (§7.2): a negative facet count, or a chord tolerance, facet
+    /// distance or facet angle that is not above zero.
+    pub const LOFT_FACET_VALUE_NOT_POSITIVE: &str = "loft_facet_value_not_positive";
     /// Lofted flange (§7.1): a Cut or Intersect lofted flange reaches another body, and
     /// cutting or intersecting a sheet body with it is not supported.
     pub const LOFT_BOOLEAN_NOT_SUPPORTED: &str = "loft_boolean_not_supported";
