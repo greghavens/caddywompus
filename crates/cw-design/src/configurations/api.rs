@@ -199,7 +199,7 @@ impl Design {
     }
 
     fn commit_config(&mut self, label: &str, undoable: bool, op: ConfigOp) -> DesignResult<()> {
-        let mut ops = self.prepare_references()?;
+        let mut ops = self.prepare_references(Some(&op))?;
         ops.push(Op::Config(op));
         self.commit(label, undoable, ops)
     }
@@ -207,7 +207,7 @@ impl Design {
     /// Commits configuration steps (undoable), after recording the referenced designs
     /// the insert columns name.
     pub(crate) fn commit_config_ops(&mut self, label: &str, ops: Vec<Op>) -> DesignResult<()> {
-        let mut all = self.prepare_references()?;
+        let mut all = self.prepare_references(None)?;
         all.extend(ops);
         self.commit(label, true, all)
     }
