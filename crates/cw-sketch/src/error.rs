@@ -308,6 +308,11 @@ impl SketchError {
                 }
                 "dimension_not_drivable" => "this dimension cannot be driven to a new value",
                 "kind_mismatch" => "the two curves must both be lines or both be circles or arcs",
+                // Trimming.
+                "trim_unsupported_curve" => {
+                    "the trim needs the shape of a curve kind the sketch cannot evaluate"
+                }
+                "trim_failed" => "the trimmed curve could not be built",
                 _ => "the geometry is not usable",
             },
             Self::MirrorInput(cond) => match *cond {
