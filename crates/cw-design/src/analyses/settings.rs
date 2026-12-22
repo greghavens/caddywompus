@@ -152,8 +152,17 @@ pub enum Settings {
     Section {
         /// `distance` (cm along the cut plane's normal).
         distance: f64,
-        /// `transform`: the extra placement applied to the initial position.
+        /// `transform`: the extra placement applied to the initial position (on an
+        /// analysis: a translation by the distance along the initial position's Y unless
+        /// set).
         transform: Transform,
+        /// `initialPosition` of an analysis: the cut plane's frame when it was created
+        /// (origin, X the plane's first in-plane axis, Y the normal, Z = X × Y).
+        initial: Transform,
+        /// Whether a transform or cut plane was set on the analysis since it was created.
+        placed: bool,
+        /// The flip state of an input (each flip toggles it).
+        flipped: bool,
         /// `sectionColor` (`None` = the component colour).
         color: Option<Color>,
         /// `isHatchShown`.
@@ -282,13 +291,27 @@ fn check_scale(v: f64, name: &str) -> DesignResult<f64> {
     Ok(v)
 }
 
-/// An angle check in degrees, made in single precision.
-fn check_degrees(v: f64, limit: f32, name: &str) -> DesignResult<f64> {
-    let degrees = (v * (180.0 / std::f64::consts::PI)) as f32;
+/// An angle check in degrees, made in single precision: the radians times 180, divided
+/// by π, narrowed to single precision and compared by magnitude with the inclusive
+/// limit. An analysis keeps the single-precision degrees and reads them back as radians;
+/// an input keeps the value as given.
+fn check_degrees(v: f64, limit: f32, name: &str, existing: bool) -> DesignResult<f64> {
+    let degrees = (v * 180.0 / std::f64::consts::PI) as f32;
     if degrees.is_nan() || degrees.abs() > limit {
         return Err(invalid(name));
     }
-    Ok(v)
+    Ok(if existing {
+        f64::from(degrees) * std::f64::consts::PI / 180.0
+    } else {
+        v
+    })
+}
+
+/// The half turn about the Z axis of a frame, through its origin, as a placement.
+fn half_turn_about_z(frame: &Transform) -> Transform {
+    let axis = [frame[2], frame[6], frame[10]];
+    let origin = [frame[3], frame[7], frame[11]];
+    crate::assemblies::motion::rotation_about(axis, origin, std::f64::consts::PI)
 }
 
 fn direction_mode(v: i32) -> DesignResult<DirectionMode> {
@@ -326,14 +349,6 @@ fn uv_direction(v: i32) -> DesignResult<UvDirection> {
     })
 }
 
-/// The half turn about the section's own X axis: `flip()` turns Z over and keeps the
-/// frame right-handed.
-const HALF_TURN_X: Transform = [
-    1.0, 0.0, 0.0, 0.0, //
-    0.0, -1.0, 0.0, 0.0, //
-    0.0, 0.0, -1.0, 0.0, //
-    0.0, 0.0, 0.0, 1.0,
-];
 
 impl Settings {
     /// The defaults of a new input of a kind (the environment map takes its values from
@@ -382,6 +397,9 @@ impl Settings {
             AnalysisKind::Section => Self::Section {
                 distance: 0.0,
                 transform: IDENTITY,
+                initial: IDENTITY,
+                placed: false,
+                flipped: false,
                 color: None,
                 hatch_shown: true,
             },
@@ -468,19 +486,32 @@ impl Settings {
                 Edit::HighQuality(v),
             ) => *high_quality = *v,
             (Self::Draft { positive, .. }, Edit::DraftPositive(v)) => {
-                *positive = check_degrees(*v, 15.0, "draftAnglePositive")?;
+                *positive = check_degrees(*v, 15.0, "draftAnglePositive", existing)?;
             }
             (Self::Draft { negative, .. }, Edit::DraftNegative(v)) => {
-                *negative = check_degrees(*v, 15.0, "draftAngleNegative")?;
+                *negative = check_degrees(*v, 15.0, "draftAngleNegative", existing)?;
             }
-            (Self::Draft { tolerance_shown, .. }, Edit::ToleranceShown(v)) => {
+            (
+                Self::Draft {
+                    tolerance_shown,
+                    tolerance_positive,
+                    tolerance_negative,
+                    ..
+                },
+                Edit::ToleranceShown(v),
+            ) => {
                 *tolerance_shown = *v;
+                // Turning the tolerance zone off sets both tolerance angles to 0.
+                if !*v {
+                    *tolerance_positive = 0.0;
+                    *tolerance_negative = 0.0;
+                }
             }
             (Self::Draft { tolerance_positive, .. }, Edit::TolerancePositive(v)) => {
-                *tolerance_positive = check_degrees(*v, 5.0, "toleranceAnglePositive")?;
+                *tolerance_positive = check_degrees(*v, 5.0, "toleranceAnglePositive", existing)?;
             }
             (Self::Draft { tolerance_negative, .. }, Edit::ToleranceNegative(v)) => {
-                *tolerance_negative = check_degrees(*v, 5.0, "toleranceAngleNegative")?;
+                *tolerance_negative = check_degrees(*v, 5.0, "toleranceAngleNegative", existing)?;
             }
             (Self::IsoCurve { uv_direction: d, .. }, Edit::UvDirection(v)) => {
                 *d = uv_direction(*v)?;
@@ -531,15 +562,70 @@ impl Settings {
                 *sharp_edges_shown = *v;
             }
             (Self::Section { distance, .. }, Edit::Distance(v)) if !existing => *distance = *v,
-            (Self::Section { transform, .. }, Edit::Transform(t)) => *transform = *t,
-            (Self::Section { transform, .. }, Edit::Flip) => {
-                *transform = crate::matrix::multiply(transform, &HALF_TURN_X);
+            (
+                Self::Section {
+                    transform, placed, ..
+                },
+                Edit::Transform(t),
+            ) => {
+                if existing {
+                    // An analysis keeps the new value times the old transform.
+                    *transform = crate::matrix::multiply(t, transform);
+                    *placed = true;
+                } else {
+                    *transform = *t;
+                }
             }
-            (Self::Section { color, .. }, Edit::SectionColor(c)) => {
+            (
+                Self::Section {
+                    transform,
+                    initial,
+                    placed,
+                    flipped,
+                    ..
+                },
+                Edit::Flip,
+            ) => {
+                if existing {
+                    if !*placed {
+                        *initial = IDENTITY;
+                    }
+                    // A half turn about Z of the current frame, in front of the transform.
+                    let frame = crate::matrix::multiply(transform, initial);
+                    *transform = crate::matrix::multiply(&half_turn_about_z(&frame), transform);
+                } else {
+                    *flipped = !*flipped;
+                }
+            }
+            (
+                Self::Section {
+                    color,
+                    initial,
+                    placed,
+                    ..
+                },
+                Edit::SectionColor(c),
+            ) => {
+                if existing && !*placed {
+                    *initial = IDENTITY;
+                }
                 // The alpha of a section colour is ignored.
                 *color = c.map(|c| Color { opacity: 255, ..c });
             }
-            (Self::Section { hatch_shown, .. }, Edit::HatchShown(v)) => *hatch_shown = *v,
+            (
+                Self::Section {
+                    hatch_shown,
+                    initial,
+                    placed,
+                    ..
+                },
+                Edit::HatchShown(v),
+            ) => {
+                if existing && !*placed {
+                    *initial = IDENTITY;
+                }
+                *hatch_shown = *v;
+            }
             (Self::Zebra { vertical, .. }, Edit::Vertical(v)) => *vertical = *v,
             (Self::Zebra { repeats, .. }, Edit::Repeats(v)) => {
                 *repeats = check_range_i(*v, 1, 100, "repeats")?;
@@ -646,16 +732,31 @@ mod tests {
     }
 
     #[test]
-    fn flipping_a_section_turns_z_over_and_keeps_it_right_handed() {
+    fn flipping_a_section_input_toggles_and_flipping_an_analysis_turns_about_z() {
         let mut s = Settings::defaults(AnalysisKind::Section);
+        assert!(s.apply(&Edit::Flip, false).unwrap());
+        let Settings::Section {
+            transform, flipped, ..
+        } = &s
+        else {
+            panic!("section");
+        };
+        assert!(*flipped);
+        assert_eq!(*transform, IDENTITY);
+        assert!(s.apply(&Edit::Flip, false).unwrap());
+        let Settings::Section { flipped, .. } = &s else {
+            panic!("section");
+        };
+        assert!(!*flipped);
+        // On an analysis the flip is a half turn about the current frame's Z.
         assert!(s.apply(&Edit::Flip, true).unwrap());
         let Settings::Section { transform, .. } = &s else {
             panic!("section");
         };
-        assert_eq!(transform[10], -1.0);
-        assert_eq!(transform[5], -1.0);
+        assert!((transform[0] + 1.0).abs() < 1e-15);
+        assert!((transform[5] + 1.0).abs() < 1e-15);
+        assert!((transform[10] - 1.0).abs() < 1e-15);
         assert!((crate::matrix::determinant(transform) - 1.0).abs() < 1e-15);
-        assert!(s.apply(&Edit::Flip, true).unwrap());
         assert!(s.apply(&Edit::Distance(1.0), true).is_err());
     }
 }
