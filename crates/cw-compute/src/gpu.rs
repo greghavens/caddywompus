@@ -229,59 +229,42 @@ fn k_gemm(a: &[f64], b: &[f64], out: &mut [f64], total: usize, n: usize, k: usiz
     if (i as u64) < (total as u64) {
         let row = (i as u64) / (n as u64);
         let col = (i as u64) % (n as u64);
+        // Seeded from the first product, as in `cpu::gemm` (an all `-0.0` sum stays `-0.0`).
         let mut acc = 0.0;
-        for p in 0..k {
-            acc += mul(
-                a[(row * (k as u64) + (p as u64)) as usize],
-                b[((p as u64) * (n as u64) + col) as usize],
-                one,
-            );
+        if k > 0 {
+            acc = mul(a[(row * (k as u64)) as usize], b[col as usize], one);
+            for p in 1..k {
+                acc += mul(
+                    a[(row * (k as u64) + (p as u64)) as usize],
+                    b[((p as u64) * (n as u64) + col) as usize],
+                    one,
+                );
+            }
         }
         out[i] = acc;
     }
 }
 
+/// Batch 3×3 determinant, mirroring [`crate::cpu::determinant3`]: the upper-left 2×2 block.
 #[cube(launch_unchecked)]
 fn k_det3(m: &[f64], out: &mut [f64], n: usize, one: f64) {
     let i = ABSOLUTE_POS;
     if i < n {
         let o = 9 * i;
-        out[i] = mul(
-            m[o],
-            mul(m[o + 4], m[o + 8], one) - mul(m[o + 5], m[o + 7], one),
-            one,
-        ) - mul(
-            m[o + 1],
-            mul(m[o + 3], m[o + 8], one) - mul(m[o + 5], m[o + 6], one),
-            one,
-        ) + mul(
-            m[o + 2],
-            mul(m[o + 3], m[o + 7], one) - mul(m[o + 4], m[o + 6], one),
-            one,
-        );
+        out[i] = mul(m[o + 4], m[o], one) - mul(m[o + 3], m[o + 1], one);
     }
 }
 
+/// Batch 4×4 determinant, mirroring [`crate::cpu::determinant4`]: the upper-left 3×3 block.
 #[cube(launch_unchecked)]
 fn k_det4(m: &[f64], out: &mut [f64], n: usize, one: f64) {
     let i = ABSOLUTE_POS;
     if i < n {
         let o = 16 * i;
-        let s0 = mul(m[o], m[o + 5], one) - mul(m[o + 4], m[o + 1], one);
-        let s1 = mul(m[o], m[o + 6], one) - mul(m[o + 4], m[o + 2], one);
-        let s2 = mul(m[o], m[o + 7], one) - mul(m[o + 4], m[o + 3], one);
-        let s3 = mul(m[o + 1], m[o + 6], one) - mul(m[o + 5], m[o + 2], one);
-        let s4 = mul(m[o + 1], m[o + 7], one) - mul(m[o + 5], m[o + 3], one);
-        let s5 = mul(m[o + 2], m[o + 7], one) - mul(m[o + 6], m[o + 3], one);
-        let c0 = mul(m[o + 8], m[o + 13], one) - mul(m[o + 12], m[o + 9], one);
-        let c1 = mul(m[o + 8], m[o + 14], one) - mul(m[o + 12], m[o + 10], one);
-        let c2 = mul(m[o + 8], m[o + 15], one) - mul(m[o + 12], m[o + 11], one);
-        let c3 = mul(m[o + 9], m[o + 14], one) - mul(m[o + 13], m[o + 10], one);
-        let c4 = mul(m[o + 9], m[o + 15], one) - mul(m[o + 13], m[o + 11], one);
-        let c5 = mul(m[o + 10], m[o + 15], one) - mul(m[o + 14], m[o + 11], one);
-        out[i] = mul(s0, c5, one) - mul(s1, c4, one) + mul(s2, c3, one) + mul(s3, c2, one)
-            - mul(s4, c1, one)
-            + mul(s5, c0, one);
+        let c0 = mul(m[o + 5], m[o + 10], one) - mul(m[o + 6], m[o + 9], one);
+        let c1 = mul(m[o + 1], m[o + 10], one) - mul(m[o + 2], m[o + 9], one);
+        let c2 = mul(m[o + 1], m[o + 6], one) - mul(m[o + 2], m[o + 5], one);
+        out[i] = (mul(c0, m[o], one) - mul(c1, m[o + 4], one)) + mul(c2, m[o + 8], one);
     }
 }
 
