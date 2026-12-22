@@ -1183,6 +1183,7 @@ impl CornerClosureFeatures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::held;
     use cw_features::FeatureErrorCode;
 
     fn real(value: f64) -> ValueInput {
@@ -1372,7 +1373,7 @@ mod tests {
         );
         // The feature's overlap getter is null unless the alignment is Overlap
         // (§10.3).
-        assert_eq!(feature.overlap(), Some(real(0.5)));
+        assert_eq!(held(feature.overlap()), Some(real(0.5)));
         assert!(feature.set_to_symmetric_gap_alignment_type().unwrap());
         assert_eq!(feature.overlap(), None);
     }
@@ -1579,7 +1580,7 @@ mod tests {
                 )
                 .unwrap()
         );
-        let values = build_values(&input, &rule).unwrap();
+        let values = build_values(&input, &rule, &Scope::empty()).unwrap();
         assert_eq!(values.two_bend_shape, TwoBendReliefShapes::Round);
         assert_eq!(values.two_bend_size, 0.5);
         assert_eq!(
@@ -1727,7 +1728,7 @@ mod tests {
         assert_eq!(feature.gap(), None);
         assert!(feature.set_gap(Some(real(0.1))).unwrap());
         // The edit is seen through the collection's handle.
-        assert_eq!(features.item(0).unwrap().gap(), Some(real(0.1)));
+        assert_eq!(held(features.item(0).unwrap().gap()), Some(real(0.1)));
         // The override edit runs the same pattern.
         let err = feature
             .two_bend_corner_override()
@@ -1760,7 +1761,7 @@ mod tests {
         let override_ = feature.two_bend_corner_override().unwrap();
         assert!(!override_.is_temporary());
         assert!(override_.size_value().is_none());
-        assert_eq!(override_.size(), Some(real(0.5)));
+        assert_eq!(held(override_.size()), Some(real(0.5)));
         // The input-side mutable accessor has the kind gate.
         let mut input = three_bend_input();
         assert!(input.two_bend_corner_override_mut().is_err());
