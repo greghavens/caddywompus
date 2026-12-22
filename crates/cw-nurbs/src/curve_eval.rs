@@ -258,14 +258,14 @@ impl<P: ControlPoint> NurbsCurve<P> {
                     f[c] = q[c] - pts[s][c];
                 }
                 let (mut l, mut d, mut pa) = (0.0, 0.0, 0.0);
-                for c in 0..3 {
-                    l += e[c] * e[c];
+                for ec in e {
+                    l += ec * ec;
                 }
-                for c in 0..3 {
-                    d += e[c] * f[c];
+                for (ec, fc) in e.iter().zip(f) {
+                    d += ec * fc;
                 }
-                for c in 0..3 {
-                    pa += f[c] * f[c];
+                for fc in f {
+                    pa += fc * fc;
                 }
                 let (d2, fr) = if tol * tol < l {
                     if d > l {
