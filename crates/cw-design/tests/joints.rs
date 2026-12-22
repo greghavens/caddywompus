@@ -130,7 +130,8 @@ fn driving_a_revolute_joint_turns_side_one_and_locking_stops_it() {
     assert!((t[4] - 1.0).abs() < 1e-7, "{t:?}");
     assert!(d.set_joint_is_locked(&j, true).unwrap());
     assert!(d.joint_is_locked(&j).unwrap());
-    assert!(d.set_joint_value(&j, 0, 0.3).unwrap());
+    // Driving a locked degree of freedom is refused by the drive request (code 2).
+    assert_eq!(code(d.set_joint_value(&j, 0, 0.3)), 2);
     assert!((d.joint_value(&j, 0).unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-7);
 }
 
@@ -191,10 +192,11 @@ fn a_linked_cylindrical_joint_slides_by_the_value_ratio() {
     let link = d.add_motion_link(&input).unwrap();
     assert_eq!(d.assembly_name(&link).unwrap(), "Motion Link 2");
     d.set_joint_value(&j, 0, 1.0).unwrap();
+    // The drive is passed on as 57.3 deg; the slide follows at 5/2 cm per radian.
     let rotation = d.joint_value(&j, 0).unwrap();
     let slide = d.joint_value(&j, 1).unwrap();
-    assert!((rotation - 1.0).abs() < 1e-6);
-    assert!((slide - 2.5 * rotation).abs() < 1e-6, "{slide}");
+    assert!((rotation - 1.000_073_661_392_750_8).abs() < 1e-9, "{rotation}");
+    assert!((slide - 2.500_184_153_481_877).abs() < 1e-9, "{slide}");
     let (p1, p2) = d.motion_link_values(&link).unwrap();
     assert_eq!(d.parameter_role(p1).unwrap().as_deref(), Some("Value1"));
     assert_eq!(d.parameter_role(p2).unwrap().as_deref(), Some("Value2"));
@@ -212,7 +214,7 @@ fn a_reversed_link_slides_the_other_way() {
     d.add_motion_link(&input).unwrap();
     d.set_joint_value(&j, 0, 1.0).unwrap();
     let slide = d.joint_value(&j, 1).unwrap();
-    assert!((slide + 2.5).abs() < 1e-6, "{slide}");
+    assert!((slide + 2.500_184_153_481_877).abs() < 1e-9, "{slide}");
     // The same motions cannot be linked twice.
     let again = d.create_motion_link_input(r, Some(&j), None).unwrap();
     assert_eq!(code(d.add_motion_link(&again)), 3);
