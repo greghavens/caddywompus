@@ -1,7 +1,7 @@
 //! The path-chaining surface (M-Z §6): the `ChainedCurveOptions` enum and the
 //! `Path::create` / `Path::addCurves` single-entity builder rules, settled
-//! from the round-3 catch-up (`FusionXLayer10` single-entity path builder
-//! `1804b19f0`, factory check `1804b0fb0`, source `XLayerPath.cpp`).
+//! from the round-3 catch-up (the single-entity path builder and the factory
+//! check).
 //!
 //! The `Path` and `PathEntity` types themselves live in [`crate::loft`] (§6.1
 //! is where they are documented; loft/sweep/pipe consume them). This module
@@ -13,11 +13,11 @@
 //! - §6.1 `create(curves, chainOptions)`: `curves` is one SketchCurve, one
 //!   BRepEdge or an ObjectCollection of sketch entities and BRep edges; an
 //!   object that is none of those is rejected with code 3 naming the curves
-//!   argument (factory check `1804b0fb0`), and the factory requires
+//!   argument (the factory check), and the factory requires
 //!   `chainOptions` to be passed as an enum argument. A wrong option for the
-//!   input kind is an error, not a silent fallback (builder `1804b19f0`):
-//!   - SketchCurve: option 0 uses the curve alone; 1 and 2 call
-//!     `Sketch::findConnectedCurvesImp` ("tangent only" true for 2); **3 and 4
+//!   input kind is an error, not a silent fallback (the builder):
+//!   - SketchCurve: option 0 uses the curve alone; 1 and 2 run
+//!     the connected-curve search ("tangent only" true for 2); **3 and 4
 //!     fail with code 3**.
 //!   - BRepEdge: if the edge's curve is closed, or the option is 0, the edge
 //!     alone is used and the option is otherwise ignored (a closed edge never
@@ -73,8 +73,7 @@ use crate::loft::{Path, PathEntity, SketchCurveId};
 // ---------------------------------------------------------------------------
 
 /// `ChainedCurveOptions` (§6.1): which neighbours a single-curve input pulls
-/// in. The factory requires the argument to be one of these enum values
-/// (`1804b0fb0`).
+/// in. The factory requires the argument to be one of these enum values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(i32)]
 pub enum ChainedCurveOptions {
@@ -84,7 +83,7 @@ pub enum ChainedCurveOptions {
     NoChainedCurves = 0,
     /// `connectedChainedCurves` (1): every curve touching end to end,
     /// whatever the angle at the joint. Sketch curves only (option 1 with a
-    /// non-closed BRep edge fails with code 3, `1804b19f0`).
+    /// non-closed BRep edge fails with code 3).
     ConnectedChainedCurves = 1,
     /// `tangentChainedCurves` (2): curves touching end to end **and** tangent
     /// at the joint. Sketch curves and edges.
@@ -105,8 +104,7 @@ impl ChainedCurveOptions {
     }
 
     /// Builds the enum from the raw API integer; out of range (0..=4) gives
-    /// `None` (the factory rejects anything that is not an enum argument,
-    /// `1804b0fb0`).
+    /// `None` (the factory rejects anything that is not an enum argument).
     #[must_use]
     pub const fn from_api_value(value: i32) -> Option<Self> {
         match value {
@@ -127,7 +125,7 @@ impl ChainedCurveOptions {
 /// The `curves` argument of `create`/`addCurves` (§6.1): one SketchCurve, one
 /// BRepEdge or an ObjectCollection of sketch entities and BRep edges. An
 /// object that is none of these is rejected with code 3 naming the curves
-/// argument (factory check `1804b0fb0`) — the type system rules that out here.
+/// argument (the factory check) — the type system rules that out here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChainedCurveSource {
     /// A single sketch curve.
@@ -302,7 +300,7 @@ fn append_disconnection(path: &Path, appended: &[PathEntity]) -> Option<FeatureE
 }
 
 // ---------------------------------------------------------------------------
-// The builder rules (§6.1, `1804b19f0`)
+// The builder rules (§6.1)
 // ---------------------------------------------------------------------------
 
 /// The shared builder: applies the option/kind validity rules and returns the
@@ -317,8 +315,8 @@ fn build_chain(
     options: ChainedCurveOptions,
 ) -> Result<Vec<PathEntity>, FeatureError> {
     match source {
-        // SketchCurve: 0 uses the curve alone; 1 and 2 call
-        // findConnectedCurvesImp (the search is a kernel property); 3 and 4
+        // SketchCurve: 0 uses the curve alone; 1 and 2 run the
+        // connected-curve search (the search is a kernel property); 3 and 4
         // fail with code 3 (§6.1, settled).
         ChainedCurveSource::SketchCurve(curve) => match options {
             ChainedCurveOptions::NoChainedCurves
@@ -386,7 +384,7 @@ fn build_chain(
 }
 
 /// §6.1 `static create(curves, chainOptions) -> Path`: the typed form. The
-/// option/kind rules run as settled (`1804b19f0`); a failed call is recorded
+/// option/kind rules run as settled; a failed call is recorded
 /// into the last-error sink (§24) before it is returned. The closure and
 /// orientation flags settle from the registered curve geometry when the whole
 /// chain has it (§6.1 `isClosed`, §6.2 `isOpposedToEntity`); a handle-only
@@ -412,7 +410,7 @@ pub fn create_path(
 
 /// §6.1 `create` from the raw API: a null `curves` argument fails with code 3
 /// naming it first (§24.7 general rule), then the option must be a valid enum
-/// value (the factory requires an enum argument, `1804b0fb0`), then the
+/// value (the factory requires an enum argument), then the
 /// per-kind rules run.
 ///
 /// # Errors
@@ -652,7 +650,7 @@ mod tests {
 
     #[test]
     fn create_sketch_curve_options() {
-        // §6.1 (1804b19f0): 0 uses the curve alone; 1 and 2 run the connected
+        // §6.1: 0 uses the curve alone; 1 and 2 run the connected
         // search (the model stores the input alone); 3 and 4 fail code 3.
         clear_last_error();
         let path = create_path(
@@ -737,7 +735,7 @@ mod tests {
 
     #[test]
     fn create_raw_check_order() {
-        // §24.7 + 1804b0fb0: a null curves argument fails first, then the
+        // §24.7 + the factory check: a null curves argument fails first, then the
         // option must be a valid enum value, then the per-kind rules.
         clear_last_error();
         let err = create_path_raw(None, 9).unwrap_err();
