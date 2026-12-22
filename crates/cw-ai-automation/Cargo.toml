@@ -10,7 +10,6 @@ cw-design = { path = "../cw-design" }
 cw-electronics = { path = "../cw-electronics" }
 cw-expr = { path = "../cw-expr" }
 cw-features = { path = "../cw-features" }
-cw-brep = { path = "../cw-brep" }
 cw-geom = { path = "../cw-geom" }
 cw-math = { path = "../cw-math" }
 cw-units = { path = "../cw-units" }
