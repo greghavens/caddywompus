@@ -8,7 +8,6 @@
 //! `Script`, `ScriptInput`, `APIPreferences`) together with the object, error and collection
 //! conventions every language binding shares.
 
-pub mod cw;
 pub mod api;
 pub mod binding;
 pub mod context;
@@ -18,6 +17,7 @@ pub mod discovery;
 pub mod enums;
 pub mod error;
 pub mod events;
+pub mod globals;
 pub mod hosts;
 pub mod json;
 pub mod manager;
