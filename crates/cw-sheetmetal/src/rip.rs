@@ -7,24 +7,24 @@
 //! topological start (`setBetweenPoints`). The input has no getters (§9.2); the
 //! type is Undefined until one of the `set*` methods is called (§9.1).
 //!
-//! Set-time checks (§9.2, verified literals `180b0c480`–`180b0cf10`): the three
-//! setters reject null arguments in the verified order below. The geometric
+//! Set-time checks (§9.2): the three setters reject null arguments in the order
+//! below. The geometric
 //! checks they also run (the face/edge must be a sheet-metal top face, an edge
 //! must have exactly two faces, both between-points inputs must lie on the same
 //! body and the same top face and not on the same edge) need real geometry and
 //! are not evaluable standalone — they are documented at each setter and left
 //! unmodeled (UNCERTAIN SM-35).
 //!
-//! Storage residue (§9.2, raw field semantics): each `setBetweenPoints` call
+//! Storage residue (§9.2, stored-slot semantics): each `setBetweenPoints` call
 //! writes only the slots of the entity kinds it was given — the vertex branch
 //! stores the vertex slot only, the edge branch stores the edge slot and the
 //! matching offset **only when the offset is non-null** — and no slot is ever
 //! cleared across calls. Calling the setter twice with different kinds for one
-//! point therefore leaves both slots set, and `add` then raises the verified
-//! "Ambiguous first point" / "Ambiguous second point" (`18073ecb0` add path).
+//! point therefore leaves both slots set, and `add` then raises
+//! "Ambiguous first point" / "Ambiguous second point".
 //!
-//! The `add` path (`18073ecb0`) dispatches on the stored type and re-checks the
-//! stored entities in the verified order: type unset → "Rip type has not been
+//! The `add` path dispatches on the stored type and re-checks the
+//! stored entities in this order: type unset → "Rip type has not been
 //! set."; face null → "Invalid face"; edge null → "Invalid edge"; gap null →
 //! "Invalid gap distance"; per between-points point, both slots null → "Invalid
 //! first/second point" and both slots set → "Ambiguous first/second point".
@@ -34,7 +34,7 @@
 //! (UNCERTAIN SM-35); a compute failure would surface as "Failed to create Rip: "
 //! plus the status (code 3), and the standalone model has no compute.
 //!
-//! The feature-side redefine methods (§9.3) run the verified gate order: the
+//! The feature-side redefine methods (§9.3) run this gate order: the
 //! history-based gate ("This is currently supported just with history based
 //! model", code 3), the edit gate ("The feature cannot be edited", code 3), the
 //! input retrieval (whose internal failure "InternalValidationError :
@@ -44,8 +44,8 @@
 //! None of the three states a roll-back requirement (U-1): they apply
 //! immediately in this standalone model.
 //!
-//! The definitions (§9.4) are modeled as one struct with typed getters that throw
-//! the verified "This rip feature is not an {along edge,between points,face} rip"
+//! The definitions (§9.4) are modeled as one struct with typed getters that fail with
+//! the "This rip feature is not an {along edge,between points,face} rip"
 //! guard on another type (mirroring the hem definitions, UNCERTAIN SM-30 for
 //! hems; the same reading applies here). The offset getters restate the §9.2
 //! clamping rule: an out-of-range offset resolves to the corresponding vertex;
@@ -61,46 +61,41 @@ use cw_topology::{EdgeId, FaceId, VertexId};
 use crate::enums::RipFeatureDefinitionTypes;
 use crate::error::SheetMetalError;
 
-/// §9.2: the null-face literal of `setByFace` (`180b0c...` line `0x96`).
+/// §9.2: the null-face message of `setByFace`.
 const INVALID_FACE_ARG_MSG: &str = "Invalid face argument";
-/// §9.2: the null-edge literal of `setAlongEdge` (`0xbd`).
+/// §9.2: the null-edge message of `setAlongEdge`.
 const INVALID_EDGE_ARG_MSG: &str = "Invalid edge argument";
-/// §9.2: the null-gap literal of `setAlongEdge` (`0xbe`) and `setBetweenPoints`
-/// (`0xf2`).
+/// §9.2: the null-gap message of `setAlongEdge` and `setBetweenPoints`.
 const INVALID_GAP_ARG_MSG: &str = "Invalid gapDistance argument";
-/// §9.2: the null-first-point literal of `setBetweenPoints` (`0xf0`).
+/// §9.2: the null-first-point message of `setBetweenPoints`.
 const INVALID_POINT_ONE_ARG_MSG: &str = "Invalid pointOneEntity argument";
-/// §9.2: the wrong-type literals of `setBetweenPoints` (`0x103` / `0x115`). The
-/// typed model cannot hold a wrong-typed entity, so only the null-second-point
-/// path reaches the second literal (no verified null-second literal exists —
-/// the raw code dereferences it without a check; UNCERTAIN SM-33).
+/// §9.2: the wrong-type messages of `setBetweenPoints`. The typed model cannot hold
+/// a wrong-typed entity, so only the null-second-point path reaches the second
+/// message (no dedicated null-second message is known — the second point is not
+/// null-checked before use; UNCERTAIN SM-33).
 const INVALID_POINT_TWO_TYPE_MSG: &str = "Invalid pointTwoEntity type";
-/// §9 add path: the unset-type literal (`18073ecb0` line `0x1b8`).
+/// §9 add path: the unset-type message.
 const RIP_TYPE_NOT_SET_MSG: &str = "Rip type has not been set.";
-/// §9 add path null-entity literals (`0x146` face, `0x156` edge, `0x15f`/`0x1b1`
-/// gap).
+/// §9 add path null-entity messages (face, edge, gap).
 const INVALID_FACE_MSG: &str = "Invalid face";
 const INVALID_EDGE_MSG: &str = "Invalid edge";
 const INVALID_GAP_DISTANCE_MSG: &str = "Invalid gap distance";
-/// §9 add path per-point literals: both slots null (`0x17c` first, `0x19c`
-/// second), both slots set (`0x170` first, `0x190` second).
+/// §9 add path per-point messages: both slots null, both slots set.
 const INVALID_FIRST_POINT_MSG: &str = "Invalid first point";
 const AMBIGUOUS_FIRST_POINT_MSG: &str = "Ambiguous first point";
 const INVALID_SECOND_POINT_MSG: &str = "Invalid second point";
 const AMBIGUOUS_SECOND_POINT_MSG: &str = "Ambiguous second point";
-/// §9.3: the redefine gate literals (shared by all three methods: `0x85`/`0x9f`/
-/// `0xbf` history, `0x86`/`0xa0`/`0xc0` edit).
+/// §9.3: the redefine gate messages (shared by all three methods: history, edit).
 const HISTORY_BASED_MSG: &str = "This is currently supported just with history based model";
 const CANNOT_BE_EDITED_MSG: &str = "The feature cannot be edited";
-/// §9.4: the per-type definition member guards (`180aeba00`, `180aee7a0`,
-/// `180af8d10`).
+/// §9.4: the per-type definition member guards.
 const NOT_A_FACE_RIP_MSG: &str = "This rip feature is not a face rip";
 const NOT_AN_ALONG_EDGE_RIP_MSG: &str = "This rip feature is not an along edge rip";
 const NOT_A_BETWEEN_POINTS_RIP_MSG: &str = "This rip feature is not a between points rip";
-/// §9.2 resolver: the both-slots-empty internal failure (`0x3e`, code 2).
+/// §9.2 resolver: the both-slots-empty internal failure (code 2).
 const RESOLVER_FALSE_COND: &str = "false";
-/// §9.1: the collection add's null-input literal (`180b0d...` line `0x5a`). The
-/// typed API passes the input by value, so the null path is unrepresentable.
+/// §9.1: the collection add's null-input message. The typed API passes the input
+/// by value, so the null path is unrepresentable.
 #[allow(dead_code)]
 const INVALID_ARGUMENT_INPUT_MSG: &str = "Invalid argument input.";
 
@@ -145,7 +140,7 @@ pub enum RipPointEntity {
 /// [`RipFeatureInput`]: the input the factory `createRipFeatureInput()` produces
 /// (§9.1/§9.2).
 ///
-/// The input has no getters. The stored fields mirror the raw slots: they are
+/// The input has no getters. The stored fields are per-kind slots: they are
 /// written per setter call and **never cleared** across calls, which is what
 /// makes the add path's "Ambiguous first/second point" checks reachable.
 #[derive(Clone, Debug)]
@@ -242,9 +237,9 @@ impl RipFeatureInput {
     /// Verified order: a null point one throws "Invalid pointOneEntity
     /// argument" (code 3), a null gap throws "Invalid gapDistance argument"
     /// (code 3), then the entity-type checks ("Invalid pointOneEntity type" /
-    /// "Invalid pointTwoEntity type", code 3). The raw code has **no** null
-    /// check for point two — it dereferences the pointer directly; the modeled
-    /// rejection uses the second type literal (UNCERTAIN SM-33).
+    /// "Invalid pointTwoEntity type", code 3). Fusion has **no** dedicated null
+    /// check for point two; the modeled
+    /// rejection uses the second type message (UNCERTAIN SM-33).
     ///
     /// Storage residue: the vertex branch stores the vertex slot only; the edge
     /// branch stores the edge slot and the matching offset only when the offset
@@ -264,8 +259,8 @@ impl RipFeatureInput {
     ) -> Result<bool, SheetMetalError> {
         let point_one = point_one.ok_or(SheetMetalError::BadApi(INVALID_POINT_ONE_ARG_MSG))?;
         let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
-        // Point two: the raw code dereferences without a null check; the modeled
-        // rejection carries the second type literal (UNCERTAIN SM-33).
+        // Point two: Fusion has no dedicated null check; the modeled
+        // rejection carries the second type message (UNCERTAIN SM-33).
         let point_two = point_two.ok_or(SheetMetalError::BadApi(INVALID_POINT_TWO_TYPE_MSG))?;
 
         match point_one {
@@ -306,14 +301,14 @@ impl RipFeatureInput {
 /// [`RipDefinition`]: the rip definition of a created feature (§9.4).
 ///
 /// The three definition subclasses are modeled as one struct: the typed getters
-/// below throw the verified "This rip feature is not an … rip" guard when the
+/// below fail with the "This rip feature is not an … rip" guard when the
 /// feature is of another type (mirroring [`crate::hem::HemDefinition`]). The
-/// stored slots mirror the input's raw residue semantics — they are written per
+/// stored slots follow the input's residue semantics — they are written per
 /// edit and never cleared.
 ///
 /// The `gapDistance` member exists on the along-edge and between-points
 /// definitions (§9.4); the modeled getter returns the stored value for those
-/// types and `None` on a face feature (no verified throw literal exists for the
+/// types and `None` on a face feature (no message is known for the
 /// wrong-class read, and a face rip never stores a gap). The offset getters
 /// restate the clamping rule of §9.2 and return `None` precisely when their own
 /// endpoint is a vertex (§22.1); the endpoint-switching questions are U-38
@@ -357,7 +352,7 @@ impl RipDefinition {
     }
 
     /// The type gate shared by the typed members: the definition of another
-    /// kind throws its verified literal.
+    /// kind fails with its type-guard message.
     fn require_type(
         &self,
         expected: RipFeatureDefinitionTypes,
@@ -375,7 +370,7 @@ impl RipDefinition {
     }
 
     /// `ripFace(value)` (§9.4): set. The typed face cannot be null; the stored
-    /// slot is written unconditionally (the raw setter's internal-error path is
+    /// slot is written unconditionally (the setter's internal-error path is
     /// unrepresentable, mirroring the hem `hemEdge` setter).
     pub fn set_rip_face(&mut self, face: FaceId) -> bool {
         self.face = Some(face);
@@ -400,7 +395,7 @@ impl RipDefinition {
 
     /// `gapDistance` (§9.4): get. The member exists on the along-edge and
     /// between-points definitions; the modeled getter returns the stored value
-    /// for those kinds and `None` on a face feature (no verified throw literal
+    /// for those kinds and `None` on a face feature (no message is known
     /// for the wrong-class read).
     #[must_use]
     pub fn gap_distance(&self) -> Option<&ValueInput> {
@@ -408,7 +403,7 @@ impl RipDefinition {
     }
 
     /// The resolver reading of one endpoint: the edge slot wins when both slots
-    /// are set (the raw resolver `18073fde0` prefers the edge), the vertex slot
+    /// are set (the resolver prefers the edge), the vertex slot
     /// otherwise, and the code-2 "false" internal failure when both are empty
     /// (unreachable on a successfully created feature).
     fn resolve_point(
@@ -436,7 +431,7 @@ impl RipDefinition {
 
     /// `pointOneEntity(value)` (§9.4): set — writes the entity's own slot only
     /// (the vertex branch stores the vertex slot, the edge branch the edge
-    /// slot); the other slot and the offsets are untouched. Whether the raw
+    /// slot); the other slot and the offsets are untouched. Whether the
     /// definition edit creates/deletes the offset parameter is U-38 (UNCERTAIN
     /// SM-34).
     pub fn set_point_one_entity(&mut self, entity: RipPointEntity) -> bool {
@@ -495,7 +490,7 @@ impl RipDefinition {
 
 /// [`RipFeature`]: the created rip feature (§9.3).
 ///
-/// The redefine methods run the verified gate order (history-based gate, edit
+/// The redefine methods run this gate order (history-based gate, edit
 /// gate, input retrieval, then the nullable arguments through the input
 /// setter's checks). The gate states are derived by Fusion from the timeline
 /// and the edit context; the standalone model stores them so the gate order is
@@ -569,8 +564,8 @@ impl RipFeature {
         self.can_be_edited = can_be_edited;
     }
 
-    /// The verified redefine gate order shared by the three methods below
-    /// (`0x85`/`0x9f`/`0xbf`, `0x86`/`0xa0`/`0xc0`).
+    /// The redefine gate order shared by the three methods below
+    /// (history gate, then edit gate).
     fn check_redefine_gates(&self) -> Result<(), SheetMetalError> {
         if !self.history_based {
             return Err(SheetMetalError::BadApi(HISTORY_BASED_MSG));
@@ -696,11 +691,11 @@ impl RipFeatures {
     ///
     /// The collection's own null-input check ("Invalid argument input.", code 3)
     /// is unrepresentable — the typed API passes the input by value. The
-    /// execute path (`18073ecb0`) runs first the unrepresentable context
+    /// execute path runs first the unrepresentable context
     /// checks (target base feature, component/asset/asset-adapter resolution,
     /// the direct-modeling-mode refusal "Sheet metal operations unsupported in
     /// direct modeling mode"), then the type dispatch and the stored-entity
-    /// checks in the verified order (UNCERTAIN: none — all literals verified),
+    /// checks in the order above (no open questions remain for these),
     /// then the geometric path/body checks (unmodeled, UNCERTAIN SM-35) and the
     /// compute (no compute standalone; a failure would surface as "Failed to
     /// create Rip: " plus the status, code 3).
@@ -819,7 +814,7 @@ mod tests {
     #[test]
     fn undefined_type_fails_add() {
         // §9.1: an input whose type is still Undefined fails add with the
-        // verified add-path literal (code 3).
+        // add-path message (code 3).
         let mut features = RipFeatures::new();
         let err = features
             .add(features.create_rip_feature_input())
@@ -830,7 +825,7 @@ mod tests {
 
     #[test]
     fn setter_null_literals_and_order() {
-        // §9.2 verified literals, in the verified order.
+        // §9.2 messages, in order.
         let mut input = RipFeatureInput::new();
         let err = input.set_by_face(None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -863,8 +858,8 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err.message(), "Invalid gapDistance argument");
-        // No verified null-point-two literal exists; the modeled rejection
-        // carries the second type literal (UNCERTAIN SM-33).
+        // No dedicated null-point-two message is known; the modeled rejection
+        // carries the second type message (UNCERTAIN SM-33).
         let err = input
             .set_between_points(
                 Some(RipPointEntity::Vertex(VertexId::new(1))),
@@ -890,7 +885,7 @@ mod tests {
             feature.definition().gap_distance(),
             Some(&ValueInput::Real(0.2))
         );
-        // Wrong-type guards (verified literals).
+        // Wrong-type guards.
         let err = feature.definition().rip_face().unwrap_err();
         assert_eq!(err.message(), "This rip feature is not a face rip");
         let err = feature.definition().point_one_entity().unwrap_err();
@@ -909,7 +904,7 @@ mod tests {
         assert_eq!(feature.definition_type(), RipFeatureDefinitionTypes::Face);
         assert_eq!(feature.definition().rip_face().unwrap(), FaceId::new(9));
         // A face rip never stores a gap; the modeled getter returns None
-        // (no verified throw literal for the wrong-class read).
+        // (no message is known for the wrong-class read).
         assert_eq!(feature.definition().gap_distance(), None);
     }
 
@@ -958,7 +953,7 @@ mod tests {
     fn residue_makes_add_ambiguous() {
         // §9.2 residue: the slots are never cleared, so switching one point
         // from a vertex to an edge leaves both slots set and the add path
-        // raises the verified ambiguity literal.
+        // raises the ambiguity message.
         let mut input = RipFeatureInput::new();
         assert!(
             input
@@ -1025,7 +1020,7 @@ mod tests {
 
     #[test]
     fn redefine_gate_order() {
-        // §9.3 verified gate literals: history gate first, then the edit gate.
+        // §9.3 gate messages: history gate first, then the edit gate.
         let mut features = RipFeatures::new();
         let mut feature = features.add(along_edge_input()).unwrap();
         feature.set_history_based(false);
