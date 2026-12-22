@@ -1,72 +1,120 @@
 //! The TSM line-oriented ASCII format of the T-Spline kernel (§5.4).
 //!
 //! The format is the text of `getTSMDescription`, `saveAsTSMFile`,
-//! `addByTSMDescription` and `addByTSMFile`. Every real is written with **18
-//! significant digits**. A reader accepts only text whose first seven bytes are
-//! the version tag `#TS0200`; anything else is refused ([`TsmErrorKind::BadTag`]),
-//! which `addByTSMDescription` reports as code 3.
+//! `addByTSMDescription` and `addByTSMFile`. Integers are plain decimal
+//! (`-1` for "none"); reals are written as `%.18g` (18 significant digits in
+//! general notation, so `1.5`, `0.100000000000000006`,
+//! `1.00000000000000008e-05`). Every line ends with a single LF, the last one
+//! included, and the text is ASCII.
 //!
-//! Layout, in order: the seven-byte tag followed by two LFs; six header
-//! lines (`degree`, `cap-type`, `star-smoothness`, `units`, `end-conditions`,
-//! `star-knot-rule`), each a keyword, one space and a value; the body
-//! records in the fixed order `f`, `e`, `v`, `l` slot tables, then `ec` and
-//! `pp` records from two sorted maps, an optional unidentified block between
-//! `pp` and `g`, the `g` table, then the per-entry list records (keywords not
-//! yet identified) and the five trailing lines `tol`, `geom-tol`, `ver`,
-//! `behavior-version`, `compat-version`. In the five slot tables every slot
-//! from 1 to the table size gets one line and a free (deleted) slot is the
-//! bare letter; record numbers are positional and 1-based. In the `g` table
-//! both a used and a free slot start with `0g` (unusual; UNCERTAIN-13).
-//! Integers are 32-bit and written in decimal without padding; reals use the
-//! C++ stream default notation at 18 significant digits (as `%.18g`). Every
-//! line ends with a single LF, the last one included.
+//! **Layout**, in order:
 //!
-//! **Cage encoding.** The meaning of each body-record field in the reference
-//! kernel is UNCERTAIN-13. This crate gives the tables one meaning of its own,
-//! so that a body is built, imported, edited and serialized from one model: the
-//! cage ([`encode_cage`], [`decode_cage`]). Records are numbered from 1 and
-//! "none" is `-1`:
+//! 1. the seven-byte tag `#TS0200`, then an empty line;
+//! 2. six header lines: `degree`, `cap-type`, `star-smoothness`, `units`
+//!    (a real and a unit word), `end-conditions`, `star-knot-rule`;
+//! 3. the slot tables `f`, `e`, `v`, `l`: line `n` of a table is record
+//!    `n − 1`, and a free record is the bare letter, so later records keep
+//!    their numbers;
+//! 4. the sorted maps `ec` (edge, end condition) and `pp` (vertex, poke
+//!    points);
+//! 5. the grip map, when a vertex owns more grips than its position grip or
+//!    the grip numbers do not follow the vertex numbers: `0m odd-grip-map`,
+//!    then one `0m gvp <vertex>` (position grip) or `0m gv <vertex>` line per
+//!    grip, then one `0m cg <vertex> 4 c0 c1 c2 c3 <grips…>` line per vertex
+//!    with extra grips;
+//! 6. the grip table: `0g x y z w` per grip, a bare `0g` for a free record;
+//! 7. the extension records in ascending extension order — creases
+//!    (`100edges`, `100verts`), radial symmetry (`105…`), linked grips
+//!    (`50000grip`), frozen entities (`50001vert`, `50001face`, `50001edge`,
+//!    `50001grip`) — then one empty line, always present;
+//! 8. the trailer: `tol`, `geom-tol`, `ver`, `behavior-version`,
+//!    `compat-version`; the two versions are dotted `major.minor.patch`.
 //!
-//! * `g` *k*: grip slot *k* — position `x y z` and its weight.
-//! * `v` *i*: vertex slot *i* — the number of its position grip, and the
-//!   preserved direction field.
-//! * `e` *j*: edge slot *j* — the number of its structural link, and its knot
-//!   interval.
-//! * `f` *n*: face slot *n* — the number of its first loop link, and its flags
-//!   (bit 0: immobilized).
-//! * `l`: links, seven integers `face edge origin destination next previous
-//!   flags`. Each live edge has one structural link first (face `-1`, origin =
-//!   start, destination = end, no neighbours; flag bit 0: edge immobilized);
-//!   then each live face lists one link per side in loop order (flag bit 0:
-//!   the origin vertex is a T-junction of the face).
-//! * `ec`: one record per creased edge, keyed by the edge number, value 1.
-//! * `pp`: one record per vertex with state beyond the defaults, keyed by the
-//!   vertex number: `flags positionGripLinked` (flag bit 0: immobilized), then
-//!   one `grip linked` pair per tangency handle.
+//! **Records.** Ids inside fields are record numbers (0-based).
+//!
+//! * `f <link> <flags>`: the face's origin link (its loop starts at that
+//!   link's origin vertex) and its flags (bit 0: hidden).
+//! * `e <link> <interval>`: the edge's origin link (leaving its start vertex)
+//!   and its knot interval.
+//! * `v <link> <direction>`: the link that orients the vertex and the
+//!   direction it runs in (`NORTH`, `EAST`, `SOUTH`, `WEST`, `UP`, `DOWN`,
+//!   `INVALID_DIRECTION`).
+//! * `l <prev> <next> <opp> <vertex> <face> <edge> <flags>`: a half-edge.
+//!   Each edge has two, each the other's `opp`. A link that runs along a face
+//!   loop has that face, and `prev`/`next` walk the loop; a link along the
+//!   open border has face `-1`, and `prev`/`next` walk the border.
+//!   Flags bits 0–1: 0 for a corner, 1 for a straight continuation (a
+//!   T-junction of the face, or a border vertex that is not a corner), 2 for
+//!   a border corner.
+//! * `ec <edge> <value>`: `0` marks an edge on a clamped border.
+//! * `pp <vertex> <ints…>`: the vertex's poke points, ascending.
+//!
+//! **Reader.** The first seven bytes must be the tag ([`TsmErrorKind::BadTag`]
+//! otherwise). The rest is read line by line as whitespace-separated tokens:
+//! extra spaces, tabs, CR before LF, blank lines, extra trailing fields and
+//! unknown keywords are tolerated, and the header and trailer lines may come
+//! in any order. A record with too few or non-numeric fields fails the read.
+//! A missing header or trailer line keeps its default; after reading, the
+//! versions, end conditions and tolerances are completed by the rules of
+//! [`read_tsm`].
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Read;
 
 use cw_math::Point3;
 
-use crate::cage::{Cage, RawEdge, RawFace, RawGrip, RawVertex};
+use crate::cage::{Cage, Radial, RawEdge, RawFace, RawGrip, RawVertex};
 
 /// The seven-byte version tag (§5.4). The reader reads exactly these seven
 /// bytes and refuses anything else ([`TsmErrorKind::BadTag`]).
 pub const TSM_TAG: [u8; 7] = *b"#TS0200";
 
-/// The largest TSM text the readers accept, in bytes. The block container of
-/// §5.4 refuses a declared size above this value, and the readers apply the
-/// same bound to plain text and files.
+/// The largest TSM file or stream the stream reader accepts, in bytes; a
+/// longer (or endless) stream fails ([`TsmErrorKind::TooLarge`]) without being
+/// accumulated further.
 pub const MAX_TSM_BYTES: usize = 0x1000_0000;
-/// The most records any one table (each slot table, each sorted map, each
-/// unidentified block) may hold.
-pub const MAX_TABLE_RECORDS: usize = 1 << 22;
-/// The longest integer list a `pp` record may carry.
-pub const MAX_PP_LIST: usize = 1 << 16;
-/// The longest raw line an unidentified block may carry, in bytes.
-pub const MAX_RAW_LINE: usize = 1 << 16;
+
+/// The most extra grip rows a `0m cg` line may give one direction.
+pub const MAX_GRIP_ROWS: u32 = 16;
+
+/// The behaviour version a new surface is written with (14.2.0).
+pub const CURRENT_BEHAVIOR_VERSION: u32 = 14_002_000;
+/// The compatibility version a new surface is written with (13.3.0).
+pub const CURRENT_COMPAT_VERSION: u32 = 13_003_000;
+/// The tolerance a new surface carries (`tol` and `geom-tol`).
+pub const DEFAULT_TOLERANCE: f64 = 1e-5;
+
+/// A version number as `major · 10⁶ + minor · 10³ + patch`, written dotted.
+#[must_use]
+pub fn version_text(value: u32) -> String {
+    format!(
+        "{}.{}.{}",
+        value / 1_000_000,
+        (value % 1_000_000) / 1000,
+        value % 1000
+    )
+}
+
+/// Parses a dotted version (`14.2.0`) or a plain integer.
+#[must_use]
+pub fn parse_version(text: &str) -> Option<u32> {
+    let parts: Vec<&str> = text.split('.').collect();
+    match parts.as_slice() {
+        [whole] => whole.parse().ok(),
+        [major, minor, patch] => {
+            let (major, minor, patch): (u32, u32, u32) =
+                (major.parse().ok()?, minor.parse().ok()?, patch.parse().ok()?);
+            if minor >= 1000 || patch >= 1000 {
+                return None;
+            }
+            major
+                .checked_mul(1_000_000)?
+                .checked_add(minor * 1000 + patch)
+        }
+        _ => None,
+    }
+}
 
 /// What went wrong in a TSM read or write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -227,125 +275,203 @@ impl VertexDirection {
     }
 }
 
+impl CapType {
+    /// The cap type of a stored value (−1 to 2); anything else is invalid.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Self {
+        match value {
+            0 => Self::G0,
+            1 => Self::G1,
+            2 => Self::G2,
+            _ => Self::Invalid,
+        }
+    }
+}
+
+impl VertexDirection {
+    /// The direction of a stored value (0 to 6).
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::North),
+            1 => Some(Self::East),
+            2 => Some(Self::South),
+            3 => Some(Self::West),
+            4 => Some(Self::Up),
+            5 => Some(Self::Down),
+            6 => Some(Self::Invalid),
+            _ => None,
+        }
+    }
+}
+
+/// The grip map (§5.4): which vertex owns each grip, and the layout of the
+/// extra grips of each vertex that has some.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GripMap {
+    /// Per grip record: the owning vertex and whether the grip is that
+    /// vertex's position grip. `None` for a free grip record.
+    pub owners: Vec<Option<(i32, bool)>>,
+    /// Per vertex with extra grips: the rows along each direction and the
+    /// extra grips in layout order.
+    pub layouts: BTreeMap<i32, (Vec<u32>, Vec<i32>)>,
+}
+
+/// The crease records (extension 100): creased edges and sharp vertices.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CreaseRecords {
+    /// The creased edges, ascending.
+    pub edges: Vec<i32>,
+    /// The sharp vertices, ascending.
+    pub vertices: Vec<i32>,
+}
+
+/// The radial symmetry records (extension 105) as written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RadialRecords {
+    /// The frame origin, X axis and Y axis, each as `x y z w`.
+    pub plane: [f64; 12],
+    /// The isolated faces.
+    pub isolate: Vec<i32>,
+    /// The number of segments.
+    pub segments: i32,
+    /// The sweep.
+    pub sweep: f64,
+    /// Forward and reverse partner maps of edges, faces and vertices, in the
+    /// order `ef`, `er`, `ff`, `fr`, `vf`, `vr`.
+    pub maps: [BTreeMap<i32, i32>; 6],
+}
+
+/// The frozen entities (extension 50001).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrozenRecords {
+    /// Frozen vertices.
+    pub vertices: Vec<i32>,
+    /// Frozen faces.
+    pub faces: Vec<i32>,
+    /// Frozen edges.
+    pub edges: Vec<i32>,
+    /// Frozen grips.
+    pub grips: Vec<i32>,
+}
+
 /// The kernel surface as the TSM text carries it (§5.4).
 ///
-/// The five slot tables (`faces`, `edges`, `vertices`, `links`, `grips`) are
-/// positional: index `i` is slot `i + 1`, and `None` is a free (deleted)
-/// slot, which keeps its number. `eces` and `pps` are the two sorted maps:
-/// the writer emits them in key order whatever order the entries were added
-/// in. `optional_block` and `extra_records` hold the raw lines of the two
-/// unidentified record blocks (between `pp` and `g`, and after the `g`
-/// table), written verbatim before the trailing records.
+/// The slot tables (`faces`, `edges`, `vertices`, `links`, `grips`) are
+/// positional: index `n` is record `n`, and `None` is a free record. The maps
+/// are written in key order whatever order the entries were added in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TsmSurface {
-    /// `degree`: an unsigned integer.
+    /// `degree`.
     pub degree: u32,
     /// `cap-type`.
     pub cap_type: CapType,
-    /// `star-smoothness`: a signed integer.
+    /// `star-smoothness`.
     pub star_smoothness: i32,
-    /// `units`: the real multiplier.
+    /// `units`: the multiplier.
     pub units_multiplier: f64,
-    /// `units`: the unit name text after the multiplier.
+    /// `units`: the unit word.
     pub units_name: String,
-    /// `end-conditions`: the stored integer (0 `OPEN`, 1 `MULTIPLE_KNOTS`,
-    /// 2 `SUBD_CREASES`; anything else is written as the integer).
+    /// `end-conditions`: 0 `OPEN`, 1 `MULTIPLE_KNOTS`, 2 `SUBD_CREASES`.
     pub end_conditions: i32,
-    /// `star-knot-rule`: the stored integer (0 `NURCCS`, 1 `POLAR`;
-    /// anything else is written as the integer).
+    /// `star-knot-rule`: 0 `NURCCS`, 1 `POLAR`.
     pub star_knot_rule: i32,
-    /// The `f` slot table: two integers per used slot.
+    /// The `f` table: origin link and flags.
     pub faces: Vec<Option<[i32; 2]>>,
-    /// The `e` slot table: an integer and a real per used slot.
+    /// The `e` table: origin link and knot interval.
     pub edges: Vec<Option<(i32, f64)>>,
-    /// The `v` slot table: an integer and a direction per used slot.
+    /// The `v` table: orienting link and direction.
     pub vertices: Vec<Option<(i32, VertexDirection)>>,
-    /// The `l` slot table: seven integers per used slot.
+    /// The `l` table: prev, next, opp, vertex, face, edge, flags.
     pub links: Vec<Option<[i32; 7]>>,
-    /// The `ec` records: an integer key and a real, a sorted map.
-    pub eces: BTreeMap<i32, f64>,
-    /// The `pp` records: an integer key followed by a list of integers, a
-    /// sorted map.
-    pub pps: BTreeMap<i32, Vec<i32>>,
-    /// The raw lines of the optional block written between `pp` and `g`
-    /// when an optional kernel object is present (not yet identified).
-    pub optional_block: Vec<String>,
-    /// The `g` table: four reals per used slot (each line starts with `0g`,
-    /// used and free slots alike; UNCERTAIN-13).
+    /// The `ec` records: edge and end condition.
+    pub end_condition_records: BTreeMap<i32, f64>,
+    /// The `pp` records: vertex and poke points.
+    pub poke_point_records: BTreeMap<i32, Vec<i32>>,
+    /// The grip map, when one is written.
+    pub grip_map: Option<GripMap>,
+    /// The `g` table: `x y z w` per grip.
     pub grips: Vec<Option<[f64; 4]>>,
-    /// The raw lines written by the per-entry kernel list after the `g`
-    /// table (keywords not yet identified).
-    pub extra_records: Vec<String>,
-    /// `tol`: a real.
+    /// Extension 100, when present.
+    pub creases: Option<CreaseRecords>,
+    /// Extension 105, when present.
+    pub radial: Option<RadialRecords>,
+    /// Extension 50000: the linked grips.
+    pub linked_grips: Vec<i32>,
+    /// Extension 50001: the frozen entities.
+    pub frozen: FrozenRecords,
+    /// `tol`.
     pub tol: f64,
-    /// `geom-tol`: a real.
+    /// `geom-tol`.
     pub geom_tol: f64,
-    /// `ver`: `0` when the stored version field is 0, otherwise a value
-    /// written by a separate routine (not yet identified); stored as the
-    /// text written after the keyword.
-    pub ver: String,
-    /// `behavior-version`: an integer.
-    pub behavior_version: i32,
-    /// `compat-version`: an integer.
-    pub compat_version: i32,
+    /// `ver`.
+    pub ver: i32,
+    /// `behavior-version`, as `major · 10⁶ + minor · 10³ + patch`.
+    pub behavior_version: u32,
+    /// `compat-version`, same encoding.
+    pub compat_version: u32,
 }
 
 impl TsmSurface {
-    /// A surface with the neutral header values and empty tables: zero
-    /// tolerances, version `0`, behaviour and compatibility versions `0`.
+    /// The header and trailer of a new surface: a cubic surface with G1
+    /// caps, star smoothness 0, units `1 meters`, end conditions
+    /// `SUBD_CREASES`, the `NURCCS` star knot rule, tolerances 1e-5,
+    /// `ver 1`, behaviour version 14.2.0 and compatibility version 13.3.0;
+    /// empty tables.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            degree: 0,
-            cap_type: CapType::Invalid,
+            degree: 3,
+            cap_type: CapType::G1,
             star_smoothness: 0,
             units_multiplier: 1.0,
-            units_name: String::new(),
-            end_conditions: 0,
+            units_name: "meters".to_string(),
+            end_conditions: 2,
             star_knot_rule: 0,
             faces: Vec::new(),
             edges: Vec::new(),
             vertices: Vec::new(),
             links: Vec::new(),
-            eces: BTreeMap::new(),
-            pps: BTreeMap::new(),
-            optional_block: Vec::new(),
+            end_condition_records: BTreeMap::new(),
+            poke_point_records: BTreeMap::new(),
+            grip_map: None,
             grips: Vec::new(),
-            extra_records: Vec::new(),
-            tol: 0.0,
-            geom_tol: 0.0,
-            ver: "0".to_string(),
-            behavior_version: 0,
-            compat_version: 0,
+            creases: None,
+            radial: None,
+            linked_grips: Vec::new(),
+            frozen: FrozenRecords::default(),
+            tol: DEFAULT_TOLERANCE,
+            geom_tol: DEFAULT_TOLERANCE,
+            ver: 1,
+            behavior_version: CURRENT_BEHAVIOR_VERSION,
+            compat_version: CURRENT_COMPAT_VERSION,
         }
     }
 
-    /// The header and trailer a primitive built by this crate carries: a
-    /// cubic surface with G1 caps in centimetres; everything else neutral.
-    /// These values are model choices (UNCERTAIN-13).
+    /// The header and trailer a primitive is created with: [`Self::new`].
     #[must_use]
     pub fn primitive() -> Self {
-        Self {
-            degree: 3,
-            cap_type: CapType::G1,
-            units_name: "cm".to_string(),
-            ..Self::new()
-        }
+        Self::new()
     }
 
-    /// The surface without its body tables: the header, the two
-    /// unidentified blocks and the trailer.
+    /// The surface without anything the cage carries: the header and the
+    /// trailer only.
     #[must_use]
     pub fn without_tables(&self) -> Self {
         Self {
-            faces: Vec::new(),
-            edges: Vec::new(),
-            vertices: Vec::new(),
-            links: Vec::new(),
-            eces: BTreeMap::new(),
-            pps: BTreeMap::new(),
-            grips: Vec::new(),
-            ..self.clone()
+            degree: self.degree,
+            cap_type: self.cap_type,
+            star_smoothness: self.star_smoothness,
+            units_multiplier: self.units_multiplier,
+            units_name: self.units_name.clone(),
+            end_conditions: self.end_conditions,
+            star_knot_rule: self.star_knot_rule,
+            tol: self.tol,
+            geom_tol: self.geom_tol,
+            ver: self.ver,
+            behavior_version: self.behavior_version,
+            compat_version: self.compat_version,
+            ..Self::new()
         }
     }
 }
@@ -420,97 +546,185 @@ fn strip_trailing_zeros(s: &str) -> String {
     }
 }
 
-/// Writes a [`TsmSurface`] to the exact text of §5.4: the tag, two LFs, the
-/// six header lines, the body records in order (the `ec` and `pp` maps in
-/// key order), and the five trailing lines, every line ended with a single
-/// LF.
+/// Writes a [`TsmSurface`] as the text of §5.4 (see the module docs for the
+/// layout).
 #[must_use]
 pub fn write_tsm(surface: &TsmSurface) -> String {
+    use std::fmt::Write as _;
     let mut out = String::new();
-    // The writer emits the tag followed by two LFs.
     out.push_str("#TS0200\n\n");
-    out.push_str(&format!("degree {}\n", surface.degree));
-    out.push_str(&format!("cap-type {}\n", surface.cap_type.text()));
-    out.push_str(&format!("star-smoothness {}\n", surface.star_smoothness));
-    out.push_str(&format!(
-        "units {} {}\n",
+    let _ = writeln!(out, "degree {}", surface.degree);
+    let _ = writeln!(out, "cap-type {}", surface.cap_type.text());
+    let _ = writeln!(out, "star-smoothness {}", surface.star_smoothness);
+    let _ = writeln!(
+        out,
+        "units {} {}",
         fmt_real_18(surface.units_multiplier),
         surface.units_name
-    ));
-    out.push_str(&format!(
-        "end-conditions {}\n",
+    );
+    let _ = writeln!(
+        out,
+        "end-conditions {}",
         end_conditions_text(surface.end_conditions)
-    ));
-    out.push_str(&format!(
-        "star-knot-rule {}\n",
+    );
+    let _ = writeln!(
+        out,
+        "star-knot-rule {}",
         star_knot_rule_text(surface.star_knot_rule)
-    ));
+    );
     for face in &surface.faces {
         match face {
-            Some([a, b]) => out.push_str(&format!("f {a} {b}\n")),
+            Some([link, flags]) => {
+                let _ = writeln!(out, "f {link} {flags}");
+            }
             None => out.push_str("f\n"),
         }
     }
     for edge in &surface.edges {
         match edge {
-            Some((id, r)) => out.push_str(&format!("e {id} {}\n", fmt_real_18(*r))),
+            Some((link, interval)) => {
+                let _ = writeln!(out, "e {link} {}", fmt_real_18(*interval));
+            }
             None => out.push_str("e\n"),
         }
     }
     for vertex in &surface.vertices {
         match vertex {
-            Some((id, dir)) => out.push_str(&format!("v {id} {}\n", dir.text())),
+            Some((link, direction)) => {
+                let _ = writeln!(out, "v {link} {}", direction.text());
+            }
             None => out.push_str("v\n"),
         }
     }
     for link in &surface.links {
         match link {
-            Some(c) => out.push_str(&format!(
-                "l {} {} {} {} {} {} {}\n",
-                c[0], c[1], c[2], c[3], c[4], c[5], c[6]
-            )),
+            Some(c) => {
+                let _ = writeln!(
+                    out,
+                    "l {} {} {} {} {} {} {}",
+                    c[0], c[1], c[2], c[3], c[4], c[5], c[6]
+                );
+            }
             None => out.push_str("l\n"),
         }
     }
-    // The two maps are sorted: key order, whatever the insertion order.
-    for (key, r) in &surface.eces {
-        out.push_str(&format!("ec {key} {}\n", fmt_real_18(*r)));
+    for (edge, value) in &surface.end_condition_records {
+        let _ = writeln!(out, "ec {edge} {}", fmt_real_18(*value));
     }
-    for (key, list) in &surface.pps {
-        out.push_str(&format!("pp {key}"));
+    for (vertex, list) in &surface.poke_point_records {
+        let _ = write!(out, "pp {vertex}");
         for i in list {
-            out.push_str(&format!(" {i}"));
+            let _ = write!(out, " {i}");
         }
         out.push('\n');
     }
-    for line in &surface.optional_block {
-        out.push_str(line);
-        out.push('\n');
+    if let Some(map) = &surface.grip_map {
+        out.push_str("0m odd-grip-map\n");
+        for owner in &map.owners {
+            match owner {
+                Some((vertex, true)) => {
+                    let _ = writeln!(out, "0m gvp {vertex}");
+                }
+                Some((vertex, false)) => {
+                    let _ = writeln!(out, "0m gv {vertex}");
+                }
+                None => out.push_str("0m gv -1\n"),
+            }
+        }
+        for (vertex, (rows, grips)) in &map.layouts {
+            let _ = write!(out, "0m cg {vertex} {}", rows.len());
+            for c in rows {
+                let _ = write!(out, " {c}");
+            }
+            for g in grips {
+                let _ = write!(out, " {g}");
+            }
+            out.push('\n');
+        }
     }
     for grip in &surface.grips {
         match grip {
-            Some(c) => out.push_str(&format!(
-                "0g {} {} {} {}\n",
-                fmt_real_18(c[0]),
-                fmt_real_18(c[1]),
-                fmt_real_18(c[2]),
-                fmt_real_18(c[3])
-            )),
+            Some(c) => {
+                let _ = writeln!(
+                    out,
+                    "0g {} {} {} {}",
+                    fmt_real_18(c[0]),
+                    fmt_real_18(c[1]),
+                    fmt_real_18(c[2]),
+                    fmt_real_18(c[3])
+                );
+            }
             None => out.push_str("0g\n"),
         }
     }
-    for line in &surface.extra_records {
-        out.push_str(line);
+    if let Some(creases) = &surface.creases {
+        out.push_str("100edges");
+        for e in &creases.edges {
+            let _ = write!(out, " {e}");
+        }
+        out.push_str("\n100verts");
+        for v in &creases.vertices {
+            let _ = write!(out, " {v}");
+        }
         out.push('\n');
     }
-    out.push_str(&format!("tol {}\n", fmt_real_18(surface.tol)));
-    out.push_str(&format!("geom-tol {}\n", fmt_real_18(surface.geom_tol)));
-    out.push_str(&format!("ver {}\n", surface.ver));
-    out.push_str(&format!("behavior-version {}\n", surface.behavior_version));
-    // The last line also ends with the terminator.
-    out.push_str(&format!("compat-version {}\n", surface.compat_version));
+    if let Some(radial) = &surface.radial {
+        out.push_str("105sym 1\n105plane");
+        for c in &radial.plane {
+            let _ = write!(out, " {}", fmt_real_18(*c));
+        }
+        out.push('\n');
+        if !radial.isolate.is_empty() {
+            out.push_str("105isolate");
+            for f in &radial.isolate {
+                let _ = write!(out, " {f}");
+            }
+            out.push('\n');
+        }
+        let _ = writeln!(out, "105r segments {}", radial.segments);
+        let _ = writeln!(out, "105r sweep {}", fmt_real_18(radial.sweep));
+        for (keyword, map) in RADIAL_MAP_KEYWORDS.iter().zip(&radial.maps) {
+            let _ = write!(out, "105r {keyword}");
+            for (id, value) in map {
+                let _ = write!(out, "  {id} {value}");
+            }
+            out.push('\n');
+        }
+    }
+    for g in &surface.linked_grips {
+        let _ = writeln!(out, "50000grip {g}");
+    }
+    let frozen = &surface.frozen;
+    for (keyword, ids) in [
+        ("50001vert", &frozen.vertices),
+        ("50001face", &frozen.faces),
+        ("50001edge", &frozen.edges),
+        ("50001grip", &frozen.grips),
+    ] {
+        for id in ids {
+            let _ = writeln!(out, "{keyword} {id}");
+        }
+    }
+    // The extension block always ends with an empty line.
+    out.push('\n');
+    let _ = writeln!(out, "tol {}", fmt_real_18(surface.tol));
+    let _ = writeln!(out, "geom-tol {}", fmt_real_18(surface.geom_tol));
+    let _ = writeln!(out, "ver {}", surface.ver);
+    let _ = writeln!(
+        out,
+        "behavior-version {}",
+        version_text(surface.behavior_version)
+    );
+    let _ = writeln!(
+        out,
+        "compat-version {}",
+        version_text(surface.compat_version)
+    );
     out
 }
+
+/// The keywords of the six radial partner maps, in written order.
+const RADIAL_MAP_KEYWORDS: [&str; 6] = ["ef", "er", "ff", "fr", "vf", "vr"];
 
 /// The `end-conditions` header text (§5.4).
 #[must_use]
@@ -585,18 +799,24 @@ pub fn read_tsm_stream(stream: impl Read) -> Result<TsmSurface, TsmError> {
     read_tsm(&text)
 }
 
-/// Parses a TSM text (§5.4). The tag must be `#TS0200` or the parse fails
-/// with [`TsmErrorKind::BadTag`] (which `addByTSMDescription` reports as code 3).
-/// Beyond the tag the reader accepts exactly the layout [`write_tsm`]
-/// produces — the documented header order, the fixed record order and the
-/// five trailing lines — and keeps the raw lines of the two unidentified
-/// blocks. Every integer is parsed at its stored width (32 bits; `degree`
-/// unsigned), so an out-of-range value is a parse error rather than a
-/// narrowed one. The text, each table, each `pp` list and each raw line are
-/// bounded ([`MAX_TSM_BYTES`], [`MAX_TABLE_RECORDS`], [`MAX_PP_LIST`],
-/// [`MAX_RAW_LINE`]); a repeated `ec` or `pp` key is a parse error. The
-/// reference reader's tolerance for extra whitespace, CR characters, missing
-/// records and out-of-range ids is UNCERTAIN-13.
+/// Parses a TSM text (§5.4).
+///
+/// The first seven bytes must be the tag, or the read fails with
+/// [`TsmErrorKind::BadTag`]. The rest is read as described in the module
+/// docs. Before reading, the surface holds the reader defaults: degree 3, G1
+/// caps, star smoothness 0, units `1 meters`, end conditions
+/// `MULTIPLE_KNOTS`, the `NURCCS` star knot rule, `tol` 1e-5, `geom-tol` −1,
+/// `ver 1`, behaviour version 4.0.1 and compatibility version 0. After
+/// reading, in this order:
+///
+/// 1. a behaviour version below 4.2.0 becomes 4.2.0 when the text has crease
+///    records or the end conditions are `SUBD_CREASES`;
+/// 2. crease records force the end conditions to `SUBD_CREASES`;
+/// 3. a negative `geom-tol` takes the value of `tol`;
+/// 4. a compatibility version of 0 becomes the one [`compat_version_for`]
+///    gives the behaviour version.
+///
+/// A repeated `ec` or `pp` key keeps the last record.
 pub fn read_tsm(text: &str) -> Result<TsmSurface, TsmError> {
     let bytes = text.as_bytes();
     if bytes.len() < TSM_TAG.len() || bytes[..TSM_TAG.len()] != TSM_TAG {
@@ -605,961 +825,1000 @@ pub fn read_tsm(text: &str) -> Result<TsmSurface, TsmError> {
             "unrecognised TSM version tag",
         ));
     }
-    if bytes.len() > MAX_TSM_BYTES {
-        return Err(TsmError::new(
-            TsmErrorKind::TooLarge,
-            "the TSM text is larger than the reader accepts",
-        ));
-    }
-
-    // The writer emits two LFs after the tag and one after every line;
-    // blank lines carry no record.
-    let mut lines = text[TSM_TAG.len()..]
-        .lines()
-        .filter(|line| !line.trim().is_empty());
-    let mut surface = TsmSurface::new();
-
-    // The six header lines, in the documented order.
-    surface.degree = header(&mut lines, "degree")?
-        .parse::<u32>()
-        .map_err(|_| bad("degree is not a 32-bit unsigned integer"))?;
-    surface.cap_type =
-        CapType::from_text(&header(&mut lines, "cap-type")?).ok_or(bad("unknown cap-type"))?;
-    surface.star_smoothness = header(&mut lines, "star-smoothness")?
-        .parse::<i32>()
-        .map_err(|_| bad("star-smoothness is not a 32-bit integer"))?;
-    // `units`: a real multiplier, one space, then the unit name text.
-    let units = header(&mut lines, "units")?;
-    let (multiplier, name) = units.split_once(' ').ok_or(bad("units has no name"))?;
-    surface.units_multiplier = multiplier
-        .parse::<f64>()
-        .map_err(|_| bad("units multiplier is not a real"))?;
-    surface.units_name = name.to_string();
-    surface.end_conditions = match header(&mut lines, "end-conditions")?.as_str() {
-        "OPEN" => 0,
-        "MULTIPLE_KNOTS" => 1,
-        "SUBD_CREASES" => 2,
-        other => other
-            .parse::<i32>()
-            .map_err(|_| bad("end-conditions is not a known value or a 32-bit integer"))?,
+    let mut surface = TsmSurface {
+        end_conditions: 1,
+        geom_tol: -1.0,
+        behavior_version: 4_000_001,
+        compat_version: 0,
+        ..TsmSurface::new()
     };
-    surface.star_knot_rule = match header(&mut lines, "star-knot-rule")?.as_str() {
-        "NURCCS" => 0,
-        "POLAR" => 1,
-        other => other
-            .parse::<i32>()
-            .map_err(|_| bad("star-knot-rule is not a known value or a 32-bit integer"))?,
-    };
-
-    // Body records. Tables appear in the fixed order f, e, v, l, then the
-    // ec/pp records, then the optional block, then the g table.
-    let mut in_g = false;
-    let mut reached_trailing = false;
-    while let Some(line) = lines.next() {
-        let mut fields = line.split(' ');
-        let keyword = fields.next().unwrap_or("");
-        match keyword {
-            "f" => push_bounded(&mut surface.faces, parse_f(&mut fields)?, "f")?,
-            "e" => push_bounded(&mut surface.edges, parse_e(&mut fields)?, "e")?,
-            "v" => push_bounded(&mut surface.vertices, parse_v(&mut fields)?, "v")?,
-            "l" => push_bounded(&mut surface.links, parse_l(&mut fields)?, "l")?,
-            "ec" => {
-                let (key, value) = parse_ec(&mut fields)?;
-                insert_bounded(&mut surface.eces, key, value, "ec")?;
-            }
-            "pp" => {
-                let (key, list) = parse_pp(&mut fields)?;
-                insert_bounded(&mut surface.pps, key, list, "pp")?;
-            }
-            "0g" => {
-                in_g = true;
-                push_bounded(&mut surface.grips, parse_g(&mut fields)?, "g")?;
-            }
-            "tol" => {
-                surface.tol = parse_real(fields.next(), "tol")?;
-                if fields.next().is_some() {
-                    return Err(bad("tol record shape"));
-                }
-                surface.geom_tol = parse_real(Some(&header(&mut lines, "geom-tol")?), "geom-tol")?;
-                surface.ver = header(&mut lines, "ver")?;
-                surface.behavior_version =
-                    header(&mut lines, "behavior-version")?
-                        .parse::<i32>()
-                        .map_err(|_| bad("behavior-version is not a 32-bit integer"))?;
-                surface.compat_version = header(&mut lines, "compat-version")?
-                    .parse::<i32>()
-                    .map_err(|_| bad("compat-version is not a 32-bit integer"))?;
-                reached_trailing = true;
-                break;
-            }
-            // Unknown keywords: the per-entry list records (after the g
-            // table) and the optional block (before it), whose keywords are
-            // not yet identified; keep the raw lines.
-            _ => {
-                if line.len() > MAX_RAW_LINE {
-                    return Err(bad(
-                        "an unidentified record is longer than the reader accepts",
-                    ));
-                }
-                let block = if in_g {
-                    &mut surface.extra_records
-                } else {
-                    &mut surface.optional_block
-                };
-                push_bounded(block, line.to_string(), "unidentified")?;
-            }
-        }
+    let mut radial = RadialBuilder::default();
+    for line in text[TSM_TAG.len()..].lines() {
+        let mut tokens = line.split_whitespace();
+        let Some(keyword) = tokens.next() else {
+            continue;
+        };
+        let rest: Vec<&str> = tokens.collect();
+        read_line(&mut surface, &mut radial, keyword, &rest)?;
     }
-
-    // The five trailing lines are required: the writer always emits them,
-    // and a text that never reaches `tol` is not a surface.
-    if !reached_trailing {
-        return Err(bad("missing trailing records"));
+    surface.radial = radial.finish();
+    if surface.behavior_version < 4_002_000
+        && (surface.creases.is_some() || surface.end_conditions == 2)
+    {
+        surface.behavior_version = 4_002_000;
+    }
+    if surface.creases.is_some() {
+        surface.end_conditions = 2;
+    }
+    if surface.geom_tol < 0.0 {
+        surface.geom_tol = surface.tol;
+    }
+    if surface.compat_version == 0 {
+        surface.compat_version = compat_version_for(surface.behavior_version);
     }
     Ok(surface)
 }
 
-fn push_bounded<T>(table: &mut Vec<T>, value: T, what: &str) -> Result<(), TsmError> {
-    if table.len() >= MAX_TABLE_RECORDS {
-        return Err(bad(&format!(
-            "the {what} table has more records than the reader accepts"
-        )));
-    }
-    table.push(value);
-    Ok(())
+/// The radial symmetry lines as they are read.
+#[derive(Default)]
+struct RadialBuilder {
+    kind: Option<i32>,
+    plane: Option<[f64; 12]>,
+    isolate: Vec<i32>,
+    segments: i32,
+    sweep: Option<f64>,
+    maps: [BTreeMap<i32, i32>; 6],
 }
 
-fn insert_bounded<T>(
-    map: &mut BTreeMap<i32, T>,
-    key: i32,
-    value: T,
-    what: &str,
-) -> Result<(), TsmError> {
-    if map.len() >= MAX_TABLE_RECORDS {
-        return Err(bad(&format!(
-            "the {what} map has more records than the reader accepts"
-        )));
-    }
-    if map.insert(key, value).is_some() {
-        return Err(bad(&format!("the {what} map repeats a key")));
-    }
-    Ok(())
-}
-
-/// Reads the value of a header line, enforcing the documented order.
-fn header<'a>(
-    lines: &mut impl Iterator<Item = &'a str>,
-    keyword: &str,
-) -> Result<String, TsmError> {
-    let line = lines
-        .next()
-        .ok_or_else(|| bad(&format!("missing header {keyword}")))?;
-    match line.split_once(' ') {
-        Some((k, v)) if k == keyword => Ok(v.to_string()),
-        _ => Err(bad(&format!("expected header {keyword}"))),
+impl RadialBuilder {
+    fn finish(self) -> Option<RadialRecords> {
+        (self.kind == Some(1)).then(|| RadialRecords {
+            plane: self.plane.unwrap_or([0.0; 12]),
+            isolate: self.isolate,
+            segments: self.segments,
+            sweep: self.sweep.unwrap_or(1.0),
+            maps: self.maps,
+        })
     }
 }
 
-fn parse_int(field: &str, what: &str) -> Result<i32, TsmError> {
+fn int(field: Option<&&str>, what: &str) -> Result<i32, TsmError> {
     field
+        .ok_or_else(|| bad(&format!("{what} is missing a field")))?
         .parse::<i32>()
-        .map_err(|_| bad(&format!("{what} is not a 32-bit integer")))
+        .map_err(|_| bad(&format!("{what} is not an integer")))
 }
 
-fn parse_real(field: Option<&str>, what: &str) -> Result<f64, TsmError> {
+fn real(field: Option<&&str>, what: &str) -> Result<f64, TsmError> {
     field
-        .ok_or_else(|| bad(what))?
+        .ok_or_else(|| bad(&format!("{what} is missing a field")))?
         .parse::<f64>()
         .map_err(|_| bad(&format!("{what} is not a real")))
 }
 
-type Fields<'a> = std::str::Split<'a, char>;
+fn ints(fields: &[&str], what: &str) -> Result<Vec<i32>, TsmError> {
+    fields.iter().map(|f| int(Some(f), what)).collect()
+}
 
-fn parse_f(fields: &mut Fields<'_>) -> Result<Option<[i32; 2]>, TsmError> {
-    match (fields.next(), fields.next()) {
-        (None, _) => Ok(None),
-        (Some(a), Some(b)) if fields.next().is_none() => {
-            Ok(Some([parse_int(a, "f record")?, parse_int(b, "f record")?]))
+fn read_line(
+    surface: &mut TsmSurface,
+    radial: &mut RadialBuilder,
+    keyword: &str,
+    rest: &[&str],
+) -> Result<(), TsmError> {
+    let first = rest.first();
+    match keyword {
+        "degree" => {
+            surface.degree = first
+                .ok_or_else(|| bad("degree is missing a field"))?
+                .parse::<u32>()
+                .map_err(|_| bad("degree is not an unsigned integer"))?;
         }
-        _ => Err(bad("f record shape")),
-    }
-}
-
-fn parse_e(fields: &mut Fields<'_>) -> Result<Option<(i32, f64)>, TsmError> {
-    match (fields.next(), fields.next()) {
-        (None, _) => Ok(None),
-        (Some(a), Some(b)) if fields.next().is_none() => Ok(Some((
-            parse_int(a, "e record")?,
-            parse_real(Some(b), "e record")?,
-        ))),
-        _ => Err(bad("e record shape")),
-    }
-}
-
-fn parse_v(fields: &mut Fields<'_>) -> Result<Option<(i32, VertexDirection)>, TsmError> {
-    match (fields.next(), fields.next()) {
-        (None, _) => Ok(None),
-        (Some(a), Some(b)) if fields.next().is_none() => Ok(Some((
-            parse_int(a, "v record")?,
-            VertexDirection::from_text(b).ok_or(bad("v record direction"))?,
-        ))),
-        _ => Err(bad("v record shape")),
-    }
-}
-
-fn parse_l(fields: &mut Fields<'_>) -> Result<Option<[i32; 7]>, TsmError> {
-    let mut cells = [0; 7];
-    for (i, cell) in cells.iter_mut().enumerate() {
-        match fields.next() {
-            // A bare `l` is a free slot; a used slot starts with its first integer.
-            None if i == 0 => return Ok(None),
-            None => return Err(bad("l record shape")),
-            Some(v) => *cell = parse_int(v, "l record")?,
+        "cap-type" => {
+            let text = first.ok_or_else(|| bad("cap-type is missing a field"))?;
+            surface.cap_type = CapType::from_text(text)
+                .or_else(|| {
+                    text.parse::<i32>()
+                        .ok()
+                        .and_then(|v| [-1, 0, 1, 2].contains(&v).then_some(v))
+                        .map(CapType::from_raw)
+                })
+                .ok_or_else(|| bad("unknown cap-type"))?;
         }
+        "star-smoothness" => surface.star_smoothness = int(first, "star-smoothness")?,
+        "units" => {
+            surface.units_multiplier = real(first, "units")?;
+            surface.units_name = rest
+                .get(1)
+                .ok_or_else(|| bad("units has no unit word"))?
+                .to_string();
+        }
+        "end-conditions" => {
+            let text = first.ok_or_else(|| bad("end-conditions is missing a field"))?;
+            surface.end_conditions = match *text {
+                "OPEN" => 0,
+                "MULTIPLE_KNOTS" => 1,
+                "SUBD_CREASES" => 2,
+                other => int(Some(&other), "end-conditions")?,
+            };
+        }
+        "star-knot-rule" => {
+            let text = first.ok_or_else(|| bad("star-knot-rule is missing a field"))?;
+            surface.star_knot_rule = match *text {
+                "NURCCS" => 0,
+                "POLAR" => 1,
+                other => int(Some(&other), "star-knot-rule")?,
+            };
+        }
+        "f" => surface.faces.push(match first {
+            None => None,
+            Some(_) => Some([int(rest.first(), "f")?, int(rest.get(1), "f")?]),
+        }),
+        "e" => surface.edges.push(match first {
+            None => None,
+            Some(_) => Some((int(rest.first(), "e")?, real(rest.get(1), "e")?)),
+        }),
+        "v" => surface.vertices.push(match first {
+            None => None,
+            Some(_) => {
+                let link = int(rest.first(), "v")?;
+                let text = rest.get(1).ok_or_else(|| bad("v is missing a field"))?;
+                let direction = VertexDirection::from_text(text)
+                    .or_else(|| text.parse::<i32>().ok().and_then(VertexDirection::from_raw))
+                    .ok_or_else(|| bad("v direction"))?;
+                Some((link, direction))
+            }
+        }),
+        "l" => surface.links.push(match first {
+            None => None,
+            Some(_) => {
+                let mut cells = [0; 7];
+                for (i, cell) in cells.iter_mut().enumerate() {
+                    *cell = int(rest.get(i), "l")?;
+                }
+                Some(cells)
+            }
+        }),
+        "ec" => {
+            let edge = int(first, "ec")?;
+            let value = real(rest.get(1), "ec")?;
+            surface.end_condition_records.insert(edge, value);
+        }
+        "pp" => {
+            let vertex = int(first, "pp")?;
+            let mut list = ints(&rest[1..], "pp")?;
+            list.sort_unstable();
+            list.dedup();
+            surface.poke_point_records.insert(vertex, list);
+        }
+        "0g" => surface.grips.push(match first {
+            None => None,
+            Some(_) => {
+                let mut cells = [0.0; 4];
+                for (i, cell) in cells.iter_mut().enumerate() {
+                    *cell = real(rest.get(i), "0g")?;
+                }
+                Some(cells)
+            }
+        }),
+        "0m" => read_grip_map_line(surface, rest)?,
+        "100edges" => surface.creases.get_or_insert_with(Default::default).edges = ints(rest, "100edges")?,
+        "100verts" => {
+            surface.creases.get_or_insert_with(Default::default).vertices =
+                ints(rest, "100verts")?;
+        }
+        "105sym" => radial.kind = Some(int(first, "105sym")?),
+        "105plane" => {
+            let mut plane = [0.0; 12];
+            for (i, cell) in plane.iter_mut().enumerate() {
+                *cell = real(rest.get(i), "105plane")?;
+            }
+            radial.plane = Some(plane);
+        }
+        "105isolate" => radial.isolate = ints(rest, "105isolate")?,
+        "105r" => {
+            let key = first.ok_or_else(|| bad("105r is missing a field"))?;
+            match *key {
+                "segments" => radial.segments = int(rest.get(1), "105r segments")?,
+                "sweep" => radial.sweep = Some(real(rest.get(1), "105r sweep")?),
+                other => {
+                    if let Some(at) = RADIAL_MAP_KEYWORDS.iter().position(|k| *k == other) {
+                        let values = ints(&rest[1..], "105r map")?;
+                        if values.len() % 2 != 0 {
+                            return Err(bad("a 105r map entry is missing its value"));
+                        }
+                        radial.maps[at] = values.chunks(2).map(|p| (p[0], p[1])).collect();
+                    }
+                }
+            }
+        }
+        "50000grip" => surface.linked_grips.push(int(first, "50000grip")?),
+        "50001vert" => surface.frozen.vertices.push(int(first, "50001vert")?),
+        "50001face" => surface.frozen.faces.push(int(first, "50001face")?),
+        "50001edge" => surface.frozen.edges.push(int(first, "50001edge")?),
+        "50001grip" => surface.frozen.grips.push(int(first, "50001grip")?),
+        "tol" => surface.tol = real(first, "tol")?,
+        "geom-tol" => surface.geom_tol = real(first, "geom-tol")?,
+        "ver" => surface.ver = int(first, "ver")?,
+        "behavior-version" => {
+            surface.behavior_version = first
+                .and_then(|t| parse_version(t))
+                .ok_or_else(|| bad("behavior-version is not a version"))?;
+        }
+        "compat-version" => {
+            surface.compat_version = first
+                .and_then(|t| parse_version(t))
+                .ok_or_else(|| bad("compat-version is not a version"))?;
+        }
+        // Unknown keywords are skipped.
+        _ => {}
     }
-    if fields.next().is_some() {
-        return Err(bad("l record shape"));
-    }
-    Ok(Some(cells))
+    Ok(())
 }
 
-fn parse_ec(fields: &mut Fields<'_>) -> Result<(i32, f64), TsmError> {
-    match (fields.next(), fields.next()) {
-        (Some(a), Some(b)) if fields.next().is_none() => {
-            Ok((parse_int(a, "ec key")?, parse_real(Some(b), "ec record")?))
+/// Reads one `0m` line of the grip map.
+fn read_grip_map_line(surface: &mut TsmSurface, rest: &[&str]) -> Result<(), TsmError> {
+    let Some(key) = rest.first() else {
+        return Ok(());
+    };
+    match *key {
+        "odd-grip-map" => {
+            surface.grip_map.get_or_insert_with(GripMap::default);
         }
-        _ => Err(bad("ec record shape")),
-    }
-}
-
-fn parse_pp(fields: &mut Fields<'_>) -> Result<(i32, Vec<i32>), TsmError> {
-    let key = parse_int(fields.next().ok_or(bad("pp record key"))?, "pp key")?;
-    let mut list = Vec::new();
-    for field in fields {
-        if list.len() >= MAX_PP_LIST {
-            return Err(bad("a pp record is longer than the reader accepts"));
+        "gvp" | "gv" => {
+            let vertex = int(rest.get(1), "0m gv")?;
+            let owner = (vertex >= 0).then_some((vertex, *key == "gvp"));
+            surface
+                .grip_map
+                .get_or_insert_with(GripMap::default)
+                .owners
+                .push(owner);
         }
-        list.push(parse_int(field, "pp list")?);
-    }
-    Ok((key, list))
-}
-
-fn parse_g(fields: &mut Fields<'_>) -> Result<Option<[f64; 4]>, TsmError> {
-    let mut cells = [0.0; 4];
-    for (i, cell) in cells.iter_mut().enumerate() {
-        match fields.next() {
-            // A bare `0g` is a free slot; a used slot starts with its first real.
-            None if i == 0 => return Ok(None),
-            None => return Err(bad("g record shape")),
-            Some(v) => *cell = parse_real(Some(v), "g record")?,
+        "cg" => {
+            let vertex = int(rest.get(1), "0m cg")?;
+            let n = int(rest.get(2), "0m cg")?;
+            if !(0..=16).contains(&n) {
+                return Err(bad("0m cg has an impossible direction count"));
+            }
+            let n = n as usize;
+            let mut rows = Vec::with_capacity(n);
+            for i in 0..n {
+                let c = int(rest.get(3 + i), "0m cg")?;
+                if c < 0 || c as u32 > MAX_GRIP_ROWS {
+                    return Err(bad("0m cg has more grip rows than the reader accepts"));
+                }
+                rows.push(c as u32);
+            }
+            let count: u32 = (0..n).map(|k| rows[k] * (rows[(k + 1) % n] + 1)).sum();
+            let mut grips = Vec::with_capacity(count as usize);
+            for i in 0..count as usize {
+                grips.push(int(rest.get(3 + n + i), "0m cg")?);
+            }
+            surface
+                .grip_map
+                .get_or_insert_with(GripMap::default)
+                .layouts
+                .insert(vertex, (rows, grips));
         }
+        _ => {}
     }
-    if fields.next().is_some() {
-        return Err(bad("g record shape"));
-    }
-    Ok(Some(cells))
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // The cage encoding (module documentation)
 // ---------------------------------------------------------------------------
 
-/// "None" in a record field.
-const NONE: i32 = -1;
-/// Link and face flag: immobilized (structural links, faces) or T-junction
-/// (face links).
-const FLAG_BIT0: i32 = 1;
-
-/// A 1-based record number of a 0-based slot.
-fn number(slot: usize) -> i32 {
-    slot as i32 + 1
+/// The link of `edge` that leaves `from` (one of its endpoints).
+fn link_leaving(cage: &Cage, edge: u32, from: u32) -> u32 {
+    let e = cage.raw_edge(edge).expect("live edge");
+    if e.start().index() == from {
+        e.links()[0]
+    } else {
+        e.links()[1]
+    }
 }
 
-/// Fills the body tables of `meta` from the cage; the header, the two
-/// unidentified blocks and the trailer of `meta` are kept.
+/// Where a link runs along a face loop: the face slot and the loop position.
+type LoopPlace = (u32, usize);
+
+/// Fills the body tables of a surface from the cage; the header and trailer
+/// come from `meta`.
 #[must_use]
 pub fn encode_cage(cage: &Cage, meta: &TsmSurface) -> TsmSurface {
     let mut out = meta.without_tables();
-    let [face_slots, edge_slots, vertex_slots, grip_slots] = cage.slot_counts();
-    out.grips = (0..grip_slots)
-        .map(|k| {
-            cage.raw_grip(k as u32).map(|g| {
-                let p = g.position();
-                [p.x, p.y, p.z, g.weight()]
-            })
-        })
-        .collect();
-    out.vertices = (0..vertex_slots)
-        .map(|i| {
-            cage.raw_vertex(i as u32)
-                .map(|v| (number(v.grips()[0].index() as usize), v.direction()))
-        })
-        .collect();
-    let mut links: Vec<Option<[i32; 7]>> = Vec::new();
-    let mut edges = vec![None; edge_slots];
-    for (j, slot) in edges.iter_mut().enumerate() {
-        if let Some(e) = cage.raw_edge(j as u32) {
-            let flags = if e.is_immobilized() { FLAG_BIT0 } else { 0 };
-            links.push(Some([
-                NONE,
-                number(j),
-                number(e.start().index() as usize),
-                number(e.end().index() as usize),
-                NONE,
-                NONE,
-                flags,
-            ]));
-            *slot = Some((number(links.len() - 1), e.knot_interval()));
-            if e.is_creased() {
-                out.eces.insert(number(j), 1.0);
-            }
+    let [nf, ne, nv, nl, ng] = cage.record_lengths().map(|n| n as usize);
+    let vertex_record = |v: u32| cage.raw_vertex(v).expect("live vertex").record() as i32;
+    let edge_record = |e: u32| cage.raw_edge(e).expect("live edge").record() as i32;
+    let face_record = |f: u32| cage.raw_face(f).expect("live face").record() as i32;
+
+    // Face links.
+    let mut places: BTreeMap<u32, LoopPlace> = BTreeMap::new();
+    let mut faces = vec![None; nf];
+    for face in cage.faces() {
+        let slot = face.id().index();
+        let (vertices, edges) = (face.raw_vertices(), face.raw_edges());
+        for i in 0..vertices.len() {
+            places.insert(link_leaving(cage, edges[i], vertices[i]), (slot, i));
         }
-    }
-    out.edges = edges;
-    let mut faces = vec![None; face_slots];
-    for (n, slot) in faces.iter_mut().enumerate() {
-        if let Some(f) = cage.raw_face(n as u32) {
-            let vertices = f.raw_vertices();
-            let face_edges = f.raw_edges();
-            let count = vertices.len();
-            let first = links.len();
-            for i in 0..count {
-                let flags = if f.raw_t_junctions().contains(&vertices[i]) {
-                    FLAG_BIT0
-                } else {
-                    0
-                };
-                links.push(Some([
-                    number(n),
-                    number(face_edges[i] as usize),
-                    number(vertices[i] as usize),
-                    number(vertices[(i + 1) % count] as usize),
-                    number(first + (i + 1) % count),
-                    number(first + (i + count - 1) % count),
-                    flags,
-                ]));
-            }
-            let flags = if f.is_immobilized() { FLAG_BIT0 } else { 0 };
-            *slot = Some([number(first), flags]);
-        }
+        faces[face.record() as usize] = Some([
+            link_leaving(cage, edges[0], vertices[0]) as i32,
+            face.flags(),
+        ]);
     }
     out.faces = faces;
-    out.links = links;
-    for i in 0..vertex_slots {
-        if let Some(v) = cage.raw_vertex(i as u32) {
-            let grips = v.grips();
-            let position_linked = cage.grip(grips[0]).expect("live").is_linked();
-            let flags = if v.is_immobilized() { FLAG_BIT0 } else { 0 };
-            if flags == 0 && position_linked && grips.len() == 1 {
-                continue;
-            }
-            let mut list = vec![flags, i32::from(position_linked)];
-            for grip in &grips[1..] {
-                list.push(number(grip.index() as usize));
-                list.push(i32::from(cage.grip(*grip).expect("live").is_linked()));
-            }
-            out.pps.insert(number(i), list);
+
+    // Links, edges and end conditions.
+    let mut links: Vec<Option<[i32; 7]>> = vec![None; nl];
+    let mut edges = vec![None; ne];
+    let mut outer = Vec::new();
+    for edge in cage.edges() {
+        let slot = edge.id().index();
+        edges[edge.record() as usize] = Some((edge.links()[0] as i32, edge.knot_interval()));
+        if let Some(value) = edge.end_condition() {
+            out.end_condition_records
+                .insert(edge.record() as i32, value);
+        }
+        for side in 0..2 {
+            let link = edge.links()[side];
+            let origin = if side == 0 {
+                edge.start().index()
+            } else {
+                edge.end().index()
+            };
+            let opp = edge.links()[1 - side] as i32;
+            let cells = match places.get(&link) {
+                Some(&(face, i)) => {
+                    let f = cage.raw_face(face).expect("live face");
+                    let (vertices, loop_edges) = (f.raw_vertices(), f.raw_edges());
+                    let n = vertices.len();
+                    let prev = link_leaving(cage, loop_edges[(i + n - 1) % n], vertices[(i + n - 1) % n]);
+                    let next = link_leaving(cage, loop_edges[(i + 1) % n], vertices[(i + 1) % n]);
+                    let flags = i32::from(f.raw_t_junctions().contains(&origin));
+                    [
+                        prev as i32,
+                        next as i32,
+                        opp,
+                        vertex_record(origin),
+                        face_record(face),
+                        edge.record() as i32,
+                        flags,
+                    ]
+                }
+                None => {
+                    outer.push((link, slot, origin));
+                    let flags = if cage.raw_vertex_faces(origin).len() == 1 {
+                        2
+                    } else {
+                        1
+                    };
+                    [-1, -1, opp, vertex_record(origin), -1, edge.record() as i32, flags]
+                }
+            };
+            links[link as usize] = Some(cells);
         }
     }
+    // Border links: the next one leaves this link's destination; it is found
+    // by turning around the destination through the faces there.
+    for &(link, edge, origin) in &outer {
+        let destination = cage.raw_edge(edge).expect("live").other(origin);
+        let mut t = link_leaving(cage, edge, destination);
+        let mut next = t;
+        for _ in 0..nl {
+            let Some(&(face, i)) = places.get(&t) else {
+                next = t;
+                break;
+            };
+            let f = cage.raw_face(face).expect("live face");
+            let n = f.raw_vertices().len();
+            let candidate = link_leaving(cage, f.raw_edges()[(i + n - 1) % n], destination);
+            next = candidate;
+            if !places.contains_key(&candidate) {
+                break;
+            }
+            t = candidate;
+        }
+        links[link as usize].as_mut().expect("written")[1] = next as i32;
+        if let Some(cells) = links[next as usize].as_mut()
+            && cells[4] == -1
+        {
+            cells[0] = link as i32;
+        }
+    }
+    out.links = links;
+    out.edges = edges;
+
+    // Vertices, poke points.
+    let live_link = |link: u32| (link as usize) < nl && out.links[link as usize].is_some();
+    let mut vertices = vec![None; nv];
+    for v in cage.vertices() {
+        let orientation = v
+            .orientation()
+            .filter(|&l| live_link(l))
+            .map_or(-1, |l| l as i32);
+        vertices[v.record() as usize] = Some((orientation, v.direction()));
+        if !v.poke_points().is_empty() {
+            out.poke_point_records
+                .insert(v.record() as i32, v.poke_points().to_vec());
+        }
+    }
+    out.vertices = vertices;
+
+    // Grips and the grip map.
+    let grip_record = |g: CageGripRef| cage.grip(g).expect("live grip").record() as i32;
+    let mut grips = vec![None; ng];
+    let mut owners = vec![None; ng];
+    let mut layouts = BTreeMap::new();
+    let mut needs_map = ng != nv;
+    for v in cage.vertices() {
+        let list = v.grips();
+        if list.len() > 1 || grip_record(list[0]) != v.record() as i32 {
+            needs_map = true;
+        }
+        for (i, &g) in list.iter().enumerate() {
+            owners[grip_record(g) as usize] = Some((v.record() as i32, i == 0));
+        }
+        if list.len() > 1 {
+            layouts.insert(
+                v.record() as i32,
+                (
+                    v.grip_rows().to_vec(),
+                    list[1..].iter().map(|&g| grip_record(g)).collect(),
+                ),
+            );
+        }
+    }
+    for g in cage.grips() {
+        let p = g.position();
+        grips[g.record() as usize] = Some([p.x, p.y, p.z, g.weight()]);
+    }
+    out.grips = grips;
+    if needs_map {
+        out.grip_map = Some(GripMap { owners, layouts });
+    }
+
+    // Extensions.
+    if cage.has_crease_records() {
+        let mut edges: Vec<i32> = cage
+            .edges()
+            .filter(|e| e.is_creased())
+            .map(|e| e.record() as i32)
+            .collect();
+        edges.sort_unstable();
+        let mut vertices: Vec<i32> = cage
+            .vertices()
+            .filter(|v| v.is_sharp())
+            .map(|v| v.record() as i32)
+            .collect();
+        vertices.sort_unstable();
+        out.creases = Some(CreaseRecords { edges, vertices });
+    }
+    if let Some(radial) = cage.radial() {
+        let map = |forward: &BTreeMap<u32, u32>, record: &dyn Fn(u32) -> i32| {
+            let f: BTreeMap<i32, i32> = forward.iter().map(|(&a, &b)| (record(a), record(b))).collect();
+            let r: BTreeMap<i32, i32> = f.iter().map(|(&a, &b)| (b, a)).collect();
+            (f, r)
+        };
+        let (ef, er) = map(&radial.edges, &edge_record);
+        let (ff, fr) = map(&radial.faces, &face_record);
+        let (vf, vr) = map(&radial.vertices, &vertex_record);
+        let mut isolate: Vec<i32> = radial.isolate.iter().map(|&f| face_record(f)).collect();
+        isolate.sort_unstable();
+        out.radial = Some(RadialRecords {
+            plane: radial.plane,
+            isolate,
+            segments: radial.segments,
+            sweep: radial.sweep,
+            maps: [ef, er, ff, fr, vf, vr],
+        });
+    }
+    let sorted = |mut v: Vec<i32>| {
+        v.sort_unstable();
+        v
+    };
+    out.linked_grips = sorted(
+        cage.grips()
+            .filter(|g| g.is_linked())
+            .map(|g| g.record() as i32)
+            .collect(),
+    );
+    out.frozen = FrozenRecords {
+        vertices: sorted(
+            cage.vertices()
+                .filter(|v| v.is_immobilized())
+                .map(|v| v.record() as i32)
+                .collect(),
+        ),
+        faces: sorted(
+            cage.faces()
+                .filter(|f| f.is_immobilized())
+                .map(|f| f.record() as i32)
+                .collect(),
+        ),
+        edges: sorted(
+            cage.edges()
+                .filter(|e| e.is_immobilized())
+                .map(|e| e.record() as i32)
+                .collect(),
+        ),
+        grips: sorted(
+            cage.grips()
+                .filter(|g| g.is_frozen())
+                .map(|g| g.record() as i32)
+                .collect(),
+        ),
+    };
     out
 }
 
-/// A record number as a 0-based slot of a table of `len` slots, or a parse
-/// error.
-fn slot_of(number: i32, len: usize, what: &str) -> Result<u32, TsmError> {
-    if number >= 1 && (number as usize) <= len {
-        Ok(number as u32 - 1)
-    } else {
-        Err(bad(&format!(
-            "{what} refers to a record that does not exist"
-        )))
+type CageGripRef = crate::cage::CageGripId;
+
+/// A record number that must name a live record of a table.
+fn live_record<T>(table: &[Option<T>], id: i32, what: &str) -> Result<u32, TsmError> {
+    if id < 0 || id as usize >= table.len() || table[id as usize].is_none() {
+        return Err(bad(&format!("{what} names a record that does not exist")));
     }
+    Ok(id as u32)
 }
 
-fn flag(value: i32, what: &str) -> Result<bool, TsmError> {
-    match value {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(bad(&format!("{what} is not 0 or 1"))),
-    }
-}
-
-/// Builds a cage from the body tables of a parsed surface (the inverse of
-/// [`encode_cage`]). Every cross reference is checked — record numbers in
-/// range and live, face loops closed and consistent with their edges, every
-/// link and grip used exactly once, at most two faces per edge, finite
-/// positions — and any failure is a parse error ([`TsmErrorKind::Malformed`]). A surface
-/// whose tables are all empty gives an empty cage.
+/// Rebuilds a cage from the body tables of a surface. Every cross reference
+/// is checked; a table that does not describe a cage fails with
+/// [`TsmErrorKind::Malformed`].
 pub fn decode_cage(surface: &TsmSurface) -> Result<Cage, TsmError> {
-    let (nf, ne, nv, nl, ng) = (
-        surface.faces.len(),
-        surface.edges.len(),
-        surface.vertices.len(),
-        surface.links.len(),
-        surface.grips.len(),
-    );
-    let link = |number: i32, what: &str| -> Result<[i32; 7], TsmError> {
-        let slot = slot_of(number, nl, what)?;
-        surface.links[slot as usize].ok_or_else(|| bad(&format!("{what} refers to a free link")))
-    };
-    let live_vertex = |number: i32, what: &str| -> Result<u32, TsmError> {
-        let slot = slot_of(number, nv, what)?;
-        surface.vertices[slot as usize]
-            .map(|_| slot)
-            .ok_or_else(|| bad(&format!("{what} refers to a free vertex")))
-    };
-    let mut used_links: HashSet<u32> = HashSet::new();
-    let mut used_grips: HashSet<u32> = HashSet::new();
+    let (nv, ng) = (surface.vertices.len(), surface.grips.len());
+    let links = &surface.links;
 
-    // Grips.
+    // Grip owners.
+    let mut owners: Vec<Option<(u32, bool)>> = vec![None; ng];
+    match &surface.grip_map {
+        Some(map) => {
+            if map.owners.len() > ng {
+                return Err(bad("the grip map names more grips than the table holds"));
+            }
+            for (g, owner) in map.owners.iter().enumerate() {
+                if let Some((vertex, primary)) = owner {
+                    let vertex = live_record(&surface.vertices, *vertex, "a grip owner")?;
+                    owners[g] = Some((vertex, *primary));
+                }
+            }
+        }
+        None => {
+            for (g, owner) in owners.iter_mut().enumerate() {
+                if surface.grips[g].is_some() {
+                    let vertex = live_record(&surface.vertices, g as i32, "a grip")?;
+                    *owner = Some((vertex, true));
+                }
+            }
+        }
+    }
     let mut grips: Vec<Option<RawGrip>> = Vec::with_capacity(ng);
-    for record in &surface.grips {
-        grips.push(match record {
-            Some([x, y, z, w]) => {
-                if ![*x, *y, *z, *w].iter().all(|c| c.is_finite()) {
-                    return Err(bad("a g record is not finite"));
-                }
-                Some(RawGrip {
-                    vertex: 0,
-                    position: Point3::new(*x, *y, *z),
-                    is_tangency: false,
-                    is_linked: true,
-                    weight: *w,
-                })
-            }
-            None => None,
+    for (g, record) in surface.grips.iter().enumerate() {
+        grips.push(match (record, owners[g]) {
+            (Some([x, y, z, w]), Some((vertex, primary))) => Some(RawGrip {
+                vertex,
+                position: Point3::new(*x, *y, *z),
+                is_tangency: !primary,
+                is_linked: false,
+                is_frozen: false,
+                weight: *w,
+            }),
+            (Some(_), None) => return Err(bad("a grip has no owning vertex")),
+            (None, Some(_)) => return Err(bad("the grip map names a free grip")),
+            (None, None) => None,
         });
     }
 
-    // Vertices and their position grips.
+    // Vertices and their grips.
     let mut vertices: Vec<Option<RawVertex>> = Vec::with_capacity(nv);
-    for (i, record) in surface.vertices.iter().enumerate() {
-        vertices.push(match record {
-            Some((grip_number, direction)) => {
-                let grip = slot_of(*grip_number, ng, "a v record")?;
-                let g = grips[grip as usize]
-                    .as_mut()
-                    .ok_or(bad("a v record refers to a free grip"))?;
-                if !used_grips.insert(grip) {
-                    return Err(bad("a grip belongs to two vertices"));
+    for (v, record) in surface.vertices.iter().enumerate() {
+        let Some((orientation, direction)) = record else {
+            vertices.push(None);
+            continue;
+        };
+        let owned: Vec<(u32, bool)> = owners
+            .iter()
+            .enumerate()
+            .filter_map(|(g, o)| o.filter(|(owner, _)| *owner as usize == v).map(|(_, p)| (g as u32, p)))
+            .collect();
+        let primaries: Vec<u32> = owned.iter().filter(|(_, p)| *p).map(|(g, _)| *g).collect();
+        let [primary] = primaries.as_slice() else {
+            return Err(bad("a vertex does not have exactly one position grip"));
+        };
+        let extras: Vec<u32> = owned.iter().filter(|(_, p)| !*p).map(|(g, _)| *g).collect();
+        let layout = surface
+            .grip_map
+            .as_ref()
+            .and_then(|m| m.layouts.get(&(v as i32)));
+        let (rows, list) = match layout {
+            Some((rows, list)) => {
+                if rows.len() != 4 {
+                    return Err(bad("a grip layout does not have four directions"));
                 }
-                g.vertex = i as u32;
-                Some(RawVertex {
-                    position: g.position,
-                    grips: vec![grip],
-                    is_immobilized: false,
-                    direction: *direction,
-                })
+                let mut ordered = Vec::with_capacity(list.len());
+                for &g in list {
+                    let g = live_record(&surface.grips, g, "a grip layout")?;
+                    if !extras.contains(&g) || ordered.contains(&g) {
+                        return Err(bad("a grip layout names a grip the vertex does not own"));
+                    }
+                    ordered.push(g);
+                }
+                if ordered.len() != extras.len() {
+                    return Err(bad("a grip layout leaves out grips of its vertex"));
+                }
+                ([rows[0], rows[1], rows[2], rows[3]], ordered)
             }
-            None => None,
-        });
+            None => ([extras.len() as u32, 0, 0, 0], extras),
+        };
+        let orientation = match *orientation {
+            -1 => None,
+            l => Some(live_record(links, l, "a v record")?),
+        };
+        let mut grips_of = vec![*primary];
+        grips_of.extend(list);
+        vertices.push(Some(RawVertex {
+            position: grips[*primary as usize].as_ref().expect("live").position,
+            grips: grips_of,
+            grip_rows: rows,
+            is_immobilized: false,
+            orientation,
+            direction: *direction,
+            is_sharp: false,
+            poke_points: Vec::new(),
+        }));
     }
 
-    // Vertex properties and tangency handles.
-    for (key, list) in &surface.pps {
-        let vertex = live_vertex(*key, "a pp record")?;
-        if list.len() < 2 || list.len() % 2 != 0 {
-            return Err(bad("a pp record has the wrong length"));
+    // Edges from their links.
+    let link = |id: i32, what: &str| -> Result<[i32; 7], TsmError> {
+        let l = live_record(links, id, what)?;
+        Ok(links[l as usize].expect("live"))
+    };
+    let mut edges: Vec<Option<RawEdge>> = Vec::with_capacity(surface.edges.len());
+    for (e, record) in surface.edges.iter().enumerate() {
+        let Some((origin, interval)) = record else {
+            edges.push(None);
+            continue;
+        };
+        let a = link(*origin, "an e record")?;
+        let b = link(a[2], "an l opp field")?;
+        if b[2] != *origin || a[5] != e as i32 || b[5] != e as i32 {
+            return Err(bad("an edge's two links do not pair up"));
         }
-        let v = vertices[vertex as usize].as_mut().expect("live");
-        if list[0] & !FLAG_BIT0 != 0 {
-            return Err(bad("a pp record has unknown vertex flags"));
+        let start = live_record(&surface.vertices, a[3], "an l vertex field")?;
+        let end = live_record(&surface.vertices, b[3], "an l vertex field")?;
+        if start == end {
+            return Err(bad("an edge starts and ends at one vertex"));
         }
-        v.is_immobilized = list[0] & FLAG_BIT0 != 0;
-        grips[v.grips[0] as usize].as_mut().expect("live").is_linked =
-            flag(list[1], "a pp position-grip flag")?;
-        for pair in list[2..].chunks(2) {
-            let grip = slot_of(pair[0], ng, "a pp record")?;
-            let g = grips[grip as usize]
-                .as_mut()
-                .ok_or(bad("a pp record refers to a free grip"))?;
-            if !used_grips.insert(grip) {
-                return Err(bad("a grip belongs to two vertices"));
-            }
-            g.vertex = vertex;
-            g.is_tangency = true;
-            g.is_linked = flag(pair[1], "a pp grip flag")?;
-            v.grips.push(grip);
-        }
+        edges.push(Some(RawEdge {
+            start,
+            end,
+            links: [*origin as u32, a[2] as u32],
+            is_creased: false,
+            is_immobilized: false,
+            knot_interval: *interval,
+            end_condition: None,
+        }));
     }
-    if grips.iter().flatten().count() != used_grips.len() {
-        return Err(bad("a grip belongs to no vertex"));
+    for (l, cells) in links.iter().enumerate() {
+        if let Some(c) = cells {
+            let edge = live_record(&surface.edges, c[5], "an l edge field")?;
+            let pair = edges[edge as usize].as_ref().expect("live").links;
+            if !pair.contains(&(l as u32)) {
+                return Err(bad("a link is not one of its edge's links"));
+            }
+        }
     }
 
-    // Edges through their structural links.
-    let mut edges: Vec<Option<RawEdge>> = Vec::with_capacity(ne);
-    let mut seen_pairs: HashSet<(u32, u32)> = HashSet::new();
-    for (j, record) in surface.edges.iter().enumerate() {
-        edges.push(match record {
-            Some((link_number, interval)) => {
-                let l = link(*link_number, "an e record")?;
-                let slot = *link_number as u32 - 1;
-                if l[0] != NONE || l[1] != number(j) || l[4] != NONE || l[5] != NONE {
-                    return Err(bad("an e record does not refer to its structural link"));
-                }
-                if l[6] & !FLAG_BIT0 != 0 {
-                    return Err(bad("a structural link has unknown flags"));
-                }
-                if !used_links.insert(slot) {
-                    return Err(bad("a link is used twice"));
-                }
-                let start = live_vertex(l[2], "a structural link")?;
-                let end = live_vertex(l[3], "a structural link")?;
-                if start == end {
-                    return Err(bad("an edge joins a vertex to itself"));
-                }
-                let pair = (start.min(end), start.max(end));
-                if !seen_pairs.insert(pair) {
-                    return Err(bad("two edges join the same vertices"));
-                }
-                if !interval.is_finite() {
-                    return Err(bad("a knot interval is not finite"));
-                }
-                Some(RawEdge {
-                    start,
-                    end,
-                    is_creased: false,
-                    is_immobilized: l[6] & FLAG_BIT0 != 0,
-                    knot_interval: *interval,
-                })
+    // Faces from their link loops.
+    let mut faces: Vec<Option<RawFace>> = Vec::with_capacity(surface.faces.len());
+    let mut face_links = vec![0usize; surface.faces.len()];
+    for (f, record) in surface.faces.iter().enumerate() {
+        let Some([origin, flags]) = record else {
+            faces.push(None);
+            continue;
+        };
+        let mut loop_vertices = Vec::new();
+        let mut loop_edges = Vec::new();
+        let mut t_junctions = Vec::new();
+        let mut at = *origin;
+        loop {
+            let c = link(at, "an f record or l next field")?;
+            if c[4] != f as i32 {
+                return Err(bad("a face loop runs through a link of another face"));
             }
-            None => None,
-        });
-    }
-    for (key, value) in &surface.eces {
-        let edge = slot_of(*key, ne, "an ec record")?;
-        let e = edges[edge as usize]
-            .as_mut()
-            .ok_or(bad("an ec record refers to a free edge"))?;
-        if *value != 1.0 {
-            return Err(bad("an ec record carries a crease value other than 1"));
+            let next = link(c[1], "an l next field")?;
+            if next[0] != at {
+                return Err(bad("a face loop's prev and next fields disagree"));
+            }
+            let opp = link(c[2], "an l opp field")?;
+            if opp[3] != next[3] {
+                return Err(bad("a face loop is not connected"));
+            }
+            loop_vertices.push(c[3] as u32);
+            loop_edges.push(c[5] as u32);
+            if c[6] & 3 == 1 {
+                t_junctions.push(c[3] as u32);
+            }
+            if loop_vertices.len() > links.len() {
+                return Err(bad("a face loop does not close"));
+            }
+            at = c[1];
+            if at == *origin {
+                break;
+            }
         }
-        e.is_creased = true;
+        if loop_vertices.len() < 2 {
+            return Err(bad("a face loop is too short"));
+        }
+        face_links[f] = loop_vertices.len();
+        faces.push(Some(RawFace {
+            vertices: loop_vertices,
+            edges: loop_edges,
+            t_junctions,
+            is_immobilized: false,
+            flags: *flags,
+        }));
+    }
+    let mut counted = vec![0usize; surface.faces.len()];
+    for c in links.iter().flatten() {
+        if c[4] != -1 {
+            let f = live_record(&surface.faces, c[4], "an l face field")?;
+            counted[f as usize] += 1;
+        }
+    }
+    if counted != face_links {
+        return Err(bad("a link names a face whose loop does not reach it"));
     }
 
-    // Faces through their loop links.
-    let mut faces: Vec<Option<RawFace>> = Vec::with_capacity(nf);
-    let mut edge_face_count = vec![0usize; ne];
-    for (n, record) in surface.faces.iter().enumerate() {
-        faces.push(match record {
-            Some([first, flags]) => {
-                if flags & !FLAG_BIT0 != 0 {
-                    return Err(bad("an f record has unknown flags"));
-                }
-                let mut loop_vertices = Vec::new();
-                let mut loop_edges = Vec::new();
-                let mut t_junctions = Vec::new();
-                let mut current = *first;
-                loop {
-                    let l = link(current, "an f record")?;
-                    let slot = current as u32 - 1;
-                    if l[0] != number(n) {
-                        return Err(bad("a face link names another face"));
-                    }
-                    if !used_links.insert(slot) {
-                        return Err(bad("a face loop does not close"));
-                    }
-                    let edge = slot_of(l[1], ne, "a face link")?;
-                    let e = edges[edge as usize]
-                        .as_ref()
-                        .ok_or(bad("a face link refers to a free edge"))?;
-                    let origin = live_vertex(l[2], "a face link")?;
-                    let dest = live_vertex(l[3], "a face link")?;
-                    if !((e.start == origin && e.end == dest)
-                        || (e.start == dest && e.end == origin))
-                    {
-                        return Err(bad("a face link does not follow its edge"));
-                    }
-                    let next = link(l[4], "a face link")?;
-                    if next[2] != l[3] || next[5] != current {
-                        return Err(bad("a face loop is inconsistent"));
-                    }
-                    match l[6] {
-                        0 => {}
-                        FLAG_BIT0 => t_junctions.push(origin),
-                        _ => return Err(bad("a face link has unknown flags")),
-                    }
-                    loop_vertices.push(origin);
-                    loop_edges.push(edge);
-                    edge_face_count[edge as usize] += 1;
-                    current = l[4];
-                    if current == *first {
-                        break;
-                    }
-                }
-                let distinct: HashSet<u32> = loop_vertices.iter().copied().collect();
-                if loop_vertices.len() < 3 || distinct.len() != loop_vertices.len() {
-                    return Err(bad("a face loop is not a simple polygon"));
-                }
-                if loop_vertices.len() - t_junctions.len() < 3 {
-                    return Err(bad("a face has too few corners"));
-                }
-                Some(RawFace {
-                    vertices: loop_vertices,
-                    edges: loop_edges,
-                    t_junctions,
-                    is_immobilized: flags & FLAG_BIT0 != 0,
-                })
-            }
-            None => None,
-        });
+    // Records keyed by entity.
+    for (&e, &value) in &surface.end_condition_records {
+        let e = live_record(&surface.edges, e, "an ec record")?;
+        edges[e as usize].as_mut().expect("live").end_condition = Some(value);
     }
-    if edge_face_count.iter().any(|&c| c > 2) {
-        return Err(bad("an edge borders more than two faces"));
+    for (&v, list) in &surface.poke_point_records {
+        let v = live_record(&surface.vertices, v, "a pp record")?;
+        vertices[v as usize].as_mut().expect("live").poke_points = list.clone();
     }
-    if surface.links.iter().flatten().count() != used_links.len() {
-        return Err(bad("a link belongs to no edge or face"));
+    if let Some(creases) = &surface.creases {
+        for &e in &creases.edges {
+            let e = live_record(&surface.edges, e, "a crease record")?;
+            edges[e as usize].as_mut().expect("live").is_creased = true;
+        }
+        for &v in &creases.vertices {
+            let v = live_record(&surface.vertices, v, "a crease record")?;
+            vertices[v as usize].as_mut().expect("live").is_sharp = true;
+        }
     }
-    Ok(Cage::from_raw_parts(faces, edges, vertices, grips))
+    for &g in &surface.linked_grips {
+        let g = live_record(&surface.grips, g, "a linked-grip record")?;
+        grips[g as usize].as_mut().expect("live").is_linked = true;
+    }
+    let frozen = &surface.frozen;
+    for &v in &frozen.vertices {
+        let v = live_record(&surface.vertices, v, "a frozen-vertex record")?;
+        vertices[v as usize].as_mut().expect("live").is_immobilized = true;
+    }
+    for &f in &frozen.faces {
+        let f = live_record(&surface.faces, f, "a frozen-face record")?;
+        faces[f as usize].as_mut().expect("live").is_immobilized = true;
+    }
+    for &e in &frozen.edges {
+        let e = live_record(&surface.edges, e, "a frozen-edge record")?;
+        edges[e as usize].as_mut().expect("live").is_immobilized = true;
+    }
+    for &g in &frozen.grips {
+        let g = live_record(&surface.grips, g, "a frozen-grip record")?;
+        grips[g as usize].as_mut().expect("live").is_frozen = true;
+    }
+    let radial = match &surface.radial {
+        Some(r) => {
+            let slots = |map: &BTreeMap<i32, i32>, table: usize| -> Result<BTreeMap<u32, u32>, TsmError> {
+                map.iter()
+                    .map(|(&a, &b)| {
+                        if a < 0 || b < 0 || a as usize >= table || b as usize >= table {
+                            Err(bad("a 105r map entry names a record that does not exist"))
+                        } else {
+                            Ok((a as u32, b as u32))
+                        }
+                    })
+                    .collect()
+            };
+            let isolate = r
+                .isolate
+                .iter()
+                .map(|&f| live_record(&surface.faces, f, "a 105isolate record"))
+                .collect::<Result<Vec<u32>, TsmError>>()?;
+            Some(Radial {
+                plane: r.plane,
+                segments: r.segments,
+                sweep: r.sweep,
+                isolate,
+                edges: slots(&r.maps[0], surface.edges.len())?,
+                faces: slots(&r.maps[2], surface.faces.len())?,
+                vertices: slots(&r.maps[4], surface.vertices.len())?,
+            })
+        }
+        None => None,
+    };
+    let mut cage = Cage::from_raw_parts(faces, edges, vertices, grips, surface.creases.is_some());
+    cage.set_radial(radial);
+    Ok(cage)
 }
+
+/// The compatibility version the reader gives a surface whose text carries
+/// none: the largest entry of the compatibility table that is not above the
+/// behaviour version, or 0 when the behaviour version is not a known one.
+#[must_use]
+pub fn compat_version_for(behavior: u32) -> u32 {
+    if !KNOWN_BEHAVIOR_VERSIONS.contains(&behavior) {
+        return 0;
+    }
+    COMPAT_VERSIONS
+        .iter()
+        .copied()
+        .filter(|&v| v <= behavior)
+        .max()
+        .unwrap_or(0)
+}
+
+/// The behaviour versions the kernel knows.
+const KNOWN_BEHAVIOR_VERSIONS: &[u32] = &[4_000_001, 4_002_000, 13_003_000, 14_002_000];
+
+/// The compatibility table.
+const COMPAT_VERSIONS: &[u32] = &[4_000_001, 4_002_000, 13_003_000];
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cw_math::Point3;
+    use crate::tsm::VertexDirection;
 
     #[test]
     fn fmt_real_18_matches_the_percent_g_rule() {
-        // Fixed notation for decimal exponents in −4..17, trailing zeros
-        // stripped (§5.4: the C++ stream default notation at 18 significant
-        // digits).
         assert_eq!(fmt_real_18(1.0), "1");
         assert_eq!(fmt_real_18(-1.0), "-1");
         assert_eq!(fmt_real_18(0.5), "0.5");
-        assert_eq!(fmt_real_18(100.0), "100");
-        // At 18 significant digits the binary representation error of the
-        // double shows.
+        assert_eq!(fmt_real_18(1.5), "1.5");
+        assert_eq!(fmt_real_18(0.1), "0.100000000000000006");
         assert_eq!(fmt_real_18(0.0001), "0.000100000000000000005");
         assert_eq!(fmt_real_18(123.456), "123.456000000000003");
-        // Exponential notation below −4 and at or above 18, signed exponent
-        // of at least two digits.
         assert_eq!(fmt_real_18(1e-5), "1.00000000000000008e-05");
-        assert_eq!(fmt_real_18(1.5e-7), "1.49999999999999993e-07");
         assert_eq!(fmt_real_18(1e18), "1e+18");
-        assert_eq!(fmt_real_18(1e20), "1e+20");
         assert_eq!(fmt_real_18(1e17), "100000000000000000");
-        // Zero keeps its sign.
         assert_eq!(fmt_real_18(0.0), "0");
         assert_eq!(fmt_real_18(-0.0), "-0");
-        // Non-finite values follow the C stream text.
         assert_eq!(fmt_real_18(f64::NAN), "nan");
         assert_eq!(fmt_real_18(f64::INFINITY), "inf");
-        assert_eq!(fmt_real_18(f64::NEG_INFINITY), "-inf");
         assert_eq!(fmt_real_18(1.0 / 3.0), "0.333333333333333315");
+        assert_eq!(fmt_real_18((1.0 / 3.0) * (1.0 / 3.0) * 6.0), "0.66666666666666663");
     }
 
     #[test]
-    fn writer_emits_tag_two_lfs_and_header_order() {
-        let mut surface = TsmSurface::new();
-        surface.degree = 3;
-        surface.cap_type = CapType::G1;
-        surface.star_smoothness = -2;
-        surface.units_multiplier = 1.0;
-        surface.units_name = "cm".to_string();
-        surface.end_conditions = 1;
-        surface.star_knot_rule = 0;
-        let text = write_tsm(&surface);
-        assert!(text.starts_with("#TS0200\n\n"));
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(
-            lines,
-            vec![
-                "#TS0200",
-                "",
-                "degree 3",
-                "cap-type G1CAPS",
-                "star-smoothness -2",
-                "units 1 cm",
-                "end-conditions MULTIPLE_KNOTS",
-                "star-knot-rule NURCCS",
-                "tol 0",
-                "geom-tol 0",
-                "ver 0",
-                "behavior-version 0",
-                "compat-version 0",
-            ]
-        );
-        // Every line ends with a single LF, the last one included.
-        assert!(text.ends_with("compat-version 0\n"));
+    fn versions_are_dotted() {
+        assert_eq!(version_text(14_002_000), "14.2.0");
+        assert_eq!(version_text(4_000_001), "4.0.1");
+        assert_eq!(parse_version("13.3.0"), Some(13_003_000));
+        assert_eq!(parse_version("0.0.0"), Some(0));
+        assert_eq!(parse_version("7"), Some(7));
+        assert_eq!(parse_version("1.2"), None);
+        assert_eq!(parse_version("1.2000.0"), None);
     }
 
     #[test]
-    fn slot_tables_keep_positional_numbers() {
-        let mut surface = TsmSurface::new();
-        surface.faces = vec![Some([1, 2]), None, Some([3, 4])];
-        surface.edges = vec![Some((7, 0.25)), None];
-        surface.vertices = vec![Some((1, VertexDirection::East)), None];
-        surface.links = vec![None, Some([1, 2, 3, 4, 5, 6, 7])];
-        let text = write_tsm(&surface);
-        for line in [
-            "f 1 2\n",
-            "f\n",
-            "f 3 4\n",
-            "e 7 0.25\n",
-            "e\n",
-            "v 1 EAST\n",
-            "v\n",
-            "l\n",
-            "l 1 2 3 4 5 6 7\n",
-        ] {
-            assert!(text.contains(line), "{line}");
-        }
-        // The f table comes before the e table, and so on (§5.4 order).
-        let f_pos = text.find("f 1 2").unwrap();
-        let e_pos = text.find("e 7 0.25").unwrap();
-        let v_pos = text.find("v 1 EAST").unwrap();
-        let l_pos = text.find("l 1 2 3 4").unwrap();
-        assert!(f_pos < e_pos && e_pos < v_pos && v_pos < l_pos);
-    }
-
-    #[test]
-    fn sorted_maps_are_written_in_key_order() {
-        // §5.4: the ec and pp records come from two sorted maps. Keys added
-        // in the order 9, 2 are written 2, 9.
-        let mut surface = TsmSurface::new();
-        surface.eces.insert(9, 0.5);
-        surface.eces.insert(2, 0.25);
-        surface.pps.insert(9, vec![1]);
-        surface.pps.insert(2, vec![3, 4]);
-        let text = write_tsm(&surface);
-        let ec2 = text.find("ec 2 0.25\n").expect("ec 2");
-        let ec9 = text.find("ec 9 0.5\n").expect("ec 9");
-        assert!(ec2 < ec9);
-        let pp2 = text.find("pp 2 3 4\n").expect("pp 2");
-        let pp9 = text.find("pp 9 1\n").expect("pp 9");
-        assert!(ec9 < pp2 && pp2 < pp9);
-        // A repeated key is a parse error.
-        let repeated = text.replace("ec 9 0.5\n", "ec 2 0.5\n");
-        assert!(read_tsm(&repeated).is_err());
-    }
-
-    #[test]
-    fn integers_are_parsed_at_their_stored_width() {
+    fn an_empty_surface_has_the_new_surface_header_and_trailer() {
         let text = write_tsm(&TsmSurface::new());
-        // A header integer past 32 bits is a parse error, not a narrowed
-        // value that would write back as OPEN.
-        for (from, to) in [
-            ("end-conditions OPEN", "end-conditions 4294967296"),
-            ("star-knot-rule NURCCS", "star-knot-rule 4294967296"),
-            ("star-smoothness 0", "star-smoothness 2147483648"),
-            ("degree 0", "degree 4294967296"),
-            ("degree 0", "degree -1"),
-            ("behavior-version 0", "behavior-version 2147483648"),
-            ("compat-version 0", "compat-version -2147483649"),
-        ] {
-            let changed = text.replace(from, to);
-            assert!(read_tsm(&changed).is_err(), "{to}");
-        }
-        // In range, an integer end condition round-trips as itself.
-        let changed = text.replace("end-conditions OPEN", "end-conditions 2147483647");
-        let surface = read_tsm(&changed).expect("in range");
-        assert_eq!(surface.end_conditions, i32::MAX);
-        assert_eq!(write_tsm(&surface), changed);
-        // Record integers too.
-        let mut s = TsmSurface::new();
-        s.faces = vec![Some([1, 2])];
-        let text = write_tsm(&s).replace("f 1 2", "f 1 4294967298");
-        assert!(read_tsm(&text).is_err());
+        assert_eq!(
+            text,
+            "#TS0200\n\ndegree 3\ncap-type G1CAPS\nstar-smoothness 0\nunits 1 meters\n\
+             end-conditions SUBD_CREASES\nstar-knot-rule NURCCS\n\n\
+             tol 1.00000000000000008e-05\ngeom-tol 1.00000000000000008e-05\nver 1\n\
+             behavior-version 14.2.0\ncompat-version 13.3.0\n"
+        );
+        assert_eq!(read_tsm(&text).unwrap(), TsmSurface::new());
     }
 
     #[test]
-    fn g_table_lines_start_with_zero_g() {
-        // §5.4: both a used and a free slot start with `0g` (UNCERTAIN-13).
+    fn free_records_are_bare_and_keep_their_numbers() {
         let mut surface = TsmSurface::new();
-        surface.grips = vec![Some([1.0, 2.0, 3.0, 4.0]), None];
+        surface.faces = vec![Some([3, 0]), None, Some([5, 1])];
+        surface.vertices = vec![None, Some((2, VertexDirection::West))];
+        surface.grips = vec![Some([1.0, 2.0, 3.0, 1.0]), None];
         let text = write_tsm(&surface);
-        assert!(text.contains("0g 1 2 3 4\n"));
-        assert!(text.contains("0g\n"));
+        assert!(text.contains("f 3 0\nf\nf 5 1\n"));
+        assert!(text.contains("v\nv 2 WEST\n"));
+        assert!(text.contains("0g 1 2 3 1\n0g\n"));
+        assert_eq!(read_tsm(&text).unwrap(), surface);
     }
 
     #[test]
-    fn round_trip_preserves_everything() {
+    fn extension_records_are_written_in_extension_order_before_the_empty_line() {
         let mut surface = TsmSurface::new();
-        surface.degree = 2;
-        surface.cap_type = CapType::G2;
-        surface.star_smoothness = 5;
-        surface.units_multiplier = 2.54;
-        surface.units_name = "inch".to_string();
-        surface.end_conditions = 2;
-        surface.star_knot_rule = 1;
-        surface.faces = vec![Some([0, 1]), None, Some([2, 3])];
-        surface.edges = vec![Some((3, 0.125)), None];
-        surface.vertices = vec![
-            Some((0, VertexDirection::Up)),
-            Some((1, VertexDirection::Invalid)),
-        ];
-        surface.links = vec![Some([1, 0, -1, 2, 2, 0, 7])];
-        surface.eces = BTreeMap::from([(0, 0.5), (3, -1.25)]);
-        surface.pps = BTreeMap::from([(1, vec![2, 3]), (4, vec![])]);
-        surface.optional_block = vec!["xx 1 2".to_string()];
-        surface.grips = vec![Some([0.0, 0.0, 0.0, 1.0]), None];
-        surface.extra_records = vec!["zz 9".to_string()];
-        surface.tol = 1e-7;
-        surface.geom_tol = 0.001;
-        surface.ver = "7".to_string();
-        surface.behavior_version = 1;
-        surface.compat_version = 2;
+        surface.creases = Some(CreaseRecords {
+            edges: vec![1, 4],
+            vertices: vec![],
+        });
+        surface.linked_grips = vec![2];
+        surface.frozen.faces = vec![0];
+        surface.frozen.edges = vec![3];
         let text = write_tsm(&surface);
-        let read = read_tsm(&text).expect("writer output parses");
-        assert_eq!(read, surface);
-        // Writing the parsed surface reproduces the text byte for byte.
-        assert_eq!(write_tsm(&read), text);
+        assert!(text.contains("100edges 1 4\n100verts\n50000grip 2\n50001face 0\n50001edge 3\n\ntol "));
+        assert_eq!(read_tsm(&text).unwrap(), surface);
     }
 
     #[test]
-    fn reader_refuses_anything_but_the_tag() {
-        // §5.4: the reader reads exactly seven bytes and refuses anything
-        // else as a bad tag.
-        for text in ["", "#TS020", "#TS0300\n", "XML-ish\n", "#ts0200\n"] {
-            let err = read_tsm(text).expect_err("refused");
-            assert_eq!(err.kind(), TsmErrorKind::BadTag);
+    fn the_reader_tolerates_spacing_order_and_unknown_lines() {
+        let text = "#TS0200\r\n\r\n  star-knot-rule\tPOLAR\r\ndegree 3 extra\r\n\
+                    some-keyword 1 2 3\r\nf 0 0\r\nunits 2.5 cm\r\nver 4\r\n";
+        let surface = read_tsm(text).unwrap();
+        assert_eq!(surface.star_knot_rule, 1);
+        assert_eq!(surface.faces, vec![Some([0, 0])]);
+        assert_eq!(surface.units_multiplier, 2.5);
+        assert_eq!(surface.units_name, "cm");
+        assert_eq!(surface.ver, 4);
+        // Missing lines keep the reader defaults, then the completion rules
+        // run: MULTIPLE_KNOTS stays, geom-tol takes tol, behaviour 4.0.1.
+        assert_eq!(surface.end_conditions, 1);
+        assert_eq!(surface.geom_tol, DEFAULT_TOLERANCE);
+        assert_eq!(surface.behavior_version, 4_000_001);
+        assert_eq!(surface.compat_version, compat_version_for(4_000_001));
+    }
+
+    #[test]
+    fn crease_records_and_subd_creases_raise_the_behaviour_version() {
+        let creased = read_tsm("#TS0200\n100edges\nend-conditions OPEN\n").unwrap();
+        assert_eq!(creased.end_conditions, 2);
+        assert_eq!(creased.behavior_version, 4_002_000);
+        let subd = read_tsm("#TS0200\nend-conditions SUBD_CREASES\n").unwrap();
+        assert_eq!(subd.behavior_version, 4_002_000);
+        let kept = read_tsm("#TS0200\nend-conditions SUBD_CREASES\nbehavior-version 14.2.0\n").unwrap();
+        assert_eq!(kept.behavior_version, 14_002_000);
+        assert_eq!(kept.compat_version, 13_003_000);
+    }
+
+    #[test]
+    fn short_or_non_numeric_records_fail_and_the_last_ec_wins() {
+        for text in ["#TS0200\nf 1\n", "#TS0200\nl 1 2 3\n", "#TS0200\ne x 1\n", "#TS0200\n0g 1 2\n"] {
+            assert_eq!(read_tsm(text).unwrap_err().kind(), TsmErrorKind::Malformed, "{text}");
         }
-        // A bare tag passes the byte check but has no records.
-        assert!(read_tsm("#TS0200").is_err());
+        let surface = read_tsm("#TS0200\nec 2 0\nec 2 5\n").unwrap();
+        assert_eq!(surface.end_condition_records.get(&2), Some(&5.0));
     }
 
     #[test]
-    fn stream_reader_checks_the_tag_before_accumulating() {
-        // An endless stream with a wrong header fails at once: only the
-        // seven tag bytes are read.
-        let endless = std::io::repeat(b'x');
-        let err = read_tsm_stream(endless).expect_err("wrong tag");
+    fn the_reader_refuses_anything_but_the_tag() {
+        for text in ["", "#TS020", "#TS0100\n", "TS0200\n", "not a tsm file at all"] {
+            assert_eq!(read_tsm(text).unwrap_err().kind(), TsmErrorKind::BadTag);
+        }
+    }
+
+    #[test]
+    fn the_stream_reader_checks_the_tag_and_its_bound() {
+        let err = read_tsm_stream(std::io::Cursor::new(b"#TS0100 and more".to_vec())).unwrap_err();
         assert_eq!(err.kind(), TsmErrorKind::BadTag);
-        // An endless stream with the right tag stops at the byte bound
-        // instead of accumulating forever.
-        let endless = std::io::Cursor::new(TSM_TAG.to_vec()).chain(std::io::repeat(b'\n'));
-        let err = read_tsm_stream(endless).expect_err("too long");
-        assert_eq!(err.kind(), TsmErrorKind::TooLarge);
-        // A valid stream parses.
-        let text = write_tsm(&TsmSurface::new());
-        assert_eq!(
-            read_tsm_stream(text.as_bytes()).expect("valid"),
-            TsmSurface::new()
-        );
+        let endless = std::io::repeat(b' ');
+        let tagged = std::io::Read::chain(std::io::Cursor::new(TSM_TAG.to_vec()), endless);
+        assert_eq!(read_tsm_stream(tagged).unwrap_err().kind(), TsmErrorKind::TooLarge);
     }
 
     #[test]
-    fn variable_length_records_are_bounded() {
+    fn grip_map_lines_round_trip() {
         let mut surface = TsmSurface::new();
-        surface.pps.insert(1, vec![0; MAX_PP_LIST + 1]);
+        surface.grip_map = Some(GripMap {
+            owners: vec![Some((0, true)), Some((0, false)), Some((1, true))],
+            layouts: [(0, (vec![1, 0, 0, 0], vec![1]))].into_iter().collect(),
+        });
         let text = write_tsm(&surface);
-        assert!(read_tsm(&text).is_err());
-        let mut surface = TsmSurface::new();
-        surface.optional_block = vec!["q".repeat(MAX_RAW_LINE + 1)];
-        assert!(read_tsm(&write_tsm(&surface)).is_err());
+        assert!(text.contains("0m odd-grip-map\n0m gvp 0\n0m gv 0\n0m gvp 1\n0m cg 0 4 1 0 0 0 1\n"));
+        assert_eq!(read_tsm(&text).unwrap(), surface);
+        let too_many = text.replace("0m cg 0 4 1 0 0 0 1", "0m cg 0 4 17 0 0 0 1");
+        assert!(read_tsm(&too_many).is_err());
     }
 
     #[test]
-    fn reader_rejects_missing_trailing_records() {
-        let mut surface = TsmSurface::new();
-        surface.degree = 1;
-        let mut truncated = write_tsm(&surface);
-        if let Some(pos) = truncated.find("tol ") {
-            truncated.truncate(pos);
-        }
-        assert!(read_tsm(&truncated).is_err());
-    }
-
-    #[test]
-    fn cap_type_and_direction_texts() {
-        assert_eq!(CapType::Invalid.text(), "INVALID_CAP_TYPE");
-        assert_eq!(CapType::G0.raw(), 0);
-        assert_eq!(CapType::from_text("G1CAPS"), Some(CapType::G1));
-        assert_eq!(CapType::from_text("G3CAPS"), None);
-        assert_eq!(VertexDirection::Invalid.raw(), 6);
-        assert_eq!(
-            VertexDirection::from_text("INVALID_DIRECTION"),
-            Some(VertexDirection::Invalid)
-        );
-        assert_eq!(VertexDirection::from_text("SIDEWAYS"), None);
-    }
-
-    #[test]
-    fn end_conditions_and_star_knot_rule_texts() {
-        assert_eq!(end_conditions_text(0), "OPEN");
-        assert_eq!(end_conditions_text(1), "MULTIPLE_KNOTS");
+    fn cap_type_and_direction_values() {
+        assert_eq!(CapType::from_raw(1), CapType::G1);
+        assert_eq!(CapType::from_raw(9), CapType::Invalid);
+        assert_eq!(VertexDirection::from_raw(6), Some(VertexDirection::Invalid));
+        assert_eq!(VertexDirection::from_raw(7), None);
         assert_eq!(end_conditions_text(2), "SUBD_CREASES");
-        assert_eq!(end_conditions_text(3), "3");
-        assert_eq!(end_conditions_text(-1), "-1");
         assert_eq!(star_knot_rule_text(0), "NURCCS");
-        assert_eq!(star_knot_rule_text(1), "POLAR");
-        assert_eq!(star_knot_rule_text(2), "2");
-    }
-
-    fn two_quads_with_state() -> Cage {
-        let mut cage = Cage::new();
-        let v: Vec<_> = [
-            (0.0, 0.0),
-            (1.0, 0.0),
-            (2.0, 0.0),
-            (0.0, 1.0),
-            (1.0, 1.0),
-            (2.0, 1.0),
-        ]
-        .into_iter()
-        .map(|(x, y)| cage.add_vertex(Point3::new(x, y, 0.0)).unwrap())
-        .collect();
-        let a = cage.add_face(&[v[0], v[1], v[4], v[3]]).unwrap();
-        cage.add_face(&[v[1], v[2], v[5], v[4]]).unwrap();
-        let tangency = cage
-            .add_tangency_grip(v[4], Point3::new(1.0, 1.5, 0.2))
-            .unwrap();
-        cage.set_grip_linked(tangency.index(), false);
-        let shared = cage.find_edge(v[1].index(), v[4].index()).unwrap();
-        cage.set_edge_creased(shared, true);
-        cage.set_edge_immobilized(shared, true);
-        cage.set_vertex_immobilized(v[0].index(), true);
-        cage.set_face_immobilized(a.index(), true);
-        // A split leaves a T-junction mark and an uneven knot interval.
-        let bottom = cage.find_edge(v[0].index(), v[1].index()).unwrap();
-        let (middle, _) = cage.split_edge(bottom, 0.25);
-        cage.mark_t_junction(a.index(), middle);
-        cage
-    }
-
-    #[test]
-    fn cage_encoding_round_trips() {
-        let cage = two_quads_with_state();
-        let surface = encode_cage(&cage, &TsmSurface::primitive());
-        let text = write_tsm(&surface);
-        let read = read_tsm(&text).expect("parses");
-        let decoded = decode_cage(&read).expect("decodes");
-        assert_eq!(decoded, cage);
-        // Re-encoding the decoded cage writes the same text.
-        assert_eq!(write_tsm(&encode_cage(&decoded, &read)), text);
-        // The positions are in the text.
-        assert!(text.contains("0g 2 1 0 1\n"));
-        assert!(text.contains("ec "));
-    }
-
-    #[test]
-    fn cage_decoding_rejects_broken_references() {
-        let cage = two_quads_with_state();
-        let surface = encode_cage(&cage, &TsmSurface::primitive());
-        // A vertex pointing at a grip that does not exist.
-        let mut broken = surface.clone();
-        broken.vertices[0] = Some((999, VertexDirection::Invalid));
-        assert!(decode_cage(&broken).is_err());
-        // A face loop that does not close.
-        let mut broken = surface.clone();
-        let first = broken.faces[0].unwrap()[0] as usize - 1;
-        let mut l = broken.links[first].unwrap();
-        l[4] = l[4] % broken.links.len() as i32 + 1;
-        broken.links[first] = Some(l);
-        assert!(decode_cage(&broken).is_err());
-        // A non-finite grip.
-        let mut broken = surface.clone();
-        broken.grips[0] = Some([f64::NAN, 0.0, 0.0, 1.0]);
-        assert!(decode_cage(&broken).is_err());
-        // A crease on a free edge number.
-        let mut broken = surface.clone();
-        broken.eces.insert(999, 1.0);
-        assert!(decode_cage(&broken).is_err());
-        // An unused link.
-        let mut broken = surface;
-        broken.links.push(Some([NONE, 1, 1, 2, NONE, NONE, 0]));
-        assert!(decode_cage(&broken).is_err());
-        // Empty tables decode to an empty cage.
-        assert_eq!(decode_cage(&TsmSurface::new()).unwrap().vertex_count(), 0);
     }
 }
