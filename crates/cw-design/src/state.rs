@@ -1226,8 +1226,11 @@ impl State {
         self.marker = marker_anchor
             .and_then(|a| self.pos(a))
             .unwrap_or(self.entries.len());
-        // An entry moved out of its group's span leaves the group.
-        self.leave_groups_if_outside(index);
+        // A reorder never takes an entry out of its group: the group's list follows the
+        // new timeline order. An entry outside any group whose new neighbours both belong
+        // to the same group joins that group.
+        self.join_group_between_neighbours(index);
+        self.sort_group_members(index);
         self.sync_component_order();
         self.sync_component_marker();
         self.edited.insert(Node::Entry(index));
@@ -1262,31 +1265,54 @@ impl State {
         }
     }
 
-    fn leave_groups_if_outside(&mut self, index: u64) {
+    /// Puts an entry that belongs to no group into the group of both its neighbours, when
+    /// they share one; it is listed right after its previous neighbour.
+    fn join_group_between_neighbours(&mut self, index: u64) {
+        let Some(pos) = self.pos(index) else {
+            return;
+        };
+        if self.entries[pos].parent_group.is_some() || self.entries[pos].is_group() {
+            return;
+        }
+        let (Some(prev), Some(next)) = (
+            pos.checked_sub(1).and_then(|p| self.entries.get(p)),
+            self.entries.get(pos + 1),
+        ) else {
+            return;
+        };
+        let (Some(group), prev_index) = (prev.parent_group, prev.index) else {
+            return;
+        };
+        if next.parent_group != Some(group) {
+            return;
+        }
+        if let Some(EntryData::Group { members, .. }) = self.entry_mut(group).map(|e| &mut e.data)
+        {
+            let at = members
+                .iter()
+                .position(|m| *m == prev_index)
+                .map_or(members.len(), |p| p + 1);
+            members.insert(at, index);
+        }
+        if let Some(e) = self.entry_mut(index) {
+            e.parent_group = Some(group);
+        }
+    }
+
+    /// Re-sorts the member list of the group an entry belongs to into timeline order.
+    fn sort_group_members(&mut self, index: u64) {
         let Some(group) = self.entry(index).and_then(|e| e.parent_group) else {
             return;
         };
-        let Some(gpos) = self.pos(group) else {
-            return;
-        };
-        let last_other = self
+        let positions: HashMap<u64, usize> = self
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.parent_group == Some(group) && e.index != index)
-            .map(|(p, _)| p)
-            .max()
-            .unwrap_or(gpos);
-        let pos = self.pos(index).unwrap_or(0);
-        if pos < gpos || pos > last_other.max(gpos) + 1 {
-            if let Some(e) = self.entry_mut(index) {
-                e.parent_group = None;
-            }
-            if let Some(EntryData::Group { members, .. }) =
-                self.entry_mut(group).map(|e| &mut e.data)
-            {
-                members.retain(|m| *m != index);
-            }
+            .map(|(p, e)| (e.index, p))
+            .collect();
+        if let Some(EntryData::Group { members, .. }) = self.entry_mut(group).map(|e| &mut e.data)
+        {
+            members.sort_by_key(|m| positions.get(m).copied().unwrap_or(usize::MAX));
         }
     }
 
