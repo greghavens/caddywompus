@@ -7,6 +7,7 @@
 
 pub mod bridge;
 pub mod constraints;
+pub mod geom;
 pub mod real;
 pub mod rigid;
 pub mod system;
