@@ -424,7 +424,7 @@ impl Default for FlatPatternPreferences {
             orthogonal_view_sheet_preferences: FlatPatternOrthogonalViewPreferences {
                 is_folded_model_isometric_view_added: false,
                 is_bend_table_included: true,
-                bend_table_location: TableLocationTypes::TopLeft,
+                bend_table_location: TableLocationTypes::TopRight,
             },
             auto_dimension_preferences: AutoDimensionPreferences::default(),
             drawing_view_preferences: DrawingViewPreferences::flat_pattern(),
