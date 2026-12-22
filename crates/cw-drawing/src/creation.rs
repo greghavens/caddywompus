@@ -830,7 +830,7 @@ impl Drawing {
             self.nest_sheet_views(sheet, target)?;
         }
         if dims.is_auto_scale_views_enabled {
-            self.auto_scale_sheet_views(sheet, dims.view_fit_type, target)?;
+            self.auto_scale_sheet_views(sheet, dims.view_fit_type)?;
         }
         if dims.is_arrange_dimensions_enabled {
             let arrange_only = AutoDimensionPreferences {
@@ -840,8 +840,8 @@ impl Drawing {
             };
             self.tidy_up_with(sheet, &arrange_only)?;
         }
-        if dims.is_auto_scale_views_enabled && !self.sheet_views_fit(sheet, target)? {
-            self.auto_scale_sheet_views(sheet, dims.view_fit_type, target)?;
+        if dims.is_auto_scale_views_enabled && !self.sheet_views_fit(sheet)? {
+            self.auto_scale_sheet_views(sheet, dims.view_fit_type)?;
         }
         if dims.is_auto_nest_views_enabled {
             self.nest_sheet_views(sheet, target)?;
