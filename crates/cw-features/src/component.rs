@@ -2946,6 +2946,133 @@ impl Component {
         Ok(result)
     }
 
+    /// Runs the fillet compute for a feature (§7): removes the fillet from the
+    /// registered body that owns its edges and stores the result
+    /// ([`crate::compute::compute_blend`]). A failure that leaves the body
+    /// unchanged sets the feature's health to an error carrying the failure's
+    /// key; a success makes it healthy.
+    ///
+    /// # Errors
+    /// Code 2 when the feature has no stored fillet state, and the compute's own
+    /// error when the blend is not a settled shape.
+    pub fn compute_fillet(&mut self, id: FeatureId) -> Result<Computed, FeatureError> {
+        use crate::compute::{BlendFamily, BlendProfile, BlendSet};
+        use crate::fillet::{FilletEdgeSetKind, FilletFeatureTypes};
+        let Some(state) = self.fillet_state(id) else {
+            return Err(FeatureError::InternalValidation(
+                "compute of a feature without fillet state",
+            ));
+        };
+        let (family, sets, faces) = match state.fillet_feature_type() {
+            FilletFeatureTypes::FilletFeatureType => {
+                let sets = state
+                    .edge_sets()
+                    .iter()
+                    .map(|set| BlendSet {
+                        entities: set.edges().to_vec(),
+                        profile: match set.kind() {
+                            FilletEdgeSetKind::ConstantRadius => {
+                                BlendProfile::Round(set.radius_param())
+                            }
+                            FilletEdgeSetKind::ChordLength => {
+                                BlendProfile::Chord(set.chord_length_param())
+                            }
+                            FilletEdgeSetKind::Asymmetric | FilletEdgeSetKind::VariableRadius => {
+                                BlendProfile::Unsettled
+                            }
+                        },
+                        weight: set.tangency_weight_param(),
+                    })
+                    .collect();
+                (BlendFamily::Fillet, sets, Vec::new())
+            }
+            FilletFeatureTypes::FullRoundFilletFeatureType => {
+                let face_sets = state.face_sets();
+                let faces = (0..face_sets.count())
+                    .filter_map(|i| face_sets.item(i))
+                    .flat_map(|set| {
+                        set.center_face()
+                            .into_iter()
+                            .chain(set.side_one_faces().iter().copied())
+                            .chain(set.side_two_faces().iter().copied())
+                    })
+                    .collect();
+                (BlendFamily::FullRoundFillet, Vec::new(), faces)
+            }
+            FilletFeatureTypes::RuleFilletFeatureType => {
+                return Err(FeatureError::InternalValidation(
+                    "the blend shape is not settled here",
+                ));
+            }
+        };
+        let outcome = crate::compute::compute_blend(self, family, &sets, &faces)?;
+        Ok(self.store_blend(id, outcome))
+    }
+
+    /// Runs the chamfer compute for a feature (§8), as
+    /// [`compute_fillet`](Self::compute_fillet) does for a fillet. A chamfer of a
+    /// direct design computes too.
+    ///
+    /// # Errors
+    /// Code 2 when the feature has no stored chamfer state, and the compute's own
+    /// error when the chamfer is not a settled shape.
+    pub fn compute_chamfer(&mut self, id: FeatureId) -> Result<Computed, FeatureError> {
+        use crate::chamfer::ChamferEdgeSetKind;
+        use crate::compute::{BlendFamily, BlendProfile, BlendSet};
+        let Some(state) = self.chamfer_state(id) else {
+            return Err(FeatureError::InternalValidation(
+                "compute of a feature without chamfer state",
+            ));
+        };
+        let sets: Vec<BlendSet> = state
+            .edge_sets()
+            .iter()
+            .map(|set| BlendSet {
+                entities: set.entities().to_vec(),
+                profile: match set.kind() {
+                    ChamferEdgeSetKind::EqualDistance => BlendProfile::Equal(set.distance_param()),
+                    ChamferEdgeSetKind::TwoDistances => BlendProfile::TwoDistances(
+                        set.distance_one_param(),
+                        set.distance_two_param(),
+                        set.is_flipped(),
+                    ),
+                    ChamferEdgeSetKind::DistanceAndAngle => BlendProfile::DistanceAndAngle(
+                        set.distance_param(),
+                        set.angle_param(),
+                        set.is_flipped(),
+                    ),
+                },
+                weight: None,
+            })
+            .collect();
+        let outcome = crate::compute::compute_blend(self, BlendFamily::Chamfer, &sets, &[])?;
+        Ok(self.store_blend(id, outcome))
+    }
+
+    /// Stores a blend result and the health it leaves on the feature.
+    fn store_blend(&mut self, id: FeatureId, outcome: crate::compute::BlendOutcome) -> Computed {
+        let (result, key) = outcome;
+        if let Some(f) = self.feature_mut(id) {
+            match key {
+                Some(key) => {
+                    f.compute_health = crate::feature::FeatureHealthState::ErrorFeatureHealthState;
+                    f.error_or_warning_message = crate::compute::blend_health_message(key);
+                }
+                None => {
+                    f.compute_health =
+                        crate::feature::FeatureHealthState::HealthyFeatureHealthState;
+                    f.error_or_warning_message.clear();
+                }
+            }
+        }
+        let idx = id.index() as usize;
+        if self.computed.len() <= idx {
+            self.computed.resize(idx + 1, None);
+        }
+        self.computed[idx] = Some(result.clone());
+        result
+    }
+
     /// Whether a feature id is live. Foreign handles are not live here (finding 2).
     #[must_use]
     pub fn is_live(&self, id: FeatureId) -> bool {
