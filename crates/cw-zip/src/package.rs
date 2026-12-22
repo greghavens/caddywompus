@@ -193,6 +193,19 @@ impl<'a> Package<'a> {
     /// Index of the root folder.
     pub const ROOT: usize = 0;
 
+    /// Parse the archive in `data` and open its package on a system with `options`, failing as
+    /// Fusion's package open does: one [`ZipError::PackageOpen`] for anything wrong with the
+    /// archive or a member.
+    ///
+    /// # Errors
+    ///
+    /// [`ZipError::PackageOpen`], or [`ZipError::PackageRefused`] for the names Fusion stops
+    /// on.
+    pub fn from_bytes(data: &'a [u8], options: OpenOptions) -> Result<Self> {
+        let archive = ZipArchive::new(data).map_err(open_failure)?;
+        Self::open_with(&archive, options)
+    }
+
     /// Open the package in `archive` on an English-language system.
     ///
     /// # Errors
@@ -206,8 +219,8 @@ impl<'a> Package<'a> {
     ///
     /// # Errors
     ///
-    /// Any error reading a file other than [`ZipError::UnsupportedMethod`], and
-    /// [`ZipError::PackageRefused`] for the names Fusion stops on.
+    /// [`ZipError::PackageOpen`] for a file that cannot be read (a method that is not read is
+    /// not an error), and [`ZipError::PackageRefused`] for the names Fusion stops on.
     pub fn open_with(archive: &ZipArchive<'a>, options: OpenOptions) -> Result<Self> {
         let case = Fold::new(options.case, options.pages.ansi);
         let mut package = Self {
@@ -232,7 +245,7 @@ impl<'a> Package<'a> {
                 sorted.push(package.folders.len());
                 package.folders.push(Folder::new(name, origin));
             } else {
-                files.push((name, read(archive, entry)?, origin));
+                files.push((name, read(archive, entry).map_err(open_failure)?, origin));
             }
         }
         let mut less =
@@ -506,6 +519,11 @@ fn is_folder(entry: &Entry<'_>, name: &[u16]) -> bool {
         _ => return by_name,
     };
     by_attributes || (by_name && (entry.compressed_size() == 0 || attributes == 0))
+}
+
+/// The single failure Fusion's package open reports, keeping its cause.
+fn open_failure(cause: ZipError) -> ZipError {
+    ZipError::PackageOpen(Box::new(cause))
 }
 
 fn read<'a>(archive: &ZipArchive<'a>, entry: &Entry<'_>) -> Result<FileData<'a>> {
