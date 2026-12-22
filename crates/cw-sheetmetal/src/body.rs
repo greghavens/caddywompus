@@ -768,28 +768,10 @@ impl SheetBody {
         }
     }
 
-    /// An empty body shell for assembling pieces.
-    pub(crate) fn empty(key: BodyKey, thickness: f64, frame: Frame) -> Self {
-        Self {
-            key,
-            thickness,
-            pieces: Vec::new(),
-            root: 0,
-            frame,
-            next_bend: 0,
-            built: None,
-        }
-    }
-
     /// The body's identity.
     #[must_use]
     pub fn key(&self) -> BodyKey {
         self.key
-    }
-
-    pub(crate) fn set_key(&mut self, key: BodyKey) {
-        self.key = key;
-        self.built = None;
     }
 
     /// The sheet thickness (cm).
@@ -1129,19 +1111,6 @@ impl SheetBody {
             .into_iter()
             .map(|f| f.ok_or(BuildError("the body's pieces are not connected")))
             .collect()
-    }
-
-    /// The index of the piece that holds flat point `p` (inside or on the boundary).
-    pub(crate) fn piece_at(&self, p: P2) -> Option<usize> {
-        self.pieces.iter().position(|piece| {
-            piece
-                .loops()
-                .iter()
-                .map(|l| winding(l, p))
-                .sum::<f64>()
-                .abs()
-                > 0.5
-        })
     }
 
     /// The model frame of every piece (a zone's is its start side's).
@@ -1569,6 +1538,7 @@ impl Generator<'_> {
 
     /// The shared edge for a curve between two points; `key` distinguishes curves that
     /// join the same two points.
+    #[allow(clippy::too_many_arguments)]
     fn edge(
         &mut self,
         kind: EdgeKind,
