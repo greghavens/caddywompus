@@ -666,8 +666,10 @@ fn only_the_sole_new_occurrence_of_a_parent_is_grounded_to_it() {
     assert!(d.occurrence_is_ground_to_parent(c).unwrap());
     // With the preference off nothing is.
     let mut off = Design::new_parametric();
-    let mut prefs = cw_design::preferences::ProductPreferences::default();
-    prefs.is_first_component_ground_to_parent = false;
+    let prefs = cw_design::preferences::ProductPreferences {
+        is_first_component_ground_to_parent: false,
+        ..Default::default()
+    };
     off.set_product_preferences(&prefs);
     let root = off.root_component_key();
     let x = add(&mut off, root);
