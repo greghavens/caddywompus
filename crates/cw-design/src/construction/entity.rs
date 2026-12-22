@@ -206,6 +206,9 @@ pub struct FaceRef {
     pub point_on_face: [f64; 3],
     /// The area centroid of the face.
     pub centroid: [f64; 3],
+    /// The start and end of a cylindrical or conical face along its surface axis
+    /// (axis parameters from the axis origin), when the owning layer reports them.
+    pub axial_extent: Option<[f64; 2]>,
     /// The ids of the face's edges.
     pub edge_ids: Vec<u32>,
     /// The occurrence path the face is seen through (empty for a native face).
