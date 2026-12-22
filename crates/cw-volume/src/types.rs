@@ -121,8 +121,7 @@ pub enum VolFieldModelType {
     Lattice = 1,
     /// A textured model (type 2).
     Textured = 2,
-    /// A textured lattice model (type 3): `canEvaluateGraph` checks every channel node
-    /// for this type and runs no required-channel presence test (`UNCERTAIN.md` item 14).
+    /// A textured lattice model (type 3): `canEvaluateGraph` checks every channel node.
     TexturedLattice = 3,
 }
 
