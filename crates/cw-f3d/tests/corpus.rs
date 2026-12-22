@@ -24,6 +24,7 @@ use cw_f3d::manifest::{
 use cw_f3d::meta::{
     BASE_ENTITY_TYPE, HEADER_CONSTANT_A, HEADER_CONSTANT_A_2707, HEADER_CONSTANT_B, NIL_GUID,
 };
+use cw_f3d::prefix::{Grammar, RecordPrefix};
 use cw_f3d::preview::{
     BIG_PREVIEW, BIG_PREVIEW_SIZE, IDAT_CHUNK_SIZE, ImageHeader, PREVIEW_EXIF, PREVIEW_OFFSETS,
     PREVIEW_SIZE, PREVIEWS_FOLDER, PreviewPatterns, PreviewSize, SMALL_PREVIEW, encode_rgba8,
@@ -118,6 +119,11 @@ struct Totals {
     proteins: usize,
     previews: usize,
     leading_body_bytes: BTreeMap<u8, usize>,
+    /// Record prefixes decoded and re-encoded byte for byte, with their subjects and map
+    /// entries.
+    prefixes: usize,
+    subjects: usize,
+    map_entries: usize,
 }
 
 /// Check everything about one design segment; returns an error description.
@@ -133,6 +139,26 @@ fn check_design(
     }
     let meta = design.meta();
     let h = &meta.header;
+    // Every record body starts with its subjects and name/value map, which decode completely
+    // and encode back to the same bytes.
+    let grammar = Grammar {
+        stream_revision: h.constant_a,
+        manifest_revision: sm.format_constant,
+    };
+    for r in design.records() {
+        let prefix = RecordPrefix::parse(r.body, grammar)
+            .map_err(|e| format!("object {}: prefix: {e}", r.id()))?;
+        let again = prefix.to_vec(grammar).map_err(|e| e.to_string())?;
+        if again[..] != r.body[..prefix.len] {
+            return Err(format!(
+                "object {}: prefix does not re-encode identically",
+                r.id()
+            ));
+        }
+        totals.prefixes += 1;
+        totals.subjects += prefix.subjects.as_ref().map_or(0, Vec::len);
+        totals.map_entries += prefix.map.as_ref().map_or(0, Vec::len);
+    }
     let seg = sm
         .segments
         .iter()
