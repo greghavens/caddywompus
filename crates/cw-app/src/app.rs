@@ -198,13 +198,14 @@ impl std::fmt::Debug for Application {
     }
 }
 
-fn new_design_of(direct: bool) -> Design {
+fn new_design_of(direct: bool, units: cw_design::units::DefaultUnitsPreferences) -> Design {
     Design::new(NewDesignOptions {
         design_type: if direct {
             DesignType::Direct
         } else {
             DesignType::Parametric
         },
+        units,
         ..NewDesignOptions::default()
     })
 }
@@ -266,7 +267,7 @@ impl Application {
     /// A new design with the default design type of the design preferences.
     #[must_use]
     pub fn new_design_value(&self) -> Design {
-        new_design_of(self.new_designs_are_direct())
+        new_design_of(self.new_designs_are_direct(), self.preferences.default_units)
     }
 
     /// File → New Design: a new design, made active in the Design workspace.
@@ -390,9 +391,10 @@ impl Application {
         api(|| {
             let creation = self.documents.get(id).map(|d| d.creation_id().to_owned());
             let direct = self.new_designs_are_direct();
+            let units = self.preferences.default_units;
             let first = self
                 .documents
-                .close(id, true, prompter, &move || new_design_of(direct))?;
+                .close(id, true, prompter, &move || new_design_of(direct, units))?;
             if let (Some(path), Some(cid)) = (first, creation) {
                 let name = path
                     .file_stem()
