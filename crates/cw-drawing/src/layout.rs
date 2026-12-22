@@ -739,3 +739,251 @@ impl Drawing {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enums::{DrawingStandardTypes, DrawingUnitTypes, SheetSizes};
+    use crate::model::{ModelBody, StaticModel};
+    use crate::test_support::block;
+    use crate::view::DrawingPoint;
+    use cw_brep::TemporaryBRepManager;
+    use cw_math::Point3;
+
+    fn drawing(model: StaticModel) -> (Drawing, SheetId) {
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        d.set_model_reference(model.into_ref(), None);
+        let s = d.active_sheet();
+        (d, s)
+    }
+
+    fn block_drawing(l: f64, w: f64, h: f64) -> (Drawing, SheetId) {
+        drawing(StaticModel::new("B").with_body(ModelBody::new("b", "B", block(l, w, h))))
+    }
+
+    fn base(
+        d: &mut Drawing,
+        s: SheetId,
+        at: (f64, f64),
+        scale: f64,
+        orientation: ViewOrientationTypes,
+    ) -> ViewId {
+        let mut i = d.create_base_view_input();
+        i.view_parameters.set_orientation(orientation).unwrap();
+        i.view_parameters.set_scale_value(scale).unwrap();
+        i.placement_point = Some(DrawingPoint::create(Point2::new(at.0, at.1)));
+        d.add_base_view(s, &i).unwrap()
+    }
+
+    fn close(a: Point2, b: Point2) -> bool {
+        (a - b).length() < 1e-6
+    }
+
+    #[test]
+    fn repeating_views_are_found_on_a_common_mirrored_grid() {
+        let cylinder = TemporaryBRepManager::get()
+            .create_cylinder_or_cone(
+                Point3::new(20.0, 0.0, 0.0),
+                2.0,
+                Point3::new(20.0, 0.0, 1.0),
+                2.0,
+            )
+            .unwrap()
+            .unwrap();
+        // A square standing on a corner, as wide (4 cm) as the disc.
+        let side = 2.0 * std::f64::consts::SQRT_2;
+        let diamond = cw_brep::OrientedBoundingBox3D::create(
+            Point3::new(40.0, 0.0, 0.5),
+            cw_math::Vector3::new(1.0, 1.0, 0.0) * std::f64::consts::FRAC_1_SQRT_2,
+            cw_math::Vector3::new(-1.0, 1.0, 0.0) * std::f64::consts::FRAC_1_SQRT_2,
+            side,
+            side,
+            1.0,
+        )
+        .unwrap();
+        let diamond = TemporaryBRepManager::get().create_box(&diamond).unwrap();
+        let (mut d, s) = drawing(
+            StaticModel::new("A")
+                .with_body(ModelBody::new("b", "Block", block(6.0, 4.0, 1.0)))
+                .with_body(ModelBody::new("c", "Disc", cylinder))
+                .with_body(ModelBody::new("d", "Diamond", diamond)),
+        );
+        let front = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
+        let back = base(&mut d, s, (300.0, 100.0), 1.0, ViewOrientationTypes::Back);
+        let disc = base(&mut d, s, (300.0, 220.0), 1.0, ViewOrientationTypes::Front);
+        let diamond = base(&mut d, s, (100.0, 220.0), 1.0, ViewOrientationTypes::Front);
+        for v in [front, back] {
+            d.set_view_components(v, Some(vec!["Block".into()])).unwrap();
+        }
+        d.set_view_components(disc, Some(vec!["Disc".into()])).unwrap();
+        d.set_view_components(diamond, Some(vec!["Diamond".into()]))
+            .unwrap();
+        // The back of a block is its front mirrored: nothing added either way; on the tie the
+        // preferred view stays.
+        let (a, b) = view_difference(d.view(front).unwrap(), d.view(back).unwrap()).unwrap();
+        assert!(a < 1e-9 && b < 1e-9, "{a} {b}");
+        assert_eq!(d.repeated_view(front, back).unwrap(), Some(back));
+        assert_eq!(d.repeated_view(back, front).unwrap(), Some(front));
+        // A 40 mm disc against the 60 x 40 rectangle: the disc adds less than the threshold,
+        // so it repeats the rectangle and goes, though not preferred.
+        let (a, b) = view_difference(d.view(front).unwrap(), d.view(disc).unwrap()).unwrap();
+        assert!(b < DEDUP_THRESHOLD_PERCENT && b < a, "{a} {b}");
+        assert_eq!(d.repeated_view(disc, front).unwrap(), Some(disc));
+        // A disc and a diamond of the same width share only the four touching points: both
+        // stay.
+        let (a, b) = view_difference(d.view(disc).unwrap(), d.view(diamond).unwrap()).unwrap();
+        assert!(a >= DEDUP_THRESHOLD_PERCENT && b >= DEDUP_THRESHOLD_PERCENT, "{a} {b}");
+        assert_eq!(d.repeated_view(disc, diamond).unwrap(), None);
+    }
+
+    #[test]
+    fn free_rectangles_split_around_the_title_block() {
+        let (d, s) = block_drawing(1.0, 1.0, 1.0);
+        let (area, occupied) = d.sheet_free_space(s).unwrap();
+        // A3 landscape: the frame inside the border, the 180 x 47 title block in its
+        // lower-right corner.
+        assert!(close(area.0, Point2::new(20.0, 10.0)) && close(area.1, Point2::new(410.0, 287.0)));
+        assert_eq!(occupied.len(), 1);
+        assert!(close(occupied[0].0, Point2::new(230.0, 10.0)));
+        assert!(close(occupied[0].1, Point2::new(410.0, 57.0)));
+        let free = free_rectangles(&area, &occupied);
+        assert_eq!(free.len(), 2);
+        assert!(close(free[0].0, Point2::new(20.0, 57.0)) && close(free[0].1, Point2::new(410.0, 287.0)));
+        assert!(close(free[1].0, Point2::new(20.0, 10.0)) && close(free[1].1, Point2::new(230.0, 287.0)));
+    }
+
+    #[test]
+    fn nesting_centres_the_group_and_avoids_the_title_block() {
+        let target = NestTargetTypes::MiddleCenter;
+        // A small view over the title block moves to the middle of the sheet's frame.
+        let (mut d, s) = block_drawing(2.0, 1.0, 1.0);
+        let v = base(&mut d, s, (300.0, 40.0), 1.0, ViewOrientationTypes::Front);
+        assert!(!d.sheet_views_fit(s, target).unwrap());
+        assert!(d.nest_sheet_views(s, target).unwrap());
+        assert!(close(d.view(v).unwrap().center_mm(), Point2::new(215.0, 148.5)));
+        // A 300 x 200 view centred on the frame would reach into the title block: it is
+        // centred in the free rectangle above it instead.
+        let (mut d, s) = block_drawing(30.0, 20.0, 1.0);
+        let v = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
+        assert!(d.nest_sheet_views(s, target).unwrap());
+        assert!(close(d.view(v).unwrap().center_mm(), Point2::new(215.0, 172.0)));
+        let pad = crate::render::Painter::new(&d).text_height();
+        let (_, occupied) = d.sheet_free_space(s).unwrap();
+        for b in d.padded_boxes(s, 1.0).unwrap() {
+            assert!(!occupied.iter().any(|o| overlaps(&b, o)));
+        }
+        // Another target: the upper-left corner of the frame.
+        assert!(d.nest_sheet_views(s, NestTargetTypes::UpperLeft).unwrap());
+        assert!(close(
+            d.view(v).unwrap().center_mm(),
+            Point2::new(20.0 + pad + 150.0, 287.0 - pad - 100.0)
+        ));
+        // A group that fits nowhere stays centred on the frame.
+        let (mut d, s) = block_drawing(50.0, 40.0, 1.0);
+        let v = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
+        assert!(!d.nest_sheet_views(s, target).unwrap());
+        assert!(close(d.view(v).unwrap().center_mm(), Point2::new(215.0, 148.5)));
+    }
+
+    #[test]
+    fn the_scale_steps_along_the_list_to_the_largest_that_fits() {
+        let target = NestTargetTypes::MiddleCenter;
+        // 2 x 1 cm: 10:1 gives a 200 x 100 view that fits; 20:1 would be 400 mm wide.
+        let (mut d, s) = block_drawing(2.0, 1.0, 1.0);
+        let v = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
+        assert_eq!(d.sheet_scale_list(s).unwrap(), crate::view::ISO_SCALES.to_vec());
+        assert!(d.auto_scale_sheet_views(s, ViewFitTypes::ScaleDown, target).unwrap());
+        assert!((d.view(v).unwrap().effective_scale() - 10.0).abs() < 1e-12);
+        assert!(d.sheet_views_fit(s, target).unwrap());
+        assert!(!d.nest_offset(s, 2.0, target).unwrap().unwrap().1);
+        // 60 x 40 cm at 1:1 does not fit; scaling down stops at the first list scale that
+        // fits (1:2, a 300 x 200 view above the title block).
+        let (mut d, s) = block_drawing(60.0, 40.0, 1.0);
+        let v = base(&mut d, s, (200.0, 150.0), 1.0, ViewOrientationTypes::Front);
+        assert!(!d.auto_scale_sheet_views(s, ViewFitTypes::None, target).unwrap());
+        assert!((d.view(v).unwrap().effective_scale() - 1.0).abs() < 1e-12);
+        assert!(d.auto_scale_sheet_views(s, ViewFitTypes::ScaleDown, target).unwrap());
+        assert!((d.view(v).unwrap().effective_scale() - 0.5).abs() < 1e-12);
+        assert!(d.sheet_views_fit(s, target).unwrap());
+        // Moving to a bigger sheet keeps the scale: A2 is too small, A1 holds the view.
+        let (mut d, s) = block_drawing(60.0, 40.0, 1.0);
+        let v = base(&mut d, s, (200.0, 150.0), 1.0, ViewOrientationTypes::Front);
+        assert!(d
+            .auto_scale_sheet_views(s, ViewFitTypes::MoveToBiggerSheet, target)
+            .unwrap());
+        assert_eq!(d.sheet(s).unwrap().sheet_size(), SheetSizes::A1Iso);
+        assert!((d.view(v).unwrap().effective_scale() - 1.0).abs() < 1e-12);
+        assert!(d.sheet_views_fit(s, target).unwrap());
+    }
+
+    #[test]
+    fn scaling_keeps_the_views_in_place_relative_to_the_base_view() {
+        let (mut d, s) = block_drawing(6.0, 4.0, 1.0);
+        let v = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
+        let r = d
+            .add_projected_view_toward(s, v, (1, 0), Point2::new(220.0, 100.0))
+            .unwrap();
+        d.rescale_sheet_views(s, 0.5).unwrap();
+        assert!((d.view(v).unwrap().effective_scale() - 0.5).abs() < 1e-12);
+        assert!((d.view(r).unwrap().effective_scale() - 0.5).abs() < 1e-12);
+        assert!(close(d.view(v).unwrap().center_mm(), Point2::new(100.0, 100.0)));
+        assert!(close(d.view(r).unwrap().center_mm(), Point2::new(160.0, 100.0)));
+        let (lo, hi) = d.view(v).unwrap().extent_mm().unwrap();
+        assert!(((hi.x - lo.x) - 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn projections_go_two_sizes_away_and_stay_printable() {
+        // Metric preference: the right and top views stay.
+        let (mut d, s) = block_drawing(6.0, 4.0, 1.0);
+        let v = base(&mut d, s, (150.0, 140.0), 1.0, ViewOrientationTypes::Front);
+        let p = d.add_projections(s, v, KEEP_TOP | KEEP_RIGHT).unwrap();
+        assert!(p.left.is_none() && p.bottom.is_none() && p.back.is_none());
+        let right = p.right.unwrap();
+        let top = p.top.unwrap();
+        assert!(close(d.view(right).unwrap().center_mm(), Point2::new(270.0, 140.0)));
+        assert!(close(d.view(top).unwrap().center_mm(), Point2::new(150.0, 220.0)));
+        assert_eq!(d.view_count(s).unwrap(), 3);
+        // Imperial preference: the left and bottom views.
+        let (mut d, s) = block_drawing(6.0, 4.0, 1.0);
+        let v = base(&mut d, s, (150.0, 140.0), 1.0, ViewOrientationTypes::Front);
+        let p = d.add_projections(s, v, KEEP_LEFT | KEEP_BOTTOM).unwrap();
+        assert!(p.right.is_none() && p.top.is_none());
+        assert!(close(d.view(p.left.unwrap()).unwrap().center_mm(), Point2::new(30.0, 140.0)));
+        assert!(close(d.view(p.bottom.unwrap()).unwrap().center_mm(), Point2::new(150.0, 60.0)));
+        // Near the paper's right edge the right view is moved in until the base view's half
+        // width touches the edge.
+        let (mut d, s) = block_drawing(6.0, 4.0, 1.0);
+        let v = base(&mut d, s, (300.0, 140.0), 1.0, ViewOrientationTypes::Front);
+        let p = d.add_projections(s, v, KEEP_TOP | KEEP_RIGHT).unwrap();
+        assert!(close(d.view(p.right.unwrap()).unwrap().center_mm(), Point2::new(390.0, 140.0)));
+    }
+
+    #[test]
+    fn the_isometric_view_goes_to_its_corner_inside_the_paper() {
+        let (mut d, s) = block_drawing(6.0, 4.0, 1.0);
+        let v = base(&mut d, s, (150.0, 140.0), 1.0, ViewOrientationTypes::Front);
+        let iso = d
+            .add_corner_isometric(s, v, IsometricCornerTypes::TopRight)
+            .unwrap()
+            .unwrap();
+        let view = d.view(iso).unwrap();
+        assert_eq!(view.view_type(), ViewTypes::Projected);
+        assert_eq!(view.parent(), Some(v));
+        assert!(close(view.center_mm(), Point2::new(270.0, 220.0)));
+        // Same frame as a projection toward the upper-right diagonal.
+        let expected = d.view(v).unwrap().frame().projected(1, 1, false).unwrap();
+        assert!((view.frame().z - expected.z).length() < 1e-12);
+        // Toward the lower left the corner point (30, 60) would leave the paper: the view is
+        // moved in until its extent touches the edge.
+        let iso = d
+            .add_corner_isometric(s, v, IsometricCornerTypes::BottomLeft)
+            .unwrap()
+            .unwrap();
+        let (lo, hi) = d.view(iso).unwrap().extent_mm().unwrap();
+        assert!(lo.x.abs() < 1e-6 || lo.y.abs() < 1e-6, "{lo:?}");
+        assert!(lo.x >= -1e-6 && lo.y >= -1e-6 && hi.x <= 420.0 && hi.y <= 297.0);
+        let c = d.view(iso).unwrap().center_mm();
+        assert!(c.x < 150.0 && c.y < 140.0);
+    }
+}
