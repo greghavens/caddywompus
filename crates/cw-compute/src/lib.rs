@@ -6,7 +6,7 @@
 //!   must mirror it; its transforms, products and vector kernels match `cw-math` cell for cell.
 //! - [`gpu`]: CubeCL kernels (CUDA and wgpu/Vulkan) mirroring [`cpu`], behind the `cuda` and
 //!   `wgpu` cargo features. Their results are bit-identical to [`cpu`] — values, inverses,
-//!   indices, knot spans, basis rows and the chosen `min_distance` pair — so the backend never
+//!   knot spans, basis rows and the chosen `min_distance` pair — so the backend never
 //!   changes an answer.
 //! - [`backend`]: device probing ([`probe`]) and selection ([`select`], [`Target`],
 //!   [`DeviceInfo`]), with the `CW_COMPUTE_BACKEND` environment override.
