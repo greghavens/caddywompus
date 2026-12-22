@@ -124,13 +124,16 @@ fn writer_header_fields_follow_the_target_kernel() {
 
 #[test]
 fn old_kernels_take_the_legacy_magic_and_drop_what_their_version_lacks() {
-    // 210: revision 2 already (version 21000 carries one), legacy magic, `ACIS` markers.
+    // 210: version 21000 carries revision 2, but a save for it writes no revision bits (the
+    // save version, 2,100,000, is not above the threshold); legacy magic, `ACIS` markers.
     let h = Header::fusion("ASM 210.4.0 NT", "", 1, true).unwrap();
-    assert_eq!((h.magic, h.version, h.flags), (Magic::Legacy, 21000, 5));
+    assert_eq!((h.magic, h.version, h.flags), (Magic::Legacy, 21000, 1));
+    let plain = Header::fusion("ASM 210.0.0.0 NT", "", 1, false).unwrap();
+    assert_eq!(plain.flags, 0);
     let bytes = Writer::for_header(&h).unwrap().into_inner();
     assert_eq!(&bytes[..15], b"ACIS BinaryFile");
     assert_eq!(&bytes[15..19], &[0x08, 0x52, 0, 0]);
-    assert_eq!(&bytes[27..31], &[5, 0, 0, 0]);
+    assert_eq!(&bytes[27..31], &[1, 0, 0, 0]);
     assert_eq!(h.marker_word(), b"ACIS");
     // 218: legacy magic but `ASM` markers; 219: the `ASM` magic.
     let h = Header::fusion("ASM 218.0.0 NT", "", 1, false).unwrap();
