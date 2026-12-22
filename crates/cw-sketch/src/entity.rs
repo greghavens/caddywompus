@@ -208,6 +208,12 @@ pub struct SketchCurve {
     /// a revolve consumes). U-35: the flag keeps the profile and the construction flag
     /// unchanged — it does not affect profile closure or `isConstruction`.
     pub(crate) is_centerline: bool,
+    /// An ellipse or elliptical arc created with a minor radius larger than its major
+    /// radius keeps the caller's labels (§22.4: the supplied major vector and radius stay
+    /// the major ones). The stored kernel geometry always has major ≥ minor, so when this is
+    /// set the sketch-level major axis and radius are the kernel's minor ones; see
+    /// [`SketchCurve::ellipse_major_axis`].
+    pub(crate) ellipse_axes_swapped: bool,
     pub(crate) is_visible: bool,
     pub(crate) is_projected: bool,
     /// The sketch points this curve uses as defining points (§2.3 point sharing: a
@@ -234,6 +240,7 @@ impl SketchCurve {
             is_reference: false,
             is_construction: false,
             is_centerline: false,
+            ellipse_axes_swapped: false,
             is_visible: true,
             is_projected: false,
             point_refs,
@@ -303,6 +310,39 @@ impl CurveGeometry {
 }
 
 impl SketchCurve {
+    /// The sketch-level `majorAxis` of an ellipse or elliptical arc (unit vector): the
+    /// caller's major direction, even when the stored geometry had to swap the axes because
+    /// the minor radius is the larger one (§22.4). `None` for other curves.
+    #[must_use]
+    pub fn ellipse_major_axis(&self) -> Option<Vector3> {
+        let (major, normal) = match &self.curve {
+            CurveGeometry::Ellipse(e) => (e.major_axis(), e.normal()),
+            CurveGeometry::EllipticalArc(e) => (e.major_axis(), e.normal()),
+            _ => return None,
+        };
+        Some(if self.ellipse_axes_swapped {
+            major.cross(normal).normalized()
+        } else {
+            major
+        })
+    }
+
+    /// The sketch-level `majorAxisRadius` and `minorAxisRadius` of an ellipse or elliptical
+    /// arc, in the caller's labelling (§22.4). `None` for other curves.
+    #[must_use]
+    pub fn ellipse_radii(&self) -> Option<(f64, f64)> {
+        let (major, minor) = match &self.curve {
+            CurveGeometry::Ellipse(e) => (e.major_radius(), e.minor_radius()),
+            CurveGeometry::EllipticalArc(e) => (e.major_radius(), e.minor_radius()),
+            _ => return None,
+        };
+        Some(if self.ellipse_axes_swapped {
+            (minor, major)
+        } else {
+            (major, minor)
+        })
+    }
+
     /// `is2D` for curves. Points and plain curves test sketch-space z = 0 / coplanarity with
     /// the sketch X-Y plane within [`IS_2D_CURVE_TOLERANCE`] (Fusion compares coplanarity
     /// against its global geometric tolerance; the recorded fixture pins the boundary — see
@@ -821,6 +861,7 @@ mod tests {
             is_reference: false,
             is_construction: false,
             is_centerline: false,
+            ellipse_axes_swapped: false,
             is_visible: true,
             is_projected: false,
             point_refs: Vec::new(),
@@ -901,6 +942,7 @@ mod tests {
             is_reference: false,
             is_construction: false,
             is_centerline: false,
+            ellipse_axes_swapped: false,
             is_visible: true,
             is_projected: false,
             point_refs: Vec::new(),
