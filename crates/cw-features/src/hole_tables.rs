@@ -83,7 +83,7 @@ pub fn family_index_by_name(name: &str) -> Option<usize> {
 
 // ---------------------------------------------------------------------------
 // Thread table (§14.4): 24 families (18 straight + 6 tapered), in the order
-// the native readers list them (file-path code-unit order per mode).
+// the reference readers list them (file-path code-unit order per mode).
 // ---------------------------------------------------------------------------
 
 pub const THREAD_FAMILIES: &[ThreadFamilyData] = &[
