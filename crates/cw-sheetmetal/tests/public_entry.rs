@@ -95,10 +95,11 @@ fn an_added_edge_flange_keeps_persistent_definitions() {
     let timeline = plate();
     let mut flanges = FlangeFeatures::with_timeline(&timeline);
     let mut input = flanges.create_edge_flange_input(Vec::new(), Some(ValueInput::Real(2.0)));
-    input.add_symmetric_edge(
+    let index = input.add_symmetric_edge(
         edge(&timeline, [0.0, 6.0, 0.0], [10.0, 6.0, 0.0]),
         ValueInput::Real(2.0),
     );
+    assert_eq!(index, 0);
     assert!(input.edge_definitions()[0].is_temporary());
     assert!(input.edge_definitions()[0].width_value().is_some());
     let feature = flanges.add(FlangeFeatureInput::Edge(input)).unwrap();
