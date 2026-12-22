@@ -607,9 +607,10 @@ impl<P: ControlPoint> NurbsCurve<P> {
     /// A plain point (`order` 0) at a parameter that selects its own span is computed by de
     /// Boor's algorithm and divided by its weight, until
     /// [`closest_parameter`](Self::closest_parameter) has switched the curve to its power
-    /// form; other points and every derivative come from the span's power expansion (see
-    /// [`SpanPoly`]), which is kept between calls.
-    pub(crate) fn eval_at(&self, t: f64, order: usize) -> [[f64; 3]; 4] {
+    /// form; other points and every derivative come from the span's power expansion, which is
+    /// kept between calls. No parameter check is made.
+    #[must_use]
+    pub fn eval_at(&self, t: f64, order: usize) -> [[f64; 3]; 4] {
         let t = self.wrap(t);
         let mut st = self.own.lock();
         if order == 0 {
