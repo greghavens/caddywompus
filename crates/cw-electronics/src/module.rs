@@ -1018,25 +1018,26 @@ impl Schematic {
         skip: Option<PortId>,
     ) -> Result<(), EcadError> {
         let spec = validate_port_name(name)?;
-        if let Some(cur) = skip.and_then(|p| self.port(p))
-            && cur.is_bus()
-            && !spec.is_multi_net()
-        {
-            return Err(EcadError::caller(
-                "a bus port cannot be renamed to a plain net name",
-            ));
-        }
         for p in self
             .ports
             .iter()
             .filter(|p| p.module == module && Some(p.id) != skip)
         {
             if port_names_conflict(name, &p.name) {
-                return Err(EcadError::caller(format!(
-                    "the port name {name:?} conflicts with port {}",
-                    p.name
-                )));
+                return Err(EcadError::caller_kind(
+                    "port_name_overlap",
+                    format!("the port name {name:?} overlaps port {}", p.name),
+                ));
             }
+        }
+        if let Some(cur) = skip.and_then(|p| self.port(p))
+            && cur.is_bus()
+            && !spec.is_some_and(|s| s.is_multi_net())
+        {
+            return Err(EcadError::caller_kind(
+                "port_bus_to_net",
+                "a bus port cannot be renamed to a plain net name",
+            ));
         }
         Ok(())
     }
