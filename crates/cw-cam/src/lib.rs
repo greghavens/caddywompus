@@ -9,6 +9,7 @@
 //! - [`expr`]: the CAM expression language (grammar, units, functions, tables).
 //! - [`model`]: the design geometry CAM references (the seam with the design layer).
 //! - [`selection`]: curve selections, machine/avoid groups, arrange and scratch selections.
+//! - [`params`]: CAM parameters and their typed values in internal units.
 //! - [`enums`]: the public CAM enumerations with their integer values.
 //!
 //! Units follow the CAM conventions: lengths in centimetres, angles in radians, except where a
@@ -19,6 +20,7 @@ pub mod enums;
 pub mod error;
 pub mod expr;
 pub mod model;
+pub mod params;
 pub mod selection;
 
 pub use error::{CamError, CamResult, ErrorCode};
