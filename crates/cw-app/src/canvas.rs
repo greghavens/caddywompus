@@ -124,6 +124,20 @@ pub struct CanvasSettings {
     pub hidden_objects: Vec<String>,
     /// Viewports are synchronized.
     pub synchronize_views: bool,
+    /// Grid Settings: the adaptive grid (false: the fixed grid).
+    pub adaptive_grid: bool,
+    /// Grid Settings: the fixed grid's major spacing, mm.
+    pub grid_spacing_mm: f64,
+    /// Grid Settings: the fixed grid's minor subdivisions.
+    pub grid_subdivisions: u32,
+    /// Grid Settings: reference numbers show on the grid.
+    pub grid_reference_numbers: bool,
+    /// Set Increments: fixed increments (false: adaptive).
+    pub fixed_increments: bool,
+    /// Set Increments: the linear increment, mm.
+    pub linear_increment_mm: f64,
+    /// Set Increments: the rotation increment, degrees.
+    pub rotation_increment_deg: f64,
 }
 
 impl Default for CanvasSettings {
@@ -134,6 +148,13 @@ impl Default for CanvasSettings {
             incremental_move: false,
             hidden_objects: Vec::new(),
             synchronize_views: true,
+            adaptive_grid: true,
+            grid_spacing_mm: 250.0,
+            grid_subdivisions: 5,
+            grid_reference_numbers: true,
+            fixed_increments: false,
+            linear_increment_mm: 5.0,
+            rotation_increment_deg: 5.0,
         }
     }
 }
@@ -482,6 +503,16 @@ impl Shell {
                 }
                 _ => self.canvas.snap_to_grid = !self.canvas.snap_to_grid,
             },
+            "DefineGridCmd" => {
+                self.grid_dialog = Some(crate::grid_dialogs::GridDialog::Grid(
+                    crate::grid_dialogs::GridValues::of(&self.canvas),
+                ));
+            }
+            "SetSnapValueCmd" => {
+                self.grid_dialog = Some(crate::grid_dialogs::GridDialog::Increments(
+                    crate::grid_dialogs::GridValues::of(&self.canvas),
+                ));
+            }
             "ToggleIncrementalMoveCmd" => {
                 self.canvas.incremental_move = !self.canvas.incremental_move;
             }
@@ -686,6 +717,8 @@ impl Shell {
         let touchpad = self.app.preferences.general.is_touchpad_used_for_gestures;
         let nav_mode = self.chrome.nav_mode;
         let layout_grid = self.canvas.layout_grid;
+        let fixed_grid = (!self.canvas.adaptive_grid)
+            .then(|| (self.canvas.grid_spacing_mm / 10.0, self.canvas.grid_subdivisions.max(1)));
         let hidden = self.canvas.hidden_objects.clone();
         if response.secondary_clicked() {
             self.chrome.marking = response.interact_pointer_pos();
@@ -762,11 +795,15 @@ impl Shell {
                 .copied()
         };
         let mut prims: Vec<Primitive> = Vec::new();
-        let major = grid_major(camera.view_extents());
         if layout_grid {
-            let minor = major / 5.0;
-            // Five minor cells per major cell, at least one major cell each way.
-            prims.extend(viewport::grid(&doc.scene, minor, 5));
+            // The adaptive grid: five minor cells per major cell, sized to the view. The
+            // fixed grid: the set spacing and subdivisions. At least one major cell each way.
+            let (major, divisions) = fixed_grid
+                .filter(|(m, _)| *m > 0.0)
+                .unwrap_or_else(|| (grid_major(camera.view_extents()), 5));
+            let minor = major / f64::from(divisions);
+            let count = i32::try_from(divisions).unwrap_or(5);
+            prims.extend(viewport::grid(&doc.scene, minor, count));
         }
         let mut origins = Vec::new();
         for p in viewport::construction_scene(doc.design()) {
