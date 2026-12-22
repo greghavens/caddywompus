@@ -1,6 +1,6 @@
 //! The STL reader (§7.1 step 7): the crate's text/binary detection probe.
 //!
-//! The crate's detection algorithm, in order (registry B8-B9):
+//! The crate's detection algorithm, in order:
 //!
 //! 1. look at the **first 1,000 bytes**; skip leading spaces and tabs; the
 //!    first token (delimited by space, tab, CR or LF) must be exactly `solid`
@@ -186,7 +186,7 @@ fn read_binary(bytes: &[u8], cm_per_unit: f64) -> Result<PolygonMesh, MeshError>
     for _ in 0..count {
         if offset + 50 > bytes.len() {
             // Truncated: the reader stops at the partial facet (the settled
-            // native disposition — text unknown, UNCERTAIN-01; registry B9).
+            // disposition — text unknown, UNCERTAIN-01).
             break;
         }
         let mut floats = [0f32; 12];
