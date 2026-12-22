@@ -53,8 +53,8 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
    differential confirmation. Numerator and denominator factors of the same unit do not cancel
    (item 8). Isolated in `complex::CANONICAL_MULTIPLY`,
    `complex::CANONICAL_DIVIDE` and `complex::write_canonical`.
-6. **Temperature offsets in compound units.** RESOLVED. The offset of Celsius and Fahrenheit
-   applies only to a lone unprefixed unit; inside a compound (`C/s`) it acts
+6. **Temperature offsets in compound units.** RESOLVED. In this crate, the offset of Celsius
+   and Fahrenheit applies only to a lone unprefixed unit; inside a compound (`C/s`) it acts
    as a difference. Recorded result: 1.0 C/s converts
    to 1.0 K/s by difference, while a lone unprefixed 1.0 C converts to 274.15 K (recorded in
    the registry). The port's
@@ -136,8 +136,8 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
     `set_symbol_parsing_string`) replace them.
 17. **Kind-1 symbol display.** OPEN, pinned: `kind_one_symbol_display_matches_fusion`. When a
     unit has no default symbol, symbol kind 1 is used; for units whose catalog starts at kind 2
-    this port displays the unit's global name. Decoded parse side: a bare number parses to a
-    value (recorded parse statuses and values), and a failing
+    this port displays the unit's global name. In this crate, on the parse side, a bare number
+    parses to a value (recorded parse statuses and values), and a failing
     parse-symbol check makes the parser fail. The display fallback to the global
     name is not decoded. Isolated in `UnitsFormatter::format`.
 18. **Number post-processing.** RESOLVED for the asserted case. In this crate, the rendered value
@@ -168,9 +168,9 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
     parse error; a bare number parses to a value (recorded parse statuses and values);
     ambiguous symbols resolve dimension-driven. Unconfirmed: the
     first-in-table-order fallback, sign-at-start-only, segment summing and whitespace trim.
-    Isolated in `UnitsFormatter::{longest_unit, lookup_exact, tokenize}` and `evaluate`. For a
-    bare number, an explicitly set default symbol must pass a parse-symbol check, while the
-    kind-1 fallback always parses (recorded in the registry)
+    Isolated in `UnitsFormatter::{longest_unit, lookup_exact, tokenize}` and `evaluate`. In
+    this crate, for a bare number an explicitly set default symbol must pass a parse-symbol
+    check, while the kind-1 fallback always parses
     (`UnitsFormatter::parse_core`).
 22. **Generic and linear converter factors.** RESOLVED. A factor between a plain converter and an
     offset converter (kelvin and Celsius) is not available. Isolated in `Converter::factor_to`;

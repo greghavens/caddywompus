@@ -263,8 +263,8 @@ fn format_internal_value_empty_units_prints_bare_number() {
 
 #[test]
 fn format_internal_value_angle_precision_matches_fusion() {
-    // Confirmed: formatInternalValue forces the general precision (7) with trailing zeros hidden
-    // and keeps the angular precision; in this crate the call replaces only the
+    // In this crate formatInternalValue forces the general precision (7) with trailing zeros
+    // hidden and keeps the angular precision; the call replaces only the
     // general-precision and trailing-zeros settings.
     // Recorded rendering: formatInternalValue(0.5, "deg") with angular precision 1 gives
     // "28.6 deg" (recorded in the registry); a forced
@@ -509,8 +509,8 @@ fn scientific_notation() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn scientific_layout_matches_fusion() {
-    // The threshold fields are confirmed, but the scientific display layout was never
-    // recorded.
+    // The threshold fields are recorded in the registry, but the scientific display layout
+    // was never recorded.
     // Compare thresholds (whole digits above, zero decimals below) and the mantissa/exponent
     // layout of scientific display against Fusion.
     let ctx = UnitContext::default();

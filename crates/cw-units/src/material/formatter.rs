@@ -401,8 +401,8 @@ impl UnitsFormatter {
     ///
     /// The symbol is the unit's default symbol if set, else symbol kind 1. A symbol without
     /// catalog text displays as the unit's global name. Pattern symbols (feet-inch,
-    /// degree-minute-second, bearings) render the value in their layout. On the parse side
-    /// a bare number parses to a value (recorded parse statuses and values),
+    /// degree-minute-second, bearings) render the value in their layout. In this crate, on
+    /// the parse side a bare number parses to a value (recorded parse statuses and values),
     /// and a failing parse-symbol check makes the parser fail; the
     /// display-side fallback to the global name is not decoded (UNCERTAIN.md item 17).
     ///

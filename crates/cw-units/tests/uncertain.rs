@@ -75,7 +75,7 @@ fn canonical_spacing_matches_format_units() {
 
 #[test]
 fn temperature_offset_in_compound_units() {
-    // Confirmed: the offset applies only to a lone unprefixed unit, so C/s converts by
+    // In this crate the offset applies only to a lone unprefixed unit, so C/s converts by
     // difference while a lone unprefixed C keeps its offset. Recorded results:
     // 1.0 C/s converts to 1.0 K/s; 1.0 C converts to 274.15 K (recorded in the registry).
     assert_eq!(convert(1.0, "C/s", "K/s", None).unwrap(), 1.0);
