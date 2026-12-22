@@ -677,16 +677,45 @@ fn asm_health_message_is_the_bare_key() {
     }
 }
 
-/// CF-19: the coil class carries no class-level parameter roles (the per-type coil role
-/// table is not modeled); Box carries the five §21.1 roles.
+/// A coil allocates its roles per coil type; the box allocates its five roles.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn coil_class_has_no_initial_parameter_roles() {
+    use cw_features::primitives::{CoilFeatureTypes, add_coil};
+    let roles = |comp: &Component, id: FeatureId| -> Vec<(String, &'static str)> {
+        comp.feature(id)
+            .unwrap()
+            .parameters()
+            .iter()
+            .map(|p| {
+                let p = comp.param(*p).unwrap();
+                (p.name().to_owned(), p.role())
+            })
+            .collect()
+    };
     let mut comp = Component::new();
-    let coil = comp.add_feature(FeatureClass::Coil);
-    assert!(comp.feature(coil).unwrap().parameters().is_empty());
+    let coil = add_coil(&mut comp, CoilFeatureTypes::RevolutionsAndHeightCoilFeatureType);
+    assert_eq!(
+        roles(&comp, coil),
+        [
+            ("d1".to_owned(), "Diameter"),
+            ("d2".to_owned(), "SectionSize"),
+            ("d3".to_owned(), "TaperAngle"),
+            ("d4".to_owned(), "Revolutions"),
+            ("d5".to_owned(), "Height"),
+        ]
+    );
+    let spiral = add_coil(&mut comp, CoilFeatureTypes::SpiralCoilFeatureType);
+    let spiral_roles: Vec<&str> = roles(&comp, spiral).into_iter().map(|r| r.1).collect();
+    assert_eq!(spiral_roles, ["Diameter", "SectionSize", "Revolutions", "Pitch"]);
+    let pitch = add_coil(&mut comp, CoilFeatureTypes::HeightAndPitchCoilFeatureType);
+    let pitch_roles: Vec<&str> = roles(&comp, pitch).into_iter().map(|r| r.1).collect();
+    assert_eq!(pitch_roles, ["Diameter", "SectionSize", "TaperAngle", "Height", "Pitch"]);
     let b = comp.add_feature(FeatureClass::Box);
-    assert_eq!(comp.feature(b).unwrap().parameters().len(), 5);
+    let box_roles: Vec<&str> = roles(&comp, b).into_iter().map(|r| r.1).collect();
+    assert_eq!(
+        box_roles,
+        ["DistanceX", "DistanceY", "DistanceZ", "OffsetDistanceX", "OffsetDistanceY"]
+    );
 }
 
 /// CF-20: the edit state is not modeled; a live base-feature target is accepted and any
