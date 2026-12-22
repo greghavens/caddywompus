@@ -1611,24 +1611,24 @@ mod tests {
         let pi = std::f64::consts::PI;
         assert_eq!(
             fold_angle_check(0.0, false, DEFAULT_RESABS),
-            Some("FOLD_ANGLE_OUT_OF_RANGE")
+            Some("fold_angle_out_of_range")
         );
         assert_eq!(
             fold_angle_check(pi, false, DEFAULT_RESABS),
-            Some("FOLD_ANGLE_OUT_OF_RANGE")
+            Some("fold_angle_out_of_range")
         );
         assert_eq!(
             fold_angle_check(-pi, false, DEFAULT_RESABS),
-            Some("FOLD_ANGLE_OUT_OF_RANGE")
+            Some("fold_angle_out_of_range")
         );
         assert_eq!(
             fold_angle_check(f64::NAN, false, DEFAULT_RESABS),
-            Some("FOLD_ANGLE_OUT_OF_RANGE")
+            Some("fold_angle_out_of_range")
         );
         // Below the resabs floor (default 1e-6).
         assert_eq!(
             fold_angle_check(1e-7, false, DEFAULT_RESABS),
-            Some("FOLD_ANGLE_OUT_OF_RANGE")
+            Some("fold_angle_out_of_range")
         );
         // Exactly the floor passes (resabs == |a|).
         assert_eq!(
@@ -1650,15 +1650,15 @@ mod tests {
         let pi = std::f64::consts::PI;
         assert_eq!(
             fold_angle_check(0.0, true, DEFAULT_RESABS),
-            Some("FOLD_ANGLE_OUT_OF_RANGE_OLD_RULE")
+            Some("fold_angle_out_of_range_old_rule")
         );
         assert_eq!(
             fold_angle_check(-1e-7, true, DEFAULT_RESABS),
-            Some("FOLD_ANGLE_OUT_OF_RANGE_OLD_RULE")
+            Some("fold_angle_out_of_range_old_rule")
         );
         assert_eq!(
             fold_angle_check(pi, true, DEFAULT_RESABS),
-            Some("FOLD_ANGLE_OUT_OF_RANGE_OLD_RULE")
+            Some("fold_angle_out_of_range_old_rule")
         );
         assert_eq!(fold_angle_check(pi / 2.0, true, DEFAULT_RESABS), None);
         assert_eq!(fold_angle_check(f64::NAN, true, DEFAULT_RESABS), None);
