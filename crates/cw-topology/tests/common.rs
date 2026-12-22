@@ -48,7 +48,9 @@ pub fn unit_circle() -> Curve3D {
 /// (v4→v5→v6→v7→v4), e8..e11 the verticals v0→v4, v1→v5, v2→v6, v3→v7.
 /// Face order: bottom, front, right, top, back, left. The loops traverse the
 /// edges so that every shared edge runs in opposite directions on its two
-/// faces (a consistently oriented closed shell).
+/// faces (a consistently oriented closed shell). Every plane normal points
+/// into the box, so each loop runs anticlockwise about its face normal and
+/// classifies as the face's outer loop.
 #[derive(Debug)]
 pub struct BoxModel {
     /// The topology.
@@ -120,17 +122,17 @@ pub fn build_box() -> BoxModel {
         ), // front
         (
             p3(1.0, 0.0, 0.0),
-            x,
+            -x,
             &[(9, true), (5, true), (10, false), (1, false)],
         ), // right
         (
             p3(0.0, 0.0, 1.0),
-            z,
+            -z,
             &[(5, false), (4, false), (7, false), (6, false)],
         ), // top
         (
             p3(0.0, 1.0, 0.0),
-            y,
+            -y,
             &[(2, false), (10, true), (6, true), (11, false)],
         ), // back
         (
@@ -239,18 +241,16 @@ pub fn parts_from(
         edges: edges
             .iter()
             .map(|c| Edge {
-                curve: c.clone(),
+                curve: Some(c.clone()),
                 start: VertexId::new(0),
                 end: VertexId::new(0),
+                reversed: false,
+                range: None,
             })
             .collect(),
         coedges: coedges
             .iter()
-            .map(|(e, l, f)| CoEdge {
-                edge: EdgeId::new(*e),
-                in_loop: LoopId::new(*l),
-                forward: *f,
-            })
+            .map(|(e, l, f)| CoEdge::in_loop_of(EdgeId::new(*e), LoopId::new(*l), *f))
             .collect(),
         loops: loops
             .iter()
@@ -265,12 +265,15 @@ pub fn parts_from(
                 surface: surf.clone(),
                 shell: ShellId::new(*s),
                 loops: ls.iter().map(|l| LoopId::new(*l)).collect(),
+                reversed: false,
+                double_sided: !shells.get(*s as usize).is_some_and(|sh| sh.2),
             })
             .collect(),
         shells: shells
             .iter()
             .map(|(fs, l, closed)| Shell {
                 faces: fs.iter().map(|f| FaceId::new(*f)).collect(),
+                wires: Vec::new(),
                 lump: LumpId::new(*l),
                 closed: *closed,
                 void: false,
@@ -283,10 +286,12 @@ pub fn parts_from(
                 body: BodyId::new(*b),
             })
             .collect(),
+        wires: Vec::new(),
         bodies: bodies
             .iter()
             .map(|ls| Body {
                 lumps: ls.iter().map(|l| LumpId::new(*l)).collect(),
+                wires: Vec::new(),
             })
             .collect(),
     }
