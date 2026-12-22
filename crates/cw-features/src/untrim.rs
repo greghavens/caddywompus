@@ -3,8 +3,8 @@
 //! `UntrimFeatures` / `UntrimFeature` / `UntrimFeatureInput` (M-Z §17.3).
 //! The settled contracts:
 //!
-//! - The input is created through the two factories (§17.3, §21.1c vtable
-//!   27/28 — there is **no** plain `createInput`):
+//! - The input is created through the two factories (§17.3, §21.1c member
+//!   listing — there is **no** plain `createInput`):
 //!   `createInputFromFaces(faces, untrimLoopType, extensionDistance = null)`
 //!   and `createInputFromLoops(loops, extensionDistance = null)`. A null
 //!   faces/loops list fails with code 3; a loop type above 3 fails with
@@ -22,7 +22,7 @@
 //!   derivation is a kernel property (§21.2: face-based inputs are reduced
 //!   to their loop edges **at creation**), so the model stores the faces
 //!   and leaves the derivation to the compute layer (UNCERTAIN CF-193).
-//! - `extensionDistance` is RW on the input (vtable 30/31, §25 matrix):
+//! - `extensionDistance` is RW on the input (§21.1c member listing, §25 matrix):
 //!   null is the factories' documented default; the setter rejects a null
 //!   ValueInput with code 3 (§24.7 general rule — the house pattern shared
 //!   with chamfer/emboss/extend/fillet/offset/thicken; null is the factory
@@ -30,7 +30,7 @@
 //! - The feature side (`UntrimFeature`, §17.3): `untrimLoopType`,
 //!   `facesToUntrim`, `loopsToUntrim` are read-only and **ungated** (§21.1d
 //!   lists only the two redefine members). `redefineLoopsFromFaces`
-//!   (`1805956a0`) and `redefineLoops` (`180595a90`) are roll-back gated
+//!   and `redefineLoops` are roll-back gated
 //!   (§21.1d, §22.1 item 28) and return true after the gate. The
 //!   feature-side `extensionDistance` is a **ModelParameter** (§17.3: null
 //!   when only internal loops were removed — a compute outcome; §24.6 is
@@ -45,20 +45,19 @@
 //!   case) are kernel properties — the model stores the inputs as given
 //!   (UNCERTAIN CF-192).
 //! - Divergence (settled precedent applied): Untrim **is** in the line-138
-//!   `checkTargetBaseFeature` family list (§1.4) — the creation helper
-//!   `180596770` calls it first — but the §21.1c vtable (25..31) and §17.3
+//!   target-base-feature check list (§1.4) — the creation helper runs
+//!   it first — but the §21.1c member listing and §17.3
 //!   list no `targetBaseFeature` property, so the model stores the field
 //!   with **no public accessor** (the stitch precedent inverted: there the
 //!   property table listed it RW and the model exposes the accessors). The
 //!   check itself is not modelled at `add`, following the store-only
 //!   precedent (CF-20). UNCERTAIN CF-191.
-//! - The creation helper `180596770` (`XLayerUntrimFeatureInput.cpp`,
-//!   §21.2a) raises `InternalValidationError` (code 2) on a null feature,
-//!   component or asset after the `checkTargetBaseFeature` call — internal
+//! - The creation helper (§21.2a) raises `InternalValidationError` (code 2)
+//!   on a null feature, component or asset after the target-base-feature check — internal
 //!   sanity checks that cannot occur at this layer, so the model runs no
-//!   user-facing check at `add` (§17.3 documents none). The request classes
-//!   are `ParametricSurfaceUntrimRequest` / `SurfaceUntrimRequest` (§21.2).
-//! - The persisted `DcSurfaceUntrimFeature` carries `edgeDataRefs`,
+//!   user-facing check at `add` (§17.3 documents none). A parametric
+//!   design creates a parametric request, a direct design a direct one (§21.2).
+//! - The persisted untrim feature carries `edgeDataRefs`,
 //!   `untrimEdgeType`, `extensionDist` (§21.2) and no role fields; §24.6 is
 //!   silent, so the family allocates **no** role parameters.
 //! - The default-name key is provisional (`FeatureUntrim` / display name
@@ -144,7 +143,7 @@ pub(crate) enum UntrimDefinition {
 /// `UntrimFeatureInput` (§17.3): the definition is always present after a
 /// factory call; `extensionDistance` is RW (null is the factories'
 /// documented default). There is no plain `createInput` — only the two
-/// factories (§21.1c vtable 27/28).
+/// factories (§21.1c member listing).
 #[derive(Clone, Debug)]
 pub struct UntrimFeatureInput {
     /// The definition (§17.3): face-based or loop-based.
@@ -153,8 +152,9 @@ pub struct UntrimFeatureInput {
     /// documented default).
     extension_distance: Option<ValueInput>,
     /// `targetBaseFeature` divergence (§1.4, §17.3): Untrim is in the
-    /// line-138 family list and the creation helper `180596770` calls
-    /// `checkTargetBaseFeature` first, but the §21.1c vtable lists no slot —
+    /// line-138 family list and the creation helper runs
+    /// the target-base-feature check first, but the §21.1c member listing has
+    /// no entry —
     /// the field is stored with no public accessor (UNCERTAIN CF-191).
     target_base_feature: Option<FeatureId>,
 }
@@ -237,8 +237,8 @@ impl UntrimFeatureInput {
     }
 
     /// `targetBaseFeature` divergence (§1.4, §17.3): stored, no public
-    /// accessor — the §21.1c vtable lists no slot. The creation helper
-    /// `180596770` validates a set target first (§1.4: the target must be a
+    /// accessor — the §21.1c member listing has no entry. The creation
+    /// helper validates a set target first (§1.4: the target must be a
     /// `BaseFeature` and be in edit mode); the check is not modelled at
     /// `add` (store-only precedent CF-20, UNCERTAIN CF-191).
     pub(crate) const fn target_base_feature(&self) -> Option<FeatureId> {
@@ -253,7 +253,7 @@ impl UntrimFeatureInput {
 /// The stored state of a parametric untrim feature (M-Z §17.3). Direct
 /// features carry no state (§6.3): their state readbacks return null. The
 /// family allocates no role parameters (§21.2: the persisted
-/// `DcSurfaceUntrimFeature` has no role fields), so the state carries no
+/// untrim feature has no role fields), so the state carries no
 /// parameter ids (the boundary-fill state shape).
 #[derive(Clone, Debug)]
 pub struct UntrimState {
@@ -333,10 +333,10 @@ impl UntrimState {
 // ---------------------------------------------------------------------------
 
 /// `UntrimFeature` (§17.3): the feature-side handle. The two redefine
-/// members are roll-back gated (§21.1d: `redefineLoopsFromFaces`
-/// `1805956a0`, `redefineLoops` `180595a90`; §22.1 item 28); the read paths
+/// members are roll-back gated (§21.1d: `redefineLoopsFromFaces`,
+/// `redefineLoops`; §22.1 item 28); the read paths
 /// run no gate (§21.1d lists none). The feature-side `extensionDistance`
-/// (vtable 94) is a ModelParameter compute outcome and is not modelled
+/// is a ModelParameter compute outcome and is not modelled
 /// (UNCERTAIN CF-190).
 #[derive(Clone, Copy, Debug)]
 pub struct UntrimFeature<'a> {
@@ -380,8 +380,8 @@ impl<'a> UntrimFeature<'a> {
         self.state().and_then(UntrimState::loops)
     }
 
-    /// `redefineLoopsFromFaces(faces, type) -> bool` (§17.3) [RB — gate
-    /// `1805956a0`]: replaces the definition with the face-based form. The
+    /// `redefineLoopsFromFaces(faces, type) -> bool` (§17.3) [RB]:
+    /// replaces the definition with the face-based form. The
     /// roll-back gate runs first (§21.1d, §22.1 item 28).
     pub fn redefine_loops_from_faces(
         comp: &mut Component,
@@ -396,7 +396,7 @@ impl<'a> UntrimFeature<'a> {
         Ok(true)
     }
 
-    /// `redefineLoops(loops) -> bool` (§17.3) [RB — gate `180595a90`]:
+    /// `redefineLoops(loops) -> bool` (§17.3) [RB]:
     /// discards any face-based definition and makes the feature loop-based.
     /// The roll-back gate runs first (§21.1d, §22.1 item 28).
     pub fn redefine_loops(
@@ -418,7 +418,7 @@ impl<'a> UntrimFeature<'a> {
 
 /// `UntrimFeatures` (§17.3): the typed collection of untrim features.
 /// Creation is through the two factories (there is no plain `createInput`,
-/// §21.1c vtable 27/28) and [`add_untrim`] taking `&mut Component`; failed
+/// §21.1c member listing) and [`add_untrim`] taking `&mut Component`; failed
 /// calls are recorded into the last-error sink (§24).
 #[derive(Clone, Copy, Debug)]
 pub struct UntrimFeatures<'a> {
@@ -549,8 +549,8 @@ impl<'a> UntrimFeatures<'a> {
 
 /// §17.3 `add(input)`: the failed calls are recorded into the last-error
 /// sink (§24) before they are returned. §17.3 documents no user-facing
-/// check at `add` (the creation helper `180596770` raises only internal
-/// code-2 sanity checks after the `checkTargetBaseFeature` call), so the
+/// check at `add` (the creation helper raises only internal
+/// code-2 sanity checks after the target-base-feature check), so the
 /// definition goes straight into the state.
 pub fn add_untrim(
     comp: &mut Component,
@@ -566,7 +566,7 @@ pub fn add_untrim(
 }
 
 /// The feature creation (§17.3): no argument checks. The creation helper
-/// `180596770` calls `checkTargetBaseFeature` first (Untrim is in the
+/// runs the target-base-feature check first (Untrim is in the
 /// line-138 §1.4 family list); the check is not modelled (store-only
 /// precedent CF-20) — a set target would be validated here in the real
 /// helper (the target must be a `BaseFeature` and be in edit mode). The
@@ -577,7 +577,7 @@ fn create_untrim(
     comp: &mut Component,
     input: &UntrimFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The `checkTargetBaseFeature` call site of `180596770` (§1.4): the
+    // The target-base-feature check site (§1.4): the
     // stored target is read here; the check itself is not modelled.
     let _target = input.target_base_feature();
     let id = comp.add_feature(FeatureClass::Untrim);
