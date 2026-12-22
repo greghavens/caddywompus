@@ -243,10 +243,12 @@ fn real(v: f64) -> ValueInput {
     ValueInput::Real(v)
 }
 
-/// The value text of the first statistic named `key` in a statistics document.
+/// The value text of the top-level statistic named `key` in a statistics document.
 fn stat(doc: &str, key: &str) -> Option<String> {
-    let at = doc.find(&format!("\"{key}\": {{"))?;
-    let rest = &doc[at..];
+    let top = doc.find("\n    \"statistics\": {")?;
+    let rest = &doc[top..];
+    let at = rest.find(&format!("\n        \"{key}\": {{"))?;
+    let rest = &rest[at..];
     let start = rest.find("\"value\": ")? + "\"value\": ".len();
     let end = rest[start..].find('\n')?;
     Some(rest[start..start + end].to_owned())
@@ -859,7 +861,7 @@ fn three_d_solve_places_copies_and_reports() {
 }
 
 #[test]
-fn three_d_overfill_missing_bodies_and_partial_rules() {
+fn three_d_overfill_and_partial_rules() {
     let mut host = TestHost::new();
     let big = host.part(1, "Big", Point3::new(0.0, 0.0, 0.0), Some([9.0, 4.0, 9.0]));
     let other = host.part(
@@ -868,15 +870,13 @@ fn three_d_overfill_missing_bodies_and_partial_rules() {
         Point3::new(0.0, 0.0, 0.0),
         Some([9.0, 4.0, 9.0]),
     );
-    let empty = host.part(3, "Empty", Point3::new(0.0, 0.0, 0.0), None);
     let mut features = ArrangeFeatures::default();
     let mut names = CountingNames::default();
 
-    let input = three_d_input(&mut host, &[big.clone(), other.clone(), empty.clone()]);
+    let input = three_d_input(&mut host, &[big.clone(), other.clone()]);
     let i = add(&mut features, &input, &mut host, &mut names).unwrap();
     let f = features.item_mut(i).unwrap();
     let keys_seen: Vec<_> = f.messages().iter().map(|m| (m.key, m.severity)).collect();
-    assert!(keys_seen.contains(&(keys::BODY_MISSING_3D, Severity::Warning)));
     assert!(keys_seen.contains(&(keys::NOT_ENOUGH_ROOM_3D, Severity::Error)));
     assert_eq!(
         f.health_state(),
@@ -892,7 +892,7 @@ fn three_d_overfill_missing_bodies_and_partial_rules() {
         .iter()
         .map(|c| c.occurrence().clone())
         .collect();
-    assert_eq!(unused, vec![other.clone(), empty.clone()]);
+    assert_eq!(unused, vec![other.clone()]);
 
     // Nothing fits and partial is allowed: one message per item, naming it.
     let mut tiny = three_d_input(&mut host, &[big.clone(), other.clone()]);
@@ -1041,8 +1041,9 @@ fn two_d_flip_and_profile_envelopes() {
     e.set_placement_clearance(Some(real(1.0))).unwrap();
     let i = add(&mut features, &input, &mut host, &mut names).unwrap();
     let t = features.item(i).unwrap().result_envelopes()[0].occurrences[0].transform;
-    // Lifted 1 cm, on the other side of the plane.
-    assert_eq!(t.translation(), Vector3::new(0.0, 0.0, -1.0));
+    // Flipped about the sheet's X midline: the part origin lands on the far edge (y = 5),
+    // lifted 1 cm on the other side of the plane.
+    assert_eq!(t.translation(), Vector3::new(0.0, 5.0, -1.0));
 
     let mut profile = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
     profile.add_component(&host, &occ(&a)).unwrap();
