@@ -76,6 +76,7 @@ pub mod rollback;
 pub mod split;
 pub mod stitch;
 pub mod sweep;
+pub mod thicken;
 pub mod thread;
 pub mod thread_add;
 
@@ -194,4 +195,7 @@ pub use sweep::{
     ConstructionAxisId, SweepAxisSource, SweepExtentTypes, SweepFeature, SweepFeatureInput,
     SweepFeatures, SweepOrientationTypes, SweepProfile, SweepProfileMember,
     SweepProfileScalingOptions, SweepSolidOrientationTypes, SweepState, add_sweep,
+};
+pub use thicken::{
+    ThickenFeature, ThickenFeatureInput, ThickenFeatures, ThickenState, ThickenTypes, add_thicken,
 };

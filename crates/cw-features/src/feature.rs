@@ -76,6 +76,7 @@ pub enum FeatureClass {
     Offset,
     Patch,
     Stitch,
+    Thicken,
 }
 
 impl FeatureClass {
@@ -118,11 +119,14 @@ impl FeatureClass {
             Self::Offset => 31,
             Self::Patch => 32,
             Self::Stitch => 33,
+            // Thicken takes 35: SurfaceDeleteFace is planned for 34 (the
+            // per-class counter array has a harmless hole meanwhile).
+            Self::Thicken => 35,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 34;
+    pub const COUNT: usize = 36;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -163,6 +167,7 @@ impl FeatureClass {
             Self::Offset => "adsk::fusion::OffsetFeature",
             Self::Patch => "adsk::fusion::PatchFeature",
             Self::Stitch => "adsk::fusion::StitchFeature",
+            Self::Thicken => "adsk::fusion::ThickenFeature",
         }
     }
 
@@ -252,6 +257,10 @@ impl FeatureClass {
             // `UNCERTAIN.md`); the key below follows the Revolve precedent
             // (provisional).
             Self::Stitch => "FeatureStitch",
+            // Thicken's key is not in the §23.3 table either (capture item,
+            // `UNCERTAIN.md`); the key below follows the Revolve precedent
+            // (provisional).
+            Self::Thicken => "FeatureThicken",
         }
     }
 
@@ -312,6 +321,9 @@ impl FeatureClass {
             // Provisional display string for Stitch (same reason as the key
             // above; `UNCERTAIN.md`).
             Self::Stitch => "Stitch",
+            // Provisional display string for Thicken (same reason as the key
+            // above; `UNCERTAIN.md`).
+            Self::Thicken => "Thicken",
         }
     }
 

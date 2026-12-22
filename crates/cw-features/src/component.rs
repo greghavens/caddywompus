@@ -56,6 +56,7 @@ use crate::rollback::RollBackState;
 use crate::split::{SplitBodyState, SplitFaceState};
 use crate::stitch::StitchState;
 use crate::sweep::SweepState;
+use crate::thicken::ThickenState;
 use crate::thread::ThreadState;
 
 /// Process-wide component id allocator (finding 2): component ids are unique across
@@ -243,6 +244,10 @@ pub struct Component {
     /// for features that are not stitches or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
     stitch_states: Vec<Option<StitchState>>,
+    /// The stored thicken state (M-Z §11.3), indexed by [`FeatureId`]; `None`
+    /// for features that are not thickens or that have been deleted. Stored on
+    /// parametric designs only (§6.3 state pattern).
+    thicken_states: Vec<Option<ThickenState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -293,6 +298,7 @@ impl Component {
             offset_states: Vec::new(),
             patch_states: Vec::new(),
             stitch_states: Vec::new(),
+            thicken_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1426,6 +1432,43 @@ impl Component {
         self.stitch_states[idx] = Some(state);
     }
 
+    /// The stored thicken state of a live thicken feature (M-Z §11.3), when it
+    /// has one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn thicken_state(&self, id: FeatureId) -> Option<&ThickenState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.thicken_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored thicken state of a live thicken feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub fn thicken_state_mut(&mut self, id: FeatureId) -> Option<&mut ThickenState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.thicken_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the thicken state of a thicken feature (the thicken `add` path
+    /// allocates the state; the table is parallel to the feature arena, `None`
+    /// for non-thickens). A foreign handle stores nothing here (finding 2).
+    pub fn set_thicken_state(&mut self, id: FeatureId, state: ThickenState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.thicken_states.len() <= idx {
+            self.thicken_states.resize(idx + 1, None);
+        }
+        self.thicken_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1751,6 +1794,10 @@ impl Component {
         }
         // The stitch table loses the feature with it too (M-Z §11.1).
         if let Some(slot) = self.stitch_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The thicken table loses the feature with it too (M-Z §11.3).
+        if let Some(slot) = self.thicken_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

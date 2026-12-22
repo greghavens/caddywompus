@@ -1469,3 +1469,53 @@ surface list at `createInput` and at `add`.
 **Needs:** differential confirmation of a stitch with an empty surface list.
 **Pin:** `stitch_add_empty_surfaces`.
 
+### CF-150 — Thicken default name key
+§23.3 has no key for the thicken family; the model follows the Revolve
+precedent with the provisional key `FeatureThicken` and the provisional
+display name `Thicken`.
+**Needs:** differential confirmation of the localized name of a thicken
+feature created through the API.
+**Pin:** `thicken_default_name_key`.
+
+### CF-151 — Thicken thickness role provisional
+§24.6 has no row for the thicken family, but §11.3 makes the feature's
+`thickness` a `ModelParameter` and §21.2 names the persisted
+`DcThickenFeature` field `rThickness`. The model allocates the thickness
+parameter with the provisional role `rThickness` (the persisted field name
+is the best evidence; the mirror internal-name precedent).
+**Needs:** differential confirmation of the role string on an API-created
+thicken feature.
+**Pin:** `thicken_thickness_role_provisional`.
+
+### CF-152 — Thicken operation filter and constructor default
+§11.3 documents no value filter for the `operation` argument of the thicken
+family (unlike the §5.1 offset rule, where `add` rejects values outside
+{3, 4}), and the bare-input constructor default is not stated anywhere. The
+model stores the raw integer everywhere and defaults the constructor to 0.
+**Needs:** differential confirmation of `add` with an out-of-range operation
+and of a bare-input `createInput`/`add` operation value.
+**Pin:** `thicken_operation_filter_unconfirmed`.
+
+### CF-153 — Thicken empty face list at add
+§11.3 states no empty-list rule for the thicken family. The model accepts an
+empty face list at `createInput` and at `add`.
+**Needs:** differential confirmation of a thicken with an empty face list.
+**Pin:** `thicken_add_empty_faces`.
+
+### CF-154 — ThickenFeatureInput targetBaseFeature vtable gap
+The §21.1c vtable listing for `ThickenFeatureInput` (25..34, 37..40) names
+no `targetBaseFeature` slot (35/36 missing), but §11.3 and the §21.1
+property table list the property RW. The model stores the field.
+**Needs:** differential confirmation that the input exposes a readable
+`targetBaseFeature`.
+**Pin:** `thicken_input_target_base_feature_gap`.
+
+### CF-155 — Thicken symmetric thickness persisted doubling
+§22.1 observed that a symmetric thickening on a radius-1 disk stored
+thickness 0.5 for an input of 0.25 — the persisted `rThickness` appears to
+carry the total span. The model stores the input value verbatim in the state
+and allocates the ModelParameter without computing.
+**Needs:** differential confirmation of the ModelParameter value read-back
+for a symmetric thicken.
+**Pin:** `thicken_symmetric_thickness_doubling`.
+

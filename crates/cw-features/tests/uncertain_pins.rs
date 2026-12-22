@@ -4198,3 +4198,159 @@ fn stitch_add_empty_surfaces() {
         Some(&[][..])
     );
 }
+
+/// CF-150: Thicken is not in the §23.3 name-key table; the model follows the
+/// Revolve precedent (provisional key and display name).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn thicken_default_name_key() {
+    use cw_features::FeatureClass;
+
+    assert_eq!(FeatureClass::Thicken.default_name_key(), "FeatureThicken");
+    assert_eq!(
+        FeatureClass::Thicken.class_type(),
+        "adsk::fusion::ThickenFeature"
+    );
+    assert_eq!(FeatureClass::Thicken.default_name(), "Thicken");
+    assert!(FeatureClass::Thicken.is_proxyable());
+}
+
+/// CF-151: §24.6 has no thicken row; the model allocates the thickness
+/// ModelParameter with the provisional role "rThickness" (the §21.2 persisted
+/// field name of `DcThickenFeature`).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn thicken_thickness_role_provisional() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, ThickenFeatures, ValueInput, add_thicken};
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    let input = ThickenFeatures::create_input(
+        vec![FaceId::new(0)],
+        ValueInput::Real(0.25),
+        false,
+        FeatureOperations::NewBodyFeatureOperation,
+        true,
+    );
+    add_thicken(&mut comp, &input).unwrap();
+    let feature = ThickenFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.thickness().unwrap().role(), "rThickness");
+}
+
+/// CF-152: §11.3 documents no value filter for the thicken operation (unlike
+/// the §5.1 offset rule); the model stores any raw integer and defaults the
+/// bare input to 0.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn thicken_operation_filter_unconfirmed() {
+    use cw_features::{Component, ThickenFeatureInput, ThickenFeatures, ValueInput, add_thicken};
+    use cw_topology::FaceId;
+
+    // The bare input carries the constructor default 0 through add.
+    let mut comp = Component::new();
+    let mut input = ThickenFeatureInput::new();
+    input.set_input_faces(Some(vec![FaceId::new(0)])).unwrap();
+    input.set_thickness(Some(ValueInput::Real(0.25))).unwrap();
+    add_thicken(&mut comp, &input).unwrap();
+    assert_eq!(
+        ThickenFeatures::new(&comp).item(0).unwrap().operation(),
+        Some(0)
+    );
+
+    // An out-of-range operation passes createInput_raw and add untouched.
+    let mut comp = Component::new();
+    let input = ThickenFeatures::create_input_raw(
+        Some(vec![FaceId::new(0)]),
+        Some(ValueInput::Real(0.25)),
+        false,
+        9,
+        true,
+    )
+    .unwrap();
+    add_thicken(&mut comp, &input).unwrap();
+    assert_eq!(
+        ThickenFeatures::new(&comp).item(0).unwrap().operation(),
+        Some(9)
+    );
+}
+
+/// CF-153: §11.3 states no empty-list rule for the thicken family; the model
+/// accepts an empty face list at createInput and add.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn thicken_add_empty_faces() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, ThickenFeatures, ValueInput, add_thicken};
+
+    let mut comp = Component::new();
+    let input = ThickenFeatures::create_input(
+        Vec::new(),
+        ValueInput::Real(0.25),
+        false,
+        FeatureOperations::NewBodyFeatureOperation,
+        true,
+    );
+    add_thicken(&mut comp, &input).unwrap();
+    assert_eq!(
+        ThickenFeatures::new(&comp).item(0).unwrap().input_faces(),
+        Some(&[][..])
+    );
+}
+
+/// CF-154: the §21.1c vtable listing for ThickenFeatureInput names no
+/// targetBaseFeature slot (35/36 missing), but the §21.1 property table lists
+/// it RW; the model stores the field.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn thicken_input_target_base_feature_gap() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, ThickenFeatureInput, ThickenFeatures, ValueInput, add_thicken};
+    use cw_topology::FaceId;
+
+    // The id comes from a live feature (FeatureId has no public constructor).
+    let mut comp = Component::new();
+    let first = ThickenFeatures::create_input(
+        vec![FaceId::new(0)],
+        ValueInput::Real(0.25),
+        false,
+        FeatureOperations::NewBodyFeatureOperation,
+        true,
+    );
+    add_thicken(&mut comp, &first).unwrap();
+    let base = ThickenFeatures::new(&comp).item(0).unwrap().id();
+
+    let mut input = ThickenFeatureInput::new();
+    assert!(input.set_target_base_feature(Some(base)));
+    assert_eq!(input.target_base_feature(), Some(base));
+    input.set_target_base_feature(None);
+    assert!(input.target_base_feature().is_none());
+}
+
+/// CF-155: §22.1 observed the persisted rThickness doubling for a symmetric
+/// thicken (input 0.25 stored 0.5); the model stores the input verbatim in
+/// the state and allocates the ModelParameter with the shared add body's
+/// expression "0".
+#[test]
+#[ignore = "needs differential confirmation"]
+fn thicken_symmetric_thickness_doubling() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, ThickenFeatures, ValueInput, add_thicken};
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    let input = ThickenFeatures::create_input(
+        vec![FaceId::new(0)],
+        ValueInput::Real(0.25),
+        true,
+        FeatureOperations::NewBodyFeatureOperation,
+        true,
+    );
+    add_thicken(&mut comp, &input).unwrap();
+    // The state carries the input value 0.25 verbatim; the original persisted
+    // 0.5 (the total span) for the symmetric case. The ModelParameter carries
+    // the shared add body's expression "0" either way.
+    let feature = ThickenFeatures::new(&comp).item(0).unwrap();
+    let param = feature.thickness().expect("the thickness parameter");
+    assert_eq!(param.expression(), "0");
+}
