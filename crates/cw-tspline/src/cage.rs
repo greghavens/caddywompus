@@ -1821,7 +1821,9 @@ impl Cage {
                 }
             }));
         }
-        self.records.vertices.claim_len(rv + other.records.vertices.len());
+        self.records
+            .vertices
+            .claim_len(rv + other.records.vertices.len());
         self.records.edges.claim_len(re + other.records.edges.len());
         self.records.faces.claim_len(rf + other.records.faces.len());
         self.records.links.claim_len(rl + other.records.links.len());

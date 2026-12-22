@@ -192,13 +192,6 @@ enum ParentBodies<'a> {
 }
 
 impl ParentBodies<'_> {
-    fn len(&self) -> usize {
-        match self {
-            Self::Borrowed(bodies) => bodies.len(),
-            Self::Collection(collection) => collection.count(),
-        }
-    }
-
     fn iter(&self) -> Box<dyn Iterator<Item = &TsplineBody> + '_> {
         match self {
             Self::Borrowed(bodies) => Box::new(bodies.iter().map(|b| &**b)),
@@ -860,16 +853,21 @@ impl<'a> Manager<'a> {
     // ------------------------------------------------------------------
 
     /// `addFace` (§6.7): adds a face whose corners are, in order, existing
-    /// vertices or new points (body space; component space for a proxy
-    /// vertex's occurrence is not modeled). Every corner is resolved first:
-    /// vertices must be live vertices of one body of the parent (outside → 3,
-    /// missing → 2, two bodies → 3); with only points the parent must hold
-    /// exactly one body (3). A repeated vertex, coinciding points or a
-    /// non-finite point is code 3. Consecutive existing vertices reuse their
-    /// edge when it borders one face so far and runs the opposite way there;
-    /// when every reused edge runs the same way the corners are taken in
-    /// reverse order, and a mix is code 3. An edge that already borders two
-    /// faces is code 3. Nothing changes on failure.
+    /// vertices or new points (body space). Every corner is resolved first:
+    /// fewer than three corners, a vertex outside the parent or a
+    /// non-finite point is code 3, a deleted vertex code 4. The face is
+    /// built on its own from the corners in the given order, never
+    /// reversed, and merged ([`ops::add_merged_face`]):
+    ///
+    /// * corners on one body: into that body;
+    /// * corners on several bodies: the first corner's body, then the others
+    ///   in creation order, are merged into one cage (the last of them keeps
+    ///   its numbering, the rest and the new face are appended), which the
+    ///   first corner's body takes; the others leave the collection;
+    /// * points only: into a new blank body of the collection.
+    ///
+    /// A face that cannot be built (two corners on one vertex) is code 3.
+    /// Nothing changes on failure.
     pub fn add_face(&mut self, input: &FormAddFaceInput) -> (Option<Entity>, Option<TsplineError>) {
         match self.add_face_inner(input) {
             Ok(face) => (Some(face), None),
@@ -910,21 +908,72 @@ impl<'a> Manager<'a> {
                 }
             }
         }
-        let index = match corner_bodies.as_slice() {
-            [] => {
-                if self.bodies.len() != 1 {
-                    return Err(TsplineError::validation_message(
-                        "the corners do not identify a body of the parent",
-                    ));
-                }
-                0
-            }
-            [index] => *index,
-            _ => return Err(two_bodies()),
-        };
         let transaction = next_transaction();
-        let face = self.bodies[index]
-            .edit_cage(transaction, |cage| ops::add_merged_face(cage, &positions))?;
+        let Some((&first, others)) = corner_bodies.split_first() else {
+            // Points only: the face is built alone in a new blank body.
+            let Some(collection) = self.bodies.collection() else {
+                return Err(TsplineError::internal(
+                    "the manager has no collection to create the body in",
+                ));
+            };
+            let index = collection.add_blank_body();
+            return match self.bodies[index]
+                .edit_cage(transaction, |cage| ops::add_merged_face(cage, &positions))
+            {
+                Ok(face) => {
+                    let cage = self.bodies[index].cage();
+                    Ok(Entity::face(cage.face_id(face).expect("new face")))
+                }
+                Err(error) => {
+                    if let Some(collection) = self.bodies.collection() {
+                        collection.remove_body(index);
+                    }
+                    Err(error)
+                }
+            };
+        };
+        if others.is_empty() {
+            let face = self.bodies[first]
+                .edit_cage(transaction, |cage| ops::add_merged_face(cage, &positions))?;
+            let cage = self.bodies[first].cage();
+            return Ok(Entity::face(cage.face_id(face).expect("new face")));
+        }
+        // Several bodies: the merge list is the first corner's body, then
+        // the others in creation order. The last one receives and keeps its
+        // numbering; the rest are appended in reverse list order, then the
+        // new face. The first corner's body takes the merged cage and the
+        // others leave the collection.
+        if self.bodies.collection().is_none() {
+            return Err(TsplineError::internal(
+                "the manager has no collection to remove merged bodies from",
+            ));
+        }
+        let mut list = vec![first];
+        let mut rest = others.to_vec();
+        rest.sort_by_key(|&i| self.bodies[i].serial());
+        list.extend(rest);
+        let receiver = *list.last().expect("several bodies");
+        let mut merged = self.bodies[receiver].cage().clone();
+        for &index in list.iter().rev().skip(1) {
+            merged.append(self.bodies[index].cage());
+        }
+        let face = ops::add_merged_face(&mut merged, &positions)?;
+        self.bodies[first].edit_cage(transaction, |cage| {
+            *cage = merged;
+            Ok(())
+        })?;
+        let survivor = self.bodies[first].serial();
+        let mut absorbed: Vec<usize> = list[1..].to_vec();
+        absorbed.sort_unstable_by(|a, b| b.cmp(a));
+        let collection = self.bodies.collection().expect("checked above");
+        for index in absorbed {
+            collection.remove_body(index);
+        }
+        let index = self
+            .bodies
+            .iter()
+            .position(|b| b.serial() == survivor)
+            .expect("the first corner's body stays");
         let cage = self.bodies[index].cage();
         Ok(Entity::face(cage.face_id(face).expect("new face")))
     }
