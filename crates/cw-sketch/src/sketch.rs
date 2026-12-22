@@ -520,6 +520,15 @@ impl Sketch {
         crate::profiles::Profiles::from_sketch(self)
     }
 
+    /// §17.1 `Sketch.createAutoConstrainInput()`: a new input populated with the default
+    /// options (§17.2). It cannot fail — every option field starts at 0 and `datumPoint`
+    /// at null; validation (entity count, entitlement or licensing, already fully
+    /// constrained, 3D vs 2D, …) is deferred to `autoConstrain` (§17.3).
+    #[must_use]
+    pub fn create_auto_constrain_input(&self) -> crate::auto_constrain::AutoConstrainInput<'_> {
+        crate::auto_constrain::AutoConstrainInput::new(self)
+    }
+
     /// The geometric-constraint collection (§2.5).
     #[must_use]
     pub fn geometric_constraints(&self) -> GeometricConstraints<'_> {

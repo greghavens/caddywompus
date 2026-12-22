@@ -1,0 +1,756 @@
+//! §17 auto-constrain — the input data model, its setter gates, the §17.3 input
+//! validator, and the result type.
+//!
+//! `Sketch.createAutoConstrainInput()` (§17.1, constructor 0x1807_6f6a0) cannot fail for
+//! a valid sketch: every option field starts at 0 and `datumPoint` at null; validation
+//! (entity count, entitlement or licensing, already fully constrained, 3D vs 2D, …) is
+//! deferred to `autoConstrain` (§17.3).
+//!
+//! # The gate sequence (§17.3) and what the crate models
+//!
+//! The API gate sequence (`Sketch::autoConstrain_raw`, 0x1807_cc970; input validator
+//! 0x1807_70a50) fails with null and code 3 at every step except the two the crate's
+//! type system settles: gate 4 (null input / wrong type) and the validator's
+//! null-parent check are impossible with a typed `&Sketch` reference. Gates 1, 2 and 6
+//! (entitlement, the `design-sketch-ai-auto-constrainer` flag, the Option1 entitlement
+//! flags) are cloud/harness configuration — caddywompus has no entitlement and treats
+//! the flag as on, so they always pass. Gate 3 (the network monitor) applies to every
+//! option but is oracle-side: Options 1 and 3 stay local without it.
+//!
+//! Gate 5 is the input validator, modelled by [`AutoConstrainInput::validate`]: the
+//! empty-sketch check, the entity limit (`C + P ≤ L`, L = 250 default), the datum-point
+//! re-check and the Option2-only strategy rule are implemented; the **already fully
+//! constrained** check needs the sketch's degrees-of-freedom analysis, which cw-sketch
+//! does not carry (item 82), and the 3D-sketch check is vacuous (the crate has no 3D
+//! sketches).
+//!
+//! # Absent: the engine arm
+//!
+//! `Sketch.autoConstrain` itself (§17.3 gates 7–9) runs the driver
+//! (`Na::AutoConstrainAPIHandler::execute` wrapping `Na::SketchAutoConstraintOperation`):
+//! Option1's heuristic results come from the local `ADE::DimensionEngine` — a large
+//! parity item whose exact stage order and run/skip rule are open (U-79) — Option2 is
+//! the cloud ML path (EXCLUDED), and Option3's sketch-fixer result comes from
+//! `Na::SketchFixerOperation` on a transient clone. Gate 8 settles the null-versus-empty
+//! question: a run with no result fails with **null plus code 3**, never an empty
+//! result. The arm is registered absent (items 79/83 precedent); the result type below
+//! is what the arm would return (gate 10).
+
+use crate::constraints::GeometricConstraint;
+use crate::dimensions::SketchDimension;
+use crate::entity::{SketchEntity, SketchPoint};
+use crate::error::SketchError;
+use crate::sketch::Sketch;
+
+/// The entity-limit preference `NumberOfEntitiesAllowedToRunCommand` (§17.3 admission):
+/// the default limit L, so a run with C sketch curves and P sketch points is refused
+/// when C + P > L (the compiled-in boundary test: with L = 100, 60 curves + 41 points
+/// is refused, 60 + 40 is accepted).
+pub const DEFAULT_ENTITIES_ALLOWED: usize = 250;
+
+/// §17.2's `resultOption` values (`AutoConstrainResultTypes`): Option1 (0) heuristic,
+/// Option2 (1) ML (EXCLUDED cloud), Option3 (2) sketch-fixer. The setter accepts only
+/// these three; the driver's internal fallback for unknown values is unreachable from
+/// the API.
+pub const RESULT_OPTION1: u32 = 0;
+/// See [`RESULT_OPTION1`].
+pub const RESULT_OPTION2: u32 = 1;
+/// See [`RESULT_OPTION1`].
+pub const RESULT_OPTION3: u32 = 2;
+
+/// The four hidden strategy setters' upper bounds (§17.2): each setter fails code 3 for
+/// a value above the last enum value of its type.
+pub const MAX_DIMENSION_STRATEGY: u32 = 7;
+/// See [`MAX_DIMENSION_STRATEGY`].
+pub const MAX_INTER_LOOP_DIMENSION_STRATEGY: u32 = 2;
+/// See [`MAX_DIMENSION_STRATEGY`].
+pub const MAX_SYMMETRIC_DIMENSION_STRATEGY: u32 = 4;
+/// See [`MAX_DIMENSION_STRATEGY`].
+pub const MAX_LINEAR_DIAMETER_DIMENSION_PREFERENCE: u32 = 2;
+
+/// [`Sketch.createAutoConstrainInput`](§17.1)'s input: the datum point, the four hidden
+/// strategy members and the result option. The setter gates are §17.2's; the §17.3 gate-5
+/// validator is [`Self::validate`].
+///
+/// The four strategy setters gate on the auto-constrain option `useExperimentalAPIs`
+/// (§17.2). The crate has no global API-option store, so the option rides on the input
+/// ([`Self::use_experimental_apis`], default off — a divergence from the native
+/// call-time option read).
+#[derive(Clone, Debug)]
+pub struct AutoConstrainInput<'a> {
+    /// §17.2's `parentSketch`: the input's creator sketch (read-only).
+    parent: &'a Sketch,
+    /// §17.2's `datumPoint`: null = the engine chooses a datum.
+    datum_point: Option<SketchPoint>,
+    /// §17.2's `dimensionStrategy` (hidden; may be ignored).
+    dimension_strategy: u32,
+    /// §17.2's `interLoopDimensionStrategy` (hidden; only for sketches with multiple
+    /// loops).
+    inter_loop_dimension_strategy: u32,
+    /// §17.2's `symmetricDimensionStrategy` (hidden).
+    symmetric_dimension_strategy: u32,
+    /// §17.2's `linearDiameterDimensionPreference` (hidden).
+    linear_diameter_dimension_preference: u32,
+    /// §17.2's `resultOption` (default Option1).
+    result_option: u32,
+    /// Stands in for the auto-constrain API option `useExperimentalAPIs` (§17.2): the
+    /// native setters read the option group at call time; the crate has no global option
+    /// store, so the input carries it.
+    use_experimental_apis: bool,
+}
+
+impl<'a> AutoConstrainInput<'a> {
+    /// §17.1's constructor: every option field starts at 0 and `datumPoint` at null.
+    pub(crate) fn new(parent: &'a Sketch) -> Self {
+        Self {
+            parent,
+            datum_point: None,
+            dimension_strategy: 0,
+            inter_loop_dimension_strategy: 0,
+            symmetric_dimension_strategy: 0,
+            linear_diameter_dimension_preference: 0,
+            result_option: RESULT_OPTION1,
+            use_experimental_apis: false,
+        }
+    }
+
+    /// `parentSketch` (§17.2, get): the creator sketch.
+    #[must_use]
+    pub fn parent_sketch(&self) -> &'a Sketch {
+        self.parent
+    }
+
+    /// `datumPoint` (§17.2, get): null = the engine chooses a datum.
+    #[must_use]
+    pub fn datum_point(&self) -> Option<&SketchPoint> {
+        self.datum_point.as_ref()
+    }
+
+    /// `datumPoint` setter (§17.2): null is accepted (clears it); a non-null value must
+    /// be a SketchPoint of the input's parent sketch, else code 3. A rejected value
+    /// leaves the input unchanged.
+    ///
+    /// The membership check resolves the value's entity id in the parent sketch: a bare
+    /// [`SketchPoint`] value carries no owner (the native argument is an owned reference),
+    /// so a foreign value whose id collides with a local entity is not distinguishable —
+    /// the id-resolved point is accepted as the local one.
+    ///
+    /// # Errors
+    /// Code 3 ("invalid argument datumPoint", item 80) when the value is not a SketchPoint
+    /// of the parent sketch.
+    pub fn set_datum_point(&mut self, point: Option<SketchPoint>) -> Result<(), SketchError> {
+        if let Some(point) = &point
+            && !matches!(
+                self.parent.entity_by_id(point.id()),
+                Some(SketchEntity::Point(_))
+            )
+        {
+            return Err(SketchError::AutoConstrainInput("datumPoint"));
+        }
+        self.datum_point = point;
+        Ok(())
+    }
+
+    /// `dimensionStrategy` (§17.2, get; hidden, may be ignored).
+    #[must_use]
+    pub fn dimension_strategy(&self) -> u32 {
+        self.dimension_strategy
+    }
+
+    /// `dimensionStrategy` setter (§17.2): fails code 3 unless `useExperimentalAPIs` is
+    /// on and the value is not above 7 (the last enum value). A non-default value is
+    /// accepted by the engine only with Option2 (gate 5, [`Self::validate`]). A rejected
+    /// value leaves the input unchanged.
+    ///
+    /// # Errors
+    /// Code 3 ("invalid argument dimensionStrategy", item 80).
+    pub fn set_dimension_strategy(&mut self, value: u32) -> Result<(), SketchError> {
+        if !self.use_experimental_apis || value > MAX_DIMENSION_STRATEGY {
+            return Err(SketchError::AutoConstrainInput("dimensionStrategy"));
+        }
+        self.dimension_strategy = value;
+        Ok(())
+    }
+
+    /// `interLoopDimensionStrategy` (§17.2, get; hidden; only for sketches with multiple
+    /// loops).
+    #[must_use]
+    pub fn inter_loop_dimension_strategy(&self) -> u32 {
+        self.inter_loop_dimension_strategy
+    }
+
+    /// `interLoopDimensionStrategy` setter (§17.2): fails code 3 unless
+    /// `useExperimentalAPIs` is on and the value is not above 2 (the last enum value);
+    /// non-default only with Option2 at the engine. A rejected value leaves the input
+    /// unchanged.
+    ///
+    /// # Errors
+    /// Code 3 ("invalid argument interLoopDimensionStrategy", item 80).
+    pub fn set_inter_loop_dimension_strategy(&mut self, value: u32) -> Result<(), SketchError> {
+        if !self.use_experimental_apis || value > MAX_INTER_LOOP_DIMENSION_STRATEGY {
+            return Err(SketchError::AutoConstrainInput(
+                "interLoopDimensionStrategy",
+            ));
+        }
+        self.inter_loop_dimension_strategy = value;
+        Ok(())
+    }
+
+    /// `symmetricDimensionStrategy` (§17.2, get; hidden).
+    #[must_use]
+    pub fn symmetric_dimension_strategy(&self) -> u32 {
+        self.symmetric_dimension_strategy
+    }
+
+    /// `symmetricDimensionStrategy` setter (§17.2): fails code 3 unless
+    /// `useExperimentalAPIs` is on and the value is not above 4 (the last enum value);
+    /// non-default only with Option2 at the engine. A rejected value leaves the input
+    /// unchanged.
+    ///
+    /// # Errors
+    /// Code 3 ("invalid argument symmetricDimensionStrategy", item 80).
+    pub fn set_symmetric_dimension_strategy(&mut self, value: u32) -> Result<(), SketchError> {
+        if !self.use_experimental_apis || value > MAX_SYMMETRIC_DIMENSION_STRATEGY {
+            return Err(SketchError::AutoConstrainInput(
+                "symmetricDimensionStrategy",
+            ));
+        }
+        self.symmetric_dimension_strategy = value;
+        Ok(())
+    }
+
+    /// `linearDiameterDimensionPreference` (§17.2, get; hidden).
+    #[must_use]
+    pub fn linear_diameter_dimension_preference(&self) -> u32 {
+        self.linear_diameter_dimension_preference
+    }
+
+    /// `linearDiameterDimensionPreference` setter (§17.2): fails code 3 unless
+    /// `useExperimentalAPIs` is on and the value is not above 2 (the last enum value);
+    /// non-default only with Option2 at the engine. A rejected value leaves the input
+    /// unchanged.
+    ///
+    /// # Errors
+    /// Code 3 ("invalid argument linearDiameterDimensionPreference", item 80).
+    pub fn set_linear_diameter_dimension_preference(
+        &mut self,
+        value: u32,
+    ) -> Result<(), SketchError> {
+        if !self.use_experimental_apis || value > MAX_LINEAR_DIAMETER_DIMENSION_PREFERENCE {
+            return Err(SketchError::AutoConstrainInput(
+                "linearDiameterDimensionPreference",
+            ));
+        }
+        self.linear_diameter_dimension_preference = value;
+        Ok(())
+    }
+
+    /// `resultOption` (§17.2, get; default Option1).
+    #[must_use]
+    pub fn result_option(&self) -> u32 {
+        self.result_option
+    }
+
+    /// `resultOption` setter (§17.2, 0x1807_706a0): values other than 0, 1, 2 fail code 3
+    /// (the driver's internal fallback for unknown values is unreachable from the API).
+    /// A rejected value leaves the input unchanged.
+    ///
+    /// # Errors
+    /// Code 3 ("invalid argument resultOption", item 80).
+    pub fn set_result_option(&mut self, value: u32) -> Result<(), SketchError> {
+        if value > RESULT_OPTION3 {
+            return Err(SketchError::AutoConstrainInput("resultOption"));
+        }
+        self.result_option = value;
+        Ok(())
+    }
+
+    /// The `useExperimentalAPIs` option state (§17.2): default off. The native setters
+    /// read the auto-constrain option group at call time; the crate carries it on the
+    /// input (see the struct docs).
+    #[must_use]
+    pub fn use_experimental_apis(&self) -> bool {
+        self.use_experimental_apis
+    }
+
+    /// Sets the `useExperimentalAPIs` option state (§17.2): stands in for the API-option
+    /// read; no gate.
+    pub fn set_use_experimental_apis(&mut self, value: bool) {
+        self.use_experimental_apis = value;
+    }
+
+    /// The §17.3 gate-5 input validator (input validator 0x1807_70a50): every failure
+    /// returns null and records code 3. The checkable gates:
+    ///
+    /// - **empty sketch**: no points and fewer than two curves;
+    /// - **entity limit**: C + P > L (L = [`DEFAULT_ENTITIES_ALLOWED`], 250 default);
+    /// - **invalid datum point**: the datum value no longer resolves to a SketchPoint of
+    ///   the parent sketch (the setter gates it at set time; the validator re-checks);
+    /// - **strategy members**: any of the four non-default while `resultOption` ≠
+    ///   Option2 (they are recipe preferences for the cloud ML path; for the in-scope
+    ///   options they must stay at Default).
+    ///
+    /// The **already fully constrained** check needs the DOF analysis (item 82); the
+    /// 3D-sketch check is vacuous (no 3D sketches in the crate); the null-parent check is
+    /// impossible with a reference.
+    pub fn validate(&self) -> Result<(), SketchError> {
+        let points = self
+            .parent
+            .iter()
+            .filter(|entity| matches!(entity, SketchEntity::Point(_)))
+            .count();
+        let curves = self
+            .parent
+            .iter()
+            .filter(|entity| matches!(entity, SketchEntity::Curve(_)))
+            .count();
+        if points == 0 && curves < 2 {
+            return Err(SketchError::AutoConstrainInput("empty_sketch"));
+        }
+        if points + curves > DEFAULT_ENTITIES_ALLOWED {
+            return Err(SketchError::AutoConstrainInput("entity_limit"));
+        }
+        if let Some(point) = &self.datum_point
+            && !matches!(
+                self.parent.entity_by_id(point.id()),
+                Some(SketchEntity::Point(_))
+            )
+        {
+            return Err(SketchError::AutoConstrainInput("datum_point"));
+        }
+        let strategies_off_default = self.dimension_strategy != 0
+            || self.inter_loop_dimension_strategy != 0
+            || self.symmetric_dimension_strategy != 0
+            || self.linear_diameter_dimension_preference != 0;
+        if strategies_off_default && self.result_option != RESULT_OPTION2 {
+            return Err(SketchError::AutoConstrainInput("strategy_requires_option2"));
+        }
+        Ok(())
+    }
+}
+
+/// [`Sketch.autoConstrain`](§17.3)'s result (§17.4): what the absent engine arm returns
+/// (gate 10). The crate models the members, not the generation (items 79/82/83).
+#[derive(Clone, Debug)]
+pub struct AutoConstrainResult {
+    /// §17.4: `vector<SketchDimension>` — the dimensions the run added; empty if none.
+    added_dimensions: Vec<SketchDimension>,
+    /// §17.4: `vector<GeometricConstraint>` — the geometric constraints the run added;
+    /// empty if none.
+    added_constraints: Vec<GeometricConstraint>,
+    /// §17.4: whether the sketch ended up fully constrained. A false value has two
+    /// documented causes: the run did not finish the job, or the chosen options cannot
+    /// reach full constraint.
+    is_fully_constrained: bool,
+    /// §17.4: `vector<SketchEntity>` — the geometry the run moved; non-empty only with
+    /// Option3 (the sketch-fixer pass).
+    moved_geometry: Vec<SketchEntity>,
+}
+
+impl AutoConstrainResult {
+    /// The result the engine arm would return (§17.3 gate 10): the handler keeps the
+    /// first result produced and ignores later ones.
+    #[must_use]
+    pub fn new(
+        added_dimensions: Vec<SketchDimension>,
+        added_constraints: Vec<GeometricConstraint>,
+        is_fully_constrained: bool,
+        moved_geometry: Vec<SketchEntity>,
+    ) -> Self {
+        Self {
+            added_dimensions,
+            added_constraints,
+            is_fully_constrained,
+            moved_geometry,
+        }
+    }
+
+    /// §17.4's `addedDimensions`.
+    #[must_use]
+    pub fn added_dimensions(&self) -> &[SketchDimension] {
+        &self.added_dimensions
+    }
+
+    /// §17.4's `addedConstraints`.
+    #[must_use]
+    pub fn added_constraints(&self) -> &[GeometricConstraint] {
+        &self.added_constraints
+    }
+
+    /// §17.4's `isFullyConstrained`.
+    #[must_use]
+    pub fn is_fully_constrained(&self) -> bool {
+        self.is_fully_constrained
+    }
+
+    /// §17.4's `movedGeometry`.
+    #[must_use]
+    pub fn moved_geometry(&self) -> &[SketchEntity] {
+        &self.moved_geometry
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{CurveGeometry, CurveKind, SketchLine};
+    use crate::error::SketchErrorCode;
+    use cw_math::Matrix4;
+
+    fn sketch() -> Sketch {
+        Sketch::new("AutoConstrain", Matrix4::IDENTITY)
+    }
+
+    /// §17.1: the constructor cannot fail; every option field starts at 0 and
+    /// `datumPoint` at null.
+    #[test]
+    fn defaults_match_the_table() {
+        let s = sketch();
+        let input = s.create_auto_constrain_input();
+        assert_eq!(input.parent_sketch().id(), s.id());
+        assert!(input.datum_point().is_none());
+        assert_eq!(input.dimension_strategy(), 0);
+        assert_eq!(input.inter_loop_dimension_strategy(), 0);
+        assert_eq!(input.symmetric_dimension_strategy(), 0);
+        assert_eq!(input.linear_diameter_dimension_preference(), 0);
+        assert_eq!(input.result_option(), RESULT_OPTION1);
+        assert!(!input.use_experimental_apis());
+    }
+
+    /// §17.2's datumPoint setter: a SketchPoint of the parent sketch is accepted, null
+    /// clears it, and anything else fails code 3 leaving the input unchanged.
+    #[test]
+    fn datum_point_setter() {
+        let mut s = sketch();
+        let point_id = s.add_raw_point(cw_math::Point3::new(1.0, 2.0, 0.0));
+        let point = match s.entity_by_id(point_id).unwrap() {
+            SketchEntity::Point(p) => p.clone(),
+            _ => unreachable!(),
+        };
+        // Push the curve before the input is created (the input borrows the sketch).
+        s.push_curve(
+            CurveKind::Line,
+            CurveGeometry::Line(SketchLine::new(
+                cw_math::Point3::new(0.0, 0.0, 0.0),
+                cw_math::Point3::new(1.0, 0.0, 0.0),
+            )),
+            vec![],
+        );
+        let curve_id = s.entity_count() - 1;
+        let mut input = s.create_auto_constrain_input();
+        input.set_datum_point(Some(point.clone())).unwrap();
+        assert_eq!(input.datum_point().unwrap().id(), point_id);
+        // Null clears it.
+        input.set_datum_point(None).unwrap();
+        assert!(input.datum_point().is_none());
+        // A foreign sketch's point fails (its id resolves to nothing here: the foreign
+        // sketch's third entity, past the ids this sketch holds).
+        let foreign = {
+            let mut other = sketch();
+            other.add_raw_point(cw_math::Point3::new(8.0, 8.0, 0.0));
+            other.add_raw_point(cw_math::Point3::new(9.0, 9.0, 0.0));
+            let fid = other.entity_count() - 1;
+            match other.entity_by_id(fid).unwrap() {
+                SketchEntity::Point(p) => p.clone(),
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(
+            input.set_datum_point(Some(foreign)).unwrap_err().code(),
+            SketchErrorCode::BadApiCallError
+        );
+        assert!(input.datum_point().is_none());
+        // A non-point entity id fails.
+        let as_point = SketchPoint {
+            id: curve_id,
+            ..point.clone()
+        };
+        assert!(input.set_datum_point(Some(as_point)).is_err());
+        assert!(input.datum_point().is_none());
+        // Re-set the valid point for the validator tests.
+        input.set_datum_point(Some(point)).unwrap();
+    }
+
+    /// §17.2's four strategy setters: the option must be on (the literal reading — the
+    /// option-off rejection covers every value including Default, item 80) and the value
+    /// must not be above the last enum value; a rejected value leaves the input unchanged.
+    #[test]
+    fn strategy_setter_gates() {
+        let s = sketch();
+        let mut input = s.create_auto_constrain_input();
+        // Option off: every value fails, including 0.
+        assert!(input.set_dimension_strategy(0).is_err());
+        assert!(input.set_dimension_strategy(7).is_err());
+        assert!(input.set_inter_loop_dimension_strategy(2).is_err());
+        assert!(input.set_symmetric_dimension_strategy(4).is_err());
+        assert!(input.set_linear_diameter_dimension_preference(2).is_err());
+        assert_eq!(input.dimension_strategy(), 0);
+        // Option on: the bound itself passes, above it fails.
+        input.set_use_experimental_apis(true);
+        input
+            .set_dimension_strategy(MAX_DIMENSION_STRATEGY)
+            .unwrap();
+        assert_eq!(input.dimension_strategy(), 7);
+        assert!(
+            input
+                .set_dimension_strategy(MAX_DIMENSION_STRATEGY + 1)
+                .is_err()
+        );
+        assert_eq!(input.dimension_strategy(), 7);
+        input
+            .set_inter_loop_dimension_strategy(MAX_INTER_LOOP_DIMENSION_STRATEGY)
+            .unwrap();
+        assert!(
+            input
+                .set_inter_loop_dimension_strategy(MAX_INTER_LOOP_DIMENSION_STRATEGY + 1)
+                .is_err()
+        );
+        input
+            .set_symmetric_dimension_strategy(MAX_SYMMETRIC_DIMENSION_STRATEGY)
+            .unwrap();
+        assert!(
+            input
+                .set_symmetric_dimension_strategy(MAX_SYMMETRIC_DIMENSION_STRATEGY + 1)
+                .is_err()
+        );
+        input
+            .set_linear_diameter_dimension_preference(MAX_LINEAR_DIAMETER_DIMENSION_PREFERENCE)
+            .unwrap();
+        assert!(
+            input
+                .set_linear_diameter_dimension_preference(
+                    MAX_LINEAR_DIAMETER_DIMENSION_PREFERENCE + 1
+                )
+                .is_err()
+        );
+        assert_eq!(input.linear_diameter_dimension_preference(), 2);
+    }
+
+    /// §17.2's resultOption setter: only 0, 1, 2 pass (the driver's fallback for unknown
+    /// values is unreachable from the API); a rejected value leaves the input unchanged.
+    #[test]
+    fn result_option_setter() {
+        let s = sketch();
+        let mut input = s.create_auto_constrain_input();
+        input.set_result_option(RESULT_OPTION2).unwrap();
+        assert_eq!(input.result_option(), RESULT_OPTION2);
+        input.set_result_option(RESULT_OPTION3).unwrap();
+        assert_eq!(input.result_option(), RESULT_OPTION3);
+        input.set_result_option(RESULT_OPTION1).unwrap();
+        assert_eq!(input.result_option(), RESULT_OPTION1);
+        assert!(input.set_result_option(3).is_err());
+        assert_eq!(input.result_option(), RESULT_OPTION1);
+    }
+
+    /// §17.3 gate 5's empty-sketch check: no points and fewer than two curves. Two curves
+    /// with no points pass the empty gate; the origin point (seeded by the constructor)
+    /// makes a fresh sketch non-empty.
+    #[test]
+    fn validate_empty_sketch() {
+        let mut s = sketch();
+        assert!(s.create_auto_constrain_input().validate().is_ok());
+        // Drop the origin point: now no points and no curves.
+        assert!(s.delete_entity(0));
+        let input = s.create_auto_constrain_input();
+        assert_eq!(
+            input.validate().unwrap_err().code(),
+            SketchErrorCode::BadApiCallError
+        );
+        // One curve is still "fewer than two curves".
+        s.push_curve(
+            CurveKind::Line,
+            CurveGeometry::Line(SketchLine::new(
+                cw_math::Point3::new(0.0, 0.0, 0.0),
+                cw_math::Point3::new(1.0, 0.0, 0.0),
+            )),
+            vec![],
+        );
+        assert!(s.create_auto_constrain_input().validate().is_err());
+        // A second curve clears the empty gate.
+        s.push_curve(
+            CurveKind::Line,
+            CurveGeometry::Line(SketchLine::new(
+                cw_math::Point3::new(1.0, 0.0, 0.0),
+                cw_math::Point3::new(1.0, 1.0, 0.0),
+            )),
+            vec![],
+        );
+        assert!(s.create_auto_constrain_input().validate().is_ok());
+    }
+
+    /// §17.3's entity limit: C + P ≤ L (L = 250 default). The boundary: 249 curves + the
+    /// seeded origin point is exactly 250 (accepted); one more curve is refused.
+    #[test]
+    fn validate_entity_limit() {
+        let mut s = sketch();
+        for i in 0..DEFAULT_ENTITIES_ALLOWED - 1 {
+            let a = cw_math::Point3::new(f64::from(i as u32), 0.0, 0.0);
+            let b = cw_math::Point3::new(f64::from(i as u32), 1.0, 0.0);
+            s.push_curve(
+                CurveKind::Line,
+                CurveGeometry::Line(SketchLine::new(a, b)),
+                vec![],
+            );
+        }
+        // 249 curves + 1 point = 250 = L: accepted.
+        assert!(s.create_auto_constrain_input().validate().is_ok());
+        let a = cw_math::Point3::new(0.0, 2.0, 0.0);
+        let b = cw_math::Point3::new(1.0, 2.0, 0.0);
+        s.push_curve(
+            CurveKind::Line,
+            CurveGeometry::Line(SketchLine::new(a, b)),
+            vec![],
+        );
+        // 250 curves + 1 point = 251 > L: refused.
+        assert!(s.create_auto_constrain_input().validate().is_err());
+    }
+
+    /// §17.3 gate 5: the four strategy members are accepted only with Option2; with
+    /// Option1 or Option3 any non-default member refuses the run.
+    #[test]
+    fn validate_strategy_requires_option2() {
+        let mut s = sketch();
+        s.push_curve(
+            CurveKind::Line,
+            CurveGeometry::Line(SketchLine::new(
+                cw_math::Point3::new(0.0, 0.0, 0.0),
+                cw_math::Point3::new(1.0, 0.0, 0.0),
+            )),
+            vec![],
+        );
+        s.push_curve(
+            CurveKind::Line,
+            CurveGeometry::Line(SketchLine::new(
+                cw_math::Point3::new(1.0, 0.0, 0.0),
+                cw_math::Point3::new(1.0, 1.0, 0.0),
+            )),
+            vec![],
+        );
+        let mut input = s.create_auto_constrain_input();
+        input.set_use_experimental_apis(true);
+        // Option1 + a non-default member: refused.
+        input.set_dimension_strategy(1).unwrap();
+        assert_eq!(input.result_option(), RESULT_OPTION1);
+        assert!(input.validate().is_err());
+        // Option2 + the same member: accepted.
+        input.set_result_option(RESULT_OPTION2).unwrap();
+        assert!(input.validate().is_ok());
+        // The other three members gate the same way.
+        input.set_inter_loop_dimension_strategy(1).unwrap();
+        input.set_result_option(RESULT_OPTION3).unwrap();
+        assert!(input.validate().is_err());
+        input.set_result_option(RESULT_OPTION2).unwrap();
+        input.set_symmetric_dimension_strategy(1).unwrap();
+        input.set_result_option(RESULT_OPTION1).unwrap();
+        assert!(input.validate().is_err());
+        input.set_result_option(RESULT_OPTION2).unwrap();
+        input.set_linear_diameter_dimension_preference(1).unwrap();
+        input.set_result_option(RESULT_OPTION1).unwrap();
+        assert!(input.validate().is_err());
+        // All-default strategies pass with any option.
+        let mut input2 = s.create_auto_constrain_input();
+        input2.set_result_option(RESULT_OPTION1).unwrap();
+        assert!(input2.validate().is_ok());
+    }
+
+    /// §17.3 gate 5's datum re-check: a datum whose point no longer resolves to a
+    /// SketchPoint of the parent sketch fails the validator. The native input is
+    /// constructed before the deletion and re-checked at validation; the crate's
+    /// borrowing input cannot be mutated across the deletion, so the stale value is
+    /// injected through the field (module-internal) to reproduce that state.
+    #[test]
+    fn validate_datum_point() {
+        let mut s = sketch();
+        let point_id = s.add_raw_point(cw_math::Point3::new(1.0, 2.0, 0.0));
+        let point = match s.entity_by_id(point_id).unwrap() {
+            SketchEntity::Point(p) => p.clone(),
+            _ => unreachable!(),
+        };
+        // A live datum passes the validator.
+        let mut input = s.create_auto_constrain_input();
+        input.set_datum_point(Some(point.clone())).unwrap();
+        assert!(input.validate().is_ok());
+        drop(input);
+        // Delete the datum's point, then reproduce the stale-input state.
+        assert!(s.delete_entity(point_id));
+        let mut input = s.create_auto_constrain_input();
+        input.datum_point = Some(point);
+        assert!(input.validate().is_err());
+    }
+
+    /// §17.4's members: the result carries the added dimensions/constraints, the
+    /// fully-constrained flag and the moved geometry (empty vectors when none).
+    #[test]
+    fn result_members() {
+        let result = AutoConstrainResult::new(
+            Vec::new(),
+            vec![GeometricConstraint::Coincident {
+                first: 1,
+                second: 2,
+            }],
+            true,
+            Vec::new(),
+        );
+        assert!(result.added_dimensions().is_empty());
+        assert_eq!(result.added_constraints().len(), 1);
+        assert!(result.is_fully_constrained());
+        assert!(result.moved_geometry().is_empty());
+    }
+
+    /// Item 80 pin: the §17.2 setter-gate messages. §17.2 records code 3 for each
+    /// rejection but not the verbatim strings; the crate follows the dominant
+    /// "invalid argument <name>" spelling. The option-off/Default interaction is the
+    /// literal reading (the option must be on for any value).
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn setter_gate_messages_unconfirmed() {
+        assert_eq!(
+            SketchError::AutoConstrainInput("datumPoint").message(),
+            "invalid argument datumPoint"
+        );
+        assert_eq!(
+            SketchError::AutoConstrainInput("dimensionStrategy").message(),
+            "invalid argument dimensionStrategy"
+        );
+        assert_eq!(
+            SketchError::AutoConstrainInput("interLoopDimensionStrategy").message(),
+            "invalid argument interLoopDimensionStrategy"
+        );
+        assert_eq!(
+            SketchError::AutoConstrainInput("symmetricDimensionStrategy").message(),
+            "invalid argument symmetricDimensionStrategy"
+        );
+        assert_eq!(
+            SketchError::AutoConstrainInput("linearDiameterDimensionPreference").message(),
+            "invalid argument linearDiameterDimensionPreference"
+        );
+        assert_eq!(
+            SketchError::AutoConstrainInput("resultOption").message(),
+            "invalid argument resultOption"
+        );
+    }
+
+    /// Item 81 pin: the §17.3 validator-gate messages. §17.3 records null + code 3 for
+    /// each gate but not the strings; the crate follows the descriptive dominant
+    /// spellings of its condition families.
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn validator_gate_messages_unconfirmed() {
+        assert_eq!(
+            SketchError::AutoConstrainInput("empty_sketch").message(),
+            "sketch must contain points or at least two curves"
+        );
+        assert_eq!(
+            SketchError::AutoConstrainInput("entity_limit").message(),
+            "sketch has too many points and curves"
+        );
+        assert_eq!(
+            SketchError::AutoConstrainInput("datum_point").message(),
+            "invalid datum point"
+        );
+        assert_eq!(
+            SketchError::AutoConstrainInput("strategy_requires_option2").message(),
+            "dimension strategies require Option2"
+        );
+    }
+}

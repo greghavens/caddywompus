@@ -77,6 +77,13 @@ pub enum SketchError {
     /// mirror check; the rest follow the dominant spelling and are registered in
     /// `UNCERTAIN.md`.
     EditInput(&'static str),
+    /// A §17 auto-constrain rejection: an input setter that rejected its value (§17.2:
+    /// `datumPoint`, the four hidden strategy members, `resultOption`) or a §17.3
+    /// input-validator gate (empty sketch, entity limit, invalid datum point, strategy
+    /// members outside Option2). Every check fails the whole call with code 3 and a null
+    /// result; the message spellings follow the dominant patterns and are registered in
+    /// `UNCERTAIN.md` (items 80-81).
+    AutoConstrainInput(&'static str),
     /// An internal check failed: message `"InternalValidationError : <cond>"`, code
     /// [`SketchErrorCode::InternalValidationError`]. The condition string is reproduced verbatim
     /// from the decompiled call sites where the crate models that check; conditions the crate
@@ -99,7 +106,8 @@ impl SketchError {
             | Self::InvalidArgument(_)
             | Self::InvalidGeometry(_)
             | Self::MirrorInput(_)
-            | Self::EditInput(_) => SketchErrorCode::BadApiCallError,
+            | Self::EditInput(_)
+            | Self::AutoConstrainInput(_) => SketchErrorCode::BadApiCallError,
             Self::InternalValidation(_) => SketchErrorCode::InternalValidationError,
             Self::Deleted => SketchErrorCode::UnderlyingObjectDeletedError,
         }
@@ -398,6 +406,26 @@ impl SketchError {
                 "bad_curves" => "Bad curves parameter",
                 "bad_direction_point" => "Bad directionPoint parameter",
                 _ => "invalid edit input",
+            },
+            Self::AutoConstrainInput(cond) => match *cond {
+                // The §17.2 setter rejections (verified code 3; the message strings follow
+                // the dominant "invalid argument <name>" spelling — UNCERTAIN item 80).
+                "datumPoint" => "invalid argument datumPoint",
+                "dimensionStrategy" => "invalid argument dimensionStrategy",
+                "interLoopDimensionStrategy" => "invalid argument interLoopDimensionStrategy",
+                "symmetricDimensionStrategy" => "invalid argument symmetricDimensionStrategy",
+                "linearDiameterDimensionPreference" => {
+                    "invalid argument linearDiameterDimensionPreference"
+                }
+                "resultOption" => "invalid argument resultOption",
+                // The §17.3 validator gates (verified code 3 with a null result; the
+                // strings are not recorded and follow the descriptive dominant spellings
+                // of the condition families — UNCERTAIN item 81).
+                "empty_sketch" => "sketch must contain points or at least two curves",
+                "entity_limit" => "sketch has too many points and curves",
+                "datum_point" => "invalid datum point",
+                "strategy_requires_option2" => "dimension strategies require Option2",
+                _ => "invalid argument",
             },
             Self::InternalValidation(cond) => match *cond {
                 "sketchCurves_" => "InternalValidationError : sketchCurves_",

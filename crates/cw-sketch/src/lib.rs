@@ -7,6 +7,7 @@
 //! the XLayer function files (`Applications/Fusion/FusionXLayer10`). Where the bodies
 //! leave a behaviour open, the crate registers it in `UNCERTAIN.md` with an ignored pin test.
 
+pub mod auto_constrain;
 pub mod collections;
 pub mod constraint_creators;
 pub mod constraints;
@@ -24,6 +25,11 @@ pub mod spun_profile;
 pub mod support;
 pub mod text;
 
+pub use auto_constrain::{
+    AutoConstrainInput, AutoConstrainResult, DEFAULT_ENTITIES_ALLOWED, MAX_DIMENSION_STRATEGY,
+    MAX_INTER_LOOP_DIMENSION_STRATEGY, MAX_LINEAR_DIAMETER_DIMENSION_PREFERENCE,
+    MAX_SYMMETRIC_DIMENSION_STRATEGY, RESULT_OPTION1, RESULT_OPTION2, RESULT_OPTION3,
+};
 pub use collections::{
     GeometricConstraints, SketchArcs, SketchCircles, SketchConicCurves, SketchControlPointSplines,
     SketchCurves, SketchEllipses, SketchEllipticalArcs, SketchFittedSplines, SketchFixedSplines,

@@ -736,3 +736,36 @@ that state what to compare against Fusion.
     perpendicular-axis rule and `readyToCompute` belong to the absent arm. No
     differential pin: the API is absent from the crate's scope, not an unconfirmed
     convention.
+
+80. **The §17.2 auto-constrain setter-gate messages.** §17.2 records code 3 for the
+    datumPoint membership rejection, the four hidden strategy setters (each failing
+    unless `useExperimentalAPIs` is on and the value is not above its type's last enum
+    value) and the resultOption rejection (values other than 0, 1, 2), but not the
+    verbatim strings; the crate follows the dominant "invalid argument <name>"
+    spelling. The option-off/Default interaction is also unrecorded: the crate models
+    the literal reading (with the option off, every value including Default fails).
+    Pinned by `setter_gate_messages_unconfirmed` (ignored, `auto_constrain.rs`).
+
+81. **The §17.3 validator-gate messages.** §17.3 records null + code 3 for the
+    empty-sketch check (no points and fewer than two curves), the entity limit
+    (C + P > L, L = 250 default), the invalid datum point and the strategy-members-outside-
+    Option2 rule, but not the strings; the crate follows the descriptive dominant
+    spellings of its condition families. Pinned by `validator_gate_messages_unconfirmed`
+    (ignored, `auto_constrain.rs`).
+
+82. **Absence register: the §17.3 fully-constrained check.** The input validator's
+    "already fully constrained" gate needs the sketch's degrees-of-freedom analysis,
+    which cw-sketch does not carry (the solver is a separate crate), so the check is
+    registered absent rather than imported. No differential pin: the check is an absence
+    of the crate's model, not an unconfirmed convention.
+
+83. **Absence register: §17.3's auto-constrain engine arm.** `Sketch.autoConstrain`
+    (gates 7–9: the `Na::AutoConstrainAPIHandler` driver, `Na::SketchAutoConstraintOperation`,
+    the heuristic `ADE::DimensionEngine` — a large parity item whose exact stage order
+    and run/skip rule are open (U-79) — the cloud ML path (Option2, EXCLUDED) and the
+    `Na::SketchFixerOperation` transient-clone pass) is registered absent; gate 8's
+    settled null-versus-empty question (no result → null + code 3, never an empty
+    result) and the preference-driven checks (a negative entity-limit preference)
+    belong to the absent option-group model. The result type (`AutoConstrainResult`,
+    §17.4) is modelled; the generation is not. No differential pin: the API is absent
+    from the crate's scope, not an unconfirmed convention.
