@@ -489,6 +489,25 @@ impl Shell {
                 self.canvas.synchronize_views = !self.canvas.synchronize_views;
             }
             "SingleViewCmd" | "SplitViewResetCmd" => {}
+            "NamedViewCommand" => {
+                let view = match arg {
+                    "TOP" => Some(ViewOrientation::Top),
+                    "FRONT" => Some(ViewOrientation::Front),
+                    "RIGHT" => Some(ViewOrientation::Right),
+                    _ => None,
+                };
+                if let Some(d) = self.app.documents.active() {
+                    let to = match view {
+                        Some(v) => {
+                            let mut c = d.camera;
+                            c.set_view_orientation(v, &d.scene);
+                            c
+                        }
+                        None => d.home,
+                    };
+                    self.transition_to(to);
+                }
+            }
             "GoHomeCommand" => {
                 if let Some(d) = self.app.documents.active() {
                     let to = d.home;
@@ -1117,7 +1136,11 @@ impl Shell {
         } else {
             "(Unsaved)".to_owned()
         };
-        let tree = browser::build(doc.design(), &name, &units, &[]);
+        let views: Vec<String> = browser::DEFAULT_NAMED_VIEWS
+            .iter()
+            .map(|v| (*v).to_owned())
+            .collect();
+        let tree = browser::build(doc.design(), &name, &units, &views);
         let view = self.browsers.entry(doc_id).or_default();
         let rows: Vec<(usize, browser::Node, bool)> = view
             .rows(&tree)
@@ -1263,6 +1286,11 @@ impl Shell {
                     Icon::Active,
                     pal.icon,
                 );
+            }
+            if r.clicked()
+                && let NodeKind::NamedView(v) = &node.kind
+            {
+                acts.push(Act::Run("NamedViewCommand".to_owned(), v.clone()));
             }
             if r.clicked()
                 && let Some(e) = entity.clone()
