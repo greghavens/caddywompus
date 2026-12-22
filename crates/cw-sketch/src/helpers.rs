@@ -38,7 +38,7 @@ impl Sketch {
 
     /// §6.3 `sketchToModelSpace(Point3D sketchCoordinate)`: a sketch-space point in world
     /// space — the inverse of [`Sketch::world_point`], applying the placement's inverse.
-    /// The kernel's `Matrix4::inverse` rejects a singular placement; the crate fails with
+    /// cw-math's `Matrix4::inverse` rejects a singular placement; the crate fails with
     /// [`SketchError::InvalidGeometry`] in that case. A placement built by
     /// [`Sketch::new`] is a frame, so this is a robustness path rather than a modelled
     /// Fusion failure.
@@ -65,14 +65,14 @@ impl Sketch {
     /// §6.4 `project2(vector<Base> entities, bool isLinked)`: projects the sketch-side
     /// inputs onto the sketch X-Y plane. Points flatten to z = 0; lines project their two
     /// endpoints; every other curve variant must already be in the sketch plane (its
-    /// `is2d` test) and is copied verbatim — §6.4 records no flattening behaviour for
+    /// `is2d` test) and is copied unchanged — §6.4 records no flattening behaviour for
     /// tilted splines/circles, and the crate's rejection is registered, item 37. The
     /// result flags follow the `is_linked` boolean — U-21 resolved (§22.1): both
     /// `isReference` and `isLinked` are false on project2 with linking disabled, and
     /// both carry the working assumption's linked flags when enabled (item 35).
     /// Validation is whole-batch and atomic: every entry is resolved and planned before
     /// any entity is created, so a bad entry leaves the sketch untouched. An empty input
-    /// raises code 3 (§22.3: "Empty project2 raises code 3"; U-3 partial). The
+    /// raises code 3 (§22.3: an empty project2 fails code 3; U-3 partial). The
     /// mixed-batch behaviour is U-22.
     pub fn project2(
         &mut self,
@@ -87,9 +87,9 @@ impl Sketch {
     }
 
     /// §6.4 `include(Base entity)`: copies the sketch-side geometry into the sketch **in
-    /// place, in 3D, without projecting** — every variant is copied verbatim, planar or
+    /// place, in 3D, without projecting** — every variant is copied unchanged, planar or
     /// not. The working assumption applies (`is_reference` and `is_projected` true —
-    /// `isReference` is "true for projected or included geometry", §7); an empty batch
+    /// `isReference` is true for projected and included geometry, §7); an empty batch
     /// is unrecorded and the crate accepts it as empty. Item 35 registers the values.
     pub fn include(&mut self, entities: &[EntityId]) -> Result<Vec<EntityId>, SketchError> {
         let plan = self.plan_projection(entities, ProjectionMode::InPlace, true)?;
@@ -103,7 +103,7 @@ impl Sketch {
     /// line parallel to the plane contributes nothing (an in-plane line lies in the
     /// plane — the crate records no new geometry for it; the choice is registered,
     /// item 38); every other curve kind is rejected (item 38). An empty result is
-    /// legitimate (§6.4: "may legitimately return an empty array").
+    /// legitimate (§6.4: an empty array is a valid result).
     pub fn intersect_with_sketch_plane(
         &mut self,
         entities: &[EntityId],
@@ -397,7 +397,7 @@ mod tests {
         let mut s = sketch_at(Matrix4::IDENTITY);
         let count = s.entity_count();
         let err = s.project2(&[], true).unwrap_err();
-        // §22.3: "Empty project2 raises code 3" (U-3 partial).
+        // §22.3: an empty project2 fails code 3 (U-3 partial).
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
         assert_eq!(s.entity_count(), count);
     }
@@ -535,7 +535,7 @@ mod tests {
     #[ignore = "needs differential confirmation"]
     #[test]
     fn project_nonplanar_geometry_unconfirmed() {
-        // Item 37: the crate rejects non-2D non-line curves in project2; the kernel may
+        // Item 37: the crate rejects non-2D non-line curves in project2; Fusion may
         // project tilted circles/splines onto the plane (e.g. a tilted circle to an
         // ellipse) rather than failing.
     }
