@@ -125,7 +125,6 @@ fn nurbs_cylinder() -> BRepBody {
             Point3::new(0.0, 0.0, 2.0),
             1.5,
         )
-        .unwrap()
         .unwrap();
     let mut x = from_body(&cyl).unwrap();
     for e in &mut x.edges {
@@ -167,7 +166,6 @@ fn shapes() -> Vec<(&'static str, BRepBody)> {
                 Point3::new(0.0, 0.0, 3.0),
                 0.0,
             )
-            .unwrap()
             .unwrap(),
         ),
         (
@@ -178,7 +176,6 @@ fn shapes() -> Vec<(&'static str, BRepBody)> {
                 Point3::new(0.0, 1.0, 3.0),
                 1.0,
             )
-            .unwrap()
             .unwrap(),
         ),
         (
