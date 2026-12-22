@@ -17,6 +17,13 @@ pub enum ScriptException {
     Type(String),
     /// A runtime error carrying one of the [`RuntimeErrorCode`]s.
     Runtime(RuntimeErrorCode, String),
+    /// A plain `Error` whose `name` property is set.
+    Named {
+        /// The `name` property.
+        name: String,
+        /// The message.
+        message: String,
+    },
 }
 
 impl fmt::Display for ScriptException {
@@ -24,6 +31,7 @@ impl fmt::Display for ScriptException {
         match self {
             Self::Type(message) => write!(f, "TypeError: {message}"),
             Self::Runtime(code, message) => f.write_str(&code.exception_text(message)),
+            Self::Named { name, message } => write!(f, "{name}: {message}"),
         }
     }
 }
@@ -221,6 +229,61 @@ pub fn namespace_atob(arguments: &[JsArgument<'_>]) -> Result<String, ScriptExce
     Ok(String::from_utf8_lossy(&decode_lenient(text, url_safe)).into_owned())
 }
 
+/// The `name` of the error the global `atob` throws for text that is not valid base64.
+pub const INVALID_CHARACTER_ERROR: &str = "InvalidCharacterError";
+
+/// The global `atob`: a strict standard-alphabet decoder. No argument, or an argument that
+/// is not a string (there is no conversion), is a `TypeError`. The text's UTF-8 bytes must
+/// number a multiple of four, every byte must be in the standard alphabet (white space and
+/// non-ASCII bytes are invalid), and `=` may only end the last group as `xx==` or `xxx=`.
+/// The unused low bits of a padded group are not checked. The result has one Latin-1
+/// character per decoded byte. Invalid text throws a plain error named
+/// [`INVALID_CHARACTER_ERROR`].
+pub fn global_atob(argument: Option<JsArgument<'_>>) -> Result<String, ScriptException> {
+    let Some(argument) = argument else {
+        return Err(ScriptException::Type("atob needs one argument".to_owned()));
+    };
+    let JsArgument::Str(text) = argument else {
+        return Err(ScriptException::Type(
+            "the argument of atob must be a string".to_owned(),
+        ));
+    };
+    let invalid = || ScriptException::Named {
+        name: INVALID_CHARACTER_ERROR.to_owned(),
+        message: "the text to decode is not valid base64".to_owned(),
+    };
+    let bytes = text.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return Err(invalid());
+    }
+    let groups = bytes.len() / 4;
+    let mut out = Vec::with_capacity(groups * 3);
+    for (index, group) in bytes.chunks(4).enumerate() {
+        let last = index + 1 == groups;
+        let padding = match (group[2], group[3]) {
+            (b'=', b'=') if last => 2,
+            (_, b'=') if last => 1,
+            _ => 0,
+        };
+        let mut values = [0u8; 4];
+        for (position, &byte) in group.iter().enumerate().take(4 - padding) {
+            values[position] = STANDARD
+                .iter()
+                .position(|&symbol| symbol == byte)
+                .and_then(|value| u8::try_from(value).ok())
+                .ok_or_else(invalid)?;
+        }
+        out.push((values[0] << 2) | (values[1] >> 4));
+        if padding < 2 {
+            out.push((values[1] << 4) | (values[2] >> 2));
+        }
+        if padding == 0 {
+            out.push((values[2] << 6) | values[3]);
+        }
+    }
+    Ok(out.into_iter().map(char::from).collect())
+}
+
 /// The global `btoa`: Latin-1 characters only (a character above U+00FF, or no argument,
 /// is a `TypeError`); always the padded standard alphabet.
 pub fn global_btoa(data: Option<&str>) -> Result<String, ScriptException> {
@@ -415,6 +478,37 @@ mod tests {
         ));
         assert!(matches!(
             namespace_atob(&[JsArgument::Str("Zg"), JsArgument::Str("yes")]),
+            Err(ScriptException::Type(_))
+        ));
+    }
+
+    #[test]
+    fn global_atob_is_strict() {
+        let decode = |text: &str| global_atob(Some(JsArgument::Str(text)));
+        assert_eq!(decode(""), Ok(String::new()));
+        assert_eq!(decode("Zm9v"), Ok("foo".to_owned()));
+        assert_eq!(decode("Zg=="), Ok("f".to_owned()));
+        assert_eq!(decode("Zm8="), Ok("fo".to_owned()));
+        // Unused low bits are not checked; bytes come back as Latin-1 characters.
+        assert_eq!(decode("QR=="), Ok("A".to_owned()));
+        assert_eq!(decode("/w=="), Ok("\u{ff}".to_owned()));
+        for bad in [
+            "Zg", "Zm9", "Zm 9", "Zm9v\n", "Zg==Zm9v", "Z===", "=Zm9", "Zm=v", "x=x=", "-_8=",
+            "Zm9é",
+        ] {
+            let error = decode(bad).unwrap_err();
+            assert!(
+                matches!(&error, ScriptException::Named { name, .. } if name == INVALID_CHARACTER_ERROR),
+                "{bad}: {error}"
+            );
+        }
+        assert!(matches!(global_atob(None), Err(ScriptException::Type(_))));
+        assert!(matches!(
+            global_atob(Some(JsArgument::Other)),
+            Err(ScriptException::Type(_))
+        ));
+        assert!(matches!(
+            global_atob(Some(JsArgument::Bool(true))),
             Err(ScriptException::Type(_))
         ));
     }
