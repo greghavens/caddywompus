@@ -266,7 +266,7 @@ fn standardized_layout() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: an empty units string is routed through a default-distance sentinel that resolves to the active document's default length unit via the units manager's default-length-unit lookup, so the expected unit is a real unit and the fit check applies; the exact stored text a bare number reads back as under that expected unit is not decoded"]
 fn parameter_bare_number_unit() {
     // UserParameters.add("a", "5", "in") in a mm document: 5 in here (12.7 cm), stored as
     // "5 in"; then a.expression = "5": 5 mm. UserParameters.add("n", "5", ""): a unitless 5

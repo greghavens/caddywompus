@@ -432,10 +432,28 @@ and each has a test in `tests/uncertain.rs` marked
     while here a unitless parameter reads bare numbers as plain numbers; and a unit type with
     no document default (a speed is built from the length and time defaults, a percentage or
     currency keeps the parameter's own unit). `policy::edited_bare_number_unit`; test
-    `parameter_bare_number_unit`.
+    `parameter_bare_number_unit`. RESOLVED IN PART, PIN STANDS: the creation path is decoded —
+    the user-parameters add entry validates the name's validity first (an invalid name is
+    rejected before any work), then standardizes the value input through the units-manager
+    ValueInput standardizer (real and string inputs alike; an empty units string is routed
+    through the `DefaultDistance` sentinel, which the expected-unit resolver resolves to the
+    active document's default length unit via the units manager's default-length-unit lookup,
+    so the expected unit is a real unit, not unitless), with the fit check applied only when
+    an expected unit exists. On the parameter side the stored expression is parsed with a unit
+    context whose expected unit depends on the parameter's user-defined and user-default-unit
+    flags; a null expected unit (no document unit of that type) leaves a bare number unitless.
+    Addresses and member spellings: registry §9. The exact strings the pin's assertions read
+    back are not decoded from the parse tree, so the pin stays a differential target — and the
+    empty-units route now demonstrably yields the document length unit as expected unit, making
+    the pin's unitless-number assertion a divergence candidate rather than a confirmed match.
 32. **Expression written by the value setter**: the value in the parameter's unit with the
     shortest text that reads back exactly, a space and the canonical unit (`1 in`, `5 / s`,
     `25.4 mm`). `policy::value_expression`; test `value_setter_expression_text`.
+    PARTIALLY SETTLED 2026-12-22: the API surface is confirmed — the user-parameter value is a
+    read/write property taking a double — but the internal routine that writes the expression
+    text behind it was not located, so cw's shape (internal value in the parameter's unit,
+    shortest read-back text, space, canonical unit text) remains an observation contract rather
+    than a decoded mechanism. The pin stays a bare differential target. Addresses: registry §9.
 
 ## Not implemented
 
