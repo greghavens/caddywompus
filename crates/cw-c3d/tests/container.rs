@@ -515,7 +515,7 @@ fn file_view_rejects_broken_files() {
             commit_count: 0,
             flags: 0,
         },
-        &mut data,
+        data.first_chunk_mut().unwrap(),
     );
     let view = FileView::parse(&data).unwrap();
     assert!(matches!(view.latest(), Err(Error::BadHeader(_))));
