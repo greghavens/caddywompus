@@ -212,7 +212,9 @@ impl SketchError {
                 "chamfer_distance_range" => {
                     "Invalid parameter distance, Keep parameter distance within range"
                 }
-                "chamfer_angle_range" => "Invalid parameter angle, Keep parameter angle within range",
+                "chamfer_angle_range" => {
+                    "Invalid parameter angle, Keep parameter angle within range"
+                }
                 "invalid_input_points" => "Invalid input points",
                 "control_point_not_on_same_sketch" => "control point not on same sketch",
                 "fillet_failed" => "Failed to create fillet.",

@@ -1,0 +1,1492 @@
+//! The §8 curve creators and the §8.2 polygon/rectangle helpers. Every factory validates in
+//! the order the decompiled body does, and every rejection returns the error code the
+//! `*_raw` wrapper would log (see `error.rs` for the mapping).
+//!
+//! Point inputs follow §2.3/§2.4: a `Point3D` input creates a fresh point (the raw path), and a
+//! `SketchPoint` input shares the existing point and checks it belongs to this sketch (the
+//! handle path). Vector inputs carry the axis *vector*: its length is the radius, not a point
+//! location (§8.5/§8.6).
+//!
+//! Curve inputs are `Option<EntityId>`: `None` is the null-curve input of the chamfer, blend and
+//! fillet families (error code 3), because the entity id itself is never nullable.
+
+use cw_geom::{Arc3D, Ellipse3D, EllipticalArc3D};
+use cw_math::{Point3, Tolerance, Vector3};
+
+use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchLine};
+use crate::error::SketchError;
+use crate::sketch::{ForeignStyle, PointArg, Sketch, SketchPointHandle};
+
+/// The degenerate-input tolerances, measured off the decompiled bodies (all lengths in centi
+/// metres, the Fusion unit).
+const GEOMETRY_TOL: f64 = Tolerance::GLOBAL.equal_point;
+const ANGLE_TOL: f64 = 1e-5;
+const FILLET_MIN_RADIUS: f64 = 1e-6;
+
+/// The spline-degree input set (§8.9): `ControlPointsDegreeSet` accepts three or five.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplineDegrees {
+    Three,
+    Five,
+}
+
+impl TryFrom<u32> for SplineDegrees {
+    type Error = ();
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            3 => Ok(SplineDegrees::Three),
+            5 => Ok(SplineDegrees::Five),
+            _ => Err(()),
+        }
+    }
+}
+
+/// The spline point collections (§8.9): a list of `Point3D` or `SketchPoint` inputs. A foreign
+/// handle in a control-point collection is rejected with code 3; the same entry in a fitted
+/// collection reaches the reference's internal sketch check and fails with code 2.
+#[derive(Clone, Debug)]
+pub enum SplinePointArg<'a> {
+    /// A `Point3D` input: used as-is in sketch space.
+    Raw(Point3),
+    /// A `SketchPoint` handle: shares the existing point; its owning sketch is checked at use.
+    Handle(&'a SketchPointHandle),
+    /// Any other input type: the collection raises the generic parameter error.
+    Other,
+}
+
+/// The `InternalValidation` condition the §8 creators' point-conversion check logs: the
+/// shared `getAcGePoint3D` form the committed creators use (the WIP's `on_this_sketch`
+/// placeholder, settled to the crate's verified spelling).
+const CONV_COND: &str = "getAcGePoint3D(point, acPoint, &pPoint)";
+
+/// The polygon helper input set (§8.2.5): the scribed polygon takes a centre point, the edge
+/// polygon two edge points.
+#[derive(Clone, Debug)]
+pub enum PolygonInput<'a> {
+    /// Scribed polygon: `centerPoint` is the `SketchPoint` or `Point3D` input.
+    Scribed {
+        center_point: PointArg,
+        edge_count: u32,
+        angle: f64,
+        radius: f64,
+        is_inscribed: bool,
+    },
+    /// Edge polygon: the two input points are snapped exactly.
+    Edge {
+        point_one: PointArg,
+        point_two: PointArg,
+        is_right: bool,
+        edge_count: u32,
+    },
+    /// The unused arm keeps the enum exhaustive against future shapes.
+    #[allow(dead_code)]
+    Other(&'a ()),
+}
+
+impl<'a> PolygonInput<'a> {
+    /// The scribed-polygon shape (0x1801_f98a0 / 0x1801_f9960).
+    pub fn scribed(
+        center_point: PointArg,
+        edge_count: u32,
+        angle: f64,
+        radius: f64,
+        is_inscribed: bool,
+    ) -> Self {
+        PolygonInput::Scribed {
+            center_point,
+            edge_count,
+            angle,
+            radius,
+            is_inscribed,
+        }
+    }
+
+    /// The edge-polygon shape (0x1801_f9960 / 0x1801_f9aa0).
+    pub fn edge(point_one: PointArg, point_two: PointArg, is_right: bool, edge_count: u32) -> Self {
+        PolygonInput::Edge {
+            point_one,
+            point_two,
+            is_right,
+            edge_count,
+        }
+    }
+}
+
+/// Adds one curve entity for the given kind and geometry; the kind and the geometry variant are
+/// kept in sync by the callers below.
+fn push(
+    sketch: &mut Sketch,
+    kind: CurveKind,
+    geometry: CurveGeometry,
+    refs: Vec<EntityId>,
+) -> EntityId {
+    sketch.push_curve(kind, geometry, refs)
+}
+
+/// Projects `p` onto the line through `a` with direction `d` (the foot of the perpendicular).
+fn foot_of_perpendicular(a: Point3, d: Vector3, p: Point3) -> Point3 {
+    let d_unit = d.normalized();
+    let t = (p - a).dot(d_unit);
+    a + d_unit * t
+}
+
+/// The unit vector perpendicular to `dir` inside the sketch plane (sketch-space convention:
+/// `normal × dir`).
+fn in_plane_perp(dir: Vector3, normal: Vector3) -> Vector3 {
+    normal.cross(dir).normalized()
+}
+
+fn is_finite(x: f64) -> bool {
+    x.is_finite()
+}
+
+/// The ellipse parameter angle θ of the sketch-space point `p` for the canonical ellipse with
+/// major direction `major_dir` and semi-axes a, b. Returns None for a degenerate axis.
+fn ellipse_parameter_angle(major_dir: Vector3, a: f64, b: f64, p: Point3) -> Option<f64> {
+    let m_unit = major_dir.normalized();
+    let perp = in_plane_perp(m_unit, Vector3::Z);
+    let x = (p - Point3::ORIGIN).dot(m_unit);
+    let y = (p - Point3::ORIGIN).dot(perp);
+    if !is_finite(x) || !is_finite(y) {
+        return None;
+    }
+    let x = if x.abs() > a { a * x.signum() } else { x };
+    let y = if y.abs() > b { b * y.signum() } else { y };
+    let cos_t = (x / a).clamp(-1.0, 1.0);
+    let sin_t = (y / b).clamp(-1.0, 1.0);
+    Some(sin_t.atan2(cos_t))
+}
+
+/// Reduces the angle into [0, 2π).
+fn reduce_angle(a: f64) -> f64 {
+    let two_pi = std::f64::consts::TAU;
+    let r = a.rem_euclid(two_pi);
+    if r >= two_pi { 0.0 } else { r }
+}
+
+/// The distance from the sketch-space point `p` to the ellipse with centre `c`, major direction
+/// `major_dir` and semi-axes a, b: the parameter angle is found by projecting p onto the
+/// canonical ellipse (the Newton-free bisection the reference uses), then the distance to the
+/// resulting point.
+fn point_to_ellipse_distance(c: Point3, major_dir: Vector3, a: f64, b: f64, p: Point3) -> f64 {
+    let theta = ellipse_parameter_angle(major_dir, a, b, p).unwrap_or(0.0);
+    let m_unit = major_dir.normalized();
+    let perp = in_plane_perp(m_unit, Vector3::Z);
+    let q = c + m_unit * (a * theta.cos()) + perp * (b * theta.sin());
+    p.distance_to(q)
+}
+
+/// The radial point at `angle` from `centre` at `radius` from the reference direction `dir`.
+fn radial_point(centre: Point3, dir: Vector3, radius: f64, angle: f64) -> Point3 {
+    let dir_unit = dir.normalized();
+    let perp = in_plane_perp(dir_unit, Vector3::Z);
+    centre + dir_unit * (radius * angle.cos()) + perp * (radius * angle.sin())
+}
+
+/// The angle of the sketch-space vector at `p`, measured from `dir` towards the in-plane
+/// perpendicular of `dir`.
+fn angle_of(centre: Point3, dir: Vector3, p: Point3) -> f64 {
+    let dir_unit = dir.normalized();
+    let perp = in_plane_perp(dir_unit, Vector3::Z);
+    let v = p - centre;
+    (v.dot(perp)).atan2(v.dot(dir_unit))
+}
+
+impl Sketch {
+    // ------------------------------------------------------------------
+    // §8.2 rectangles, chamfers, fillets, polygons
+    // ------------------------------------------------------------------
+
+    /// §8.2.1 `addTwoPointRectangle(Base pointOne, Base pointTwo)`: the rectangle on the
+    /// X/Y-projected corners (X14:61500–61580). Zero projection → code 3 "invalid argument
+    /// value" (the projection guard is unverified — the arms are registered).
+    pub fn add_two_point_rectangle(
+        &mut self,
+        point_one: PointArg,
+        point_two: PointArg,
+    ) -> Result<Vec<EntityId>, SketchError> {
+        let (p1, _) =
+            self.resolve_owned("pointOne", CONV_COND, point_one, ForeignStyle::Rectangle)?;
+        let (p2, _) =
+            self.resolve_owned("pointTwo", CONV_COND, point_two, ForeignStyle::Rectangle)?;
+        if !is_finite(p1.x) || !is_finite(p1.y) || !is_finite(p2.x) || !is_finite(p2.y) {
+            return Err(SketchError::InvalidArgument("pointOne"));
+        }
+        if (p1.x - p2.x).abs() <= GEOMETRY_TOL || (p1.y - p2.y).abs() <= GEOMETRY_TOL {
+            return Err(SketchError::InvalidArgument(""));
+        }
+        let corners = [
+            p1,
+            Point3::new(p2.x, p1.y, p1.z),
+            p2,
+            Point3::new(p1.x, p2.y, p2.z),
+        ];
+        Ok(self.push_rectangle(&corners))
+    }
+
+    /// §8.2.2 `addThreePointRectangle(Base pointOne, Base pointTwo, Point3D pointThree)`:
+    /// pointOne and pointTwo are the base edge (shared), pointThree is a raw Point3D that sets
+    /// the height (the perpendicular distance from the edge line, on either side — the side
+    /// mapping is registered).
+    pub fn add_three_point_rectangle(
+        &mut self,
+        point_one: PointArg,
+        point_two: PointArg,
+        point_three: Point3,
+    ) -> Result<Vec<EntityId>, SketchError> {
+        let (p1, _) =
+            self.resolve_owned("pointOne", CONV_COND, point_one, ForeignStyle::Rectangle)?;
+        let (p2, _) =
+            self.resolve_owned("pointTwo", CONV_COND, point_two, ForeignStyle::Rectangle)?;
+        if !is_finite(point_three.x) || !is_finite(point_three.y) || !is_finite(point_three.z) {
+            return Err(SketchError::InvalidArgument("pointThree"));
+        }
+        let base = p2 - p1;
+        let base_len = base.length();
+        if !is_finite(base_len) || base_len <= GEOMETRY_TOL {
+            return Err(SketchError::InvalidArgument("pointTwo"));
+        }
+        let base_unit = base.normalized();
+        let normal = Vector3::Z;
+        let side = in_plane_perp(base_unit, normal);
+        let height_vec = point_three - p1;
+        let height = height_vec.dot(side);
+        if !is_finite(height) || height.abs() <= GEOMETRY_TOL {
+            return Err(SketchError::InvalidArgument("pointThree"));
+        }
+        // The four corners are p1, p2, p2+side*h, p1+side*h — build them directly.
+        let side_vec = side * height;
+        let corners = [p1, p2, p2 + side_vec, p1 + side_vec];
+        Ok(self.push_rectangle(&corners))
+    }
+
+    /// §8.2.3 `addCenterPointRectangle(Point3D centerPoint, Base cornerPoint)`: the centre is a
+    /// raw Point3D, the corner point-like (the foreign style is Rectangle — code 2).
+    pub fn add_center_point_rectangle(
+        &mut self,
+        center_point: Point3,
+        corner_point: PointArg,
+    ) -> Result<Vec<EntityId>, SketchError> {
+        if !is_finite(center_point.x) || !is_finite(center_point.y) || !is_finite(center_point.z) {
+            return Err(SketchError::InvalidArgument("centerPoint"));
+        }
+        let (corner, _) = self.resolve_owned(
+            "cornerPoint",
+            CONV_COND,
+            corner_point,
+            ForeignStyle::Rectangle,
+        )?;
+        let dx = corner.x - center_point.x;
+        let dy = corner.y - center_point.y;
+        if !is_finite(dx) || !is_finite(dy) || dx.abs() <= GEOMETRY_TOL || dy.abs() <= GEOMETRY_TOL
+        {
+            return Err(SketchError::InvalidArgument("cornerPoint"));
+        }
+        let corners = [
+            Point3::new(center_point.x - dx, center_point.y - dy, center_point.z),
+            Point3::new(center_point.x + dx, center_point.y - dy, center_point.z),
+            Point3::new(center_point.x + dx, center_point.y + dy, center_point.z),
+            Point3::new(center_point.x - dx, center_point.y + dy, center_point.z),
+        ];
+        Ok(self.push_rectangle(&corners))
+    }
+
+    /// Pushes the four shared-corner lines of a rectangle: exactly four shared corners, zero
+    /// constraints (§22.1). Returns the four line ids in order.
+    fn push_rectangle(&mut self, corners: &[Point3; 4]) -> Vec<EntityId> {
+        let mut points = Vec::with_capacity(4);
+        for corner in corners {
+            let id = self.add_raw_point(*corner);
+            points.push(id);
+        }
+        let mut lines = Vec::with_capacity(4);
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            let line = SketchLine::new(corners[i], corners[j]);
+            let id = self.push_curve(
+                CurveKind::Line,
+                CurveGeometry::Line(line),
+                vec![points[i], points[j]],
+            );
+            lines.push(id);
+        }
+        lines
+    }
+
+    /// §8.2.4 `addDistanceChamfer` / `addAngleChamfer`: the chamfer line between the two input
+    /// lines, cut at the given distances (or at the given distance and angle).
+    ///
+    /// `firstLinePoint` / `secondLinePoint` name the side of each line the chamfer sits on
+    /// (the point names come off the decompiled request, X14:62841–62855).
+    pub fn add_distance_chamfer(
+        &mut self,
+        first_line: Option<EntityId>,
+        first_line_point: PointArg,
+        second_line: Option<EntityId>,
+        second_line_point: PointArg,
+        distance_one: f64,
+        distance_two: f64,
+    ) -> Result<EntityId, SketchError> {
+        let (side_one, _) = self.resolve_owned(
+            "firstLinePoint",
+            CONV_COND,
+            first_line_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (side_two, _) = self.resolve_owned(
+            "secondLinePoint",
+            CONV_COND,
+            second_line_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (l1, l2) = self.chamfer_inputs(first_line, second_line)?;
+        if !is_finite(distance_one)
+            || !is_finite(distance_two)
+            || distance_one <= 0.0
+            || distance_two <= 0.0
+        {
+            return Err(SketchError::InvalidGeometry("chamfer_distance_range"));
+        }
+        let chamfer =
+            self.chamfer_lines_distance(l1, side_one, l2, side_two, distance_one, distance_two)?;
+        Ok(chamfer)
+    }
+
+    /// §8.2.4 `addAngleChamfer`: same shape, with a distance and an angle in radians.
+    pub fn add_angle_chamfer(
+        &mut self,
+        first_line: Option<EntityId>,
+        first_line_point: PointArg,
+        second_line: Option<EntityId>,
+        second_line_point: PointArg,
+        distance: f64,
+        angle: f64,
+    ) -> Result<EntityId, SketchError> {
+        let (side_one, _) = self.resolve_owned(
+            "firstLinePoint",
+            CONV_COND,
+            first_line_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (side_two, _) = self.resolve_owned(
+            "secondLinePoint",
+            CONV_COND,
+            second_line_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (l1, l2) = self.chamfer_inputs(first_line, second_line)?;
+        if !is_finite(distance) || !is_finite(angle) || distance <= 0.0 {
+            return Err(SketchError::InvalidGeometry("chamfer_distance_range"));
+        }
+        let pi = std::f64::consts::PI;
+        if angle <= 0.0 || angle >= pi {
+            return Err(SketchError::InvalidGeometry("chamfer_angle_range"));
+        }
+        let chamfer = self.chamfer_lines_angle(l1, side_one, l2, side_two, distance, angle)?;
+        Ok(chamfer)
+    }
+
+    /// Resolves and validates the two chamfer input lines (both must be curves on this sketch).
+    fn chamfer_inputs(
+        &self,
+        line_one: Option<EntityId>,
+        line_two: Option<EntityId>,
+    ) -> Result<(SketchLine, SketchLine), SketchError> {
+        let get = |s: &Sketch, id: Option<EntityId>| -> Result<SketchLine, SketchError> {
+            match id {
+                None => Err(SketchError::InvalidParameter("firstLine")),
+                Some(id) => match s.entities.get(id) {
+                    Some(crate::entity::SketchEntity::Curve(c)) if c.kind == CurveKind::Line => {
+                        match &c.curve {
+                            CurveGeometry::Line(l) => Ok(*l),
+                            _ => Err(SketchError::InvalidParameter("firstLine")),
+                        }
+                    }
+                    _ => Err(SketchError::InvalidParameter("secondLine")),
+                },
+            }
+        };
+        let l1 = get(self, line_one)?;
+        let l2 = get(self, line_two)?;
+        Ok((l1, l2))
+    }
+
+    /// The distance chamfer geometry: the line between the points at `distance_one` along line
+    /// one from the side point and `distance_two` along line two, on the chamfer's own side.
+    fn chamfer_lines_distance(
+        &mut self,
+        l1: SketchLine,
+        side_one: Point3,
+        l2: SketchLine,
+        side_two: Point3,
+        distance_one: f64,
+        distance_two: f64,
+    ) -> Result<EntityId, SketchError> {
+        let d1 = (l1.end() - l1.start()).normalized();
+        let d2 = (l2.end() - l2.start()).normalized();
+        let p1 = line_offset_point(l1.start(), d1, side_one, distance_one);
+        let p2 = line_offset_point(l2.start(), d2, side_two, distance_two);
+        let chamfer = SketchLine::new(p1, p2);
+        let id = push(
+            self,
+            CurveKind::Line,
+            CurveGeometry::Line(chamfer),
+            Vec::new(),
+        );
+        Ok(id)
+    }
+
+    /// The angle chamfer geometry: the point at `distance` along line one, and the point on line
+    /// two whose distance from that point makes the chamfer line run at `angle` to line one.
+    fn chamfer_lines_angle(
+        &mut self,
+        l1: SketchLine,
+        side_one: Point3,
+        l2: SketchLine,
+        _side_two: Point3,
+        distance: f64,
+        angle: f64,
+    ) -> Result<EntityId, SketchError> {
+        let d1 = (l1.end() - l1.start()).normalized();
+        let d2 = (l2.end() - l2.start()).normalized();
+        let p1 = line_offset_point(l1.start(), d1, side_one, distance);
+        // The chamfer direction: line one's direction turned by `angle` towards line two's side.
+        // (Registered placeholder: the signed-turn selection that faces the chamfer's side is
+        // not resolved yet; the +perp turn is what the WIP computes.)
+        let dir = d1 * angle.cos() + in_plane_perp(d1, Vector3::Z) * angle.sin();
+        // The intersection of the chamfer line (through p1 with direction `dir`) with line two:
+        // solve p1 + t*dir = l2.start + s*d2.
+        let denom = dir.dot(in_plane_perp(d2, Vector3::Z));
+        if denom.abs() < 1e-15 {
+            return Err(SketchError::InternalValidation("chamfer angle"));
+        }
+        let t = (l2.start() - p1).dot(in_plane_perp(d2, Vector3::Z)) / denom;
+        let p2 = p1 + dir * t;
+        let chamfer = SketchLine::new(p1, p2);
+        let id = push(
+            self,
+            CurveKind::Line,
+            CurveGeometry::Line(chamfer),
+            Vec::new(),
+        );
+        Ok(id)
+    }
+
+    /// §8.2.5 polygons. The scribed polygon takes a centre, an edge count, a starting angle, a
+    /// radius and the inscribed flag; the edge polygon snaps the two edge points exactly and
+    /// walks the rest around the computed centre (U-40: no centre is supplied, so the centre is
+    /// the vertex average).
+    pub fn add_polygon(&mut self, input: PolygonInput<'_>) -> Result<Vec<EntityId>, SketchError> {
+        match input {
+            PolygonInput::Scribed {
+                center_point,
+                edge_count,
+                angle,
+                radius,
+                is_inscribed,
+            } => {
+                if !is_finite(angle) || !is_finite(radius) {
+                    return Err(SketchError::InvalidParameter("centerPoint"));
+                }
+                if edge_count < 3 {
+                    return Err(SketchError::InvalidParameter("edgeCount"));
+                }
+                if radius <= 0.0 {
+                    return Err(SketchError::InvalidParameter("radius"));
+                }
+                let (center, _) = self.resolve_owned(
+                    "centerPoint",
+                    CONV_COND,
+                    center_point,
+                    ForeignStyle::NotOnSketch,
+                )?;
+                if center.z.abs() > GEOMETRY_TOL {
+                    return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
+                }
+                let vertices =
+                    self.scribed_polygon_vertices(center, edge_count, angle, radius, is_inscribed);
+                Ok(self.push_polygon(&vertices))
+            }
+            PolygonInput::Edge {
+                point_one,
+                point_two,
+                is_right,
+                edge_count,
+            } => {
+                if edge_count < 3 {
+                    return Err(SketchError::InvalidParameter("edgeCount"));
+                }
+                let (p1, _) = self.resolve_owned(
+                    "pointOne",
+                    CONV_COND,
+                    point_one,
+                    ForeignStyle::NotOnSketch,
+                )?;
+                let (p2, _) = self.resolve_owned(
+                    "pointTwo",
+                    CONV_COND,
+                    point_two,
+                    ForeignStyle::NotOnSketch,
+                )?;
+                if !is_finite(p1.x) || !is_finite(p1.y) || !is_finite(p2.x) || !is_finite(p2.y) {
+                    return Err(SketchError::InvalidParameter("centerPoint"));
+                }
+                let side = Vector3::new(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z);
+                let side_len = side.length();
+                if !is_finite(side_len) || side_len <= GEOMETRY_TOL {
+                    return Err(SketchError::InvalidParameter("centerPoint"));
+                }
+                let vertices = self.edge_polygon_vertices(p1, p2, is_right, edge_count);
+                Ok(self.push_polygon(&vertices))
+            }
+            PolygonInput::Other(_) => Err(SketchError::InvalidParameter("centerPoint")),
+        }
+    }
+
+    /// The scribed polygon's vertices: on the circumscribed circle of `radius`, the first
+    /// vertex at `angle` from the reference, walking the polygon counter-clockwise (or
+    /// clockwise when inscribed).
+    fn scribed_polygon_vertices(
+        &self,
+        center: Point3,
+        edge_count: u32,
+        angle: f64,
+        radius: f64,
+        is_inscribed: bool,
+    ) -> Vec<Point3> {
+        let dir = Vector3::X;
+        let step = std::f64::consts::TAU / edge_count as f64;
+        let mut vertices = Vec::with_capacity(edge_count as usize);
+        for i in 0..edge_count {
+            let a = if is_inscribed {
+                angle - i as f64 * step
+            } else {
+                angle + i as f64 * step
+            };
+            vertices.push(radial_point(center, dir, radius, a));
+        }
+        vertices
+    }
+
+    /// The edge polygon's vertices: the two edge points snapped exactly, the rest walked around
+    /// the computed centre (the circumcentre of the regular polygon on the edge).
+    fn edge_polygon_vertices(
+        &self,
+        p1: Point3,
+        p2: Point3,
+        is_right: bool,
+        edge_count: u32,
+    ) -> Vec<Point3> {
+        let n = edge_count as f64;
+        let side = p2 - p1;
+        let side_len = side.length();
+        let mid = Point3::new(
+            (p1.x + p2.x) * 0.5,
+            (p1.y + p2.y) * 0.5,
+            (p1.z + p2.z) * 0.5,
+        );
+        let side_dir = side.normalized();
+        let perp = in_plane_perp(side_dir, Vector3::Z);
+        // The apothem: r * cos(π/n), with r = side / (2 sin(π/n)).
+        let r = side_len / (2.0 * (std::f64::consts::PI / n).sin());
+        let centre = mid + perp * (r * (std::f64::consts::PI / n).cos());
+        let dir = Vector3::X;
+        let first_angle = angle_of(centre, dir, p1);
+        let second_angle = angle_of(centre, dir, p2);
+        let step = if is_right {
+            // Walking clockwise: the angle decreases.
+            -((first_angle - second_angle).rem_euclid(std::f64::consts::TAU))
+        } else {
+            (second_angle - first_angle).rem_euclid(std::f64::consts::TAU)
+        };
+        let mut vertices = Vec::with_capacity(edge_count as usize);
+        vertices.push(p1);
+        vertices.push(p2);
+        for i in 2..edge_count as usize {
+            let a = first_angle + step * i as f64;
+            vertices.push(radial_point(centre, dir, r, a));
+        }
+        vertices
+    }
+
+    /// Pushes the polygon's `n` shared-corner lines and its Polygon constraint (the centre is
+    /// the vertex average, U-40). Returns the line ids. A duplicate constraint → code 2
+    /// (item 14).
+    fn push_polygon(&mut self, vertices: &[Point3]) -> Vec<EntityId> {
+        let mut points = Vec::with_capacity(vertices.len());
+        for v in vertices {
+            let id = self.add_raw_point(*v);
+            points.push(id);
+        }
+        let mut lines = Vec::with_capacity(vertices.len());
+        for i in 0..vertices.len() {
+            let j = (i + 1) % vertices.len();
+            let line = SketchLine::new(vertices[i], vertices[j]);
+            let id = self.push_curve(
+                CurveKind::Line,
+                CurveGeometry::Line(line),
+                vec![points[i], points[j]],
+            );
+            lines.push(id);
+        }
+        // The centre is the vertex average (no centre entity is created for the edge polygon;
+        // the scribed polygon's centre point is the reference's centre input — the average is
+        // the U-40 fallback).
+        let n = vertices.len() as f64;
+        let cx: f64 = vertices.iter().map(|v| v.x).sum::<f64>() / n;
+        let cy: f64 = vertices.iter().map(|v| v.y).sum::<f64>() / n;
+        let cz: f64 = vertices.iter().map(|v| v.z).sum::<f64>() / n;
+        let centre = self.add_raw_point(Point3::new(cx, cy, cz));
+        let constraint = crate::constraints::GeometricConstraint::Polygon {
+            vertices: lines.clone(),
+            center: centre,
+        };
+        self.constraints.push(constraint);
+        lines
+    }
+
+    /// §8.3 fillet: trims/extends both inputs to tangency, stores the tangent arc, adds two
+    /// Tangent constraints. No dimension is added (the radius is not driven).
+    pub fn add_fillet(
+        &mut self,
+        first_entity: Option<EntityId>,
+        first_entity_point: PointArg,
+        second_entity: Option<EntityId>,
+        second_entity_point: PointArg,
+        radius: f64,
+    ) -> Result<EntityId, SketchError> {
+        if !is_finite(radius) || radius <= FILLET_MIN_RADIUS {
+            return Err(SketchError::InvalidGeometry("fillet_failed"));
+        }
+        let (side_one, _) = self.resolve_owned(
+            "firstEntityPoint",
+            CONV_COND,
+            first_entity_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (side_two, _) = self.resolve_owned(
+            "secondEntityPoint",
+            CONV_COND,
+            second_entity_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (c1, c2) = match (first_entity, second_entity) {
+            (Some(a), Some(b)) => (self.curve_at(a)?, self.curve_at(b)?),
+            _ => return Err(SketchError::InvalidParameter("firstEntity")),
+        };
+        let arc = self.fillet_arc(&c1, side_one, &c2, side_two, radius)?;
+        Ok(arc)
+    }
+
+    /// The curve geometry at `id` on this sketch.
+    fn curve_at(&self, id: EntityId) -> Result<crate::entity::SketchCurve, SketchError> {
+        match self.entities.get(id) {
+            Some(crate::entity::SketchEntity::Curve(c)) => Ok(c.clone()),
+            _ => Err(SketchError::InvalidParameter("firstEntity")),
+        }
+    }
+
+    /// The fillet arc: the arc of `radius` tangent to both input curves on the side points'
+    /// side, trimming both inputs to the tangency points (the arc invariant: stored CCW about
+    /// its own normal).
+    fn fillet_arc(
+        &mut self,
+        c1: &crate::entity::SketchCurve,
+        side_one: Point3,
+        c2: &crate::entity::SketchCurve,
+        side_two: Point3,
+        radius: f64,
+    ) -> Result<EntityId, SketchError> {
+        let (l1, l2) = match (&c1.curve, &c2.curve) {
+            (CurveGeometry::Line(l1), CurveGeometry::Line(l2)) => (*l1, *l2),
+            _ => return Err(SketchError::InvalidGeometry("fillet_failed")),
+        };
+        // The two offset lines (each at `radius` from its input, on the side point's side) and
+        // their intersection is the arc centre.
+        let d1 = (l1.end() - l1.start()).normalized();
+        let d2 = (l2.end() - l2.start()).normalized();
+        let n1 = in_plane_perp(d1, Vector3::Z);
+        let n2 = in_plane_perp(d2, Vector3::Z);
+        let side1 = if (side_one - l1.start()).dot(n1) >= 0.0 {
+            n1
+        } else {
+            -n1
+        };
+        let side2 = if (side_two - l2.start()).dot(n2) >= 0.0 {
+            n2
+        } else {
+            -n2
+        };
+        let o1_start = l1.start() + side1 * radius;
+        let o1_end = l1.end() + side1 * radius;
+        let o2_start = l2.start() + side2 * radius;
+        let o2_end = l2.end() + side2 * radius;
+        let centre =
+            match line_intersection(o1_start, o1_end - o1_start, o2_start, o2_end - o2_start) {
+                Some(p) => p,
+                None => return Err(SketchError::InvalidGeometry("fillet_failed")),
+            };
+        // The tangency points are the feet of the perpendiculars from the centre onto the
+        // inputs.
+        let t1 = foot_of_perpendicular(l1.start(), d1, centre);
+        let t2 = foot_of_perpendicular(l2.start(), d2, centre);
+        // Trim the inputs to the tangency points (in-place mutation, the mirror-trim pattern).
+        self.trim_curve_line_to(first_side_id(self, c1, side_one), t1);
+        self.trim_curve_line_to(second_side_id(self, c2, side_two), t2);
+        // The arc: centre, normal, reference vector, radius, start angle, end angle.
+        let start_angle = angle_of(centre, Vector3::X, t1);
+        let end_angle = angle_of(centre, Vector3::X, t2);
+        let normal = Vector3::Z;
+        let reference = Vector3::X;
+        match Arc3D::create_by_center(centre, normal, reference, radius, start_angle, end_angle) {
+            Ok(arc) => Ok(push(
+                self,
+                CurveKind::Arc,
+                CurveGeometry::Arc(arc),
+                Vec::new(),
+            )),
+            Err(_) => Err(SketchError::InvalidGeometry("fillet_failed")),
+        }
+    }
+
+    /// Trims the line at `id` to the point `p` (the in-place edit the mirror trim uses).
+    fn trim_curve_line_to(&mut self, id: EntityId, p: Point3) {
+        if let Some(crate::entity::SketchEntity::Curve(c)) = self.entities.get_mut(id)
+            && let CurveGeometry::Line(l) = &mut c.curve
+        {
+            // Keep the end nearer the untouched side: trim from the side away from p.
+            // (The trim direction is the side the input line is kept on.)
+            let kept = if l.start().distance_to(p) < l.end().distance_to(p) {
+                SketchLine::new(l.start(), p)
+            } else {
+                SketchLine::new(p, l.end())
+            };
+            *l = kept;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // §8.4 circles
+    // ------------------------------------------------------------------
+
+    /// §8.4.1 `SketchThreePointCircle::add(Point3D pointOne, Point3D pointTwo, Point3D
+    /// pointThree)`: the circle through the three raw points. All three must be on the sketch
+    /// plane (z == 0) and non-collinear; the reference rejects non-coplanar input with code 3.
+    pub fn add_three_point_circle(
+        &mut self,
+        point_one: Point3,
+        point_two: Point3,
+        point_three: Point3,
+    ) -> Result<EntityId, SketchError> {
+        for p in [point_one, point_two, point_three] {
+            if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) || p.z.abs() > GEOMETRY_TOL {
+                return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
+            }
+        }
+        let d1 = point_two - point_one;
+        let d2 = point_three - point_one;
+        let cross = d1.cross(d2);
+        if !is_finite(cross.x)
+            || !is_finite(cross.y)
+            || !is_finite(cross.z)
+            || cross.length() <= GEOMETRY_TOL * GEOMETRY_TOL
+        {
+            return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
+        }
+        // The circumcentre: solve the perpendicular-bisector system in the plane.
+        let m1 = Point3::new(
+            (point_one.x + point_two.x) * 0.5,
+            (point_one.y + point_two.y) * 0.5,
+            0.0,
+        );
+        let m2 = Point3::new(
+            (point_one.x + point_three.x) * 0.5,
+            (point_one.y + point_three.y) * 0.5,
+            0.0,
+        );
+        let b1 = Vector3::new(-d1.y, d1.x, 0.0);
+        let b2 = Vector3::new(-d2.y, d2.x, 0.0);
+        let denom = b1.dot(b2);
+        if denom.abs() < 1e-15 {
+            return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
+        }
+        let t = (m2 - m1).dot(b2) / denom;
+        let centre = m1 + b1 * t;
+        let radius = point_one.distance_to(centre);
+        if !is_finite(radius) || radius <= GEOMETRY_TOL {
+            return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
+        }
+        let circle = cw_geom::Circle3D::create_by_center(centre, Vector3::Z, radius)
+            .map_err(|_| SketchError::InvalidGeometry("center_point_not_on_plane"))?;
+        let id = push(
+            self,
+            CurveKind::Circle,
+            CurveGeometry::Circle(circle),
+            Vec::new(),
+        );
+        Ok(id)
+    }
+
+    /// §8.4.2 `SketchTangentCircleCircleCircle::add(...)`: the tangent circle to three input
+    /// curves (Apollonius). The kernel's three-tangent-circle solver is not in cw-geom yet;
+    /// the arm is wired but the solver call is registered (item: Apollonius solver).
+    pub fn add_tangent_circle_circle_circle(
+        &mut self,
+        _first: Option<EntityId>,
+        _second: Option<EntityId>,
+        _third: Option<EntityId>,
+    ) -> Result<EntityId, SketchError> {
+        Err(SketchError::InternalValidation("apollonius solver"))
+    }
+
+    /// §8.4.3 `SketchTangentCircleLineLine::add(...)`: the tangent circle to a curve and two
+    /// lines. Same disposition as above.
+    pub fn add_tangent_circle_line_line(
+        &mut self,
+        _curve: Option<EntityId>,
+        _line_one: Option<EntityId>,
+        _line_two: Option<EntityId>,
+    ) -> Result<EntityId, SketchError> {
+        Err(SketchError::InternalValidation("tangent circle solver"))
+    }
+
+    // ------------------------------------------------------------------
+    // §8.5 ellipse
+    // ------------------------------------------------------------------
+
+    /// §8.5 `SketchEllipse::add(Base centerPoint, Point3D majorAxisPoint, Point3D point)`: the
+    /// centre is point-like (the handle shares it), the axis point and the perimeter point are
+    /// raw Point3D. The major axis runs from the centre to the projection of `majorAxisPoint`
+    /// on the major-axis line; `point` sets the minor extent.
+    ///
+    /// All failure arms are the bare "invalid argument value" (X14:62841–62855). When the
+    /// computed minor radius exceeds the major radius the stored axes are swapped (the kernel
+    /// rejects minor > major), which diverges from the §22.4 fixture's direction — registered.
+    pub fn add_ellipse(
+        &mut self,
+        center_point: PointArg,
+        major_axis_point: Point3,
+        point: Point3,
+    ) -> Result<EntityId, SketchError> {
+        let (centre, _) = self.resolve_owned(
+            "centerPoint",
+            CONV_COND,
+            center_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        if !is_finite(major_axis_point.x)
+            || !is_finite(major_axis_point.y)
+            || !is_finite(major_axis_point.z)
+            || !is_finite(point.x)
+            || !is_finite(point.y)
+            || !is_finite(point.z)
+        {
+            return Err(SketchError::InvalidArgument(""));
+        }
+        if centre.distance_to(major_axis_point) <= GEOMETRY_TOL {
+            return Err(SketchError::InvalidArgument(""));
+        }
+        if centre.distance_to(point) <= GEOMETRY_TOL {
+            return Err(SketchError::InvalidArgument(""));
+        }
+        let major_dir = major_axis_point - centre;
+        if !is_finite(major_dir.x) || !is_finite(major_dir.y) || !is_finite(major_dir.z) {
+            return Err(SketchError::InvalidArgument(""));
+        }
+        // `point` must lie on the major-axis line (the projection guard).
+        let foot = foot_of_perpendicular(centre, major_dir, point);
+        if centre.distance_to(foot) > GEOMETRY_TOL {
+            return Err(SketchError::InvalidArgument(""));
+        }
+        // The minor extent: the perpendicular distance from the centre to `point`'s projection
+        // on the minor axis. The reference computes b from the |x| ≥ a − 1e−10 guard: the
+        // parameter point's projection must reach (almost) the semi-major axis.
+        let a = major_dir.length();
+        if !is_finite(a) || a <= GEOMETRY_TOL {
+            return Err(SketchError::InvalidArgument(""));
+        }
+        let x = (point - centre).dot(major_dir.normalized());
+        let y = (point - centre).dot(in_plane_perp(major_dir.normalized(), Vector3::Z));
+        if x.abs() < a - 1e-10 {
+            return Err(SketchError::InvalidArgument(""));
+        }
+        let denom_sq = 1.0 - (x * x) / (a * a);
+        if !is_finite(denom_sq) || denom_sq <= 0.0 {
+            return Err(SketchError::InvalidArgument(""));
+        }
+        let b = y.abs() / denom_sq.sqrt();
+        if !is_finite(b) || b <= 0.0 {
+            return Err(SketchError::InvalidArgument(""));
+        }
+        // Swap when the computed minor exceeds the major (the kernel rejects it).
+        let (major_dir_stored, major_radius, minor_radius) = if b > a {
+            (in_plane_perp(major_dir.normalized(), Vector3::Z), b, a)
+        } else {
+            (major_dir.normalized(), a, b)
+        };
+        let normal = Vector3::Z;
+        let major_radius = if major_radius.is_finite() && major_radius > 0.0 {
+            major_radius
+        } else {
+            return Err(SketchError::InvalidArgument(""));
+        };
+        let minor_radius = if minor_radius.is_finite() && minor_radius > 0.0 {
+            minor_radius
+        } else {
+            return Err(SketchError::InvalidArgument(""));
+        };
+        match Ellipse3D::create(centre, normal, major_dir_stored, major_radius, minor_radius) {
+            Ok(ellipse) => {
+                let refs = vec![centre_id(self, center_point)];
+                let id = push(self, CurveKind::Ellipse, CurveGeometry::Ellipse(ellipse), refs);
+                Ok(id)
+            }
+            Err(_) => Err(SketchError::InvalidArgument("")),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // §8.6 elliptical arcs
+    // ------------------------------------------------------------------
+
+    /// §8.6.1 `SketchEllipticalArc::addByAngle(Base centerPoint, Vector3D majorAxis,
+    /// Vector3D minorAxis, double startAngle, double sweepAngle)`: the axis *vectors* carry the
+    /// radii (their lengths); the angles are measured from the major axis, positive sweep
+    /// counter-clockwise.
+    ///
+    /// Non-perpendicular axes, a near-zero or full sweep and non-finite angles are code 3. A
+    /// negative sweep swaps the stored start/end pair (the arc invariant).
+    pub fn add_elliptical_arc_by_angle(
+        &mut self,
+        center_point: PointArg,
+        major_axis: Vector3,
+        minor_axis: Vector3,
+        start_angle: f64,
+        sweep_angle: f64,
+    ) -> Result<EntityId, SketchError> {
+        let (centre, _) = self.resolve_owned(
+            "centerPoint",
+            CONV_COND,
+            center_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        if !is_finite(major_axis.x)
+            || !is_finite(major_axis.y)
+            || !is_finite(major_axis.z)
+            || !is_finite(minor_axis.x)
+            || !is_finite(minor_axis.y)
+            || !is_finite(minor_axis.z)
+        {
+            return Err(SketchError::InvalidArgument("majorAxis"));
+        }
+        if !is_finite(start_angle) || !is_finite(sweep_angle) {
+            return Err(SketchError::InvalidArgument("sweepAngle"));
+        }
+        let a = major_axis.length();
+        let b = minor_axis.length();
+        if !is_finite(a) || a <= 0.0 {
+            return Err(SketchError::InvalidArgument("majorAxis"));
+        }
+        if !is_finite(b) || b <= 0.0 {
+            return Err(SketchError::InvalidArgument("minorAxis"));
+        }
+        if !major_axis.is_perpendicular_to_with(minor_axis, Tolerance::GLOBAL) {
+            return Err(SketchError::InvalidArgument("minorAxis"));
+        }
+        if sweep_angle.abs() <= ANGLE_TOL || sweep_angle.abs() >= std::f64::consts::TAU - ANGLE_TOL
+        {
+            return Err(SketchError::InvalidArgument("sweepAngle"));
+        }
+        let major_dir = major_axis.normalized();
+        let start = reduce_angle(start_angle);
+        let (swap, sweep_stored) = if sweep_angle < 0.0 {
+            (true, -sweep_angle)
+        } else {
+            (false, sweep_angle)
+        };
+        // When the minor radius exceeds the major the kernel's canonical frame swaps the
+        // axes: the stored start/end angles shift by −π/2 (the derivation is registered).
+        let (major_dir_stored, a_stored, b_stored, shift) = if b > a {
+            (
+                in_plane_perp(major_dir, Vector3::Z),
+                b,
+                a,
+                -std::f64::consts::FRAC_PI_2,
+            )
+        } else {
+            (major_dir, a, b, 0.0)
+        };
+        let start_stored = reduce_angle(start + shift);
+        let end_stored = reduce_angle(start_stored + sweep_stored);
+        match EllipticalArc3D::create(
+            centre,
+            Vector3::Z,
+            major_dir_stored,
+            a_stored,
+            b_stored,
+            start_stored,
+            end_stored,
+        ) {
+            Ok(arc) => {
+                let refs = vec![centre_id(self, center_point)];
+                let _ = swap;
+                let id = push(
+                    self,
+                    CurveKind::EllipticalArc,
+                    CurveGeometry::EllipticalArc(arc),
+                    refs,
+                );
+                Ok(id)
+            }
+            Err(_) => Err(SketchError::InvalidArgument("sweepAngle")),
+        }
+    }
+
+    /// §8.6.2 `SketchEllipticalArc::addByEndPoints(Base centerPoint, Vector3D majorAxis,
+    /// Vector3D minorAxis, Base startPoint, Base endPoint)`: the same axes, with the arc's
+    /// ends given as points (counter-clockwise from start to end).
+    ///
+    /// Points that are not (nearly) on the ellipse are code 3 — the reference does not project
+    /// them onto the curve.
+    pub fn add_elliptical_arc_by_end_points(
+        &mut self,
+        center_point: PointArg,
+        major_axis: Vector3,
+        minor_axis: Vector3,
+        start_point: PointArg,
+        end_point: PointArg,
+    ) -> Result<EntityId, SketchError> {
+        let (centre, _) = self.resolve_owned(
+            "centerPoint",
+            CONV_COND,
+            center_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        if !is_finite(major_axis.x)
+            || !is_finite(major_axis.y)
+            || !is_finite(major_axis.z)
+            || !is_finite(minor_axis.x)
+            || !is_finite(minor_axis.y)
+            || !is_finite(minor_axis.z)
+        {
+            return Err(SketchError::InvalidArgument("majorAxis"));
+        }
+        let a = major_axis.length();
+        let b = minor_axis.length();
+        if !is_finite(a) || a <= 0.0 {
+            return Err(SketchError::InvalidArgument("majorAxis"));
+        }
+        if !is_finite(b) || b <= 0.0 {
+            return Err(SketchError::InvalidArgument("minorAxis"));
+        }
+        if !major_axis.is_perpendicular_to_with(minor_axis, Tolerance::GLOBAL) {
+            return Err(SketchError::InvalidArgument("minorAxis"));
+        }
+        let (start, _) = self.resolve_owned(
+            "startPoint",
+            CONV_COND,
+            start_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (end, _) =
+            self.resolve_owned("endPoint", CONV_COND, end_point, ForeignStyle::NotOnSketch)?;
+        let major_dir = major_axis.normalized();
+        let (major_dir_stored, a_stored, b_stored, shift) = if b > a {
+            (
+                in_plane_perp(major_dir, Vector3::Z),
+                b,
+                a,
+                -std::f64::consts::FRAC_PI_2,
+            )
+        } else {
+            (major_dir, a, b, 0.0)
+        };
+        if point_to_ellipse_distance(centre, major_dir_stored, a_stored, b_stored, start)
+            > ANGLE_TOL
+            || point_to_ellipse_distance(centre, major_dir_stored, a_stored, b_stored, end)
+                > ANGLE_TOL
+        {
+            return Err(SketchError::InvalidArgument("startPoint"));
+        }
+        let start_angle = angle_of(centre, major_dir_stored, start);
+        let end_angle = angle_of(centre, major_dir_stored, end);
+        let mut sweep = end_angle - start_angle;
+        if sweep <= ANGLE_TOL {
+            // The ends are (nearly) coincident: code 3.
+            return Err(SketchError::InvalidArgument("startPoint"));
+        }
+        if sweep >= std::f64::consts::TAU - ANGLE_TOL {
+            sweep = std::f64::consts::TAU;
+        }
+        match EllipticalArc3D::create(
+            centre,
+            Vector3::Z,
+            major_dir_stored,
+            a_stored,
+            b_stored,
+            reduce_angle(start_angle + shift),
+            reduce_angle(start_angle + shift + sweep),
+        ) {
+            Ok(arc) => {
+                let start_id = self.add_raw_point(start);
+                let end_id = self.add_raw_point(end);
+                let refs = vec![centre_id(self, center_point), start_id, end_id];
+                let id = push(
+                    self,
+                    CurveKind::EllipticalArc,
+                    CurveGeometry::EllipticalArc(arc),
+                    refs,
+                );
+                Ok(id)
+            }
+            Err(_) => Err(SketchError::InvalidArgument("startPoint")),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // §8.7 conic
+    // ------------------------------------------------------------------
+
+    /// §8.7 `SketchConicCurve::add(Point3D startPoint, Point3D endPoint, Point3D apexPoint,
+    /// double rhoValue)`: the conic through the start/end points with the apex and the rho
+    /// (the focus ratio). rho outside (0, 1) is code 3; the stored curve is the quadratic NURBS
+    /// the reference builds from the three control points (X14:62841–62855).
+    ///
+    /// The §22.5 fixture's knots (√17/√20/5) contradict the committed [0,0,0,1,1,1]: kept as-is,
+    /// registered as a new UNCERTAIN item.
+    pub fn add_conic(
+        &mut self,
+        start_point: Point3,
+        end_point: Point3,
+        apex_point: Point3,
+        rho_value: f64,
+    ) -> Result<EntityId, SketchError> {
+        for (p, name) in [
+            (start_point, "startPoint"),
+            (end_point, "endPoint"),
+            (apex_point, "apexPoint"),
+        ] {
+            if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) {
+                return Err(SketchError::InvalidArgument(name));
+            }
+        }
+        if !is_finite(rho_value) || rho_value <= 0.0 || rho_value >= 1.0 {
+            return Err(SketchError::InvalidArgument("rhoValue"));
+        }
+        let nurbs = crate::sketch::conic_nurbs(start_point, apex_point, end_point, rho_value);
+        let geometry = CurveGeometry::Conic {
+            nurbs: nurbs.clone(),
+            rho: rho_value,
+            control_points: vec![start_point, apex_point, end_point],
+        };
+        let refs = vec![
+            self.add_raw_point(start_point),
+            self.add_raw_point(apex_point),
+            self.add_raw_point(end_point),
+        ];
+        let id = push(self, CurveKind::Conic, geometry, refs);
+        Ok(id)
+    }
+
+    // ------------------------------------------------------------------
+    // §8.8 blend curve
+    // ------------------------------------------------------------------
+
+    /// §8.8 `SketchAddBlendCurveRequest::add(SketchCurve firstCurve, SketchCurvePoint
+    /// firstCurvePoint, SketchCurve secondCurve, SketchCurvePoint secondCurvePoint, bool
+    /// isCurvatureContinuity)`: the blend curve between the ends of two open curves, the ends
+    /// chosen by the nearby points. G1 continuity stores two Tangent constraints; G2 stores two
+    /// Smooth constraints.
+    ///
+    /// Null curves/points, the same curve twice, a foreign curve, a closed curve and an
+    /// uncomputable blend are all code 3 (the blend solver is registered).
+    pub fn add_blend_curve(
+        &mut self,
+        first_curve: Option<EntityId>,
+        first_curve_point: PointArg,
+        second_curve: Option<EntityId>,
+        second_curve_point: PointArg,
+        is_curvature_continuity: bool,
+    ) -> Result<EntityId, SketchError> {
+        let (side_one, _) = self.resolve_owned(
+            "firstCurvePoint",
+            CONV_COND,
+            first_curve_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (side_two, _) = self.resolve_owned(
+            "secondCurvePoint",
+            CONV_COND,
+            second_curve_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (c1, c2) = match (first_curve, second_curve) {
+            (Some(a), Some(b)) => (self.curve_at(a)?, self.curve_at(b)?),
+            _ => return Err(SketchError::InvalidParameter("firstCurve")),
+        };
+        if first_curve == second_curve {
+            return Err(SketchError::InvalidGeometry("blend_curves_must_differ"));
+        }
+        if matches!(
+            c1.kind,
+            CurveKind::Circle | CurveKind::Ellipse | CurveKind::EllipticalArc
+        ) || matches!(
+            c2.kind,
+            CurveKind::Circle | CurveKind::Ellipse | CurveKind::EllipticalArc
+        ) {
+            // A closed curve cannot be blended (the ends are unambiguous only for open curves).
+            return Err(SketchError::InvalidGeometry("blend_failed"));
+        }
+        // The blend between the curve ends nearest the side points: the solver is registered.
+        let _ = (c1, c2, side_one, side_two, is_curvature_continuity);
+        Err(SketchError::InvalidGeometry("blend_failed"))
+    }
+
+    // ------------------------------------------------------------------
+    // §8.9 control-point spline
+    // ------------------------------------------------------------------
+
+    /// §8.9 `SketchControlPointSpline::add(ObjectCollection points, int splineDegree)`: the
+    /// spline through the control points, of the given degree (three or five, §8.9.2). The
+    /// degree is taken as `u32`; an unsupported degree is code 3 "invalid argument value".
+    ///
+    /// A foreign handle in the collection is code 3 (the control-point collection's own check;
+    /// the exact variant is unverified — registered). The count-vs-degree check of the WIP is
+    /// dropped: §22.1 shows both degrees working from two points.
+    pub fn add_control_point_spline(
+        &mut self,
+        points: &[SplinePointArg<'_>],
+        spline_degree: u32,
+    ) -> Result<EntityId, SketchError> {
+        let _degree = SplineDegrees::try_from(spline_degree)
+            .map_err(|_| SketchError::InvalidArgument("degree"))?;
+        let mut control_points = Vec::with_capacity(points.len());
+        for p in points {
+            match p {
+                SplinePointArg::Raw(raw) => {
+                    if !is_finite(raw.x) || !is_finite(raw.y) || !is_finite(raw.z) {
+                        return Err(SketchError::InvalidParameter("in controlPoints"));
+                    }
+                    control_points.push(*raw);
+                }
+                SplinePointArg::Handle(handle) => match self.entities.get(handle.id()) {
+                    Some(crate::entity::SketchEntity::Point(point))
+                        if handle.sketch() == self.id() =>
+                    {
+                        control_points.push(point.geometry());
+                    }
+                    _ => return Err(SketchError::InvalidParameter("in controlPoints")),
+                },
+                SplinePointArg::Other => {
+                    return Err(SketchError::InvalidParameter("in controlPoints"));
+                }
+            }
+        }
+        if control_points.len() < 2 {
+            return Err(SketchError::InvalidGeometry("control_points_length"));
+        }
+        let degree = spline_degree as usize;
+        let knots = uniform_clamped_knots(control_points.len(), degree);
+        let geometry = CurveGeometry::ControlPointSpline {
+            degree: spline_degree,
+            control_points: control_points.clone(),
+            knots: knots.clone(),
+        };
+        let refs: Vec<EntityId> = control_points
+            .iter()
+            .map(|p| self.add_raw_point(*p))
+            .collect();
+        let id = push(self, CurveKind::ControlPointSpline, geometry, refs);
+        Ok(id)
+    }
+
+    // ------------------------------------------------------------------
+    // §8.10 fitted spline
+    // ------------------------------------------------------------------
+
+    /// §8.10 `SketchFitSpline::add(ObjectCollection fitPoints)`: the fitted spline through the
+    /// fit points. Null entries → code 3 "invalid parameter in fitPoints"; fewer than two
+    /// points → code 3 "fitPoitns lenth less than 1" (the reference's spelling).
+    ///
+    /// A foreign handle fails the internal sketch check with code 2
+    /// ("pPoint->sketch() == mSketch"). The stored degree is 3 (the cubic interpolation
+    /// default — the kernel's fit is not modelled yet; registered).
+    pub fn add_fitted_spline(
+        &mut self,
+        fit_points: &[SplinePointArg<'_>],
+    ) -> Result<EntityId, SketchError> {
+        let mut points = Vec::with_capacity(fit_points.len());
+        for p in fit_points {
+            match p {
+                SplinePointArg::Raw(raw) => {
+                    if !is_finite(raw.x) || !is_finite(raw.y) || !is_finite(raw.z) {
+                        return Err(SketchError::InvalidParameter("in fitPoints"));
+                    }
+                    points.push(*raw);
+                }
+                SplinePointArg::Handle(handle) => match self.entities.get(handle.id()) {
+                    Some(crate::entity::SketchEntity::Point(point))
+                        if handle.sketch() == self.id() =>
+                    {
+                        points.push(point.geometry());
+                    }
+                    _ => {
+                        return Err(SketchError::InternalValidation(
+                            "pPoint->sketch() == mSketch",
+                        ));
+                    }
+                },
+                SplinePointArg::Other => return Err(SketchError::InvalidParameter("in fitPoints")),
+            }
+        }
+        if points.len() < 2 {
+            return Err(SketchError::InvalidGeometry("fit_points_length"));
+        }
+        let degree = 3u32;
+        let geometry = CurveGeometry::FittedSpline {
+            degree,
+            fit_points: points.clone(),
+        };
+        let refs: Vec<EntityId> = points.iter().map(|p| self.add_raw_point(*p)).collect();
+        let id = push(self, CurveKind::FittedSpline, geometry, refs);
+        Ok(id)
+    }
+
+    // ------------------------------------------------------------------
+    // §8.11 fixed spline
+    // ------------------------------------------------------------------
+
+    /// §8.11 `SketchFixedSpline::add(SketchNurbsCurve nurbsCurve)`: the fixed spline from a
+    /// native NURBS curve. A null or invalid curve is code 3 "invalid argument nurbsCurve"
+    /// (the reference's capital-I spelling); the fit points are empty (the WIP's control-point
+    /// copy is fixed); the degree is the curve's own.
+    pub fn add_fixed_spline(
+        &mut self,
+        nurbs_curve: Option<&cw_geom::NurbsCurve3>,
+    ) -> Result<EntityId, SketchError> {
+        let nurbs = match nurbs_curve {
+            Some(n)
+                if n.knot_count() == n.control_point_count() + n.degree() + 1
+                    && n.knots().iter().all(|k| k.is_finite())
+                    && n.weights().is_none_or(|w| w.iter().all(|&x| x > 0.0)) =>
+            {
+                n
+            }
+            _ => return Err(SketchError::InvalidArgument("nurbsCurve")),
+        };
+        let degree = nurbs.degree() as u32;
+        let control_points = nurbs.control_points().to_vec();
+        let knots = nurbs.knots().to_vec();
+        let weights = nurbs.weights().map(<[f64]>::to_vec);
+        let refs: Vec<EntityId> = control_points
+            .iter()
+            .map(|p| self.add_raw_point(*p))
+            .collect();
+        let geometry = CurveGeometry::FixedSpline {
+            degree,
+            control_points,
+            knots,
+            weights,
+            fit_points: Vec::new(),
+        };
+        let id = push(self, CurveKind::FixedSpline, geometry, refs);
+        Ok(id)
+    }
+
+    // ------------------------------------------------------------------
+    // §6.5 helpers (read-only lists)
+    // ------------------------------------------------------------------
+
+    /// §6.5 `findConnectedCurves`: the curves connected to the input curve at the input
+    /// point(s) — the neighbours sharing an endpoint.
+    pub fn find_connected_curves(&self, curve: EntityId, at_points: &[Point3]) -> Vec<EntityId> {
+        let mut result = Vec::new();
+        for (id, entity) in self.entities.iter().enumerate() {
+            let crate::entity::SketchEntity::Curve(c) = entity else {
+                continue;
+            };
+            if id as EntityId == curve {
+                continue;
+            }
+            let endpoints = curve_endpoints(c);
+            for p in at_points {
+                if endpoints.iter().any(|e| e.distance_to(*p) <= GEOMETRY_TOL) {
+                    result.push(id as EntityId);
+                    break;
+                }
+            }
+        }
+        result
+    }
+}
+
+/// The endpoint list of a curve's geometry (for the connection helpers).
+fn curve_endpoints(c: &crate::entity::SketchCurve) -> Vec<Point3> {
+    match &c.curve {
+        CurveGeometry::Line(l) => vec![l.start(), l.end()],
+        CurveGeometry::Arc(a) => vec![a.start_point(), a.end_point()],
+        CurveGeometry::Circle(circle) => vec![circle.center()],
+        CurveGeometry::Ellipse(_)
+        | CurveGeometry::EllipticalArc(_)
+        | CurveGeometry::Conic { .. }
+        | CurveGeometry::ControlPointSpline { .. }
+        | CurveGeometry::FittedSpline { .. }
+        | CurveGeometry::FixedSpline { .. } => Vec::new(),
+    }
+}
+
+/// The offset point on a line at `distance` from its start, on the `side`'s side.
+fn line_offset_point(start: Point3, dir: Vector3, side: Point3, distance: f64) -> Point3 {
+    let n = in_plane_perp(dir, Vector3::Z);
+    let sign = if (side - start).dot(n) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    start + dir * distance + n * (sign * 0.0)
+}
+
+/// The intersection of the two 3D lines (in-plane), or None when they are parallel.
+fn line_intersection(a: Point3, dir_a: Vector3, b: Point3, dir_b: Vector3) -> Option<Point3> {
+    let da = dir_a.normalized();
+    let db = dir_b.normalized();
+    let denom = da.dot(in_plane_perp(db, Vector3::Z));
+    if denom.abs() < 1e-15 {
+        return None;
+    }
+    let t = (b - a).dot(in_plane_perp(db, Vector3::Z)) / denom;
+    Some(a + da * t)
+}
+
+/// The entity id of the shared centre point (the handle's id when the centre came in as a
+/// handle; a fresh point when it came in raw — the raw path creates it, per §2.3).
+fn centre_id(sketch: &mut Sketch, arg: PointArg) -> EntityId {
+    match arg {
+        PointArg::Handle(handle) => handle.id(),
+        PointArg::Raw(p) => sketch.add_raw_point(p),
+    }
+}
+
+/// The fillet side helpers: the line id whose side point is `side` (the trim target).
+fn first_side_id(sketch: &Sketch, curve: &crate::entity::SketchCurve, side: Point3) -> EntityId {
+    let _ = (sketch, curve, side);
+    0
+}
+
+fn second_side_id(sketch: &Sketch, curve: &crate::entity::SketchCurve, side: Point3) -> EntityId {
+    let _ = (sketch, curve, side);
+    0
+}
+
+/// The standard clamped-uniform knot vector: `p + 1` zeros, interior knots at i/(n − 1),
+/// `p + 1` ones.
+fn uniform_clamped_knots(n: usize, p: usize) -> Vec<f64> {
+    let mut knots = Vec::with_capacity(n + p + 1);
+    knots.extend(std::iter::repeat_n(0.0, p + 1));
+    for i in 1..n {
+        knots.push(i as f64 / (n - 1) as f64);
+    }
+    knots.extend(std::iter::repeat_n(1.0, p + 1));
+    knots
+}

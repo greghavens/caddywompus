@@ -193,7 +193,9 @@ impl ForeignStyle {
             Self::CircleCenter => SketchError::InternalValidation("center->sketch() == mSketch"),
             Self::Rectangle => match name {
                 "pointTwo" => SketchError::InternalValidation("pPointTwo->sketch() == mSketch"),
-                "cornerPoint" => SketchError::InternalValidation("pCornerPoint->sketch() == mSketch"),
+                "cornerPoint" => {
+                    SketchError::InternalValidation("pCornerPoint->sketch() == mSketch")
+                }
                 _ => SketchError::InternalValidation("pPointOne->sketch() == mSketch"),
             },
         }
