@@ -1,304 +1,284 @@
 //! Curly-brace text: literal text with embedded `{expression}` parts, and its conversion to and
 //! from the expression form (`'Width: ' + (d1)`).
 //!
-//! In curly-brace text the escape character makes the next `{`, `}` or escape character
-//! literal. Inside a braced part, braces within quoted text do not end the part.
+//! A literal part runs to the next `{` and is taken as it is (a backslash or a `}` there is an
+//! ordinary character). A braced part runs to the first `}` outside single-quoted text; it is
+//! wrapped in parentheses unless it is a single token, a number with its unit, already
+//! parenthesised, or one function call. The parts are joined with `+`, and `{}` adds nothing.
 
-use crate::ast::{Ast, NodeId, NodeKind};
-use crate::compile::{CompileOptions, Expected, Expression, VariableResolver};
-use crate::error::{ErrorKind, ExprError};
-use crate::format::write_text_literal;
-use crate::parser::parse;
-use crate::policy;
+use crate::ast::{NodeId, NodeKind};
+use crate::compile::{CompileOptions, Expected, Expression, VariableResolver, lookup_in};
+use crate::error::ExprError;
+use crate::format::{write_concatenated_number, write_text_literal};
+use crate::lexer::{LexOptions, Tok, Token, scan_text, tokenize};
+use crate::parser::{parse, parse_tokens};
 use crate::vm::VariableValues;
 
 /// One part of curly-brace text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextPart {
-    /// Literal text, unescaped.
+    /// Literal text, as written.
     Literal(String),
     /// The source of a braced expression, without the braces.
     Expression(String),
+    /// Text that cannot be read (an open brace without its close, an unclosed quote inside
+    /// braces, or braced text with characters the language does not read), from this byte
+    /// offset to the end.
+    Unreadable(usize),
 }
 
-/// Splits curly-brace text into literal and expression parts. Empty literal parts are
-/// dropped.
-///
-/// # Errors
-/// [`ErrorKind::AbruptTermination`] for an unclosed `{` or a trailing escape character;
-/// [`ErrorKind::FailedToParse`] for a stray `}` or an empty `{}` (positions are character
-/// indexes in the text).
-pub fn split_curly_braces(text: &str) -> Result<Vec<TextPart>, ExprError> {
-    Ok(split_with_positions(text)?
+/// Splits curly-brace text into its parts (see the module documentation).
+#[must_use]
+pub fn split_curly_braces(text: &str) -> Vec<TextPart> {
+    pieces(text)
         .into_iter()
-        .map(|(p, _)| p)
-        .collect())
+        .map(|p| match p {
+            Piece::Literal(a, b) => TextPart::Literal(text[a..b].to_owned()),
+            Piece::Braced(a, b) => TextPart::Expression(text[a..b].to_owned()),
+            Piece::Unreadable(a) | Piece::Unclosed(_, a) => TextPart::Unreadable(a),
+        })
+        .collect()
 }
 
-/// [`split_curly_braces`], with the character index in `text` where each part's text starts
-/// (for an expression part, the character after its `{`).
-fn split_with_positions(text: &str) -> Result<Vec<(TextPart, usize)>, ExprError> {
-    let mut parts = Vec::new();
-    let mut lit_start = 0;
-    let mut lit = String::new();
-    let mut it = text.chars().enumerate().peekable();
-    let total = text.chars().count();
-    while let Some((i, c)) = it.next() {
-        if lit.is_empty() && c != '{' {
-            lit_start = i;
+enum Piece {
+    /// Byte range of a literal part.
+    Literal(usize, usize),
+    /// Byte range of a braced part's content.
+    Braced(usize, usize),
+    /// An unreadable rest from this byte offset.
+    Unreadable(usize),
+    /// A braced part without its closing brace: the content's start and the offset just
+    /// after its last token, where the unreadable rest starts.
+    Unclosed(usize, usize),
+}
+
+fn pieces(text: &str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        if !text[i..].starts_with('{') {
+            let end = text[i..].find('{').map_or(text.len(), |k| i + k);
+            out.push(Piece::Literal(i, end));
+            i = end;
+            continue;
         }
-        if c == policy::ESCAPE_CHAR {
-            match it.next() {
-                Some((_, n)) if n == '{' || n == '}' || n == policy::ESCAPE_CHAR => lit.push(n),
-                Some((_, n)) => {
-                    lit.push(c);
-                    lit.push(n);
+        let start = i + 1;
+        let mut j = start;
+        let mut close = None;
+        while j < text.len() {
+            let c = text[j..].chars().next().unwrap_or(' ');
+            if c == '\'' {
+                match scan_text(&text[j..]) {
+                    Some((_, n)) => j += n,
+                    None => break,
                 }
-                None => return Err(ExprError::at(ErrorKind::AbruptTermination, total)),
+            } else if c == '}' {
+                close = Some(j);
+                break;
+            } else {
+                j += c.len_utf8();
             }
-        } else if c == '}' {
-            return Err(ExprError::at(ErrorKind::FailedToParse, i));
-        } else if c == '{' {
-            let mut expr = String::new();
-            // The number literal (if any) that the part's text ends with, for the inch rule.
-            let mut tail = NumberTail::default();
-            let mut quote: Option<char> = None;
-            let mut closed = false;
-            while let Some((_, d)) = it.next() {
-                match quote {
-                    Some(q) => {
-                        expr.push(d);
-                        if d == policy::ESCAPE_CHAR {
-                            if let Some((_, e)) = it.next() {
-                                expr.push(e);
-                            }
-                        } else if d == q {
-                            quote = None;
-                        }
-                        tail.clear(&expr);
+        }
+        match close {
+            Some(k) => {
+                if !text[start..k].trim().is_empty() {
+                    let toks = tokenize(&text[start..k], LexOptions::default());
+                    if toks.iter().any(|t| t.tok == Tok::Unknown) {
+                        out.push(Piece::Unreadable(i));
+                        return out;
                     }
-                    None => {
-                        if d == '}' {
-                            closed = true;
-                            break;
-                        }
-                        // `"` right after a number is the inch symbol, as in the lexer.
-                        if d == '\''
-                            || (d == '"' && !policy::double_quote_is_inch(tail.is_number(&expr)))
-                        {
-                            quote = Some(d);
-                        }
-                        tail.push(&expr, d);
-                        expr.push(d);
-                    }
+                    out.push(Piece::Braced(start, k));
+                }
+                i = k + 1;
+            }
+            None if j < text.len() => {
+                // An unclosed quote: the content before it, then the rest from the quote.
+                if !text[start..j].trim().is_empty() {
+                    out.push(Piece::Unclosed(start, j));
+                } else {
+                    out.push(Piece::Unreadable(j));
+                }
+                return out;
+            }
+            None => {
+                let content = &text[start..];
+                if content.trim().is_empty() {
+                    out.push(Piece::Unreadable(i));
+                } else {
+                    let toks = tokenize(content, LexOptions::default());
+                    let last_end = toks
+                        .iter()
+                        .rev()
+                        .find(|t| t.tok != Tok::End)
+                        .map_or(0, |t| t.end as usize);
+                    out.push(Piece::Unclosed(start, start + last_end));
+                }
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// Whether a braced part is used without added parentheses: a single token, a number with its
+/// unit, text already starting with `(` and ending with `)`, or one function call.
+fn keeps_bare(content: &str, toks: &[Token]) -> bool {
+    let real: Vec<&Token> = toks.iter().filter(|t| t.tok != Tok::End).collect();
+    if real.len() <= 1 {
+        return true;
+    }
+    if real.first().is_some_and(|t| t.tok == Tok::LParen)
+        && real.last().is_some_and(|t| t.tok == Tok::RParen)
+    {
+        return true;
+    }
+    match parse(content) {
+        Ok(ast) => matches!(
+            ast.node(ast.root()).kind,
+            NodeKind::Number { .. } | NodeKind::Call { .. }
+        ),
+        Err(_) => false,
+    }
+}
+
+fn shifted(content_start: usize, toks: Vec<Token>) -> impl Iterator<Item = Token> {
+    let off = content_start as u32;
+    toks.into_iter()
+        .filter(|t| t.tok != Tok::End)
+        .map(move |t| Token {
+            start: t.start + off,
+            end: t.end + off,
+            ..t
+        })
+}
+
+/// The token stream of curly-brace text: literal parts as text tokens, braced parts (wrapped
+/// in parentheses where needed), `+` between parts. Inserted tokens carry position 0.
+fn curly_token_stream(text: &str) -> Vec<Token> {
+    let inserted = |tok| Token {
+        tok,
+        start: 0,
+        end: 0,
+    };
+    let mut out = Vec::new();
+    for p in pieces(text) {
+        if !out.is_empty() {
+            out.push(inserted(Tok::Plus));
+        }
+        match p {
+            Piece::Literal(a, b) => out.push(Token {
+                tok: Tok::Text(text[a..b].into()),
+                start: a as u32,
+                end: b as u32,
+            }),
+            Piece::Braced(a, b) => {
+                let content = &text[a..b];
+                let toks = tokenize(content, LexOptions::default());
+                let bare = keeps_bare(content, &toks);
+                if !bare {
+                    out.push(inserted(Tok::LParen));
+                }
+                out.extend(shifted(a, toks));
+                if !bare {
+                    out.push(inserted(Tok::RParen));
                 }
             }
-            if !closed {
-                return Err(ExprError::at(ErrorKind::AbruptTermination, total));
+            Piece::Unclosed(a, rest) => {
+                let toks = tokenize(&text[a..rest], LexOptions::default());
+                out.extend(shifted(a, toks));
+                out.push(Token {
+                    tok: Tok::Unknown,
+                    start: rest as u32,
+                    end: text.len() as u32,
+                });
             }
-            if expr.trim().is_empty() {
-                return Err(ExprError::at(ErrorKind::FailedToParse, i));
-            }
-            if !lit.is_empty() {
-                parts.push((TextPart::Literal(core::mem::take(&mut lit)), lit_start));
-            }
-            parts.push((TextPart::Expression(expr), i + 1));
-        } else {
-            lit.push(c);
+            Piece::Unreadable(a) => out.push(Token {
+                tok: Tok::Unknown,
+                start: a as u32,
+                end: text.len() as u32,
+            }),
         }
     }
-    if !lit.is_empty() {
-        parts.push((TextPart::Literal(lit), lit_start));
-    }
-    Ok(parts)
+    out.push(Token {
+        tok: Tok::End,
+        start: text.len() as u32,
+        end: text.len() as u32,
+    });
+    out
 }
 
-/// Tracks, while a braced part is read, where its trailing run of name and number characters
-/// starts, so that "does the text end with a number literal" is answered without re-reading
-/// the whole part (which would make splitting quadratic).
-#[derive(Default)]
-struct NumberTail {
-    /// Byte offset in the part's text where the trailing run starts.
-    run_start: usize,
-    /// Whether the part's text ends with blanks after the run.
-    blanks_after: bool,
-}
-
-impl NumberTail {
-    fn in_run(c: char) -> bool {
-        policy::is_name_continue(c) || c == '.'
-    }
-
-    /// Records that `c` is appended to `expr`.
-    fn push(&mut self, expr: &str, c: char) {
-        if Self::in_run(c) {
-            let continues =
-                !self.blanks_after && expr.chars().next_back().is_some_and(Self::in_run);
-            if !continues {
-                self.run_start = expr.len();
-            }
-            self.blanks_after = false;
-        } else if c.is_whitespace() {
-            self.blanks_after = true;
-        } else {
-            self.run_start = expr.len() + c.len_utf8();
-            self.blanks_after = false;
-        }
-    }
-
-    /// Records that quoted text was appended to `expr`: no number ends it.
-    fn clear(&mut self, expr: &str) {
-        self.run_start = expr.len();
-        self.blanks_after = false;
-    }
-
-    /// Whether `expr`, ignoring trailing blanks, ends with a number literal (as the lexer reads
-    /// it: `5`, `.5`, `1e3`, the `3` of `1e-3`; not `x1` or `1mm`).
-    fn is_number(&self, expr: &str) -> bool {
-        let run = expr[self.run_start..].trim_end();
-        let mut cs = run.chars();
-        let starts = match cs.next() {
-            Some(c) if c.is_ascii_digit() => true,
-            Some('.') => cs.next().is_some_and(|c| c.is_ascii_digit()),
-            _ => false,
-        };
-        starts && crate::lexer::scan_number(run) == run.len()
-    }
-}
-
-/// Converts curly-brace text to a text expression: literal parts become quoted text, each
-/// braced part is wrapped in parentheses, and the parts are joined with ` + `. The result
-/// always starts with quoted text so that it is a text expression (`{d1}` becomes
-/// `'' + (d1)`); empty text becomes `''`.
-///
-/// # Errors
-/// As [`split_curly_braces`].
-pub fn curly_braces_to_expression(text: &str) -> Result<String, ExprError> {
-    Ok(convert_with_map(text)?.0)
-}
-
-/// Where a braced part's text sits in the converted expression and in the curly-brace text
-/// (character indexes), and its length in characters.
-#[derive(Debug, Clone, Copy)]
-struct PartMap {
-    expression_start: usize,
-    text_start: usize,
-    len: usize,
-}
-
-/// [`curly_braces_to_expression`], with the position of every braced part.
-fn convert_with_map(text: &str) -> Result<(String, Vec<PartMap>), ExprError> {
-    let parts = split_with_positions(text)?;
+/// Converts curly-brace text to expression text: literal parts as quoted text, braced parts
+/// (in parentheses where needed), joined with ` + `. Unreadable text is kept as it is, so the
+/// result does not parse.
+#[must_use]
+pub fn curly_braces_to_expression(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
-    let mut map = Vec::new();
-    if !matches!(parts.first(), Some((TextPart::Literal(_), _))) {
-        write_text_literal(&mut out, "");
-    }
-    for (p, start) in &parts {
+    for p in pieces(text) {
         if !out.is_empty() {
             out.push_str(" + ");
         }
         match p {
-            TextPart::Literal(s) => write_text_literal(&mut out, s),
-            TextPart::Expression(e) => {
-                out.push('(');
-                let trimmed = e.trim();
-                let leading = e[..e.len() - e.trim_start().len()].chars().count();
-                map.push(PartMap {
-                    expression_start: out.chars().count(),
-                    text_start: start + leading,
-                    len: trimmed.chars().count(),
-                });
-                out.push_str(trimmed);
-                out.push(')');
+            Piece::Literal(a, b) => write_text_literal(&mut out, &text[a..b]),
+            Piece::Braced(a, b) => {
+                let content = text[a..b].trim();
+                let toks = tokenize(content, LexOptions::default());
+                if keeps_bare(content, &toks) {
+                    out.push_str(content);
+                } else {
+                    out.push('(');
+                    out.push_str(content);
+                    out.push(')');
+                }
             }
+            Piece::Unclosed(a, _) => out.push_str(&text[a..]),
+            Piece::Unreadable(a) => out.push_str(&text[a..]),
         }
     }
-    Ok((out, map))
+    out
 }
 
-/// Moves an error position from the converted expression to the curly-brace text: a position
-/// inside a braced part maps to the same character of that part; any other position maps to
-/// the start of the nearest braced part before it (or 0).
-fn map_position(map: &[PartMap], position: usize) -> usize {
-    map.iter()
-        .rev()
-        .find(|m| m.expression_start <= position)
-        .map_or(0, |m| {
-            m.text_start + (position - m.expression_start).min(m.len)
-        })
+/// Converts a compiled expression to curly-brace text: a `+` writes its left then its right
+/// part converted the same way; text writes its value (a `{` as `{'{'}`); any other part
+/// writes `{`, its rebuilt text, `}` (one enclosing `( ` and ` )` removed).
+#[must_use]
+pub fn expression_to_curly_braces(e: &Expression) -> String {
+    let mut out = String::new();
+    write_curly(e, e.ast().root(), &mut out);
+    out
 }
 
-fn escape_braces(out: &mut String, s: &str) {
-    for c in s.chars() {
-        if c == '{' || c == '}' || c == policy::ESCAPE_CHAR {
-            out.push(policy::ESCAPE_CHAR);
-        }
-        out.push(c);
-    }
-}
-
-enum Part {
-    Lit(NodeId),
-    Expr(NodeId),
-}
-
-/// The parts of a `+` chain that is text from its first text literal on.
-fn chain(ast: &Ast, id: NodeId) -> Option<Vec<Part>> {
-    let leaf = |r: NodeId| match ast.node(r).kind {
-        NodeKind::Text(_) => Part::Lit(r),
-        _ => Part::Expr(r),
-    };
-    match &ast.node(id).kind {
-        NodeKind::Text(_) => Some(vec![Part::Lit(id)]),
+fn write_curly(e: &Expression, id: NodeId, out: &mut String) {
+    match &e.ast().node(id).kind {
         NodeKind::Binary {
             op: crate::ast::BinOp::Add,
             lhs,
             rhs,
-            juxtaposed: false,
         } => {
-            if let Some(mut p) = chain(ast, *lhs) {
-                p.push(leaf(*rhs));
-                Some(p)
-            } else if matches!(ast.node(*rhs).kind, NodeKind::Text(_)) {
-                Some(vec![Part::Expr(*lhs), Part::Lit(*rhs)])
-            } else {
-                None
-            }
+            write_curly(e, *lhs, out);
+            write_curly(e, *rhs, out);
         }
-        _ => None,
-    }
-}
-
-/// Converts a text expression to curly-brace text: quoted text in a `+` chain becomes literal
-/// text and every other operand becomes a braced part (one layer of parentheses removed). An
-/// expression that is not such a chain becomes one braced part.
-///
-/// # Errors
-/// Parse errors of the expression.
-pub fn expression_to_curly_braces(expression: &str) -> Result<String, ExprError> {
-    let ast = parse(expression)?;
-    let parts = chain(&ast, ast.root).unwrap_or_else(|| vec![Part::Expr(ast.root)]);
-    let mut out = String::with_capacity(expression.len());
-    for p in parts {
-        match p {
-            Part::Lit(id) => {
-                if let NodeKind::Text(s) = &ast.node(id).kind {
-                    escape_braces(&mut out, s);
+        NodeKind::Text(s) => {
+            for c in s.chars() {
+                if c == '{' {
+                    out.push_str("{'{'}");
+                } else {
+                    out.push(c);
                 }
             }
-            Part::Expr(id) => {
-                let inner = match ast.node(id).kind {
-                    NodeKind::Paren(a) => a,
-                    _ => id,
-                };
-                out.push('{');
-                out.push_str(ast.text(inner));
-                out.push('}');
-            }
+        }
+        _ => {
+            let mut t = String::new();
+            e.write_node_standardized(&mut t, id);
+            let inner = if t.len() > 3 && t.starts_with("( ") && t.ends_with(" )") {
+                &t[2..t.len() - 2]
+            } else {
+                &t[..]
+            };
+            out.push('{');
+            out.push_str(inner);
+            out.push('}');
         }
     }
-    Ok(out)
 }
 
 /// Converts plain text to the expression that evaluates to it (a quoted literal).
@@ -313,34 +293,58 @@ pub fn literal_text_to_expression(text: &str) -> String {
 #[must_use]
 pub fn expression_to_literal_text(expression: &str) -> Option<String> {
     let ast = parse(expression).ok()?;
-    match &ast.node(ast.root).kind {
+    match &ast.node(ast.root()).kind {
         NodeKind::Text(s) => Some(s.to_string()),
         _ => None,
     }
 }
 
-/// Evaluates curly-brace text: each braced part is evaluated and inserted (numbers formatted in
-/// their unit with the display settings).
+/// Compiles curly-brace text. Error positions are UTF-16 indexes in `text`; an error at an
+/// inserted `+` or parenthesis is at 0.
 ///
 /// # Errors
-/// Splitting, parse, compile and evaluation errors. Positions are character indexes in `text`
-/// (an error inside a braced part points into that part).
+/// Parse and compile errors.
+pub fn compile_curly_braces<S: VariableResolver + ?Sized>(
+    text: &str,
+    context: &cw_units::UnitContext,
+    scope: &S,
+) -> Result<Expression, ExprError> {
+    let opts = CompileOptions {
+        context: *context,
+        expected: Expected::Any,
+        ..CompileOptions::default()
+    };
+    let ast = parse_tokens(
+        text,
+        curly_token_stream(text),
+        &opts.parse_options(),
+        &mut |name| lookup_in(scope, None, name),
+    )?;
+    Expression::from_ast(ast, &opts, scope)
+}
+
+/// Evaluates curly-brace text: text results as they are, a number joined like a number joined
+/// to text, a boolean as `true` or `false`.
+///
+/// # Errors
+/// Parse, compile and evaluation errors (see [`compile_curly_braces`]).
 pub fn evaluate_curly_braces<S: VariableResolver + VariableValues + ?Sized>(
     text: &str,
     context: &cw_units::UnitContext,
     scope: &S,
-    settings: &cw_units::DisplaySettings,
 ) -> Result<String, ExprError> {
-    let (expr, map) = convert_with_map(text)?;
-    let opts = CompileOptions {
-        context: *context,
-        expected: Expected::Text,
-        ..CompileOptions::default()
-    };
-    Expression::compile(&expr, &opts, scope)
-        .and_then(|e| e.evaluate_text(scope, settings))
-        .map_err(|mut e| {
-            e.position = map_position(&map, e.position);
-            e
-        })
+    let e = compile_curly_braces(text, context, scope)?;
+    Ok(match e.evaluate_value(scope)? {
+        crate::Value::Text(s) => s,
+        crate::Value::Boolean(b) => (if b { "true" } else { "false" }).to_owned(),
+        crate::Value::Number(v) => {
+            let mut s = String::new();
+            write_concatenated_number(
+                &mut s,
+                v,
+                &e.unit().unwrap_or(cw_units::ComplexUnit::UNITLESS),
+            );
+            s
+        }
+    })
 }

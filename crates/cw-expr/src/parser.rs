@@ -89,6 +89,20 @@ pub fn parse_with(
             fractional_lengths: opts.fractional_lengths,
         },
     );
+    parse_tokens(src, toks, opts, lookup)
+}
+
+/// Parses an already tokenized text (the last token must be [`Tok::End`]). Token spans index
+/// `src`; tokens inserted by a conversion may carry position 0.
+pub(crate) fn parse_tokens(
+    src: &str,
+    toks: Vec<Token>,
+    opts: &ParseOptions,
+    lookup: &mut dyn FnMut(&str) -> Result<Lookup, ExprError>,
+) -> Result<Ast, ExprError> {
+    if toks.first().is_none_or(|t| t.tok == Tok::End) {
+        return Err(ExprError::new(ErrorKind::ExpressionIsEmpty));
+    }
     let mut p = Parser {
         src,
         toks,

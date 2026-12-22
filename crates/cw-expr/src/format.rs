@@ -266,10 +266,16 @@ fn write_literal_number(
             let per_foot = 12 * den;
             let (feet, rest) = (units / per_foot, units % per_foot);
             let (inches, frac) = (rest / den, rest % den);
-            let _ = write!(out, "{feet}'-{inches}");
+            let _ = write!(out, "{feet}'-");
+            if frac == 0 || inches > 0 {
+                let _ = write!(out, "{inches}");
+            }
             if frac > 0 {
                 let (n, d) = reduce(frac, den);
-                let _ = write!(out, " {n}/{d}");
+                if inches > 0 {
+                    out.push(' ');
+                }
+                let _ = write!(out, "{n}/{d}");
             }
             out.push('"');
         }
@@ -319,6 +325,11 @@ impl Expression {
     /// settings.
     pub fn write_standardized_with(&self, out: &mut String, settings: &DisplaySettings) {
         self.write_node(out, self.ast.root, None, settings);
+    }
+
+    /// Appends the rebuilt text of one node (default settings).
+    pub(crate) fn write_node_standardized(&self, out: &mut String, id: NodeId) {
+        self.write_node(out, id, None, &DisplaySettings::default());
     }
 
     /// The rebuilt text (see [`Expression::write_standardized_with`]).
