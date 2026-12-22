@@ -682,9 +682,11 @@ impl Drawing {
 
     /// Duplicates a sheet with its content. The copy is always made under the name
     /// [`COPY_SHEET_NAME`] right after the source, so a copy is refused while a sheet of that
-    /// name (in any letter case) exists. A non-empty `name` then renames the copy and moves it
-    /// before or after the source; when that name is taken the call fails and the copy stays
-    /// under its first name, right after the source. Copying never changes the active sheet.
+    /// name (in any letter case) exists. A non-empty `name` other than the copy's own renames
+    /// the copy; when that name is taken (in any letter case) the call fails and the copy
+    /// stays under its first name, right after the source. Otherwise `before` moves the copy
+    /// before the source, whether or not it was renamed. Copying never changes the active
+    /// sheet.
     pub fn copy_sheet(&mut self, id: SheetId, name: &str, before: bool) -> DrawingResult<SheetId> {
         let index = self.sheet_index(id)?;
         self.check_sheet_room()?;
@@ -706,23 +708,18 @@ impl Drawing {
         self.renumber_content(&mut copy);
         self.sheets.insert(index + 1, copy);
         // The rename is skipped when the name is exactly the one the copy already has.
-        if name.is_empty() || name == COPY_SHEET_NAME {
-            return Ok(new_id);
+        if !name.is_empty() && name != COPY_SHEET_NAME {
+            if self.find_sheet_by_name(name).is_some() {
+                return Err(DrawingError::bad_call(
+                    "a sheet with this name already exists",
+                ));
+            }
+            self.sheets[index + 1].name = name.to_string();
         }
-        if self.find_sheet_by_name(name).is_some() {
-            return Err(DrawingError::bad_call(
-                "a sheet with this name already exists",
-            ));
+        if before {
+            let copy = self.sheets.remove(index + 1);
+            self.sheets.insert(index, copy);
         }
-        let copy = self.sheets.remove(index + 1);
-        let at = if before { index } else { index + 1 };
-        self.sheets.insert(
-            at,
-            Sheet {
-                name: name.to_string(),
-                ..copy
-            },
-        );
         Ok(new_id)
     }
 
@@ -1110,9 +1107,9 @@ mod tests {
         let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         let a = d.active_sheet();
         let c = d.copy_sheet(a, "", true).unwrap();
-        // An unnamed copy keeps its first name and sits right after the source.
+        // An unnamed copy keeps its first name and still moves before the source when asked.
         assert_eq!(d.sheet(c).unwrap().name(), COPY_SHEET_NAME);
-        assert_eq!(d.sheet_ids(), vec![a, c]);
+        assert_eq!(d.sheet_ids(), vec![c, a]);
         // Copying does not change the active sheet.
         assert_eq!(d.active_sheet(), a);
         // A second unnamed copy is refused while the first keeps its name.
@@ -1122,27 +1119,29 @@ mod tests {
         d.set_sheet_name(c, "X").unwrap();
         // A named copy moves before the source when asked.
         let n = d.copy_sheet(a, "Front", true).unwrap();
-        assert_eq!(d.sheet_ids(), vec![n, a, c]);
+        assert_eq!(d.sheet_ids(), vec![c, n, a]);
         assert_eq!(d.sheet(n).unwrap().name(), "Front");
-        // Asking for the copy's own name exactly keeps the copy where it was made.
+        // Asking for the copy's own name exactly skips the rename but still reorders.
         let same = d.copy_sheet(n, COPY_SHEET_NAME, true).unwrap();
-        assert_eq!(d.sheet_index(same).unwrap(), 1);
+        assert_eq!(d.sheet_ids(), vec![c, same, n, a]);
+        assert_eq!(d.sheet(same).unwrap().name(), COPY_SHEET_NAME);
         d.delete_sheet(same).unwrap();
         // A taken name fails, and the stray copy stays after the source.
         assert!(d.copy_sheet(a, "x", false).is_err());
         assert_eq!(d.sheet_count(), 4);
-        assert_eq!(d.sheet(d.sheet_ids()[2]).unwrap().name(), COPY_SHEET_NAME);
+        let stray = d.sheet_ids()[3];
+        assert_eq!(d.sheet(stray).unwrap().name(), COPY_SHEET_NAME);
+        assert_eq!(d.sheet_ids(), vec![c, n, a, stray]);
         assert_eq!(d.active_sheet(), a);
         // Deleting the active sheet activates the next one, or the previous at the end.
         assert!(d.delete_sheet(a).unwrap());
-        assert_eq!(d.sheet(d.active_sheet()).unwrap().name(), COPY_SHEET_NAME);
+        assert_eq!(d.active_sheet(), stray);
         d.activate_sheet(c).unwrap();
         assert!(d.delete_sheet(c).unwrap());
-        assert_eq!(d.sheet(d.active_sheet()).unwrap().name(), COPY_SHEET_NAME);
+        assert_eq!(d.active_sheet(), n);
         // Deleting an inactive sheet keeps the active one.
-        let active = d.active_sheet();
-        assert!(d.delete_sheet(n).unwrap());
-        assert_eq!(d.active_sheet(), active);
+        assert!(d.delete_sheet(stray).unwrap());
+        assert_eq!(d.active_sheet(), n);
         for id in d.sheet_ids() {
             assert!(d.delete_sheet(id).unwrap());
         }
