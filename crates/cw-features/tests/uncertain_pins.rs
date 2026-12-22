@@ -3678,8 +3678,8 @@ fn combine_target_base_feature_and_new_component() {
     assert_eq!(feature.is_new_component(), Some(true));
 }
 /// CF-76: the loft family has no compute seam — `LoftFeatures::add` records
-/// the settled state but the compute layer models no loft (the CF-47
-/// fillet/chamfer precedent); the handle-only state cannot resolve the
+/// the settled state but the compute layer models no loft;
+/// the handle-only state cannot resolve the
 /// sections to geometry.
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -3707,8 +3707,8 @@ fn loft_has_no_compute() {
 }
 
 /// CF-77: sweep and pipe have no compute seam — creation records the path and
-/// profile state but the compute layer models neither family (the CF-47
-/// precedent); the handle-only path carries no geometry.
+/// profile state but the compute layer models neither family;
+/// the handle-only path carries no geometry.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn sweep_and_pipe_have_no_compute() {
@@ -3743,7 +3743,7 @@ fn sweep_and_pipe_have_no_compute() {
 
 /// CF-78: boundary fill has no compute seam — the creation records the tools
 /// and the placeholder cells but the compute layer models no cell-based fill
-/// (the CF-47 precedent); the handle-only tools carry no geometry.
+/// the handle-only tools carry no geometry.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn boundary_fill_has_no_compute() {
@@ -3765,8 +3765,8 @@ fn boundary_fill_has_no_compute() {
 }
 
 /// CF-79: split and combine have no compute seam — creation records the
-/// target/tool body handles but the compute layer models neither family (the
-/// CF-47 precedent); the kernel boolean operations resolve full BRep bodies
+/// target/tool body handles but the compute layer models neither family;
+/// the kernel boolean operations resolve full BRep bodies
 /// that the handle-only state cannot supply.
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -6815,7 +6815,7 @@ fn trim_candidate_cell_placeholder() {
 }
 
 /// CF-186: `applyCellChanges` with nothing pending commits and returns true
-/// (not a throw — the boundary-fill CF-61 analog has no trim counterpart).
+/// (boundary fill fails with code 3 instead).
 #[test]
 #[ignore = "needs differential confirmation"]
 fn trim_apply_cell_changes_nothing_pending() {
@@ -8041,7 +8041,7 @@ fn surface_utilities_have_no_compute() {
 /// CF-219: delete face has no compute seam — creation records face handles
 /// only (`add_delete_face` takes a plain `Vec<FaceId>`); the healing output
 /// (the remove-and-repair delete) needs
-/// resolved geometry (the CF-47/CF-76 precedent).
+/// resolved geometry.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn delete_face_have_no_compute() {
