@@ -329,7 +329,72 @@ impl Drawing {
         self.render_border(sheet, &painter, &mut pic)?;
         self.render_title_block(sheet, &painter, &mut pic)?;
         self.render_views(sheet, &painter, &mut pic)?;
+        self.render_sketches(sheet, &painter, &mut pic)?;
+        self.render_texts(sheet, &painter, &mut pic)?;
         Ok(pic)
+    }
+
+    fn render_sketches(
+        &self,
+        sheet: SheetId,
+        p: &Painter<'_>,
+        pic: &mut SheetPicture,
+    ) -> DrawingResult<()> {
+        let stroke = p.stroke(
+            &self
+                .settings
+                .annotation_settings
+                .sketch_settings
+                .drawing_sketch,
+        );
+        let shapes: Vec<Primitive> = self
+            .sheet_sketch_geometry(sheet)?
+            .into_iter()
+            .map(|geometry| Primitive::Shape {
+                geometry,
+                stroke: stroke.clone(),
+            })
+            .collect();
+        if !shapes.is_empty() {
+            pic.layer(layers::SKETCH).extend(shapes);
+        }
+        Ok(())
+    }
+
+    fn render_texts(
+        &self,
+        sheet: SheetId,
+        p: &Painter<'_>,
+        pic: &mut SheetPicture,
+    ) -> DrawingResult<()> {
+        let mut out = Vec::new();
+        for t in &self.sheet(sheet)?.content.texts {
+            let style = self.text_effective_style(t.id)?;
+            let height = self.text_height_mm(t);
+            let color = style.color().unwrap_or(Color::BLACK);
+            for line in self.text_layout(t.id)? {
+                out.push(Primitive::Text {
+                    position: line.baseline,
+                    height,
+                    angle: 0.0,
+                    text: line.text,
+                    font: if style.font_name().is_empty() {
+                        p.font()
+                    } else {
+                        style.font_name().to_string()
+                    },
+                    color,
+                    anchor: line.anchor,
+                    bold: style.is_bold(),
+                    italic: style.is_italic(),
+                    underline: style.is_underlined(),
+                });
+            }
+        }
+        if !out.is_empty() {
+            pic.layer(layers::TEXT).extend(out);
+        }
+        Ok(())
     }
 
     fn render_border(
@@ -658,6 +723,15 @@ pub(crate) fn apply_breaks(
         .collect()
 }
 
+/// Width (mm) of a run of text drawn at a cap height of `height` mm in a font family,
+/// measured with the metrics of the closest standard PDF face.
+#[must_use]
+pub fn text_width_mm(family: &str, bold: bool, italic: bool, text: &str, height: f64) -> f64 {
+    let face = crate::pdf::StandardFont::for_family(family, bold, italic);
+    let size = height * 1000.0 / face.cap_height();
+    face.text_width(text, size)
+}
+
 /// Angle of a direction, radians.
 pub(crate) fn angle_of(v: Vector2) -> f64 {
     v.y.atan2(v.x)
@@ -722,5 +796,41 @@ mod tests {
         assert_eq!(s.dashes(), vec![6.35, -3.175]);
         assert!(dash_pattern_mm(LineTypes::Continuous).is_empty());
         assert!((readable(3.0) - (3.0 - std::f64::consts::PI)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn texts_and_sketches_are_drawn() {
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let s = d.active_sheet();
+        let mut input = d.create_text_input();
+        input.text_value.append_text("NOTE 1");
+        input.placement_point = Some(crate::view::DrawingPoint::create(Point2::new(30.0, 250.0)));
+        d.add_text(s, &input).unwrap();
+        d.add_sketch(s, "").unwrap();
+        d.add_sketch_circle(
+            &crate::sketch::SketchOwner::Sketch(s, "Sketch1".into()),
+            Point2::new(50.0, 50.0),
+            5.0,
+        )
+        .unwrap();
+        let pic = d.render_sheet(s).unwrap();
+        let text = &pic.layers.iter().find(|l| l.name == layers::TEXT).unwrap();
+        assert!(
+            text.primitives
+                .iter()
+                .any(|p| matches!(p, Primitive::Text { text, .. } if text == "NOTE"))
+        );
+        let sketch = &pic
+            .layers
+            .iter()
+            .find(|l| l.name == layers::SKETCH)
+            .unwrap();
+        assert!(matches!(
+            sketch.primitives[0],
+            Primitive::Shape {
+                geometry: ViewGeometry::Circle { .. },
+                ..
+            }
+        ));
     }
 }
