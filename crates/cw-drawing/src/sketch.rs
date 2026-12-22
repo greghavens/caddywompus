@@ -725,26 +725,35 @@ impl Drawing {
     }
 
     /// The placed geometry (paper mm) of every sketch and symbol instance on a sheet.
-    pub(crate) fn sheet_sketch_geometry(&self, sheet: SheetId) -> DrawingResult<Vec<ViewGeometry>> {
+    /// The sheet's sketch geometry by layer: each sketch on a layer named like the sketch,
+    /// then the placed sketch symbols on the current layer (`0`).
+    pub(crate) fn sheet_sketch_geometry(
+        &self,
+        sheet: SheetId,
+    ) -> DrawingResult<Vec<(String, Vec<ViewGeometry>)>> {
         let s = self.sheet(sheet)?;
         let unit = drawing_length_unit_mm(self.standard());
-        let mut out = Vec::new();
+        let mut out: Vec<(String, Vec<ViewGeometry>)> = Vec::new();
         for k in &s.content.sketches {
-            out.extend(
+            out.push((
+                k.name.clone(),
                 k.entities
                     .iter()
-                    .filter_map(|e| e.geometry(unit, Point2::ORIGIN)),
-            );
+                    .filter_map(|e| e.geometry(unit, Point2::ORIGIN))
+                    .collect(),
+            ));
         }
+        let mut placed = Vec::new();
         for i in &s.content.symbol_instances {
             if let Some(def) = self.sketch_symbols.iter().find(|d| d.name == i.symbol) {
-                out.extend(
+                placed.extend(
                     def.entities
                         .iter()
                         .filter_map(|e| e.geometry(unit, i.position)),
                 );
             }
         }
+        out.push((crate::render::layers::ZERO.to_string(), placed));
         Ok(out)
     }
 }
@@ -814,7 +823,12 @@ mod tests {
             d.sketch_geometry_item(&o, SketchGeometryKind::Circle, 1)
                 .is_err()
         );
-        let g = d.sheet_sketch_geometry(s).unwrap();
+        let g: Vec<ViewGeometry> = d
+            .sheet_sketch_geometry(s)
+            .unwrap()
+            .into_iter()
+            .flat_map(|(_, g)| g)
+            .collect();
         assert_eq!(g.len(), 5);
         let ViewGeometry::Arc {
             start_angle,
@@ -864,7 +878,12 @@ mod tests {
             d.rename_sketch_symbol("Sketch Symbol1", "Weld Mark")
                 .unwrap()
         );
-        let g = d.sheet_sketch_geometry(s).unwrap();
+        let g: Vec<ViewGeometry> = d
+            .sheet_sketch_geometry(s)
+            .unwrap()
+            .into_iter()
+            .flat_map(|(_, g)| g)
+            .collect();
         let ViewGeometry::Circle { center, radius } = g[0] else {
             panic!()
         };
