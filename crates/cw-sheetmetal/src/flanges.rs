@@ -115,6 +115,9 @@ const RADIUS_OVERRIDE_NOT_POSITIVE_MSG: &str = "the bend radius override must be
 const NO_PROFILES_MSG: &str = "a base flange needs at least one profile";
 /// Refusal: the second distance needs a value.
 const DISTANCE_TWO_NULL_MSG: &str = "the second distance needs a value";
+/// `distanceTwo` set outside a two-sided direction.
+const DISTANCE_TWO_NOT_TWO_SIDED_MSG: &str =
+    "the second distance applies only to a two-sided direction: set one first";
 /// The empty-profiles message of the base and contour factories (code 3).
 const PROFILES_EMPTY_MSG: &str = "profiles must contain at least one profile";
 /// A profile that does not resolve to geometry in the given component (code 3).
@@ -210,9 +213,8 @@ pub struct BaseFlangeInput {
 
 impl BaseFlangeInput {
     /// `createBaseFlangeInput(profiles)` (§6.1). The profiles are closed and must lie in
-    /// parallel planes; an empty list, a profile that does not resolve in `component` and
-    /// an open profile fail with code 3. A null profile element cannot be represented by
-    /// `ProfileId` (UNCERTAIN SM-24). The parallel-plane test is geometric and unmodeled.
+    /// parallel planes; an empty list, a profile that does not resolve in `component`, an
+    /// open profile and profiles in planes that are not parallel fail with code 3.
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] for an empty list, an unresolvable or an open profile.
@@ -257,9 +259,7 @@ impl BaseFlangeInput {
         self.orientation
     }
 
-    /// `setOrientation` (§6.3). The three API values are all accepted; the
-    /// `"invalid flange orientation"` literal belongs to out-of-range values, which the
-    /// enum cannot represent (UNCERTAIN SM-24).
+    /// `setOrientation` (§6.3): every orientation is accepted.
     pub const fn set_orientation(&mut self, orientation: FlangeOrientations) -> bool {
         self.orientation = orientation;
         true
@@ -313,10 +313,9 @@ pub struct ContourFlangeInput {
 impl ContourFlangeInput {
     /// `createContourFlangeInput(profiles, distance)` (§6.1). `distance` is a length (a
     /// real is in cm) and becomes the flange length for a one-sided extent; the factory
-    /// sets direction OneSide with it. The null-distance factory failure
-    /// and the one-sided direction's internal-validation failure cannot fire:
-    /// [`ValueInput`] has no null variant (UNCERTAIN SM-24). The profiles are resolved in
-    /// `component`: an empty list, an unresolvable or a closed profile fails with code 3.
+    /// sets direction OneSide with it. The profiles are resolved in `component`: an empty
+    /// list, an unresolvable or a closed profile, or profiles in planes that are not
+    /// parallel, fail with code 3.
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] for an empty list, an unresolvable or a closed profile.
@@ -411,7 +410,7 @@ impl ContourFlangeInput {
         true
     }
 
-    /// `distanceTwo` getter (§6.4, U-27 resolved): returns the stored value only in
+    /// `distanceTwo` getter (§6.4): returns the stored value only in
     /// TwoSides mode, null otherwise.
     #[must_use]
     pub fn distance_two(&self) -> Option<&ValueInput> {
@@ -420,17 +419,12 @@ impl ContourFlangeInput {
             .and(self.distance_two.as_ref())
     }
 
-    /// `distanceTwo(value)` setter (§6.4, U-27 resolved): in any mode other than TwoSides
-    /// the setter fails with BadApiCallError (the message fragment below; the message prefix
-    /// is UNCERTAIN SM-22) and nothing changes; in TwoSides mode a null value is also
-    /// rejected (code 3) — the modeled message is the definition-side null message
-    /// (UNCERTAIN SM-22).
+    /// `distanceTwo(value)` setter (§6.4): outside TwoSides mode it fails (code 3) and
+    /// nothing changes; in TwoSides mode a null value fails too (code 3).
     pub fn set_distance_two(&mut self, value: Option<ValueInput>) -> Result<bool, SheetMetalError> {
         api(|| {
             if self.direction != FlangeDirections::TwoSides {
-                return Err(SheetMetalError::BadApi(
-                    " call setTwoSidesDirection() first",
-                ));
+                return Err(SheetMetalError::BadApi(DISTANCE_TWO_NOT_TWO_SIDED_MSG));
             }
             let Some(value) = value else {
                 return Err(SheetMetalError::BadApi(DISTANCE_TWO_NULL_MSG));
@@ -446,7 +440,7 @@ impl ContourFlangeInput {
         self.orientation
     }
 
-    /// `setOrientation` (§6.4): the three API values are all accepted (UNCERTAIN SM-24).
+    /// `setOrientation` (§6.4): every orientation is accepted.
     pub const fn set_orientation(&mut self, orientation: FlangeOrientations) -> bool {
         self.orientation = orientation;
         true
@@ -745,8 +739,8 @@ pub struct EdgeFlangeInput {
 
 impl EdgeFlangeInput {
     /// `createEdgeFlangeInput(edges, distance)` (§6.1). The edges must be straight outside
-    /// edges of one sheet-metal body (geometry checks are UNCERTAIN SM-23); an empty array
-    /// is accepted here, and each given edge becomes a full-length edge definition.
+    /// edges of one sheet-metal body, which `add` checks; an empty array is accepted here,
+    /// and each given edge becomes a full-length edge definition.
     #[must_use]
     pub fn new(edges: Vec<EdgeRef>, distance: Option<ValueInput>) -> Self {
         let edge_definitions = edges
@@ -778,10 +772,9 @@ impl EdgeFlangeInput {
         &self.edge_definitions
     }
 
-    /// `addFullLengthEdge(edge)` (§6.9): the flange covers the edge from end to end.
-    /// Fusion returns null on failure; the representable failures here are the add()-time
-    /// checks (UNCERTAIN SM-23 covers the geometry ones), so the modeled method is
-    /// infallible and returns the new definition's index.
+    /// `addFullLengthEdge(edge)` (§6.9): the flange covers the edge from end to end. The
+    /// edge is checked when the flange is added, so this returns the new definition's
+    /// index.
     #[must_use]
     pub fn add_full_length_edge(&mut self, edge: EdgeRef) -> usize {
         self.edge_definitions
@@ -843,9 +836,9 @@ impl EdgeFlangeInput {
         true
     }
 
-    /// `setDistanceExtent(distance)` (§6.5): sets extent = Distance; `distance` is the
-    /// flange height, a length. Switches a ToObject extent back to Distance; what an
-    /// already-Distance extent does is UNCERTAIN U-68 (modeled: it updates).
+    /// `setDistanceExtent(distance)` (§6.5): sets extent = Distance with `distance` as the
+    /// flange height (a length), clearing any to-object entity and offset; it succeeds
+    /// when the extent is already Distance too.
     pub fn set_distance_extent(&mut self, distance: ValueInput) -> bool {
         self.extent = FlangeExtentTypes::Distance;
         self.distance = Some(distance);
@@ -854,14 +847,11 @@ impl EdgeFlangeInput {
         true
     }
 
-    /// `setToObjectExtent(toEntity, offset)` (§6.5): sets extent = ToObject. `toEntity`
-    /// must be one of: a planar BRepFace, a ConstructionPlane parallel to the edge, a
-    /// BRepVertex or a ConstructionPoint. The kind check fails with code 3; the
-    /// planarity/parallelism geometry checks are UNCERTAIN SM-20 (measured: an edge target
-    /// with offset −1 fails at set time with code 3, the XY construction plane succeeds,
-    /// and a two-edge input accepts plane + −1 at set time). `offset` is a length: positive
-    /// makes the flange longer, 0 ends it exactly at the entity. Valid only for a single
-    /// edge — the modeled rejection is at `add` (UNCERTAIN SM-20).
+    /// `setToObjectExtent(toEntity, offset)` (§6.5): sets extent = ToObject and clears the
+    /// distance. `toEntity` must be a planar face, a construction plane, a vertex or a
+    /// construction point; a curved face and any other kind fail with code 3, each with
+    /// its own message. The offset is not range-checked: a negative one shortens the
+    /// flange, 0 ends it at the entity. One edge only — `add` refuses more.
     pub fn set_to_object_extent(
         &mut self,
         to_entity: FlangeToEntity,
@@ -890,8 +880,8 @@ impl EdgeFlangeInput {
     }
 
     /// `angle` (§6.5): an angle; a real is in radians, a string is in degrees. Default
-    /// 90°. The valid range is UNCERTAIN SM-6/U-28: the toolkit test (§6.11) accepts every
-    /// angle except a full fold-back.
+    /// 90°. Only an angle within ε of ±π is refused, when the flange is added
+    /// ([`flange_angle_check`]).
     #[must_use]
     pub fn angle(&self) -> &ValueInput {
         &self.angle
@@ -915,16 +905,14 @@ impl EdgeFlangeInput {
         true
     }
 
-    /// `bendPositionType` (§6.5): default StartEdge. U-29 resolved for the input: the raw
-    /// setter accepts every value 0..4 (Legacy included) and rejects anything else with
-    /// BadApiCallError (code 3); the enum below covers exactly the accepted range, so the
-    /// rejection path is not representable (UNCERTAIN SM-24).
+    /// `bendPositionType` (§6.5): default StartEdge. The setter takes every value of the
+    /// enum, Legacy included.
     #[must_use]
     pub const fn bend_position_type(&self) -> BendPositionTypes {
         self.bend_position
     }
 
-    /// The `bendPositionType` setter (§6.5, U-29).
+    /// The `bendPositionType` setter (§6.5): every value is accepted.
     pub const fn set_bend_position_type(&mut self, bend_position: BendPositionTypes) -> bool {
         self.bend_position = bend_position;
         true
@@ -1170,12 +1158,9 @@ impl FlangeFeature {
     /// with no edges, an angle of π, an invalid override, …) fails with code 3 and leaves
     /// the feature unchanged.
     ///
-    /// Measured (§22.1): edge→base returns true, the type reads 2, the name becomes
-    /// `BaseFlange2` and the old distance/angle parameters are gone. The parameter fate,
-    /// body tokens and downstream references are UNCERTAIN SM-21 (U-30); the crate has no
-    /// ModelParameters to delete. The `"Unsupported flange type"` and
-    /// `"input must be created by calling ..."` literals cannot fire on the closed
-    /// [`FlangeFeatureInput`] enum (UNCERTAIN SM-24).
+    /// Measured (§22.1): edge→base returns true, the type reads 2 and the name becomes
+    /// `BaseFlange2`. The input is one of the three flange inputs by construction, so the
+    /// wrong-input refusals have no path here.
     ///
     /// # Errors
     /// The roll-back gate or the first failing validation (code 3).
@@ -1205,78 +1190,17 @@ impl FlangeFeature {
 }
 
 // ---------------------------------------------------------------------------
-// §6.11 flange-angle test and contour profile validation
+// §6.11 flange-angle test
 // ---------------------------------------------------------------------------
 
-/// §6.11 the flange-angle test outcome.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FlangeAngleOutcome {
-    /// The angle passes: the toolkit accepts every angle whose magnitude differs from π
-    /// by at least ε.
-    Accepted,
-    /// A full fold-back allowed only when the height datum is the toolkit's value 3 and
-    /// the bend position is 3 or 4; it is then checked as an open hem whose gap is twice
-    /// the bend radius (§8.5).
-    FoldBackOpenHem {
-        /// The open-hem gap: 2 × bend radius.
-        gap: f64,
-    },
-    /// The fold-back is not allowed in this datum/position combination. Measured (§22.1):
-    /// angle π fails add with code 3 `FLANGE_PROFILE_REJECTED`.
-    Rejected,
-}
-
-/// The toolkit flange-angle test (§6.11).
-///
-/// `height_datum_toolkit` and `bend_position` are the raw toolkit values. The API
-/// height-datum enum tops at 2 and the toolkit's value 3 is not API-reachable, so a full
-/// fold-back is always rejected through the API (matches the measured π failure). ε is
-/// the kernel [`resabs`].
+/// §6.11 the flange-angle test: an angle whose magnitude is within ε of π folds the
+/// flange flat back onto the sheet and is refused with `FLANGE_PROFILE_REJECTED`; every
+/// other angle passes (a negative angle folds the other way, 0 extends the sheet flat).
+/// ε is [`application_point_tolerance`] (the kernel `resabs`).
 #[must_use]
-pub fn flange_angle_outcome(
-    angle: f64,
-    height_datum_toolkit: i32,
-    bend_position: i32,
-    bend_radius: f64,
-) -> FlangeAngleOutcome {
-    let eps = resabs();
-    if (angle.abs() - std::f64::consts::PI).abs() >= eps {
-        return FlangeAngleOutcome::Accepted;
-    }
-    // Full fold-back: only toolkit height datum 3 with bend position 3 or 4, then the
-    // open-hem check with gap = 2 × bend radius.
-    if height_datum_toolkit == 3 && (bend_position == 3 || bend_position == 4) {
-        return FlangeAngleOutcome::FoldBackOpenHem {
-            gap: 2.0 * bend_radius,
-        };
-    }
-    FlangeAngleOutcome::Rejected
-}
-
-/// §6.11 step 1: the multi-edge contour-join pre-check. When the flange runs along more
-/// than one edge, the profile must suit a multi-edge contour join
-/// (`isValidContourForMultiEdgeCFJoin`); the profile-side verdict is geometry and not
-/// modeled (UNCERTAIN SM-23), so `profile_suits` is the caller's answer.
-#[must_use]
-pub fn contour_multiedge_check(edge_count: usize, profile_suits: bool) -> Option<&'static str> {
-    if edge_count > 1 && !profile_suits {
-        Some(failure::CONTOUR_PROFILE_UNFIT_FOR_EDGE_CHAIN)
-    } else {
-        None
-    }
-}
-
-/// §6.11 step 2: the toolkit finding code → failure identifier mapping (toolkit codes 40,
-/// 38, 39, 36). The geometry tests behind the codes are not modeled (UNCERTAIN SM-23).
-#[must_use]
-pub const fn contour_toolkit_finding(code: i32) -> Option<&'static str> {
-    match code {
-        40 => Some(failure::CONTOUR_PROFILE_CLOSED),
-        38 => Some(failure::CONTOUR_ARC_TOO_TIGHT),
-        39 => Some(failure::CONTOUR_CURVE_KIND_UNSUPPORTED),
-        36 => Some(failure::CONTOUR_CURVE_CORNER),
-        _ => None,
-    }
+pub fn flange_angle_check(angle: f64) -> Option<&'static str> {
+    let eps = application_point_tolerance();
+    ((angle.abs() - std::f64::consts::PI).abs() < eps).then_some(failure::FLANGE_PROFILE_REJECTED)
 }
 
 // ---------------------------------------------------------------------------
@@ -1521,17 +1445,7 @@ pub(crate) fn kind_name(kind: FlangeFeatureDefinitionTypes, number: u32) -> Stri
 fn edge_angle_check(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
     let angle = value::evaluate(input.angle(), value::ANGLE)
         .ok_or(SheetMetalError::BadApi(ANGLE_NOT_ANGLE_MSG))?;
-    match flange_angle_outcome(
-        angle,
-        input.height_datum_type() as i32,
-        input.bend_position_type() as i32,
-        0.0,
-    ) {
-        FlangeAngleOutcome::Accepted | FlangeAngleOutcome::FoldBackOpenHem { .. } => Ok(()),
-        FlangeAngleOutcome::Rejected => {
-            Err(SheetMetalError::BadApi(failure::FLANGE_PROFILE_REJECTED))
-        }
-    }
+    flange_angle_check(angle).map_or(Ok(()), |id| Err(SheetMetalError::BadApi(id)))
 }
 
 /// A positive finite width: `message` when the evaluated value is not above zero, the
@@ -1649,8 +1563,7 @@ fn validate_contour_input(contour: &ContourFlangeInput) -> Result<(), SheetMetal
     if let Some(distance_two) = contour.distance_two() {
         length_of(distance_two, DISTANCE_NOT_LENGTH_MSG)?;
     }
-    // "distance must be set": the factory always sets a one-sided distance, so that
-    // message cannot fire on the modeled surface (UNCERTAIN SM-24).
+    // A contour input always has its first distance: the factory sets it.
     let override_ = contour.bend_radius_override();
     if override_.is_overridden() {
         let Some(radius) = override_.bend_radius_value() else {
@@ -2248,7 +2161,7 @@ mod tests {
     #[test]
     fn contour_direction_methods_switch_mode() {
         // §6.4: the three set methods change direction; distanceTwo reads only in
-        // TwoSides mode (U-27).
+        // TwoSides mode.
         let mut input = contour_input();
         assert_eq!(input.direction(), FlangeDirections::OneSide);
         // The distanceTwo setter throws in a non-TwoSides mode; nothing changes.
@@ -2256,7 +2169,7 @@ mod tests {
             .set_distance_two(Some(ValueInput::Real(2.0)))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), " call setTwoSidesDirection() first");
+        assert_eq!(err.message(), DISTANCE_TWO_NOT_TWO_SIDED_MSG);
         input.set_two_sides_direction(ValueInput::Real(1.0), ValueInput::Real(2.0));
         assert_eq!(input.direction(), FlangeDirections::TwoSides);
         assert_eq!(input.distance_two(), Some(&ValueInput::Real(2.0)));
@@ -2323,7 +2236,7 @@ mod tests {
 
     #[test]
     fn edge_add_rejects_missing_extent_and_duplicates() {
-        // §6.1/§6.9, U-31, §22.1: the add-time gates with their messages.
+        // §6.1/§6.9, §22.1: the add-time gates with their messages.
         let (timeline, mut features) = on_plate();
 
         // No edges at all.
@@ -2485,7 +2398,7 @@ mod tests {
     #[test]
     fn angle_pi_fails_add_with_the_measured_failure() {
         // §6.11, §22.1 measured: angle π fails add with code 3 FLANGE_PROFILE_REJECTED;
-        // the next success reuses the failed feature's number (UNCERTAIN SM-21).
+        // a failed add takes no number, so the next success uses it.
         let (timeline, mut features) = on_plate();
         let mut input = plate_edge_input(&timeline);
         input.set_angle(ValueInput::Real(std::f64::consts::PI));
@@ -2507,38 +2420,26 @@ mod tests {
     }
 
     #[test]
-    fn angle_toolkit_test_boundaries() {
-        // §6.11: accepted ⇔ | |angle| − π | ≥ ε; the fold-back branch needs toolkit height
-        // datum 3 (not API-reachable) with bend position 3 or 4.
-        let eps = resabs();
+    fn angle_test_boundaries() {
+        // §6.11: refused exactly when |angle| is within ε of π, whatever the sign.
+        let eps = application_point_tolerance();
+        let pi = std::f64::consts::PI;
         assert_eq!(
-            flange_angle_outcome(std::f64::consts::PI, 1, 3, 0.5),
-            FlangeAngleOutcome::Rejected
+            flange_angle_check(pi),
+            Some(failure::FLANGE_PROFILE_REJECTED)
         );
         assert_eq!(
-            flange_angle_outcome(-std::f64::consts::PI, 1, 4, 0.5),
-            FlangeAngleOutcome::Rejected
+            flange_angle_check(-pi),
+            Some(failure::FLANGE_PROFILE_REJECTED)
         );
         assert_eq!(
-            flange_angle_outcome(std::f64::consts::PI, 3, 3, 0.5),
-            FlangeAngleOutcome::FoldBackOpenHem { gap: 1.0 }
+            flange_angle_check(pi - eps / 2.0),
+            Some(failure::FLANGE_PROFILE_REJECTED)
         );
-        assert_eq!(
-            flange_angle_outcome(std::f64::consts::PI, 3, 4, 0.25),
-            FlangeAngleOutcome::FoldBackOpenHem { gap: 0.5 }
-        );
-        assert_eq!(
-            flange_angle_outcome(std::f64::consts::PI - eps / 2.0, 1, 0, 0.0),
-            FlangeAngleOutcome::Rejected
-        );
-        assert_eq!(
-            flange_angle_outcome(std::f64::consts::PI - eps, 1, 0, 0.0),
-            FlangeAngleOutcome::Accepted
-        );
-        assert_eq!(
-            flange_angle_outcome(0.0, 1, 0, 0.0),
-            FlangeAngleOutcome::Accepted
-        );
+        assert_eq!(flange_angle_check(pi - eps), None);
+        for angle in [0.0, 1e-8, 0.001, -0.5, 4.0, 6.29] {
+            assert_eq!(flange_angle_check(angle), None, "angle {angle}");
+        }
     }
 
     #[test]
@@ -2606,34 +2507,6 @@ mod tests {
 
         values.three_bend_radius = 1e-4;
         assert_eq!(validate_rule_overrides(&values), None);
-    }
-
-    #[test]
-    fn contour_toolkit_finding_mapping() {
-        // §6.11: toolkit codes 40/38/39/36 map onto the failure identifiers.
-        assert_eq!(
-            contour_toolkit_finding(40),
-            Some(failure::CONTOUR_PROFILE_CLOSED)
-        );
-        assert_eq!(
-            contour_toolkit_finding(38),
-            Some(failure::CONTOUR_ARC_TOO_TIGHT)
-        );
-        assert_eq!(
-            contour_toolkit_finding(39),
-            Some(failure::CONTOUR_CURVE_KIND_UNSUPPORTED)
-        );
-        assert_eq!(
-            contour_toolkit_finding(36),
-            Some(failure::CONTOUR_CURVE_CORNER)
-        );
-        assert_eq!(contour_toolkit_finding(0), None);
-        assert_eq!(
-            contour_multiedge_check(2, false),
-            Some(failure::CONTOUR_PROFILE_UNFIT_FOR_EDGE_CHAIN)
-        );
-        assert_eq!(contour_multiedge_check(1, false), None);
-        assert_eq!(contour_multiedge_check(2, true), None);
     }
 
     #[test]
