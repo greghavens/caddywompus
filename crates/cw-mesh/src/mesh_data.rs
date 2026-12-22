@@ -476,11 +476,14 @@ impl PolygonMesh {
 
     /// The per-node wall thickness, cm (§9.5 `wallThickness`).
     ///
-    /// Produced by `AMM::MMI_THICKNESS`, whose compute step is an RPC
-    /// dispatch: the ray direction (inward normal [I]) and the no-hit value
-    /// are server-side (UNCERTAIN-48 parity target). The native getter
-    /// hard-codes the float argument to 1.0 — the X-layer raw getter calls
-    /// `getWallThickness(body, 1.0, &out)`, and a false result throws code 2.
+    /// Produced by `AMM::MMI_THICKNESS` (UNCERTAIN-48, resolved 2026-12-22):
+    /// a local ray kernel fans 20 rays around the flipped (inward) vertex
+    /// normal and stores the minimum unsigned ray-hit distance per vertex
+    /// (propagated to hit faces' vertices); a vertex no ray hits keeps
+    /// FLT_MAX ("infinitely thick"). The returned array is that per-vertex
+    /// vector copied verbatim; the X-layer hard-codes the float argument to
+    /// 1.0 (`getWallThickness(body, 1.0, &out)`, code 2 on a false result),
+    /// which feeds coloring/defect thresholds only, not the values.
     #[must_use]
     pub fn wall_thickness(&self) -> &[f32] {
         &self.wall_thickness

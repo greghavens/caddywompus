@@ -142,19 +142,30 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    triangles and is never empty for a non-empty mesh. Compare: import a mesh
    with no groups (optional runtime differential). Isolated in `PolygonMesh`;
    test `ungrouped_temp_ids_stored_as_given` (active regression).
-10. **`wallThickness` direction and no-hit value** (register 48). Computed by
-    `AMM::MMI_THICKNESS`, whose compute step is an RPC dispatch (the request
-    is serialized with the operation tag "compute"), so the ray direction
-    (inward normal [I]) and the no-hit value are server-side — no thickness
-    kernel exists in any decompiled bridge — and stay a Wine-differential
-    parity target. The API contract is settled from the callers: the X-layer
-    raw getter calls `getWallThickness(body, 1.0, &out)` with the float
-    argument hard-coded to 1.0 (its error string names it literally), the body
-    4×4 transform rides along through `duplicateGeometry`, and a false result
-    throws code 2 `"InternalValidationError :
-    meshBody->getWallThickness(1, wallthickness)"`. The crate stores the
-    per-node values as given, signs accepted. Compare: an open mesh under Wine. Isolated in
-    `PolygonMesh`; test `wall_thickness_round_trips`.
+10. **`wallThickness` direction and no-hit value** (register 48) —
+   **resolved 2026-12-22**. Confirmed from the decompiled chain (the private
+   registry holds the addresses): the thickness kernel is local to the
+   decompiled mesh bodies — the compute step is an in-process dispatch of a
+   bound member closure over a local analysis object, not a serialized
+   request. Rays fan around the FLIPPED (inward) vertex normal: a 20-ray
+   cone of four rings (10/6/3/1 rays) at polar angles 30°/20°/10°/0° from
+   the inward normal, azimuth stepping 2π per ring; each ray origin is the
+   vertex position inset along the normal by a per-component epsilon (a
+   self-hit guard). A value is the unsigned distance from origin to ray hit;
+   per-vertex values are the minimum over the whole cone, propagated to the
+   three vertices of each hit face as well. A vertex no ray ever hits keeps
+   the accumulator's fill value — FLT_MAX ("infinitely thick"), never 0:
+   the defect extractor reads the same values and flags value ≤ threshold,
+   so a 0.0 would read as a defect. The returned array is the per-vertex
+   value vector copied verbatim, indexed by vertex id; the 1.0 float the
+   X-layer hard-codes feeds coloring/defect thresholds only, not the values
+   (its error string names it literally, the body 4×4 transform rides along
+   through `duplicateGeometry`, and a false result throws code 2
+   `"InternalValidationError : meshBody->getWallThickness(1, wallthickness)"`).
+   The crate stores per-node values as given, signs accepted; the container
+   matches. Compare: returned values on a known-thickness mesh under Wine
+   (optional runtime differential). Isolated in `PolygonMesh`; test
+   `wall_thickness_round_trips` (active regression).
 11. **`convexHull` vertex and triangle ordering** (register 49). Hull vertices
     are float-rounded, the hull comes from `AMM::GEOM::create_3d_convex_hull`,
     and the arrays are in hull-mesh id order. The id order and winding are

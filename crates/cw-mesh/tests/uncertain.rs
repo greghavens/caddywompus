@@ -5,7 +5,7 @@
 //! executable statement of what must be compared against Fusion (under Wine)
 //! when the register rows are resolved; questions settled from decompiled
 //! evidence become active regression tests (2026-12-21 wave: items 2, 3 and 4;
-//! 2026-12-22: items 6, 8, 9 and 12). Run the remaining pins with
+//! 2026-12-22: items 6, 8, 9, 10 and 12). Run the remaining pins with
 //! `cargo test -p cw-mesh -- --ignored`.
 
 use std::path::PathBuf;
@@ -397,11 +397,18 @@ fn ungrouped_temp_ids_stored_as_given() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 10: wall thickness round-trips as given (register 48).
+// UNCERTAIN 10: wall thickness direction and no-hit value (register 48) —
+// settled 2026-12-22 from the decompiled chain. The thickness kernel is
+// local to the decompiled mesh bodies: rays fan around the flipped (inward)
+// vertex normal in a 20-ray cone (rings 10/6/3/1 at polar 30°/20°/10°/0°),
+// origins inset along the normal as a self-hit guard, values are unsigned
+// min ray-hit distances propagated to hit faces' vertices; no-hit vertices
+// keep FLT_MAX ("infinitely thick"), never 0. The API array is the
+// per-vertex value vector copied verbatim; the X-layer's 1.0 float feeds
+// coloring/defect thresholds only. The crate stores as given.
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn wall_thickness_round_trips() {
     let mut mesh = PolygonMesh::new();
     mesh.add_node([0.0, 0.0, 0.0]);
