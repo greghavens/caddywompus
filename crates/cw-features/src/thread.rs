@@ -1522,30 +1522,30 @@ impl ThreadFeatureInput {
     }
 
     /// The explicit thread length (§14.3 `threadLength`). Reading it while
-    /// unset raises code 2 and returns null (getter `180573180`).
+    /// unset raises code 2 and returns null.
     pub fn thread_length(&self) -> Result<crate::extent::ValueInput, FeatureError> {
         self.thread_length
             .clone()
             .ok_or(FeatureError::InternalValidation("threadLength is not set"))
     }
 
-    /// Sets the explicit thread length. The setter rejects null with code 3
-    /// (`180573070`); the model's `ValueInput` has no null variant, so the
+    /// Sets the explicit thread length. The setter rejects null with code 3;
+    /// the model's `ValueInput` has no null variant, so the
     /// null rejection is a seam (null cannot be passed).
     pub fn set_thread_length(&mut self, value: crate::extent::ValueInput) {
         self.thread_length = Some(value);
     }
 
     /// The explicit thread offset (§14.3 `threadOffset`). Reading it while
-    /// unset raises code 2 (`1805734f0`).
+    /// unset raises code 2.
     pub fn thread_offset(&self) -> Result<crate::extent::ValueInput, FeatureError> {
         self.thread_offset
             .clone()
             .ok_or(FeatureError::InternalValidation("threadOffset is not set"))
     }
 
-    /// Sets the explicit thread offset. The setter rejects null with code 3
-    /// (`1805733e0`); null cannot be represented (seam).
+    /// Sets the explicit thread offset. The setter rejects null with code 3;
+    /// null cannot be represented (seam).
     pub fn set_thread_offset(&mut self, value: crate::extent::ValueInput) {
         self.thread_offset = Some(value);
     }
