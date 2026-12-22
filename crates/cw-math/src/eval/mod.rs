@@ -2,8 +2,7 @@
 //!
 //! These traits are the contract between geometry producers (NURBS, analytic curves and
 //! surfaces, B-Rep edges and faces) and every consumer (meshing, intersection, CAM, the API
-//! layer). They mirror the method set of Fusion's curve and surface evaluators, adapted to
-//! Rust:
+//! layer). They cover the method set of curve and surface evaluators, adapted to Rust:
 //!
 //! - A small set of **required** methods: the natural parameter range, one combined
 //!   point-and-derivatives evaluation ([`CurveEvaluator::evaluate`],
@@ -43,7 +42,7 @@ pub use curve::{
 };
 pub use surface::{
     NOT_PERIODIC_ARRAY_LEN, ParamAnomaly, Periodicity, PrincipalCurvatures, Singularities,
-    SurfaceDerivatives, SurfaceEvaluator, ZERO_PARTIAL_TOLERANCE, fusion_parametric_range,
+    SurfaceDerivatives, SurfaceEvaluator, ZERO_PARTIAL_TOLERANCE, parametric_range_box,
     principal_curvatures, surface_normal,
 };
 
@@ -71,7 +70,7 @@ pub enum EvalError {
         /// Output length.
         actual: usize,
     },
-    /// A batch input is empty (an invalid argument, as an absent array is in Fusion).
+    /// A batch input is empty (an invalid argument, like an absent array).
     EmptyInput,
     /// A tolerance argument is not strictly positive.
     InvalidTolerance,
