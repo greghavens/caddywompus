@@ -596,9 +596,8 @@ pub const NEW_PROGRAM_TARGETS: [OperatingSystem; 3] = [
 /// and Mac. Python is preselected whatever the default-language preferences say. The name
 /// follows the Script/Add-in choice (`NewScript` or `NewAddIn`) until the user edits it,
 /// and the folder follows it (the scripts or the add-ins folder, captured when the dialog
-/// is made) until the user types a folder or picks one. TypeScript is offered only when
-/// the TypeScript API is enabled (the text `true`); a TypeScript choice made while it was
-/// offered becomes Python when the dialog is shown without it.
+/// is made) until the user types a folder or picks one. All three languages are always
+/// offered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewProgramDialog {
     is_add_in: bool,
@@ -610,7 +609,6 @@ pub struct NewProgramDialog {
     target: usize,
     scripts_folder: String,
     addins_folder: String,
-    typescript_offered: bool,
 }
 
 /// The default name of a new script.
@@ -620,10 +618,9 @@ pub const NEW_ADDIN_NAME: &str = "NewAddIn";
 
 impl NewProgramDialog {
     /// The dialog for a session: `scripts_folder` and `addins_folder` are
-    /// `<defaultPathForScriptsAndAddIns>/Scripts` and `/AddIns`; `typescript_api_enabled`
-    /// is the catalog's text for the TypeScript-API option.
+    /// `<defaultPathForScriptsAndAddIns>/Scripts` and `/AddIns`.
     #[must_use]
-    pub fn new(scripts_folder: &str, addins_folder: &str, typescript_api_enabled: &str) -> Self {
+    pub fn new(scripts_folder: &str, addins_folder: &str) -> Self {
         Self {
             is_add_in: false,
             language: NewProgramLanguage::Python,
@@ -634,31 +631,16 @@ impl NewProgramDialog {
             target: 0,
             scripts_folder: scripts_folder.to_owned(),
             addins_folder: addins_folder.to_owned(),
-            typescript_offered: typescript_api_enabled == "true",
         }
     }
 
     /// The dialog for a manager's session, with its scripts and add-ins folders.
     #[must_use]
-    pub fn for_manager(manager: &ScriptManager, typescript_api_enabled: &str) -> Self {
+    pub fn for_manager(manager: &ScriptManager) -> Self {
         Self::new(
             &manager.paths().user_scripts().to_string_lossy(),
             &manager.paths().user_addins().to_string_lossy(),
-            typescript_api_enabled,
         )
-    }
-
-    /// Shows the dialog again: only a hidden TypeScript choice is changed (to Python).
-    pub fn show(&mut self) {
-        if !self.typescript_offered && self.language == NewProgramLanguage::TypeScript {
-            self.language = NewProgramLanguage::Python;
-        }
-    }
-
-    /// Whether the TypeScript option is shown.
-    #[must_use]
-    pub const fn typescript_offered(&self) -> bool {
-        self.typescript_offered
     }
 
     /// The Script/Add-in choice.
@@ -1050,13 +1032,12 @@ mod tests {
 
     #[test]
     fn new_program_dialog_defaults_and_following_fields() {
-        let mut dialog = NewProgramDialog::new("/u/Scripts", "/u/AddIns", "true");
+        let mut dialog = NewProgramDialog::new("/u/Scripts", "/u/AddIns");
         assert!(!dialog.is_add_in());
         assert_eq!(dialog.language(), NewProgramLanguage::Python);
         assert_eq!(dialog.name(), NEW_SCRIPT_NAME);
         assert_eq!(dialog.folder(), "/u/Scripts");
         assert_eq!(dialog.target(), OperatingSystem::WindowsAndMac);
-        assert!(dialog.typescript_offered());
         dialog.set_add_in(true);
         assert_eq!(
             (dialog.name(), dialog.folder()),
@@ -1079,21 +1060,15 @@ mod tests {
             NewProgramLanguage::Cpp.api_language(),
             ProgrammingLanguage::Cpp
         );
-        // TypeScript shows only for the exact text `true`; a hidden choice becomes Python.
-        let mut hidden = NewProgramDialog::new("/s", "/a", "True");
-        assert!(!hidden.typescript_offered());
-        hidden.set_language(NewProgramLanguage::TypeScript);
-        hidden.show();
-        assert_eq!(hidden.language(), NewProgramLanguage::Python);
+        // Every language can be chosen; nothing gates TypeScript.
         dialog.set_language(NewProgramLanguage::TypeScript);
-        dialog.show();
         assert_eq!(dialog.language(), NewProgramLanguage::TypeScript);
     }
 
     #[test]
     fn new_program_dialog_creates_and_keeps_its_fields() {
         let mut fixture = Fixture::new();
-        let dialog = NewProgramDialog::for_manager(&fixture.manager, "true");
+        let dialog = NewProgramDialog::for_manager(&fixture.manager);
         std::fs::create_dir_all(dialog.folder()).unwrap();
         let entry = dialog.create(&mut fixture.manager).unwrap();
         assert_eq!(entry.name(), NEW_SCRIPT_NAME);
