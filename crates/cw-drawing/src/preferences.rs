@@ -58,14 +58,15 @@ impl GlobalPreferences {
         Ok(())
     }
 
-    /// Whether a component name is omitted: a keyword (trimmed, compared without letter
-    /// case) occurring anywhere in the name.
+    /// Whether a component name is omitted: a keyword (split on commas, trimmed of
+    /// surrounding whitespace, empty ones dropped) occurring anywhere in the name, letter case
+    /// ignored for A-Z only.
     #[must_use]
     pub fn omits(&self, component_name: &str) -> bool {
-        let name = component_name.to_lowercase();
+        let name = component_name.to_ascii_lowercase();
         self.omit_keywords
             .split(',')
-            .map(|k| k.trim().to_lowercase())
+            .map(|k| k.trim().to_ascii_lowercase())
             .filter(|k| !k.is_empty())
             .any(|k| name.contains(&k))
     }
@@ -345,6 +346,21 @@ mod tests {
         g.set_omit_components_with_keywords("Pin, Clip").unwrap();
         assert!(g.omits("Dowel pin 4"));
         assert!(g.omits("CLIP-2"));
+        assert!(!g.omits("Bolt"));
+        // The defaults, matched as plain substrings.
+        let d = GlobalPreferences::default();
+        assert!(d.omits("hex BOLT m6") && d.omits("Thunderbolt") && d.omits("Bolted"));
+        assert!(!d.omits("Plate"));
+        g.set_omit_components_with_keywords(" , Bolt,,\t Nut ,").unwrap();
+        assert!(g.omits("NUT") && !g.omits("Plate"));
+        g.set_omit_components_with_keywords(" plate , pin").unwrap();
+        assert!(g.omits("Base Plate") && g.omits("PIN 3") && g.omits("Spinner"));
+        // Only A-Z fold.
+        g.set_omit_components_with_keywords("écrou").unwrap();
+        assert!(g.omits("écrou m6"));
+        assert!(!g.omits("ÉCROU M6"));
+        // Nothing left after trimming omits nothing.
+        g.set_omit_components_with_keywords(" , ,").unwrap();
         assert!(!g.omits("Bolt"));
         let mut v = DrawingViewPreferences::new(true);
         assert!(v.set_style(DrawingViewStyleTypes::FromParent).is_err());
