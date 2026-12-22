@@ -30,8 +30,9 @@ use cw_expr::{Variable, VariableKind, VariableResolver, VariableValues, evaluate
 use cw_features::ValueInput;
 use cw_units::{ComplexUnit, SimpleUnit, UnitContext, UnitSystem};
 
+use crate::error::SheetMetalError;
 use crate::timeline::Timeline;
-use crate::value::{ANGLE, LENGTH, UNITLESS};
+use crate::value::{ANGLE, LENGTH, LOFT_LENGTH, UNITLESS};
 
 /// What a parameter measures, which fixes the unit its expression must evaluate to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,15 +46,6 @@ pub(crate) enum Quantity {
 }
 
 impl Quantity {
-    /// The evaluation context of this quantity: the unit of a bare number.
-    pub(crate) const fn units(self) -> &'static str {
-        match self {
-            Self::Length => LENGTH,
-            Self::Angle => ANGLE,
-            Self::Unitless => UNITLESS,
-        }
-    }
-
     fn unit(self) -> ComplexUnit {
         match self {
             Self::Length => ComplexUnit::simple(SimpleUnit::Meter),
@@ -62,11 +54,12 @@ impl Quantity {
         }
     }
 
-    /// The unit string `ModelParameter.unit` reports.
+    /// The unit string `ModelParameter.unit` reports: the design's display unit of the
+    /// quantity (millimetres and degrees), empty for a count or a fraction.
     pub(crate) const fn unit_name(self) -> &'static str {
         match self {
-            Self::Length => "cm",
-            Self::Angle => "rad",
+            Self::Length => "mm",
+            Self::Angle => "deg",
             Self::Unitless => "",
         }
     }
@@ -86,13 +79,12 @@ pub(crate) enum Owner {
 pub(crate) struct Entry {
     pub(crate) role: &'static str,
     pub(crate) quantity: Quantity,
+    /// The unit a bare number in the expression reads in.
+    pub(crate) units: &'static str,
     pub(crate) expression: String,
     pub(crate) owner: Owner,
     /// The parameter's place in its feature's listing; `None` keeps it out of every listing.
     pub(crate) rank: Option<u32>,
-    /// The exact value of a parameter made from a real, until its expression is edited: the
-    /// expression shows the real rounded for display, and the value stays the real itself.
-    pub(crate) exact: Option<f64>,
 }
 
 /// The parameters of one design.
@@ -101,6 +93,9 @@ pub(crate) struct ParameterStore {
     /// The last number given out.
     last: u64,
     entries: BTreeMap<u64, Entry>,
+    /// The thickness (cm) of the rule the design last used: `Thickness` in an expression
+    /// when the caller gives no rule of its own.
+    thickness: Option<f64>,
 }
 
 impl ParameterStore {
@@ -112,6 +107,11 @@ impl ParameterStore {
             .expect("the parameter counter of a design cannot run out");
         self.entries.insert(self.last, entry);
         self.last
+    }
+
+    /// Notes the design's current rule thickness (cm).
+    pub(crate) const fn set_thickness(&mut self, thickness: f64) {
+        self.thickness = Some(thickness);
     }
 
     /// The number of the `Thickness` parameter of the rule `key`, created on first use.
@@ -126,10 +126,10 @@ impl ParameterStore {
         self.allocate(Entry {
             role: "Thickness",
             quantity: Quantity::Length,
+            units: LENGTH,
             expression: thickness.to_owned(),
             owner: Owner::Rule(key),
             rank: None,
-            exact: None,
         })
     }
 
@@ -166,10 +166,11 @@ impl ParameterStore {
     }
 
     /// The scope feature expressions evaluate in: every feature parameter of the design,
-    /// and `Thickness` when `thickness` (cm) is given.
+    /// and `Thickness` set to `thickness` (cm), or else to the design's current rule
+    /// thickness.
     pub(crate) fn scope(&self, thickness: Option<f64>) -> Scope {
         Scope {
-            thickness,
+            thickness: thickness.or(self.thickness),
             parameters: self
                 .entries
                 .iter()
@@ -177,8 +178,8 @@ impl ParameterStore {
                 .map(|(&number, entry)| {
                     let value = Stored {
                         quantity: entry.quantity,
+                        units: entry.units,
                         expression: entry.expression.clone(),
-                        exact: entry.exact,
                     };
                     (number, value)
                 })
@@ -253,8 +254,8 @@ impl SheetMetalParameter {
         self.entry().map(|entry| entry.expression)
     }
 
-    /// `unit`: the internal unit of the value (`cm`, `rad`, or empty for a count or a
-    /// fraction).
+    /// `unit`: the display unit of the value (`mm`, `deg`, or empty for a count or a
+    /// fraction); the value itself is in internal units.
     #[must_use]
     pub fn unit(&self) -> Option<&'static str> {
         self.entry().map(|entry| entry.quantity.unit_name())
@@ -267,43 +268,140 @@ impl SheetMetalParameter {
         let entry = self.entry()?;
         self.timeline
             .scope(None)
-            .evaluate(&ValueInput::Expression(self.name()), entry.quantity.units())
+            .evaluate(&ValueInput::Expression(self.name()), entry.units)
+    }
+
+    /// `expression` setter: a new expression for the parameter, applied at once (the
+    /// timeline is recomputed; no roll-back is needed). A bare number reads in the display
+    /// unit (`mm` for a length, `deg` for an angle). The expression may name `Thickness`
+    /// and other parameters.
+    ///
+    /// # Errors
+    /// Code 3, with nothing changed, when the parameter no longer exists or the
+    /// expression does not evaluate to a finite value of the parameter's kind: a parse
+    /// error, an unknown name, the wrong unit kind, a reference back to the parameter
+    /// itself (directly or through others), or a non-finite result.
+    pub fn set_expression(&self, expression: &str) -> Result<bool, SheetMetalError> {
+        crate::value::api(|| {
+            let entry = self
+                .entry()
+                .ok_or(SheetMetalError::BadApi(PARAMETER_DELETED_MSG))?;
+            let display = match entry.quantity {
+                Quantity::Length => Some("mm"),
+                Quantity::Angle => Some("deg"),
+                Quantity::Unitless => None,
+            };
+            let text = with_unit(expression, display);
+            let candidate = self.timeline.with_parameters(|store| {
+                let mut copy = store.clone();
+                if let Some(edited) = copy.get_mut(self.number) {
+                    edited.expression.clone_from(&text);
+                }
+                copy
+            });
+            candidate
+                .scope(None)
+                .evaluate(&ValueInput::Expression(self.name()), entry.units)
+                .ok_or(SheetMetalError::BadApi(INVALID_EXPRESSION_MSG))?;
+            self.timeline.with_parameters(|store| {
+                if let Some(edited) = store.get_mut(self.number) {
+                    edited.expression = text;
+                }
+            });
+            self.timeline.recompute();
+            Ok(true)
+        })
     }
 }
 
-/// How a real value is written into a new parameter's expression.
+/// A parameter edit on a parameter that no longer exists (code 3).
+const PARAMETER_DELETED_MSG: &str = "the parameter no longer exists";
+/// A parameter expression that does not evaluate to a value of the parameter's kind
+/// (code 3).
+const INVALID_EXPRESSION_MSG: &str =
+    "the expression does not evaluate to a finite value of the parameter's kind";
+
+/// `text` with `unit` written after it when it is a bare number; otherwise as given.
+fn with_unit(text: &str, unit: Option<&str>) -> String {
+    let trimmed = text.trim();
+    let bare = !trimmed.is_empty()
+        && trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'-' | b'+' | b'e' | b'E'))
+        && trimmed.parse::<f64>().is_ok();
+    match unit {
+        Some(unit) if bare => format!("{trimmed} {unit}"),
+        _ => text.to_owned(),
+    }
+}
+
+impl Display {
+    /// The unit a bare number reads in, and is written with, for this role.
+    pub(crate) const fn units(self) -> &'static str {
+        match self {
+            Self::Millimetres => LENGTH,
+            Self::Centimetres => LOFT_LENGTH,
+            Self::Radians => ANGLE,
+            Self::Bare => UNITLESS,
+        }
+    }
+}
+
+/// The unit a value of a role is written in when it becomes a parameter's expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Display {
-    /// A length shown in millimetres.
+    /// A length written in millimetres.
     Millimetres,
-    /// A length shown in centimetres.
+    /// A length written in centimetres.
     Centimetres,
-    /// An angle shown in degrees.
-    Degrees,
-    /// A count or fraction: the bare number.
+    /// An angle written in radians.
+    Radians,
+    /// A count or a fraction: the bare number.
     Bare,
 }
 
-/// `number` written with at most 15 significant digits, without trailing zeros.
-fn format_number(number: f64) -> String {
-    if number == 0.0 {
-        return "0".to_owned();
-    }
-    let rounded: f64 = format!("{number:.14e}").parse().unwrap_or(number);
+/// `number` at seven decimals with the trailing zeros (and a bare point) dropped.
+fn seven_decimals(number: f64) -> String {
+    let text = format!("{number:.7}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0".to_owned() } else { text.to_owned() }
+}
+
+/// `number` at 17 significant digits, as short as that allows.
+fn seventeen_digits(number: f64) -> String {
+    let rounded: f64 = format!("{number:.16e}").parse().unwrap_or(number);
     format!("{rounded}")
 }
 
-/// The expression text a value becomes: a real is written in the display unit of its
-/// role, an expression string is kept as given.
+/// The expression text a real becomes: the number in the role's unit at seven decimals
+/// with the unit shown, or a count at full precision. The parameter's value is read back
+/// from this text, so it carries that rounding.
+pub(crate) fn real_text(number: f64, display: Display) -> String {
+    match display {
+        Display::Millimetres => format!("{} mm", seven_decimals(number * 10.0)),
+        Display::Centimetres => format!("{} cm", seven_decimals(number)),
+        Display::Radians => format!("{} rad", seven_decimals(number)),
+        Display::Bare => seventeen_digits(number),
+    }
+}
+
+/// The expression text a value becomes: a real as [`real_text`]; a string as given, with
+/// the role's unit written after a bare number.
 pub(crate) fn expression_text(value: &ValueInput, display: Display) -> String {
     match value {
-        ValueInput::Expression(text) => text.clone(),
-        ValueInput::Real(number) => match display {
-            Display::Millimetres => format!("{} mm", format_number(number * 10.0)),
-            Display::Centimetres => format!("{} cm", format_number(*number)),
-            Display::Degrees => format!("{} deg", format_number(number.to_degrees())),
-            Display::Bare => format!("{number}"),
-        },
+        ValueInput::Expression(text) => {
+            let unit = display.units();
+            with_unit(text, (!unit.is_empty()).then_some(unit))
+        }
+        ValueInput::Real(number) => real_text(*number, display),
+    }
+}
+
+/// Writes every slot's value as the expression text its parameter will hold, so the
+/// feature computes with the value the parameter will have.
+pub(crate) fn normalize(slots: Vec<Slot<'_>>) {
+    for slot in slots {
+        *slot.value = ValueInput::Expression(expression_text(slot.value, slot.display));
     }
 }
 
@@ -361,15 +459,10 @@ impl Numbers {
                     (&*slot.value, existing),
                     (ValueInput::Expression(text), Some(number)) if *text == parameter_name(number)
                 );
-                let exact = match &*slot.value {
-                    ValueInput::Real(number) => Some(*number),
-                    ValueInput::Expression(_) => None,
-                };
                 let number = match existing.and_then(|number| store.get_mut(number).map(|e| (number, e))) {
                     Some((number, entry)) => {
                         if !names_itself {
                             entry.expression = expression_text(slot.value, slot.display);
-                            entry.exact = exact;
                         }
                         entry.rank = slot.rank;
                         number
@@ -377,10 +470,10 @@ impl Numbers {
                     None => store.allocate(Entry {
                         role: slot.role,
                         quantity: slot.quantity,
+                        units: slot.display.units(),
                         expression: expression_text(slot.value, slot.display),
                         owner: Owner::Node(node),
                         rank: slot.rank,
-                        exact,
                     }),
                 };
                 *slot.value = ValueInput::Expression(parameter_name(number));
@@ -403,8 +496,8 @@ const THICKNESS_ID: u32 = 0;
 #[derive(Clone, Debug)]
 struct Stored {
     quantity: Quantity,
+    units: &'static str,
     expression: String,
-    exact: Option<f64>,
 }
 
 /// The names a feature expression can use, with their values.
@@ -426,19 +519,13 @@ impl fmt::Debug for Scope {
 
 impl Scope {
     /// A scope with no names in it.
+    #[cfg(test)]
     pub(crate) fn empty() -> Self {
         Self {
             thickness: None,
             parameters: BTreeMap::new(),
             visiting: RefCell::new(Vec::new()),
         }
-    }
-
-    /// The same parameters with `Thickness` set to `thickness` (cm).
-    #[must_use]
-    pub(crate) fn with_thickness(mut self, thickness: f64) -> Self {
-        self.thickness = Some(thickness);
-        self
     }
 
     /// The value of `value` in internal units, or `None` when it does not evaluate in the
@@ -464,14 +551,11 @@ impl Scope {
         let Some(stored) = self.parameters.get(&number) else {
             return f64::NAN;
         };
-        if let Some(exact) = stored.exact {
-            return exact;
-        }
         if self.visiting.borrow().contains(&number) {
             return f64::NAN;
         }
         self.visiting.borrow_mut().push(number);
-        let value = self.evaluate_text(&stored.expression, stored.quantity.units());
+        let value = self.evaluate_text(&stored.expression, stored.units);
         self.visiting.borrow_mut().pop();
         value.unwrap_or(f64::NAN)
     }
@@ -514,13 +598,18 @@ mod tests {
     use super::*;
 
     fn feature(role: &'static str, quantity: Quantity, expression: &str, rank: u32) -> Entry {
+        let units = match quantity {
+            Quantity::Length => LENGTH,
+            Quantity::Angle => ANGLE,
+            Quantity::Unitless => UNITLESS,
+        };
         Entry {
             role,
             quantity,
+            units,
             expression: expression.to_owned(),
             owner: Owner::Node(0),
             rank: Some(rank),
-            exact: None,
         }
     }
 
@@ -593,7 +682,7 @@ mod tests {
         display: Display,
         value: &'a mut ValueInput,
     ) -> Slot<'a> {
-        let quantity = if display == Display::Degrees {
+        let quantity = if display == Display::Radians {
             Quantity::Angle
         } else {
             Quantity::Length
@@ -614,12 +703,21 @@ mod tests {
         assert_eq!(expression_text(&real(2.0), Display::Millimetres), "20 mm");
         assert_eq!(expression_text(&real(0.07), Display::Millimetres), "0.7 mm");
         assert_eq!(expression_text(&real(2.0), Display::Centimetres), "2 cm");
+        // Seven decimals: an angle stays in radians and loses the rest.
         assert_eq!(
-            expression_text(&real(std::f64::consts::FRAC_PI_2), Display::Degrees),
-            "90 deg"
+            expression_text(&real(std::f64::consts::FRAC_PI_2), Display::Radians),
+            "1.5707963 rad"
         );
+        assert_eq!(
+            expression_text(&real(-std::f64::consts::FRAC_PI_2), Display::Radians),
+            "-1.5707963 rad"
+        );
+        assert_eq!(expression_text(&real(0.012345678), Display::Millimetres), "0.1234568 mm");
+        // A count keeps full precision.
         assert_eq!(expression_text(&real(-0.5), Display::Bare), "-0.5");
+        assert_eq!(expression_text(&real(0.1 + 0.2), Display::Bare), "0.30000000000000004");
         assert_eq!(expression_text(&real(0.0), Display::Millimetres), "0 mm");
+        assert_eq!(expression_text(&real(-1e-9), Display::Millimetres), "0 mm");
         // A string is kept as given.
         assert_eq!(
             expression_text(&text("Thickness / 2"), Display::Millimetres),
@@ -642,9 +740,9 @@ mod tests {
         let parameter = numbers.parameter(&timeline, "HemLength", 0).unwrap();
         assert_eq!(parameter.name(), "d2");
         assert_eq!(parameter.expression().as_deref(), Some("20 mm"));
-        // The value is the real itself.
-        assert_eq!(parameter.value(), Some(2.0));
-        assert_eq!(parameter.unit(), Some("cm"));
+        // The value is read back from the text.
+        assert!((parameter.value().unwrap() - 2.0).abs() < 1e-12);
+        assert_eq!(parameter.unit(), Some("mm"));
         // A redefine that adds a gap keeps the length's number and gives the gap the next.
         let mut gap = text("Thickness");
         numbers.reconcile(
@@ -661,10 +759,8 @@ mod tests {
             store.listed(0).into_iter().map(parameter_name).collect()
         });
         assert_eq!(names, ["d3", "d2"]);
-        assert_eq!(
-            numbers.parameter(&timeline, "HemGap", 0).unwrap().value(),
-            Some(0.25)
-        );
+        let gap = numbers.parameter(&timeline, "HemGap", 0).unwrap();
+        assert!((gap.value().unwrap() - 0.25).abs() < 1e-12);
         // A new value for a kept role edits that parameter in place.
         let mut length = ValueInput::Real(3.0);
         numbers.reconcile(
@@ -682,7 +778,7 @@ mod tests {
             0,
             vec![
                 slot("HemLength", 0, Display::Millimetres, &mut length),
-                slot("HemAngle", 1, Display::Degrees, &mut angle),
+                slot("HemAngle", 1, Display::Radians, &mut angle),
             ],
         );
         assert_eq!(angle, text("d4"));
