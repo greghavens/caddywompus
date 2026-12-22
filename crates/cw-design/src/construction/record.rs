@@ -610,12 +610,13 @@ impl State {
             })
             .map(|(i, _)| *i)
             .collect();
+        let maps = self.path_cache();
         for c in consumers {
             let to_target = self.target_map(c);
             let Some(r) = self.construction.records.get_mut(&c) else {
                 continue;
             };
-            freeze(&mut r.definition, index, gone.shape, &self.path_cache(), to_target.as_ref());
+            freeze(&mut r.definition, index, gone.shape, &maps, to_target.as_ref());
         }
         self.touch(gone.component);
     }

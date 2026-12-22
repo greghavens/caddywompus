@@ -1587,6 +1587,11 @@ impl State {
                     *n = name.to_owned();
                 }
             }
+            EntryData::Construction { .. } => {
+                if let Some(r) = self.construction.records.get_mut(&index) {
+                    r.name = name.to_owned();
+                }
+            }
             _ => {
                 if let Some(e) = self.entry_mut(index) {
                     match &mut e.data {
