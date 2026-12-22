@@ -6037,3 +6037,296 @@ fn direct_edit_null_rejection_codes() {
         FeatureErrorCode::InternalValidationError
     );
 }
+
+/// CF-215: draft, emboss and extend have no compute seam — creation records
+/// handle-only state (face/edge/profile handles) and the compute layer models
+/// none of the three families (the CF-76 precedent); the kernel entry points
+/// (`DraftComputeUtil` → `SMITweakReblend`, `EmbossComputeUtil` →
+/// `SMISurfThicken`, `SurfaceExtendComputeUtil` → `SMISurfExtend`) resolve
+/// geometry the handle-only state cannot supply.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn draft_emboss_extend_have_no_compute() {
+    use cw_features::{
+        DraftFeatures, DraftPlane, EmbossFeatures, ExtendFeatures, SurfaceExtendTypes, add_draft,
+        add_emboss, add_extend,
+    };
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    let face = FaceId::new(1);
+    let draft = DraftFeatures::create_input(vec![face], DraftPlane::BRepFace(face), true);
+    let draft_id = add_draft(&mut comp, &draft).unwrap();
+    // The emboss creation requires only the depth; the profile/face lists may
+    // be empty at this layer.
+    let emboss = EmbossFeatures::create_input(vec![], vec![], ValueInput::Real(0.2));
+    let emboss_id = add_emboss(&mut comp, &emboss).unwrap();
+    let extend = ExtendFeatures::create_input(
+        vec![],
+        ValueInput::Real(0.5),
+        SurfaceExtendTypes::NaturalSurfaceExtendType,
+    );
+    let extend_id = add_extend(&mut comp, &extend).unwrap();
+
+    for id in [draft_id, emboss_id, extend_id] {
+        comp.roll_to(id).unwrap();
+        assert!(
+            comp.computed(id).is_none(),
+            "the compute layer models no draft/emboss/extend"
+        );
+    }
+}
+
+/// CF-216: mirror, move and path-pattern have no compute seam — the transform
+/// request values are settled and modelled, but the entity geometry the
+/// kernels (`SMIMoveFaces`/`SMI_LOCALOPS_MOVE`, `SMIPattern*`) apply them to
+/// is handle-only; the path-pattern path evaluation (M-Z §22.1) needs resolved
+/// Path geometry the handle layer does not carry.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn mirror_move_path_pattern_have_no_compute() {
+    use cw_features::{
+        MirrorEntity, MirrorFeatures, MirrorPlane, MoveEntity, MoveFeatures, MoveTransform,
+        PathPatternEntity, PathPatternFeatures, PatternDistanceType, add_mirror, add_move,
+        add_path_pattern,
+    };
+    use cw_topology::{BodyId, FaceId};
+
+    let mut comp = Component::new();
+    let face = FaceId::new(1);
+    let mirror = MirrorFeatures::create_input(
+        vec![MirrorEntity::BRepFace(face)],
+        MirrorPlane::BRepFace(face),
+    );
+    let mirror_id = add_mirror(&mut comp, &mirror).unwrap();
+    let move_input = MoveFeatures::create_input(
+        vec![MoveEntity::BRepBody(BodyId::new(0))],
+        MoveTransform::identity(),
+    );
+    let move_id = add_move(&mut comp, &move_input).unwrap();
+    let path_pattern = PathPatternFeatures::create_input(
+        vec![PathPatternEntity::BRepBody(BodyId::new(0))],
+        cw_features::Path::new(),
+        ValueInput::Real(2.0),
+        ValueInput::Real(1.0),
+        PatternDistanceType::SpacingPatternDistanceType,
+    )
+    .unwrap();
+    let path_pattern_id = add_path_pattern(&mut comp, &path_pattern).unwrap();
+
+    for id in [mirror_id, move_id, path_pattern_id] {
+        comp.roll_to(id).unwrap();
+        assert!(
+            comp.computed(id).is_none(),
+            "the compute layer models no mirror/move/path-pattern"
+        );
+    }
+}
+
+/// CF-217: the rectangular-pattern per-instance spacing is wired
+/// (`instance_spacing`: extent type = distance/(count − 1), spacing type =
+/// distance, 0 when count < 2), but the element positions are a compute gap —
+/// the direction vectors must be resolved from the direction-entity handles
+/// and the instance positions need resolved geometry.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rectangular_pattern_positions_have_no_compute() {
+    use cw_features::{
+        PatternDistanceType, RectangularDirectionEntity, RectangularPatternEntity,
+        RectangularPatternFeatures, add_rectangular_pattern,
+    };
+    use cw_topology::{BodyId, EdgeId};
+
+    let mut comp = Component::new();
+    let input = RectangularPatternFeatures::create_input(
+        vec![RectangularPatternEntity::BRepBody(BodyId::new(0))],
+        RectangularDirectionEntity::BRepEdge(EdgeId::new(1)),
+        ValueInput::Real(3.0),
+        ValueInput::Real(2.0),
+        PatternDistanceType::SpacingPatternDistanceType,
+    )
+    .unwrap();
+    let id = add_rectangular_pattern(&mut comp, &input).unwrap();
+
+    // The spacing formula itself is settled and wired (the observable
+    // preserved at this layer): extent type divides by count − 1.
+    assert_eq!(
+        cw_features::RectangularPatternState::instance_spacing(
+            2.0,
+            3,
+            PatternDistanceType::ExtentPatternDistanceType
+        ),
+        1.0
+    );
+
+    comp.roll_to(id).unwrap();
+    assert!(
+        comp.computed(id).is_none(),
+        "the compute layer models no rectangular-pattern positions"
+    );
+}
+
+/// CF-218: the five surface-utility families (stitch, thicken, offset, patch,
+/// surface delete face) have no compute seam — the kernel entry points
+/// (`SMI_STITCH`, `SMI_THICKEN`, `SMI_OFFSET`, `SMI_NPATCH`,
+/// `deleteFacesWithoutHealing`) resolve geometry the handle-only state cannot
+/// supply (the CF-76 precedent).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn surface_utilities_have_no_compute() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{
+        OffsetFeatures, PatchBoundaryCurve, PatchFeatures, StitchFeatures, ThickenFeatures,
+        add_offset, add_patch, add_stitch, add_surface_delete_face, add_thicken,
+    };
+    use cw_topology::{BodyId, EdgeId, FaceId};
+
+    let mut comp = Component::new();
+    let face = FaceId::new(1);
+    let stitch = StitchFeatures::create_input(
+        vec![BodyId::new(0)],
+        ValueInput::Real(0.01),
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    let stitch_id = add_stitch(&mut comp, &stitch).unwrap();
+    let thicken = ThickenFeatures::create_input(
+        vec![face],
+        ValueInput::Real(0.5),
+        false,
+        FeatureOperations::NewBodyFeatureOperation,
+        false,
+    );
+    let thicken_id = add_thicken(&mut comp, &thicken).unwrap();
+    let offset = OffsetFeatures::create_input(
+        vec![face],
+        ValueInput::Real(0.5),
+        FeatureOperations::NewBodyFeatureOperation,
+        false,
+    );
+    let offset_id = add_offset(&mut comp, &offset).unwrap();
+    let patch = PatchFeatures::create_input(
+        PatchBoundaryCurve::BRepEdge(EdgeId::new(1)),
+        FeatureOperations::NewBodyFeatureOperation,
+    )
+    .unwrap();
+    let patch_id = add_patch(&mut comp, &patch).unwrap();
+    let delete_id = add_surface_delete_face(&mut comp, vec![face]).unwrap();
+
+    for id in [stitch_id, thicken_id, offset_id, patch_id, delete_id] {
+        comp.roll_to(id).unwrap();
+        assert!(
+            comp.computed(id).is_none(),
+            "the compute layer models no surface utility"
+        );
+    }
+}
+
+/// CF-219: delete face has no compute seam — creation records face handles
+/// only (`add_delete_face` takes a plain `Vec<FaceId>`); the healing output
+/// (`DeleteFaceComputeUtil::deleteFaces` = `SMI_REMOVE_AND_REPAIR`) needs
+/// resolved geometry (the CF-47/CF-76 precedent).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn delete_face_have_no_compute() {
+    use cw_features::add_delete_face;
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    let id = add_delete_face(&mut comp, vec![FaceId::new(1)]).unwrap();
+
+    comp.roll_to(id).unwrap();
+    assert!(
+        comp.computed(id).is_none(),
+        "the compute layer models no delete face"
+    );
+}
+
+/// CF-220: unstitch and untrim have no compute seam — untrim computes through
+/// `ParametricSurfaceUntrimRequest` with `SMI_PATCH_HOLE` (ASMREM232, the
+/// entry point the dispatch names); the loops are stored as edge references
+/// and the handle-only state cannot supply geometry.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn unstitch_untrim_have_no_compute() {
+    use cw_features::{UnstitchEntity, UntrimFeatures, UntrimLoopTypes, add_unstitch, add_untrim};
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    let unstitch_id =
+        add_unstitch(&mut comp, vec![UnstitchEntity::Face(FaceId::new(1))], false).unwrap();
+    let untrim = UntrimFeatures::create_input_from_faces(
+        vec![FaceId::new(1)],
+        UntrimLoopTypes::AllLoops,
+        None,
+    );
+    let untrim_id = add_untrim(&mut comp, &untrim).unwrap();
+
+    for id in [unstitch_id, untrim_id] {
+        comp.roll_to(id).unwrap();
+        assert!(
+            comp.computed(id).is_none(),
+            "the compute layer models no unstitch/untrim"
+        );
+    }
+}
+
+/// CF-221: web has no compute seam — the model records the curve array,
+/// thickness and target-body handle; the web body needs the chain grouping (a
+/// kernel property, CF-197) and resolved geometry (the `SMIRib` wrapper,
+/// `SMI_TWEAK_REBLEND` rib draft, `SMI_OFFSET_PLANAR_WIRE` wire offset).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn web_have_no_compute() {
+    use cw_features::{WebFeatures, add_web};
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    // The web creation has no argument checks at this layer; the curve list
+    // may be empty.
+    let web = WebFeatures::create_input(vec![], ValueInput::Real(0.5), BodyId::new(7));
+    let id = add_web(&mut comp, &web).unwrap();
+
+    comp.roll_to(id).unwrap();
+    assert!(
+        comp.computed(id).is_none(),
+        "the compute layer models no web"
+    );
+}
+
+/// CF-222: the four direct-edit families with a feature class (OffsetFaces,
+/// ReplaceFace, ReverseNormal, Remove) have no compute seam — the module
+/// records "the request executes (compute layer — not modelled at this
+/// layer)"; the settled kernel entry points (`Ns::SurfaceReverseNormalRequest`,
+/// `Na::SoftDeleteRequest`, `SMI_REPLACE_FACE`, `SMI_LOCALOPS_OFFSET`/
+/// `SMI_LOCALOPS_MOVE`) resolve geometry the handle-only state cannot supply.
+/// (MergeFaces has no feature class, so there is no feature to compute.)
+#[test]
+#[ignore = "needs differential confirmation"]
+fn direct_edit_families_have_no_compute() {
+    use cw_features::{
+        OffsetFacesFeatures, RemoveItem, ReplaceFaceFeatures, ReplaceFaceTarget, add_offset_faces,
+        add_remove, add_replace_face, add_reverse_normal,
+    };
+    use cw_topology::{BodyId, FaceId};
+
+    let mut comp = Component::new();
+    let offset_faces =
+        OffsetFacesFeatures::create_input(vec![FaceId::new(1)], ValueInput::Real(2.0));
+    let offset_id = add_offset_faces(&mut comp, &offset_faces).unwrap();
+    let replace_face = ReplaceFaceFeatures::create_input(
+        vec![FaceId::new(1)],
+        true,
+        ReplaceFaceTarget::Face(FaceId::new(2)),
+    );
+    let replace_id = add_replace_face(&mut comp, &replace_face).unwrap();
+    let reverse_id = add_reverse_normal(&mut comp, Some(vec![BodyId::new(0)])).unwrap();
+    let remove_id = add_remove(&mut comp, Some(RemoveItem::Body(BodyId::new(1)))).unwrap();
+
+    for id in [offset_id, replace_id, reverse_id, remove_id] {
+        comp.roll_to(id).unwrap();
+        assert!(
+            comp.computed(id).is_none(),
+            "the compute layer models no direct-edit family"
+        );
+    }
+}

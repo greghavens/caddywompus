@@ -2125,3 +2125,133 @@ the generic internal-validation description (§3.1 `180474bc0`); the
 Remove direct-design failure is code 3 (`RequestFailed`).
 **Needs:** differential confirmation of the null-rejection codes.
 **Pin:** `direct_edit_null_rejection_codes`.
+
+### CF-215 — Draft/Emboss/Extend compute gap
+The three families have settled compute entry points (§24.2) but no compute
+seam at this layer: draft computes through `DraftComputeUtil` with
+`SMITweakReblend::UpdateTweakReblendTaper` (ASMTWK232; the local-op variants
+`SMI_LOCALOPS_TAPER`/`SMI_TWEAK_REBLEND` live in ASMLOP232), emboss through
+`EmbossComputeUtil` with `SMISurfThicken` (ASMOFST232 — the profile is wrapped
+onto the target faces, then thickened), extend through
+`SurfaceExtendComputeUtil` with `SMISurfExtend` (ASMLOP232/ASMLOPT232; the
+sheet-extension kernel class `SMI_EXTEND_SHEET` with its general, perpendicular
+and ruled variants). Creation records handle-only state (face/edge/profile
+handles; cw-features has no geometry registry — only the extrude `profiles`
+vector is resolved geometry), so no simplification preserves the settled
+observables and the dispatch permits registering the compute gap (the CF-76
+precedent). cw-nurbs (`NurbsSurface::create`, the ruled-surface route) is a
+workspace dependency reserved for when the compute layer lands.
+**Needs:** oracle face/body reads for draft, emboss and extend recomputes.
+**Pin:** `draft_emboss_extend_have_no_compute`.
+
+### CF-216 — Mirror/Move/PathPattern compute gap
+The transform request values are settled and modelled (MirrorPlane/MirrorEntity
+with the same-kind rule; the six `MoveFeatureDefinition` variants plus the
+`MoveTransform` matrix; PathPattern's startPoint/flip/symmetric/orientation
+flags and the §4.4 endpoint rule). What the kernel applies them to — the
+entity geometry — is handle-only: the transform kernels are `SMIMoveFaces`/
+`SMI_LOCALOPS_MOVE` (ASMLOP232) and the `SMIPattern*` wrappers. PathPattern
+recompute reads the stored reference point first (`180c5fc20`; for birthdays
+through 133 the branch at `180c5fd62` retains it) and from 134 replaces the
+point by the path evaluation (§22.1) — path evaluation needs the resolved
+Path geometry the handle layer does not carry, and the per-instance
+translations are geometry-dependent. No simplification preserves the settled
+observables; the dispatch permits registering the compute gap.
+**Needs:** oracle instance positions for mirror, move and path-pattern
+recomputes.
+**Pin:** `mirror_move_path_pattern_have_no_compute`.
+
+### CF-217 — Rectangular-pattern element positions compute gap
+The per-instance spacing formula is settled and already wired:
+`RectangularPatternFeature::instance_spacing` (extent type =
+distance/(count − 1), spacing type = distance, 0 whenever count < 2; M-Z
+§4.5), and the direction-two defaults are settled and modelled (unset
+`quantityTwo` receives the helper's initial count 3, unset `distanceTwo`
+receives distance 0 — the three coincident rows of §22.1). The gap is the
+element positions: the direction vectors must be resolved from the direction
+entities (linear edge, construction axis, sketch line or an existing
+RectangularPatternFeature — all handles) and instance position = entity origin
++ i·spacing·direction needs resolved geometry. The kernel entry points are the
+`SMIPattern*` wrappers and `SMI_PATTERN_BODIES`/`SMI_PATTERN_FACES`
+(ASMBOOL232). The state layer is handle-only (the CF-76 argument applies), so
+the positions are registered as the compute gap.
+**Needs:** oracle instance positions for a rectangular-pattern recompute.
+**Pin:** `rectangular_pattern_positions_have_no_compute`.
+
+### CF-218 — Stitch/Thicken/Offset/Patch/SurfaceDeleteFace compute gap
+The five surface-utility families have settled kernel entry points but no
+compute seam at this layer: stitch → `SMI_STITCH` (ASMBOOL232 — the expected
+kernel behind Stitch, §11.1); thicken → `SMI_THICKEN` (ASMSHL232,
+set_both = symmetric); offset → `SMI_OFFSET` (ASMSHL232; the OffsetFaces use
+is inferred, §11.4) with the `SMISurfOffset`/`SMISurfBodyOffset` wrappers;
+patch → `SMI_NPATCH` (ASMNPCH232, wrapper `SMINPatch` — boundaries,
+constraints, continuity tolerances, weights, fit type); surface delete face →
+`deleteFacesWithoutHealing` (§24.2, the surface variant of the delete-face
+compute util). All five record handle-only state (body/face/edge/sketch-curve
+handles; the patch boundary curve is a handle), cw-features has no geometry
+registry, so no simplification preserves the settled observables and the
+dispatch permits registering the compute gap.
+**Needs:** oracle surface reads for stitch, thicken, offset, patch and
+surface-delete-face recomputes.
+**Pin:** `surface_utilities_have_no_compute`.
+
+### CF-219 — DeleteFace compute gap
+Delete face has a settled compute entry point (§24.2:
+`DeleteFaceComputeUtil` — `deleteFaces` with healing versus
+`deleteFacesWithoutHealing` for the surface delete) and the healing kernel is
+`SMI_REMOVE_AND_REPAIR` (ASMREM232, M-Z kernel table). The crate records face
+handles only (`add_delete_face` takes a plain `Vec<FaceId>`, no argument
+checks); the healing output — gap fill and topology repair — needs resolved
+geometry the handle-only state cannot supply. No simplification preserves the
+settled observables; the dispatch permits registering the compute gap (the
+CF-47/CF-76 precedent).
+**Needs:** oracle body reads for a delete-face recompute.
+**Pin:** `delete_face_have_no_compute`.
+
+### CF-220 — Unstitch/Untrim compute gap
+Untrim has the settled request and kernel entry points the dispatch names:
+`ParametricSurfaceUntrimRequest`/`SurfaceUntrimRequest`, compute `1809b56e0`,
+and `SMI_PATCH_HOLE` (ASMREM232) for the surface untrim; the loops are stored
+as edge references, so face-based inputs are reduced to their loop edges at
+creation (M-Z compute table). Unstitch is the stitch inverse
+(`DcSurfaceUnStitchFeature`, `180a5a750`) and belongs to the same
+ASMREM232 patch-holes/remove-and-repair kernel family. Both families record
+handle-only state (face/body/edge handles) and cw-features has no geometry
+registry, so no simplification preserves the settled observables and the
+dispatch permits registering the compute gap.
+**Needs:** oracle surface reads for unstitch and untrim recomputes.
+**Pin:** `unstitch_untrim_have_no_compute`.
+
+### CF-221 — Web compute gap
+Web (M-Z §20) computes through `DcWebFeature` (`180a6a440`) and the `SMIRib`
+wrapper (NsASMInterface10; the rib draft reaches `SMI_TWEAK_REBLEND` at
+`1800f1140`, and the wire-offset path uses `SMI_OFFSET_PLANAR_WIRE`,
+ASMOFST232); the health keys `INVALID_WEB_TOOL`, `INVALID_RIB_TOOL` and
+`RIB_COMPUTE_FAILED` are in the §24.5 identifier map. The model records the
+curve array, thickness, target-body handle and extent state (ToNext default);
+the web body itself needs the chain grouping (a kernel property, CF-197) and
+resolved curve/face geometry — the ToNext extent intersects with the nearest
+faces of the target body. The state layer is handle-only, so no simplification
+preserves the settled observables and the dispatch permits registering the
+compute gap. (Rib §9.2 is not modelled as a separate family in this crate;
+only `RibWebExtentTypes` is shared with Web.)
+**Needs:** oracle body reads for a web recompute.
+**Pin:** `web_have_no_compute`.
+
+### CF-222 — Direct-edit families compute gap
+The five §3 direct-edit families (OffsetFaces, ReplaceFace, ReverseNormal,
+Remove, MergeFaces; item 8f) model the request and state only — the module
+doc records "the request executes (compute layer — not modelled at this
+layer)". The settled kernel entry points are: ReverseNormal →
+`Ns::SurfaceReverseNormalRequest`; Remove → `Na::SoftDeleteRequest`;
+ReplaceFace → `SMI_REPLACE_FACE` (ASMBLND232, `add_faces`/`add_tool_faces`/
+`add_tool_body`/`prepare`/`compute`, wrapper `SMIReplaceFaceReblend`);
+OffsetFaces/MergeFaces → the local operations (`SMI_LOCALOPS_OFFSET`,
+`SMI_LOCALOPS_MOVE`, ASMLOP232) and the boolean kernels (ASMBOOL232); the
+tangent-chain traversal runs through `NsASMInterface10::findTangentFaces`
+(restricted to convexity-2 edges). A direct design's result exists only as
+the modified B-Rep (§3.1); the handle-only state cannot supply geometry, so
+no simplification preserves the settled observables and the dispatch permits
+registering the compute gap.
+**Needs:** oracle B-Rep reads for the direct-edit operations.
+**Pin:** `direct_edit_families_have_no_compute`.
