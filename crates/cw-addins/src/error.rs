@@ -27,6 +27,14 @@ pub enum ErrorCode {
     ObjectDeleted = 4,
     /// The operation itself failed.
     OperationFailed = 5,
+    /// An expression could not be evaluated.
+    ExpressionError = 6,
+    /// The geometry is invalid.
+    InvalidGeometry = 7,
+    /// A failure particular to one class.
+    ClassSpecific = 100,
+    /// A failure particular to one member.
+    FunctionSpecific = 200,
 }
 
 impl ErrorCode {
@@ -43,6 +51,10 @@ impl ErrorCode {
             Self::BadApiCall => FeatureErrorCode::BadApiCallError,
             Self::ObjectDeleted => FeatureErrorCode::UnderlyingObjectDeletedError,
             Self::OperationFailed => FeatureErrorCode::OperationFailed,
+            Self::ExpressionError => FeatureErrorCode::ExpressionError,
+            Self::InvalidGeometry => FeatureErrorCode::InvalidGeometryError,
+            Self::ClassSpecific => FeatureErrorCode::ClassSpecificError,
+            Self::FunctionSpecific => FeatureErrorCode::FunctionSpecificError,
         }
     }
 }
@@ -171,5 +183,25 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(last_error(), (3, "inner".to_owned()));
+    }
+
+    #[test]
+    fn every_code_is_recorded_with_its_public_value() {
+        for (code, value) in [
+            (ErrorCode::Unexpected, 1),
+            (ErrorCode::InternalValidation, 2),
+            (ErrorCode::BadApiCall, 3),
+            (ErrorCode::ObjectDeleted, 4),
+            (ErrorCode::OperationFailed, 5),
+            (ErrorCode::ExpressionError, 6),
+            (ErrorCode::InvalidGeometry, 7),
+            (ErrorCode::ClassSpecific, 100),
+            (ErrorCode::FunctionSpecific, 200),
+        ] {
+            assert_eq!(code.value(), value);
+            let failed: AddinResult<()> = api(|| Err(AddinError::new(code, "failed")));
+            assert!(failed.is_err());
+            assert_eq!(last_error(), (value, "failed".to_owned()));
+        }
     }
 }
