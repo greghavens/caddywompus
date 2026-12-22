@@ -2,3 +2,4 @@
 //! staged edits), hole machining and the shared hole filters.
 
 pub mod filters;
+pub mod recognition;
