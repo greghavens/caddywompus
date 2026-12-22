@@ -5,7 +5,7 @@
 //! Coordinates are stored as `f32` (Fusion's mesh width — §7.1 `addByTriangleMeshData` narrows coordinates to 32-bit floats
 //! before storing, and the API exposes widened `double` views of the same
 //! data). Node normals are **per node**, not per triangle (§9.3). Units:
-//! lengths cm, angles radians (dispatch Conventions).
+//! lengths cm, angles radians.
 
 use cw_math::Point3;
 
@@ -14,11 +14,11 @@ use crate::MeshError;
 /// A triangle mesh (§9.3): nodes, per-node normals, triangle connectivity,
 /// per-node texture coordinates and the tolerance it was generated with.
 ///
-/// `nodeIndices` is `int[3t]`: zero-based indices into the node arrays (§9.3 [I]).
+/// `nodeIndices` is `int[3t]`: zero-based indices into the node arrays (§9.3).
 /// `triangleCount` truncates a trailing partial triple: the index count is not
-/// checked for multiple-of-3 (§7.1 `addByTriangleMeshData` item 5; the kernel
+/// checked for multiple-of-3 (§7.1 `addByTriangleMeshData` item 5; Fusion
 /// reads floor(indexCount/3) triples, so a partial triple is never read —
-/// UNCERTAIN-77 resolved 2026-12-22).
+/// UNCERTAIN.md item 6 resolved 2026-12-22).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TriangleMesh {
     nodes: Vec<[f32; 3]>,
@@ -29,7 +29,7 @@ pub struct TriangleMesh {
     /// (u, v) per node in the face's parametric space (§9.3 `textureCoordinates`).
     ///
     /// For body-level meshes (`MeshBody.displayMesh`) and untextured cases the
-    /// array length and meaning are UNCERTAIN-80.
+    /// array length and meaning are UNCERTAIN.md item 13.
     texture_coordinates: Vec<[f32; 2]>,
     /// The tolerance this mesh was generated with (cm); for display meshes, the
     /// tolerance actually used (§9.3 `surfaceTolerance`).
@@ -270,7 +270,7 @@ impl TriangleMeshList {
 
     /// The mesh that best fits (§9.4 `bestMesh`).
     ///
-    /// **Parity quirk** (§9.4): the implementation does **not** compare
+    /// **Parity quirk** (§9.4): Fusion does **not** compare
     /// tolerances — it returns the **last** entry in list order. An empty list
     /// is an internal error (code 2) and the result is null.
     ///
@@ -331,13 +331,13 @@ impl PolygonFace {
 /// `MeshBody.mesh`): mixed triangles, quads and n-gons.
 ///
 /// The triangle, quad and polygon index arrays index **both** the node array and
-/// the normal array with the same value (§9.5 [H]), so the normal array is
+/// the normal array with the same value (§9.5), so the normal array is
 /// addressed per node and its length equals `nodeCount`. Storage
 /// holds exactly one normal per vertex — there is no
 /// crease mechanism in mesh storage —
 /// so a node that needs two normals (sharp edge) must appear twice in the
 /// node array as distinct vertices; the normal array is never longer than
-/// the node array (UNCERTAIN-46, resolved 2026-12-22).
+/// the node array (UNCERTAIN.md item 8, resolved 2026-12-22).
 ///
 /// The normals are derived from the stored geometry whenever they are read
 /// (see [`normal_vectors_as_float`](Self::normal_vectors_as_float)), so they
@@ -351,7 +351,7 @@ pub struct PolygonMesh {
     /// triangle in increasing triangle-id order. Group ids are 1-based; the
     /// value 0 marks a triangle with no group (the mesh's group counter
     /// starts at 1, reserving 0). Fusion's getters pass recorded values
-    /// through unchanged at every layer (UNCERTAIN-47, resolved 2026-12-22).
+    /// through unchanged at every layer (UNCERTAIN.md item 9, resolved 2026-12-22).
     triangle_face_group_temp_ids: Vec<i32>,
     /// Per-node wall thickness, cm (§9.5 `wallThickness`).
     wall_thickness: Vec<f32>,
@@ -552,13 +552,11 @@ impl PolygonMesh {
 
     /// The per-node wall thickness, cm (§9.5 `wallThickness`).
     ///
-    /// Produced by Fusion's thickness kernel (UNCERTAIN-48,
-    /// resolved 2026-12-22): a ray kernel around the flipped
-    /// (inward) vertex normal stores the minimum unsigned ray-hit distance
-    /// per vertex; a vertex no ray hits keeps FLT_MAX ("infinitely thick").
-    /// The returned array is that per-vertex vector copied verbatim; the
-    /// call's float argument feeds coloring/defect thresholds only, not the
-    /// values (code 2 on a false result).
+    /// Fusion's result (UNCERTAIN.md item 10, resolved 2026-12-22): measured
+    /// from each vertex inward, against its normal, as the minimum unsigned
+    /// hit distance; a vertex nothing is hit from keeps FLT_MAX ("infinitely
+    /// thick"). The returned array holds one value per vertex; the call's
+    /// float argument does not change the values (code 2 on a false result).
     #[must_use]
     pub fn wall_thickness(&self) -> &[f32] {
         &self.wall_thickness
@@ -676,20 +674,20 @@ impl PolygonMesh {
     /// The 3-D convex hull (§9.5 `convexHull`).
     ///
     /// Applies `transform` (null means identity) to each vertex — widened
-    /// f32→f64, transformed in f64, narrowed back to f32 (the precision
-    /// conversions before the kernel — UNCERTAIN-49)
-    /// — and computes the hull with the ported GeometricTools kernel ([`crate::hull`]).
-    /// The model side narrows every live vertex to 32-bit floats and **fails
+    /// f32→f64, transformed in f64, narrowed back to f32 (UNCERTAIN.md
+    /// item 11)
+    /// — and computes the hull with the ported GeometricTools hull ([`crate::hull`]).
+    /// Every vertex is narrowed to 32-bit floats; the call **fails
     /// (false) when there are no vertices**; on failure both caller arrays
     /// stay untouched and data is never returned with `false`.
     ///
-    /// Output contract: vertices are emitted in ascending sparse-id order
-    /// (the kernel's input indices = ascending vertex id), widened to
-    /// `double` as a flat xyz array; triangles follow the kernel's
+    /// Output contract: vertices come out in ascending vertex-id order
+    /// (the hull's input indices = ascending vertex id), widened to
+    /// `double` as a flat xyz array; triangles follow the hull's
     /// deterministic order with indices remapped through the compact
     /// old-id→new-index table. Degenerate hulls (dimension
-    /// below 3 — a point, segment or planar polygon) are discarded by
-    /// Fusion's wrapper: they fail here as well.
+    /// below 3 — a point, segment or planar polygon) fail in Fusion and
+    /// fail here as well.
     ///
     /// # Errors
     /// Code 2 when there are no vertices, and code 2 for a degenerate hull.
@@ -726,7 +724,7 @@ impl PolygonMesh {
             ));
         }
 
-        // Vertices: ascending sparse-id order, widened f32→f64; the compact
+        // Vertices: ascending vertex-id order, widened f32→f64; the compact
         // old-id→new-index table remaps the triangle indices.
         let mut positions = Vec::with_capacity(3 * hull.vertices.len());
         let mut remap = vec![u32::MAX; points.len()];
@@ -758,8 +756,8 @@ impl PolygonMesh {
 ///
 /// **Hidden** (§9.6): the settled record has a single member, `transform`,
 /// returning the `core::Matrix2D` placing the texture image in parametric (UV)
-/// space (UNCERTAIN-50 resolved: the class is an unreachable interface stub —
-/// no factory, collection or getter on any class produces an instance). The
+/// space (UNCERTAIN.md item 12 resolved: no factory, collection or getter on
+/// any class returns an instance). The
 /// workspace has no `Matrix2D` type yet (cw-math stops at `Matrix3`), so the
 /// type is a documented placeholder rather than a guess.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -781,9 +779,8 @@ impl TextureImage {
 ///   bounding-box diagonal of the **owning B-Rep body** (cm) — the body's box is
 ///   used even when the manager came from a face, lump or shell. Any integer
 ///   **8..=15 inclusive** is accepted (9, 10, 12 and 14 work although they are
-///   not enum members); anything else is code 3 (UNCERTAIN-43 resolved). Only
-///   `surfaceTolerance` changes: the other settings keep their values
-///   (UNCERTAIN-42 resolved).
+///   not enum members); anything else is code 3. Only
+///   `surfaceTolerance` changes: the other settings keep their values.
 /// - `surfaceTolerance`: any value ≥ 0 stored, including +∞; a negative value
 ///   and NaN are code 3 (the test is "0 ≤ value").
 /// - `maxSideLength` / `maxAspectRatio`: **use one storage slot** (parity
@@ -811,7 +808,7 @@ impl TriangleMeshCalculator {
     }
 
     /// Sets the quality level (§9.2 `setQuality`): the return is `bool` — false
-    /// for a level outside 8..=15, which surfaces as code 3 (UNCERTAIN-43).
+    /// for a level outside 8..=15, which surfaces as code 3.
     #[must_use]
     pub fn set_quality(&mut self, level: i32) -> bool {
         if (8..=15).contains(&level) {
@@ -853,7 +850,7 @@ impl TriangleMeshCalculator {
     /// The surface tolerance, cm (§9.2), or `None` when unset. A fresh
     /// calculator leaves this unset: Fusion's default is indeterminate
     /// — so
-    /// `None` ("never set") is the faithful encoding (UNCERTAIN-44).
+    /// `None` ("never set") is the faithful encoding (UNCERTAIN.md item 7).
     #[must_use]
     pub fn surface_tolerance(&self) -> Option<f64> {
         self.surface_tolerance
@@ -917,7 +914,7 @@ impl TriangleMeshCalculator {
     }
 
     /// Computes a new mesh (§9.2 `calculate`): null on failure; does not change
-    /// the display meshes [I].
+    /// the display meshes.
     ///
     /// Fusion requires at least one face to mesh (internal error
     /// otherwise) and runs its triangle mesher (not reproduced in this
@@ -1045,7 +1042,7 @@ mod tests {
         assert_eq!(err.code(), cw_geom::ErrorCode::InternalValidationError);
     }
 
-    /// §9.2 (UNCERTAIN-43 resolved): quality level accepted only for 8..=15.
+    /// §9.2: quality level accepted only for 8..=15.
     #[test]
     fn quality_level_range() {
         let mut calc = TriangleMeshCalculator::new();
