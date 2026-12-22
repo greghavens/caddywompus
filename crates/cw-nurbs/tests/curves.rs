@@ -1217,10 +1217,6 @@ fn strokes_subdivide_at_midpoints() {
     }
 }
 
-fn dist2d(a: Point2, b: Point2) -> f64 {
-    (a.x - b.x).hypot(a.y - b.y)
-}
-
 /// Rational Bézier evaluation of a homogeneous polygon (projective de Casteljau), returned
 /// in homogeneous form.
 fn bezier_homogeneous(poly: &[Homogeneous], t: f64) -> Homogeneous {
