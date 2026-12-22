@@ -8,10 +8,11 @@
 //! keeps the resulting geometry with no timeline entry.
 
 pub(crate) mod compute;
-pub(crate) mod definition;
+pub mod definition;
 pub mod entity;
 pub mod geometry;
 pub mod messages;
+pub mod record;
 
 pub use entity::{
     ConstructionEntity, ConstructionKey, ConstructionKind, EdgeRef, FaceRef, OriginItem,

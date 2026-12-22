@@ -13,7 +13,7 @@ use super::geometry::{AxisLine, CurveGeometry, PlaneFrame, SurfaceGeometry};
 
 /// A value of a definition.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) enum Value {
+pub enum Value {
     /// An expression, evaluated in the slot's unit.
     Expression(String),
     /// A real number in internal units (cm, rad or unitless).
@@ -35,7 +35,7 @@ pub(crate) enum SlotUnit {
 
 /// A reference to an input, by design-local indices.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) enum RefSpec {
+pub enum RefSpec {
     /// A transient plane.
     Plane(PlaneFrame),
     /// A transient point.
@@ -142,7 +142,7 @@ pub(crate) enum RefSpec {
 
 /// A profile of a sketch reference.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ProfileSpec {
+pub struct ProfileSpec {
     /// The profile id.
     pub id: u32,
     /// The plane.
@@ -157,7 +157,7 @@ pub(crate) struct ProfileSpec {
 
 /// A snap point as a definition input.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct SnapSpec {
+pub struct SnapSpec {
     /// The host entity.
     pub host: RefSpec,
     /// The disambiguating reference entity.
@@ -207,7 +207,7 @@ impl RefSpec {
 
 /// How a construction plane is defined.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) enum PlaneDef {
+pub enum PlaneDef {
     /// A fixed plane (`ConstructionPlaneByPlaneDefinition`): origin planes, planes without
     /// history and `setByPlane`.
     ByPlane(PlaneFrame),
@@ -310,7 +310,7 @@ pub(crate) enum PlaneDef {
 
 /// How a construction axis is defined.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) enum AxisDef {
+pub enum AxisDef {
     /// A fixed line (`ConstructionAxisByLineDefinition`).
     ByLine(AxisLine),
     /// The axis of a cylindrical, conical or toroidal face.
@@ -355,7 +355,7 @@ pub(crate) enum AxisDef {
 
 /// How a construction point is defined.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) enum PointDef {
+pub enum PointDef {
     /// At a point entity or a fixed position (`ConstructionPointPointDefinition`).
     Point {
         /// The point entity (a transient point for a point without history).
@@ -402,7 +402,7 @@ pub(crate) enum PointDef {
 
 /// A construction definition of any kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) enum Definition {
+pub enum Definition {
     /// A plane.
     Plane(PlaneDef),
     /// An axis.

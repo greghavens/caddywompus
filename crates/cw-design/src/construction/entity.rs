@@ -80,7 +80,7 @@ impl OriginItem {
 
 /// What a construction handle points at, by design-local indices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) enum Target {
+pub enum Target {
     /// An origin item of a component.
     Origin(u64, OriginItem),
     /// A user construction entity.
