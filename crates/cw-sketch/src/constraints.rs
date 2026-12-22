@@ -93,6 +93,12 @@ pub enum GeometricConstraint {
     /// carry `is_fixed`. The variant exists because the lost WIP carried a solver-level
     /// record; its shape is registered (`UNCERTAIN.md` item 21).
     Lock { entity: EntityId },
+    /// A horizontal constraint on a line (§11.2, `addHorizontal`): the line runs along the
+    /// sketch X axis.
+    Horizontal { line: EntityId },
+    /// A vertical constraint on a line (§11.2, `addVertical`): the line runs along the
+    /// sketch Y axis.
+    Vertical { line: EntityId },
 }
 
 impl GeometricConstraint {
@@ -113,6 +119,7 @@ impl GeometricConstraint {
             Self::PointOn { point, curve } => vec![*point, *curve],
             Self::OnSurface { point } => vec![*point],
             Self::Axis { entity } | Self::Lock { entity } => vec![*entity],
+            Self::Horizontal { line } | Self::Vertical { line } => vec![*line],
             Self::Polygon { vertices, center } => {
                 let mut out = vertices.clone();
                 out.push(*center);
