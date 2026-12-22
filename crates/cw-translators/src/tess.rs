@@ -1413,7 +1413,6 @@ mod tests {
                 Point3::new(0.0, 0.0, 2.0),
                 1.0,
             )
-            .unwrap()
             .unwrap();
         let tol = 0.001;
         let mesh = tessellate_body(&body, &settings(tol)).unwrap();
@@ -1452,7 +1451,6 @@ mod tests {
                 Point3::new(0.0, 0.0, 3.0),
                 0.0,
             )
-            .unwrap()
             .unwrap();
         let mesh = tessellate_body(&body, &settings(0.002)).unwrap();
         let exact = std::f64::consts::PI * 3.0 / 3.0;
@@ -1536,7 +1534,6 @@ mod tests {
                 Point3::new(0.0, 0.0, 2.0),
                 1.0,
             )
-            .unwrap()
             .unwrap();
         // The cylinder's loops all run with the face on their right: each cap circle is
         // clockwise about the outward cap normal, and the side band uses the same edges
