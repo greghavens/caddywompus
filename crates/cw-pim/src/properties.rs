@@ -166,17 +166,28 @@ pub fn fallback_part_number(component: &ComponentInfo) -> String {
     }
 }
 
-/// The stored product values of one component.
+/// The stored product values of one component, and the default part number generated
+/// when the component was made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComponentProperties {
     values: BTreeMap<(String, String), String>,
-    generated_part_number: Option<String>,
+    default_part_number: String,
 }
 
 impl ComponentProperties {
-    /// An empty store.
+    /// An empty store with no generated default part number.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The store of a newly made component: empty, with a freshly generated default part
+    /// number recorded. The value is not stored as the part number; an unset part number
+    /// still reads as the component name.
+    pub fn new_component<C: PartNumberClock>(generator: &DefaultPartNumberGenerator<C>) -> Self {
+        Self {
+            values: BTreeMap::new(),
+            default_part_number: generator.generate(),
+        }
     }
 
     /// A stored value.
@@ -293,14 +304,19 @@ impl ComponentProperties {
         }
     }
 
-    /// Records the default part number generated for this component.
-    pub fn record_generated_part_number(&mut self, value: &str) {
-        self.generated_part_number = Some(value.to_string());
+    /// The default part number generated for this component (empty when none was).
+    pub fn get_default_part_number(&self) -> &str {
+        &self.default_part_number
+    }
+
+    /// Replaces the recorded default part number.
+    pub fn set_default_part_number(&mut self, value: &str) {
+        self.default_part_number = value.to_string();
     }
 
     /// Whether `value` is the default part number recorded for this component.
     pub fn is_default_part_number(&self, value: &str) -> bool {
-        self.generated_part_number.as_deref() == Some(value)
+        self.default_part_number == value
     }
 }
 
@@ -527,10 +543,25 @@ mod tests {
     #[test]
     fn default_part_numbers_are_recognised_by_the_recorded_value() {
         let mut props = ComponentProperties::new();
+        assert_eq!(props.get_default_part_number(), "");
         assert!(!props.is_default_part_number("2026-03-04-05-06-10-998"));
-        props.record_generated_part_number("2026-03-04-05-06-10-998");
+        props.set_default_part_number("2026-03-04-05-06-10-998");
         assert!(props.is_default_part_number("2026-03-04-05-06-10-998"));
         assert!(!props.is_default_part_number("2026-03-04-05-06-10-999"));
+    }
+
+    #[test]
+    fn a_new_component_records_a_generated_default_but_reads_its_name() {
+        let g = DefaultPartNumberGenerator::new(Scripted {
+            times: vec![10_998, 10_998],
+            next: AtomicI64::new(0),
+        });
+        let a = ComponentProperties::new_component(&g);
+        let b = ComponentProperties::new_component(&g);
+        assert_eq!(a.get_default_part_number(), "2026-03-04-05-06-10-998");
+        assert_eq!(b.get_default_part_number(), "2026-03-04-05-06-10-999");
+        assert_eq!(a.iter().count(), 0);
+        assert_eq!(a.part_number(&part("Bracket")), "Bracket");
     }
 
     struct Scripted {
