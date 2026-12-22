@@ -466,6 +466,9 @@ impl<P: ControlPoint> NurbsCurve<P> {
     ) -> Result<(), EvalError> {
         self.check_on_curve(from)?;
         self.check_on_curve(to)?;
+        if tolerance <= 0.0 {
+            return Err(EvalError::InvalidTolerance);
+        }
         let mut ev = EvalCache::new(self);
         let mut prm = Vec::new();
         let mut pts = Vec::new();
