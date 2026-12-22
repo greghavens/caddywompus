@@ -1,6 +1,7 @@
-//! The arena's derived edge index: bulk edits through `parts_mut` must not
-//! silently corrupt incidence, and the checked reconstruction path
-//! (`rebuild_index`) must pick every stored co-edge up.
+//! The arena: wires and their co-edge order, and the derived edge index.
+//! Bulk edits through `parts_mut` must not silently corrupt incidence, and
+//! the checked reconstruction path (`rebuild_index`) must pick every stored
+//! co-edge up.
 
 mod common;
 
@@ -314,4 +315,109 @@ fn removal_shifts_ids_and_rebuild_skips_dangling_references() {
     assert_eq!(topo.edge_coedges(EdgeId::new(0)), &[c0]);
     assert_eq!(topo.edge_coedges(EdgeId::new(1)), &[c1]);
     assert!(topo.edge_coedges(EdgeId::new(2)).is_empty());
+}
+
+/// A body with one open wire of straight edges through `points`, its
+/// co-edges added in `order` (indices into the chain of edges, each
+/// forward). Returns the topology, the wire and the edges in chain order.
+fn body_with_wire(
+    points: &[cw_math::Point3],
+    order: &[usize],
+) -> (Topology, cw_topology::WireId, Vec<EdgeId>) {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let wire = topo.add_wire(cw_topology::WireOwner::Body(body)).unwrap();
+    let vertices: Vec<_> = points.iter().map(|&p| topo.add_vertex(p)).collect();
+    let edges: Vec<EdgeId> = (1..points.len())
+        .map(|i| {
+            topo.add_edge(line(points[i - 1], points[i]), vertices[i - 1], vertices[i])
+                .unwrap()
+        })
+        .collect();
+    for &i in order {
+        topo.add_wire_coedge(edges[i], wire, true).unwrap();
+    }
+    (topo, wire, edges)
+}
+
+#[test]
+fn open_wire_on_a_body_is_valid_and_walks_in_chain_order() {
+    let points = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)];
+    let (topo, wire, edges) = body_with_wire(&points, &[0, 1]);
+    let problems = cw_topology::validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+    let walked: Vec<EdgeId> = traversal::wire_coedges(&topo, wire)
+        .iter()
+        .map(|&c| topo.coedge(c).unwrap().edge)
+        .collect();
+    assert_eq!(walked, edges);
+    // wire co-edges bound no face
+    assert!(topo.edge_faces(edges[0]).is_empty());
+}
+
+#[test]
+fn wire_walk_follows_connections_not_storage_order() {
+    let points = [
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+    ];
+    // stored as first, last, middle: the walk from the first co-edge
+    // reaches the middle edge before the last
+    let (topo, wire, edges) = body_with_wire(&points, &[0, 2, 1]);
+    let walked: Vec<EdgeId> = traversal::wire_coedges(&topo, wire)
+        .iter()
+        .map(|&c| topo.coedge(c).unwrap().edge)
+        .collect();
+    assert_eq!(walked, edges);
+}
+
+#[test]
+fn wire_coedges_on_one_edge_keep_their_stored_order() {
+    // three wire uses of one edge are never sorted around it
+    let points = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)];
+    let (mut topo, wire, edges) = body_with_wire(&points, &[0]);
+    let second = topo.add_wire_coedge(edges[0], wire, false).unwrap();
+    let third = topo.add_wire_coedge(edges[0], wire, true).unwrap();
+    let ring = traversal::coedge_ring(&topo, edges[0]);
+    assert_eq!(ring[1..], [second, third]);
+}
+
+#[test]
+fn wire_without_coedges_is_rejected() {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let wire = topo.add_wire(cw_topology::WireOwner::Body(body)).unwrap();
+    let problems = cw_topology::validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![cw_topology::TopologyError::WireWithoutCoedges {
+            index: wire.index()
+        }]
+    );
+}
+
+#[test]
+fn coedge_of_a_missing_wire_is_rejected() {
+    let points = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)];
+    let (mut topo, _, _) = body_with_wire(&points, &[0]);
+    topo.parts_mut().coedges[0].owner = cw_topology::CoEdgeOwner::Wire(cw_topology::WireId::new(5));
+    topo.rebuild_index();
+    let problems = cw_topology::validity::check(&topo);
+    assert!(
+        problems.contains(&cw_topology::TopologyError::BrokenCoedgeStructure { index: 0 }),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn edge_without_uses_is_not_a_problem() {
+    let mut topo = Topology::new();
+    let a = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let b = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    topo.add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), a, b)
+        .unwrap();
+    let problems = cw_topology::validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
 }
