@@ -262,3 +262,12 @@ pub(crate) fn join_pair(timeline: &Timeline, dx: f64) -> (EdgeRef, EdgeRef) {
         edge_anywhere(timeline, [dx, 7.0, 1.0], [dx + 10.0, 7.0, 1.0]),
     )
 }
+
+/// The value a parameter holds (cm, rad or unitless) as a real, rounded to 12 decimals so
+/// a value read back from its millimetre text compares with the real it was made from.
+pub(crate) fn held(
+    parameter: Option<crate::parameters::SheetMetalParameter>,
+) -> Option<cw_features::ValueInput> {
+    let value = parameter?.value()?;
+    Some(cw_features::ValueInput::Real((value * 1e12).round() / 1e12))
+}
