@@ -481,10 +481,11 @@ impl SheetComponent {
 /// The components of a pre-ordered component list (browser order, depth first, parents
 /// before their children) that get sheets, each distinct component once: with `all_levels`
 /// false only first-level components. A component followed by deeper ones is a
-/// sub-assembly owning that run. Linked components are left out unless the preferences
-/// include them; in automatic mode (`automatic`) so are components matching an omission
-/// keyword and parts holding only meshes (unless the preferences include those). A component
-/// left out does not take its children with it.
+/// sub-assembly owning that run. A linked component is left out with everything under it
+/// unless the preferences include linked components. In automatic mode (`automatic`) a
+/// component matching an omission keyword gets no sheet but its children are still
+/// visited, and parts holding only meshes are left out unless the preferences include them.
+/// Detecting fasteners by geometry finds nothing locally.
 fn sheet_components(
     model: &ModelRef,
     comps: &[ModelComponent],
@@ -494,17 +495,24 @@ fn sheet_components(
 ) -> Vec<SheetComponent> {
     let mut seen: Vec<&str> = Vec::new();
     let mut out = Vec::new();
+    // The level of a linked component whose subtree is being skipped.
+    let mut skipping: Option<u32> = None;
     for (i, c) in comps.iter().enumerate() {
-        if seen.contains(&c.name.as_str()) {
+        if skipping.is_some_and(|l| c.level > l) {
             continue;
         }
-        seen.push(&c.name);
+        skipping = None;
         if !all_levels && c.level > 1 {
             continue;
         }
         if c.external && !g.is_external_components_included {
+            skipping = Some(c.level);
             continue;
         }
+        if seen.contains(&c.name.as_str()) {
+            continue;
+        }
+        seen.push(&c.name);
         let run: Vec<String> = comps[i + 1..]
             .iter()
             .take_while(|d| d.level > c.level)
