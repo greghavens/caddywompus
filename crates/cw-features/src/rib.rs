@@ -42,7 +42,6 @@ use crate::error::{FeatureError, record_feature_error};
 use crate::extent::{PlaneId, ValueInput};
 use crate::extrude::value_text;
 use crate::feature::{Feature, FeatureClass, FeatureHealthState, FeatureId};
-use crate::loft::SketchCurveId;
 use crate::parameter::{ModelParameter, ParamId};
 use crate::polyhedral::same_point;
 use crate::sketch_driven::SketchDrivenState;
@@ -55,11 +54,12 @@ const RIB_ROLES: [&str; 4] = ["rThickness", "rDepth", "rDraftAngle", "rFilletRad
 // The entities
 // ---------------------------------------------------------------------------
 
-/// A straight sketch curve of a rib profile with its model-space end points.
+/// A straight sketch curve of a rib profile (raw handle, the sketch-point
+/// precedent of the scale family) with its model-space end points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RibCurve {
-    /// The sketch curve.
-    pub curve: SketchCurveId,
+    /// The sketch curve handle.
+    pub id: u64,
     /// The start point.
     pub start: Point3,
     /// The end point.
@@ -919,12 +919,11 @@ pub fn compute_rib(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::component::ComponentId;
     use crate::error::{FeatureErrorCode, clear_last_error, get_last_error};
 
     fn line(i: u64, a: (f64, f64), b: (f64, f64)) -> RibCurve {
         RibCurve {
-            curve: SketchCurveId(ComponentId::NULL, i),
+            id: i,
             start: Point3::new(a.0, 0.0, a.1),
             end: Point3::new(b.0, 0.0, b.1),
         }
