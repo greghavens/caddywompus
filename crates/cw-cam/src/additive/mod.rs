@@ -4,6 +4,7 @@
 
 pub mod fea;
 pub mod fea_input;
+pub mod print_setting;
 pub mod script;
 pub mod support;
 
