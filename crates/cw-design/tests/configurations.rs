@@ -313,3 +313,141 @@ fn the_table_survives_save_and_reopen() {
     assert!((reopened.parameter_value(p2).unwrap() - 3.0).abs() < 1e-9);
     assert!(reopened.is_configured_design());
 }
+
+mod joints {
+    use super::code;
+    use cw_design::assemblies::api::AssemblyKey;
+    use cw_design::assemblies::geometry::JointGeometry;
+    use cw_design::assemblies::input::JointSide;
+    use cw_design::configurations::table::FeatureAspect;
+    use cw_design::construction::{ConstructionEntity, OriginItem};
+    use cw_design::types::{OccurrencePath, translation};
+    use cw_design::Design;
+
+    fn occurrence(d: &mut Design, x: f64) -> OccurrencePath {
+        let r = d.root_component_key();
+        d.add_new_component(r, translation(x, 0.0, 0.0)).unwrap().into()
+    }
+
+    fn origin_point(d: &Design, o: &OccurrencePath) -> JointGeometry {
+        let c = d.occurrence_component(o.clone()).unwrap();
+        let k = d.origin_construction(c, OriginItem::Point).unwrap();
+        let proxy = d.construction_create_for_assembly_context(&k, o).unwrap();
+        JointGeometry::create_by_point(Some(&ConstructionEntity::Construction(proxy))).unwrap()
+    }
+
+    fn x_of(d: &Design, o: &OccurrencePath) -> f64 {
+        d.occurrence_transform2(o.clone()).unwrap()[3]
+    }
+
+    /// A point 2 cm up the z axis of an occurrence's component, seen through it.
+    fn raised_point(d: &mut Design, o: &OccurrencePath) -> JointGeometry {
+        let comp = d.occurrence_component(o.clone()).unwrap();
+        let plane = |d: &Design, item| {
+            ConstructionEntity::Construction(d.origin_construction(comp, item).unwrap())
+        };
+        let mut input = d.create_construction_plane_input(comp, None).unwrap();
+        input
+            .set_by_offset(d, &plane(d, OriginItem::XyPlane), &cw_design::ValueInput::Real(2.0))
+            .unwrap();
+        let offset = d.add_construction_plane(&input).unwrap();
+        let mut input = d.create_construction_point_input(comp, None).unwrap();
+        input
+            .set_by_three_planes(
+                d,
+                &ConstructionEntity::Construction(offset),
+                &plane(d, OriginItem::XzPlane),
+                &plane(d, OriginItem::YzPlane),
+            )
+            .unwrap();
+        let point = d.add_construction_point(&input).unwrap();
+        let proxy = d.construction_create_for_assembly_context(&point, o).unwrap();
+        JointGeometry::create_by_point(Some(&ConstructionEntity::Construction(proxy))).unwrap()
+    }
+
+    fn z_of(d: &Design, o: &OccurrencePath) -> f64 {
+        d.occurrence_transform2(o.clone()).unwrap()[11]
+    }
+
+    /// A joint from the origin of `a` (at 0) to the grounded `b` (at 10), with a spare
+    /// occurrence `c` at -50; also a point raised 2 cm in `a`.
+    fn joined(d: &mut Design) -> (OccurrencePath, OccurrencePath, AssemblyKey, JointGeometry) {
+        let c = occurrence(d, -50.0);
+        let a = occurrence(d, 0.0);
+        let raised = raised_point(d, &a);
+        let b = occurrence(d, 10.0);
+        d.set_occurrence_grounded(b.clone(), true).unwrap();
+        let one = JointSide::Geometry(origin_point(d, &a));
+        let two = JointSide::Geometry(origin_point(d, &b));
+        let r = d.root_component_key();
+        let input = d.create_joint_input(r, Some(one), Some(two)).unwrap();
+        let j = d.add_joint(&input).unwrap();
+        (c, a, j, raised)
+    }
+
+    #[test]
+    fn flip_and_snap_columns_drive_the_joint() {
+        let mut d = Design::new_parametric();
+        let (c, a, j, raised) = joined(&mut d);
+        let top = d.create_configured_design().unwrap();
+        let flip = d
+            .add_config_joint_aspect_column(&top, &j, FeatureAspect::JointFlip)
+            .unwrap();
+        let title = format!("{} Flip", d.assembly_name(&j).unwrap());
+        assert_eq!(d.config_column_title(&flip).unwrap(), title);
+        let snap = d
+            .add_config_joint_aspect_column(&top, &j, FeatureAspect::JointSnapOne)
+            .unwrap();
+        // Adding the snap-one column adds nothing else.
+        assert_eq!(d.config_columns(&top).unwrap().len(), 3);
+        // One default snap, unnamed, read as "<joint> Snap 1"; every row uses it.
+        let snaps = d.config_snaps(&snap).unwrap();
+        assert_eq!(snaps.len(), 1);
+        let joint_name = d.assembly_name(&j).unwrap();
+        assert_eq!(d.config_snap_name(&snaps[0]).unwrap(), format!("{joint_name} Snap 1"));
+        let r1 = d.config_row_item(&top, 0).unwrap();
+        let cell1 = d.config_row_cell(&r1, 2).unwrap();
+        assert_eq!(d.config_cell_snap(&cell1).unwrap(), snaps[0]);
+        // A flip cell starts from the joint.
+        let f1 = d.config_row_cell(&r1, 1).unwrap();
+        assert!(!d.config_cell_aspect_bool(&f1).unwrap());
+        // Snaps need the joint rolled back.
+        let other = raised;
+        assert_eq!(code(d.add_config_snap(&snap, "", &other)), 3);
+        // Re-submitting the joint's own geometry returns the existing snap.
+        let own = origin_point(&d, &a);
+        assert_eq!(d.add_config_snap(&snap, "", &own).unwrap(), snaps[0]);
+        let entry = d.assembly_timeline_object(&j).unwrap().unwrap();
+        d.roll_to(entry, true).unwrap();
+        // Geometry from another occurrence is refused.
+        let foreign = origin_point(&d, &c);
+        assert_eq!(code(d.add_config_snap(&snap, "", &foreign)), 3);
+        let new = d.add_config_snap(&snap, "", &other).unwrap();
+        assert_eq!(d.config_snap_name(&new).unwrap(), "New Snap");
+        // The new snap goes in front of the default one.
+        assert_eq!(d.config_snaps(&snap).unwrap(), vec![new.clone(), snaps[0].clone()]);
+        assert_eq!(code(d.add_config_snap(&snap, "New Snap", &own)), 3);
+        // A snap no row uses can be deleted; one in use cannot.
+        assert_eq!(code(d.delete_config_snap(&snaps[0])), 3);
+        // Only the joint's current snap can be renamed.
+        assert_eq!(code(d.set_config_snap_name(&new, "Other")), 3);
+        d.set_config_snap_name(&snaps[0], "Home").unwrap();
+        assert_eq!(d.config_snap_by_name(&snap, "Home").unwrap(), Some(snaps[0].clone()));
+        assert_eq!(code(d.config_snap_by_name(&snap, "")), 2);
+        d.move_to_end().unwrap();
+        // A second row snapping side one onto the other occurrence's origin.
+        let r2 = d.add_config_row(&top, "").unwrap();
+        let cell2 = d.config_row_cell(&r2, 2).unwrap();
+        d.set_config_cell_snap(&cell2, &new).unwrap();
+        // Side one is now the raised point: a sits 2 cm lower.
+        assert!((x_of(&d, &a) - 10.0).abs() < 1e-6);
+        assert!((z_of(&d, &a) + 2.0).abs() < 1e-6, "{}", z_of(&d, &a));
+        d.activate_config_row(&r1).unwrap();
+        assert!(z_of(&d, &a).abs() < 1e-6);
+        let f2 = d.config_row_cell(&r2, 1).unwrap();
+        d.set_config_cell_aspect_bool(&f2, true).unwrap();
+        assert!(!d.joint_is_flipped(&j).unwrap());
+        d.activate_config_row(&r2).unwrap();
+        assert!(d.joint_is_flipped(&j).unwrap());
+    }
+}
