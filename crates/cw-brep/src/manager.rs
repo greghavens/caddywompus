@@ -696,34 +696,26 @@ mod tests {
         let v10 = def.create_vertex_definition(Point3::new(1.0, 0.0, 0.0));
         let v11 = def.create_vertex_definition(Point3::new(1.0, 1.0, 0.0));
         let v01 = def.create_vertex_definition(Point3::new(0.0, 1.0, 0.0));
-        let e00 = def
-            .create_edge_definition_by_curve(
-                v00.clone(),
-                v10.clone(),
-                line(v00.position(), v10.position()),
-            )
-            .expect("valid edge");
-        let e10 = def
-            .create_edge_definition_by_curve(
-                v10.clone(),
-                v11.clone(),
-                line(v10.position(), v11.position()),
-            )
-            .expect("valid edge");
-        let e11 = def
-            .create_edge_definition_by_curve(
-                v11.clone(),
-                v01.clone(),
-                line(v11.position(), v01.position()),
-            )
-            .expect("valid edge");
-        let e01 = def
-            .create_edge_definition_by_curve(
-                v01.clone(),
-                v00.clone(),
-                line(v01.position(), v00.position()),
-            )
-            .expect("valid edge");
+        let e00 = def.create_edge_definition_by_curve(
+            v00.clone(),
+            v10.clone(),
+            line(v00.position(), v10.position()),
+        );
+        let e10 = def.create_edge_definition_by_curve(
+            v10.clone(),
+            v11.clone(),
+            line(v10.position(), v11.position()),
+        );
+        let e11 = def.create_edge_definition_by_curve(
+            v11.clone(),
+            v01.clone(),
+            line(v11.position(), v01.position()),
+        );
+        let e01 = def.create_edge_definition_by_curve(
+            v01.clone(),
+            v00.clone(),
+            line(v01.position(), v00.position()),
+        );
         let lump = def.lump_definitions().add();
         let shell = lump.shell_definitions().add();
         let face = shell.face_definitions().add(unit_plane(), false);
@@ -840,13 +832,11 @@ mod tests {
                 .collect();
             let mut edges = Vec::new();
             for i in 0..4 {
-                let edge = def
-                    .create_edge_definition_by_curve(
-                        verts[i].clone(),
-                        verts[(i + 1) % 4].clone(),
-                        line(corners[i], corners[(i + 1) % 4]),
-                    )
-                    .expect("valid edge");
+                let edge = def.create_edge_definition_by_curve(
+                    verts[i].clone(),
+                    verts[(i + 1) % 4].clone(),
+                    line(corners[i], corners[(i + 1) % 4]),
+                );
                 edges.push(edge);
             }
             let lump = def.lump_definitions().add();
