@@ -1223,22 +1223,26 @@ impl RevisionHistorySettings {
     pub fn label(&self, index: usize) -> String {
         match self.numbering.as_str() {
             "1, 2, 3" => (index + 1).to_string(),
-            "A, B, C" => {
-                let mut n = index;
-                let mut s = Vec::new();
-                loop {
-                    s.push(b'A' + (n % 26) as u8);
-                    if n < 26 {
-                        break;
-                    }
-                    n = n / 26 - 1;
-                }
-                s.reverse();
-                String::from_utf8(s).unwrap_or_default()
-            }
+            "A, B, C" => alpha_label(index),
             _ => String::new(),
         }
     }
+}
+
+/// Spreadsheet-style letters for a zero-based index: A..Z, AA, AB, ...
+#[must_use]
+pub fn alpha_label(index: usize) -> String {
+    let mut n = index;
+    let mut s = Vec::new();
+    loop {
+        s.push(b'A' + (n % 26) as u8);
+        if n < 26 {
+            break;
+        }
+        n = n / 26 - 1;
+    }
+    s.reverse();
+    String::from_utf8(s).unwrap_or_default()
 }
 
 /// The document-wide sheet-border style (§9.6).
