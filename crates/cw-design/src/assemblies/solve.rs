@@ -335,12 +335,34 @@ impl System {
         }
     }
 
-    /// Solves the system.
+    /// Solves the system. A start whose relations sit at a turning point (two normals
+    /// pointing the same way that must end up opposed has no first-order way out) is
+    /// retried with each free cluster started half a turn about each of its axes; the
+    /// first start that meets every relation wins.
     #[must_use]
     pub fn solve(&self) -> Solution {
+        let first = self.solve_from(None);
+        if first.state != SolveState::Inconsistent {
+            return first;
+        }
+        let free = self.free();
+        for k in 0..free.0.len() {
+            for axis in 0..3 {
+                let mut x0 = vec![0.0; 6 * free.0.len() + free.1.len()];
+                x0[6 * k + axis] = std::f64::consts::PI;
+                let s = self.solve_from(Some(x0));
+                if s.state == SolveState::Solved {
+                    return s;
+                }
+            }
+        }
+        first
+    }
+
+    fn solve_from(&self, start: Option<Vec<f64>>) -> Solution {
         let free = self.free();
         let n = 6 * free.0.len() + free.1.len();
-        let mut x = vec![0.0; n];
+        let mut x = start.unwrap_or_else(|| vec![0.0; n]);
         let (mut placements, mut scalars) = self.unpack(&free, &x);
         let mut r = self.residual(&placements, &scalars);
         if r.iter().any(|v| !v.is_finite()) {
