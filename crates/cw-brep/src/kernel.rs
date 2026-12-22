@@ -3930,12 +3930,9 @@ fn compatible_pair(
 
 /// The ruled surface between two section curves: degree 1 across, the
 /// sections' common NURBS form along. When the two curves are each a whole
-/// closed section (`seam`), the surface is periodic along the sections, so
-/// the seam ruling can bound the face on both sides: the clamped form is
-/// rewritten in the wrapped periodic encoding — the seam knot kept at
-/// multiplicity `degree` (the curve is continuous there), the knot spacing
-/// repeated one period on either side and the first `degree − 1` control
-/// points repeated after the last.
+/// closed section (`seam`), their matching end rows and parallel end tangents
+/// make the surface periodic along the sections, so the seam ruling can bound
+/// the face on both sides.
 fn ruled_patch(a: &Curve3D, b: &Curve3D, seam: bool) -> Result<Surface, BRepError> {
     let failed = |_| BRepError::internal("ruled engine: ruled surface");
     let (na, nb) = compatible_pair(a, b)?;
@@ -3944,27 +3941,14 @@ fn ruled_patch(a: &Curve3D, b: &Curve3D, seam: bool) -> Result<Surface, BRepErro
     let wa = na.weights().unwrap_or_else(|| vec![1.0; m]);
     let wb = nb.weights().unwrap_or_else(|| vec![1.0; m]);
     let rational = na.is_rational() || nb.is_rational();
-    let (rows, knots, properties): (Vec<usize>, Vec<f64>, _) = if seam {
-        // One period of knots: the seam at multiplicity `degree`, then the
-        // interior knots; the wrapped vector extends it by one knot before
-        // and `degree` after.
-        let clamped = na.knots();
-        let (start, end) = (clamped[0], clamped[clamped.len() - 1]);
-        let period = end - start;
-        let mut cycle: Vec<f64> = vec![start; degree];
-        cycle.extend_from_slice(&clamped[degree + 1..clamped.len() - degree - 1]);
-        let len = cycle.len() as isize;
-        let at = |j: isize| cycle[j.rem_euclid(len) as usize] + period * j.div_euclid(len) as f64;
-        let count = m + degree - 1;
-        let knots: Vec<f64> = (-1..(count + degree) as isize).map(at).collect();
-        let rows: Vec<usize> = (0..m).chain(1..degree).collect();
-        (rows, knots, cw_nurbs::NurbsSurfaceProperties::PERIODIC)
+    // A closed section gives matching end rows with parallel end tangents, from which the
+    // surface detects its periodicity; the clamped form serves both cases.
+    let rows: Vec<usize> = (0..m).collect();
+    let knots = na.knots().to_vec();
+    let properties = if seam {
+        cw_nurbs::NurbsSurfaceProperties::PERIODIC
     } else {
-        (
-            (0..m).collect(),
-            na.knots().to_vec(),
-            cw_nurbs::NurbsSurfaceProperties::OPEN,
-        )
+        cw_nurbs::NurbsSurfaceProperties::OPEN
     };
     let mut points = Vec::with_capacity(2 * rows.len());
     let mut weights = Vec::with_capacity(if rational { 2 * rows.len() } else { 0 });
@@ -3976,6 +3960,12 @@ fn ruled_patch(a: &Curve3D, b: &Curve3D, seam: bool) -> Result<Surface, BRepErro
             weights.push(wb[i]);
         }
     }
+    // A rational patch carries the Rational flag in both directions.
+    let flag = if rational {
+        cw_nurbs::NurbsSurfaceProperties::RATIONAL
+    } else {
+        cw_nurbs::NurbsSurfaceProperties::NONE
+    };
     let surface = cw_nurbs::NurbsSurface::create(
         degree,
         1,
@@ -3985,8 +3975,8 @@ fn ruled_patch(a: &Curve3D, b: &Curve3D, seam: bool) -> Result<Surface, BRepErro
         &knots,
         &[0.0, 0.0, 1.0, 1.0],
         &weights,
-        properties,
-        cw_nurbs::NurbsSurfaceProperties::OPEN,
+        properties | flag,
+        cw_nurbs::NurbsSurfaceProperties::OPEN | flag,
     )
     .map_err(failed)?;
     Ok(Surface::Nurbs(surface))
