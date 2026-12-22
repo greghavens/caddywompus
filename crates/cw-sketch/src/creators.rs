@@ -2256,6 +2256,77 @@ mod tests {
     }
 
     #[test]
+    fn a_g1_blend_joins_two_lines_with_equal_handle_lengths() {
+        // Lines A(1,1) → B(5,1) and D(5,4) → T(3,3), blended from B to T.
+        let mut s = sketch();
+        let ab = s
+            .add_line_by_two_points(Some(raw(1.0, 1.0)), Some(raw(5.0, 1.0)))
+            .expect("AB");
+        let dt = s
+            .add_line_by_two_points(Some(raw(5.0, 4.0)), Some(raw(3.0, 3.0)))
+            .expect("DT");
+        let blend = s
+            .add_blend_curve(Some(ab), raw(5.0, 1.0), Some(dt), raw(3.0, 3.0), false)
+            .expect("blend");
+        let Some(SketchEntity::Curve(c)) = s.entity_by_id(blend) else {
+            panic!("blend")
+        };
+        let CurveGeometry::FittedSpline { conditions, .. } = c.geometry() else {
+            panic!("fitted spline")
+        };
+        let close = |v: Vector3, x: f64, y: f64| (v.x - x).abs() < 1e-5 && (v.y - y).abs() < 1e-5;
+        assert!(close(conditions[0].tangent, 1.669_637, 0.0), "{:?}", conditions[0]);
+        assert!(close(conditions[1].tangent, 1.493_369, 0.746_684), "{:?}", conditions[1]);
+        let curve = crate::spline_fit::fitted_spline_curve(c.geometry()).expect("curve");
+        let at = |t: f64| {
+            let d = curve.eval_mapped(t, 1);
+            (Point3::new(d[0][0], d[0][1], d[0][2]), Vector3::new(d[1][0], d[1][1], d[1][2]))
+        };
+        assert!(close(at(0.0).1, 8.753_308, 0.0));
+        assert!(close(at(1.0).1, 7.003_683, 3.501_841));
+        for (t, x, y) in [
+            (0.25, 5.654_870, 1.158_832),
+            (0.5, 4.206_873, 1.585_948),
+            (0.75, 2.660_926, 2.209_108),
+        ] {
+            assert!(at(t).0.distance_to(Point3::new(x, y, 0.0)) < 1e-5, "t {t}: {:?}", at(t).0);
+        }
+    }
+
+    #[test]
+    fn a_g2_blend_adds_unit_tangents_and_the_joined_curvatures() {
+        // A line and an arc of radius 2 about (3,1): the blend's arc end takes the arc's
+        // curvature vector (towards the centre, length ½); the line end takes zero.
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 5.0)), Some(raw(1.0, 5.0)))
+            .expect("line");
+        let arc = s
+            .add_arc_by_center_start_sweep(
+                Some(raw(3.0, 1.0)),
+                Some(raw(5.0, 1.0)),
+                std::f64::consts::FRAC_PI_2,
+            )
+            .expect("arc");
+        let blend = s
+            .add_blend_curve(Some(line), raw(1.0, 5.0), Some(arc), raw(5.0, 1.0), true)
+            .expect("blend");
+        let Some(SketchEntity::Curve(c)) = s.entity_by_id(blend) else {
+            panic!("blend")
+        };
+        let CurveGeometry::FittedSpline { conditions, .. } = c.geometry() else {
+            panic!("fitted spline")
+        };
+        assert!((conditions[0].tangent - Vector3::X).length() < 1e-12);
+        assert_eq!(conditions[0].curvature, Some(Vector3::ZERO));
+        // The arc starts at (5,1) running +Y; the blend arrives there running on into it.
+        assert!((conditions[1].tangent - Vector3::Y).length() < 1e-12);
+        let k = conditions[1].curvature.expect("arc curvature");
+        assert!((k - Vector3::new(-0.5, 0.0, 0.0)).length() < 1e-12, "{k:?}");
+        assert!(crate::spline_fit::fitted_spline_curve(c.geometry()).is_some());
+    }
+
+    #[test]
     fn conic_knots_run_over_the_shoulder_polyline_length() {
         // §22.5: conic A(1,1) → B(5,1) with apex T(3,3).
         for (rho, length) in [(0.25, 17.0_f64.sqrt()), (0.5, 20.0_f64.sqrt()), (0.75, 5.0)] {
