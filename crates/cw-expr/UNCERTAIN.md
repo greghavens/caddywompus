@@ -235,6 +235,18 @@ and each has a test in `tests/uncertain.rs` marked
     and a quotient). The test is active.
 21. **Unitless parameters next to dimensioned values** are read in the sibling's unit like a
     bare number (`n + 1 mm`). Compiler `unify`; test `unitless_parameter_next_to_length`.
+    RESOLVED: the additive unit path unit-evaluates both operands and requires both to be
+    numbers; when exactly one side is unitless, the unitless side adopts the dimensioned
+    sibling's unit — but the adoption entry point is gated on variable-ness, so only a
+    variable node can adopt. Adoption assigns the document's default unit for that dimension,
+    marks the node to convert to its default unit and invalidates the unit-evaluation cache;
+    the adopted node then re-evaluates as a number in the adopted unit (the normal unit hook
+    is short-circuited), the dimensional-equivalence check passes and the result carries the
+    unified unit. The value follows the same unit through the convert-to-default-unit mark
+    (item 20): for a unitless parameter n in a millimetre document, `n + 1 mm` reads n as
+    3 mm and the sum is 4 mm = 0.4 cm internal — cw's unify applies the same adoption. A
+    unitless non-variable (a bare literal) cannot adopt: it re-evaluates unitless, the
+    equivalence check fails and the expression fails unit evaluation. The test is active.
 22. **Booleans and conditions.** Booleans act as 1 and 0 in arithmetic; a dimensionless number
     is a condition (non-zero is true). `policy::BOOLEANS_AS_NUMBERS`,
     `policy::NUMBERS_AS_CONDITIONS`; test `booleans_and_conditions`.
@@ -257,13 +269,25 @@ and each has a test in `tests/uncertain.rs` marked
     fail too; `if` evaluates only the chosen branch. `policy::NON_FINITE_IS_ERROR`,
     `policy::IF_EVALUATES_CHOSEN_BRANCH_ONLY`; tests `non_finite_results`,
     `non_finite_intermediate_values`.
-    RESOLVED WITH DIVERGENCE: the expression evaluation has no general finiteness check — a
-    function outside its domain (sqrt of a negative) returns not-a-number as a success, not an
-    error — so `max(1; sqrt(-1))` does not fail and `if(sqrt(-1) > 0; 1; 2)` picks the else
-    branch and returns 2, where cw reports a non-finite result for both. Division by zero is its
-    own error in Fusion (a dedicated status, which cw folds into the non-finite-result kind),
-    and `if` evaluates only the chosen branch, so `if(true; 1; 1/0)` = 1 matches. Both pins stay
-    ignored.
+    RESOLVED: the general finiteness check exists. The evaluation entry point dispatches the
+    node's compute function and then post-checks every successful numeric result: a value-class
+    test rejects not-a-number and both infinities (setting status 2, a compute error, and
+    invoking the compute-error hook), so `sqrt(-1)` is a compute error, not a successful
+    not-a-number. Every intermediate goes through the same entry point, so every successful
+    numeric value is checked; a parent that receives a failed child copies the failed result
+    (status, type, value, unit, boolean payload) wholesale instead of computing. For
+    `max(1; sqrt(-1))` the min/max helper evaluates its second argument through the checked
+    path and copies its failure. For `if(sqrt(-1) > 0; 1; 2)` the comparison inherits the
+    generic binary compute entry, which evaluates both children through the checked path and
+    only reaches the comparison itself when both succeeded — the failed operand propagates
+    first; the `if` node evaluates its first child (the condition) unconditionally before
+    dispatching and copies a failed condition wholesale, so branch selection (essentially-zero
+    test for a numeric condition, boolean payload otherwise) is reached only for successful
+    conditions. Division by zero is its own status (5, divisor magnitude below 1e-8), which cw
+    folds together with status 2 into the single non-finite-result kind, and `sign(1 / 0)`
+    fails with status 5 propagated through the same first-child check. `if` evaluates only the
+    chosen branch: after selection exactly one child is evaluated, so `if(true; 1; 1/0)` = 1
+    (the else branch's division by zero is never evaluated). Both tests un-ignored.
 25. **Variable exponents of dimensioned values.** `(3 mm)^n` takes its unit from `n`'s value
     when compiled; evaluating after `n` changed is a units error until recompiled (the
     parameter table recompiles). Compiler `power`; test `variable_exponent_of_a_length`.
