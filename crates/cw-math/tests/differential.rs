@@ -20,8 +20,9 @@ use cw_math::{
 #[test]
 fn global_tolerance_is_never_changed() {
     // Confirmed: the reference equal-point tolerance is 1e-10 and the equal-vector tolerance
-    // is 1e-12; point equality is sum-of-squares <= the equal-point tolerance squared (details
-    // in the review registry). Item 1.
+    // is 1e-12; point equality's observable boundary is Euclidean distance <= the equal-point
+    // tolerance, boundary inclusive — cw-math computes it as a sum-of-squared-differences
+    // comparison (details in the review registry). Item 1.
     assert!(Point3::ORIGIN.is_equal_to(Point3::new(0.9e-10, 0.0, 0.0)));
     assert!(!Point3::ORIGIN.is_equal_to(Point3::new(1.1e-10, 0.0, 0.0)));
     assert!(Vector3::ZERO.is_equal_to(Vector3::new(0.9e-12, 0.0, 0.0)));
@@ -42,8 +43,8 @@ fn vector_transform_ignores_translation() {
 
 #[test]
 fn matrix_transform_by_order() {
-    // Confirmed: the reference transform pre-multiplies self = M·self.
-    // "Apply T, then R" gives (0,1,0). Item 5.
+    // Confirmed: the reference transform returns the same composition order — self first, then
+    // M ("apply T, then R" gives (0,1,0)); cw-math pre-multiplies self = M·self. Item 5.
     let mut m = Matrix4::from_translation(Vector3::X);
     m.transform_by(
         &Matrix4::rotation(std::f64::consts::FRAC_PI_2, Vector3::Z, Point3::ORIGIN).unwrap(),
@@ -122,10 +123,10 @@ fn matrix_singular_threshold() {
 
 #[test]
 fn non_orthogonal_coordinate_systems() {
-    // Confirmed-divergent: the reference returns the alignment matrix M = M_to · inverse(M_from)
-    // and fails only on zero-length axes — a coplanar-but-nonzero frame yields non-finite cells
-    // there, while cw-math returns SingularMatrix (details in the review registry).
-    // Item 10.
+    // Confirmed-divergent: the reference returns an alignment matrix mapping the from frame
+    // onto the to frame and fails only on zero-length axes — a coplanar-but-nonzero frame yields
+    // non-finite cells there, while cw-math returns SingularMatrix; cw-math computes the matrix
+    // as M = M_to · inverse(M_from) (details in the review registry). Item 10.
     let m = Matrix4::from_coordinate_system(
         Point3::ORIGIN,
         Vector3::X,

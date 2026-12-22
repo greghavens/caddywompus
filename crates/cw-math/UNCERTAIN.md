@@ -26,8 +26,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 1. **The global geometric tolerance is never changed at run time.** Equal point `1e-10` cm,
    equal vector `1e-12`. Where: `Tolerance::GLOBAL`. Test: `global_tolerance_is_never_changed`.
    CONFIRMED. The reference equal-point tolerance is `1e-10` and the equal-vector tolerance is
-   `1e-12`; point equality is sum-of-squared-differences <= the equal-point tolerance squared
-   and vector equality uses the equal-vector rule. The evidence lives in the review registry.
+   `1e-12`; point equality is the observable equality boundary — two points are equal when the
+   Euclidean distance between them is <= the equal-point tolerance, boundary inclusive (cw-math
+   computes that boundary as a sum-of-squared-differences comparison) — and vector equality
+   uses the equal-vector rule. The evidence lives in the review registry.
 
 ## Points and vectors
 
@@ -60,8 +62,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 5. **`transform_by` order**: `self = M · self` ("apply self, then M"). Where:
    `Matrix4::transform_by`, `Matrix3::transform_by`. Test: `matrix_transform_by_order`.
-   CONFIRMED. The reference transform computes the product (argument, self) — pre-multiplication
-   (details in the review registry).
+   CONFIRMED. The reference transform returns the composition in the same order — `self`
+   applies first, the argument second (details in the review registry); cw-math computes the
+   product (argument, self) — pre-multiplication.
 
 6. **Array layout**: row-major, column vectors, translation in the last column. Where:
    `as_array` / `from_array`. Test: `matrix_array_layout`.
@@ -101,8 +104,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     CONFIRMED-DIVERGENT. The reference coordinate-system setter accepts a non-orthogonal frame
     without error (details in the review registry); the coordinate-system getters return the
     stored frame without error; the align-coordinate-systems builder throws on a zero-length
-    axis, and produces `M = M_to · inverse(M_from)` — the same
-    formula as cw-math's `to * from.inverse()` (details in the review registry). Divergence: the
+    axis, and returns an alignment matrix mapping the "from" frame onto the "to" frame
+    (details in the review registry); cw-math computes that matrix as
+    `M = M_to · inverse(M_from)` (`to * from.inverse()`). Divergence: the
     reference fails ONLY on zero-length axes; a coplanar-but-nonzero frame yields inf/NaN cells,
     while cw-math's general inverse rejects linearly dependent frames with `SingularMatrix`.
     Model kept.
@@ -166,9 +170,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     CONFIRMED-DIVERGENT. The reference constructor rejects zero-length length/width directions,
     rejects non-perpendicular width directions under the equal-vector tolerance (details in the
     review registry — matches cw-math's thresholds exactly), rejects negative
-    sizes, allows zero sizes; contains is the strict rule |signed distance| <= size/2 (details
-    in the review registry); the orientation setter rejects zero-length and non-perpendicular
-    directions again. Two concrete differences: (1) the reference's direction read-back is
+    sizes, allows zero sizes; contains is boundary-inclusive — a point exactly on a face is
+    contained (cw-math expresses the rule as |signed distance| <= size/2; details in the review
+    registry); the orientation setter rejects zero-length and non-perpendicular directions
+    again. Two concrete differences: (1) the reference's direction read-back is
     normalised (details in the review registry), while cw-math additionally squares the
     accepted width up to the length direction — the squaring
     can affect containment as well as direction read-back (a raw near-perpendicular width

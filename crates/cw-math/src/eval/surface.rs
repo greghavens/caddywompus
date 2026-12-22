@@ -407,9 +407,10 @@ pub trait SurfaceEvaluator {
         self.u_range().contains(uv.x) && self.v_range().contains(uv.y)
     }
 
-    /// Fusion's iso-curve pieces: the parameter spans (in the running direction) of the
-    /// iso curve with the other parameter held at `fixed`, written to `out` (cleared first) in
-    /// order. Build each piece with [`IsoCurve::with_span`](crate::eval::IsoCurve::with_span).
+    /// Iso-curve pieces: the parameter spans (in the running direction) of the iso curve with
+    /// the other parameter held at `fixed`, written to `out` in parameter order — cw-math's
+    /// buffer contract clears `out` before writing the spans. Build each piece with
+    /// [`IsoCurve::with_span`](crate::eval::IsoCurve::with_span).
     ///
     /// The provided version is cw-math's geometry-evaluator rule: one untrimmed piece over the
     /// full range ([`untrimmed_iso_curve_span`]) — a DIVERGENCE from Fusion, whose geometry
@@ -427,9 +428,10 @@ pub trait SurfaceEvaluator {
         untrimmed_iso_curve_span(self, fixed, direction, out)
     }
 
-    /// Fusion's model-curve pieces: the parameter spans of `curve` (a
+    /// Model-curve pieces: the parameter spans of `curve` (a
     /// curve in this surface's `(u, v)` space) whose images form the model curve, written to
-    /// `out` (cleared first) in order. Build each piece with
+    /// `out` in parameter order — cw-math's buffer contract clears `out` before writing the
+    /// spans. Build each piece with
     /// [`CurveOnSurface::with_span`](crate::eval::CurveOnSurface::with_span).
     ///
     /// The provided version is the geometry-evaluator rule: one untrimmed piece over the

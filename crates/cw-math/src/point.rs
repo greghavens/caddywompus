@@ -1,8 +1,9 @@
 //! 2D and 3D points.
 //!
-//! Point equality follows Fusion: two points are equal when the squared Euclidean distance
-//! between them is at most the square of the equal-point tolerance (`1e-10` cm under the
-//! global tolerance), boundary inclusive. This is a distance test, not a per-component test.
+//! Point equality follows Fusion: two points are equal when the Euclidean distance between
+//! them is at most the equal-point tolerance (`1e-10` cm under the global tolerance), boundary
+//! inclusive; cw-math computes that boundary as a sum-of-squared-differences comparison. This
+//! is a distance test, not a per-component test.
 
 use std::fmt::Debug;
 use std::ops::{Add, AddAssign, Sub, SubAssign};
@@ -105,10 +106,11 @@ macro_rules! point_common {
                 self.is_equal_to_with(other, Tolerance::GLOBAL)
             }
 
-            /// Equality with an explicit tolerance in cm, as Fusion's
-            /// equal-by-tolerance test: `|p − q|² <= tolerance²`, inclusive. A negative
-            /// tolerance behaves like its absolute value; a tolerance of 0 requires the computed
-            /// squared distance to be exactly 0.
+            /// Equality with an explicit tolerance in cm, under Fusion's equal-by-tolerance
+            /// boundary: two points are equal when the Euclidean distance `|p − q| <= tolerance`,
+            /// boundary inclusive; cw-math compares squared distances (`|p − q|² <= tolerance²`)
+            /// to avoid the square root. A negative tolerance behaves like its absolute value; a
+            /// tolerance of 0 requires exactly zero distance.
             #[inline]
             #[must_use]
             pub fn is_equal_to_by_tolerance(self, other: $P, tolerance: f64) -> bool {
