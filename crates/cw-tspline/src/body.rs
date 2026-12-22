@@ -650,7 +650,7 @@ impl TsplineBody {
         CageBox::of_points(vertices.into_iter().map(|v| self.cage.position_of(v)))
     }
 
-    fn occurrence_matrix(&self, occurrence: OccurrenceId) -> Result<Matrix4, TsplineError> {
+    pub(crate) fn occurrence_matrix(&self, occurrence: OccurrenceId) -> Result<Matrix4, TsplineError> {
         self.design()
             .occurrence_transform(occurrence)
             .ok_or_else(|| TsplineError::validation_message("the occurrence does not exist"))
