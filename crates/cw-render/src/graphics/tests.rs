@@ -369,3 +369,41 @@ fn infinite_line_assignment_and_screen_boxes() {
         (Point3::new(5.0, 5.0, 0.0), Point3::new(25.0, 5.0, 0.0))
     );
 }
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_text_codes_and_point_image_resolution() {
+    // U-CG-4: inline formatting codes are kept verbatim. U-RND-CG-IMAGE: without a
+    // resource folder a relative image name must read as a URI; absolute paths pass.
+    let mut g = CustomGraphicsGroups::new(None);
+    let a = g.add();
+    let raw = "<b>bold</b> plain";
+    let t = g
+        .add_text(a, Some(raw), Some("Sans"), 1.0, cw_math::Matrix4::IDENTITY)
+        .unwrap();
+    let Drawable::Text(text) = g.drawable(t).unwrap() else {
+        panic!()
+    };
+    assert_eq!(text.formatted_text(), raw);
+    let pts = coords(1);
+    assert!(
+        g.add_point_set(a, Some(&pts), &[], PointType::UserDefined, Some("dot.png"))
+            .is_err()
+    );
+    g.add_point_set(
+        a,
+        Some(&pts),
+        &[],
+        PointType::UserDefined,
+        Some("file:///dot.png"),
+    )
+    .unwrap();
+    g.add_point_set(
+        a,
+        Some(&pts),
+        &[],
+        PointType::UserDefined,
+        Some("/abs/dot.png"),
+    )
+    .unwrap();
+}

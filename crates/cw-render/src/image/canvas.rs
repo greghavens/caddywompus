@@ -652,4 +652,30 @@ pub(crate) mod tests {
         assert_eq!(c.name, "logo");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn pin_image_replacement() {
+        // U-IMG-7: a failed replacement keeps the old file name and image; a successful
+        // one re-embeds and reports the new name.
+        let (dir, img) = image_file("replace");
+        let (dir2, other) = image_file("replace2");
+        let geo = Geo { parametric: true };
+        let input = CanvasInput::new(
+            &geo,
+            Some(&img),
+            Some(PlanarHost::Entity(EntityRef::Face(1))),
+        )
+        .unwrap();
+        let mut cs = Canvases::default();
+        let id = cs.add(&input);
+        let c = cs.get_mut(id).unwrap();
+        let before = c.image().clone();
+        assert!(c.set_image_filename(Some("/missing/x.png")).is_err());
+        assert_eq!(c.image(), &before);
+        c.set_image_filename(Some(&other)).unwrap();
+        assert_eq!(c.image_filename(), other);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir2).unwrap();
+    }
 }
