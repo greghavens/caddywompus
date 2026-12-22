@@ -2,7 +2,7 @@
 //! call-scope lock that clears the record.
 //!
 //! A failed call returns false/null/empty string AND records a last error carrying a numeric
-//! `adsk::core::GenericErrors` code, an English message and the throw site's source location
+//! `adsk::core::GenericErrors` code, an English message and the failure site's source location
 //! (§1.2, §24.7). Codes: **2** (`InternalValidationError`) for failed internal sanity checks
 //! and **3** (`BadApiCallError`) for caller mistakes; the rest of the generic-error set is
 //! modelled for completeness. The sink is thread-local (the original's per-thread record):
@@ -25,8 +25,9 @@ use std::cell::{Cell, RefCell};
 pub enum FeatureErrorCode {
     /// No error.
     Ok = 0,
-    /// Unexpected failure — the code logged for any non-`Xl::Exception` C++ exception (its
-    /// `what()` text) and for any other exception (a fixed generic text).
+    /// Unexpected failure — the code logged for any C++ exception other than the API's
+    /// own error exception (its `what()` text) and for any other exception (a fixed
+    /// generic text).
     UnexpectedError = 1,
     /// An internal sanity check failed: a stored member is unexpectedly empty, a cast to the
     /// implementation object fails, a request object cannot be made, an internal setter
@@ -50,7 +51,7 @@ pub enum FeatureErrorCode {
 }
 
 /// One recorded failure: the code, the English message and the source location carried by
-/// the thrown `Xl::Exception`. The description `getLastError` fills is the message alone;
+/// the raised API error. The description `getLastError` fills is the message alone;
 /// the source file and line are kept alongside it and are not part of the description.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LastErrorRecord {
@@ -84,13 +85,13 @@ impl LastErrorRecord {
         &self.message
     }
 
-    /// The throw site's source file, when the failure modelled a source location.
+    /// The failure site's source file, when the failure modelled a source location.
     #[must_use]
     pub const fn source_file(&self) -> Option<&'static str> {
         self.source_file
     }
 
-    /// The throw site's source line, when known.
+    /// The failure site's source line, when known.
     #[must_use]
     pub const fn source_line(&self) -> Option<u32> {
         self.source_line
@@ -122,7 +123,7 @@ pub fn log_error(message: impl Into<String>, code: FeatureErrorCode) {
     log_error_at(message, code, None, None);
 }
 
-/// `logError` with the throw site's source location. The stored description stays the
+/// `logError` with the failure site's source location. The stored description stays the
 /// message alone — the source file and line are not stored in it.
 pub fn log_error_at(
     message: impl Into<String>,
@@ -209,9 +210,9 @@ where
     result
 }
 
-/// Failure of a feature-layer member, as the `Xl::Exception` throw sites of §24.7 raise
+/// Failure of a feature-layer member, as the failure sites of §24.7 raise
 /// it: `code()` gives the Fusion error code, `message()` the English diagnostic, `source()`
-/// the modelled throw-site file.
+/// the modelled failure-site file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FeatureError {
     /// `item(index)` at or above `count`: the index is compared as unsigned, so `SIZE_MAX`
@@ -254,7 +255,7 @@ pub enum FeatureError {
     ZeroLengthPerpendicular,
     /// A class-specific error raised by a member outside the zero-length test: the settled
     /// code-100 `ClassSpecificError` carry, e.g. the string `ValueInput` comparison in the
-    /// variable-radius sorted-insert helper (`Xl::ValueInput::realValue_raw` @ `1800d1010`
+    /// variable-radius sorted-insert helper (reading a string `ValueInput` as a real
     /// raises code 100 and leaves the result at its initial `-1.0`, m-z §16.4). The payload
     /// is the modelled diagnostic.
     ClassSpecificError(&'static str),
@@ -330,7 +331,7 @@ impl FeatureError {
         }
     }
 
-    /// The modelled throw-site file and line of the shared implementation the member runs
+    /// The modelled failure-site file and line of the shared implementation the member runs
     /// in (the collection lookup, the feature gate, the per-class implementation file).
     #[must_use]
     pub const fn source(&self) -> (Option<(&'static str, u32)>, Option<u32>) {
