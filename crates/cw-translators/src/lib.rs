@@ -9,6 +9,7 @@
 //! Open questions are registered in `UNCERTAIN.md`, each with a pin in
 //! `tests/uncertain.rs` (`#[ignore = "needs differential confirmation"]` while open).
 
+pub mod atf;
 pub mod error;
 pub mod units;
 
