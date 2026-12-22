@@ -34,43 +34,118 @@ pub fn curve_radius_is_valid(radius: f64) -> bool {
     radius.is_finite() && radius > 0.0
 }
 
-/// The radius a full circle (`Circle2D`, `Circle3D`) stores for a requested radius, or `None`
-/// when it is rejected. Settled for finite inputs: the circle factories, `set` and the radius
-/// setters accept zero and negative radii and store the absolute value (0 reads back 0, −1
-/// reads back +1). Current choice: non-finite radii are still rejected.
+/// The radius a full circle (`Circle2D`, `Circle3D`) stores for a requested radius. Settled:
+/// the circle factories, `set` and the radius setters never reject a radius; they store its
+/// absolute value (0 reads 0, −1 reads +1, −∞ reads +∞, NaN stays NaN).
 #[inline]
 #[must_use]
-pub fn circle_radius(radius: f64) -> Option<f64> {
-    radius.is_finite().then_some(radius.abs())
+pub fn circle_radius(radius: f64) -> f64 {
+    radius.abs()
 }
 
-/// The two ends of the diameter that a coincident or collinear point triple gives to the
-/// three-point circle and arc factories, or `None` when all three points coincide (rejected).
-/// Settled for the recorded triples: on the X axis, `(0, 1, 2)` and `(0, 0, 1)` both give the
-/// circle with centre `0.5·X` and radius `0.5`. Current choice generalising them: the
-/// diameter runs from the first point to the second point, or to the third when the second
-/// coincides with the first.
+/// True when a requested circle radius turns the circle's parameter origin by half a turn.
+/// Settled: a negative radius (−∞ included, NaN never) rotates the reference direction by
+/// 180° in the `Circle2D` factory, `set` and radius setter and in the `Circle3D` radius
+/// setter; the `Circle3D` factory and `set` take the absolute value without rotating.
 #[inline]
 #[must_use]
-pub fn degenerate_three_point_diameter<P: PointLike>(p1: P, p2: P, p3: P) -> Option<(P, P)> {
-    if !p2.equal_under_global(p1) {
-        Some((p1, p2))
-    } else if !p3.equal_under_global(p1) {
-        Some((p1, p3))
-    } else {
-        None
+pub fn circle_radius_flips_reference(radius: f64) -> bool {
+    radius < 0.0
+}
+
+/// Length under which a three-point cross product or diameter vector counts as zero.
+pub const THREE_POINT_VECTOR_TOLERANCE: f64 = 1e-12;
+
+/// Distance under which a three-point input point counts as coinciding with the first point.
+pub const THREE_POINT_POINT_TOLERANCE: f64 = 1e-10;
+
+/// The circle the three-point factories build from a degenerate triple (see
+/// [`degenerate_three_point_circle`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DegenerateCircle {
+    /// Centre.
+    pub center: Point3,
+    /// Radius (0 when all three points coincide).
+    pub radius: f64,
+    /// Unit reference direction: from the first point along the diameter.
+    pub reference: Vector3,
+    /// Unit normal.
+    pub normal: Vector3,
+    /// True when all three points coincide.
+    pub all_coincident: bool,
+}
+
+/// Settled rule for coincident or collinear points given to the four three-point factories
+/// (`Circle2D`, `Circle3D`, `Arc2D`, `Arc3D`; 2D points sit at `z = 0`). Returns `None` when the
+/// triple is regular (the circumcircle applies).
+///
+/// With `a = p2 − p1`, `c = p3 − p1`, `n = a × c`:
+/// - `|n| > 1e-12`: regular.
+/// - else if `|a| ≤ 1e-10` or `|c| ≤ 1e-10`: degenerate with `n = +Z` and `d = c` as is;
+/// - else, when the cross product of the unit directions of `a` and `c` reaches `1e-12`, the
+///   triple is regular after all; below it the points are collinear, `d` is the unit
+///   direction of `c`, and `n = +Z` when the unit `a` has `|z| ≤ 1e-12`, otherwise the unit
+///   arbitrary perpendicular of the unit `a`.
+///
+/// The diameter then starts at `p1`: along `d` when `|d| > 1e-12` (radius `|d|/2`, so distinct
+/// collinear points always give radius 0.5), else from `p1` to `p2` when `|a| > 1e-12`, else
+/// all three coincide (centre `p1`, radius 0, reference `+X`, normal `+Z`). The reference `M` is
+/// the unit diameter direction and the normal is the unit `(M·n)M − n` (so `−Z` for planar
+/// input); in the corner where that vector vanishes (`d` along the Z axis with `n = +Z`) the
+/// unit arbitrary perpendicular of `M` stands in.
+#[must_use]
+pub fn degenerate_three_point_circle(
+    p1: Point3,
+    p2: Point3,
+    p3: Point3,
+) -> Option<DegenerateCircle> {
+    let tol = THREE_POINT_VECTOR_TOLERANCE;
+    let a = p2 - p1;
+    let c = p3 - p1;
+    if a.cross(c).length() > tol {
+        return None;
     }
-}
-
-/// Unit normal of a circle or arc built from a degenerate (coincident or collinear) point
-/// triple whose diameter runs along `diameter`. Current choice: the arbitrary perpendicular of
-/// the diameter direction, normalised, so the diameter lies in the circle's plane. The 3D arc
-/// then starts at the first point (reference vector towards it from the centre) and sweeps `π`
-/// to the other end of the diameter; the 2D arc runs counter-clockwise over the same half.
-#[inline]
-#[must_use]
-pub fn degenerate_three_point_normal(diameter: Vector3) -> Vector3 {
-    unit_scaled3(unit_scaled3(diameter).arbitrary_perpendicular())
+    let (n, d) =
+        if a.length() <= THREE_POINT_POINT_TOLERANCE || c.length() <= THREE_POINT_POINT_TOLERANCE {
+            (Vector3::Z, c)
+        } else {
+            let (ua, uc) = (unit_scaled3(a), unit_scaled3(c));
+            if ua.cross(uc).length() >= tol {
+                return None;
+            }
+            let n = if ua.z.abs() <= tol {
+                Vector3::Z
+            } else {
+                unit_scaled3(ua.arbitrary_perpendicular())
+            };
+            (n, uc)
+        };
+    let (center, radius, m) = if d.length() > tol {
+        (p1 + d * 0.5, 0.5 * d.length(), unit_scaled3(d))
+    } else if a.length() > tol {
+        (p1.midpoint(p2), 0.5 * a.length(), unit_scaled3(a))
+    } else {
+        return Some(DegenerateCircle {
+            center: p1,
+            radius: 0.0,
+            reference: Vector3::X,
+            normal: Vector3::Z,
+            all_coincident: true,
+        });
+    };
+    let raw = m * m.dot(n) - n;
+    let normal = if raw.length() > tol {
+        unit_scaled3(raw)
+    } else {
+        unit_scaled3(m.arbitrary_perpendicular())
+    };
+    Some(DegenerateCircle {
+        center,
+        radius,
+        reference: m,
+        normal,
+        all_coincident: false,
+    })
 }
 
 /// True when the radii can define an ellipse or elliptical arc. Current choice: both finite
@@ -468,15 +543,25 @@ mod tests {
         assert!(curve_radius_is_valid(1.0));
         assert!(!curve_radius_is_valid(0.0));
         assert!(!curve_radius_is_valid(f64::INFINITY));
-        assert_eq!(circle_radius(0.0), Some(0.0));
-        assert_eq!(circle_radius(-1.0), Some(1.0));
-        assert_eq!(circle_radius(f64::NAN), None);
-        assert_eq!(circle_radius(f64::NEG_INFINITY), None);
-        let (o, x) = (Point2::ORIGIN, Point2::new(1.0, 0.0));
-        assert_eq!(degenerate_three_point_diameter(o, x, o), Some((o, x)));
-        assert_eq!(degenerate_three_point_diameter(o, o, x), Some((o, x)));
-        assert_eq!(degenerate_three_point_diameter(o, o, o), None);
-        assert_eq!(degenerate_three_point_normal(Vector3::X * 3.0), Vector3::Y);
+        assert_eq!(circle_radius(0.0), 0.0);
+        assert_eq!(circle_radius(-1.0), 1.0);
+        assert!(circle_radius(f64::NAN).is_nan());
+        assert_eq!(circle_radius(f64::NEG_INFINITY), f64::INFINITY);
+        assert!(circle_radius_flips_reference(f64::NEG_INFINITY));
+        assert!(!circle_radius_flips_reference(f64::NAN));
+        let x = |v: f64| Point3::new(v, 0.0, 0.0);
+        assert_eq!(
+            degenerate_three_point_circle(x(0.0), Point3::new(0.0, 1.0, 0.0), x(1.0)),
+            None
+        );
+        let d = degenerate_three_point_circle(x(0.0), x(1.0), x(3.0)).unwrap();
+        assert_eq!((d.center, d.radius), (x(0.5), 0.5));
+        assert_eq!((d.reference, d.normal), (Vector3::X, -Vector3::Z));
+        let d = degenerate_three_point_circle(x(0.0), x(3.0), x(0.0)).unwrap();
+        assert_eq!((d.center, d.radius), (x(1.5), 1.5));
+        let d = degenerate_three_point_circle(x(0.0), x(0.0), x(0.0)).unwrap();
+        assert!(d.all_coincident);
+        assert_eq!((d.radius, d.normal), (0.0, Vector3::Z));
         assert_eq!(ellipse_radii_are_valid(2.0, 1.0), Ok(()));
         assert_eq!(ellipse_radii_are_valid(1.0, 1.0), Ok(()));
         assert_eq!(ellipse_radii_are_valid(1.0, 2.0), Err(false));
