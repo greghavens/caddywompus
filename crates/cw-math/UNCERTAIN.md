@@ -216,12 +216,12 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     runs past a bounded end**. Where: `numeric::arc_length`, `numeric::parameter_at_length`.
     Test: `length_sign_and_overrun`.
     PINNED (the bodies did not answer the 3D case). What was checked: the reference
-    length-at-parameter validates BOTH parameters with the on-curve test (throwing an
-    invalid-argument error per parameter) before the kernel curve length computes the result
-    (call paths in the review registry), so the sign convention of length(from, to) is not
-    statically recoverable. Parameter-at-length: the 3D body checks the on-curve test before a
-    kernel parameter-at-length routine computes the result (name and call flag in the review
-    registry) — 3D overrun behaviour remains unverified; the 2D body DOES clamp:
+    length-at-parameter validates BOTH parameters, throwing an invalid-argument error per
+    parameter (call paths and the on-curve test identity in the review registry), so the sign
+    convention of length(from, to) is not statically recoverable. Parameter-at-length: the 3D
+    body validates before dispatching to a kernel parameter-at-length routine (name, call flag
+    and the on-curve check in the review registry) — 3D overrun behaviour remains unverified;
+    the 2D body DOES clamp:
     when the requested length exceeds the remaining length to a bounded end it returns that end
     (upper or lower bound) with success, no error. The 2D clamp structure also implies a DIRECTIONAL
     (signed) length: the clamp compares the requested length against the signed length toward
@@ -246,9 +246,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     algebraically larger value. Where: `surface_curvature_sign`, `principal_curvatures`. Test:
     `surface_curvature_sign`.
     CONFIRMED-DIVERGENT (mechanism confirmed; parity open; one edge divergence). The reference
-    principal-curvature core evaluates the surface with second derivatives and derives its sign
-    from the surface's own normal (mechanism in the review registry; the earlier derivation from
-    an internally constructed normal and an inferred geographic parametrisation is WITHDRAWN;
+    principal-curvature core evaluates the surface and derives its sign from the surface's own
+    normal (mechanism in the review registry; the earlier derivation from an internally
+    constructed normal and an inferred geographic parametrisation is WITHDRAWN;
     the six sphere exports remain unconfirmed as a parametrisation source — their names live in
     the review registry). The maximum-curvature output is the algebraically larger root and both
     curvatures are written out (root ordering, eigen-solve and tangent-candidate selection
@@ -263,7 +263,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     and geometry evaluators do return an (untrimmed) curve. Where: `iso_direction_from_flag`,
     `IsoCurve`. Test: `iso_curve_flag_and_support`.
     CONFIRMED-DIVERGENT (geometry evaluators only). The reference geometry surface evaluator
-    validates the surface and then ALWAYS reports no iso curve (implementation-count evidence,
+    ALWAYS reports no iso curve (surface-validation sequencing, implementation-count evidence,
     body-index notes and wrapper behaviour in the review registry).
     The flag semantics are therefore unobservable THROUGH THE GEOMETRY API. The FACE evaluator
     USES the flag: the flag selects the u-parameter line
@@ -295,7 +295,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     exactly zero, gets the limit normal). Where: `surface_normal`,
     `SURFACE_NORMAL_RELATIVE_TOLERANCE`. Test: `surface_normal_degeneracy_rule`.
     PINNED (generic rule not recoverable). What was checked: the reference normal export
-    null-checks the parameter; the normal comes from the surface's OWN evaluation — not from
+    validates its parameter argument before dispatch (validation target and delegation call
+    path in the review registry); the normal comes from the surface's OWN evaluation — not from
     a du x dv cross product with a tolerance. The sphere's analytic normal path likely never
     fails at the poles, but the generic degenerate-partials case is surface-specific and not
     statically recoverable;
