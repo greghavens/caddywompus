@@ -140,7 +140,11 @@ impl SceneOrientation {
     /// The orientation of a `DefaultModelingOrientations` value (0 Y-up, 1 Z-up).
     #[must_use]
     pub const fn of_modeling_orientation(value: i32) -> Self {
-        if value == 0 { Self::y_up() } else { Self::z_up() }
+        if value == 0 {
+            Self::y_up()
+        } else {
+            Self::z_up()
+        }
     }
 
     /// Right: F × U.
@@ -262,7 +266,9 @@ impl Camera {
     pub fn get_extents(&self) -> AppResult<(f64, f64)> {
         api(|| {
             if self.camera_type != CameraType::Orthographic {
-                return Err(AppError::bad_call("extents exist only for orthographic cameras"));
+                return Err(AppError::bad_call(
+                    "extents exist only for orthographic cameras",
+                ));
             }
             Ok(self.extents)
         })
@@ -281,7 +287,9 @@ impl Camera {
                 return Err(AppError::bad_call("the width is too small"));
             }
             if self.camera_type != CameraType::Orthographic {
-                return Err(AppError::bad_call("extents exist only for orthographic cameras"));
+                return Err(AppError::bad_call(
+                    "extents exist only for orthographic cameras",
+                ));
             }
             self.extents = (width, height);
             Ok(true)
@@ -328,7 +336,10 @@ impl Camera {
     /// The unit direction from the target to the eye.
     #[must_use]
     pub fn eye_direction(&self) -> Vector3 {
-        self.target.vector_to(self.eye).try_normalized().unwrap_or(Vector3::Z)
+        self.target
+            .vector_to(self.eye)
+            .try_normalized()
+            .unwrap_or(Vector3::Z)
     }
 
     /// The view basis: right, true up (perpendicular to the view) and back (toward the eye).
@@ -371,8 +382,10 @@ impl Camera {
     /// Sets a standard view: the eye moves around the target at the same distance and the up
     /// vector follows the view; the projection is kept. `Arbitrary` changes nothing.
     pub fn set_view_orientation(&mut self, view: ViewOrientation, scene: &SceneOrientation) {
-        let (Some(dir), Some(up)) = (scene.eye_direction(view), scene.up_for(view, self.up_vector))
-        else {
+        let (Some(dir), Some(up)) = (
+            scene.eye_direction(view),
+            scene.up_for(view, self.up_vector),
+        ) else {
             return;
         };
         let distance = self.distance().max(MIN_EXTENT);
@@ -394,7 +407,9 @@ impl Camera {
             (max.z - min.z) / 2.0 + grow,
         );
         let (right, up, back) = self.basis();
-        let span = |axis: Vector3| 2.0 * (half.x * axis.x.abs() + half.y * axis.y.abs() + half.z * axis.z.abs());
+        let span = |axis: Vector3| {
+            2.0 * (half.x * axis.x.abs() + half.y * axis.y.abs() + half.z * axis.z.abs())
+        };
         let (mut w, mut h) = (span(right), span(up));
         if aspect.is_finite() && aspect > 0.0 && h > 0.0 {
             if w / h < aspect {
@@ -419,7 +434,11 @@ impl Camera {
         if let Some(dir) = scene.eye_direction(ViewOrientation::IsoTopRight) {
             c.eye = c.target + dir * 10.0;
         }
-        c.fit_box(Point3::new(-5.0, -5.0, -5.0), Point3::new(5.0, 5.0, 5.0), aspect);
+        c.fit_box(
+            Point3::new(-5.0, -5.0, -5.0),
+            Point3::new(5.0, 5.0, 5.0),
+            aspect,
+        );
         c
     }
 }
@@ -447,10 +466,26 @@ mod tests {
             (ViewOrientation::Back, v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0)),
             (ViewOrientation::Left, v(-1.0, 0.0, 0.0), v(0.0, 0.0, 1.0)),
             (ViewOrientation::Right, v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0)),
-            (ViewOrientation::IsoTopRight, v(1.0, -1.0, 1.0) / r3, v(-1.0, 1.0, 2.0) / r6),
-            (ViewOrientation::IsoTopLeft, v(-1.0, -1.0, 1.0) / r3, v(1.0, 1.0, 2.0) / r6),
-            (ViewOrientation::IsoBottomRight, v(1.0, -1.0, -1.0) / r3, v(1.0, -1.0, 2.0) / r6),
-            (ViewOrientation::IsoBottomLeft, v(-1.0, -1.0, -1.0) / r3, v(-1.0, -1.0, 2.0) / r6),
+            (
+                ViewOrientation::IsoTopRight,
+                v(1.0, -1.0, 1.0) / r3,
+                v(-1.0, 1.0, 2.0) / r6,
+            ),
+            (
+                ViewOrientation::IsoTopLeft,
+                v(-1.0, -1.0, 1.0) / r3,
+                v(1.0, 1.0, 2.0) / r6,
+            ),
+            (
+                ViewOrientation::IsoBottomRight,
+                v(1.0, -1.0, -1.0) / r3,
+                v(1.0, -1.0, 2.0) / r6,
+            ),
+            (
+                ViewOrientation::IsoBottomLeft,
+                v(-1.0, -1.0, -1.0) / r3,
+                v(-1.0, -1.0, 2.0) / r6,
+            ),
         ];
         for (view, eye, up) in rows {
             assert!(close(s.eye_direction(view).unwrap(), eye), "{view:?}");
@@ -458,10 +493,19 @@ mod tests {
         }
         // From the home (iso) up, Top looks up +F and Bottom −F.
         let home_up = s.up_for(ViewOrientation::IsoTopRight, s.up).unwrap();
-        assert!(close(s.eye_direction(ViewOrientation::Top).unwrap(), v(0.0, 0.0, 1.0)));
-        assert!(close(s.up_for(ViewOrientation::Top, home_up).unwrap(), v(0.0, 1.0, 0.0)));
+        assert!(close(
+            s.eye_direction(ViewOrientation::Top).unwrap(),
+            v(0.0, 0.0, 1.0)
+        ));
+        assert!(close(
+            s.up_for(ViewOrientation::Top, home_up).unwrap(),
+            v(0.0, 1.0, 0.0)
+        ));
         let below = -home_up;
-        assert!(close(s.up_for(ViewOrientation::Bottom, below).unwrap(), v(0.0, -1.0, 0.0)));
+        assert!(close(
+            s.up_for(ViewOrientation::Bottom, below).unwrap(),
+            v(0.0, -1.0, 0.0)
+        ));
         assert!(s.eye_direction(ViewOrientation::Arbitrary).is_none());
     }
 
@@ -475,20 +519,48 @@ mod tests {
             (ViewOrientation::Back, v(0.0, 0.0, -1.0), v(0.0, 1.0, 0.0)),
             (ViewOrientation::Left, v(-1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
             (ViewOrientation::Right, v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
-            (ViewOrientation::IsoTopRight, v(1.0, 1.0, 1.0) / r3, v(-1.0, 2.0, -1.0) / r6),
-            (ViewOrientation::IsoTopLeft, v(-1.0, 1.0, 1.0) / r3, v(1.0, 2.0, -1.0) / r6),
-            (ViewOrientation::IsoBottomRight, v(1.0, -1.0, 1.0) / r3, v(1.0, 2.0, 1.0) / r6),
-            (ViewOrientation::IsoBottomLeft, v(-1.0, -1.0, 1.0) / r3, v(-1.0, 2.0, 1.0) / r6),
+            (
+                ViewOrientation::IsoTopRight,
+                v(1.0, 1.0, 1.0) / r3,
+                v(-1.0, 2.0, -1.0) / r6,
+            ),
+            (
+                ViewOrientation::IsoTopLeft,
+                v(-1.0, 1.0, 1.0) / r3,
+                v(1.0, 2.0, -1.0) / r6,
+            ),
+            (
+                ViewOrientation::IsoBottomRight,
+                v(1.0, -1.0, 1.0) / r3,
+                v(1.0, 2.0, 1.0) / r6,
+            ),
+            (
+                ViewOrientation::IsoBottomLeft,
+                v(-1.0, -1.0, 1.0) / r3,
+                v(-1.0, 2.0, 1.0) / r6,
+            ),
         ];
         for (view, eye, up) in rows {
             assert!(close(s.eye_direction(view).unwrap(), eye), "{view:?}");
             assert!(close(s.up_for(view, s.up).unwrap(), up), "{view:?}");
         }
         let home_up = s.up_for(ViewOrientation::IsoTopRight, s.up).unwrap();
-        assert!(close(s.eye_direction(ViewOrientation::Top).unwrap(), v(0.0, 1.0, 0.0)));
-        assert!(close(s.up_for(ViewOrientation::Top, home_up).unwrap(), v(0.0, 0.0, -1.0)));
-        assert!(close(s.eye_direction(ViewOrientation::Bottom).unwrap(), v(0.0, -1.0, 0.0)));
-        assert!(close(s.up_for(ViewOrientation::Bottom, -home_up).unwrap(), v(0.0, 0.0, 1.0)));
+        assert!(close(
+            s.eye_direction(ViewOrientation::Top).unwrap(),
+            v(0.0, 1.0, 0.0)
+        ));
+        assert!(close(
+            s.up_for(ViewOrientation::Top, home_up).unwrap(),
+            v(0.0, 0.0, -1.0)
+        ));
+        assert!(close(
+            s.eye_direction(ViewOrientation::Bottom).unwrap(),
+            v(0.0, -1.0, 0.0)
+        ));
+        assert!(close(
+            s.up_for(ViewOrientation::Bottom, -home_up).unwrap(),
+            v(0.0, 0.0, 1.0)
+        ));
     }
 
     #[test]
@@ -511,7 +583,10 @@ mod tests {
         assert!(c.get_extents().is_err());
         assert!(c.set_extents(1.0, 1.0).is_err());
         assert!(CameraType::from_value(3).is_err());
-        assert_eq!(ViewOrientation::from_value(10).unwrap(), ViewOrientation::Top);
+        assert_eq!(
+            ViewOrientation::from_value(10).unwrap(),
+            ViewOrientation::Top
+        );
         assert!(ViewOrientation::from_value(11).is_err());
     }
 
