@@ -24,6 +24,8 @@ pub struct Storyboard {
     pub(crate) playhead: f64,
     pub(crate) trails: BTreeMap<ActorKey, bool>,
     pub(crate) reversing: bool,
+    /// Actors in the order each first received an action (insertion order, not time).
+    pub(crate) actor_order: Vec<ActorKey>,
 }
 
 impl Storyboard {
@@ -35,6 +37,7 @@ impl Storyboard {
             playhead: 0.0,
             trails: BTreeMap::new(),
             reversing: false,
+            actor_order: Vec::new(),
         }
     }
 
@@ -50,8 +53,9 @@ impl Storyboard {
         &self.name
     }
 
-    /// The play-range end: the latest action end, never below 0. An empty storyboard ends
-    /// at 0 (`UNCERTAIN.md` U-RND-ANI-END).
+    /// The play-range end: the latest end of any action of any actor (components, camera,
+    /// annotations), never below 0. An empty storyboard, or one holding only scratch-zone
+    /// actions, ends at 0.
     #[must_use]
     pub fn end(&self) -> f64 {
         self.actions.iter().map(|a| a.end).fold(0.0, f64::max)
@@ -88,17 +92,23 @@ impl Storyboard {
         self.actions.iter_mut().find(|a| a.id == id)
     }
 
-    /// The actors the API reports, annotation actors excluded, in the order of their first
-    /// action (`UNCERTAIN.md` U-ANI-13).
+    /// The actors the API reports, annotation actors excluded, in the order each actor first
+    /// received an action (the order of insertion, not of action time). An actor whose last
+    /// action is deleted leaves the list; given an action again it is appended at the end.
     #[must_use]
     pub fn actors(&self) -> Vec<ActorKey> {
-        let mut out: Vec<ActorKey> = Vec::new();
-        for a in &self.actions {
-            if !matches!(a.actor, ActorKey::Annotation(_)) && !out.contains(&a.actor) {
-                out.push(a.actor.clone());
-            }
-        }
-        out
+        self.actor_order
+            .iter()
+            .filter(|a| !matches!(a, ActorKey::Annotation(_)))
+            .cloned()
+            .collect()
+    }
+
+    /// Drops the actors that no longer have any action.
+    pub(crate) fn prune_actors(&mut self) {
+        let actions = &self.actions;
+        self.actor_order
+            .retain(|k| actions.iter().any(|a| &a.actor == k));
     }
 
     /// The actions of one actor; `AnimationActionType::None` means every type.
@@ -132,6 +142,9 @@ impl Storyboard {
             .iter()
             .position(|a| a.start > action.start)
             .unwrap_or(self.actions.len());
+        if !self.actor_order.contains(&action.actor) {
+            self.actor_order.push(action.actor.clone());
+        }
         self.actions.insert(pos, action);
     }
 
@@ -159,49 +172,122 @@ impl Storyboard {
         self.trails.get(actor).copied().unwrap_or(false)
     }
 
-    /// The accumulated animation transform of a component actor at time `t` (without the
-    /// design transform): starting from the identity, each transform action of the actor
-    /// in storyboard order contributes the in-between of identity → its final transform
-    /// at its linear progress, left-multiplied (`M := C·M`).
+    /// The accumulated animation transform of a component at time `t` (without the design
+    /// transform). It takes the enabled transform actions of the component and of every
+    /// ancestor occurrence (the root included) that have started by `t` — an action of
+    /// positive length is not yet started at exactly its start — in storyboard order (start
+    /// time, ties in insertion order). Starting from the identity, every completed action
+    /// (`end ≤ t`) contributes its full transform, then every action still in progress
+    /// contributes the in-between of identity → its final transform at its linear progress,
+    /// each left-multiplied (`M := C·M`). An in-progress action therefore applies after the
+    /// completed ones even when it started earlier.
     #[must_use]
     pub fn animation_transform(&self, path: &OccurrencePath, t: f64) -> Matrix4 {
-        let key = ActorKey::Component(path.clone());
-        let mut m = Matrix4::IDENTITY;
-        for a in self
+        let mut keys = vec![ActorKey::Component(path.clone())];
+        let mut p = path.parent();
+        while let Some(q) = p {
+            p = q.parent();
+            keys.push(ActorKey::Component(q));
+        }
+        let started: Vec<&Action> = self
             .actions
             .iter()
-            .filter(|a| a.actor == key && a.is_transform() && a.enabled)
-        {
+            .filter(|a| {
+                keys.contains(&a.actor)
+                    && a.is_transform()
+                    && a.enabled
+                    && a.start <= t
+                    && !(a.end > a.start && a.start == t)
+            })
+            .collect();
+        let mut m = Matrix4::IDENTITY;
+        for a in started.iter().filter(|a| a.end <= t) {
+            m = a.final_transform() * m;
+        }
+        for a in started.iter().filter(|a| a.end > t) {
             let p = normalized_time(t, a.start, a.end);
-            let c = interpolate(&Matrix4::IDENTITY, &a.final_transform(), p);
-            m = c * m;
+            m = interpolate(&Matrix4::IDENTITY, &a.final_transform(), p) * m;
         }
         m
     }
 
     /// The world transform of a component at time `t`: the animation transform applied
-    /// after the design transform (`UNCERTAIN.md` U-ANI-14 for the composition order).
+    /// after the design transform, `animation · design`, in world coordinates.
     #[must_use]
     pub fn transform_at(&self, view: &dyn AssemblyView, path: &OccurrencePath, t: f64) -> Matrix4 {
         self.animation_transform(path, t) * view.original_transform(path)
     }
 
-    /// The visibility of a component at time `t`: the design visibility, then each
-    /// visibility action of the actor in order — an instant action applies from its time,
-    /// a duration action once it has ended (`UNCERTAIN.md` U-ANI-20 for the fade).
+    /// The visibility action in effect for a component at time `t`. An instant action has
+    /// started from its time on, a duration action only after its start. Of the started
+    /// actions, the one whose interval contains `t` is in effect (the latest-starting when
+    /// several do); when none contains `t`, the started one with the latest end.
+    fn effective_visibility(&self, path: &OccurrencePath, t: f64) -> Option<&Action> {
+        let key = ActorKey::Component(path.clone());
+        let started: Vec<&Action> = self
+            .actions
+            .iter()
+            .filter(|a| {
+                a.actor == key
+                    && a.enabled
+                    && matches!(a.payload, ActionPayload::Visibility { .. })
+                    && if a.instant { a.start <= t } else { a.start < t }
+            })
+            .collect();
+        started
+            .iter()
+            .rev()
+            .find(|a| t <= a.end)
+            .or_else(|| {
+                started
+                    .iter()
+                    .max_by(|a, b| a.end.total_cmp(&b.end))
+            })
+            .copied()
+    }
+
+    /// The visibility of a component at time `t`: the value of the visibility action in
+    /// effect, else the design visibility. A visibility change with a duration reports its
+    /// new state as soon as `t` is past its start.
     #[must_use]
     pub fn visibility_at(&self, view: &dyn AssemblyView, path: &OccurrencePath, t: f64) -> bool {
-        let key = ActorKey::Component(path.clone());
-        let mut v = view.original_visibility(path);
-        for a in self.actions.iter().filter(|a| a.actor == key && a.enabled) {
-            if let ActionPayload::Visibility { visible } = a.payload {
-                let applies = if a.instant { t >= a.start } else { t >= a.end };
-                if applies {
-                    v = visible;
-                }
-            }
+        match self.effective_visibility(path, t).map(|a| &a.payload) {
+            Some(ActionPayload::Visibility { visible }) => *visible,
+            _ => view.original_visibility(path),
         }
-        v
+    }
+
+    /// The opacity a component is drawn with at time `t`, given its model opacity. While a
+    /// visibility change with a duration runs (`start < t < end`, progress
+    /// `p = (t − start)/(end − start)`) the component fades: `opacity · p` when it is
+    /// becoming visible, `opacity · (1 − p)` when it is being hidden. Otherwise it is drawn
+    /// at its model opacity when visible and not at all (0) when hidden.
+    #[must_use]
+    pub fn display_opacity_at(
+        &self,
+        view: &dyn AssemblyView,
+        path: &OccurrencePath,
+        t: f64,
+        opacity: f64,
+    ) -> f64 {
+        if let Some(a) = self.effective_visibility(path, t)
+            && !a.instant
+            && a.start < t
+            && t < a.end
+            && let ActionPayload::Visibility { visible } = a.payload
+        {
+            let p = (t - a.start) / (a.end - a.start);
+            return if visible {
+                opacity * p
+            } else {
+                opacity * (1.0 - p)
+            };
+        }
+        if self.visibility_at(view, path, t) {
+            opacity
+        } else {
+            0.0
+        }
     }
 
     /// `Storyboard.reverse()`: mirrors the storyboard about its end `L`. The playhead goes
@@ -215,19 +301,12 @@ impl Storyboard {
         let l = self.end();
         self.playhead = l;
         self.reversing = true;
-        let actors: Vec<ActorKey> = {
-            let mut v: Vec<ActorKey> = Vec::new();
-            for a in &self.actions {
-                if !v.contains(&a.actor) {
-                    v.push(a.actor.clone());
-                }
-            }
-            v
-        };
+        let actors = self.actor_order.clone();
         for actor in actors {
             self.reverse_visibility(view, &actor, l, next_id);
             self.reverse_transforms(&actor, l, next_id);
         }
+        self.prune_actors();
         self.playhead = 0.0;
         self.reversing = false;
     }
@@ -333,7 +412,7 @@ impl Storyboard {
 }
 
 /// The payload a reversed transform action carries: a move goes back by its translation,
-/// a rotation by its inverse (`UNCERTAIN.md` U-ANI-9 for the per-class inversion).
+/// a rotation by its inverse.
 fn reversed_payload(p: &ActionPayload) -> ActionPayload {
     match p {
         ActionPayload::Move { translation } => ActionPayload::Move {
