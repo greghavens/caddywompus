@@ -331,7 +331,7 @@ fn deleting_a_referenced_plane_leaves_its_dependent_with_its_geometry_and_a_warn
     d.delete_construction(&first).unwrap();
     assert!(!d.construction_is_valid(&first));
     assert!(near(d.construction_plane_geometry(&second).unwrap().origin, [0.0, 0.0, 3.0]));
-    assert_eq!(d.construction_health_state(&second).unwrap(), HealthState::Warning);
+    assert_eq!(d.construction_health_state(&second).unwrap(), HealthState::WarningFeatureHealthState);
     assert_eq!(d.construction_count(root(&d), ConstructionKind::Plane).unwrap(), 1);
 }
 
