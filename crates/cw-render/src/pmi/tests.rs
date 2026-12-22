@@ -471,3 +471,175 @@ fn hole_note_folder_members_convert_only_as_a_folder() {
     assert_eq!(all.count(), 1);
     assert_eq!(all.get(c).unwrap().pmi_type(), PmiType::HoleNote);
 }
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_settings_defaults_and_display_snapshot() {
+    // U-PMI-15: document defaults. U-PMI-19: display settings copy the document values at
+    // `create()` and do not follow later changes.
+    let mut s = PmiSettings::default();
+    assert_eq!(s.standard, PmiStandardType::Asme);
+    assert_eq!(s.annotation_size(), 0.35);
+    assert_eq!(s.default_precision(), 2);
+    assert!(s.is_leading_zero_shown);
+    assert!(!s.is_trailing_zero_shown);
+    let d = DisplaySettings::create(&s);
+    s.is_trailing_zero_shown = true;
+    assert!(DisplaySettings::create(&s).has_trailing_zeros);
+    assert!(!d.has_trailing_zeros);
+    assert_eq!(d.precision(), 2);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_tolerance_storage() {
+    // U-PMI-10: turning tolerances off clears the type. U-PMI-11: symmetric stores −t/+t.
+    // U-PMI-12: limits are stored as the absolute values given.
+    let mut t = GeometricValueTolerance::create();
+    t.set_symmetric(0.1);
+    assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (-0.1, 0.1));
+    t.set_limits_stacked(5.9, 6.1);
+    assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (5.9, 6.1));
+    t.set_has_tolerances(false);
+    assert_eq!(t.tolerance_type(), None);
+    assert!(!t.has_tolerances());
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_plain_text_glyphs_and_newline() {
+    // U-PMI-6.
+    let text = segments::plain_text(&[
+        PmiSegment::Symbol(crate::enums::PmiSymbolType::Diameter),
+        PmiSegment::Text("6".into()),
+        PmiSegment::LineBreak,
+        PmiSegment::Symbol(crate::enums::PmiSymbolType::Depth),
+    ]);
+    assert_eq!(text, "\u{2300}6\n\u{21A7}");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_queries_count_order_and_suppression() {
+    // U-PMI-1: suppressing imported PMI is ignored. U-PMI-2: insertion order. U-PMI-3:
+    // `count` includes folder contents. U-PMI-4: the processing allowance reads back as
+    // stored (cm).
+    let mut all = PmiAnnotations::default();
+    let folder = all
+        .insert(
+            PmiAnnotation::imported(
+                "F",
+                PmiType::Folder,
+                ImportedPmi::Folder {
+                    children: vec![],
+                    is_hole_note: false,
+                    hole_faces: vec![],
+                },
+                vec![],
+            ),
+            None,
+        )
+        .unwrap();
+    let mut tex = texture();
+    tex.has_processing_allowance = true;
+    let a = all
+        .insert(
+            PmiAnnotation::imported(
+                "A",
+                PmiType::SurfaceTexture,
+                ImportedPmi::SurfaceTexture(Box::new(tex)),
+                vec![EntityRef::Face(4)],
+            ),
+            Some(folder),
+        )
+        .unwrap();
+    let b = all
+        .insert(
+            PmiAnnotation::imported(
+                "B",
+                PmiType::SurfaceTexture,
+                ImportedPmi::SurfaceTexture(Box::new(texture())),
+                vec![EntityRef::Face(4)],
+            ),
+            None,
+        )
+        .unwrap();
+    assert_eq!(all.count(), 3);
+    assert_eq!(
+        all.items_by_entities(None, &[EntityRef::Face(4)], &[])
+            .unwrap(),
+        vec![a, b]
+    );
+    assert!(!all.get_mut(a).unwrap().set_suppressed(true));
+    let PmiKind::Imported(ImportedPmi::SurfaceTexture(t)) = &all.get(a).unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(t.processing_allowance().unwrap(), 0.1);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_leader_planes_and_text_point() {
+    // U-PMI-9: default plane per geometry kind. U-PMI-7: an off-plane text point is kept
+    // as given.
+    assert_eq!(
+        notes::default_plane_type(LeaderGeometryKind::PlanarFace),
+        LeaderLineNotePlaneType::PrincipalXY
+    );
+    assert_eq!(
+        notes::default_plane_type(LeaderGeometryKind::CircularEdge),
+        LeaderLineNotePlaneType::NormalToCircularEdge
+    );
+    assert_eq!(
+        notes::default_plane_type(LeaderGeometryKind::CylinderOrConeFace),
+        LeaderLineNotePlaneType::AxisCylinderAndCone
+    );
+    let mut l = LeaderNoteData::new(&HOST, &EntityRef::Face(1)).unwrap();
+    let off = Point3::new(0.0, 0.0, 5.0);
+    l.layout.set_annotation_text_point(off).unwrap();
+    assert_eq!(l.layout.annotation_text_point(), Some(off));
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_hole_note_inputs() {
+    // U-PMI-18: the quantity note is wanted for more than one hole; hasValue with 0 means
+    // the modeled value. U-PMI-13: a basic tolerance on the diameter is accepted. U-PMI-17:
+    // created notes are parametric. U-PMI-8: ASME user text keyed " R<RAD>" is placed after
+    // the radius.
+    let mut input = HoleThreadNoteInput::new(&HOST, &iso(), &[EntityRef::Face(1)]).unwrap();
+    assert!(input.data.is_want_quantity_note());
+    let mut basic = GeometricValue::create();
+    basic.set_value(0.6);
+    basic.tolerance.set_basic();
+    input.data.set_diameter(basic).unwrap();
+    let mut all = PmiAnnotations::default();
+    let id = all.add_hole_thread_note(&input).unwrap();
+    assert!(all.get(id).unwrap().is_parametric());
+    let single = HoleThreadNoteInput::new(&HOST, &iso(), &[EntityRef::Face(2)]).unwrap();
+    assert!(!single.data.is_want_quantity_note());
+    let mut user = hole_text::UserText::new();
+    user.insert(" R&lt;RAD&gt;".into(), " typ".into());
+    let p = hole_text::HoleNoteTextParameters {
+        has_nominal_diameter: true,
+        has_radius: true,
+        ..hole_text::HoleNoteTextParameters::default()
+    };
+    let t = hole_text::generate_hole_note(PmiStandardType::Asme, &p, &user);
+    assert_eq!(t, "\u{2300}&lt;HDIA&gt; R&lt;RAD&gt; typ");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pin_iso286_cells() {
+    // U-PMI-14: sample cells of the fit database (mm).
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    assert!(close(iso286::hole_lower_tolerance("H7", 25.0), 0.0));
+    assert!(close(iso286::hole_upper_tolerance("H7", 25.0), 0.021));
+    assert!(close(iso286::shaft_upper_tolerance("g6", 25.0), -0.007));
+    assert!(close(iso286::shaft_lower_tolerance("g6", 25.0), -0.020));
+    assert!(close(iso286::shaft_upper_tolerance("h6", 6.0), 0.0));
+    assert!(close(iso286::shaft_lower_tolerance("h6", 6.0), -0.008));
+    assert!(iso286::is_valid_hole_tolerance("H7", 25.0));
+    assert!(!iso286::is_valid_hole_tolerance("Q7", 25.0));
+}
