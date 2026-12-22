@@ -3419,7 +3419,11 @@ mod tests {
         ] {
             let (mut d, s, v) = bar(l);
             assert!(d.auto_break_with(s, &[v], limits).unwrap());
-            assert_eq!(!d.view(v).unwrap().breaks().is_empty(), broken, "{l} {limits:?}");
+            assert_eq!(
+                !d.view(v).unwrap().breaks().is_empty(),
+                broken,
+                "{l} {limits:?}"
+            );
         }
         assert_eq!(BreakLimits::AUTOMATIC.final_aspect_ratio, 4.0);
         assert_eq!(BreakLimits::AUTOMATIC.minimum_total_percentage, 75.0);
