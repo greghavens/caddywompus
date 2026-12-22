@@ -98,6 +98,9 @@ impl crate::drawing::Drawing {
             d.id = EntityId(self.next());
             d.remap_view(&map_view);
         }
+        for d in &mut sheet.content.deleted_automatic {
+            d.remap_view(&map_view);
+        }
         for t in &mut sheet.content.tables {
             t.id = EntityId(self.next());
             t.remap_view(&map_view);
