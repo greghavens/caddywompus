@@ -635,3 +635,60 @@ fn insert_columns_switch_referenced_configurations() {
     // An insert cell member on a standard cell is refused.
     assert_eq!(code(d.config_cell_insert_row(&scell)), 3);
 }
+
+#[test]
+fn rules_correct_configurations_and_report_statuses() {
+    use cw_design::configurations::rules::manager::ModifyInput;
+    use cw_design::configurations::rules::model::{ColumnBlock, Rule, RuleValue, SetOperator, Statement};
+
+    let mut d = Design::new_parametric();
+    let p = d.add_user_parameter("len", &expr("10 mm"), "mm", "").unwrap();
+    let top = d.create_configured_design().unwrap();
+    // No manager until the design is configured.
+    assert!(!d.has_configuration_rules_manager());
+    assert_eq!(code(d.get_config_rules()), 3);
+    let col = d.add_config_parameter_column(&top, p).unwrap();
+    assert!(d.has_configuration_rules_manager());
+    let column_id = d.config_column_id(&col).unwrap();
+    let mut block = ColumnBlock {
+        block_id: String::new(),
+        column_id,
+        op_code: String::new(),
+        value: Some(RuleValue::Number(2.0)),
+    };
+    block.set_set_operator(SetOperator::Minimum);
+    let mut rule = Rule::create();
+    rule.name = "At least 20 mm".into();
+    rule.body = vec![Statement::Set(block)];
+    let mut input = ModifyInput::create();
+    input.rules = vec![rule];
+    let r = d.modify_config_rules(&input).unwrap();
+    let id = r.rules[0].id.clone();
+    // The active row is corrected to the minimum and so is the model.
+    let row = d.config_rows(&top).unwrap()[0].clone();
+    let cell = d.config_row_cell(&row, 1).unwrap();
+    assert!((d.config_cell_value(&cell).unwrap() - 2.0).abs() < 1e-9);
+    assert!((d.parameter_value(p).unwrap() - 2.0).abs() < 1e-9);
+    let all = d.config_rule_statuses().unwrap();
+    assert_eq!(all.info_count, 1);
+    assert_eq!(all.statuses[0].code, "INFO_CONSTRAIN");
+    let row_id = d.config_row_id(&row).unwrap();
+    assert_eq!(all.statuses[0].configuration_id, row_id);
+    assert_eq!(d.config_rule_statuses_by_rule(&id).unwrap().unwrap().statuses.len(), 1);
+    assert!(d.config_rule_statuses_by_rule("nothing").unwrap().is_none());
+    assert!(d.config_rule_statuses_by_configuration("nothing").unwrap().is_none());
+    assert_eq!(code(d.config_rule_statuses_by_rule("")), 3);
+    // A cell edited below the minimum is corrected in the same step.
+    d.set_config_cell_expression(&cell, "5 mm").unwrap();
+    assert!((d.config_cell_value(&cell).unwrap() - 2.0).abs() < 1e-9);
+    // Undo takes the rules away with their corrections.
+    assert!(d.undo().unwrap());
+    assert!(d.undo().unwrap());
+    assert!(d.get_config_rules().unwrap().rules.is_empty());
+    assert!((d.parameter_value(p).unwrap() - 1.0).abs() < 1e-9);
+    assert!(d.redo().unwrap());
+    assert_eq!(d.config_rule_by_id(&id).unwrap().name, "At least 20 mm");
+    assert!(d.delete_config_rule(&id).unwrap());
+    assert!(!d.delete_config_rule(&id).unwrap());
+    assert!(d.config_rule_statuses().unwrap().statuses.is_empty());
+}
