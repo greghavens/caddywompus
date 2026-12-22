@@ -1,0 +1,1581 @@
+//! The materialized design state and the application of history operations to it.
+//!
+//! [`State::apply`] is the only writer of design state. It is deterministic: the same
+//! seed and the same operations always give the same state, which is what undo, redo
+//! and reload rely on. Validation that decides an API member's error code happens in the
+//! API layer before an operation is built; `apply` still refuses an operation the state
+//! cannot take, and the caller then rebuilds from history so a failed transaction leaves
+//! nothing behind.
+//!
+//! The root component of the feature layer is kept in step with the timeline: its
+//! feature nodes follow the timeline order of the feature entries, and its marker sits
+//! before the first feature the design marker rolls back.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+
+use cw_features::{Component, FeatureClass, FeatureId, role_units};
+use cw_units::{ComplexUnit, DistanceUnits, MassUnits, UnitContext, UnitSystem};
+
+use crate::error::{DesignError, DesignResult};
+use crate::events::DesignEvent;
+use crate::health::ComputeStatus;
+use crate::journal::{BulbTarget, Op, ParamEdit, Seed};
+use crate::params::{ParamOwner, ParamStore, request_error};
+use crate::types::{
+    DesignIntent, DesignType, EntryKey, EntryKind, OccurrenceKey, ParamKey, Transform,
+    VisibilityFlag, feature_class_from_index,
+};
+use crate::units::DesignUnits;
+
+/// A node of the dependency graph: a parameter or a timeline entry, by index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Node {
+    /// A parameter.
+    Param(u64),
+    /// A timeline entry.
+    Entry(u64),
+}
+
+/// What a timeline entry holds.
+#[derive(Clone, Debug)]
+pub(crate) enum EntryData {
+    /// A feature of the root component.
+    Feature {
+        /// The feature in the root component.
+        fid: FeatureId,
+        /// Its class.
+        class: FeatureClass,
+    },
+    /// A sketch.
+    Sketch {
+        /// The sketch name.
+        name: String,
+        /// Its light bulb.
+        light_bulb: bool,
+    },
+    /// The creation of an occurrence.
+    Occurrence {
+        /// The occurrence index.
+        occurrence: u64,
+    },
+    /// A position snapshot.
+    Snapshot {
+        /// The snapshot name.
+        name: String,
+        /// The captured placements, by occurrence index.
+        captured: Vec<(u64, Transform)>,
+    },
+    /// A timeline group.
+    Group {
+        /// The group name.
+        name: String,
+        /// The grouped entries as collected at creation (members leave when deleted or
+        /// moved out).
+        members: Vec<u64>,
+        /// Whether the group is collapsed.
+        collapsed: bool,
+    },
+}
+
+/// One timeline entry.
+#[derive(Clone, Debug)]
+pub(crate) struct Entry {
+    /// The design-local index.
+    pub index: u64,
+    /// The content.
+    pub data: EntryData,
+    /// The suppression flag.
+    pub suppressed: bool,
+    /// The group whose expanded/collapsed state decides whether the entry is shown.
+    pub parent_group: Option<u64>,
+}
+
+impl Entry {
+    /// The public kind.
+    pub fn kind(&self) -> EntryKind {
+        match &self.data {
+            EntryData::Feature { class, .. } => EntryKind::Feature(*class),
+            EntryData::Sketch { .. } => EntryKind::Sketch,
+            EntryData::Occurrence { .. } => EntryKind::Occurrence,
+            EntryData::Snapshot { .. } => EntryKind::Snapshot,
+            EntryData::Group { .. } => EntryKind::Group,
+        }
+    }
+
+    /// Whether the entry is a timeline group.
+    pub fn is_group(&self) -> bool {
+        matches!(self.data, EntryData::Group { .. })
+    }
+}
+
+/// An occurrence of a child component.
+#[derive(Clone, Debug)]
+pub(crate) struct Occurrence {
+    /// The child component's name.
+    pub component_name: String,
+    /// The placement at creation (or the baked placement in a direct design).
+    pub base: Transform,
+    /// A moved placement not yet captured by a snapshot.
+    pub pending: Option<Transform>,
+    /// The occurrence's light bulb.
+    pub light_bulb: bool,
+    /// The entry that created it (parametric designs).
+    pub entry: Option<u64>,
+}
+
+/// A recorded dependency between two entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Dependency {
+    /// The supplying entry.
+    pub supplier: u64,
+    /// The consuming entry.
+    pub consumer: u64,
+    /// The dependency bits.
+    pub bits: u16,
+}
+
+/// The settled compute result of one entry.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct EntryResult {
+    /// The status codes of the last compute.
+    pub statuses: Vec<ComputeStatus>,
+    /// The values of the entry's parameters at the last compute, by role.
+    pub values: Vec<(String, f64)>,
+    /// The bodies the entry produced.
+    pub bodies: u32,
+    /// How many times the entry was computed.
+    pub computations: u64,
+}
+
+/// The running numbers of default names.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct NameCounters {
+    pub sketch: u64,
+    pub component: u64,
+    pub snapshot: u64,
+    pub group: u64,
+}
+
+/// The materialized design.
+#[derive(Debug)]
+pub(crate) struct State {
+    pub uid: u64,
+    pub design_type: DesignType,
+    pub intent: DesignIntent,
+    pub has_experience: bool,
+    pub modeling_in_assembly: bool,
+    pub units: DesignUnits,
+    pub visibility: [bool; 10],
+    pub adaptive_ground: bool,
+    pub ground_offset: f64,
+    pub component: Component,
+    /// The timeline nodes in timeline order (empty in a direct design).
+    pub entries: Vec<Entry>,
+    /// The flattened marker: nodes before it are live, nodes at or after it are rolled
+    /// back; `entries.len()` is the end.
+    pub marker: usize,
+    /// The features of a direct design.
+    pub direct_features: Vec<FeatureId>,
+    /// Bodies kept from a deleted history or a direct design.
+    pub baked_bodies: u32,
+    pub params: ParamStore,
+    /// The last parameter number consumed.
+    pub param_counter: u64,
+    pub occurrences: BTreeMap<u64, Occurrence>,
+    pub deps: Vec<Dependency>,
+    pub results: HashMap<u64, EntryResult>,
+    /// Nodes edited since their last compute.
+    pub edited: BTreeSet<Node>,
+    pub next_index: u64,
+    pub names: NameCounters,
+}
+
+/// Interns a role string for the feature layer, which keeps roles as static strings.
+fn intern(role: &str) -> &'static str {
+    static POOL: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let pool = POOL.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut pool = pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(existing) = pool.get(role) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(role.to_owned().into_boxed_str());
+    pool.insert(leaked);
+    leaked
+}
+
+/// The number of a generated `d<n>` name.
+fn name_number(name: &str) -> u64 {
+    name.strip_prefix('d')
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The canonical text of a unit.
+fn unit_text(unit: &ComplexUnit) -> String {
+    let mut s = String::new();
+    let _ = unit.write_canonical(&mut s);
+    s
+}
+
+/// The display unit a role's model parameter is created in: the design's default length
+/// or angle unit, or no unit for counts and weights.
+pub(crate) fn role_display_unit(role: &str, context: &UnitContext) -> String {
+    match role_units(role) {
+        "cm" => unit_text(&context.length),
+        "rad" => unit_text(&context.angle),
+        _ => String::new(),
+    }
+}
+
+/// The internal-unit literal of a value for the feature layer's registry.
+fn internal_literal(value: f64, role: &str) -> String {
+    let units = role_units(role);
+    if units.is_empty() {
+        format!("{value}")
+    } else {
+        format!("{value} {units}")
+    }
+}
+
+/// The role of sketch dimension parameters.
+pub(crate) const SKETCH_DIMENSION_ROLE: &str = "SketchDimension";
+
+/// The classes whose default compute produces a body.
+pub(crate) const BODY_CLASSES: &[FeatureClass] = &[
+    FeatureClass::BaseFeature,
+    FeatureClass::Box,
+    FeatureClass::Cylinder,
+    FeatureClass::Sphere,
+    FeatureClass::Torus,
+    FeatureClass::Coil,
+    FeatureClass::Extrude,
+    FeatureClass::Revolve,
+    FeatureClass::Sweep,
+    FeatureClass::Loft,
+    FeatureClass::Pipe,
+    FeatureClass::Form,
+];
+
+impl State {
+    /// A fresh state from a seed.
+    pub fn new(uid: u64, seed: &Seed) -> Self {
+        let units = DesignUnits::for_new_design(&crate::units::DefaultUnitsPreferences::default());
+        let units = rebuild_units(units, seed);
+        let component = match seed.design_type {
+            DesignType::Parametric => Component::new(),
+            DesignType::Direct => Component::new_direct(),
+        };
+        Self {
+            uid,
+            design_type: seed.design_type,
+            intent: seed.intent,
+            has_experience: seed.has_experience,
+            modeling_in_assembly: false,
+            params: ParamStore::new(units.context()),
+            units,
+            visibility: [true; 10],
+            adaptive_ground: false,
+            ground_offset: 0.0,
+            component,
+            entries: Vec::new(),
+            marker: 0,
+            direct_features: Vec::new(),
+            baked_bodies: 0,
+            param_counter: 0,
+            occurrences: BTreeMap::new(),
+            deps: Vec::new(),
+            results: HashMap::new(),
+            edited: BTreeSet::new(),
+            next_index: 1,
+            names: NameCounters::default(),
+        }
+    }
+
+    // ------------------------------------------------------------------ keys
+
+    /// The key of entry `index`.
+    pub fn entry_key(&self, index: u64) -> EntryKey {
+        EntryKey {
+            design: self.uid,
+            index,
+        }
+    }
+
+    /// The key of parameter `index`.
+    pub fn param_key(&self, index: u64) -> ParamKey {
+        ParamKey {
+            design: self.uid,
+            index,
+        }
+    }
+
+    /// The key of occurrence `index`.
+    pub fn occurrence_key(&self, index: u64) -> OccurrenceKey {
+        OccurrenceKey {
+            design: self.uid,
+            index,
+        }
+    }
+
+    fn alloc(&mut self) -> u64 {
+        let i = self.next_index;
+        self.next_index += 1;
+        i
+    }
+
+    // ------------------------------------------------------------------ lookups
+
+    /// The flattened position of entry `index`.
+    pub fn pos(&self, index: u64) -> Option<usize> {
+        self.entries.iter().position(|e| e.index == index)
+    }
+
+    /// Entry `index`.
+    pub fn entry(&self, index: u64) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.index == index)
+    }
+
+    fn entry_mut(&mut self, index: u64) -> Option<&mut Entry> {
+        self.entries.iter_mut().find(|e| e.index == index)
+    }
+
+    /// Whether entry `index` sits at or after the marker.
+    pub fn is_rolled_back(&self, index: u64) -> bool {
+        self.pos(index).is_some_and(|p| p >= self.marker)
+    }
+
+    /// Whether the design is parametric.
+    pub fn parametric(&self) -> bool {
+        self.design_type == DesignType::Parametric
+    }
+
+    /// The display name of an entry.
+    pub fn entry_name(&self, entry: &Entry) -> String {
+        match &entry.data {
+            EntryData::Feature { fid, .. } => self
+                .component
+                .name(*fid)
+                .map(str::to_owned)
+                .unwrap_or_default(),
+            EntryData::Sketch { name, .. }
+            | EntryData::Snapshot { name, .. }
+            | EntryData::Group { name, .. } => name.clone(),
+            EntryData::Occurrence { occurrence } => self
+                .occurrences
+                .get(occurrence)
+                .map(|o| format!("{}:1", o.component_name))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The placement of an occurrence after the live snapshots, before pending moves.
+    pub fn computed_transform(&self, occurrence: u64) -> Option<Transform> {
+        let o = self.occurrences.get(&occurrence)?;
+        let mut t = o.base;
+        for (pos, e) in self.entries.iter().enumerate() {
+            if pos >= self.marker {
+                break;
+            }
+            if e.suppressed {
+                continue;
+            }
+            if let EntryData::Snapshot { captured, .. } = &e.data
+                && let Some((_, c)) = captured.iter().find(|(o, _)| *o == occurrence)
+            {
+                t = *c;
+            }
+        }
+        Some(t)
+    }
+
+    /// Whether an occurrence exists at the current marker (its creation entry is live).
+    pub fn occurrence_live(&self, occurrence: u64) -> bool {
+        self.occurrences
+            .get(&occurrence)
+            .is_some_and(|o| o.entry.is_none_or(|e| !self.is_rolled_back(e)))
+    }
+
+    /// Whether any live occurrence has a pending placement that differs from its computed
+    /// one.
+    pub fn has_pending(&self) -> bool {
+        self.occurrences.iter().any(|(i, o)| {
+            self.occurrence_live(*i)
+                && o.pending
+                    .is_some_and(|p| Some(p) != self.computed_transform(*i))
+        })
+    }
+
+    /// Whether the root component has bodies at the current marker.
+    pub fn has_bodies(&self) -> bool {
+        if self.baked_bodies > 0 {
+            return true;
+        }
+        if !self.parametric() {
+            return self.direct_features.iter().any(|f| {
+                self.component
+                    .feature(*f)
+                    .is_some_and(|f| BODY_CLASSES.contains(&f.class()))
+            });
+        }
+        self.entries.iter().enumerate().any(|(pos, e)| {
+            pos < self.marker
+                && !e.suppressed
+                && self.results.get(&e.index).is_some_and(|r| r.bodies > 0)
+        })
+    }
+
+    /// The number of child components (one per live occurrence).
+    pub fn child_component_count(&self) -> usize {
+        self.occurrences
+            .keys()
+            .filter(|i| self.occurrence_live(**i))
+            .count()
+    }
+
+    // ------------------------------------------------------------------ apply
+
+    /// Applies one operation, returning the change events.
+    pub fn apply(&mut self, op: &Op) -> DesignResult<Vec<DesignEvent>> {
+        let marker_before = self.marker_position();
+        let mut events = Vec::new();
+        match op {
+            Op::SetDesignType(t) => self.apply_design_type(*t, &mut events)?,
+            Op::SetIntent(intent) => {
+                let from = self.intent;
+                if *intent == DesignIntent::Assembly {
+                    // Part to assembly keeps modeling enabled when the root has bodies;
+                    // every other route into assembly starts with modeling disabled.
+                    self.modeling_in_assembly = from == DesignIntent::Part && self.has_bodies();
+                }
+                self.intent = *intent;
+                self.has_experience = true;
+                events.push(DesignEvent::DesignIntentChanged(*intent));
+            }
+            Op::SetModelingInAssembly(on) => {
+                self.modeling_in_assembly = *on;
+                events.push(DesignEvent::ModelingInAssemblyChanged(*on));
+            }
+            Op::CreateCustomUnitSystem => {
+                self.units.create_custom();
+            }
+            Op::SetUnitSystem(v) => {
+                let system = UnitSystem::from_api(*v)
+                    .ok_or_else(|| DesignError::bad_call("unit system out of range"))?;
+                self.units.activate(system);
+                self.refresh_context()?;
+                events.push(DesignEvent::UnitsChanged);
+            }
+            Op::SetDistanceUnits(v) => {
+                let u = DistanceUnits::from_api(*v)
+                    .ok_or_else(|| DesignError::bad_call("distance unit out of range"))?;
+                self.units.set_distance(u);
+                self.refresh_context()?;
+                events.push(DesignEvent::UnitsChanged);
+            }
+            Op::SetMassUnits(v) => {
+                let u = MassUnits::from_api(*v)
+                    .ok_or_else(|| DesignError::bad_call("mass unit out of range"))?;
+                self.units.set_mass(u);
+                self.refresh_context()?;
+                events.push(DesignEvent::UnitsChanged);
+            }
+            Op::SetVisibility(flag, on) => {
+                self.visibility[flag.index()] = *on;
+                events.push(DesignEvent::DisplayChanged);
+            }
+            Op::SetAllVisible(on) => {
+                self.visibility = [*on; 10];
+                events.push(DesignEvent::DisplayChanged);
+            }
+            Op::SetAdaptiveGround(on) => {
+                self.adaptive_ground = *on;
+                events.push(DesignEvent::DisplayChanged);
+            }
+            Op::OffsetGround(delta) => {
+                self.ground_offset += delta;
+                self.adaptive_ground = false;
+                events.push(DesignEvent::DisplayChanged);
+            }
+            Op::AddFeature {
+                class,
+                roles,
+                expressions,
+            } => self.apply_add_feature(*class, roles, expressions, &mut events)?,
+            Op::AddSketch(name) => {
+                let name = match name {
+                    Some(n) => n.clone(),
+                    None => {
+                        self.names.sketch += 1;
+                        format!("Sketch{}", self.names.sketch)
+                    }
+                };
+                self.insert_at_marker(
+                    EntryData::Sketch {
+                        name,
+                        light_bulb: true,
+                    },
+                    &mut events,
+                )?;
+            }
+            Op::AddSketchDimension { sketch, expression } => {
+                self.apply_sketch_dimension(*sketch, expression, &mut events)?;
+            }
+            Op::AddOccurrence { name, transform } => {
+                let component_name = match name {
+                    Some(n) => n.clone(),
+                    None => {
+                        self.names.component += 1;
+                        format!("Component{}", self.names.component)
+                    }
+                };
+                let occurrence = self.alloc();
+                self.occurrences.insert(
+                    occurrence,
+                    Occurrence {
+                        component_name,
+                        base: *transform,
+                        pending: None,
+                        light_bulb: true,
+                        entry: None,
+                    },
+                );
+                if self.parametric() {
+                    let entry =
+                        self.insert_at_marker(EntryData::Occurrence { occurrence }, &mut events)?;
+                    if let Some(o) = self.occurrences.get_mut(&occurrence) {
+                        o.entry = Some(entry);
+                    }
+                }
+                events.push(DesignEvent::OccurrenceAdded {
+                    occurrence: self.occurrence_key(occurrence),
+                });
+            }
+            Op::AddDependency {
+                supplier,
+                consumer,
+                bits,
+            } => {
+                if self.entry(*supplier).is_none() || self.entry(*consumer).is_none() {
+                    return Err(DesignError::internal("dependency between unknown entries"));
+                }
+                self.deps.push(Dependency {
+                    supplier: *supplier,
+                    consumer: *consumer,
+                    bits: *bits,
+                });
+                self.edited.insert(Node::Entry(*consumer));
+                events.push(DesignEvent::DependencyAdded {
+                    supplier: self.entry_key(*supplier),
+                    consumer: self.entry_key(*consumer),
+                });
+            }
+            Op::SetMarker(flat) => {
+                if *flat > self.entries.len() {
+                    return Err(DesignError::bad_call("marker beyond the timeline"));
+                }
+                self.marker = *flat;
+                self.sync_component_marker();
+            }
+            Op::Reorder { entry, before } => self.apply_reorder(*entry, *before, &mut events)?,
+            Op::DeleteEntries(list) => {
+                for index in list {
+                    self.delete_entry(*index, &mut events)?;
+                }
+                self.sync_component_marker();
+            }
+            Op::SetSuppressed(list, suppressed) => {
+                for index in list {
+                    let entry = self
+                        .entry(*index)
+                        .ok_or_else(|| DesignError::internal("suppress of an unknown entry"))?;
+                    if let EntryData::Feature { fid, .. } = entry.data {
+                        self.component
+                            .set_suppressed(fid, *suppressed)
+                            .map_err(|e| DesignError::internal(e.message()))?;
+                    }
+                    if let Some(e) = self.entry_mut(*index) {
+                        e.suppressed = *suppressed;
+                    }
+                    self.edited.insert(Node::Entry(*index));
+                    events.push(DesignEvent::EntrySuppressionChanged {
+                        entry: self.entry_key(*index),
+                        suppressed: *suppressed,
+                    });
+                }
+            }
+            Op::RenameEntry(index, name) => self.apply_rename(*index, name, &mut events)?,
+            Op::AddGroup(members) => self.apply_add_group(members, &mut events)?,
+            Op::SetGroupCollapsed(group, collapsed) => {
+                match self.entry_mut(*group).map(|e| &mut e.data) {
+                    Some(EntryData::Group { collapsed: c, .. }) => *c = *collapsed,
+                    _ => return Err(DesignError::internal("collapse of a non-group entry")),
+                }
+                events.push(DesignEvent::GroupChanged {
+                    group: self.entry_key(*group),
+                });
+            }
+            Op::Ungroup(group) => {
+                let pos = self
+                    .pos(*group)
+                    .filter(|p| self.entries[*p].is_group())
+                    .ok_or_else(|| DesignError::internal("ungroup of a non-group entry"))?;
+                self.entries.remove(pos);
+                if pos < self.marker {
+                    self.marker -= 1;
+                }
+                for e in &mut self.entries {
+                    if e.parent_group == Some(*group) {
+                        e.parent_group = None;
+                    }
+                }
+                events.push(DesignEvent::GroupChanged {
+                    group: self.entry_key(*group),
+                });
+            }
+            Op::SetOccurrenceTransform(occurrence, t) => {
+                let parametric = self.parametric();
+                let o = self
+                    .occurrences
+                    .get_mut(occurrence)
+                    .ok_or_else(|| DesignError::internal("move of an unknown occurrence"))?;
+                if parametric {
+                    o.pending = Some(*t);
+                } else {
+                    o.base = *t;
+                }
+                events.push(DesignEvent::PositionsChanged);
+            }
+            Op::AddSnapshot => {
+                let mut captured = Vec::new();
+                let live: Vec<u64> = self
+                    .occurrences
+                    .keys()
+                    .copied()
+                    .filter(|i| self.occurrence_live(*i))
+                    .collect();
+                for i in live {
+                    if let Some(o) = self.occurrences.get_mut(&i)
+                        && let Some(p) = o.pending.take()
+                    {
+                        captured.push((i, p));
+                    }
+                }
+                self.names.snapshot += 1;
+                let name = format!("Snapshot{}", self.names.snapshot);
+                self.insert_at_marker(EntryData::Snapshot { name, captured }, &mut events)?;
+                events.push(DesignEvent::PositionsChanged);
+            }
+            Op::RevertPendingSnapshot => {
+                for o in self.occurrences.values_mut() {
+                    o.pending = None;
+                }
+                events.push(DesignEvent::PositionsChanged);
+            }
+            Op::SetLightBulbs(items) => {
+                for (target, on) in items {
+                    match target {
+                        BulbTarget::Sketch(i) => match self.entry_mut(*i).map(|e| &mut e.data) {
+                            Some(EntryData::Sketch { light_bulb, .. }) => *light_bulb = *on,
+                            _ => return Err(DesignError::internal("light bulb of a non-sketch")),
+                        },
+                        BulbTarget::Occurrence(i) => {
+                            self.occurrences
+                                .get_mut(i)
+                                .ok_or_else(|| {
+                                    DesignError::internal("light bulb of an unknown occurrence")
+                                })?
+                                .light_bulb = *on;
+                        }
+                    }
+                }
+                events.push(DesignEvent::DisplayChanged);
+            }
+            Op::AddUserParameter {
+                name,
+                source,
+                unit,
+                comment,
+            } => {
+                let index = self.alloc();
+                // The name allocation consumes one parameter number even though the user
+                // parameter keeps its requested name.
+                let number = self.burn_number();
+                self.params
+                    .add_user(index, number, name, source, unit, comment)
+                    .map_err(|e| request_error(&e))?;
+                self.edited.insert(Node::Param(index));
+                events.push(DesignEvent::ParameterAdded {
+                    parameter: self.param_key(index),
+                    name: name.clone(),
+                });
+            }
+            Op::ModifyParameters(edits) => {
+                self.params
+                    .modify(edits)
+                    .map_err(|e| request_error(&e))?;
+                for (index, _) in edits {
+                    self.edited.insert(Node::Param(*index));
+                    events.push(DesignEvent::ParameterChanged {
+                        parameter: self.param_key(*index),
+                    });
+                }
+                self.write_through();
+            }
+            Op::RenameParameter(index, name) => {
+                self.params
+                    .rename(*index, name)
+                    .map_err(|e| request_error(&e))?;
+                events.push(DesignEvent::ParameterChanged {
+                    parameter: self.param_key(*index),
+                });
+            }
+            Op::SetParameterComment(index, comment) => {
+                self.params
+                    .set_comment(*index, comment)
+                    .map_err(|e| request_error(&e))?;
+                events.push(DesignEvent::ParameterChanged {
+                    parameter: self.param_key(*index),
+                });
+            }
+            Op::SetParameterFavorite(index, favorite) => {
+                self.params
+                    .set_favorite(*index, *favorite)
+                    .map_err(|e| request_error(&e))?;
+                events.push(DesignEvent::ParameterChanged {
+                    parameter: self.param_key(*index),
+                });
+            }
+            Op::DeleteParameter(index) => {
+                let name = self
+                    .params
+                    .param(*index)
+                    .map(|p| p.name().to_owned())
+                    .unwrap_or_default();
+                let registry = match self.params.record(*index).map(|r| &r.owner) {
+                    Some(ParamOwner::Model { registry, .. }) => *registry,
+                    _ => None,
+                };
+                self.params.delete(*index).map_err(|e| request_error(&e))?;
+                if let Some(pid) = registry {
+                    self.component.remove_param(pid);
+                }
+                self.edited.remove(&Node::Param(*index));
+                events.push(DesignEvent::ParameterDeleted { name });
+            }
+        }
+        let marker_after = self.marker_position();
+        if marker_before != marker_after {
+            events.push(DesignEvent::MarkerMoved {
+                from: marker_before,
+                to: marker_after,
+            });
+        }
+        Ok(events)
+    }
+
+    /// Consumes the next parameter number of the root component's counter.
+    fn burn_number(&mut self) -> u64 {
+        let pid = self.component.allocate_param("UserParameter", "0");
+        let number = self
+            .component
+            .param(pid)
+            .map_or(self.param_counter + 1, |p| name_number(p.name()));
+        self.component.remove_param(pid);
+        self.param_counter = self.param_counter.max(number);
+        number
+    }
+
+    /// Brings a fresh root component's counter up to the design's counter, so numbers
+    /// stay unique across a design-type switch.
+    fn catch_up_counter(&mut self) {
+        if self.param_counter == 0 {
+            return;
+        }
+        loop {
+            let pid = self.component.allocate_param("UserParameter", "0");
+            let number = self.component.param(pid).map_or(u64::MAX, |p| name_number(p.name()));
+            self.component.remove_param(pid);
+            if number >= self.param_counter {
+                // The probe itself consumed `number`; the design's counter follows it.
+                self.param_counter = self.param_counter.max(number);
+                break;
+            }
+        }
+    }
+
+    /// Rebuilds the parameter table in the units' context.
+    fn refresh_context(&mut self) -> DesignResult<()> {
+        self.params
+            .set_context(self.units.context())
+            .map_err(|e| DesignError::internal(format!("unit change: {e}")))
+    }
+
+    /// Writes every model parameter's settled value into its feature-layer mirror, so the
+    /// feature layer reads the design's values.
+    pub fn write_through(&mut self) {
+        let indices: Vec<u64> = self.params.indices().collect();
+        for index in indices {
+            let Some(r) = self.params.record(index) else {
+                continue;
+            };
+            let ParamOwner::Model {
+                registry: Some(pid),
+                role,
+                ..
+            } = &r.owner
+            else {
+                continue;
+            };
+            let (pid, role) = (*pid, role.clone());
+            if let Some(v) = self.params.value(index)
+                && let Some(p) = self.component.param_mut(pid)
+            {
+                p.set_expression(&internal_literal(v, &role));
+            }
+        }
+    }
+
+    /// Inserts a new entry at the marker; the marker then sits after it, so the new entry
+    /// is live. Returns the entry index.
+    fn insert_at_marker(
+        &mut self,
+        data: EntryData,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<u64> {
+        if !self.parametric() {
+            return Err(DesignError::internal("timeline entry in a direct design"));
+        }
+        let index = self.alloc();
+        let entry = Entry {
+            index,
+            data,
+            suppressed: false,
+            parent_group: None,
+        };
+        let kind = entry.kind();
+        let at = self.marker.min(self.entries.len());
+        self.entries.insert(at, entry);
+        self.marker = at + 1;
+        self.edited.insert(Node::Entry(index));
+        self.sync_component_marker();
+        events.push(DesignEvent::EntryAdded {
+            entry: self.entry_key(index),
+            kind,
+        });
+        Ok(index)
+    }
+
+    fn apply_add_feature(
+        &mut self,
+        class: usize,
+        roles: &[String],
+        expressions: &[String],
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        let class = feature_class_from_index(class)
+            .ok_or_else(|| DesignError::internal("unknown feature class"))?;
+        let static_roles: Vec<&'static str> = roles.iter().map(|r| intern(r)).collect();
+        if !self.parametric() {
+            let fid = self.component.add_feature_with_roles(class, &static_roles);
+            self.direct_features.push(fid);
+            for pid in self
+                .component
+                .feature(fid)
+                .map(|f| f.parameters().to_vec())
+                .unwrap_or_default()
+            {
+                if let Some(p) = self.component.param(pid) {
+                    self.param_counter = self.param_counter.max(name_number(p.name()));
+                }
+            }
+            return Ok(());
+        }
+        // The feature layer inserts the node at its marker, which sits before the first
+        // feature the design marker rolls back: the same place the design inserts it.
+        self.sync_component_marker();
+        let fid = self.component.add_feature_with_roles(class, &static_roles);
+        let entry = self.insert_at_marker(EntryData::Feature { fid, class }, events)?;
+        let pids = self
+            .component
+            .feature(fid)
+            .map(|f| f.parameters().to_vec())
+            .unwrap_or_default();
+        let context = self.units.context();
+        for (k, pid) in pids.into_iter().enumerate() {
+            let (name, role) = match self.component.param(pid) {
+                Some(p) => (p.name().to_owned(), p.role()),
+                None => continue,
+            };
+            let number = name_number(&name);
+            self.param_counter = self.param_counter.max(number);
+            let expression = expressions.get(k).map_or("0", String::as_str);
+            let unit = role_display_unit(role, &context);
+            let index = self.alloc();
+            self.params
+                .add_model(index, number, &name, expression, &unit, entry, role, Some(pid))
+                .map_err(|e| request_error(&e))?;
+            self.edited.insert(Node::Param(index));
+            events.push(DesignEvent::ParameterAdded {
+                parameter: self.param_key(index),
+                name,
+            });
+        }
+        self.write_through();
+        Ok(())
+    }
+
+    fn apply_sketch_dimension(
+        &mut self,
+        sketch: u64,
+        expression: &str,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        if !matches!(
+            self.entry(sketch).map(|e| &e.data),
+            Some(EntryData::Sketch { .. })
+        ) {
+            return Err(DesignError::internal("dimension on a non-sketch entry"));
+        }
+        let pid = self.component.allocate_param(SKETCH_DIMENSION_ROLE, "0");
+        let name = self
+            .component
+            .param(pid)
+            .map(|p| p.name().to_owned())
+            .unwrap_or_default();
+        let number = name_number(&name);
+        self.param_counter = self.param_counter.max(number);
+        let unit = role_display_unit(SKETCH_DIMENSION_ROLE, &self.units.context());
+        let index = self.alloc();
+        if let Err(e) = self.params.add_model(
+            index,
+            number,
+            &name,
+            expression,
+            &unit,
+            sketch,
+            SKETCH_DIMENSION_ROLE,
+            Some(pid),
+        ) {
+            self.component.remove_param(pid);
+            return Err(request_error(&e));
+        }
+        self.edited.insert(Node::Param(index));
+        self.edited.insert(Node::Entry(sketch));
+        self.write_through();
+        events.push(DesignEvent::ParameterAdded {
+            parameter: self.param_key(index),
+            name,
+        });
+        Ok(())
+    }
+
+    fn apply_design_type(
+        &mut self,
+        target: DesignType,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        if target == self.design_type {
+            return Ok(());
+        }
+        match target {
+            DesignType::Direct => {
+                // The timeline and all history are deleted; the bodies the history
+                // produced stay as direct bodies, occurrences keep their current
+                // placement.
+                let bodies: u32 = self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(pos, e)| *pos < self.marker && !e.suppressed)
+                    .filter_map(|(_, e)| self.results.get(&e.index).map(|r| r.bodies))
+                    .sum();
+                self.baked_bodies += bodies;
+                let rolled_back: Vec<u64> = self
+                    .occurrences
+                    .keys()
+                    .copied()
+                    .filter(|i| !self.occurrence_live(*i))
+                    .collect();
+                for i in rolled_back {
+                    self.occurrences.remove(&i);
+                }
+                let placements: Vec<(u64, Transform)> = self
+                    .occurrences
+                    .keys()
+                    .filter_map(|i| self.computed_transform(*i).map(|t| (*i, t)))
+                    .collect();
+                for (i, t) in placements {
+                    if let Some(o) = self.occurrences.get_mut(&i) {
+                        o.base = o.pending.take().unwrap_or(t);
+                        o.entry = None;
+                    }
+                }
+                let entries: Vec<u64> = self.entries.iter().map(|e| e.index).collect();
+                for e in entries {
+                    let deleted = self.params.release_owner(e);
+                    for d in deleted {
+                        events.push(DesignEvent::ParameterDeleted {
+                            name: format!("#{d}"),
+                        });
+                    }
+                }
+                self.entries.clear();
+                self.marker = 0;
+                self.deps.clear();
+                self.results.clear();
+                self.edited.clear();
+                self.component = Component::new_direct();
+                self.catch_up_counter();
+            }
+            DesignType::Parametric => {
+                let populated = self.baked_bodies > 0 || !self.direct_features.is_empty();
+                self.direct_features.clear();
+                self.component = Component::new();
+                self.catch_up_counter();
+                self.design_type = DesignType::Parametric;
+                self.entries.clear();
+                self.marker = 0;
+                if populated {
+                    // A populated direct design starts its history with one base feature
+                    // holding the existing bodies.
+                    let fid = self.component.add_feature(FeatureClass::BaseFeature);
+                    self.insert_at_marker(
+                        EntryData::Feature {
+                            fid,
+                            class: FeatureClass::BaseFeature,
+                        },
+                        events,
+                    )?;
+                    self.baked_bodies = 0;
+                }
+            }
+        }
+        self.design_type = target;
+        events.push(DesignEvent::DesignTypeChanged(target));
+        Ok(())
+    }
+
+    fn apply_rename(
+        &mut self,
+        index: u64,
+        name: &str,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        let entry = self
+            .entry(index)
+            .ok_or_else(|| DesignError::internal("rename of an unknown entry"))?
+            .clone();
+        match entry.data {
+            EntryData::Feature { fid, .. } => {
+                self.component
+                    .rename(fid, name)
+                    .map_err(|e| DesignError::new(crate::error::ErrorCode::from_value(e.code() as i32), e.message()))?;
+            }
+            EntryData::Occurrence { occurrence } => {
+                // The timeline name of an occurrence entry is the occurrence's name; the
+                // component name is the part before the instance counter.
+                let component_name = name.rsplit_once(':').map_or(name, |(c, _)| c);
+                if let Some(o) = self.occurrences.get_mut(&occurrence) {
+                    o.component_name = component_name.to_owned();
+                }
+            }
+            _ => {
+                if let Some(e) = self.entry_mut(index) {
+                    match &mut e.data {
+                        EntryData::Sketch { name: n, .. }
+                        | EntryData::Snapshot { name: n, .. }
+                        | EntryData::Group { name: n, .. } => *n = name.to_owned(),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let new_name = self
+            .entry(index)
+            .map(|e| self.entry_name(e))
+            .unwrap_or_default();
+        events.push(DesignEvent::EntryRenamed {
+            entry: self.entry_key(index),
+            name: new_name,
+        });
+        Ok(())
+    }
+
+    fn apply_add_group(&mut self, members: &[u64], events: &mut Vec<DesignEvent>) -> DesignResult<()> {
+        let first = members
+            .iter()
+            .filter_map(|m| self.pos(*m))
+            .min()
+            .ok_or_else(|| DesignError::internal("group without members"))?;
+        let index = self.alloc();
+        self.names.group += 1;
+        let name = format!("Group{}", self.names.group);
+        self.entries.insert(
+            first,
+            Entry {
+                index,
+                data: EntryData::Group {
+                    name,
+                    members: members.to_vec(),
+                    collapsed: true,
+                },
+                suppressed: false,
+                parent_group: None,
+            },
+        );
+        if first < self.marker {
+            self.marker += 1;
+        }
+        // A member already shown through another group keeps that group.
+        for e in &mut self.entries {
+            if members.contains(&e.index) && e.parent_group.is_none() {
+                e.parent_group = Some(index);
+            }
+        }
+        events.push(DesignEvent::EntryAdded {
+            entry: self.entry_key(index),
+            kind: EntryKind::Group,
+        });
+        Ok(())
+    }
+
+    fn apply_reorder(
+        &mut self,
+        index: u64,
+        before: Option<usize>,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        let moving = self.span_positions(index);
+        if moving.is_empty() {
+            return Err(DesignError::internal("reorder of an unknown entry"));
+        }
+        let moving_set: HashSet<usize> = moving.iter().copied().collect();
+        // Anchors: the node the moved nodes go before, and the node the marker sits
+        // before (the first unmoved node at or after the marker).
+        let target_index = match before {
+            Some(b) if b < self.entries.len() => {
+                if moving_set.contains(&b) {
+                    return Ok(());
+                }
+                Some(self.entries[b].index)
+            }
+            _ => None,
+        };
+        let marker_anchor = (self.marker..self.entries.len())
+            .find(|p| !moving_set.contains(p))
+            .map(|p| self.entries[p].index);
+        let mut moved = Vec::with_capacity(moving.len());
+        let mut rest = Vec::with_capacity(self.entries.len());
+        for (pos, e) in std::mem::take(&mut self.entries).into_iter().enumerate() {
+            if moving_set.contains(&pos) {
+                moved.push(e);
+            } else {
+                rest.push(e);
+            }
+        }
+        let at = target_index
+            .and_then(|t| rest.iter().position(|e| e.index == t))
+            .unwrap_or(rest.len());
+        let tail = rest.split_off(at);
+        rest.extend(moved);
+        rest.extend(tail);
+        self.entries = rest;
+        self.marker = marker_anchor
+            .and_then(|a| self.pos(a))
+            .unwrap_or(self.entries.len());
+        // An entry moved out of its group's span leaves the group.
+        self.leave_groups_if_outside(index);
+        self.sync_component_order();
+        self.sync_component_marker();
+        self.edited.insert(Node::Entry(index));
+        events.push(DesignEvent::EntryReordered {
+            entry: self.entry_key(index),
+        });
+        Ok(())
+    }
+
+    /// The flattened positions an entry occupies as one timeline item: a collapsed
+    /// group's node and its shown members, otherwise the entry's own node.
+    pub fn span_positions(&self, index: u64) -> Vec<usize> {
+        let Some(pos) = self.pos(index) else {
+            return Vec::new();
+        };
+        match &self.entries[pos].data {
+            EntryData::Group {
+                collapsed: true, ..
+            } => {
+                let mut v: Vec<usize> = self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.parent_group == Some(index))
+                    .map(|(p, _)| p)
+                    .collect();
+                v.push(pos);
+                v.sort_unstable();
+                v
+            }
+            _ => vec![pos],
+        }
+    }
+
+    fn leave_groups_if_outside(&mut self, index: u64) {
+        let Some(group) = self.entry(index).and_then(|e| e.parent_group) else {
+            return;
+        };
+        let Some(gpos) = self.pos(group) else {
+            return;
+        };
+        let last_other = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.parent_group == Some(group) && e.index != index)
+            .map(|(p, _)| p)
+            .max()
+            .unwrap_or(gpos);
+        let pos = self.pos(index).unwrap_or(0);
+        if pos < gpos || pos > last_other.max(gpos) + 1 {
+            if let Some(e) = self.entry_mut(index) {
+                e.parent_group = None;
+            }
+            if let Some(EntryData::Group { members, .. }) = self.entry_mut(group).map(|e| &mut e.data)
+            {
+                members.retain(|m| *m != index);
+            }
+        }
+    }
+
+    /// Deletes one entry with its feature, owned parameters and dependencies.
+    fn delete_entry(&mut self, index: u64, events: &mut Vec<DesignEvent>) -> DesignResult<()> {
+        let pos = self
+            .pos(index)
+            .ok_or_else(|| DesignError::internal("delete of an unknown entry"))?;
+        let entry = self.entries.remove(pos);
+        if pos < self.marker {
+            self.marker -= 1;
+        }
+        match &entry.data {
+            EntryData::Feature { fid, .. } => {
+                self.component
+                    .delete_me(*fid)
+                    .map_err(|e| DesignError::internal(e.message()))?;
+            }
+            EntryData::Occurrence { occurrence } => {
+                self.occurrences.remove(occurrence);
+            }
+            EntryData::Group { .. } => {
+                for e in &mut self.entries {
+                    if e.parent_group == Some(index) {
+                        e.parent_group = None;
+                    }
+                }
+            }
+            EntryData::Sketch { .. } | EntryData::Snapshot { .. } => {}
+        }
+        // Parameters owned by the entry go with it, unless something still references
+        // them; the feature layer's mirrors of non-feature owners go too.
+        let owned_registry: Vec<(u64, Option<cw_features::ParamId>)> = self
+            .params
+            .owned_by(index)
+            .into_iter()
+            .map(|i| {
+                let reg = match self.params.record(i).map(|r| &r.owner) {
+                    Some(ParamOwner::Model { registry, .. }) => *registry,
+                    _ => None,
+                };
+                (i, reg)
+            })
+            .collect();
+        let deleted = self.params.release_owner(index);
+        for (i, reg) in owned_registry {
+            if deleted.contains(&i) {
+                self.edited.remove(&Node::Param(i));
+                if !matches!(entry.data, EntryData::Feature { .. })
+                    && let Some(pid) = reg
+                {
+                    self.component.remove_param(pid);
+                }
+                events.push(DesignEvent::ParameterDeleted {
+                    name: format!("#{i}"),
+                });
+            }
+        }
+        for e in &mut self.entries {
+            if let EntryData::Group { members, .. } = &mut e.data {
+                members.retain(|m| *m != index);
+            }
+        }
+        let consumers: Vec<u64> = self
+            .deps
+            .iter()
+            .filter(|d| d.supplier == index)
+            .map(|d| d.consumer)
+            .collect();
+        for c in consumers {
+            self.edited.insert(Node::Entry(c));
+        }
+        self.deps
+            .retain(|d| d.supplier != index && d.consumer != index);
+        self.results.remove(&index);
+        self.edited.remove(&Node::Entry(index));
+        events.push(DesignEvent::EntryDeleted {
+            entry: self.entry_key(index),
+        });
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------ component sync
+
+    /// Places the root component's marker before the first feature the design marker
+    /// rolls back (none: no roll-back in the feature layer).
+    pub fn sync_component_marker(&mut self) {
+        if !self.parametric() {
+            return;
+        }
+        let features_before = self.entries[..self.marker.min(self.entries.len())]
+            .iter()
+            .filter(|e| matches!(e.data, EntryData::Feature { .. }))
+            .count();
+        let total = self
+            .entries
+            .iter()
+            .filter(|e| matches!(e.data, EntryData::Feature { .. }))
+            .count();
+        self.component
+            .set_timeline_marker((features_before < total).then_some(features_before));
+    }
+
+    /// Reorders the root component's feature nodes to the timeline order of the feature
+    /// entries.
+    fn sync_component_order(&mut self) {
+        let desired: Vec<FeatureId> = self
+            .entries
+            .iter()
+            .filter_map(|e| match e.data {
+                EntryData::Feature { fid, .. } => Some(fid),
+                _ => None,
+            })
+            .collect();
+        for (slot, want) in desired.iter().enumerate() {
+            let current = desired
+                .iter()
+                .copied()
+                .find(|f| {
+                    self.component
+                        .feature(*f)
+                        .and_then(cw_features::Feature::timeline_object)
+                        == Some(slot)
+                });
+            if let Some(cur) = current
+                && cur != *want
+            {
+                self.component.swap_timeline_slots(cur, *want);
+            }
+        }
+    }
+
+    /// The feature-layer timeline slot of every feature entry, in design order (for the
+    /// consistency checks).
+    pub fn component_slots(&self) -> Vec<Option<usize>> {
+        self.entries
+            .iter()
+            .filter_map(|e| match e.data {
+                EntryData::Feature { fid, .. } => Some(
+                    self.component
+                        .feature(fid)
+                        .and_then(cw_features::Feature::timeline_object),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether a light bulb target exists.
+    pub fn bulb(&self, target: BulbTarget) -> Option<bool> {
+        match target {
+            BulbTarget::Sketch(i) => match self.entry(i).map(|e| &e.data) {
+                Some(EntryData::Sketch { light_bulb, .. }) => Some(*light_bulb),
+                _ => None,
+            },
+            BulbTarget::Occurrence(i) => self.occurrences.get(&i).map(|o| o.light_bulb),
+        }
+    }
+
+    /// The parameter roles and values of an entry's model parameters.
+    pub fn entry_parameters(&self, entry: u64) -> Vec<(String, f64)> {
+        self.params
+            .owned_by(entry)
+            .into_iter()
+            .filter_map(|i| {
+                let role = match &self.params.record(i)?.owner {
+                    ParamOwner::Model { role, .. } => role.clone(),
+                    ParamOwner::User => return None,
+                };
+                Some((role, self.params.value(i).unwrap_or(f64::NAN)))
+            })
+            .collect()
+    }
+
+    /// The edit of a parameter edit for a value input in the parameter's own unit.
+    pub fn value_edit(&self, index: u64, value: f64) -> Option<ParamEdit> {
+        let p = self.params.param(index)?;
+        Some(if crate::params::is_text(p) {
+            ParamEdit::Text(format!("{value}"))
+        } else {
+            ParamEdit::Value(value)
+        })
+    }
+}
+
+/// Applies the seed's units over the out-of-box units.
+fn rebuild_units(mut units: DesignUnits, seed: &Seed) -> DesignUnits {
+    if let Some(system) = UnitSystem::from_api(seed.unit_system) {
+        units.activate(system);
+    }
+    if UnitSystem::from_api(seed.unit_system) == Some(UnitSystem::Custom) {
+        if let Some(d) = DistanceUnits::from_api(seed.distance_units) {
+            units.set_distance(d);
+        }
+        if let Some(m) = MassUnits::from_api(seed.mass_units) {
+            units.set_mass(m);
+        }
+    }
+    units
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seed() -> Seed {
+        Seed {
+            design_type: DesignType::Parametric,
+            intent: DesignIntent::Hybrid,
+            has_experience: true,
+            unit_system: UnitSystem::MillimeterGram.api_value(),
+            distance_units: 0,
+            mass_units: 0,
+        }
+    }
+
+    fn add_feature(s: &mut State, class: FeatureClass, exprs: &[&str]) -> u64 {
+        let roles: Vec<String> = class
+            .initial_parameter_roles()
+            .iter()
+            .map(|r| (*r).to_owned())
+            .collect();
+        s.apply(&Op::AddFeature {
+            class: class.index(),
+            roles,
+            expressions: exprs.iter().map(|e| (*e).to_owned()).collect(),
+        })
+        .unwrap();
+        s.entries[s.marker - 1].index
+    }
+
+    #[test]
+    fn features_land_at_the_marker_and_the_component_follows() {
+        let mut s = State::new(1, &seed());
+        let a = add_feature(&mut s, FeatureClass::Extrude, &["10", "0"]);
+        let b = add_feature(&mut s, FeatureClass::Extrude, &["20", "0"]);
+        assert_eq!(s.marker, 2);
+        // Roll back before b and insert c: c lands between a and b and is live.
+        s.apply(&Op::SetMarker(1)).unwrap();
+        let c = add_feature(&mut s, FeatureClass::Hole, &[]);
+        let order: Vec<u64> = s.entries.iter().map(|e| e.index).collect();
+        let (_, _) = (a, b);
+        assert_eq!(order[1], c);
+        assert_eq!(s.marker, 2);
+        assert!(!s.is_rolled_back(c));
+        assert!(s.is_rolled_back(order[2]));
+        // The feature layer's nodes follow the design order.
+        assert_eq!(s.component_slots(), vec![Some(0), Some(1), Some(2)]);
+        // Parameter names come from the root component's counter.
+        let names: Vec<String> = s
+            .params
+            .indices()
+            .map(|i| s.params.param(i).unwrap().name().to_owned())
+            .collect();
+        assert_eq!(names, ["d1", "d2", "d3", "d4", "d5", "d6", "d7"]);
+    }
+
+    #[test]
+    fn a_user_parameter_consumes_a_number() {
+        let mut s = State::new(1, &seed());
+        s.apply(&Op::AddUserParameter {
+            name: "width".into(),
+            source: crate::journal::UserParamSource::Expression("5".into()),
+            unit: "mm".into(),
+            comment: String::new(),
+        })
+        .unwrap();
+        add_feature(&mut s, FeatureClass::Extrude, &["width * 2", "0"]);
+        let names: Vec<String> = s
+            .params
+            .indices()
+            .map(|i| s.params.param(i).unwrap().name().to_owned())
+            .collect();
+        assert_eq!(names, ["width", "d2", "d3"]);
+        // The feature layer's registry mirrors the settled internal value.
+        let fid = match s.entries[0].data {
+            EntryData::Feature { fid, .. } => fid,
+            _ => unreachable!(),
+        };
+        let pid = s.component.feature(fid).unwrap().parameters()[0];
+        assert_eq!(s.component.param(pid).unwrap().expression(), "1 cm");
+    }
+
+    #[test]
+    fn reorder_moves_a_collapsed_group_with_its_members() {
+        let mut s = State::new(1, &seed());
+        let ids: Vec<u64> = (0..4)
+            .map(|_| add_feature(&mut s, FeatureClass::Box, &[]))
+            .collect();
+        s.apply(&Op::AddGroup(vec![ids[1], ids[2]])).unwrap();
+        let group = s.entries[1].index;
+        assert!(s.entries[1].is_group());
+        s.apply(&Op::Reorder {
+            entry: group,
+            before: None,
+        })
+        .unwrap();
+        let order: Vec<u64> = s.entries.iter().map(|e| e.index).collect();
+        assert_eq!(order, vec![ids[0], ids[3], group, ids[1], ids[2]]);
+        assert_eq!(s.marker, 5);
+        assert_eq!(s.component_slots(), vec![Some(0), Some(1), Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn type_switch_round_trip_keeps_one_base_feature_and_the_counter() {
+        let mut s = State::new(1, &seed());
+        add_feature(&mut s, FeatureClass::Box, &[]);
+        s.results.insert(
+            s.entries[0].index,
+            EntryResult {
+                bodies: 1,
+                ..EntryResult::default()
+            },
+        );
+        s.apply(&Op::SetDesignType(DesignType::Direct)).unwrap();
+        assert!(s.entries.is_empty());
+        assert!(s.has_bodies());
+        s.apply(&Op::SetDesignType(DesignType::Parametric)).unwrap();
+        assert_eq!(s.entries.len(), 1);
+        assert_eq!(
+            s.entries[0].kind(),
+            EntryKind::Feature(FeatureClass::BaseFeature)
+        );
+        // The counter did not restart: the box consumed d1..d5.
+        s.apply(&Op::AddUserParameter {
+            name: "p".into(),
+            source: crate::journal::UserParamSource::Value(1.0),
+            unit: "mm".into(),
+            comment: String::new(),
+        })
+        .unwrap();
+        let i = s.params.index_by_name("p").unwrap();
+        assert!(s.params.record(i).unwrap().number > 5);
+    }
+}
