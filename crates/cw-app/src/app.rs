@@ -209,10 +209,14 @@ fn new_design_of(direct: bool) -> Design {
     })
 }
 
+/// The layout files left out by default: the newer toolbar set, which the application
+/// keeps switched off (the classic toolbars are the ones shown).
+pub const SKIPPED_LAYOUT_FILES: [&str; 1] = ["Commands/Toolbars-new"];
+
 /// The default layout with the native workspaces.
 #[must_use]
 pub fn default_layout() -> Layout {
-    let mut layout = Layout::from_layout(&parse(DEFAULT_LAYOUT), &[]);
+    let mut layout = Layout::from_layout(&parse(DEFAULT_LAYOUT), &SKIPPED_LAYOUT_FILES);
     for (id, name, product, asset) in NATIVE_WORKSPACES {
         layout.add_native_workspace(id, name, product, asset);
     }
@@ -473,6 +477,15 @@ mod tests {
         assert_eq!(app.layout.active_workspace(), Some(DEFAULT_WORKSPACE));
         assert!(app.layout.workspace("CAMEnvironment").is_some());
         assert!(app.modified_documents().is_empty());
+    }
+
+    #[test]
+    fn default_layout_uses_the_classic_toolbars() {
+        let layout = default_layout();
+        let qat = layout.toolbar("QAT").unwrap();
+        assert_eq!(qat.controls.item(0).unwrap().id(), "ShowFusionHomeCmd");
+        let right = layout.toolbar("QATRight").unwrap();
+        assert!(right.controls.item_by_id("UserDisplayNameCommand").is_some());
     }
 
     #[test]
