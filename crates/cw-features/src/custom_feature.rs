@@ -1039,6 +1039,17 @@ pub fn add_custom(
 /// created, so a failed order check leaves no feature behind. The name is the
 /// definition's current default name plus the definition's running number
 /// (§22.2, §23.3: the `CustomFeatureDefinition.defaultName` name key).
+/// The bodies among dependency entities (§3.5: the removed-body check reads
+/// them).
+fn dependency_bodies<'e>(
+    entities: impl IntoIterator<Item = &'e CustomDependencyEntity>,
+) -> impl Iterator<Item = &'e BodyId> {
+    entities.into_iter().filter_map(|entity| match entity {
+        CustomDependencyEntity::BRepBody(body) => Some(body),
+        _ => None,
+    })
+}
+
 fn create_custom(
     comp: &mut Component,
     input: Option<&CustomFeatureInput>,
@@ -1062,6 +1073,10 @@ fn create_custom(
     } else {
         None
     };
+
+    // §3.5: a dependency body an active Remove has removed is absent in the
+    // current timeline state (code 3); checked before the name counter moves.
+    comp.check_body_inputs(dependency_bodies(input.dependencies.iter().map(|(_, e)| e)))?;
 
     let definition_id = input.definition().id().to_owned();
     // The name base: the definition's current default name plus its running
@@ -1397,7 +1412,8 @@ impl<'a> CustomFeatureDependencies<'a> {
     /// # Errors
     /// Code 3 for a null id or entity, then a duplicate id (CF-181: §24.7
     /// does not list the site; the input side rejects duplicates, and the
-    /// non-null return cannot signal false).
+    /// non-null return cannot signal false); code 3 for a body an active
+    /// Remove has removed (§3.5).
     pub fn add<'c>(
         comp: &'c mut Component,
         feature: FeatureId,
@@ -1411,6 +1427,8 @@ impl<'a> CustomFeatureDependencies<'a> {
             return Err(FeatureError::NullArgument("entity"));
         };
         require_custom_target(comp, feature)?;
+        // §3.5: a body an active Remove has removed is absent (code 3).
+        comp.check_body_inputs(dependency_bodies([&entity]))?;
         if let Some(state) = comp.custom_state_mut(feature) {
             if state.dependencies.iter().any(|(dep_id, _)| dep_id == id) {
                 return Err(FeatureError::InvalidArgument("id"));
@@ -1495,7 +1513,8 @@ impl<'a> CustomFeatureDependency<'a> {
     /// and stores nothing (§6.3).
     ///
     /// # Errors
-    /// Code 3 for a null entity.
+    /// Code 3 for a null entity, then for a body an active Remove has
+    /// removed (§3.5).
     pub fn set_entity(
         comp: &mut Component,
         feature: FeatureId,
@@ -1506,6 +1525,8 @@ impl<'a> CustomFeatureDependency<'a> {
             return Err(FeatureError::NullArgument("entity"));
         };
         require_custom_target(comp, feature)?;
+        // §3.5: a body an active Remove has removed is absent (code 3).
+        comp.check_body_inputs(dependency_bodies([&entity]))?;
         let changed = match comp.custom_state_mut(feature) {
             Some(state) => match state.dependencies.iter().position(|(id, _)| id == dep_id) {
                 Some(pos) => {
@@ -3326,5 +3347,46 @@ mod tests {
             compute_status_to_health(COMPUTE_STATUS_ERROR),
             FeatureHealthState::ErrorFeatureHealthState
         );
+    }
+
+    #[test]
+    fn a_dependency_body_a_remove_has_removed_is_refused() {
+        // §3.5: a body an active Remove has removed is absent from the end of
+        // the Remove onward: add, the dependency add and the entity setter
+        // refuse it (code 3) and store nothing; rolled back before the Remove
+        // it is a dependency again.
+        let mut comp = Component::new();
+        let gone = CustomDependencyEntity::BRepBody(BodyId::new(9));
+        let live = CustomDependencyEntity::BRepBody(BodyId::new(1));
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(BodyId::new(9))),
+        )
+        .unwrap();
+        let d = def("acme.GearTest90", "Gear");
+        let mut input = CustomFeatures::create_input(d.clone());
+        input.add_dependency(Some("dep1"), Some(gone)).unwrap();
+        let err = add_custom(&mut comp, Some(&input)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        let mut ok = CustomFeatures::create_input(d);
+        ok.add_dependency(Some("dep1"), Some(live)).unwrap();
+        let id = add_custom(&mut comp, Some(&ok)).unwrap();
+        // The refused add consumed no name number.
+        assert_eq!(comp.feature(id).unwrap().name(), "Gear1");
+        let err = CustomFeatureDependencies::add(&mut comp, id, Some("dep2"), Some(gone))
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err =
+            CustomFeatureDependency::set_entity(&mut comp, id, "dep1", Some(gone)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(
+            comp.custom_state(id).unwrap().dependencies(),
+            &[("dep1".to_owned(), live)]
+        );
+
+        comp.roll_to(remove).unwrap();
+        assert!(add_custom(&mut comp, Some(&input)).is_ok());
     }
 }
