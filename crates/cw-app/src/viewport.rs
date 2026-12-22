@@ -552,9 +552,14 @@ mod tests {
         let hit = pick(&prims, &c, RECT, [401.0, 301.0]).unwrap();
         assert!(matches!(hit.shape, Shape::Point(_)));
         assert_eq!(hit.entity.as_ref().unwrap().category(), "ConstructionPoints");
-        // Left to right around the origin point only.
+        // Left to right around the origin: the point and the Z axis seen end-on, not the
+        // X and Y axes running out of the window.
         let lr = window(&prims, &c, RECT, [390.0, 290.0], [410.0, 310.0]);
-        assert!(lr.iter().all(|p| matches!(p.shape, Shape::Point(_))));
+        assert!(lr.iter().any(|p| matches!(p.shape, Shape::Point(_))));
+        for p in &lr {
+            let s = screen_points(&c, RECT, &p.shape).unwrap();
+            assert!(s.iter().all(|q| (q[0] - 400.0).abs() <= 10.0 && (q[1] - 300.0).abs() <= 10.0));
+        }
         // Right to left also takes the axes it crosses.
         let rl = window(&prims, &c, RECT, [410.0, 290.0], [390.0, 310.0]);
         assert!(rl.len() > lr.len());
