@@ -254,7 +254,7 @@ impl Ellipse3D {
     }
 }
 
-conic_evaluator!(Ellipse3D, Point3, Vector3);
+conic_evaluator!(Ellipse3D, Point3, Vector3, major_radius);
 
 /// A 3D elliptical arc (Fusion's `EllipticalArc3D`).
 ///
@@ -411,7 +411,7 @@ impl EllipticalArc3D {
     }
 }
 
-conic_evaluator!(EllipticalArc3D, Point3, Vector3);
+conic_evaluator!(EllipticalArc3D, Point3, Vector3, major_radius);
 
 #[cfg(test)]
 mod tests {
