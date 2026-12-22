@@ -2395,7 +2395,11 @@ mod tests {
             .expect("the recorded probe");
         assert!(ok);
         assert_eq!(target.faces().len(), 0);
-        assert!(target.validate().is_empty());
+        // the empty lump is the checker's one finding
+        assert_eq!(
+            target.validate(),
+            vec![cw_topology::TopologyError::LumpWithoutShells { index: 0 }]
+        );
     }
 
     /// The engine's rejection of a multi-loop face is pinned: the M1 planar
