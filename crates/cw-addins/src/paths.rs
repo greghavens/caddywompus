@@ -83,6 +83,35 @@ impl fmt::Display for EntryPath {
     }
 }
 
+/// The shipped sample roots (location type 5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SampleRoots {
+    /// Python script samples.
+    pub python_scripts: PathBuf,
+    /// Python add-in samples.
+    pub python_addins: PathBuf,
+    /// C++ script samples.
+    pub cpp_scripts: PathBuf,
+    /// C++ add-in samples.
+    pub cpp_addins: PathBuf,
+    /// TypeScript samples.
+    pub typescript: PathBuf,
+}
+
+impl SampleRoots {
+    /// The roots in scan order.
+    #[must_use]
+    pub fn scan_order(&self) -> [&Path; 5] {
+        [
+            &self.python_scripts,
+            &self.python_addins,
+            &self.cpp_scripts,
+            &self.cpp_addins,
+            &self.typescript,
+        ]
+    }
+}
+
 /// The folders the host works with. Every field is a plain path so a test or an
 /// installation can point the host anywhere.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -92,27 +121,37 @@ pub struct HostPaths {
     /// The parent folder of the user's own programs
     /// (`APIPreferences.defaultPathForScriptsAndAddIns`).
     pub default_programs: PathBuf,
-    /// The internal add-ins delivered with the application.
+    /// The internal add-ins delivered with the application (location type 4).
     pub internal_addins: PathBuf,
-    /// The standard installed add-in folder (store installs).
+    /// The App Store root: every `*.bundle` folder in it is a store bundle (type 1).
+    pub app_store: PathBuf,
+    /// The standard installed add-in folder (type 2).
     pub standard_installed: PathBuf,
-    /// The shipped sample roots.
-    pub sample_roots: Vec<PathBuf>,
-    /// The folder template programs are created from.
-    pub templates: PathBuf,
+    /// The shipped sample roots (type 5).
+    pub samples: SampleRoots,
+    /// The base folder relative text-command paths resolve against.
+    pub test_data: PathBuf,
 }
 
 impl HostPaths {
     /// Paths rooted in one folder, laid out the way a portable installation is.
     #[must_use]
     pub fn under(root: &Path) -> Self {
+        let samples = root.join("samples");
         Self {
             user_data: root.join("userdata"),
             default_programs: root.join("programs"),
             internal_addins: root.join("internal"),
+            app_store: root.join("appstore"),
             standard_installed: root.join("installed"),
-            sample_roots: vec![root.join("samples")],
-            templates: root.join("templates"),
+            samples: SampleRoots {
+                python_scripts: samples.join("python-scripts"),
+                python_addins: samples.join("python-addins"),
+                cpp_scripts: samples.join("cpp-scripts"),
+                cpp_addins: samples.join("cpp-addins"),
+                typescript: samples.join("typescript"),
+            },
+            test_data: root.join("testdata"),
         }
     }
 
@@ -126,6 +165,29 @@ impl HostPaths {
     #[must_use]
     pub fn user_addins(&self) -> PathBuf {
         self.default_programs.join("AddIns")
+    }
+
+    /// The folders whose programs default to add-ins when the manifest has no `type`: the
+    /// user add-ins folder, the internal add-ins and the Python and C++ add-in samples.
+    #[must_use]
+    pub fn addin_folders(&self) -> [PathBuf; 4] {
+        [
+            self.user_addins(),
+            self.internal_addins.clone(),
+            self.samples.python_addins.clone(),
+            self.samples.cpp_addins.clone(),
+        ]
+    }
+
+    /// Whether an entry path lies in an add-in folder: a substring test of each folder's
+    /// text against the entry path's text.
+    #[must_use]
+    pub fn is_in_addin_folder(&self, entry: &Path) -> bool {
+        let entry = entry.to_string_lossy();
+        self.addin_folders().iter().any(|folder| {
+            let folder = folder.to_string_lossy();
+            !folder.is_empty() && entry.contains(folder.as_ref())
+        })
     }
 }
 
@@ -171,5 +233,19 @@ mod tests {
             PathBuf::from("/root/programs/Scripts")
         );
         assert_eq!(paths.user_addins(), PathBuf::from("/root/programs/AddIns"));
+    }
+
+    #[test]
+    fn addin_folders_decide_by_substring() {
+        let paths = HostPaths::under(Path::new("/root"));
+        assert!(paths.is_in_addin_folder(Path::new("/root/programs/AddIns/A/A.py")));
+        assert!(paths.is_in_addin_folder(Path::new("/root/internal/B/B.py")));
+        assert!(paths.is_in_addin_folder(Path::new("/root/samples/cpp-addins/C/C.ts")));
+        assert!(!paths.is_in_addin_folder(Path::new("/root/programs/Scripts/D/D.py")));
+        assert!(!paths.is_in_addin_folder(Path::new("/root/samples/python-scripts/E/E.py")));
+        assert_eq!(
+            paths.samples.scan_order()[4],
+            Path::new("/root/samples/typescript")
+        );
     }
 }
