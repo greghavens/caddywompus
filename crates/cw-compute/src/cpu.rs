@@ -6,21 +6,24 @@
 //! - 4×4 matrices are row-major (`m[row * 4 + col]`), column-vector convention (`p' = M · p`),
 //!   translation in the last column; `n` of them are `16n` f64s.
 //! - 3×3 matrices (2D homogeneous) are row-major; `n` of them are `9n` f64s.
-//! - A point transform divides by the homogeneous coordinate `w` when `w != 1`; a vector
-//!   transform uses the linear part only.
-//! - Inversion is the cofactor inverse; a matrix is singular when `|det| <= 1e-12` or the
-//!   determinant is not finite.
+//! - A point transform multiplies by the reciprocal of the homogeneous coordinate `w`, always
+//!   (no guard for `w = 0`); a vector transform uses the linear part only.
+//! - Determinants are the full 3×3 and 4×4 determinants, and inversion is the cofactor
+//!   inverse; a matrix is singular when `|det| <= 1e-12` or the determinant is not finite.
 //!
-//! Expression order mirrors `cw-math` cell for cell, so the CPU reference and `cw-math` agree
-//! bit-for-bit on the same inputs. Loops are written for autovectorization; batches at or above
+//! The transforms, products and vector kernels mirror `cw-math` cell for cell, so the CPU
+//! reference and `cw-math` agree bit-for-bit on the same inputs. The determinant and inverse
+//! kernels are this crate's own batch linear algebra: `cw-math`'s matrix types report the
+//! upper-left block determinant and always invert, so a batch that needs a singularity guard
+//! uses these kernels. Loops are written for autovectorization; batches at or above
 //! [`SERIAL_MAX`] elements split across rayon workers.
 
 use rayon::prelude::*;
 
 use crate::error::ComputeError;
 
-/// Determinant magnitude at or below which a matrix counts as singular, mirroring
-/// `cw_math::matrix4::SINGULAR_DETERMINANT_TOLERANCE`.
+/// Determinant magnitude at or below which a matrix counts as singular in [`inverse3`] and
+/// [`inverse4`].
 pub const SINGULAR_DETERMINANT_TOLERANCE: f64 = 1e-12;
 
 /// Vector length at or below which [`normalize`] leaves a vector unchanged, mirroring
@@ -80,7 +83,7 @@ fn parallel_for(n: usize, mut work: impl FnMut(usize) + Sync + Send) {
 }
 
 /// Transform `src` points by one 4×4 matrix `m` into `dst` (row-major, column-vector
-/// convention). Divides by `w` when the bottom row makes `w != 1`.
+/// convention), multiplied by `1 / w` from the bottom row.
 ///
 /// # Panics
 /// When `src` is not a multiple of 3 long or `dst` is not the same length as `src`.
@@ -98,20 +101,15 @@ pub fn transform_points(m: &[f64; 16], src: &[f64], dst: &mut [f64]) {
         let py = m[4] * x + m[5] * y + m[6] * z + m[7];
         let pz = m[8] * x + m[9] * y + m[10] * z + m[11];
         let w = m[12] * x + m[13] * y + m[14] * z + m[15];
-        if w == 1.0 {
-            dst[3 * i] = px;
-            dst[3 * i + 1] = py;
-            dst[3 * i + 2] = pz;
-        } else {
-            dst[3 * i] = px / w;
-            dst[3 * i + 1] = py / w;
-            dst[3 * i + 2] = pz / w;
-        }
+        let r = 1.0 / w;
+        dst[3 * i] = px * r;
+        dst[3 * i + 1] = py * r;
+        dst[3 * i + 2] = pz * r;
     });
 }
 
 /// Transform each point of `src` by its own matrix from `mats` (`16n` cells, matrix `i` at
-/// `mats[16 * i..]`) into `dst`. Divides by `w` when `w != 1`.
+/// `mats[16 * i..]`) into `dst`, multiplied by `1 / w` from each bottom row.
 ///
 /// # Panics
 /// When `src` is not a multiple of 3 long, `mats` is not a multiple of 16 long, the counts
@@ -145,15 +143,10 @@ pub fn transform_points_multi(mats: &[f64], src: &[f64], dst: &mut [f64]) {
         let py = m[4] * x + m[5] * y + m[6] * z + m[7];
         let pz = m[8] * x + m[9] * y + m[10] * z + m[11];
         let w = m[12] * x + m[13] * y + m[14] * z + m[15];
-        if w == 1.0 {
-            dst[3 * i] = px;
-            dst[3 * i + 1] = py;
-            dst[3 * i + 2] = pz;
-        } else {
-            dst[3 * i] = px / w;
-            dst[3 * i + 1] = py / w;
-            dst[3 * i + 2] = pz / w;
-        }
+        let r = 1.0 / w;
+        dst[3 * i] = px * r;
+        dst[3 * i + 1] = py * r;
+        dst[3 * i + 2] = pz * r;
     });
 }
 
@@ -412,7 +405,7 @@ pub fn determinant3(mats: &[f64], dst: &mut [f64]) {
 }
 
 /// Determinant of `n` 4×4 matrices (row-major, 16 cells each) into `dst` (`n` scalars), using
-/// the 2×2 sub-determinant expansion `cw-math` uses.
+/// the 2×2 sub-determinant expansion (the full determinant).
 ///
 /// # Panics
 /// When `mats` is not a multiple of 16 long or `dst` is not `n` long.
@@ -452,8 +445,8 @@ pub fn determinant4(mats: &[f64], dst: &mut [f64]) {
 
 /// Cofactor inverse of `n` 3×3 matrices (row-major) into `dst`.
 ///
-/// Returns the indices of the singular matrices (`|det| <= 1e-12` or non-finite, matching
-/// `cw-math`); the `dst` cells of singular matrices are left untouched.
+/// Returns the indices of the singular matrices (`|det| <= 1e-12` or non-finite); the `dst`
+/// cells of singular matrices are left untouched.
 ///
 /// # Panics
 /// When `mats` is not a multiple of 9 long or `dst` differs in length.
@@ -488,7 +481,7 @@ pub fn inverse3(mats: &[f64], dst: &mut [f64]) -> Vec<usize> {
 }
 
 /// Cofactor inverse of `n` 4×4 matrices (row-major) into `dst`, using the same sub-determinant
-/// expansion as `cw-math::Matrix4::inverse`.
+/// expansion as [`determinant4`].
 ///
 /// Returns the indices of the singular matrices (`|det| <= 1e-12` or non-finite); the `dst`
 /// cells of singular matrices are left untouched.
