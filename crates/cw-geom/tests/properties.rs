@@ -121,6 +121,23 @@ fn surfaces() -> impl Strategy<Value = Surface> {
     prop_oneof![plane, cyl, cone, sphere, torus, ecyl, econe]
 }
 
+/// How far `q` is from the surface. An elliptical cone without extents is bounded at
+/// `u = ±1/sin h`, while a plane section follows the unbounded cone to the world box, so for it
+/// this is the relative residual of the implicit equation `(X/ρa)² + (Y/ρb)² = 1` instead.
+fn off_surface(s: &Surface, q: Point3) -> f64 {
+    let Surface::EllipticalCone(k) = s else {
+        return s.distance_to(q);
+    };
+    let (o, z, x, a, b, h) = k.get_data();
+    let y = z.cross(x);
+    let w = q - o;
+    let (lx, ly, lz) = (w.dot(x), w.dot(y), w.dot(z));
+    let t = h.tan();
+    let (ra, rb) = (a + lz * t, b + lz * t * b / a);
+    let r = ((lx / ra).powi(2) + (ly / rb).powi(2)).sqrt();
+    (r - 1.0).abs() * ra.abs().min(rb.abs())
+}
+
 /// A parameter inside the curve's range (finite ranges are sampled, unbounded ones use
 /// `[-5, 5]`).
 fn param_in(c: &Curve3D, f: f64) -> f64 {
@@ -211,7 +228,10 @@ proptest! {
         let n = s.normal_at_parameter(uv).unwrap();
         prop_assert!((n.length() - 1.0).abs() < 1e-12);
         prop_assert!(n.dot(d.du).abs() < 1e-9 * scale && n.dot(d.dv).abs() < 1e-9 * scale);
-        prop_assert!(n.dot(d.du.cross(d.dv)) > 0.0);
+        // The normal follows du × dv on a plane and dv × du on every other surface (the
+        // outward normal, with u along the axis or tube and v around it).
+        let sign = if matches!(s, Surface::Plane(_)) { 1.0 } else { -1.0 };
+        prop_assert!(sign * n.dot(d.du.cross(d.dv)) > 0.0);
     }
 
     #[test]
@@ -220,18 +240,9 @@ proptest! {
         let mut moved = s.clone();
         moved.transform_by(&m).unwrap();
         let expect = m.transform_point(s.point_at(uv).unwrap());
-        // Lengths in parameter space scale with the transform: both parameters of a plane
-        // (unit U and V) and the axial parameter of cylinders and cones. Angles do not. A
-        // mirror reverses the angle around the axis, because the moved surface keeps a
-        // right-handed frame with outward normals.
-        let scale = m.transform_vector(Vector3::X).length();
-        let mirror = m.determinant() < 0.0;
-        let angle = |u: f64| if mirror && u > 0.0 { TAU - u } else { u };
-        let at = match s {
-            Surface::Plane(_) => Point2::new(uv.x * scale, uv.y * scale),
-            Surface::Sphere(_) | Surface::Torus(_) => Point2::new(angle(uv.x), uv.y),
-            _ => Point2::new(angle(uv.x), uv.y * scale),
-        };
+        // Every parameter lands on the image of its point: the axial parameter is in units
+        // of the radius, which scales with the surface, and a mirror keeps the angles.
+        let at = uv;
         prop_assert!(close(moved.point_at(at).unwrap(), expect, 1e-8));
     }
 
@@ -291,7 +302,14 @@ proptest! {
                 SurfaceIntersection::Curve(c) => {
                     let q = c.point_at(param_in(c, f)).unwrap();
                     prop_assert!(plane.distance_to(q) < 1e-7, "off plane {}", plane.distance_to(q));
-                    prop_assert!(s.distance_to(q) < 1e-6, "off surface {}", s.distance_to(q));
+                    // Traced sections are fitted within at most 1e-3; analytic ones are exact.
+                    let bound = if matches!(c, Curve3D::Nurbs(_)) && matches!(s, Surface::Torus(_)) {
+                        1e-3
+                    } else {
+                        1e-6
+                    };
+                    let off = off_surface(&s, q);
+                    prop_assert!(off < bound, "off surface {}", off);
                 }
             }
         }
