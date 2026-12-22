@@ -237,10 +237,10 @@ pub fn role_units(role: &str) -> &'static str {
 }
 
 /// The expression text a real input value becomes when it is written into a parameter of
-/// this role: the internal value (cm, rad, or a plain number) converted to the document's
-/// display unit for the role's quantity and written with the display precision and the
-/// unit text (in a millimetre document −2 cm reads `-20.00 mm`). Unitless roles are
-/// written as plain numbers with the general precision.
+/// this role. A length or angle role is written in the document's unit for its quantity
+/// ([`format_value_with_unit`]: in a millimetre document 1 cm reads `10.00 mm`); a unitless
+/// role is written as the shortest number text that reads back to the same value
+/// ([`format_bare_value`]: `1`, `2.5`, `0.123456`).
 #[must_use]
 pub fn format_role_value(
     value: f64,
@@ -248,33 +248,146 @@ pub fn format_role_value(
     context: &UnitContext,
     settings: &cw_units::DisplaySettings,
 ) -> String {
-    let unit = match role_units(role) {
-        "cm" => Some(context.length),
-        "rad" => Some(context.angle),
-        _ => None,
+    match role_units(role) {
+        "cm" => format_value_with_unit(value, &context.length, settings),
+        "rad" => format_value_with_unit(value, &context.angle, settings),
+        _ => format_bare_value(value),
+    }
+}
+
+/// Decimals a real value is written with when it carries a unit (degrees use the angular
+/// precision instead).
+pub const UNIT_VALUE_DECIMALS: u32 = 7;
+
+/// A value in a unit, at or below this magnitude (but not zero), is written as zero rather
+/// than in scientific form.
+const SCIENTIFIC_FLOOR: f64 = 1e-10;
+/// A value in a unit below this magnitude is written in scientific form.
+const SCIENTIFIC_BELOW: f64 = 1e-4;
+/// A value in a unit above this magnitude is written in scientific form.
+const SCIENTIFIC_ABOVE: f64 = 99_999.999_9;
+/// A value in a unit at or above this magnitude is always written in scientific form.
+const SCIENTIFIC_ALWAYS: f64 = 2_147_483_646.0;
+/// The bias added to the magnitude before it is rounded to the fixed decimals.
+const ROUNDING_BIAS: f64 = 1e-10;
+
+/// A real value written in `unit`: converted from internal units, then written with
+/// [`UNIT_VALUE_DECIMALS`] decimals (degrees with the angular precision), trailing zeros
+/// hidden down to the minimum precision of `settings` (the point is dropped when only
+/// zeros were left), one space and the unit text. With scientific notation on, a value
+/// whose magnitude in the unit lies between 1e-10 and 1e-4, above 99999.9999, or at or
+/// above 2147483646 is written as a mantissa with the scientific precision, a capital
+/// `E` and a signed two-digit exponent (`1.000E-08 mm`), without hiding zeros.
+#[must_use]
+pub fn format_value_with_unit(
+    value: f64,
+    unit: &cw_units::ComplexUnit,
+    settings: &cw_units::DisplaySettings,
+) -> String {
+    let v = unit.from_internal(value);
+    let is_degree = unit
+        .as_simple()
+        .filter(|factor| factor.prefix.is_none())
+        .is_some_and(|factor| factor.unit == cw_units::SimpleUnit::Degree);
+    let decimals = if is_degree {
+        settings
+            .angular_precision
+            .min(cw_units::display::MAX_PRECISION)
+    } else {
+        UNIT_VALUE_DECIMALS
     };
-    let mut out = String::new();
-    match unit {
-        Some(unit) => cw_units::format_value_in(
-            value,
-            &unit,
-            &cw_units::FormatOptions::default(),
-            settings,
-            &mut out,
-        ),
-        None => {
-            // The internal-units form never fails to resolve.
-            let _ = cw_units::format_value(
-                value,
-                cw_units::INTERNAL_UNITS,
-                &cw_units::FormatOptions::default(),
-                settings,
-                context,
-                &mut out,
-            );
+    let magnitude = v.abs();
+    let scientific = settings.scientific_notation
+        && v.is_finite()
+        && ((magnitude > SCIENTIFIC_FLOOR && magnitude < SCIENTIFIC_BELOW)
+            || magnitude > SCIENTIFIC_ABOVE
+            || magnitude >= SCIENTIFIC_ALWAYS);
+    let mut out = if scientific {
+        format_scientific(
+            v,
+            settings
+                .scientific_precision
+                .min(cw_units::display::MAX_PRECISION),
+        )
+    } else {
+        let biased = if v.is_finite() {
+            v + ROUNDING_BIAS.copysign(v)
+        } else {
+            v
+        };
+        let mut text = format!("{biased:.prec$}", prec = decimals as usize);
+        hide_trailing_zeros(&mut text, settings.minimum_precision.min(decimals));
+        drop_negative_zero(&mut text);
+        text
+    };
+    if !unit.is_unitless() {
+        let start = out.len();
+        out.push_str(cw_units::display::VALUE_UNIT_SEPARATOR);
+        let text_start = out.len();
+        cw_units::display::write_unit_text(&mut out, unit, settings);
+        if cw_units::display::unit_text_is_attached(&out[text_start..]) {
+            out.replace_range(start..text_start, "");
         }
     }
     out
+}
+
+/// A real value written without a unit: the shortest number text that reads back to
+/// exactly the same value (`1`, `2.5`, `0.123456`); zero is `0`.
+#[must_use]
+pub fn format_bare_value(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    format!("{value}")
+}
+
+/// The expression a parameter gets when it is created without one: the value with the
+/// general precision of `settings`, trailing zeros hidden down to none, and no unit
+/// (`1`, `0.5`, `0.123`).
+#[must_use]
+pub fn format_generated_value(value: f64, settings: &cw_units::DisplaySettings) -> String {
+    let decimals = settings
+        .general_precision
+        .min(cw_units::display::MAX_PRECISION);
+    let mut text = format!("{value:.prec$}", prec = decimals as usize);
+    hide_trailing_zeros(&mut text, 0);
+    drop_negative_zero(&mut text);
+    text
+}
+
+/// `v` as a mantissa with `precision` decimals, a capital `E` and a signed exponent of at
+/// least two digits.
+fn format_scientific(v: f64, precision: u32) -> String {
+    let text = format!("{v:.prec$e}", prec = precision as usize);
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return text;
+    };
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let sign = if exponent < 0 { '-' } else { '+' };
+    format!("{mantissa}E{sign}{:02}", exponent.unsigned_abs())
+}
+
+/// Removes trailing zeros after the decimal point, keeping at least `minimum` decimals;
+/// the point goes when no decimal is left.
+fn hide_trailing_zeros(text: &mut String, minimum: u32) {
+    let Some(dot) = text.find('.') else {
+        return;
+    };
+    let keep = dot + 1 + minimum as usize;
+    while text.len() > keep && text.ends_with('0') {
+        text.pop();
+    }
+    if text.len() == dot + 1 {
+        text.pop();
+    }
+}
+
+/// A value that rounded to zero is written without its minus sign.
+fn drop_negative_zero(text: &mut String) {
+    if text.starts_with('-') && text[1..].bytes().all(|b| b == b'0' || b == b'.') {
+        text.remove(0);
+    }
 }
 
 /// The component-scoped parameter registry: the monotonic `d1, d2, ...` name allocator and
