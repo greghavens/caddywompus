@@ -1424,7 +1424,7 @@ mod tests {
         assert_eq!(state.quantity(), 4);
         assert!((state.total_angle() - std::f64::consts::FRAC_PI_6).abs() < 1e-12);
 
-        // A length is not a unitless count: code 6, and no second feature.
+        // A length is not a unitless count: code 3, and no second feature.
         let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
         input
             .set_quantity(ValueInput::Expression("1 cm".to_owned()))
@@ -1448,7 +1448,7 @@ mod tests {
         // component parameter by name evaluates through the component's
         // parameter scope (it used to be refused by a resolver with no
         // variables). An unknown name, or a parameter of the wrong dimension,
-        // still fails code 6.
+        // fails the quantity with code 3.
         let ctx = UnitContext::for_system(UnitSystem::CentimeterGram);
         let mut comp = Component::new();
         let input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
@@ -1489,21 +1489,21 @@ mod tests {
         assert_eq!(state.quantity(), 6);
         assert!((state.total_angle() - std::f64::consts::FRAC_PI_6).abs() < 1e-12);
 
-        // An unknown name: code 6, and no further feature.
+        // An unknown name: code 3, and no further feature.
         let before = CircularPatternFeatures::new(&comp).count();
         let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
         input
             .set_quantity(ValueInput::Expression("no_such_param + 1".to_owned()))
             .unwrap();
         let err = add_circular_pattern(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
-        // An angle parameter is not a unitless count: code 6.
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        // An angle parameter is not a unitless count: code 3.
         let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
         input
             .set_quantity(ValueInput::Expression(angle_name.clone()))
             .unwrap();
         let err = add_circular_pattern(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(CircularPatternFeatures::new(&comp).count(), before);
     }
 
@@ -1637,8 +1637,8 @@ mod tests {
 
     #[test]
     fn counts_zero_and_one_are_not_rejected() {
-        // §9.2: count 0 and 1 are not rejected by the routine (the kernel output is
-        // UNCERTAIN — the model produces no element angles).
+        // §9.2: count 0 and 1 are not rejected by the routine: count 0 gives no
+        // elements, count 1 the original alone.
         let mut comp = Component::new();
         let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
         input.set_quantity(ValueInput::Real(0.0)).unwrap();
@@ -1651,7 +1651,8 @@ mod tests {
         let id = add_circular_pattern(&mut comp, &input).unwrap();
         let compute = compute_circular_pattern(&comp, id, 300).unwrap();
         assert_eq!(compute.quantity, 1);
-        assert!(compute.element_angles.is_empty());
+        assert_eq!(compute.element_angles.len(), 1);
+        assert_eq!(compute.element_angles.get(0), Some(0.0));
     }
 
     #[test]
@@ -1874,8 +1875,8 @@ mod tests {
 
     #[test]
     fn a_saturated_quantity_stays_readable_and_the_compute_is_lazy() {
-        // Finding 5: the creation cast saturates at i64::MAX. The element view
-        // is lazy, so the saturated count enumerates without allocating, and
+        // The creation rounding clamps to the 32-bit range. The element view
+        // is lazy, so the clamped count enumerates without allocating, and
         // the compute evaluates its angles lazily too — the settled parameters
         // are stored and each angle computed on demand, so a saturated huge
         // count never materializes an angle vector (a large reservation that
@@ -1886,19 +1887,19 @@ mod tests {
         let id = add_circular_pattern(&mut comp, &input).unwrap();
         assert_eq!(
             comp.circular_pattern_state(id).unwrap().quantity(),
-            i64::MAX
+            i64::from(i32::MAX)
         );
         let feature = CircularPatternFeatures::new(&comp).item(0).unwrap();
         let elements = feature.pattern_elements().unwrap();
-        assert_eq!(elements.count(), i64::MAX as usize);
+        assert_eq!(elements.count(), i32::MAX as usize);
         assert!(!elements.item(5).unwrap().is_identity_transform());
         assert!(elements.item(elements.count()).is_none());
         // The compute succeeds with the saturated count and lazy angles: the
         // default angle is exactly +2π, so element i rotates by i × A/N.
         let compute = compute_circular_pattern(&comp, id, 300).unwrap();
-        assert_eq!(compute.quantity, i64::MAX);
-        assert_eq!(compute.element_angles.len(), i64::MAX as usize);
-        let n = i64::MAX as f64;
+        assert_eq!(compute.quantity, i64::from(i32::MAX));
+        assert_eq!(compute.element_angles.len(), i32::MAX as usize);
+        let n = f64::from(i32::MAX);
         let expected5 = 5.0 * (2.0 * std::f64::consts::PI) / n;
         let angle5 = compute.element_angles.get(5).unwrap();
         assert!(angle5 > 0.0, "the saturated count still rotates element 5");
