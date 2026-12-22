@@ -17,10 +17,12 @@ use std::path::Path;
 use common::{samples, short};
 use cw_f3d::blob::{BlobKind, open_protein};
 use cw_f3d::manifest::{
-    BASE_ASSET_TYPE, CONTAINER_VERSION, DESIGN_SEGMENT, DOCUMENT_TYPE, EXTENSION,
+    BASE_ASSET_TYPE, CONTAINER_VERSION, DESIGN_SEGMENT, DOCUMENT_TYPE, EXTENSION, FORMAT_CONSTANT,
     FORMAT_CONSTANT_2707, SubAssetManifest,
 };
-use cw_f3d::meta::{BASE_ENTITY_TYPE, HEADER_CONSTANT_A_2707, NIL_GUID};
+use cw_f3d::meta::{
+    BASE_ENTITY_TYPE, HEADER_CONSTANT_A, HEADER_CONSTANT_A_2707, HEADER_CONSTANT_B, NIL_GUID,
+};
 use cw_f3d::preview::{
     BIG_PREVIEW, BIG_PREVIEW_SIZE, IDAT_CHUNK_SIZE, ImageHeader, PREVIEW_EXIF, PREVIEW_OFFSETS,
     PREVIEW_SIZE, PREVIEWS_FOLDER, PreviewPatterns, PreviewSize, SMALL_PREVIEW,
@@ -129,32 +131,45 @@ fn check_design(
         return Err(format!("design issues: {issues:?}"));
     }
     let meta = design.meta();
-    // The header: the 2707 grammar (constant 8, no second constant, module `Fusion`, segment
-    // number 1, the constant format words and an empty UUID list), and the design segment of
-    // the sub-asset manifest describes this stream (its type is `FusionDesignSegmentType`, or
-    // `AnimationDesignSegmentType` for the animation sub-asset). The animation sub-asset's
-    // design header carries the module `Animation` instead of `Fusion`.
     let h = &meta.header;
     let seg = sm
         .segments
         .iter()
         .find(|s| s.name == DESIGN_SEGMENT)
         .ok_or("the sub-asset manifest has no design segment")?;
-    let want_module = if seg.segment_type == "AnimationDesignSegmentType" {
-        "Animation"
+    let header_ok = if sm.format_constant == FORMAT_CONSTANT_2707 {
+        // The 2707 grammar: constant 8, no second constant, module `Fusion`, segment number
+        // 1, the constant format words and an empty UUID list, and the design segment of the
+        // sub-asset manifest describes this stream (its type is `FusionDesignSegmentType`, or
+        // `AnimationDesignSegmentType` for the animation sub-asset, whose design header
+        // carries the module `Animation` instead of `Fusion`).
+        let want_module = if seg.segment_type == "AnimationDesignSegmentType" {
+            "Animation"
+        } else {
+            "Fusion"
+        };
+        h.segment_type == seg.segment_type
+            && h.constant_a == HEADER_CONSTANT_A_2707
+            && h.constant_b == 0
+            && h.module == Some(want_module.into())
+            && h.segment_number == Some(1)
+            && h.format_words == Some([38, 0x2A4C_0040])
+            && h.uuids.as_ref().is_some_and(Vec::is_empty)
     } else {
-        "Fusion"
+        // The old grammar: the segment type is the segment name, constants 4 and 1, and none
+        // of the 2707-only words.
+        h.segment_type == DESIGN_SEGMENT
+            && h.constant_a == HEADER_CONSTANT_A
+            && h.constant_b == HEADER_CONSTANT_B
+            && h.module.is_none()
+            && h.segment_number.is_none()
+            && h.format_words.is_none()
+            && h.uuids.is_none()
     };
-    if h.segment_name != DESIGN_SEGMENT
-        || h.segment_type != seg.segment_type
+    if !header_ok
+        || h.segment_name != DESIGN_SEGMENT
         || h.segment_guid != NIL_GUID
-        || h.constant_a != HEADER_CONSTANT_A_2707
-        || h.constant_b != 0
         || (h.reserved_a, h.reserved_b, h.reserved_c) != (0, 0, 0)
-        || h.module != Some(want_module.into())
-        || h.segment_number != Some(1)
-        || h.format_words != Some([38, 0x2A4C_0040])
-        || h.uuids.as_ref().is_none_or(|u| !u.is_empty())
     {
         return Err(format!("unexpected stream header {h:?}"));
     }
@@ -282,7 +297,7 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
     if m.container_version != CONTAINER_VERSION
         || m.document_type != DOCUMENT_TYPE
         || m.extension != EXTENSION
-        || m.format_constant != FORMAT_CONSTANT_2707
+        || ![FORMAT_CONSTANT, FORMAT_CONSTANT_2707].contains(&m.format_constant)
         || m.flag != 0
         || m.reserved != 0
     {
@@ -313,12 +328,14 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         return Err(format!("unexpected properties {:?}", props.as_str()));
     }
     let method = doc.member_method("Properties.dat");
-    // Fusion 2707 stores members of at most 4 bytes and compresses everything above with
-    // zstd; no member of any sample is Deflated.
+    // Members of at most 4 bytes are Stored; larger ones are compressed, with zstd by 2707
+    // and with deflate by the older builds.
     let expected = if raw.len() <= 4 {
         Method::Stored
-    } else {
+    } else if m.format_constant == FORMAT_CONSTANT_2707 {
         Method::Zstd
+    } else {
+        Method::Deflated
     };
     if method != Some(expected) {
         return Err(format!(
@@ -342,7 +359,7 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         if sm.to_vec().map_err(s)? != doc.member_data(&path).map_err(s)? {
             return Err(format!("{path} does not re-encode identically"));
         }
-        if sm.format_constant != FORMAT_CONSTANT_2707
+        if sm.format_constant != m.format_constant
             || sm.base_asset_type != BASE_ASSET_TYPE
             || sm.flag != 0
             || sm.version_id == m.version_id
