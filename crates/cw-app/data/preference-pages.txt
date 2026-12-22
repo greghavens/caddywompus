@@ -280,3 +280,24 @@ item Fusion_Appearance_Library Fusion Appearance Library
 > text VisualMaterialCategoryID - Appearance Category
 > text VisualMaterialIDID Prism-256 Material Name
 double VisualMaterialToneMappingExposureBiasID 0 -1 1 0.1 Exposure
+
+# Simulation. The study type lists hold the study types the Simulation workspace registers;
+# without it only Prompt is offered.
+page General/Simulation
+choice SimDefaultSimStudyType PromptSimStudyType Default Simulation Study Type
+item PromptSimStudyType Prompt
+choice SimDefaultGenStudyType PromptGenStudyType Default Generative Design Study Type
+item PromptGenStudyType Prompt
+choice SimDefaultLoadSymbolStyle SimLoadScreenSize Load Glyph Graphics
+item SimLoadScreenSize Screen Size
+item SimLoadModelSize Model Size
+int SimDefaultLoadSymbolRelativeSize 100 20 300 Load Glyph Relative Size Scale (%)
+bool SimWarnInvisibleGeometry 1 Warn before solving a model with hidden bodies or components
+bool SimWarnInvisibleSettings 1 Warn before solving a model with hidden settings
+
+# Default units for Simulation and Generative Design.
+page Default Units/Simulation and Generative Design
+choice SimUnitId CustomUnitSystem Default units
+item SIMetric Metric (SI)
+item InchImperial English (in)
+item CustomUnitSystem Custom
