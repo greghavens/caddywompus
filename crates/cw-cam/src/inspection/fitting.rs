@@ -518,7 +518,7 @@ pub(crate) fn plane_frame(origin: V, normal: V) -> (V, V, V, V) {
     let u = unit(u);
     let x = unit(cross(u, normal));
     let z = normal;
-    let y = cross(z, x);
+    let y = unit(cross(z, x));
     (origin, x, y, z)
 }
 
