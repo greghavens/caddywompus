@@ -94,9 +94,9 @@ impl Method {
     }
 }
 
-/// An MS-DOS date and time as stored in ZIP headers (local time, two-second resolution).
+/// An MS-DOS date and time as stored in ZIP headers (two-second resolution).
 ///
-/// Fusion writes the save time, identical on every entry of one archive.
+/// Fusion writes each entry's write time in UTC (see [`Self::from_unix_seconds`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DosDateTime {
     /// Date field: bits 15–9 year since 1980, 8–5 month, 4–0 day.
@@ -141,6 +141,44 @@ impl DosDateTime {
         Ok(Self { date, time })
     }
 
+    /// The timestamp written for the UTC instant `seconds` after the Unix epoch, as Fusion's
+    /// writer encodes it: the second is halved and truncated; the date is
+    /// `((year - 1980) << 9) + (month << 5) + day` in 16-bit arithmetic, so a year after 2107
+    /// wraps modulo 128 (2108 is stored as 1980); a year before 1980 stores a year field of 0
+    /// and keeps its month and day. Never fails.
+    #[must_use]
+    pub const fn from_unix_seconds(seconds: i64) -> Self {
+        let days = seconds.div_euclid(86_400);
+        let second_of_day = seconds.rem_euclid(86_400);
+        let (year, month, day) = civil_from_days(days);
+        let year_field = if year <= 1980 { 0 } else { (year - 1980) as u16 };
+        let date = (year_field << 9)
+            .wrapping_add((month as u16) << 5)
+            .wrapping_add(day as u16);
+        let hour = (second_of_day / 3600) as u16;
+        let minute = ((second_of_day / 60) % 60) as u16;
+        let second = (second_of_day % 60) as u16;
+        let time = (hour << 11) + (minute << 5) + second / 2;
+        Self { date, time }
+    }
+
+    /// The timestamp written for the UTC instant `time` (see [`Self::from_unix_seconds`]);
+    /// fractions of a second are dropped.
+    #[must_use]
+    pub fn from_system_time(time: std::time::SystemTime) -> Self {
+        let seconds = match time.duration_since(std::time::UNIX_EPOCH) {
+            Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
+            // Before the epoch: round towards earlier, so the dropped fraction never adds a
+            // second.
+            Err(before) => {
+                let d = before.duration();
+                let whole = i64::try_from(d.as_secs()).unwrap_or(i64::MAX);
+                -whole - i64::from(d.subsec_nanos() != 0)
+            }
+        };
+        Self::from_unix_seconds(seconds)
+    }
+
     /// Calendar year.
     #[must_use]
     pub const fn year(self) -> u16 {
@@ -176,6 +214,20 @@ impl DosDateTime {
     pub const fn second(self) -> u8 {
         ((self.time & 0x1f) * 2) as u8
     }
+}
+
+/// Proleptic Gregorian year, month and day of the day `days` after 1970-01-01.
+const fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    (year, month, day)
 }
 
 const fn days_in_month(year: u16, month: u8) -> u8 {
