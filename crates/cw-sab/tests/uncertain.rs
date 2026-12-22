@@ -1,10 +1,15 @@
 //! Choices the samples support where Fusion's exact behavior was not confirmed when the item
 //! was raised (see `UNCERTAIN.md`). Each test pins the current choice; the active tests are
-//! resolved against the kernel's checked behaviour and the recovered corpus, and the ignored ones record
-//! settled divergences or open questions.
+//! resolved against the kernel's checked behaviour and the observed members, and the ignored
+//! ones record settled divergences or open questions.
 
+use cw_sab::Writer;
 use cw_sab::format::LEGACY_FORMAT;
-use cw_sab::header::{FUSION_FORMAT_REVISION, HISTORY_FLAG, Header, REVISION_MASK, history_units};
+use cw_sab::header::{
+    CURRENT_FORMAT_REVISION, CURRENT_REVISION_MIN_VERSION, FALLBACK_HISTORY_UNITS, HISTORY_FLAG,
+    Header, LEGACY_FORMAT_REVISION, REVISION_MASK, UNREVISED_MAX_VERSION,
+    format_revision_for_version, history_units,
+};
 use cw_sab::record::{HISTORY_HAS_OWN_INDEX_SPACE, marker_word};
 use cw_sab::{Endian, Format, Magic, StrForm};
 
@@ -31,18 +36,35 @@ fn legacy_magic_format_and_markers() {
     assert_eq!(marker_word(Magic::ASM4), b"ASM");
 }
 
-/// Compare: the header units value of `.smbh` members saved by the current build, with and
-/// without history-heavy designs. The ignore string below states the settled divergence.
-/// Evidence separation (UNCERTAIN item 3): the × 10.0 history multiplier and the 10.0
-/// ordinary-body value are checked relationships, not observations across kernels;
-/// the corpus evidence is separate — the recovered 229.10 members store 100.0 (history
-/// bodies) and 10.0 (ordinary ones), where the crate's rule gives 30.0 for that kernel.
+/// The header units value of history bodies is the writing kernel's minor version × 10.0
+/// (UNCERTAIN item 3): every observed kernel agrees — 226.3 and 227.3 store 30.0, 227.2
+/// stores 20.0, 229.10 stores 100.0 and 232.8 stores 80.0.
 #[test]
-#[ignore = "settled with divergence — re-checked 2026-12-22: corpus-scoped evidence: the recovered 229.10 members store 100.0 in history bodies and 10.0 in ordinary bodies, while the crate's rule (227.2.x→20.0, else→30.0) gives 30.0 for that kernel; the units relationship is a checked relationship not observed across kernels, pin stands"]
 fn history_units_value() {
     assert_eq!(history_units(b"ASM 227.2.0.65535 NT"), 20.0);
     assert_eq!(history_units(b"ASM 227.3.1.65535 NT"), 30.0);
     assert_eq!(history_units(b"ASM 226.3.0.65535 OSX"), 30.0);
+    assert_eq!(history_units(b"ASM 229.10.0.65535 NT"), 100.0);
+    assert_eq!(history_units(b"ASM 232.8.1.65535 NT"), 80.0);
+    // A string without a parseable minor falls back to the 227.3 value.
+    for odd in [
+        &b""[..],
+        b"ASM 232",
+        b"ASM 232.",
+        b"ASM 232.x",
+        b"ASM 232.8x.1",
+        b"ACIS 232.8.1",
+        b"ASM 232.1234567890.1",
+    ] {
+        assert_eq!(
+            history_units(odd),
+            FALLBACK_HISTORY_UNITS,
+            "{}",
+            odd.escape_ascii()
+        );
+    }
+    assert_eq!(history_units(b"ASM 9.4"), 40.0);
+    assert_eq!(history_units(b"ASM 232.8 NT"), 80.0);
 }
 
 /// Compare: save a design whose body carries a string longer than 255 bytes (for example a
@@ -62,23 +84,123 @@ fn history_index_space() {
     const { assert!(HISTORY_HAS_OWN_INDEX_SPACE) };
 }
 
-/// Compare: save a body with the current build and inspect the file-format revision the writer
-/// puts in the header flags. The writer stores `FUSION_FORMAT_REVISION` (2) in flags bits 1-7;
-/// every recovered ground-truth member (kernel 229.10) carries revision 1, and the kernel
-/// writes its own save-file-format version there (UNCERTAIN item 6). This pin records the
-/// current contract:
-/// the revision lands in bits 1-7 of flags and is independent of the history bit.
+/// Writes the header `Header::fusion` builds for `kernel` and returns the serialized version,
+/// flags and units fields, read straight from the bytes (`ASM BinaryFile4` layout: version at
+/// 15, flags at 27, units the first of the three trailing double tokens).
+fn serialized_fields(kernel: &str, history: bool) -> (i32, i32, f64) {
+    let header = Header::fusion(kernel, "", 1, history);
+    let bytes = Writer::for_header(&header).unwrap().into_inner();
+    assert_eq!(bytes.len(), header.encoded_len());
+    let int_at = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let units_at = bytes.len() - 3 * 9;
+    let units = f64::from_le_bytes(bytes[units_at + 1..units_at + 9].try_into().unwrap());
+    (int_at(15), int_at(27), units)
+}
+
+/// The writer stores the target kernel's file-format revision in flags bits 1-7 and its
+/// history units (UNCERTAIN items 3 and 6): revision 1 for the current kernels (229.10 and
+/// the current build's 232.8: flags 2 and 3), revision 2 for the 226.x and 227.x kernels
+/// (flags 4 and 5), and no revision at or below version 21000.
+#[test]
+fn writer_header_fields_follow_the_target_kernel() {
+    // The current build's kernel: flags 2 / 3, history units 80.0.
+    assert_eq!(
+        serialized_fields("ASM 232.8.1.65535 NT", false),
+        (23200, 2, 10.0)
+    );
+    assert_eq!(
+        serialized_fields("ASM 232.8.1.65535 NT", true),
+        (23200, 3, 80.0)
+    );
+    // The recovered corpus kernel: flags 2 / 3, history units 100.0.
+    assert_eq!(
+        serialized_fields("ASM 229.10.0.65535 NT", false),
+        (22900, 2, 10.0)
+    );
+    assert_eq!(
+        serialized_fields("ASM 229.10.0.65535 NT", true),
+        (22900, 3, 100.0)
+    );
+    // The shipped samples' kernels: flags 4 / 5.
+    assert_eq!(
+        serialized_fields("ASM 227.3.1.65535 NT", false),
+        (22700, 4, 10.0)
+    );
+    assert_eq!(
+        serialized_fields("ASM 227.3.1.65535 NT", true),
+        (22700, 5, 30.0)
+    );
+    assert_eq!(
+        serialized_fields("ASM 227.2.0.65535 NT", true),
+        (22700, 5, 20.0)
+    );
+    assert_eq!(
+        serialized_fields("ASM 226.3.0.65535 OSX", true),
+        (22600, 5, 30.0)
+    );
+    // Old save versions carry no revision; an unparseable kernel takes the fallback version.
+    assert_eq!(serialized_fields("ASM 210.4.0 NT", true), (21000, 1, 40.0));
+    assert_eq!(serialized_fields("ASM 211.4.0 NT", true), (21100, 5, 40.0));
+    assert_eq!(
+        serialized_fields("unknown", true),
+        (22700, 5, FALLBACK_HISTORY_UNITS)
+    );
+
+    assert_eq!(format_revision_for_version(UNREVISED_MAX_VERSION), 0);
+    assert_eq!(
+        format_revision_for_version(UNREVISED_MAX_VERSION + 1),
+        LEGACY_FORMAT_REVISION
+    );
+    assert_eq!(
+        format_revision_for_version(CURRENT_REVISION_MIN_VERSION - 1),
+        LEGACY_FORMAT_REVISION
+    );
+    assert_eq!(
+        format_revision_for_version(CURRENT_REVISION_MIN_VERSION),
+        CURRENT_FORMAT_REVISION
+    );
+
+    // The history bit (bit 0) stays independent of the revision field.
+    let with_history = Header::fusion("ASM 232.8.1.65535 NT", "", 0, true);
+    assert_eq!(with_history.format_revision(), CURRENT_FORMAT_REVISION);
+    assert_eq!(with_history.flags & !REVISION_MASK, HISTORY_FLAG);
+    assert_eq!(with_history.full_version(), 2_320_001);
+}
+
+/// A header that was read is written back with its stored version, flags and units, whatever
+/// the writer would choose for a new header of that kernel.
+#[test]
+fn stored_header_fields_survive_a_round_trip() {
+    for (kernel, flags, units) in [
+        ("ASM 232.8.1.65535 NT", 3, 80.0),
+        ("ASM 232.8.1.65535 NT", 5, 30.0),
+        ("ASM 227.3.1.65535 NT", 3, 100.0),
+        ("ASM 227.3.1.65535 NT", 5, 30.0),
+    ] {
+        let stored = Header {
+            flags,
+            units,
+            ..Header::fusion(kernel, "", 1, true)
+        };
+        let bytes = Writer::for_header(&stored).unwrap().into_inner();
+        let (back, _) = Header::parse(&bytes).unwrap();
+        assert!(back.bit_eq(&stored), "{kernel} flags {flags}");
+        assert_eq!(
+            Writer::for_header(&back).unwrap().into_inner(),
+            bytes,
+            "{kernel} flags {flags}"
+        );
+    }
+}
+
+/// Compare: save a body from a design whose kernel is 228.x (never observed) and inspect the
+/// file-format revision in the header flags. The crate gives 228.x the current revision 1
+/// (UNCERTAIN item 6); the 227.x kernels write 2 and 229.x writes 1.
 #[test]
 #[ignore = "needs differential confirmation"]
-fn writer_revision_contract() {
-    let header = Header::fusion("ASM 229.10.0.65535 NT", "", 0, false);
-    // The revision lands in flags bits 1-7 exactly as FUSION_FORMAT_REVISION.
-    assert_eq!(header.format_revision(), FUSION_FORMAT_REVISION);
-    // With no history, nothing outside the revision field is set.
-    assert_eq!(header.flags & !REVISION_MASK, 0);
-    // The history bit (bit 0) is independent of the revision field.
-    let with_history = Header::fusion("ASM 229.10.0.65535 NT", "", 0, true);
-    assert_eq!(with_history.format_revision(), FUSION_FORMAT_REVISION);
-    assert_eq!(with_history.flags & !REVISION_MASK, HISTORY_FLAG);
-    assert!(with_history.has_history());
+fn revision_for_unobserved_kernel_228() {
+    assert_eq!(
+        Header::fusion("ASM 228.0.0.65535 NT", "", 0, false).format_revision(),
+        CURRENT_FORMAT_REVISION
+    );
 }
