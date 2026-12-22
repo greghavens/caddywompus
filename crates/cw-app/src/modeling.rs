@@ -364,6 +364,7 @@ impl Shell {
         origin: egui::Pos2,
         rect: ViewRect,
         hover: Option<[f64; 2]>,
+        color: egui::Color32,
     ) {
         let (Some(session), Some(px)) = (&self.sketch, hover) else {
             return;
@@ -398,7 +399,7 @@ impl Shell {
         if let Some(s) = screen {
             painter.add(egui::Shape::line(
                 s,
-                egui::Stroke::new(1.0, crate::theme::highlight::SELECTED_EDGE),
+                egui::Stroke::new(1.0, color),
             ));
         }
     }
