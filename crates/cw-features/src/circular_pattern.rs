@@ -1169,7 +1169,9 @@ pub const fn essentially_zero(value: f64) -> bool {
 /// # Errors
 /// `InvalidPatternCount` (health key) for a negative count above birthday 219;
 /// `INVALID_CIRCULAR_PATTERN_ANGLE` for an essentially-zero or over-2π angle above
-/// birthday 246. Both end the compute at once: no elements are produced.
+/// birthday 246. Both end the compute at once: no elements are produced. Code 1
+/// (unexpected) when a pattern count of two or more does not fit the target's
+/// address space (a 32-bit `usize`), instead of truncating it.
 pub fn compute_circular_pattern(
     comp: &Component,
     id: FeatureId,
@@ -1214,7 +1216,9 @@ pub fn compute_circular_pattern(
     let element_angles = if count >= 2 {
         let full_turn = angle == 2.0 * std::f64::consts::PI || angle == -2.0 * std::f64::consts::PI;
         ElementAngles {
-            count: count as usize,
+            count: usize::try_from(count).map_err(|_| {
+                FeatureError::Unexpected("the pattern count exceeds the address space")
+            })?,
             total_angle: angle,
             full_turn,
         }
@@ -1816,6 +1820,19 @@ mod tests {
         );
     }
 
+    /// On a 32-bit target the saturated count does not fit `usize`: the
+    /// compute fails with code 1 instead of truncating the count.
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn a_count_beyond_the_address_space_fails_with_code_1() {
+        let mut comp = Component::new();
+        let mut input = CircularPatternFeatures::create_input(entities(), axis()).unwrap();
+        input.set_quantity(ValueInput::Real(1e300)).unwrap();
+        let id = add_circular_pattern(&mut comp, &input).unwrap();
+        let err = compute_circular_pattern(&comp, id, 300).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::UnexpectedError);
+    }
+
     #[test]
     fn a_saturated_quantity_stays_readable_and_the_compute_is_lazy() {
         // Finding 5: the creation cast saturates at i64::MAX. The element view
@@ -1844,7 +1861,9 @@ mod tests {
         assert_eq!(compute.element_angles.len(), i64::MAX as usize);
         let n = i64::MAX as f64;
         let expected5 = 5.0 * (2.0 * std::f64::consts::PI) / n;
-        assert!((compute.element_angles.get(5).unwrap() - expected5).abs() < 1e-9);
+        let angle5 = compute.element_angles.get(5).unwrap();
+        assert!(angle5 > 0.0, "the saturated count still rotates element 5");
+        assert!(((angle5 - expected5) / expected5).abs() < 1e-12);
         assert!(
             compute
                 .element_angles
