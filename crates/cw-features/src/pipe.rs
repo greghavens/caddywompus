@@ -674,7 +674,7 @@ impl<'a> PipeFeature<'a> {
 
     /// `operation(value)` from the raw API integer: the gate runs first (code 3
     /// when not rolled back), then the enum range check (code 3 outside 0..=4,
-    /// §21.1d lists the `*_raw` implementation).
+    /// §21.1d lists the raw-integer implementation).
     pub fn set_operation_raw(
         comp: &mut Component,
         feature: FeatureId,
