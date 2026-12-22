@@ -72,7 +72,7 @@ pub type EndPoints<P> = (Option<P>, Option<P>);
 
 /// Evaluates a parametric curve.
 ///
-/// Mirrors Fusion's 2D and 3D curve evaluators. The 2D and 3D forms are the same trait with
+/// Covers 2D and 3D curve evaluators. The 2D and 3D forms are the same trait with
 /// different [`Point`](Self::Point)/[`Vector`](Self::Vector) types; use the aliases
 /// [`CurveEvaluator2`] and [`CurveEvaluator3`] in bounds and trait objects
 /// (`&dyn CurveEvaluator3`).
@@ -88,7 +88,7 @@ pub type EndPoints<P> = (Option<P>, Option<P>);
 /// [`raw_strokes`](Self::raw_strokes) where a closed form exists (lines, circles, conics).
 /// Batch methods can be overridden for a faster path.
 ///
-/// Parameterisation conventions to match Fusion (the geometry crates own these): a line
+/// Parameterisation conventions (the geometry crates own these): a line
 /// segment runs over `[0, 1]` (not arc length); circles and arcs use the angle in radians;
 /// ellipses use the eccentric angle from the major axis; NURBS use their knot range.
 ///
@@ -163,7 +163,7 @@ pub trait CurveEvaluator {
         }
     }
 
-    /// Fusion's parameter extents: the parameter range when both ends are finite, `None`
+    /// The parameter extents: the parameter range when both ends are finite, `None`
     /// for a curve unbounded at either end.
     #[inline]
     fn parameter_extents(&self) -> Option<(f64, f64)> {
