@@ -1,10 +1,10 @@
-//! `VCSMathTol`: the tolerance predicate family.
+//! [`VcsMathTol`]: the tolerance predicate family.
 //!
-//! Exports verified: `setTol`, `linTol`, `angTol`, `isEqual`, `isMultipleOf`, `angle0`,
-//! `angle90`, `angle0Or180`. The tolerance values themselves are settable; the defaults are
-//! verified (U-TOL-1, resolved): the linear
-//! tolerance starts at `1e-5` and the angular tolerance at `1e-4` (storage and provenance:
-//! registry §11; see `UNCERTAIN.md`).
+//! Operations: set both tolerances, read the linear and angular tolerance, equality within
+//! tolerance, multiple-of within tolerance, and the angle predicates (zero, multiple of a
+//! right angle, zero or a half turn). The tolerance values themselves are settable; the
+//! defaults are checked (U-TOL-1, resolved): the linear tolerance starts at `1e-5` and the
+//! angular tolerance at `1e-4` (see `UNCERTAIN.md`).
 
 /// Linear tolerance (distance comparisons).
 #[derive(Clone, Copy, Debug)]
@@ -16,7 +16,7 @@ pub struct VcsMathTol {
 impl Default for VcsMathTol {
     fn default() -> Self {
         // U-TOL-1 (resolved): the linear tolerance starts at 1e-5 and the angular
-        // tolerance at 1e-4 (default storage and provenance: private registry §11).
+        // tolerance at 1e-4.
         Self {
             lin: 1e-5,
             ang: 1e-4,
@@ -25,40 +25,39 @@ impl Default for VcsMathTol {
 }
 
 impl VcsMathTol {
-    /// `setTol`: sets both tolerances.
+    /// Sets both tolerances.
     pub fn set_tol(&mut self, lin: f64, ang: f64) {
         self.lin = lin;
         self.ang = ang;
     }
 
-    /// `linTol` getter.
+    /// The linear tolerance.
     #[must_use]
     pub fn lin_tol(&self) -> f64 {
         self.lin
     }
 
-    /// `angTol` getter.
+    /// The angular tolerance.
     #[must_use]
     pub fn ang_tol(&self) -> f64 {
         self.ang
     }
 
-    /// `isEqual`: linear comparison within `lin`, angular within `ang`.
+    /// Equality: linear comparison within `lin`, angular within `ang`.
     ///
-    /// Verified boundary (`VCSMathTol::isEqual`, two-argument overload): the difference must
-    /// be strictly inside the tolerance — `|a − b| < tol`, exactly `tol` is not equal.
+    /// Checked boundary: the difference must be strictly inside the tolerance —
+    /// `|a − b| < tol`, exactly `tol` is not equal.
     #[must_use]
     pub fn is_equal(&self, a: f64, b: f64, angular: bool) -> bool {
         let tol = if angular { self.ang } else { self.lin };
         (a - b).abs() < tol
     }
 
-    /// `isMultipleOf`: true when `value` is an integer multiple of `step` within tolerance.
+    /// True when `value` is an integer multiple of `step` within tolerance.
     ///
-    /// Verified boundary (`VCSMathTol::isMultipleOf`): the predicate is true exactly when the
-    /// distance to the nearest multiple of `step` is strictly inside `tol` — exactly `tol`
-    /// away is not a multiple. The native computation structure and the kernel's tolerance
-    /// selection: private registry §11. This Rust method uses the linear tolerance.
+    /// Checked boundary: the predicate is true exactly when the distance to the nearest
+    /// multiple of `step` is strictly inside `tol` — exactly `tol` away is not a multiple.
+    /// This method uses the linear tolerance.
     #[must_use]
     pub fn is_multiple_of(&self, value: f64, step: f64) -> bool {
         if step == 0.0 {
@@ -69,31 +68,29 @@ impl VcsMathTol {
         f.abs() < self.lin || (f.abs() - step.abs()).abs() < self.lin
     }
 
-    /// `angle0`: angle equal to 0 (mod 2π) within `ang`.
+    /// Angle equal to 0 (mod 2π) within `ang`.
     #[must_use]
     pub fn angle0(&self, angle: f64) -> bool {
         self.angle_near_multiple(angle, 2.0 * std::f64::consts::PI)
     }
 
-    /// `angle90`: angle a multiple of π/2 (0, π/2, π, …) within `ang`.
+    /// Angle a multiple of π/2 (0, π/2, π, …) within `ang`.
     ///
-    /// Verified boundary (`VCSMathTol::angle90`): the predicate is true when the distance
-    /// to the nearest multiple of π/2 is strictly inside `ang` (0 and π ARE multiples of
-    /// π/2). The native computation structure: private registry §11.
+    /// Checked boundary: the predicate is true when the distance to the nearest multiple
+    /// of π/2 is strictly inside `ang` (0 and π ARE multiples of π/2).
     #[must_use]
     pub fn angle90(&self, angle: f64) -> bool {
         self.angle_near_multiple(angle, std::f64::consts::FRAC_PI_2)
     }
 
-    /// `angle0Or180`: angle equal to 0 or π (mod π) within `ang` — collinear directions.
+    /// Angle equal to 0 or π (mod π) within `ang` — collinear directions.
     #[must_use]
     pub fn angle0_or_180(&self, angle: f64) -> bool {
         self.angle_near_multiple(angle, std::f64::consts::PI)
     }
 
-    /// Verified shape shared by `angle0`/`angle0Or180`/`angle90`: true when the
-    /// distance to the nearer end of the period is strictly inside `ang`. The native
-    /// computation structure: private registry §11.
+    /// Shape shared by [`Self::angle0`], [`Self::angle0_or_180`] and [`Self::angle90`]:
+    /// true when the distance to the nearer end of the period is strictly inside `ang`.
     fn angle_near_multiple(&self, angle: f64, period: f64) -> bool {
         let f = angle % period;
         f.abs() < self.ang || (f.abs() - period).abs() < self.ang
@@ -115,7 +112,7 @@ mod tests {
 
     #[test]
     fn equal_boundary_is_strict() {
-        // F10: verified `isEqual` boundary — exactly the tolerance is NOT equal.
+        // F10: checked equality boundary — exactly the tolerance is NOT equal.
         let t = VcsMathTol::default();
         let tol = t.lin_tol();
         assert!(!t.is_equal(0.0, tol, false));
