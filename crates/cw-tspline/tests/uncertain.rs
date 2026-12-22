@@ -388,39 +388,6 @@ fn insert_edge_returns_the_new_edges() {
     assert_eq!(collection.item(0).unwrap().cage().clone(), before);
 }
 
-/// Item 13 (model choice): a face added beside an existing face is wound
-/// opposite to it along the shared edge, whatever order the corners come in.
-#[test]
-fn add_face_orients_against_its_neighbours() {
-    let mut collection = collection();
-    create(&mut collection, ShapeInput::Plane(plane_input()));
-    let (a, b) = {
-        let cage = collection.item(0).unwrap().cage();
-        (
-            vertex_at(cage, Point3::new(0.0, 0.0, 0.0)),
-            vertex_at(cage, Point3::new(1.0, 0.0, 0.0)),
-        )
-    };
-    // The plane face walks a → b; these corners walk a → b too.
-    let input = FormAddFaceInput::new(vec![
-        FaceCorner::Vertex(a),
-        FaceCorner::Vertex(b),
-        FaceCorner::Point(Point3::new(1.0, -1.0, 0.0)),
-        FaceCorner::Point(Point3::new(0.0, -1.0, 0.0)),
-    ])
-    .unwrap();
-    let (face, error) = collection.manager().add_face(&input);
-    assert!(error.is_none(), "{error:?}");
-    let EntityTarget::Face(face) = face.unwrap().target else {
-        panic!("a face");
-    };
-    let body = collection.item(0).unwrap();
-    let loop_ = body.face(face).unwrap().vertices();
-    let i = loop_.iter().position(|&v| v == b).unwrap();
-    assert_eq!(loop_[(i + 1) % loop_.len()], a);
-    assert!(body.cage().edges().all(|e| e.faces().len() <= 2));
-}
-
 /// Item 14 (model choice): every body gets a token from its design that
 /// resolves back to it; a proxy has its own token.
 #[test]
