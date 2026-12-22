@@ -2211,20 +2211,6 @@ mod tests {
         }
     }
 
-    /// The number of Coincident constraints between `first` and `second`.
-    fn coincidences_between(s: &Sketch, first: EntityId, second: EntityId) -> usize {
-        s.constraints()
-            .iter()
-            .filter(|c| match c {
-                GeometricConstraint::Coincident {
-                    first: f,
-                    second: e,
-                } => *f == first && *e == second,
-                _ => false,
-            })
-            .count()
-    }
-
     /// The boundary points a cut tied to `cutter` (one coincident per new boundary point).
     fn points_tied_to(s: &Sketch, cutter: EntityId) -> Vec<EntityId> {
         s.constraints()

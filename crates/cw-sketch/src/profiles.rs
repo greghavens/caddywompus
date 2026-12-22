@@ -2581,7 +2581,8 @@ mod tests {
         let mut s = sketch();
         let lines = rectangle(&mut s);
         assert_eq!(s.profiles().count(), 1, "rectangle computes one profile");
-        s.set_centerline_state(&[lines[0]], SketchLineCenterlineState::Centerline);
+        s.set_centerline_state(&[lines[0]], SketchLineCenterlineState::Centerline)
+            .unwrap();
         assert_eq!(
             s.profiles().count(),
             1,
@@ -2599,7 +2600,8 @@ mod tests {
         let mut s = sketch();
         let lines = rectangle(&mut s);
         assert_eq!(s.profiles().count(), 1);
-        s.set_construction_state(&[lines[0]], SketchCurveConstructionState::Construction);
+        s.set_construction_state(&[lines[0]], SketchCurveConstructionState::Construction)
+            .unwrap();
         assert_eq!(
             s.profiles().count(),
             0,
@@ -3093,7 +3095,8 @@ mod tests {
         }
         let got = areas(&s, CalculationAccuracy::High);
         assert!(close(&got, &[12.0], 1e-9), "{got:?}");
-        s.set_construction_state(&[lines[0]], SketchCurveConstructionState::Construction);
+        s.set_construction_state(&[lines[0]], SketchCurveConstructionState::Construction)
+            .unwrap();
         assert_eq!(s.profiles().count(), 0);
     }
 
