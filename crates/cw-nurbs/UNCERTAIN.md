@@ -169,6 +169,19 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     quarter turn, interior knots of multiplicity 2 over `[0, 1]`, and middle weights
     `cos(Δθ / 2)`. Where: `CONIC_KNOTS_NORMALISED`, `convert::elliptical_arc`. Test:
     `conic_conversion_layout`.
+    **Checked (2026-12-21, decompiled):** the layout is confirmed except for the knot range.
+    Fusion's `asNurbsCurve` builds a degree-2 rational quadratic with one segment per started
+    quarter turn (segment count 1/2/3/4 at the π/2, π, 3π/2 sweep thresholds), interior knots of
+    multiplicity 2, end weights 1 and middle weights `cos(Δθ / 2)` (Δθ = per-segment sweep); a
+    full circle (0..2π) yields 9 control points and 12 knots, matching `convert::elliptical_arc`
+    and `circular_arc`. The one divergence is the knot range: Fusion's knots lie over the arc's
+    raw angular range `[start_angle, end_angle]` (plus a base offset that is zero by default),
+    **not** `[0, 1]` — the kernel writes the angle range directly, the geometric transform and
+    the interval setter never touch the knots, and the API exposes `knotAt` verbatim. This crate
+    instead normalises the knots to `[0, 1]` (`CONIC_KNOTS_NORMALISED = true`), a documented
+    representation choice; the asserted knots `[0,0,0,0.5,0.5,1,1,1]` are this crate's layout,
+    while Fusion returns `[0,0,0,π/2,π/2,π,π,π]` for the same 0..π arc. Degree, segment count,
+    knot multiplicity, weights and point counts all match.
 17. **Polylines** convert to degree-1 curves parameterised by accumulated chord length: the
     knots are `[0, 0, c₁, c₁ + c₂, …, T, T]` with `cᵢ = ‖Pᵢ − Pᵢ₋₁‖` and total chord `T` —
     `N + 2` knots for `N` points, both ends doubled. Fusion's `asNurbsCurve` returns a curve
