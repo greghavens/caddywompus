@@ -13,6 +13,7 @@ pub mod constraints;
 pub mod creators;
 pub mod entity;
 pub mod error;
+pub mod helpers;
 pub mod offsets;
 pub mod patterns;
 pub mod sketch;

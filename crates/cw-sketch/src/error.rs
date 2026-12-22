@@ -174,6 +174,9 @@ impl SketchError {
                 "secondCurve" => "secondCurve is not on this sketch",
                 "pointOne" => "pointOne is not on this sketch",
                 "pointTwo" => "pointTwo is not on this sketch",
+                // The §6.4 projection/inclusion/intersection batches' foreign-entry
+                // check (the batch entries are the `entities` parameter).
+                "entities" => "entities is not on this sketch",
                 _ => "point is not on this sketch",
             },
             Self::InvalidName => "invalid argument name",
@@ -286,6 +289,13 @@ impl SketchError {
                 "offset_curve_vanished" => "Offset curve vanishes",
                 "offset_unsupported_curve" => "Offset curve variant is not supported",
                 "offset_direction_undefined" => "Offset direction is undefined",
+                // The §6.3–6.4 helper failures. The strings follow the crate's
+                // sentence-case pattern; none is recorded from a decompiled body (the
+                // §6.4 rows carry no [X] checks — items 35–38).
+                "sketch_placement_not_invertible" => "Sketch placement is not invertible",
+                "project_unsupported_entity" => "Projected entity kind is not supported",
+                "project_curve_not_in_plane" => "Projected curve is not in the sketch plane",
+                "intersect_unsupported_curve" => "Intersection curve variant is not supported",
                 _ => "invalid geometry",
             },
             Self::MirrorInput(cond) => match *cond {

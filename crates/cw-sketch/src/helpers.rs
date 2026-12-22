@@ -1,0 +1,542 @@
+//! §6.3–6.5 helpers: the coordinate transforms and the projection/inclusion/intersection
+//! helpers. The editing helpers (`move`/`copy`/`scale`, the bulk state setters and the
+//! retired offset) follow in later commits of this lane.
+//!
+//! §6.4's `projectCutEdges`, `projectToSurface` and the BRep/construction-entity arms of
+//! `intersectWithSketchPlane` need the B-Rep and construction-plane models, which are
+//! outside this crate's scope; their absence is registered in `UNCERTAIN.md` (item 39).
+
+use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchLine};
+use crate::error::SketchError;
+use crate::sketch::Sketch;
+use cw_math::{Point3, Tolerance};
+
+/// One entity a projection batch will create: the shape and the link choice the working
+/// assumption applies (item 35).
+struct PlannedEntity {
+    is_linked: bool,
+    shape: PlannedShape,
+}
+
+enum PlannedShape {
+    Point(Point3),
+    Curve(CurveKind, CurveGeometry),
+}
+
+/// How a batch's geometry reaches the plan: `project2` flattens onto the sketch plane,
+/// `include` copies in place.
+#[derive(Clone, Copy, PartialEq)]
+enum ProjectionMode {
+    Flatten,
+    InPlace,
+}
+
+impl Sketch {
+    // ------------------------------------------------------------------
+    // §6.3 Coordinate helpers
+    // ------------------------------------------------------------------
+
+    /// §6.3 `sketchToModelSpace(Point3D sketchCoordinate)`: a sketch-space point in world
+    /// space — the inverse of [`Sketch::world_point`], applying the placement's inverse.
+    /// The kernel's `Matrix4::inverse` rejects a singular placement; the crate fails with
+    /// [`SketchError::InvalidGeometry`] in that case. A placement built by
+    /// [`Sketch::new`] is a frame, so this is a robustness path rather than a modelled
+    /// Fusion failure.
+    pub fn sketch_to_model_space(&self, p: Point3) -> Result<Point3, SketchError> {
+        let inverse = self
+            .placement()
+            .inverse()
+            .map_err(|_| SketchError::InvalidGeometry("sketch_placement_not_invertible"))?;
+        Ok(inverse.transform_point(p))
+    }
+
+    // ------------------------------------------------------------------
+    // §6.4 Projection, inclusion, intersection
+    // ------------------------------------------------------------------
+
+    /// §6.4 `project` (retired → `project2`): projects onto the sketch X-Y plane, the
+    /// result always linked. The crate accepts the sketch-side inputs (§6.4 lists sketch
+    /// curves and points; the BRep/construction-entity inputs are registered absent,
+    /// item 39).
+    pub fn project(&mut self, entities: &[EntityId]) -> Result<Vec<EntityId>, SketchError> {
+        self.project2(entities, true)
+    }
+
+    /// §6.4 `project2(vector<Base> entities, bool isLinked)`: projects the sketch-side
+    /// inputs onto the sketch X-Y plane. Points flatten to z = 0; lines project their two
+    /// endpoints; every other curve variant must already be in the sketch plane (its
+    /// `is2d` test) and is copied verbatim — §6.4 records no flattening behaviour for
+    /// tilted splines/circles, and the crate's rejection is registered, item 37. With
+    /// `is_linked = true` the results carry the working assumption's linked flags
+    /// (`is_reference` and `is_projected`); with `false` they are independent (fresh
+    /// flags) — the resulting flag values are U-21 and registered, item 35.
+    /// Validation is whole-batch and atomic: every entry is resolved and planned before
+    /// any entity is created, so a bad entry leaves the sketch untouched (the mixed-batch
+    /// behaviour is U-21/U-22, item 35).
+    pub fn project2(
+        &mut self,
+        entities: &[EntityId],
+        is_linked: bool,
+    ) -> Result<Vec<EntityId>, SketchError> {
+        let plan = self.plan_projection(entities, ProjectionMode::Flatten, is_linked)?;
+        Ok(self.commit_projection(&plan))
+    }
+
+    /// §6.4 `include(Base entity)`: copies the sketch-side geometry into the sketch **in
+    /// place, in 3D, without projecting** — every variant is copied verbatim, planar or
+    /// not. The working assumption's linked flags apply (`is_reference` and
+    /// `is_projected`); the values are U-21 and registered, item 35.
+    pub fn include(&mut self, entities: &[EntityId]) -> Result<Vec<EntityId>, SketchError> {
+        let plan = self.plan_projection(entities, ProjectionMode::InPlace, true)?;
+        Ok(self.commit_projection(&plan))
+    }
+
+    /// §6.4 `intersectWithSketchPlane(vector<Base> entities)`: creates the intersection
+    /// geometry of the inputs with the sketch plane. The crate models the `SketchCurve`
+    /// arm (the BRep and construction-entity arms are registered absent, item 39): a line
+    /// not parallel to the plane contributes its plane crossing as a new linked point; a
+    /// line parallel to the plane contributes nothing (an in-plane line lies in the
+    /// plane — the crate records no new geometry for it; the choice is registered,
+    /// item 38); every other curve kind is rejected (item 38). An empty result is
+    /// legitimate (§6.4: "may legitimately return an empty array").
+    pub fn intersect_with_sketch_plane(
+        &mut self,
+        entities: &[EntityId],
+    ) -> Result<Vec<EntityId>, SketchError> {
+        let mut crossings: Vec<Point3> = Vec::new();
+        for &id in entities {
+            let curve = match self.entity_by_id(id) {
+                Some(SketchEntity::Curve(c)) => c,
+                // §6.4 lists SketchCurve among the accepted inputs; the crate rejects
+                // the other entity kinds (item 38's family).
+                Some(_) => return Err(SketchError::InvalidGeometry("intersect_unsupported_curve")),
+                None => return Err(SketchError::NotOnSketch("entities")),
+            };
+            let CurveGeometry::Line(l) = &curve.curve else {
+                return Err(SketchError::InvalidGeometry("intersect_unsupported_curve"));
+            };
+            let direction = l.end() - l.start();
+            if direction.z.abs() <= Tolerance::GLOBAL.equal_vector {
+                // Parallel to the plane: an in-plane line lies in it (nothing recorded,
+                // item 38); an off-plane parallel line never meets it.
+                continue;
+            }
+            let t = -l.start().z / direction.z;
+            let crossing = l.start() + direction * t;
+            crossings.push(Point3::new(crossing.x, crossing.y, 0.0));
+        }
+        let mut ids = Vec::with_capacity(crossings.len());
+        for point in crossings {
+            let id = self.alloc();
+            self.entities
+                .push(SketchEntity::Point(crate::entity::SketchPoint {
+                    id,
+                    name: None,
+                    point,
+                    is_fixed: false,
+                    // The working assumption's linked flags extend to the intersection
+                    // geometry (item 35's family; unverified).
+                    is_reference: true,
+                    is_visible: true,
+                    is_projected: true,
+                }));
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    /// Resolves and validates a projection batch into its plan. Whole-batch: the first
+    /// bad entry fails before any entity is created.
+    fn plan_projection(
+        &self,
+        entities: &[EntityId],
+        mode: ProjectionMode,
+        is_linked: bool,
+    ) -> Result<Vec<PlannedEntity>, SketchError> {
+        let mut plan = Vec::with_capacity(entities.len());
+        for &id in entities {
+            match self.entity_by_id(id) {
+                None => return Err(SketchError::NotOnSketch("entities")),
+                Some(SketchEntity::Point(p)) => {
+                    let point = match mode {
+                        ProjectionMode::Flatten => Point3::new(p.geometry().x, p.geometry().y, 0.0),
+                        ProjectionMode::InPlace => p.geometry(),
+                    };
+                    plan.push(PlannedEntity {
+                        is_linked,
+                        shape: PlannedShape::Point(point),
+                    });
+                }
+                Some(SketchEntity::Curve(c)) => {
+                    let geometry = match mode {
+                        ProjectionMode::InPlace => c.curve.clone(),
+                        ProjectionMode::Flatten => match &c.curve {
+                            CurveGeometry::Line(l) => CurveGeometry::Line(SketchLine::new(
+                                Point3::new(l.start().x, l.start().y, 0.0),
+                                Point3::new(l.end().x, l.end().y, 0.0),
+                            )),
+                            // Every other variant must already lie in the sketch plane;
+                            // tilted geometry is rejected rather than approximated
+                            // (item 37).
+                            _ if c.is2d() => c.curve.clone(),
+                            _ => {
+                                return Err(SketchError::InvalidGeometry(
+                                    "project_curve_not_in_plane",
+                                ));
+                            }
+                        },
+                    };
+                    plan.push(PlannedEntity {
+                        is_linked,
+                        shape: PlannedShape::Curve(c.kind, geometry),
+                    });
+                }
+                // §6.4 lists sketch curves and points among the sketch-side inputs; the
+                // crate rejects the other kinds (whether Fusion accepts SketchText is
+                // U-21, item 36).
+                Some(SketchEntity::Text(_)) => {
+                    return Err(SketchError::InvalidGeometry("project_unsupported_entity"));
+                }
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Creates the planned entities: fresh visibility/name/point-reference state, the
+    /// link choice's flags (item 35).
+    fn commit_projection(&mut self, plan: &[PlannedEntity]) -> Vec<EntityId> {
+        let mut ids = Vec::with_capacity(plan.len());
+        for planned in plan {
+            let id = self.alloc();
+            match &planned.shape {
+                PlannedShape::Point(point) => {
+                    self.entities
+                        .push(SketchEntity::Point(crate::entity::SketchPoint {
+                            id,
+                            name: None,
+                            point: *point,
+                            is_fixed: false,
+                            is_reference: planned.is_linked,
+                            is_visible: true,
+                            is_projected: planned.is_linked,
+                        }));
+                }
+                PlannedShape::Curve(kind, geometry) => {
+                    let mut curve = SketchCurve::fresh(id, *kind, geometry.clone(), Vec::new());
+                    curve.is_reference = planned.is_linked;
+                    curve.is_projected = planned.is_linked;
+                    self.entities.push(SketchEntity::Curve(curve));
+                }
+            }
+            ids.push(id);
+        }
+        ids
+    }
+}
+
+/// Test-only hook: stores a prepared curve directly (the projection tests need a
+/// non-planar curve the validated creators would reject).
+impl Sketch {
+    #[cfg(test)]
+    pub(crate) fn push_curve_for_test(&mut self, curve: SketchCurve) -> EntityId {
+        let id = self.alloc();
+        let mut stored = curve;
+        stored.id = id;
+        self.entities.push(SketchEntity::Curve(stored));
+        id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::SketchPoint;
+    use crate::error::SketchErrorCode;
+    use crate::sketch::PointArg;
+    use cw_geom::Circle3D;
+    use cw_math::{Matrix4, Vector3};
+
+    fn sketch_at(placement: Matrix4) -> Sketch {
+        Sketch::new("s", placement)
+    }
+
+    fn add_line(s: &mut Sketch, start: Point3, end: Point3) -> EntityId {
+        s.add_line_by_two_points(Some(PointArg::Raw(start)), Some(PointArg::Raw(end)))
+            .expect("valid line")
+    }
+
+    fn add_point(s: &mut Sketch, p: Point3) -> EntityId {
+        s.add_raw_point(p)
+    }
+
+    fn curve_of(s: &Sketch, id: EntityId) -> &SketchCurve {
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => c,
+            _ => panic!("not a curve"),
+        }
+    }
+
+    fn point_of(s: &Sketch, id: EntityId) -> &SketchPoint {
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Point(p)) => p,
+            _ => panic!("not a point"),
+        }
+    }
+
+    // §6.3 ------------------------------------------------------------------
+
+    #[test]
+    fn sketch_to_model_space_inverts_world_point() {
+        // A translated placement: the inverse maps world back to sketch space.
+        let s = sketch_at(Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)));
+        let p = Point3::new(0.5, -0.25, 1.0);
+        let world = s.world_point(p);
+        let back = s
+            .sketch_to_model_space(world)
+            .expect("invertible placement");
+        assert!(
+            (back.x - p.x).abs() < 1e-12
+                && (back.y - p.y).abs() < 1e-12
+                && (back.z - p.z).abs() < 1e-12
+        );
+    }
+
+    #[test]
+    fn sketch_to_model_space_identity_is_identity() {
+        let s = sketch_at(Matrix4::IDENTITY);
+        let p = Point3::new(1.0, 2.0, 3.0);
+        let back = s.sketch_to_model_space(p).expect("identity invertible");
+        assert_eq!(back, p);
+    }
+
+    // §6.4 project/project2/include ------------------------------------------
+
+    #[test]
+    fn project2_linked_line_keeps_planar_geometry_and_flags() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let line = add_line(
+            &mut s,
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+        );
+        let ids = s.project2(&[line], true).expect("project");
+        assert_eq!(ids.len(), 1);
+        let copy = curve_of(&s, ids[0]);
+        let CurveGeometry::Line(l) = &copy.curve else {
+            panic!("expected a line");
+        };
+        assert_eq!(l.start(), Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(l.end(), Point3::new(2.0, 0.0, 0.0));
+        assert!(copy.is_reference && copy.is_projected);
+        assert!(copy.is_visible && !copy.is_fixed);
+        assert!(copy.point_refs.is_empty());
+        // The input is untouched.
+        assert!(!curve_of(&s, line).is_reference);
+    }
+
+    #[test]
+    fn project2_flattens_points_and_off_plane_line_endpoints() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let p = add_point(&mut s, Point3::new(1.0, 2.0, 5.0));
+        // A line the is2d test accepts (z within the curve tolerance) still flattens to
+        // exact zero.
+        let line = s
+            .add_line_by_two_points(
+                Some(PointArg::Raw(Point3::new(0.0, 0.0, 1e-7))),
+                Some(PointArg::Raw(Point3::new(1.0, 0.0, 0.0))),
+            )
+            .expect("valid line");
+        let ids = s.project2(&[p, line], true).expect("project");
+        let copy_p = point_of(&s, ids[0]);
+        assert_eq!(copy_p.geometry(), Point3::new(1.0, 2.0, 0.0));
+        assert!(copy_p.is_reference && copy_p.is_projected);
+        let CurveGeometry::Line(l) = &curve_of(&s, ids[1]).curve else {
+            panic!("expected a line");
+        };
+        assert_eq!(l.start().z, 0.0);
+        assert_eq!(l.end().z, 0.0);
+    }
+
+    #[test]
+    fn project2_unlinked_results_are_independent() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let line = add_line(
+            &mut s,
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+        );
+        let ids = s.project2(&[line], false).expect("project");
+        let copy = curve_of(&s, ids[0]);
+        // Item 35 (U-21): the crate's choice for isLinked = false.
+        assert!(!copy.is_reference && !copy.is_projected);
+    }
+
+    #[test]
+    fn project2_rejects_unknown_ids_atomically() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let line = add_line(
+            &mut s,
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+        );
+        let count = s.entity_count();
+        let err = s.project2(&[line, 999], true).unwrap_err();
+        assert_eq!(err, SketchError::NotOnSketch("entities"));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        // Atomic: nothing was created.
+        assert_eq!(s.entity_count(), count);
+    }
+
+    #[test]
+    fn project2_empty_batch_is_empty_ok() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let ids = s.project2(&[], true).expect("empty batch");
+        assert!(ids.is_empty());
+    }
+
+    #[test]
+    fn project2_rejects_non_planar_curves() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        // A circle whose normal is tilted out of ±Z is not 2D.
+        let normal = Vector3::new(1.0, 1.0, 0.0).normalized();
+        let tilted = SketchCurve::fresh(
+            0,
+            CurveKind::Circle,
+            CurveGeometry::Circle(
+                Circle3D::create_by_center(Point3::ORIGIN, normal, 1.0).expect("valid circle"),
+            ),
+            Vec::new(),
+        );
+        assert!(!tilted.is2d());
+        let id = s.push_curve_for_test(tilted);
+        let count = s.entity_count();
+        let err = s.project2(&[id], true).unwrap_err();
+        assert_eq!(
+            err,
+            SketchError::InvalidGeometry("project_curve_not_in_plane")
+        );
+        // Atomic: nothing was added.
+        assert_eq!(s.entity_count(), count);
+    }
+
+    #[test]
+    fn include_copies_in_place_with_linked_flags() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let p = add_point(&mut s, Point3::new(1.0, 2.0, 5.0));
+        let ids = s.include(&[p]).expect("include");
+        let copy = point_of(&s, ids[0]);
+        // In place: the z survives (no flattening).
+        assert_eq!(copy.geometry(), Point3::new(1.0, 2.0, 5.0));
+        // Item 35 (U-21): the working assumption's flags.
+        assert!(copy.is_reference && copy.is_projected);
+    }
+
+    #[test]
+    fn project_is_project2_linked() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let line = add_line(
+            &mut s,
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+        );
+        let ids = s.project(&[line]).expect("project");
+        let copy = curve_of(&s, ids[0]);
+        assert!(copy.is_reference && copy.is_projected);
+    }
+
+    // §6.4 intersectWithSketchPlane ------------------------------------------
+
+    #[test]
+    fn intersect_line_crossing_plane_creates_linked_point() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let line = add_line(
+            &mut s,
+            Point3::new(0.0, 0.0, -1.0),
+            Point3::new(2.0, 0.0, 1.0),
+        );
+        let ids = s.intersect_with_sketch_plane(&[line]).expect("intersect");
+        assert_eq!(ids.len(), 1);
+        let p = point_of(&s, ids[0]);
+        // The crossing of (0,0,-1)→(2,0,1) with z = 0 is (1,0,0).
+        assert_eq!(p.geometry(), Point3::new(1.0, 0.0, 0.0));
+        assert!(p.is_reference && p.is_projected);
+    }
+
+    #[test]
+    fn intersect_parallel_lines_yield_nothing() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let in_plane = add_line(
+            &mut s,
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+        );
+        let off_plane = add_line(
+            &mut s,
+            Point3::new(0.0, 0.0, 2.0),
+            Point3::new(1.0, 0.0, 2.0),
+        );
+        let ids = s
+            .intersect_with_sketch_plane(&[in_plane, off_plane])
+            .expect("intersect");
+        // An empty result is legitimate (§6.4).
+        assert!(ids.is_empty());
+    }
+
+    #[test]
+    fn intersect_rejects_non_line_curves_and_empty_is_ok() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let circle = s
+            .add_circle_by_center_radius(Some(PointArg::Raw(Point3::ORIGIN)), 1.0)
+            .expect("valid circle");
+        let err = s.intersect_with_sketch_plane(&[circle]).unwrap_err();
+        assert_eq!(
+            err,
+            SketchError::InvalidGeometry("intersect_unsupported_curve")
+        );
+        assert!(
+            s.intersect_with_sketch_plane(&[])
+                .expect("empty batch")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn intersect_unknown_id_is_not_on_sketch() {
+        let mut s = sketch_at(Matrix4::IDENTITY);
+        let err = s.intersect_with_sketch_plane(&[999]).unwrap_err();
+        assert_eq!(err, SketchError::NotOnSketch("entities"));
+    }
+
+    // Ignored pins ------------------------------------------------------------
+
+    #[ignore = "needs differential confirmation"]
+    #[test]
+    fn project2_flag_values_unconfirmed() {
+        // U-21/U-22 (item 35): compare against Fusion the flag values of
+        // project2(isLinked=false), include and intersectWithSketchPlane results, and
+        // the source linkage the working assumption predicts.
+    }
+
+    #[ignore = "needs differential confirmation"]
+    #[test]
+    fn project_text_acceptance_unconfirmed() {
+        // U-21 (item 36): §6.4 lists sketch curves and points; whether Fusion accepts a
+        // SketchText input to project2/include is unrecorded. The crate rejects it.
+    }
+
+    #[ignore = "needs differential confirmation"]
+    #[test]
+    fn project_nonplanar_geometry_unconfirmed() {
+        // Item 37: the crate rejects non-2D non-line curves in project2; the kernel may
+        // project tilted circles/splines onto the plane (e.g. a tilted circle to an
+        // ellipse) rather than failing.
+    }
+
+    #[ignore = "needs differential confirmation"]
+    #[test]
+    fn intersect_in_plane_curve_unconfirmed() {
+        // Item 38: an in-plane line recorded as contributing nothing; Fusion may
+        // contribute the curve itself or its endpoints, and the non-line arms may
+        // behave differently.
+    }
+}

@@ -386,3 +386,46 @@ that state what to compare against Fusion.
     recorded. The crate follows the verified "Invalid parameter <name>" / "invalid argument
     <name>" interpolation patterns; null/foreign entries are unrepresentable in Rust (owned
     values). Pinned by `offset_rejection_strings_unconfirmed` (ignored, `offsets.rs`).
+
+35. **§6.4 projection/inclusion/intersection result flags are the working assumption.**
+    §6.4's working assumption: linked results of project, project2(isLinked=true), include,
+    intersectWithSketchPlane and projectCutEdges carry `isReference=true`, `isLinked=true`,
+    `referencedEntity` giving the source; the actual per-creator flag values, the
+    mixed-batch behaviour and the returned-entity order are U-21/U-22. The crate models the
+    linked flags as `is_reference = is_projected = true` (the stored `is_projected` flag is
+    the crate's `isLinked` stand-in; `referencedEntity` is unrepresentable — no source
+    entity table), projected copies carry empty `point_refs`, and a batch is validated
+    whole before any entity is created (atomic). `project2(isLinked=false)` produces fresh
+    flags (independent curves) — the resulting `isLinked`/`isReference` values are U-21.
+    Returned entities follow input order. Pinned by `project2_flag_values_unconfirmed`
+    (ignored, `helpers.rs`).
+
+36. **project2/include reject SketchText.** §6.4 lists the sketch-side inputs as sketch
+    **curves and points** ("whether SketchText is accepted is U-21"). The crate rejects a
+    text entry with code 3 (`project_unsupported_entity`). Pinned by
+    `project_text_acceptance_unconfirmed` (ignored, `helpers.rs`).
+
+37. **project2 rejects non-planar non-line curves.** Points and lines flatten onto the
+    sketch plane (z = 0 — projection of a point/line is exact). Every other curve variant
+    must already be 2D (`is2d`) and is copied verbatim; a tilted circle/ellipse/spline is
+    rejected with code 3 (`project_curve_not_in_plane`) rather than approximated — the
+    kernel's flattening of tilted geometry (e.g. a tilted circle to an ellipse) is not
+    recorded. Pinned by `project_nonplanar_geometry_unconfirmed` (ignored, `helpers.rs`).
+
+38. **intersectWithSketchPlane models the SketchCurve line arm only.** A line not parallel
+    to the plane contributes its crossing point (snapped to z = 0) as a new linked point;
+    a line parallel to the plane contributes nothing — an in-plane line lies in the plane
+    and the crate records no new geometry for it (Fusion may contribute the curve itself
+    or its endpoints); every other curve kind is rejected with code 3
+    (`intersect_unsupported_curve`). The BRep and construction-entity arms are registered
+    absent (item 39). An empty result is legitimate (§6.4). Pinned by
+    `intersect_in_plane_curve_unconfirmed` (ignored, `helpers.rs`).
+
+39. **Absence register: §6.4's BRep/construction-entity surface.** `projectCutEdges`
+    (BRepBody section), `projectToSurface` (faces + SurfaceProjectTypes) and the
+    `intersectWithSketchPlane` arms taking BRepBody/BRepFace/BRepEdge/BRepVertex/
+    ConstructionPoint/ConstructionAxis/ConstructionPlane need the B-Rep and
+    construction-plane models; cw-sketch depends only on cw-math/cw-geom and registers
+    these arms absent rather than importing them. The retired `project` is present
+    (delegates to `project2` with linkage). No differential pin: the APIs are absent from
+    the crate's scope, not unconfirmed conventions.
