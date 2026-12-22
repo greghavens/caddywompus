@@ -9,6 +9,7 @@ use crate::revolve::RevolveState;
 use crate::rib::RibState;
 use crate::ruled_surface::RuledSurfaceState;
 use crate::scale::ScaleState;
+use crate::shell::ShellState;
 
 /// The stored state of one sketch-driven feature.
 #[derive(Clone, Debug)]
@@ -21,4 +22,6 @@ pub enum SketchDrivenState {
     Revolve(RevolveState),
     /// A rib feature (M-Z §9.2).
     Rib(RibState),
+    /// A shell feature (M-Z §9.4).
+    Shell(ShellState),
 }
