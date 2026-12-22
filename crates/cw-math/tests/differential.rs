@@ -79,13 +79,24 @@ fn matrix_cell_out_of_range() {
 
 #[test]
 fn matrix_is_equal_tolerance() {
-    // Divergent: Fusion compares per-column squared norms over rows 0-2, skipping the bottom row
-    // (@0x1800_3d640); the per-cell rule agrees on single-cell perturbations. Item 8.
+    // Divergent: Fusion compares per-column squared norms over rows 0-2, skipping the bottom
+    // row; cw-math's per-cell rule agrees on single-cell perturbations and diverges on
+    // aggregation. Item 8.
     let mut b = Matrix4::IDENTITY;
     b.m[0][1] = 0.9e-12;
     assert!(Matrix4::IDENTITY.is_equal_to(&b));
     b.m[0][1] = 1.1e-12;
     assert!(!Matrix4::IDENTITY.is_equal_to(&b));
+    // Two individually-tolerated deltas in one column: the per-cell rule accepts both;
+    // Fusion's per-column squared norm (1.62e-24 > 1e-24) would reject.
+    let mut c = Matrix4::IDENTITY;
+    c.m[0][1] = 0.9e-12;
+    c.m[2][1] = -0.9e-12;
+    assert!(Matrix4::IDENTITY.is_equal_to(&c));
+    // Bottom-row delta: cw-math's per-cell rule includes the bottom row, which Fusion skips.
+    let mut d = Matrix4::IDENTITY;
+    d.m[3][2] = 5.0e-12;
+    assert!(!Matrix4::IDENTITY.is_equal_to(&d));
 }
 
 #[test]
@@ -182,10 +193,16 @@ fn set_with_array_lengths() {
 
 #[test]
 fn non_finite_inputs_are_stored() {
-    // Confirmed: normalize divides only when |v| > equalVector and stores NaN/inf as-is
-    // (@0x1800_4c340). Item 4.
+    // Confirmed: storage preserves non-finite coordinates as given, both infinities included;
+    // normalisation is a separate operation. Item 4.
     let p = Point3::new(f64::NAN, f64::INFINITY, f64::NEG_INFINITY);
     assert!(p.x.is_nan());
+    assert!(p.y.is_infinite() && p.y > 0.0);
+    assert!(p.z.is_infinite() && p.z < 0.0);
+    // Normalisation: a NaN length fails the |v| > equalVector guard, so the vector is returned
+    // unchanged; an infinite length would pass the guard and scale the vector (an infinite
+    // component becomes NaN via inf · 0, finite components are zeroed) — which is why the
+    // storage claim above is asserted separately from this routine.
     let mut v = Vector3::new(f64::NAN, 0.0, 0.0);
     v.normalize();
     assert!(v.x.is_nan());

@@ -47,10 +47,13 @@ Status vocabulary:
    values are silently ignored. cw-math also rejects too-long arrays — kept as a stricter
    safe-Rust contract; the too-short half of the pin matches Fusion exactly.
 
-4. **NaN and infinite coordinates are stored as given** (no rejection). Test:
-   `non_finite_inputs_are_stored`.
-   CONFIRMED. AcGeVector3d::normalize (acge26 @0x1800_4c340) divides only when |v| > equalVector
-   and stores NaN/inf as-is; no storage path rejects non-finite input.
+4. **NaN and infinite coordinates are stored as given** (no rejection). Storage is distinct
+   from normalisation. Test: `non_finite_inputs_are_stored`.
+   CONFIRMED. No storage path rejects non-finite input, and both infinities are preserved as
+   given. The reference normalise divides only when |v| > equalVector: a NaN length fails the
+   guard and the vector is returned unchanged, but an infinite length passes it and scales the
+   vector — an infinite component can become NaN (inf · 0) while finite components are zeroed.
+   The test asserts storage and normalisation separately.
 
 ## Matrices
 
@@ -75,11 +78,11 @@ Status vocabulary:
 
 8. **`isEqualTo`** compares cell by cell with the equal-vector tolerance (`|Δ| <= 1e-12`).
    Where: `matrix_cells_equal`. Test: `matrix_is_equal_tolerance`.
-   CONFIRMED-DIVERGENT. AcGeMatrix3d::isEqualTo (acge232 @0x1800_3d640; acge26 @0x1800_e6e30)
-   compares per COLUMN: squared differences summed over rows 0-2 of each column <= equalVector^2,
-   and the bottom row is skipped — not per cell. The pin's single-cell perturbations agree under
-   both rules; cw-math's per-cell rule diverges when the bottom row differs or when several
-   cells of one column aggregate past the norm. Model kept.
+   CONFIRMED-DIVERGENT. The reference compares per COLUMN: squared differences summed over rows
+   0-2 of each column <= equalVector^2, and the bottom row is skipped — not per cell.
+   Single-cell perturbations agree under both rules; cw-math's per-cell rule diverges when the
+   bottom row differs or when several cells of one column aggregate past the norm (the test
+   covers both). Model kept.
 
 9. **Singular threshold for `invert`**: singular when `|det| <= 1e-12` (or NaN, or an
    overflowing infinite determinant); the matrix is left unchanged. Where:
