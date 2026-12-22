@@ -7,9 +7,10 @@
 //! (§11), the design compute server surface (§12) and the Automated Modeling timeline
 //! persistence (§10). Cloud features are out of scope (§9).
 //!
-//! The electronics tool surface (§8) is implemented against a trait-based pinned API
-//! shape defined in this crate; the electronics crate does not exist yet, so the build
-//! cannot depend on it (the pin is recorded in the crate report).
+//! The electronics tool surface (§8) reads the `cw-electronics` document model: the
+//! `MCP.ElectronicsRead` tool and its discovery and schema resources ([`electronics`],
+//! [`electronics_catalog`]) list the 60 entity classes of the open schematic, board or
+//! linked design and query their rows, filters and pagination.
 
 #![warn(missing_docs)]
 
