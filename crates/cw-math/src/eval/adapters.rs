@@ -19,7 +19,7 @@ pub enum IsoDirection {
     V,
 }
 
-/// Maps Fusion's iso-curve direction flag to an [`IsoDirection`].
+/// Maps the boolean iso-curve direction flag to an [`IsoDirection`].
 ///
 /// `true` means the curve runs in the U direction, with V fixed at the given parameter (the
 /// u-parameter line); `false` means it runs in V with U fixed. Face evaluators use the flag
