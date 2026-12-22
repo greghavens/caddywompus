@@ -88,7 +88,9 @@ fn listed_default() -> bool {
     true
 }
 
-/// The attribute tags a non-default title block accepts.
+/// The attribute tags a non-default title block accepts on ASME drawings. ISO drawings take
+/// `CREATED_BY` and `CREATED_DATE` in place of `DRAWN_BY` and `DRAWN_DATE`
+/// ([`dynamic_tags`]).
 pub const DYNAMIC_TAGS: [&str; 22] = [
     "SCALE",
     "PROJECT",
@@ -113,6 +115,27 @@ pub const DYNAMIC_TAGS: [&str; 22] = [
     "MODEL_MATERIAL",
     "MODEL_DESCRIPTION",
 ];
+
+/// The attribute tags a non-default title block accepts on a drawing of a standard.
+#[must_use]
+pub fn dynamic_tags(standard: DrawingStandardTypes) -> Vec<&'static str> {
+    DYNAMIC_TAGS
+        .iter()
+        .map(|t| match (standard, *t) {
+            (DrawingStandardTypes::Iso, "DRAWN_BY") => "CREATED_BY",
+            (DrawingStandardTypes::Iso, "DRAWN_DATE") => "CREATED_DATE",
+            (_, t) => t,
+        })
+        .collect()
+}
+
+/// The supported tag a requested tag names (letter case ignored), if any.
+#[must_use]
+pub fn supported_tag(standard: DrawingStandardTypes, tag: &str) -> Option<&'static str> {
+    dynamic_tags(standard)
+        .into_iter()
+        .find(|t| t.eq_ignore_ascii_case(tag))
+}
 
 fn grid(rows: &[(f64, &[(&str, f64)])], width: f64) -> (Vec<TitleBlockCell>, (f64, f64)) {
     let mut cells = Vec::new();
@@ -323,13 +346,14 @@ impl TitleBlockDefinition {
     }
 
     /// The tags the definition accepts in [`Drawing::set_title_block_attributes`]: none for
-    /// the reserved defaults, [`DYNAMIC_TAGS`] for every other definition.
+    /// the reserved defaults, [`dynamic_tags`] of the drawing's standard for every other
+    /// definition.
     #[must_use]
-    pub fn supported_tags(&self) -> Vec<&str> {
+    pub fn supported_tags(&self, standard: DrawingStandardTypes) -> Vec<&'static str> {
         if self.reserved {
             Vec::new()
         } else {
-            DYNAMIC_TAGS.to_vec()
+            dynamic_tags(standard)
         }
     }
 
@@ -683,11 +707,13 @@ impl Drawing {
         {
             return Err(DrawingError::bad_call("an attribute has no name"));
         }
-        let index = self
+        let Some(index) = self
             .title_blocks
             .iter()
-            .position(|t| names_equal_ignoring_case(&t.name, name))
-            .ok_or_else(|| DrawingError::bad_call("the title block does not exist"))?;
+            .position(|t| !name.is_empty() && names_equal_ignoring_case(&t.name, name))
+        else {
+            return Ok(false);
+        };
         let def = &self.title_blocks[index];
         if def.reserved {
             return Ok(false);
@@ -705,28 +731,32 @@ impl Drawing {
                 )
             })
             .collect();
-        let def = &mut self.title_blocks[index];
+        // The batch applies whole or not at all: it is built on a copy and kept only when
+        // every entry succeeds.
+        let standard = self.standard();
+        let mut attrs = self.title_blocks[index].attributes.clone();
         for (existing, tag, offset) in updates {
             match existing {
                 Some(id) => {
-                    let Some(a) = def.attributes.iter_mut().find(|a| a.id == id) else {
+                    let Some(a) = attrs.iter_mut().find(|a| a.id == id) else {
                         return Ok(false);
                     };
                     a.offset = offset;
                 }
                 None => {
-                    if !DYNAMIC_TAGS.contains(&tag.as_str()) {
+                    let Some(tag) = supported_tag(standard, &tag) else {
                         return Ok(false);
-                    }
-                    def.attributes.push(TitleBlockAttribute {
+                    };
+                    attrs.push(TitleBlockAttribute {
                         id: next,
-                        tag,
+                        tag: tag.to_string(),
                         offset,
                     });
                     next += 1;
                 }
             }
         }
+        self.title_blocks[index].attributes = attrs;
         Ok(true)
     }
 
@@ -900,7 +930,7 @@ mod tests {
         let in_iso = TitleBlockDefinition::ansi_default(DrawingStandardTypes::Iso);
         assert!(tag_of(&in_iso, "PROJECT"));
         // Reserved defaults accept no tags; other blocks accept the 22 dynamic tags.
-        assert!(ansi.supported_tags().is_empty());
+        assert!(ansi.supported_tags(DrawingStandardTypes::Asme).is_empty());
     }
 
     #[test]
@@ -996,16 +1026,31 @@ mod tests {
         let after = d.title_block_attributes("Company").unwrap();
         assert_eq!(after.len(), 16);
         assert!((after[0].position.x - 10.0).abs() < 1e-9);
-        // A bad tag stops the batch: entries before it stay applied.
+        // A bad tag refuses the whole batch.
         let mut unknown = d.create_title_block_attribute_parameter();
         unknown.set_attribute_name("NOPE").unwrap();
         let mut scale = d.create_title_block_attribute_parameter();
-        scale.set_attribute_name("SCALE").unwrap();
+        scale.set_attribute_name("scale").unwrap();
         assert!(
-            !d.set_title_block_attributes("Company", &[scale.clone(), unknown, scale])
+            !d.set_title_block_attributes("Company", &[scale.clone(), unknown, scale.clone()])
                 .unwrap()
         );
-        assert_eq!(d.title_block_attributes("Company").unwrap().len(), 17);
+        assert_eq!(d.title_block_attributes("Company").unwrap().len(), 16);
+        // Tags match without letter case and may repeat; ISO takes CREATED_*, not DRAWN_*.
+        let mut drawn = d.create_title_block_attribute_parameter();
+        drawn.set_attribute_name("DRAWN_BY").unwrap();
+        assert!(!d.set_title_block_attributes("Company", &[drawn]).unwrap());
+        let mut created = d.create_title_block_attribute_parameter();
+        created.set_attribute_name("CREATED_BY").unwrap();
+        assert!(
+            d.set_title_block_attributes("Company", &[scale.clone(), scale, created])
+                .unwrap()
+        );
+        let after = d.title_block_attributes("Company").unwrap();
+        assert_eq!(after.len(), 19);
+        assert_eq!(after[16].attribute_name(), "SCALE");
+        // A missing block gives false.
+        assert!(!d.set_title_block_attributes("Nowhere", &after[..1]).unwrap());
         assert!(d.set_title_block_attributes("Company", &[]).is_err());
         let blank = d.create_title_block_attribute_parameter();
         assert!(d.set_title_block_attributes("Company", &[blank]).is_err());
