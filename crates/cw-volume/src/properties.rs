@@ -1,8 +1,8 @@
-//! The node-property model of section 10.8/10.9: the property container, the control-point
+//! The node-property model: the property container, the control-point
 //! maps (scalar and colour) with their settled evaluation, the `BeamNetwork` value object,
 //! the shared-slot geometry property and the transform-reference property.
 //!
-//! Every mutating operation here obeys the edit preconditions of section 10 through an
+//! Every mutating operation here obeys the edit preconditions through an
 //! [`EditContext`]: the model must belong to a `VolumetricCustomFeature` and the timeline
 //! marker must sit immediately after it, or the edit fails with code 3 and the model is
 //! left unchanged. The two documented exceptions (`registerCustomSDFCallback`, the
@@ -29,7 +29,7 @@ pub struct ControlPoint<V> {
 /// What a control-point-map value can be: a scalar or a colour.
 ///
 /// The operations are the per-channel primitives the settled evaluation needs; colour maps
-/// run the same search and interpolate the four channels (section 10.9).
+/// run the same search and interpolate the four channels.
 pub trait CpValue: Clone + PartialEq {
     /// The value an empty map evaluates to: 0 for scalars, all four channels 0 for colours.
     const EMPTY: Self;
@@ -47,7 +47,7 @@ pub trait CpValue: Clone + PartialEq {
     fn add(&self, other: &Self) -> Self;
 
     /// The Nearest pick at segment parameter `s`: the nearer end; the midpoint ties to the
-    /// left end (UNCERTAIN-62, pinned by `uncertain_interpolator_maths`).
+    /// left end (`UNCERTAIN.md` item 4, pinned by `uncertain_interpolator_maths`).
     fn nearest(&self, other: &Self, s: f64) -> Self {
         if s <= 0.5 {
             self.clone()
@@ -56,7 +56,7 @@ pub trait CpValue: Clone + PartialEq {
         }
     }
 
-    /// The settled Hermite segment form (section 10.9) with `self` as y0:
+    /// The Hermite segment form with `self` as y0:
     /// `y0 + m0·s + (3Δy − 2m0 − m1)·s² + (m0 + m1 − 2Δy)·s³`, Δy = y1 − y0.
     fn hermite(&self, y1: &Self, m0: &Self, m1: &Self, s: f64) -> Self {
         let dy = y1.sub(self);
@@ -108,7 +108,7 @@ impl CpValue for Color {
     }
 }
 
-/// A control-point map: sorted by parameter, insertion by binary search (section 10.9).
+/// A control-point map: sorted by parameter, insertion by binary search.
 ///
 /// `addPoint` refuses a parameter exactly equal to an existing one with code 2 (the map is
 /// left unchanged) and an interpolator outside the four enum values with code 2. Every new
@@ -216,7 +216,7 @@ impl<V: CpValue> ControlPointMap<V> {
         }
     }
 
-    /// The settled evaluation at parameter `t` (section 10.9): see [`cpmap_eval`].
+    /// The evaluation at parameter `t`: see [`cpmap_eval`].
     #[must_use]
     pub fn evaluate(&self, t: f64) -> V {
         cpmap_eval(&self.points, t)
@@ -229,7 +229,7 @@ impl<V: CpValue> Default for ControlPointMap<V> {
     }
 }
 
-/// The central-difference tangent stand-in of UNCERTAIN-62: the slope between the
+/// The crate's central-difference tangent (`UNCERTAIN.md` item 4): the slope between the
 /// neighbours `i−1` and `i+1`. Which of Cubic and Smooth uses the Hermite form, and each
 /// one's true tangent rule, are pinned by `uncertain_interpolator_maths`.
 fn central_tangent<V: CpValue>(points: &[ControlPoint<V>], i: usize) -> V {
@@ -240,19 +240,19 @@ fn central_tangent<V: CpValue>(points: &[ControlPoint<V>], i: usize) -> V {
         .scale(1.0 / dt)
 }
 
-/// The settled control-point-map evaluation (section 10.9):
+/// The control-point-map evaluation:
 ///
 /// - an empty map evaluates to [`CpValue::EMPTY`] (0, or all four channels 0);
 /// - a one-point map, or any `t` ≤ the first parameter, gives the first point's value; any
 ///   `t` ≥ the last parameter gives the last point's value (the ends clamp);
-/// - otherwise the segment-selection rule supplies the segment (recorded in the
-///   registry; `t` exactly on an interior point returns that point's value), and the **left**
-///   point's interpolator evaluates it:
+/// - otherwise `t` falls in the segment between two neighbouring points (`t` exactly on an
+///   interior point returns that point's value), and the **left** point's interpolator
+///   evaluates it:
 ///   - `Linear` interpolates linearly;
-///   - `Nearest` picks the nearer end, ties to the left (UNCERTAIN-62);
+///   - `Nearest` picks the nearer end, ties to the left (`UNCERTAIN.md` item 4);
 ///   - `Cubic` and `Smooth` both use the settled Hermite form with central-difference
 ///     neighbour tangents, m0 forced to zero on the first segment and m1 forced to zero
-///     on the last (UNCERTAIN-62).
+///     on the last (`UNCERTAIN.md` item 4).
 ///
 /// A NaN `t` satisfies no comparison; the crate falls through to the last segment instead
 /// of panicking (an unregistered corner, not a Fusion behaviour claim).
@@ -296,10 +296,10 @@ pub fn cpmap_eval<V: CpValue>(points: &[ControlPoint<V>], t: f64) -> V {
     }
 }
 
-/// The seven geometry entity kinds accepted by the `value` setter (section 10.8).
+/// The seven geometry entity kinds accepted by the `value` setter.
 ///
 /// The raw ordinal the API boundary receives is mapped by [`GeometryKind::from_u8`]; the
-/// ordinals themselves are a crate stand-in (the original compares interface ids).
+/// ordinals themselves are the crate's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum GeometryKind {
@@ -358,8 +358,7 @@ pub struct StoredPath {
 }
 
 /// What the geometry property's single reference slot holds. The property stores one
-/// reference id, so the three setters share the slot and the last setter wins
-/// (UNCERTAIN-60, resolved).
+/// reference id, so the three setters share the slot and the last setter wins.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum GeometrySlot {
     /// Nothing stored: the `value` getter returns an empty array without an error.
@@ -379,7 +378,7 @@ pub enum GeometrySlot {
     Beam(BeamNetwork),
 }
 
-/// The `GeometryGraphNodeProperty` (section 10.8): one shared slot, three setters, and
+/// The `GeometryGraphNodeProperty`: one shared slot, three setters, and
 /// getters that inspect what the slot refers to. All setters obey the edit preconditions.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct GeometryProperty {
@@ -426,9 +425,8 @@ impl GeometryProperty {
         Ok(())
     }
 
-    /// The `customSDFCallbackID` setter: a null string is an error (code 3). The id is
-    /// resolved through the reference store (recorded in the
-    /// registry), so an id may be set before its handler is registered.
+    /// The `customSDFCallbackID` setter: a null string is an error (code 3). An id may be set
+    /// before its handler is registered.
     pub fn set_custom_sdf_callback_id(
         &mut self,
         id: Option<&str>,
@@ -505,7 +503,7 @@ impl GeometryProperty {
     }
 }
 
-/// The `BeamNetwork` value object (section 10.10): beam endpoints, pairs of vertex
+/// The `BeamNetwork` value object: beam endpoints, pairs of vertex
 /// indices, and one radius per beam end.
 ///
 /// The value object's own setters store arrays without checks; validation happens when the
@@ -533,7 +531,7 @@ impl BeamNetwork {
     }
 
     /// The beam segments as index pairs, read left to right. An odd `beams` length is not
-    /// rejected (UNCERTAIN-63): the trailing index stays unpaired and produces no segment.
+    /// rejected (`UNCERTAIN.md` item 10): the trailing index stays unpaired and produces no segment.
     #[must_use]
     pub fn beam_segments(&self) -> Vec<(usize, usize)> {
         self.beams
@@ -545,11 +543,10 @@ impl BeamNetwork {
     }
 }
 
-/// The validation run when a `BeamNetwork` is assigned to a geometry property (section
-/// 10.10). Every failure is code 3: a null network, no vertices, no beams, no radii, a
+/// The validation run when a `BeamNetwork` is assigned to a geometry property. Every failure is code 3: a null network, no vertices, no beams, no radii, a
 /// `beams` length different from the `radii` length, any beam index not smaller than the
 /// vertex count, or any negative radius. An odd `beams` length is **not** rejected
-/// (UNCERTAIN-63).
+/// (`UNCERTAIN.md` item 10).
 pub fn validate_beam_network(net: Option<&BeamNetwork>) -> Result<(), VolumeError> {
     let Some(net) = net else {
         return Err(VolumeError::InvalidBeamNetwork);
@@ -575,12 +572,12 @@ pub fn validate_beam_network(net: Option<&BeamNetwork>) -> Result<(), VolumeErro
     Ok(())
 }
 
-/// The `TransformReferenceGraphNodeProperty` (section 10.8): the stored value is an
-/// occurrence reference, not a matrix, so the effective transform follows the occurrence
-/// when it moves (UNCERTAIN-81, pinned in `model`).
+/// The `TransformReferenceGraphNodeProperty`: the stored value is an occurrence reference,
+/// not a matrix, so the effective transform follows the occurrence when it moves
+/// (`UNCERTAIN.md` item 9, pinned in `model`).
 ///
-/// The setter obeys the edit preconditions. A null reference is not refused by the
-/// original's recorded branches; the crate stores it as empty.
+/// The setter obeys the edit preconditions. A null reference is not refused; the crate
+/// stores it as empty.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct TransformReferenceProperty {
     occurrence: Option<String>,
@@ -611,7 +608,7 @@ impl TransformReferenceProperty {
     }
 }
 
-/// One property instance of a node: the internal (non-localised) name, the localised
+/// One property instance of a node: the non-localised name, the localised
 /// description, and the value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodePropertyInstance {
@@ -623,10 +620,10 @@ pub struct NodePropertyInstance {
     pub value: NodePropertyValue,
 }
 
-/// The value of a node property, covering the settled subtypes of section 10.8.
+/// The value of a node property, covering the simple subtypes.
 ///
-/// Integer properties carry per-property valid ranges that are UNCERTAIN-55; the crate
-/// stores any value and performs no range check. The geometry, transform-reference and
+/// Per-property valid ranges of integer properties are not recorded (`UNCERTAIN.md` item 2);
+/// the crate stores any value and performs no range check. The geometry, transform-reference and
 /// control-point-map subtypes live in their own structs.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodePropertyValue {
@@ -636,7 +633,7 @@ pub enum NodePropertyValue {
     Int(i64),
     /// A double.
     Scalar(f64),
-    /// A string (for example an `avk::Formula` expression).
+    /// A string (for example a formula expression).
     Str(String),
     /// A vector.
     Vector(Vector3D),
@@ -647,7 +644,7 @@ pub enum NodePropertyValue {
 }
 
 /// `GraphNodeProperties`: `count`, `item(index)` and `itemByName(propertyName)`. Names are
-/// the internal (non-localised) names.
+/// the non-localised names.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct NodeProperties {
     items: Vec<NodePropertyInstance>,
@@ -672,7 +669,7 @@ impl NodeProperties {
         self.items.get(index)
     }
 
-    /// `itemByName(name)`: `None` when no property carries the internal name.
+    /// `itemByName(name)`: `None` when no property carries the non-localised name.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<&NodePropertyInstance> {
         self.items.iter().find(|p| p.name == name)
@@ -684,8 +681,8 @@ impl NodeProperties {
     }
 
     /// The gated `value` setter shared by every simple subtype: the edit preconditions
-    /// first (code 3), then the store. No per-kind range check exists in the crate
-    /// (UNCERTAIN-55).
+    /// first (code 3), then the store. The crate has no per-kind range check
+    /// (`UNCERTAIN.md` item 2).
     pub fn set_value(
         &mut self,
         name: &str,
@@ -827,7 +824,7 @@ mod tests {
     #[test]
     fn hermite_form_and_forced_zero_ends() {
         // Two-point map: the segment is both first and last, so m0 = m1 = 0 and the
-        // value is 3Δy·s² − 2Δy·s³ (Cubic and Smooth agree — UNCERTAIN-62 pin).
+        // value is 3Δy·s² − 2Δy·s³ (Cubic and Smooth agree in the crate — `UNCERTAIN.md` item 4).
         for ord in [2u8, 3] {
             let mut m = ControlPointMap::new();
             m.add_point(0.0, 0.0, ord, &ctx()).unwrap();
@@ -901,7 +898,7 @@ mod tests {
 
     #[test]
     fn odd_beams_length_is_accepted_and_trailing_index_unpaired() {
-        // UNCERTAIN-63: accepted; pairs read left to right, the trailing index unpaired.
+        // `UNCERTAIN.md` item 10: accepted; pairs read left to right, the trailing index unpaired.
         let n = net(3, vec![0, 1, 2], vec![0.1, 0.2, 0.3]);
         assert!(validate_beam_network(Some(&n)).is_ok());
         assert_eq!(n.beam_segments(), vec![(0, 1)]);
@@ -1071,13 +1068,8 @@ mod tests {
         assert_eq!(props.count(), 1);
     }
 
-    /// UNCERTAIN-62 (item 4): the segment evaluator is settled; the per-type maths stands.
-    /// Settled (2026-12-21): the AVK core graph library's control-point-map segment
-    /// evaluator is shared with other callers. Structure: empty → 0.0; clamp at both ends
-    /// (x ≤ first key → first value; x ≥ last key → last value); the selection rule
-    /// supplies the evaluation. The original names the cubic, smooth, linear and nearest
-    /// interpolation kinds and reports an unsupported kind, but the per-kind maths is not
-    /// determined. Open: which of Cubic and Smooth uses the Hermite form, each one's
+    /// `UNCERTAIN.md` item 4. Settled: an empty map gives 0.0 and values clamp at both ends
+    /// (x ≤ first key → first value; x ≥ last key → last value). Open: which of Cubic and Smooth uses the Hermite form, each one's
     /// tangent rule, and Nearest's tie at the midpoint. The crate uses the
     /// Hermite form with central-difference neighbour tangents for Cubic and Smooth
     /// (m0 forced to 0 on the first segment, m1 forced to 0 on the last), and
@@ -1085,7 +1077,7 @@ mod tests {
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_interpolator_maths() {
-        // UNCERTAIN-62: which of Cubic and Smooth uses the Hermite form, each one's
+        // `UNCERTAIN.md` item 4: which of Cubic and Smooth uses the Hermite form, each one's
         // tangent rule, and Nearest's tie at the midpoint are open. The crate uses the
         // Hermite form with central-difference neighbour tangents for Cubic and Smooth
         // (m0 forced to 0 on the first segment, m1 forced to 0 on the last), and
@@ -1110,14 +1102,12 @@ mod tests {
         assert_eq!(nearest.evaluate(0.5), 7.0);
     }
 
-    /// U-63 (item 10): settled (2026-12-21): `BeamNetworkData`'s stored record and
-    /// its storage checks are known. The original has no explicit odd-length rejection, and the stored
-    /// segments are consistent with left-to-right pair reading where a trailing odd index
-    /// is left unpaired. See UNCERTAIN.md item 10.
+    /// `UNCERTAIN.md` item 10: Fusion does not reject an odd `beams` length; what it draws
+    /// for the trailing index is open.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_odd_beams() {
-        // UNCERTAIN-63: an odd `beams` length is not rejected by an explicit check; the
+        // `UNCERTAIN.md` item 10: an odd `beams` length is not rejected by an explicit check; the
         // crate accepts it, pairs are read left to right and the trailing index stays
         // unpaired. Compare the validation outcome and the segment reading against
         // Fusion for a three-entry beams array.
