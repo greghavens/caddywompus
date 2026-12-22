@@ -64,6 +64,8 @@ pub enum MaterialsError {
     UnresolvedLink(String),
     /// An `.adsklib` ZIP layout problem (section 7.4).
     AdskLib(String),
+    /// A material-library container (`.matlib`) ZIP layout problem (section 7.4).
+    MatLib(String),
     /// A small XML side-car file is malformed (section 8).
     XmlCar(String),
     /// I/O failure.
@@ -123,6 +125,7 @@ impl fmt::Display for MaterialsError {
             Self::Json(msg) => write!(f, "malformed JSON document: {msg}"),
             Self::UnresolvedLink(link) => write!(f, "unresolved link {link}"),
             Self::AdskLib(msg) => write!(f, "adsklib error: {msg}"),
+            Self::MatLib(msg) => write!(f, "material library error: {msg}"),
             Self::XmlCar(msg) => write!(f, "XML side-car error: {msg}"),
             Self::Io(msg) => write!(f, "I/O error: {msg}"),
         }
