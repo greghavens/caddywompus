@@ -1577,6 +1577,20 @@ impl Cage {
             e.knot_interval = interval * (1.0 - t);
             e.end_condition = end_condition;
         }
+        // The new edge's first link starts at the new vertex and orients it;
+        // the twin link now starts at the new vertex, so an end vertex it
+        // oriented takes the new edge's twin link instead.
+        let [_, twin] = self.raw_edge(edge).expect("live edge").links;
+        let [tail_link, tail_twin] = self.raw_edge(tail).expect("live edge").links;
+        if self.raw_vertex(end).expect("live vertex").orientation == Some(twin) {
+            self.vertex_mut(end).orientation = Some(tail_twin);
+        }
+        let direction = if faces.len() == 2 {
+            VertexDirection::North
+        } else {
+            VertexDirection::Invalid
+        };
+        self.set_orientation(middle, Some(tail_link), direction);
         for face in faces {
             let f = self.face_mut(face);
             let n = f.vertices.len();
@@ -1603,9 +1617,15 @@ impl Cage {
     }
 
     /// Splits a face along a new edge between two of its loop vertices that
-    /// are not neighbours in the loop. The face keeps the part from `a` to
-    /// `b`; the new face takes the part from `b` back to `a`. Returns the new
-    /// edge and the new face.
+    /// are not neighbours in the loop, the kernel's way. Positions are
+    /// counted from the face's origin (its first loop vertex); the two
+    /// corners are swapped when the first is at position 0 or the second
+    /// comes before it, so the leading corner `c1` comes after the origin and
+    /// before `c2`. The new edge runs `c1 → c2`; the face keeps its origin and
+    /// the part from `c2` round to `c1`, closed by the new edge; the new face
+    /// starts at `c1` and takes the part from `c1` to `c2`, closed by the new
+    /// edge back to `c1`. The new face copies the old face's flags. Returns
+    /// the new edge and the new face.
     pub(crate) fn split_face(&mut self, face: u32, a: u32, b: u32) -> (u32, u32) {
         let (vertices, edges, t_junctions, immobilized, flags) = {
             let f = self.raw_face(face).expect("live face");
@@ -1617,36 +1637,43 @@ impl Cage {
                 f.flags,
             )
         };
+        let pa = vertices.iter().position(|&v| v == a).expect("a in loop");
+        let pb = vertices.iter().position(|&v| v == b).expect("b in loop");
+        let (p1, p2) = if pa == 0 || pb < pa {
+            (pb, pa)
+        } else {
+            (pa, pb)
+        };
+        let (c1, c2) = (vertices[p1], vertices[p2]);
+        let new_edge = self.push_edge(c1, c2);
+        // The run from position `from` forward to `to` (wrapping): its
+        // vertices, both ends included, and the loop edges between them.
         let n = vertices.len();
-        let ia = vertices.iter().position(|&v| v == a).expect("a in loop");
-        let ib = vertices.iter().position(|&v| v == b).expect("b in loop");
-        let new_edge = self.push_edge(a, b);
-        // Part one: a .. b (loop order), closed by b → a.
-        let mut first_vertices = Vec::new();
-        let mut first_edges = Vec::new();
-        let mut i = ia;
-        while i != ib {
-            first_vertices.push(vertices[i]);
-            first_edges.push(edges[i]);
-            i = (i + 1) % n;
+        let run = |from: usize, to: usize| -> (Vec<u32>, Vec<u32>) {
+            let mut vs = vec![vertices[from]];
+            let mut es = Vec::new();
+            let mut i = from;
+            while i != to {
+                es.push(edges[i]);
+                i = (i + 1) % n;
+                vs.push(vertices[i]);
+            }
+            (vs, es)
+        };
+        // The face: c2 round to c1, then the new edge c1 → c2, rotated to
+        // start at the old origin vertex.
+        let (mut kept_vertices, mut kept_edges) = run(p2, p1);
+        kept_edges.push(new_edge);
+        if let Some(shift) = kept_vertices.iter().position(|&v| v == vertices[0]) {
+            kept_vertices.rotate_left(shift);
+            kept_edges.rotate_left(shift);
         }
-        first_vertices.push(b);
-        first_edges.push(new_edge);
-        // Part two: b .. a, closed by a → b.
-        let mut second_vertices = Vec::new();
-        let mut second_edges = Vec::new();
-        let mut i = ib;
-        while i != ia {
-            second_vertices.push(vertices[i]);
-            second_edges.push(edges[i]);
-            i = (i + 1) % n;
-        }
-        second_vertices.push(a);
-        second_edges.push(new_edge);
+        // The new face: c1 round to c2, then the new edge back to c1.
+        let (new_vertices, mut new_edges) = run(p1, p2);
+        new_edges.push(new_edge);
         let new_face = self.faces.len() as u32;
         let record = self.records.faces.take();
-        // Re-home the edges of part two on the new face.
-        for &edge in &second_edges[..second_edges.len() - 1] {
+        for &edge in &new_edges[..new_edges.len() - 1] {
             let e = self.edge_mut(edge);
             for slot in &mut e.faces {
                 if *slot == face {
@@ -1656,28 +1683,29 @@ impl Cage {
         }
         self.edge_mut(new_edge).faces.push(face);
         self.edge_mut(new_edge).faces.push(new_face);
-        let first_t: Vec<u32> = t_junctions
+        let inside = |list: &[u32], v: &u32| list.contains(v) && *v != c1 && *v != c2;
+        let kept_t: Vec<u32> = t_junctions
             .iter()
             .copied()
-            .filter(|v| first_vertices.contains(v) && *v != a && *v != b)
+            .filter(|v| inside(&kept_vertices, v))
             .collect();
-        let second_t: Vec<u32> = t_junctions
+        let new_t: Vec<u32> = t_junctions
             .iter()
             .copied()
-            .filter(|v| second_vertices.contains(v) && *v != a && *v != b)
+            .filter(|v| inside(&new_vertices, v))
             .collect();
         {
             let f = self.face_mut(face);
-            f.vertices = first_vertices;
-            f.edges = first_edges;
-            f.t_junctions = first_t;
+            f.vertices = kept_vertices;
+            f.edges = kept_edges;
+            f.t_junctions = kept_t;
         }
         self.faces.push(Some(CageFace {
             id: CageFaceId::new(self.uid, new_face),
             record,
-            vertices: second_vertices,
-            edges: second_edges,
-            t_junctions: second_t,
+            vertices: new_vertices,
+            edges: new_edges,
+            t_junctions: new_t,
             is_immobilized: immobilized,
             flags,
         }));
