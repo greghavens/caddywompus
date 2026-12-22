@@ -77,11 +77,13 @@ fn skippable_frame(content: &[u8]) -> Vec<u8> {
 fn method_parsing() {
     assert_eq!(Method::Zstd.code(), 93);
     assert_eq!(Method::from_code(93), Some(Method::Zstd));
-    for m in [Method::Stored, Method::Deflated, Method::Zstd] {
+    assert_eq!(Method::Bzip2.code(), 12);
+    for m in [Method::Stored, Method::Deflated, Method::Bzip2, Method::Zstd] {
         assert_eq!(Method::from_code(m.code()), Some(m));
     }
-    assert_eq!(Method::from_code(12), None);
-    assert_eq!(Method::from_code(14), None);
+    for unread in [1, 6, 9, 14, 95, 98, 99] {
+        assert_eq!(Method::from_code(unread), None);
+    }
 }
 
 #[test]
