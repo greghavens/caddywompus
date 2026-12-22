@@ -226,6 +226,8 @@ pub(crate) struct EntryResult {
     pub bodies: u32,
     /// The size box of each body, when the compute reported one.
     pub extents: Vec<crate::recompute::BodyExtent>,
+    /// The solid of each body, when the compute reported one (empty when unknown).
+    pub solids: Vec<crate::properties::solid::BodySolid>,
     /// How many times the entry was computed.
     pub computations: u64,
 }
