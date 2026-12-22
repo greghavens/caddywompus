@@ -1,8 +1,8 @@
-//! The §3 enum reference: API numeric values, and the internal (NaFusion10) numbering
-//! that persisted values use where the two differ.
+//! The §3 enum reference: API numeric values, and the internal numbering that
+//! persisted values use where the two differ.
 //!
 //! Values count up from 0 unless shown otherwise. The internal orders are the ones
-//! NaFusion10 stores (`SheetMetalRule::getCornerReliefPlacementType` and friends, §3 notes,
+//! persisted files store (the rule's corner-relief placement and friends, §3 notes,
 //! §20 persistence); the API layer translates between the two.
 
 /// Base/contour/edge flange operation (FeatureOperations, §3).
@@ -220,7 +220,7 @@ pub enum LoftedFlangeFormingTypes {
 }
 
 /// Lofted flange facet control (LoftedFlangeFacetControlTypes, §3). The internal
-/// (NaFusion10) order is the **reverse** of this API order; see
+/// (persisted) order is the **reverse** of this API order; see
 /// [`lofted_facet_control_to_internal`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
@@ -248,7 +248,7 @@ pub enum BendReliefShapes {
 }
 
 /// Two-bend corner relief shape (TwoBendReliefShapes, §3). Internal numbering is the same
-/// order (`getCornerReliefShapeType`, §3 notes).
+/// order (§3 notes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum TwoBendReliefShapes {
@@ -271,7 +271,7 @@ pub enum TwoBendReliefShapes {
 /// Two-bend relief placement as stored on a **rule** (TwoBendReliefPlacements, §3). The
 /// override enum ([`TwoBendCornerOverridePlacements`]) has a different order; do not mix
 /// them up. The internal (persisted) numbering has no `No` value: Intersection=0,
-/// Tangent=1, Vertex=2 (`getCornerReliefPlacementType`, §3 notes).
+/// Tangent=1, Vertex=2 (§3 notes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum TwoBendReliefPlacements {
@@ -300,7 +300,7 @@ pub enum TwoBendCornerOverridePlacements {
 }
 
 /// Three-bend corner relief shape (ThreeBendReliefShapes, §3). Internal numbering is the
-/// same order (`get3BendCornerReliefType`, §3 notes).
+/// same order (§3 notes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum ThreeBendReliefShapes {
@@ -418,7 +418,7 @@ impl ThreeBendReliefShapes {
 
 /// The internal (persisted) numbering of a two-bend relief placement:
 /// Intersection=0, Tangent=1, Vertex=2, with **no** `No` value
-/// (`SheetMetalRule::getCornerReliefPlacementType`, §3 notes). `No` maps to the internal
+/// (§3 notes). `No` maps to the internal
 /// Intersection (a rule read from a file with an unrecognised placement string becomes
 /// Intersection, §4.2).
 #[must_use]
@@ -443,7 +443,7 @@ pub const fn two_bend_placement_from_internal(value: u8) -> TwoBendReliefPlaceme
 
 /// The internal (persisted) numbering of a lofted flange facet control: FacetNumber=0,
 /// FacetDistance=1, FacetAngle=2, ChordTolerance=3 — the **reverse** of the API order
-/// (`Na::LoftedFlangeFacetControl::addToDevLoft`, §3 notes).
+/// (§3 notes).
 #[must_use]
 pub const fn lofted_facet_control_to_internal(control: LoftedFlangeFacetControlTypes) -> u8 {
     match control {
