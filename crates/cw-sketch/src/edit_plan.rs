@@ -285,6 +285,7 @@ impl Sketch {
     ///    radius, an arc takes its radius from centre to start and its sweep from start to
     ///    end); an ellipse or elliptical arc is recentred keeping its axes and radii; a line
     ///    is refit to its end points; a fitted spline is refit through its fit points last.
+    ///
     /// Multi-line text does not move; legacy text takes the transform.
     pub(crate) fn plan_transform(
         &self,
