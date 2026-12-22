@@ -2254,7 +2254,7 @@ mod tests {
     }
 
     fn at(nc: &cw_nurbs::NurbsCurve<Point3>, t: f64) -> Point3 {
-        let e = nc.eval_mapped(t, 0);
+        let e = nc.eval_at(t, 0);
         Point3::new(e[0][0], e[0][1], e[0][2])
     }
 
