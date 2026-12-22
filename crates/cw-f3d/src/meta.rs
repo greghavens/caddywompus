@@ -13,13 +13,11 @@
 //!    inside their record (see [`crate::schema`]);
 //! 6. trailer: the next object id to allocate.
 //!
-//! The 2707 layout is the same except for the header, whose first constant is 8 instead of 4
-//! and which carries two extra words after it plus a module word, a segment-number word, a
-//! UUID count and that many UUIDs after the segment type, and a trailer table after the next
-//! object id ([`MetaTrailer`]). The trailer table comes in two forms: the leading word `0`
-//! stores the module table directly, the leading word `1` stores a [`TrailerBlock`] between
-//! the leading word and the module table. The header constant selects the grammar; see
-//! [`HEADER_CONSTANT_A`].
+//! The header has the same fields at every revision, the 64-bit build version only from
+//! revision 6. Streams of revision 8 (written by Fusion 2707) carry a trailer table after the
+//! next object id ([`MetaTrailer`]); the older streams (revision 4) end there. The trailer
+//! table comes in two forms: the leading word `0` stores the module table directly, the
+//! leading word `1` stores a [`TrailerBlock`] between the leading word and the module table.
 
 use std::collections::HashMap;
 
@@ -34,18 +32,17 @@ const META: &str = "MetaStream.dat";
 
 /// The nil GUID stored as the segment GUID of every design stream.
 pub const NIL_GUID: &str = "00000000-0000-0000-0000-000000000000";
-/// First header constant of the old grammar (4 in every known old stream; meaning not known).
-pub const HEADER_CONSTANT_A: u32 = 4;
-/// First header constant of the 2707 grammar (8 in every known 2707 stream; meaning not
-/// known). It selects the grammar of the rest of the stream.
-pub const HEADER_CONSTANT_A_2707: u32 = 8;
-/// Second header constant (1 in every known old stream; meaning not known). The 2707 grammar
-/// does not store it.
-pub const HEADER_CONSTANT_B: u32 = 1;
+/// The stream revision of the older documents' streams.
+pub const STREAM_REVISION_OLD: u32 = 4;
+/// The stream revision Fusion 2707 writes.
+pub const STREAM_REVISION_2707: u32 = 8;
+/// The first stream revision that stores the 64-bit build version
+/// ([`MetaHeader::build_version`]).
+pub const BUILD_VERSION_REVISION: u32 = 6;
 /// Type id of the root of the type hierarchy, the base entity type.
 pub const BASE_ENTITY_TYPE: &str = "98542EB9-A4F2-4137-A808-DBB5B3CD6159";
 
-/// The highest `MetaStream.dat` revision ([`MetaHeader::constant_a`]) Fusion 2707 reads; a
+/// The highest `MetaStream.dat` revision ([`MetaHeader::revision`]) Fusion 2707 reads; a
 /// higher one is [`F3dError::NewerSchema`].
 pub const MAX_STREAM_REVISION: u32 = 8;
 
@@ -82,95 +79,89 @@ pub fn check_type_version(id: &NarrowString, version: u32) -> Result<()> {
     Ok(())
 }
 
-/// The header of `MetaStream.dat`.
+/// The header of `MetaStream.dat`: the same fields at every revision, the build version only
+/// from revision [`BUILD_VERSION_REVISION`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MetaHeader {
     /// Segment name (`Design` for the design segment).
     pub segment_name: NarrowString,
-    /// Reserved word after the name (0 in the old grammar; the segment index in the 2707
-    /// grammar).
-    pub reserved_a: u32,
-    /// Segment GUID ([`NIL_GUID`] in every known stream).
+    /// Segment id within the sub-asset (0 in the older documents).
+    pub segment_id: u32,
+    /// Segment GUID ([`NIL_GUID`] in every known stream). The reader keeps it as stored.
     pub segment_guid: WideString,
-    /// Build stamp of the saving application (same as the document manifest's).
+    /// The legacy 32-bit build stamp of the saving application (the document manifest's).
     pub build_stamp: u32,
-    /// [`HEADER_CONSTANT_A`] (old grammar) or [`HEADER_CONSTANT_A_2707`] (2707 grammar); it
-    /// selects the grammar of the rest of the stream.
-    pub constant_a: u32,
-    /// The two words that follow the first constant in the 2707 grammar (`38` and
-    /// `0x2A4C0040` in every known 2707 stream; meaning not known). The 2707 grammar always
-    /// stores them; the old grammar never does, and the reader produces `None` for it.
-    pub format_words: Option<[u32; 2]>,
-    /// Segment type (`Design` in the old grammar; `FusionDesignSegmentType` and the other
-    /// 2707 segment types in the 2707 grammar).
+    /// The stream revision ([`STREAM_REVISION_OLD`] or [`STREAM_REVISION_2707`]; at most
+    /// [`MAX_STREAM_REVISION`]).
+    pub revision: u32,
+    /// The saving application's version packed in 64 bits (major in bits 63 to 50, minor in
+    /// 49 to 38, build in 37 to 0; see [`unpack_build_version`]), stored exactly when the
+    /// revision is at least [`BUILD_VERSION_REVISION`].
+    pub build_version: Option<u64>,
+    /// Segment type (`Design` in the older documents; `FusionDesignSegmentType` and the other
+    /// segment types in 2707 documents).
     pub segment_type: NarrowString,
-    /// The module word that follows the segment type in the 2707 grammar (`Fusion` in every
-    /// known 2707 stream; meaning not known). The 2707 grammar always stores it; the old
-    /// grammar never does, and the reader produces `None` for it.
-    pub module: Option<NarrowString>,
-    /// The word that follows the module in the 2707 grammar (1 for the design segment, 5 for
-    /// the ACT segment, 6 for the browser segment; meaning not known). The 2707 grammar always
-    /// stores it; the old grammar never does, and the reader produces `None` for it.
-    pub segment_number: Option<u32>,
-    /// Reserved word (0). The old grammar stores it after the segment type; the 2707 grammar
-    /// does not, and the reader produces 0 for it.
-    pub reserved_b: u32,
-    /// [`HEADER_CONSTANT_B`]. The old grammar stores it after [`Self::reserved_b`]; the 2707
-    /// grammar does not, and the reader produces 0 for it.
-    pub constant_b: u32,
-    /// Reserved word (0). The old grammar stores it last; the 2707 grammar stores the UUID
-    /// count there (see [`Self::uuids`]) and the reader produces 0 for it.
-    pub reserved_c: u32,
-    /// The segment's previously saved version ids, which the 2707 grammar stores between the
-    /// segment number and the type table: a `u32` count followed by that many `WStr` UUIDs
-    /// (empty in every known stream). The reader keeps each id in its canonical form
-    /// ([`uuid_or_nil`]: one that is not a UUID becomes [`NIL_GUID`]); the writer stores the
-    /// canonical form the same way. The 2707 grammar always stores the list; the old grammar never does, and the reader produces
-    /// `None` for it.
-    pub uuids: Option<Vec<WideString>>,
+    /// The add-in that owns the segment (empty in the older documents, `Fusion` in 2707).
+    pub add_in: NarrowString,
+    /// The segment's kind: 1 for a design segment, 5 for an ACT segment, 6 for a browser
+    /// segment.
+    pub neutron_type: u32,
+    /// The segment's previously saved version ids (empty in every known stream). The reader
+    /// keeps each in its canonical form ([`uuid_or_nil`]: one that is not a UUID becomes
+    /// [`NIL_GUID`]) and the writer stores the canonical form the same way.
+    pub version_ids: Vec<WideString>,
 }
 
+/// The (major, minor, build) numbers of a packed 64-bit build version.
+#[must_use]
+pub const fn unpack_build_version(v: u64) -> (u32, u32, u64) {
+    ((v >> 50) as u32, ((v >> 38) & 0xFFF) as u32, v & ((1 << 38) - 1))
+}
+
+/// A 64-bit build version from (major, minor, build) numbers ([`unpack_build_version`]).
+#[must_use]
+pub const fn pack_build_version(major: u32, minor: u32, build: u64) -> u64 {
+    ((major as u64) << 50) | (((minor & 0xFFF) as u64) << 38) | (build & ((1 << 38) - 1))
+}
+
+/// The build version Fusion 2707 writes: 2707.1.38.
+pub const BUILD_VERSION_2707: u64 = pack_build_version(2707, 1, 38);
+
 impl MetaHeader {
-    /// The header of a design segment written with `build_stamp` in the old grammar.
+    /// The header of a design segment written with `build_stamp` at the older documents'
+    /// revision.
     #[must_use]
     pub fn design(build_stamp: u32) -> Self {
         Self {
             segment_name: crate::manifest::DESIGN_SEGMENT.into(),
-            reserved_a: 0,
+            segment_id: 0,
             segment_guid: NIL_GUID.into(),
             build_stamp,
-            constant_a: HEADER_CONSTANT_A,
-            format_words: None,
+            revision: STREAM_REVISION_OLD,
+            build_version: None,
             segment_type: crate::manifest::DESIGN_SEGMENT.into(),
-            module: None,
-            segment_number: None,
-            reserved_b: 0,
-            constant_b: HEADER_CONSTANT_B,
-            reserved_c: 0,
-            uuids: None,
+            add_in: NarrowString::default(),
+            neutron_type: 1,
+            version_ids: Vec::new(),
         }
     }
 
-    /// The header of a design segment written with `build_stamp` in the 2707 grammar: name
+    /// The header of a design segment as Fusion 2707 writes it with `build_stamp`: name
     /// [`crate::manifest::DESIGN_SEGMENT`], type [`crate::manifest::DESIGN_SEGMENT_TYPE`],
-    /// module `Fusion` and segment number 1, as in the decoded 2707 samples.
+    /// add-in `Fusion`, neutron type 1 and build version [`BUILD_VERSION_2707`].
     #[must_use]
     pub fn design_2707(build_stamp: u32) -> Self {
         Self {
             segment_name: crate::manifest::DESIGN_SEGMENT.into(),
-            reserved_a: 0,
+            segment_id: 0,
             segment_guid: NIL_GUID.into(),
             build_stamp,
-            constant_a: HEADER_CONSTANT_A_2707,
-            format_words: Some([38, 0x2A4C_0040]),
+            revision: STREAM_REVISION_2707,
+            build_version: Some(BUILD_VERSION_2707),
             segment_type: crate::manifest::DESIGN_SEGMENT_TYPE.into(),
-            module: Some("Fusion".into()),
-            segment_number: Some(1),
-            reserved_b: 0,
-            constant_b: 0,
-            reserved_c: 0,
-            // The 2707 grammar always stores the list; every known stream has an empty one.
-            uuids: Some(Vec::new()),
+            add_in: "Fusion".into(),
+            neutron_type: 1,
+            version_ids: Vec::new(),
         }
     }
 }
@@ -344,93 +335,50 @@ impl MetaStream {
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data, META);
         let segment_name = r.narrow()?;
-        let reserved_a = r.u32()?;
+        let segment_id = r.u32()?;
         let segment_guid = r.wide()?;
         let build_stamp = r.u32()?;
-        let const_at = r.pos();
-        let constant_a = r.u32()?;
-        // The header constant selects the grammar of the rest of the stream.
-        let (
-            format_words,
-            segment_type,
-            module,
-            segment_number,
-            reserved_b,
-            constant_b,
-            reserved_c,
-            uuids,
-        ) = match constant_a {
-            HEADER_CONSTANT_A => {
-                let segment_type = r.narrow()?;
-                let reserved_b = r.u32()?;
-                let constant_b = r.u32()?;
-                let reserved_c = r.u32()?;
-                (
-                    None,
-                    segment_type,
-                    None,
-                    None,
-                    reserved_b,
-                    constant_b,
-                    reserved_c,
-                    None,
-                )
-            }
-            HEADER_CONSTANT_A_2707 => {
-                let w0 = r.u32()?;
-                let w1 = r.u32()?;
-                let segment_type = r.narrow()?;
-                let module = r.narrow()?;
-                let segment_number = r.u32()?;
-                // The word after the segment number counts the segment's previously saved
-                // version ids that follow, before the type table (none in every known stream).
-                // Each is kept in its canonical form; one that is not a UUID becomes the nil UUID.
-                let uuid_count = r.count(4)?;
-                let mut uuids = Vec::with_capacity(capacity_for::<WideString>(uuid_count));
-                for _ in 0..uuid_count {
-                    let text = r.wide()?.to_string_lossy();
-                    uuids.push(WideString::from(uuid_or_nil(&text).as_str()));
-                }
-                (
-                    Some([w0, w1]),
-                    segment_type,
-                    Some(module),
-                    Some(segment_number),
-                    0,
-                    0,
-                    0,
-                    Some(uuids),
-                )
-            }
-            other if other > MAX_STREAM_REVISION => {
-                return Err(F3dError::NewerSchema(format!(
-                    "{META} revision {other} is above {MAX_STREAM_REVISION}"
-                )));
-            }
-            other => {
-                return Err(F3dError::invalid(
-                    META,
-                    Some(const_at),
-                    format!(
-                        "header constant {other} (expected {HEADER_CONSTANT_A} or {HEADER_CONSTANT_A_2707})"
-                    ),
-                ));
-            }
+        let revision_at = r.pos();
+        let revision = r.u32()?;
+        if revision > MAX_STREAM_REVISION {
+            return Err(F3dError::NewerSchema(format!(
+                "{META} revision {revision} is above {MAX_STREAM_REVISION}"
+            )));
+        }
+        if revision != STREAM_REVISION_OLD && revision != STREAM_REVISION_2707 {
+            return Err(F3dError::invalid(
+                META,
+                Some(revision_at),
+                format!(
+                    "revision {revision} (the reader knows {STREAM_REVISION_OLD} and {STREAM_REVISION_2707})"
+                ),
+            ));
+        }
+        let build_version = if revision >= BUILD_VERSION_REVISION {
+            Some(r.u64()?)
+        } else {
+            None
         };
+        let segment_type = r.narrow()?;
+        let add_in = r.narrow()?;
+        let neutron_type = r.u32()?;
+        let n = r.count(4)?;
+        let mut version_ids = Vec::with_capacity(capacity_for::<WideString>(n));
+        for _ in 0..n {
+            let text = r.wide()?.to_string_lossy();
+            version_ids.push(WideString::from(uuid_or_nil(&text).as_str()));
+        }
         let header = MetaHeader {
             segment_name,
-            reserved_a,
+            segment_id,
             segment_guid,
             build_stamp,
-            constant_a,
-            format_words,
+            revision,
+            build_version,
             segment_type,
-            module,
-            segment_number,
-            reserved_b,
-            constant_b,
-            reserved_c,
-            uuids,
+            add_in,
+            neutron_type,
+            version_ids,
         };
         let n = r.count(20)?;
         let mut types = Vec::with_capacity(capacity_for::<TypeEntry>(n));
@@ -466,7 +414,7 @@ impl MetaStream {
         // The 2707 grammar stores a trailer table after the next object id; the old grammar
         // ends the stream there. The leading word selects the form: `0` stores the module
         // table directly, `1` stores a GUID block ([`TrailerBlock`]) before it.
-        let trailer = if constant_a == HEADER_CONSTANT_A_2707 {
+        let trailer = if revision == STREAM_REVISION_2707 {
             let leading_at = r.pos();
             let leading = r.u32()?;
             let block = match leading {
@@ -532,23 +480,15 @@ impl MetaStream {
     pub fn encoded_len(&self) -> usize {
         let h = &self.header;
         let header = h.segment_name.encoded_len()
+            + 4
             + h.segment_guid.encoded_len()
+            + 8
+            + h.build_version.map_or(0, |_| 8)
             + h.segment_type.encoded_len()
-            + 4 * 6
-            + match h.constant_a {
-                // The 2707 grammar stores seven words (the extra two after the first constant
-                // and the segment number, less the two old reserved words; the UUID count word
-                // takes the place of the trailing reserved word) plus the module and the UUID
-                // list.
-                HEADER_CONSTANT_A_2707 => {
-                    4 + h.module.as_ref().map_or(0, |m| m.encoded_len())
-                        // Every id is written in its 36-character canonical form.
-                        + h.uuids
-                            .as_ref()
-                            .map_or(0, |uuids| uuids.len() * (4 + 2 * 36))
-                }
-                _ => 0,
-            };
+            + h.add_in.encoded_len()
+            + 8
+            // Every id is written in its 36-character canonical form.
+            + h.version_ids.len() * (4 + 2 * 36);
         let types: usize = self
             .types
             .iter()
@@ -561,7 +501,7 @@ impl MetaStream {
             })
             .sum();
         let trailer = match &self.trailer {
-            Some(t) if h.constant_a == HEADER_CONSTANT_A_2707 => {
+            Some(t) if h.revision == STREAM_REVISION_2707 => {
                 // Leading word and module count word, then the block's five words and two
                 // GUIDs when it carries one.
                 8 + t
@@ -575,7 +515,7 @@ impl MetaStream {
             }
             // The 2707 grammar always stores the table; a missing one is written as an empty
             // table.
-            None if h.constant_a == HEADER_CONSTANT_A_2707 => 8,
+            None if h.revision == STREAM_REVISION_2707 => 8,
             _ => 0,
         };
         header
@@ -602,40 +542,28 @@ impl MetaStream {
         out.reserve(self.encoded_len());
         let h = &self.header;
         put_narrow(out, &h.segment_name, META)?;
-        put_u32(out, h.reserved_a);
+        put_u32(out, h.segment_id);
         put_wide(out, &h.segment_guid, META)?;
         put_u32(out, h.build_stamp);
-        put_u32(out, h.constant_a);
-        if h.constant_a == HEADER_CONSTANT_A_2707 {
-            // The 2707 grammar always stores the two words, the module and the segment
-            // number; missing values are stored as zeroes or an empty string (no real stream
-            // is known without them).
-            let [w0, w1] = h.format_words.unwrap_or([0, 0]);
-            put_u32(out, w0);
-            put_u32(out, w1);
-            put_narrow(out, &h.segment_type, META)?;
-            match &h.module {
-                Some(m) => put_narrow(out, m, META)?,
-                None => put_narrow(out, &NarrowString::default(), META)?,
+        put_u32(out, h.revision);
+        match h.build_version {
+            Some(v) if h.revision >= BUILD_VERSION_REVISION => put_u64(out, v),
+            None if h.revision < BUILD_VERSION_REVISION => {}
+            _ => {
+                return Err(F3dError::invalid(
+                    META,
+                    None,
+                    "the build version is stored exactly from revision 6",
+                ));
             }
-            put_u32(out, h.segment_number.unwrap_or(0));
-            match &h.uuids {
-                Some(uuids) => {
-                    put_count(out, uuids.len(), META)?;
-                    for u in uuids {
-                        let canonical = uuid_or_nil(&u.to_string_lossy());
-                        put_wide(out, &WideString::from(canonical.as_str()), META)?;
-                    }
-                }
-                // The 2707 grammar always stores the list; a missing one is stored as an
-                // empty list (no real stream is known without one).
-                None => put_count(out, 0, META)?,
-            }
-        } else {
-            put_narrow(out, &h.segment_type, META)?;
-            put_u32(out, h.reserved_b);
-            put_u32(out, h.constant_b);
-            put_u32(out, h.reserved_c);
+        }
+        put_narrow(out, &h.segment_type, META)?;
+        put_narrow(out, &h.add_in, META)?;
+        put_u32(out, h.neutron_type);
+        put_count(out, h.version_ids.len(), META)?;
+        for u in &h.version_ids {
+            let canonical = uuid_or_nil(&u.to_string_lossy());
+            put_wide(out, &WideString::from(canonical.as_str()), META)?;
         }
         put_count(out, self.types.len(), META)?;
         for t in &self.types {
@@ -655,7 +583,7 @@ impl MetaStream {
         write_index(out, &self.primary)?;
         write_index(out, &self.secondary)?;
         put_u64(out, self.next_object_id);
-        if h.constant_a == HEADER_CONSTANT_A_2707 {
+        if h.revision == STREAM_REVISION_2707 {
             // The 2707 grammar always stores the trailer table; a missing one is stored as an
             // empty table (no real stream is known without one).
             match &self.trailer {
@@ -970,24 +898,23 @@ mod tests {
     #[test]
     fn round_trip_2707_header_and_trailer() {
         let mut m = sample_2707();
-        // The two format words round-trip whatever values the header carries; a synthetic
-        // pair keeps the offsets under test without pinning the reference build's words
-        // (the canonical pair lives in the constructor and in the corpus check).
-        m.header.format_words = Some([7, 8]);
+        // The build version round-trips whatever value the header carries; a synthetic one
+        // keeps the offsets under test.
+        m.header.build_version = Some(0x0000_0008_0000_0007);
         let bytes = m.to_vec().unwrap();
         assert_eq!(bytes.len(), m.encoded_len());
         assert_eq!(MetaStream::parse(&bytes).unwrap(), m);
-        // Build stamp at 0x5A, constant 8 at 0x5E, the two words after it; the header ends at
-        // 0x97 (name, word, GUID, stamp, three words, segment type, module, segment number and
-        // UUID count).
+        // Build stamp at 0x5A, revision 8 at 0x5E, the build version after it; the header ends
+        // at 0x97 (name, segment id, GUID, stamp, revision, build version, segment type,
+        // add-in, neutron type and version id count).
         assert_eq!(&bytes[0x5A..0x5E], &1234u32.to_le_bytes());
-        assert_eq!(&bytes[0x5E..0x62], &HEADER_CONSTANT_A_2707.to_le_bytes());
+        assert_eq!(&bytes[0x5E..0x62], &STREAM_REVISION_2707.to_le_bytes());
         assert_eq!(&bytes[0x62..0x66], &7u32.to_le_bytes());
         assert_eq!(&bytes[0x66..0x6A], &8u32.to_le_bytes());
         assert_eq!(&bytes[0x6A..0x6E], &23u32.to_le_bytes()); // len("FusionDesignSegmentType")
         assert_eq!(&bytes[0x85..0x89], &6u32.to_le_bytes()); // len("Fusion")
-        assert_eq!(&bytes[0x8F..0x93], &1u32.to_le_bytes()); // segment number
-        assert_eq!(&bytes[0x93..0x97], &0u32.to_le_bytes()); // UUID count (empty list)
+        assert_eq!(&bytes[0x8F..0x93], &1u32.to_le_bytes()); // neutron type
+        assert_eq!(&bytes[0x93..0x97], &0u32.to_le_bytes()); // version id count (none)
         // The trailer table follows the next object id and ends the stream: leading word,
         // entry count, then (module, version) pairs.
         let t = m.encoded_len() - 57;
@@ -1075,9 +1002,10 @@ mod tests {
     }
 
     #[test]
-    fn unknown_header_constants_are_rejected() {
+    fn unknown_revisions_are_rejected() {
         let mut m = sample_2707();
-        m.header.constant_a = 5;
+        m.header.revision = 5;
+        m.header.build_version = None;
         assert!(matches!(
             MetaStream::parse(&m.to_vec().unwrap()),
             Err(F3dError::Invalid { .. })
@@ -1090,10 +1018,10 @@ mod tests {
         // list must be read before the type table instead of being skipped as a reserved
         // word (which shifted every later read).
         let mut m = sample_2707();
-        m.header.uuids = Some(vec![
+        m.header.version_ids = vec![
             WideString::from("035d3711-1234-5678-9abc-def012345678"),
             WideString::from("00000000-0000-0000-0000-000000000000"),
-        ]);
+        ];
         let bytes = m.to_vec().unwrap();
         assert_eq!(bytes.len(), m.encoded_len());
         // The count word follows the segment number word at 0x8F.
