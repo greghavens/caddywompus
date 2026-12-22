@@ -1082,6 +1082,9 @@ pub fn welded(mesh: &AtfMesh) -> AtfMesh {
     out
 }
 
+/// One loop in the parameter plane: signed area, winding in u and v, mean u and v.
+type LoopShape = (f64, i64, i64, f64, f64);
+
 /// For each loop of `face` (in kernel order): true when the face lies to the left of the
 /// loop as its co-edges run, seen against the surface normal (the sense a STEP face bound
 /// records). Closed loops: the loop enclosing the largest parameter area is the outer
@@ -1114,7 +1117,7 @@ pub fn loop_senses(body: &BRepBody, face: FaceId) -> Result<Vec<bool>> {
         }
     }
     // Per loop: (signed area, winding u, winding v, mean u, mean v), or None for a point.
-    let mut info: Vec<Option<(f64, i64, i64, f64, f64)>> = Vec::new();
+    let mut info: Vec<Option<LoopShape>> = Vec::new();
     let mut poles: Vec<Point2> = Vec::new();
     for &l in topo.face_loops(face) {
         let pts = loop_points(body, l, &strokes);
