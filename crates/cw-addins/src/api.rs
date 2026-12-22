@@ -702,6 +702,59 @@ mod tests {
     }
 
     #[test]
+    fn a_script_that_left_the_table_keeps_its_path_members() {
+        let fixture = Fixture::new();
+        let elsewhere = fixture.dir.path().join("elsewhere");
+        let manifest = r#"{"product": "Fusion", "type": "addin"}"#;
+        let entry = fixture.write_program(&elsewhere, "Roamer", manifest, Behaviour::default());
+        let (_dir, scripts) = shared(fixture);
+        let folder = entry.folder().to_string_lossy().into_owned();
+        let script = scripts.add_existing(Some(&folder)).unwrap();
+        assert_eq!(script.run(true), Ok(true));
+        assert!(script.is_running().unwrap());
+        // Unlinking leaves the program running.
+        assert_eq!(script.unlink(), Ok(true));
+        let code = |result: AddinResult<String>| result.unwrap_err().code();
+        assert_eq!(code(script.name()), ErrorCode::BadApiCall);
+        assert_eq!(code(script.version()), ErrorCode::BadApiCall);
+        assert_eq!(script.run(true).unwrap_err().code(), ErrorCode::BadApiCall);
+        assert_eq!(script.unlink().unwrap_err().code(), ErrorCode::BadApiCall);
+        assert_eq!(
+            script.set_is_favorite(true).unwrap_err().code(),
+            ErrorCode::BadApiCall
+        );
+        // Members that work by path keep working.
+        assert_eq!(script.folder().unwrap(), folder);
+        assert!(script.is_running().unwrap());
+        assert_eq!(script.manifest_content().unwrap(), manifest);
+        // The live host answers isEditable; edit then fails the lookup.
+        assert_eq!(script.is_editable(), Ok(true));
+        assert_eq!(script.edit().unwrap_err().code(), ErrorCode::BadApiCall);
+        assert_eq!(script.stop(), Ok(true));
+        assert!(!script.is_running().unwrap());
+        // Not running and not in the table: not editable, so edit is refused as such.
+        assert_eq!(script.is_editable(), Ok(false));
+        assert!(
+            script
+                .edit()
+                .unwrap_err()
+                .message()
+                .contains("not editable")
+        );
+        assert_eq!(script.stop(), Ok(true));
+        // manifestContent reads the file every time: empty or missing is an error.
+        let manifest_path = entry.folder().join("Roamer.manifest");
+        std::fs::write(&manifest_path, "").unwrap();
+        assert_eq!(code(script.manifest_content()), ErrorCode::BadApiCall);
+        std::fs::write(&manifest_path, manifest).unwrap();
+        // Registering the path again revives the same object.
+        scripts.add_existing(Some(&folder)).unwrap();
+        assert_eq!(script.name().unwrap(), "Roamer");
+        std::fs::remove_file(&manifest_path).unwrap();
+        assert_eq!(code(script.manifest_content()), ErrorCode::BadApiCall);
+    }
+
+    #[test]
     fn preferences() {
         let mut fixture = Fixture::new();
         let mut preferences = ApiPreferences::new("/api");
