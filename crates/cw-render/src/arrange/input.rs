@@ -528,7 +528,10 @@ impl ArrangeEnvelopeInput {
     }
 }
 
-fn check_profiles_or_faces(
+/// The checks of a profile/face envelope list: not empty, one entry without the
+/// entitlement, every entry a profile or a planar face, and every profile the only profile
+/// of its sketch (refused here rather than at compute, `UNCERTAIN.md` U-ARR-5).
+pub(crate) fn check_profiles_or_faces(
     host: &dyn ArrangeHost,
     entities: &[EntityRef],
     advanced: bool,
@@ -547,6 +550,14 @@ fn check_profiles_or_faces(
     {
         return Err(ApiError::bad_call(
             "every envelope must be a profile or a planar face",
+        ));
+    }
+    if entities
+        .iter()
+        .any(|e| host.is_profile(e) && host.sketch_profile_count(e) != 1)
+    {
+        return Err(ApiError::bad_call(
+            "a profile envelope must be the only profile of its sketch",
         ));
     }
     Ok(())
