@@ -22,6 +22,7 @@ pub mod patterns;
 pub mod profiles;
 pub mod shared_point;
 pub mod sketch;
+mod solve;
 pub mod spun_profile;
 #[cfg(test)]
 pub mod support;
