@@ -4436,7 +4436,7 @@ fn resolve_size<'a>(fastener: &'a ClearanceFastenerType, size: &str) -> Option<&
     fastener.record.sizes.iter().find(|row| row.size == size)
 }
 
-/// The three numbers `Ns::HoleDataReader::getFastenerParameter` writes (§6.7),
+/// The three numbers the fastener-parameter lookup writes (§6.7),
 /// in internal units. The reader writes the head diameter and the head value
 /// first and the hole diameter last, so a lookup that finds the fastener key
 /// but not the fit name leaves only the first two written.
@@ -4454,7 +4454,7 @@ pub struct FastenerParameter {
     pub head_value: Option<f64>,
 }
 
-/// `Ns::HoleDataReader::getFastenerParameter` (§6.7): the (standard, fastener
+/// The fastener-parameter lookup (§6.7): the (standard, fastener
 /// type, size, fit name) lookup. Standard and fastener type resolve exactly
 /// first then case-insensitively in map order; size resolves exactly only. A
 /// key that is not found writes nothing.
