@@ -17,6 +17,7 @@
 //! its pose from before the attempt, and a solve whose attempts all fail is inconsistent.
 
 mod analysis;
+mod compound;
 mod least_motion;
 mod linsolve;
 
@@ -452,6 +453,13 @@ pub struct ConstraintSystem {
     overconstraint_check: bool,
     created_at: Option<std::time::SystemTime>,
     solve_order: Vec<usize>,
+    /// Internal helper bodies of compound constraints, after the user bodies in the solve.
+    helpers: Vec<compound::Helper>,
+    /// What the preparation pass built for each constraint, by handle id.
+    prepared: HashMap<usize, compound::Prepared>,
+    /// The attach order of each user constraint, by handle id.
+    seqs: HashMap<usize, u64>,
+    next_seq: u64,
 }
 
 impl Default for ConstraintSystem {
@@ -498,6 +506,10 @@ impl ConstraintSystem {
             overconstraint_check: false,
             created_at: None,
             solve_order: Vec::new(),
+            helpers: Vec::new(),
+            prepared: HashMap::new(),
+            seqs: HashMap::new(),
+            next_seq: 0,
         }
     }
 
@@ -819,6 +831,22 @@ impl ConstraintSystem {
         self.constraints
             .retain(|(_, c)| !c.bodies().contains(&body));
         self.failed.retain(|id| !removed_handles.contains(id));
+        for &id in &removed_handles {
+            self.drop_compound(id);
+            self.seqs.remove(&id);
+        }
+        // The pieces of the surviving compounds name user bodies by index too.
+        for prep in self.prepared.values_mut() {
+            for (_, piece) in &mut prep.pieces {
+                piece.map_bodies(|i| {
+                    if i > body && i < compound::HELPER_BASE {
+                        i - 1
+                    } else {
+                        i
+                    }
+                });
+            }
+        }
         // A radius merged into the removed body's keeps the shared value as its own.
         let root = self.radius_root(body);
         for i in 0..self.radius_link.len() {
@@ -988,6 +1016,8 @@ impl ConstraintSystem {
             affected,
             format!("add_constraint(handle={id}): {kind}"),
         );
+        self.next_seq += 1;
+        self.seqs.insert(id, self.next_seq);
         self.constraints.push((h.clone(), c));
         Ok(h)
     }
@@ -1004,6 +1034,8 @@ impl ConstraintSystem {
             return Err(SolverError::InvalidHandle);
         }
         self.failed.retain(|&id| id != handle);
+        self.drop_compound(handle);
+        self.seqs.remove(&handle);
         self.journal_call(
             "remove_constraint",
             vec![JournalArg::Handle(handle)],
@@ -1206,8 +1238,9 @@ impl ConstraintSystem {
     pub fn solve(&mut self) -> Result<SolveReport, SolverError> {
         self.begin("solve", Vec::new(), "solve".to_string());
         self.solve_count += 1;
+        self.prepare();
         let before = self.poses();
-        let cons = self.active_constraints();
+        let cons = self.active_solve_list();
         self.positioned.iter_mut().for_each(|p| *p = false);
         let result = self.newton_solve_with(&cons, None, None);
         if result.is_ok() {
@@ -1258,8 +1291,9 @@ impl ConstraintSystem {
             return Err(SolverError::DependencyUnsolved);
         }
         self.solve_count += 1;
+        self.prepare();
         let before = self.poses();
-        let mut placing: Vec<Constraint2D> = self
+        let mut placing: Vec<(usize, Constraint2D)> = self
             .active_iter(&[])
             .filter(|(_, c)| c.bodies().contains(&body))
             .filter(|(_, c)| {
@@ -1267,9 +1301,9 @@ impl ConstraintSystem {
                     .iter()
                     .any(|&other| other != body && self.depends_on(other, body))
             })
-            .map(|(_, c)| c.clone())
+            .map(|(h, c)| (h.id, c.clone()))
             .collect();
-        placing.sort_by_key(Constraint2D::placement_priority);
+        placing.sort_by_key(|(_, c)| c.placement_priority());
         let mut report = SolveReport {
             iterations: 0,
             converged: true,
@@ -1278,7 +1312,8 @@ impl ConstraintSystem {
             status: ConstraintStatus::SolvedExternally,
         };
         for k in 1..=placing.len() {
-            match self.newton_solve_with(&placing[..k], Some(&[body]), None) {
+            let list = self.expand(placing[..k].iter().map(|(id, c)| (*id, c)));
+            match self.newton_solve_with(&list, Some(&[body]), None) {
                 Ok(r) => {
                     report.iterations += r.iterations;
                     report.attempts += r.attempts;
@@ -1355,11 +1390,12 @@ impl ConstraintSystem {
         self.solve_count += 1;
         let before = self.poses();
         let changed = self.changed_since_init.clone();
-        let subset: Vec<Constraint2D> = self
-            .active_iter(&[])
-            .filter(|(_, c)| c.bodies().iter().any(|g| changed.contains(g)))
-            .map(|(_, c)| c.clone())
-            .collect();
+        self.prepare();
+        let subset = self.expand(
+            self.active_iter(&[])
+                .filter(|(_, c)| c.bodies().iter().any(|g| changed.contains(g)))
+                .map(|(h, c)| (h.id, c)),
+        );
         let report = self.newton_solve_with(&subset, None, None)?;
         self.quick_solve_armed = false;
         self.changed_since_init.clear();
@@ -1412,7 +1448,7 @@ impl ConstraintSystem {
                 })
                 .map(|(h, c)| (h.id, c.clone()))
                 .collect();
-            let cons: Vec<Constraint2D> = driving.iter().map(|(_, c)| c.clone()).collect();
+            let cons = self.expand(driving.iter().map(|(id, c)| (*id, c)));
             match self.newton_solve_with(&cons, Some(&[target]), None) {
                 Ok(r) => {
                     total.iterations += r.iterations;
@@ -1423,7 +1459,7 @@ impl ConstraintSystem {
                 Err(SolverError::Inconsistent { iterations }) => {
                     total.iterations += iterations;
                     for (id, c) in &driving {
-                        if !self.constraint_met(c) {
+                        if !self.handle_met(*id, c) {
                             unmet.push(*id);
                         }
                     }
@@ -1462,6 +1498,7 @@ impl ConstraintSystem {
                 .map(|b| (b.x, b.y, b.angle, b.norm))
                 .collect(),
             radii: self.radii.clone(),
+            helpers: self.helper_poses(),
         }
     }
 
@@ -1476,6 +1513,7 @@ impl ConstraintSystem {
         for (r, &v) in self.radii.iter_mut().zip(&snap.radii) {
             *r = v;
         }
+        self.restore_helper_poses(snap);
     }
 
     /// The journal form of the body poses: `(x, y, angle)` per body.
@@ -1485,14 +1523,47 @@ impl ConstraintSystem {
 
     /// The solve state of every body and radius.
     fn state(&self) -> State {
+        let n = self.bodies.len() + self.helpers.len();
         State {
             poses: self
                 .bodies
                 .iter()
+                .chain(self.helpers.iter().map(|h| &h.body))
                 .map(|b| [b.norm * b.angle.cos(), -b.norm * b.angle.sin(), b.x, b.y])
                 .collect(),
-            radii: self.radii.clone(),
-            roots: (0..self.radii.len()).map(|i| self.radius_root(i)).collect(),
+            radii: (0..n)
+                .map(|i| self.radii.get(i).copied().unwrap_or(0.0))
+                .collect(),
+            roots: (0..n)
+                .map(|i| {
+                    if i < self.radii.len() {
+                        self.radius_root(i)
+                    } else {
+                        i
+                    }
+                })
+                .collect(),
+            lin: self.tol.linear_tolerance(),
+            ang: self.tol.angular_tolerance(),
+        }
+    }
+
+    /// A body or helper by global index (helpers follow the user bodies).
+    fn any_body(&self, i: usize) -> &RigidBody {
+        let n = self.bodies.len();
+        if i < n {
+            &self.bodies[i]
+        } else {
+            &self.helpers[i - n].body
+        }
+    }
+
+    fn any_body_mut(&mut self, i: usize) -> &mut RigidBody {
+        let n = self.bodies.len();
+        if i < n {
+            &mut self.bodies[i]
+        } else {
+            &mut self.helpers[i - n].body
         }
     }
 
@@ -1510,14 +1581,14 @@ impl ConstraintSystem {
                     if p0 == 0.0 && p1 == 0.0 {
                         continue;
                     }
-                    let body = &mut self.bodies[b];
+                    let body = self.any_body_mut(b);
                     let turn = (-p1).atan2(p0) - body.angle;
                     let turn = (turn + pi).rem_euclid(2.0 * pi) - pi;
                     body.angle += turn;
                     body.norm = p0.hypot(p1);
                 }
-                Unknown::X(b) => self.bodies[b].x = st.poses[b][2],
-                Unknown::Y(b) => self.bodies[b].y = st.poses[b][3],
+                Unknown::X(b) => self.any_body_mut(b).x = st.poses[b][2],
+                Unknown::Y(b) => self.any_body_mut(b).y = st.poses[b][3],
                 Unknown::Radius(root) => {
                     self.radii[root] = st.radii[root];
                     self.sync_linked_radii();
@@ -1583,15 +1654,17 @@ impl ConstraintSystem {
     /// the current pose). On failure every body is back at its pose from before the call.
     fn newton_solve_with(
         &mut self,
-        cons: &[Constraint2D],
+        list: &[(u64, Constraint2D)],
         movable: Option<&[usize]>,
         priority: Option<&[usize]>,
     ) -> Result<SolveReport, SolverError> {
         // Validate the poses BEFORE the empty-problem shortcut below — a solve
         // with nothing to satisfy must not report success over a poisoned state.
         self.validate_poses(None)?;
+        let seqs: Vec<u64> = list.iter().map(|(s, _)| *s).collect();
+        let plain: Vec<Constraint2D> = list.iter().map(|(_, c)| c.clone()).collect();
+        let cons = &plain[..];
         self.rewire_equal_radii(cons);
-        self.refresh_signed_directions(cons);
         if cons.is_empty() {
             return Ok(SolveReport {
                 iterations: 0,
@@ -1606,14 +1679,14 @@ impl ConstraintSystem {
             .filter(|i| movable.is_none_or(|m| m.contains(i)))
             .collect();
         if !still.is_empty() {
-            let layout = self.solve_layout(cons, movable, &still);
+            let layout = self.solve_layout(cons, &seqs, movable, &still);
             match self.solve_over(cons, &layout, priority) {
                 Ok(report) => return Ok(report),
                 Err(SolverError::Inconsistent { .. }) => {}
                 Err(e) => return Err(e),
             }
         }
-        let layout = self.solve_layout(cons, movable, &[]);
+        let layout = self.solve_layout(cons, &seqs, movable, &[]);
         self.solve_over(cons, &layout, priority)
     }
 
@@ -1632,34 +1705,45 @@ impl ConstraintSystem {
     fn solve_layout(
         &self,
         cons: &[Constraint2D],
+        seqs: &[u64],
         movable: Option<&[usize]>,
         held: &[usize],
     ) -> Layout {
+        let n_user = self.bodies.len();
+        let total = n_user + self.helpers.len();
+        // Helper bodies always move (unless grounded): `movable` and `held` name user
+        // bodies.
         let moves = |bi: usize| {
-            let b = &self.bodies[bi];
+            let b = self.any_body(bi);
+            if bi >= n_user {
+                return !b.grounded;
+            }
             !(b.grounded
                 || b.externally_driven
                 || held.contains(&bi)
                 || movable.is_some_and(|m| !m.contains(&bi)))
         };
+        // A body's constraint list runs in attach order.
+        let mut by_seq: Vec<usize> = (0..cons.len()).collect();
+        by_seq.sort_by_key(|&i| seqs.get(i).copied().unwrap_or(u64::MAX));
         let touching: Vec<Vec<usize>> = cons
             .iter()
             .map(|c| {
                 let mut bs: Vec<usize> = c
                     .bodies()
                     .into_iter()
-                    .filter(|&b| b < self.bodies.len() && moves(b))
+                    .filter(|&b| b < total && moves(b))
                     .collect();
                 bs.sort_unstable();
                 bs.dedup();
                 bs
             })
             .collect();
-        let active: Vec<usize> = (0..self.bodies.len())
+        let active: Vec<usize> = (0..total)
             .filter(|b| touching.iter().any(|t| t.contains(b)))
             .collect();
         let mut order: Vec<usize> = Vec::new();
-        let mut taken = vec![false; self.bodies.len()];
+        let mut taken = vec![false; total];
         for &start in &active {
             if taken[start] {
                 continue;
@@ -1680,7 +1764,7 @@ impl ConstraintSystem {
         let mut rows = Vec::new();
         let mut emitted = vec![false; cons.len()];
         for &b in &order {
-            let st = self.bodies[b].state();
+            let st = self.any_body(b).state();
             let rotates = st.rotation_dof > 0;
             if rotates {
                 unknowns.push(Unknown::P0(b));
@@ -1695,15 +1779,15 @@ impl ConstraintSystem {
             if rotates {
                 rows.push(RowItem::Norm(b));
             }
-            for (i, t) in touching.iter().enumerate() {
-                if !emitted[i] && t.contains(&b) {
+            for &i in &by_seq {
+                if !emitted[i] && touching[i].contains(&b) {
                     emitted[i] = true;
                     rows.push(RowItem::Con(i));
                 }
             }
         }
-        for (i, e) in emitted.iter().enumerate() {
-            if !e {
+        for &i in &by_seq {
+            if !emitted[i] {
                 rows.push(RowItem::Con(i));
             }
         }
@@ -1814,6 +1898,20 @@ impl ConstraintSystem {
         self.active_iter(&[]).map(|(_, c)| c.clone()).collect()
     }
 
+    /// What a solve works on for the active constraints: each compound's pieces or the
+    /// constraint itself, with its attach order.
+    fn active_solve_list(&self) -> Vec<(u64, Constraint2D)> {
+        self.expand(self.active_iter(&[]).map(|(h, c)| (h.id, c)))
+    }
+
+    /// The solve list of the constraints behind `ids` (unknown ids are skipped).
+    fn solve_list_of(&self, ids: &[usize]) -> Vec<(u64, Constraint2D)> {
+        self.expand(
+            ids.iter()
+                .filter_map(|&id| self.constraint(id).map(|c| (id, c))),
+        )
+    }
+
     fn track_changes(&mut self, before: &Snapshot) {
         self.last_moved_bodies.clear();
         for (i, b) in self.bodies.iter().enumerate() {
@@ -1887,7 +1985,8 @@ impl ConstraintSystem {
         }
         // The dragged body is excluded from the variable set by its
         // `externally_driven` flag; the rest of the system follows.
-        let cons = self.active_constraints();
+        self.prepare();
+        let cons = self.active_solve_list();
         let report = self.newton_solve_with(&cons, None, priority);
         // The flag is restored to its PRIOR value on every return path.
         self.bodies[body].externally_driven = prior;
@@ -2319,63 +2418,6 @@ impl ConstraintSystem {
 
     // ----------------------------------------------------------------- queries
 
-    /// Refreshes the reference direction of every signed point-point distance among
-    /// `cons` before a solve: the current unit direction from point 1 to point 2, when the
-    /// points are apart and the target is at least the linear tolerance in size.
-    fn refresh_signed_directions(&mut self, cons: &[Constraint2D]) {
-        let lin = self.tol.linear_tolerance();
-        let mut updates: Vec<(BodyPair, Local, Local, f64, Local)> = Vec::new();
-        {
-            let st = self.state();
-            let pose = |b: usize| -> Pose<f64> { st.ctx().pose(b) };
-            for c in cons {
-                if let Constraint2D::PointPointDistance {
-                    geom,
-                    local1,
-                    local2,
-                    value,
-                    signed: true,
-                    ..
-                } = c
-                    && let (Some(a), Some(b)) = (geom.body_a, geom.body_b)
-                    && value.abs() >= lin
-                {
-                    let p1 = pose(a).point(*local1);
-                    let p2 = pose(b).point(*local2);
-                    let (p1x, p1y, p2x, p2y) = (p1.x, p1.y, p2.x, p2.y);
-                    let len = (p2x - p1x).hypot(p2y - p1y);
-                    if len > 0.0 {
-                        updates.push((
-                            *geom,
-                            *local1,
-                            *local2,
-                            *value,
-                            Local::dir((p2x - p1x) / len, (p2y - p1y) / len),
-                        ));
-                    }
-                }
-            }
-        }
-        for (geom, local1, local2, value, dir) in updates {
-            for (_, c) in self.constraints.iter_mut() {
-                if let Constraint2D::PointPointDistance {
-                    geom: g,
-                    local1: l1,
-                    local2: l2,
-                    value: v,
-                    signed: true,
-                    dir: d,
-                } = c
-                    && *g == geom
-                    && (l1.x, l1.y, l2.x, l2.y) == (local1.x, local1.y, local2.x, local2.y)
-                    && *v == value
-                {
-                    *d = dir;
-                }
-            }
-        }
-    }
-
     /// The strict met test: every residual row of `c` is finite and strictly below its
     /// tolerance (angular rows against `angular_tolerance`, the rest against
     /// `linear_tolerance`). A residual of exactly the tolerance is unmet.
@@ -2409,7 +2451,7 @@ impl ConstraintSystem {
     #[must_use]
     pub fn check_constraint(&self, id: usize) -> ConstraintStatus {
         match self.constraint(id) {
-            Some(c) if self.constraint_met(c) => ConstraintStatus::Solved,
+            Some(c) if self.handle_met(id, c) => ConstraintStatus::Solved,
             Some(_) => ConstraintStatus::Inconsistent,
             None => ConstraintStatus::Failed,
         }
@@ -2421,7 +2463,7 @@ impl ConstraintSystem {
     fn update_handle_statuses(&mut self) {
         let verdicts: Vec<(usize, bool)> = self
             .active_iter(&[])
-            .map(|(h, c)| (h.id, self.constraint_met(c)))
+            .map(|(h, c)| (h.id, self.handle_met(h.id, c)))
             .collect();
         for (id, met) in verdicts {
             if let Ok(h) = self.handle_mut(id) {
@@ -2440,7 +2482,7 @@ impl ConstraintSystem {
     fn mark_processed(&mut self, ids: &[usize]) {
         let verdicts: Vec<(usize, bool)> = ids
             .iter()
-            .filter_map(|&id| self.constraint(id).map(|c| (id, self.constraint_met(c))))
+            .filter_map(|&id| self.constraint(id).map(|c| (id, self.handle_met(id, c))))
             .collect();
         for (id, met) in verdicts {
             if let Ok(h) = self.handle_mut(id) {
@@ -2479,14 +2521,14 @@ impl ConstraintSystem {
     /// Whether every active constraint is met (the strict met test).
     #[must_use]
     pub fn all_constraints_met(&self) -> bool {
-        self.active_iter(&[]).all(|(_, c)| self.constraint_met(c))
+        self.active_iter(&[]).all(|(h, c)| self.handle_met(h.id, c))
     }
 
     /// The active handles whose constraint is not met.
     #[must_use]
     pub fn unmet_constraints(&self) -> Vec<ConstraintHandle> {
         self.active_iter(&[])
-            .filter(|(_, c)| !self.constraint_met(c))
+            .filter(|(h, c)| !self.handle_met(h.id, c))
             .map(|(h, _)| h.clone())
             .collect()
     }
@@ -2505,7 +2547,7 @@ impl ConstraintSystem {
     pub fn conflicts_for_body(&self, body: usize) -> Vec<ConstraintHandle> {
         self.active_iter(&[])
             .filter(|(_, c)| c.bodies().contains(&body))
-            .filter(|(_, c)| !self.constraint_met(c))
+            .filter(|(h, c)| !self.handle_met(h.id, c))
             .map(|(h, _)| h.clone())
             .collect()
     }
@@ -2857,6 +2899,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::Parallel { geom, .. }
         | Constraint2D::TangentCircles { geom, .. }
         | Constraint2D::PointOnLine { geom, .. }
+        | Constraint2D::AngleLimit { geom, .. }
         | Constraint2D::MirroredPoints { geom, .. } => *geom = g,
     }
 }
@@ -2973,6 +3016,18 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Flag(*internal));
         }
         Constraint2D::PointOnLine { geom, .. } => push_geom(*geom),
+        Constraint2D::AngleLimit {
+            geom,
+            upper,
+            lower_bound,
+            upper_bound,
+            ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Flag(*upper));
+            args.push(JournalArg::Number(*lower_bound));
+            args.push(JournalArg::Number(*upper_bound));
+        }
         Constraint2D::MirroredPoints {
             geom,
             line1_body,
@@ -3118,6 +3173,8 @@ struct Layout {
 struct Snapshot {
     poses: Vec<(f64, f64, f64, f64)>,
     radii: Vec<f64>,
+    /// The helper bodies' poses.
+    helpers: Vec<(f64, f64, f64, f64)>,
 }
 
 /// The values the equations are evaluated at: per body the unknowns `(p0, p1, tx, ty)`,
@@ -3127,6 +3184,8 @@ struct State {
     poses: Vec<[f64; 4]>,
     radii: Vec<f64>,
     roots: Vec<usize>,
+    lin: f64,
+    ang: f64,
 }
 
 impl State {
@@ -3199,6 +3258,14 @@ impl<R: Real> Ctx<R> for EvalCtx<'_> {
     fn radius(&self, b: usize) -> R {
         let seeded = self.seed == Some(Unknown::Radius(self.st.roots[b]));
         R::dual(self.st.radii[b], if seeded { 1.0 } else { 0.0 })
+    }
+
+    fn lin(&self) -> f64 {
+        self.st.lin
+    }
+
+    fn ang(&self) -> f64 {
+        self.st.ang
     }
 }
 
@@ -3373,8 +3440,8 @@ impl AttemptProblem for SystemProblem<'_> {
         let r = self.equation_values(&st);
         let (mut jac, rows) = self.jacobian(&st);
         let n = self.layout.unknowns.len();
-        // The priority weights scale the columns before the solve and unscale the step
-        // after.
+        // The priority weights scale the columns before the solve; with `J W y = −r` the
+        // step is `W y`, so a smaller weight takes a smaller share of the correction.
         for (vi, &w) in self.weight.iter().enumerate() {
             for row in 0..rows {
                 jac[row * n + vi] *= w;
@@ -3388,7 +3455,7 @@ impl AttemptProblem for SystemProblem<'_> {
         };
         match solved {
             Ok(dx) => Ok(Some(
-                dx.iter().zip(self.weight).map(|(d, w)| d / w).collect(),
+                dx.iter().zip(self.weight).map(|(d, w)| d * w).collect(),
             )),
             Err(linsolve::LinearFailure::NonFinite) => Err(SolverError::Numerical),
             Err(linsolve::LinearFailure::DegenerateFiller) => Ok(None),
@@ -3937,7 +4004,7 @@ mod tests {
         }
         s.bodies[2].lock_rotation();
         let cons = vec![pp(1, 3, 1.0), pp(3, 2, 1.0), pp(0, 0, 0.0)];
-        let l = s.solve_layout(&cons, None, &[]);
+        let l = s.solve_layout(&cons, &[1, 2, 3], None, &[]);
         use Unknown::{P0, P1, X, Y};
         assert_eq!(
             l.unknowns,
