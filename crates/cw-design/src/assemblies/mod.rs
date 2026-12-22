@@ -5,6 +5,7 @@
 pub mod align;
 pub mod api;
 pub mod constraint;
+pub mod constraint_api;
 pub mod constraint_record;
 pub mod constraint_solve;
 pub mod contact;
