@@ -234,7 +234,31 @@ pub use rectangular_pattern::{
     RectangularPatternFeatureInput, RectangularPatternFeatures, RectangularPatternState,
     add_rectangular_pattern,
 };
+pub use revolve::{
+    RevolveAxis, RevolveComputed, RevolveExtentInput, RevolveExtentState, RevolveFeature,
+    RevolveFeatureInput, RevolveFeatures, RevolveProfileItem, RevolveState, RevolveToEntity,
+    add_revolve, compute_revolve, create_revolve_input,
+};
+pub use rib::{
+    RibComputed, RibCurve, RibFeature, RibFeatureInput, RibFeatures, RibPullDirection, RibState,
+    add_rib, compute_rib, create_rib_input,
+};
 pub use rollback::RollBackState;
+pub use ruled_surface::{
+    BRepEdgeRef, RuledSurfaceComputed, RuledSurfaceCornerTypes, RuledSurfaceDirection,
+    RuledSurfaceFeature, RuledSurfaceFeatureInput, RuledSurfaceFeatures, RuledSurfaceProfile,
+    RuledSurfaceState, RuledSurfaceTypes, add_ruled_surface, compute_ruled_surface,
+    create_ruled_surface_input,
+};
+pub use scale::{
+    ScaleComputed, ScaleFeature, ScaleFeatureInput, ScaleFeatures, ScaleInputEntity, ScalePoint,
+    ScaleState, ScaledBody, add_scale, compute_scale, create_scale_input,
+};
+pub use shell::{
+    ShellComputed, ShellFeature, ShellFeatureInput, ShellFeatures, ShellInputEntity, ShellState,
+    ShellTypes, ShelledBody, SortedShellInput, add_shell, compute_shell, create_shell_input,
+    sort_shell_input,
+};
 pub use sphere_torus::{SphereFeature, SphereFeatures, TorusFeature, TorusFeatures};
 pub use split::{
     SplitBodyFeature, SplitBodyFeatureInput, SplitBodyFeatures, SplitBodyState, SplitFaceDirection,
