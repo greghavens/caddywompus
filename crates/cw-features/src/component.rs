@@ -138,12 +138,17 @@ pub(crate) fn arena_index(len: usize) -> u64 {
 /// The next value of a running-number counter (finding 14): checked, so an exhausted
 /// counter reports exhaustion before the counter is written instead of wrapping and
 /// reissuing a name or number.
-/// The display preferences a new component writes real input values with: two decimals
-/// for lengths and plain numbers, one for angles, trailing zeros shown.
+/// The display preferences a new component writes parameter expressions with: three
+/// general decimals, one angular decimal, trailing zeros hidden down to two decimals, and
+/// scientific notation on with a three-decimal mantissa.
 fn default_display_settings() -> cw_units::DisplaySettings {
     cw_units::DisplaySettings {
-        general_precision: 2,
+        general_precision: 3,
         angular_precision: 1,
+        minimum_precision: 2,
+        hide_trailing_zeros: true,
+        scientific_notation: true,
+        scientific_precision: 3,
         ..cw_units::DisplaySettings::default()
     }
 }
