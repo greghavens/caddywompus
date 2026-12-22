@@ -350,49 +350,103 @@ mod tests {
 
     #[test]
     fn three_d_report() {
-        let doc = statistics_3d(&Stats3D {
-            part_number: 2,
-            build_height: 5.0,
-            volume: 200.0,
-            envelope_mm: [100.0, 100.0, 100.0],
-            total_items: 3,
-        });
-        assert_eq!(
-            doc,
-            "{\n    \"BuildHeight\": 5,\n    \"ByBuildHeight\": 40,\n    \"ByBuildVolume\": 20,\n    \"NumberOfUnarranged\": 1,\n    \"PartNumber\": 2,\n    \"Volume\": 200\n}\n"
+        let doc = statistics_3d(
+            "Arrange1",
+            &Stats3D {
+                part_number: 2,
+                build_height: 5.0,
+                volume: 200.0,
+                envelope_mm: [100.0, 100.0, 100.0],
+                total_items: 3,
+            },
         );
-        let empty = statistics_3d(&Stats3D {
-            part_number: 0,
-            build_height: 0.0,
-            volume: 0.0,
-            envelope_mm: [0.0, 10.0, 10.0],
-            total_items: 1,
-        });
-        // No guard on the envelope volume: 0/0 is written as null.
-        assert!(empty.contains("\"ByBuildVolume\": null"));
-        assert!(empty.contains("\"ByBuildHeight\": 0"));
+        let stat = |k: &str, v: &str| {
+            format!(
+                "        \"{k}\": {{\n            \"localizedName\": \"{k}\",\n            \"value\": {v}\n        }}"
+            )
+        };
+        let expected = format!(
+            "{{\n    \"name\": \"Arrange1\",\n    \"statistics\": {{\n{},\n{},\n{},\n{},\n{},\n{}\n    }},\n    \"type\": \"3D\"\n}}\n",
+            stat("Arrangement Height", "5"),
+            stat("Components Arranged", "2"),
+            stat("Components Unarranged", "1"),
+            stat("Components Volume", "200"),
+            stat("Density by Height", "40"),
+            stat("Density by Volume", "20"),
+        );
+        assert_eq!(doc, expected);
+        let empty = statistics_3d(
+            "Arrange2",
+            &Stats3D {
+                part_number: 0,
+                build_height: 0.0,
+                volume: 0.0,
+                envelope_mm: [0.0, 10.0, 10.0],
+                total_items: 1,
+            },
+        );
+        // 0/0 is not finite and is written as 0.
+        assert!(empty.contains(&stat("Density by Volume", "0")));
+        assert!(empty.contains(&stat("Density by Height", "0")));
+        assert!(!empty.contains("envelopes"));
     }
 
     #[test]
     fn two_d_report_shape() {
+        let envelope = Envelope2DStats {
+            name: "Envelope1(Qty: 1)".to_owned(),
+            envelope_area: 100.0,
+            quantity: 1,
+            actual_efficiency: 0.5,
+            components_arranged: 2,
+            filler_components_arranged: 0,
+            remnants: Some((-3.0, 0, 0.0)),
+        };
+        let stats = Stats2D {
+            actual_efficiency: 0.5,
+            envelopes_used: 1,
+            components_arranged: 2,
+            components_unarranged: 0,
+            number_of_components: 2,
+            left_area: 12.5,
+            filler_components_arranged: 0,
+            remnants: Some((0.0, 0, 0.0)),
+        };
         let doc = statistics_2d(
             "Arrange1",
             ArrangeSolverType::Rectangular2D,
-            &Stats2D {
-                actual_efficiency_percent: 50.0,
-                envelopes_used: 1,
-                components_arranged: 2,
-                components_unarranged: 0,
-                number_of_components: 2,
-                left_area: 12.5,
-            },
-            &["Envelope 1".to_owned()],
+            &stats,
+            std::slice::from_ref(&envelope),
         );
-        assert!(doc.starts_with("{\n    \"envelopes\": [\n        {\n            \"name\": \"Envelope 1\"\n        }\n    ],\n"));
+        assert!(doc.starts_with(
+            "{\n    \"envelopes\": [\n        {\n            \"name\": \"Envelope1(Qty: 1)\",\n            \"statistics\": {\n                \"Actual Efficiency\": {\n                    \"localizedName\": \"Actual Efficiency\",\n                    \"value\": 0.5\n                },\n"
+        ));
         assert!(doc.contains("\"type\": \"2D Rectangular\""));
+        assert!(doc.contains("    \"name\": \"Arrange1\",\n"));
         assert!(doc.contains(
             "        \"Actual Efficiency\": {\n            \"localizedName\": \"Actual Efficiency\",\n            \"value\": 0.5\n        },\n"
         ));
+        // A negative remnant area is written as 0.
+        assert!(doc.contains(
+            "                \"Remnant Area\": {\n                    \"localizedName\": \"Remnant Area\",\n                    \"value\": 0\n"
+        ));
+        // Filler count at the top level only for the true-shape solver; per envelope always.
+        assert_eq!(doc.matches("\"Filler Components Arranged\": {").count(), 1);
+        let true_shape = statistics_2d(
+            "Arrange1",
+            ArrangeSolverType::TrueShape2D,
+            &Stats2D {
+                remnants: None,
+                ..stats
+            },
+            &[Envelope2DStats {
+                remnants: None,
+                ..envelope
+            }],
+        );
+        assert!(true_shape.contains("\"type\": \"2D true shape\""));
+        assert_eq!(true_shape.matches("\"Filler Components Arranged\": {").count(), 2);
+        assert!(!true_shape.contains("Remnant"));
         assert!(doc.ends_with("}\n"));
     }
 }
