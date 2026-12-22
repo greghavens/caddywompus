@@ -23,6 +23,7 @@
 //! - [`unfold`]: unfold and refold (§13);
 //! - [`flatpattern`]: the flat-pattern unfold/fold geometry (§16): bend allowance
 //!   `BA = θ(R + K·T)`, setback, deduction and the flat layout;
+//! - [`timeline`]: the timeline the features sit in and the roll-back edit gate (§1.4);
 //! - [`tolerance`]: the sheet-metal tolerance guard — the tolerance window (point and
 //!   vector tolerance set to the kernel `resabs`, restored on exit);
 //! - [`error`]: the compute failure identifiers (`SM_*`, `FOLD_*`, `CORNER_*`, …) and the
@@ -51,6 +52,7 @@ pub mod lofted;
 pub mod overrides;
 pub mod rip;
 pub mod rules;
+pub mod timeline;
 pub mod tolerance;
 pub mod unfold;
 mod value;
