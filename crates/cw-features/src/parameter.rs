@@ -1,8 +1,8 @@
 //! The parameter model (U-GEN4, settled): features own [`ModelParameter`]s, auto-named
 //! `d1`, `d2`, ... in the feature's fixed source order.
 //!
-//! Each modeling class creates its parameters in a fixed source order read from the `Dc*::make`
-//! routines (features-a-l.md §24.6); name allocation follows that order. The numbering is a
+//! Each modeling class creates its parameters in a fixed source order read from the
+//! modeling classes (features-a-l.md §24.6); name allocation follows that order. The numbering is a
 //! monotonic counter per component:
 //!
 //! - deleting a parameter does **not** compact the numbering — the box fixture keeps d1
@@ -153,7 +153,7 @@ impl fmt::Display for ModelParameter {
 
 /// Roles created unitless by the modeling layer (§24.6): tangency weights, pattern counts.
 /// `Revolutions` (coil) is a count but its unitless-ness is a capture item (`UNCERTAIN.md`).
-/// `countV` is confirmed by `DcRectangularPatternData` (`rCountVParam`) — §24.6 is silent
+/// `countV` is confirmed by the rectangular-pattern data (a count parameter) — §24.6 is silent
 /// but the count is a count.
 /// (The same set is encoded in [`role_units`]; the table exists for documentation reads.)
 pub const UNITLESS_ROLES: &[&str] = &[
