@@ -12,8 +12,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cw_geom::{
-    Circle3D, Cone, Curve3D, Cylinder, Ellipse3D, EllipticalCone, EllipticalCylinder, Line3D,
-    Plane, Sphere, Surface, Torus, conventions::circle_reference_direction,
+    Circle3D, Cone, Curve3D, Cylinder, Ellipse3D, EllipticalCone, EllipticalCylinder, GeomError,
+    Line3D, Plane, Sphere, Surface, Torus, conventions::circle_reference_direction,
 };
 use cw_math::{BoundingBox3, Matrix4, OrientedBoundingBox3, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, LoopId, LumpId, ShellId, Topology, VertexId};
@@ -29,6 +29,17 @@ const POINT_EQUALITY_TOL_SQ: f64 = POINT_EQUALITY_TOL * POINT_EQUALITY_TOL;
 /// The sample count of the polyline approximation used for the wire
 /// self-intersection check (64 spans per curve).
 const POLYLINE_SAMPLES: usize = 65;
+
+/// Every coordinate of `p` is finite. The geometry factories accept non-finite input; the
+/// kernel never builds geometry from it.
+fn finite_point(p: Point3) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+/// Every component of `v` is finite.
+fn finite_vector(v: Vector3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
 
 /// Turns a missing topology entity or a failed construction step into an internal
 /// error (code 2) instead of a panic: the operation fails and its partial result is
@@ -225,7 +236,7 @@ pub fn build_box(obb: &OrientedBoundingBox3) -> Result<BRepBody, BRepError> {
 /// positive but below that tolerance keep a degree-1 NURBS segment between the same
 /// two points instead, so the solid still builds.
 fn box_edge_curve(start: Point3, end: Point3) -> Result<Curve3D, BRepError> {
-    match Line3D::create(start, end) {
+    match Line3D::create_proper(start, end) {
         Ok(line) => Ok(Curve3D::Line(line)),
         Err(_) => cw_nurbs::convert::line_segment(start, end)
             .map(Curve3D::Nurbs)
@@ -332,7 +343,7 @@ fn add_box_sheet(
     for i in 0..4 {
         let a = winding[i];
         let b = winding[(i + 1) % 4];
-        let curve = Curve3D::Line(Line3D::create(corners[a], corners[b])?);
+        let curve = Curve3D::Line(Line3D::create_proper(corners[a], corners[b])?);
         edges.push(
             topo.add_edge(curve, verts[i], verts[(i + 1) % 4])
                 .or_internal("vertices added")?,
@@ -497,7 +508,7 @@ pub fn build_cylinder_or_cone(
 
     // The end edges. The bottom circle is shared with the bottom disk face; the top
     // boundary is either the top circle (shared with the top disk) or the apex pole.
-    let circle_bottom = Curve3D::Circle(Circle3D::create_by_center(
+    let circle_bottom = Curve3D::Circle(Circle3D::create_proper(
         point_one,
         normal_bottom,
         point_one_radius,
@@ -509,11 +520,11 @@ pub fn build_cylinder_or_cone(
         // The pole: a zero-length edge with a stand-in curve (the geometry factories
         // reject coincident points, so no real curve exists — the same pattern the
         // topology's own pole tests use).
-        let stand_in = Curve3D::Line(Line3D::create(point_two, point_two + axis)?);
+        let stand_in = Curve3D::Line(Line3D::create_proper(point_two, point_two + axis)?);
         topo.add_edge(stand_in, v_top, v_top)
             .or_internal("the vertex was just added")?
     } else {
-        let circle_top = Curve3D::Circle(Circle3D::create_by_center(
+        let circle_top = Curve3D::Circle(Circle3D::create_proper(
             point_two,
             normal_top,
             point_two_radius,
@@ -673,18 +684,19 @@ pub fn build_elliptical_cylinder_or_cone(
 
     // The end curves: full ellipses, each a closed edge with the parameter-0 point
     // (on the major axis) as its single vertex; the apex for the pointed case.
-    let ellipse_bottom = Ellipse3D::create(point_one, normal_bottom, major_dir, big1, small1)?;
+    let ellipse_bottom =
+        Ellipse3D::create_proper(point_one, normal_bottom, major_dir, big1, small1)?;
     let v_bottom = topo.add_vertex(point_one + big1 * ellipse_bottom.major_axis());
     let edge_bottom = topo
         .add_edge(Curve3D::Ellipse(ellipse_bottom), v_bottom, v_bottom)
         .or_internal("the vertex was just added")?;
     let edge_top = if pointed {
         let apex = topo.add_vertex(point_two);
-        let stand_in = Curve3D::Line(Line3D::create(point_two, point_two + axis)?);
+        let stand_in = Curve3D::Line(Line3D::create_proper(point_two, point_two + axis)?);
         topo.add_edge(stand_in, apex, apex)
             .or_internal("the vertex was just added")?
     } else {
-        let ellipse_top = Ellipse3D::create(point_two, normal_top, major_dir, big2, small2)?;
+        let ellipse_top = Ellipse3D::create_proper(point_two, normal_top, major_dir, big2, small2)?;
         let v_top = topo.add_vertex(point_two + big2 * ellipse_top.major_axis());
         topo.add_edge(Curve3D::Ellipse(ellipse_top), v_top, v_top)
             .or_internal("the vertex was just added")?
@@ -1379,6 +1391,14 @@ fn extract_operand(body: &BRepBody) -> Result<Operand, BRepError> {
         let plane = match face.surface {
             // A reversed face bounds the material on the other side of its plane.
             Surface::Plane(plane) if body.slot_is_param_reversed(FaceId::new(fi as u32)) => {
+                // The geometry factory accepts non-finite input; the flipped plane must not
+                // carry it.
+                if !finite_point(plane.origin()) {
+                    return Err(GeomError::InvalidArgument("argument origin is invalid").into());
+                }
+                if !finite_vector(plane.unit_normal()) {
+                    return Err(GeomError::InvalidArgument("argument normal is invalid").into());
+                }
                 Plane::create(plane.origin(), -plane.unit_normal())?
             }
             Surface::Plane(plane) => plane,
@@ -2364,6 +2384,9 @@ fn planar_boolean(
     for (side, operand) in operands.iter().enumerate() {
         for (fi, face) in operand.faces.iter().enumerate() {
             let plane = if op == BooleanOp::Subtract && side == 1 {
+                if !finite_point(face.origin) || !finite_vector(face.normal) {
+                    return Err(BRepError::internal("boolean engine: flipped plane"));
+                }
                 Plane::create(face.origin, -face.normal)
                     .map_err(|_| BRepError::internal("boolean engine: flipped plane"))?
             } else {
@@ -2491,7 +2514,7 @@ fn rebuild_topology(kept: &[ResultFace]) -> Result<Topology, BRepError> {
                         // point tolerance).
                         let pa = topo.parts().vertices[va.index() as usize].point;
                         let pb = topo.parts().vertices[vb.index() as usize].point;
-                        let curve = Curve3D::Line(Line3D::create(pa, pb).map_err(|_| {
+                        let curve = Curve3D::Line(Line3D::create_proper(pa, pb).map_err(|_| {
                             BRepError::internal("boolean engine: zero-length edge")
                         })?);
                         let edge = topo
@@ -3078,7 +3101,7 @@ pub fn plane_intersection(body: &BRepBody, plane: &Plane) -> Result<BRepBody, BR
                     if a.1.distance_to(b.1) <= KERNEL_POINT_TOL {
                         continue;
                     }
-                    let segment = Line3D::create(a.1, b.1)
+                    let segment = Line3D::create_proper(a.1, b.1)
                         .map_err(|_| BRepError::internal("section segment"))?;
                     emit(&mut topo, Curve3D::Line(segment))?;
                 }
@@ -3123,24 +3146,24 @@ pub fn plane_intersection(body: &BRepBody, plane: &Plane) -> Result<BRepBody, BR
 fn reverse_curve(curve: &Curve3D) -> Result<Curve3D, BRepError> {
     let failed = || BRepError::internal("curve reversal failed");
     Ok(match curve {
-        Curve3D::Line(l) => Curve3D::Line(Line3D::create(l.end_point(), l.start_point())?),
+        Curve3D::Line(l) => Curve3D::Line(Line3D::create_proper(l.end_point(), l.start_point())?),
         Curve3D::Circle(c) => {
             let (center, normal, radius) = c.get_data();
-            Curve3D::Circle(Circle3D::create_by_center(center, -normal, radius)?)
+            Curve3D::Circle(Circle3D::create_proper(center, -normal, radius)?)
         }
         Curve3D::Arc(a) => {
             let (center, normal, reference, radius, start, end) = a.get_data();
-            Curve3D::Arc(cw_geom::Arc3D::create_by_center(
+            Curve3D::Arc(cw_geom::Arc3D::create_proper(
                 center, -normal, reference, radius, -end, -start,
             )?)
         }
         Curve3D::Ellipse(e) => {
             let (center, normal, major, a, b) = e.get_data();
-            Curve3D::Ellipse(Ellipse3D::create(center, -normal, major, a, b)?)
+            Curve3D::Ellipse(Ellipse3D::create_proper(center, -normal, major, a, b)?)
         }
         Curve3D::EllipticalArc(e) => {
             let (center, normal, major, a, b, start, end) = e.get_data();
-            Curve3D::EllipticalArc(cw_geom::EllipticalArc3D::create(
+            Curve3D::EllipticalArc(cw_geom::EllipticalArc3D::create_proper(
                 center, -normal, major, a, b, -end, -start,
             )?)
         }
@@ -3481,6 +3504,9 @@ pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody
     let shell = topo
         .add_shell(lump, false)
         .or_internal("the lump was just added")?;
+    if !finite_point(origin) || !finite_vector(normal) {
+        return Err(BRepError::internal("sheet plane"));
+    }
     let plane = Plane::create(origin, normal).map_err(|_| BRepError::internal("sheet plane"))?;
     let mut faces: Vec<FaceId> = Vec::with_capacity(face_order.len());
     let mut extent = BoundingBox3::EMPTY;
@@ -3803,7 +3829,7 @@ fn split_section(section: &Section, at: &[f64]) -> Result<Section, BRepError> {
             points.extend(inside.iter().map(|&s| a + (b - a) * (s / lengths[ci])));
             points.push(b);
             for w in points.windows(2) {
-                curves.push(Curve3D::Line(Line3D::create(w[0], w[1])?));
+                curves.push(Curve3D::Line(Line3D::create_proper(w[0], w[1])?));
             }
             continue;
         }
@@ -4063,7 +4089,7 @@ pub fn ruled_surface(
                 let pa = topo.parts().vertices[va.index() as usize].point;
                 let pb = topo.parts().vertices[vb.index() as usize].point;
                 let edge = topo
-                    .add_edge(Curve3D::Line(Line3D::create(pa, pb)?), va, vb)
+                    .add_edge(Curve3D::Line(Line3D::create_proper(pa, pb)?), va, vb)
                     .map_err(|_| BRepError::internal("ruled edge"))?;
                 rulings.insert(key, edge);
                 (edge, true)
@@ -4277,9 +4303,10 @@ fn imprint_body(
                         None => {
                             let pa = topo.parts().vertices[va.index() as usize].point;
                             let pb = topo.parts().vertices[vb.index() as usize].point;
-                            let curve = Curve3D::Line(Line3D::create(pa, pb).map_err(|_| {
-                                BRepError::internal("imprint engine: zero-length edge")
-                            })?);
+                            let curve =
+                                Curve3D::Line(Line3D::create_proper(pa, pb).map_err(|_| {
+                                    BRepError::internal("imprint engine: zero-length edge")
+                                })?);
                             let edge = topo
                                 .add_edge(curve, va, vb)
                                 .map_err(|_| BRepError::internal("imprint engine: add_edge"))?;
@@ -4692,7 +4719,7 @@ fn silhouette_curves_inner(
         Surface::Sphere(s) => {
             // The great circle at right angles to the view, trimmed only by the
             // face: the crate's sphere faces carry no loops, so it comes back whole.
-            vec![Curve3D::Circle(Circle3D::create_by_center(
+            vec![Curve3D::Circle(Circle3D::create_proper(
                 s.origin(),
                 v,
                 s.radius(),
@@ -4789,7 +4816,7 @@ fn ruled_silhouette(
     thetas
         .into_iter()
         .filter_map(|theta| {
-            Line3D::create(point(theta, t_min), point(theta, t_max))
+            Line3D::create_proper(point(theta, t_min), point(theta, t_max))
                 .ok()
                 .map(Curve3D::Line)
         })
@@ -4806,13 +4833,13 @@ fn torus_silhouette(t: &Torus, v: Vector3) -> Result<Vec<Curve3D>, BRepError> {
     let av = v.dot(a);
     if v_perp.length() < KERNEL_POINT_TOL {
         // Along the axis: ψ = 0 and π for every φ — the outer and inner equators.
-        let mut out = vec![Curve3D::Circle(Circle3D::create_by_center(
+        let mut out = vec![Curve3D::Circle(Circle3D::create_proper(
             origin,
             a,
             major + minor,
         )?)];
         if major - minor > KERNEL_POINT_TOL {
-            out.push(Curve3D::Circle(Circle3D::create_by_center(
+            out.push(Curve3D::Circle(Circle3D::create_proper(
                 origin,
                 a,
                 major - minor,
@@ -4826,11 +4853,11 @@ fn torus_silhouette(t: &Torus, v: Vector3) -> Result<Vec<Curve3D>, BRepError> {
         let e = v_perp.normalized();
         let side = a.cross(e);
         let mut out = vec![
-            Curve3D::Circle(Circle3D::create_by_center(origin + a * minor, a, major)?),
-            Curve3D::Circle(Circle3D::create_by_center(origin - a * minor, a, major)?),
+            Curve3D::Circle(Circle3D::create_proper(origin + a * minor, a, major)?),
+            Curve3D::Circle(Circle3D::create_proper(origin - a * minor, a, major)?),
         ];
         for sign in [1.0, -1.0] {
-            out.push(Curve3D::Circle(Circle3D::create_by_center(
+            out.push(Curve3D::Circle(Circle3D::create_proper(
                 origin + side * (sign * major),
                 e,
                 minor,
@@ -5318,7 +5345,7 @@ fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane, tol: f64) -> Project
             // A segment projects to a segment exactly; only a segment
             // perpendicular to the plane degenerates (dropped).
             let (a, b) = (project(line.start_point()), project(line.end_point()));
-            match Line3D::create(a, b) {
+            match Line3D::create_proper(a, b) {
                 Ok(l) if !points_equal(a, b) => Projected::Curves(vec![Curve3D::Line(l)], false),
                 _ => Projected::Dropped,
             }
@@ -5327,7 +5354,7 @@ fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane, tol: f64) -> Project
             // Parallel to the projection plane: the circle projects to itself
             // shifted onto the plane.
             let center = project(circle.center());
-            match Circle3D::create_by_center(center, circle.normal(), circle.radius()) {
+            match Circle3D::create_proper(center, circle.normal(), circle.radius()) {
                 Ok(shifted) => Projected::Curves(vec![Curve3D::Circle(shifted)], false),
                 Err(_) => Projected::Dropped,
             }
@@ -5357,7 +5384,7 @@ fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane, tol: f64) -> Project
             let points: Vec<Point3> = params.iter().filter_map(|&t| at(t)).collect();
             let segments: Vec<Curve3D> = points
                 .windows(2)
-                .filter_map(|w| Line3D::create(w[0], w[1]).ok().map(Curve3D::Line))
+                .filter_map(|w| Line3D::create_proper(w[0], w[1]).ok().map(Curve3D::Line))
                 .collect();
             if segments.is_empty() {
                 Projected::Dropped
@@ -5559,7 +5586,8 @@ mod tests {
     #[test]
     fn imprint_wire_body_is_refused() {
         let wire_curve = Curve3D::Line(
-            Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)).expect("a valid segment"),
+            Line3D::create_proper(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))
+                .expect("a valid segment"),
         );
         let wire = build_wire_from_curves(&[wire_curve], false).expect("the wire builds");
         let box_body = build_box(
