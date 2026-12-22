@@ -126,7 +126,7 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
         } else {
             name
         });
-        *body.mesh_mut() = mesh;
+        body.set_mesh(mesh);
         bodies.push(body);
     }
     if bodies.is_empty() {
