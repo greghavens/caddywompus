@@ -1670,10 +1670,52 @@ fn mirror_entity(
                     control_points: control_points.iter().map(|p| reflect(*p)).collect(),
                     knots: knots.clone(),
                 },
-                CurveGeometry::FittedSpline { degree, fit_points } => CurveGeometry::FittedSpline {
-                    degree: *degree,
-                    fit_points: fit_points.iter().map(|p| reflect(*p)).collect(),
-                },
+                CurveGeometry::FittedSpline {
+                    degree,
+                    fit_points,
+                    conditions,
+                    curve,
+                } => {
+                    // A spline with no conditions gains tangent conditions at its start and
+                    // end (a closed one at its start) equal to its own tangents there, so
+                    // its shape is unchanged; the conditions and any stored curve are then
+                    // reflected with the fit points.
+                    let mut kept = conditions.clone();
+                    if kept.is_empty() {
+                        let source = crate::spline_fit::fitted_spline_curve(&c.curve)
+                            .ok_or_else(|| degenerate.clone())?;
+                        let last = fit_points.len() - 1;
+                        let ends: &[usize] = if crate::spline_fit::is_closed(fit_points) {
+                            &[0]
+                        } else {
+                            &[0, last]
+                        };
+                        for &index in ends {
+                            let tangent =
+                                crate::spline_fit::handle_tangent(fit_points, &source, index)
+                                    .ok_or_else(|| degenerate.clone())?;
+                            kept.push(crate::entity::FitCondition {
+                                index,
+                                tangent,
+                                curvature: None,
+                            });
+                        }
+                    }
+                    let stored = match curve {
+                        Some(n) => {
+                            let mut n = n.clone();
+                            n.transform_by(&m).map_err(|_| degenerate.clone())?;
+                            Some(n)
+                        }
+                        None => None,
+                    };
+                    CurveGeometry::FittedSpline {
+                        degree: *degree,
+                        fit_points: fit_points.iter().map(|p| reflect(*p)).collect(),
+                        conditions: kept.iter().map(|k| k.transformed(&m)).collect(),
+                        curve: stored,
+                    }
+                }
                 CurveGeometry::FixedSpline {
                     degree,
                     control_points,
@@ -2234,11 +2276,27 @@ pub(crate) fn transform_curve(
                 knots: knots.clone(),
             })
         }
-        CurveGeometry::FittedSpline { degree, fit_points } => {
+        CurveGeometry::FittedSpline {
+            degree,
+            fit_points,
+            conditions,
+            curve,
+        } => {
             let moved: Vec<Point3> = fit_points.iter().map(|p| m.transform_point(*p)).collect();
+            let stored = match curve {
+                Some(n) => {
+                    let mut n = n.clone();
+                    n.transform_by(m)
+                        .map_err(|_| SketchError::EditInput("degenerate_transform"))?;
+                    Some(n)
+                }
+                None => None,
+            };
             Ok(CurveGeometry::FittedSpline {
                 degree: *degree,
                 fit_points: moved,
+                conditions: conditions.iter().map(|k| k.transformed(m)).collect(),
+                curve: stored,
             })
         }
         CurveGeometry::FixedSpline {
