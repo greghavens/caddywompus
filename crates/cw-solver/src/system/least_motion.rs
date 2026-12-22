@@ -91,8 +91,16 @@ impl ConstraintSystem {
         restore: bool,
     ) -> ConstraintStatus {
         let mode = self.solve_mode;
-        self.least_motion_solve_with(new_con, &[], mode, true, false, disturbance_tolerance, restore)
-            .status
+        self.least_motion_solve_with(
+            new_con,
+            &[],
+            mode,
+            true,
+            false,
+            disturbance_tolerance,
+            restore,
+        )
+        .status
     }
 
     /// Least-motion solve of one new constraint (see the module docs). The begin record
@@ -269,8 +277,12 @@ impl ConstraintSystem {
         new: usize,
         excluded: &[usize],
     ) -> Result<Option<ConstraintStatus>, SolverError> {
-        let Some(Constraint2D::DirectionAngle { geom, dir1, dir2, value }) =
-            self.constraint(new).cloned()
+        let Some(Constraint2D::DirectionAngle {
+            geom,
+            dir1,
+            dir2,
+            value,
+        }) = self.constraint(new).cloned()
         else {
             return Ok(None);
         };
@@ -438,9 +450,10 @@ impl ConstraintSystem {
             return Ok(plain(ConstraintStatus::Inconsistent));
         }
         if check
-            && news
-                .iter()
-                .any(|&id| self.handle(id).is_some_and(|h| h.status == ConstraintStatus::Redundant))
+            && news.iter().any(|&id| {
+                self.handle(id)
+                    .is_some_and(|h| h.status == ConstraintStatus::Redundant)
+            })
         {
             return Ok(plain(ConstraintStatus::Redundant));
         }
@@ -612,7 +625,12 @@ impl ConstraintSystem {
     /// `-tol`; true when both perturbed solves are inconsistent (the constraint is
     /// implied). The target is put back; the poses come back when `restore` is on (off,
     /// the last perturbed solution stays).
-    fn disturbance_test(&mut self, id: usize, tol: f64, restore: bool) -> Result<bool, SolverError> {
+    fn disturbance_test(
+        &mut self,
+        id: usize,
+        tol: f64,
+        restore: bool,
+    ) -> Result<bool, SolverError> {
         let Some(value) = self.value(id) else {
             return Ok(true);
         };
@@ -686,7 +704,10 @@ impl ConstraintSystem {
     /// [`ConstraintStatus::Inconsistent`] and recorded in
     /// [`Self::rejected_constraints`] — all the pending ones after the full solve, otherwise
     /// the pending one plus every other unmet constraint of the clusters.
-    pub fn solve_constraint_set(&mut self, cons: &[usize]) -> Result<super::SolveReport, SolverError> {
+    pub fn solve_constraint_set(
+        &mut self,
+        cons: &[usize],
+    ) -> Result<super::SolveReport, SolverError> {
         self.begin(
             "solve_constraint_set",
             cons.iter().map(|&h| JournalArg::Handle(h)).collect(),
@@ -703,7 +724,10 @@ impl ConstraintSystem {
         result
     }
 
-    fn solve_constraint_set_inner(&mut self, cons: &[usize]) -> Result<super::SolveReport, SolverError> {
+    fn solve_constraint_set_inner(
+        &mut self,
+        cons: &[usize],
+    ) -> Result<super::SolveReport, SolverError> {
         if cons.iter().any(|&id| self.handle(id).is_none()) {
             return Err(SolverError::InvalidHandle);
         }
@@ -832,12 +856,9 @@ impl ConstraintSystem {
                     self.restore_poses(&before);
                     self.track_changes(&before);
                     let mut failed = waiting.clone();
-                    failed.extend(
-                        in_scope
-                            .iter()
-                            .copied()
-                            .filter(|&id| self.constraint(id).is_some_and(|c| !self.constraint_met(c))),
-                    );
+                    failed.extend(in_scope.iter().copied().filter(|&id| {
+                        self.constraint(id).is_some_and(|c| !self.constraint_met(c))
+                    }));
                     for (h, _) in self.constraints.iter_mut() {
                         if failed.contains(&h.id) {
                             h.status = ConstraintStatus::Inconsistent;
@@ -861,7 +882,11 @@ impl ConstraintSystem {
     /// mode runs instead: the constraints the inconsistency analysis flags are deleted in
     /// ascending priority, up to the first one above the last deleted priority, and the
     /// solve runs once more.
-    pub fn solve_assembly(&mut self, retry: bool, remove: bool) -> (ConstraintStatus, AssemblyState) {
+    pub fn solve_assembly(
+        &mut self,
+        retry: bool,
+        remove: bool,
+    ) -> (ConstraintStatus, AssemblyState) {
         let mut status = status_of_solve(self.solve());
         if status != ConstraintStatus::Inconsistent {
             return (status, AssemblyState::from_status(status));
