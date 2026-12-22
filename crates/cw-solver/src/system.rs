@@ -3992,7 +3992,7 @@ mod tests {
         assert!(groups.iter().any(|g| g == &vec![2]));
     }
 
-    /// P2: a long chain of sequential two-body constraints builds a parent chain
+    /// A long chain of sequential two-body constraints builds a parent chain
     /// as deep as the chain during the union loop (compression never runs there);
     /// the grouping pass then walks it. The iterative find keeps this off the
     /// stack — the recursive form exhausted it at this depth in debug builds.
