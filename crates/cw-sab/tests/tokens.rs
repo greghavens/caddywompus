@@ -6,7 +6,7 @@ use common::history::{delta_state_fields, history_stream_fields};
 use cw_sab::format::{LEGACY_MAGIC, MAGIC_LEN};
 use cw_sab::header::FUSION_PRODUCT_ID;
 use cw_sab::record::{BEGIN_HISTORY_MARKER, END_HISTORY_MARKER, END_MARKER};
-use cw_sab::token::{MAX_WIDE_LEN, tag};
+use cw_sab::token::{MAX_WIDE_LEN, tag, written_len};
 use cw_sab::{
     Endian, ErrorKind, Format, Header, Item, Magic, Marker, SabFile, Section, Str, StrForm, Token,
     Tokenizer, Writer, encode_token,
@@ -530,30 +530,49 @@ fn writer_errors_leave_the_buffer_unchanged() {
 
 #[test]
 fn string_forms() {
-    assert_eq!(StrForm::for_len(0), Some(StrForm::Short));
-    assert_eq!(StrForm::for_len(254), Some(StrForm::Short));
-    assert_eq!(StrForm::for_len(255), Some(StrForm::Medium));
-    assert_eq!(StrForm::for_len(32_766), Some(StrForm::Medium));
-    assert_eq!(StrForm::for_len(32_767), Some(StrForm::Long));
-    assert_eq!(StrForm::for_len(MAX_WIDE_LEN), Some(StrForm::Long));
-    assert_eq!(StrForm::for_len(MAX_WIDE_LEN + 1), None);
-    // The reader refuses a stream-width length above the kernel's limit.
-    for t in [tag::STR_LONG, tag::TEXT] {
+    assert_eq!(StrForm::for_len(0), StrForm::Short);
+    assert_eq!(StrForm::for_len(254), StrForm::Short);
+    assert_eq!(StrForm::for_len(255), StrForm::Medium);
+    assert_eq!(StrForm::for_len(32_766), StrForm::Medium);
+    assert_eq!(StrForm::for_len(32_767), StrForm::Long);
+    // The writer has no limit: a length above the reader's bound still takes the wide form.
+    assert_eq!(StrForm::for_len(MAX_WIDE_LEN + 1), StrForm::Long);
+    assert_eq!(
+        StrForm::Long.written_count(MAX_WIDE_LEN + 1),
+        Some(MAX_WIDE_LEN + 1)
+    );
+    // From 2^31 bytes on the writer works with the low 32 bits of the length, as a signed
+    // value: the form follows that value and only that many bytes are written; a negative
+    // value takes the 1-byte form and the write fails.
+    let gib = 1usize << 30;
+    for (len, form, written, count) in [
+        (4 * gib + 3, StrForm::Short, 3, Some(3)),
+        (4 * gib + 300, StrForm::Medium, 300, Some(300)),
+        (4 * gib + 40_000, StrForm::Long, 40_000, Some(40_000)),
+        (2 * gib, StrForm::Short, i32::MIN, None),
+        (3 * gib + 5, StrForm::Short, i32::MIN + gib as i32 + 5, None),
+        (2 * gib - 1, StrForm::Long, i32::MAX, Some(2 * gib - 1)),
+    ] {
+        assert_eq!(written_len(len), written, "{len}");
+        assert_eq!(StrForm::for_len(len), form, "{len}");
+        assert_eq!(form.written_count(len), count, "{len}");
+    }
+    // A form other than the writer's that cannot hold the length fails.
+    assert_eq!(StrForm::Short.written_count(256), None);
+    assert_eq!(StrForm::Medium.written_count(4 * gib + 3), None);
+    // The reader refuses a stream-width length above the kernel's limit: the data is
+    // inconsistent.
+    for (t, why) in [
+        (tag::STR_LONG, "string length too large"),
+        (tag::TEXT, "text block length too large"),
+    ] {
         let mut bytes = vec![t];
         bytes.extend_from_slice(&1_000_000_001i32.to_le_bytes());
         let e = Tokenizer::new(&bytes, Format::LE4)
             .next_token()
             .unwrap_err();
-        assert_eq!(
-            (e.kind, e.offset),
-            (
-                ErrorKind::StringTooLong {
-                    tag: t,
-                    len: 1_000_000_001
-                },
-                1
-            )
-        );
+        assert_eq!((e.kind, e.offset), (ErrorKind::Inconsistent(why), 1));
+        assert_eq!(e.kind.restore_code(), Some(75015));
     }
     assert_eq!(StrForm::Medium.max_len(), 32_767);
     // A new string takes the kernel's form for its length.
@@ -734,11 +753,13 @@ fn stream_structure_errors() {
         SabFile::parse(&bytes[..bytes.len() - 1]).unwrap_err().kind,
         ErrorKind::UnexpectedEof
     );
-    // Data after the end marker.
+    // Data after the end marker is never read: it is kept as the ignored tail.
     let mut trailing = bytes.clone();
-    trailing.push(tag::END_RECORD);
-    let e = SabFile::parse(&trailing).unwrap_err();
-    assert_eq!((e.kind, e.offset), (ErrorKind::TrailingData, bytes.len()));
+    trailing.extend_from_slice(&[tag::END_RECORD, 0x99, tag::INT]);
+    let file2 = SabFile::parse(&trailing).unwrap();
+    assert_eq!(file2.body_end(), bytes.len());
+    assert_eq!(file2.ignored_tail(), [tag::END_RECORD, 0x99, tag::INT]);
+    assert_eq!(file2.to_vec().unwrap(), trailing);
     // A record that does not start with a name.
     let mut no_name = bytes[..file.body_offset()].to_vec();
     no_name.push(tag::TRUE);
@@ -806,10 +827,11 @@ fn the_marker_word_follows_the_full_version() {
 
 #[test]
 fn errors_display_their_offset() {
-    let e = Tokenizer::new(&[0x99], Format::LE4)
-        .next_token()
+    let e = Tokenizer::new(&[0x0a, tag::INT, 1], Format::LE4)
+        .nth(1)
+        .unwrap()
         .unwrap_err();
-    assert_eq!(e.to_string(), "unknown token tag 0x99 at byte offset 0");
+    assert_eq!(e.to_string(), "unexpected end of data at byte offset 1");
     let io: std::io::Error = e.into();
     assert_eq!(io.kind(), std::io::ErrorKind::InvalidData);
 }
