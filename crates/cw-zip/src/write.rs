@@ -359,11 +359,16 @@ impl<W: Write> ZipWriter<W> {
         put32(&mut central, 38, h.external_attributes);
         put32(&mut central, 42, local_offset);
 
+        let entry_len = (LOCAL_HEADER_LEN + name.len() + extra.len()) as u64 + data.len() as u64;
+        let end = self
+            .offset
+            .checked_add(entry_len)
+            .ok_or(ZipError::TooLarge("archive size"))?;
         self.out.write_all(&local)?;
         self.out.write_all(name.as_bytes())?;
         self.out.write_all(&extra)?;
         self.out.write_all(data)?;
-        self.offset += (LOCAL_HEADER_LEN + name.len() + extra.len() + data.len()) as u64;
+        self.offset = end;
         self.central.extend_from_slice(&central);
         self.central.extend_from_slice(name.as_bytes());
         self.central.extend_from_slice(&extra);
