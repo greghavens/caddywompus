@@ -65,7 +65,7 @@ pub(crate) fn unit_scaled2(v: Vector2) -> Vector2 {
 /// equal-vector tolerance, otherwise returns the vector unchanged; no overflow for huge vectors.
 /// Above the tolerance the returned vector is unit-length; at or below it the input comes back
 /// unchanged. A concrete readback of the unchanged branch: a plane built from 1e-8-scale
-/// directions reads its normal back as the raw cross product, unchanged (registry).
+/// directions reads its normal back as the raw cross product, unchanged.
 #[inline]
 pub(crate) fn normalized_guarded3(v: Vector3) -> Vector3 {
     if v.length() > cw_math::Tolerance::GLOBAL.equal_vector {
