@@ -577,8 +577,8 @@ fn get_ac_ge_point3d_condition_literals() {
 }
 
 /// The polygon duplicate error is verified (item 14): the request gates its constraint on
-/// `MSketch::hasSameConstraint(sketch, points, 0x2000)` (@18013eb60, called from
-/// `PolygonRequest::onExecute` @1801f7210); the duplicate status carries the text
+/// `MSketch::hasSameConstraint(sketch, points, 0x2000)` (called from
+/// `PolygonRequest::onExecute`); the duplicate status carries the text
 /// "Constraint has already been applied to the selected sketch object." under the key
 /// "SketchConstraintHasSameConstraint", and X14's `addPolygon_raw` logs code 3 with the prefix
 /// "Failed to add polygon constraint: " (X14:68888–68906). The failed request leaves nothing

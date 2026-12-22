@@ -16,16 +16,16 @@ that state what to compare against Fusion.
    unrecorded. Splines test their control points (the kernel's `Spline3D::is3D` inspects
    control points for every spline, fixed splines included — a fixed spline's curve is its
    NURBS and its stored fit points are inert data). Resolution check: the kernel's `Curve3D::is3D`
-   and `Spline3D::is3D` bodies both read the runtime `getResabs()` (@18001e050), which returns a
+   and `Spline3D::is3D` bodies both read the runtime `getResabs()`, which returns a
    thread-local context value and falls back to `1e-6` only when no context is set — the exact
    runtime magnitude is not statically recoverable, so the recorded fixture band stands and the
    crate's choice is unchanged. Isolated in `entity.rs`; test `is2d_epsilon`.
 2. **Legacy text `is2D` is a tolerance-based identity test. RESOLVED (verified).** Legacy text
-   tests its placement matrix against the identity with the kernel's `AcGeMatrix3d::operator==`
-   (@18003d560): for each of the four columns of the upper 3×4 block, the sum of that column's
+   tests its placement matrix against the identity with the kernel's `AcGeMatrix3d::operator==`:
+   for each of the four columns of the upper 3×4 block, the sum of that column's
    three squared cell differences must be ≤ `1e-12` squared — the tolerance is the kernel data
    symbol `DAT_18013f0c8`, read from the binary — and the homogeneous last row is never
-   compared; `AcGeMatrix3d::operator!=` (@18003d5d0) is its negation. Multi-line and path text
+   compared; `AcGeMatrix3d::operator!=` is its negation. Multi-line and path text
    instead test plane coplanarity with the sketch X-Y plane. The crate now mirrors the
    comparison (`entity::IS_2D_MATRIX_TOLERANCE`, `matrix_is_identity`); the previous
    exact-equality reading is refuted and its ignored pin replaced by the active regression
@@ -53,11 +53,11 @@ that state what to compare against Fusion.
    The per-kind auxiliary behaviour is verified (§6.6): a control-point spline mirror creates
    no auxiliary points (it carries no fit points; the crate reflects the control polygon
    without adding points), while a fitted spline's mirror returns the reflected fit points as
-   auxiliary points — the crate matches both. `MirrorSketchRequest::onExecute` (@1801e8c60)
+   auxiliary points — the crate matches both. `MirrorSketchRequest::onExecute`
    settles two of the three U-88 sub-questions: it pre-sizes its output vector (request
    offsets 0x70–0x80) to the input count and writes each direct mirror into the slot at its
    input index, so direct mirrors come back in input order; and
-   `MirrorSketchRequest::mirrorPoint` (@1801e8a20) is a dedup cache keyed by the source
+   `MirrorSketchRequest::mirrorPoint` is a dedup cache keyed by the source
    point's `PassiveRef` — a `std::map` at request offset 0x60, erased in the epilogue: a
    repeated source point reuses its existing mirrored point instead of creating a second one.
    The crate's per-source-entity dedup (`aux_by_source` keyed by the source id) reproduces
@@ -70,18 +70,18 @@ that state what to compare against Fusion.
    `mirror_spline_no_auxiliary` in `sketch.rs` (the public API has no spline creator).
 6. **U-32 — the order of split/trim results and the constraint kinds. Kinds RESOLVED
    (verified); the result order stays open.** The constraint names decode through the string
-   decoder (@18017cc10: coincident `1`, collinear `2`, concentric `4`). Split
-   (`SplitSketchRequest::processNonClosedCurve` @18021cba0): the CircArc/EllipticArc branches
-   (@18021d418 and @18021d79d) submit a concentric constraint (raw `4`) between the original
+   decoder (coincident `1`, collinear `2`, concentric `4`). Split
+   (`SplitSketchRequest::processNonClosedCurve`): the CircArc/EllipticArc branches
+   submit a concentric constraint (raw `4`) between the original
    and the new piece, gated by the request's add-constraints flag (offset 0x68); a line split
    adds no constraint — only constraint transfer (`removeConstraintForGeometry` /
-   `cloneConstraintOnGeometry`). Trim (`TrimSketchRequest::processNonClosedCurve` @180233100):
+   `cloneConstraintOnGeometry`). Trim (`TrimSketchRequest::processNonClosedCurve`):
    the end cuts (trimType 1/2) submit a coincident (raw `1`) between a point at the cut — the
    existing SketchPoint or a fresh `Point3D` — and the curve from
    `TrimExtendInference::compareCurveOnPoint`; the middle cut (trimType 3) builds two new
-   pieces and submits one constraint between them — collinear (raw `2`, line, site @18023444f)
+   pieces and submits one constraint between them — collinear (raw `2`, line)
    or concentric (raw `4`, arc) — gated by the flag at offset 0x48, plus the original's
-   constraint transfer. The closed-curve path (`processClosedCurve` @18022c0f0) submits
+   constraint transfer. The closed-curve path (`processClosedCurve`) submits
    coincident (raw `1`) at each cut — the §22.6 fixture's two coincidences. The previous
    "coincident, tangent or smooth" premise is refuted: tangent/smooth belong to fillet/blend
    (items 17/18). The crate now mirrors these kinds: split adds Concentric for arcs and
@@ -90,7 +90,7 @@ that state what to compare against Fusion.
    the circle trim keep Coincident (the reference ties a point at the cut; the crate ties the
    curve to its cutter — it creates no point entity). Active regression
    `split_and_trim_constraint_kinds` in `tests/uncertain.rs`. What stays open is the result
-   order: `createdCurves` (@18021c760) holds only the new curve for a non-closed split (the
+   order: `createdCurves` holds only the new curve for a non-closed split (the
    original is trimmed in place through vtable slots whose names are not visible), so the API
    collection order is built by the X14 wrapper and remains U-32. Isolated in `Sketch::split`
    and `Sketch::trim`; order pins `split_result_order_and_constraint` and
@@ -98,10 +98,10 @@ that state what to compare against Fusion.
 7. **Spline splits are a divergence. Pin stands (annotated).** Splitting a spline does not
    keep the original in Fusion — two new splines replace it — but the crate builds no
    splines, so a spline split returns an empty result. The reference mechanism is verified:
-   `SplitSketchRequest::processSpline` (@18021d8b0) gates on `TrimExtendUtil::isSplineFitPoint`,
-   rebuilds the two pieces through `createSplinePiece` (@18021be10 — start→split first, then
+   `SplitSketchRequest::processSpline` gates on `TrimExtendUtil::isSplineFitPoint`,
+   rebuilds the two pieces through `createSplinePiece` (start→split first, then
    split→end), transfers the constraints with `replaceConstraintOnSpline` (no new constraint is
-   submitted) and deletes the original through `deleteCurveToSplit` (@18021c8d0). The crate
+   submitted) and deletes the original through `deleteCurveToSplit`. The crate
    cannot build splines, so the divergence stands; differential confirmation of the rebuild is
    the only path to closing it. Isolated in the spline branch of `Sketch::split`; pinned by
    the ignored unit test `spline_split_is_divergence` in `sketch.rs` (the public API has no
@@ -111,13 +111,13 @@ that state what to compare against Fusion.
    with an empty result (the arc boundary computation is not implemented). The decompiled body
    confirms Fusion does trim arcs — the end cuts (trimType 1/2) trim the arc in place and the
    middle cut (trimType 3) builds two new pieces tied by a concentric constraint (raw `4`, the
-   arc branch of `TrimSketchRequest::processNonClosedCurve` @180233100) — so the divergence is
+   arc branch of `TrimSketchRequest::processNonClosedCurve`) — so the divergence is
    real and stays registered. Isolated in the arc branch of `Sketch::trim`; test
    `arc_trim_is_divergence`.
 9. **Mirrored copies get fresh flags. Pin stands (annotated).** The exact flag values a mirror
    copy carries are DT; the crate gives copies the fresh-geometry defaults (visible, not fixed,
    not a reference, not construction, not projected) rather than the source's flags. Annotated
-   check: the mirror request body (@1801e8c60 and its helpers) contains no flag-setting code —
+   check: the mirror request body and its helpers contain no flag-setting code —
    only reference validation — and the feature map records nothing about the copies' flags, so
    no reference counterpart exists to verify against; differential confirmation is the only
    path. Isolated in `Sketch::mirror`; test `mirror_copies_get_fresh_flags`.
@@ -125,7 +125,7 @@ that state what to compare against Fusion.
     Fusion's symmetry constraints attach to the endpoint `SketchPoint`s (§6.6, recorded); the
     crate models the pair at entity level — the constraint references the original curve and
     its mirror. The request-side mechanism is now verified: `MirrorSketchRequest::
-    addInferredConstraint` (@1801e86b0) walks the source→mirror dedup map and submits one
+    addInferredConstraint` walks the source→mirror dedup map and submits one
     constraint per pair with raw type `0x400` through `SketchRequest::addGeomConstraint`, its
     two references being the source key and the mirrored value — the point-vs-entity attachment
     question lives in how those references resolve, which the recorded §6.6 line already
@@ -151,11 +151,11 @@ that state what to compare against Fusion.
     from intersections with line and circle curves only: a spline target never finds a
     boundary, so it is deleted with an empty result (the no-intersections case), and a spline
     as a cutter is ignored. Fusion computes spline boundaries and rebuilds the trimmed
-    spline: `TrimSketchRequest::processSpline` (@180237350) trims the spline's ends through
-    `trimSplineStart` (@180238740) / `trimSplineEnd` (@180238150), rebuilds the pieces through
-    its own `createSplinePiece` (@180229110), transfers the constraints with
+    spline: `TrimSketchRequest::processSpline` trims the spline's ends through
+    `trimSplineStart` / `trimSplineEnd`, rebuilds the pieces through
+    its own `createSplinePiece`, transfers the constraints with
     `replaceConstraintOnSpline` (no new constraint) and deletes the original through the same
-    `deleteCurveToSplit` alias as split (@18021c8d0); the path gates on
+    `deleteCurveToSplit` alias as split; the path gates on
     `TrimExtendUtil::isSplineFitPoint`. The crate cannot build splines, so the divergence
     stands. Isolated in `Sketch::trim` and `Sketch::boundaries_for`; pinned by the ignored
     in-crate test `spline_trim_is_divergence` in `sketch.rs` (the public API has no spline
@@ -165,8 +165,8 @@ that state what to compare against Fusion.
 14. **Polygon duplicate-constraint error. RESOLVED (verified).** The §22.1 fixture "two calls
     with the same inscribed constraint leave one polygon and the request status reports
     `SketchConstraintHasSameConstraint`" is verified end to end: `PolygonRequest::onExecute`
-    (@1801f7210) gates its constraint on `MSketch::hasSameConstraint(sketch, points, 0x2000)`
-    (@18013eb60); the base `sameAsConstraint` (@1801276d0) matches a same-type constraint whose
+    gates its constraint on `MSketch::hasSameConstraint(sketch, points, 0x2000)`;
+    the base `sameAsConstraint` matches a same-type constraint whose
     reference list contains every input reference — the `0x2000` constraint carries one more
     reference than the input (the centre); the duplicate status carries the text "Constraint
     has already been applied to the selected sketch object." under the key
@@ -175,7 +175,7 @@ that state what to compare against Fusion.
     request leaves nothing behind (the fixture's "leave one polygon"). The previous "code 2"
     reading is refuted — the crate now raises the same code-3 error
     (`InvalidGeometry("polygon_duplicate_constraint")`) and aborts before pushing entities. The
-    reference decides by reference identity (`PassiveRefBase::operator==` @1802ca510 compares
+    reference decides by reference identity (`PassiveRefBase::operator==` compares
     cloning stream + asset); the crate's fresh entities per call can never match by reference,
     so the crate detects the duplicate by exact geometric identity of the line chain (the
     centre excluded, mirroring the reference's input vector). Active regression
@@ -208,10 +208,10 @@ that state what to compare against Fusion.
     lets NaN through. Active regression `conic_rho_boundaries` in `tests/uncertain.rs`.
 
 17. **Fillet constraint set and trim details. RESOLVED (verified).** The line-line branch of
-    `FilletSketchRequest::onExecute` (@181762870) computes the corner via `intersectWith`,
-    trims each input with `trimExtendLine` (@180212ec0 — the corner-side end is replaced by
+    `FilletSketchRequest::onExecute` computes the corner via `intersectWith`,
+    trims each input with `trimExtendLine` (the corner-side end is replaced by
     the tangency point, keeping the hint side; trims or extends as needed), then submits two
-    type-`1` point-on-curve constraints via `addCoincidentConstraints` @18020a530 (raw type 1
+    type-`1` point-on-curve constraints via `addCoincidentConstraints` (raw type 1
     per Point3D↔Curve3D pair, enum name not recoverable). The feature map records the result
     as "two tangencies" (§22.1, U-42 resolved for the tested pairs) and the request never
     adds a radius dimension. The §22.1 fixture (A=(1,1), B=(5,1), D=(5,4); fillet AB,BD hints
@@ -227,8 +227,8 @@ that state what to compare against Fusion.
 
 18. **Blend-curve geometry, trims, and G2 constraint type. RESOLVED (verified) — the crate's
     blend is a registered stub, and the reference produces a spline, not an arc.** The
-    reference facts are settled from `BlendCurveSketchRequest::onExecute` (@181601160) and the
-    solver's `SKs::SplineUtil::createBlendCurve` (@1802b9bf0): the request builds a
+    reference facts are settled from `BlendCurveSketchRequest::onExecute` and the
+    solver's `SKs::SplineUtil::createBlendCurve`: the request builds a
     `ConstrainedSpline3D` from the blend's fitted NURBS (the API's return type is
     `SketchFittedSpline`, feature map), loops the two input curves, reads each end's connect
     info, and submits one `CurveContinuityConstraint` per end — no trims anywhere in the body.

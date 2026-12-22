@@ -85,7 +85,7 @@ pub enum PolygonInput<'a> {
 }
 
 impl<'a> PolygonInput<'a> {
-    /// The scribed-polygon shape (0x1801_f98a0 / 0x1801_f9960).
+    /// The scribed-polygon shape.
     pub fn scribed(
         center_point: PointArg,
         edge_count: u32,
@@ -102,7 +102,7 @@ impl<'a> PolygonInput<'a> {
         }
     }
 
-    /// The edge-polygon shape (0x1801_f9960 / 0x1801_f9aa0).
+    /// The edge-polygon shape.
     pub fn edge(point_one: PointArg, point_two: PointArg, is_right: bool, edge_count: u32) -> Self {
         PolygonInput::Edge {
             point_one,
@@ -614,12 +614,12 @@ impl Sketch {
     /// the vertex average, U-40). Returns the line ids; an identical Polygon constraint is
     /// already present → the verified code-3 duplicate error (item 14).
     fn push_polygon(&mut self, vertices: &[Point3]) -> Result<Vec<EntityId>, SketchError> {
-        // Item 14: the reference's PolygonRequest::onExecute (@1801f7210) gates the constraint
-        // on MSketch::hasSameConstraint(sketch, points, 0x2000) (@18013eb60); the duplicate
+        // Item 14: the reference's PolygonRequest::onExecute gates the constraint
+        // on MSketch::hasSameConstraint(sketch, points, 0x2000); the duplicate
         // rejects the request with the status "Constraint has already been applied to the
         // selected sketch object." (key "SketchConstraintHasSameConstraint"), and X14 logs
         // code 3 (X14:68888–68906). The reference compares by reference identity (the
-        // base sameAsConstraint @1801276d0 requires the constraint's reference list to
+        // base sameAsConstraint requires the constraint's reference list to
         // contain every input reference, with one extra — the centre); the crate's fresh
         // entities per call can never match by reference, so the equivalent check is the
         // geometric identity of the line chain. The centre is not compared: the reference's
@@ -690,8 +690,8 @@ impl Sketch {
     /// §8.3 fillet: trims both inputs at the tangency points (the corner-side endpoint is
     /// replaced, the hint side kept), stores the tangent arc and records one Tangent
     /// constraint per trimmed input (§22.1: "adds two tangent constraints"). The reference
-    /// trims via `trimExtendLine` (@180212ec0) and submits two type-`1` point-on-curve
-    /// constraints (`addCoincidentConstraints` @18020a530, raw type 1, enum name not
+    /// trims via `trimExtendLine` and submits two type-`1` point-on-curve
+    /// constraints (`addCoincidentConstraints`, raw type 1, enum name not
     /// visible); it adds no dimension. Line-line pairs only — other pairs are a registered
     /// simplification (`UNCERTAIN.md` item 17).
     pub fn add_fillet(
@@ -728,7 +728,7 @@ impl Sketch {
         self.trim_curve_line_to(id1, corner, t1);
         self.trim_curve_line_to(id2, corner, t2);
         // One tangency constraint per trimmed input. The reference submits two type-`1`
-        // point-on-curve constraints (`addCoincidentConstraints` @18020a530) and the feature
+        // point-on-curve constraints (`addCoincidentConstraints`) and the feature
         // map records the result as two tangencies; the crate models the pair at curve level.
         self.constraints
             .push(crate::constraints::GeometricConstraint::Tangent {

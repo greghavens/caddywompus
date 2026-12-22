@@ -7,7 +7,7 @@
 //! between each original and its mirror, the boundary constraints split/trim submit
 //! (kinds verified per case — coincident at end trims, collinear between the pieces of a
 //! middle line cut, concentric for split arcs and middle arc cuts; the raw codes come from
-//! the constraint-name decoder @18017cc10), the tangent constraint the fillet creator
+//! the constraint-name decoder), the tangent constraint the fillet creator
 //! submits (two per fillet, one per trimmed pair), the
 //! polygon constraint the polygon creators submit (internal code `0x2000`, §11.3) and
 //! the smooth constraint the G2 blend creator submits (internal code `0x200`).
@@ -44,7 +44,7 @@ pub enum GeometricConstraint {
     Collinear { first: EntityId, second: EntityId },
     /// A tangent constraint between two curves touching at one point. The fillet creator
     /// records exactly two per fillet (one per trimmed input). The reference instead submits
-    /// two type-`1` point-on-curve constraints (`addCoincidentConstraints` @18020a530) and
+    /// two type-`1` point-on-curve constraints (`addCoincidentConstraints`) and
     /// the feature map records the result as two tangencies; the tangent point itself is not
     /// stored in the record (`UNCERTAIN.md` item 17).
     Tangent { first: EntityId, second: EntityId },

@@ -22,7 +22,7 @@ pub const IS_2D_POINT_TOLERANCE: f64 = 1e-6;
 pub const IS_2D_CURVE_TOLERANCE: f64 = 1.01e-6;
 
 /// `is2D` epsilon for a legacy text placement matrix: the kernel's
-/// `AcGeMatrix3d::operator==` (@18003d560) calls two matrices equal when, for each of the four
+/// `AcGeMatrix3d::operator==` calls two matrices equal when, for each of the four
 /// columns of the upper 3×4 block, the sum of that column's squared cell differences is ≤
 /// `1e-12` squared; the homogeneous last row is never compared. The tolerance is the kernel
 /// data symbol `DAT_18013f0c8`, read from the binary (`UNCERTAIN.md` item 2).
@@ -545,7 +545,7 @@ fn z_ok(z: f64, tol: f64) -> bool {
     z.abs() <= tol
 }
 
-/// Mirrors the kernel's `AcGeMatrix3d::operator==` (@18003d560): the matrix counts as the
+/// Mirrors the kernel's `AcGeMatrix3d::operator==`: the matrix counts as the
 /// identity when, for each of the four columns of the upper 3×4 block (row-major flat cells),
 /// the sum of that column's three squared cell differences is ≤ [`IS_2D_MATRIX_TOLERANCE`]
 /// squared; the homogeneous last row (cells 12..16) is never compared. The addition order
