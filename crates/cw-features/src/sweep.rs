@@ -89,7 +89,7 @@ use crate::assembly::OccurrenceId;
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
-use crate::extrude::{FeatureOperations, value_text};
+use crate::extrude::FeatureOperations;
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::loft::Path;
 use crate::loft::SketchCurveId;
@@ -1585,10 +1585,10 @@ fn create_sweep(
         ));
     }
     let param_ids = [param_ids[0], param_ids[1], param_ids[2], param_ids[3]];
-    write_expr(comp, param_ids[0], &value_text(input.distance_one()));
-    write_expr(comp, param_ids[1], &value_text(input.distance_two()));
-    write_expr(comp, param_ids[2], &value_text(input.taper_angle()));
-    write_expr(comp, param_ids[3], &value_text(input.twist_angle()));
+    comp.write_value(param_ids[0], input.distance_one());
+    comp.write_value(param_ids[1], input.distance_two());
+    comp.write_value(param_ids[2], input.taper_angle());
+    comp.write_value(param_ids[3], input.twist_angle());
 
     // The state is stored on parametric designs only: a direct feature has no
     // timeline object, so its readbacks return null.
@@ -1598,13 +1598,6 @@ fn create_sweep(
     }
 
     Ok(id)
-}
-
-/// Overwrites one parameter's expression with the settled text.
-fn write_expr(comp: &mut Component, pid: ParamId, text: &str) {
-    if let Some(param) = comp.param_mut(pid) {
-        param.set_expression(text);
-    }
 }
 
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
@@ -1941,9 +1934,9 @@ mod tests {
             let s = SweepFeatures::new(&comp).item(0).unwrap();
             assert_eq!(s.id(), id);
             assert_eq!(s.distance_one().unwrap().role(), "DistanceOne");
-            assert_eq!(s.distance_one().unwrap().expression(), "0.5");
-            assert_eq!(s.taper_angle().unwrap().expression(), "0.25");
-            assert_eq!(s.distance_two().unwrap().expression(), "1");
+            assert_eq!(s.distance_one().unwrap().expression(), "0.50");
+            assert_eq!(s.taper_angle().unwrap().expression(), "14.3 deg");
+            assert_eq!(s.distance_two().unwrap().expression(), "1.00");
         }
         // The edit path is the parameter itself (§21.1d: ModelParameter edits
         // are not gated).
