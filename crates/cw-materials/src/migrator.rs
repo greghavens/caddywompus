@@ -827,12 +827,12 @@ pub trait Env {
     fn spawn_worker(&mut self, invocation: &WorkerInvocation) -> Option<i32>;
     /// Copy a favourites file without overwriting .
     fn copy_favourites_file(&mut self, from: &Path, to: &Path) -> std::io::Result<()>;
-    /// Sleep (§9.1 `terminate`: `Ns::Utility::sleep` after the `wmic` run; the duration is
-    /// not documented).
+    /// Sleep (§9.1 `terminate`: `Ns::Utility::sleep` after the `wmic` run; the
+    /// duration is 2 seconds, decoded from the double at 0x1400451a8).
     fn sleep(&mut self, secs: u64);
-    /// End every running `adexmtsv.exe` (§9.1 `terminate`: `wmic` on the `process` alias,
-    /// filtered on `ExecutablePath` equal to `<dir>\adexmtsv.exe`, `DELETE` verb, through
-    /// `QProcess`).
+    /// End every running `adexmtsv.exe` (§9.1 `terminate`: `wmic process WHERE
+    /// ExecutablePath='<dir>\adexmtsv.exe' DELETE`, through `QProcess`; see
+    /// [`terminate_wmic_args`] for the decoded argv).
     fn terminate_hosts(&mut self);
     /// initialise the asset library manager (the in-process branch, §9.1).
     fn asset_library_manager_init(&mut self) -> bool;
@@ -889,8 +889,9 @@ pub fn dispatch(argv: &[String], paths: &MigratorPaths<'_>, env: &mut dyn Env) -
 fn terminate(env: &mut dyn Env) -> i32 {
     env.log("Material Library Migrator started");
     env.terminate_hosts();
-    // The sleep duration of `Ns::Utility::sleep` is not documented (§9.1).
-    env.sleep(0);
+    // `Ns::Utility::sleep` runs for 2.0 seconds after the `wmic` run (§9.1,
+    // decoded: the double at 0x1400451a8).
+    env.sleep(2);
     0
 }
 
@@ -1086,15 +1087,28 @@ fn run_export(base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 
     0
 }
 
-/// The `terminate` `wmic` invocation (§9.1): the `process` alias, filtered on the
-/// `ExecutablePath` property being equal to `<dir>\adexmtsv.exe`, with the `DELETE` verb.
-/// The exact argument text is a T-MIG-1 capture (U-MIG-2); this is the reconstructed form.
+/// The `terminate` `wmic` invocation (§9.1, decoded from `FUN_14000e4c0`): the argv
+/// vector is exactly `process`, `WHERE`, `ExecutablePath='<escaped path>'`, `DELETE` —
+/// the `wmic` program itself is passed separately to the spawn worker
+/// (`QProcess::start`'s program), and there is no `call` token. The target path joins
+/// `<dir>` and `adexmtsv.exe` with the native separator guarantee (FUN_1400133b0 /
+/// FUN_140013440: one `\` unless the dir is empty or already ends in `/`, `\`, or
+/// `:`), and every `\` is doubled (`QString::replace`, asm 0x14000e6e2–0x14000e6ff)
+/// before the single-quote wrapping.
 #[must_use]
 pub fn terminate_wmic_args(exe_dir: &str) -> Vec<String> {
+    // Separator guarantee: append `\` unless the dir is empty or ends `/`, `\`, `:`.
+    let mut path = exe_dir.to_string();
+    if !path.is_empty() && !path.ends_with('/') && !path.ends_with('\\') && !path.ends_with(':') {
+        path.push('\\');
+    }
+    path.push_str("adexmtsv.exe");
+    // Every `\` → `\\` on the full path, before the single-quote wrapping.
+    let escaped = path.replace('\\', "\\\\");
     vec![
         "process".to_string(),
-        format!("where \"ExecutablePath='{exe_dir}\\adexmtsv.exe'\""),
-        "call".to_string(),
+        "WHERE".to_string(),
+        format!("ExecutablePath='{escaped}'"),
         "DELETE".to_string(),
     ]
 }
@@ -1421,6 +1435,35 @@ mod tests {
             FavouritesResult::Copied(source)
         );
         assert_eq!(env.copies.len(), 1);
+    }
+
+    #[test]
+    fn terminate_wmic_args_matches_the_decoded_form() {
+        // U-MIG-2 (resolved 2026-12-22): the native argv is exactly
+        // [process, WHERE, ExecutablePath='<escaped>', DELETE] — no `call`
+        // token, single-quoted filter, every `\` doubled before the quoting.
+        let args = terminate_wmic_args("C:\\Program Files\\Autodesk");
+        assert_eq!(
+            args,
+            vec![
+                "process".to_string(),
+                "WHERE".to_string(),
+                "ExecutablePath='C:\\\\Program Files\\\\Autodesk\\\\adexmtsv.exe'".to_string(),
+                "DELETE".to_string(),
+            ]
+        );
+        // Separator guarantee: a dir already ending in `\` is not doubled; every
+        // backslash of the FULL joined path is doubled before the quoting.
+        assert_eq!(
+            terminate_wmic_args("C:\\dir\\")[2],
+            "ExecutablePath='C:\\\\dir\\\\adexmtsv.exe'"
+        );
+        // Empty dir and drive-colon dir: no separator appended.
+        assert_eq!(terminate_wmic_args("")[2], "ExecutablePath='adexmtsv.exe'");
+        assert_eq!(
+            terminate_wmic_args("C:")[2],
+            "ExecutablePath='C:adexmtsv.exe'"
+        );
     }
 
     #[test]

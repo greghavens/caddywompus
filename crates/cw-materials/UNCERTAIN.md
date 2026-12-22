@@ -91,12 +91,27 @@ is removed (settled evidence); the resolved contract — the search covers the w
 compiled-in list, including the last id — is asserted by the active unit test
 `fallback_search_covers_the_whole_compiled_in_list`.
 
-## U-MIG-2 — terminate `wmic` argument text (§9.1)
+## U-MIG-2 — terminate `wmic` argument text (§9.1) — RESOLVED
 
-The `terminate` command runs the Windows `wmic` tool on the `process` alias, filtered on the
-`ExecutablePath` property being equal to `<dir>\adexmtsv.exe`, with the `DELETE` verb, through
-`QProcess`. The exact argument text is a T-MIG-1 capture (a captured log under Wine);
-`migrator::terminate_wmic_args` is the reconstructed form.
+Resolved 2026-12-22. The `terminate` command builds the `wmic` invocation in
+`FUN_14000e4c0` (lines 12328–12923). The program is `QString("wmic")` (wide
+literal @0x140044d58), passed to the spawn worker separately as `QProcess::start`'s
+program — not an argv element. The argv vector is exactly four elements: `process`
+(@0x140044d70), `WHERE` (@0x140044d80), `ExecutablePath='<escaped path>'`, and
+`DELETE` (@0x140044db8, appended by a vector-append @0x14000f11b). There is no `call`
+token; the dispatch word `terminate` (@0x140044dc8) never reaches the argv. The
+target path is `<dir>\adexmtsv.exe`: `<dir>` comes from
+platformGetExecutableDirectory with trailing separators stripped (FUN_140014900,
+floored at the UNC/drive prefix FUN_140014af0), and `adexmtsv.exe` is appended with
+a separator guarantee (FUN_1400133b0: one `\` unless the directory is empty or
+already ends in `/`, `\`, or `:`). The full path is then escaped by
+`QString::replace` turning every `\` into `\\` (before = 1 wchar @0x140044d6c, after
+= 2 wchars @0x140044d64, asm 0x14000e6e2–0x14000e6ff) BEFORE the single-quote
+wrapping; no double-quote literal appears anywhere in the function. The spawn worker
+(FUN_14000db10) starts the process with mode 3 and sets no working directory at this
+call site; `Ns::Utility::sleep` then runs for 2.0 seconds (double @0x1400451a8).
+`migrator::terminate_wmic_args` is the decoded form, asserted by the active unit test
+`terminate_wmic_args_matches_the_decoded_form`.
 
 ## U-MIG-3 — migrator exit codes (§9.1, §9.6) — RESOLVED
 
