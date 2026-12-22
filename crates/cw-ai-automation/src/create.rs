@@ -111,7 +111,7 @@ fn role_expressions(feature_type: &str, object: &Value) -> Vec<String> {
 }
 
 /// The feature class each creatable `featureType` maps to; `None` for the types with no
-/// design-layer class (pins, reported by the caller).
+/// design-layer class (the caller reports them as unavailable).
 fn feature_class(feature_type: &str) -> Option<FeatureClass> {
     match feature_type {
         "box" => Some(FeatureClass::Box),
