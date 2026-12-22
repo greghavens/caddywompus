@@ -10,7 +10,7 @@ use crate::error::{DrawingError, DrawingResult};
 use crate::settings::{CenterLineOptions, CenterMarkOptions};
 
 /// Sheet generation switches and omission rules (§6.2).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct GlobalPreferences {
     omit_keywords: String,
@@ -72,7 +72,7 @@ impl GlobalPreferences {
 }
 
 /// One generated assembly sheet (§6.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct AssemblySheetPreferences {
     pub is_parts_list_included: bool,
@@ -81,7 +81,7 @@ pub struct AssemblySheetPreferences {
 }
 
 /// Auto-dimension switches (§6.7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct AutoDimensionPreferences {
     pub is_auto_dimension_enabled: bool,
@@ -106,7 +106,7 @@ impl Default for AutoDimensionPreferences {
 }
 
 /// View defaults of one generated sheet kind (§6.8).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DrawingViewPreferences {
     style: DrawingViewStyleTypes,
     tangent: TangentEdgeDisplayTypes,
@@ -182,7 +182,7 @@ impl DrawingViewPreferences {
 }
 
 /// Main or sub-assembly preferences (§6.3).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct AssemblyPreferences {
     pub iso_view_sheet_preferences: AssemblySheetPreferences,
@@ -211,7 +211,7 @@ impl Default for AssemblyPreferences {
 }
 
 /// Which views a part sheet gets (§6.5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct ComponentSheetViewPreferences {
     pub is_orthogonal_view_added: bool,
@@ -219,7 +219,7 @@ pub struct ComponentSheetViewPreferences {
 }
 
 /// Part or folded-model preferences (§6.5).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct ComponentPreferences {
     pub sheet_view_preferences: ComponentSheetViewPreferences,
@@ -241,7 +241,7 @@ impl Default for ComponentPreferences {
 }
 
 /// Flat-pattern sheet contents (§6.6).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct FlatPatternOrthogonalViewPreferences {
     pub is_folded_model_isometric_view_added: bool,
@@ -250,7 +250,7 @@ pub struct FlatPatternOrthogonalViewPreferences {
 }
 
 /// Flat-pattern preferences (§6.6).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct FlatPatternPreferences {
     pub orthogonal_view_sheet_preferences: FlatPatternOrthogonalViewPreferences,
@@ -273,7 +273,7 @@ impl Default for FlatPatternPreferences {
 }
 
 /// The preference hub (§6.1).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct AutomationPreferences {
     pub global_preferences: GlobalPreferences,
