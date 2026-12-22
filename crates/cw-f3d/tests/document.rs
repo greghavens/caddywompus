@@ -11,8 +11,8 @@ use common::build::{
 use cw_f3d::design::RecordHeader;
 use cw_f3d::preview::{PreviewPatterns, PreviewSize};
 use cw_f3d::{
-    Design, DocumentRule, F3dDocument, MetaHeader, MetaStream, RecordData, SaveOptions, Segment,
-    TypeEntry,
+    Design, DocumentRule, F3dDocument, MetaHeader, MetaStream, RecordData, SaveOptions, SaveStamp,
+    Segment, TypeEntry,
 };
 use cw_zip::{DosDateTime, Method, WriterOptions, ZipArchive, ZipWriter};
 
@@ -20,8 +20,9 @@ use cw_zip::{DosDateTime, Method, WriterOptions, ZipArchive, ZipWriter};
 fn a_built_document_is_well_formed_and_saved_in_fusion_order() {
     let doc = document(&[BODY]);
     assert!(doc.check().is_empty(), "{:?}", doc.check());
+    let modified = DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap();
     let options = SaveOptions {
-        modified: Some(DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap()),
+        stamp: SaveStamp::At(modified),
         reencode: false,
     };
     let bytes = doc.save(&options).unwrap();
@@ -49,20 +50,19 @@ fn a_built_document_is_well_formed_and_saved_in_fusion_order() {
             "FusionAssetName[Active]/Previews/small.png",
         ]
     );
-    assert!(
-        archive
-            .entries()
-            .iter()
-            .all(|e| e.modified() == options.modified.unwrap())
-    );
+    assert!(archive.entries().iter().all(|e| e.modified() == modified));
 
     let again = F3dDocument::open(&bytes).unwrap();
     assert!(again.check().is_empty());
-    assert_eq!(again.save(&SaveOptions::default()).unwrap(), bytes);
+    let kept = SaveOptions {
+        stamp: SaveStamp::Kept,
+        reencode: false,
+    };
+    assert_eq!(again.save(&kept).unwrap(), bytes);
     let reencoded = again
         .save(&SaveOptions {
             reencode: true,
-            ..SaveOptions::default()
+            ..kept
         })
         .unwrap();
     assert_eq!(reencoded, bytes);
@@ -215,7 +215,7 @@ fn save_time() -> DosDateTime {
 
 fn saved(doc: &F3dDocument<'_>) -> Vec<u8> {
     doc.save(&SaveOptions {
-        modified: Some(save_time()),
+        stamp: SaveStamp::At(save_time()),
         reencode: false,
     })
     .unwrap()
