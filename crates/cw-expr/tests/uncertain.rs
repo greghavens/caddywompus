@@ -163,7 +163,7 @@ fn log_base() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native rounding helpers convert to the argument's own unit, floor/ceil/round there within a hair of tolerance around exact halves and convert back, so round(2.5)=3, round(-2.5)=-3 and floor(1.5 in)=1 in match cw; but native sign returns only 0 or 1 (above zero gives 1, zero, negative or NaN give 0), never -1, and native function results carry no unit, so sign(-2 in) is 0 unitless in Fusion where cw gives -1 in = -2.54 cm"]
 fn rounding_rules() {
     // "round(2.5)" 3, "round(-2.5)" -3; "floor(1.5 in)" 1 in (rounded in inches).
     assert_eq!(ev("round(2.5)", "").unwrap(), 3.0);
@@ -181,7 +181,7 @@ fn modulo_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native max/min fold compares the first two children's raw evaluated values with a minsd/maxsd instruction and builds the result as a bare success result with an empty unit, so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
 fn max_min_arity_and_unit() {
     // "max(4)" is 4; the result unit is the first dimensioned argument's.
     assert_eq!(ev("max(4)", "").unwrap(), 4.0);

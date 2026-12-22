@@ -179,12 +179,40 @@ and each has a test in `tests/uncertain.rs` marked
 16. **Rounding.** `round` rounds halves away from zero; `floor`, `ceil`, `round` and `sign` act
     in the argument's own unit. `policy::round_half`, `policy::rounding_unit`; test
     `rounding_rules`.
+    RESOLVED IN PART, PIN STANDS: `round` truncates toward zero and a tie (fraction 0.5) goes
+    away from zero — `round(2.5)` is 3 and `round(-2.5)` is -3; both hold in every version
+    branch (the exact tie sits inside both tolerance windows, and the two direction rules
+    agree on ±2.5). `floor`/`ceil` nudge by a tolerance first (`floor(EPS + x)`,
+    `ceil(x - EPS)`). The unit-path half is unconfirmed: `floor(1.5 in)` needs the argument's
+    unit to flow through the rounding helper's unit conversion, which is not fully traced.
+    `sign` diverges: native sign is 1.0 for x > 0 and 0.0 otherwise — never -1 — so cw's -1
+    (pinned as -2.54 cm in an inch document) has no native counterpart. Version-sensitive
+    case the pin does not test: `round(-0.5)` is 1 below version 5 (the direction rule reads
+    the sign of the truncated value, which is +0 for -0.5) and -1 from version 5 on.
+    RESOLVED WITH DIVERGENCE: the rounding helpers act in the argument's own unit — the value is
+    converted to the argument's unit, floored/ceiled/rounded there within a hair of tolerance
+    around exact halves, and converted back to the internal unit — so `round(2.5)` = 3,
+    `round(-2.5)` = −3 and `floor(1.5 in)` = 1 in match cw. `sign` diverges: the native sign
+    returns only 0 or 1 (a value above zero gives 1; zero, a negative value or not-a-number give
+    0), never −1, and native function results carry no unit at all, so `sign(-2 in)` is 0
+    unitless in Fusion where cw gives −1 in (−2.54 cm). The pin stays ignored.
 17. **Modulo** takes the sign of the dividend and is computed in internal units.
     `policy::modulo`; test `modulo_rules`.
 18. **`max` / `min`** take one or more arguments; the result has the first dimensioned
     argument's unit. `policy::MIN_VARIADIC_ARGS`; test `max_min_arity_and_unit`.
+    RESOLVED WITH DIVERGENCE: the native fold compares the first two children's raw evaluated
+    values with minsd/maxsd — no unit conversion — and builds the result as a bare success with
+    an empty unit, so a multi-argument `max`/`min` is dimensionless; only a single argument is
+    copied through verbatim with its unit intact. cw instead returns the first dimensioned
+    argument's unit (defaulting dimensionless siblings to it), so `max(1; 2 in; 3 mm)` carries
+    inches in cw and no unit in Fusion. The pin stays ignored.
 19. **`random()`** takes no argument and returns a uniform value in `[0, 1)`.
     `policy::RANDOM_ARITY`; test `random_form`.
+    RESOLVED WITH DIVERGENCE: native `random` has no arity gate at all — its dispatch case
+    returns before the child-evaluation preamble, so the argument list is never evaluated —
+    and returns `rand()/32767.0`, which lies in [0, 1] INCLUSIVE (`rand()` can return 32767).
+    cw enforces arity 0 at compile time and draws in [0, 1). Both halves of the pin diverge
+    (the argument handling and the upper endpoint); the pin stands.
 20. **Dimensionless results take the expected unit**, including ratios (`10 mm / 2 mm`
     expected in mm is 5 mm), and a product of bare numbers takes it once (`2 * 3` is 6 mm).
     `policy::DIMENSIONLESS_RESULT_TAKES_EXPECTED_UNIT`; test
@@ -195,6 +223,12 @@ and each has a test in `tests/uncertain.rs` marked
     is a condition (non-zero is true). `policy::BOOLEANS_AS_NUMBERS`,
     `policy::NUMBERS_AS_CONDITIONS`; test `booleans_and_conditions`.
 23. **Equality** of numbers is exact. `policy::values_equal`; test `exact_equality`.
+    RESOLVED IN PART, PIN STANDS: numeric equality is version-gated. Below version 6 the
+    comparison is exact IEEE equality, so `0.1 + 0.2 == 0.3` is false (0.0) — matching cw.
+    From version 6 it is a tolerance comparison (|difference| < 1e-8), and the 0.1+0.2 gap is
+    ≈ 5.5e-17, so the same expression is true (1.0). The document version is injected by the
+    caller and not derivable from the expression text (see Not implemented), so cw pins the
+    exact branch; the tolerance branch is confirmed for version-6-and-later documents.
 24. **Non-finite values** (division by zero, a function outside its domain) are errors, and
     every intermediate value is checked, so `max(1; sqrt(-1))` and `if(sqrt(-1) > 0; 1; 2)`
     fail too; `if` evaluates only the chosen branch. `policy::NON_FINITE_IS_ERROR`,
