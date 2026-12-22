@@ -1163,6 +1163,7 @@ impl State {
             | Op::RenameBrowserGroup(..)
             | Op::DeleteBrowserGroup(..) => self.apply_group_op(op, &mut events)?,
             Op::Construction(c) => self.apply_construction(c, &mut events)?,
+            Op::Analysis(a) => self.apply_analysis(a)?,
             Op::DeleteParameter(index) => {
                 let name = self
                     .params
