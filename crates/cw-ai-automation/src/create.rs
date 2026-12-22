@@ -107,8 +107,6 @@ fn feature_class(feature_type: &str) -> Option<FeatureClass> {
         "extrude" => Some(FeatureClass::Extrude),
         "revolve" => Some(FeatureClass::Revolve),
         "hole" => Some(FeatureClass::Hole),
-        "fillet" => Some(FeatureClass::Fillet),
-        "chamfer" => Some(FeatureClass::Chamfer),
         "circularPattern" => Some(FeatureClass::CircularPattern),
         "rectangularPattern" => Some(FeatureClass::RectangularPattern),
         "split" => Some(FeatureClass::SplitBody),
@@ -142,10 +140,10 @@ pub fn run(
     match feature_type {
         "box" => crate::primitives::create_box(design, &object, tokens),
         "cylinder" => crate::primitives::create_cylinder(design, &object, tokens),
-        "sphere" | "torus" | "coil" | "extrude" | "revolve" | "hole" | "fillet" | "chamfer"
-        | "circularPattern" | "rectangularPattern" | "split" => {
-            create_feature(design, feature_type, &object, tokens)
-        }
+        "fillet" => crate::blends::create_fillet(design, &object, tokens),
+        "chamfer" => crate::blends::create_chamfer(design, &object, tokens),
+        "sphere" | "torus" | "coil" | "extrude" | "revolve" | "hole" | "circularPattern"
+        | "rectangularPattern" | "split" => create_feature(design, feature_type, &object, tokens),
         "sketch" => create_sketch(design, &object, tokens),
         "userParameter" => create_user_parameters(design, &object),
         "sketchEntity"

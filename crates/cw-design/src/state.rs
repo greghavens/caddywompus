@@ -356,6 +356,8 @@ pub(crate) struct State {
     pub assets: crate::assets::AssetStore,
     /// The geometry of placed sketches and the profile inputs of features.
     pub sketches: crate::sketch_geometry::SketchStore,
+    /// The fillet and chamfer definitions.
+    pub(crate) blends: crate::blends::BlendStore,
     /// The configuration tables.
     pub configs: crate::configurations::table::ConfigStore,
     /// The joint origins, joints, rigid groups, motion links, tangent relationships and
@@ -534,6 +536,7 @@ impl State {
             configs: crate::configurations::table::ConfigStore::default(),
             assets: crate::assets::AssetStore::default(),
             sketches: crate::sketch_geometry::SketchStore::default(),
+            blends: crate::blends::BlendStore::default(),
             assemblies: crate::assemblies::store::AssemblyStore::default(),
             direct_solids: BTreeMap::new(),
         }
@@ -1258,6 +1261,7 @@ impl State {
             Op::Config(c) => self.apply_config(c, &mut events)?,
             Op::Asset(a) => self.apply_asset(a)?,
             Op::Sketch(s) => self.apply_sketch_op(s, &mut events)?,
+            Op::Blend(b) => self.apply_blend_op(b)?,
             Op::Assembly(a) => self.apply_assembly_op(a, &mut events)?,
             Op::AddSolidBodies(component, solids) => {
                 if !self.components.contains_key(component) {

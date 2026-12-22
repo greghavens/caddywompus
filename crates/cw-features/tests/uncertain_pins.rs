@@ -113,8 +113,8 @@ fn role_units_mapping() {
     assert_eq!(role_units("TaperAngle"), "rad");
     assert_eq!(role_units("countU"), "");
     assert_eq!(role_units("Rotate Angle"), "rad");
-    // Inferred (not pinned by §24.6):
-    assert_eq!(role_units("MidParams"), "cm");
+    // Inferred (not pinned by §24.6); a mid point position is a number from 0 to 1:
+    assert_eq!(role_units("MidParams"), "");
     assert_eq!(role_units("Revolutions"), "cm");
 }
 

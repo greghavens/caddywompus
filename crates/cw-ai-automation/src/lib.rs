@@ -16,6 +16,7 @@
 
 pub mod apidoc;
 pub mod automated_modeling;
+pub mod blends;
 pub mod compute;
 pub mod create;
 pub mod delete;

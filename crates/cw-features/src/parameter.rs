@@ -162,11 +162,13 @@ pub const UNITLESS_ROLES: &[&str] = &[
     "TangencyWeight",
     "Start Weight",
     "End Weight",
+    "MidParams",
 ];
 
 /// The expected unit string of a role: `cm` for lengths, `rad` for angles, `""` for
-/// unitless counts and weights. Read off the §24.6 role list; roles the section does not
-/// pin down (`MidParams`) are registered in `UNCERTAIN.md`.
+/// unitless counts, weights and positions. Read off the §24.6 role list; a variable-radius
+/// fillet's `MidParams` is the mid point's position along the edge, a number between 0
+/// and 1, so it is unitless.
 #[must_use]
 pub fn role_units(role: &str) -> &'static str {
     match role {
@@ -183,7 +185,7 @@ pub fn role_units(role: &str) -> &'static str {
         | "Angle2"
         | "TotalAngle" => "rad",
         // Unitless counts and weights.
-        "countU" | "countV" | "TangencyWeight" | "Start Weight" | "End Weight" => "",
+        "countU" | "countV" | "TangencyWeight" | "Start Weight" | "End Weight" | "MidParams" => "",
         // Everything else in the §24.6 list is a length (cm internally), including the
         // chamfer labels that contain a space exactly as §24.6 shows them.
         _ => "cm",

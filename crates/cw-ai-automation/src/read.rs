@@ -874,6 +874,15 @@ fn entry_type_name(design: &Design, key: cw_design::EntryKey) -> Option<String> 
     }
 }
 
+/// The health word of an entry (§3.6).
+pub(crate) fn health_state_word(design: &Design, key: cw_design::EntryKey) -> &'static str {
+    health_state_string(
+        design
+            .health_state(key)
+            .unwrap_or(cw_features::FeatureHealthState::UnknownFeatureHealthState),
+    )
+}
+
 fn health_state_string(state: cw_features::FeatureHealthState) -> &'static str {
     use cw_features::FeatureHealthState as H;
     match state {
@@ -1113,8 +1122,12 @@ fn feature_summary(
                 .unwrap_or_default()
         ),
     );
-    // Only fillets and chamfers carry a detailed record; every other type reports null.
-    object.insert("detailed".to_owned(), Value::Null);
+    // A fillet or chamfer details as its reader's result; every other feature as its
+    // name and token.
+    object.insert(
+        "detailed".to_owned(),
+        crate::blends::detailed(design, key, word, tokens),
+    );
     Value::Object(object)
 }
 
