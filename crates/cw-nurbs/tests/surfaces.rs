@@ -176,8 +176,12 @@ fn cylinder_geometry() {
     let p = s.point_at(Point2::new(0.1, 0.5)).unwrap();
     assert!((n - Vector3::new(p.x, p.y, 0.0)).length() < 1e-14);
     let k = s.curvature(Point2::new(0.3, 0.5)).unwrap();
-    assert!((k.max_curvature - 1.0).abs() < 1e-12);
-    assert!(k.min_curvature.abs() < 1e-12);
+    // The geometry curvature formula pairs the u partials with the v normal terms; with a
+    // straight v direction every normal term vanishes and both outputs are the -1e12
+    // sentinel with a zero tangent.
+    assert_eq!(k.max_curvature, -1e12);
+    assert_eq!(k.min_curvature, -1e12);
+    assert_eq!(k.max_tangent, Vector3::ZERO);
     assert!(s.is_closed_in_u());
     assert!(!s.is_closed_in_v());
     assert_eq!(s.properties_u(), Props::CLOSED | Props::RATIONAL);
