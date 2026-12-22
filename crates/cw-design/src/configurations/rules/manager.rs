@@ -973,7 +973,13 @@ mod tests {
                         vec![
                             set("nope", SetOperator::Equals, 1.0),
                             set("prop", SetOperator::Equals, 1.0),
-                            set("p", SetOperator::Unknown, 1.0),
+                            {
+                                let mut s = set("p", SetOperator::Equals, 1.0);
+                                if let Statement::Set(b) = &mut s {
+                                    b.op_code = "BOGUS".into();
+                                }
+                                s
+                            },
                         ],
                     )],
                     ..ModifyInput::default()
