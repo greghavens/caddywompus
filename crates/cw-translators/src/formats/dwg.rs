@@ -20,7 +20,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cw_math::{Point3, Vector3};
 
-use super::cad::{CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, from_ocs};
+use super::cad::{
+    CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, DEFAULT_MATERIAL,
+    DEFAULT_MATERIALS, DEFAULT_SCALES, DEFAULT_VARIABLES, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES,
+    STANDARD_MLEADER_STYLE, VisualStyleDef, from_ocs, standard_table_style,
+};
 use super::export2d::rgb_to_aci;
 use crate::error::{Result, TranslatorError};
 
@@ -833,6 +837,12 @@ impl Streams {
     /// An object: its type, (release 2007) the placeholder of its data size, its handle
     /// and no extended data.
     fn object(ver: CadVersion, type_code: u16, handle: u64) -> Self {
+        Self::object_with_eed(ver, type_code, handle, &[])
+    }
+
+    /// An object with extended data: per application its data size in bytes, the
+    /// application's record handle and the data items, then a zero size.
+    fn object_with_eed(ver: CadVersion, type_code: u16, handle: u64, eed: &[(u64, &[u8])]) -> Self {
         let mut s = Self::new(ver);
         if ver == CadVersion::R2007 {
             s.d.bs(type_code as i16);
@@ -842,6 +852,13 @@ impl Streams {
             s.d.ot(type_code);
         }
         s.d.handle(0, handle);
+        for &(app, data) in eed {
+            s.d.bs(data.len() as i16);
+            s.d.handle(5, app);
+            for &b in data {
+                s.d.rc(b);
+            }
+        }
         s.d.bs(0);
         s
     }
@@ -975,37 +992,19 @@ mod ty {
     pub const DIMSTYLE: u16 = 0x45;
     pub const MLINESTYLE: u16 = 0x49;
     pub const LWPOLYLINE: u16 = 0x4d;
-    /// The first class number; the classes follow in [`super::CLASSES`] order.
+    /// The first class number; the classes follow in [`DRAWING_CLASSES`] order.
+    ///
+    /// [`DRAWING_CLASSES`]: crate::formats::cad::DRAWING_CLASSES
     pub const DICTIONARYWDFLT: u16 = 500;
     pub const PLACEHOLDER: u16 = 501;
     pub const LAYOUT: u16 = 502;
+    pub const MATERIAL: u16 = 503;
+    pub const VISUALSTYLE: u16 = 504;
+    pub const SCALE: u16 = 505;
+    pub const TABLESTYLE: u16 = 506;
+    pub const MLEADERSTYLE: u16 = 507;
+    pub const DICTIONARYVAR: u16 = 508;
 }
-
-/// A class of the class section: DXF name, C++ class name, whether it makes entities.
-struct ClassDef {
-    dxf: &'static str,
-    cpp: &'static str,
-    entity: bool,
-}
-
-/// The classes a written drawing uses, numbered from 500.
-static CLASSES: [ClassDef; 3] = [
-    ClassDef {
-        dxf: "ACDBDICTIONARYWDFLT",
-        cpp: "AcDbDictionaryWithDefault",
-        entity: false,
-    },
-    ClassDef {
-        dxf: "ACDBPLACEHOLDER",
-        cpp: "AcDbPlaceHolder",
-        entity: false,
-    },
-    ClassDef {
-        dxf: "LAYOUT",
-        cpp: "AcDbLayout",
-        entity: false,
-    },
-];
 
 // ---------------------------------------------------------------------------------------
 // Handles.
@@ -1061,7 +1060,21 @@ struct Plan<'a> {
     material_dict: u64,
     color_dict: u64,
     visualstyle_dict: u64,
+    scalelist_dict: u64,
+    tablestyle_dict: u64,
+    mleaderstyle_dict: u64,
+    variable_dict: u64,
     mlinestyle: u64,
+    /// The materials, in [`DEFAULT_MATERIALS`] order.
+    materials: Vec<u64>,
+    /// The visual styles, in [`DEFAULT_VISUAL_STYLES`] order.
+    visual_styles: Vec<u64>,
+    /// The annotation scales, in [`DEFAULT_SCALES`] order.
+    scales: Vec<u64>,
+    /// The drawing variables, in [`DEFAULT_VARIABLES`] order.
+    variables: Vec<u64>,
+    tablestyle: u64,
+    mleaderstyle: u64,
     ltype_byblock: u64,
     ltype_bylayer: u64,
     ltype_continuous: u64,
@@ -1070,6 +1083,9 @@ struct Plan<'a> {
     layers: Vec<u64>,
     style: u64,
     appid: u64,
+    /// Release 2007 only: the application that marks the newer multileader style format
+    /// (0 in later releases, which carry the format version in the object).
+    appid_mleaderver: u64,
     dimstyle: u64,
     vport: u64,
     ms: BlockH,
@@ -1111,7 +1127,17 @@ impl<'a> Plan<'a> {
         let material_dict = take();
         let color_dict = take();
         let visualstyle_dict = take();
+        let scalelist_dict = take();
+        let tablestyle_dict = take();
+        let mleaderstyle_dict = take();
+        let variable_dict = take();
         let mlinestyle = take();
+        let materials = DEFAULT_MATERIALS.iter().map(|_| take()).collect();
+        let visual_styles = DEFAULT_VISUAL_STYLES.iter().map(|_| take()).collect();
+        let scales = DEFAULT_SCALES.iter().map(|_| take()).collect();
+        let variables = DEFAULT_VARIABLES.iter().map(|_| take()).collect();
+        let tablestyle = take();
+        let mleaderstyle = take();
         let ltype_byblock = take();
         let ltype_bylayer = take();
         let ltype_continuous = take();
@@ -1123,6 +1149,7 @@ impl<'a> Plan<'a> {
         let layers = db.layers.iter().map(|_| take()).collect();
         let style = take();
         let appid = take();
+        let appid_mleaderver = if ver == CadVersion::R2007 { take() } else { 0 };
         let dimstyle = take();
         let vport = take();
         let block_h = |layout: bool, take: &mut dyn FnMut() -> u64| BlockH {
@@ -1181,7 +1208,17 @@ impl<'a> Plan<'a> {
             material_dict,
             color_dict,
             visualstyle_dict,
+            scalelist_dict,
+            tablestyle_dict,
+            mleaderstyle_dict,
+            variable_dict,
             mlinestyle,
+            materials,
+            visual_styles,
+            scales,
+            variables,
+            tablestyle,
+            mleaderstyle,
             ltype_byblock,
             ltype_bylayer,
             ltype_continuous,
@@ -1189,6 +1226,7 @@ impl<'a> Plan<'a> {
             layers,
             style,
             appid,
+            appid_mleaderver,
             dimstyle,
             vport,
             ms,
@@ -1427,7 +1465,19 @@ fn rec(handle: u64, type_code: u16, s: Streams) -> Rec {
 /// A non-entity object: the common data and handles (owner and reactors, no extension
 /// dictionary).
 fn object(p: &Plan, type_code: u16, handle: u64, owner: u64, reactors: &[u64]) -> Streams {
-    let mut s = Streams::object(p.ver, type_code, handle);
+    object_with_eed(p, type_code, handle, owner, reactors, &[])
+}
+
+/// A non-entity object carrying extended data.
+fn object_with_eed(
+    p: &Plan,
+    type_code: u16,
+    handle: u64,
+    owner: u64,
+    reactors: &[u64],
+    eed: &[(u64, &[u8])],
+) -> Streams {
+    let mut s = Streams::object_with_eed(p.ver, type_code, handle, eed);
     s.d.blu(reactors.len());
     s.d.bit(true);
     if at_least(p.ver, CadVersion::R2013) {
@@ -1551,10 +1601,14 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         ty::VPORT_CONTROL,
         table(p, ty::VPORT_CONTROL, p.vport_control, &[p.vport]),
     ));
+    let appids: Vec<u64> = [p.appid, p.appid_mleaderver]
+        .into_iter()
+        .filter(|&h| h != 0)
+        .collect();
     out.push(rec(
         p.appid_control,
         ty::APPID_CONTROL,
-        table(p, ty::APPID_CONTROL, p.appid_control, &[p.appid]),
+        table(p, ty::APPID_CONTROL, p.appid_control, &appids),
     ));
     let mut s = object(p, ty::DIMSTYLE_CONTROL, p.dimstyle_control, 0, &[]);
     s.d.bl(1);
@@ -1621,10 +1675,14 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
     s.hd(5, 0);
     out.push(rec(p.style, ty::STYLE, s));
 
-    let mut s = record(p, ty::APPID, p.appid, p.appid_control, "ACAD");
-    s.d.rc(0);
-    s.hd(5, 0);
-    out.push(rec(p.appid, ty::APPID, s));
+    for (h, name) in [(p.appid, "ACAD"), (p.appid_mleaderver, "ACAD_MLEADERVER")] {
+        if h != 0 {
+            let mut s = record(p, ty::APPID, h, p.appid_control, name);
+            s.d.rc(0);
+            s.hd(5, 0);
+            out.push(rec(h, ty::APPID, s));
+        }
+    }
 
     out.push(dimstyle_record(p));
     out.push(vport_record(p));
@@ -1635,22 +1693,61 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         ("ACAD_GROUP", p.group_dict),
         ("ACAD_LAYOUT", p.layout_dict),
         ("ACAD_MATERIAL", p.material_dict),
+        ("ACAD_MLEADERSTYLE", p.mleaderstyle_dict),
         ("ACAD_MLINESTYLE", p.mlinestyle_dict),
         ("ACAD_PLOTSETTINGS", p.plotsettings_dict),
         ("ACAD_PLOTSTYLENAME", p.plotstyle_dict),
+        ("ACAD_SCALELIST", p.scalelist_dict),
+        ("ACAD_TABLESTYLE", p.tablestyle_dict),
         ("ACAD_VISUALSTYLE", p.visualstyle_dict),
+        ("AcDbVariableDictionary", p.variable_dict),
     ];
     named.sort_by_key(|(n, _)| *n);
     out.push(dictionary(p, p.nod, 0, &named, None));
-    for h in [
-        p.color_dict,
-        p.group_dict,
-        p.material_dict,
-        p.plotsettings_dict,
-        p.visualstyle_dict,
-    ] {
+    for h in [p.color_dict, p.group_dict, p.plotsettings_dict] {
         out.push(dictionary(p, h, p.nod, &[], None));
     }
+    let materials: Vec<(&str, u64)> = DEFAULT_MATERIALS
+        .iter()
+        .copied()
+        .zip(p.materials.iter().copied())
+        .collect();
+    out.push(dictionary(p, p.material_dict, p.nod, &materials, None));
+    let mut styles: Vec<(&str, u64)> = DEFAULT_VISUAL_STYLES
+        .iter()
+        .map(|v| v.name)
+        .zip(p.visual_styles.iter().copied())
+        .collect();
+    styles.sort_by_key(|(n, _)| *n);
+    out.push(dictionary(p, p.visualstyle_dict, p.nod, &styles, None));
+    let scale_keys: Vec<String> = (0..DEFAULT_SCALES.len()).map(|i| format!("A{i}")).collect();
+    let scales: Vec<(&str, u64)> = scale_keys
+        .iter()
+        .map(String::as_str)
+        .zip(p.scales.iter().copied())
+        .collect();
+    out.push(dictionary(p, p.scalelist_dict, p.nod, &scales, None));
+    out.push(dictionary(
+        p,
+        p.tablestyle_dict,
+        p.nod,
+        &[("Standard", p.tablestyle)],
+        None,
+    ));
+    out.push(dictionary(
+        p,
+        p.mleaderstyle_dict,
+        p.nod,
+        &[(STANDARD_MLEADER_STYLE.name, p.mleaderstyle)],
+        None,
+    ));
+    let mut variables: Vec<(&str, u64)> = DEFAULT_VARIABLES
+        .iter()
+        .map(|v| v.0)
+        .zip(p.variables.iter().copied())
+        .collect();
+    variables.sort_by_key(|(n, _)| *n);
+    out.push(dictionary(p, p.variable_dict, p.nod, &variables, None));
     out.push(dictionary(
         p,
         p.layout_dict,
@@ -1681,6 +1778,29 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
     );
     out.push(rec(p.plotstyle_normal, ty::PLACEHOLDER, s));
     out.push(mlinestyle_object(p));
+    for (&name, &h) in DEFAULT_MATERIALS.iter().zip(&p.materials) {
+        out.push(material_object(p, h, name));
+    }
+    for (v, &h) in DEFAULT_VISUAL_STYLES.iter().zip(&p.visual_styles) {
+        out.push(visual_style_object(p, h, v));
+    }
+    for (sc, &h) in DEFAULT_SCALES.iter().zip(&p.scales) {
+        let mut s = object(p, ty::SCALE, h, p.scalelist_dict, &[p.scalelist_dict]);
+        s.d.bs(0);
+        s.tv(sc.name);
+        s.d.bd(sc.paper_units);
+        s.d.bd(sc.drawing_units);
+        s.d.bit(sc.unit_scale);
+        out.push(rec(h, ty::SCALE, s));
+    }
+    for (&(_, value), &h) in DEFAULT_VARIABLES.iter().zip(&p.variables) {
+        let mut s = object(p, ty::DICTIONARYVAR, h, p.variable_dict, &[p.variable_dict]);
+        s.d.rc(0);
+        s.tv(value);
+        out.push(rec(h, ty::DICTIONARYVAR, s));
+    }
+    out.push(table_style_object(p));
+    out.push(mleader_style_object(p));
 
     // Model space, paper space and their layouts.
     out.extend(block_records(
@@ -2329,6 +2449,383 @@ fn mlinestyle_object(p: &Plan) -> Rec {
     rec(p.mlinestyle, ty::MLINESTYLE, s)
 }
 
+/// A material: ambient and specular colours from the object, the diffuse colour given,
+/// and every map a file map without a file.
+fn material_object(p: &Plan, h: u64, name: &str) -> Rec {
+    let m = DEFAULT_MATERIAL;
+    // A map: blend factor, planar projection, tiling, automatic transform, the identity
+    // transform (row by row), a file as the source and no file name.
+    let map = |s: &mut Streams| {
+        s.d.bd(m.map_blend);
+        s.d.rc(1);
+        s.d.rc(1);
+        s.d.rc(1);
+        for i in 0..16 {
+            s.d.bd(if i % 5 == 0 { 1.0 } else { 0.0 });
+        }
+        s.d.rc(1);
+        s.tv("");
+    };
+    let mut s = object(p, ty::MATERIAL, h, p.material_dict, &[p.material_dict]);
+    s.tv(name);
+    s.tv(""); // description
+    s.d.rc(0); // ambient colour: the object's
+    s.d.bd(m.ambient_factor);
+    s.d.rc(1); // diffuse colour: given
+    s.d.bd(m.diffuse_factor);
+    s.d.bl(m.diffuse_color as i32);
+    map(&mut s);
+    s.d.rc(0); // specular colour: the object's
+    s.d.bd(m.specular_factor);
+    map(&mut s);
+    s.d.bd(m.gloss);
+    map(&mut s); // reflection
+    s.d.bd(m.opacity);
+    map(&mut s);
+    map(&mut s); // bump
+    s.d.bd(m.refraction_index);
+    map(&mut s);
+    s.d.bd(0.0); // translucence
+    s.d.bd(0.0); // self-illumination
+    s.d.bd(0.0); // reflectivity
+    s.d.bl(0); // illumination model
+    s.d.bl(m.channel_flags as i32);
+    s.d.bl(0); // mode
+    rec(h, ty::MATERIAL, s)
+}
+
+/// A visual style. Release 2007 writes the plain property list; 2010 and later write each
+/// property followed by its operation (1: set), with the lighting model and the
+/// internal-use flag in front, and 2013 adds the further properties of its format (all
+/// left at their neutral values).
+fn visual_style_object(p: &Plan, h: u64, v: &VisualStyleDef) -> Rec {
+    let mut s = object(
+        p,
+        ty::VISUALSTYLE,
+        h,
+        p.visualstyle_dict,
+        &[p.visualstyle_dict],
+    );
+    s.tv(v.name);
+    s.d.bl(v.style_type);
+    let white = index_color(7);
+    if p.ver == CadVersion::R2007 {
+        s.d.bl(v.face_lighting_model);
+        s.d.bl(v.face_lighting_quality);
+        s.d.bl(v.face_color_mode);
+        s.d.bd(v.face_opacity);
+        s.d.bd(v.face_specular);
+        s.d.cmc(white); // face mono colour
+        s.d.bl(0); // face modifier
+        s.d.bl(v.edge_model);
+        s.d.bl(v.edge_style);
+        s.d.cmc(white); // intersection colour
+        s.d.cmc(white); // obscured colour
+        s.d.bl(0); // obscured linetype
+        s.d.bd(v.edge_crease_angle);
+        s.d.bl(0); // edge modifier
+        s.d.cmc(white); // edge colour
+        s.d.bd(v.edge_opacity);
+        s.d.bs(v.edge_width as i16);
+        s.d.bs(v.edge_overhang as i16);
+        s.d.bl(v.edge_jitter);
+        s.d.cmc(white); // silhouette colour
+        s.d.bs(v.silhouette_width as i16);
+        s.d.rc(0); // halo gap
+        s.d.bs(0); // isolines
+        s.d.bit(false); // hide precision
+        s.d.bs(0); // edge style apply
+        s.d.bs(0); // intersection linetype
+        s.d.bl(v.display_settings);
+        s.d.bl(0); // brightness
+        s.d.bl(0); // shadow type
+        s.d.bd(0.0);
+        s.d.bit(false); // internal use only
+        return rec(h, ty::VISUALSTYLE, s);
+    }
+    s.d.bs(2); // lighting model
+    s.d.bit(false); // internal use only
+    let set = |s: &mut Streams| s.d.bs(1);
+    for x in [
+        v.face_lighting_model,
+        v.face_lighting_quality,
+        v.face_color_mode,
+    ] {
+        s.d.bl(x);
+        set(&mut s);
+    }
+    s.d.bs(0); // face modifier
+    set(&mut s);
+    s.d.bd(v.face_opacity);
+    set(&mut s);
+    s.d.bd(v.face_specular);
+    set(&mut s);
+    s.d.cmc(white); // face mono colour
+    set(&mut s);
+    s.d.bl(v.edge_model);
+    set(&mut s);
+    s.d.bl(v.edge_style);
+    set(&mut s);
+    s.d.cmc(white); // intersection colour
+    set(&mut s);
+    s.d.cmc(white); // obscured colour
+    set(&mut s);
+    s.d.bl(0); // obscured linetype
+    set(&mut s);
+    s.d.bl(0); // intersection linetype
+    set(&mut s);
+    s.d.bd(v.edge_crease_angle);
+    set(&mut s);
+    s.d.bl(0); // edge modifier
+    set(&mut s);
+    s.d.cmc(white); // edge colour
+    set(&mut s);
+    s.d.bd(v.edge_opacity);
+    set(&mut s);
+    for x in [v.edge_width, v.edge_overhang, v.edge_jitter] {
+        s.d.bl(x);
+        set(&mut s);
+    }
+    s.d.cmc(white); // silhouette colour
+    set(&mut s);
+    for x in [v.silhouette_width, 0, 0] {
+        // silhouette width, halo gap, isolines
+        s.d.bl(x);
+        set(&mut s);
+    }
+    s.d.bit(false); // hide precision
+    set(&mut s);
+    s.d.bl(v.display_settings);
+    set(&mut s);
+    s.d.bd(0.0); // brightness
+    set(&mut s);
+    s.d.bl(0); // shadow type
+    set(&mut s);
+    if at_least(p.ver, CadVersion::R2013) {
+        // Nine flags, a long, two reals, a long, a colour, two longs, a colour, a flag,
+        // three longs, a flag, a long, a colour, a real, a long, a text, a flag, two reals.
+        for _ in 0..9 {
+            s.d.bit(false);
+            set(&mut s);
+        }
+        s.d.bl(0);
+        set(&mut s);
+        for _ in 0..2 {
+            s.d.bd(0.0);
+            set(&mut s);
+        }
+        s.d.bl(0);
+        set(&mut s);
+        s.d.cmc(white);
+        set(&mut s);
+        for _ in 0..2 {
+            s.d.bl(0);
+            set(&mut s);
+        }
+        s.d.cmc(white);
+        set(&mut s);
+        s.d.bit(false);
+        set(&mut s);
+        for _ in 0..3 {
+            s.d.bl(0);
+            set(&mut s);
+        }
+        s.d.bit(false);
+        set(&mut s);
+        s.d.bl(0);
+        set(&mut s);
+        s.d.cmc(white);
+        set(&mut s);
+        s.d.bd(0.0);
+        set(&mut s);
+        s.d.bl(0); // edge wiggle
+        set(&mut s);
+        s.tv(""); // strokes
+        set(&mut s);
+        s.d.bit(false);
+        set(&mut s);
+        for _ in 0..2 {
+            s.d.bd(0.0);
+            set(&mut s);
+        }
+    }
+    rec(h, ty::VISUALSTYLE, s)
+}
+
+/// The table style "Standard". Release 2007 writes the margins and three row styles
+/// (data, title, header); 2010 and later write the table's cell style and the three cell
+/// styles (data, title, header), each with its identifier, class and name.
+fn table_style_object(p: &Plan) -> Rec {
+    let t = standard_table_style(p.metric());
+    let mut s = object(
+        p,
+        ty::TABLESTYLE,
+        p.tablestyle,
+        p.tablestyle_dict,
+        &[p.tablestyle_dict],
+    );
+    // (identifier, class, name, text height, alignment) of the data, title and header
+    // cells.
+    let rows = [
+        (3, 1, "_Data", t.data_height, t.data_alignment),
+        (1, 2, "_Title", t.title_height, t.label_alignment),
+        (2, 2, "_Header", t.data_height, t.label_alignment),
+    ];
+    if p.ver == CadVersion::R2007 {
+        s.tv(t.name);
+        s.d.bs(0); // flow downwards
+        s.d.bs(0);
+        s.d.bd(t.horizontal_margin);
+        s.d.bd(t.vertical_margin);
+        s.d.bit(false); // title shown
+        s.d.bit(false); // header shown
+        for &(_, _, _, height, align) in &rows {
+            s.hd(5, p.style);
+            s.d.bd(height);
+            s.d.bs(align);
+            s.d.cmc(BY_BLOCK_COLOR); // text
+            s.d.cmc(index_color(7)); // fill
+            s.d.bit(false); // no fill
+            for _ in 0..6 {
+                s.d.bs(-2); // border line weight ByBlock
+                s.d.bit(true);
+                s.d.cmc(BY_BLOCK_COLOR);
+            }
+            s.d.bl(512); // general data
+            s.d.bl(0);
+            s.tv("");
+        }
+        return rec(p.tablestyle, ty::TABLESTYLE, s);
+    }
+    // A cell style: its type, the data flag, no overrides or merges, no fill, flowing
+    // content, the content format (general data, no rotation, unit block scale, the
+    // alignment, colour ByBlock, the text style and height), the margins when given and
+    // no borders of its own.
+    let cell_style = |s: &mut Streams, kind: i32, height: f64, align: i32, margins: bool| {
+        s.d.bl(kind);
+        s.d.bs(1);
+        s.d.bl(0);
+        s.d.bl(0);
+        s.d.cmc(BY_BLOCK_COLOR);
+        s.d.bl(1);
+        s.d.bl(0);
+        s.d.bl(0);
+        s.d.bl(512);
+        s.d.bl(0);
+        s.tv("");
+        s.d.bd(0.0);
+        s.d.bd(1.0);
+        s.d.bl(align);
+        s.d.cmc(BY_BLOCK_COLOR);
+        s.hd(5, p.style);
+        s.d.bd(height);
+        s.d.bs(i16::from(margins));
+        if margins {
+            for m in [
+                t.vertical_margin,
+                t.horizontal_margin,
+                t.vertical_margin,
+                t.horizontal_margin,
+                0.0,
+                0.0,
+            ] {
+                s.d.bd(m);
+            }
+        }
+        s.d.bl(0);
+    };
+    s.d.rc(0);
+    s.tv(t.name);
+    s.d.bl(0);
+    s.d.bl(0);
+    s.hd(3, 0); // no cell style map
+    cell_style(&mut s, 5, t.data_height, i32::from(t.label_alignment), true);
+    s.d.bl(4);
+    s.d.bl(2);
+    s.tv("Table");
+    s.d.bl(rows.len() as i32);
+    for &(id, class, name, height, align) in &rows {
+        s.d.bl(id);
+        cell_style(&mut s, 1, height, i32::from(align), false);
+        s.d.bl(id);
+        s.d.bl(class);
+        s.tv(name);
+    }
+    rec(p.tablestyle, ty::TABLESTYLE, s)
+}
+
+/// The multileader style "Standard". Release 2007 has no format version field; the
+/// object then carries the version as extended data of its own application.
+fn mleader_style_object(p: &Plan) -> Rec {
+    let m = STANDARD_MLEADER_STYLE;
+    // Extended data: a 16-bit integer item (code 70) holding the format version 2.
+    let version = [70u8, 2, 0];
+    let eed: &[(u64, &[u8])] = if p.appid_mleaderver != 0 {
+        &[(p.appid_mleaderver, &version)]
+    } else {
+        &[]
+    };
+    let mut s = object_with_eed(
+        p,
+        ty::MLEADERSTYLE,
+        p.mleaderstyle,
+        p.mleaderstyle_dict,
+        &[p.mleaderstyle_dict],
+        eed,
+    );
+    if at_least(p.ver, CadVersion::R2010) {
+        s.d.bs(2);
+    }
+    s.d.bs(m.content_type);
+    s.d.bs(m.mleader_order);
+    s.d.bs(m.leader_order);
+    s.d.bl(m.max_points);
+    s.d.bd(0.0); // first segment angle
+    s.d.bd(0.0); // second segment angle
+    s.d.bs(m.leader_type);
+    s.d.cmc(BY_BLOCK_COLOR); // leader line colour
+    s.hd(5, p.ltype_byblock);
+    s.d.bl(m.line_weight);
+    s.d.bit(m.landing);
+    s.d.bd(m.landing_gap);
+    s.d.bit(m.dogleg);
+    s.d.bd(m.landing_distance);
+    s.tv(m.name); // description
+    s.hd(5, 0); // arrow head: the default
+    s.d.bd(m.arrow_size);
+    s.tv(""); // default text
+    s.hd(5, p.style);
+    s.d.bs(m.attachment); // left
+    s.d.bs(m.attachment); // right
+    s.d.bs(m.text_angle_type);
+    s.d.bs(0); // text alignment left
+    s.d.cmc(BY_BLOCK_COLOR); // text colour
+    s.d.bd(m.text_height);
+    s.d.bit(false); // no text frame
+    s.d.bit(false); // text not always left
+    s.d.bd(m.align_space);
+    s.hd(5, 0); // no block
+    s.d.cmc(BY_BLOCK_COLOR); // block colour
+    s.d.bd3([1.0; 3]); // block scale
+    s.d.bit(false); // block scale off
+    s.d.bd(0.0); // block rotation
+    s.d.bit(true); // block rotation on
+    s.d.bs(0); // connected to the block extents
+    s.d.bd(m.scale);
+    s.d.bit(false); // unchanged
+    s.d.bit(false); // not annotative
+    s.d.bd(m.break_size);
+    if at_least(p.ver, CadVersion::R2010) {
+        s.d.bs(0); // horizontal attachment
+        s.d.bs(m.vertical_attachment); // top
+        s.d.bs(m.vertical_attachment); // bottom
+    }
+    if at_least(p.ver, CadVersion::R2013) {
+        s.d.bit(false); // no extended text
+    }
+    rec(p.mleaderstyle, ty::MLEADERSTYLE, s)
+}
+
 fn layout_object(p: &Plan, model: bool) -> Rec {
     let metric = p.metric();
     let (h, block, name, tab) = if model {
@@ -2644,15 +3141,15 @@ fn object_map_section(map: &[(u64, u32)]) -> Vec<u8> {
 fn classes_section(p: &Plan, objects: &[Rec]) -> Vec<u8> {
     let mut st = Streams::new(p.ver);
     st.d.rl(0);
-    st.d.bs(ty::DICTIONARYWDFLT as i16 + CLASSES.len() as i16 - 1);
+    st.d.bs(ty::DICTIONARYWDFLT as i16 + DRAWING_CLASSES.len() as i16 - 1);
     st.d.rc(0);
     st.d.rc(0);
     st.d.bit(true);
-    for (i, c) in CLASSES.iter().enumerate() {
+    for (i, c) in DRAWING_CLASSES.iter().enumerate() {
         let code = ty::DICTIONARYWDFLT + i as u16;
         st.d.bs(code as i16);
-        st.d.bs(0);
-        st.tv("ObjectDBX Classes");
+        st.d.bs(c.proxy_flags);
+        st.tv(c.app);
         st.tv(c.cpp);
         st.tv(c.dxf);
         st.d.bit(false);
@@ -2893,7 +3390,7 @@ fn header_section(p: &Plan) -> Vec<u8> {
     st.hd(5, p.layers[0]); // CLAYER
     st.hd(5, p.style); // TEXTSTYLE
     st.hd(5, p.ltype_bylayer); // CELTYPE
-    st.hd(5, 0); // CMATERIAL
+    st.hd(5, p.materials[1]); // CMATERIAL: ByLayer
     st.hd(5, p.dimstyle); // DIMSTYLE
     st.hd(5, p.mlinestyle); // CMLSTYLE
     st.d.bd(0.0); // PSVPSCALE
@@ -4351,6 +4848,42 @@ mod tests {
             let v = (0..head & 0x0f).fold(0u64, |acc, _| (acc << 8) | u64::from(self.rc()));
             (head >> 4, v)
         }
+        fn bl(&mut self) -> u32 {
+            match self.bits(2) {
+                0 => self.rl(),
+                1 => u32::from(self.rc()),
+                _ => 0,
+            }
+        }
+        fn bd(&mut self) -> f64 {
+            match self.bits(2) {
+                0 => {
+                    let lo = u64::from(self.rl());
+                    let hi = u64::from(self.rl());
+                    f64::from_bits(lo | (hi << 32))
+                }
+                1 => 1.0,
+                _ => 0.0,
+            }
+        }
+        /// A text of the string stream.
+        fn tv(&mut self) -> String {
+            let n = usize::from(self.bs());
+            let units: Vec<u16> = (0..n).map(|_| self.rs()).collect();
+            if let Some((&0, text)) = units.split_last() {
+                String::from_utf16(text).unwrap()
+            } else {
+                assert!(units.is_empty(), "text without its terminator");
+                String::new()
+            }
+        }
+        /// A colour of releases 2004 and later: its value with the method byte.
+        fn cmc(&mut self) -> u32 {
+            assert_eq!(self.bs(), 0, "colour index");
+            let rgb = self.bl();
+            assert_eq!(self.rc(), 0, "colour without a name");
+            rgb
+        }
     }
 
     /// A modular short at a position: its value and length in bytes.
@@ -4685,8 +5218,21 @@ mod tests {
         assert_eq!(&data[crc_at + 2..crc_at + 18], end);
     }
 
+    /// An object read back: its type, its body (from the type on, without size and CRC)
+    /// and the bit where its data stream ends and its handle stream starts.
+    struct Found {
+        ty: u16,
+        body: Vec<u8>,
+        end: usize,
+    }
+
     /// Reads a file back and checks its whole structure against the objects written.
-    fn check_file(file: &[u8], v: CadVersion, index: &[(u64, u16)]) {
+    /// Returns the objects by handle.
+    fn check_file(
+        file: &[u8],
+        v: CadVersion,
+        index: &[(u64, u16)],
+    ) -> std::collections::BTreeMap<u64, Found> {
         assert_eq!(&file[..6], v.acadver().as_bytes());
         assert_eq!(file[0x11], v.code());
         let sections = if v == CadVersion::R2007 {
@@ -4763,12 +5309,15 @@ mod tests {
         assert_eq!(handles, written, "the object map lists every object once");
 
         // Every object at its offset: size, CRC, type and handle.
+        let mut out = std::collections::BTreeMap::new();
         for (&(h, loc), &(ih, ty_code)) in found.iter().zip(index) {
             assert_eq!(h, ih);
             let (size, n1) = read_modular_short(objects, loc);
             let mut start = loc + n1;
+            let mut handle_bits = 0;
             if v != CadVersion::R2007 {
-                let (_, n2) = read_modular_char(objects, start, false);
+                let (hb, n2) = read_modular_char(objects, start, false);
+                handle_bits = hb as usize;
                 start += n2;
             }
             let body = &objects[start..start + size];
@@ -4779,17 +5328,118 @@ mod tests {
                 "CRC of object {h:#x}"
             );
             let mut bits = Bits { b: body, pos: 0 };
-            let t = if v == CadVersion::R2007 {
+            let (t, end) = if v == CadVersion::R2007 {
                 let t = bits.bs();
                 let bitsize = bits.rl() as usize;
                 assert!(bitsize <= size * 8);
-                t
+                (t, bitsize)
             } else {
-                bits.ot()
+                (bits.ot(), size * 8 - handle_bits)
             };
             assert_eq!(t, ty_code, "type of object {h:#x}");
             assert_eq!(bits.handle(), (0, h), "handle of object {h:#x}");
+            out.insert(
+                h,
+                Found {
+                    ty: t,
+                    body: body.to_vec(),
+                    end,
+                },
+            );
         }
+        out
+    }
+
+    /// A non-entity object decoded: its data stream after the common object data, its
+    /// string stream, its handle stream after the owner and reactors, its owner and
+    /// extended data, and the bit where its string stream (or the data end) starts.
+    struct Obj<'a> {
+        d: Bits<'a>,
+        s: Bits<'a>,
+        h: Bits<'a>,
+        owner: u64,
+        eed: Vec<(u64, Vec<u8>)>,
+        data_end: usize,
+    }
+
+    impl Obj<'_> {
+        /// Checks that the data stream was read to its end.
+        fn done(&self) {
+            assert_eq!(self.d.pos, self.data_end, "every data bit read");
+        }
+    }
+
+    fn read_object(f: &Found, v: CadVersion) -> Obj<'_> {
+        let b = &f.body;
+        let mut d = Bits { b, pos: 0 };
+        if v == CadVersion::R2007 {
+            d.bs();
+            d.rl();
+        } else {
+            d.ot();
+        }
+        d.handle();
+        let mut eed = Vec::new();
+        loop {
+            let size = usize::from(d.bs());
+            if size == 0 {
+                break;
+            }
+            let (code, app) = d.handle();
+            assert_eq!(code, 5, "extended data application reference");
+            eed.push((app, (0..size).map(|_| d.rc()).collect()));
+        }
+        let reactors = d.bl();
+        let xdic_missing = d.bit();
+        assert!(xdic_missing, "no extension dictionary");
+        if at_least(v, CadVersion::R2013) {
+            assert!(!d.bit(), "no data store");
+        }
+        // The string stream: its flag on the last data bit, its size in the 16 (or 32)
+        // bits before.
+        let flag_at = f.end - 1;
+        let mut data_end = flag_at;
+        let mut s = Bits { b, pos: 0 };
+        if (Bits { b, pos: flag_at }).bit() {
+            let mut at = flag_at - 16;
+            let mut size = usize::from(Bits { b, pos: at }.rs());
+            if size & 0x8000 != 0 {
+                at -= 16;
+                let hi = usize::from(Bits { b, pos: at }.rs());
+                size = (size & 0x7fff) | (hi << 15);
+            }
+            data_end = at - size;
+            s.pos = data_end;
+        }
+        let mut h = Bits { b, pos: f.end };
+        let owner = h.handle().1;
+        for _ in 0..reactors {
+            h.handle();
+        }
+        Obj {
+            d,
+            s,
+            h,
+            owner,
+            eed,
+            data_end,
+        }
+    }
+
+    /// A dictionary's entries (a dictionary with a default reads the same up to them).
+    fn dictionary_entries(o: &mut Obj) -> Vec<(String, u64)> {
+        let n = o.d.bl();
+        assert_eq!(o.d.bs(), 1, "cloning");
+        assert_eq!(o.d.rc(), 0, "hard owner flag");
+        let names: Vec<String> = (0..n).map(|_| o.s.tv()).collect();
+        names
+            .into_iter()
+            .map(|name| {
+                let (code, h) = o.h.handle();
+                assert_eq!(code, 2, "entry {name} is soft owned");
+                (name, h)
+            })
+            .collect()
     }
 
     #[test]
@@ -4799,7 +5449,7 @@ mod tests {
         for v in ALL {
             for db in [sample(), empty.clone()] {
                 let (file, index) = write_indexed(&db, v, stamp()).unwrap();
-                check_file(&file, v, &index);
+                let _ = check_file(&file, v, &index);
                 let count = |t: u16| index.iter().filter(|o| o.1 == t).count();
                 assert_eq!(count(ty::LAYER), db.layers.len());
                 assert_eq!(count(ty::BLOCK_HEADER), db.blocks.len() + 2);
@@ -4817,18 +5467,292 @@ mod tests {
                     ty::APPID_CONTROL,
                     ty::DIMSTYLE_CONTROL,
                     ty::STYLE,
-                    ty::APPID,
                     ty::DIMSTYLE,
                     ty::VPORT,
                     ty::MLINESTYLE,
                     ty::PLACEHOLDER,
                     ty::DICTIONARYWDFLT,
+                    ty::TABLESTYLE,
+                    ty::MLEADERSTYLE,
                 ] {
                     assert_eq!(count(t), 1, "objects of type {t:#x}");
                 }
                 assert_eq!(count(ty::LTYPE), 3 + db.extra_linetypes().len());
-                assert_eq!(count(ty::DICTIONARY), 8);
+                assert_eq!(count(ty::DICTIONARY), 12);
+                assert_eq!(count(ty::MATERIAL), DEFAULT_MATERIALS.len());
+                assert_eq!(count(ty::VISUALSTYLE), DEFAULT_VISUAL_STYLES.len());
+                assert_eq!(count(ty::SCALE), DEFAULT_SCALES.len());
+                assert_eq!(count(ty::DICTIONARYVAR), DEFAULT_VARIABLES.len());
+                // Release 2007 adds the application marking the multileader style format.
+                let apps = if v == CadVersion::R2007 { 2 } else { 1 };
+                assert_eq!(count(ty::APPID), apps);
             }
+        }
+    }
+
+    /// Finds the entry of a dictionary, checks the object it names has the type and owner
+    /// expected, and returns its handle.
+    fn entry(
+        objs: &std::collections::BTreeMap<u64, Found>,
+        v: CadVersion,
+        dict: u64,
+        name: &str,
+        ty_code: u16,
+    ) -> u64 {
+        let mut o = read_object(&objs[&dict], v);
+        let entries = dictionary_entries(&mut o);
+        let h = entries
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("no entry {name} in {entries:?}"))
+            .1;
+        let target = &objs[&h];
+        assert_eq!(target.ty, ty_code, "type of {name}");
+        assert_eq!(read_object(target, v).owner, dict, "owner of {name}");
+        h
+    }
+
+    fn names(objs: &std::collections::BTreeMap<u64, Found>, v: CadVersion, h: u64) -> Vec<String> {
+        let mut o = read_object(&objs[&h], v);
+        dictionary_entries(&mut o)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    /// The named-object dictionary and every dictionary under it, after a read-back: the
+    /// entries a new drawing has, each naming an object of the right type it owns.
+    #[test]
+    fn dwg_named_dictionaries_read_back_for_every_release() {
+        for v in ALL {
+            let (file, index) = write_indexed(&sample(), v, stamp()).unwrap();
+            let objs = check_file(&file, v, &index);
+            let nod = *objs
+                .iter()
+                .find(|(_, f)| f.ty == ty::DICTIONARY && read_object(f, v).owner == 0)
+                .unwrap()
+                .0;
+            assert_eq!(
+                names(&objs, v, nod),
+                [
+                    "ACAD_COLOR",
+                    "ACAD_GROUP",
+                    "ACAD_LAYOUT",
+                    "ACAD_MATERIAL",
+                    "ACAD_MLEADERSTYLE",
+                    "ACAD_MLINESTYLE",
+                    "ACAD_PLOTSETTINGS",
+                    "ACAD_PLOTSTYLENAME",
+                    "ACAD_SCALELIST",
+                    "ACAD_TABLESTYLE",
+                    "ACAD_VISUALSTYLE",
+                    "AcDbVariableDictionary",
+                ]
+            );
+            for empty in ["ACAD_COLOR", "ACAD_GROUP", "ACAD_PLOTSETTINGS"] {
+                let h = entry(&objs, v, nod, empty, ty::DICTIONARY);
+                assert!(names(&objs, v, h).is_empty(), "{empty} is empty");
+            }
+            let layouts = entry(&objs, v, nod, "ACAD_LAYOUT", ty::DICTIONARY);
+            assert_eq!(names(&objs, v, layouts), ["Layout1", "Model"]);
+            for n in ["Layout1", "Model"] {
+                entry(&objs, v, layouts, n, ty::LAYOUT);
+            }
+            let materials = entry(&objs, v, nod, "ACAD_MATERIAL", ty::DICTIONARY);
+            assert_eq!(names(&objs, v, materials), DEFAULT_MATERIALS);
+            for n in DEFAULT_MATERIALS {
+                entry(&objs, v, materials, n, ty::MATERIAL);
+            }
+            let mleader = entry(&objs, v, nod, "ACAD_MLEADERSTYLE", ty::DICTIONARY);
+            assert_eq!(names(&objs, v, mleader), ["Standard"]);
+            entry(&objs, v, mleader, "Standard", ty::MLEADERSTYLE);
+            let mline = entry(&objs, v, nod, "ACAD_MLINESTYLE", ty::DICTIONARY);
+            assert_eq!(names(&objs, v, mline), ["Standard"]);
+            entry(&objs, v, mline, "Standard", ty::MLINESTYLE);
+            let plot = entry(&objs, v, nod, "ACAD_PLOTSTYLENAME", ty::DICTIONARYWDFLT);
+            assert_eq!(names(&objs, v, plot), ["Normal"]);
+            entry(&objs, v, plot, "Normal", ty::PLACEHOLDER);
+            let scales = entry(&objs, v, nod, "ACAD_SCALELIST", ty::DICTIONARY);
+            assert_eq!(names(&objs, v, scales), ["A0"]);
+            entry(&objs, v, scales, "A0", ty::SCALE);
+            let tables = entry(&objs, v, nod, "ACAD_TABLESTYLE", ty::DICTIONARY);
+            assert_eq!(names(&objs, v, tables), ["Standard"]);
+            entry(&objs, v, tables, "Standard", ty::TABLESTYLE);
+            let visual = entry(&objs, v, nod, "ACAD_VISUALSTYLE", ty::DICTIONARY);
+            assert_eq!(names(&objs, v, visual), ["2dWireframe"]);
+            entry(&objs, v, visual, "2dWireframe", ty::VISUALSTYLE);
+            let vars = entry(&objs, v, nod, "AcDbVariableDictionary", ty::DICTIONARY);
+            assert_eq!(
+                names(&objs, v, vars),
+                ["CANNOSCALE", "CMLEADERSTYLE", "CTABLESTYLE"]
+            );
+            for (n, _) in DEFAULT_VARIABLES {
+                entry(&objs, v, vars, n, ty::DICTIONARYVAR);
+            }
+        }
+    }
+
+    /// The style objects read back field by field, each data stream to its end.
+    #[test]
+    fn dwg_style_objects_read_back_for_every_release() {
+        // The header's current material is the second of the list.
+        assert_eq!(DEFAULT_MATERIALS[1], "ByLayer");
+        for v in ALL {
+            let (file, index) = write_indexed(&sample(), v, stamp()).unwrap();
+            let objs = check_file(&file, v, &index);
+            let of = |t: u16| objs.values().filter(move |f| f.ty == t);
+
+            // Materials: names, colours, every map, the 2007 properties.
+            let mut seen = Vec::new();
+            for f in of(ty::MATERIAL) {
+                let mut o = read_object(f, v);
+                seen.push(o.s.tv());
+                assert_eq!(o.s.tv(), "");
+                assert_eq!((o.d.rc(), o.d.bd()), (0, 1.0), "ambient");
+                assert_eq!(
+                    (o.d.rc(), o.d.bd(), o.d.bl()),
+                    (1, 1.0, 0xc2ff_ffff),
+                    "diffuse"
+                );
+                let map = |o: &mut Obj| {
+                    assert_eq!(o.d.bd(), 1.0, "blend");
+                    assert_eq!((o.d.rc(), o.d.rc(), o.d.rc()), (1, 1, 1));
+                    let m: Vec<f64> = (0..16).map(|_| o.d.bd()).collect();
+                    for (i, x) in m.iter().enumerate() {
+                        assert_eq!(*x, if i % 5 == 0 { 1.0 } else { 0.0 });
+                    }
+                    assert_eq!(o.d.rc(), 1, "file source");
+                    assert_eq!(o.s.tv(), "", "no file");
+                };
+                map(&mut o);
+                assert_eq!((o.d.rc(), o.d.bd()), (0, 1.0), "specular");
+                map(&mut o);
+                assert_eq!(o.d.bd(), 0.5, "gloss");
+                map(&mut o);
+                assert_eq!(o.d.bd(), 1.0, "opacity");
+                map(&mut o);
+                map(&mut o);
+                assert_eq!(o.d.bd(), 1.0, "refraction index");
+                map(&mut o);
+                assert_eq!((o.d.bd(), o.d.bd(), o.d.bd()), (0.0, 0.0, 0.0));
+                assert_eq!((o.d.bl(), o.d.bl(), o.d.bl()), (0, 63, 0));
+                o.done();
+            }
+            assert_eq!(seen, DEFAULT_MATERIALS);
+
+            // Scales.
+            let scales: Vec<_> = of(ty::SCALE).collect();
+            assert_eq!(scales.len(), DEFAULT_SCALES.len());
+            for (f, sc) in scales.into_iter().zip(DEFAULT_SCALES) {
+                let mut o = read_object(f, v);
+                assert_eq!(o.d.bs(), 0);
+                assert_eq!(o.s.tv(), sc.name);
+                assert_eq!((o.d.bd(), o.d.bd()), (sc.paper_units, sc.drawing_units));
+                assert_eq!(o.d.bit(), sc.unit_scale);
+                o.done();
+            }
+
+            // Drawing variables.
+            let vars: Vec<(u8, String)> = of(ty::DICTIONARYVAR)
+                .map(|f| {
+                    let mut o = read_object(f, v);
+                    let var = (o.d.rc(), o.s.tv());
+                    o.done();
+                    var
+                })
+                .collect();
+            let want: Vec<(u8, String)> = DEFAULT_VARIABLES
+                .iter()
+                .map(|(_, val)| (0, (*val).to_string()))
+                .collect();
+            assert_eq!(vars, want);
+
+            // Multileader style: the format version in the object (2010 and later) or as
+            // extended data of the marking application (2007), and its leading fields.
+            let f = of(ty::MLEADERSTYLE).next().unwrap();
+            let mut o = read_object(f, v);
+            if v == CadVersion::R2007 {
+                assert_eq!(o.eed.len(), 1);
+                let (app, data) = &o.eed[0];
+                assert_eq!(objs[app].ty, ty::APPID);
+                let mut a = read_object(&objs[app], v);
+                assert_eq!(a.s.tv(), "ACAD_MLEADERVER");
+                assert_eq!(data, &[70, 2, 0]);
+            } else {
+                assert!(o.eed.is_empty());
+                assert_eq!(o.d.bs(), 2, "format version");
+            }
+            let m = STANDARD_MLEADER_STYLE;
+            assert_eq!(o.d.bs(), m.content_type as u16);
+            assert_eq!(o.d.bs(), m.mleader_order as u16);
+            assert_eq!(o.d.bs(), m.leader_order as u16);
+            assert_eq!(o.d.bl(), m.max_points as u32);
+            assert_eq!((o.d.bd(), o.d.bd()), (0.0, 0.0));
+            assert_eq!(o.d.bs(), m.leader_type as u16);
+            assert_eq!(o.d.cmc(), BY_BLOCK_COLOR);
+            assert_eq!(o.h.handle().0, 5, "leader linetype");
+
+            // Visual style and table style: name and leading fields.
+            let f = of(ty::VISUALSTYLE).next().unwrap();
+            let mut o = read_object(f, v);
+            assert_eq!(o.s.tv(), DEFAULT_VISUAL_STYLES[0].name);
+            assert_eq!(o.d.bl(), DEFAULT_VISUAL_STYLES[0].style_type as u32);
+            let f = of(ty::TABLESTYLE).next().unwrap();
+            let mut o = read_object(f, v);
+            if v != CadVersion::R2007 {
+                assert_eq!(o.d.rc(), 0);
+            }
+            assert_eq!(o.s.tv(), "Standard");
+        }
+    }
+
+    /// The application information and revision history sections as written, and as the
+    /// file holds them.
+    #[test]
+    fn dwg_app_info_and_rev_history_sections() {
+        let app = app_info_section();
+        let u32_at = |at: usize| u32::from_le_bytes(app[at..at + 4].try_into().unwrap());
+        let wide = |at: &mut usize| -> String {
+            let n = usize::from(u16::from_le_bytes([app[*at], app[*at + 1]]));
+            let units: Vec<u16> = (0..n)
+                .map(|i| u16::from_le_bytes([app[*at + 2 + 2 * i], app[*at + 3 + 2 * i]]))
+                .collect();
+            *at += 2 + 2 * n;
+            assert_eq!(units.last(), Some(&0), "terminated");
+            String::from_utf16(&units[..n - 1]).unwrap()
+        };
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(u32_at(0), 2);
+        let mut at = 4;
+        assert_eq!(wide(&mut at), "AppInfoDataList");
+        assert_eq!(u32_at(at), 3);
+        at += 4;
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            assert_eq!(&app[at..at + 16], &[0; 16], "checksum");
+            at += 16;
+            texts.push(wide(&mut at));
+        }
+        assert_eq!(texts[0], version);
+        assert_eq!(texts[1], "");
+        assert!(texts[2].contains("caddywompus") && texts[2].contains(version));
+        let n = usize::from(u16::from_le_bytes([app[at], app[at + 1]]));
+        assert_eq!(&app[at + 2..at + 2 + n], format!("{version}\0").as_bytes());
+        assert_eq!(at + 2 + n, app.len());
+        assert!(app.len() <= 251, "within one Reed-Solomon block");
+
+        let rev = rev_history_section();
+        assert_eq!(rev, [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+
+        for v in ALL {
+            let file = write_indexed(&sample(), v, stamp()).unwrap().0;
+            let sections = if v == CadVersion::R2007 {
+                read_r2007(&file)
+            } else {
+                read_r2004(&file)
+            };
+            assert!(section(&sections, "AcDb:AppInfo").starts_with(&app));
+            assert!(section(&sections, "AcDb:RevHistory").starts_with(&rev));
         }
     }
 
