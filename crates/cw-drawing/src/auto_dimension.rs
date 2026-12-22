@@ -2783,7 +2783,6 @@ mod tests {
     #[test]
     fn ranking_uses_zone_then_priority_and_the_slider_caps_the_chain() {
         let view = ViewId(7);
-        let curve = CurveRef { view, handle: 1 };
         let mk = |handle: u64, zone: Zone, priority: u64| {
             let mut c = Candidate::new(
                 view,
@@ -2822,7 +2821,6 @@ mod tests {
         c.priority = u64::MAX;
         c.raise();
         assert_eq!(c.priority, u64::MAX);
-        let _ = curve;
         // The slider cannot pass the recipe maximum.
         let mut input = AutoDimensionInput::default();
         assert!(input.set_slider(SLIDER_MAX + 1).is_err());
