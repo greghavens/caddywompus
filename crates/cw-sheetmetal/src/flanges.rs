@@ -1151,7 +1151,7 @@ impl FlangeFeature {
                 .borrow()
                 .timeline
                 .edit_gate(CANNOT_BE_EDITED_MSG)?;
-            let mut shared = self.shared.borrow_mut();
+            let shared = self.shared.borrow_mut();
             validate_input(&input, &effective_rule(shared.active_rule.rule()))?;
             let kind = input.definition_type();
             // The feature keeps its number and takes the new kind's base word (§22.1: the
