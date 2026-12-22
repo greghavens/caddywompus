@@ -34,7 +34,8 @@ says what to compare against Fusion.
    `properties::cpmap_eval`; test `uncertain_interpolator_maths`.
 5. **Defaults and formulas of the noise and shaping nodes.** The crate implements its own maths
    for the noise, falloff, sine-wave, coordinate-mapper, smooth-minimum, function, operator and
-   referenced-geometry nodes (the five SDF primitives are settled). Known differences:
+   referenced-geometry nodes, and for the individual expressions of the cylinder's cap-style
+   branches. Known differences:
    - Perlin: Fusion's node is gradient noise with a cubic fade (3t² − 2t³), octave weight
      (2·persistence)^i and output amplitude·sum, defaults amplitude 1, stride (0.5, 0.5, 0.5),
      fractal depth 1, persistence 0.35 (seed default 0 unconfirmed). The crate runs value noise
