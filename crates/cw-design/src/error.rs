@@ -26,6 +26,8 @@ pub enum ErrorCode {
     BadApiCall = 3,
     /// The object no longer exists.
     ObjectDeleted = 4,
+    /// A request ran and failed.
+    OperationFailed = 5,
     /// An expression could not be parsed, type-checked or evaluated.
     Expression = 6,
 }
@@ -44,6 +46,7 @@ impl ErrorCode {
             2 => Self::InternalValidation,
             3 => Self::BadApiCall,
             4 => Self::ObjectDeleted,
+            5 => Self::OperationFailed,
             6 => Self::Expression,
             _ => Self::Unexpected,
         }
@@ -56,6 +59,7 @@ impl ErrorCode {
             Self::InternalValidation => FeatureErrorCode::InternalValidationError,
             Self::BadApiCall => FeatureErrorCode::BadApiCallError,
             Self::ObjectDeleted => FeatureErrorCode::UnderlyingObjectDeletedError,
+            Self::OperationFailed => FeatureErrorCode::OperationFailed,
             Self::Expression => FeatureErrorCode::ExpressionError,
         }
     }
