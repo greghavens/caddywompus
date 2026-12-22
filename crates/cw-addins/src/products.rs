@@ -109,11 +109,7 @@ pub const CORE_CLASSES: [(&str, &str, &[&str]); 14] = [
     ("cw::core::ApplicationEvent", "cw::core::Event", &[]),
     ("cw::core::EventArgs", BASE_CLASS, &[]),
     ("cw::core::CustomEventArgs", "cw::core::EventArgs", &[]),
-    (
-        "cw::core::ApplicationEventArgs",
-        "cw::core::EventArgs",
-        &[],
-    ),
+    ("cw::core::ApplicationEventArgs", "cw::core::EventArgs", &[]),
     ("cw::core::EventHandler", BASE_CLASS, &[]),
     (
         "cw::core::CustomEventHandler",
@@ -214,10 +210,7 @@ pub const fn construction_class(kind: ConstructionKind) -> (&'static str, &'stat
             "cw::fusion::ConstructionAxis",
             &["name", "isLightBulbOn", "isExtended"],
         ),
-        ConstructionKind::Point => (
-            "cw::fusion::ConstructionPoint",
-            &["name", "isLightBulbOn"],
-        ),
+        ConstructionKind::Point => ("cw::fusion::ConstructionPoint", &["name", "isLightBulbOn"]),
     }
 }
 
@@ -229,6 +222,17 @@ pub const fn definition_base(kind: ConstructionKind) -> &'static str {
         ConstructionKind::Axis => "cw::fusion::ConstructionAxisDefinition",
         ConstructionKind::Point => "cw::fusion::ConstructionPointDefinition",
     }
+}
+
+/// The API class type for a class type a product crate reports: its namespace path
+/// (`fusion::ExtrudeFeature`) under the API's root namespace `cw`, whatever root the
+/// product crate uses.
+#[must_use]
+pub fn api_class_type(product_class_type: &str) -> String {
+    let path = product_class_type
+        .split_once("::")
+        .map_or(product_class_type, |(_, path)| path);
+    format!("cw::{path}")
 }
 
 /// A registry with every namespace loaded (core first) and every class the host and the
@@ -243,7 +247,11 @@ pub fn api_registry() -> BindingResult<TypeRegistry> {
     }
     registry.register(FEATURE_BASE, BASE_CLASS, &["name", "isSuppressed"])?;
     for class in FEATURE_CLASSES {
-        registry.register(class.class_type(), FEATURE_BASE, &["name", "isSuppressed"])?;
+        registry.register(
+            &api_class_type(class.class_type()),
+            FEATURE_BASE,
+            &["name", "isSuppressed"],
+        )?;
     }
     for kind in CONSTRUCTION_KINDS {
         let (class_type, properties) = construction_class(kind);
@@ -252,7 +260,7 @@ pub fn api_registry() -> BindingResult<TypeRegistry> {
     }
     for class in DEFINITION_CLASSES {
         registry.register(
-            class.class_type(),
+            &api_class_type(class.class_type()),
             definition_base(definition_kind(class)),
             &[],
         )?;
@@ -285,18 +293,17 @@ mod tests {
         );
         let extrude = registry
             .wrap(
-                Some(&Handle::new(1, FeatureClass::Extrude.class_type())),
+                Some(&Handle::new(
+                    1,
+                    api_class_type(FeatureClass::Extrude.class_type()),
+                )),
                 FEATURE_BASE,
             )
             .unwrap();
         assert_eq!(extrude.class_type, "cw::fusion::ExtrudeFeature");
         assert!(registry.cast(FEATURE_BASE, Some(&extrude)).is_some());
         assert!(registry.cast(BASE_CLASS, Some(&extrude)).is_some());
-        assert!(
-            registry
-                .cast("cw::core::Script", Some(&extrude))
-                .is_none()
-        );
+        assert!(registry.cast("cw::core::Script", Some(&extrude)).is_none());
         assert!(registry.is_subclass("cw::core::CustomEvent", "cw::core::Event"));
         let script = registry
             .wrap(Some(&Handle::new(2, "cw::core::Script")), BASE_CLASS)
@@ -313,12 +320,18 @@ mod tests {
     fn construction_definitions_wrap_and_cast_through_their_kind_base() {
         let mut seen = std::collections::BTreeSet::new();
         for class in DEFINITION_CLASSES {
-            assert!(seen.insert(class.class_type()), "{class:?} listed twice");
+            assert!(
+                seen.insert(api_class_type(class.class_type())),
+                "{class:?} listed twice"
+            );
         }
         let registry = api_registry().unwrap();
         let offset = registry
             .wrap(
-                Some(&Handle::new(3, DefinitionClass::PlaneOffset.class_type())),
+                Some(&Handle::new(
+                    3,
+                    api_class_type(DefinitionClass::PlaneOffset.class_type()),
+                )),
                 BASE_CLASS,
             )
             .unwrap();
@@ -334,11 +347,11 @@ mod tests {
                 .is_none()
         );
         assert!(registry.is_subclass(
-            DefinitionClass::PointCenter.class_type(),
+            &api_class_type(DefinitionClass::PointCenter.class_type()),
             definition_base(ConstructionKind::Point)
         ));
         assert!(registry.is_subclass(
-            DefinitionClass::AxisEdge.class_type(),
+            &api_class_type(DefinitionClass::AxisEdge.class_type()),
             definition_base(ConstructionKind::Axis)
         ));
     }
