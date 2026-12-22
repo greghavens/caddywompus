@@ -51,9 +51,8 @@ fn percent_sign_versus_modulo() {
     // Native: `%` is unconditionally the modulo operator — `50%` tokenizes as the number,
     // the modulo token and the end token (the token spellings are recorded in the private
     // registry): the multiply level returns the left value when the right-operand parse
-    // fails and the post-parse check reports the failed-parse classification with the
-    // leftover-operator flag (the parse classification and the flag are recorded in the
-    // private registry); `50% + 1`
+    // fails and the post-parse check reports the failed-parse classification (the parse
+    // classification and the flag are recorded in the private registry); `50% + 1`
     // leaves the check silent but the driver still discards the node (no value, no error);
     // `7 % 3` matches cw. The cw percent-unit reading diverges in the three `%`-unit
     // assertions (item 4).
@@ -139,11 +138,11 @@ fn number_literal_forms() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native function evaluator invokes the math runtime directly on the raw evaluated argument (the runtime-call mechanics are recorded in the private registry) — no document-angle-unit conversion and no angle classification for the hyperbolic functions — so sin(30) is sin(30 rad) ≈ -0.988 where cw reads 30° = 0.5"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native function evaluator works on the raw evaluated argument with no document-angle-unit conversion and no angle classification for the hyperbolic functions (the runtime-call mechanics are recorded in the private registry) — so sin(30) is sin(30 rad) ≈ -0.988 where cw reads 30° = 0.5"]
 fn trigonometric_argument_unit() {
     // cw reads a dimensionless argument in the document angle unit; Fusion's function
-    // evaluator invokes the math runtime on the raw value with no conversion (the runtime
-    // call is recorded in the private registry), so `sin(30)` is 0.5 here
+    // evaluator works on the raw value with no conversion (the runtime call is recorded
+    // in the private registry), so `sin(30)` is 0.5 here
     // but sin(30 rad) ≈ -0.988 there, and the hyperbolic functions are not angle-taking in
     // Fusion (item 13). The values asserted are cw's confirmed behavior.
     close(ev("sin(30)", "").unwrap(), (30.0 * DEG).sin());
@@ -182,7 +181,7 @@ fn rounding_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (settled divergence): the native modulo path unit-evaluates both operands and requires them dimensionally equivalent before the operation, with no adoption of a dimensionless operand's sibling unit (unlike the additive path; the unit-evaluation order is recorded in the private registry), so 7 in % 2 fails unit evaluation and Fusion gives no value, where cw's unify adopts in onto the bare 2 (2 in = 5.08 cm) and returns fmod(17.78, 5.08) = 2.54 = 1 in; the value half matches: -7 % 3 = -1 in both (fmod on the raw internal values, sign of the dividend, empty result unit)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (settled divergence): the native modulo path unit-evaluates both operands and requires them dimensionally equivalent, with no adoption of a dimensionless operand's sibling unit (unlike the additive path; the unit-evaluation order is recorded in the private registry), so 7 in % 2 fails unit evaluation and Fusion gives no value, where cw's unify adopts in onto the bare 2 (2 in = 5.08 cm) and returns fmod(17.78, 5.08) = 2.54 = 1 in; the value half matches: -7 % 3 = -1 in both (fmod on the raw internal values, sign of the dividend, empty result unit)"]
 fn modulo_rules() {
     // "-7 % 3" is -1 (sign of the dividend); "7 in % 2" is 1 in, computed in cm.
     // Native modulo unit-evaluates both operands with no unit adoption, so the 7 in % 2 half
@@ -192,7 +191,7 @@ fn modulo_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native max/min fold compares the first two children's raw evaluated values with a single comparison instruction (the instruction-level comparison is recorded in the private registry) and builds the result as a bare success result with an empty unit, so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native max/min fold compares the first two children's raw evaluated values (the instruction-level comparison is recorded in the private registry) and builds the result as a bare success result with an empty unit, so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
 fn max_min_arity_and_unit() {
     // "max(4)" is 4; the result unit is the first dimensioned argument's.
     assert_eq!(ev("max(4)", "").unwrap(), 4.0);
@@ -262,7 +261,7 @@ fn result_code_values() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: standardization is parse + evaluate + a per-node reconstruction walk (the full execution sequence — the validation stages, the parse-context build, the walk's precision configuration and the unparseable-units-string, failed-parse and failed-evaluation diagnostics — is recorded in the private registry); the walk's exact output strings for the pin's standardizer assertions are not decoded from the tree and stay differential targets (the equation-constructor assertion is separate)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: standardization runs its full sequence and ends in a per-node reconstruction walk (the full execution sequence — the validation stages, the parse-context build, the walk's precision configuration and the unparseable-units-string, failed-parse and failed-evaluation diagnostics — is recorded in the private registry); the walk's exact output strings for the pin's standardizer assertions are not decoded from the tree and stay differential targets (the equation-constructor assertion is separate)"]
 fn standardized_layout() {
     // The standardization entry's outputs, mm document.
     let s = |e: &str, units: &str| standardize_expression(e, units, &mm(), &NoVariables).unwrap();
@@ -275,7 +274,7 @@ fn standardized_layout() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: in the traced creation case, an empty units string is routed through a default-distance sentinel that resolves to the active document's default length unit via the units manager's default-length-unit lookup (the full creation sequence — the value-input standardizer entry, the sentinel routing, the expected-unit resolver and the default-length-unit lookup — is recorded in the private registry), so in that case the expected unit is a real unit and the fit check applies; which case the public string call reaches, and the public call's numeric value and stored expression, are open differential checks — not a demonstrated divergence"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: in the traced creation case, an empty units string resolves to the active document's default length unit (the full creation sequence — the value-input standardizer entry, the sentinel routing, the expected-unit resolver and the default-length-unit lookup — is recorded in the private registry), so in that case the expected unit is a real unit and the fit check applies; which case the public string call reaches, and the public call's numeric value and stored expression, are open differential checks — not a demonstrated divergence"]
 fn parameter_bare_number_unit() {
     // A parameter-table add with ("a", "5", "in") in a mm document: 5 in here (12.7 cm),
     // stored as "5 in"; then a.expression = "5": 5 mm. An add with ("n", "5", ""): a
@@ -293,7 +292,7 @@ fn parameter_bare_number_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: the native value setter exists (a read/write double property, gated read-only then numeric-type-only — both gate diagnostics are recorded in the private registry) and routes the value through the units-manager standardizer — a bare number formats at the standard fixed precision, a unit-bearing value converts into the parameter's unit — then the text is re-parsed as an expression (an unparseable result is rejected with the diagnostic recorded in the private registry) and applied as an expression edit (the full validation order and write path are recorded in the private registry); the written text is standardized, not shortest-round-trip, so cw's shortest-read-back shape is a divergence candidate; the exact unit interpretation and the precise strings for the pin's values are not decoded and stay differential targets"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: the native value setter exists (a read/write double property, gated read-only and numeric-type-only — both gate diagnostics are recorded in the private registry) and routes the value through the units-manager standardizer — a bare number formats at the standard fixed precision, a unit-bearing value converts into the parameter's unit — then the text is applied as an expression edit (the reparse, the unparseable-result diagnostic and the full validation order and write path are recorded in the private registry); the written text is standardized, not shortest-round-trip, so cw's shortest-read-back shape is a divergence candidate; the exact unit interpretation and the precise strings for the pin's values are not decoded and stay differential targets"]
 fn value_setter_expression_text() {
     // Parameter.value = 2.54 on an "in" parameter: expression "1 in"; on mm "25.4 mm".
     let mut t = ParameterTable::new(mm());

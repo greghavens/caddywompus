@@ -36,16 +36,14 @@ and each has a test in `tests/uncertain.rs` marked
    does not count, so `7 % -3` is `7% - 3`, not a modulo by -3 (write `7 % (-3)`).
    `policy::percent_sign_is_unit`; test `percent_sign_versus_modulo`.
    RESOLVED WITH DIVERGENCE: `%` is always tokenized as an operator type and is never a unit
-   factor — the tokenize loop gives the operator scanner priority at every position, the
-   string table holds no `%` unit entry, and the unit parser
-   accepts only identifier tokens (the scanner's dispatch priority, the token string table
+   factor (the tokenize loop's scanner dispatch priority, the token string table
    and the parser's token acceptance are recorded in the private registry) — so the
    percent reading of `50%` is cw-specific.
-   `50%`: the failed unit parse leaves the operator in place, the multiply level sees
-   `%` as an operator, its right operand produces no node, so the level
-   returns the left value — and the post-parse check
-   then reports FailedToParse with the operator flag (the cursor rewind, the leftover's
-   classification and the post-parse check are recorded in the private registry). The driver
+   `50%`: the failed unit parse leaves the operator in place, the multiply level
+   returns the left value when the right-operand parse produces no node — and the post-parse
+   check then reports the failed-parse classification with the operator flag (the cursor
+   rewind, the leftover's classification and the post-parse check are recorded in the
+   private registry). The driver
    discards the node, so the result is no value. `50% + 1`:
    same left half (the right operand `+` produces no node), but the post-parse check is
    silent here (the check's condition on the token after the leftover is recorded in the
@@ -137,13 +135,13 @@ and each has a test in `tests/uncertain.rs` marked
     (`10 mm^2^2` is still ten square millimetres natively, where cw reports UnitMismatch).
 11. **Standalone unit names** are operands worth one of the unit (`10 m / s`, `mm`). Compiler
     `resolve_name` (parameters are looked up first); test `standalone_units`.
-    RESOLVED: a standalone unit name resolves through the name chain — the name classes in
-    their fixed order, then a unit lookup that builds a numeric node worth
-    one of the unit (the full resolution order is recorded in the private registry) — and a
-    fully-consumed expression passes an evaluation path (unit
-    evaluation, dimension check against the expected units, unitless-rescue; the
-    fully-consumed condition and the evaluation path's stages are recorded in the private
-    registry). `mm` alone is 1 mm and `10 m / s` is 10 m/s on both sides (the unit
+    RESOLVED: a standalone unit name resolves through the name chain and then a unit
+    lookup that builds a numeric node worth one of the unit (the full resolution order —
+    the name classes in their fixed order and the unit lookup — is recorded in the private
+    registry) — and a fully-consumed expression passes an evaluation path (the
+    fully-consumed condition and the evaluation path's stages — unit evaluation,
+    dimension check against the expected units, unitless-rescue — are recorded in the
+    private registry). `mm` alone is 1 mm and `10 m / s` is 10 m/s on both sides (the unit
     chain's `*`/`/` handling inverts denominator factors). The test is active.
 12. **Syntax error kinds.** An operator without operand is an incomplete expression; text that
     ends inside parentheses, a call or a quote is an abrupt termination; a wrong argument count
@@ -249,15 +247,14 @@ and each has a test in `tests/uncertain.rs` marked
     backwards): the additive unit path unit-evaluates both operands and requires both to be
     numbers; when exactly one side is unitless, the unitless side adopts the dimensioned
     sibling's unit — but the adoption entry point is gated on a per-class predicate only
-    numeric-constant nodes pass: the constant node's gate always admits,
-    the variable node's gate always refuses (the predicate's construction, the gates'
+    numeric-constant nodes pass (the predicate's construction, the gates'
     polarity, the adoption's unit assignment, the cache invalidation and the short-circuit
     re-evaluation are recorded in the private registry). The dimensional-equivalence check passes
     and the result carries the unified unit — so
     `3 + 1 mm` is 4 mm = 0.4 cm internal in both. A unitless variable cannot adopt: the
-    adoption call's failure is ignored and the variable's re-evaluation fails the equivalence
-    check, so the whole expression fails unit evaluation with no value (the failure path's
-    re-evaluation mechanics are recorded in the private registry) — so `n + 1 mm`
+    adoption fails and the equivalence check fails, so the whole expression fails unit
+    evaluation with no value (the failure path's mechanics — the ignored adoption failure
+    and the variable's re-evaluation — are recorded in the private registry) — so `n + 1 mm`
     (n unitless = 3) errors in Fusion, where cw's unify adopts mm onto n and returns 4 mm
     = 0.4. No rescue follows (rescue requires a successful unit evaluation). Pin stays
     ignored.
@@ -292,14 +289,14 @@ and each has a test in `tests/uncertain.rs` marked
     compute-error hook invocation are recorded at registry r2 item 24), so `sqrt(-1)` is a
     compute error, not a successful not-a-number. Every intermediate goes through the same
     entry point, so every successful numeric value is checked; a parent that receives a failed
-    child propagates the failed result instead of computing (the propagation's payload
-    layout is recorded in the private registry). For `max(1; sqrt(-1))` the min/max helper
-    evaluates its second argument through the checked path and propagates its failure. For
+    child propagates the failed result instead of computing (the propagation's
+    mechanics are recorded in the private registry). For `max(1; sqrt(-1))` the min/max
+    helper's second-argument failure propagates through the checked path. For
     `if(sqrt(-1) > 0; 1; 2)` the comparison inherits the generic binary compute entry, which
-    evaluates both children through the checked path and only reaches the comparison itself
-    when both succeeded — the failed operand propagates first; the `if` node evaluates its
-    first child (the condition) unconditionally before dispatching and propagates a failed
-    condition, so branch selection (essentially-zero test for a numeric condition,
+    evaluates both children through the checked path — the failed operand propagates before
+    the comparison is reached; the `if` node evaluates its
+    first child (the condition) before dispatching and a failed condition propagates, so
+    branch selection (essentially-zero test for a numeric condition,
     boolean payload otherwise) is reached only for successful conditions. Division by zero is
     its own status (its number and the divisor-magnitude threshold are recorded at registry r2
     item 24), which cw folds together with the compute-error status into the single
@@ -335,8 +332,8 @@ and each has a test in `tests/uncertain.rs` marked
     mechanics, the plus value hook's numeric branch and the unary-minus
     in-place mirror's construction are recorded in the private registry) — so literals are
     absolute temperatures and a binary plus raw-adds the internalized values (293.15 + 278.15
-    = 571.3 K). A unary minus before a numeric atom mirrors the atom's value in place and
-    reuses the same node for offset-unit atoms, so "-20
+    = 571.3 K). A unary minus before a numeric atom mirrors the atom's value in place for a
+    simple unit with a nonzero offset, so "-20
     C" is 253.15 K with no wrapper; any other atom gets a sign-flipping wrapper node (the
     mirror's unit condition and construction are recorded in the private registry). The
     evaluation entry returns the internalized value as-is, with no boundary conversion. The
@@ -392,8 +389,8 @@ and each has a test in `tests/uncertain.rs` marked
     admits boolean operands and concatenates `true` or `false` — the boolean half of the
     documented contract diverges. The numeric half delegates to the unit library: the number
     is formatted in the node's cached unit with the standard display settings — a runtime
-    singleton the expression tree does not carry — and the text-concatenation path overrides one
-    of the settings' precision fields before formatting (the overridden field and its value
+    singleton the expression tree does not carry — and the text-concatenation path forces a
+    fixed decimal precision in the formatted output (the overridden setting and its value
     are recorded in the private registry), so the pin's
     forced-decimals expectation (`w = 10.000 mm`) is cw's default-settings behavior, not
     statically confirmable against the reference. Pin stays ignored (asserts cw's side).
@@ -411,9 +408,9 @@ and each has a test in `tests/uncertain.rs` marked
 
 29. **Result codes.** Success is 0, then the error kinds in the order `ErrorKind` declares
     them, from 1. `policy::result_code`; test `result_code_values`.
-    RESOLVED: the Fusion parse-result setter table declares
-    the kinds in the same order `ErrorKind::ALL` lists them; cw's codes track Fusion's
-    slots with per-kind offsets (the slot-by-slot mapping is recorded in the private
+    RESOLVED: the Fusion parse-result setter table assigns each error kind a slot; cw's
+    codes track Fusion's slots with per-kind offsets for the kinds whose mapping is
+    recorded (the slot-by-slot mapping is recorded in the private
     registry). The test is active.
 30. **Canonical text layout** (the units-manager standardization entry): one space around binary operators,
     `; ` between arguments, numbers with 7 decimals and trailing zeros hidden, canonical unit
@@ -428,10 +425,8 @@ and each has a test in `tests/uncertain.rs` marked
     `policy::binary_operator_spacing`, `policy::STANDARD_ARG_SEPARATOR`,
     `policy::STANDARD_PRECISION`, `policy::EQUATION_SEPARATOR`; test `standardized_layout`.
     RESOLVED IN PART, PIN STANDS: standardization is not text post-processing of the input.
-    The units-manager entry runs its standardization sequence — validate the expression,
-    build the expected-unit parse context when one is given, parse in that context, evaluate
-    the parse tree, rebuild canonical text by walking the node tree, and convert back to the
-    caller's string type (the full execution sequence — the validation checks, the
+    The units-manager entry runs its standardization sequence end to end (the full execution
+    sequence — the validation checks, the
     units-string conversion, the rebuild walk's precision configuration and the
     unparseable-units-string, failed-parse and failed-evaluation diagnostics — is recorded in
     the private registry). The one-space operators, the argument separator,
@@ -453,8 +448,8 @@ and each has a test in `tests/uncertain.rs` marked
     no document default (a speed is built from the length and time defaults, a percentage or
     currency keeps the parameter's own unit). `policy::edited_bare_number_unit`; test
     `parameter_bare_number_unit`. RESOLVED IN PART, PIN STANDS: the creation path is decoded —
-    the user-parameters add entry validates the name first (an invalid name is
-    rejected before any work), then routes the value input through the units-manager
+    the user-parameters add entry validates the name (an invalid name is
+    rejected before any work) and routes the value input through the units-manager
     standardizer (real and string inputs alike; the routing's entry points are recorded in
     the private registry), with the fit check applied only when
     an expected unit exists; on the parameter side the stored expression is parsed with a unit
@@ -475,16 +470,15 @@ and each has a test in `tests/uncertain.rs` marked
     `25.4 mm`). `policy::value_expression`; test `value_setter_expression_text`.
     RESOLVED IN PART, PIN STANDS 2026-12-22 (corrects the earlier "not located" finding): the
     native value setter exists — the parameter value is a read/write property taking a double,
-    and the write is gated read-only-first, then numeric-type-only (a non-numeric parameter
-    rejects the write; both gate diagnostics are recorded in the private registry). The value is
-    turned into a numeric value input and routed through the units-manager standardizer
+    and the write is gated read-only and numeric-type-only (a non-numeric parameter
+    rejects the write; both gate diagnostics are recorded in the private registry). The value
+    is standardized through the units-manager path
     (the same standardization path the creation side uses; the value-input conversion and the
     standardizer's entry points are recorded in the private registry): a bare number is formatted
     at the standard fixed precision, a unit-bearing value is converted into the
-    parameter's unit, and the resulting text is re-parsed as an expression (an unparseable
-    result is rejected with the diagnostic recorded in the private registry) and applied as an
-    expression edit (the full validation order and write path are recorded in the private
-    registry). So the written text comes from the fixed-precision standardization scheme, NOT from a
+    parameter's unit, and the resulting text is applied as an expression edit (the reparse,
+    the unparseable-result diagnostic and the full validation order and write path are
+    recorded in the private registry). So the written text comes from the fixed-precision standardization scheme, NOT from a
     shortest-round-trip formatter. cw's shape (shortest read-back text, space, canonical unit)
     may coincide with native for the pin's simple values, but the exact readback is not
     decoded, so agreement is not established; the shapes diverge in general — native truncates
