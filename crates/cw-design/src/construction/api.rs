@@ -925,7 +925,7 @@ impl Design {
                 true,
                 vec![Op::Construction(ConstructionOp::SetFixed {
                     index: i,
-                    definition: Definition::Plane(PlaneDef::ByPlane(frame)),
+                    definition: Box::new(Definition::Plane(PlaneDef::ByPlane(frame))),
                 })],
             )?;
             Ok(true)
