@@ -38,8 +38,11 @@ needed and remove the `#[ignore]`.
    `cone_nan_half_angle_is_accepted_but_unevaluable` (ignored pins).
 7. **A torus with a minor radius above its major radius (spindle torus) is accepted.** Where:
    `TORUS_ALLOWS_SPINDLE`. Test: `spindle_torus_is_accepted`.
-8. **Non-finite inputs (NaN, infinity) are rejected** by every factory and setter with the
-   message of the offending argument. Test: `non_finite_inputs_are_rejected`.
+8. **Non-finite inputs (NaN, infinity) are rejected** with the message of the offending
+   argument: the pin covers centres, origins, plane normals, line directions, radii, minor
+   radii and arc sweeps of the factories it calls. The cone half-angle is the exception:
+   the cone constructor and `set_half_angle` accept any half-angle including NaN (item 6),
+   leaving the cone unevaluable. Test: `non_finite_inputs_are_rejected`.
 9. **A failed setter, `set` or `transformBy` leaves the object unchanged.** Test:
    `failed_setter_leaves_object_unchanged`.
 10. **Setter failures report `invalid argument for value`** (the setter's parameter name).
@@ -144,9 +147,13 @@ needed and remove the `#[ignore]`.
     crossings are about `2e-5` cm apart; likewise a plane within tolerance of a sphere's pole
     gives the touching point, not a tiny circle. Confirmed by differential run (tangent
     line→circle gives exactly one point). The NURBS line-surface path diverges: a tangency is
-    a singular root of the cross-product system, every Newton seed is rejected and the contact
-    is not reported. Two distinct rejections guard the path: in the loop, the singularity is
-    judged by a scale-free sine of the angle between the component-gradient columns, relative
+    a singular root of the cross-product system, so the candidate iterate at the contact is
+    rejected by the in-loop test and the contact is not reported — the rejection scopes to
+    that candidate iterate: a query whose seeds reach a transverse crossing elsewhere (a
+    surface can carry a tangent contact and a transverse crossing on one line) can pass both
+    guards. Two distinct rejections guard the path: in the loop, a candidate iterate is
+    rejected when its `det_s` is non-finite or `|det_s| <= 2 * SINGULAR_JACOBIAN_REL`, where
+    `det_s` is a scale-free sine of the angle between the component-gradient columns, relative
     to the Jacobian's own scale (`SINGULAR_JACOBIAN_REL`); on the final iterate, the absolute
     cosine of the line direction with the surface normal is classified inclusively, rejected
     at or below `TANGENCY_COS_REL`. A crossing shallower than the sine ratio is not reported
@@ -244,11 +251,14 @@ ignored pending differential confirmation of that path.
     `villarceau_plus_side_first`.
 
 38. **Tracer loop order, start point and knot range**: a general oblique torus section (or a
-    plane section of a NURBS surface) is emitted as one closed cubic NURBS curve per loop over
-    the knot range `[0, 1]`, in the order the marching-squares chain walk discovers the loops,
-    each loop starting at its first-discovered crossing node and walked in chain order. Where:
-    `src/intersect/tracer.rs`, `TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER`,
-    `TRACER_SECTION_KNOT_RANGE`. Test: `tracer_loop_order_and_start`.
+    plane section of a NURBS surface) is emitted as one closed or open cubic NURBS curve per
+    surviving chain over the knot range `[0, 1]` (a plane cutting a planar patch returns an
+    open section; when fine refinement adds crossings under its own node IDs, one geometric
+    component can survive as more than one chain), in the order the marching-squares chain
+    walk discovers the chains, each chain starting at its first-discovered crossing node and
+    walked in chain order. Where: `src/intersect/tracer.rs`,
+    `TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER`, `TRACER_SECTION_KNOT_RANGE`. Test:
+    `tracer_loop_order_and_start`.
 
 39. **Tracer fit tolerance**: a point's deviation is the distance to the returned projection
     iterate when the projection returns a point — the Newton updates can leave the span and

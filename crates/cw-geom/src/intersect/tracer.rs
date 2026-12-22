@@ -1,8 +1,8 @@
 //! Section curves traced numerically over the surface parameter domain.
 //!
 //! The analytic section paths cover the special planes (perpendicular to the surface axis,
-//! containing it, or bitangent Villarceau planes of a torus). Any other plane cuts a surface
-//! along a curve that the analytic geometry cannot represent in closed form, so the section is
+//! containing it, or bitangent Villarceau planes of a torus). Any other plane whose section
+//! the analytic geometry cannot represent in closed form is routed here, and the section is
 //! traced: the plane-distance function `F(u, v) = n·(S(u, v) − o)` is sampled on a coarse grid
 //! over the parameter range, its zero crossings are found by edge bisection, chained into
 //! ordered loops, and fitted with a C1 cubic Hermite NURBS. Spans whose sampled midpoint
@@ -261,9 +261,13 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
 }
 
 /// Trace the section of the plane `n · (p − o) = 0` against `surface`, as one closed or open
-/// cubic NURBS curve per detected component — a component containing none of the search's
-/// probes yields no curve (UNCERTAIN item 42) — in the order their first crossing is found
-/// by the marching-squares scan. The fit error is the distance from a fitted point to the returned
+/// cubic NURBS curve per surviving chain of crossings, in the order their first crossing is
+/// found by the marching-squares scan. The component-to-curve mapping is not one-to-one: a
+/// component whose crossings straddle the coarse/fine refinement boundary survives as two
+/// chains (the fine crossings are keyed separately from the coarse grid's), and a component
+/// lying entirely inside one grid cell is searched by the enclosed-component probes only —
+/// one containing none of them yields no curve (UNCERTAIN item 42). The fit error is the
+/// distance from a fitted point to the returned
 /// projection iterate when the projection returns a point; when the projection returns no
 /// point it falls back to the larger of the point's distance to the plane and its distance
 /// to the surface (`distance`), which can understate the distance to their intersection.
@@ -425,7 +429,10 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
     // of its probes or sub-lattice samples, and an open chain that ends away from the patch
     // boundary is rejected rather than returned.
     // Keyed by the exact bit patterns: two cells sharing a sub-lattice edge bisect
-    // identical arguments, so their crossing coordinates are bitwise equal.
+    // identical arguments, so their crossing coordinates are bitwise equal. Fine crossings
+    // are keyed separately from the coarse grid's node IDs, so a component whose crossings
+    // straddle the coarse/fine boundary survives as two chains — one coarse, one fine —
+    // and is fitted as two curves.
     let mut fine_ids: HashMap<(bool, u64, u64), usize> = HashMap::new();
     let mut hidden_cells: Vec<(usize, usize)> = Vec::new();
     for ci in 0..nu - 1 {
@@ -666,8 +673,10 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
             }
         }
     }
-    // Deduplicate consecutive coincident seeds (near-tangential double crossings), then
-    // map the surviving seeds to world-space points.
+    // Deduplicate consecutive coincident seeds within each chain (near-tangential double
+    // crossings); the check is per-chain, so coincident seeds from different chains — e.g.
+    // the coarse and fine chains of one component — are not merged. Then map the surviving
+    // seeds to world-space points.
     let mut loops: Vec<(Vec<Point2>, Vec<Point3>, bool)> = Vec::new();
     for (chain, closed) in chains {
         let mut uvs: Vec<Point2> = Vec::with_capacity(chain.len());

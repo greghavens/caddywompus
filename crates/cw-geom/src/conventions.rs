@@ -354,10 +354,12 @@ pub const TRACER_SECTION_KNOT_RANGE: (f64, f64) = (0.0, 1.0);
 pub const VILLARCEAU_PLUS_SIDE_FIRST: bool = true;
 
 /// Order, start point and direction of the section curves the tracer produces: one closed
-/// curve per loop, emitted in the order the marching-squares chain walk discovers the loops
-/// (the first crossing node in cell-scan order starts the first loop), each loop starting at
-/// its first-discovered crossing node, walked in chain order, closed over
-/// [`TRACER_SECTION_KNOT_RANGE`]. Current choice: yes.
+/// or open curve per surviving chain (a component can survive as more than one chain when
+/// fine refinement adds crossings under its own node IDs), emitted in the order the
+/// marching-squares chain walk discovers the chains (the first crossing node in cell-scan
+/// order starts the first chain), each chain starting at its first-discovered crossing node,
+/// walked in chain order, fitted over the knot range [`TRACER_SECTION_KNOT_RANGE`]. Current
+/// choice: yes.
 pub const TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER: bool = true;
 
 // ----- point helper trait -----

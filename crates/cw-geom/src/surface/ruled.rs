@@ -466,7 +466,9 @@ impl Cone {
     /// `invalid argument for origin`, `invalid argument for axis` (zero-length or non-finite),
     /// `invalid argument for radius` (negative or non-finite; 0 puts the apex at the origin),
     /// `invalid argument for halfAngle` (see
-    /// [`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid)).
+    /// [`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid): the check
+    /// accepts every value, so a non-finite half-angle — NaN included — is accepted and
+    /// leaves the cone unevaluable, UNCERTAIN item 6).
     pub fn create(
         origin: Point3,
         axis: Vector3,
@@ -546,7 +548,10 @@ impl Cone {
     /// Replaces the half-angle.
     ///
     /// # Errors
-    /// `invalid argument for value` for an invalid half-angle.
+    /// `invalid argument for value` for an invalid half-angle — but no half-angle is invalid
+    /// ([`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid) accepts
+    /// every value, NaN included), so this setter never fails on its argument and a NaN
+    /// half-angle is accepted, leaving the cone unevaluable (UNCERTAIN item 6).
     pub fn set_half_angle(&mut self, value: f64) -> Result<(), GeomError> {
         if !cone_half_angle_is_valid(value) {
             return invalid("invalid argument for value");

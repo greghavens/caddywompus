@@ -357,6 +357,10 @@ fn newton_on_line(
         } else {
             0.0
         };
+        // The in-loop rejection scopes to this candidate iterate: a non-finite `det_s` or
+        // `|det_s| <= 2 * SINGULAR_JACOBIAN_REL` rejects it, while a seed whose query also
+        // reaches a transverse crossing can pass this test and the final-iterate tangency
+        // classification alike (UNCERTAIN item 24).
         if !det_s.is_finite() || det_s.abs() <= 2.0 * SINGULAR_JACOBIAN_REL {
             if std::env::var_os("NURBS_DEBUG").is_some() {
                 eprintln!("DBG newton reject singular det_s={det_s:?}");
@@ -632,7 +636,10 @@ pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits
         }
         if tiny || leaves >= SURFACE_MAX_LEAVES {
             if leaves >= SURFACE_MAX_LEAVES && !cap_reported {
-                // Budget exhaustion is distinguishable from a complete empty result: once the
+                // Budget exhaustion is observable only through the optional NURBS_DEBUG
+                // stderr diagnostic below: the returned PointHits carries no exhaustion
+                // status, so with the diagnostic unset a search that exhausts the cap and
+                // accepts no hit returns the same empty result as a complete miss. Once the
                 // cap is reached every further pop contours at its current size without
                 // splitting, so crossings in cells never reached before the cap can be
                 // omitted (fix-cycle round 2, N3; UNCERTAIN item 44).
@@ -692,6 +699,9 @@ pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits
             }
         }
     }
+    // The returned hits carry no exhaustion status: a search that hit the leaf cap and
+    // accepted no hit is indistinguishable from a complete miss in the result, except
+    // through the optional NURBS_DEBUG stderr diagnostic (UNCERTAIN item 44).
     hits.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out = PointHits::new();
     for &(t, _) in hits.iter() {
