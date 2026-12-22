@@ -540,34 +540,32 @@ impl TemporaryBRepManager {
         kernel::ruled_surface(section_one, section_two)
     }
 
-    /// §8 `createFromFile(filename)`: reads a SAT/SMB/SMT/SAB file — the
-    /// extension gate is case-insensitive, and SAT/SMT cross-reading is
-    /// verified, so the first-line header (not the extension) decides the
-    /// record layout. Each body in the file becomes one temporary body, in
-    /// file order (§16.1a: reimport preserves the bodies).
+    /// §8 `createFromFile(filename)`: reads a `.sat`, `.smt`, `.sab` or `.smb` file
+    /// (the extension compared without regard to case). Either text extension reads
+    /// either text version, either binary extension either binary version. Each body in
+    /// the file becomes one temporary body, in file order, solids and wires alike, each
+    /// with the identity transform; a `.smb` file in another unit is rescaled to the
+    /// centimetre. A readable file holding no bodies gives an empty list.
     ///
     /// # Errors
-    /// A code-3 validation failure for `filename` for an extension outside
-    /// the gate, an unreadable file, or a file whose header or records do
-    /// not match the layout of the `file_io` module (Fusion returns null in
-    /// those cases; the mapping is pinned in `UNCERTAIN.md` entry 28).
+    /// A code-3 validation failure for `filename` for an extension outside the four, a
+    /// missing, unreadable, corrupt or truncated file, or a text file under a binary
+    /// extension or the reverse; nothing is returned from a file that fails.
     pub fn create_from_file(&self, filename: &Path) -> Result<Vec<BRepBody>, BRepError> {
         crate::file_io::read_bodies(filename)
     }
 
-    /// §8 `exportToFile(bodies, filename)`: writes `.sat` or `.smt` — the
-    /// type comes from the extension, other extensions fail — and existing
-    /// files are overwritten (§16.1a: both cases and both formats succeed).
-    /// The bodies are written in the given order; an empty list writes a
-    /// zero-body file.
+    /// §8 `exportToFile(bodies, filename)`: writes the bodies, in the given order, as a
+    /// `.sat` (text 7.0), `.smt` (text 232.0), `.sab` (binary 7.0) or `.smb` (binary
+    /// 232.0) file — the format comes from the extension. A body seen through an
+    /// occurrence is written with its transform applied. An existing file is
+    /// overwritten.
     ///
     /// # Errors
-    /// A code-3 validation failure for `filename` for an extension outside
-    /// `.sat`/`.smt`; a code-2 internal error for a surface or curve the
-    /// layout cannot represent (M1: Plane/Cylinder/Cone/Sphere surfaces,
-    /// Line/Circle edges); a code-5 operation failure for a write failure
-    /// (Fusion returns false; the mappings are pinned in `UNCERTAIN.md`
-    /// entry 28).
+    /// In order: a code-3 validation failure for `bodies` for an empty list; a code-2
+    /// internal error when a body cannot be moved by its occurrence transform; a code-3
+    /// validation failure for `filename` for an extension outside the four (no file is
+    /// created) and for a failed write.
     pub fn export_to_file(&self, bodies: &[BRepBody], filename: &Path) -> Result<bool, BRepError> {
         crate::file_io::write_bodies(bodies, filename)?;
         Ok(true)
