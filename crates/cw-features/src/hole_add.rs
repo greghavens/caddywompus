@@ -158,9 +158,9 @@ fn create_hole(comp: &mut Component, input: &HoleFeatureInput) -> Result<Feature
 
         // §6.2: the tapped hole owns a hidden thread feature, created
         // automatically and without a timeline node (§14.3); the compute seam
-        // reads the thread's minor diameter through it. An unresolvable
-        // designation leaves the hole without its thread — the hole addition
-        // itself still succeeds (UNCERTAIN.md CF-38).
+        // reads the thread's minor diameter through it. The tapped record is
+        // an already resolved thread info, so every tapped hole gets its
+        // thread.
         crate::thread_add::add_hidden_thread_for_hole(comp, id);
     }
 
