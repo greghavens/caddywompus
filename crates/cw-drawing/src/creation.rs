@@ -1152,6 +1152,28 @@ mod tests {
         z
     }
 
+    /// The offsets, in base-view widths, of the views in line with the base view.
+    fn row_zones(d: &Drawing, s: SheetId) -> Vec<i64> {
+        let base = root(d, s);
+        let (lo, hi) = base.extent_mm().unwrap();
+        let c = base.center_mm();
+        let mut z: Vec<i64> = d
+            .sheet(s)
+            .unwrap()
+            .content
+            .views
+            .iter()
+            .filter(|v| v.id() != base.id() && (v.center_mm().y - c.y).abs() < 1e-6)
+            .map(|v| {
+                let zx = (v.center_mm().x - c.x) / (hi.x - lo.x);
+                assert!((zx - zx.round()).abs() < 1e-6);
+                zx.round() as i64
+            })
+            .collect();
+        z.sort_unstable();
+        z
+    }
+
     /// Every view of every sheet lies in the sheet's free area, clear of the title block and
     /// the tables.
     fn assert_views_clear(d: &Drawing) {
