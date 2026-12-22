@@ -3456,38 +3456,484 @@ fn vertex_at(verts: &mut Vec<(Point3, VertexId)>, topo: &mut Topology, p: Point3
     vid
 }
 
-/// §8 `createRuledSurface(sectionOne, sectionTwo)`: the ruled sheet between
-/// two wire bodies. The edges of the two wires are matched by index — pairs
-/// up to the smaller count, the surplus edges dropped (the matching rule is
-/// not recorded; pinned in `UNCERTAIN.md`) — and each matched pair becomes
-/// one bilinear face: the NURBS surface with the two section segments as
-/// control-point rows and the two rulings as the V-direction. The sheet is
-/// one open shell in one lump; the sections and the rulings are its boundary
-/// edges (merged across faces, like the boolean engine's rebuild).
+/// One section of a ruled surface: its curves in chain order, each running
+/// along the chain, and whether the chain closes on itself.
+struct Section {
+    curves: Vec<Curve3D>,
+    closed: bool,
+}
+
+impl Section {
+    /// The chain's vertices: the start of every curve, then the end of the
+    /// last one for an open chain.
+    fn vertices(&self) -> Result<Vec<Point3>, BRepError> {
+        let mut out = Vec::with_capacity(self.curves.len() + 1);
+        for c in &self.curves {
+            out.push(curve_endpoints(c)?.0);
+        }
+        if !self.closed {
+            let last = self.curves.last().expect("a section has curves");
+            out.push(curve_endpoints(last)?.1);
+        }
+        Ok(out)
+    }
+
+    /// The chain run the other way.
+    fn reversed(&self) -> Result<Section, BRepError> {
+        let curves = self
+            .curves
+            .iter()
+            .rev()
+            .map(reverse_curve)
+            .collect::<Result<_, _>>()?;
+        Ok(Section {
+            curves,
+            closed: self.closed,
+        })
+    }
+}
+
+/// The length of a curve over its whole range.
+fn curve_length(curve: &Curve3D) -> Result<f64, BRepError> {
+    use cw_math::eval::CurveEvaluator;
+    let r = curve.parameter_range();
+    curve
+        .length_between(r.start, r.end)
+        .map_err(|_| BRepError::internal("ruled engine: curve length"))
+}
+
+/// The section a wire body holds: its edges ordered into one chain (each
+/// curve turned to run along it), open or closed. The chain follows the
+/// direction of the body's first edge.
 ///
-/// The M1 engine takes straight section edges; any other curve type is an
-/// internal error (code 2), as are zero-length sections (pinned).
+/// # Errors
+/// An internal error (code 2) for a body with faces (not a wire); a
+/// validation failure naming `param` (code 3) for a wire seen through an
+/// occurrence or one without edges; a kernel failure (code 3) for edges that
+/// branch or do not form one connected chain.
+fn wire_section(body: &BRepBody, param: &str) -> Result<Section, BRepError> {
+    if !body.faces().is_empty() {
+        return Err(BRepError::internal(format!("`{param}` is not a wire")));
+    }
+    if body.assembly_transform() != Matrix4::IDENTITY {
+        return Err(BRepError::validation(param));
+    }
+    let edges: Vec<(VertexId, VertexId, Curve3D)> = body
+        .edges()
+        .iter()
+        .filter_map(|&id| body.edge(id))
+        .map(|e| (e.start, e.end, e.curve.clone()))
+        .collect();
+    if edges.is_empty() {
+        return Err(BRepError::validation(param));
+    }
+    let not_a_chain = || {
+        BRepError::validation_message("ruled surface failed: a section is not one unbranched chain")
+    };
+    let mut uses: HashMap<VertexId, usize> = HashMap::new();
+    for (s, e, _) in &edges {
+        *uses.entry(*s).or_default() += 1;
+        *uses.entry(*e).or_default() += 1;
+    }
+    if uses.values().any(|&n| n > 2) {
+        return Err(not_a_chain());
+    }
+    // Grow the chain from the first edge in both directions.
+    let mut used = vec![false; edges.len()];
+    used[0] = true;
+    let mut chain: std::collections::VecDeque<(usize, bool)> = std::collections::VecDeque::new();
+    chain.push_back((0, true));
+    let (mut head, mut tail) = (edges[0].0, edges[0].1);
+    while tail != head {
+        let Some(k) =
+            (0..edges.len()).find(|&k| !used[k] && (edges[k].0 == tail || edges[k].1 == tail))
+        else {
+            break;
+        };
+        used[k] = true;
+        let forward = edges[k].0 == tail;
+        tail = if forward { edges[k].1 } else { edges[k].0 };
+        chain.push_back((k, forward));
+    }
+    if tail != head {
+        while let Some(k) =
+            (0..edges.len()).find(|&k| !used[k] && (edges[k].0 == head || edges[k].1 == head))
+        {
+            used[k] = true;
+            let forward = edges[k].1 == head;
+            head = if forward { edges[k].0 } else { edges[k].1 };
+            chain.push_front((k, forward));
+        }
+    }
+    if used.iter().any(|u| !u) {
+        return Err(not_a_chain());
+    }
+    let curves = chain
+        .iter()
+        .map(|&(k, forward)| {
+            if forward {
+                Ok(edges[k].2.clone())
+            } else {
+                reverse_curve(&edges[k].2)
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Section {
+        curves,
+        closed: head == tail,
+    })
+}
+
+/// The area vector of a closed chain (half the sum of `pᵢ × pᵢ₊₁` over
+/// points sampled along it): its direction is the chain's winding axis.
+fn chain_area_vector(section: &Section) -> Result<Vector3, BRepError> {
+    use cw_math::eval::CurveEvaluator;
+    let mut pts: Vec<Point3> = Vec::new();
+    for c in &section.curves {
+        let r = c.parameter_range();
+        for k in 0..16 {
+            let t = r.start + (r.end - r.start) * (k as f64 / 16.0);
+            pts.push(
+                c.point_at(t)
+                    .map_err(|_| BRepError::internal("ruled engine: curve evaluation"))?,
+            );
+        }
+    }
+    let mut acc = Vector3::new(0.0, 0.0, 0.0);
+    let o = pts[0];
+    for i in 0..pts.len() {
+        acc += (pts[i] - o).cross(pts[(i + 1) % pts.len()] - o);
+    }
+    Ok(acc * 0.5)
+}
+
+/// Turns the second section so the rulings twist least: an open chain runs
+/// the way that makes its end rulings shorter; a closed chain winds the same
+/// way as the first and starts at its vertex nearest the first's start.
+fn align_sections(a: &Section, b: Section) -> Result<Section, BRepError> {
+    let va = a.vertices()?;
+    if !a.closed {
+        let vb = b.vertices()?;
+        let (a0, a1) = (va[0], va[va.len() - 1]);
+        let (b0, b1) = (vb[0], vb[vb.len() - 1]);
+        let same = a0.distance_to(b0) + a1.distance_to(b1);
+        let swapped = a0.distance_to(b1) + a1.distance_to(b0);
+        return if swapped < same { b.reversed() } else { Ok(b) };
+    }
+    let b = if chain_area_vector(a)?.dot(chain_area_vector(&b)?) < 0.0 {
+        b.reversed()?
+    } else {
+        b
+    };
+    let vb = b.vertices()?;
+    let start = (0..vb.len())
+        .min_by(|&i, &j| {
+            va[0]
+                .distance_to(vb[i])
+                .partial_cmp(&va[0].distance_to(vb[j]))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or(0);
+    let mut curves = b.curves;
+    curves.rotate_left(start);
+    Ok(Section {
+        curves,
+        closed: true,
+    })
+}
+
+/// The cumulative arc-length fractions at a section's curve joints, from 0
+/// to 1 (one more entry than curves).
+fn joint_fractions(section: &Section) -> Result<(Vec<f64>, Vec<f64>), BRepError> {
+    let lengths: Vec<f64> = section
+        .curves
+        .iter()
+        .map(curve_length)
+        .collect::<Result<_, _>>()?;
+    if lengths.iter().any(|&l| l <= KERNEL_POINT_TOL) {
+        return Err(BRepError::validation_message(
+            "ruled surface failed: a section edge has no length",
+        ));
+    }
+    let total: f64 = lengths.iter().sum();
+    let mut fractions = vec![0.0];
+    let mut acc = 0.0;
+    for l in &lengths {
+        acc += l;
+        fractions.push(acc / total);
+    }
+    *fractions.last_mut().expect("non-empty") = 1.0;
+    Ok((fractions, lengths))
+}
+
+/// The interior joints of `many` that no joint of `few` is matched to: the
+/// order-preserving matching of `few`'s interior joints to `many`'s that
+/// moves the fractions least (dynamic programming over both lists).
+fn unmatched_joints(few: &[f64], many: &[f64]) -> Vec<f64> {
+    let (k, m) = (few.len(), many.len());
+    // cost[i][j]: the best matching of the first i of `few` into the first j
+    // of `many`.
+    let mut cost = vec![vec![f64::INFINITY; m + 1]; k + 1];
+    for row in cost[0].iter_mut() {
+        *row = 0.0;
+    }
+    for i in 1..=k {
+        for j in i..=m {
+            let skip = cost[i][j - 1];
+            let take = cost[i - 1][j - 1] + (few[i - 1] - many[j - 1]).abs();
+            cost[i][j] = skip.min(take);
+        }
+    }
+    let mut matched = vec![false; m];
+    let (mut i, mut j) = (k, m);
+    while i > 0 {
+        if cost[i][j] == cost[i][j - 1] && j > i {
+            j -= 1;
+        } else {
+            matched[j - 1] = true;
+            i -= 1;
+            j -= 1;
+        }
+    }
+    many.iter()
+        .zip(&matched)
+        .filter(|(_, m)| !**m)
+        .map(|(&f, _)| f)
+        .collect()
+}
+
+/// Splits a section's curves at the given chain fractions (by arc length).
+/// A line splits into lines; any other curve into pieces of its NURBS form.
+fn split_section(section: &Section, at: &[f64]) -> Result<Section, BRepError> {
+    use cw_math::eval::CurveEvaluator;
+    let (fractions, lengths) = joint_fractions(section)?;
+    let total: f64 = lengths.iter().sum();
+    let mut curves = Vec::new();
+    for (ci, curve) in section.curves.iter().enumerate() {
+        let (f0, f1) = (fractions[ci], fractions[ci + 1]);
+        let inside: Vec<f64> = at
+            .iter()
+            .copied()
+            .filter(|&f| f > f0 && f < f1)
+            .map(|f| (f - f0) * total)
+            .collect();
+        if inside.is_empty() {
+            curves.push(curve.clone());
+            continue;
+        }
+        if let Curve3D::Line(line) = curve {
+            let (a, b) = (line.start_point(), line.end_point());
+            let mut points = vec![a];
+            points.extend(inside.iter().map(|&s| a + (b - a) * (s / lengths[ci])));
+            points.push(b);
+            for w in points.windows(2) {
+                curves.push(Curve3D::Line(Line3D::create(w[0], w[1])?));
+            }
+            continue;
+        }
+        let nurbs = curve.as_nurbs_curve()?.to_clamped();
+        let start = nurbs.parameter_range().start;
+        let mut params = Vec::with_capacity(inside.len());
+        for &s in &inside {
+            params.push(
+                nurbs
+                    .parameter_at_length(start, s)
+                    .map_err(|_| BRepError::internal("ruled engine: arc-length split"))?,
+            );
+        }
+        let mut rest = nurbs;
+        for t in params {
+            let (before, after) = rest
+                .split_at(t)
+                .map_err(|_| BRepError::internal("ruled engine: curve split"))?;
+            curves.push(Curve3D::Nurbs(before));
+            rest = after;
+        }
+        curves.push(Curve3D::Nurbs(rest));
+    }
+    Ok(Section {
+        curves,
+        closed: section.closed,
+    })
+}
+
+/// A curve's NURBS form, clamped, over the parameter range [0, 1].
+fn unit_nurbs(curve: &Curve3D) -> Result<cw_nurbs::NurbsCurve3, BRepError> {
+    let failed = |_| BRepError::internal("ruled engine: NURBS form");
+    let d = curve.as_nurbs_curve()?.to_clamped().get_data();
+    let (k0, k1) = (d.knots[0], d.knots[d.knots.len() - 1]);
+    let knots: Vec<f64> = d
+        .knots
+        .iter()
+        .map(|&k| {
+            if k == k0 {
+                0.0
+            } else if k == k1 {
+                1.0
+            } else {
+                (k - k0) / (k1 - k0)
+            }
+        })
+        .collect();
+    if d.is_rational {
+        cw_nurbs::NurbsCurve3::create_rational(
+            &d.control_points,
+            d.degree,
+            &knots,
+            &d.weights,
+            false,
+        )
+        .map_err(failed)
+    } else {
+        cw_nurbs::NurbsCurve3::create_non_rational(&d.control_points, d.degree, &knots, false)
+            .map_err(failed)
+    }
+}
+
+/// The distinct interior knots of a clamped curve with their multiplicities.
+fn interior_knots(curve: &cw_nurbs::NurbsCurve3) -> Vec<(f64, usize)> {
+    let knots = curve.knots();
+    let p = curve.degree();
+    let mut out: Vec<(f64, usize)> = Vec::new();
+    for &k in &knots[p + 1..knots.len() - p - 1] {
+        match out.last_mut() {
+            Some((v, m)) if (*v - k).abs() <= 1e-12 => *m += 1,
+            _ => out.push((k, 1)),
+        }
+    }
+    out
+}
+
+/// Two curves made compatible — the same degree and knot vector over
+/// [0, 1] — without changing their geometry.
+fn compatible_pair(
+    a: &Curve3D,
+    b: &Curve3D,
+) -> Result<(cw_nurbs::NurbsCurve3, cw_nurbs::NurbsCurve3), BRepError> {
+    let failed = |_| BRepError::internal("ruled engine: compatible sections");
+    let mut a = unit_nurbs(a)?;
+    let mut b = unit_nurbs(b)?;
+    if a.degree() < b.degree() {
+        a.elevate_degree(b.degree() - a.degree()).map_err(failed)?;
+    } else if b.degree() < a.degree() {
+        b.elevate_degree(a.degree() - b.degree()).map_err(failed)?;
+    }
+    for _ in 0..2 {
+        let (ka, kb) = (interior_knots(&a), interior_knots(&b));
+        for &(v, m) in &ka {
+            let have = kb
+                .iter()
+                .find(|(w, _)| (w - v).abs() <= 1e-12)
+                .map_or(0, |&(_, n)| n);
+            if m > have {
+                b.insert_knot(v, m - have).map_err(failed)?;
+            }
+        }
+        std::mem::swap(&mut a, &mut b);
+    }
+    // Snap the knot values together (inserted knots may differ by rounding).
+    let knots = a.knots().to_vec();
+    let d = b.get_data();
+    if d.knots.len() != knots.len() || d.control_points.len() != a.control_point_count() {
+        return Err(BRepError::internal("ruled engine: incompatible sections"));
+    }
+    let b = if d.is_rational {
+        cw_nurbs::NurbsCurve3::create_rational(
+            &d.control_points,
+            d.degree,
+            &knots,
+            &d.weights,
+            false,
+        )
+    } else {
+        cw_nurbs::NurbsCurve3::create_non_rational(&d.control_points, d.degree, &knots, false)
+    }
+    .map_err(failed)?;
+    Ok((a, b))
+}
+
+/// The ruled surface between two section curves: degree 1 across, the
+/// sections' common NURBS form along. Two lines give the bilinear patch.
+fn ruled_patch(a: &Curve3D, b: &Curve3D) -> Result<Surface, BRepError> {
+    let failed = |_| BRepError::internal("ruled engine: ruled surface");
+    let (na, nb) = compatible_pair(a, b)?;
+    let n = na.control_point_count();
+    let mut points = Vec::with_capacity(2 * n);
+    for i in 0..n {
+        points.push(na.control_points()[i]);
+        points.push(nb.control_points()[i]);
+    }
+    let weights: Vec<f64> = if na.is_rational() || nb.is_rational() {
+        let wa = na.weights().map_or_else(|| vec![1.0; n], <[f64]>::to_vec);
+        let wb = nb.weights().map_or_else(|| vec![1.0; n], <[f64]>::to_vec);
+        (0..n).flat_map(|i| [wa[i], wb[i]]).collect()
+    } else {
+        Vec::new()
+    };
+    let surface = cw_nurbs::NurbsSurface::create(
+        na.degree(),
+        1,
+        n,
+        2,
+        &points,
+        na.knots(),
+        &[0.0, 0.0, 1.0, 1.0],
+        &weights,
+        cw_nurbs::NurbsSurfaceProperties::OPEN,
+        cw_nurbs::NurbsSurfaceProperties::OPEN,
+    )
+    .map_err(failed)?;
+    Ok(Surface::Nurbs(surface))
+}
+
+/// §8 `createRuledSurface(sectionOne, sectionTwo)`: the ruled sheet between
+/// two wires, each taken as its whole chain of edges. The two chains are
+/// turned to twist least (see [`align_sections`]); when their edge counts
+/// differ, the chain with fewer edges is split, by arc-length proportion, at
+/// the points matching the other chain's joints, so no edge is dropped. Each
+/// pair of matched curves becomes one face — the ruled surface between them
+/// — bounded by the two curves and the two straight rulings joining their
+/// ends. Curved sections are ruled the same way; two closed sections give a
+/// closed band whose seam ruling bounds its face on both sides. The sheet is
+/// one open shell in one lump.
+///
+/// # Errors
+/// A validation failure naming the section (code 3) for a section seen
+/// through an occurrence or without edges; an internal error (code 2) for a
+/// section that is not a wire; a kernel failure (code 3) when a section
+/// branches or is not connected, when one section is closed and the other
+/// open, or when a section edge has no length.
 pub fn ruled_surface(
     section_one: &BRepBody,
     section_two: &BRepBody,
 ) -> Result<BRepBody, BRepError> {
-    let edges_one: Vec<Curve3D> = section_one
-        .edges()
-        .iter()
-        .filter_map(|&id| section_one.edge(id).map(|edge| edge.curve.clone()))
-        .collect();
-    let edges_two: Vec<Curve3D> = section_two
-        .edges()
-        .iter()
-        .filter_map(|&id| section_two.edge(id).map(|edge| edge.curve.clone()))
-        .collect();
-    if edges_one.is_empty() {
-        return Err(BRepError::validation("sectionOne"));
+    let a = wire_section(section_one, "sectionOne")?;
+    let b = wire_section(section_two, "sectionTwo")?;
+    if a.closed != b.closed {
+        return Err(BRepError::validation_message(
+            "ruled surface failed: one section is closed and the other open",
+        ));
     }
-    if edges_two.is_empty() {
-        return Err(BRepError::validation("sectionTwo"));
+    let b = align_sections(&a, b)?;
+    let (fa, _) = joint_fractions(&a)?;
+    let (fb, _) = joint_fractions(&b)?;
+    let interior = |f: &[f64]| f[1..f.len() - 1].to_vec();
+    let (a, b) = match a.curves.len().cmp(&b.curves.len()) {
+        std::cmp::Ordering::Equal => (a, b),
+        std::cmp::Ordering::Less => {
+            let at = unmatched_joints(&interior(&fa), &interior(&fb));
+            (split_section(&a, &at)?, b)
+        }
+        std::cmp::Ordering::Greater => {
+            let at = unmatched_joints(&interior(&fb), &interior(&fa));
+            let b = split_section(&b, &at)?;
+            (a, b)
+        }
+    };
+    if a.curves.len() != b.curves.len() {
+        return Err(BRepError::internal("ruled engine: unmatched sections"));
     }
-    let pairs = edges_one.len().min(edges_two.len());
+
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo
@@ -3498,92 +3944,94 @@ pub fn ruled_surface(
         .add_shell(lump, false)
         .map_err(|_| BRepError::internal("ruled shell"))?;
     let mut verts: Vec<(Point3, VertexId)> = Vec::new();
-    // Identical segments across faces become one edge (the engine's merge).
-    let mut edge_map: HashMap<(u32, u32), EdgeId> = HashMap::new();
-    for i in 0..pairs {
-        let Curve3D::Line(one) = &edges_one[i] else {
-            return Err(BRepError::internal(
-                "ruled engine: the M1 section edges must be straight",
-            ));
-        };
-        let Curve3D::Line(two) = &edges_two[i] else {
-            return Err(BRepError::internal(
-                "ruled engine: the M1 section edges must be straight",
-            ));
-        };
-        let (a_start, a_end) =
-            curve_endpoints(&Curve3D::Line(*one)).map_err(|_| BRepError::internal("ruled ends"))?;
-        let (b_start, b_end) =
-            curve_endpoints(&Curve3D::Line(*two)).map_err(|_| BRepError::internal("ruled ends"))?;
-        if points_equal(a_start, a_end) || points_equal(b_start, b_end) {
-            return Err(BRepError::internal(
-                "ruled engine: the section edges must not be degenerate",
-            ));
+    // The rulings, shared by the faces on either side.
+    let mut rulings: HashMap<(u32, u32), EdgeId> = HashMap::new();
+    let mut add_ruling = |topo: &mut Topology,
+                          verts: &mut Vec<(Point3, VertexId)>,
+                          loop_id: LoopId,
+                          from: Point3,
+                          to: Point3|
+     -> Result<(), BRepError> {
+        let va = vertex_at(verts, topo, from);
+        let vb = vertex_at(verts, topo, to);
+        if va == vb {
+            return Ok(()); // the sections meet here: no ruling
         }
-        // The bilinear patch: U runs along the first section, V along the
-        // ruling. U-major control points: [a_start, b_start, a_end, b_end].
-        let points = [a_start, b_start, a_end, b_end];
-        let knots = [0.0, 0.0, 1.0, 1.0];
-        let surface = cw_nurbs::NurbsSurface::create(
-            1,
-            1,
-            2,
-            2,
-            &points,
-            &knots,
-            &knots,
-            &[],
-            cw_nurbs::NurbsSurfaceProperties::OPEN,
-            cw_nurbs::NurbsSurfaceProperties::OPEN,
-        )
-        .map_err(|_| BRepError::internal("ruled surface"))?;
+        let key = (va.index().min(vb.index()), va.index().max(vb.index()));
+        let (edge, forward) = match rulings.get(&key) {
+            Some(&edge) => (edge, topo.edge(edge).expect("the edge exists").start == va),
+            None => {
+                let pa = topo.parts().vertices[va.index() as usize].point;
+                let pb = topo.parts().vertices[vb.index() as usize].point;
+                let edge = topo
+                    .add_edge(Curve3D::Line(Line3D::create(pa, pb)?), va, vb)
+                    .map_err(|_| BRepError::internal("ruled edge"))?;
+                rulings.insert(key, edge);
+                (edge, true)
+            }
+        };
+        topo.add_coedge(edge, loop_id, forward)
+            .map_err(|_| BRepError::internal("ruled coedge"))?;
+        Ok(())
+    };
+    for (ca, cb) in a.curves.iter().zip(&b.curves) {
+        let surface = match (ca, cb) {
+            (Curve3D::Line(la), Curve3D::Line(lb)) => {
+                // The bilinear patch: U along the first section, V along the
+                // ruling; U-major control points.
+                let points = [
+                    la.start_point(),
+                    lb.start_point(),
+                    la.end_point(),
+                    lb.end_point(),
+                ];
+                let knots = [0.0, 0.0, 1.0, 1.0];
+                Surface::Nurbs(
+                    cw_nurbs::NurbsSurface::create(
+                        1,
+                        1,
+                        2,
+                        2,
+                        &points,
+                        &knots,
+                        &knots,
+                        &[],
+                        cw_nurbs::NurbsSurfaceProperties::OPEN,
+                        cw_nurbs::NurbsSurfaceProperties::OPEN,
+                    )
+                    .map_err(|_| BRepError::internal("ruled surface"))?,
+                )
+            }
+            _ => ruled_patch(ca, cb)?,
+        };
         let face = topo
-            .add_face(Surface::Nurbs(surface), shell)
+            .add_face(surface, shell)
             .map_err(|_| BRepError::internal("ruled face"))?;
         let loop_id = topo
             .add_loop(face)
             .map_err(|_| BRepError::internal("ruled loop"))?;
+        let (a0, a1) = curve_endpoints(ca)?;
+        let (b0, b1) = curve_endpoints(cb)?;
         // The boundary walk: along the first section, across the end ruling,
         // back along the second section, across the start ruling.
-        for (from, to) in [
-            (a_start, a_end),
-            (a_end, b_end),
-            (b_end, b_start),
-            (b_start, a_start),
-        ] {
-            let va = vertex_at(&mut verts, &mut topo, from);
-            let vb = vertex_at(&mut verts, &mut topo, to);
-            if va == vb {
-                // A zero-length step (coincident sections): the loop repeats
-                // the vertex, as in the engine's rebuild.
-                continue;
-            }
-            let (lo, hi) = (va.index().min(vb.index()), va.index().max(vb.index()));
-            match edge_map.get(&(lo, hi)) {
-                Some(&edge) => {
-                    let start = topo.edge(edge).expect("the edge exists").start;
-                    topo.add_coedge(edge, loop_id, start == va)
-                        .map_err(|_| BRepError::internal("ruled coedge"))?;
-                }
-                None => {
-                    let pa = topo.parts().vertices[va.index() as usize].point;
-                    let pb = topo.parts().vertices[vb.index() as usize].point;
-                    let curve = Curve3D::Line(
-                        Line3D::create(pa, pb)
-                            .map_err(|_| BRepError::internal("ruled engine: zero-length edge"))?,
-                    );
-                    let edge = topo
-                        .add_edge(curve, va, vb)
-                        .map_err(|_| BRepError::internal("ruled edge"))?;
-                    edge_map.insert((lo, hi), edge);
-                    topo.add_coedge(edge, loop_id, true)
-                        .map_err(|_| BRepError::internal("ruled coedge"))?;
-                }
-            }
-        }
+        let va0 = vertex_at(&mut verts, &mut topo, a0);
+        let va1 = vertex_at(&mut verts, &mut topo, a1);
+        let edge_a = topo
+            .add_edge(ca.clone(), va0, va1)
+            .map_err(|_| BRepError::internal("ruled edge"))?;
+        topo.add_coedge(edge_a, loop_id, true)
+            .map_err(|_| BRepError::internal("ruled coedge"))?;
+        add_ruling(&mut topo, &mut verts, loop_id, a1, b1)?;
+        let vb0 = vertex_at(&mut verts, &mut topo, b0);
+        let vb1 = vertex_at(&mut verts, &mut topo, b1);
+        let edge_b = topo
+            .add_edge(cb.clone(), vb0, vb1)
+            .map_err(|_| BRepError::internal("ruled edge"))?;
+        topo.add_coedge(edge_b, loop_id, false)
+            .map_err(|_| BRepError::internal("ruled coedge"))?;
+        add_ruling(&mut topo, &mut verts, loop_id, b0, a0)?;
     }
-    let points: Vec<Point3> = topo.parts().vertices.iter().map(|v| v.point).collect();
-    let extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
+    let extent = crate::extent::topology_extent(&topo, &|_| false);
     Ok(BRepBody::from_topology(topo, extent))
 }
 
