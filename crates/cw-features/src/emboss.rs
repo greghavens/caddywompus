@@ -427,7 +427,7 @@ pub fn add_emboss(
     }
 }
 
-/// The §24.6 role order of `DcEmbossFeature::make`: `Depth`, `Horizontal
+/// The §24.6 role order of the emboss creation: `Depth`, `Horizontal
 /// Distance`, `Vertical Distance`, `Rotation Angle`. The emboss exposes all
 /// four as `ModelParameter`s (§12.3), so the model allocates all four for every
 /// emboss (whether any is conditional is not settled — capture item,
