@@ -543,35 +543,190 @@ keyed!(
 pub struct NetRouteResult {
     /// The resulting net.
     pub net: NetId,
-    /// True when the net did not exist before.
+    /// True when the final name did not exist before the call.
     pub created_net: bool,
-    /// The wires created.
+    /// The new wires of the resulting net on the sheet that lie along a path leg, in
+    /// storage order (pieces of path wires the path itself split included).
     pub wires: Vec<WireId>,
-    /// The junctions created.
+    /// Every junction dot of the resulting net lying on a path leg, new or old.
     pub junctions: Vec<JunctionId>,
-    /// Pre-existing wires that were split.
+    /// Existing wires whose end points changed, then new wires that do not lie along
+    /// the path (the pieces split off existing wires).
     pub split_wires: Vec<WireId>,
-    /// Names of nets absorbed into the result (they no longer exist).
+    /// Names that existed before the call and are gone after it, sorted ascending
+    /// (case-sensitive).
     pub merged_net_names: Vec<String>,
 }
 
-/// Name levels for merges, lowest first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum NameLevel {
-    Generated,
-    User,
-    Supply,
-    Given,
-    BusMember,
+/// Name level of nothing: an empty plan, a bare non-supply pin, a port.
+const LEVEL_NONE: u8 = 0;
+/// Name level of a generated `N$…` name.
+const LEVEL_GENERATED: u8 = 1;
+/// Name level of any other net name.
+const LEVEL_NAMED: u8 = 2;
+/// Name level of a supply name (a net holding a supply pin, or a bare supply pin).
+const LEVEL_SUPPLY: u8 = 3;
+/// Name level of the name passed to the call.
+const LEVEL_GIVEN: u8 = 4;
+/// Name level of a bus member name (a bus touches the net's wire ends).
+const LEVEL_BUS: u8 = 5;
+
+/// What one path vertex connects to: at most one thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Contact {
+    /// Nothing connectable.
+    Nothing,
+    /// A segment of an existing net (through a connected pin, a net wire or a
+    /// connected port tip).
+    Net(NetId, SegmentId),
+    /// A pin on no net, or only on the no-connect net.
+    Pin(PinId),
+    /// A port tip on no net.
+    Port(PortInstanceId),
 }
 
-/// Everything a path touches, collected before anything changes.
-#[derive(Debug, Default)]
-struct Contacts {
-    pins: Vec<PinId>,
-    ports: Vec<PortInstanceId>,
-    segments: Vec<SegmentId>,
-    splits: Vec<(WireId, EcadPoint2D)>,
+/// A name or class disagreement found while folding a contact into the plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Conflict {
+    /// Two different names of the same level.
+    SameLevelName,
+    /// Two different names of different levels, neither of them the given name.
+    Name,
+    /// The given name against an existing net's name.
+    RenameExisting,
+    /// Two nets of the same level with different classes.
+    Class,
+}
+
+/// The name and class the routed net is heading for.
+#[derive(Clone, Debug, Default)]
+struct NamePlan {
+    name: Option<String>,
+    level: u8,
+    class: Option<usize>,
+    first_class: Option<usize>,
+    class_conflict: bool,
+}
+
+impl NamePlan {
+    /// Folds one contact (`level`, `name`, `class`) into the plan: hard failures for
+    /// bus joins, otherwise the conflicts found. A contact of strictly higher level
+    /// hands the plan its name and class.
+    fn fold(
+        &mut self,
+        given: Option<&str>,
+        level: u8,
+        name: &str,
+        class: Option<usize>,
+        at: usize,
+    ) -> Result<Vec<Conflict>, EcadError> {
+        let mut found = Vec::new();
+        if self.first_class.is_none() {
+            self.first_class = class;
+        }
+        if level == LEVEL_NONE {
+            return Ok(found);
+        }
+        let mine = self.name.clone().unwrap_or_default();
+        if self.level > LEVEL_NONE && mine != name {
+            if self.level == level {
+                if level == LEVEL_BUS {
+                    return Err(EcadError::caller_kind(
+                        "net.bus_bus_join",
+                        format!(
+                            "points[{at}] would join the bus member nets {mine:?} and {name:?}"
+                        ),
+                    ));
+                }
+                if level != LEVEL_GENERATED {
+                    found.push(Conflict::SameLevelName);
+                    if let (Some(a), Some(b)) = (self.class, class)
+                        && a != b
+                    {
+                        found.push(Conflict::Class);
+                        self.class_conflict = true;
+                    }
+                }
+            } else if self.level == LEVEL_BUS || level == LEVEL_BUS {
+                return Err(EcadError::caller_kind(
+                    "net.bus_join",
+                    format!("points[{at}] would join the bus member name {mine:?} or {name:?} to another name"),
+                ));
+            } else if self.level == LEVEL_GENERATED || level == LEVEL_GENERATED {
+                // A generated name never conflicts.
+            } else if given.is_some_and(|g| g == mine || g == name) {
+                found.push(Conflict::RenameExisting);
+            } else {
+                found.push(Conflict::Name);
+            }
+        }
+        if level > self.level {
+            self.name = Some(name.to_owned());
+            self.level = level;
+            self.class = class;
+        }
+        Ok(found)
+    }
+}
+
+/// Fails on the conflicts `policy` does not resolve: `FailOnConflict` fails on the
+/// first one; `Merge` only on two names of the same level without a given name.
+fn settle(
+    conflicts: &[Conflict],
+    policy: NetMergePolicies,
+    given: Option<&str>,
+    at: usize,
+) -> Result<(), EcadError> {
+    for c in conflicts {
+        let fail = policy == NetMergePolicies::FailOnConflictNetMergePolicy
+            || (*c == Conflict::SameLevelName && given.is_none());
+        if !fail {
+            continue;
+        }
+        return Err(match c {
+            Conflict::SameLevelName | Conflict::Name => EcadError::caller_kind(
+                "net.merge_name_conflict",
+                format!("points[{at}] would unite nets of different names"),
+            ),
+            Conflict::RenameExisting => EcadError::caller_kind(
+                "net.rename_existing",
+                format!("points[{at}] would give an existing net the name passed to the call"),
+            ),
+            Conflict::Class => EcadError::caller_kind(
+                "net.merge_class_conflict",
+                format!("points[{at}] would unite nets of different net classes"),
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// The state of one routing call.
+#[derive(Debug)]
+struct Router {
+    sheet: SheetId,
+    policy: NetMergePolicies,
+    given: Option<String>,
+    plan: NamePlan,
+    /// The net built so far.
+    net: Option<NetId>,
+    /// Its segment on the sheet: the piece being built.
+    host: Option<SegmentId>,
+    /// The net was created by this call and has no name yet.
+    fresh: bool,
+    /// The level the surviving net was taken in with.
+    survivor_level: u8,
+}
+
+/// True when `p` lies on the straight segment `a`–`b`, ends included.
+fn on_leg(p: EcadPoint2D, a: EcadPoint2D, b: EcadPoint2D) -> bool {
+    let cross = (i64::from(b.x()) - i64::from(a.x())) * (i64::from(p.y()) - i64::from(a.y()))
+        - (i64::from(b.y()) - i64::from(a.y())) * (i64::from(p.x()) - i64::from(a.x()));
+    cross == 0
+        && p.x() >= a.x().min(b.x())
+        && p.x() <= a.x().max(b.x())
+        && p.y() >= a.y().min(b.y())
+        && p.y() <= a.y().max(b.y())
 }
 
 fn push_unique<T: PartialEq>(v: &mut Vec<T>, x: T) {
