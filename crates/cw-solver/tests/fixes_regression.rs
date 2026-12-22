@@ -362,7 +362,7 @@ fn f9_disturbance_band_does_not_undo_a_successful_correction() {
     assert!((d - (5.0 + delta)).abs() < 1e-7, "distance {d}");
 }
 
-/// F9: the least-motion replay reports changes from the committed pose — a solve
+/// F9: the least-motion solve reports changes from the committed pose — a solve
 /// that moves bodies tracks them; a failed solve with restore reports none.
 #[test]
 fn f9_least_motion_reports_changes_from_the_committed_pose() {
@@ -384,7 +384,7 @@ fn f9_least_motion_reports_changes_from_the_committed_pose() {
     assert!(bad.moved_bodies().is_empty());
 }
 
-/// F9: both replay entries carry the six Rust inputs; the begin journal
+/// F9: both least-motion entries carry the six Rust inputs; the begin journal
 /// record writes all six.
 #[test]
 fn f9_least_motion_begin_record_carries_the_six_inputs() {
