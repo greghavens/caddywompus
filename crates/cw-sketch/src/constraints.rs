@@ -1,20 +1,17 @@
 //! The minimal geometric-constraint records the sketch operations create.
 //!
-//! Fusion attaches constraints to entities through request objects; the sketch layer only
-//! needs the constraint kinds its own operations are verified to submit: the midpoint
-//! constraint `addByMidpoint` submits (internal code `0x1000`, the code
-//! `GeometricConstraints.addMidPoint` uses), the symmetry constraints `mirror` submits
-//! between each original and its mirror, the boundary constraints split/trim submit
-//! (kinds verified per case — coincident at end trims, collinear between the pieces of a
-//! middle line cut, concentric for split arcs and middle arc cuts; the raw codes come from
-//! the constraint-name decoder), the tangent constraint the fillet creator
-//! submits (two per fillet, one per trimmed pair), the
-//! polygon constraint the polygon creators submit (internal code `0x2000`, §11.3) and
-//! the smooth constraint the G2 blend creator submits (internal code `0x200`).
+//! The sketch layer only needs the constraint kinds its own operations are checked to
+//! create: the midpoint constraint `addByMidpoint` creates (the same kind
+//! `GeometricConstraints.addMidPoint` creates), the symmetry constraints `mirror` creates
+//! between each original and its mirror, the boundary constraints split/trim create (kinds
+//! checked per case — coincident at end trims, collinear between the pieces of a middle line
+//! cut, concentric for split arcs and middle arc cuts), the tangent constraint the fillet
+//! creator records (two per fillet, one per trimmed pair), the polygon constraint the polygon
+//! creators create (§11.3) and the smooth constraint the G2 blend creator creates.
 //!
-//! The §11.2 `add*` creators also submit the constraint kinds they name (parallel `0x10`,
-//! perpendicular `0x20`, equal `0x800`, …); those records are constructed by the creators in
-//! the `constraint_creators` module.
+//! The §11.2 `add*` creators also create the constraint kinds they name (parallel,
+//! perpendicular, equal, …); those records are constructed by the creators in the
+//! `constraint_creators` module.
 
 use crate::entity::EntityId;
 
@@ -26,35 +23,35 @@ use crate::entity::EntityId;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GeometricConstraint {
     /// A midpoint constraint on a line: the point lies at the line's middle. `addByMidpoint`
-    /// submits one of these (verified: the request pair is (a point, the new line) with
-    /// internal code `0x1000`). Which point object is constrained — the caller's SketchPoint
-    /// or the newly created middle point — is DT and registered in `UNCERTAIN.md`.
+    /// creates one of these between a point and the new line (checked 2026-12-21). Which
+    /// point object is constrained — the caller's SketchPoint or the newly created middle
+    /// point — is registered in `UNCERTAIN.md`.
     MidPoint { line: EntityId, point: EntityId },
     /// A symmetry constraint between an original and its mirror. `mirror` adds one per
     /// mirrored pair; for lines these attach to the endpoint SketchPoints in Fusion — the
     /// crate models the pair at entity level and registers the attachment detail.
     Symmetry { first: EntityId, second: EntityId },
     /// A coincident constraint tying two entities at a shared point. The trim end cuts
-    /// submit one of these at the cut junction (raw code `1`, verified); the circle trim
-    /// case submits one per arc endpoint. A line split adds none.
+    /// create one of these at the cut junction (checked); the circle trim case creates one
+    /// per arc endpoint. A line split adds none.
     Coincident { first: EntityId, second: EntityId },
-    /// A concentric constraint between two curves sharing a centre (raw code `4`). Splitting
-    /// an arc adds one between the original and the new piece; a middle cut of an arc adds
-    /// one between the two new pieces (verified from the constraint-name decoder).
+    /// A concentric constraint between two curves sharing a centre. Splitting an arc adds
+    /// one between the original and the new piece; a middle cut of an arc adds one between
+    /// the two new pieces (checked).
     Concentric { first: EntityId, second: EntityId },
-    /// A collinear constraint between two curves on one line (raw code `2`). A middle cut of
-    /// a line adds one between the two new pieces — the removed gap spans the cut, which the
-    /// reference accepts (verified from the constraint-name decoder).
+    /// A collinear constraint between two curves on one line. A middle cut of a line adds
+    /// one between the two new pieces — the removed gap spans the cut, which the reference
+    /// accepts (checked).
     Collinear { first: EntityId, second: EntityId },
     /// A tangent constraint between two curves touching at one point. The fillet creator
-    /// records exactly two per fillet (one per trimmed input). The reference instead submits
-    /// two type-`1` point-on-curve constraints (`addCoincidentConstraints`) and
-    /// the feature map records the result as two tangencies; the tangent point itself is not
-    /// stored in the record (`UNCERTAIN.md` item 17).
+    /// records exactly two per fillet (one per trimmed input). Fusion instead ties the fillet
+    /// to each input with a point-on-curve constraint and the result is recorded as two
+    /// tangencies; the tangent point itself is not stored in the record (`UNCERTAIN.md`
+    /// item 17).
     Tangent { first: EntityId, second: EntityId },
-    /// A polygon constraint over a chain of lines with its centre point (§11.3, internal
-    /// code `0x2000`). The polygon creators submit one of these on the chain's lines;
-    /// a duplicate identical constraint makes the request fail (`SketchConstraintHasSameConstraint`).
+    /// A polygon constraint over a chain of lines with its centre point (§11.3). The polygon
+    /// creators create one of these on the chain's lines; a duplicate identical constraint
+    /// makes the call fail (`UNCERTAIN.md` item 14).
     Polygon {
         /// The constrained lines, in chain order.
         vertices: Vec<EntityId>,
@@ -62,42 +59,39 @@ pub enum GeometricConstraint {
         center: EntityId,
     },
     /// A smooth (G2) constraint between two curves matching in curvature at a shared
-    /// boundary point. The G2 blend creator submits two of these (one per input pair);
-    /// internal code `0x200`, verified from the producer list.
+    /// boundary point. The G2 blend creator creates two of these (one per input pair).
     Smooth { first: EntityId, second: EntityId },
-    /// A parallel constraint between two lines (§11.2, `addParallel`, internal code `0x10`).
-    /// The reference accessors are `lineOne`/`lineTwo`; the crate stores the pair.
+    /// A parallel constraint between two lines (§11.2, `addParallel`). The public API's
+    /// accessors are `lineOne`/`lineTwo`; the crate stores the pair.
     Parallel { first: EntityId, second: EntityId },
-    /// A perpendicular constraint (§11.2, `addPerpendicular`/`addPerpendicular2`, internal
-    /// code `0x20`). The reference accessors are `line` + `curve` (`addPerpendicular2`); the
-    /// retired `addPerpendicular` takes two lines. The crate stores the pair.
+    /// A perpendicular constraint (§11.2, `addPerpendicular`/`addPerpendicular2`). The public
+    /// API's accessors are `line` + `curve` (`addPerpendicular2`); the retired
+    /// `addPerpendicular` takes two lines. The crate stores the pair.
     Perpendicular { first: EntityId, second: EntityId },
     /// An equal constraint between two curves: line–line (length) or arc/circle–arc/circle
-    /// (radius) (§11.2, `addEqual`, internal code `0x800`). The reference accessors are
-    /// `curveOne`/`curveTwo`; mismatched kinds are rejected by the creator.
+    /// (radius) (§11.2, `addEqual`). The public API's accessors are `curveOne`/`curveTwo`;
+    /// mismatched kinds are rejected by the creator.
     Equal { first: EntityId, second: EntityId },
-    /// A point-on-curve constraint: the point lies on the curve. The reference class name is
-    /// not recoverable (the raw solver type is `1`, per the fillet submission in UNCERTAIN.md
-    /// item 17); no `add*` API member exists in the decompiled build. The variant carries the
-    /// record shape the reference submits; the crate's fillet records curve-level `Tangent`
-    /// pairs instead (registered divergence (a) there).
+    /// A point-on-curve constraint: the point lies on the curve. The public API has no
+    /// `add*` member that creates it directly; Fusion's fillet ties its arc to the inputs
+    /// with this kind (UNCERTAIN.md item 17). The crate's fillet records curve-level
+    /// `Tangent` pairs instead (registered divergence (a) there).
     PointOn { point: EntityId, curve: EntityId },
     /// A point-on-surface constraint. The API family is `addCoincidentToSurface` /
     /// `addLineOnPlanarSurface` / `addLineParallelToPlanarSurface` /
-    /// `addPerpendicularToSurface` (§11.2, internal code `0x1` shared with coincident);
-    /// every one of them takes a `Base` surface (BRepFace or ConstructionPlane) the crate
-    /// has no representation for, so the record carries the point only and the surface
-    /// absence is registered (`UNCERTAIN.md` item 21). The lost WIP named the variant
-    /// `OnSurface`.
+    /// `addPerpendicularToSurface` (§11.2); every one of them takes a `Base` surface
+    /// (BRepFace or ConstructionPlane) the crate has no representation for, so the record
+    /// carries the point only and the surface absence is registered (`UNCERTAIN.md` item 21).
+    /// The lost WIP named the variant `OnSurface`.
     OnSurface { point: EntityId },
-    /// An axis constraint: no API class and no `add*` member exists in the decompiled build
-    /// (strings.txt has no `addAxis`; §11.2/§11.3 list none). The record shape is inferred
-    /// from the lost WIP and registered (`UNCERTAIN.md` item 21).
+    /// An axis constraint: the public API has no class and no `add*` member for it
+    /// (§11.2/§11.3 list none). The record shape is inferred from the lost WIP and
+    /// registered (`UNCERTAIN.md` item 21).
     Axis { entity: EntityId },
-    /// A lock ("fix") constraint: §11.2 records "There is no API to create a 'fix'
-    /// constraint; use `SketchEntity.isFixed`", and strings.txt has no `addLock`. The crate's
-    /// entities carry `is_fixed`; the variant exists because the lost WIP carried the
-    /// solver-level record and its shape is registered (`UNCERTAIN.md` item 21).
+    /// A lock ("fix") constraint: the public API offers no way to create a fix constraint —
+    /// entities are fixed through `SketchEntity.isFixed` (§11.2), and the crate's entities
+    /// carry `is_fixed`. The variant exists because the lost WIP carried a solver-level
+    /// record; its shape is registered (`UNCERTAIN.md` item 21).
     Lock { entity: EntityId },
 }
 
@@ -178,12 +172,11 @@ mod tests {
     #[test]
     #[ignore = "needs differential confirmation"]
     fn lost_variant_shapes_are_inferred() {
-        // UNCERTAIN.md item 21: PointOn/OnSurface/Axis/Lock have no API class and no add*
-        // member in the decompiled build (strings.txt; §11.2/§11.3 record none — the "fix"
-        // constraint has no API at all, and the OnSurface family takes a Base surface the
-        // crate cannot represent). Their record shapes are inferred from the lost WIP and
-        // the reference class names; differential confirmation against the reference's raw
-        // solver records should replace them.
+        // UNCERTAIN.md item 21: PointOn/OnSurface/Axis/Lock have no public API class and no
+        // add* member (§11.2/§11.3 record none — the "fix" constraint has no API at all, and
+        // the OnSurface family takes a Base surface the crate cannot represent). Their record
+        // shapes are inferred from the lost WIP; differential confirmation against the
+        // reference should replace them.
         let point_on = GeometricConstraint::PointOn { point: 1, curve: 2 };
         assert_eq!(point_on.entities(), vec![1, 2]);
         let on_surface = GeometricConstraint::OnSurface { point: 3 };
