@@ -179,9 +179,9 @@ impl Prompter for DesktopPrompter {
     }
 
     fn save_recovered_changes(&mut self, name: &str) -> SaveChoice {
-        ask_save(
-            &format!("If you don't save {name}, its recovery copy is deleted."),
-        )
+        ask_save(&format!(
+            "If you don't save {name}, its recovery copy is deleted."
+        ))
     }
 
     fn open_recovered_instead(&mut self, name: &str) -> bool {
