@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::OnceLock;
 
-use cw_sab::{Header, Item, SabFile, Token, Tokenizer, Writer};
+use cw_sab::{Header, Item, Restore, SabFile, Token, Tokenizer, Writer};
 use proptest::prelude::*;
 
 /// Two small bodies, one with history, so the test has seeds without the samples.
@@ -45,6 +45,7 @@ fn generated() -> Vec<Vec<u8>> {
                 [
                     Token::Pointer(1),
                     Token::SubtypeOpen,
+                    Token::Ident(b"null_law"),
                     Token::Double(0.5),
                     Token::SubtypeClose,
                 ],
@@ -63,7 +64,7 @@ fn generated() -> Vec<Vec<u8>> {
 #[test]
 fn generated_seeds_are_valid() {
     for (bytes, history) in generated().iter().zip([false, true]) {
-        let file = SabFile::parse(bytes).unwrap();
+        let file = SabFile::parse(bytes, Restore::FUSION_HISTORY).unwrap();
         assert_eq!(file.has_history_section(), history);
         assert_eq!(file.history_record_count(), if history { 2 } else { 0 });
     }
@@ -167,7 +168,7 @@ fn exercise(bytes: &[u8]) {
         while let Ok(Some(_)) = t.skip_token() {}
         let _ = Tokenizer::at(bytes, end, h.format()).count();
     }
-    let Ok(file) = SabFile::parse(bytes) else {
+    let Ok(file) = SabFile::parse(bytes, Restore::FUSION_HISTORY) else {
         return;
     };
     let h = file.header();
@@ -216,7 +217,7 @@ proptest! {
 #[test]
 fn unmutated_seeds_parse() {
     for seed in seeds() {
-        SabFile::parse(seed).unwrap();
+        SabFile::parse(seed, Restore::FUSION_HISTORY).unwrap();
         exercise(seed);
     }
 }
