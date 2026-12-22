@@ -152,17 +152,18 @@ fn feature_list_iteration_order() {
     assert_eq!(direct.linked_features(d), None);
 }
 
-/// CF-4: the inferred role→units mapping (roles §24.6 does not pin are inferred).
+/// The role→units mapping: lengths in cm, angles in rad, counts, weights and positions unitless.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn role_units_mapping() {
     assert_eq!(role_units("AlongDistance"), "cm");
     assert_eq!(role_units("TaperAngle"), "rad");
     assert_eq!(role_units("countU"), "");
     assert_eq!(role_units("Rotate Angle"), "rad");
-    // Inferred (not pinned by §24.6); a mid point position is a number from 0 to 1:
+    assert_eq!(role_units("Distance"), "cm");
+    assert_eq!(role_units("Height"), "cm");
+    assert_eq!(role_units("Pitch"), "cm");
     assert_eq!(role_units("MidParams"), "");
-    assert_eq!(role_units("Revolutions"), "cm");
+    assert_eq!(role_units("Revolutions"), "");
 }
 
 /// CF-5: standalone distance getter follows the §1.7 Base pattern, with the −2 → null
