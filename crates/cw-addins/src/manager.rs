@@ -66,6 +66,9 @@ pub const LAST_RUN_CAPACITY: usize = 10;
 /// The Python debugging port used when no preference changed it.
 pub const DEFAULT_DEBUG_PORT: i32 = 9000;
 
+/// The TypeScript debugging port used when no machine option changed it.
+pub const DEFAULT_TS_DEBUG_PORT: i32 = 9229;
+
 /// What the manager knows about one program.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptRecord {
@@ -196,6 +199,7 @@ pub struct ScriptManager {
     debug_mode: bool,
     ui_available: bool,
     debug_port: i32,
+    ts_debug_port: i32,
     editor: Option<Rc<dyn Editor>>,
     startup_complete: bool,
     startup_completed: Event<ApplicationEventArgs>,
@@ -246,6 +250,7 @@ impl ScriptManager {
             debug_mode: false,
             ui_available: true,
             debug_port: DEFAULT_DEBUG_PORT,
+            ts_debug_port: DEFAULT_TS_DEBUG_PORT,
             editor: None,
             startup_complete: false,
             startup_completed_fired: false,
@@ -350,6 +355,18 @@ impl ScriptManager {
     /// Sets the Python debugging port.
     pub fn set_debug_port(&mut self, port: i32) {
         self.debug_port = port;
+    }
+
+    /// The TypeScript debugging port (a machine option) that new TypeScript launch
+    /// configurations carry.
+    #[must_use]
+    pub const fn ts_debug_port(&self) -> i32 {
+        self.ts_debug_port
+    }
+
+    /// Sets the TypeScript debugging port.
+    pub fn set_ts_debug_port(&mut self, port: i32) {
+        self.ts_debug_port = port;
     }
 
     /// Installs the editor `edit` uses.
