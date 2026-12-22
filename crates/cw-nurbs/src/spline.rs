@@ -26,9 +26,6 @@ pub(crate) struct Spline {
 }
 
 impl Spline {
-    /// Parameter range `[knots[degree], knots[n]]`.
-    #[inline]
-
     /// Index of the last knot `<= u` (with at least one knot after it).
     fn last_index_le(&self, u: f64) -> usize {
         let idx = self.knots.partition_point(|&k| k <= u);
