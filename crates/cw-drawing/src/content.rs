@@ -12,6 +12,10 @@ pub struct SheetContent {
     pub(crate) center_marks: Vec<CenterMark>,
     /// Text blocks.
     pub(crate) texts: Vec<crate::text::Text>,
+    /// Drawing sketches.
+    pub(crate) sketches: Vec<crate::sketch::DrawingSketch>,
+    /// Placed sketch symbols.
+    pub(crate) symbol_instances: Vec<crate::sketch::SketchSymbolInstance>,
 }
 
 impl SheetContent {
@@ -53,6 +57,9 @@ impl crate::drawing::Drawing {
         let map_view = |id: ViewId| views.get(&id).copied().unwrap_or(id);
         for t in &mut sheet.content.texts {
             t.id = EntityId(self.next());
+        }
+        for i in &mut sheet.content.symbol_instances {
+            i.id = EntityId(self.next());
         }
         for m in &mut sheet.content.center_marks {
             m.id = EntityId(self.next());
