@@ -312,12 +312,8 @@ is a T-MIG-1 capture (a captured log under Wine). The templates are verbatim; th
 paths render with the separators of the paths as probed, and only the worker adapter renders
 the Windows form.
 
-Static verification 2026-12-22: both §9.5 strings are byte-exact (the verification
-artifact and the recorded addresses are held in the private registry). The full template
-inventory — the executor/logging-setup
-strings (all of them executor/logging-setup, not §9.5 event lines) plus one further
-template (sink identity held in the private registry) — together with its recorded address
-correspondences, is held in the private registry. The
+Checked 2026-12-22: both §9.5 strings are byte-exact. The original has further log
+templates (executor and logging-setup lines, not §9.5 event lines, plus one more); those
 extra templates do not change the pin's scope — the two verbatim §9.5 templates — and the
 full wording of the remaining §9.5 messages stays a T-MIG-1 capture.
 
