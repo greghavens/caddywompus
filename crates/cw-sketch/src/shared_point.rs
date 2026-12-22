@@ -6,7 +6,7 @@
 //! [`GeometricConstraints`](crate::collections::GeometricConstraints) — the crate's
 //! type separation settles that ([`GeometricConstraint`](crate::constraints::GeometricConstraint)
 //! is a closed enum of real constraints; this object is a separate selection-only type).
-//! The API class derives from `adsk::core::Base` and has no proxy members (the §3 table:
+//! The API class derives from `core::Base` and has no proxy members (the §3 table:
 //! SharedPointCoincident has none of the three).
 //!
 //! # Absent: the UI glyph and its delete behaviour
