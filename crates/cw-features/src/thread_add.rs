@@ -17,7 +17,6 @@
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
-use crate::extrude::value_text;
 use crate::feature::{FeatureClass, FeatureId};
 use crate::hole::HoleTapType;
 use crate::thread::{ThreadFeatureInput, ThreadInfo, ThreadState};
@@ -206,7 +205,5 @@ fn write_role_expr(
     else {
         return;
     };
-    if let Some(param) = comp.param_mut(pid) {
-        param.set_expression(&value_text(value));
-    }
+    comp.write_value(pid, value);
 }
