@@ -589,13 +589,23 @@ impl PmiAnnotations {
     /// # Errors
     /// Code 3 when the parent is not a folder.
     pub fn insert(&mut self, mut a: PmiAnnotation, parent: Option<PmiId>) -> ApiResult<PmiId> {
+        // Check the parent before touching any state, so a refused insert changes nothing
+        // (not even the id counter).
+        if let Some(p) = parent
+            && !matches!(
+                self.get(p)?.kind,
+                PmiKind::Imported(ImportedPmi::Folder { .. })
+            )
+        {
+            return Err(ApiError::bad_call("the parent is not a folder"));
+        }
         self.next += 1;
         let id = PmiId(self.next);
-        if let Some(p) = parent {
-            match &mut self.get_mut(p)?.kind {
-                PmiKind::Imported(ImportedPmi::Folder { children, .. }) => children.push(id),
-                _ => return Err(ApiError::bad_call("the parent is not a folder")),
-            }
+        if let Some(p) = parent
+            && let PmiKind::Imported(ImportedPmi::Folder { children, .. }) =
+                &mut self.get_mut(p)?.kind
+        {
+            children.push(id);
         }
         a.id = id;
         a.parent = parent;
