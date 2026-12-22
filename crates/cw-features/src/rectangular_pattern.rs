@@ -2196,7 +2196,7 @@ mod tests {
         // The default name is the class name plus the running number.
         let name = comp.feature(id).unwrap().name().to_owned();
         assert!(view.item_by_name(&name).is_some());
-        assert!(view.item_by_name("Rectangular Pattern9999").is_none());
+        assert!(view.item_by_name("R-Pattern9999").is_none());
         assert_eq!(view.item(0).unwrap().id(), id);
         // Index out of range fails with code 3 (§1.2).
         let err = view.item(1).unwrap_err();
