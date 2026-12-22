@@ -32,12 +32,15 @@
 //! (CF-225). The compute-time dispatch (§22.9: the UI-thread rule,
 //! `API_ERROR_PARALLEL` on a worker thread, `API_DEFINITION_MISSING` on the
 //! UI thread and the internal status value 2) is `dispatch_custom_compute`,
-//! reached through the timeline evaluation (`compute_custom_timeline`),
-//! which enforces the UI-thread rule at the compute boundary.
+//! reached through the timeline evaluation (`compute_custom_timeline`, run by
+//! `Component::recompute` and by every marker move and suppression change),
+//! which enforces the UI-thread rule at the compute boundary: the UI thread is
+//! one process-wide identity the host claims once (`claim_ui_thread`).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::thread::{self, ThreadId};
 
 use cw_topology::{BodyId, EdgeId, FaceId, VertexId};
 
@@ -219,27 +222,33 @@ impl CustomFeatureEvent {
 // The UI-thread identity (§22.9)
 // ---------------------------------------------------------------------------
 
-thread_local! {
-    /// §22.9 UI-thread identity: the thread the host's timeline compute runs
-    /// on. A thread is the UI thread only when the host marks it
-    /// ([`mark_ui_thread`]); every other thread — including a spawned worker
-    /// — is a parallel (worker) compute context.
-    static UI_THREAD: Cell<bool> = const { Cell::new(false) };
+/// §22.9 UI-thread identity: the one thread of the process the host's
+/// timeline compute runs on. It is set once ([`claim_ui_thread`]) and never
+/// changes afterwards, so a worker thread cannot make itself the UI thread
+/// once the host has claimed it.
+static UI_THREAD: OnceLock<ThreadId> = OnceLock::new();
+
+/// §22.9: claims the calling thread as the process's UI thread — the host's
+/// timeline-compute boundary — the first time it is called. The identity is
+/// set once: later calls change nothing and report whether the caller is the
+/// thread that holds it. The custom compute event fires only on the UI
+/// thread; a compute from any other thread is a parallel (worker) compute and
+/// reports `API_ERROR_PARALLEL`.
+///
+/// Returns `true` when the calling thread is the UI thread after the call.
+pub fn claim_ui_thread() -> bool {
+    let current = thread::current().id();
+    *UI_THREAD.get_or_init(|| current) == current
 }
 
-/// §22.9: marks the calling thread as the UI thread — the host's
-/// timeline-compute boundary. The custom compute event fires only on this
-/// thread; a compute from any other thread is a parallel (worker) compute
-/// and reports `API_ERROR_PARALLEL`.
-pub fn mark_ui_thread() {
-    UI_THREAD.with(|flag| flag.set(true));
-}
-
-/// §22.9: whether the calling thread is marked as the UI thread
-/// ([`mark_ui_thread`]). `false` marks a parallel (worker) compute context.
+/// §22.9: whether the calling thread is the process's UI thread
+/// ([`claim_ui_thread`]). `false` marks a parallel (worker) compute context,
+/// and every thread is one until the host claims the UI thread.
 #[must_use]
 pub fn is_ui_thread() -> bool {
-    UI_THREAD.with(|flag| flag.get())
+    UI_THREAD
+        .get()
+        .is_some_and(|ui| *ui == thread::current().id())
 }
 
 // ---------------------------------------------------------------------------
@@ -350,10 +359,18 @@ pub fn dispatch_custom_compute(comp: &mut Component, id: FeatureId) -> Result<u8
 /// handlers in add order, §24.5 health conversion) and its flag clears with
 /// the compute.
 ///
+/// Only the features the timeline computes are dispatched: a suppressed
+/// feature is excluded from compute (§3.1) and a feature at or after the
+/// timeline marker is rolled back (§1.6), so neither runs its add-in
+/// callbacks and both keep their recompute flag for the evaluation that
+/// computes them (after an unsuppress or a roll forward).
+///
 /// The UI-thread rule is enforced at this boundary: a thread that is not the
-/// UI thread ([`mark_ui_thread`]) is a parallel (worker) compute — the pass
+/// UI thread ([`claim_ui_thread`]) is a parallel (worker) compute — the pass
 /// reports `API_ERROR_PARALLEL` (§22.9) without dispatching a handler or
-/// consuming a flag.
+/// consuming a flag. The component's own timeline evaluation
+/// ([`Component::recompute`], and every marker move or suppression change)
+/// runs this pass.
 ///
 /// Returns the dispatched feature ids in timeline order. A feature without
 /// custom state carries no compute event: the pass leaves it (and its
@@ -366,22 +383,34 @@ pub fn compute_custom_timeline(comp: &mut Component) -> Result<Vec<FeatureId>, F
     if !is_ui_thread() {
         return Err(FeatureError::RequestFailed("API_ERROR_PARALLEL"));
     }
+    Ok(run_custom_timeline(comp))
+}
+
+/// The body of [`compute_custom_timeline`] once the caller has established it
+/// runs on the UI thread: dispatches every pending custom feature the
+/// timeline computes (not suppressed, before the marker) in timeline order
+/// and clears its flag. Returns the dispatched ids.
+pub(crate) fn run_custom_timeline(comp: &mut Component) -> Vec<FeatureId> {
     let mut dispatched = Vec::new();
     for id in comp.timeline_ordered_feature_ids() {
-        let pending = comp.custom_state(id).is_some()
-            && comp.feature(id).is_some_and(Feature::recompute_pending);
-        if !pending {
+        let computes = comp.custom_state(id).is_some()
+            && comp
+                .feature(id)
+                .is_some_and(|f| f.recompute_pending() && !f.is_suppressed() && !f.rolled_back);
+        if !computes {
             continue;
         }
         // The dispatch cannot fail here: the custom state exists and the
-        // thread is the UI one.
-        dispatch_custom_compute(comp, id)?;
+        // caller runs on the UI thread. A failure would leave the flag set.
+        if dispatch_custom_compute(comp, id).is_err() {
+            continue;
+        }
         if let Some(f) = comp.feature_mut(id) {
             f.recompute_pending = false;
         }
         dispatched.push(id);
     }
-    Ok(dispatched)
+    dispatched
 }
 
 // ---------------------------------------------------------------------------
@@ -2797,6 +2826,9 @@ mod tests {
         Error,
     }
 
+    /// The `(feature index, status)` pairs the recording handlers saw.
+    type DispatchLog = Arc<Mutex<Vec<(u64, u8)>>>;
+
     /// A handler that records `(feature index, status)` per dispatch and then
     /// optionally escalates the shared status (§23.1: add errors or warnings).
     #[derive(Debug)]
@@ -2827,237 +2859,247 @@ mod tests {
 
     #[test]
     fn dispatch_feeds_handlers_in_add_order() {
-        // §22.9: a registered definition passes the feature and the status by
-        // reference to every handler in add order; §23.1: the handlers feed
-        // the same status — a later handler sees an earlier one's escalation.
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let first = RecordingHandler::new(log.clone(), DispatchAction::None);
-        let second = RecordingHandler::new(log.clone(), DispatchAction::Warn);
-        let third = RecordingHandler::new(log.clone(), DispatchAction::None);
+        on_ui_thread(|| {
+            // §22.9: a registered definition passes the feature and the status by
+            // reference to every handler in add order; §23.1: the handlers feed
+            // the same status — a later handler sees an earlier one's escalation.
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let first = RecordingHandler::new(log.clone(), DispatchAction::None);
+            let second = RecordingHandler::new(log.clone(), DispatchAction::Warn);
+            let third = RecordingHandler::new(log.clone(), DispatchAction::None);
 
-        let d = def("acme.DispatchOrder1", "Order");
-        d.custom_feature_compute().add(first);
-        d.custom_feature_compute().add(second);
-        d.custom_feature_compute().add(third);
+            let d = def("acme.DispatchOrder1", "Order");
+            d.custom_feature_compute().add(first);
+            d.custom_feature_compute().add(second);
+            d.custom_feature_compute().add(third);
 
-        let (mut comp, id) = feature_with_specs("acme.DispatchOrder1");
-        // §22.9: the dispatch runs on the UI thread (the host marks it).
-        mark_ui_thread();
-        let status = dispatch_custom_compute(&mut comp, id).unwrap();
+            let (mut comp, id) = feature_with_specs("acme.DispatchOrder1");
+            // §22.9: the dispatch runs on the UI thread (the host marks it).
+            let status = dispatch_custom_compute(&mut comp, id).unwrap();
 
-        // The first two handlers saw the initial status 0; the third saw the
-        // second's warning (the shared status reference).
-        assert_eq!(
-            *log.lock().unwrap(),
-            vec![
-                (id.index(), COMPUTE_STATUS_OK),
-                (id.index(), COMPUTE_STATUS_OK),
-                (id.index(), COMPUTE_STATUS_WARNING)
-            ]
-        );
-        assert_eq!(status, COMPUTE_STATUS_WARNING);
-        assert_eq!(
-            comp.feature(id).unwrap().health_state(),
-            FeatureHealthState::WarningFeatureHealthState
-        );
+            // The first two handlers saw the initial status 0; the third saw the
+            // second's warning (the shared status reference).
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![
+                    (id.index(), COMPUTE_STATUS_OK),
+                    (id.index(), COMPUTE_STATUS_OK),
+                    (id.index(), COMPUTE_STATUS_WARNING)
+                ]
+            );
+            assert_eq!(status, COMPUTE_STATUS_WARNING);
+            assert_eq!(
+                comp.feature(id).unwrap().health_state(),
+                FeatureHealthState::WarningFeatureHealthState
+            );
+        });
     }
 
     #[test]
     fn dispatch_error_status_maps_to_error_health() {
-        // §24.5: the internal severity becomes 3 on error and the conversion
-        // maps it to the public Error; an error wins over a warning (§22.9's
-        // internal value 2 is never the public 2).
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let warn = RecordingHandler::new(log.clone(), DispatchAction::Warn);
-        let error = RecordingHandler::new(log.clone(), DispatchAction::Error);
+        on_ui_thread(|| {
+            // §24.5: the internal severity becomes 3 on error and the conversion
+            // maps it to the public Error; an error wins over a warning (§22.9's
+            // internal value 2 is never the public 2).
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let warn = RecordingHandler::new(log.clone(), DispatchAction::Warn);
+            let error = RecordingHandler::new(log.clone(), DispatchAction::Error);
 
-        let d = def("acme.DispatchError1", "Err");
-        d.custom_feature_compute().add(warn);
-        d.custom_feature_compute().add(error);
+            let d = def("acme.DispatchError1", "Err");
+            d.custom_feature_compute().add(warn);
+            d.custom_feature_compute().add(error);
 
-        let (mut comp, id) = feature_with_specs("acme.DispatchError1");
-        mark_ui_thread();
-        let status = dispatch_custom_compute(&mut comp, id).unwrap();
-        assert_eq!(status, COMPUTE_STATUS_ERROR);
-        assert_eq!(
-            comp.feature(id).unwrap().health_state(),
-            FeatureHealthState::ErrorFeatureHealthState
-        );
+            let (mut comp, id) = feature_with_specs("acme.DispatchError1");
+            let status = dispatch_custom_compute(&mut comp, id).unwrap();
+            assert_eq!(status, COMPUTE_STATUS_ERROR);
+            assert_eq!(
+                comp.feature(id).unwrap().health_state(),
+                FeatureHealthState::ErrorFeatureHealthState
+            );
+        });
     }
 
     #[test]
     fn dispatch_warning_after_error_stays_error() {
-        // §24.5: an error wins — a later warning cannot lower the severity.
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let error = RecordingHandler::new(log.clone(), DispatchAction::Error);
-        let warn = RecordingHandler::new(log.clone(), DispatchAction::Warn);
+        on_ui_thread(|| {
+            // §24.5: an error wins — a later warning cannot lower the severity.
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let error = RecordingHandler::new(log.clone(), DispatchAction::Error);
+            let warn = RecordingHandler::new(log.clone(), DispatchAction::Warn);
 
-        let d = def("acme.DispatchError2", "Err2");
-        d.custom_feature_compute().add(error);
-        d.custom_feature_compute().add(warn);
+            let d = def("acme.DispatchError2", "Err2");
+            d.custom_feature_compute().add(error);
+            d.custom_feature_compute().add(warn);
 
-        let (mut comp, id) = feature_with_specs("acme.DispatchError2");
-        mark_ui_thread();
-        let status = dispatch_custom_compute(&mut comp, id).unwrap();
-        assert_eq!(status, COMPUTE_STATUS_ERROR);
-        assert_eq!(
-            comp.feature(id).unwrap().health_state(),
-            FeatureHealthState::ErrorFeatureHealthState
-        );
+            let (mut comp, id) = feature_with_specs("acme.DispatchError2");
+            let status = dispatch_custom_compute(&mut comp, id).unwrap();
+            assert_eq!(status, COMPUTE_STATUS_ERROR);
+            assert_eq!(
+                comp.feature(id).unwrap().health_state(),
+                FeatureHealthState::ErrorFeatureHealthState
+            );
+        });
     }
 
     #[test]
     fn dispatch_success_leaves_status_untouched() {
-        // §23.1: "Leave the status untouched on success." A registered
-        // definition without escalating handlers keeps status 0 and the
-        // feature's health Healthy.
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let handler = RecordingHandler::new(log.clone(), DispatchAction::None);
-        let d = def("acme.DispatchOk1", "Ok");
-        d.custom_feature_compute().add(handler);
+        on_ui_thread(|| {
+            // §23.1: "Leave the status untouched on success." A registered
+            // definition without escalating handlers keeps status 0 and the
+            // feature's health Healthy.
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let handler = RecordingHandler::new(log.clone(), DispatchAction::None);
+            let d = def("acme.DispatchOk1", "Ok");
+            d.custom_feature_compute().add(handler);
 
-        let (mut comp, id) = feature_with_specs("acme.DispatchOk1");
-        mark_ui_thread();
-        let status = dispatch_custom_compute(&mut comp, id).unwrap();
-        assert_eq!(status, COMPUTE_STATUS_OK);
-        assert_eq!(
-            comp.feature(id).unwrap().health_state(),
-            FeatureHealthState::HealthyFeatureHealthState
-        );
-        assert_eq!(*log.lock().unwrap(), vec![(id.index(), COMPUTE_STATUS_OK)]);
+            let (mut comp, id) = feature_with_specs("acme.DispatchOk1");
+            let status = dispatch_custom_compute(&mut comp, id).unwrap();
+            assert_eq!(status, COMPUTE_STATUS_OK);
+            assert_eq!(
+                comp.feature(id).unwrap().health_state(),
+                FeatureHealthState::HealthyFeatureHealthState
+            );
+            assert_eq!(*log.lock().unwrap(), vec![(id.index(), COMPUTE_STATUS_OK)]);
+        });
     }
 
     #[test]
     fn dispatch_missing_definition_is_warning_not_error() {
-        // §22.9: an absent interface or a failed check dispatches internal
-        // status value 2 — and "Do not equate that internal value to a public
-        // health enum": the public Warning is 1, the public Error is 2. The
-        // missing definition lands on Warning, never Error.
-        let (mut comp, id) = feature_with_specs("acme.DispatchMissing1");
-        comp.custom_state_mut(id).unwrap().definition_id = "acme.NoSuchDefinition".to_string();
-        mark_ui_thread();
-        let status = dispatch_custom_compute(&mut comp, id).unwrap();
-        assert_eq!(status, COMPUTE_STATUS_WARNING);
-        assert_eq!(
-            comp.feature(id).unwrap().health_state(),
-            FeatureHealthState::WarningFeatureHealthState
-        );
+        on_ui_thread(|| {
+            // §22.9: an absent interface or a failed check dispatches internal
+            // status value 2 — and "Do not equate that internal value to a public
+            // health enum": the public Warning is 1, the public Error is 2. The
+            // missing definition lands on Warning, never Error.
+            let (mut comp, id) = feature_with_specs("acme.DispatchMissing1");
+            comp.custom_state_mut(id).unwrap().definition_id = "acme.NoSuchDefinition".to_string();
+            let status = dispatch_custom_compute(&mut comp, id).unwrap();
+            assert_eq!(status, COMPUTE_STATUS_WARNING);
+            assert_eq!(
+                comp.feature(id).unwrap().health_state(),
+                FeatureHealthState::WarningFeatureHealthState
+            );
+        });
     }
 
     #[test]
     fn dispatch_stops_when_already_unhealthy() {
-        // §22.9: the status processing "stops if the computable action is
-        // already unhealthy": no handler runs and the reported status stays
-        // the feature's current one.
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let handler = RecordingHandler::new(log.clone(), DispatchAction::Error);
-        let d = def("acme.DispatchUnhealthy1", "Unhealthy");
-        d.custom_feature_compute().add(handler);
+        on_ui_thread(|| {
+            // §22.9: the status processing "stops if the computable action is
+            // already unhealthy": no handler runs and the reported status stays
+            // the feature's current one.
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let handler = RecordingHandler::new(log.clone(), DispatchAction::Error);
+            let d = def("acme.DispatchUnhealthy1", "Unhealthy");
+            d.custom_feature_compute().add(handler);
 
-        let (mut comp, id) = feature_with_specs("acme.DispatchUnhealthy1");
-        comp.feature_mut(id).unwrap().compute_health = FeatureHealthState::ErrorFeatureHealthState;
-        mark_ui_thread();
+            let (mut comp, id) = feature_with_specs("acme.DispatchUnhealthy1");
+            comp.feature_mut(id).unwrap().compute_health =
+                FeatureHealthState::ErrorFeatureHealthState;
 
-        let status = dispatch_custom_compute(&mut comp, id).unwrap();
-        assert_eq!(status, COMPUTE_STATUS_ERROR);
-        assert!(
-            log.lock().unwrap().is_empty(),
-            "an unhealthy action is not dispatched"
-        );
+            let status = dispatch_custom_compute(&mut comp, id).unwrap();
+            assert_eq!(status, COMPUTE_STATUS_ERROR);
+            assert!(
+                log.lock().unwrap().is_empty(),
+                "an unhealthy action is not dispatched"
+            );
 
-        // A Warning health stops the same way, reporting status 2.
-        comp.feature_mut(id).unwrap().compute_health =
-            FeatureHealthState::WarningFeatureHealthState;
-        let status = dispatch_custom_compute(&mut comp, id).unwrap();
-        assert_eq!(status, COMPUTE_STATUS_WARNING);
-        assert!(log.lock().unwrap().is_empty());
+            // A Warning health stops the same way, reporting status 2.
+            comp.feature_mut(id).unwrap().compute_health =
+                FeatureHealthState::WarningFeatureHealthState;
+            let status = dispatch_custom_compute(&mut comp, id).unwrap();
+            assert_eq!(status, COMPUTE_STATUS_WARNING);
+            assert!(log.lock().unwrap().is_empty());
+        });
     }
 
     #[test]
     fn dispatch_without_custom_state_fails_code_2() {
-        // The compute-layer convention (compute_extrude/compute_hole): compute
-        // of a feature without its state fails code 2. A foreign handle
-        // resolves to no custom state here.
-        let (_other, foreign_id) = feature_with_specs("acme.DispatchForeign2");
-        let (mut comp, id) = feature_with_specs("acme.DispatchForeign1");
-        mark_ui_thread();
-        let err = dispatch_custom_compute(&mut comp, foreign_id).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
-        // The component's own feature dispatches.
-        assert!(dispatch_custom_compute(&mut comp, id).is_ok());
+        on_ui_thread(|| {
+            // The compute-layer convention (compute_extrude/compute_hole): compute
+            // of a feature without its state fails code 2. A foreign handle
+            // resolves to no custom state here.
+            let (_other, foreign_id) = feature_with_specs("acme.DispatchForeign2");
+            let (mut comp, id) = feature_with_specs("acme.DispatchForeign1");
+            let err = dispatch_custom_compute(&mut comp, foreign_id).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+            // The component's own feature dispatches.
+            assert!(dispatch_custom_compute(&mut comp, id).is_ok());
+        });
     }
 
     #[test]
     fn timeline_evaluation_dispatches_pending_events_and_consumes_the_flag() {
-        // §22.9/§22.6: the dependency edit marks the recompute and the
-        // timeline evaluation dispatches the custom compute event for the
-        // stale features in timeline order; the flag clears with the
-        // compute, so a second evaluation dispatches nothing.
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let handler = RecordingHandler::new(log.clone(), DispatchAction::None);
-        let d = def("acme.TimelineEval1", "Eval");
-        d.custom_feature_compute().add(handler);
+        on_ui_thread(|| {
+            // §22.9/§22.6: the dependency edit marks the recompute and the
+            // timeline evaluation dispatches the custom compute event for the
+            // stale features in timeline order; the flag clears with the
+            // compute, so a second evaluation dispatches nothing.
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let handler = RecordingHandler::new(log.clone(), DispatchAction::None);
+            let d = def("acme.TimelineEval1", "Eval");
+            d.custom_feature_compute().add(handler);
 
-        let mut comp = Component::new();
-        let first = add_custom(&mut comp, Some(&CustomFeatures::create_input(d.clone()))).unwrap();
-        let second = add_custom(&mut comp, Some(&CustomFeatures::create_input(d))).unwrap();
+            let mut comp = Component::new();
+            let first =
+                add_custom(&mut comp, Some(&CustomFeatures::create_input(d.clone()))).unwrap();
+            let second = add_custom(&mut comp, Some(&CustomFeatures::create_input(d))).unwrap();
 
-        // No edit yet: no flag, nothing to dispatch.
-        assert!(!comp.feature(first).unwrap().recompute_pending());
-        assert!(!comp.feature(second).unwrap().recompute_pending());
+            // No edit yet: no flag, nothing to dispatch.
+            assert!(!comp.feature(first).unwrap().recompute_pending());
+            assert!(!comp.feature(second).unwrap().recompute_pending());
 
-        // The dependency edit marks the recompute (§22.6) — on the first
-        // feature only.
-        CustomFeatureDependencies::add(
-            &mut comp,
-            first,
-            Some("dep2"),
-            Some(CustomDependencyEntity::BRepBody(BodyId::new(2))),
-        )
-        .unwrap();
-        assert!(comp.feature(first).unwrap().recompute_pending());
-        assert!(!comp.feature(second).unwrap().recompute_pending());
+            // The dependency edit marks the recompute (§22.6) — on the first
+            // feature only.
+            CustomFeatureDependencies::add(
+                &mut comp,
+                first,
+                Some("dep2"),
+                Some(CustomDependencyEntity::BRepBody(BodyId::new(2))),
+            )
+            .unwrap();
+            assert!(comp.feature(first).unwrap().recompute_pending());
+            assert!(!comp.feature(second).unwrap().recompute_pending());
 
-        mark_ui_thread();
-        let dispatched = compute_custom_timeline(&mut comp).unwrap();
-        assert_eq!(dispatched, vec![first]);
-        assert!(!comp.feature(first).unwrap().recompute_pending());
-        assert_eq!(
-            *log.lock().unwrap(),
-            vec![(first.index(), COMPUTE_STATUS_OK)]
-        );
+            let dispatched = compute_custom_timeline(&mut comp).unwrap();
+            assert_eq!(dispatched, vec![first]);
+            assert!(!comp.feature(first).unwrap().recompute_pending());
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![(first.index(), COMPUTE_STATUS_OK)]
+            );
 
-        // The flags cleared: a second evaluation dispatches nothing.
-        assert!(compute_custom_timeline(&mut comp).unwrap().is_empty());
+            // The flags cleared: a second evaluation dispatches nothing.
+            assert!(compute_custom_timeline(&mut comp).unwrap().is_empty());
 
-        // Both features now carry the flag (a dependency edit marks too) and
-        // the evaluation dispatches them in timeline order.
-        CustomFeatureDependencies::add(
-            &mut comp,
-            first,
-            Some("dep1"),
-            Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
-        )
-        .unwrap();
-        CustomFeatureDependencies::add(
-            &mut comp,
-            second,
-            Some("dep1"),
-            Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
-        )
-        .unwrap();
-        assert!(comp.feature(first).unwrap().recompute_pending());
-        assert!(comp.feature(second).unwrap().recompute_pending());
-        let dispatched = compute_custom_timeline(&mut comp).unwrap();
-        assert_eq!(dispatched, vec![first, second]);
-        assert_eq!(
-            *log.lock().unwrap(),
-            vec![
-                (first.index(), COMPUTE_STATUS_OK),
-                (first.index(), COMPUTE_STATUS_OK),
-                (second.index(), COMPUTE_STATUS_OK)
-            ]
-        );
+            // Both features now carry the flag (a dependency edit marks too) and
+            // the evaluation dispatches them in timeline order.
+            CustomFeatureDependencies::add(
+                &mut comp,
+                first,
+                Some("dep1"),
+                Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
+            )
+            .unwrap();
+            CustomFeatureDependencies::add(
+                &mut comp,
+                second,
+                Some("dep1"),
+                Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
+            )
+            .unwrap();
+            assert!(comp.feature(first).unwrap().recompute_pending());
+            assert!(comp.feature(second).unwrap().recompute_pending());
+            let dispatched = compute_custom_timeline(&mut comp).unwrap();
+            assert_eq!(dispatched, vec![first, second]);
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![
+                    (first.index(), COMPUTE_STATUS_OK),
+                    (first.index(), COMPUTE_STATUS_OK),
+                    (second.index(), COMPUTE_STATUS_OK)
+                ]
+            );
+        });
     }
 
     #[test]
@@ -3081,17 +3123,26 @@ mod tests {
         .unwrap();
         assert!(comp.feature(id).unwrap().recompute_pending());
 
-        // A spawned thread is not the UI thread: both compute entry points
-        // report the parallel error.
+        // The host holds the UI-thread identity; this test thread and a
+        // spawned worker are parallel compute contexts and neither can claim
+        // the identity for itself.
+        on_ui_thread(|| assert!(is_ui_thread()));
+        assert!(!claim_ui_thread());
+        assert!(!is_ui_thread());
         let worker = std::thread::scope(|scope| {
             let handle = scope.spawn(|| {
+                let claimed = claim_ui_thread();
+                let ui = is_ui_thread();
                 let path_err = compute_custom_timeline(&mut comp).unwrap_err();
                 let dispatch_err = dispatch_custom_compute(&mut comp, id).unwrap_err();
-                (path_err, dispatch_err)
+                let recompute_err = comp.recompute().unwrap_err();
+                (claimed, ui, path_err, dispatch_err, recompute_err)
             });
             handle.join().unwrap()
         });
-        let (path_err, dispatch_err) = worker;
+        let (claimed, ui, path_err, dispatch_err, recompute_err) = worker;
+        assert!(!claimed, "a worker cannot claim the UI thread");
+        assert!(!ui);
         assert!(matches!(
             path_err,
             FeatureError::RequestFailed("API_ERROR_PARALLEL")
@@ -3101,17 +3152,143 @@ mod tests {
             dispatch_err,
             FeatureError::RequestFailed("API_ERROR_PARALLEL")
         ));
+        assert!(matches!(
+            recompute_err,
+            FeatureError::RequestFailed("API_ERROR_PARALLEL")
+        ));
         assert!(
             log.lock().unwrap().is_empty(),
             "no handler runs on a worker"
         );
         assert!(comp.feature(id).unwrap().recompute_pending());
 
-        // The marked UI thread computes the same component.
-        mark_ui_thread();
-        let dispatched = compute_custom_timeline(&mut comp).unwrap();
+        // A roll on a worker moves the marker but runs no add-in callback:
+        // the flag stays for the UI thread's evaluation.
+        comp.set_timeline_marker(None);
+        assert!(log.lock().unwrap().is_empty());
+        assert!(comp.feature(id).unwrap().recompute_pending());
+
+        // The UI thread computes the same component.
+        let (comp, dispatched) = on_ui_thread(move || {
+            let dispatched = comp.recompute().unwrap();
+            (comp, dispatched)
+        });
         assert_eq!(dispatched, vec![id]);
+        assert!(!comp.feature(id).unwrap().recompute_pending());
         assert_eq!(*log.lock().unwrap(), vec![(id.index(), COMPUTE_STATUS_OK)]);
+    }
+
+    /// Two custom features of one definition, both carrying a pending
+    /// recompute (a dependency edit marks each), and the dispatch log.
+    fn two_pending_custom_features(
+        definition_id: &str,
+    ) -> (Component, FeatureId, FeatureId, DispatchLog) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let handler = RecordingHandler::new(log.clone(), DispatchAction::None);
+        let d = def(definition_id, "Pending");
+        d.custom_feature_compute().add(handler);
+        let mut comp = Component::new();
+        let first = add_custom(&mut comp, Some(&CustomFeatures::create_input(d.clone()))).unwrap();
+        let second = add_custom(&mut comp, Some(&CustomFeatures::create_input(d))).unwrap();
+        for id in [first, second] {
+            CustomFeatureDependencies::add(
+                &mut comp,
+                id,
+                Some("dep1"),
+                Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
+            )
+            .unwrap();
+            assert!(comp.feature(id).unwrap().recompute_pending());
+        }
+        (comp, first, second, log)
+    }
+
+    #[test]
+    fn timeline_evaluation_skips_suppressed_and_rolled_back_features() {
+        // §3.1/§1.6: a suppressed feature is excluded from compute and a
+        // feature at or after the marker is rolled back. The pass runs
+        // neither one's add-in callbacks and leaves both flags set.
+        let (mut comp, first, second, log) = two_pending_custom_features("acme.TimelineSkip1");
+        comp.set_suppressed(first, true).unwrap();
+        comp.roll_to(second).unwrap();
+        let (comp, dispatched) = on_ui_thread(move || {
+            let dispatched = compute_custom_timeline(&mut comp).unwrap();
+            (comp, dispatched)
+        });
+        assert!(dispatched.is_empty());
+        assert!(log.lock().unwrap().is_empty());
+        assert!(comp.feature(first).unwrap().recompute_pending());
+        assert!(comp.feature(second).unwrap().recompute_pending());
+    }
+
+    #[test]
+    fn roll_and_suppression_changes_run_the_timeline_evaluation() {
+        // The component's own marker moves and suppression changes are
+        // timeline evaluations: on the UI thread each dispatches the pending
+        // custom features the timeline now computes, in timeline order.
+        let (mut comp, first, second, log) = two_pending_custom_features("acme.TimelineRoll1");
+        // On a worker the suppression and the roll run no callback.
+        comp.set_suppressed(first, true).unwrap();
+        comp.roll_to(second).unwrap();
+        assert!(log.lock().unwrap().is_empty());
+        on_ui_thread(move || {
+            let mut comp = comp;
+            // Evaluating with the first suppressed and the marker before the
+            // second computes neither.
+            assert!(comp.recompute().unwrap().is_empty());
+            comp.roll_to(second).unwrap();
+            assert!(comp.feature(first).unwrap().recompute_pending());
+            assert!(comp.feature(second).unwrap().recompute_pending());
+            // Unsuppressing the first computes it (it sits before the marker).
+            comp.set_suppressed(first, false).unwrap();
+            assert!(!comp.feature(first).unwrap().recompute_pending());
+            assert!(comp.feature(second).unwrap().recompute_pending());
+            // Rolling forward to the end computes the second.
+            comp.set_timeline_marker(None);
+            assert!(!comp.feature(second).unwrap().recompute_pending());
+        });
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                (first.index(), COMPUTE_STATUS_OK),
+                (second.index(), COMPUTE_STATUS_OK)
+            ]
+        );
+    }
+
+    type UiJob = Box<dyn FnOnce() + Send>;
+
+    /// Runs `job` on the process's UI thread: one long-lived test thread that
+    /// claims the UI-thread identity before any test can (the host's role),
+    /// so tests running on the harness's own threads stay parallel compute
+    /// contexts. A panic inside `job` is re-raised on the calling thread.
+    fn on_ui_thread<R: Send + 'static>(job: impl FnOnce() -> R + Send + 'static) -> R {
+        static UI: OnceLock<Mutex<std::sync::mpsc::Sender<UiJob>>> = OnceLock::new();
+        let sender = UI
+            .get_or_init(|| {
+                let (tx, rx) = std::sync::mpsc::channel::<UiJob>();
+                std::thread::spawn(move || {
+                    assert!(claim_ui_thread(), "the test host claims the UI thread");
+                    for job in rx {
+                        job();
+                    }
+                });
+                Mutex::new(tx)
+            })
+            .lock()
+            .expect("the UI-thread sender is not poisoned")
+            .clone();
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        sender
+            .send(Box::new(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                let _ = result_tx.send(outcome);
+            }))
+            .expect("the UI thread is running");
+        match result_rx.recv().expect("the UI thread answers") {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     }
 
     #[test]
