@@ -128,10 +128,10 @@ impl<V: CpValue> ControlPointMap<V> {
 
     /// `addPoint(parameter, value, interpolator)`.
     ///
-    /// The interpolator is passed as the raw ordinal the API boundary receives; values
-    /// outside the four enum values are refused with code 2. Check order: edit
-    /// preconditions, then the crate's binary search (an exactly-equal parameter is
-    /// refused with code 2, map unchanged), then the interpolator.
+    /// The interpolator is passed as the raw ordinal the API boundary receives. Check order:
+    /// an interpolator outside the four enum values (code 2), then an exactly-equal
+    /// parameter (code 2), then the edit preconditions (code 3). The map is unchanged on any
+    /// failure.
     pub fn add_point(
         &mut self,
         parameter: f64,
@@ -139,7 +139,8 @@ impl<V: CpValue> ControlPointMap<V> {
         interpolator: u8,
         ctx: &EditContext,
     ) -> Result<bool, VolumeError> {
-        ctx.check()?;
+        let interp = ControlPointInterpolators::from_ord(interpolator)
+            .ok_or(VolumeError::InvalidInterpolator)?;
         // Binary search: the insertion point is the first index whose parameter is not less.
         let at = self.points.partition_point(|p| p.parameter < parameter);
         if self
@@ -149,8 +150,7 @@ impl<V: CpValue> ControlPointMap<V> {
         {
             return Err(VolumeError::DuplicateControlPointParameter);
         }
-        let interp = ControlPointInterpolators::from_ord(interpolator)
-            .ok_or(VolumeError::InvalidInterpolator)?;
+        ctx.check()?;
         let id = self.next_id;
         self.next_id += 1;
         self.points.insert(
@@ -165,28 +165,23 @@ impl<V: CpValue> ControlPointMap<V> {
         Ok(true)
     }
 
-    /// `removePoint(index)`: `false` when the index is out of range or the edit
-    /// preconditions fail; the map is unchanged then.
-    pub fn remove_point(&mut self, index: usize, ctx: &EditContext) -> bool {
-        if ctx.check().is_err() {
-            return false;
+    /// `removePoint(index)`: an index out of range is code 3, checked before the edit
+    /// preconditions (code 3). The map is unchanged on any failure.
+    pub fn remove_point(&mut self, index: usize, ctx: &EditContext) -> Result<(), VolumeError> {
+        if index >= self.points.len() {
+            return Err(VolumeError::ControlPointIndexOutOfRange);
         }
-        if index < self.points.len() {
-            self.points.remove(index);
-            true
-        } else {
-            false
-        }
+        ctx.check()?;
+        self.points.remove(index);
+        Ok(())
     }
 
-    /// `clear()`: `false` when the edit preconditions fail; the running id keeps increasing.
-    pub fn clear(&mut self, ctx: &EditContext) -> bool {
-        if ctx.check().is_ok() {
-            self.points.clear();
-            true
-        } else {
-            false
-        }
+    /// `clear()`: the edit preconditions fail with code 3 and leave the map unchanged; the
+    /// running id keeps increasing.
+    pub fn clear(&mut self, ctx: &EditContext) -> Result<(), VolumeError> {
+        ctx.check()?;
+        self.points.clear();
+        Ok(())
     }
 
     /// The evaluation at parameter `t`: see [`cpmap_eval`].
@@ -857,6 +852,11 @@ mod tests {
             crate::error::VolumeErrorCode::InternalValidationError
         );
         assert_eq!(m.count(), 0);
+        // The interpolator is checked before the duplicate parameter and the preconditions.
+        let mut m = scalar_map();
+        let err = m.add_point(2.0, 9.0, 4, &blocked()).unwrap_err();
+        assert_eq!(err, VolumeError::InvalidInterpolator);
+        let mut m = ControlPointMap::new();
         // Ordinals 0..=3 are accepted.
         for ord in 0..=3 {
             assert!(m.add_point(ord as f64, 0.0, ord, &ctx()).is_ok());
@@ -865,24 +865,34 @@ mod tests {
 
     #[test]
     fn map_edits_obey_edit_preconditions() {
+        use crate::error::VolumeErrorCode;
         let mut m = ControlPointMap::new();
-        assert!(m.add_point(0.0, 0.0, 0, &blocked()).is_err());
+        let err = m.add_point(0.0, 0.0, 0, &blocked()).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
         assert_eq!(m.count(), 0);
         m.add_point(0.0, 0.0, 0, &ctx()).unwrap();
-        assert!(!m.remove_point(0, &blocked()));
+        // A duplicate parameter is code 2 even when the marker blocks edits.
+        let err = m.add_point(0.0, 1.0, 0, &blocked()).unwrap_err();
+        assert_eq!(err, VolumeError::DuplicateControlPointParameter);
+        let err = m.remove_point(0, &blocked()).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
         assert_eq!(m.count(), 1);
-        assert!(!m.clear(&blocked()));
+        let err = m.clear(&blocked()).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
         assert_eq!(m.count(), 1);
-        assert!(m.remove_point(0, &ctx()));
-        assert!(m.clear(&ctx()));
+        m.remove_point(0, &ctx()).unwrap();
+        m.clear(&ctx()).unwrap();
         assert_eq!(m.count(), 0);
     }
 
     #[test]
-    fn remove_out_of_range_is_false() {
+    fn remove_out_of_range_is_code_3_before_the_preconditions() {
         let mut m = scalar_map();
-        assert!(!m.remove_point(2, &ctx()));
-        assert!(!m.remove_point(usize::MAX, &ctx()));
+        for index in [2, usize::MAX] {
+            let err = m.remove_point(index, &blocked()).unwrap_err();
+            assert_eq!(err, VolumeError::ControlPointIndexOutOfRange);
+            assert_eq!(err.code(), crate::error::VolumeErrorCode::BadApiCallError);
+        }
         assert_eq!(m.count(), 2);
     }
 
