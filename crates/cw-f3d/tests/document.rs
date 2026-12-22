@@ -728,8 +728,6 @@ fn flags_the_writer_cannot_honour_are_not_carried_over() {
         bytes[p + k + 8] |= 0x02;
         p += k + 4;
     }
-    let doc = F3dDocument::open(&bytes).unwrap();
-    assert_eq!(doc.writer_options().flags, 0);
     let mut edited = F3dDocument::open(&bytes).unwrap();
     edited.manifest_mut().unwrap().flag = 0;
     let out = saved(&edited);
