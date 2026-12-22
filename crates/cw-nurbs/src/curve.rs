@@ -1,6 +1,5 @@
 //! NURBS curves in 2D and 3D: construction, validation, data access and editing.
 
-use cw_math::eval::PARAMETER_RANGE_RELATIVE_SLACK;
 use cw_math::{Interval, Point2, Point3};
 
 use crate::basis::{MAX_ORDER, find_span, knot_multiplicity, knot_vector_is_valid};
@@ -97,10 +96,14 @@ fn validate<P: ControlPoint>(
     Ok(())
 }
 
-/// Slack allowed beyond the ends of a parameter range (the evaluator rule).
+/// Relative slack an edit parameter may lie beyond the ends of its range.
+pub(crate) const EDIT_PARAMETER_RELATIVE_SLACK: f64 = 1e-10;
+
+/// Slack allowed beyond the ends of a parameter range by the editing methods, scaled by
+/// `max(1, |a|, |b|)`.
 #[inline]
 pub(crate) fn range_slack(a: f64, b: f64) -> f64 {
-    PARAMETER_RANGE_RELATIVE_SLACK * 1f64.max(a.abs()).max(b.abs())
+    EDIT_PARAMETER_RELATIVE_SLACK * 1f64.max(a.abs()).max(b.abs())
 }
 
 /// `t` wrapped into `[a, a + period)`.
@@ -403,6 +406,19 @@ impl<P: ControlPoint> NurbsCurve<P> {
             wrap(t, r.start, r.end - r.start)
         } else {
             r.clamp(t)
+        }
+    }
+
+    /// The parameter the evaluator computes at: wrapped into the range on a periodic curve
+    /// (the curve repeats), unchanged otherwise (an open curve extrapolates its end pieces).
+    #[inline]
+    #[must_use]
+    pub fn evaluation_parameter(&self, t: f64) -> f64 {
+        if self.periodic {
+            let r = self.parameter_range();
+            wrap(t, r.start, r.end - r.start)
+        } else {
+            t
         }
     }
 
