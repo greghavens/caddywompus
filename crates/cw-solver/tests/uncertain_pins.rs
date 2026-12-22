@@ -96,9 +96,8 @@ fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver
 
 /// U-SOL-1 (resolved): a failed single-constraint solve records the phase
 /// re-set (1,0,0) and resets the derived constraint statuses, with the bodies
-/// kept in place (native failure-path details are in registry §11); the final
-/// observable phase is CLEAN. Pose rollback placement: registry §11; the model
-/// keeps the bodies at the VCS layer (no pose rollback).
+/// kept in place; the final observable phase is CLEAN. The model keeps the
+/// bodies at the system layer (no pose rollback).
 #[test]
 fn pin_abort_resets_phase_and_keeps_system() {
     let (mut s, h) = two_body_solver_with_handle(-5.0); // cannot be met
@@ -118,16 +117,13 @@ fn pin_abort_resets_phase_and_keeps_system() {
 }
 
 /// U-SOL-1: the multi-cons entry takes the modelled constraint set (the crate
-/// models the set as the handle slice `cons: &[usize]`; the native signature:
-/// registry §11). The crate's
+/// models the set as the handle slice `cons: &[usize]`). The crate's
 /// `solve_transitions` records the ordered trace
-/// `(1,0,0)` → `(1,1,0)` → `(0,0,0)`; the abort-site presence for
-/// this entry: registry §11 —
-/// failure returns false, exposing the error code and the failure text through
-/// the accessors (the native failure route: registry §11). Modelled: a valid
-/// set produces the same outcome as the empty set — the VCS-level subset effect
-/// is unverified (the reference's set handling: registry §11) — and an unknown handle fails the entry closed before
-/// the solve (the crate's handle-validation convention).
+/// `(1,0,0)` → `(1,1,0)` → `(0,0,0)` with no abort re-set; failure returns
+/// false, exposing the error code and the failure text through the accessors.
+/// Modelled: a valid set produces the same outcome as the empty set — the
+/// system-level subset effect is unverified — and an unknown handle fails the
+/// entry closed before the solve (the crate's handle-validation convention).
 #[test]
 #[ignore = "U-SOL-1: multi-cons set effect unverified"]
 fn pin_multi_cons_set_effect_unverified() {
@@ -151,9 +147,9 @@ fn pin_multi_cons_set_effect_unverified() {
 
 /// U-SOL-2: the convergence report is observable (iterations within the cap,
 /// residual within the linear tolerance); a system that cannot converge reports
-/// the iteration cap. Checked 2026-12-21: the cap of 100 is not attributable to
-/// the constraint Newton loop (loop classifications: registry §11) — so it stays
-/// a crate convention.
+/// the iteration cap. Checked 2026-12-21: the cap of 100 is not confirmed as
+/// the reference solver's constraint iteration cap, so it stays a crate
+/// convention.
 #[test]
 #[ignore = "U-SOL-2: convergence internals unverified"]
 fn pin_convergence_report_shape() {
@@ -174,9 +170,9 @@ fn pin_convergence_report_shape() {
 /// each movable body's status is the projection of the Jacobian null space
 /// onto that body's DOF columns, the full active Jacobian and its null space
 /// rebuilt per body (the exclusion set drops handles before the Jacobian is
-/// formed). Checked 2026-12-21: no
-/// new evidence this wave for the native `bodyConstrainedStatusAnalysis`
-/// rank-wise reading — native parity stays open, so the pin stays ignored.
+/// formed). Checked 2026-12-21: no new evidence for the reference solver's
+/// per-body status analysis being rank-wise — parity stays open, so the pin
+/// stays ignored.
 #[test]
 #[ignore = "U-SOL-2: rank-wise status analysis parity unverified"]
 fn pin_light_status_analysis_is_projected_motion() {
@@ -228,8 +224,7 @@ fn pin_light_status_analysis_is_projected_motion() {
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
 /// constraint Met. Checked 2026-12-21 (revised on review): one shared status
 /// enum (`ConStatus`) covers both status roles — return and argument type in
-/// the crate's API — not two candidates (the shared-type
-/// relationship: registry §11) — so the
+/// the crate's API — not two candidates — so the
 /// crate's API exposes four status states; the full enum
 /// stays unverified against crate behaviour.
 #[test]
@@ -259,8 +254,8 @@ fn pin_status_enum_observable_states() {
 
     // Observed transition 2: a failed solve records the unsatisfied constraint
     // Conflict at the system level (an unsatisfiable distance on a fixed
-    // system; the crate's recorded abort outcome resets it — the abort
-    // boundary: registry §11).
+    // system; the crate's recorded abort outcome resets it at the abort
+    // boundary).
     let mut bad = VcssSystem::new();
     let mut g0 = RigidBody::new(0, 0.0, 0.0, 0.0);
     g0.set_grounded(true);
@@ -287,8 +282,7 @@ fn pin_status_enum_observable_states() {
 /// U-SOL-3: freedom removals accumulate — removing translation after rotation
 /// fixes the body completely. Checked 2026-12-21: the crate models the DOF
 /// entry points as separate per-DOF-kind operations; the exact
-/// DOF-mode encoding behind `setDOFMode` is not captured (the native sourcing:
-/// registry §11).
+/// encoding of the reference DOF mode is not captured.
 #[test]
 #[ignore = "U-SOL-3: DOF-mode encoding unverified"]
 fn pin_dof_mode_removals_accumulate() {
@@ -306,10 +300,8 @@ fn pin_dof_mode_removals_accumulate() {
 /// U-SOL-3 (resolved): the transcript journals structured calls — the crate's
 /// journal records carry the call name plus the arguments/mutations (handles,
 /// counts). The record shape
-/// is the crate's journaling convention; the native record sourcing: registry
-/// §11. The wire
-/// format of
-/// the typed records stays unverified (P-F8); the pin checks the record shape.
+/// is the crate's journaling convention. The wire format of the typed records
+/// stays unverified (P-F8); the pin checks the record shape.
 #[test]
 fn pin_transcript_records_structured_calls() {
     let (mut s, _h) = two_body_solver_with_handle(10.0);
@@ -328,10 +320,9 @@ fn pin_transcript_records_structured_calls() {
     assert_eq!(t[1].args, vec![JournalArg::Number(0.5)]);
 }
 
-/// U-SOL-3: the error codes reported through `errorCode` map to 0–4. Checked
-/// 2026-12-21: the native error-code container
-/// (registry §11); the 0–4 strings are crate-assigned and not verified
-/// against the native container.
+/// U-SOL-3: the error codes reported through `error_code` map to 0–4. Checked
+/// 2026-12-21: the 0–4 codes and their keys are crate-assigned and not
+/// verified against the reference error codes.
 #[test]
 #[ignore = "U-SOL-3: error code set unverified"]
 fn pin_error_code_mapping() {
@@ -342,15 +333,14 @@ fn pin_error_code_mapping() {
     assert_eq!(SolveErrorCode::InvalidHandle.as_i32(), 4);
 }
 
-/// U-SOL-4: the min-movement replay returns true unconditionally (status-check
-/// mechanics: registry §11); the crate restores the pre-solve poses on failure, and the crate's
-/// equal-constraint convenience wrapper forwards with restore on as its default (native
-/// delegation routing: registry §11). Checked 2026-12-21 (refined on review): the
-/// crate's replay entries take the modelled input lists — the crate models the first replay as carrying its six Rust inputs
-/// (registry §11); the crate models the equal-cons replay as
-/// using the transcript's recorded restore value (the native restore-flag
-/// routing: registry §11);
-/// the internal semantics of the slot calls stay unverified.
+/// U-SOL-4: the min-movement replay returns true unconditionally; the crate
+/// restores the pre-solve poses on failure, and the crate's equal-constraint
+/// convenience wrapper forwards with restore on as its default. Checked
+/// 2026-12-21 (refined on review): the crate's replay entries take the
+/// modelled input lists — the crate models the first replay as carrying its
+/// six Rust inputs; the crate models the equal-cons replay as using the
+/// transcript's recorded restore value; the internal semantics of the slot
+/// calls stay unverified.
 #[test]
 #[ignore = "U-SOL-4: assembly min-movement rule unverified"]
 fn pin_min_movement_replay_shape() {
@@ -364,7 +354,7 @@ fn pin_min_movement_replay_shape() {
 }
 
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
-/// the observed offset phase (native details: registry §11).
+/// the observed offset phase.
 /// This crate models no offsets, so no current crate path produces it: every modelled solve
 /// path ends at CLEAN,
 /// success or failure, and records its local transition sequence separately;
@@ -403,8 +393,8 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
             .all(|p| *p != SolvePhase::OFFSET)
     );
 
-    // A failed single-constraint solve re-sets the status (1,0,0) (abort sites:
-    // registry §11); every exit still ends at CLEAN.
+    // A failed single-constraint solve re-sets the status (1,0,0); every exit
+    // still ends at CLEAN.
     let mut bad = two_body_solver(-5.0);
     assert!(!bad.solve());
     assert_eq!(bad.phase(), SolvePhase::CLEAN);
@@ -415,10 +405,9 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
 }
 
 /// U-SOL-8 (resolved): the version number defaults to the crate's own package
-/// version (`env!("CARGO_PKG_VERSION")`); the native build-string literal is
-/// in registry §11. Further binary version-string evidence: registry §11 — so
-/// the override value is just an arbitrary crate-owned string. The host-settable round
-/// trip stays a crate convention: the export table carries no version setter.
+/// version (`env!("CARGO_PKG_VERSION")`); the override value is just an
+/// arbitrary crate-owned string. The host-settable round trip stays a crate
+/// convention: the reference offers no version setter.
 #[test]
 fn pin_version_string_roundtrip() {
     let s = VcssSystem::new();
@@ -429,12 +418,11 @@ fn pin_version_string_roundtrip() {
 }
 
 /// U-TOL-1 (resolved): the modelled tolerance defaults are the verified
-/// initials — linear `1e-5`, angular `1e-4` (storage and provenance:
-/// registry §11; see `UNCERTAIN.md`).
+/// initials — linear `1e-5`, angular `1e-4` (see `UNCERTAIN.md`).
 /// P-F12: the pin drives the defaults THROUGH the residual decisions — the
 /// boundary at the default tolerance (inclusive `abs() <= tol`) and the
-/// per-row-kind selection (angular rows against `angTol`, the rest against
-/// `linTol`) — not just the stored values.
+/// per-row-kind selection (angular rows against `ang_tol`, the rest against
+/// `lin_tol`) — not just the stored values.
 #[test]
 fn pin_default_tolerances() {
     let t = VcsMathTol::default();
@@ -491,13 +479,9 @@ fn pin_default_tolerances() {
 /// count and the body lists covering the per-variant body fields (P-F11: the
 /// pin used to exercise five of the ten modelled variants). Checked
 /// 2026-12-21: with the `tests/uncertain_gaps.rs` checks, the active
-/// inventory checks the export counts as a consistency check against the
-/// recorded values (the seven implemented rows added to the stored gap count
-/// of 79 must total 86), the implemented/palette-side partition of the
-/// modelled inventory (six implemented families + four palette-side
-/// variants) and 16 selected representative spellings (one per gap family,
-/// a few for the tangency subfamilies) — a change to an unrepresented export
-/// can leave the check green; the exact 86-entry classification: registry §11.
+/// inventory checks the implemented/palette-side partition of the
+/// modelled inventory (six implemented families + four palette-side variants) and
+/// that the recorded gap families stay absent.
 #[test]
 fn pin_modelled_creator_inventory() {
     let dpl = Constraint2D::DistPtLn {
@@ -577,11 +561,10 @@ fn pin_modelled_creator_inventory() {
 }
 
 /// U-CRT-1: radii are static — the residual reads the radius table directly
-/// (no variable-radius handles). Checked 2026-12-21: the export table confirms
-/// the variable-radius creators (circle, ellipse and B-spline-curve variants)
-/// and the variable-radius geometry handle type (creator and handle
-/// spellings: registry §11) — the crate's static radii are a registered
-/// simplification, not a verified reference convention.
+/// (no variable-radius handles). Checked 2026-12-21: the reference solver
+/// supports variable-radius circles, ellipses and B-spline curves — the
+/// crate's static radii are a registered simplification, not a verified
+/// reference convention.
 #[test]
 #[ignore = "U-CRT-1: variable-radius handles unverified"]
 fn pin_radii_are_static() {
@@ -602,9 +585,9 @@ fn pin_radii_are_static() {
 }
 
 /// U-CRT-1: the 3D operations are identity operations returning true until the
-/// 3D creators land. Checked 2026-12-21: the `create3d*` set and the
-/// BRep/external-geometry handles (native type family: registry §11) remain
-/// unmodelled; the identity operations are crate placeholders.
+/// 3D creators land. Checked 2026-12-21: the 3D constraint set and the
+/// BRep/external-geometry handles remain unmodelled; the identity operations
+/// are crate placeholders.
 #[test]
 #[ignore = "U-CRT-1: 3D operations unverified"]
 fn pin_3d_operations_are_identity() {
