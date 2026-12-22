@@ -29,7 +29,7 @@ use cw_f3d::preview::{
     PREVIEW_SIZE, PREVIEWS_FOLDER, PreviewPatterns, PreviewSize, SMALL_PREVIEW, encode_rgba8,
 };
 use cw_f3d::schema::{TAG_BASE, base_section_type};
-use cw_f3d::{Design, F3dDocument, Png, SaveOptions, Segment};
+use cw_f3d::{Design, F3dDocument, Png, SaveOptions, SaveStamp, Segment};
 use cw_zip::{Method, ZipArchive};
 
 /// Root names and the type each root object has (the 17 pairs of the corpus; which roots a
@@ -666,8 +666,8 @@ fn round_trip(bytes: &[u8], reencode: bool) -> Result<(), String> {
     let doc = F3dDocument::open(bytes).map_err(|e| e.to_string())?;
     let saved = doc
         .save(&SaveOptions {
+            stamp: SaveStamp::Kept,
             reencode,
-            ..SaveOptions::default()
         })
         .map_err(|e| e.to_string())?;
     match first_difference(bytes, &saved) {
