@@ -277,7 +277,7 @@ impl fmt::Display for TopologyError {
                 write!(f, "faces misoriented at entity {index}")
             }
             Self::NonManifoldEdge { index } => {
-                write!(f, "non-manifold edge {index}")
+                write!(f, "edge {index} is used more than twice")
             }
             Self::NonManifoldVertex { index } => {
                 write!(
@@ -328,7 +328,7 @@ impl fmt::Display for TopologyError {
                 write!(f, "holes {first} and {second} intersect")
             }
             Self::BodyHasNoGeometry { index } => {
-                write!(f, "body {index} has no geometry")
+                write!(f, "body {index} is empty: it has no lumps")
             }
             Self::DanglingReference { entity, reference } => {
                 write!(f, "{entity} references missing {reference}")
