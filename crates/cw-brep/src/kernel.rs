@@ -1331,55 +1331,6 @@ fn point_in_polygon_2d(p: (f64, f64), polygon: &[(f64, f64)]) -> bool {
     inside
 }
 
-/// True when segments `ab` and `cd` intersect, including touching and
-/// collinear overlap (a local copy of `cw-topology`'s
-/// `planar::segments_intersect`).
-fn segments_intersect_2d(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
-    fn orient(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> i32 {
-        let v = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-        if v > 0.0 {
-            1
-        } else if v < 0.0 {
-            -1
-        } else {
-            0
-        }
-    }
-    fn between(a: f64, b: f64, c: f64) -> bool {
-        a.min(b) <= c && c <= a.max(b)
-    }
-    let o1 = orient(a.0, a.1, b.0, b.1, c.0, c.1);
-    let o2 = orient(a.0, a.1, b.0, b.1, d.0, d.1);
-    let o3 = orient(c.0, c.1, d.0, d.1, a.0, a.1);
-    let o4 = orient(c.0, c.1, d.0, d.1, b.0, b.1);
-    if o1 != o2 && o3 != o4 {
-        return true;
-    }
-    (o1 == 0 && between(a.0, b.0, c.0) && between(a.1, b.1, c.1))
-        || (o2 == 0 && between(a.0, b.0, d.0) && between(a.1, b.1, d.1))
-        || (o3 == 0 && between(c.0, d.0, a.0) && between(c.1, d.1, a.1))
-        || (o4 == 0 && between(c.0, d.0, b.0) && between(c.1, d.1, b.1))
-}
-
-/// True when two closed polygons intersect: any edge pair crosses or touches,
-/// or one polygon's vertices sit inside the other (a local copy of
-/// `cw-topology`'s `planar::polygons_intersect`).
-fn polygons_intersect_2d(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
-    if a.len() < 3 || b.len() < 3 {
-        return false;
-    }
-    let n = a.len();
-    let m = b.len();
-    for i in 0..n {
-        for j in 0..m {
-            if segments_intersect_2d(a[i], a[(i + 1) % n], b[j], b[(j + 1) % m]) {
-                return true;
-            }
-        }
-    }
-    a.iter().any(|&p| point_in_polygon_2d(p, b)) || b.iter().any(|&p| point_in_polygon_2d(p, a))
-}
-
 /// Extracts the operand faces of a topology (§8 preamble: planar faces with
 /// `Line3D` boundary edges, any number of loops). The outer loop of each face
 /// (the one of largest area) is put first. A non-planar face, a non-line
@@ -1550,34 +1501,48 @@ fn clip_line_to_box(
     ))
 }
 
-/// Builds one face's arrangement: the face's loop edges plus every cut line
-/// clipped to a box around the face, every segment split at the points where
+/// One 2D segment of an arrangement's input, in a face frame's (U, V)
+/// coordinates.
+type Seg2 = ((f64, f64), (f64, f64));
+
+/// Builds one plane's arrangement in `frame`'s (U, V) coordinates: the edges
+/// of `rings` (closed polygons), the `extra` segments, and every cut line
+/// clipped to a box around them; every segment split at the points where
 /// another segment crosses it or ends on it (transversal crossings,
 /// T-junctions and collinear overlaps alike), endpoints snapped to shared
 /// vertices within the point tolerance, degenerate and duplicate segments
 /// dropped.
-fn build_arrangement(face: &OperandFace, cuts: &[(Point3, Vector3)]) -> Arrangement {
-    let pts = &face.loops[0].pts;
-    let mut raw: Vec<((f64, f64), (f64, f64))> = Vec::new();
-    for i in 0..pts.len() {
-        raw.push((pts[i], pts[(i + 1) % pts.len()]));
+fn build_arrangement(
+    frame: &OperandFace,
+    rings: &[Vec<(f64, f64)>],
+    extra: &[Seg2],
+    cuts: &[(Point3, Vector3)],
+) -> Arrangement {
+    let mut raw: Vec<Seg2> = Vec::new();
+    for pts in rings {
+        for i in 0..pts.len() {
+            raw.push((pts[i], pts[(i + 1) % pts.len()]));
+        }
     }
+    raw.extend_from_slice(extra);
     let mut xmin = f64::INFINITY;
     let mut xmax = f64::NEG_INFINITY;
     let mut ymin = f64::INFINITY;
     let mut ymax = f64::NEG_INFINITY;
-    for &(x, y) in pts {
-        xmin = xmin.min(x);
-        xmax = xmax.max(x);
-        ymin = ymin.min(y);
-        ymax = ymax.max(y);
+    for &(a, b) in &raw {
+        for (x, y) in [a, b] {
+            xmin = xmin.min(x);
+            xmax = xmax.max(x);
+            ymin = ymin.min(y);
+            ymax = ymax.max(y);
+        }
     }
-    // The clip box holds the face strictly (the margin is positive), so
-    // clipping the cut lines never changes a cell inside the face.
+    // The clip box holds the input strictly (the margin is positive), so
+    // clipping the cut lines never changes a cell inside a face.
     const CLIP_MARGIN: f64 = 1.0;
     for &(o, d) in cuts {
-        let o2 = face.to2d(o);
-        let d2 = (d.dot(face.u), d.dot(face.v));
+        let o2 = frame.to2d(o);
+        let d2 = (d.dot(frame.u), d.dot(frame.v));
         if let Some(seg) = clip_line_to_box(
             o2,
             d2,
@@ -1779,6 +1744,201 @@ fn interior_rep(pts: &[(f64, f64)]) -> Option<(f64, f64)> {
     best
 }
 
+/// The faces of an arrangement: its bounded cells (the counter-clockwise
+/// cycles), the hole cycles each cell directly encloses (the clockwise outer
+/// boundaries of the components nested in it), and the region on the left of
+/// every directed segment (`None` outside every cell).
+struct Regions {
+    cells: Vec<Vec<usize>>,
+    holes: Vec<Vec<Vec<usize>>>,
+    left: HashMap<(usize, usize), Option<usize>>,
+}
+
+impl Regions {
+    /// The region on the left of the directed segment `from → to`. A segment
+    /// whose cycle has no area (a dangling cut) reports `None` on both sides.
+    fn left_of(&self, from: usize, to: usize) -> Option<usize> {
+        self.left.get(&(from, to)).copied().flatten()
+    }
+}
+
+/// The cells of an arrangement with their holes. Each connected component of
+/// the segment graph has one clockwise cycle, its outer boundary; that cycle
+/// is a hole of the smallest cell of another component that contains it, or
+/// borders the outside when no cell does.
+fn arrangement_regions(arr: &Arrangement) -> Regions {
+    let mut parent: Vec<usize> = (0..arr.verts.len()).collect();
+    for &(i, j) in &arr.segs {
+        let (ri, rj) = (find_root(&mut parent, i), find_root(&mut parent, j));
+        if ri != rj {
+            parent[rj] = ri;
+        }
+    }
+    let mut cells: Vec<Vec<usize>> = Vec::new();
+    let mut areas: Vec<f64> = Vec::new();
+    let mut outers: Vec<Vec<usize>> = Vec::new();
+    for (cycle, area) in arrangement_cells(arr) {
+        if area > 0.0 {
+            cells.push(cycle);
+            areas.push(area);
+        } else {
+            outers.push(cycle);
+        }
+    }
+    let polys: Vec<Vec<(f64, f64)>> = cells
+        .iter()
+        .map(|c| c.iter().map(|&i| arr.verts[i]).collect())
+        .collect();
+    let mut left: HashMap<(usize, usize), Option<usize>> = HashMap::new();
+    for (ci, cycle) in cells.iter().enumerate() {
+        for k in 0..cycle.len() {
+            left.insert((cycle[k], cycle[(k + 1) % cycle.len()]), Some(ci));
+        }
+    }
+    let mut holes: Vec<Vec<Vec<usize>>> = vec![Vec::new(); cells.len()];
+    for cycle in outers {
+        let component = find_root(&mut parent, cycle[0]);
+        let probe = arr.verts[cycle[0]];
+        let mut container: Option<usize> = None;
+        for (ci, cell) in cells.iter().enumerate() {
+            if find_root(&mut parent, cell[0]) == component {
+                continue;
+            }
+            if point_in_polygon_2d(probe, &polys[ci])
+                && container.is_none_or(|cj| areas[ci] < areas[cj])
+            {
+                container = Some(ci);
+            }
+        }
+        for k in 0..cycle.len() {
+            left.insert((cycle[k], cycle[(k + 1) % cycle.len()]), container);
+        }
+        if let Some(ci) = container {
+            holes[ci].push(cycle);
+        }
+    }
+    Regions { cells, holes, left }
+}
+
+/// A point strictly inside the region bounded by `outer` and outside every
+/// ring of `holes`: a horizontal scan line halfway between two consecutive
+/// vertex heights crosses the rings at clean points, and the midpoint of the
+/// inside interval that stays farthest from the boundary (the smaller of its
+/// width and the height gap) is the representative. `None` when the region
+/// has no area.
+fn region_rep(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Option<(f64, f64)> {
+    let rings: Vec<&[(f64, f64)]> = std::iter::once(outer)
+        .chain(holes.iter().map(Vec::as_slice))
+        .collect();
+    let mut ys: Vec<f64> = rings.iter().flat_map(|r| r.iter().map(|p| p.1)).collect();
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut best: Option<(f64, (f64, f64))> = None;
+    for w in ys.windows(2) {
+        let gap = w[1] - w[0];
+        if gap <= POINT_EQUALITY_TOL {
+            continue;
+        }
+        let y = 0.5 * (w[0] + w[1]);
+        let mut xs: Vec<f64> = Vec::new();
+        for ring in &rings {
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                if (a.1 > y) != (b.1 > y) {
+                    xs.push(a.0 + (y - a.1) * (b.0 - a.0) / (b.1 - a.1));
+                }
+            }
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        for pair in xs.chunks_exact(2) {
+            let score = (pair[1] - pair[0]).min(gap);
+            if score > POINT_EQUALITY_TOL && best.is_none_or(|(s, _)| score > s) {
+                best = Some((score, (0.5 * (pair[0] + pair[1]), y)));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// The representative point of every cell of `regions`, inside the cell and
+/// outside its holes.
+fn cell_reps(arr: &Arrangement, regions: &Regions) -> Result<Vec<(f64, f64)>, BRepError> {
+    let ring =
+        |cycle: &[usize]| -> Vec<(f64, f64)> { cycle.iter().map(|&i| arr.verts[i]).collect() };
+    regions
+        .cells
+        .iter()
+        .zip(&regions.holes)
+        .map(|(cell, holes)| {
+            let hole_rings: Vec<Vec<(f64, f64)>> = holes.iter().map(|h| ring(h)).collect();
+            region_rep(&ring(cell), &hole_rings)
+                .ok_or_else(|| BRepError::internal("planar engine: cell without an interior point"))
+        })
+        .collect()
+}
+
+/// One region of a plane as rings in the plane frame's (U, V) coordinates:
+/// the outer ring first, then the holes.
+type Region2 = Vec<Vec<(f64, f64)>>;
+
+/// The kept cells of an arrangement merged into regions: every segment with a
+/// kept cell on exactly one side bounds a region, and a segment with kept
+/// cells on both sides is dissolved unless `dividing` keeps it as an edge
+/// between two faces. Each region comes back with its outer ring
+/// counter-clockwise and its holes clockwise.
+fn merged_regions(
+    arr: &Arrangement,
+    regions: &Regions,
+    kept: &[bool],
+    dividing: impl Fn((f64, f64), (f64, f64)) -> bool,
+) -> Vec<Region2> {
+    let is_kept = |r: Option<usize>| r.is_some_and(|c| kept[c]);
+    // The boundary half-edges, each with a kept region on its left.
+    let mut bounding: HashSet<(usize, usize)> = HashSet::new();
+    for &(i, j) in &arr.segs {
+        let (li, lj) = (regions.left_of(i, j), regions.left_of(j, i));
+        match (is_kept(li), is_kept(lj)) {
+            (true, false) => {
+                bounding.insert((i, j));
+            }
+            (false, true) => {
+                bounding.insert((j, i));
+            }
+            (true, true) if li != lj && dividing(arr.verts[i], arr.verts[j]) => {
+                bounding.insert((i, j));
+                bounding.insert((j, i));
+            }
+            _ => {}
+        }
+    }
+    let mut segs: Vec<(usize, usize)> = bounding
+        .iter()
+        .map(|&(i, j)| (i.min(j), i.max(j)))
+        .collect();
+    segs.sort_unstable();
+    segs.dedup();
+    let reduced = Arrangement {
+        verts: arr.verts.clone(),
+        segs,
+    };
+    let merged = arrangement_regions(&reduced);
+    let ring =
+        |cycle: &[usize]| -> Vec<(f64, f64)> { cycle.iter().map(|&i| arr.verts[i]).collect() };
+    let mut out = Vec::new();
+    for (ci, cell) in merged.cells.iter().enumerate() {
+        if !bounding.contains(&(cell[0], cell[1 % cell.len()])) {
+            continue; // a region outside the kept set (a hole's interior)
+        }
+        let mut rings = vec![ring(cell)];
+        for hole in &merged.holes[ci] {
+            if bounding.contains(&(hole[0], hole[1 % hole.len()])) {
+                rings.push(ring(hole));
+            }
+        }
+        out.push(rings);
+    }
+    out
+}
+
 /// True when `rep` lies inside the region bounded by `faces`, by ray-cast
 /// parity: each face the generic ray crosses transversally contributes one
 /// to the count when the crossing point lies inside the face (a 2D
@@ -1957,105 +2117,278 @@ fn shell_boundary_rep(members: &[usize], kept: &[ResultFace]) -> Option<Point3> 
     best.map(|(_, p)| p)
 }
 
-/// The M1 boolean engine: every face of both operands is arranged against
-/// the cut lines of all operand planes lying in its plane, the arrangement's
-/// cells are classified by ray-cast parity against the other operand, the
-/// keep rules of the operation select the kept cells, and the result is
-/// rebuilt with merged edges, shells grouped by edge sharing and lumps
-/// grouped by containment.
+/// Where a point of one operand's face lies relative to the other operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PointState {
+    /// Strictly inside the other operand's volume.
+    In,
+    /// Outside it (always, for an operand that bounds no volume).
+    Out,
+    /// On a coplanar face of the other operand whose normal agrees.
+    OnSame,
+    /// On a coplanar face of the other operand whose normal is opposite.
+    OnOpposite,
+}
+
+/// True when two face planes are the same plane with the same normal side,
+/// under the point tolerance.
+fn same_oriented_plane(a: &Plane, b: &Plane) -> bool {
+    let (na, nb) = (a.unit_normal(), b.unit_normal());
+    na.dot(nb) > 0.0
+        && na.cross(nb).length() <= POINT_EQUALITY_TOL
+        && a.distance_to(b.origin()) <= POINT_EQUALITY_TOL
+}
+
+/// The state of `p` (a point on a face with unit normal `normal`) relative to
+/// `other`: on a coplanar face of it first, then inside or outside by ray
+/// parity.
+fn point_state(p: Point3, normal: Vector3, other: &Operand) -> Result<PointState, BRepError> {
+    for g in &other.faces {
+        if g.normal.cross(normal).length() > POINT_EQUALITY_TOL
+            || g.plane.distance_to(p) > POINT_EQUALITY_TOL
+        {
+            continue;
+        }
+        if g.contains2d(g.to2d(p)) {
+            return Ok(if g.normal.dot(normal) > 0.0 {
+                PointState::OnSame
+            } else {
+                PointState::OnOpposite
+            });
+        }
+    }
+    if other.closed && ray_inside(p, &other.faces)? {
+        Ok(PointState::In)
+    } else {
+        Ok(PointState::Out)
+    }
+}
+
+/// The keep rule of an operation for a piece of the target (`side` 0) or the
+/// tool (`side` 1) in the given state. Coincident pieces are kept once, from
+/// the target: Union and Intersection keep a piece on a same-facing tool face,
+/// Difference keeps a piece on an opposite-facing tool face (the material
+/// there is the target's alone).
+fn keeps(op: BooleanOp, side: usize, state: PointState) -> bool {
+    use PointState::{In, OnOpposite, OnSame, Out};
+    match (op, side == 0) {
+        (BooleanOp::Union, true) => matches!(state, Out | OnSame),
+        (BooleanOp::Union, false) => state == Out,
+        (BooleanOp::Intersect, true) => matches!(state, In | OnSame),
+        (BooleanOp::Intersect, false) => state == In,
+        (BooleanOp::Subtract, true) => matches!(state, Out | OnOpposite),
+        (BooleanOp::Subtract, false) => state == In,
+    }
+}
+
+/// Inserts into every loop segment the loop points of all `faces` that lie
+/// strictly inside it, so two faces sharing a boundary share every vertex
+/// on it.
+fn insert_t_vertices(faces: &mut [ResultFace]) {
+    let points: Vec<Point3> = faces
+        .iter()
+        .flat_map(|f| f.loops.iter().flatten().copied())
+        .collect();
+    for face in faces.iter_mut() {
+        for loop_ in &mut face.loops {
+            let n = loop_.len();
+            let mut out: Vec<Point3> = Vec::with_capacity(n);
+            for i in 0..n {
+                let (a, b) = (loop_[i], loop_[(i + 1) % n]);
+                out.push(a);
+                let d = b - a;
+                let len2 = d.length_squared();
+                if len2 <= POINT_EQUALITY_TOL_SQ {
+                    continue;
+                }
+                let mut inner: Vec<(f64, Point3)> = Vec::new();
+                for &p in &points {
+                    let t = (p - a).dot(d) / len2;
+                    if t <= 0.0 || t >= 1.0 || points_equal(p, a) || points_equal(p, b) {
+                        continue;
+                    }
+                    if (a + d * t - p).length_squared() > POINT_EQUALITY_TOL_SQ {
+                        continue;
+                    }
+                    if !inner.iter().any(|&(_, q)| points_equal(p, q)) {
+                        inner.push((t, p));
+                    }
+                }
+                inner.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+                out.extend(inner.into_iter().map(|(_, p)| p));
+            }
+            *loop_ = out;
+        }
+    }
+}
+
+/// Removes every vertex used by exactly two edges that lie on one line: the
+/// two edges merge into one. Repeats until no such vertex is left.
+fn drop_collinear_vertices(faces: &mut [ResultFace]) {
+    loop {
+        let mut points: Vec<Point3> = Vec::new();
+        let index = |p: Point3, points: &mut Vec<Point3>| -> usize {
+            if let Some(k) = points.iter().position(|&q| points_equal(p, q)) {
+                return k;
+            }
+            points.push(p);
+            points.len() - 1
+        };
+        let mut ids: Vec<Vec<Vec<usize>>> = Vec::with_capacity(faces.len());
+        for face in faces.iter() {
+            ids.push(
+                face.loops
+                    .iter()
+                    .map(|l| l.iter().map(|&p| index(p, &mut points)).collect())
+                    .collect(),
+            );
+        }
+        let mut neighbours: Vec<HashSet<usize>> = vec![HashSet::new(); points.len()];
+        for loops in &ids {
+            for l in loops {
+                for k in 0..l.len() {
+                    let (a, b) = (l[k], l[(k + 1) % l.len()]);
+                    if a != b {
+                        neighbours[a].insert(b);
+                        neighbours[b].insert(a);
+                    }
+                }
+            }
+        }
+        let removable: HashSet<usize> = (0..points.len())
+            .filter(|&v| {
+                let ns: Vec<usize> = neighbours[v].iter().copied().collect();
+                if ns.len() != 2 {
+                    return false;
+                }
+                let (a, b, p) = (points[ns[0]], points[ns[1]], points[v]);
+                let d = b - a;
+                let len2 = d.length_squared();
+                if len2 <= POINT_EQUALITY_TOL_SQ {
+                    return false;
+                }
+                let t = (p - a).dot(d) / len2;
+                t > 0.0 && t < 1.0 && (a + d * t - p).length_squared() <= POINT_EQUALITY_TOL_SQ
+            })
+            .collect();
+        if removable.is_empty() {
+            return;
+        }
+        for (face, loops) in faces.iter_mut().zip(&ids) {
+            for (loop_, l) in face.loops.iter_mut().zip(loops) {
+                let kept: Vec<Point3> = loop_
+                    .iter()
+                    .zip(l)
+                    .filter(|(_, id)| !removable.contains(id))
+                    .map(|(&p, _)| p)
+                    .collect();
+                if kept.len() >= 3 {
+                    *loop_ = kept;
+                }
+            }
+        }
+    }
+}
+
+/// The planar boolean engine. The faces of both operands are grouped by their
+/// result plane (same plane, same normal side; Difference flips the tool's
+/// faces). Each group is arranged once — its members' loops plus the cut
+/// lines of every operand plane pair lying in the plane — and every cell is
+/// classified against the other operand: on a coincident face (same or
+/// opposite facing), else inside or outside by ray parity. The operation's
+/// keep rules select the cells; kept cells merge into one face across every
+/// new edge (an edge between two faces of one operand stays), and every
+/// vertex left between two collinear edges is removed so the edges merge.
+/// The result is rebuilt with shells grouped by edge sharing and lumps by
+/// containment.
 fn boolean_impl(target: &Topology, tool: &Topology, op: BooleanOp) -> Result<Topology, BRepError> {
     let x = extract_operand(target)?;
     let y = extract_operand(tool)?;
-    check_coplanar_overlaps(&x, &y)?;
+    let operands = [&x, &y];
     let mut planes: Vec<Plane> = Vec::with_capacity(x.faces.len() + y.faces.len());
     planes.extend(x.faces.iter().map(|f| f.plane));
     planes.extend(y.faces.iter().map(|f| f.plane));
 
+    // The result plane of every face, and the groups of faces sharing one.
+    let mut groups: Vec<(Plane, Vec<(usize, usize)>)> = Vec::new();
+    for (side, operand) in operands.iter().enumerate() {
+        for (fi, face) in operand.faces.iter().enumerate() {
+            let plane = if op == BooleanOp::Subtract && side == 1 {
+                Plane::create(face.origin, -face.normal)
+                    .map_err(|_| BRepError::internal("boolean engine: flipped plane"))?
+            } else {
+                face.plane
+            };
+            match groups
+                .iter_mut()
+                .find(|(p, _)| same_oriented_plane(p, &plane))
+            {
+                Some((_, members)) => members.push((side, fi)),
+                None => groups.push((plane, vec![(side, fi)])),
+            }
+        }
+    }
+
     let mut kept: Vec<ResultFace> = Vec::new();
-    for (side, operand, other) in [(0usize, &x, &y), (1, &y, &x)] {
-        for face in &operand.faces {
-            let cuts = cut_lines(&face.plane, &planes);
-            let arr = build_arrangement(face, &cuts);
-            let mut cells: Vec<(Vec<usize>, f64)> = Vec::new();
-            let mut holes: Vec<(Vec<usize>, f64)> = Vec::new();
-            for (cycle, area) in arrangement_cells(&arr) {
-                if area > 0.0 {
-                    cells.push((cycle, area));
-                } else {
-                    holes.push((cycle, area));
-                }
-            }
-            // Classify every counter-clockwise cell against the other
-            // operand and apply the operation's keep rule.
-            let mut keep = vec![false; cells.len()];
-            for (ci, (cycle, _)) in cells.iter().enumerate() {
-                let pts2: Vec<(f64, f64)> = cycle.iter().map(|&i| arr.verts[i]).collect();
-                let rep = interior_rep(&pts2).ok_or_else(|| {
-                    BRepError::internal("boolean engine: cell without an interior point")
-                })?;
-                // A cell between the face's own boundary and an extended
-                // cut line is not part of the face: it never survives,
-                // whatever the operation's keep rule says.
-                let in_face = face.contains2d(rep);
-                let inside = in_face && ray_inside(face.to3d(rep), &other.faces)?;
-                keep[ci] = in_face
-                    && match (op, side) {
-                        (BooleanOp::Subtract, 0) | (BooleanOp::Union, 0) => !inside,
-                        (BooleanOp::Intersect, 0) => inside,
-                        (BooleanOp::Subtract, 1) | (BooleanOp::Intersect, 1) => inside,
-                        (BooleanOp::Union, 1) => !inside,
-                        // The loop only iterates sides 0 and 1; the arms below
-                        // keep the match exhaustive.
-                        (BooleanOp::Subtract | BooleanOp::Union, _) => !inside,
-                        (BooleanOp::Intersect, _) => inside,
-                    };
-            }
-            // Every kept cell becomes a face; the clockwise cycles pair with
-            // their container cell and ride along as holes.
-            for (ci, (cycle, _)) in cells.iter().enumerate() {
-                if !keep[ci] {
+    for (plane, members) in &groups {
+        let frame = OperandFace {
+            plane: *plane,
+            normal: plane.unit_normal(),
+            origin: plane.origin(),
+            u: plane.u_direction(),
+            v: plane.v_direction(),
+            loops: Vec::new(),
+        };
+        let rings: Vec<Vec<(f64, f64)>> = members
+            .iter()
+            .flat_map(|&(side, fi)| operands[side].faces[fi].loops.iter())
+            .map(|l| l.poly.iter().map(|&p| frame.to2d(p)).collect())
+            .collect();
+        let cuts = cut_lines(plane, &planes);
+        let arr = build_arrangement(&frame, &rings, &[], &cuts);
+        let regions = arrangement_regions(&arr);
+        let reps = cell_reps(&arr, &regions)?;
+        let mut keep = vec![false; reps.len()];
+        for (ci, &rep) in reps.iter().enumerate() {
+            let p = frame.to3d(rep);
+            for &(side, fi) in members {
+                let face = &operands[side].faces[fi];
+                if !face.contains2d(face.to2d(p)) {
                     continue;
                 }
-                let mut loops: Vec<Vec<Point3>> =
-                    vec![cycle.iter().map(|&i| face.to3d(arr.verts[i])).collect()];
-                for (hole_cycle, _) in &holes {
-                    let hole2: Vec<(f64, f64)> = hole_cycle.iter().map(|&i| arr.verts[i]).collect();
-                    let Some(rep) = interior_rep(&hole2) else {
-                        continue; // a hole without an interior point: degenerate
-                    };
-                    // The innermost (smallest-area) cell that strictly
-                    // contains the hole's representative point.
-                    let mut container: Option<(usize, f64)> = None;
-                    for (cj, (cyc, area)) in cells.iter().enumerate() {
-                        let pts: Vec<(f64, f64)> = cyc.iter().map(|&i| arr.verts[i]).collect();
-                        if cw_topology::planar::point_in_polygon(rep, &pts)
-                            && container.is_none_or(|(_, a)| *area < a)
-                        {
-                            container = Some((cj, *area));
-                        }
-                    }
-                    if container.is_some_and(|(cj, _)| cj == ci) {
-                        loops.push(
-                            hole_cycle
-                                .iter()
-                                .map(|&i| face.to3d(arr.verts[i]))
-                                .collect(),
-                        );
-                    }
+                let state = point_state(p, face.normal, operands[1 - side])?;
+                if keeps(op, side, state) {
+                    keep[ci] = true;
+                    break;
                 }
-                // Difference keeps the tool's pieces inside the target with
-                // flipped normals: the kept material faces away from the tool.
-                let plane = if op == BooleanOp::Subtract && side == 1 {
-                    Plane::create(face.origin, -face.normal)
-                        .map_err(|_| BRepError::internal("boolean engine: flipped plane"))?
-                } else {
-                    face.plane
-                };
-                kept.push(ResultFace {
-                    plane,
-                    loops: orient_loops(&plane, loops),
-                });
             }
+        }
+        // An edge two faces of one operand share stays an edge; every other
+        // edge between kept cells is new and dissolves.
+        let dividing = |a: (f64, f64), b: (f64, f64)| {
+            let mid = (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
+            (0..2).any(|side| {
+                members
+                    .iter()
+                    .filter(|&&(s, fi)| {
+                        s == side && {
+                            let face = &operands[s].faces[fi];
+                            face.near_boundary2d(face.to2d(frame.to3d(mid)))
+                        }
+                    })
+                    .count()
+                    >= 2
+            })
+        };
+        for rings in merged_regions(&arr, &regions, &keep, dividing) {
+            let loops: Vec<Vec<Point3>> = rings
+                .iter()
+                .map(|r| r.iter().map(|&q| frame.to3d(q)).collect())
+                .collect();
+            kept.push(ResultFace {
+                plane: *plane,
+                loops: orient_loops(plane, loops),
+            });
         }
     }
 
@@ -2068,7 +2401,8 @@ fn boolean_impl(target: &Topology, tool: &Topology, op: BooleanOp) -> Result<Top
             .map_err(|_| BRepError::internal("boolean engine: add_lump"))?;
         return Ok(topo);
     }
-
+    insert_t_vertices(&mut kept);
+    drop_collinear_vertices(&mut kept);
     rebuild_topology(&kept)
 }
 
@@ -3257,258 +3591,96 @@ pub fn ruled_surface(
 // imprintOverlapBodies (§8)
 // ---------------------------------------------------------------------------
 
-/// One overlapping face pair of the two operands, with the cut lines that
-/// split each side's face: the intersection line of the two planes for a
-/// transverse pair, the partner's boundary edges for a coplanar pair.
-struct OverlapPair {
-    /// The operand face index in the first body.
-    one: usize,
-    /// The operand face index in the second body.
-    two: usize,
-    /// The cuts that split the first body's face.
-    cuts_one: Vec<(Point3, Vector3)>,
-    /// The cuts that split the second body's face.
-    cuts_two: Vec<(Point3, Vector3)>,
-}
-
 /// One split cell of an imprinted face: its loops (the outer boundary first)
-/// as oriented 3D point lists, like the boolean rebuild's kept faces.
+/// as oriented 3D point lists, and a point inside it.
 struct SplitCell {
     loops: Vec<Vec<Point3>>,
+    rep: Point3,
 }
 
-/// The parameter interval (along the line `o + t·d`, `d` unit) in which the
-/// line lies inside the face's polygon: the parameters of the line's
-/// crossings with the polygon's boundary edges, from the first to the last.
-/// `None` when the line misses the polygon. The interval is exact for a
-/// convex polygon (the engine's operands are boxes and planes); for a
-/// concave one the first-to-last crossing span over-approximates the
-/// interior.
-fn line_polygon_interval(face: &OperandFace, o: Point3, d: Vector3) -> Option<(f64, f64)> {
-    let (ox, oy) = face.to2d(o);
-    let (dx, dy) = (d.dot(face.u), d.dot(face.v));
-    let mut ts: Vec<f64> = Vec::new();
-    for loop_ in &face.loops {
-        let n = loop_.poly.len();
-        for i in 0..n {
-            let a = loop_.poly[i];
-            let b = loop_.poly[(i + 1) % n];
-            let (ax, ay) = face.to2d(a);
-            let (bx, by) = face.to2d(b);
-            // The 2D crossing of the line with the edge: `t` along the line,
-            // `s` along the edge (kept when the edge holds the crossing).
-            let cross = dx * (by - ay) - dy * (bx - ax);
-            if cross.abs() <= f64::EPSILON {
-                continue; // a parallel edge: no crossing
-            }
-            let t = ((ax - ox) * (by - ay) - (ay - oy) * (bx - ax)) / cross;
-            let s = ((ax - ox) * dy - (ay - oy) * dx) / cross;
-            if (0.0..=1.0).contains(&s) {
-                ts.push(t);
-            }
-        }
-    }
-    if ts.len() < 2 {
-        return None;
-    }
-    ts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    Some((ts[0], ts[ts.len() - 1]))
+/// True when the faces `f` and `g` lie on one surface within `tol`: every
+/// vertex of each is within `tol` of the other's plane. Either facing counts.
+fn coincident_planes(f: &OperandFace, g: &OperandFace, tol: f64) -> bool {
+    let near = |a: &OperandFace, b: &OperandFace| {
+        a.loops
+            .iter()
+            .flat_map(|l| l.poly.iter())
+            .all(|&p| b.plane.distance_to(p) <= tol)
+    };
+    near(f, g) && near(g, f)
 }
 
-/// True when the 3D point `p` lies on the operand face `g`: within the
-/// tolerance of its plane and inside or on its boundary polygon.
-fn point_on_face(p: Point3, g: &OperandFace, ptol: f64) -> bool {
-    if g.plane.distance_to(p) > ptol {
-        return false;
-    }
-    let q = g.to2d(p);
-    point_in_polygon_2d(q, &g.loops[0].pts) || g.near_boundary2d(q)
+/// True when `p`, projected onto `face`'s plane, is inside the face.
+fn face_covers(face: &OperandFace, p: Point3) -> bool {
+    face.contains2d(face.to2d(p))
 }
 
-/// The overlapping face pairs of the two operands: a transverse pair whose
-/// planes cross inside both polygons, and — with `imprint_coincident_edges` —
-/// a coplanar pair whose polygons intersect. Each pair carries the cut lines
-/// that split its faces.
-fn overlap_pairs(
-    x: &Operand,
-    y: &Operand,
-    imprint_coincident_edges: bool,
-    ptol: f64,
-) -> Vec<OverlapPair> {
-    let mut pairs = Vec::new();
-    for (i, f) in x.faces.iter().enumerate() {
-        for (j, g) in y.faces.iter().enumerate() {
-            let Some(line) = f.plane.intersect_with_plane(&g.plane) else {
-                // Parallel planes: the coplanar case, gated by the flag.
-                if !imprint_coincident_edges || f.plane.distance_to(g.origin) > ptol {
-                    continue;
-                }
-                let g_poly: Vec<(f64, f64)> = g.loops[0].poly.iter().map(|&p| f.to2d(p)).collect();
-                if !polygons_intersect_2d(&f.loops[0].pts, &g_poly) {
-                    continue;
-                }
-                pairs.push(OverlapPair {
-                    one: i,
-                    two: j,
-                    cuts_one: loop_cut_lines(g),
-                    cuts_two: loop_cut_lines(f),
-                });
-                continue;
-            };
-            let raw = line.raw_direction();
-            let len = raw.length();
-            if len <= f64::EPSILON {
-                continue;
-            }
-            let d = raw * (1.0 / len);
-            let o = line.origin();
-            // The pair overlaps when the line crosses both polygons inside
-            // them: the two crossing intervals have a common span.
-            let (Some(iv_f), Some(iv_g)) = (
-                line_polygon_interval(f, o, d),
-                line_polygon_interval(g, o, d),
-            ) else {
-                continue;
-            };
-            let lo = iv_f.0.max(iv_g.0);
-            let hi = iv_f.1.min(iv_g.1);
-            if hi - lo <= ptol {
-                continue;
-            }
-            // The overlap must reach into at least one face's interior: a
-            // pair whose crossing span only runs along both polygons'
-            // boundaries is a grazing contact (two bodies sharing a face),
-            // not an overlap. The midpoint of the common span decides.
-            let mid = o + d * ((lo + hi) * 0.5);
-            if !point_in_polygon_2d(f.to2d(mid), &f.loops[0].pts)
-                && !point_in_polygon_2d(g.to2d(mid), &g.loops[0].pts)
-            {
-                continue;
-            }
-            let cut = (o, d);
-            pairs.push(OverlapPair {
-                one: i,
-                two: j,
-                cuts_one: vec![cut],
-                cuts_two: vec![cut],
-            });
-        }
-    }
-    pairs
-}
-
-/// The boundary edges of a face's loops as cut lines: each polygon edge, so
-/// a coplanar partner splits this face along them.
-fn loop_cut_lines(face: &OperandFace) -> Vec<(Point3, Vector3)> {
-    let mut out = Vec::new();
-    for loop_ in &face.loops {
-        let n = loop_.poly.len();
-        for i in 0..n {
-            let a = loop_.poly[i];
-            let b = loop_.poly[(i + 1) % n];
-            out.push((a, b - a));
-        }
-    }
-    out
-}
-
-/// The split cells of one operand face: its arrangement under the cuts, every
-/// cell whose interior point lies inside the face kept, each as a single
-/// oriented loop. Imprint splits the face and removes nothing, so no holes
-/// arise; only the counter-clockwise (bounded) cycles are cells — the
-/// clockwise cycles are the unbounded face traced over the same vertices.
-/// A cut line coinciding with the face's boundary clips to a segment partly
-/// outside it, and the walk can trace degenerate cycles over those stubs:
-/// cycles without an interior point are not regions of the face and are
-/// dropped, never cells.
+/// The cells of one operand face split along the boundaries of its
+/// coincident partner faces: the arrangement of the face's loops with every
+/// partner loop edge, each cell inside the face kept with its holes. A face
+/// without partners is its own single cell.
 fn imprint_face(
     face: &OperandFace,
-    cuts: &[(Point3, Vector3)],
+    partners: &[&OperandFace],
 ) -> Result<Vec<SplitCell>, BRepError> {
-    let arr = build_arrangement(face, cuts);
-    let mut kept = Vec::new();
-    for (cycle, area) in arrangement_cells(&arr) {
-        if area <= 0.0 {
-            continue; // the unbounded face's mirror cycle
+    let rings: Vec<Vec<(f64, f64)>> = face.loops.iter().map(|l| l.pts.clone()).collect();
+    let mut extra: Vec<Seg2> = Vec::new();
+    for g in partners {
+        for l in &g.loops {
+            let n = l.poly.len();
+            for i in 0..n {
+                extra.push((face.to2d(l.poly[i]), face.to2d(l.poly[(i + 1) % n])));
+            }
         }
-        let pts2: Vec<(f64, f64)> = cycle.iter().map(|&i| arr.verts[i]).collect();
-        let Some(rep) = interior_rep(&pts2) else {
-            continue; // a degenerate cycle over the stubs: not a cell
-        };
-        if !face.contains2d(rep) {
-            continue; // a cell between the face's boundary and the cuts
+    }
+    let arr = build_arrangement(face, &rings, &extra, &[]);
+    let regions = arrangement_regions(&arr);
+    let reps = cell_reps(&arr, &regions)?;
+    let mut cells = Vec::new();
+    for (ci, cell) in regions.cells.iter().enumerate() {
+        if !face.contains2d(reps[ci]) {
+            continue; // a cell between the face's boundary and a partner's
         }
-        let loop3: Vec<Point3> = cycle.iter().map(|&i| face.to3d(arr.verts[i])).collect();
-        kept.push(SplitCell {
-            loops: orient_loops(&face.plane, vec![loop3]),
+        let mut loops: Vec<Vec<Point3>> =
+            vec![cell.iter().map(|&i| face.to3d(arr.verts[i])).collect()];
+        for hole in &regions.holes[ci] {
+            loops.push(hole.iter().map(|&i| face.to3d(arr.verts[i])).collect());
+        }
+        cells.push(SplitCell {
+            loops: orient_loops(&face.plane, loops),
+            rep: face.to3d(reps[ci]),
         });
     }
-    if kept.is_empty() {
+    if cells.is_empty() {
         return Err(BRepError::internal(
             "imprint engine: face produced no cells",
         ));
     }
-    Ok(kept)
+    Ok(cells)
 }
-
-/// The cell of a split face the arrays report: the first cell whose centroid
-/// lies strictly inside the other operand — or, with the coincident-edge
-/// imprint, the first cell with a vertex on the other operand's boundary —
-/// else the face's first cell (the pair still reports a face).
-fn choice_of(
-    cells: &[SplitCell],
-    other: &[OperandFace],
-    imprint_coincident_edges: bool,
-    ptol: f64,
-) -> Result<usize, BRepError> {
-    for (ci, cell) in cells.iter().enumerate() {
-        let mut inside = false;
-        let mut touching = false;
-        for loop_ in &cell.loops {
-            let n = loop_.len();
-            if n == 0 {
-                continue;
-            }
-            // The cell's centroid as its interior representative.
-            let first = loop_[0];
-            let mut acc = Vector3::new(0.0, 0.0, 0.0);
-            for &p in loop_ {
-                acc += p - first;
-            }
-            let rep = first + acc * (1.0 / n as f64);
-            // A representative on a face of the other operand has undefined
-            // ray parity (the coplanar-face instability): it is not strictly
-            // inside; the touching check below covers the coincident case.
-            let on_other = other.iter().any(|g| point_on_face(rep, g, ptol));
-            if !on_other && ray_inside(rep, other)? {
-                inside = true;
-            }
-            if imprint_coincident_edges && !touching {
-                touching = loop_
-                    .iter()
-                    .any(|&v| other.iter().any(|g| point_on_face(v, g, ptol)));
-            }
-        }
-        if inside || touching {
-            return Ok(ci);
-        }
-    }
-    Ok(0)
-}
-
-/// The (edge, forward) segments of one split cell's boundary loops: per cell,
-/// per loop, the segments the loops trace on the merged edge set.
-type CellSegments = Vec<Vec<(EdgeId, bool)>>;
 
 /// The result topology of one imprinted body: the input's lumps and shells
 /// (same order, same closed flags), every input face replaced by its split
-/// cells, and vertices and edges merged across faces exactly as the boolean
-/// rebuild does — identical 3D segments become one edge with two co-edges.
+/// cells, and vertices and edges merged across faces — identical 3D segments
+/// become one edge with two co-edges, and a vertex one face gains on a shared
+/// boundary is inserted into its neighbour too.
 fn imprint_body(
     topo_in: &Topology,
     operand: &Operand,
     split: &[Vec<SplitCell>],
 ) -> Result<(Topology, Vec<Vec<FaceId>>), BRepError> {
+    // The cells as result faces, so shared boundaries get every vertex.
+    let mut faces: Vec<ResultFace> = Vec::new();
+    for (fi, cells) in split.iter().enumerate() {
+        for cell in cells {
+            faces.push(ResultFace {
+                plane: operand.faces[fi].plane,
+                loops: cell.loops.clone(),
+            });
+        }
+    }
+    insert_t_vertices(&mut faces);
+
     let mut topo = Topology::new();
     let body = topo.add_body();
     let mut lump_map: Vec<LumpId> = Vec::with_capacity(topo_in.parts().lumps.len());
@@ -3525,31 +3697,31 @@ fn imprint_body(
                 .map_err(|_| BRepError::internal("imprint engine: add_shell"))?,
         );
     }
-    // Vertices and merged edges first: identical 3D segments across faces
-    // become one edge with two co-edges (the boolean rebuild's pass).
     let mut edge_map: HashMap<(u32, u32), EdgeId> = HashMap::new();
-    // Per input face, per split cell, per loop: the (edge, forward) segments.
-    let mut face_segs: Vec<Vec<CellSegments>> = Vec::with_capacity(split.len());
-    for cells in split {
-        let mut face_cells: Vec<CellSegments> = Vec::with_capacity(cells.len());
-        for cell in cells {
-            let mut cell_loops: Vec<Vec<(EdgeId, bool)>> = Vec::with_capacity(cell.loops.len());
-            for loop_ in &cell.loops {
-                let mut segs: Vec<(EdgeId, bool)> = Vec::new();
+    let mut face_ids: Vec<Vec<FaceId>> = Vec::with_capacity(split.len());
+    let mut next = 0usize;
+    for (fi, cells) in split.iter().enumerate() {
+        let shell = shell_map[topo_in.parts().faces[fi].shell.index() as usize];
+        let mut ids: Vec<FaceId> = Vec::with_capacity(cells.len());
+        for _ in cells {
+            let face = topo
+                .add_face(Surface::Plane(operand.faces[fi].plane), shell)
+                .map_err(|_| BRepError::internal("imprint engine: add_face"))?;
+            for loop_ in &faces[next].loops {
+                let loop_id = topo
+                    .add_loop(face)
+                    .map_err(|_| BRepError::internal("imprint engine: add_loop"))?;
                 let n = loop_.len();
                 for i in 0..n {
-                    let a = loop_[i];
-                    let b = loop_[(i + 1) % n];
-                    let va = snap_vertex(&mut topo, a);
-                    let vb = snap_vertex(&mut topo, b);
+                    let va = snap_vertex(&mut topo, loop_[i]);
+                    let vb = snap_vertex(&mut topo, loop_[(i + 1) % n]);
                     if va == vb {
                         continue; // a zero-length step: the loop repeats a vertex
                     }
-                    let (lo, hi) = (va.index().min(vb.index()), va.index().max(vb.index()));
-                    match edge_map.get(&(lo, hi)) {
+                    let key = (va.index().min(vb.index()), va.index().max(vb.index()));
+                    let (edge, forward) = match edge_map.get(&key) {
                         Some(&edge) => {
-                            let start = topo.edge(edge).expect("the edge exists").start;
-                            segs.push((edge, start == va));
+                            (edge, topo.edge(edge).expect("the edge exists").start == va)
                         }
                         None => {
                             let pa = topo.parts().vertices[va.index() as usize].point;
@@ -3560,36 +3732,16 @@ fn imprint_body(
                             let edge = topo
                                 .add_edge(curve, va, vb)
                                 .map_err(|_| BRepError::internal("imprint engine: add_edge"))?;
-                            edge_map.insert((lo, hi), edge);
-                            segs.push((edge, true));
+                            edge_map.insert(key, edge);
+                            (edge, true)
                         }
-                    }
-                }
-                cell_loops.push(segs);
-            }
-            face_cells.push(cell_loops);
-        }
-        face_segs.push(face_cells);
-    }
-    // One face per split cell, in its input face's shell.
-    let mut face_ids: Vec<Vec<FaceId>> = Vec::with_capacity(split.len());
-    for (fi, cells) in split.iter().enumerate() {
-        let shell = shell_map[topo_in.parts().faces[fi].shell.index() as usize];
-        let mut ids: Vec<FaceId> = Vec::with_capacity(cells.len());
-        for (ci, _cell) in cells.iter().enumerate() {
-            let face = topo
-                .add_face(Surface::Plane(operand.faces[fi].plane), shell)
-                .map_err(|_| BRepError::internal("imprint engine: add_face"))?;
-            for loop_segs in &face_segs[fi][ci] {
-                let loop_id = topo
-                    .add_loop(face)
-                    .map_err(|_| BRepError::internal("imprint engine: add_loop"))?;
-                for &(edge, forward) in loop_segs {
+                    };
                     topo.add_coedge(edge, loop_id, forward)
                         .map_err(|_| BRepError::internal("imprint engine: add_coedge"))?;
                 }
             }
             ids.push(face);
+            next += 1;
         }
         face_ids.push(ids);
     }
@@ -3615,26 +3767,15 @@ fn edge_segments(topo: &Topology) -> Vec<(EdgeId, Point3, Point3)> {
         .collect()
 }
 
-/// The pairs of edges of the two result bodies whose segments coincide within
-/// the tolerance — the overlapping-edge arrays, parallel by construction.
-fn coincident_edges(
-    segs_one: &[(EdgeId, Point3, Point3)],
-    segs_two: &[(EdgeId, Point3, Point3)],
-    ptol: f64,
-) -> (Vec<EdgeId>, Vec<EdgeId>) {
-    let mut one = Vec::new();
-    let mut two = Vec::new();
-    for &(id1, a1, b1) in segs_one {
-        for &(id2, a2, b2) in segs_two {
-            let fwd = (a1 - a2).length() <= ptol && (b1 - b2).length() <= ptol;
-            let rev = (a1 - b2).length() <= ptol && (b1 - a2).length() <= ptol;
-            if fwd || rev {
-                one.push(id1);
-                two.push(id2);
-            }
+/// The edges bounding a face of a topology.
+fn face_edge_set(topo: &Topology, face: FaceId) -> HashSet<EdgeId> {
+    let mut out = HashSet::new();
+    for &loop_id in topo.face_loops(face) {
+        for &coedge in topo.loop_coedges(loop_id) {
+            out.insert(topo.coedge(coedge).expect("the co-edge exists").edge);
         }
     }
-    (one, two)
+    out
 }
 
 /// The kernel result of `imprintOverlapBodies`: the two result bodies and the
@@ -3654,101 +3795,135 @@ type ImprintResult = (
 /// bodyTwoOverlappingFaces, out bodyOneOverlappingEdges, out
 /// bodyTwoOverlappingEdges, tolerance = 0.0)`: both bodies are copied (the
 /// inputs are never modified) and carry their assembly-context transform
-/// into the results; their faces are split along the boundaries of the
-/// regions where they overlap. The four entity arrays are parallel — index
-/// `i` of one array overlaps index `i` of the other.
+/// into the results. Only coincident faces imprint: two faces on one surface
+/// within the tolerance (facing either way) that share area are split along
+/// each other's boundaries. A face that merely passes through the other
+/// body's volume, or touches it along an edge, is not imprinted.
 ///
-/// The face arrays hold one result face per overlapping operand-face pair:
-/// the first split cell of the pair's face that lies inside (or, with the
-/// coincident-edge imprint, touches) the other operand, else the face's
-/// first cell. The edge arrays hold the pairs of result edges whose segments
-/// coincide across the two bodies. The tolerance selects the coincidence
-/// tolerance: the recorded default `0.0` uses the kernel's point tolerance;
-/// a positive finite value replaces it (how Fusion applies a non-zero
-/// tolerance is unrecorded — `UNCERTAIN.md`).
+/// The four entity arrays are parallel — index `i` of one array overlaps
+/// index `i` of the other. The face arrays hold every shared region once, as
+/// the pair of result faces covering it, body one's faces in order on the
+/// outside and body two's inside. The edge arrays hold the pairs of result
+/// edges that coincide within the tolerance: with `imprintCoincidentEdges`
+/// every such pair, without it only the pairs bounding an overlapping face
+/// pair. No overlap gives four empty arrays.
 ///
-/// The M1 planar engine takes the boolean engine's operand classes (planar,
-/// single-loop faces with line boundaries); anything else is a code-2
-/// internal error.
+/// The tolerance is the coincidence tolerance, never below the kernel point
+/// tolerance (1e-6 cm): a smaller value, zero, a negative value or NaN uses
+/// 1e-6.
+///
+/// # Errors
+/// A kernel failure (code 3) when an operand has no faces to imprint; an
+/// engine error (code 2) for an operand outside the planar engine's class.
 pub fn imprint_overlap_bodies(
     body_one: &BRepBody,
     body_two: &BRepBody,
     imprint_coincident_edges: bool,
     tolerance: f64,
 ) -> Result<ImprintResult, BRepError> {
-    let ptol = if tolerance.is_finite() && tolerance > 0.0 {
+    let ptol = if tolerance.is_finite() && tolerance > KERNEL_POINT_TOL {
         tolerance
     } else {
-        POINT_EQUALITY_TOL
+        KERNEL_POINT_TOL
     };
-    // The inputs are never modified: both bodies are copied and carry their
-    // assembly-context transform into the results (§8).
     let mut one = copy_body(body_one);
     transform_body(&mut one, &body_one.assembly_transform())?;
     let mut two = copy_body(body_two);
     transform_body(&mut two, &body_two.assembly_transform())?;
+    if one.topology().parts().faces.is_empty() || two.topology().parts().faces.is_empty() {
+        return Err(BRepError::validation_message(
+            "imprint failed: an operand has no faces to imprint",
+        ));
+    }
     let x = extract_operand(one.topology())?;
     let y = extract_operand(two.topology())?;
-    let pairs = overlap_pairs(&x, &y, imprint_coincident_edges, ptol);
 
-    // Each face collects the cuts of every pair it belongs to, then splits
-    // once: an unpaired face keeps its single cell.
-    let mut cuts_one: Vec<Vec<(Point3, Vector3)>> = vec![Vec::new(); x.faces.len()];
-    let mut cuts_two: Vec<Vec<(Point3, Vector3)>> = vec![Vec::new(); y.faces.len()];
-    for pair in &pairs {
-        cuts_one[pair.one].extend(pair.cuts_one.iter().copied());
-        cuts_two[pair.two].extend(pair.cuts_two.iter().copied());
+    // The coincident face pairs, and each face's partners.
+    let mut partners_one: Vec<Vec<&OperandFace>> = vec![Vec::new(); x.faces.len()];
+    let mut partners_two: Vec<Vec<&OperandFace>> = vec![Vec::new(); y.faces.len()];
+    let mut coincident: Vec<(usize, usize)> = Vec::new();
+    for (i, f) in x.faces.iter().enumerate() {
+        for (j, g) in y.faces.iter().enumerate() {
+            if coincident_planes(f, g, ptol) {
+                partners_one[i].push(g);
+                partners_two[j].push(f);
+                coincident.push((i, j));
+            }
+        }
     }
-    let mut split_one: Vec<Vec<SplitCell>> = Vec::with_capacity(x.faces.len());
-    for (fi, face) in x.faces.iter().enumerate() {
-        split_one.push(imprint_face(face, &cuts_one[fi])?);
-    }
-    let mut split_two: Vec<Vec<SplitCell>> = Vec::with_capacity(y.faces.len());
-    for (fi, face) in y.faces.iter().enumerate() {
-        split_two.push(imprint_face(face, &cuts_two[fi])?);
+    let split_one: Vec<Vec<SplitCell>> = x
+        .faces
+        .iter()
+        .zip(&partners_one)
+        .map(|(f, p)| imprint_face(f, p))
+        .collect::<Result<_, _>>()?;
+    let split_two: Vec<Vec<SplitCell>> = y
+        .faces
+        .iter()
+        .zip(&partners_two)
+        .map(|(f, p)| imprint_face(f, p))
+        .collect::<Result<_, _>>()?;
+    let (topo_one, ids_one) = imprint_body(one.topology(), &x, &split_one)?;
+    let (topo_two, ids_two) = imprint_body(two.topology(), &y, &split_two)?;
+
+    // One entry per shared region: a cell of body one's face inside the
+    // partner, paired with the partner's cell that covers the same point.
+    let mut faces_one: Vec<FaceId> = Vec::new();
+    let mut faces_two: Vec<FaceId> = Vec::new();
+    for &(i, j) in &coincident {
+        let g = &y.faces[j];
+        for (ci, cell) in split_one[i].iter().enumerate() {
+            if !face_covers(g, cell.rep) {
+                continue;
+            }
+            let q = g.to2d(cell.rep);
+            let partner = split_two[j].iter().position(|c2| {
+                let rings: Vec<Vec<(f64, f64)>> = c2
+                    .loops
+                    .iter()
+                    .map(|l| l.iter().map(|&p| g.to2d(p)).collect())
+                    .collect();
+                point_in_polygon_2d(q, &rings[0])
+                    && !rings[1..].iter().any(|h| point_in_polygon_2d(q, h))
+            });
+            if let Some(cj) = partner {
+                faces_one.push(ids_one[i][ci]);
+                faces_two.push(ids_two[j][cj]);
+            }
+        }
     }
 
-    // A face-less operand (a wire body) has nothing to split: it rides
-    // through as the copied, transformed topology, unchanged (§8 copies both
-    // bodies; there are no faces to imprint).
-    let (topo_one, face_ids_one) = if x.faces.is_empty() {
-        (one.topology().clone(), Vec::new())
-    } else {
-        imprint_body(one.topology(), &x, &split_one)?
-    };
-    let (topo_two, face_ids_two) = if y.faces.is_empty() {
-        (two.topology().clone(), Vec::new())
-    } else {
-        imprint_body(two.topology(), &y, &split_two)?
-    };
-
-    let mut faces_one: Vec<FaceId> = Vec::with_capacity(pairs.len());
-    let mut faces_two: Vec<FaceId> = Vec::with_capacity(pairs.len());
-    for pair in &pairs {
-        let ci = choice_of(
-            &split_one[pair.one],
-            &y.faces,
-            imprint_coincident_edges,
-            ptol,
-        )?;
-        faces_one.push(face_ids_one[pair.one][ci]);
-        let cj = choice_of(
-            &split_two[pair.two],
-            &x.faces,
-            imprint_coincident_edges,
-            ptol,
-        )?;
-        faces_two.push(face_ids_two[pair.two][cj]);
-    }
-
-    let segs_one = edge_segments(&topo_one);
+    // The coincident edge pairs; without the flag, only those bounding an
+    // overlapping face pair.
+    let pair_edges: Vec<(HashSet<EdgeId>, HashSet<EdgeId>)> = faces_one
+        .iter()
+        .zip(&faces_two)
+        .map(|(&a, &b)| (face_edge_set(&topo_one, a), face_edge_set(&topo_two, b)))
+        .collect();
+    let mut edges_one: Vec<EdgeId> = Vec::new();
+    let mut edges_two: Vec<EdgeId> = Vec::new();
     let segs_two = edge_segments(&topo_two);
-    let (edges_one, edges_two) = coincident_edges(&segs_one, &segs_two, ptol);
+    for (id1, a1, b1) in edge_segments(&topo_one) {
+        for &(id2, a2, b2) in &segs_two {
+            let fwd = a1.distance_to(a2) <= ptol && b1.distance_to(b2) <= ptol;
+            let rev = a1.distance_to(b2) <= ptol && b1.distance_to(a2) <= ptol;
+            if !(fwd || rev) {
+                continue;
+            }
+            if !imprint_coincident_edges
+                && !pair_edges
+                    .iter()
+                    .any(|(e1, e2)| e1.contains(&id1) && e2.contains(&id2))
+            {
+                continue;
+            }
+            edges_one.push(id1);
+            edges_two.push(id2);
+        }
+    }
 
-    let extent_one = one.bounding_box();
-    let result_one = BRepBody::from_topology(topo_one, extent_one);
-    let extent_two = two.bounding_box();
-    let result_two = BRepBody::from_topology(topo_two, extent_two);
+    let result_one = BRepBody::from_topology(topo_one, one.bounding_box());
+    let result_two = BRepBody::from_topology(topo_two, two.bounding_box());
     Ok((
         result_one, result_two, faces_one, faces_two, edges_one, edges_two,
     ))
