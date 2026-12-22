@@ -16,7 +16,7 @@ use cw_geom::{
     Plane, Sphere, Surface, Torus, conventions::circle_reference_direction,
 };
 use cw_math::{BoundingBox3, Matrix4, OrientedBoundingBox3, Point3, Vector3};
-use cw_topology::{EdgeId, FaceId, LoopId, LumpId, ShellId, Topology, VertexId};
+use cw_topology::{EdgeId, FaceId, LoopId, LoopType, LumpId, ShellId, Topology, VertexId};
 
 use crate::body::BRepBody;
 use crate::conventions::{POINT_EQUALITY_TOL, VECTOR_EQUALITY_TOL, points_equal};
@@ -330,11 +330,8 @@ fn add_box_sheet(
 /// kernel's `getEntityBox` is exact (§8) and the vertex-sampling rule cannot apply: a
 /// sphere body has no vertices (`UNCERTAIN.md` item 6 registers the open comparison).
 ///
-/// Two divergences follow from the loopless recorded representation and are accepted:
-/// cw-topology's validity flags the face (`FaceWithoutLoops`, outcome code 33 — the
-/// check is advisory), and `is_solid` is false because its shell-closure rule requires
-/// at least one co-edge. Fusion gives the sphere a volume (§16.1a); the query-layer gap
-/// is noted here rather than registered, because the representation is the recorded one.
+/// A face without loops is valid on a sphere (the whole closed surface), and the closed
+/// shell of that one face makes the body a solid.
 ///
 /// # Errors
 /// Never in practice: the manager's entry conditions (a finite centre, a finite
@@ -362,7 +359,8 @@ pub fn build_sphere(center: Point3, radius: f64) -> Result<BRepBody, BRepError> 
 /// world axis `w`, the surface's support along `w` is `major·s + minor` with
 /// `s = sqrt(1 − (w·a)²)` — the tube circle of radius `minor` swept around the path
 /// circle of radius `major`. For the axis-aligned torus (axis Z) this is `major +
-/// minor` in X and Y and `minor` in Z. The two divergences of [`build_sphere`] apply.
+/// minor` in X and Y and `minor` in Z. As for the sphere, the loopless face is valid
+/// and the body is a solid.
 ///
 /// # Errors
 /// The surface creation's own rejections: a non-finite centre (code 3) and radii that
@@ -408,15 +406,13 @@ pub fn build_torus(
 /// the side face has two loops, each a single co-edge on one closed circle edge, and
 /// the bottom/top planar disk faces share those circle edges. The exact face ids
 /// (0, 3, 5) are the flat kernel numbering and are not reproducible with per-array
-/// ids — the divergence already registered for `createBox`. The two side loops are
-/// both reported outer there; in this model the first loop is the outer one and the
-/// question of which reports outer on a periodic face is already open in
-/// cw-topology (`Face::loops`). The loop order bottom-then-top along the axis is not
-/// recorded.
+/// ids — the divergence already registered for `createBox`. The two side loops each
+/// cross the periodic seam once, so both separate the side face and both report outer.
+/// The loop order bottom-then-top along the axis is not recorded.
 ///
 /// The pointed cone's apex follows the recorded degenerate-edge example (the apex
-/// "edge" of a cone, §6 edge table): a pole edge at `point_two` with the same vertex
-/// at both ends and a stand-in curve, one co-edge in its own loop of the side face.
+/// "edge" of a cone, §6 edge table): a degenerate edge at `point_two`, with no curve
+/// and the apex vertex at both ends, one co-edge in its own loop of the side face.
 /// That placement is not recorded — `UNCERTAIN.md` registers it.
 ///
 /// The extent is the exact axis-aligned box of the solid: at axis parameter `t` the
@@ -473,11 +469,9 @@ pub fn build_cylinder_or_cone(
         .add_edge(circle_bottom, v_bottom, v_bottom)
         .expect("the vertex was just added");
     let edge_top = if pointed {
-        // The pole: a zero-length edge with a stand-in curve (the geometry factories
-        // reject coincident points, so no real curve exists — the same pattern the
-        // topology's own pole tests use).
-        let stand_in = Curve3D::Line(Line3D::create(point_two, point_two + axis)?);
-        topo.add_edge(stand_in, v_top, v_top)
+        // The apex: a degenerate edge, with no curve and the apex vertex at both
+        // ends.
+        topo.add_degenerate_edge(v_top)
             .expect("the vertex was just added")
     } else {
         let circle_top = Curve3D::Circle(Circle3D::create_by_center(
@@ -504,10 +498,10 @@ pub fn build_cylinder_or_cone(
         .add_face(side_surface, shell)
         .expect("the shell exists");
     let side_bottom_loop = topo.add_loop(side).expect("the face exists");
-    topo.add_coedge(edge_bottom, side_bottom_loop, true)
+    topo.add_coedge(edge_bottom, side_bottom_loop, false)
         .expect("the edge and loop exist");
     let side_top_loop = topo.add_loop(side).expect("the face exists");
-    topo.add_coedge(edge_top, side_top_loop, true)
+    topo.add_coedge(edge_top, side_top_loop, false)
         .expect("the edge and loop exist");
 
     let bottom = topo
@@ -517,16 +511,18 @@ pub fn build_cylinder_or_cone(
         )
         .expect("the shell exists");
     let bottom_loop = topo.add_loop(bottom).expect("the face exists");
-    // The cap co-edge runs backwards along the shared circle: two faces of a
-    // closed shell cross an edge in opposite directions.
-    topo.add_coedge(edge_bottom, bottom_loop, false)
+    // Each end circle runs anticlockwise about its cap's outward normal, so the
+    // cap co-edge runs along it (the cap's outer loop) and the side co-edge
+    // against it, keeping the side's material between the two rims: two faces
+    // of a closed shell cross an edge in opposite directions.
+    topo.add_coedge(edge_bottom, bottom_loop, true)
         .expect("the edge and loop exist");
     if !pointed {
         let top = topo
             .add_face(Surface::Plane(Plane::create(point_two, normal_top)?), shell)
             .expect("the shell exists");
         let top_loop = topo.add_loop(top).expect("the face exists");
-        topo.add_coedge(edge_top, top_loop, false)
+        topo.add_coedge(edge_top, top_loop, true)
             .expect("the edge and loop exist");
     }
 
@@ -655,16 +651,17 @@ pub fn build_elliptical_cylinder_or_cone(
     };
 
     // The faces in the circular primitive's recorded order: side, bottom, top. The
-    // side loops run each end edge forward; the disk loops run it opposed, as the two
-    // faces of a closed shell crossing a shared edge require.
+    // disk loops run each end edge forward (anticlockwise about the disk's outward
+    // normal, the outer loop); the side loops run it opposed, as the two faces of a
+    // closed shell crossing a shared edge require.
     let side = topo
         .add_face(side_surface, shell)
         .expect("the shell exists");
     let side_bottom_loop = topo.add_loop(side).expect("the face exists");
-    topo.add_coedge(edge_bottom, side_bottom_loop, true)
+    topo.add_coedge(edge_bottom, side_bottom_loop, false)
         .expect("the edge and loop exist");
     let side_top_loop = topo.add_loop(side).expect("the face exists");
-    topo.add_coedge(edge_top, side_top_loop, true)
+    topo.add_coedge(edge_top, side_top_loop, false)
         .expect("the edge and loop exist");
 
     let bottom = topo
@@ -674,13 +671,13 @@ pub fn build_elliptical_cylinder_or_cone(
         )
         .expect("the shell exists");
     let bottom_loop = topo.add_loop(bottom).expect("the face exists");
-    topo.add_coedge(edge_bottom, bottom_loop, false)
+    topo.add_coedge(edge_bottom, bottom_loop, true)
         .expect("the edge and loop exist");
     let top = topo
         .add_face(Surface::Plane(Plane::create(point_two, normal_top)?), shell)
         .expect("the shell exists");
     let top_loop = topo.add_loop(top).expect("the face exists");
-    topo.add_coedge(edge_top, top_loop, false)
+    topo.add_coedge(edge_top, top_loop, true)
         .expect("the edge and loop exist");
 
     // The exact extent: the support along each world axis is the larger (or smaller)
@@ -2778,12 +2775,16 @@ pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody
             .add_face(Surface::Plane(plane), shell)
             .map_err(|_| BRepError::internal("sheet face"))?;
         // The holes first, then the outer loop (recorded: the annulus lists
-        // the inner loop first). cw-topology documents loops[0] as the outer
-        // loop, so the recorded order makes its planar-containment check flag
-        // the face (InnerLoopOutsideOuter — advisory); the recorded order
-        // wins.
+        // the inner loop first). A loop's role comes from its winding, so each
+        // wire is run anticlockwise about the plane normal for the outer loop
+        // and clockwise for a hole, whatever its own direction.
         let holes: Vec<usize> = (0..n).filter(|&j| parent[j] == Some(i)).collect();
         for &wire_idx in holes.iter().chain(std::iter::once(&i)) {
+            let want = if wire_idx == i {
+                LoopType::Outer
+            } else {
+                LoopType::Hole
+            };
             let loop_id = topo
                 .add_loop(face)
                 .map_err(|_| BRepError::internal("sheet loop"))?;
@@ -2798,6 +2799,17 @@ pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody
                     .map_err(|_| BRepError::internal("sheet wire edge"))?;
                 topo.add_coedge(edge, loop_id, *forward)
                     .map_err(|_| BRepError::internal("sheet coedge"))?;
+            }
+            if cw_topology::loops::loop_type(&topo, loop_id) != want {
+                // Run the wire the other way round.
+                let parts = topo.parts_mut();
+                let coedges = &mut parts.loops[loop_id.index() as usize].coedges;
+                coedges.reverse();
+                for &c in coedges.iter() {
+                    let coedge = &mut parts.coedges[c.index() as usize];
+                    coedge.forward = !coedge.forward;
+                }
+                topo.rebuild_index();
             }
         }
     }
