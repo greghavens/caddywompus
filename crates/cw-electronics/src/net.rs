@@ -2520,7 +2520,8 @@ const PIN_BODY_ORIGIN_HALO: i64 = 162_560;
 ///
 /// Pins are bucketed by exact y (rows) and by exact x (columns). The direction whose
 /// buckets of two or more pins hold more pins wins, rows on a tie; each such bucket is
-/// one unit sorted along it, every other pin a unit of its own in input order. Units
+/// one unit sorted along it (see [`crate::stdsort`] for the order of pins at the same
+/// coordinate), every other pin a unit of its own in input order. Units
 /// are ordered by their nearest pin's Manhattan distance from the leftmost (then
 /// highest) pin, ties by their first pin's input position.
 fn pin_route_order(positions: &[EcadPoint2D]) -> Vec<usize> {
@@ -2550,14 +2551,17 @@ fn pin_route_order(positions: &[EcadPoint2D]) -> Vec<usize> {
     } else {
         (cols, false)
     };
+    // Within a bucket, pins at the same coordinate keep input order up to 32
+    // pins; larger buckets follow the partitioning sort's order.
+    let along = |i: usize| {
+        if along_x {
+            positions[i].x()
+        } else {
+            positions[i].y()
+        }
+    };
     for u in &mut units {
-        u.sort_by_key(|i| {
-            if along_x {
-                positions[*i].x()
-            } else {
-                positions[*i].y()
-            }
-        });
+        crate::stdsort::sort_by(u, |a, b| along(*a) < along(*b));
     }
     for i in 0..n {
         if !units.iter().any(|u| u.contains(&i)) {
@@ -4439,6 +4443,31 @@ mod tests {
         let pos = [p(10, 30), p(0, 5), p(10, -20), p(10, 5)];
         // Anchor (0, 5): the column unit's nearest pin (10, 5) is at 10.
         assert_eq!(pin_route_order(&pos), vec![1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn pin_route_order_ties_in_a_long_row_follow_the_partitioning_sort() {
+        // 33 pins in one row, odd ones at x = 0 and even ones at x = 10. Up to 32
+        // pins equal coordinates keep input order; above that the median-of-three
+        // partition reorders them.
+        let pos: Vec<EcadPoint2D> = (0..33)
+            .map(|i| p(if i % 2 == 0 { 10 } else { 0 }, 0))
+            .collect();
+        assert_eq!(
+            pin_route_order(&pos),
+            vec![
+                15, 1, 9, 3, 13, 5, 11, 7, 17, 19, 21, 23, 25, 27, 29, 31, 16, 0, 18, 2, 20, 4, 22,
+                6, 24, 8, 26, 10, 28, 12, 30, 14, 32
+            ]
+        );
+        let short: Vec<EcadPoint2D> = (0..32)
+            .map(|i| p(if i % 2 == 0 { 10 } else { 0 }, 0))
+            .collect();
+        let expected: Vec<usize> = (0..32)
+            .filter(|i| i % 2 == 1)
+            .chain((0..32).filter(|i| i % 2 == 0))
+            .collect();
+        assert_eq!(pin_route_order(&short), expected);
     }
 
     #[test]
