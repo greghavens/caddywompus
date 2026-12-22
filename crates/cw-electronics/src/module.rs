@@ -375,17 +375,28 @@ fn port_names_conflict(new: &str, other: &str) -> bool {
         .any(|n| b.iter().any(|m| n.eq_ignore_ascii_case(m)))
 }
 
-/// Validates a port name: not empty, no space, `;` or `:`, a valid bus specification.
-fn validate_port_name(name: &str) -> Result<BusSpec, EcadError> {
+/// Validates a port name (§10.3): empty fails with `name.empty`; a space, `;` and
+/// `:` (looked for in that order) and then control characters fail with
+/// `name.forbidden_char`; a name holding `[`, `]` or `,` must parse as a bus
+/// specification (`port_bus_invalid`) and returns it, any other name is a plain net
+/// name (`None`).
+fn validate_port_name(name: &str) -> Result<Option<BusSpec>, EcadError> {
     if name.is_empty() {
-        return Err(EcadError::caller("the port name must not be empty"));
+        return Err(EcadError::caller_kind(
+            "name.empty",
+            "the port name must not be empty",
+        ));
     }
-    if name.contains([' ', ';', ':']) {
-        return Err(EcadError::caller(format!(
-            "the port name {name:?} must not contain a space, ';' or ':'"
-        )));
+    crate::net::check_name_chars(name, "port")?;
+    if !port_name_is_bus_spec(name) {
+        return Ok(None);
     }
-    BusSpec::parse(name)
+    BusSpec::parse(name).map(Some).map_err(|e| {
+        EcadError::caller_kind(
+            "port_bus_invalid",
+            format!("the port name {name:?} is not a valid bus: {}", e.text()),
+        )
+    })
 }
 
 impl Schematic {
