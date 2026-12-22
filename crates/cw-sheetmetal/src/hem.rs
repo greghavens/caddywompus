@@ -2075,7 +2075,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("HEM_FLAT_VALUES_REJECTED")
+            Some("hem_flat_values_rejected")
         );
         // Equal passes ("≥ ε" passes when equal).
         assert_eq!(
@@ -2127,7 +2127,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("HEM_OPEN_VALUES_REJECTED")
+            Some("hem_open_values_rejected")
         );
         // Base test failure overwrites the per-type code with 125.
         assert_eq!(
@@ -2138,7 +2138,7 @@ mod tests {
                 BendPositionTypes::Legacy,
                 eps
             ),
-            Some("FLANGE_PROFILE_REJECTED")
+            Some("flange_profile_rejected")
         );
         // Near-zero thickness fails the base test.
         assert_eq!(
@@ -2149,7 +2149,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("FLANGE_PROFILE_REJECTED")
+            Some("flange_profile_rejected")
         );
     }
 
@@ -2176,7 +2176,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("HEM_ROLLED_VALUES_REJECTED")
+            Some("hem_rolled_values_rejected")
         );
         assert_eq!(
             hem_compute_check(
@@ -2186,7 +2186,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("HEM_ROLLED_VALUES_REJECTED")
+            Some("hem_rolled_values_rejected")
         );
         // The base test applies to rolled as well.
         assert_eq!(
@@ -2197,7 +2197,7 @@ mod tests {
                 BendPositionTypes::Inside,
                 eps
             ),
-            Some("FLANGE_PROFILE_REJECTED")
+            Some("flange_profile_rejected")
         );
     }
 
@@ -2231,7 +2231,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("HEM_ROPE_VALUES_REJECTED")
+            Some("hem_rope_values_rejected")
         );
         // T + radius < length violated.
         assert_eq!(
@@ -2242,7 +2242,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("HEM_ROPE_VALUES_REJECTED")
+            Some("hem_rope_values_rejected")
         );
         // curl-clear violated: length large enough that (T + r − length)² shrinks.
         assert_eq!(
@@ -2253,7 +2253,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("HEM_ROPE_VALUES_REJECTED")
+            Some("hem_rope_values_rejected")
         );
     }
 
@@ -2285,7 +2285,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("HEM_TEARDROP_VALUES_REJECTED")
+            Some("hem_teardrop_values_rejected")
         );
         // gap == radius (within ε of the radius): length ≥ 2A + ε fails.
         assert_eq!(
@@ -2296,7 +2296,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("HEM_TEARDROP_VALUES_REJECTED")
+            Some("hem_teardrop_values_rejected")
         );
         // gap − radius ≥ ε branch: length ≥ A + ε passes. (The gap uses 10ε:
         // radius + ε rounds so that gap − radius falls just below ε.)
@@ -2330,7 +2330,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("HEM_TEARDROP_VALUES_REJECTED")
+            Some("hem_teardrop_values_rejected")
         );
     }
 
@@ -2362,7 +2362,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("HEM_DOUBLE_VALUES_REJECTED")
+            Some("hem_double_values_rejected")
         );
         // L ≥ ε violated.
         assert_eq!(
@@ -2373,7 +2373,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("HEM_DOUBLE_VALUES_REJECTED")
+            Some("hem_double_values_rejected")
         );
         // The base test applies to double.
         assert_eq!(
@@ -2384,7 +2384,7 @@ mod tests {
                 BendPositionTypes::Outside,
                 eps
             ),
-            Some("FLANGE_PROFILE_REJECTED")
+            Some("flange_profile_rejected")
         );
     }
     #[test]
