@@ -282,7 +282,8 @@ fn archive_comment_and_foreign_entries_are_read() {
     bytes[cd[1] + 10] = 12; // method 12 (bzip2) in the central directory
     bytes[offsets[1] + 8] = 12;
     bytes[cd[2] + 8] |= 1; // encrypted
-    bytes[cd[3] + 8] |= 8; // data descriptor
+    bytes[cd[3] + 8] |= 8; // data descriptor announced in both headers, but not written
+    bytes[offsets[3] + 6] |= 8;
 
     let archive = ZipArchive::new(&bytes).unwrap();
     assert_eq!(archive.comment(), b"note!");
@@ -299,7 +300,12 @@ fn archive_comment_and_foreign_entries_are_read() {
         Err(ZipError::Unsupported(_))
     ));
     assert!(described.has_data_descriptor());
-    assert_eq!(&*archive.read(described).unwrap(), b"hello world");
+    // The reader looks for the missing descriptor after the data and finds the central
+    // directory instead.
+    assert!(matches!(
+        archive.read(described),
+        Err(ZipError::Inconsistent(_))
+    ));
     assert_eq!(
         SeekArchive::new(Cursor::new(&bytes)).unwrap().len(),
         archive.len()
@@ -309,7 +315,7 @@ fn archive_comment_and_foreign_entries_are_read() {
 #[test]
 fn writer_checks_names() {
     let mut w = ZipWriter::new(Vec::new(), options());
-    for bad in ["", "/abs", "a\\b", "a//b", "./a", "a/../b", "dir/"] {
+    for bad in ["", "/abs", "a//b", "./a", "a/../b", "dir/", "a\\\\b"] {
         assert!(
             matches!(w.add_file(bad, b"x"), Err(ZipError::InvalidName(_))),
             "{bad:?}"
@@ -324,8 +330,12 @@ fn writer_checks_names() {
     assert!(w.is_empty());
     w.add_directory("dir/").unwrap();
     w.add_file("dir/file.dat", b"").unwrap();
-    assert_eq!(w.len(), 2);
+    // A backslash is written as a slash.
+    w.add_file("dir\\other.dat", b"").unwrap();
+    assert_eq!(w.len(), 3);
     assert!(w.bytes_written() > 0);
+    let bytes = w.finish().unwrap();
+    assert!(ZipArchive::new(&bytes).unwrap().by_name("dir/other.dat").is_some());
 }
 
 #[test]
@@ -359,7 +369,8 @@ fn builder_orders_members_and_adds_parent_folders() {
     b.add_file("A[Active]/Manifest.dat", b"m").unwrap();
     b.add_file("Manifest.dat", b"top").unwrap();
     b.add_folder("B/").unwrap(); // already present: no duplicate
-    assert!(b.add_file("Manifest.dat", b"again").is_err());
+    // Created again: the data is replaced and the member keeps its place.
+    b.add_file("Manifest.dat", b"again").unwrap();
     assert_eq!(
         b.ordered_names(),
         [
@@ -368,9 +379,9 @@ fn builder_orders_members_and_adds_parent_folders() {
             "B/Design1/",
             "A[Active]/Previews/",
             "A[Active]/Images.BlobParts/",
-            "Manifest.dat",
-            "Properties.dat",
             "ComponentReferenceData.json",
+            "Properties.dat",
+            "Manifest.dat",
             "B/Manifest.dat",
             "A[Active]/Manifest.dat",
             "B/Design1/MetaStream.dat",
@@ -389,6 +400,6 @@ fn builder_orders_members_and_adds_parent_folders() {
         &*archive
             .read(archive.by_name("Manifest.dat").unwrap())
             .unwrap(),
-        b"top"
+        b"again"
     );
 }
