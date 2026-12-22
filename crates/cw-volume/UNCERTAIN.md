@@ -118,23 +118,16 @@ the volumetric feature map (section 12) where an item exists there.
    `evaluateLevelSet` evaluates exactly this formula and whether the shader-only surface-pattern
    term is reachable. The crate evaluates the portable formula; test
    `uncertain_level_set_formula`.
-   **Resolved (2026-12-21):** the original `evaluateLevelSet` (the
-   label recorded in the registry) does not
-   inline the formula. It evaluates the volume's boundary field per
-   point (recorded in the registry). Rejections (the full check sequence recorded in the
-   registry): a null model ref gives code 2 with the volFieldModel validation diagnostic;
-   the boundary field ref must give `Outcome::ok` (false → code 3 with the graph-evaluation
-   diagnostic); a null evaluator gives code 2 with the evaluator validation diagnostic; a
-   valid field becomes a scalar sample (the wrapping recorded in the registry). The boundary field is
-   built from the volume's
-   boundary_sdf / lattice_cellshape / lattice_density descriptors (the field builder and
-   the field type recorded in the registry). The portable formula is
-   built only by the export path
-   (the builder recorded in the
-   registry); the feature map's row-66 link from `evaluateLevelSet` to the export builder
-   is wrong — no such link exists. The crate hardcodes the formula, which is a
-   reimplementation-level equivalence assumption; whether the boundary field's kernel
-   evaluation produces the same values is untraced. The pin is un-ignored with the formula
+   **Resolved (2026-12-21):** the original `evaluateLevelSet` does not inline the formula. It
+   evaluates the volume's boundary field per point. Rejections: a null model gives code 2
+   with a model validation diagnostic; a failed boundary-field evaluation gives code 3 with
+   the graph-evaluation diagnostic; a missing evaluator gives code 2 with an evaluator
+   validation diagnostic; a valid field becomes a scalar sample. The boundary field is built
+   from the volume's boundary_sdf / lattice_cellshape / lattice_density channels. The
+   portable formula is built only by the export path; the feature map's row-66 link from
+   `evaluateLevelSet` to the export formula is wrong — no such link exists. The crate
+   hardcodes the formula, which is a reimplementation-level equivalence assumption; whether
+   the boundary field's kernel evaluation produces the same values is not determined. The pin is un-ignored with the formula
    assertions kept as active regressions.
 8. **U-52/U-52b — custom SDF callback frame and scheduling.** The coordinate frame passed to the
    callback, whether evaluation or rendering is clipped to the reported box, how downstream
