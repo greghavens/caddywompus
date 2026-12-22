@@ -44,9 +44,9 @@
 //! `transform_points_multi`, `transform_vectors`, `transform_vectors_multi`), `dot`, `cross`,
 //! `normalize` (scales by `1/len` only when `len > 1e-12`, shorter vectors pass through),
 //! `lengths`, `matmul3`/`matmul4`, one `gemm` (`m×k` times `k×n`), `determinant3`/
-//! `determinant4` (upper-left block determinants, as `cw-math`), `inverse3`/`inverse4` (never failing; singular matrices give non-finite
-//! cells), `pair_distances`, `min_distance`, and the NURBS
-//! basis kernels (`find_spans`, `basis_derivatives`).
+//! `determinant4` (upper-left block determinants, as `cw-math`), `inverse3`/`inverse4` (never
+//! failing; singular matrices give non-finite cells), `pair_distances`, `min_distance`, and
+//! the NURBS basis kernels (`find_spans`, `basis_derivatives`).
 //!
 //! # Cargo features
 //!
