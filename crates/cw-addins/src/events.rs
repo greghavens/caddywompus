@@ -1,6 +1,6 @@
 //! The event model programs subscribe to.
 //!
-//! Every API event has handlers with a single `notify(args)` member. Three rules shape the
+//! Every API event has handlers with a single `notify(args)` member. Four rules shape the
 //! host side:
 //!
 //! * **`add` does not keep a handler alive.** An event holds only a weak reference; when the
@@ -10,6 +10,11 @@
 //!   (the program whose code is running), every handler call runs with its owner pushed as
 //!   the active script, and stopping a program releases every handler it registered,
 //!   whatever the program itself did in `stop`.
+//! * **One call per handler per delivery.** `add` always appends (and returns true), so a
+//!   handler can be listed twice, yet each delivery calls it once; `remove` drops every
+//!   entry of the handler (and returns true). After each call the list is searched again,
+//!   so a handler added during a delivery is called in it and one removed before its turn
+//!   is not.
 //! * **Custom events hand work to the main thread.** `fireCustomEvent` may be called from any
 //!   thread; it only queues a task (and always returns false). The task runs when the host
 //!   processes idle work, looks the id up at that moment and drops the task when the id is
@@ -256,39 +261,32 @@ impl<A: 'static> Event<A> {
         Rc::ptr_eq(&self.state, &other.state)
     }
 
-    /// Attaches a handler without keeping it alive; the active program becomes its owner.
-    /// Returns false when this handler is already attached.
+    /// Attaches a handler without keeping it alive; the active program becomes the owner of
+    /// this entry. Every call appends an entry, so a handler added twice is listed twice
+    /// (it is still notified once per delivery). Always returns true.
     pub fn add(&self, handler: &Rc<dyn EventHandler<A>>) -> bool {
         let mut state = self.state.borrow_mut();
         state.prune();
-        let weak = Rc::downgrade(handler);
-        if state
-            .registrations
-            .iter()
-            .any(|registration| Weak::ptr_eq(&registration.handler, &weak))
-        {
-            return false;
-        }
         state.registrations.push(Registration {
-            handler: weak,
+            handler: Rc::downgrade(handler),
             owner: self.hub.active.active(),
         });
         true
     }
 
-    /// Detaches a handler; false when it was not attached.
+    /// Detaches every entry of a handler. Always returns true, also when the handler was
+    /// not attached.
     pub fn remove(&self, handler: &Rc<dyn EventHandler<A>>) -> bool {
         let mut state = self.state.borrow_mut();
         let weak = Rc::downgrade(handler);
-        let before = state.registrations.len();
         state
             .registrations
             .retain(|registration| !Weak::ptr_eq(&registration.handler, &weak));
         state.prune();
-        state.registrations.len() != before
+        true
     }
 
-    /// The number of handlers still attached and alive.
+    /// The number of entries whose handler is still alive.
     #[must_use]
     pub fn handler_count(&self) -> usize {
         let mut state = self.state.borrow_mut();
@@ -296,42 +294,43 @@ impl<A: 'static> Event<A> {
         state.registrations.len()
     }
 
-    /// Delivers `args` to every live handler in add order, each with its owner pushed as
-    /// the active program. Handlers attached during the delivery wait for the next fire; a
-    /// handler detached (or released, or dropped) during the delivery is not called.
-    /// Returns how many handlers were called.
+    /// Delivers `args`, each handler at most once, with the owner of its entry pushed as
+    /// the active program. After every call the list is searched again from the start for
+    /// the first live handler not yet notified in this delivery, so a handler removed (or
+    /// released, or dropped) before its turn is skipped and a handler added during the
+    /// delivery is still called in it. Returns how many handlers were called.
     pub fn fire(&self, args: &A) -> usize {
-        let snapshot: Vec<(Weak<dyn EventHandler<A>>, Option<String>)> = {
-            let mut state = self.state.borrow_mut();
-            state.prune();
-            state
-                .registrations
-                .iter()
-                .map(|registration| (registration.handler.clone(), registration.owner.clone()))
-                .collect()
-        };
         let name = self.name();
-        let mut called = 0;
-        for (weak, owner) in snapshot {
-            let still_attached = self
-                .state
-                .borrow()
-                .registrations
-                .iter()
-                .any(|registration| Weak::ptr_eq(&registration.handler, &weak));
-            if !still_attached {
-                continue;
-            }
-            let Some(handler) = weak.upgrade() else {
-                continue;
+        let mut notified: Vec<Weak<dyn EventHandler<A>>> = Vec::new();
+        loop {
+            let next = {
+                let mut state = self.state.borrow_mut();
+                state.prune();
+                state.registrations.iter().find_map(|registration| {
+                    let done = notified
+                        .iter()
+                        .any(|seen| Weak::ptr_eq(seen, &registration.handler));
+                    if done {
+                        return None;
+                    }
+                    let handler = registration.handler.upgrade()?;
+                    Some((
+                        handler,
+                        registration.handler.clone(),
+                        registration.owner.clone(),
+                    ))
+                })
             };
+            let Some((handler, weak, owner)) = next else {
+                break;
+            };
+            notified.push(weak);
             match owner {
                 Some(owner) => self.hub.active.with(&owner, &name, || handler.notify(args)),
                 None => handler.notify(args),
             }
-            called += 1;
         }
-        called
+        notified.len()
     }
 }
 
@@ -572,17 +571,54 @@ mod tests {
     }
 
     #[test]
-    fn add_remove_report_membership() {
+    fn add_appends_and_remove_drops_every_entry() {
         let hub = EventHub::new();
         let log = Rc::new(RefCell::new(Vec::new()));
         let event = hub.create_event::<CustomEventArgs>("e");
         let handler = counter("h", &log, &hub);
         assert!(event.add(&handler));
-        assert!(!event.add(&handler));
+        assert!(event.add(&handler));
+        assert_eq!(event.handler_count(), 2);
+        // Listed twice, notified once.
         assert_eq!(event.fire(&args("x")), 1);
+        assert_eq!(*log.borrow(), ["h:x:"]);
         assert!(event.remove(&handler));
-        assert!(!event.remove(&handler));
+        assert_eq!(event.handler_count(), 0);
+        assert!(event.remove(&handler));
         assert_eq!(event.fire(&args("y")), 0);
+    }
+
+    struct Adder {
+        event: RefCell<Option<Event<CustomEventArgs>>>,
+        late: Rc<dyn EventHandler<CustomEventArgs>>,
+    }
+
+    impl EventHandler<CustomEventArgs> for Adder {
+        fn notify(&self, _args: &CustomEventArgs) {
+            if let Some(event) = self.event.borrow().as_ref() {
+                event.add(&self.late);
+            }
+        }
+    }
+
+    #[test]
+    fn a_handler_added_during_delivery_is_called_in_it() {
+        let hub = EventHub::new();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let event = hub.create_event::<CustomEventArgs>("e");
+        let late = counter("late", &log, &hub);
+        let adder = Rc::new(Adder {
+            event: RefCell::new(Some(event.clone())),
+            late: Rc::clone(&late),
+        });
+        let adder_handler: Rc<dyn EventHandler<CustomEventArgs>> = adder.clone();
+        event.add(&adder_handler);
+        assert_eq!(event.fire(&args("1")), 2);
+        assert_eq!(*log.borrow(), ["late:1:"]);
+        // The second delivery adds `late` again: still one call for it.
+        assert_eq!(event.fire(&args("2")), 2);
+        assert_eq!(*log.borrow(), ["late:1:", "late:2:"]);
+        adder.event.borrow_mut().take();
     }
 
     #[test]
