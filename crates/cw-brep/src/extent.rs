@@ -11,7 +11,7 @@
 //! lie on their boundary edges. A face without loops is the whole surface; a NURBS face
 //! without loops also contributes its parameter-domain boundary.
 
-use cw_geom::{Curve3D, Surface, Torus};
+use cw_geom::{Surface, Torus};
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{BoundingBox3, Point2, Point3, Vector3};
 use cw_topology::{FaceId, Topology};
@@ -121,8 +121,7 @@ fn torus_extreme(t: &Torus, d: Vector3) -> Option<Point3> {
 fn nurbs_critical_points(surface: &Surface) -> Vec<Point3> {
     let ur = surface.u_range();
     let vr = surface.v_range();
-    if !(ur.start.is_finite() && ur.end.is_finite() && vr.start.is_finite() && vr.end.is_finite())
-    {
+    if !(ur.start.is_finite() && ur.end.is_finite() && vr.start.is_finite() && vr.end.is_finite()) {
         return Vec::new();
     }
     let n = NURBS_GRID;
@@ -144,10 +143,10 @@ fn nurbs_critical_points(surface: &Surface) -> Vec<Point3> {
         for i in 1..n {
             for j in 1..n {
                 let Some(c) = at(i, j) else { continue };
-                let h = c.to_vector().dot(d);
+                let h = c.as_vector().dot(d);
                 let is_max = [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)]
                     .iter()
-                    .all(|&(a, b)| at(a, b).is_none_or(|q| q.to_vector().dot(d) <= h));
+                    .all(|&(a, b)| at(a, b).is_none_or(|q| q.as_vector().dot(d) <= h));
                 if !is_max {
                     continue;
                 }
@@ -346,10 +345,7 @@ impl<'a> FaceRegion<'a> {
         }
         let ur = surface.u_range();
         let vr = surface.v_range();
-        let mid = Point2::new(
-            finite_mid(ur.start, ur.end),
-            finite_mid(vr.start, vr.end),
-        );
+        let mid = Point2::new(finite_mid(ur.start, ur.end), finite_mid(vr.start, vr.end));
         let orientation = surface
             .evaluate(mid, 1)
             .ok()
@@ -511,7 +507,7 @@ fn winding_number(points: &[Point2], q: Point2) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cw_geom::{Circle3D, Plane, Sphere};
+    use cw_geom::{Circle3D, Curve3D, Plane, Sphere};
 
     #[test]
     fn loopless_sphere_and_torus_span_their_poles() {
@@ -568,5 +564,35 @@ mod tests {
         let ext = topology_extent(&topo);
         assert!(ext.min.distance_to(Point3::new(-1.0, -1.0, 0.0)) < 1e-9);
         assert!(ext.max.distance_to(Point3::new(1.0, 1.0, 0.0)) < 1e-9);
+    }
+
+    #[test]
+    fn a_sphere_face_keeps_only_the_poles_inside_its_loop() {
+        // The unit sphere trimmed by the equator running counter-clockwise about +Z:
+        // the material lies on the left of the co-edge seen from outside, the northern
+        // hemisphere, so the north pole counts and the south pole does not.
+        for (forward, top, bottom) in [(true, 1.0, 0.0), (false, 0.0, -1.0)] {
+            let mut topo = Topology::new();
+            let body = topo.add_body();
+            let lump = topo.add_lump(body).expect("lump");
+            let shell = topo.add_shell(lump, false).expect("shell");
+            let face = topo
+                .add_face(
+                    Surface::Sphere(Sphere::create(Point3::ORIGIN, 1.0).expect("sphere")),
+                    shell,
+                )
+                .expect("face");
+            let lp = topo.add_loop(face).expect("loop");
+            let circle =
+                Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).expect("circle");
+            let seam = topo.add_vertex(Point3::ORIGIN + circle.reference_vector());
+            let edge = topo
+                .add_edge(Curve3D::Circle(circle), seam, seam)
+                .expect("edge");
+            topo.add_coedge(edge, lp, forward).expect("coedge");
+            let ext = topology_extent(&topo);
+            assert!((ext.max.z - top).abs() < 1e-9, "max z {}", ext.max.z);
+            assert!((ext.min.z - bottom).abs() < 1e-9, "min z {}", ext.min.z);
+        }
     }
 }
