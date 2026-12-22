@@ -1,7 +1,7 @@
 //! Number formats and the numeric formatting core of the material engine.
 //!
 //! In this crate, a value goes through rendering and post-processing; the asserted output
-//! (`1.23E04`) is recorded in the registry.
+//! (`1.23E04`) matches a recorded reference observation.
 
 use core::fmt::Write as _;
 
@@ -239,8 +239,8 @@ pub(crate) struct NumberStyle<'a> {
 /// Rewrites raw `printf` text (`[+-]digits[.digits][(e|E)[+-]digits]`, or an infinity / NaN
 /// word) with the style's signs, separators, grouping and native digits. The formatter's fixed
 /// defaults (precision 2, positive sign not included in the exponent, two-digit exponents allowed)
-/// determine the asserted case: `12345.678` in the Exponential format renders as `1.23E04`
-/// (recorded in the registry). The remaining sign and exponent edge cases are not decoded
+/// determine the asserted case: `12345.678` in the Exponential format renders as `1.23E04`.
+/// The remaining sign and exponent edge cases are not established
 /// (UNCERTAIN.md item 18, resolved for the asserted case).
 pub(crate) fn post_process<W: core::fmt::Write>(
     out: &mut W,
