@@ -128,7 +128,10 @@ pub enum FeatureKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ResultBody {
     ProbePath(ProbePath),
-    Feature { code: RecordCode, kind: Box<FeatureKind> },
+    Feature {
+        code: RecordCode,
+        kind: Box<FeatureKind>,
+    },
 }
 
 /// A toolpath result: the toolpath number, its pattern instance and the result itself.
@@ -271,14 +274,15 @@ impl Builder {
             return 0;
         }
         if let Some(path) = self.current_path.map(|i| &self.data.toolpath_results[i])
-            && path.toolpath_id == last.toolpath_id {
-                if path.pattern_instance == self.pattern_instance {
-                    return 1;
-                }
-                if !measured {
-                    return 0;
-                }
+            && path.toolpath_id == last.toolpath_id
+        {
+            if path.pattern_instance == self.pattern_instance {
+                return 1;
             }
+            if !measured {
+                return 0;
+            }
+        }
         2
     }
 
@@ -302,13 +306,15 @@ impl Builder {
         }
         if let Some(last) = self.last.map(|i| &self.data.toolpath_results[i])
             && last.toolpath_id == self.toolpath_id
-                && let ResultBody::Feature {
-                    code: last_code, ..
-                } = &last.body
-                    && last_code == code && last.pattern_instance == self.pattern_instance {
-                        self.status.set(STATUS_TOOLPATH_MISMATCH, true);
-                        return false;
-                    }
+            && let ResultBody::Feature {
+                code: last_code, ..
+            } = &last.body
+            && last_code == code
+            && last.pattern_instance == self.pattern_instance
+        {
+            self.status.set(STATUS_TOOLPATH_MISMATCH, true);
+            return false;
+        }
         true
     }
 
