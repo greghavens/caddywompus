@@ -14,6 +14,7 @@
 //! - [`selection`]: curve selections, machine/avoid groups, arrange and scratch selections.
 //! - [`params`]: CAM parameters and their typed values in internal units.
 //! - [`strategy`]: the strategy catalogue and its classification.
+//! - [`metaparams`]: custom-strategy metaparameter files (reusable parameter groups).
 //! - [`tool`]: tools, presets and JSON tool libraries.
 //! - [`tool_xml`]: the tool XML of templates and XML tool libraries.
 //! - [`sim`]: the machine-simulation stream format, reader and writer.
@@ -42,9 +43,10 @@ pub mod extended_enums;
 pub mod holes;
 pub mod inspection;
 pub mod machine;
+pub mod metaparams;
 pub mod model;
-pub mod nesting;
 pub mod nci;
+pub mod nesting;
 pub mod params;
 pub mod post;
 pub mod selection;
