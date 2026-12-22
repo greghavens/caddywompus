@@ -48,24 +48,55 @@ pub fn is_generated_net_name(name: &str) -> bool {
     name.starts_with(GENERATED_NET_PREFIX)
 }
 
+/// The layer net wires are drawn on (Nets).
+pub const NET_WIRE_LAYER: usize = 91;
+
+/// The layer bus wires are drawn on (Busses).
+pub const BUS_WIRE_LAYER: usize = 92;
+
+/// The width of a wire drawn by `Nets.addByPath` / `addByPins`: 6 mil.
+pub const NET_WIRE_WIDTH: i32 = SIX_MIL_U;
+
 // ---------------------------------------------------------------- objects --
 
-/// A net wire.
+/// The line style of a wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WireStyle {
+    /// A solid line.
+    Continuous,
+    /// Long dashes.
+    LongDash,
+    /// Short dashes.
+    ShortDash,
+    /// Dashes and dots.
+    DashDot,
+}
+
+/// A net or bus wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wire {
     pub(crate) id: WireId,
     pub(crate) start: EcadPoint2D,
     pub(crate) end: EcadPoint2D,
     pub(crate) locked: bool,
+    pub(crate) layer: usize,
+    pub(crate) width: i32,
+    pub(crate) curve: i32,
+    pub(crate) style: WireStyle,
 }
 
 impl Wire {
-    fn new(start: EcadPoint2D, end: EcadPoint2D) -> Self {
+    /// A straight, continuous, unlocked 6 mil wire on `layer`.
+    fn new(start: EcadPoint2D, end: EcadPoint2D, layer: usize) -> Self {
         Self {
             id: WireId::fresh(),
             start,
             end,
             locked: false,
+            layer,
+            width: NET_WIRE_WIDTH,
+            curve: 0,
+            style: WireStyle::Continuous,
         }
     }
 
@@ -73,6 +104,36 @@ impl Wire {
     #[must_use]
     pub fn id(&self) -> WireId {
         self.id
+    }
+
+    /// The layer number (91 for net wires, 92 for bus wires).
+    #[must_use]
+    pub fn layer(&self) -> usize {
+        self.layer
+    }
+
+    /// The width in internal units.
+    #[must_use]
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    /// The arc angle in degrees; 0 for a straight wire.
+    #[must_use]
+    pub fn curve(&self) -> i32 {
+        self.curve
+    }
+
+    /// True for a straight wire (no arc).
+    #[must_use]
+    pub fn is_straight(&self) -> bool {
+        self.curve == 0
+    }
+
+    /// The line style.
+    #[must_use]
+    pub fn style(&self) -> WireStyle {
+        self.style
     }
 
     /// Start point.
