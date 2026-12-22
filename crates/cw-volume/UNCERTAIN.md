@@ -74,7 +74,7 @@ the volumetric feature map (section 12) where an item exists there.
    coordinate-mapper, smooth-minimum, function, operator and referenced-geometry nodes have no
    settled defaults or formulas (the five SDF primitives do). The crate implements reference
    maths for each and flags them in `eval/`; tests `uncertain_node_maths`.
-   **Checked (2026-12-21): four node families decoded, all diverging from the
+   **Checked (2026-12-21): four node families settled, all diverging from the
    crate's reference maths; the rest stands open.** Perlin: the original is gradient noise —
    the per-octave cell, corner and gradient construction recorded in the
    registry, trilinearly interpolated with a cubic fade (3t^2−2t^3), octave weight
