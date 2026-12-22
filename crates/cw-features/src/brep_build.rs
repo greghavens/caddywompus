@@ -56,6 +56,13 @@ impl BodyBuilder {
         id
     }
 
+    /// Starts a new group of vertices: later vertices are not merged with
+    /// earlier ones, so pieces that only touch at a point keep their own
+    /// vertices there.
+    pub(crate) fn forget_vertices(&mut self) {
+        self.vertices.clear();
+    }
+
     /// The position of a built vertex.
     pub(crate) fn point(&self, v: VertexId) -> Option<Point3> {
         self.topo.vertex(v).map(|x| x.point)
