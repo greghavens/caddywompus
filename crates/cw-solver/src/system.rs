@@ -1150,7 +1150,7 @@ impl ConstraintSystem {
                 JournalArg::Number(bias_b),
             ],
             Vec::new(),
-            format!("set_bias(handle={id}, bias1={bias_a}, bias2={bias_b})"),
+            format!("set_bias(handle={id}, bias_a={bias_a}, bias_b={bias_b})"),
         );
         Ok(())
     }
@@ -1183,7 +1183,7 @@ impl ConstraintSystem {
     /// redundant one stays [`ConstraintStatus::Redundant`]), unmet ones
     /// [`ConstraintStatus::Inconsistent`]. A failed solve leaves every body at its pose
     /// from before the solve and records the unmet constraints
-    /// ([`Self::failed_constraints`]). Group members held in global frames go back to
+    /// ([`Self::rejected_constraints`]). Group members held in global frames go back to
     /// their local frames at the end.
     pub fn solve(&mut self) -> Result<SolveReport, SolverError> {
         self.begin("solve", Vec::new(), "solve".to_string());
@@ -1568,7 +1568,7 @@ impl ConstraintSystem {
             None => vec![1.0; vars.len()],
         };
         let single = self.solve_mode & solve_mode::SINGLE_ATTEMPT != 0;
-        let lin_tol = self.tol.linear_tolerance();
+        let linear_tol = self.tol.linear_tolerance();
         let x0 = self.read_vars(vars);
         let mut problem = SystemProblem {
             system: self,
@@ -1576,7 +1576,7 @@ impl ConstraintSystem {
             vars,
             weight: &weight,
         };
-        let outcome = solve_attempts(&mut problem, &x0, single, lin_tol)?;
+        let outcome = solve_attempts(&mut problem, &x0, single, linear_tol)?;
         match outcome {
             AttemptsOutcome::Accepted {
                 x,
@@ -2312,7 +2312,7 @@ impl ConstraintSystem {
     /// The constraints recorded as failed by the last failed solve (sorted, without
     /// duplicates; empty after a successful one).
     #[must_use]
-    pub fn failed_constraints(&self) -> &[usize] {
+    pub fn rejected_constraints(&self) -> &[usize] {
         &self.failed
     }
 
@@ -3022,7 +3022,7 @@ fn run_attempt<P: AttemptProblem>(
     x0: Vec<f64>,
     threshold: f64,
     first: bool,
-    lin_tol: f64,
+    linear_tol: f64,
 ) -> Result<(Vec<f64>, AttemptOutcome), SolverError> {
     let mut x = x0;
     let mut norm = p.norm_at(&x)?;
@@ -3069,7 +3069,7 @@ fn run_attempt<P: AttemptProblem>(
         } else {
             let half = p.norm_at(&trial(&dx, 0.5))?;
             let den = 4.0 * new_norm - 8.0 * half + 4.0 * norm;
-            if den.abs() >= lin_tol {
+            if den.abs() >= linear_tol {
                 let mut alpha = (new_norm - 4.0 * half + 3.0 * norm) / den;
                 if alpha < 0.01 {
                     alpha = 0.01;
@@ -3140,7 +3140,7 @@ fn solve_attempts<P: AttemptProblem>(
     p: &mut P,
     x0: &[f64],
     single_attempt: bool,
-    lin_tol: f64,
+    linear_tol: f64,
 ) -> Result<AttemptsOutcome, SolverError> {
     let plan: &[(f64, bool)] = if single_attempt {
         &[(ATTEMPT_THRESHOLDS[1], true)]
@@ -3149,7 +3149,7 @@ fn solve_attempts<P: AttemptProblem>(
     };
     let mut steps = 0;
     for (i, &(threshold, first)) in plan.iter().enumerate() {
-        let (x, outcome) = run_attempt(p, x0.to_vec(), threshold, first, lin_tol)?;
+        let (x, outcome) = run_attempt(p, x0.to_vec(), threshold, first, linear_tol)?;
         steps += outcome.steps;
         let last = i + 1 == plan.len();
         if outcome.converged || last {
