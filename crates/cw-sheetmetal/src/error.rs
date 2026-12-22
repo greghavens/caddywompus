@@ -141,7 +141,7 @@ pub mod failure {
     pub const CHAMFER_TOO_NEAR_BEND: &str = "chamfer_too_near_bend";
     /// Lofted flange (§7.1): the outline could not be built from the two profiles.
     pub const LOFT_OUTLINE_NOT_BUILT: &str = "loft_outline_not_built";
-    /// Lofted flange (§7.1, U-33): the compute received fewer than two profile bodies.
+    /// Lofted flange (§7.1): the compute received other than two profiles.
     pub const LOFT_TOO_FEW_PROFILES: &str = "loft_too_few_profiles";
     /// Lofted flange (§7.1): the profile selection is invalid.
     pub const LOFT_SELECTION_UNUSABLE: &str = "loft_selection_unusable";
