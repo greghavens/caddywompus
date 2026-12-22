@@ -72,43 +72,42 @@ use crate::timeline::{BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, Timeline, Time
 use crate::value::{self, api};
 
 /// The null-stationary-face message (createInput and the input's setter).
-const INVALID_STATIONARY_FACE_ARG_MSG: &str = "Invalid stationaryFace argument";
+const INVALID_STATIONARY_FACE_ARG_MSG: &str = "a fold needs a stationary face";
 /// The fold request's missing-stationary-face message.
-const STATIONARY_FACE_MUST_BE_SET_MSG: &str = "Stationary face must be set";
+const STATIONARY_FACE_MUST_BE_SET_MSG: &str = "the fold has no stationary face";
 /// The fold request's zero-bend-lines message (also surfaces from the
 /// feature-side `deleteMe` of the last line, §1.10).
-const AT_LEAST_ONE_BEND_LINE_MSG: &str = "At least one bend line must be defined";
+const AT_LEAST_ONE_BEND_LINE_MSG: &str = "a fold needs at least one bend line";
 /// The collection add's null-line message.
-const INVALID_BEND_LINE_ARG_MSG: &str = "Invalid bendLine argument";
+const INVALID_BEND_LINE_ARG_MSG: &str = "a bend line needs a sketch line";
 /// The collection add's null-angle message.
-const INVALID_BEND_ANGLE_ARG_MSG: &str = "Invalid bendAngle argument";
+const INVALID_BEND_ANGLE_ARG_MSG: &str = "a bend line needs a bend angle";
 /// The `bendAngleValue` setter's null message — worded differently from the
 /// collection add's.
 #[allow(dead_code)]
-const INVALID_BEND_ANGLE_VALUE_ARG_MSG: &str = "Invalid bend angle argument";
+const INVALID_BEND_ANGLE_VALUE_ARG_MSG: &str = "the bend angle needs a value";
 /// The input-path deleteMe's not-attached message.
-const DELETE_NOT_ATTACHED_MSG: &str =
-    "deleteMe is only supported for temporary (input) bend line definitions";
+const DELETE_NOT_ATTACHED_MSG: &str = "only a bend line of an input can be removed this way";
 /// The feature-path deleteMe's message when the line is not in the feature.
-const BEND_LINE_NOT_FOUND_MSG: &str = "Bend line not found in feature";
+const BEND_LINE_NOT_FOUND_MSG: &str = "the fold has no such bend line";
 /// The collection add's null-input message. The typed API passes the input by
 /// value, so the null path is unrepresentable.
 #[allow(dead_code)]
-const INVALID_ARGUMENT_INPUT_MSG: &str = "Invalid argument input";
+const INVALID_ARGUMENT_INPUT_MSG: &str = "a fold needs an input";
 /// The collection add's wrong-type message. The typed model cannot hold a
 /// wrong-type input.
 #[allow(dead_code)]
-const INPUT_NOT_FROM_CREATE_MSG: &str = "Input must be created using createInput()";
+const INPUT_NOT_FROM_CREATE_MSG: &str = "the input must come from this collection's factory";
 /// The fold request's per-line messages — unrepresentable in the typed model (a
 /// line is well-formed once added).
 #[allow(dead_code)]
-const INVALID_BEND_LINE_DEFINITION_MSG: &str = "Invalid bend line definition";
+const INVALID_BEND_LINE_DEFINITION_MSG: &str = "a bend line is incomplete";
 #[allow(dead_code)]
-const INVALID_BEND_LINE_DEFINITION_TYPE_MSG: &str = "Invalid bend line definition type";
+const INVALID_BEND_LINE_DEFINITION_TYPE_MSG: &str = "a bend line is of an unknown kind";
 #[allow(dead_code)]
-const INVALID_BEND_LINE_MSG: &str = "Invalid bend line";
+const INVALID_BEND_LINE_MSG: &str = "a bend line has no sketch line";
 /// The fold request's per-line angle message: an angle that does not evaluate.
-const INVALID_BEND_ANGLE_MSG: &str = "Invalid bend angle";
+const INVALID_BEND_ANGLE_MSG: &str = "a bend angle does not evaluate to an angle";
 /// §12.6 step 6: the fold radius floor (cm) — `r <= 0.001 && r != 0.001` fails
 /// (so 0.001 itself passes; NaN passes both comparisons).
 const FOLD_MIN_RADIUS_CM: f64 = 0.001;
@@ -319,7 +318,7 @@ impl FoldBendLineDefinition {
     }
 
     /// `bendAngleValue` (§12.4): set — works in both contexts. The setter
-    /// null-checks the value ("Invalid bend angle argument"); the typed
+    /// null-checks the value (`INVALID_BEND_ANGLE_VALUE_ARG_MSG`); the typed
     /// `ValueInput` cannot be null, so that check is unrepresentable. On a
     /// feature it needs the roll-back ("The feature cannot be edited", code 3) and the
     /// edited fold must pass the `add` validation (§12.6) before it is written.
@@ -384,10 +383,10 @@ impl FoldBendLineDefinition {
     ///   collection; when it is no longer there the call fails with "deleteMe is only
     ///   supported for temporary (input) bend line definitions" (code 3).
     /// - **Feature path**: the roll-back guard ("The feature cannot be edited", code 3),
-    ///   then the line is found in the feature ("Bend line not found in feature" when
+    ///   then the line is found in the feature (`BEND_LINE_NOT_FOUND_MSG` when
     ///   absent), then the deletion goes through the fold request — which refuses zero
     ///   bend lines, so deleting the **last** line of an existing fold fails with code 3
-    ///   ("At least one bend line must be defined") and leaves the fold unchanged
+    ///   (`AT_LEAST_ONE_BEND_LINE_MSG`) and leaves the fold unchanged
     ///   (§1.10).
     ///
     /// # Errors
@@ -441,8 +440,8 @@ impl FoldBendLineDefinitions {
     /// `add(bendLine, bendAngle, linePosition, allowBendRelief)` (§12.3):
     /// appends the line and returns the attached definition.
     ///
-    /// The member checks the line first ("Invalid bendLine argument") and then
-    /// the angle ("Invalid bendAngle argument") — code 3; **there is no angle
+    /// The member checks the line first (`INVALID_BEND_LINE_ARG_MSG`) and then
+    /// the angle (`INVALID_BEND_ANGLE_ARG_MSG`) — code 3; **there is no angle
     /// range check in the API**
     /// (U-43; the range is checked at compute, §12.6 step 4, which runs at the fold's
     /// `add`). The `bendLine` must sit on a sheet-metal face the fold can use, otherwise
@@ -1005,7 +1004,7 @@ impl FoldFeatures {
     /// factory requires one), **zero bend lines** ("At least one bend line must
     /// be defined"), then per line a missing definition, a definition of the
     /// wrong type, a null sketch line (unrepresentable in the typed model) and an
-    /// angle that does not evaluate ("Invalid bend angle"). The compute validation of
+    /// angle that does not evaluate (`INVALID_BEND_ANGLE_MSG`). The compute validation of
     /// §12.6 then runs over the evaluated angles and the effective rule/override values,
     /// so a fold at angle 0 fails with `FOLD_INVALID_ANGLE` (code 3).
     ///
@@ -1309,7 +1308,7 @@ mod tests {
         let features = plate_folds();
         let err = features.create_fold_feature_input(None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Invalid stationaryFace argument");
+        assert_eq!(err.message(), INVALID_STATIONARY_FACE_ARG_MSG);
         // A face passes (the geometric checks are unmodeled).
         assert!(features.create_fold_feature_input(Some(face(3))).is_ok());
     }
@@ -1337,7 +1336,7 @@ mod tests {
         let features = plate_folds();
         let mut input = features.create_fold_feature_input(Some(face(1))).unwrap();
         let err = input.set_stationary_face(None).unwrap_err();
-        assert_eq!(err.message(), "Invalid stationaryFace argument");
+        assert_eq!(err.message(), INVALID_STATIONARY_FACE_ARG_MSG);
         assert!(input.set_stationary_face(Some(face(2))).unwrap());
         assert_eq!(input.stationary_face(), Some(face(2)));
     }
@@ -1357,12 +1356,12 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Invalid bendLine argument");
+        assert_eq!(err.message(), INVALID_BEND_LINE_ARG_MSG);
         let err = input
             .bend_lines()
             .add(Some(line(1)), None, FoldBendLinePositionTypes::Start, true)
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid bendAngle argument");
+        assert_eq!(err.message(), INVALID_BEND_ANGLE_ARG_MSG);
         // No angle range check in the API (U-43): any angle stores.
         input
             .bend_lines()
@@ -1392,7 +1391,7 @@ mod tests {
         let input = features.create_fold_feature_input(Some(face(1))).unwrap();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "At least one bend line must be defined");
+        assert_eq!(err.message(), AT_LEAST_ONE_BEND_LINE_MSG);
         assert_eq!(features.count(), 0);
     }
 
@@ -1573,10 +1572,7 @@ mod tests {
         assert_eq!(input.bend_lines().count(), 0);
         // The detached definition refuses a second deleteMe.
         let err = first.delete_me().unwrap_err();
-        assert_eq!(
-            err.message(),
-            "deleteMe is only supported for temporary (input) bend line definitions"
-        );
+        assert_eq!(err.message(), DELETE_NOT_ATTACHED_MSG);
     }
 
     #[test]
@@ -1590,7 +1586,7 @@ mod tests {
         let def = feature.bend_lines().item(0).unwrap();
         let err = def.delete_me().unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "At least one bend line must be defined");
+        assert_eq!(err.message(), AT_LEAST_ONE_BEND_LINE_MSG);
         // The fold itself is unchanged.
         assert_eq!(feature.bend_lines().count(), 1);
     }
