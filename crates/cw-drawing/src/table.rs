@@ -139,7 +139,6 @@ pub(crate) enum TableKind {
     PartsList {
         all_levels: bool,
         visible_only: bool,
-        omissions: crate::preferences::GlobalPreferences,
     },
 }
 
@@ -1173,15 +1172,14 @@ impl Drawing {
     }
 
     /// Adds a parts list (automatic creation) anchored at a sheet corner, 10 mm in from the
-    /// paper edge. Components are listed per the omission rules: keywords and, when asked,
-    /// fasteners are left out; `visible_only` drops hidden components.
+    /// paper edge. Every component is listed (the omit-by-keyword setting only decides which
+    /// component sheets automatic creation makes); `visible_only` drops hidden components.
     pub(crate) fn add_parts_list(
         &mut self,
         sheet: SheetId,
         corner: TableLocationTypes,
         all_levels: bool,
         visible_only: bool,
-        omissions: crate::preferences::GlobalPreferences,
     ) -> DrawingResult<EntityId> {
         let (w, h) = self.sheet(sheet)?.paper_mm;
         let anchor = match corner {
@@ -1200,7 +1198,6 @@ impl Drawing {
             TableKind::PartsList {
                 all_levels,
                 visible_only,
-                omissions,
             },
             anchor,
             direction,
@@ -1227,7 +1224,6 @@ impl Drawing {
         let TableKind::PartsList {
             all_levels,
             visible_only,
-            omissions,
         } = &self.table(table)?.kind
         else {
             return Err(DrawingError::bad_call("the table is not a parts list"));
@@ -1241,8 +1237,6 @@ impl Drawing {
             .into_iter()
             .filter(|c| *all_levels || c.level <= 1)
             .filter(|c| !*visible_only || c.visible)
-            .filter(|c| !omissions.omits(&c.name))
-            .filter(|c| !(omissions.is_detect_and_omit_fasteners && c.is_fastener))
             .enumerate()
             .map(|(i, c)| {
                 vec![
@@ -1693,30 +1687,29 @@ mod tests {
     }
 
     #[test]
-    fn parts_lists_follow_the_omission_rules() {
+    fn parts_lists_ignore_the_omission_settings() {
         use crate::model::ModelComponent;
-        let comp = |name: &str, level: u32, fastener: bool, visible: bool| ModelComponent {
+        let comp = |name: &str, level: u32, visible: bool| ModelComponent {
             name: name.into(),
             quantity: 2,
             level,
-            is_fastener: fastener,
             visible,
             ..ModelComponent::default()
         };
         let (mut d, s) = plain();
         d.set_model_reference(
             StaticModel::new("Asm")
-                .with_component(comp("Plate", 1, false, true))
-                .with_component(comp("Hex Bolt M6", 1, false, true))
-                .with_component(comp("Pin", 1, true, true))
-                .with_component(comp("Cover", 1, false, false))
-                .with_component(comp("Inner", 2, false, true))
+                .with_component(comp("Plate", 1, true))
+                .with_component(comp("Hex Bolt M6", 1, true))
+                .with_component(comp("Pin", 1, true))
+                .with_component(comp("Cover", 1, false))
+                .with_component(comp("Inner", 2, true))
                 .into_ref(),
             None,
         );
-        let mut g = crate::preferences::GlobalPreferences::default();
+        // Bolts match the default omit keywords and still get their row.
         let t = d
-            .add_parts_list(s, TableLocationTypes::TopLeft, false, false, g.clone())
+            .add_parts_list(s, TableLocationTypes::TopLeft, false, false)
             .unwrap();
         let names: Vec<String> = d
             .parts_list_rows(t)
@@ -1724,10 +1717,10 @@ mod tests {
             .into_iter()
             .map(|r| r[2].clone())
             .collect();
-        assert_eq!(names, ["Plate", "Pin", "Cover"]);
-        g.is_detect_and_omit_fasteners = true;
+        assert_eq!(names, ["Plate", "Hex Bolt M6", "Pin", "Cover"]);
+        assert_eq!(d.parts_list_rows(t).unwrap()[1][1], "2");
         let t = d
-            .add_parts_list(s, TableLocationTypes::BottomRight, true, true, g)
+            .add_parts_list(s, TableLocationTypes::BottomRight, true, true)
             .unwrap();
         let names: Vec<String> = d
             .parts_list_rows(t)
@@ -1735,7 +1728,7 @@ mod tests {
             .into_iter()
             .map(|r| r[2].clone())
             .collect();
-        assert_eq!(names, ["Plate", "Inner"]);
+        assert_eq!(names, ["Plate", "Hex Bolt M6", "Pin", "Inner"]);
         assert_eq!(d.table(t).unwrap().anchor_mm(), Point2::new(410.0, 10.0));
         let pic = d.render_sheet(s).unwrap();
         // Every table line stays on the paper.
