@@ -23,6 +23,7 @@ pub mod electronics;
 pub mod electronics_catalog;
 pub mod execute;
 pub mod geometry;
+pub mod primitives;
 pub mod read;
 pub mod recognition;
 pub mod registry;
