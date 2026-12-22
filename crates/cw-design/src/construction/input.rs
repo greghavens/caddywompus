@@ -9,9 +9,9 @@
 use super::definition::{AxisDef, Definition, PlaneDef, PointDef, ProfileSpec, RefSpec, SlotUnit, SnapSpec, Value};
 use super::entity::{
     ConstructionEntity, ConstructionKind, EdgeRef, FaceRef, PathDistanceType, PathMember,
-    ProfileRef, SketchCurveRef, SketchPointRef, SketchRef, SnapPointType, Target, VertexRef,
+    ProfileRef, SketchCurveRef, SketchPointRef, SketchRef, VertexRef,
 };
-use super::geometry::{CurveGeometry, PlaneFrame, AxisLine, SurfaceKind};
+use super::geometry::{AxisLine, PlaneFrame, SurfaceKind};
 use super::messages as m;
 use super::snap::ConstructionSnapPoint;
 use crate::design::Design;
@@ -564,9 +564,9 @@ impl ConstructionPlaneInput {
     ) -> DesignResult<bool> {
         api(|| {
             const METHOD: &str = "ConstructionPlaneInput.setByThreeSnapPoints";
-            let one = snap_arg(one, METHOD, "snapPointOne")?;
-            let two = snap_arg(two, METHOD, "snapPointTwo")?;
-            let three = snap_arg(three, METHOD, "snapPointThree")?;
+            let one = snap_arg(design, one, METHOD, "snapPointOne")?;
+            let two = snap_arg(design, two, METHOD, "snapPointTwo")?;
+            let three = snap_arg(design, three, METHOD, "snapPointThree")?;
             self.store(
                 design,
                 PlaneSetting::ThreeSnapPoints {
@@ -855,8 +855,13 @@ impl ConstructionAxisInput {
     ) -> DesignResult<bool> {
         api(|| {
             const METHOD: &str = "ConstructionAxisInput.setByTwoSnapPoints";
-            let one = snap_arg(one, METHOD, "snapPointOne")?;
-            let two = snap_arg(two, METHOD, "snapPointTwo")?;
+            let one = snap_arg(design, one, METHOD, "snapPointOne")?;
+            let two = snap_arg(design, two, METHOD, "snapPointTwo")?;
+            if super::geometry::p3(one.point).distance_to(super::geometry::p3(two.point))
+                <= super::geometry::POINT_TOLERANCE
+            {
+                return Err(DesignError::bad_call(m::SNAP_COINCIDENT));
+            }
             self.store(
                 design,
                 AxisSetting::TwoSnapPoints {
@@ -921,7 +926,7 @@ impl ConstructionAxisInput {
             if !matches!(face, ConstructionEntity::Face(_)) || design.check_handle(face, "face").is_err() {
                 return Err(DesignError::bad_call(m::snap(METHOD, "invalid argument face.")));
             }
-            let snap = snap_arg(snap, METHOD, "snapPoint")?;
+            let snap = snap_arg(design, snap, METHOD, "snapPoint")?;
             self.store(
                 design,
                 AxisSetting::NormalToFaceAtSnapPoint {
@@ -1098,19 +1103,30 @@ impl ConstructionPointInput {
         snap: Option<&ConstructionSnapPoint>,
     ) -> DesignResult<bool> {
         api(|| {
-            let snap = snap_arg(snap, "ConstructionPointInput.setBySnapPoint", "snapPoint")?;
+            let snap = snap_arg(design, snap, "ConstructionPointInput.setBySnapPoint", "snapPoint")?;
             self.store(design, PointSetting::SnapPoint(snap.clone()))
         })
     }
 }
 
 /// A snap point argument, or the message for a missing one.
+///
+/// A snap point made in another design has no object path in this one; one whose host
+/// no longer exists cannot give parametric snap data.
 pub(crate) fn snap_arg<'a>(
+    design: &Design,
     snap: Option<&'a ConstructionSnapPoint>,
     method: &str,
     argument: &str,
 ) -> DesignResult<&'a ConstructionSnapPoint> {
-    snap.ok_or_else(|| DesignError::bad_call(m::snap_null(method, argument)))
+    let snap = snap.ok_or_else(|| DesignError::bad_call(m::snap_null(method, argument)))?;
+    if snap.design != design.state.uid {
+        return Err(DesignError::bad_call(m::snap_no_path(method, argument)));
+    }
+    if design.check_handle(&snap.entity, argument).is_err() {
+        return Err(DesignError::bad_call(m::snap_no_data(method, argument)));
+    }
+    Ok(snap)
 }
 
 /// Whether an entity is straight: a transient line, a straight edge or sketch curve, or
@@ -1760,41 +1776,4 @@ pub(crate) fn value(v: &ValueInput) -> Value {
         ValueInput::Expression(e) => Value::Expression(e.clone()),
         ValueInput::Boolean(b) => Value::Real(f64::from(u8::from(*b))),
     }
-}
-
-/// Whether a reference reads a construction entity of a design as a transient value
-/// (transient planes, lines and points), which only a direct design or a base feature
-/// takes.
-pub(crate) fn transient_kind(r: &RefSpec) -> Option<ConstructionKind> {
-    match r {
-        RefSpec::Plane(_) => Some(ConstructionKind::Plane),
-        RefSpec::Line(_) => Some(ConstructionKind::Axis),
-        RefSpec::Point(_) => Some(ConstructionKind::Point),
-        _ => None,
-    }
-}
-
-/// Whether a construction reference names an existing target.
-pub(crate) fn target_index(r: &RefSpec) -> Option<u64> {
-    match r {
-        RefSpec::Construction {
-            target: Target::User(i),
-            ..
-        } => Some(*i),
-        _ => None,
-    }
-}
-
-/// The curve of a straight sketch curve or edge, for argument checks.
-pub(crate) fn curve_of(e: &ConstructionEntity) -> Option<&CurveGeometry> {
-    match e {
-        ConstructionEntity::Edge(edge) => Some(&edge.curve),
-        ConstructionEntity::SketchCurve(c) => Some(&c.curve),
-        _ => None,
-    }
-}
-
-/// The snap type a snap point argument carries (for tests and checks).
-pub(crate) const fn snap_type_of(s: &ConstructionSnapPoint) -> SnapPointType {
-    s.snap_type
 }
