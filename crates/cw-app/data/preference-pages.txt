@@ -306,3 +306,91 @@ choice SimUnitId CustomUnitSystem Default units
 item SIMetric Metric (SI)
 item InchImperial English (in)
 item CustomUnitSystem Custom
+# Custom unit of each quantity, offered while the unit set is Custom; the defaults are the
+# product's custom unit set.
+when SimUnitId CustomUnitSystem
+choice SimUnitsLengthID mm Length
+item m m
+item mm mm
+item cm cm
+item micron micron
+item in in
+item ft ft
+item mil mil
+when SimUnitId CustomUnitSystem
+choice SimUnitsMassID kg Mass
+item g g
+item kg kg
+item slug slug
+item lbmass lbmass
+item ouncemass ouncemass
+item tonmass tonmass
+when SimUnitId CustomUnitSystem
+choice SimUnitsTimeID s Time
+item s s
+item min min
+item hr hr
+when SimUnitId CustomUnitSystem
+choice SimUnitsForceID N Force
+item N N
+item dyne dyne
+item lbforce lbforce
+item ounceforce ounceforce
+item tonforce tonforce
+when SimUnitId CustomUnitSystem
+choice SimUnitsPressureID MPa Pressure
+item Pa Pa
+item MPa MPa
+item psi psi
+item ksi ksi
+item bar bar
+when SimUnitId CustomUnitSystem
+choice SimUnitsTemperatureID C Temperature
+item K K
+item C C
+item F F
+when SimUnitId CustomUnitSystem
+choice SimUnitsEnergyID J Energy
+item J J
+item erg erg
+item calorie calorie
+item Btu Btu
+when SimUnitId CustomUnitSystem
+choice SimUnitsPowerID W Power
+item W W
+item hp hp
+item J_/_s J / s
+item Btu_/_s Btu / s
+when SimUnitId CustomUnitSystem
+choice SimUnitsAccelerationID m_/_s^2 Acceleration
+item mm_/_s^2 mm / s^2
+item cm_/_s^2 cm / s^2
+item m_/_s^2 m / s^2
+item in_/_s^2 in / s^2
+item ft_/_s^2 ft / s^2
+when SimUnitId CustomUnitSystem
+choice SimUnitsVolumeFlowRateID CMH Flow Rate
+item CCS CCS
+item CIS CIS
+item CFM CFM
+item CMH CMH
+item GPM GPM
+item LPH LPH
+when SimUnitId CustomUnitSystem
+choice SimUnitsAngleID deg Angle
+item rad rad
+item deg deg
+item grad grad
+when SimUnitId CustomUnitSystem
+choice SimUnitsVelocityID m_/_s Velocity
+item mm_/_s mm / s
+item cm_/_s cm / s
+item m_/_s m / s
+item in_/_s in / s
+item ft_/_s ft / s
+when SimUnitId CustomUnitSystem
+choice SimUnitsViscosityID N_s_/_m^2 Viscosity
+item N_s_/_m^2 N s / m^2
+item lbforce_s_/_ft^2 lbforce s / ft^2
+item g_/_(cm_s) g / (cm s)
+item mPa_s mPa s
