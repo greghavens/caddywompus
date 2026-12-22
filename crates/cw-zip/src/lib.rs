@@ -44,6 +44,7 @@ pub mod format;
 pub mod layout;
 mod msvc_sort;
 pub mod names;
+pub mod package;
 pub mod read;
 pub mod seek;
 pub mod write;
@@ -54,6 +55,7 @@ pub use deflate::{DEFLATE_LEVEL, Deflater, Inflater, MEM_LEVEL, WINDOW_BITS, zli
 pub use error::{Result, ZipError};
 pub use format::{DosDateTime, Method};
 pub use layout::{ArchiveBuilder, member_order, reopened_member_order};
+pub use package::{CaseFolding, FileData, OpenOptions, Package, PackageFile, PackageMember};
 pub use read::{Entry, EntryReader, ZipArchive};
 pub use seek::SeekArchive;
 pub use write::{
