@@ -85,6 +85,7 @@ pub mod primitives;
 pub mod rectangular_pattern;
 pub mod rollback;
 pub mod ruled_surface;
+pub mod scale;
 pub mod sketch_driven;
 pub mod sphere_torus;
 pub mod split;
