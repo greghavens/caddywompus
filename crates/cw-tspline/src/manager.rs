@@ -269,7 +269,11 @@ impl<'a> Manager<'a> {
             EntityTarget::Grip(id) => cage.grip(id).is_some(),
             EntityTarget::Body(_) | EntityTarget::Null => false,
         };
-        if live { Located::Body(index) } else { Located::Stale }
+        if live {
+            Located::Body(index)
+        } else {
+            Located::Stale
+        }
     }
 
     /// Resolves a list of cage entities to one body (and one occurrence
@@ -389,8 +393,7 @@ impl<'a> Manager<'a> {
         let (index, occurrence) = self.one_body(entities)?;
         let (x_axis, y_axis) = match transform {
             None => (Vector3::X, Vector3::Y),
-            Some(m) => usable_axes(m)
-                .ok_or_else(|| TsplineError::validation("transform"))?,
+            Some(m) => usable_axes(m).ok_or_else(|| TsplineError::validation("transform"))?,
         };
         // The axes are given in the context's space; the walk runs in body
         // space.
@@ -633,10 +636,8 @@ impl<'a> Manager<'a> {
                     }
                     if input.is_object_snap {
                         self.snap_positions(index, occurrence, &mut moves, input.offset)?;
-                        let mut tangents: HashMap<u32, Point3> = grip_moves
-                            .iter()
-                            .map(|(g, p)| (g.index(), *p))
-                            .collect();
+                        let mut tangents: HashMap<u32, Point3> =
+                            grip_moves.iter().map(|(g, p)| (g.index(), *p)).collect();
                         self.snap_positions(index, occurrence, &mut tangents, input.offset)?;
                         for (grip, position) in &mut grip_moves {
                             *position = tangents[&grip.index()];
@@ -672,14 +673,20 @@ impl<'a> Manager<'a> {
     /// on one simple chain (3). In exact mode a distance ≤ −1 or ≥ 1 (or not
     /// a number) is refused (3) before the insertion runs. The sign of the
     /// distance picks the side; see [`FormInsertEdgeInput`].
-    pub fn insert_edge(&mut self, input: &FormInsertEdgeInput) -> (Vec<Entity>, Option<TsplineError>) {
+    pub fn insert_edge(
+        &mut self,
+        input: &FormInsertEdgeInput,
+    ) -> (Vec<Entity>, Option<TsplineError>) {
         match self.insert_edge_inner(input) {
             Ok(edges) => (edges, None),
             Err(error) => (Vec::new(), Some(error)),
         }
     }
 
-    fn insert_edge_inner(&mut self, input: &FormInsertEdgeInput) -> Result<Vec<Entity>, TsplineError> {
+    fn insert_edge_inner(
+        &mut self,
+        input: &FormInsertEdgeInput,
+    ) -> Result<Vec<Entity>, TsplineError> {
         if !self.mutators_allowed() {
             return Err(refused());
         }
@@ -691,7 +698,9 @@ impl<'a> Manager<'a> {
             .iter()
             .any(|e| !matches!(e.target, EntityTarget::Edge(_)))
         {
-            return Err(TsplineError::validation_message("an entry that is not an edge"));
+            return Err(TsplineError::validation_message(
+                "an entry that is not an edge",
+            ));
         }
         let (index, occurrence) = self.one_body(&input.edges)?;
         let chain = dedup_indices(&input.edges);
@@ -706,7 +715,10 @@ impl<'a> Manager<'a> {
                 "an immobilized edge in simple insertion mode",
             ));
         }
-        let ids: Vec<CageEdgeId> = chain.iter().map(|&e| cage.edge_id(e).expect("live")).collect();
+        let ids: Vec<CageEdgeId> = chain
+            .iter()
+            .map(|&e| cage.edge_id(e).expect("live"))
+            .collect();
         if !cage.edges_form_single_chain(&ids) {
             return Err(TsplineError::validation_message(
                 "the edges do not lie on a single edge loop",
@@ -723,7 +735,13 @@ impl<'a> Manager<'a> {
             ops::insert_edges(cage, &chain, side, distance, exact)
         })?;
         if input.is_object_snap {
-            self.snap_new_vertices(index, occurrence, &inserted.vertices, input.offset, transaction)?;
+            self.snap_new_vertices(
+                index,
+                occurrence,
+                &inserted.vertices,
+                input.offset,
+                transaction,
+            )?;
         }
         let cage = self.bodies[index].cage();
         Ok(inserted
@@ -745,10 +763,8 @@ impl<'a> Manager<'a> {
         transaction: u64,
     ) -> Result<(), TsplineError> {
         let cage = self.bodies[index].cage();
-        let mut positions: HashMap<u32, Point3> = vertices
-            .iter()
-            .map(|&v| (v, cage.position_of(v)))
-            .collect();
+        let mut positions: HashMap<u32, Point3> =
+            vertices.iter().map(|&v| (v, cage.position_of(v))).collect();
         if let Err(error) = self.snap_positions(index, occurrence, &mut positions, offset) {
             self.bodies[index].rollback(transaction);
             return Err(error);
@@ -818,10 +834,14 @@ impl<'a> Manager<'a> {
                 }
                 FaceCorner::Point(p) => {
                     if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
-                        return Err(TsplineError::validation_message("a corner point must be finite"));
+                        return Err(TsplineError::validation_message(
+                            "a corner point must be finite",
+                        ));
                     }
                     if points.iter().any(|q| q.distance_to(*p) <= kernel::resabs()) {
-                        return Err(TsplineError::validation_message("two corner points coincide"));
+                        return Err(TsplineError::validation_message(
+                            "two corner points coincide",
+                        ));
                     }
                     points.push(*p);
                 }
@@ -887,14 +907,20 @@ impl<'a> Manager<'a> {
     /// code 2; in exact mode a `parallelEdge` that is not on the ring of the
     /// recorded edge is code 3. With `isObjectSnap` (simple mode only) the
     /// new vertices snap. One undoable transaction.
-    pub fn insert_point(&mut self, input: &FormInsertPointInput) -> (Vec<Entity>, Option<TsplineError>) {
+    pub fn insert_point(
+        &mut self,
+        input: &FormInsertPointInput,
+    ) -> (Vec<Entity>, Option<TsplineError>) {
         match self.insert_point_inner(input) {
             Ok(vertices) => (vertices, None),
             Err(error) => (Vec::new(), Some(error)),
         }
     }
 
-    fn insert_point_inner(&mut self, input: &FormInsertPointInput) -> Result<Vec<Entity>, TsplineError> {
+    fn insert_point_inner(
+        &mut self,
+        input: &FormInsertPointInput,
+    ) -> Result<Vec<Entity>, TsplineError> {
         if !self.mutators_allowed() {
             return Err(refused());
         }
@@ -944,7 +970,13 @@ impl<'a> Manager<'a> {
             }
         })?;
         if !exact && input.is_object_snap {
-            self.snap_new_vertices(index, occurrence, &inserted.vertices, input.offset, transaction)?;
+            self.snap_new_vertices(
+                index,
+                occurrence,
+                &inserted.vertices,
+                input.offset,
+                transaction,
+            )?;
         }
         let cage = self.bodies[index].cage();
         Ok(inserted
@@ -995,12 +1027,18 @@ impl<'a> Manager<'a> {
         let mut faces: Vec<u32> = Vec::new();
         for entity in &input.faces {
             let EntityTarget::Face(id) = entity.target else {
-                return Err(TsplineError::validation_message("a face outside the parent"));
+                return Err(TsplineError::validation_message(
+                    "a face outside the parent",
+                ));
             };
             let index = match self.locate(entity) {
                 Located::Body(index) => index,
                 Located::Stale => return Err(missing_element()),
-                _ => return Err(TsplineError::validation_message("a face outside the parent")),
+                _ => {
+                    return Err(TsplineError::validation_message(
+                        "a face outside the parent",
+                    ));
+                }
             };
             let here = (index, entity.occurrence);
             if found.is_some_and(|f| f != here) {
@@ -1373,15 +1411,17 @@ impl FormInsertPointInput {
                 "an immobilized edge in simple insertion mode",
             ));
         }
-        let recorded = self.locations.iter().any(|l| {
-            matches!(l, InsertPointLocation::Fraction { edge: other, .. } if *other == id)
-        });
+        let recorded = self.locations.iter().any(
+            |l| matches!(l, InsertPointLocation::Fraction { edge: other, .. } if *other == id),
+        );
         let first_is_same = matches!(
             self.locations.first(),
             Some(InsertPointLocation::Fraction { edge: other, .. }) if *other == id
         );
         if recorded && !first_is_same {
-            return Err(TsplineError::validation_message("the edge is already recorded"));
+            return Err(TsplineError::validation_message(
+                "the edge is already recorded",
+            ));
         }
         if self.mode == FormInsertionMode::Exact
             && self
@@ -1424,7 +1464,9 @@ impl FormInsertPointInput {
                 Err(_) => {
                     return (
                         false,
-                        Some(TsplineError::internal("the occurrence transform is singular")),
+                        Some(TsplineError::internal(
+                            "the occurrence transform is singular",
+                        )),
                     );
                 }
             },
@@ -1447,7 +1489,11 @@ impl FormInsertPointInput {
     /// `addVertex` (§6.5): records an existing vertex. Simple mode only (code
     /// 3 in exact mode); an immobilized vertex, a vertex of another body than
     /// the first location and a vertex already recorded are code 3.
-    pub fn add_vertex(&mut self, manager: &Manager<'_>, vertex: &Entity) -> (bool, Option<TsplineError>) {
+    pub fn add_vertex(
+        &mut self,
+        manager: &Manager<'_>,
+        vertex: &Entity,
+    ) -> (bool, Option<TsplineError>) {
         let EntityTarget::Vertex(id) = vertex.target else {
             return (false, Some(TsplineError::validation("vertex")));
         };
@@ -1481,7 +1527,9 @@ impl FormInsertPointInput {
         {
             return (
                 false,
-                Some(TsplineError::validation_message("the vertex is already recorded")),
+                Some(TsplineError::validation_message(
+                    "the vertex is already recorded",
+                )),
             );
         }
         self.occurrence = vertex.occurrence;
@@ -1492,7 +1540,11 @@ impl FormInsertPointInput {
     /// Sets `parallelEdge` (exact mode only; ignored in simple mode). It must
     /// be an edge of the body of the recorded locations (code 3); whether it
     /// is on the ring of the recorded edge is checked by `insertPoint`.
-    pub fn set_parallel_edge(&mut self, manager: &Manager<'_>, edge: &Entity) -> (bool, Option<TsplineError>) {
+    pub fn set_parallel_edge(
+        &mut self,
+        manager: &Manager<'_>,
+        edge: &Entity,
+    ) -> (bool, Option<TsplineError>) {
         let EntityTarget::Edge(id) = edge.target else {
             return (false, Some(TsplineError::validation("parallelEdge")));
         };
@@ -1776,7 +1828,13 @@ mod tests {
             .map(|&(x, y)| cage.add_vertex(Point3::new(x, y, 0.0)).unwrap())
             .collect();
         cage.add_face(&v).unwrap();
-        TsplineBody::new(context(), "tri", TsmSurface::primitive(), cage, Symmetry::none())
+        TsplineBody::new(
+            context(),
+            "tri",
+            TsmSurface::primitive(),
+            cage,
+            Symmetry::none(),
+        )
     }
 
     fn first_face(body: &TsplineBody) -> Entity {
@@ -1839,7 +1897,9 @@ mod tests {
             vec![Entity::NULL],
             vec![foreign],
         ] {
-            let error = manager.get_related_entities(&entities, r, None).unwrap_err();
+            let error = manager
+                .get_related_entities(&entities, r, None)
+                .unwrap_err();
             assert_eq!(error.code(), ErrorCode::BadApiCallError, "{entities:?}");
         }
         let error = manager
@@ -1853,7 +1913,11 @@ mod tests {
             [0.0, 0.0, 1.0, 0.0],
             [0.0, 0.0, 0.0, 1.0],
         ]);
-        assert!(manager.get_related_entities(&[face], r, Some(&flat)).is_err());
+        assert!(
+            manager
+                .get_related_entities(&[face], r, Some(&flat))
+                .is_err()
+        );
         // Grow returns the input plus the faces across its edges (a corner
         // face of the 2 × 2 grid has two), not just the input.
         let grown = manager.get_related_entities(&[face], r, None).unwrap();
@@ -1901,7 +1965,10 @@ mod tests {
             ErrorCode::BadApiCallError
         );
         assert_eq!(
-            manager.has_consistent_orientation(&[edge]).unwrap_err().code(),
+            manager
+                .has_consistent_orientation(&[edge])
+                .unwrap_err()
+                .code(),
             ErrorCode::BadApiCallError
         );
         let mut tri = tri_body();
@@ -1943,7 +2010,10 @@ mod tests {
             [0.0, 0.0, 2.0, 0.0],
             [0.0, 0.0, 0.0, 1.0],
         ]));
-        assert_eq!(code(manager.edit_form(&input).1), ErrorCode::BadApiCallError);
+        assert_eq!(
+            code(manager.edit_form(&input).1),
+            ErrorCode::BadApiCallError
+        );
         let mut input = EditFormInput::new(entities, Matrix4::IDENTITY).unwrap();
         input.snap_direction = Some(translation(1.0, 2.0, 3.0));
         assert!(manager.edit_form(&input).0);
@@ -1973,10 +2043,16 @@ mod tests {
             .unwrap();
             assert!(manager.edit_form(&input).0);
         }
-        assert_eq!(body.vertex(v[0][0]).unwrap().position(), Point3::new(2.0, 0.0, 1.0));
+        assert_eq!(
+            body.vertex(v[0][0]).unwrap().position(),
+            Point3::new(2.0, 0.0, 1.0)
+        );
         // The whole edit is one undo step.
         assert!(body.undo());
-        assert_eq!(body.vertex(v[0][0]).unwrap().position(), Point3::new(0.0, 0.0, 1.0));
+        assert_eq!(
+            body.vertex(v[0][0]).unwrap().position(),
+            Point3::new(0.0, 0.0, 1.0)
+        );
     }
 
     #[test]
@@ -2052,7 +2128,10 @@ mod tests {
         let foreign = first_face(&other);
         let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
         let input = EditFormInput::new(vec![foreign], Matrix4::IDENTITY).unwrap();
-        assert_eq!(code(manager.edit_form(&input).1), ErrorCode::BadApiCallError);
+        assert_eq!(
+            code(manager.edit_form(&input).1),
+            ErrorCode::BadApiCallError
+        );
         let input = EditFormInput::new(vec![Entity::NULL], Matrix4::IDENTITY).unwrap();
         assert_eq!(
             code(manager.edit_form(&input).1),
@@ -2090,7 +2169,9 @@ mod tests {
     #[test]
     fn insert_edge_returns_the_new_edges() {
         let (mut body, v) = grid_body(3, 2);
-        let chain: Vec<Entity> = (0..3).map(|i| edge_between(&body, v[1][i], v[1][i + 1])).collect();
+        let chain: Vec<Entity> = (0..3)
+            .map(|i| edge_between(&body, v[1][i], v[1][i + 1]))
+            .collect();
         let before = body.cage().face_count();
         {
             let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
@@ -2115,31 +2196,39 @@ mod tests {
         let far = edge_between(&body, v[2][1], v[2][2]);
         let (other, ov) = grid_body(1, 1);
         let foreign = edge_between(&other, ov[0][0], ov[0][1]);
-        body.cage_mut()
-            .set_edge_immobilized(match a.target {
+        body.cage_mut().set_edge_immobilized(
+            match a.target {
                 EntityTarget::Edge(id) => id.index(),
                 _ => unreachable!(),
-            }, true);
+            },
+            true,
+        );
         let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
         // Simple mode refuses the immobilized edge; exact mode does not.
         let input = FormInsertEdgeInput::new(vec![a], 0.5).unwrap();
-        assert_eq!(code(manager.insert_edge(&input).1), ErrorCode::BadApiCallError);
+        assert_eq!(
+            code(manager.insert_edge(&input).1),
+            ErrorCode::BadApiCallError
+        );
         let mut exact = FormInsertEdgeInput::new(vec![a], 0.5).unwrap();
         exact.insertion_mode = FormInsertionMode::Exact;
         // Exact mode: the distance must be inside (-1, 1).
         exact.distance = 1.0;
-        assert_eq!(code(manager.insert_edge(&exact).1), ErrorCode::BadApiCallError);
+        assert_eq!(
+            code(manager.insert_edge(&exact).1),
+            ErrorCode::BadApiCallError
+        );
         exact.distance = 0.5;
         assert!(manager.insert_edge(&exact).1.is_none());
         // Two disconnected edges do not lie on one loop.
         let input = FormInsertEdgeInput::new(vec![far, foreign], 0.5).unwrap();
-        assert_eq!(code(manager.insert_edge(&input).1), ErrorCode::BadApiCallError);
+        assert_eq!(
+            code(manager.insert_edge(&input).1),
+            ErrorCode::BadApiCallError
+        );
         let (vv, _) = (v[2][0], v[2][2]);
-        let disconnected = FormInsertEdgeInput::new(
-            vec![far, edge_between_body(&manager, vv)],
-            0.5,
-        )
-        .unwrap();
+        let disconnected =
+            FormInsertEdgeInput::new(vec![far, edge_between_body(&manager, vv)], 0.5).unwrap();
         assert_eq!(
             code(manager.insert_edge(&disconnected).1),
             ErrorCode::BadApiCallError
@@ -2232,12 +2321,20 @@ mod tests {
         let mut input = FormInsertPointInput::new();
         // Fractions at the bounds are refused.
         assert!(!input.add_edge_point_at_fraction(&manager, &bottom, 1e-6).0);
-        assert!(!input.add_edge_point_at_fraction(&manager, &bottom, f64::NAN).0);
+        assert!(
+            !input
+                .add_edge_point_at_fraction(&manager, &bottom, f64::NAN)
+                .0
+        );
         assert!(input.add_edge_point_at_fraction(&manager, &bottom, 0.5).0);
         // Another body: refused; the earlier entry stays.
         assert!(!input.add_edge_point_at_fraction(&manager, &foreign, 0.5).0);
         assert_eq!(input.locations().len(), 1);
-        assert!(input.add_edge_point(&manager, &top, Point3::new(0.25, 1.0, 0.0)).0);
+        assert!(
+            input
+                .add_edge_point(&manager, &top, Point3::new(0.25, 1.0, 0.0))
+                .0
+        );
         // A recorded edge other than the first is refused; the first closes.
         assert!(!input.add_edge_point_at_fraction(&manager, &top, 0.5).0);
         assert!(input.add_edge_point_at_fraction(&manager, &bottom, 0.5).0);
@@ -2310,7 +2407,11 @@ mod tests {
             assert!(ok, "{error:?}");
         }
         assert_eq!(body.cage().face_count(), 12);
-        assert!(body.cage().edges().all(|e| (1..=2).contains(&e.faces().len())));
+        assert!(
+            body.cage()
+                .edges()
+                .all(|e| (1..=2).contains(&e.faces().len()))
+        );
         assert!(body.undo());
         assert_eq!(body.cage().face_count(), 2);
         // The stale handles of the undone subdivision no longer resolve, but
@@ -2346,7 +2447,10 @@ mod tests {
             width_face_count: 1,
             ..FormSubdivideInput::default()
         };
-        assert_eq!(code(manager.subdivide(&input(vec![])).1), ErrorCode::BadApiCallError);
+        assert_eq!(
+            code(manager.subdivide(&input(vec![])).1),
+            ErrorCode::BadApiCallError
+        );
         assert_eq!(
             code(manager.subdivide(&input(vec![foreign])).1),
             ErrorCode::BadApiCallError
@@ -2358,11 +2462,24 @@ mod tests {
             ErrorCode::InternalValidationError
         );
         // Object snap with exact insertion is refused.
-        let fresh = Entity::face(manager.bodies().next().unwrap().cage().faces().next().unwrap().id());
+        let fresh = Entity::face(
+            manager
+                .bodies()
+                .next()
+                .unwrap()
+                .cage()
+                .faces()
+                .next()
+                .unwrap()
+                .id(),
+        );
         let mut exact = input(vec![fresh]);
         exact.insertion_mode = FormInsertionMode::Exact;
         exact.is_object_snap = true;
-        assert_eq!(code(manager.subdivide(&exact).1), ErrorCode::BadApiCallError);
+        assert_eq!(
+            code(manager.subdivide(&exact).1),
+            ErrorCode::BadApiCallError
+        );
         drop(other);
     }
 
@@ -2371,7 +2488,10 @@ mod tests {
         let face = Entity::face(Cage::new().face_id(0).unwrap_or_else(|| {
             let mut c = Cage::new();
             let v: Vec<_> = (0..3)
-                .map(|i| c.add_vertex(Point3::new(i as f64, (i % 2) as f64, 0.0)).unwrap())
+                .map(|i| {
+                    c.add_vertex(Point3::new(i as f64, (i % 2) as f64, 0.0))
+                        .unwrap()
+                })
                 .collect();
             c.add_face(&v).unwrap()
         }));
