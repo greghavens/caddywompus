@@ -71,7 +71,10 @@ use crate::thread::ThreadState;
 use crate::trim::TrimState;
 use crate::unstitch::UnstitchState;
 use crate::untrim::UntrimState;
-use crate::volumetric::{VolumetricCustomState, VolumetricModelState, VolumetricModelToMeshState};
+use crate::volumetric::{
+    VOLUMETRIC_TO_MESH_ROLES, VolumetricCustomState, VolumetricModelState,
+    VolumetricModelToMeshState,
+};
 use crate::web::WebState;
 
 /// Process-wide component id allocator (finding 2): component ids are unique across
@@ -3184,11 +3187,14 @@ impl Component {
     /// expression is validated against the registry scope — names resolve to live
     /// parameters, dimensions match the role's unit, no self reference, no cycle — and
     /// every parameter that depends on it is re-evaluated (the dependency change
-    /// propagates). Editing needs no roll-back (§1.6); on failure the previous
-    /// expression is restored and nothing changes.
+    /// propagates). Editing needs no roll-back (§1.6), except the volumetric exception:
+    /// the two to-mesh role parameters (`paramElementSize`, `paramSmallMeshThreshold`)
+    /// are rollTo-gated (§1.6 exception — the gate runs before the expression
+    /// validation). On failure the previous expression is restored and nothing changes.
     ///
     /// # Errors
-    /// As [`ParameterRegistry::set_expression`]: [`FeatureError::InternalValidation`]
+    /// Code 3 when a gated to-mesh parameter cannot be edited (§1.6); otherwise as
+    /// [`ParameterRegistry::set_expression`]: [`FeatureError::InternalValidation`]
     /// for a foreign or unknown handle; [`FeatureError::Expression`] (code 6) for an
     /// expression that does not resolve, does not type-check, cycles, or breaks a
     /// dependent.
@@ -3198,6 +3204,24 @@ impl Component {
         expression: &str,
         context: &UnitContext,
     ) -> Result<(), FeatureError> {
+        // The §1.6 volumetric exception: editing one of the two to-mesh role
+        // parameters requires roll-back. The gate runs before the expression
+        // validation; a foreign or unknown ParamId has no owning feature, so it
+        // skips the gate and the registry rejects it with code 2.
+        let owner = self
+            .features
+            .iter()
+            .flatten()
+            .find(|f| f.parameters().contains(&id))
+            .map(|f| f.id());
+        if let Some(owner) = owner
+            && self
+                .params
+                .get(id)
+                .is_some_and(|p| VOLUMETRIC_TO_MESH_ROLES.contains(&p.role()))
+        {
+            self.rollback_state(owner).check()?;
+        }
         self.params.set_expression(id, expression, context)
     }
 
@@ -3284,6 +3308,58 @@ mod tests {
         // A foreign parameter handle is refused.
         let foreign = ParamId(ComponentId(9999), d1.index());
         assert!(c.set_parameter_expression(foreign, "1", &ctx).is_err());
+    }
+
+    #[test]
+    fn the_to_mesh_role_parameter_edits_are_rollback_gated() {
+        // The §1.6 volumetric exception (finding 4): the two to-mesh role
+        // parameters are rollTo-gated even for a parameter-expression edit;
+        // every other role stays ungated.
+        use cw_units::UnitSystem;
+        let ctx = UnitContext::for_system(UnitSystem::CentimeterGram);
+        let mut c = Component::new();
+        // A to-mesh feature with the two role parameters (finding 4: the
+        // model must be registered on the component; the handle is reserved
+        // for this test — the registry is process-wide).
+        let model = 2_000_001u64;
+        crate::volumetric::record_volumetric_model(model, c.id());
+        let id = crate::volumetric::add_volumetric_model_to_mesh(
+            &mut c,
+            &crate::volumetric::VolumetricModelToMeshFeatures::create_input(model),
+        )
+        .unwrap();
+        let pid = c
+            .feature(id)
+            .unwrap()
+            .parameters()
+            .iter()
+            .copied()
+            .find(|p| c.param(*p).unwrap().role() == "paramElementSize")
+            .unwrap();
+
+        // Not rolled back: the gate fails with code 3 before the validation.
+        let err = c.set_parameter_expression(pid, "1.5", &ctx).unwrap_err();
+        assert!(matches!(err, FeatureError::NotRolledBack));
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+
+        // Rolled to the feature: the edit proceeds and stores.
+        c.roll_to(id).unwrap();
+        c.set_parameter_expression(pid, "1.5", &ctx).unwrap();
+        assert_eq!(c.param(pid).unwrap().expression(), "1.5");
+
+        // An ungated role edits without roll-back (the §1.6 general rule).
+        let plain = c.add_feature(FeatureClass::Extrude);
+        let d1 = c.feature(plain).unwrap().parameters()[0];
+        c.set_parameter_expression(d1, "3", &ctx).unwrap();
+
+        // A foreign ParamId has no owning feature: the gate skips and the
+        // registry rejects it with code 2.
+        let foreign = ParamId(ComponentId(9999), d1.index());
+        let err = c.set_parameter_expression(foreign, "1", &ctx).unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
     }
 
     #[test]

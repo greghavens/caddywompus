@@ -44,8 +44,12 @@
 //!   license branch (§19).
 //! - The same-component checks (a boundary body or volumetric model must lie in
 //!   the collection's component: code 3 for the model feature, code 2 for the
-//!   to-mesh feature) are not modelled — the crate id types carry no component
-//!   qualification (CF-203).
+//!   to-mesh feature) resolve through the process-wide owner registry
+//!   (`record_boundary_body` / `record_volumetric_model`): the crate id types
+//!   carry no component qualification, so the owning component is registered
+//!   alongside the handle. An unregistered or foreign handle fails with the
+//!   settled code. The internal component/asset checks (code 2) stay unmodelled
+//!   — the registry stands in for them (CF-203).
 //! - `VolumetricModel` is typed `core::Base` in the fusion headers; the model
 //!   carries it as a raw `u64` handle (the derive `MeshBody(u64)` precedent,
 //!   CF-165) and `meshBody` stays unset until the compute wiring (CF-205).
@@ -54,13 +58,73 @@
 //!   either: the to-mesh roles are provisional (CF-202) and the failure lists
 //!   come from §19 alone.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
 use cw_topology::BodyId;
 
-use crate::component::Component;
+use crate::component::{Component, ComponentId};
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::ModelParameter;
+
+// ---------------------------------------------------------------------------
+// The boundary-body and volumetric-model owner registry (finding 4)
+// ---------------------------------------------------------------------------
+
+/// The process-wide registry of boundary bodies and the components they lie in
+/// (finding 4): §19's same-component checks need a component qualification the
+/// crate id types do not carry, so the owning component is registered here (the
+/// derive `SOURCE_VERSIONS` precedent). An unregistered handle is unresolvable —
+/// the model add path rejects it with the settled code 3.
+static BODY_OWNERS: OnceLock<Mutex<HashMap<VolumetricBoundaryBody, ComponentId>>> = OnceLock::new();
+
+fn body_owners() -> &'static Mutex<HashMap<VolumetricBoundaryBody, ComponentId>> {
+    BODY_OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn body_owners_lock() -> MutexGuard<'static, HashMap<VolumetricBoundaryBody, ComponentId>> {
+    body_owners()
+        .lock()
+        .expect("the boundary-body registry is not poisoned")
+}
+
+/// Records that `body` lies in `owner`'s component (the topology layer's
+/// registration event; the API layer only resolves).
+pub fn record_boundary_body(body: VolumetricBoundaryBody, owner: ComponentId) {
+    body_owners_lock().insert(body, owner);
+}
+
+/// The component a boundary body lies in, when the registry knows it.
+fn body_owner(body: VolumetricBoundaryBody) -> Option<ComponentId> {
+    body_owners_lock().get(&body).copied()
+}
+
+/// The process-wide registry of volumetric models and the components they lie
+/// in (finding 4; the same shape as [`BODY_OWNERS`]). The to-mesh feature's
+/// same-component condition is "only an internal sanity check (code 2, §19)".
+static MODEL_OWNERS: OnceLock<Mutex<HashMap<u64, ComponentId>>> = OnceLock::new();
+
+fn model_owners() -> &'static Mutex<HashMap<u64, ComponentId>> {
+    MODEL_OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn model_owners_lock() -> MutexGuard<'static, HashMap<u64, ComponentId>> {
+    model_owners()
+        .lock()
+        .expect("the volumetric-model registry is not poisoned")
+}
+
+/// Records that the volumetric model `model` lies in `owner`'s component.
+pub fn record_volumetric_model(model: u64, owner: ComponentId) {
+    model_owners_lock().insert(model, owner);
+}
+
+/// The component a volumetric model lies in, when the registry knows it.
+fn model_owner(model: u64) -> Option<ComponentId> {
+    model_owners_lock().get(&model).copied()
+}
 
 // ---------------------------------------------------------------------------
 // The enumerations (§19.3)
@@ -161,7 +225,7 @@ pub enum VolumetricCustomEntity {
     /// A volumetric model (raw handle, CF-165).
     VolumetricModel(u64),
     /// A boundary body (§19.2: the body must already have a volumetric model —
-    /// a kernel check this layer cannot run, CF-203).
+    /// the modelled reading scans the model features' states for it, CF-203).
     BoundaryBody(VolumetricBoundaryBody),
 }
 
@@ -513,11 +577,11 @@ pub struct VolumetricModelState {
 impl VolumetricModelState {
     pub(crate) fn new(input: &VolumetricModelFeatureInput) -> Self {
         Self {
-            // `add` rejects an unset boundary body, so the input always carries
-            // one here.
-            boundary_body: input
-                .boundary_body
-                .unwrap_or(VolumetricBoundaryBody::MeshBody(0)),
+            // `add` rejects an unset boundary body before the state is built,
+            // so the input always carries one here.
+            boundary_body: *input
+                .boundary_body()
+                .expect("the add path rejects an unset boundary body"),
         }
     }
 
@@ -543,9 +607,11 @@ pub struct VolumetricCustomState {
 impl VolumetricCustomState {
     pub(crate) fn new(input: &VolumetricCustomFeatureInput) -> Self {
         Self {
-            boundary_body: input
-                .boundary_body
-                .unwrap_or(VolumetricBoundaryBody::MeshBody(0)),
+            // `add` rejects an unset boundary body before the state is built,
+            // so the input always carries one here.
+            boundary_body: *input
+                .boundary_body()
+                .expect("the add path rejects an unset boundary body"),
             volumetric_model: input.volumetric_model,
             param_ids: Vec::new(),
         }
@@ -752,7 +818,9 @@ impl<'a> VolumetricModelFeatures<'a> {
 
     /// §19.1 `createInput(boundaryBody)`: the boundary body fills the input.
     /// The body must be a BRepBody or MeshBody in the same parent component as
-    /// the collection — the component check is not modelled (CF-203).
+    /// the collection — the add path resolves it through the owner registry
+    /// (finding 4); the internal component/asset checks (code 2) stay
+    /// unmodelled (CF-203).
     #[must_use]
     pub fn create_input(boundary_body: VolumetricBoundaryBody) -> VolumetricModelFeatureInput {
         let mut input = VolumetricModelFeatureInput::new();
@@ -833,7 +901,9 @@ impl<'a> VolumetricCustomFeatures<'a> {
     /// entity by runtime type — a `VolumetricModel` goes to the
     /// `volumetricModel` setter, a boundary body to the `boundaryBody` setter.
     /// The entity must be a VolumetricModel, or a boundary body that already
-    /// has a volumetric model (a kernel check, not modelled, CF-203).
+    /// has a volumetric model — the model-graph check (code 2) is modelled at
+    /// the add path; the internal component/body-entity checks stay unmodelled
+    /// (CF-203).
     #[must_use]
     pub fn create_input(entity: VolumetricCustomEntity) -> VolumetricCustomFeatureInput {
         let mut input = VolumetricCustomFeatureInput::new();
@@ -925,7 +995,8 @@ impl<'a> VolumetricModelToMeshFeatures<'a> {
     /// §19.3 `createInput(volumetricModel)`: the model fills the input. The
     /// model must be in the same parent component as the collection — for the
     /// to-mesh feature that condition is only an internal sanity check
-    /// (code 2, §19); it is not modelled (CF-203).
+    /// (code 2, §19); the add path resolves it through the model-owner
+    /// registry (finding 4).
     #[must_use]
     pub fn create_input(volumetric_model: u64) -> VolumetricModelToMeshFeatureInput {
         let mut input = VolumetricModelToMeshFeatureInput::new();
@@ -959,7 +1030,8 @@ impl<'a> VolumetricModelToMeshFeatures<'a> {
 /// fields `paramElementSize` and `paramSmallMeshThreshold` (§21.4), in that
 /// source order. `paramResolution` is not allocated: it is not an API
 /// `ModelParameter` (§19.3 lists only `elementSize` and `smallShellThreshold`).
-const VOLUMETRIC_TO_MESH_ROLES: &[&str] = &["paramElementSize", "paramSmallMeshThreshold"];
+pub(crate) const VOLUMETRIC_TO_MESH_ROLES: &[&str] =
+    &["paramElementSize", "paramSmallMeshThreshold"];
 
 /// `VolumetricModelFeatures.add(input)` (§19.1): creates the volumetric model
 /// feature.
@@ -981,9 +1053,10 @@ pub fn add_volumetric_model(
 
 /// The model-feature creation helper (`FUN_180055d30`, called from the
 /// collection's `add`): the settled order is the boundary body never set (3),
-/// then the component/asset checks (2 — not modelled, CF-203), then the body
-/// already has a volumetric model (3). The license branch is excluded
-/// (GOALS.md).
+/// then the same-component resolution (an unregistered or foreign body fails
+/// with code 3 — the internal component/asset checks (2) stay unmodelled, CF-203),
+/// then the body already has a volumetric model (3). The license branch is
+/// excluded (GOALS.md).
 fn create_volumetric_model(
     comp: &mut Component,
     input: &VolumetricModelFeatureInput,
@@ -993,6 +1066,22 @@ fn create_volumetric_model(
             "the boundary body was never set",
         ));
     };
+    // The same-component condition (§19.1): the boundary body must lie in the
+    // collection's component. An unregistered or foreign handle fails with the
+    // settled code 3 (finding 4).
+    match body_owner(*boundary_body) {
+        None => {
+            return Err(FeatureError::RequestFailed(
+                "the boundary body lies outside the collection's component",
+            ));
+        }
+        Some(owner) if owner != comp.id() => {
+            return Err(FeatureError::RequestFailed(
+                "the boundary body lies outside the collection's component",
+            ));
+        }
+        Some(_) => {}
+    }
     // The body already has a volumetric model (3): the settled check reads the
     // existing model features' states.
     for feature in comp.iter_creation_order() {
@@ -1050,11 +1139,11 @@ pub fn add_volumetric_custom(
 
 /// The custom-feature creation helper (`180050000`→`FUN_18004e2d0`): the
 /// settled order is the boundary body never set (3), then the direct-modeling
-/// mode (3), then the boundary body already carries a custom volumetric
-/// feature (3 — at most one custom per body). The internal component, body
-/// entity, model-graph and asset/worker checks (2) are not modelled (CF-203).
-/// The "boundary body already has a volumetric model" requirement (§19.2) is a
-/// kernel check the layer cannot run (CF-203).
+/// mode (3), then the model-graph check (2: the body must already have a
+/// volumetric model — the modelled reading scans the model features' states
+/// for it, CF-203), then the boundary body already carries a custom volumetric
+/// feature (3 — at most one custom per body). The internal component/body-
+/// entity and asset/worker checks (2) are not modelled (CF-203).
 fn create_volumetric_custom(
     comp: &mut Component,
     input: &VolumetricCustomFeatureInput,
@@ -1069,6 +1158,20 @@ fn create_volumetric_custom(
     if !comp.is_parametric_component() {
         return Err(FeatureError::RequestFailed(
             "custom volumetric features exist only in parametric designs",
+        ));
+    }
+    // The model-graph check (§19.2: the body must already have a volumetric
+    // model). The modelled reading scans the component's volumetric model
+    // states for the body; no match fails with the internal-validation code 2
+    // (finding 4, decision B).
+    let has_model = comp
+        .iter_creation_order()
+        .filter(|f| f.class() == FeatureClass::VolumetricModel)
+        .filter_map(|f| comp.volumetric_model_state(f.id()))
+        .any(|state| state.boundary_body() == boundary_body);
+    if !has_model {
+        return Err(FeatureError::InternalValidation(
+            "the boundary body has no volumetric model",
         ));
     }
     // The boundary body already carries a custom volumetric feature (3): the
@@ -1125,12 +1228,15 @@ pub fn add_volumetric_model_to_mesh(
 }
 
 /// The to-mesh creation helper (`FUN_18005bcc0`, called by the collection's
-/// `add`): the settled modelled checks are the small-shell threshold
-/// re-check — the evaluated value is checked against the closed range [0, 1]
-/// only when isSmallShellsRemoved is true (an expression that evaluates to
-/// exactly 0 or 1 passes there; expressions cannot be evaluated at this layer,
-/// CF-208) — and the request execution. The preset resolution computation
-/// (High=256, Medium=128, Low=64; Custom 1024 or the clamped
+/// `add`): the settled order resolves the input model first (§19.3's
+/// same-component condition is "only an internal sanity check (code 2)" — an
+/// unresolvable or foreign model fails with the internal-validation code; an
+/// unset model stays accepted, not spec-settled), then the small-shell
+/// threshold re-check — the evaluated value is checked against the closed
+/// range [0, 1] only when isSmallShellsRemoved is true (an expression that
+/// evaluates to exactly 0 or 1 passes there; expressions cannot be evaluated
+/// at this layer, CF-208) — and the request execution. The preset resolution
+/// computation (High=256, Medium=128, Low=64; Custom 1024 or the clamped
 /// `sideResolutionForElementSize`) and the "computed element size must be > 0"
 /// internal validation (code 2) need the model's bounding box and are not
 /// modelled (CF-204).
@@ -1138,6 +1244,18 @@ fn create_volumetric_model_to_mesh(
     comp: &mut Component,
     input: &VolumetricModelToMeshFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
+    // The same-component resolution runs first (§19.3: the model must lie in
+    // the collection's component — "only an internal sanity check (code 2)").
+    // An unset model stays accepted here: the spec does not settle a rejection
+    // for the never-set form.
+    if let Some(model) = input.volumetric_model()
+        && model_owner(model).is_none_or(|owner| owner != comp.id())
+    {
+        return Err(FeatureError::InternalValidation(
+            "the volumetric model lies outside the collection's component",
+        ));
+    }
+
     // The creation-time threshold re-check (§19.3, `FUN_18005bcc0`): the closed
     // range [0, 1], only when isSmallShellsRemoved is true. The failure code is
     // a modelled reading (3, CF-208): the value is user-supplied, matching the
@@ -1412,12 +1530,14 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
 
     /// `volumetricModel` (set, §19.3 RW) (`18005af10`): a null or wrongly
     /// typed value fails with code **2** first; then the roll-back gate (code
-    /// 3 when not editable); then the store. The model, component-equality and
-    /// worker checks (code 2) are not modelled (CF-203).
+    /// 3 when not editable); then the model resolution — an unresolvable or
+    /// foreign model fails with code **2** (§19.3: the model must lie in the
+    /// collection's component, "only an internal sanity check"); then the
+    /// store. The worker check (code 2) is not modelled (CF-203).
     ///
     /// # Errors
     /// Code 2 for a null model, then code 3 for a feature that cannot be edited
-    /// (§1.6).
+    /// (§1.6), then code 2 for a model outside the collection's component.
     pub fn set_volumetric_model(
         comp: &mut Component,
         feature: FeatureId,
@@ -1427,6 +1547,11 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
             return Err(FeatureError::InternalValidation("volumetricModel"));
         };
         comp.rollback_state(feature).check()?;
+        if model_owner(model).is_none_or(|owner| owner != comp.id()) {
+            return Err(FeatureError::InternalValidation(
+                "the volumetric model lies outside the collection's component",
+            ));
+        }
         if let Some(s) = comp.volumetric_model_to_mesh_state_mut(feature) {
             s.set_volumetric_model(model);
         }
@@ -1535,11 +1660,43 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
     use super::*;
     use crate::error::FeatureErrorCode;
 
     fn body(n: u32) -> VolumetricBoundaryBody {
         VolumetricBoundaryBody::BRepBody(BodyId::new(n))
+    }
+
+    // The owner registry is process-wide and the tests run in parallel, so
+    // every test needs its own handles: fresh registered bodies and models
+    // come from the counter range; the negative-path range never registers.
+    fn fresh_body(owner: &Component) -> VolumetricBoundaryBody {
+        static NEXT: AtomicU32 = AtomicU32::new(1_000_000);
+        let body =
+            VolumetricBoundaryBody::BRepBody(BodyId::new(NEXT.fetch_add(1, Ordering::Relaxed)));
+        record_boundary_body(body, owner.id());
+        body
+    }
+
+    fn fresh_model(owner: &Component) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1_000_000);
+        let model = NEXT.fetch_add(1, Ordering::Relaxed);
+        record_volumetric_model(model, owner.id());
+        model
+    }
+
+    /// A body in the reserved range: never registered (the negative paths).
+    fn unregistered_body() -> VolumetricBoundaryBody {
+        static NEXT: AtomicU32 = AtomicU32::new(900_000);
+        VolumetricBoundaryBody::BRepBody(BodyId::new(NEXT.fetch_add(1, Ordering::Relaxed)))
+    }
+
+    /// An unregistered model handle (the reserved range).
+    fn unregistered_model() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(900_000);
+        NEXT.fetch_add(1, Ordering::Relaxed)
     }
 
     #[test]
@@ -1692,26 +1849,53 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert!(matches!(err, FeatureError::RequestFailed(_)));
 
-        let input = VolumetricModelFeatures::create_input(body(1));
+        let boundary = fresh_body(&comp);
+        let input = VolumetricModelFeatures::create_input(boundary);
         let id = add_volumetric_model(&mut comp, &input).unwrap();
         assert!(comp.feature(id).is_some());
         let view = VolumetricModelFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.boundary_body(), Some(&body(1)));
+        assert_eq!(view.boundary_body(), Some(&boundary));
         assert_eq!(view.volumetric_model(), None); // unsettled until compute (CF-205)
         assert_eq!(VolumetricModelFeatures::new(&comp).count(), 1);
     }
 
     #[test]
+    fn model_add_rejects_unregistered_and_foreign_bodies() {
+        // An unregistered handle: the settled same-component rejection (code
+        // 3, finding 4).
+        let mut comp = Component::new();
+        let err = add_volumetric_model(
+            &mut comp,
+            &VolumetricModelFeatures::create_input(unregistered_body()),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(matches!(err, FeatureError::RequestFailed(_)));
+
+        // A foreign handle: registered to another component.
+        let mut other = Component::new();
+        let foreign = fresh_body(&other);
+        let err = add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(foreign))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        // The same handle succeeds on its owning component.
+        add_volumetric_model(&mut other, &VolumetricModelFeatures::create_input(foreign)).unwrap();
+    }
+
+    #[test]
     fn a_body_gets_at_most_one_volumetric_model() {
         let mut comp = Component::new();
-        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body(1))).unwrap();
+        let first = fresh_body(&comp);
+        let second = fresh_body(&comp);
+        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(first)).unwrap();
         // The same boundary body: the settled "already has a volumetric model"
         // rejection (code 3).
-        let err = add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body(1)))
+        let err = add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(first))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         // A different body succeeds.
-        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body(2))).unwrap();
+        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(second)).unwrap();
         assert_eq!(VolumetricModelFeatures::new(&comp).count(), 2);
     }
 
@@ -1732,39 +1916,93 @@ mod tests {
             add_volumetric_custom(&mut comp, &VolumetricCustomFeatureInput::new()).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
-        // Happy path: the state carries the boundary body.
+        // Happy path: the body must already have a volumetric model (the
+        // model-graph check, code 2) — add the model first.
+        let boundary = fresh_body(&comp);
+        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(boundary)).unwrap();
         let id = add_volumetric_custom(
             &mut comp,
-            &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(body(1))),
+            &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(boundary)),
         )
         .unwrap();
         let view = VolumetricCustomFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.boundary_body(), Some(&body(1)));
+        assert_eq!(view.boundary_body(), Some(&boundary));
         assert_eq!(view.id(), id);
     }
 
     #[test]
     fn a_body_gets_at_most_one_custom_feature() {
         let mut comp = Component::new();
+        // Each body needs a volumetric model first (the model-graph check).
+        let first = fresh_body(&comp);
+        let second = fresh_body(&comp);
+        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(first)).unwrap();
+        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(second)).unwrap();
         add_volumetric_custom(
             &mut comp,
-            &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(body(1))),
+            &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(first)),
         )
         .unwrap();
         // The settled one-custom-per-body rejection (code 3).
         let err = add_volumetric_custom(
             &mut comp,
-            &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(body(1))),
+            &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(first)),
         )
         .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         // A different body succeeds.
         add_volumetric_custom(
             &mut comp,
-            &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(body(2))),
+            &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(second)),
         )
         .unwrap();
         assert_eq!(VolumetricCustomFeatures::new(&comp).count(), 2);
+    }
+
+    #[test]
+    fn custom_add_requires_a_volumetric_model_on_the_body() {
+        // The model-graph check (code 2, finding 4): a registered body without
+        // a volumetric model fails the internal validation.
+        let mut comp = Component::new();
+        let bare = fresh_body(&comp);
+        let err = add_volumetric_custom(
+            &mut comp,
+            &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(bare)),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+        assert!(matches!(err, FeatureError::InternalValidation(_)));
+
+        // The model entity form: the input carries no boundary body, so the
+        // never-set rejection (code 3) runs first.
+        let err = add_volumetric_custom(
+            &mut comp,
+            &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::VolumetricModel(1)),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(matches!(err, FeatureError::RequestFailed(_)));
+    }
+
+    #[test]
+    fn custom_item_by_name_matches_the_stored_timeline_name() {
+        // The custom collection matches the stored timeline name like every
+        // other collection (the modelled reading); the internal-name FORM
+        // stays an open question (CF-206).
+        let mut comp = Component::new();
+        let boundary = fresh_body(&comp);
+        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(boundary)).unwrap();
+        let id = add_volumetric_custom(
+            &mut comp,
+            &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(boundary)),
+        )
+        .unwrap();
+        assert_eq!(comp.feature(id).unwrap().name(), "Volumetric Custom1");
+        let views = VolumetricCustomFeatures::new(&comp);
+        assert!(views.item_by_name("Volumetric Custom1").is_some());
+        // Case-sensitive, exact match only (§24.7).
+        assert!(views.item_by_name("volumetric custom1").is_none());
+        assert!(views.item_by_name("nope").is_none());
     }
 
     #[test]
@@ -1773,7 +2011,7 @@ mod tests {
         // not run — an expression the layer cannot evaluate passes through
         // (CF-208), so a "2" expression is accepted at creation.
         let mut comp = Component::new();
-        let mut input = VolumetricModelToMeshFeatures::create_input(7);
+        let mut input = VolumetricModelToMeshFeatures::create_input(fresh_model(&comp));
         input
             .set_small_shell_threshold(Some(ValueInput::Expression("2".to_owned())))
             .unwrap();
@@ -1784,7 +2022,7 @@ mod tests {
         // real values (`FUN_18005bcc0`). The setter's open range (0, 1) blocks
         // the out-of-range reals, so the tests set the field directly.
         let mut comp2 = Component::new();
-        let mut input2 = VolumetricModelToMeshFeatures::create_input(7);
+        let mut input2 = VolumetricModelToMeshFeatures::create_input(fresh_model(&comp2));
         input2.set_is_small_shells_removed(true);
         input2.small_shell_threshold = ValueInput::Real(1.5);
         let err = add_volumetric_model_to_mesh(&mut comp2, &input2).unwrap_err();
@@ -1799,12 +2037,43 @@ mod tests {
         // The closed-range edges pass the re-check (§19.3: an expression that
         // evaluates to exactly 0 or 1 passes there) — 1.0 is inside [0, 1].
         let mut comp3 = Component::new();
-        let mut input3 = VolumetricModelToMeshFeatures::create_input(7);
+        let mut input3 = VolumetricModelToMeshFeatures::create_input(fresh_model(&comp3));
         input3.set_is_small_shells_removed(true);
         input3.small_shell_threshold = ValueInput::Real(1.0);
         add_volumetric_model_to_mesh(&mut comp3, &input3).unwrap();
         let view = VolumetricModelToMeshFeatures::new(&comp3).item(0).unwrap();
         assert_eq!(view.is_small_shells_removed(), Some(true));
+    }
+
+    #[test]
+    fn to_mesh_add_rejects_unregistered_and_foreign_models() {
+        // An unregistered model: the §19 same-component condition is "only an
+        // internal sanity check (code 2)" (finding 4).
+        let mut comp = Component::new();
+        let err = add_volumetric_model_to_mesh(
+            &mut comp,
+            &VolumetricModelToMeshFeatures::create_input(unregistered_model()),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+        assert!(matches!(err, FeatureError::InternalValidation(_)));
+
+        // A foreign model: registered to another component.
+        let mut other = Component::new();
+        let foreign = fresh_model(&other);
+        let err = add_volumetric_model_to_mesh(
+            &mut comp,
+            &VolumetricModelToMeshFeatures::create_input(foreign),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+
+        // The same handle succeeds on its owning component.
+        add_volumetric_model_to_mesh(
+            &mut other,
+            &VolumetricModelToMeshFeatures::create_input(foreign),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1816,7 +2085,7 @@ mod tests {
         // expression (which bypasses both checks, CF-208); the real-edge path
         // is exercised by the setter tests above.
         let mut comp = Component::new();
-        let mut input = VolumetricModelToMeshFeatures::create_input(7);
+        let mut input = VolumetricModelToMeshFeatures::create_input(fresh_model(&comp));
         input.set_is_small_shells_removed(true);
         input
             .set_small_shell_threshold(Some(ValueInput::Real(0.5)))
@@ -1828,9 +2097,10 @@ mod tests {
     #[test]
     fn to_mesh_feature_setters_run_the_gate() {
         let mut comp = Component::new();
+        let model = fresh_model(&comp);
         let id = add_volumetric_model_to_mesh(
             &mut comp,
-            &VolumetricModelToMeshFeatures::create_input(7),
+            &VolumetricModelToMeshFeatures::create_input(model),
         )
         .unwrap();
 
@@ -1842,8 +2112,9 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 
         // Then the roll-back gate: code 3 when not rolled back.
-        let err =
-            VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, Some(9)).unwrap_err();
+        let own = fresh_model(&comp);
+        let err = VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, Some(own))
+            .unwrap_err();
         assert!(matches!(err, FeatureError::NotRolledBack));
         let err = VolumetricModelToMeshFeature::set_refinement_type(&mut comp, id, 9).unwrap_err();
         // The enum check runs before the gate: code 2.
@@ -1851,7 +2122,7 @@ mod tests {
 
         // Rolled to the feature: the setters succeed and store.
         comp.roll_to(id).unwrap();
-        VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, Some(9)).unwrap();
+        VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, Some(own)).unwrap();
         VolumetricModelToMeshFeature::set_refinement_type(&mut comp, id, 1).unwrap();
         VolumetricModelToMeshFeature::set_meshing_approach(&mut comp, id, 1).unwrap();
         VolumetricModelToMeshFeature::set_is_volumetric_model_removed(&mut comp, id, false)
@@ -1859,7 +2130,7 @@ mod tests {
         VolumetricModelToMeshFeature::set_is_small_shells_removed(&mut comp, id, true).unwrap();
         VolumetricModelToMeshFeature::set_is_compute_suspended(&mut comp, id, true).unwrap();
         let view = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.volumetric_model(), Some(Some(9)));
+        assert_eq!(view.volumetric_model(), Some(Some(own)));
         assert_eq!(
             view.refinement_type(),
             Some(VolumetricMeshRefinementTypes::Medium)
@@ -1874,11 +2145,36 @@ mod tests {
     }
 
     #[test]
-    fn direct_to_mesh_features_carry_no_state_but_keep_the_roles() {
-        let mut comp = Component::new_direct();
+    fn set_volumetric_model_rejects_foreign_models() {
+        // The model resolution runs after the gate (§19.3 settled order): a
+        // model outside the component fails with code 2 even when rolled back.
+        let mut comp = Component::new();
+        let model = fresh_model(&comp);
         let id = add_volumetric_model_to_mesh(
             &mut comp,
-            &VolumetricModelToMeshFeatures::create_input(7),
+            &VolumetricModelToMeshFeatures::create_input(model),
+        )
+        .unwrap();
+        comp.roll_to(id).unwrap();
+        let other = Component::new();
+        let foreign = fresh_model(&other);
+        let err = VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, Some(foreign))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+        // The component's own model succeeds.
+        let own = fresh_model(&comp);
+        VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, Some(own)).unwrap();
+        let view = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(view.volumetric_model(), Some(Some(own)));
+    }
+
+    #[test]
+    fn direct_to_mesh_features_carry_no_state_but_keep_the_roles() {
+        let mut comp = Component::new_direct();
+        let model = fresh_model(&comp);
+        let id = add_volumetric_model_to_mesh(
+            &mut comp,
+            &VolumetricModelToMeshFeatures::create_input(model),
         )
         .unwrap();
         let view = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
@@ -1899,8 +2195,10 @@ mod tests {
     #[test]
     fn collections_index_by_creation_order() {
         let mut comp = Component::new();
-        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body(1))).unwrap();
-        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body(2))).unwrap();
+        let first = fresh_body(&comp);
+        let second = fresh_body(&comp);
+        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(first)).unwrap();
+        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(second)).unwrap();
         let views = VolumetricModelFeatures::new(&comp);
         assert_eq!(views.count(), 2);
         assert_eq!(

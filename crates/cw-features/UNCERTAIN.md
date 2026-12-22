@@ -1999,18 +1999,20 @@ question: the real role names and the allocation order.
 **Needs:** differential confirmation of the to-mesh parameter roles.
 **Pin:** `volumetric_to_mesh_roles_provisional`.
 
-### CF-203 — Volumetric same-component and kernel checks are not modelled
+### CF-203 — The internal volumetric component/asset checks are not modelled
 §19 records that the boundary body and the volumetric model must lie in
 the same parent component as the collection (code 3 for the model
 feature, code 2 for the to-mesh feature, line 1495) and that a custom
-feature's boundary body must already have a volumetric model (a kernel
-check). The crate id types carry no component qualification, so these
-checks are not modelled at `add` or at the setters; the settled checks
-that need no qualification (the boundary body never set, one model or
-custom feature per body, the direct-mode rejection of custom features)
-still run.
-**Needs:** differential confirmation of the component-qualification
-checks.
+feature's boundary body must already have a volumetric model. The
+same-component condition is resolved through the process-wide owner
+registry (finding 4: `record_boundary_body` / `record_volumetric_model`;
+the crate id types carry no component qualification): unregistered or
+foreign handles fail with the settled codes, and the custom model-graph
+check (code 2) scans the component's model states. What stays unmodelled
+is the internal component/asset check (code 2): the registry is the
+stand-in, so a handle registered to the component is accepted without any
+check that it corresponds to a real asset.
+**Needs:** differential confirmation of the internal component/asset checks.
 **Pin:** `volumetric_same_component_checks_unmodelled`.
 
 ### CF-204 — To-mesh computed element size and resolution reconstruction are not modelled
@@ -2041,17 +2043,21 @@ handle; a mesh body is carried as a raw `u64` where a handle is needed
 ### CF-206 — The custom collection's itemByName takes an internal name
 §19.2 (line 1521): `VolumetricCustomFeatures.itemByName` matches the
 feature's *internal* name, not the timeline name. The model matches the
-timeline name like every other collection; the internal-name matching
-is not modelled.
-**Needs:** differential confirmation of the internal-name matching.
+stored timeline name like every other collection — an active regression
+in the lib tests. What stays open is the internal-name FORM: whether the
+API accepts the internal name where the timeline name does not match.
+**Needs:** differential confirmation of the internal-name form.
 **Pin:** `volumetric_custom_item_by_name_internal`.
 
-### CF-207 — rollTo-gated parameter expression edits are not modelled
+### CF-207 — Raw volumetric parameter edits bypass the Component-level gate
 §19.3 and line 157: changing the `elementSize` or `smallShellThreshold`
 expression needs the roll-back marker just before the feature (the §1.6
-exception). The shared parameter edit does not model that gate for the
-two to-mesh roles.
-**Needs:** differential confirmation of the gated parameter edits.
+exception). `Component::set_parameter_expression` now applies that gate
+to the two to-mesh roles (an active regression). The raw
+`ModelParameter::set_expression` path stays ungated — whether the native
+gated edit corresponds to the raw path or the Component-level path is
+unresolved.
+**Needs:** differential confirmation of which edit path the native gate sits on.
 **Pin:** `volumetric_gated_parameter_edits_unmodelled`.
 
 ### CF-208 — Volumetric null-rejection codes are modelled readings

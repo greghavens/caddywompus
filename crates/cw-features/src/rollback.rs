@@ -11,7 +11,9 @@
 //! - rolled back and not suppressed → the edit proceeds.
 //!
 //! Two documented exceptions: the `name` setter is *not* gated (§3), and editing through a
-//! `ModelParameter` needs no roll-back at all (§24.6).
+//! `ModelParameter` needs no roll-back at all (§24.6) — except the volumetric to-mesh roles
+//! (`paramElementSize`, `paramSmallMeshThreshold`), which §1.6 keeps rollTo-gated even for a
+//! `ModelParameter` edit.
 //!
 //! The gate's state is read from the [`RollBackState`] the timeline records for the feature;
 //! this module holds only the decision itself, so it can be tested without a timeline.

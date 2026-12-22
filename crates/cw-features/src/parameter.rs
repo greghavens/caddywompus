@@ -112,6 +112,9 @@ impl ModelParameter {
 
     /// Edits the expression. Editing through a `ModelParameter` needs no roll-back (§1.6):
     /// the expression is replaced and the compute layer recomputes the features after it.
+    /// This raw edit stays ungated; `Component::set_parameter_expression` applies the
+    /// §1.6 volumetric exception (the two to-mesh role parameters are rollTo-gated) on
+    /// top of it.
     pub fn set_expression(&mut self, expression: &str) {
         self.expression = expression.to_owned();
     }

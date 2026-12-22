@@ -5583,17 +5583,35 @@ fn web_null_rejections_and_extent_returns() {
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
+// The owner registry (finding 4) is process-wide and the pins run in
+// parallel, so every pin needs its own handles: fresh registered bodies and
+// models come from the counter range.
+fn fresh_volumetric_body(owner: &Component) -> cw_features::volumetric::VolumetricBoundaryBody {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(3_000_000);
+    let body = cw_features::volumetric::VolumetricBoundaryBody::BRepBody(cw_topology::BodyId::new(
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    ));
+    cw_features::volumetric::record_boundary_body(body, owner.id());
+    body
+}
+
+fn fresh_volumetric_model(owner: &Component) -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(3_000_000);
+    let model = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    cw_features::volumetric::record_volumetric_model(model, owner.id());
+    model
+}
+
 /// CF-201: the provisional default-name keys (Revolve precedent) — the
 /// instantiated timeline name carries the per-class running number.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn volumetric_default_name_keys_provisional() {
     let mut comp = Component::new();
+    let body = fresh_volumetric_body(&comp);
     let id = cw_features::volumetric::add_volumetric_model(
         &mut comp,
-        &cw_features::volumetric::VolumetricModelFeatures::create_input(
-            cw_features::volumetric::VolumetricBoundaryBody::BRepBody(cw_topology::BodyId::new(1)),
-        ),
+        &cw_features::volumetric::VolumetricModelFeatures::create_input(body),
     )
     .unwrap();
     assert_eq!(comp.feature(id).unwrap().name(), "Volumetric Model1");
@@ -5611,9 +5629,10 @@ fn volumetric_default_name_keys_provisional() {
 #[ignore = "needs differential confirmation"]
 fn volumetric_to_mesh_roles_provisional() {
     let mut comp = Component::new();
+    let model = fresh_volumetric_model(&comp);
     let id = cw_features::volumetric::add_volumetric_model_to_mesh(
         &mut comp,
-        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(7),
+        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
     )
     .unwrap();
     assert!(
@@ -5652,28 +5671,35 @@ fn volumetric_to_mesh_roles_provisional() {
     );
 }
 
-/// CF-203: the same-component checks are not modelled — the crate id types
-/// carry no component qualification, so a handle from nowhere is accepted.
+/// CF-203: the same-component checks resolve through the owner registry
+/// (finding 4) — the settled rejections for unregistered and foreign handles
+/// are active regressions in the lib tests. What stays unmodelled is the
+/// internal component/asset check (code 2): the registry is the stand-in, so
+/// a handle registered to the component is accepted without any check that
+/// it corresponds to a real asset.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn volumetric_same_component_checks_unmodelled() {
-    // A mesh-body handle that exists nowhere: the §19 same-component check
-    // (code 3 for the model feature) does not run.
+    // A body that exists nowhere in any kernel: the registry is the stand-in
+    // for the internal component/asset check, so the model add accepts it
+    // once it is registered to the component (the settled code-3 rejection
+    // covers only the unregistered and foreign forms).
     let mut comp = Component::new();
+    let body = fresh_volumetric_body(&comp);
     let id = cw_features::volumetric::add_volumetric_model(
         &mut comp,
-        &cw_features::volumetric::VolumetricModelFeatures::create_input(
-            cw_features::volumetric::VolumetricBoundaryBody::MeshBody(999),
-        ),
+        &cw_features::volumetric::VolumetricModelFeatures::create_input(body),
     )
     .unwrap();
     assert!(comp.feature(id).is_some());
-    // The to-mesh side: the model handle is a raw u64; the §19 same-component
-    // sanity check (code 2) is not modelled either.
+    // The to-mesh side: the model handle is a raw u64; the internal sanity
+    // check (code 2) is the registry resolution, and a registered handle is
+    // accepted without an asset check.
     let mut comp2 = Component::new();
+    let model = fresh_volumetric_model(&comp2);
     let id2 = cw_features::volumetric::add_volumetric_model_to_mesh(
         &mut comp2,
-        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(12345),
+        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
     )
     .unwrap();
     assert!(comp2.feature(id2).is_some());
@@ -5686,9 +5712,10 @@ fn volumetric_same_component_checks_unmodelled() {
 #[ignore = "needs differential confirmation"]
 fn volumetric_computed_element_size_unmodelled() {
     let mut comp = Component::new();
+    let model = fresh_volumetric_model(&comp);
     cw_features::volumetric::add_volumetric_model_to_mesh(
         &mut comp,
-        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(7),
+        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
     )
     .unwrap();
     let view = cw_features::volumetric::VolumetricModelToMeshFeatures::new(&comp)
@@ -5716,16 +5743,16 @@ fn volumetric_computed_element_size_unmodelled() {
 #[ignore = "needs differential confirmation"]
 fn volumetric_compute_outputs_pending() {
     let mut comp = Component::new();
+    let body = fresh_volumetric_body(&comp);
     cw_features::volumetric::add_volumetric_model(
         &mut comp,
-        &cw_features::volumetric::VolumetricModelFeatures::create_input(
-            cw_features::volumetric::VolumetricBoundaryBody::BRepBody(cw_topology::BodyId::new(1)),
-        ),
+        &cw_features::volumetric::VolumetricModelFeatures::create_input(body),
     )
     .unwrap();
+    let model = fresh_volumetric_model(&comp);
     cw_features::volumetric::add_volumetric_model_to_mesh(
         &mut comp,
-        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(7),
+        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
     )
     .unwrap();
     let model_view = cw_features::volumetric::VolumetricModelFeatures::new(&comp)
@@ -5739,19 +5766,26 @@ fn volumetric_compute_outputs_pending() {
 }
 
 /// CF-206: the API matches the internal name; the model matches the timeline
-/// name (the internal-name matching is not modelled).
+/// name. The timeline-name matching is now an active regression in the lib
+/// tests (the modelled reading); what stays open is the internal-name FORM —
+/// whether the API accepts the internal name where the timeline name does not
+/// match.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn volumetric_custom_item_by_name_internal() {
     let mut comp = Component::new();
+    let body = fresh_volumetric_body(&comp);
+    // The custom add needs the body to have a volumetric model first (the
+    // model-graph check, code 2).
+    cw_features::volumetric::add_volumetric_model(
+        &mut comp,
+        &cw_features::volumetric::VolumetricModelFeatures::create_input(body),
+    )
+    .unwrap();
     let id = cw_features::volumetric::add_volumetric_custom(
         &mut comp,
         &cw_features::volumetric::VolumetricCustomFeatures::create_input(
-            cw_features::volumetric::VolumetricCustomEntity::BoundaryBody(
-                cw_features::volumetric::VolumetricBoundaryBody::BRepBody(
-                    cw_topology::BodyId::new(1),
-                ),
-            ),
+            cw_features::volumetric::VolumetricCustomEntity::BoundaryBody(body),
         ),
     )
     .unwrap();
@@ -5763,15 +5797,21 @@ fn volumetric_custom_item_by_name_internal() {
     );
 }
 
-/// CF-207: the rollTo-gated parameter expression edits are not modelled —
-/// the shared parameter edit succeeds without the roll-back marker.
+/// CF-207: the raw `ModelParameter` expression edit stays ungated — it
+/// succeeds without the roll-back marker. The Component-level split (finding
+/// 4): `Component::set_parameter_expression` now applies the §1.6 volumetric
+/// exception (the two to-mesh role parameters are rollTo-gated — an active
+/// regression in the lib tests); the raw edit path stays ungated, and whether
+/// the native gated edit corresponds to the raw path or the Component-level
+/// path is the open question.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn volumetric_gated_parameter_edits_unmodelled() {
     let mut comp = Component::new();
+    let model = fresh_volumetric_model(&comp);
     let id = cw_features::volumetric::add_volumetric_model_to_mesh(
         &mut comp,
-        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(7),
+        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
     )
     .unwrap();
     // The feature is not rolled back...
@@ -5779,8 +5819,8 @@ fn volumetric_gated_parameter_edits_unmodelled() {
         comp.rollback_state(id),
         cw_features::RollBackState::NotRolledBack
     ));
-    // ...yet the expression edit still succeeds (the §1.6 exception of line
-    // 157 is not modelled on the shared edit).
+    // ...yet the raw expression edit still succeeds (the raw path stays
+    // ungated; the Component-level gate is the active regression).
     let pid = comp.feature(id).unwrap().parameters()[0];
     comp.param_mut(pid).unwrap().set_expression("1.5");
     assert_eq!(comp.param(pid).unwrap().expression(), "1.5");
