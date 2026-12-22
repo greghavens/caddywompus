@@ -21,6 +21,9 @@ use crate::error::{DesignError, DesignResult, api};
 use crate::types::{BodyKey, EntryKey, OccurrencePath, ValueInput};
 
 /// How a construction plane input is defined.
+// Value types that mirror the API definitions; references carry their geometry inline,
+// so boxing variants is not worth the ergonomic cost.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlaneSetting {
     /// `setByPlane`.
@@ -144,6 +147,9 @@ pub enum PlaneSetting {
 }
 
 /// How a construction axis input is defined.
+// Value types that mirror the API definitions; references carry their geometry inline,
+// so boxing variants is not worth the ergonomic cost.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum AxisSetting {
     /// `setByLine`.
@@ -197,6 +203,9 @@ pub enum AxisSetting {
 }
 
 /// How a construction point input is defined.
+// Value types that mirror the API definitions; references carry their geometry inline,
+// so boxing variants is not worth the ergonomic cost.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum PointSetting {
     /// `setByTwoEdges`.
