@@ -17,7 +17,7 @@ const DEG: f64 = core::f64::consts::PI / 180.0;
 fn precedence_of_unary_minus_and_power() {
     // evaluateExpression("-2^2", "") : 4 here (unary minus binds tighter than `^`).
     assert_eq!(ev("-2^2", "").unwrap(), 4.0);
-    // Fusion's power level (FUN_1801336c0) folds left: `(2^3)^2`.
+    // Fusion's power level folds left: `(2^3)^2`.
     assert_eq!(ev("2^3^2", "").unwrap(), 64.0);
     // Comparisons are one left-associative level; `1 < 2 < 3` compares a boolean.
     assert_eq!(ev("1 < 2 < 3", "").unwrap(), 1.0);

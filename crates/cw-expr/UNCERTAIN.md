@@ -10,10 +10,10 @@ and each has a test in `tests/uncertain.rs` marked
 1. **Precedence of unary minus.** Highest first: unary minus, `^` (left-associative),
    `* / %`, `+ -`, comparisons (one left-associative level), `and`, `or`. So `-2^2` is 4.
    `policy::UNARY_MINUS_ABOVE_POWER`; test `precedence_of_unary_minus_and_power`.
-   RESOLVED: unary minus binds tighter than `^` (the operand is parsed at atom level,
-   `0x1801_32400`), and `^` folds LEFT: the power level is a do-while fold of
-   `OpNode(accumulator, operand)` (`0x1801_336c0`), so `2^3^2` is `(2^3)^2` = 64. The model
-   was flipped to the left fold (parser `pow`) and the test is active, asserting 64.
+   RESOLVED: unary minus binds tighter than `^` (the operand is parsed at atom level), and
+   `^` folds LEFT: the power level is a do-while fold that makes each new power node with the
+   accumulated base as its left operand, so `2^3^2` is `(2^3)^2` = 64. The model was flipped
+   to the left fold (parser `pow`) and the test is active, asserting 64.
 2. **Unary plus** is accepted and dropped. `policy::UNARY_PLUS_ACCEPTED`; test
    `unary_plus_is_rejected`.
    RESOLVED WITH DIVERGENCE: Fusion REJECTS a leading `+`. The atom-level dispatch has no
@@ -26,8 +26,8 @@ and each has a test in `tests/uncertain.rs` marked
    `policy::COMMA_ACCEPTED`; test `comma_is_rejected`.
    RESOLVED WITH DIVERGENCE: a lone comma is not a token (the token-type table has no comma
    entry), so `max(1, 2)` fails to parse in Fusion too — that half of the pin is confirmed.
-   But the plain-number tokenizer (`0x1801_3a9b0`) accepts `,` as a decimal separator beside
-   `.` (test `(c - 0x2c) & 0xfffd == 0`), so `1,5` reads as 1.5 in Fusion while cw rejects
+   But the plain-number tokenizer accepts `,` as a decimal separator beside `.`
+   (test `(c - 0x2c) & 0xfffd == 0`), so `1,5` reads as 1.5 in Fusion while cw rejects
    it. The pin stands (cw rejects both); the divergence is the decimal-comma form.
 4. **Percent sign versus modulo.** `%` right after a number with no operand after it is the
    percent unit (`50%`, `50% + 1`); otherwise it is the modulo operator. A signed operand
@@ -40,13 +40,13 @@ and each has a test in `tests/uncertain.rs` marked
 7. **Escape character** is the backslash, inside quoted text (`\'`, `\"`, `\\`) and in
    curly-brace text (`\{`, `\}`, `\\`). `policy::ESCAPE_CHAR`; test `escape_character`.
    RESOLVED IN PART, PIN STANDS: the escape character is the backslash, confirmed. In
-   single-quoted text the consumer (`0x1801_1f0f0`, called only from `0x1801_1fc00`) maps
+   single-quoted text the escape consumer (called only from the text-literal converter) maps
    `\'`→`'`, `\\`→`\`, `\n`→LF, `\t`→tab and drops the backslash of any other escape. In
-   curly-brace LITERAL text there is no escape handling at all (`0x1801_3c170`: `{` always
-   ends the literal; only control characters are replaced); Fusion's curly-brace escapes
-   exist only inside quoted strings within `{...}` (`0x1801_3cdd0` via `0x1801_3d130` in
-   `0x1801_3bac0`): `\"` `\'` `\\` `\b` `\f` `\n` `\r` `\t` `\v` map to their characters, an
-   unknown escape keeps both characters, a trailing backslash is an error. cw's `\{`/`\}`
+   curly-brace LITERAL text there is no escape handling at all: `{` always ends the literal;
+   only control characters are replaced; Fusion's curly-brace escapes exist only inside quoted
+   strings within `{...}`: `\"` `\'` `\\` `\b` `\f` `\n` `\r` `\t` `\v` map to their
+   characters, an unknown escape keeps both characters, a trailing backslash is an error.
+   cw's `\{`/`\}`
    unescaping is therefore a port convenience, not Fusion behaviour; the curly-brace half of
    the pin diverges.
 8. **Parameter names** start with a letter or `_` and continue with letters, digits or `_`
@@ -65,13 +65,13 @@ and each has a test in `tests/uncertain.rs` marked
     fails to parse at the function name; an unknown name followed by `(` fails to parse; a
     function name without `(` is an unknown parameter. Positions are character indexes.
     Parser `unexpected` / `missing_operand`; test `error_kinds_of_syntax_errors`.
-    RESOLVED: the error reporters are confirmed. Empty text sets ExpressionIsEmpty
-    (`0x1801_38eb0`, setter `0x1801_3e260`). An operator left without an operand, or a token
+    RESOLVED: the error reporters are confirmed. Empty text sets ExpressionIsEmpty. An
+    operator left without an operand, or a token
     that cannot start an operand, followed by end of tokens, sets FailedToParse with the
-    operator flag (`0x1801_38d10`) — cw's IncompleteExpression (`1 +`). Text ending inside
-    parentheses or a call is AbruptTermination (`(1 + 2`, setter `0x1801_3e1c0`); a stray
-    token is FailedToParse without the flag (`1 2`, `0x1801_3e270`). Wrong argument counts
-    and unknown names are settled by the name resolver (`0x1801_325c0`) and the function
+    operator flag — cw's IncompleteExpression (`1 +`). Text ending inside
+    parentheses or a call is AbruptTermination (`(1 + 2`); a stray
+    token is FailedToParse without the flag (`1 2`). Wrong argument counts
+    and unknown names are settled by the name resolver and the function
     dispatch: `pow(2)` and `Sin(1)` fail to parse, a bare `sin` is InvalidVariable. The test
     is active.
 
@@ -86,7 +86,7 @@ and each has a test in `tests/uncertain.rs` marked
     bare sibling takes). `policy::inverse_trig_result_unit`; test
     `inverse_trigonometric_result_unit`.
 15. **`log` is base 10.** `policy::LOG_BASE`; test `log_base`.
-    RESOLVED: the function dispatch (`0x1801_26980`) maps `log` to the base-10 logarithm and
+    RESOLVED: the function dispatch maps `log` to the base-10 logarithm and
     `ln` to the natural logarithm. The test is active.
 16. **Rounding.** `round` rounds halves away from zero; `floor`, `ceil`, `round` and `sign` act
     in the argument's own unit. `policy::round_half`, `policy::rounding_unit`; test
@@ -143,7 +143,7 @@ and each has a test in `tests/uncertain.rs` marked
 
 29. **Result codes.** Success is 0, then the error kinds in the order `ErrorKind` declares
     them, from 1. `policy::result_code`; test `result_code_values`.
-    RESOLVED: the Fusion parse-result setter table (`0x1801_3e1c0`–`0x1801_3e360`) declares
+    RESOLVED: the Fusion parse-result setter table declares
     the kinds in the same order `ErrorKind::ALL` lists them; cw's codes 1–9 sit one above
     Fusion's slots, cw's IncompleteExpression takes the slot Fusion uses for
     FailedToParse-with-operator-flag, cw's ConfiguredVariableUsed matches Fusion's
