@@ -1118,7 +1118,7 @@ mod tests {
             .join(OPTIONS_FILE);
         p.store(&path).unwrap();
         let mut back = Preferences::load(&path);
-        back.design = p.design.clone();
+        back.design = p.design;
         assert_eq!(back, p);
         // Bad members keep their defaults.
         let odd = Preferences::from_json(&json!({"general": {"automateVersioningTimeInterval": 500}}));
