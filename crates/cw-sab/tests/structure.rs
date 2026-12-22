@@ -477,7 +477,9 @@ fn subtype_tokens_need_not_balance() {
         Format::LE4,
         &[&[
             Token::SubtypeOpen,
+            Token::Ident(b"lawintcur"),
             Token::SubtypeOpen,
+            Token::Ident(b"null_law"),
             Token::SubtypeClose,
             Token::SubtypeClose,
         ]],
@@ -491,10 +493,32 @@ fn subtype_tokens_need_not_balance() {
     let file = SabFile::parse(&unmatched).unwrap();
     assert_eq!(file.to_vec().unwrap(), unmatched);
 
+    // A subtype opens with its name, read like a record's name: anything else is the
+    // integer mismatch.
     let bad = stream(Format::LE4, &[&[Token::SubtypeOpen, Token::Int(1)]], |_| {});
     let (kind, offset) = parse_error(&bad);
-    assert!(matches!(kind, ErrorKind::Misplaced(_)));
-    assert_eq!(bad[offset], 0x11);
+    assert_eq!(kind, ErrorKind::MissingTypeName);
+    assert_eq!(kind.restore_code(), Some(75005));
+    assert_eq!(bad[offset], 0x04);
+    // A record may end inside a subtype block, and a record may close more than it opened.
+    let open = stream(
+        Format::LE4,
+        &[&[Token::SubtypeOpen, Token::Ident(b"exactcur"), Token::Int(1)]],
+        |_| {},
+    );
+    SabFile::parse(&open).unwrap();
+    // A byte that is no token tag ends a record, like the end-of-record token.
+    let mut odd = stream(Format::LE4, &[&[Token::Int(7)]], |_| {});
+    let end = odd
+        .windows(6)
+        .position(|w| w == [0x04, 7, 0, 0, 0, 0x11])
+        .unwrap()
+        + 5;
+    odd[end] = 0x42;
+    let file = SabFile::parse(&odd).unwrap();
+    let body = file.records().nth(1).unwrap();
+    assert_eq!(body.bytes().last(), Some(&0x42));
+    assert_eq!(file.to_vec().unwrap(), odd);
 }
 
 #[test]
