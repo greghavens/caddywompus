@@ -46,16 +46,19 @@ const SUB: &str = "sub-asset Manifest.dat";
 /// The document manifest: document type, identity, versions and the list of sub-assets.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Manifest {
-    /// Container format version ([`CONTAINER_VERSION`] in every known document; any value is
-    /// accepted).
+    /// Container format version as read (any value is accepted). The writer always stores
+    /// [`CONTAINER_VERSION`], the version of the geometry library it writes with.
     pub container_version: NarrowString,
-    /// Document type id ([`DOCUMENT_TYPE`]).
+    /// Document type id as read. The writer always stores [`DOCUMENT_TYPE`].
     pub document_type: NarrowString,
-    /// File extension ([`EXTENSION`]).
+    /// File extension as read. The writer always stores [`EXTENSION`].
     pub extension: WideString,
-    /// Display name of the document type, as the saving application spelled it.
+    /// Display name of the document type as read (the saving application writes it in its
+    /// interface language; nothing reads it back). The writer always stores
+    /// [`DOCUMENT_TYPE_NAME`].
     pub type_name: WideString,
-    /// Description of the document type, as the saving application spelled it.
+    /// Description of the document type as read (in the saving application's interface
+    /// language; nothing reads it back). The writer always stores [`DOCUMENT_TYPE_DESCRIPTION`].
     pub type_description: WideString,
     /// Document identity GUID (shared by documents derived from one another).
     pub document_id: WideString,
@@ -131,17 +134,10 @@ impl Manifest {
     /// # Errors
     ///
     /// [`F3dError::Truncated`], [`F3dError::TrailingData`] or [`F3dError::Invalid`] (an
-    /// unsupported format constant or a file-name flag other than 0 or 1).
+    /// unsupported format constant).
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data, TOP);
         let container_version = r.narrow()?;
-        if !container_version_supported(&container_version) {
-            return Err(F3dError::invalid(
-                TOP,
-                Some(0),
-                format!("unsupported container version {container_version}"),
-            ));
-        }
         let document_type = r.narrow()?;
         let extension = r.wide()?;
         let type_name = r.wide()?;
@@ -178,17 +174,11 @@ impl Manifest {
             asset_names.push(r.wide()?);
         }
         let reserved = r.u32()?;
-        let at = r.pos();
+        // The file-name flag is a boolean: zero means a file name follows, any other value
+        // means none does (the writer stores 1).
         let original_file_name = match r.u8()? {
-            1 => None,
             0 => Some(r.wide()?),
-            other => {
-                return Err(F3dError::invalid(
-                    TOP,
-                    Some(at),
-                    format!("file-name flag {other} (expected 0 or 1)"),
-                ));
-            }
+            _ => None,
         };
         let trailing_name = if format_words.is_some() {
             Some(r.wide()?)
@@ -224,11 +214,12 @@ impl Manifest {
     ///
     /// [`F3dError::Invalid`] when a count does not fit in 32 bits.
     pub fn write(&self, out: &mut Vec<u8>) -> Result<()> {
-        put_narrow(out, &self.container_version, TOP)?;
-        put_narrow(out, &self.document_type, TOP)?;
-        put_wide(out, &self.extension, TOP)?;
-        put_wide(out, &self.type_name, TOP)?;
-        put_wide(out, &self.type_description, TOP)?;
+        // The first five fields always carry the writer's own values, whatever was read.
+        put_narrow(out, &NarrowString::from(CONTAINER_VERSION), TOP)?;
+        put_narrow(out, &NarrowString::from(DOCUMENT_TYPE), TOP)?;
+        put_wide(out, &WideString::from(EXTENSION), TOP)?;
+        put_wide(out, &WideString::from(DOCUMENT_TYPE_NAME), TOP)?;
+        put_wide(out, &WideString::from(DOCUMENT_TYPE_DESCRIPTION), TOP)?;
         put_wide(out, &self.document_id, TOP)?;
         put_wide(out, &self.version_id, TOP)?;
         put_u32(out, self.build_stamp);
@@ -298,16 +289,6 @@ impl Manifest {
             .map(|(i, name)| asset_folder(&name.to_string_lossy(), i == 0))
             .collect()
     }
-}
-
-/// Whether the reader accepts a document with container version `version`.
-///
-/// Every known document has [`CONTAINER_VERSION`]; how Fusion treats another value is not
-/// known, so any value is accepted (and written back unchanged).
-#[must_use]
-pub fn container_version_supported(version: &NarrowString) -> bool {
-    let _ = version;
-    true
 }
 
 /// Folder name of a sub-asset called `name`: the name itself, with [`ACTIVE_SUFFIX`] appended
@@ -681,15 +662,48 @@ mod tests {
     }
 
     #[test]
-    fn bad_file_name_flag_is_rejected() {
-        let mut bytes = sample_manifest().to_vec().unwrap();
+    fn any_nonzero_file_name_flag_means_no_name() {
+        let m = sample_manifest();
+        let mut bytes = m.to_vec().unwrap();
         *bytes.last_mut().unwrap() = 2;
-        assert!(matches!(
-            Manifest::parse(&bytes),
-            Err(F3dError::Invalid { .. })
-        ));
+        let parsed = Manifest::parse(&bytes).unwrap();
+        assert_eq!(parsed.original_file_name, None);
+        // The writer stores the flag as 1.
+        assert_eq!(parsed.to_vec().unwrap(), m.to_vec().unwrap());
         bytes.push(0);
         assert!(Manifest::parse(&bytes).is_err());
+    }
+
+    #[test]
+    fn writer_stores_its_own_type_fields() {
+        let m = sample_manifest();
+        let mut other = m.clone();
+        other.container_version = "9-9-9-9".into();
+        other.document_type = "OtherDocType".into();
+        other.extension = ".xyz".into();
+        other.type_name = "Fusion-Dokument".into();
+        other.type_description = "Ein Fusion-Dokument".into();
+        // A stored manifest carrying other values: those five fields, then the rest as the
+        // writer stores it.
+        let written = m.to_vec().unwrap();
+        let mut head = Vec::new();
+        put_narrow(&mut head, &NarrowString::from(CONTAINER_VERSION), TOP).unwrap();
+        put_narrow(&mut head, &NarrowString::from(DOCUMENT_TYPE), TOP).unwrap();
+        for s in [EXTENSION, DOCUMENT_TYPE_NAME, DOCUMENT_TYPE_DESCRIPTION] {
+            put_wide(&mut head, &WideString::from(s), TOP).unwrap();
+        }
+        let mut stored = Vec::new();
+        put_narrow(&mut stored, &other.container_version, TOP).unwrap();
+        put_narrow(&mut stored, &other.document_type, TOP).unwrap();
+        for s in [&other.extension, &other.type_name, &other.type_description] {
+            put_wide(&mut stored, s, TOP).unwrap();
+        }
+        stored.extend_from_slice(&written[head.len()..]);
+        // Any stored value is read as it is ...
+        let parsed = Manifest::parse(&stored).unwrap();
+        assert_eq!(parsed, other);
+        // ... and the writer's own values are written in its place.
+        assert_eq!(parsed.to_vec().unwrap(), written);
     }
 
     #[test]

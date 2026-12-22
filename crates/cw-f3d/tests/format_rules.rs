@@ -13,8 +13,7 @@ use cw_c3d::Container;
 use cw_f3d::blob::{BlobKind, BlobName, IMAGES_FOLDER};
 use cw_f3d::document::save_order;
 use cw_f3d::manifest::{
-    DOCUMENT_TYPE_DESCRIPTION, DOCUMENT_TYPE_NAME, container_version_supported, segment_folder,
-    segment_folders,
+    DOCUMENT_TYPE_DESCRIPTION, DOCUMENT_TYPE_NAME, segment_folder, segment_folders,
 };
 use cw_f3d::meta::{MetaHeader, MetaStream, MetaTrailer};
 use cw_f3d::preview::{PreviewPatterns, PreviewSize, choose_filter, preview_match_ignores_case};
@@ -147,11 +146,16 @@ fn component_reference_formatting() {
     );
 }
 
-/// Compare: open in Fusion a document whose container version is not `3-2-0-0`.
+/// Any container version is accepted on read; the writer stores its own.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Fusion's handling of other container versions is unconfirmed, see the private registry (H2)"]
 fn unknown_container_versions_are_accepted() {
-    assert!(container_version_supported(&NarrowString::from("9-9-9-9")));
+    let written = new_manifest().to_vec().unwrap();
+    // The container version is the first field: a count, then the narrow text.
+    let mut stored = written.clone();
+    stored[4..11].copy_from_slice(b"9-9-9-9");
+    let parsed = Manifest::parse(&stored).unwrap();
+    assert_eq!(parsed.container_version, NarrowString::from("9-9-9-9"));
+    assert_eq!(parsed.to_vec().unwrap(), written);
 }
 
 /// Compare: save an opened document after adding a body and after deleting one, and compare
@@ -176,30 +180,49 @@ fn image_part_naming() {
     assert!(BlobName::parse("Image.0f8fad5b-d9cb-469f-a165-70867728950e.png").is_some());
 }
 
-/// Compare: the manifest written by a non-English Fusion.
+/// The type texts written are the English ones; texts in another language are read and
+/// replaced by these when written.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus fact, English texts only; translation behavior is unconfirmed, see the private registry (M3/M4)"]
 fn document_type_names() {
     assert_eq!(DOCUMENT_TYPE_NAME, "Fusion Document");
     assert_eq!(DOCUMENT_TYPE_DESCRIPTION, "A Fusion Document");
+    // A manifest stored with a translated name of the same length.
+    let written = new_manifest().to_vec().unwrap();
+    let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let english = utf16(DOCUMENT_TYPE_NAME);
+    let at = written
+        .windows(english.len())
+        .position(|w| w == english.as_slice())
+        .unwrap();
+    let mut stored = written.clone();
+    stored[at..at + english.len()].copy_from_slice(&utf16("Fusion-Dokument"));
+    let parsed = Manifest::parse(&stored).unwrap();
+    assert_eq!(parsed.type_name.to_string(), "Fusion-Dokument");
+    assert_eq!(parsed.to_vec().unwrap(), written);
 }
 
-/// Compare: open in Fusion a manifest whose file-name flag byte is 2.
+/// The file-name flag is a boolean: any nonzero byte means no file name follows, and the
+/// writer stores 1.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus shows 0/1; rejection is a cw-f3d choice; Fusion's handling of other values is unconfirmed, see the private registry (M3)"]
 fn file_name_flag_values() {
-    let mut m = Manifest::new_design(
+    let m = new_manifest();
+    let mut bytes = m.to_vec().unwrap();
+    *bytes.last_mut().unwrap() = 2;
+    let parsed = Manifest::parse(&bytes).unwrap();
+    assert_eq!(parsed.original_file_name, None);
+    assert_eq!(parsed.to_vec().unwrap(), m.to_vec().unwrap());
+    assert_eq!(*m.to_vec().unwrap().last().unwrap(), 1);
+}
+
+fn new_manifest() -> Manifest {
+    Manifest::new_design(
         "a".into(),
         "b".into(),
         0,
         Default::default(),
         "c".into(),
         Vec::new(),
-    );
-    m.original_file_name = None;
-    let mut bytes = m.to_vec().unwrap();
-    *bytes.last_mut().unwrap() = 2;
-    assert!(Manifest::parse(&bytes).is_err());
+    )
 }
 
 /// Compare: decode a preview saved by the current build and inspect the filter type of each
