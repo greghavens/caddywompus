@@ -283,6 +283,10 @@ pub struct Shell {
     pub(crate) recovery_dialog: Option<crate::recovery_ui::RecoveryDialog>,
     /// When the last backup round ran.
     pub(crate) last_backup: Option<std::time::Instant>,
+    /// The ground plane placement (Ground Plane Offset).
+    pub(crate) ground_plane: crate::ground_dialog::GroundPlane,
+    /// The Ground Plane Offset dialog while open.
+    pub(crate) ground_dialog: Option<crate::ground_dialog::GroundPlane>,
     /// The Change Active Units dialog while open.
     pub(crate) units_dialog: Option<crate::units_dialog::UnitsDialog>,
     /// The orbit centre set by Set Orbit Center (none: the camera target).
@@ -359,6 +363,8 @@ impl Shell {
             close_prompts: crate::save_prompt::ClosePrompts::default(),
             orbit_center: None,
             units_dialog: None,
+            ground_plane: crate::ground_dialog::GroundPlane::default(),
+            ground_dialog: None,
             picking_orbit_center: false,
         }
     }
@@ -751,6 +757,7 @@ impl Shell {
             .rect;
         self.grid_dialog_window(&ctx, canvas);
         self.units_dialog_window(&ctx, canvas);
+        self.ground_dialog_window(&ctx, canvas);
         self.rename_dialog(&ctx);
         self.preferences_window(&ctx);
         self.recovery_window(&ctx, &mut DesktopPrompter);

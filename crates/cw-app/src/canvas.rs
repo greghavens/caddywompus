@@ -532,6 +532,9 @@ impl Shell {
             "FusionChangeActiveUnitsCommand" | "ChangeActiveUnitsCommand" => {
                 self.open_units_dialog();
             }
+            "GroundPlaneOffsetCommand" => {
+                self.ground_dialog = Some(self.ground_plane);
+            }
             "SetOrbitCenterCommand" => {
                 self.picking_orbit_center = true;
                 self.status = "Click the point to orbit about".to_owned();
