@@ -1667,10 +1667,19 @@ mod tests {
         assert!(e.text().contains("' '"), "{}", e.text());
         let e = sch.add_port(m, "A:B;C", TOP, 0, IO).unwrap_err();
         assert!(e.text().contains("';'"), "{}", e.text());
-        assert_eq!(port_kind(&mut sch, m, "A\u{1}"), Some("name.forbidden_char"));
-        assert_eq!(port_kind(&mut sch, m, "A\u{7f}"), Some("name.forbidden_char"));
+        assert_eq!(
+            port_kind(&mut sch, m, "A\u{1}"),
+            Some("name.forbidden_char")
+        );
+        assert_eq!(
+            port_kind(&mut sch, m, "A\u{7f}"),
+            Some("name.forbidden_char")
+        );
         // Forbidden characters win over a broken bus specification.
-        assert_eq!(port_kind(&mut sch, m, "D[0..1 "), Some("name.forbidden_char"));
+        assert_eq!(
+            port_kind(&mut sch, m, "D[0..1 "),
+            Some("name.forbidden_char")
+        );
         assert_eq!(port_kind(&mut sch, m, "D[0..1"), Some("port_bus_invalid"));
         assert_eq!(port_kind(&mut sch, m, "D[3..1]"), Some("port_bus_invalid"));
         assert_eq!(port_kind(&mut sch, m, ",]"), Some("port_bus_invalid"));
