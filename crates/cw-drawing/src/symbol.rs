@@ -442,20 +442,12 @@ impl Drawing {
         self.sheet(sheet).map_or(0, |s| s.content.symbols.len())
     }
 
-    /// The symbol at an index. Indices resolve among datum identifiers only; an index past
-    /// the total symbol count, or one no datum identifier answers, gives `None`.
+    /// The symbol at an index: positional over all the sheet's symbols in creation order,
+    /// whatever their type. A negative index or one at or past the count gives `None`.
     pub fn symbol_item(&self, sheet: SheetId, index: i64) -> Option<EntityId> {
         let s = self.sheet(sheet).ok()?;
-        let i = usize::try_from(index).ok().filter(|i| *i < 1 << 31)?;
-        if i >= s.content.symbols.len() {
-            return None;
-        }
-        s.content
-            .symbols
-            .iter()
-            .filter(|x| x.symbol_type() == SymbolTypes::DatumIdentifier)
-            .nth(i)
-            .map(|x| x.id)
+        let i = usize::try_from(index).ok()?;
+        s.content.symbols.get(i).map(|x| x.id)
     }
 
     /// A symbol.
