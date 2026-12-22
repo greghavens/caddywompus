@@ -956,3 +956,42 @@ succeeds. Whether the real `add` fails for a valid input (and how) is
 unsettled.
 **Needs:** oracle compute/health report for an emboss created by `add`.
 **Pin:** `emboss_add_creation_failure`.
+
+### CF-93 — extend add-without-distance report
+§24.7's extend row lists no `add` failure (unlike the draft/loft/emboss rows),
+but `distance` has no default and comes from `createInput`; the model's `add`
+rejects a missing distance with code 3. Whether the real `add` fails for an
+input without a distance (and how) is unsettled — the real API can only reach
+`add` through `createInput`, which requires a distance.
+**Needs:** differential confirmation of `add` with an input whose distance was
+cleared after `createInput`.
+**Pin:** `extend_add_without_distance`.
+
+### CF-94 — extend feature-setter check order
+§1.6 notes the gate is not always the first check — several setters validate
+their arguments first (null arguments, enum ranges) — but §13 does not give the
+per-member order for the extend setters. The model runs the argument checks
+first, then the gate (the §9.3 circular-pattern precedent). Whether the real
+`setInputEntities`/`extendType`/`extendAlignment` setters check before the gate
+is unsettled.
+**Needs:** differential confirmation of an out-of-range/null setter call with
+the marker at the end.
+**Pin:** `extend_setter_check_order`.
+
+### CF-95 — extend setInputEntities success return
+§13.3's `setInputEntities(edges, isChainingEnabled = true) -> bool` returns a
+bool whose success value is not settled (the CF-86 precedent); the model
+returns true.
+**Needs:** oracle readback of the bool returned by `setInputEntities`.
+**Pin:** `extend_set_input_entities_bool_return`.
+
+### CF-96 — extend edge rules unmodelled
+§13.1's edge rules — only the outer (boundary) edges of an **open** body, all
+from one body, Tangent/Perpendicular need end-point connection, chaining adds
+tangent/curvature-continuous connected edges, Natural/Tangent need a positive
+distance — are kernel properties this layer cannot read: the model accepts any
+edge references and any distance sign. How the real path rejects violations (or
+when) is unsettled.
+**Needs:** differential confirmation of `createInput` with closed-body edges or
+a negative distance on a Natural type.
+**Pin:** `extend_edge_rules_unmodelled`.

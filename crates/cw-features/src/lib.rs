@@ -51,6 +51,7 @@ pub mod compute;
 pub mod draft;
 pub mod emboss;
 pub mod error;
+pub mod extend;
 pub mod extent;
 pub mod extrude;
 pub mod extrude_add;
@@ -100,6 +101,10 @@ pub use emboss::{EmbossFeature, EmbossFeatureInput, EmbossFeatures, EmbossState,
 pub use error::{
     CallScope, FeatureError, FeatureErrorCode, LastErrorRecord, call_member, clear_last_error,
     get_last_error, log_error, log_error_at, record_feature_error,
+};
+pub use extend::{
+    ExtendFeature, ExtendFeatureInput, ExtendFeatures, ExtendState, SurfaceExtendAlignment,
+    SurfaceExtendTypes, add_extend,
 };
 pub use extent::{
     BaseMember, ExtentDefinition, ExtentDirection, ExtentEntity, ExtentId, ExtentKindData,

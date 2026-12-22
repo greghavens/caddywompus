@@ -37,6 +37,7 @@ use crate::compute::Computed;
 use crate::draft::DraftState;
 use crate::emboss::EmbossState;
 use crate::error::{FeatureError, call_member};
+use crate::extend::ExtendState;
 use crate::extent::{ExtentDefinition, ExtentId};
 use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileId};
 use crate::feature::{ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureId};
@@ -202,6 +203,10 @@ pub struct Component {
     /// features that are not embosses or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
     emboss_states: Vec<Option<EmbossState>>,
+    /// The stored extend state (A-L §13), indexed by [`FeatureId`]; `None` for
+    /// features that are not extends or that have been deleted. Stored on
+    /// parametric designs only (§6.3 state pattern).
+    extend_states: Vec<Option<ExtendState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -244,6 +249,7 @@ impl Component {
             circular_pattern_states: Vec::new(),
             draft_states: Vec::new(),
             emboss_states: Vec::new(),
+            extend_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1074,6 +1080,43 @@ impl Component {
         self.emboss_states[idx] = Some(state);
     }
 
+    /// The stored extend state of a live extend feature (A-L §13), when it has
+    /// one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn extend_state(&self, id: FeatureId) -> Option<&ExtendState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.extend_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored extend state of a live extend feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn extend_state_mut(&mut self, id: FeatureId) -> Option<&mut ExtendState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.extend_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the extend state of an extend feature (the extend `add` path
+    /// allocates the state; the table is parallel to the feature arena, `None`
+    /// for non-extends). A foreign handle stores nothing here (finding 2).
+    pub fn set_extend_state(&mut self, id: FeatureId, state: ExtendState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.extend_states.len() <= idx {
+            self.extend_states.resize(idx + 1, None);
+        }
+        self.extend_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1367,6 +1410,10 @@ impl Component {
         }
         // The emboss table loses the feature with it too (A-L §12).
         if let Some(slot) = self.emboss_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The extend table loses the feature with it too (A-L §13).
+        if let Some(slot) = self.extend_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

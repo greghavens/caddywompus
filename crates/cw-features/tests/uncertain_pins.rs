@@ -2577,3 +2577,106 @@ fn emboss_add_creation_failure() {
     // add fails (and how) is unsettled.
     assert!(add_emboss(&mut comp, &input).is_ok());
 }
+
+/// CF-93: §24.7's extend row lists no `add` failure, but the model's `add`
+/// rejects a missing distance with code 3 (distance has no default).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn extend_add_without_distance() {
+    use cw_features::extend::ExtendFeatureInput;
+    use cw_features::{Component, add_extend};
+    use cw_topology::EdgeId;
+
+    let mut comp = Component::new();
+    // A fresh input carries no distance (it comes from createInput); the
+    // model's add then fails with code 3.
+    let mut input = ExtendFeatureInput::new();
+    input.set_edges(Some(vec![EdgeId::new(0)])).unwrap();
+    assert!(add_extend(&mut comp, &input).is_err());
+}
+
+/// CF-94: §13 does not give the per-member check order for the extend setters;
+/// the model runs the argument checks first, then the gate.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn extend_setter_check_order() {
+    use cw_features::extend::{ExtendFeatures, SurfaceExtendTypes};
+    use cw_features::{Component, add_extend};
+    use cw_topology::EdgeId;
+
+    let mut comp = Component::new();
+    let input = ExtendFeatures::create_input(
+        vec![EdgeId::new(0)],
+        cw_features::extent::ValueInput::Real(0.3),
+        SurfaceExtendTypes::NaturalSurfaceExtendType,
+    );
+    let id = add_extend(&mut comp, &input).unwrap();
+    // The marker is at the end. An out-of-range value fails with EnumOutOfRange
+    // BEFORE the gate would fail (the modelled order).
+    let err =
+        cw_features::extend::ExtendFeature::set_extend_type_raw(&mut comp, id, 3).unwrap_err();
+    assert!(matches!(
+        err,
+        cw_features::error::FeatureError::EnumOutOfRange("extendType")
+    ));
+    // A null edge list fails with NullArgument BEFORE the gate (the modelled
+    // order).
+    let err = cw_features::extend::ExtendFeature::set_input_entities(&mut comp, id, None, true)
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        cw_features::error::FeatureError::NullArgument("edges")
+    ));
+}
+
+/// CF-95: §13.3's `setInputEntities -> bool` success value is not settled; the
+/// model returns true.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn extend_set_input_entities_bool_return() {
+    use cw_features::extend::{ExtendFeatures, SurfaceExtendTypes};
+    use cw_features::{Component, add_extend};
+    use cw_topology::EdgeId;
+
+    let mut comp = Component::new();
+    let input = ExtendFeatures::create_input(
+        vec![EdgeId::new(0)],
+        cw_features::extent::ValueInput::Real(0.3),
+        SurfaceExtendTypes::NaturalSurfaceExtendType,
+    );
+    let id = add_extend(&mut comp, &input).unwrap();
+    comp.roll_to(id).unwrap();
+    let ok = cw_features::extend::ExtendFeature::set_input_entities(
+        &mut comp,
+        id,
+        Some(vec![EdgeId::new(0), EdgeId::new(1)]),
+        true,
+    )
+    .unwrap();
+    // The model returns true; the real success value is unsettled.
+    assert!(ok);
+}
+
+/// CF-96: §13.1's edge rules (open body, single body, end-point connection,
+/// chaining continuity, positive distance for Natural/Tangent) are kernel
+/// properties this layer cannot read — the model accepts any edge references
+/// and any distance sign.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn extend_edge_rules_unmodelled() {
+    use cw_features::extend::{ExtendFeatures, SurfaceExtendTypes};
+    use cw_topology::EdgeId;
+
+    // A negative distance on a Natural type passes the model's type check; the
+    // positive-distance rule is not modelled.
+    let input = ExtendFeatures::create_input(
+        vec![EdgeId::new(0)],
+        cw_features::extent::ValueInput::Real(-0.3),
+        SurfaceExtendTypes::NaturalSurfaceExtendType,
+    );
+    assert_eq!(input.edges(), &[EdgeId::new(0)][..]);
+    assert_eq!(
+        input.distance(),
+        Some(&cw_features::extent::ValueInput::Real(-0.3))
+    );
+}
