@@ -9,9 +9,10 @@
 //!
 //! Fusion's `add` also creates a text `ModelParameter` and a height `ModelParameter`
 //! (except on the retired `createInput`); those live in the parameter table the crate does
-//! not model (the §6.4 BRep / request-dispatch precedent), so `add_text` records the entity
-//! only. Glyph layout, font resolution, `explode`/`asCurves` and the height `ModelParameter`
-//! are §9.5 text-engine surface, absent from this crate.
+//! not model (the §6.4 BRep / request-dispatch precedent). The entity keeps the input's
+//! height, font, angle, flips and layout ([`TextFormat`]). Glyph layout, font resolution,
+//! `explode`/`asCurves` and the height `ModelParameter` are §9.5 text-engine surface,
+//! absent from this crate.
 
 use crate::entity::{EntityId, SketchCurve, SketchEntity, SketchText, TextKind, TextPlane};
 use crate::error::SketchError;
@@ -41,10 +42,9 @@ pub enum VerticalAlignments {
 /// The layout definition a `setAs*` call selects (§9.2). `None` until one succeeds; reading
 /// the unset definition raises code 2 in Python (§9.2), which the crate's `Option` models.
 ///
-/// The path is a `SketchCurve`; Fusion also accepts a `BRepEdge`, which the crate does
-/// not model (the §6.4 absence precedent). The definition is recorded on the input; the
-/// created entity stores only the placement geometry (the path itself has no entity field —
-/// registered).
+/// The path is a `SketchCurve` of the sketch the text is added to; Fusion also accepts a
+/// `BRepEdge`, which the crate does not model (the §6.4 absence precedent). The created
+/// entity keeps the definition as a [`TextLayout`], with the path as a live curve id.
 #[derive(Clone, Debug)]
 pub enum TextDefinition {
     /// `setAsFitOnPath(path, isAbovePath)`: character spacing stretched so the text spans the
@@ -71,6 +71,108 @@ pub enum TextDefinition {
         vertical: VerticalAlignments,
         character_spacing: f64,
     },
+}
+
+/// The layout a text entity keeps from its input's definition (§9.2–9.3). Path text holds
+/// its path as the id of a curve of the same sketch: the text follows that live curve, and
+/// deleting the curve deletes the text with it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextLayout {
+    /// Spread over the whole path.
+    FitOnPath { path: EntityId, is_above_path: bool },
+    /// Along the path, aligned and spaced as given.
+    AlongPath {
+        path: EntityId,
+        is_above_path: bool,
+        horizontal: HorizontalAlignments,
+        character_spacing: f64,
+    },
+    /// In the box with these opposite corners (sketch space).
+    MultiLine {
+        corner: Point3,
+        diagonal: Point3,
+        horizontal: HorizontalAlignments,
+        vertical: VerticalAlignments,
+        character_spacing: f64,
+    },
+}
+
+/// The definition and style a text entity keeps from its input: height, font, the retired
+/// form's angle and flips, and the layout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextFormat {
+    pub(crate) height: ValueInput,
+    pub(crate) font_name: String,
+    pub(crate) angle: f64,
+    pub(crate) is_horizontal_flip: bool,
+    pub(crate) is_vertical_flip: bool,
+    pub(crate) layout: Option<TextLayout>,
+}
+
+impl Default for TextFormat {
+    fn default() -> Self {
+        Self {
+            height: ValueInput::Real(DEFAULT_INPUT_HEIGHT_CM),
+            font_name: DEFAULT_FONT_NAME.to_string(),
+            angle: 0.0,
+            is_horizontal_flip: false,
+            is_vertical_flip: false,
+            layout: None,
+        }
+    }
+}
+
+impl TextFormat {
+    /// The height in cm, or `None` when it is an unevaluable expression.
+    #[must_use]
+    pub fn height(&self) -> Option<f64> {
+        self.height.as_real()
+    }
+
+    /// The height as given (a real in cm, or a length expression).
+    #[must_use]
+    pub fn height2(&self) -> &ValueInput {
+        &self.height
+    }
+
+    /// The font family name.
+    #[must_use]
+    pub fn font_name(&self) -> &str {
+        &self.font_name
+    }
+
+    /// The retired form's angle (rad from sketch X).
+    #[must_use]
+    pub fn angle(&self) -> f64 {
+        self.angle
+    }
+
+    #[must_use]
+    pub fn is_horizontal_flip(&self) -> bool {
+        self.is_horizontal_flip
+    }
+
+    #[must_use]
+    pub fn is_vertical_flip(&self) -> bool {
+        self.is_vertical_flip
+    }
+
+    /// The layout; `None` for the retired single-line form.
+    #[must_use]
+    pub fn layout(&self) -> Option<&TextLayout> {
+        self.layout.as_ref()
+    }
+
+    /// The path curve of path text.
+    #[must_use]
+    pub fn path(&self) -> Option<EntityId> {
+        match &self.layout {
+            Some(TextLayout::FitOnPath { path, .. } | TextLayout::AlongPath { path, .. }) => {
+                Some(*path)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The default font family (§9.2: a new input's `fontName` is `Arial`).
@@ -390,16 +492,61 @@ impl Sketch {
     /// definition and yields [`TextKind::LegacyText`].
     ///
     /// Placement: legacy text takes the placement matrix from the position/angle/flips;
-    /// multi-line text takes the X-Y box plane; path text has no entity path field (the
-    /// definition records it), so its plane is `None` (registered — UNCERTAIN item 55).
+    /// multi-line text takes the X-Y box plane; path text follows its path curve, so it has
+    /// no plane of its own (UNCERTAIN item 55). The entity keeps the input's style and
+    /// layout ([`SketchText::format`](crate::entity::SketchText::format)).
     ///
     /// # Errors
     /// Code 2 [`SketchError::InternalValidation`] `"missing_text_definition"` when a
-    /// definition is required but absent (the key is the crate's own — UNCERTAIN item 54).
+    /// definition is required but absent (the key is the crate's own — UNCERTAIN item 54);
+    /// code 3 [`SketchError::InvalidGeometry`] `"text_path_not_in_sketch"` when the path is
+    /// not a curve of this sketch.
     pub fn add_text(&mut self, input: SketchTextInput) -> Result<EntityId, SketchError> {
         if input.definition_required && input.definition.is_none() {
             return Err(SketchError::InternalValidation("missing_text_definition"));
         }
+        let layout = match &input.definition {
+            None => None,
+            Some(TextDefinition::FitOnPath {
+                path,
+                is_above_path,
+            }) => Some(TextLayout::FitOnPath {
+                path: self.text_path(path)?,
+                is_above_path: *is_above_path,
+            }),
+            Some(TextDefinition::AlongPath {
+                path,
+                is_above_path,
+                horizontal,
+                character_spacing,
+            }) => Some(TextLayout::AlongPath {
+                path: self.text_path(path)?,
+                is_above_path: *is_above_path,
+                horizontal: *horizontal,
+                character_spacing: *character_spacing,
+            }),
+            Some(TextDefinition::MultiLine {
+                corner,
+                diagonal,
+                horizontal,
+                vertical,
+                character_spacing,
+            }) => Some(TextLayout::MultiLine {
+                corner: *corner,
+                diagonal: *diagonal,
+                horizontal: *horizontal,
+                vertical: *vertical,
+                character_spacing: *character_spacing,
+            }),
+        };
+        let format = TextFormat {
+            height: input.height.clone(),
+            font_name: input.font_name.clone(),
+            angle: input.angle,
+            is_horizontal_flip: input.is_horizontal_flip,
+            is_vertical_flip: input.is_vertical_flip,
+            layout,
+        };
         let (kind, matrix, plane) = match &input.definition {
             Some(TextDefinition::MultiLine { corner, .. }) => (
                 TextKind::MultiLineText,
@@ -412,8 +559,8 @@ impl Sketch {
                 )),
             ),
             Some(TextDefinition::FitOnPath { .. }) | Some(TextDefinition::AlongPath { .. }) => {
-                // Path text: the entity has no path field (the definition records it); the
-                // plane is left unset (UNCERTAIN item 55).
+                // Path text follows its path curve; it has no plane of its own (UNCERTAIN
+                // item 55).
                 (TextKind::PathText, None, None)
             }
             None => (TextKind::LegacyText, Some(legacy_matrix(&input)), None),
@@ -429,8 +576,24 @@ impl Sketch {
             is_fixed: false,
             is_reference: false,
             is_visible: true,
+            format,
         }));
         Ok(id)
+    }
+
+    /// The id of a text path: the curve must be one of this sketch's curves — same id,
+    /// same kind and the same defining points.
+    fn text_path(&self, path: &SketchCurve) -> Result<EntityId, SketchError> {
+        match self.entity_by_id(path.id()) {
+            Some(SketchEntity::Curve(c))
+                if c.kind() == path.kind()
+                    && crate::solve::features(c.geometry())
+                        == crate::solve::features(path.geometry()) =>
+            {
+                Ok(c.id())
+            }
+            _ => Err(SketchError::InvalidGeometry("text_path_not_in_sketch")),
+        }
     }
 }
 
@@ -622,28 +785,142 @@ mod tests {
         assert!(text.is2d());
     }
 
+    /// A line of `s` from (10, 0) to (0, 10) and its curve record (the text path input).
+    fn path_line(s: &mut Sketch) -> (EntityId, SketchCurve) {
+        let id = s
+            .add_line_by_two_points(
+                Some(crate::sketch::PointArg::Raw(Point3::new(10.0, 0.0, 0.0))),
+                Some(crate::sketch::PointArg::Raw(Point3::new(0.0, 10.0, 0.0))),
+            )
+            .expect("line");
+        match s.entity_by_id(id) {
+            Some(SE::Curve(c)) => (id, c.clone()),
+            other => panic!("expected a curve, got {other:?}"),
+        }
+    }
+
     #[test]
     fn add_text_path_text_kind() {
         let mut s = Sketch::new("Text", M4::IDENTITY);
+        let (line, curve) = path_line(&mut s);
         let mut input = SketchTextInput::create_input3("t", ValueInput::Real(1.0)).expect("input");
-        let line = crate::entity::SketchLine::new(
-            Point3::new(10.0, 0.0, 0.0),
-            Point3::new(0.0, 10.0, 0.0),
-        );
-        input.set_as_fit_on_path(
-            crate::entity::SketchCurve::fresh(
-                0,
-                crate::entity::CurveKind::Line,
-                crate::entity::CurveGeometry::Line(line),
-                vec![],
-            ),
-            true,
-        );
+        input.set_as_fit_on_path(curve, true);
         let id = s.add_text(input).expect("add");
         let text = text_of(&s, id);
         assert_eq!(text.kind(), TextKind::PathText);
-        // The entity has no path field; the plane is unset (UNCERTAIN item 55).
+        assert_eq!(
+            text.format().layout(),
+            Some(&TextLayout::FitOnPath {
+                path: line,
+                is_above_path: true,
+            })
+        );
+        // Path text has no plane of its own (UNCERTAIN item 55).
         assert!(!text.is2d());
+    }
+
+    #[test]
+    fn path_text_keeps_its_definition_and_style() {
+        let mut s = Sketch::new("Text", M4::IDENTITY);
+        let (line, curve) = path_line(&mut s);
+        let mut input =
+            SketchTextInput::create_input3("'Gap ' + g1", ValueInput::Expression("4 mm".into()))
+                .expect("input");
+        input.set_font_name("Courier");
+        input.set_as_along_path(curve, false, HorizontalAlignments::Right, 50.0);
+        let id = s.add_text(input).expect("add");
+        let check = |s: &Sketch| {
+            let text = text_of(s, id);
+            let format = text.format();
+            assert_eq!(format.font_name(), "Courier");
+            assert_eq!(format.height2(), &ValueInput::Expression("4 mm".into()));
+            assert_eq!(format.height(), None);
+            assert_eq!(format.path(), Some(line));
+            assert_eq!(
+                format.layout(),
+                Some(&TextLayout::AlongPath {
+                    path: line,
+                    is_above_path: false,
+                    horizontal: HorizontalAlignments::Right,
+                    character_spacing: 50.0,
+                })
+            );
+        };
+        check(&s);
+        // Moving the path keeps the text on the same live curve.
+        let shift = M4::from_translation(Vector3::new(1.0, 2.0, 0.0));
+        s.move_entities(&[crate::sketch::SketchEntityArg::Entity(line)], &shift)
+            .expect("move path");
+        check(&s);
+        // Moving the text itself keeps the definition too.
+        s.move_entities(&[crate::sketch::SketchEntityArg::Entity(id)], &shift)
+            .expect("move text");
+        check(&s);
+        // Deleting the path deletes the text that follows it.
+        assert!(s.delete_entity(line));
+        assert!(s.entity_by_id(id).is_none());
+    }
+
+    #[test]
+    fn multi_line_text_keeps_its_box_alignment_and_spacing() {
+        let mut s = Sketch::new("Text", M4::IDENTITY);
+        let mut input = SketchTextInput::create_input3("t", ValueInput::Real(0.5)).expect("in");
+        input
+            .set_as_multi_line(
+                Point3::new(1.0, 1.0, 0.0),
+                Point3::new(5.0, 4.0, 0.0),
+                HorizontalAlignments::Center,
+                VerticalAlignments::Bottom,
+                25.0,
+            )
+            .expect("box");
+        let id = s.add_text(input).expect("add");
+        let layout = |s: &Sketch| text_of(s, id).format().layout().cloned();
+        assert_eq!(
+            layout(&s),
+            Some(TextLayout::MultiLine {
+                corner: Point3::new(1.0, 1.0, 0.0),
+                diagonal: Point3::new(5.0, 4.0, 0.0),
+                horizontal: HorizontalAlignments::Center,
+                vertical: VerticalAlignments::Bottom,
+                character_spacing: 25.0,
+            })
+        );
+        assert_eq!(text_of(&s, id).format().height(), Some(0.5));
+        // A move carries the box corners with it.
+        let shift = M4::from_translation(Vector3::new(2.0, -1.0, 0.0));
+        s.move_entities(&[crate::sketch::SketchEntityArg::Entity(id)], &shift)
+            .expect("move");
+        assert_eq!(
+            layout(&s),
+            Some(TextLayout::MultiLine {
+                corner: Point3::new(3.0, 0.0, 0.0),
+                diagonal: Point3::new(7.0, 3.0, 0.0),
+                horizontal: HorizontalAlignments::Center,
+                vertical: VerticalAlignments::Bottom,
+                character_spacing: 25.0,
+            })
+        );
+    }
+
+    #[test]
+    fn a_path_from_another_sketch_is_rejected() {
+        let mut other = Sketch::new("Other", M4::IDENTITY);
+        let (_, foreign) = path_line(&mut other);
+        let mut s = Sketch::new("Text", M4::IDENTITY);
+        // Same id range, different geometry.
+        s.add_line_by_two_points(
+            Some(crate::sketch::PointArg::Raw(Point3::new(0.0, 0.0, 0.0))),
+            Some(crate::sketch::PointArg::Raw(Point3::new(1.0, 0.0, 0.0))),
+        )
+        .expect("line");
+        let before = s.entity_count();
+        let mut input = SketchTextInput::create_input3("t", ValueInput::Real(1.0)).expect("in");
+        input.set_as_fit_on_path(foreign, true);
+        let err = s.add_text(input).expect_err("foreign path");
+        assert_eq!(err, SketchError::InvalidGeometry("text_path_not_in_sketch"));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), before);
     }
 
     #[test]
@@ -719,24 +996,13 @@ mod tests {
     #[test]
     #[ignore = "needs differential confirmation"]
     fn path_text_is2d_unrecorded() {
-        // UNCERTAIN item 55: the crate's PathText entity has no path field and an unset
-        // plane, so its is2D reads false; Fusion's path-text is2D behaviour is not
-        // recorded (§9.3 records is2D only for the legacy identity and the plane tests).
+        // UNCERTAIN item 55: path text follows its curve and has no plane of its own, so
+        // its is2D reads false; Fusion's path-text is2D behaviour is not recorded (§9.3
+        // records is2D only for the legacy identity and the plane tests).
         let mut s = Sketch::new("Text", M4::IDENTITY);
+        let (_, curve) = path_line(&mut s);
         let mut input = SketchTextInput::create_input3("t", ValueInput::Real(1.0)).expect("in");
-        let line = crate::entity::SketchLine::new(
-            Point3::new(10.0, 0.0, 0.0),
-            Point3::new(0.0, 10.0, 0.0),
-        );
-        input.set_as_fit_on_path(
-            crate::entity::SketchCurve::fresh(
-                0,
-                crate::entity::CurveKind::Line,
-                crate::entity::CurveGeometry::Line(line),
-                vec![],
-            ),
-            true,
-        );
+        input.set_as_fit_on_path(curve, true);
         let id = s.add_text(input).expect("add");
         assert!(!text_of(&s, id).is2d());
     }
