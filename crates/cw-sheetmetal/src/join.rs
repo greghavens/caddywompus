@@ -43,7 +43,7 @@ use crate::flanges::{EffectiveRuleValues, effective_rule};
 use crate::geometry;
 use crate::overrides::{BendRadiusOverride, BendReliefOverride, OverrideHost};
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::parameters::ParameterStore;
+use crate::parameters::{Numbers, ParameterStore, Scope, Slot, normalize};
 use crate::timeline::{BodySet, ComputeStep, NameClass, Timeline, TimelineObject};
 use crate::value::api;
 
@@ -244,6 +244,30 @@ struct JoinRecord {
     edge_two: EdgeRef,
     bend_radius_override: BendRadiusOverride,
     bend_relief_override: BendReliefOverride,
+    /// The parameters that hold the override values (a join has no values of its own).
+    numbers: Numbers,
+}
+
+/// The join values parameters hold, in creation order: the active bend-radius override,
+/// then the active bend-relief override.
+fn override_slots<'a>(
+    radius: &'a mut BendRadiusOverride,
+    relief: &'a mut BendReliefOverride,
+) -> Vec<Slot<'a>> {
+    let mut rank = 0;
+    let mut slots = radius.slots(&mut rank);
+    slots.extend(relief.slots(&mut rank));
+    slots
+}
+
+impl JoinRecord {
+    /// Brings the join's parameters in line with its overrides.
+    fn reconcile(&mut self) {
+        let timeline = self.timeline.timeline();
+        let entry = self.timeline.entry();
+        let slots = override_slots(&mut self.bend_radius_override, &mut self.bend_relief_override);
+        self.numbers.reconcile(&timeline, entry, slots);
+    }
 }
 
 /// The collection state the feature handles see.
@@ -261,13 +285,14 @@ fn join_compute(
     bend_radius_override: &BendRadiusOverride,
     bend_relief_override: &BendReliefOverride,
     rule: &SheetMetalRule,
+    scope: &Scope,
 ) -> Result<f64, SheetMetalError> {
     let mut effective = EffectiveRuleValues::from_rule(rule)?;
     effective
-        .apply_bend_radius(bend_radius_override)
+        .apply_bend_radius(bend_radius_override, scope)
         .map_err(|_| SheetMetalError::BadApi(failure::JOIN_RADIUS_TOO_SMALL))?;
     effective
-        .apply_bend_relief(bend_relief_override)
+        .apply_bend_relief(bend_relief_override, scope)
         .map_err(|_| SheetMetalError::BadApi(failure::JOIN_RELIEF_INVALID))?;
     let values = JoinBendComputeValues {
         bend_radius: effective.bend_radius,
@@ -315,7 +340,8 @@ impl ComputeStep for JoinStep {
             .map_or_else(SheetMetalRule::fail_safe, |shared| {
                 effective_rule(shared.borrow().active_rule.rule())
             });
-        let radius = join_compute(&radius_override, &relief_override, &rule)?;
+        let scope = parameters.scope(Some(rule.thickness().value()?));
+        let radius = join_compute(&radius_override, &relief_override, &rule, &scope)?;
         let lost = || SheetMetalError::Compute(failure::JOIN_EDGE_LOST);
         bodies.body_of_edge(one).ok_or_else(lost)?;
         let other = bodies.body_of_edge(two).ok_or_else(lost)?.clone();
@@ -427,6 +453,7 @@ impl JoinBendFeature {
     pub fn bend_radius_override(&self) -> BendRadiusOverride {
         let (read, write) = (self.clone(), self.clone());
         BendRadiusOverride::hosted(OverrideHost::new(
+            self.record.borrow().timeline.timeline(),
             move || read.record.borrow().bend_radius_override.clone(),
             move |change| write.edit_record(|record| change(&mut record.bend_radius_override)),
         ))
@@ -437,6 +464,7 @@ impl JoinBendFeature {
     pub fn bend_relief_override(&self) -> BendReliefOverride {
         let (read, write) = (self.clone(), self.clone());
         BendReliefOverride::hosted(OverrideHost::new(
+            self.record.borrow().timeline.timeline(),
             move || read.record.borrow().bend_relief_override.clone(),
             move |change| write.edit_record(|record| change(&mut record.bend_relief_override)),
         ))
@@ -447,7 +475,15 @@ impl JoinBendFeature {
         api(|| {
             let timeline = self.record.borrow().timeline.clone();
             timeline.edit_gate(ROLL_BACK_MSG)?;
-            change(&mut self.record.borrow_mut());
+            let mut record = self.record.borrow_mut();
+            change(&mut record);
+            let JoinRecord {
+                bend_radius_override,
+                bend_relief_override,
+                ..
+            } = &mut *record;
+            normalize(override_slots(bend_radius_override, bend_relief_override));
+            record.reconcile();
             Ok(())
         })
     }
@@ -578,13 +614,20 @@ impl JoinByBendFeatures {
                 Ok(())
             })?;
             let rule = effective_rule(self.shared.borrow().active_rule.rule());
+            // The join computes with the values its parameters will hold.
+            let mut bend_radius_override = input.bend_radius_override.materialized();
+            let mut bend_relief_override = input.bend_relief_override.materialized();
+            normalize(override_slots(
+                &mut bend_radius_override,
+                &mut bend_relief_override,
+            ));
+            let scope = self.timeline.scope(Some(rule.thickness().value()?));
             join_compute(
-                &input.bend_radius_override,
-                &input.bend_relief_override,
+                &bend_radius_override,
+                &bend_relief_override,
                 &rule,
+                &scope,
             )?;
-            let bend_radius_override = input.bend_radius_override.materialized();
-            let bend_relief_override = input.bend_relief_override.materialized();
             let step = Rc::new(JoinStep {
                 record: OnceCell::new(),
                 initial: (
@@ -609,9 +652,14 @@ impl JoinByBendFeatures {
                 edge_two: input.edge_two,
                 bend_radius_override,
                 bend_relief_override,
+                numbers: Numbers::default(),
             }));
             let _ = step.record.set(Rc::downgrade(&record));
             shared.records.push(Rc::clone(&record));
+            // The rule enters the design before the override values become parameters.
+            shared.active_rule.enter_design(&self.timeline)?;
+            drop(shared);
+            record.borrow_mut().reconcile();
             Ok(JoinBendFeature { record })
         })
     }
