@@ -542,6 +542,9 @@ pub struct AtfNode {
     pub visible: bool,
     /// The render style applied to the object, when any.
     pub style: Option<NodeId>,
+    /// Render styles of single faces of a B-Rep body (face id in the body's topology,
+    /// style node); a face style wins over the body's style.
+    pub face_styles: Vec<(cw_topology::FaceId, NodeId)>,
     /// The physical material of the object, when any.
     pub material: Option<NodeId>,
     /// Persistent id (`PersistentIdSet`), when the producer exports one.
@@ -561,6 +564,7 @@ impl AtfNode {
             name: name.into(),
             visible: true,
             style: None,
+            face_styles: Vec::new(),
             material: None,
             persistent_id: None,
             attributes: Vec::new(),
