@@ -37,6 +37,7 @@
 #![warn(missing_docs)]
 
 pub mod codepages;
+mod decode;
 pub mod deflate;
 pub mod error;
 pub mod format;
