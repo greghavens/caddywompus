@@ -8,8 +8,10 @@
 //! - [`enums`]: the codes stored in feature-face tags;
 //! - [`properties`]: component product properties and default part numbers;
 //! - [`configuration`]: configured-design tables loaded from the design itself;
-//! - [`pim_blob`] and [`forge`]: product-data JSON kept in a design archive;
-//! - [`export`]: the assembly-relationship export of the active document;
+//! - [`pim_blob`]: the product-data blob part of a design archive, which saves drop;
+//! - [`forge`]: product-data asset JSON;
+//! - [`export`]: the assembly-relationship export of the active document, with its hashes;
+//! - [`json_text`]: JSON text byte-exact with the original's JSON library;
 //! - [`schema`]: product-data schema records and JSON Schema validation;
 //! - [`fremont`]: recognizing the original's per-user product-data cache, which this
 //!   product leaves untouched.
