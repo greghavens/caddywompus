@@ -19,30 +19,36 @@ use cw_f3d::manifest::{
 use cw_f3d::meta::{MetaHeader, MetaStream, MetaTrailer};
 use cw_f3d::preview::{PreviewPatterns, PreviewSize, choose_filter, preview_match_ignores_case};
 use cw_f3d::properties::{ComponentReference, default_properties_json, reference_json};
-use cw_f3d::schema::{APPLICATION_MODULES, CORE_MODULES};
+use cw_f3d::schema::{CORE_MODULES, is_core_module};
 use cw_f3d::{F3dDocument, Manifest, NarrowString, Segment, WideString};
 use cw_zip::Method;
 
-/// Compare: open in Fusion a document whose application add-in is unavailable (and one with a
-/// type from another module, for example a CAM type deriving from a core type) and inspect
-/// which objects carry a secondary-index entry when Fusion saves.
+/// Core-ness is a per-module property: the core set holds the core add-ins and nothing else,
+/// so application modules and other add-ins are non-core, matched case-sensitively.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: lists are corpus-derived; anything beyond them is unconfirmed, see the private registry (M3)"]
-fn secondary_index_module_lists() {
-    assert_eq!(APPLICATION_MODULES, ["Fusion", "MSketch", "Animation"]);
-    assert_eq!(
-        CORE_MODULES,
-        [
-            "CommonData",
-            "Geometry",
-            "Dimension",
-            "EntityTracking",
-            "Component",
-            "Body",
-            "Scene",
-            "DataModel"
-        ]
-    );
+fn secondary_index_core_modules() {
+    for core in [
+        "CommonData",
+        "Geometry",
+        "DataModel",
+        "ACT",
+        "NsBrowser",
+        "TypeScript_Core",
+    ] {
+        assert!(is_core_module(core.as_bytes()), "{core}");
+    }
+    for other in [
+        "Fusion",
+        "MSketch",
+        "Animation",
+        "CAM",
+        "",
+        "commondata",
+        "BrowserAddInIdentifier",
+    ] {
+        assert!(!is_core_module(other.as_bytes()), "{other}");
+    }
+    assert_eq!(CORE_MODULES.len(), 29);
 }
 
 /// A segment's folder is its name plus the count of same-named segments up to it; the index

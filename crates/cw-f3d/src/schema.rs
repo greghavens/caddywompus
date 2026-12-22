@@ -25,29 +25,42 @@ pub const fn type_for_tag(tag: u32) -> Option<u32> {
     tag.checked_sub(TAG_BASE)
 }
 
-/// Application modules: their objects carry the data of a core-module ancestor type in an
-/// embedded base section that the secondary index points to.
-pub const APPLICATION_MODULES: [&str; 3] = ["Fusion", "MSketch", "Animation"];
-
-/// Core modules: the modules whose base data an application object embeds.
-pub const CORE_MODULES: [&str; 8] = [
+/// Core modules: the add-ins whose own manifests declare them core. A type whose module is
+/// one of these never carries a base section of its own; it is the type whose data the
+/// objects of other (non-core) modules embed. Matching is byte for byte, case included.
+pub const CORE_MODULES: [&str; 29] = [
+    "ACT",
+    "AppUtils",
+    "ASMInterface",
+    "Body",
     "CommonData",
-    "Geometry",
+    "Component",
+    "CustomTags",
+    "DataModel",
+    "DataPlugin",
     "Dimension",
     "EntityTracking",
-    "Component",
-    "Body",
+    "FremontJs",
+    "FusionConsumer",
+    "Geometry",
+    "JobManager",
+    "NaAutomationAPI",
+    "NeutronConsumer",
+    "NeutronListener",
+    "NeutronProducer",
+    "NsBrowser",
+    "PIM",
     "Scene",
-    "DataModel",
+    "TypeScript_Cam",
+    "TypeScript_Core",
+    "TypeScript_Drawing",
+    "TypeScript_Electron",
+    "TypeScript_Fusion",
+    "TypeScript_Sim",
+    "TypeScript_Volume",
 ];
 
-/// Whether `module` is one of the [`APPLICATION_MODULES`].
-#[must_use]
-pub fn is_application_module(module: &[u8]) -> bool {
-    APPLICATION_MODULES.iter().any(|m| m.as_bytes() == module)
-}
-
-/// Whether `module` is one of the [`CORE_MODULES`].
+/// Whether `module` is one of the [`CORE_MODULES`] (byte-exact).
 #[must_use]
 pub fn is_core_module(module: &[u8]) -> bool {
     CORE_MODULES.iter().any(|m| m.as_bytes() == module)
@@ -56,11 +69,12 @@ pub fn is_core_module(module: &[u8]) -> bool {
 /// The type whose embedded base section an object of concrete type `type_index` carries, and
 /// so whether the object has a secondary-index entry.
 ///
-/// The rule (it holds for every object of every sample, without exception): an object has a
-/// base section, and a secondary entry pointing at it, exactly when its concrete type belongs to
-/// an application module and has an ancestor in a core module; the section is that of the
-/// nearest such ancestor. Objects of core-module types never have one, even when an ancestor is
-/// in another core module. Modules outside both lists (none seen) are treated as neither.
+/// An object has a base section, and a secondary entry pointing at it, exactly when its
+/// concrete type's module is not core ([`is_core_module`]: application modules such as
+/// `Fusion`, `MSketch` and `Animation`, other add-ins such as CAM or simulation, the empty
+/// module and unknown modules alike) and some ancestor's module is core; the section is that
+/// of the nearest core ancestor. Objects of core-module types never have one, even when an
+/// ancestor is in another core module.
 #[must_use]
 pub fn base_section_type(
     types: &[TypeEntry],
@@ -68,7 +82,7 @@ pub fn base_section_type(
     type_index: usize,
 ) -> Option<usize> {
     let ty = types.get(type_index)?;
-    if !is_application_module(ty.module.as_bytes()) {
+    if is_core_module(ty.module.as_bytes()) {
         return None;
     }
     hierarchy
@@ -111,6 +125,12 @@ mod tests {
             ty("sketch", "app", "MSketch"),
             ty("orphan", "root", "Fusion"),
             ty("other", "common", "CAM"),
+            ty("act", "root", "ACT"),
+            ty("on-act", "act", "Fusion"),
+            ty("browser", "data", "BrowserAddInIdentifier"),
+            ty("on-browser", "browser", "Fusion"),
+            ty("unnamed", "common", ""),
+            ty("lower", "common", "commondata"),
         ];
         let h = TypeHierarchy::new(&types).unwrap();
         // Core types never carry a section.
@@ -122,8 +142,19 @@ mod tests {
         assert_eq!(base_section_type(&types, &h, 4), Some(3));
         assert_eq!(base_section_type(&types, &h, 5), Some(3));
         assert_eq!(base_section_type(&types, &h, 6), Some(3));
-        // No core ancestor, or a module outside both lists: none.
+        // No core ancestor: none.
         assert_eq!(base_section_type(&types, &h, 7), None);
-        assert_eq!(base_section_type(&types, &h, 8), None);
+        // Any non-core module carries a section: other add-ins, the empty module, and modules
+        // matched case-sensitively.
+        assert_eq!(base_section_type(&types, &h, 8), Some(1));
+        assert_eq!(base_section_type(&types, &h, 13), Some(1));
+        assert_eq!(base_section_type(&types, &h, 14), Some(1));
+        // ACT is core: its types carry none, and types below it carry its section.
+        assert_eq!(base_section_type(&types, &h, 9), None);
+        assert_eq!(base_section_type(&types, &h, 10), Some(9));
+        // A module naming no add-in is non-core, so the search passes it to the core
+        // ancestor above.
+        assert_eq!(base_section_type(&types, &h, 11), Some(3));
+        assert_eq!(base_section_type(&types, &h, 12), Some(3));
     }
 }
