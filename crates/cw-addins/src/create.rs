@@ -775,7 +775,7 @@ mod tests {
         assert!(script.run_on_startup());
         script.set_is_add_in(false);
         assert!(!script.run_on_startup());
-        assert!(script.is_add_in() == false);
+        assert!(!script.is_add_in());
         // The folder setter checks the folder and stores the generic form.
         let custom = fixture.dir.path().join("custom");
         assert!(
