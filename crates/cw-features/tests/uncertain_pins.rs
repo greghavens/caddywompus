@@ -3545,7 +3545,6 @@ fn split_face_direction_must_be_straight_or_flat() {
             Point3::new(0.0, 0.0, 2.0),
             1.0,
         )
-        .unwrap()
         .unwrap();
     let obb = cw_brep::OrientedBoundingBox3D::create(
         Point3::new(10.0, 0.0, 0.0),
@@ -4586,7 +4585,6 @@ fn mirror_accepts_any_face_as_plane() {
     let mut comp = Component::new();
     let cylinder = cw_brep::TemporaryBRepManager::get()
         .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 1.0)
-        .unwrap()
         .unwrap();
     let curved = cylinder
         .faces()
