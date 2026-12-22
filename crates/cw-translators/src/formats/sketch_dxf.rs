@@ -413,11 +413,11 @@ impl Writer {
         }
         if let Some(w) = nc.weights().filter(|_| rational) {
             for x in w {
-                let _ = writeln!(self.out, "41\n{}", g17(*x));
+                let _ = writeln!(self.out, "41\n{}", g17(x));
             }
         }
         for p in nc.control_points() {
-            self.point3(10, self.scaled(*p));
+            self.point3(10, self.scaled(p));
         }
         self.dashed(construction);
     }
