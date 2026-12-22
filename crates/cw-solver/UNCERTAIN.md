@@ -178,7 +178,7 @@ equal-cons slot does with the recorded flag is unverified.
 ## U-SOL-5 — Offset phase
 
 **Resolved (2026-12-21), refined on review:** `(1,0,1)` is written on
-DISTINCT paths — the exclusive-gate reading was too strong.
+DISTINCT paths.
 `solveWithMultiCons` writes `(1,0,1)` directly
 (write-site count and source lines, the full branch predicates, the gate check
 and write placement: registry §11). `solveWithOffsets` enters offset
