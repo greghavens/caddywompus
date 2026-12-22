@@ -1,5 +1,4 @@
-//! The DOF-carrying body of the constraint system and its state (native type
-//! spellings and member correspondence: private registry §11).
+//! The DOF-carrying body of the constraint system and its state.
 
 /// Degrees-of-freedom mode of a body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,8 +15,7 @@ pub enum DofMode {
 
 /// The state triple of a rigid body: `n_dof` total, `n_rdof` rotational, `n_tdof`
 /// translational, plus the fixed flags (`is_d_fixed`, `is_o_fixed`, `fixed`) and the
-/// incremental-only flag (`inc_only`) — crate field names
-/// (native member correspondence and spellings: private registry §11).
+/// incremental-only flag (`inc_only`) — crate field names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RigidBodyState {
     pub n_dof: usize,
@@ -79,7 +77,7 @@ impl RigidBodyState {
 }
 
 /// A rigid body in the system: a position (x, y) and an angle, plus the constraint-system
-/// bookkeeping. 2D bodies only in this crate; the 3D creators (`create3d*`) are registered
+/// bookkeeping. 2D bodies only in this crate; the 3D creators are registered
 /// UNCERTAIN U-CRT-1 until the assembly layer needs them.
 #[derive(Clone, Debug)]
 pub struct RigidBody {
@@ -92,16 +90,17 @@ pub struct RigidBody {
     pub grounded: bool,
     pub fully_constrained: bool,
     pub dof_mode: DofMode,
-    /// `setSolvePreference` / `setSolveOrderID` values (preference enum UNCERTAIN, U-SOL-3).
+    /// Solve preference and solve order id values (preference enum UNCERTAIN, U-SOL-3).
     pub solve_preference: i32,
     pub solve_order_id: i32,
-    /// `setExternallyPositioned`: the body is driven from outside and not moved by the solver.
+    /// The body is driven from outside and not moved by the solver.
     pub externally_positioned: bool,
-    /// `setScalable`.
+    /// Whether the body may scale.
     pub scalable: bool,
-    /// `cacheBodyState` / `restoreBodyState` / `resetBodyState` support.
+    /// The pose remembered by [`Self::cache_body_state`], restored by
+    /// [`Self::restore_body_state`] and dropped by [`Self::reset_body_state`].
     cached: Option<(f64, f64, f64)>,
-    /// Parametric dependency ids (`setParametricDependency1/2`).
+    /// Parametric dependency ids (first and second).
     pub parametric_dependency1: Option<usize>,
     pub parametric_dependency2: Option<usize>,
 }
@@ -128,22 +127,22 @@ impl RigidBody {
         }
     }
 
-    /// `setGrounded`.
+    /// Grounds or frees the body.
     pub fn set_grounded(&mut self, grounded: bool) {
         self.grounded = grounded;
     }
 
-    /// `setFullyConstrained`.
+    /// Sets the fully-constrained flag.
     pub fn set_fully_constrained(&mut self, value: bool) {
         self.fully_constrained = value;
     }
 
-    /// `setDOFMode`.
+    /// Sets the DOF mode.
     pub fn set_dof_mode(&mut self, mode: DofMode) {
         self.dof_mode = mode;
     }
 
-    /// `removeRotationFreedom`: removing the rotation freedom when the translation freedom
+    /// Removes the rotation freedom. Removing it when the translation freedom
     /// is already removed fixes the body completely (the removals accumulate; the exact
     /// DOF-mode encoding is UNCERTAIN U-SOL-3). Removals never give DOF back: a body that
     /// is already `Fixed` stays `Fixed`.
@@ -154,7 +153,7 @@ impl RigidBody {
         });
     }
 
-    /// `removeTranslationFreedom` (accumulates like `remove_rotation_freedom`).
+    /// Removes the translation freedom (accumulates like `remove_rotation_freedom`).
     pub fn remove_translation_freedom(&mut self) {
         self.set_dof_mode(match self.dof_mode {
             DofMode::NoRotation | DofMode::Fixed => DofMode::Fixed,
@@ -166,19 +165,19 @@ impl RigidBody {
         self.set_dof_mode(DofMode::Full);
     }
 
-    /// `cacheBodyState`: remember the current pose.
+    /// Remembers the current pose.
     pub fn cache_body_state(&mut self) {
         self.cached = Some((self.x, self.y, self.angle));
     }
 
-    /// The pose remembered by `cacheBodyState`, if any. The light-solve arming compares
+    /// The pose remembered by [`Self::cache_body_state`], if any. The light-solve arming compares
     /// current poses against this snapshot to find the changed bodies.
     #[must_use]
     pub fn cached_pose(&self) -> Option<(f64, f64, f64)> {
         self.cached
     }
 
-    /// `restoreBodyState`: put the cached pose back. False when nothing was cached.
+    /// Puts the cached pose back. False when nothing was cached.
     pub fn restore_body_state(&mut self) -> bool {
         match self.cached {
             Some((x, y, a)) => {
@@ -191,12 +190,12 @@ impl RigidBody {
         }
     }
 
-    /// `resetBodyState`: drop the cache.
+    /// Drops the cache.
     pub fn reset_body_state(&mut self) {
         self.cached = None;
     }
 
-    /// `moveBody` / `setTransform`: direct pose assignment (the solver does not undo it).
+    /// Direct pose assignment (the solver does not undo it).
     pub fn set_transform(&mut self, x: f64, y: f64, angle: f64) {
         self.x = x;
         self.y = y;
