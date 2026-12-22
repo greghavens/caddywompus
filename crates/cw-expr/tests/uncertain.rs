@@ -343,9 +343,16 @@ fn variable_exponent_of_a_length() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn temperatures_are_absolute() {
     // "-20 C" is 253.15 K; "20 C + 5 C" adds absolute temperatures (571.3 K).
+    // RESOLVED (item 26): a temperature literal is internalized at parse time (the atom
+    // dispatcher converts the value into its unit and stores the internalized value with the
+    // unit label), so a binary plus raw-adds the internalized values (293.15 + 278.15 =
+    // 571.3 K); a unary minus before a numeric atom mirrors the value in place (twice the
+    // unit's internal offset minus the stored value) and reuses the same node when the unit
+    // is a simple unit with a nonzero offset, so "-20 C" is 253.15 K with no wrapper. The
+    // implicit offset unit over a whole bare sub-expression is cw policy and stays outside
+    // this pin.
     close(ev("-20 C", "K").unwrap(), 253.15);
     close(ev("20 C + 5 C", "K").unwrap(), 571.3);
 }
@@ -358,11 +365,17 @@ fn text_comparisons() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn offset_literal_in_a_compound_unit() {
     // evaluateExpression("10 C / s", "C/s") : 10 here (10 K/s, a rate of change: the Celsius
     // offset does not apply inside a compound unit), not 283.15. "2 * 10 C" keeps the
     // offset (a dimensionless factor does not form a compound unit).
+    // RESOLVED (item 26a): "10 C / s" parses as one numeric atom whose unit is the compound
+    // C/s (the compound-unit parser consumes the "/"), and a compound unit with a denominator
+    // converts through the factors' no-offset path, so the value stays 10. A unary minus on
+    // such an atom fails the in-place mirror (which needs a simple unit with a nonzero
+    // offset) and becomes a sign-flipping wrapper, so "-10 C / s" is -10. A dimensionless
+    // factor keeps the offset: "2 * 10 C" raw-multiplies the internalized values
+    // (2 * 283.15) and the multiply unit hook merges units without a dimension check.
     close(ev("10 C / s", "C/s").unwrap(), 10.0);
     close(ev("-10 C / s", "C/s").unwrap(), -10.0);
     close(ev("2 * 10 C", "C").unwrap(), 2.0 * 283.15);

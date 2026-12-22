@@ -314,11 +314,37 @@ and each has a test in `tests/uncertain.rs` marked
     (`-20 C` is 253.15 K); an implicit Celsius or Fahrenheit unit applies once to a whole bare
     sub-expression (`20 + 5` expected in Celsius is 25 °C). Parser `negate`,
     `policy::offset_unit_reads_whole_value`; test `temperatures_are_absolute`.
+    RESOLVED: a temperature literal is internalized at parse time — the atom dispatcher
+    converts the literal's value into its unit and stores the internalized value with the unit
+    label — so literals are absolute temperatures and a binary plus raw-adds the internalized
+    values (293.15 + 278.15 = 571.3 K; the numeric branch of the plus value hook adds the two
+    operand values with no unit handling). A unary minus before a numeric atom mirrors the
+    atom's value in place (twice the unit's internal offset minus the stored value) and reuses
+    the same node when the atom's unit is a simple unit with a nonzero offset, so "-20 C" is
+    253.15 K with no wrapper; any other atom gets a sign-flipping wrapper node. The evaluation
+    entry returns the internalized value as-is, with no boundary conversion. The pin's two
+    values match; the test is active. The remaining clause — an implicit Celsius or Fahrenheit
+    unit applying once to a whole bare sub-expression — is cw policy: the expression layer
+    stores the parse's expected unit on the node base, a numeric node's unit hook reports only
+    its literal unit, and the mark that makes a node report or convert its default unit is
+    variable-node-only (item 21), so the whole-sub-expression application is outside the
+    traced expression path; it is not pinned and stays a differential target.
 26a. **Temperatures inside compound units.** A number written in Celsius or Fahrenheit that
     is multiplied or divided by a dimensioned operand is a temperature difference: `10 C / s`
     is 10 K/s, not 283.15 K/s (a compound unit carries no offset). A dimensionless factor
     keeps the offset (`2 * 10 C`). `policy::OFFSET_LITERAL_IN_COMPOUND_IS_DIFFERENCE`; test
     `offset_literal_in_a_compound_unit`.
+    RESOLVED: "10 C / s" parses as ONE numeric atom whose unit is the compound C/s — the
+    compound-unit parser consumes the "/" — and a compound unit with a denominator converts
+    through the factors' no-offset path (the factor product carries no offset), so the value
+    stays 10 (a rate, not an absolute temperature). A unary minus on a compound-unit atom
+    fails the in-place mirror (which requires a simple unit with a nonzero offset) and
+    becomes a sign-flipping wrapper node, so "-10 C / s" is -10. A dimensionless factor keeps
+    the offset: "2 * 10 C" raw-multiplies the internalized values (2 * 283.15 = 566.3; the
+    multiply value hook multiplies the two operand values) and the multiply unit hook merges
+    the operands' units without a dimension check (a numeric-by-numeric pair succeeds), so
+    the Celsius offset survives a dimensionless factor. The evaluation entry returns the
+    internalized value as-is. The pin's three values match; the test is active.
 26b. **Rounding ignores conversion noise.** Before `floor`, `ceil` or `round` act in a unit
     other than the internal one, a value within 8 machine epsilons (relative) of a multiple of
     one half is snapped to it, so `floor(43 mm)` is 43 mm although 4.3 cm converts back to
