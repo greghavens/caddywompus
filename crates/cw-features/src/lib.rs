@@ -60,6 +60,7 @@ pub mod parameter;
 pub mod pipe;
 pub mod primitives;
 pub mod rollback;
+pub mod sweep;
 pub mod thread;
 pub mod thread_add;
 
@@ -120,3 +121,8 @@ pub use primitives::{
     CoilFeatureSectionTypes, CoilFeatureTypes, CylinderFeature, CylinderFeatures,
 };
 pub use rollback::RollBackState;
+pub use sweep::{
+    ConstructionAxisId, SweepAxisSource, SweepExtentTypes, SweepFeature, SweepFeatureInput,
+    SweepFeatures, SweepOrientationTypes, SweepProfile, SweepProfileMember,
+    SweepProfileScalingOptions, SweepSolidOrientationTypes, SweepState, add_sweep,
+};

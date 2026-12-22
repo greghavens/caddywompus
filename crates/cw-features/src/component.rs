@@ -42,6 +42,7 @@ use crate::loft::LoftState;
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::pipe::PipeState;
 use crate::rollback::RollBackState;
+use crate::sweep::SweepState;
 use crate::thread::ThreadState;
 
 /// Process-wide component id allocator (finding 2): component ids are unique across
@@ -170,6 +171,9 @@ pub struct Component {
     /// The stored pipe state (M-Z §7.3), indexed by [`FeatureId`]; `None` for features
     /// that are not pipes or that have been deleted.
     pipe_states: Vec<Option<PipeState>>,
+    /// The stored sweep state (M-Z §12.1), indexed by [`FeatureId`]; `None` for
+    /// features that are not sweeps or that have been deleted.
+    sweep_states: Vec<Option<SweepState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -205,6 +209,7 @@ impl Component {
             loft_states: Vec::new(),
             boundary_fill_states: Vec::new(),
             pipe_states: Vec::new(),
+            sweep_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -768,6 +773,43 @@ impl Component {
         self.pipe_states[idx] = Some(state);
     }
 
+    /// The stored sweep state of a live sweep feature (M-Z §12.1), when it has
+    /// one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn sweep_state(&self, id: FeatureId) -> Option<&SweepState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.sweep_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored sweep state of a live sweep feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn sweep_state_mut(&mut self, id: FeatureId) -> Option<&mut SweepState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.sweep_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the sweep state of a sweep feature (the sweep `add` path allocates
+    /// the state; the table is parallel to the feature arena, `None` for
+    /// non-sweeps). A foreign handle stores nothing here (finding 2).
+    pub fn set_sweep_state(&mut self, id: FeatureId, state: SweepState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.sweep_states.len() <= idx {
+            self.sweep_states.resize(idx + 1, None);
+        }
+        self.sweep_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1034,6 +1076,10 @@ impl Component {
         }
         // The pipe table loses the feature with it too (M-Z §7.3).
         if let Some(slot) = self.pipe_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The sweep table loses the feature with it too (M-Z §12.1).
+        if let Some(slot) = self.sweep_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

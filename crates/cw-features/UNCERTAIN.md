@@ -675,3 +675,42 @@ display name "Pipe1". The key is unsettled.
 **Needs:** differential confirmation of the Pipe default-name key and
 display name.
 **Pin:** `pipe_default_name_key`.
+
+### CF-66 — sweep distanceTwo header-vs-constructor conflict
+§12.1's header states distanceTwo is "0 if the path is closed, otherwise
+1.0", but the constructor `0x18055_1c70` stores `ValueInput.createByReal(1.0)`
+and the §22.1 solid/profile inputs retained 1 for the closed circle. The
+code evidence wins (the CF-62 precedent): the model stores 1.0. Whether the
+header describes a compute-time adjustment the model does not make is a
+differential question.
+**Needs:** differential confirmation of the `distanceTwo` readback on a
+closed-path sweep.
+**Pin:** `sweep_distance_two_header_conflict`.
+
+### CF-67 — sweep isDirectionFlipped default
+The constructor writes 1 to both the `isChainSelection` byte and the
+adjacent `isDirectionFlipped` byte (getter `0x18055_6980`); round 1 guessed
+false. The model stores true on the code evidence. The byte layout reading
+and the getter's field are differential questions.
+**Needs:** differential confirmation of the `isDirectionFlipped` default on
+a fresh sweep input.
+**Pin:** `sweep_direction_flipped_default`.
+
+### CF-68 — sweep default-name key
+Sweep is not in the §23.3 name-key table. The model follows the Revolve
+precedent: the provisional key "FeatureSweep" and the per-class running
+display name "Sweep1". The key is unsettled.
+**Needs:** differential confirmation of the Sweep default-name key and
+display name.
+**Pin:** `sweep_default_name_key`.
+
+### CF-69 — provisional ModelParameter role names (Pipe and Sweep)
+Neither §7.1 nor §12.1 states the feature-side ModelParameter role names,
+and `initial_parameter_roles` has no settled entry for Pipe or Sweep. The
+model uses provisional roles in member-index order: Pipe
+(DistanceOne, DistanceTwo, SectionSize, SectionThickness) and Sweep
+(DistanceOne, DistanceTwo, TaperAngle, TwistAngle). The role names and their
+order are unsettled for both classes.
+**Needs:** differential confirmation of the Pipe and Sweep parameter role
+names and source order.
+**Pin:** `pipe_sweep_parameter_roles_provisional`.

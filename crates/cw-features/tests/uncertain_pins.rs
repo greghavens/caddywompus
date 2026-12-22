@@ -1820,3 +1820,110 @@ fn pipe_default_name_key() {
     let id = add_pipe(&mut comp, &mut input).unwrap();
     assert_eq!(comp.feature(id).unwrap().name(), "Pipe1");
 }
+
+/// CF-66: §12.1's header states distanceTwo is "0 if the path is closed", but
+/// the constructor stores 1.0 and the §22.1 fixtures retained 1; the model
+/// stores 1.0 on the code evidence.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn sweep_distance_two_header_conflict() {
+    use cw_features::sweep::{SweepFeatureInput, SweepFeatures};
+    use cw_features::{Component, add_sweep};
+
+    let mut comp = Component::new();
+    let mut input = SweepFeatureInput::new();
+    let id = add_sweep(&mut comp, &mut input).unwrap();
+    let sweep = SweepFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(sweep.id(), id);
+    // The stored default is 1.0 (the constructor evidence), not the header's 0.
+    // (The differential test exercises a closed path; the crate has no public
+    // SketchCurveId constructor yet, so this pin uses the default empty path.)
+    assert_eq!(sweep.distance_two().unwrap().expression(), "1");
+}
+
+/// CF-67: the constructor writes 1 to the isDirectionFlipped byte (round 1
+/// guessed false); the model stores true on the code evidence.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn sweep_direction_flipped_default() {
+    use cw_features::sweep::{SweepFeatureInput, SweepFeatures};
+    use cw_features::{Component, add_sweep};
+
+    let mut comp = Component::new();
+    let mut input = SweepFeatureInput::new();
+    let id = add_sweep(&mut comp, &mut input).unwrap();
+    // The reader is gated: roll to the feature first.
+    comp.roll_to(id).unwrap();
+    let sweep = SweepFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(sweep.id(), id);
+    assert!(sweep.is_direction_flipped().unwrap());
+}
+
+/// CF-68: Sweep's default-name key is provisional ("FeatureSweep", the Revolve
+/// precedent); the display name is "Sweep" plus a per-class running number.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn sweep_default_name_key() {
+    use cw_features::sweep::SweepFeatureInput;
+    use cw_features::{Component, FeatureClass, add_sweep};
+
+    assert_eq!(FeatureClass::Sweep.default_name_key(), "FeatureSweep");
+    let mut comp = Component::new();
+    let mut input = SweepFeatureInput::new();
+    let id = add_sweep(&mut comp, &mut input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "Sweep1");
+}
+
+/// CF-69: the Pipe and Sweep feature-side ModelParameter role names are
+/// provisional (neither section states them); the model uses the
+/// member-index-order placeholders.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn pipe_sweep_parameter_roles_provisional() {
+    use cw_features::pipe::{PipeFeatureInput, PipeFeatures};
+    use cw_features::sweep::SweepFeatureInput;
+    use cw_features::{Component, add_pipe, add_sweep};
+
+    let mut comp = Component::new();
+    let mut pipe_input = PipeFeatureInput::new();
+    let pipe_id = add_pipe(&mut comp, &mut pipe_input).unwrap();
+    let mut sweep_input = SweepFeatureInput::new();
+    let sweep_id = add_sweep(&mut comp, &mut sweep_input).unwrap();
+    assert_eq!(PipeFeatures::new(&comp).count(), 1);
+    assert_eq!(comp.feature(pipe_id).unwrap().name(), "Pipe1");
+    assert_eq!(comp.feature(sweep_id).unwrap().name(), "Sweep1");
+    // The provisional roles, in member-index order.
+    let pipe_state = comp.pipe_state(pipe_id).unwrap();
+    let roles: Vec<&str> = [
+        pipe_state.distance_one(),
+        pipe_state.distance_two(),
+        pipe_state.section_size(),
+        pipe_state.section_thickness(),
+    ]
+    .iter()
+    .map(|pid| comp.param(*pid).unwrap().role())
+    .collect();
+    assert_eq!(
+        roles,
+        vec![
+            "DistanceOne",
+            "DistanceTwo",
+            "SectionSize",
+            "SectionThickness"
+        ]
+    );
+    let sweep_state = comp.sweep_state(sweep_id).unwrap();
+    let roles: Vec<&str> = [
+        sweep_state.distance_one(),
+        sweep_state.distance_two(),
+        sweep_state.taper_angle(),
+        sweep_state.twist_angle(),
+    ]
+    .iter()
+    .map(|pid| comp.param(*pid).unwrap().role())
+    .collect();
+    assert_eq!(
+        roles,
+        vec!["DistanceOne", "DistanceTwo", "TaperAngle", "TwistAngle"]
+    );
+}

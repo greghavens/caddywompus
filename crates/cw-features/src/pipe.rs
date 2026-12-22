@@ -248,10 +248,10 @@ impl PipeFeatureInput {
     /// "positive value" contract, enforced at set time — the trace does not
     /// record where the check runs).
     pub fn set_section_size(&mut self, size: ValueInput) -> Result<(), FeatureError> {
-        if let Some(v) = size.as_real() {
-            if !(v > 0.0) {
-                return Err(FeatureError::InvalidArgument("sectionSize"));
-            }
+        if let Some(v) = size.as_real()
+            && v.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater)
+        {
+            return Err(FeatureError::InvalidArgument("sectionSize"));
         }
         self.section_size = size;
         Ok(())
@@ -759,12 +759,11 @@ impl<'a> PipeFeature<'a> {
                 state.set_is_hollow(false);
             }
         }
-        if hollow {
-            if let Some(pid) = comp.pipe_state(feature).map(PipeState::section_thickness) {
-                if let Some(param) = comp.param_mut(pid) {
-                    param.set_expression(&value_text(&ValueInput::Real(0.1)));
-                }
-            }
+        if hollow
+            && let Some(pid) = comp.pipe_state(feature).map(PipeState::section_thickness)
+            && let Some(param) = comp.param_mut(pid)
+        {
+            param.set_expression(&value_text(&ValueInput::Real(0.1)));
         }
         mark_recompute(comp, feature);
         Ok(())
@@ -797,10 +796,10 @@ impl<'a> PipeFeature<'a> {
         if let Some(state) = comp.pipe_state_mut(feature) {
             state.set_is_hollow(true);
         }
-        if let Some(pid) = comp.pipe_state(feature).map(PipeState::section_thickness) {
-            if let Some(param) = comp.param_mut(pid) {
-                param.set_expression(&value_text(&thickness));
-            }
+        if let Some(pid) = comp.pipe_state(feature).map(PipeState::section_thickness)
+            && let Some(param) = comp.param_mut(pid)
+        {
+            param.set_expression(&value_text(&thickness));
         }
         mark_recompute(comp, feature);
         Ok(())
@@ -935,12 +934,7 @@ fn create_pipe(
             "the fresh pipe feature did not allocate its parameters",
         ));
     }
-    let param_ids = [
-        param_ids[0],
-        param_ids[1],
-        param_ids[2],
-        param_ids[3],
-    ];
+    let param_ids = [param_ids[0], param_ids[1], param_ids[2], param_ids[3]];
     write_expr(comp, param_ids[0], &value_text(input.distance_one()));
     write_expr(comp, param_ids[1], &value_text(input.distance_two()));
     write_expr(comp, param_ids[2], &value_text(input.section_size()));
@@ -1015,7 +1009,8 @@ mod tests {
     fn create_input_stores_path_and_operation() {
         // §7.1: createInput(path, operation) — the official API's factory.
         let path = open_path();
-        let input = PipeFeatures::create_input(path.clone(), FeatureOperations::CutFeatureOperation);
+        let input =
+            PipeFeatures::create_input(path.clone(), FeatureOperations::CutFeatureOperation);
         assert_eq!(input.path(), &path);
         assert_eq!(input.operation(), FeatureOperations::CutFeatureOperation);
     }
@@ -1033,13 +1028,7 @@ mod tests {
         assert_eq!(pipes.count(), 1);
         assert_eq!(pipes.item(0).unwrap().id(), id);
         assert!(pipes.item(1).is_err());
-        assert_eq!(
-            pipes
-                .item_by_name("Pipe1")
-                .map(|f| f.id())
-                .unwrap(),
-            id
-        );
+        assert_eq!(pipes.item_by_name("Pipe1").map(|f| f.id()).unwrap(), id);
         assert!(pipes.item_by_name("Pipe2").is_none());
     }
 
@@ -1085,7 +1074,8 @@ mod tests {
     #[test]
     fn is_hollow_setter_replaces_thickness_7_1() {
         let mut i = PipeFeatureInput::new();
-        i.set_section_thickness(Some(ValueInput::Real(0.5))).unwrap();
+        i.set_section_thickness(Some(ValueInput::Real(0.5)))
+            .unwrap();
         assert!(i.is_hollow());
         assert_eq!(i.section_thickness().as_real(), Some(0.5));
         // set isHollow(true) replaces the thickness with 0.1 (§7.1).
@@ -1121,12 +1111,15 @@ mod tests {
         let err = i.set_section_thickness(None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert!(!i.is_hollow());
-        i.set_section_thickness(Some(ValueInput::Real(0.2))).unwrap();
+        i.set_section_thickness(Some(ValueInput::Real(0.2)))
+            .unwrap();
         assert!(i.is_hollow());
 
         let mut comp = Component::new();
         let mut input = PipeFeatureInput::new();
-        input.set_section_thickness(Some(ValueInput::Real(0.2))).unwrap();
+        input
+            .set_section_thickness(Some(ValueInput::Real(0.2)))
+            .unwrap();
         let id = add_pipe(&mut comp, &mut input).unwrap();
         let pipe = PipeFeatures::new(&comp).item(0).unwrap();
         assert_eq!(pipe.id(), id);
@@ -1258,13 +1251,12 @@ mod tests {
         input.set_path(open_path());
         let id = add_pipe(&mut comp, &mut input).unwrap();
         // Without roll-back: every gated member fails with code 3 (§21.1d).
-        let err = PipeFeature::set_operation(&mut comp, id, FeatureOperations::JoinFeatureOperation)
-            .unwrap_err();
+        let err =
+            PipeFeature::set_operation(&mut comp, id, FeatureOperations::JoinFeatureOperation)
+                .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert!(PipeFeature::set_path(&mut comp, id, closed_path()).is_err());
-        assert!(
-            PipeFeature::set_section_type(&mut comp, id, PipeSectionTypes::Square).is_err()
-        );
+        assert!(PipeFeature::set_section_type(&mut comp, id, PipeSectionTypes::Square).is_err());
         assert!(PipeFeature::set_is_hollow(&mut comp, id, true).is_err());
         assert!(PipeFeature::set_participant_bodies(&mut comp, id, vec![body(1)]).is_err());
         assert!(PipeFeature::set_thickness(&mut comp, id, ValueInput::Real(0.2)).is_err());
@@ -1288,7 +1280,10 @@ mod tests {
         PipeFeature::set_participant_bodies(&mut comp, id, vec![body(1), body(2)]).unwrap();
         PipeFeature::set_thickness(&mut comp, id, ValueInput::Real(0.2)).unwrap();
         let pipe = PipeFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(pipe.operation(), Some(FeatureOperations::NewBodyFeatureOperation));
+        assert_eq!(
+            pipe.operation(),
+            Some(FeatureOperations::NewBodyFeatureOperation)
+        );
         assert!(pipe.path().unwrap().is_closed());
         assert_eq!(pipe.section_type(), Some(PipeSectionTypes::Square));
         assert!(pipe.is_hollow().unwrap());
