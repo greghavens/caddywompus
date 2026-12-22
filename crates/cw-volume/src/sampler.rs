@@ -1093,12 +1093,10 @@ mod tests {
         // with a texture, B = boundary_sdf + cell shape × density (product first); with
         // a lattice, level = max(1 − clamp(density, 0, 1) − clamp(cell shape, 0, 1), B).
         // The original's `evaluateLevelSet` does not inline the formula:
-        // it evaluates the volume's boundary field per point (recorded in the
-        // registry). The formula is built only by
-        // the export path (the builder recorded in the registry). The crate's hard-coded formula is a
-        // reimplementation-level equivalence assumption; whether the boundary field
-        // evaluates to the same values
-        // is kernel-level and untraced. See UNCERTAIN item 7.
+        // it evaluates the volume's boundary field per point. The formula is built only by
+        // the export path. The crate's hard-coded formula is a reimplementation-level
+        // equivalence assumption; whether the boundary field evaluates to the same values
+        // is kernel-level and not determined. See UNCERTAIN item 7.
         let mut model = VolFieldModel::new(VolFieldModelType::TexturedLattice);
         let b = add(&mut model, GraphTypes::Primary, "b", "ConstantScalar");
         set_scalar(&mut model, GraphTypes::Primary, b, "value", 0.0);
