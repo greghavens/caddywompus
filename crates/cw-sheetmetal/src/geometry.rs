@@ -29,13 +29,6 @@ fn plane_x_axis(n: Vector3) -> Vector3 {
     (pick - n * d).normalized()
 }
 
-/// The flat placement of a sheet whose reference side lies in a profile plane: origin at
-/// the profile origin, `w` along `normal`.
-pub(crate) fn plane_frame(origin: Point3, normal: Vector3) -> Frame {
-    let n = normal.normalized();
-    Frame::from_xz(origin, plane_x_axis(n), n)
-}
-
 /// The flat coordinates of model point `p` in `frame` (whose `w` is ignored).
 pub(crate) fn to_flat(frame: &Frame, p: Point3) -> P2 {
     let rel = [p.x - frame.o[0], p.y - frame.o[1], p.z - frame.o[2]];
@@ -1121,6 +1114,7 @@ pub(crate) enum FoldLinePosition {
 /// Folds the flat panel `piece` along the line through flat point `p` with unit direction
 /// `d`: the part on the `stationary_left` side stays where it is, the other part turns by
 /// the signed `angle` (positive toward `+w`) about a bend of inner radius `radius`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fold_panel(
     body: &mut SheetBody,
     piece: usize,
