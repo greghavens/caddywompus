@@ -21,6 +21,7 @@
 
 #![warn(missing_docs)]
 
+pub mod cjson;
 pub mod configuration;
 pub mod enums;
 pub mod export;
