@@ -96,8 +96,8 @@ fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver
 
 /// U-SOL-1 (resolved): a failed single-constraint solve aborts the transaction and
 /// clears the sketch graph with the phase re-set (1,0,0) (abort-site actions,
-/// count and placement: registry §11); the final observable phase is CLEAN. Pose rollback is outside
-/// the solver (the document-layer abort — native placement: registry §11); the model keeps the bodies
+/// count and placement: registry §11); the final observable phase is CLEAN. Pose
+/// rollback placement: registry §11; the model keeps the bodies
 /// at the VCS layer (no pose rollback) and resets the derived constraint
 /// statuses.
 #[test]

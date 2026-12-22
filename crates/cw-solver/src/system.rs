@@ -588,11 +588,12 @@ impl VcssSystem {
         Ok(report)
     }
 
-    /// `parametricSolve`: solves bodies in parametric-dependency order — each body is
-    /// solved after its stored `parametric_dependency1/2` dependencies. The dependency
-    /// graph is validated (ids in range, no cycles) and the resulting order drives the
-    /// solve's step-distribution priority (UNCERTAIN U-SOL-2: the exact per-body solve
-    /// semantics are internal to VCS).
+    /// `parametricSolve`: computes the parametric-dependency order — each body after
+    /// its stored `parametric_dependency1/2` dependencies — validates the dependency
+    /// graph (ids in range, no cycles) and passes the order to the solve as the
+    /// step-distribution priority: the order weights each body's share of the step
+    /// within the shared solve; the bodies are not solved one after another
+    /// (UNCERTAIN U-SOL-2: the exact per-body solve semantics are internal to VCS).
     pub fn parametric_solve(&mut self) -> Result<SolveReport, VcssError> {
         self.journal("parametricSolve", Vec::new(), "parametricSolve".to_string());
         self.solve_count += 1;
@@ -1215,10 +1216,11 @@ impl VcssSystem {
         report
     }
 
-    /// `prioritizedDrag`: drag honouring the bodies' `solveOrderID` — bodies with a lower
-    /// order id are moved first (the ordering affects which bodies absorb the constraint
-    /// error when the system is over-constrained during the drag). The computed order is
-    /// fed to the solve as the step-distribution priority.
+    /// `prioritizedDrag`: drag honouring the bodies' `solveOrderID` — the computed
+    /// order is fed to the drag solve as the step-distribution priority, weighting
+    /// each body's share of the step within the shared solve; the bodies are not
+    /// moved one after another. The ordering affects which bodies absorb the
+    /// constraint error when the system is over-constrained during the drag.
     pub fn prioritized_drag(
         &mut self,
         body: usize,
@@ -1244,8 +1246,8 @@ impl VcssSystem {
     }
 
     /// `hybridDrag` with `preHybridDrag`/`postHybridDrag` hooks: the pre-hook runs, the drag
-    /// solve runs, the post-hook runs. Hooks are closures supplied by the caller (the native
-    /// bridge integration — dimension-scene updates: private registry).
+    /// solve runs, the post-hook runs. Hooks are closures supplied by the caller (the
+    /// native bridge integration of the hooks: private registry).
     pub fn hybrid_drag(
         &mut self,
         body: usize,

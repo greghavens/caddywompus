@@ -89,10 +89,10 @@ fn f5_single_cons_success_ends_at_clean() {
     assert!(s.is_constraint_met());
 }
 
-/// F5: a failed single-constraint solve aborts: status re-set `(1,0,0)`,
-/// transaction aborted, sketch graph cleared (modelled as: derived constraint
-/// statuses reset; abort-site actions, count and placement: registry §11) —
-/// every exit ends CLEAN.
+/// F5: a failed single-constraint solve aborts: the crate's recorded abort
+/// outcome re-sets the phase `(1,0,0)` and resets the derived constraint
+/// statuses (the native abort-site actions, count and placement: registry
+/// §11) — every exit ends CLEAN.
 #[test]
 fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
     let (mut s, hid) = unsatisfiable_solver();
@@ -109,9 +109,8 @@ fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
     assert!(!s.is_constraint_met());
     assert_eq!(s.failed_constraints().len(), 1);
     assert_eq!(s.system().handle(hid).unwrap().status, ConStatus::Unsolved);
-    // Bodies and constraints stay in place: the pose rollback is outside the solver
-    // (the document-layer abort — native placement: registry §11, U-SOL-1), and this
-    // crate keeps bodies at the VCS layer.
+    // Bodies and constraints stay in place: the pose rollback placement is in
+    // registry §11 (U-SOL-1), and this crate keeps bodies at the VCS layer.
     assert!(s.system().body(0).is_some());
     assert!(s.system().body(1).is_some());
 }
@@ -142,10 +141,11 @@ fn f5_multi_cons_paths_have_no_abort_boundary() {
     assert!(!bad.error_message().is_empty());
 }
 
-/// F5: the verified constraint set runs the solve like the empty set, and the
-/// crate's handle-validation convention fails closed on an unknown handle: the
-/// entry returns false with a recorded error naming the missing handle; no
-/// solve runs.
+/// F5: in the crate's model the constraint set runs the solve over the whole
+/// system, like the empty set (the reference's set handling: registry §11,
+/// U-SOL-1), and the crate's handle-validation convention fails closed on an
+/// unknown handle: the entry returns false with a recorded error naming the
+/// missing handle; no solve runs.
 #[test]
 fn f5_multi_cons_set_fails_closed_on_unknown_handles() {
     let (mut ok, h) = satisfied_solver_with_handle();

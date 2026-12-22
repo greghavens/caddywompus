@@ -15,25 +15,21 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 
 /// The sketch solve status triple: `(started, entered, offset)`.
 ///
-/// Recorded transition sequences (one status bit per triple position; native
-/// bit values: private registry §11):
+/// Observable phase values (one status bit per triple position; native
+/// bit values: private registry §11): `(1,0,0)` solve entry / abort reset,
+/// `(1,1,0)` the entered transition, `(1,0,1)` offset paths, `(0,0,0)` CLEAN —
+/// every exit ends at CLEAN, success or failure. The recorded transition
+/// orderings per entry, the write timing of the entered transition relative
+/// to the native solve, the offset-branch and gate assignments and the
+/// abort-site structure: registry §11 (UNCERTAIN U-SOL-1/U-SOL-5 for the
+/// rollback and graph effects).
 ///
-/// - single-constraint `solve`: `(1,0,0)` on entry; `(1,1,0)` for the entered transition
-///   (write timing relative to the native solve: registry §11) and `(1,0,1)` on offset
-///   paths (offset-branch and gate conditions, and
-///   write placement: registry §11); a failed main solve aborts
-///   the transaction and clears the sketch graph with the status re-set `(1,0,0)`
-///   (abort-site actions, count and placement: registry §11). Every exit
-///   ends at `(0,0,0)` — the final observable phase is CLEAN, success or failure
-///   (UNCERTAIN U-SOL-1/U-SOL-5 for the rollback and graph effects). This is
-///   the native recorded sequence; the crate's single-constraint trace records
-///   no entered step (`solve_transitions`: `(1,0,0)` entry, `(0,0,0)` terminus).
-/// - `solveWithMultiCons`: `(1,0,0)` on entry, `(1,1,0)` for the entered transition (write
-///   timing relative to the native solve: registry §11),
-///   `(1,0,1)` reachable on offset paths (write-site count, gate
-///   relationship and placement: registry §11;
-///   UNCERTAIN U-SOL-5); the abort-site presence for this entry: registry §11 — failures
-///   end at the same `(0,0,0)` phase with no status re-set.
+/// The crate's modelled traces (what `solve_transitions` records here):
+/// - single-constraint `solve`: `(1,0,0)` entry, `(0,0,0)` terminus — no
+///   entered step; a failed solve re-sets the status `(1,0,0)` and resets the
+///   derived constraint statuses before the terminus.
+/// - `solveWithMultiCons`: `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)`
+///   terminus; failures end at CLEAN with no status re-set.
 ///
 /// This crate has no legacy-offset concept, so `(1,0,1)` is never produced by the modelled
 /// paths (UNCERTAIN U-SOL-5).
@@ -216,13 +212,13 @@ impl SketchConstraintSolver {
 
     /// The single-constraint solve path: status triple `(1,0,0)` on entry, then the solve
     /// (the crate's execution order; native phase ordering: registry §11).
-    /// On failure the status is re-set `(1,0,0)`, the transaction aborts and the sketch
-    /// graph clears (modelled here as: derived constraint statuses reset; abort-site
-    /// actions and placement: registry §11); every exit ends at `(0,0,0)` and returns the
-    /// outcome. The transaction rollback of the moved poses is outside the solver library
-    /// (the native call path and rollback placement: registry §11), and the
-    /// multi-constraint entry reports failure through its status object (its abort-site
-    /// presence: registry §11; UNCERTAIN U-SOL-1).
+    /// On failure the crate's recorded abort outcome re-sets the status `(1,0,0)` and
+    /// resets the derived constraint statuses; every exit ends at `(0,0,0)` and returns
+    /// the outcome with the error code and message (the native abort-site structure —
+    /// actions and placement: registry §11). The moved poses are not rolled back here —
+    /// the bodies stay at the VCS layer (the native rollback placement: registry §11),
+    /// and the multi-constraint entry reports failure through its status object (its
+    /// abort-site presence: registry §11; UNCERTAIN U-SOL-1).
     pub fn solve(&mut self) -> bool {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
@@ -234,10 +230,11 @@ impl SketchConstraintSolver {
                 true
             }
             Err(e) => {
-                // Crate abort outcome: status re-set to (1,0,0), transaction aborted,
-                // sketch graph cleared (modelled here; abort-site actions, count and
-                // placement: registry §11). The crate has no graph; the observable derived
-                // state is the constraint status, which is reset here.
+                // Crate abort outcome: the recorded phase re-set to (1,0,0) and the
+                // derived constraint statuses reset (modelled here; the native
+                // abort-site actions, count and placement: registry §11). The crate has
+                // no graph; the observable derived state is the constraint status, which
+                // is reset here.
                 self.set_phase(SolvePhase::ENTRY);
                 self.reset_handle_statuses();
                 // Crate outcome: every exit of this path ends at (0,0,0).
@@ -249,9 +246,9 @@ impl SketchConstraintSolver {
         }
     }
 
-    /// The constraint overload of the solve path: its own recorded sequence is
-    /// `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)` (write placement of the entered
-    /// transition relative to the native solve: registry §11).
+    /// The constraint overload of the solve path: the crate's recorded trace for
+    /// this entry is `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)` (the native
+    /// write placement of the entered transition relative to the solve: registry §11).
     /// Unlike the single-constraint path there is no abort-boundary re-set on this path
     /// (the reference's abort sites — presence, actions, count and placement: registry §11), and
     /// every exit of this entry — success or failure — ends at the `(0,0,0)` phase with
@@ -294,8 +291,9 @@ impl SketchConstraintSolver {
         self.transitions.push(p);
     }
 
-    /// Reset every constraint handle status to `Unsolved` (the modelled effect of the
-    /// abort boundary's sketch-graph clear).
+    /// Reset every constraint handle status to `Unsolved` (the crate's recorded abort
+    /// outcome resets the derived statuses — the abort boundary's placement and
+    /// ordering: registry §11).
     fn reset_handle_statuses(&mut self) {
         for h in self.system.constraint_handles_mut() {
             h.status = ConStatus::Unsolved;
