@@ -74,10 +74,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 7. **`getCell`/`setCell` out of range** fail with an index error. Test:
    `matrix_cell_out_of_range`.
-   CONFIRMED-DIVERGENT. Fusion never range-checks a cell: the V8 wrappers validate only argument
-   count and type, and the reference cell setter indexes without any bounds check (pointer
-   expression in the review registry). cw-math keeps `IndexOutOfRange` as the safe-Rust
-   equivalent — it rejects out-of-range cell indices.
+   CONFIRMED-DIVERGENT. Fusion never range-checks a cell: neither the argument wrappers nor the
+   cell setter performs a bounds check (wrapper behavior and indexing mechanics in the review
+   registry). cw-math keeps `IndexOutOfRange` as the safe-Rust equivalent — it rejects
+   out-of-range cell indices.
 
 8. **`isEqualTo`** compares cell by cell with the equal-vector tolerance (`|Δ| <= 1e-12`).
    Where: `matrix_cells_equal`. Test: `matrix_is_equal_tolerance`.
@@ -94,11 +94,11 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    `matrix_singular_threshold`.
    CONFIRMED-DIVERGENT. Fusion never rejects a singular matrix: the reference invert copies all
    16 result cells (inf/NaN included) and returns true; the kernel inverse applies a
-   non-pivoted closed-form path with no singularity check for affine matrices (a pivoted
-   alternative with a small pivot guard applies otherwise — algorithm names and guard value in
-   the review registry); the reference singular test is not a determinant test (its predicate is
-   in the review registry). cw-math's absolute `|det| <= 1e-12` rejection is stricter; kept (the
-   cw-compute consumers keep compiling unchanged).
+   closed-form path with no singularity check, and a different path applies otherwise (branch
+   conditions, pivot behavior and guard value in the review registry); the reference singular
+   test is not a determinant test (its predicate is in the review registry). cw-math's absolute
+   `|det| <= 1e-12` rejection is stricter; kept (the cw-compute consumers keep compiling
+   unchanged).
 
 10. **Non-orthogonal coordinate systems** are accepted as given by `setWithCoordinateSystem`,
     and `setToAlignCoordinateSystems` uses the general inverse of the "from" frame (it fails

@@ -65,8 +65,8 @@ fn matrix_array_layout() {
 
 #[test]
 fn matrix_cell_out_of_range() {
-    // Divergent: Fusion never range-checks cells (unchecked arithmetic); IndexOutOfRange is
-    // cw-math's safe-Rust equivalent. Item 7.
+    // Divergent: Fusion never rejects an out-of-range cell; IndexOutOfRange is cw-math's
+    // safe-Rust equivalent. Item 7.
     assert!(matches!(
         Matrix4::IDENTITY.get_cell(4, 0),
         Err(MathError::IndexOutOfRange { .. })
