@@ -1287,7 +1287,9 @@ impl Design {
                 return Ok(true);
             }
             if before_index == -1 {
-                return Err(DesignError::internal("there is no item at the end to move before"));
+                return Err(DesignError::internal(
+                    "there is no item at the end to move before",
+                ));
             }
             let Some(target) = legal else {
                 return Err(DesignError::internal(
