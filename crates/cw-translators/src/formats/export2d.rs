@@ -864,57 +864,92 @@ impl Document {
         });
     }
 
-    fn push_chain(&mut self, mut chain: Vec<Piece>, layer: usize, tol: f64) {
-        if chain.len() < 2 {
-            if let Some(p) = chain.pop() {
+    /// Adds the polyline approximating a spline: a LINE for two points, otherwise one
+    /// polyline of straight pieces (2D when flat, else 3D), closed when its last point
+    /// meets its first. It takes no part in loop chaining.
+    pub fn add_polyline(&mut self, points: &[Point3], layer: usize) -> Result<()> {
+        if layer >= self.layers.len() {
+            return Err(TranslatorError::invalid("no such layer"));
+        }
+        let tol = CHAIN_TOLERANCE;
+        match points {
+            [] | [_] => return Err(TranslatorError::invalid("a polyline needs two points")),
+            [a, b] => {
+                let line = cw_geom::Line3D::create(*a, *b)
+                    .map_err(|_| TranslatorError::invalid("a degenerate polyline"))?;
                 self.entities.push(DocumentEntity {
                     layer,
-                    entity: Entity::Curve(p.curve),
+                    entity: Entity::Curve(Curve3D::Line(line)),
                 });
+                return Ok(());
             }
-            return;
+            _ => {}
         }
+        let closed = points[0].distance_to(points[points.len() - 1]) <= tol;
+        let kept = if closed {
+            &points[..points.len() - 1]
+        } else {
+            points
+        };
+        let z = points[0].z;
+        let entity = if points.iter().all(|p| (p.z - z).abs() <= tol) {
+            Entity::Chain {
+                vertices: kept
+                    .iter()
+                    .map(|&point| ChainVertex { point, bulge: 0.0 })
+                    .collect(),
+                closed,
+            }
+        } else {
+            Entity::Chain3d {
+                points: kept.to_vec(),
+                closed,
+            }
+        };
+        self.entities.push(DocumentEntity { layer, entity });
+        Ok(())
+    }
+
+    /// Writes a run of joined pieces: a closed loop of two or more becomes one polyline;
+    /// anything else (an open run, a single piece, arcs at different heights) goes
+    /// piece by piece.
+    fn push_chain(&mut self, chain: Vec<Piece>, layer: usize, tol: f64) {
         let closed = chain.len() > 1 && chain[0].a.distance_to(chain[chain.len() - 1].b) <= tol;
         let z = chain[0].a.z;
         let flat = chain
             .iter()
             .all(|p| (p.a.z - z).abs() <= tol && (p.b.z - z).abs() <= tol);
         let has_arcs = chain.iter().any(|p| p.bulge != 0.0);
-        if flat {
-            let mut vertices: Vec<ChainVertex> = chain
-                .iter()
-                .map(|p| ChainVertex {
-                    point: p.a,
-                    bulge: p.bulge,
-                })
-                .collect();
-            if !closed {
-                vertices.push(ChainVertex {
-                    point: chain[chain.len() - 1].b,
-                    bulge: 0.0,
-                });
-            }
-            self.entities.push(DocumentEntity {
-                layer,
-                entity: Entity::Chain { vertices, closed },
-            });
+        let entity = if !closed {
+            None
+        } else if flat {
+            Some(Entity::Chain {
+                vertices: chain
+                    .iter()
+                    .map(|p| ChainVertex {
+                        point: p.a,
+                        bulge: p.bulge,
+                    })
+                    .collect(),
+                closed: true,
+            })
         } else if !has_arcs {
-            let mut points: Vec<Point3> = chain.iter().map(|p| p.a).collect();
-            if !closed {
-                points.push(chain[chain.len() - 1].b);
-            }
-            self.entities.push(DocumentEntity {
-                layer,
-                entity: Entity::Chain3d { points, closed },
-            });
+            Some(Entity::Chain3d {
+                points: chain.iter().map(|p| p.a).collect(),
+                closed: true,
+            })
         } else {
-            // Arcs at different heights cannot share one 2D polyline: the pieces go
-            // one by one.
-            for p in chain {
-                self.entities.push(DocumentEntity {
-                    layer,
-                    entity: Entity::Curve(p.curve),
-                });
+            None
+        };
+        match entity {
+            Some(entity) => self.entities.push(DocumentEntity { layer, entity }),
+            None => {
+                for p in chain {
+                    self.entities.push(DocumentEntity {
+                        layer,
+                        entity: Entity::Curve(p.curve),
+                    });
+                }
             }
         }
     }
@@ -1855,7 +1890,7 @@ mod tests {
         let mut d = Document::default();
         d.apply_template(&LayerTemplate::builtin("Fusion Default").unwrap());
         d.add_curves(&curves, 0).unwrap();
-        assert_eq!(d.entities.len(), 4);
+        assert_eq!(d.entities.len(), 5);
         let Entity::Chain { vertices, closed } = &d.entities[0].entity else {
             panic!("square");
         };
@@ -1865,25 +1900,71 @@ mod tests {
         assert_eq!(vertices[1].point, p(1.0, 0.0));
         assert_eq!(vertices[2].point, p(1.0, 1.0));
         assert!(vertices.iter().all(|v| v.bulge == 0.0));
-        // The arc about -Z joined by a line before it: it runs clockwise, a negative
-        // quarter-turn bulge.
-        let Entity::Chain { vertices, closed } = &d.entities[1].entity else {
-            panic!("arc");
-        };
-        assert!(!*closed && vertices.len() == 3);
-        assert_eq!(vertices[0].point, p(25.0, 0.0));
-        assert_eq!(vertices[0].bulge, 0.0);
-        assert!((vertices[1].point.x - 21.0).abs() < 1e-12);
-        assert!((vertices[1].bulge + (std::f64::consts::FRAC_PI_2 / 4.0).tan()).abs() < 1e-12);
-        // A line that joins nothing stays a line; then the circle.
+        // The line and the arc about -Z meet but do not close: an open run is not
+        // chained, each piece is written on its own. Then the lone line, then the circle.
         assert!(matches!(
-            d.entities[2].entity,
+            d.entities[1].entity,
             Entity::Curve(Curve3D::Line(_))
         ));
         assert!(matches!(
+            d.entities[2].entity,
+            Entity::Curve(Curve3D::Arc(_))
+        ));
+        assert!(matches!(
             d.entities[3].entity,
+            Entity::Curve(Curve3D::Line(_))
+        ));
+        assert!(matches!(
+            d.entities[4].entity,
             Entity::Curve(Curve3D::Circle(_))
         ));
+        // A closed loop of a line and a half circle about -Z keeps its arc as a
+        // negative half-turn bulge.
+        let half = cw_geom::Arc3D::create_by_center(
+            p(51.0, 0.0),
+            Vector3::new(0.0, 0.0, -1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            1.0,
+            0.0,
+            std::f64::consts::PI,
+        )
+        .unwrap();
+        let mut d2 = Document::default();
+        d2.apply_template(&LayerTemplate::builtin("Fusion Default").unwrap());
+        d2.add_curves(&[Curve3D::Arc(half), line(p(50.0, 0.0), p(52.0, 0.0))], 0)
+            .unwrap();
+        assert_eq!(d2.entities.len(), 1);
+        let Entity::Chain { vertices, closed } = &d2.entities[0].entity else {
+            panic!("half disc");
+        };
+        assert!(*closed && vertices.len() == 2);
+        assert!((vertices[0].bulge + 1.0).abs() < 1e-12);
+        assert_eq!(vertices[1].bulge, 0.0);
+        // Spline approximations: two points give a line, more give a polyline, closed
+        // when the ends meet.
+        let mut d3 = Document::default();
+        d3.apply_template(&LayerTemplate::builtin("Fusion Default").unwrap());
+        d3.add_polyline(&[p(0.0, 0.0), p(1.0, 0.0)], 0).unwrap();
+        d3.add_polyline(&[p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0)], 0)
+            .unwrap();
+        d3.add_polyline(&[p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 0.0)], 0)
+            .unwrap();
+        d3.add_polyline(&[p(0.0, 0.0), p(1.0, 0.0), Point3::new(1.0, 1.0, 1.0)], 0)
+            .unwrap();
+        assert!(d3.add_polyline(&[p(0.0, 0.0)], 0).is_err());
+        assert!(matches!(
+            d3.entities[0].entity,
+            Entity::Curve(Curve3D::Line(_))
+        ));
+        assert!(
+            matches!(&d3.entities[1].entity, Entity::Chain { vertices, closed: false } if vertices.len() == 3)
+        );
+        assert!(
+            matches!(&d3.entities[2].entity, Entity::Chain { vertices, closed: true } if vertices.len() == 3)
+        );
+        assert!(
+            matches!(&d3.entities[3].entity, Entity::Chain3d { points, closed: false } if points.len() == 3)
+        );
         assert!(d.add_curves(&curves, 99).is_err());
     }
 
@@ -2022,7 +2103,7 @@ mod tests {
         assert_eq!(db.layers.iter().filter(|l| !l.on).count(), 1);
         assert!(!db.layers[3].on);
         let kinds: Vec<&CadKind> = db.entities.iter().map(|e| &e.kind).collect();
-        assert_eq!(kinds.len(), 7);
+        assert_eq!(kinds.len(), 8);
         // The square, in millimetres.
         let CadKind::LwPolyline {
             vertices,
@@ -2035,20 +2116,26 @@ mod tests {
         };
         assert!(*closed && vertices.len() == 4 && *normal == Vector3::Z);
         assert_eq!((vertices[2].x, vertices[2].y), (10.0, 10.0));
-        // The chain led by a clockwise arc runs the other way.
-        let q = (std::f64::consts::FRAC_PI_2 / 4.0).tan();
-        let CadKind::LwPolyline {
-            vertices, closed, ..
+        // The arc and line meet but do not close: written one by one, the clockwise
+        // arc anticlockwise about +Z.
+        let CadKind::Arc {
+            center,
+            start_angle,
+            end_angle,
+            normal,
+            ..
         } = kinds[1]
         else {
             panic!()
         };
-        assert!(!*closed);
-        let got: Vec<(f64, f64, f64)> = vertices.iter().map(|v| (v.x, v.y, v.bulge)).collect();
-        assert_eq!(got[0], (150.0, -10.0, 0.0));
-        assert_eq!((got[1].0, got[1].1), (200.0, -10.0));
-        assert!((got[1].2 - q).abs() < 1e-15);
-        assert_eq!((got[2].0, got[2].1, got[2].2), (210.0, 0.0, 0.0));
+        assert_eq!(
+            (*center, *normal),
+            (Point3::new(200.0, 0.0, 0.0), Vector3::Z)
+        );
+        assert!(
+            (start_angle + std::f64::consts::FRAC_PI_2).abs() < 1e-12 && end_angle.abs() < 1e-12
+        );
+        assert!(matches!(kinds[2], CadKind::Line { .. }));
         // A lone clockwise arc is written anticlockwise about +Z.
         let CadKind::Arc {
             center,
@@ -2056,7 +2143,7 @@ mod tests {
             start_angle,
             end_angle,
             normal,
-        } = kinds[2]
+        } = kinds[3]
         else {
             panic!()
         };
@@ -2074,20 +2161,20 @@ mod tests {
             end,
             major_axis,
             ..
-        } = kinds[3]
+        } = kinds[4]
         else {
             panic!()
         };
         assert_eq!((*ratio, *start, *end), (0.5, 0.0, std::f64::consts::TAU));
         assert_eq!(*major_axis, Vector3::new(20.0, 0.0, 0.0));
-        assert!(matches!(kinds[4], CadKind::Line { .. }));
+        assert!(matches!(kinds[5], CadKind::Line { .. }));
         let CadKind::Spline {
             degree,
             knots,
             control_points,
             weights,
             ..
-        } = kinds[5]
+        } = kinds[6]
         else {
             panic!()
         };
@@ -2096,18 +2183,18 @@ mod tests {
             (1, &[0.0, 0.0, 1.0, 2.0, 2.0][..], 3)
         );
         assert!(weights.is_empty());
-        assert_eq!(kinds[6], &CadKind::Point(Point3::new(50.0, 50.0, 0.0)));
+        assert_eq!(kinds[7], &CadKind::Point(Point3::new(50.0, 50.0, 0.0)));
         assert!(
-            db.entities[..6]
+            db.entities[..7]
                 .iter()
                 .all(|e| e.color == CadColor::ByBlock)
         );
-        assert_eq!(db.entities[6].color, CadColor::ByLayer);
+        assert_eq!(db.entities[7].color, CadColor::ByLayer);
         // The DXF carries it all.
         let text = crate::formats::dxf::write_dxf(&db, crate::formats::cad::CadVersion::R2018);
         let (back, report) = crate::formats::dxf::read_dxf(text.as_bytes()).unwrap();
         assert!(report.skipped.is_empty());
-        assert_eq!(back.entities.len(), 7);
+        assert_eq!(back.entities.len(), 8);
         // Degenerate geometry is dropped.
         let mut bad = Document::default();
         bad.apply_template(&LayerTemplate::builtin("Fusion Default").unwrap());
