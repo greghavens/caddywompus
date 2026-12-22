@@ -4,8 +4,9 @@
 //! A graph holds nodes (instances of the registry node types) and connectors (links between
 //! pins). Each model has two graphs: the primary graph (built-in output node types 0–5) and
 //! the cell graph (types 6–7). The built-in output nodes are instances of the hidden channel
-//! node types, are named `output:<TypeName>` and cannot be added or deleted (`UNCERTAIN.md`
-//! item 13).
+//! node types (scalar, vector or colour by the channel's value type); channel nodes have no
+//! `name` property, so their name is empty and cannot be set, and they have no properties.
+//! Output nodes cannot be added or deleted.
 //!
 //! Edit flow: every mutating method checks the shared edit preconditions (code 3) and the
 //! argument checks, then runs an undoable request (modelled in [`crate::requests`]).
@@ -15,12 +16,16 @@
 //! 6/9/10/11/8 are reported as code 3 carrying the request's status text.
 
 use crate::error::VolumeError;
-use crate::properties::NodeProperties;
+use crate::eval::{self, FalloffShape, SmoothKind};
+use crate::formula;
+use crate::properties::{GeometrySlot, NodePropertyInstance, NodePropertyValue, NodeProperties};
+use crate::refstore::{GeometryNeed, ReferenceEnv};
 use crate::registry::NodeRegistry;
 use crate::requests::{GraphRequest, RequestLog};
 use crate::timeline::EditContext;
 use crate::types::{
-    GraphOutputNodeTypes, GraphTypes, NodePinTypes, PinKind, PinValueType, VolFieldModelType,
+    GraphOutputNodeTypes, GraphTypes, NodePinTypes, PinKind, PinValueType, Vector3D,
+    VolFieldModelType,
 };
 
 /// The stable identity of a node within its graph.
@@ -176,6 +181,14 @@ impl GraphNode {
             .enumerate()
             .map(|(i, d)| GraphNodePin::from_decl(id, d, false, i))
             .collect();
+        let mut properties = NodeProperties::new();
+        for decl in desc.properties {
+            properties.push(NodePropertyInstance {
+                name: decl.name.to_owned(),
+                description: String::new(),
+                value: decl.default_value(),
+            });
+        }
         Self {
             id,
             name: name.to_owned(),
@@ -183,7 +196,7 @@ impl GraphNode {
             uuid: desc.uuid,
             inputs,
             outputs,
-            properties: NodeProperties::new(),
+            properties,
             output_type,
             graph_type,
         }
@@ -202,7 +215,7 @@ impl GraphNode {
         self.id
     }
 
-    /// `name` (get).
+    /// `name` (get): empty for a channel node, which has no name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -211,9 +224,14 @@ impl GraphNode {
     /// `name` (set): writes the name straight into the node's name with no duplicate-name
     /// check, no edit-precondition check and no undoable request. Names are not required to
     /// be unique, so after a rename two nodes can share a name; `GraphNodes.add` then refuses
-    /// that name and `itemByName` returns the first in node order.
-    pub fn set_name(&mut self, name: &str) {
+    /// that name and `itemByName` returns the first in node order. A channel node has no
+    /// name: the setter returns false (with no error code) and changes nothing.
+    pub fn set_name(&mut self, name: &str) -> bool {
+        if is_channel_node(self) {
+            return false;
+        }
         self.name = name.to_owned();
+        true
     }
 
     /// `nodeType`: the type id the node was created with.
@@ -263,18 +281,117 @@ impl GraphNode {
         self.output_type
     }
 
-    /// `hasValidProperties`: true when every property holds a usable value. The crate
-    /// treats every stored property value as usable (`UNCERTAIN.md` item 6), so this
-    /// is always true here; test `uncertain_property_usability`.
+    /// The stored value of a property, by name.
+    fn prop(&self, name: &str) -> Option<&NodePropertyValue> {
+        self.properties.item_by_name(name).map(|p| &p.value)
+    }
+
+    /// `hasValidProperties`: whether the node's own properties are usable; a node whose
+    /// properties are not usable fails the input walk with outcome 22. The rules per type:
+    ///
+    /// - `SineWaveVectorScalar`: a wavelength of 0 or a direction of zero squared length.
+    /// - `SmoothMinimum`: a tolerance below 0 or NaN, or a `type` other than the six kinds.
+    /// - `FalloffMapping`: a `shape` other than the fourteen shape names.
+    /// - the `Function*` nodes: any formula that does not compile.
+    /// - `TransformCoords`: a NaN entry in the final (possibly inverted) matrix.
+    /// - the control-point map nodes: fewer than two control points.
+    /// - `ReferencedGeometrySDF`: geometry that is unset, does not resolve or has no distance
+    ///   field (a custom SDF id with no entry in the reference store included).
+    /// - `ReferencedCurveLength`, `ReferencedCurveUVW`: `curve` not resolving to a curve;
+    ///   `ReferencedSurfaceUVW` / `ReferencedBoundedSurfaceUVW`: `surface` not resolving to a
+    ///   (bounded) surface; `ReferencedAxialDistance`: `geometry` not resolving to geometry
+    ///   with an axis, or an `axis` other than 0, 1 and 2.
+    /// - the texture nodes: a `texture` that is unset or does not resolve.
+    ///
+    /// Every other node type is always usable.
     #[must_use]
-    pub fn has_valid_properties(&self) -> bool {
-        true
+    pub fn has_valid_properties(&self, env: &ReferenceEnv<'_>) -> bool {
+        let scalar = |name| match self.prop(name) {
+            Some(NodePropertyValue::Scalar(v)) => Some(*v),
+            _ => None,
+        };
+        let vector = |name| match self.prop(name) {
+            Some(NodePropertyValue::Vector(v)) => Some(*v),
+            _ => None,
+        };
+        let string = |name| match self.prop(name) {
+            Some(NodePropertyValue::Str(v)) => Some(v.as_str()),
+            _ => None,
+        };
+        let compiles = |names: &[&str]| {
+            names
+                .iter()
+                .all(|n| string(n).is_some_and(formula::compiles))
+        };
+        let geometry = |name, need| match self.prop(name) {
+            Some(NodePropertyValue::Geometry(g)) => match g.slot() {
+                GeometrySlot::Empty => false,
+                GeometrySlot::CustomCallback { id } => {
+                    need == GeometryNeed::DistanceField && env.store.contains(id)
+                }
+                GeometrySlot::Beam(_) => need == GeometryNeed::DistanceField,
+                GeometrySlot::GeometryGroup { paths } => {
+                    env.geometry.is_some_and(|r| r.resolves(paths, need))
+                }
+            },
+            _ => false,
+        };
+        match self.node_type.as_str() {
+            "SineWaveVectorScalar" => {
+                let wavelength = scalar("wavelength").unwrap_or(1.0);
+                let d = vector("direction").unwrap_or(Vector3D::X);
+                wavelength != 0.0 && d.x * d.x + d.y * d.y + d.z * d.z != 0.0
+            }
+            "SmoothMinimum" => {
+                let tolerance = scalar("tolerance").unwrap_or(0.1);
+                tolerance >= 0.0 && string("type").and_then(SmoothKind::from_name).is_some()
+            }
+            "FalloffMapping" => string("shape").and_then(FalloffShape::from_name).is_some(),
+            "FunctionScalarToScalar" | "FunctionBinaryScalar" | "FunctionVectorToScalar" => {
+                compiles(&["function"])
+            }
+            "FunctionVectorToVector" | "FunctionBinaryVectorScalar" => compiles(&["x", "y", "z"]),
+            "FunctionVectorToColor" => compiles(&["r", "g", "b", "a"]),
+            "TransformCoords" => {
+                let inverse = matches!(self.prop("inverse"), Some(NodePropertyValue::Bool(true)));
+                let m = eval::transform_coords_matrix(
+                    vector("translation").unwrap_or(Vector3D::ZERO),
+                    vector("rotation").unwrap_or(Vector3D::ZERO),
+                    vector("scaling").unwrap_or(Vector3D::new(1.0, 1.0, 1.0)),
+                    inverse,
+                );
+                !eval::matrix_has_nan(&m)
+            }
+            "ControlPointMapScalarToScalar" => matches!(
+                self.prop("control point map"),
+                Some(NodePropertyValue::ScalarMap(m)) if m.count() >= 2
+            ),
+            "ControlPointMapScalarToColor" => matches!(
+                self.prop("control point map"),
+                Some(NodePropertyValue::ColorMap(m)) if m.count() >= 2
+            ),
+            "ReferencedGeometrySDF" => geometry("geometry", GeometryNeed::DistanceField),
+            "ReferencedCurveLength" | "ReferencedCurveUVW" => geometry("curve", GeometryNeed::Curve),
+            "ReferencedSurfaceUVW" => geometry("surface", GeometryNeed::Surface),
+            "ReferencedBoundedSurfaceUVW" => geometry("surface", GeometryNeed::BoundedSurface),
+            "ReferencedAxialDistance" => {
+                let axis_ok = matches!(self.prop("axis"), Some(NodePropertyValue::Int(0..=2)));
+                axis_ok && geometry("geometry", GeometryNeed::Axis)
+            }
+            "Texture2dScalar" | "Texture2dVector" | "Texture2dColor" | "Texture3dScalar"
+            | "Texture3dVector" | "Texture3dColor" => match self.prop("texture") {
+                Some(NodePropertyValue::Reference(Some(id))) => {
+                    env.geometry.is_some_and(|r| r.texture_resolves(id))
+                }
+                _ => false,
+            },
+            _ => true,
+        }
     }
 }
 
 /// The hidden channel node type each built-in output type is an instance of: density, shape
-/// and SDF channels are scalar, colour is colour, coordinate channels are vector
-/// (`UNCERTAIN.md` item 13).
+/// and SDF channels are scalar, colour is colour, coordinate channels are vector.
 fn channel_node_type_for(output_type: GraphOutputNodeTypes) -> &'static str {
     match output_type.value_type() {
         PinValueType::Scalar => "ScalarChannel",
@@ -325,8 +442,7 @@ impl Graph {
             let desc = registry
                 .get(channel_node_type_for(output_type))
                 .expect("the channel node types are in the registry");
-            let name = format!("output:{output_type:?}");
-            let node = GraphNode::new(graph.next_id, &name, desc, Some(output_type), graph_type);
+            let node = GraphNode::new(graph.next_id, "", desc, Some(output_type), graph_type);
             graph.next_id += 1;
             graph.nodes.push(node);
         }
@@ -376,9 +492,8 @@ impl Graph {
         self.nodes.iter().find(|n| n.name == name)
     }
 
-    /// `outputNode(GraphOutputNodeTypes)`: the built-in output node of that type, or null
-    /// if this graph does not have it (the primary graph has types 0–5, the cell graph
-    /// types 6–7).
+    /// The built-in output node of a channel, or null if this graph does not have it (the
+    /// primary graph has types 0–5, the cell graph types 6–7).
     #[must_use]
     pub fn output_node(&self, output_type: GraphOutputNodeTypes) -> Option<&GraphNode> {
         self.nodes
@@ -386,9 +501,23 @@ impl Graph {
             .find(|n| n.output_type == Some(output_type))
     }
 
-    /// `allPossibleNodeTypes`: the type ids offered for `GraphNodes.add`, in registry order
-    /// minus the nine hidden ids. The same list for the primary and cell graphs (the order
-    /// is the static registration order, `UNCERTAIN.md` item 1).
+    /// `outputNode(ordinal)`: the primary graph maps 0–5 to its six channels; the cell graph
+    /// maps 1 and 6 to the lattice cell shape and 4 and 7 to the texture cell shape. Any other
+    /// ordinal gives null with no error.
+    #[must_use]
+    pub fn output_node_by_ordinal(&self, ordinal: i64) -> Option<&GraphNode> {
+        let output_type = match (self.graph_type, ordinal) {
+            (GraphTypes::Primary, 0..=5) => GraphOutputNodeTypes::from_u8(ordinal as u8)?,
+            (GraphTypes::Cell, 1 | 6) => GraphOutputNodeTypes::CellLatticeShape,
+            (GraphTypes::Cell, 4 | 7) => GraphOutputNodeTypes::CellTextureShape,
+            _ => return None,
+        };
+        self.output_node(output_type)
+    }
+
+    /// `allPossibleNodeTypes`: the type ids offered for `GraphNodes.add`, in name-table order
+    /// minus the nine hidden ids (see [`NodeRegistry::all_possible_node_types`]). The same
+    /// list for the primary and cell graphs.
     #[must_use]
     pub fn all_possible_node_types(&self) -> Vec<&'static str> {
         NodeRegistry::standard().all_possible_node_types()
@@ -625,26 +754,31 @@ impl Graph {
         false
     }
 
-    /// The recursive upstream input check for one node, behind `canEvaluateGraph`. A node
-    /// whose own properties are not usable fails (outcome 22 — the crate treats every stored
-    /// property value as usable, `UNCERTAIN.md` item 6, so this cannot fire here); reaching a
-    /// node twice on the current path fails (outcome 24); a connected input pin recurses into
-    /// its source node and an unconnected **required** pin fails (outcome 20); unconnected
-    /// optional pins are fine.
-    pub fn node_has_good_inputs(&self, node: NodeId) -> Result<(), VolumeError> {
-        self.walk_good_inputs(node, &mut Vec::new())
+    /// The recursive upstream input check for one node, behind `canEvaluateGraph` and channel
+    /// evaluation. Per node, in order: a node that is not in the graph fails (outcome 1); a
+    /// node whose own properties are not usable fails (outcome 22, see
+    /// [`GraphNode::has_valid_properties`]); a node already on the current path fails
+    /// (outcome 24); then each input pin in order — a connected pin recurses into its source
+    /// node, an unconnected **required** pin fails (outcome 20) and unconnected optional and
+    /// position pins are fine.
+    pub fn node_has_good_inputs(&self, node: NodeId, env: &ReferenceEnv<'_>) -> Result<(), VolumeError> {
+        self.walk_good_inputs(node, env, &mut Vec::new())
     }
 
-    fn walk_good_inputs(&self, node: NodeId, path: &mut Vec<NodeId>) -> Result<(), VolumeError> {
-        // Outcome 24: reaching a node twice on the current path.
+    fn walk_good_inputs(
+        &self,
+        node: NodeId,
+        env: &ReferenceEnv<'_>,
+        path: &mut Vec<NodeId>,
+    ) -> Result<(), VolumeError> {
+        let gnode = self
+            .node_by_id(node)
+            .ok_or(VolumeError::Unexpected("the node is not in the graph"))?;
+        if !gnode.has_valid_properties(env) {
+            return Err(VolumeError::BadProperty);
+        }
         if path.contains(&node) {
             return Err(VolumeError::CycleBlocked);
-        }
-        let gnode = self.node_by_id(node).ok_or(VolumeError::NodeNotPresent)?;
-        // Outcome 22: a node whose own properties are not usable. The crate treats every
-        // stored property value as usable (`UNCERTAIN.md` item 6).
-        if !gnode.has_valid_properties() {
-            return Err(VolumeError::BadProperty);
         }
         path.push(node);
         for input in &gnode.inputs {
@@ -653,7 +787,7 @@ impl Graph {
                 .iter()
                 .find(|c| c.target.node == node && c.target.index == input.index);
             match connector {
-                Some(c) => self.walk_good_inputs(c.source.node, path)?,
+                Some(c) => self.walk_good_inputs(c.source.node, env, path)?,
                 None if input.kind() == PinKind::Required => {
                     return Err(VolumeError::MissingRequiredInput);
                 }
@@ -664,66 +798,32 @@ impl Graph {
         Ok(())
     }
 
-    /// `canEvaluateGraph`.
-    ///
-    /// The required output channels come from the model type: a lattice model requires the
-    /// lattice density, cell-mapping and cell-shape channels, a textured model the texture
-    /// ("voltex") density, cell-mapping and cell-shape channels. The crate maps those
-    /// categories to output node types locally — lattice: `LatticeDensity`,
-    /// `LatticeCoordinates`, `CellLatticeShape`; textured: `TextureDensity`,
-    /// `TextureCoordinates`, `CellTextureShape`. For `TexturedLattice` (type 3) no
-    /// required-channel presence test runs and every channel node is checked.
-    ///
-    /// Each required channel is found among `graphs` (the model's graphs); a channel uuid
-    /// that is not present gives outcome 6. Every failure carries its outcome code, so
-    /// `Ok(false)` does not occur in this implementation — `canEvaluateGraph` is true only
-    /// when every required channel passes.
-    ///
-    /// Known differences from Fusion (`UNCERTAIN.md` item 14): Fusion does not check that each
-    /// required channel has a channel node, so for types 1 and 2 it can return true where this
-    /// implementation reports `ChannelNotPresent`; an empty channel-node list gives true; a
-    /// channel whose field cannot be found gives outcome 6, an out-of-range entry code 9.
-    pub fn can_evaluate_graph(
-        graphs: &[&Graph],
-        model_type: VolFieldModelType,
-    ) -> Result<bool, VolumeError> {
-        let required: &[GraphOutputNodeTypes] = match model_type {
-            VolFieldModelType::Lattice => &[
-                GraphOutputNodeTypes::LatticeDensity,
-                GraphOutputNodeTypes::LatticeCoordinates,
-                GraphOutputNodeTypes::CellLatticeShape,
-            ],
-            VolFieldModelType::Textured => &[
-                GraphOutputNodeTypes::TextureDensity,
-                GraphOutputNodeTypes::TextureCoordinates,
-                GraphOutputNodeTypes::CellTextureShape,
-            ],
-            VolFieldModelType::TexturedLattice => &[],
+    /// `canEvaluateGraph`: walks this graph's channel nodes in node order and is true when
+    /// every checked channel passes [`Self::node_has_good_inputs`]; it stops at the first
+    /// failure and returns false. It never reports an error. Which channels are checked
+    /// depends on the model type: for a lattice model (type 1) only the lattice density,
+    /// lattice cell-mapping and lattice cell-shape channels, for a textured model (type 2)
+    /// only the texture density, cell-mapping and cell-shape channels, and for a textured
+    /// lattice model (type 3) every channel node. No check requires a channel to be present,
+    /// so a graph with no checked channel node is true.
+    #[must_use]
+    pub fn can_evaluate_graph(&self, model_type: VolFieldModelType, env: &ReferenceEnv<'_>) -> bool {
+        use GraphOutputNodeTypes as O;
+        let checked = |node: &GraphNode| match model_type {
+            VolFieldModelType::Lattice => matches!(
+                node.output_type,
+                Some(O::LatticeDensity | O::LatticeCoordinates | O::CellLatticeShape)
+            ),
+            VolFieldModelType::Textured => matches!(
+                node.output_type,
+                Some(O::TextureDensity | O::TextureCoordinates | O::CellTextureShape)
+            ),
+            VolFieldModelType::TexturedLattice => true,
         };
-        if required.is_empty() {
-            // Type 3: check every channel node, no presence test (`UNCERTAIN.md` item 14).
-            for graph in graphs {
-                for node in graph.nodes.iter().filter(|n| is_channel_node(n)) {
-                    graph.node_has_good_inputs(node.id)?;
-                }
-            }
-            return Ok(true);
-        }
-        for &output_type in required {
-            let found = graphs
-                .iter()
-                .filter_map(|graph| {
-                    graph
-                        .output_node(output_type)
-                        .map(|node| (*graph, node.id()))
-                })
-                .next();
-            let Some((graph, node)) = found else {
-                return Err(VolumeError::ChannelNotPresent);
-            };
-            graph.node_has_good_inputs(node)?;
-        }
-        Ok(true)
+        self.nodes
+            .iter()
+            .filter(|n| is_channel_node(n) && checked(n))
+            .all(|n| self.node_has_good_inputs(n.id, env).is_ok())
     }
 }
 
