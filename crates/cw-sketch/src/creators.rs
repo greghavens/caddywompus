@@ -1491,7 +1491,7 @@ impl Sketch {
         let degree = nurbs.degree() as u32;
         let control_points = nurbs.control_points().to_vec();
         let knots = nurbs.knots().to_vec();
-        let weights = nurbs.weights().map(<[f64]>::to_vec);
+        let weights = nurbs.weights();
         let refs: Vec<EntityId> = control_points
             .iter()
             .map(|p| self.add_raw_point(*p))
