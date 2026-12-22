@@ -350,6 +350,8 @@ pub(crate) struct State {
     pub contacts: crate::assemblies::contact::ContactStore,
     /// Materials, appearances and rules.
     pub assets: crate::assets::AssetStore,
+    /// The geometry of placed sketches and the profile inputs of features.
+    pub sketches: crate::sketch_geometry::SketchStore,
     /// The configuration tables.
     pub configs: crate::configurations::table::ConfigStore,
     /// The joint origins, joints, rigid groups, motion links, tangent relationships and
@@ -525,6 +527,7 @@ impl State {
             contacts: crate::assemblies::contact::ContactStore::default(),
             configs: crate::configurations::table::ConfigStore::default(),
             assets: crate::assets::AssetStore::default(),
+            sketches: crate::sketch_geometry::SketchStore::default(),
             assemblies: crate::assemblies::store::AssemblyStore::default(),
             direct_solids: BTreeMap::new(),
         }
@@ -1237,6 +1240,7 @@ impl State {
             Op::Contact(c) => self.apply_contact(c)?,
             Op::Config(c) => self.apply_config(c, &mut events)?,
             Op::Asset(a) => self.apply_asset(a)?,
+            Op::Sketch(s) => self.apply_sketch_op(s, &mut events)?,
             Op::Assembly(a) => self.apply_assembly_op(a, &mut events)?,
             Op::AddSolidBodies(component, solids) => {
                 if !self.components.contains_key(component) {
