@@ -109,7 +109,7 @@ fn design_type_switches() {
     assert!(d.undo().unwrap());
     assert_eq!(d.design_type(), DesignType::Direct);
     assert!(d.undo().unwrap());
-    assert_eq!(item_names(&d), ["Box1", "Sketch1"]);
+    assert_eq!(item_names(&d), ["BoxPrimitive1", "Sketch1"]);
 }
 
 #[test]
