@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::OnceLock;
 
-use cw_sab::{Header, Item, Marker, SabFile, Token, Tokenizer, Writer};
+use cw_sab::{Header, Item, SabFile, Token, Tokenizer, Writer};
 use proptest::prelude::*;
 
 /// Two small bodies, one with history, so the test has seeds without the samples.
@@ -18,7 +18,8 @@ fn generated() -> Vec<Vec<u8>> {
                 "Sun Dec 20 18:30:00 2026",
                 1,
                 history,
-            );
+            )
+            .unwrap();
             let mut w = Writer::for_header(&h).unwrap();
             w.record(
                 [&b"asmheader"[..]],
@@ -50,15 +51,29 @@ fn generated() -> Vec<Vec<u8>> {
             )
             .unwrap();
             if history {
-                w.marker(Marker::BeginHistory, h.magic).unwrap();
-                w.record([&b"history_stream"[..]], [Token::Int(3), Token::Pointer(0)])
-                    .unwrap();
-                w.marker(Marker::EndHistory, h.magic).unwrap();
+                common::history::write_history_attrib(&mut w, 1);
+                common::history::write_history_section(
+                    &mut w,
+                    h.marker_word(),
+                    3,
+                    1,
+                    2,
+                    true,
+                );
             }
-            w.end_marker(h.magic).unwrap();
+            w.end_marker(h.marker_word()).unwrap();
             w.into_inner()
         })
         .collect()
+}
+
+#[test]
+fn generated_seeds_are_valid() {
+    for (bytes, history) in generated().iter().zip([false, true]) {
+        let file = SabFile::parse(bytes).unwrap();
+        assert_eq!(file.has_history_section(), history);
+        assert_eq!(file.history_record_count(), if history { 2 } else { 0 });
+    }
 }
 
 fn seeds() -> &'static [Vec<u8>] {
@@ -171,7 +186,11 @@ fn exercise(bytes: &[u8]) {
         for token in r.fields() {
             // A checked stream has no token errors.
             if let Token::Pointer(p) = token.unwrap() {
-                let _ = (index.entity(p), index.history(p));
+                let _ = (
+                    index.entity(p),
+                    index.history_stream(p),
+                    index.delta_state(p),
+                );
             }
         }
     }
@@ -180,9 +199,9 @@ fn exercise(bytes: &[u8]) {
     let mut w = Writer::for_header(h).unwrap();
     for item in file.items() {
         let item = item.unwrap();
-        w.item(&item, h.magic).unwrap();
-        if let Item::End(_) = item {
-            break;
+        w.item(&item, h.marker_word()).unwrap();
+        if let Item::Stop(_) = item {
+            w.raw(file.ignored_tail());
         }
     }
     assert_eq!(w.as_bytes(), bytes);
