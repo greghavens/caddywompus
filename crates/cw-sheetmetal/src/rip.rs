@@ -429,8 +429,8 @@ impl RipRecord {
     }
 }
 
-/// A rip gap that is not a positive length.
-const RIP_GAP_NOT_POSITIVE_MSG: &str = "the rip gap must be a positive length";
+/// The gap a rip uses when its gap is not a positive length (cm): such a gap is ignored.
+const DEFAULT_GAP_CM: f64 = 1.0;
 
 /// The model point an endpoint names: a vertex's point, or the point `offset` along an
 /// edge from its start, an offset outside the edge snapping to the nearer end.
@@ -482,10 +482,7 @@ impl ComputeStep for RipStep {
                 .as_ref()
                 .and_then(|value| evaluate(value, "cm"))
                 .ok_or_else(missing)?;
-            if gap <= 0.0 {
-                return Err(SheetMetalError::Compute(RIP_GAP_NOT_POSITIVE_MSG));
-            }
-            Ok(gap)
+            Ok(if gap > 0.0 { gap } else { DEFAULT_GAP_CM })
         };
         let (key, parts) = match data.rip_type {
             RipFeatureDefinitionTypes::Undefined => return Err(missing()),
@@ -1225,7 +1222,11 @@ mod tests {
         let bb = plate.bounding_box();
         assert_near(bb.max.y, 5.9);
         assert_near(bb.min.z, 0.0);
-        assert_near(areas(&timeline)[1], flange_area - 10.0 * 0.1);
+        // The bend loses the arc whose chord on its 0.25 cm inner surface is 0.1: the
+        // angle 2·asin(0.2) of its quarter turn, that share of its flat width.
+        let bend_width = std::f64::consts::FRAC_PI_2 * (0.25 + 0.44 * 0.25);
+        let lost = bend_width * (2.0 * 0.2f64.asin() / std::f64::consts::FRAC_PI_2);
+        assert_near(areas(&timeline)[1], flange_area - 10.0 * lost);
         // Wrong-type guards.
         let err = feature.definition().rip_face().unwrap_err();
         assert_eq!(err.message(), NOT_A_FACE_RIP_MSG);
@@ -1383,18 +1384,19 @@ mod tests {
     }
 
     #[test]
-    fn a_gap_that_is_not_positive_fails() {
+    fn a_gap_that_is_not_positive_is_ignored() {
+        // A gap of zero or less is ignored: the rip cuts the default 1 cm slot.
         for bad in [0.0, -0.2] {
             let timeline = crate::testing::flanged_plate();
+            let key = crate::testing::body(&timeline).key();
             let mut features = RipFeatures::with_timeline(&timeline);
             let mut input = RipFeatureInput::new();
             input
                 .set_along_edge(Some(bend_edge(&timeline)), Some(real(bad)))
                 .unwrap();
-            let err = features.add(input).unwrap_err();
-            assert_eq!(err.message(), RIP_GAP_NOT_POSITIVE_MSG);
-            assert_eq!(features.count(), 0);
-            assert_eq!(timeline.bodies().len(), 1);
+            features.add(input).unwrap();
+            assert_eq!(timeline.bodies().len(), 2);
+            assert_near(timeline.body(key).unwrap().bounding_box().max.y, 5.5);
         }
     }
 
