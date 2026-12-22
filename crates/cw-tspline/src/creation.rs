@@ -707,7 +707,7 @@ impl TorusInput {
 
 /// Any of the six shape inputs (§5.1 `addByShapeInput` argument): each of the
 /// six concrete input classes derives from `TSplineShapeInput` in the
-/// original; here the base properties live in [`ShapeInputBase`], which every
+/// product API; here the base properties live in [`ShapeInputBase`], which every
 /// variant carries as `base`.
 #[derive(Clone, Debug)]
 pub enum ShapeInput {
