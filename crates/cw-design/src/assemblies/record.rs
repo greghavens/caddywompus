@@ -267,7 +267,12 @@ enum Rel {
 fn moving_path(state: &State, path: &[u64]) -> Vec<u64> {
     let mut p = path.to_vec();
     while let Some(last) = p.last() {
-        if p.len() > 1 && state.occurrences.get(last).is_some_and(|o| o.ground_to_parent) {
+        if p.len() > 1
+            && state
+                .occurrences
+                .get(last)
+                .is_some_and(|o| o.ground_to_parent)
+        {
             p.pop();
         } else {
             break;
@@ -436,7 +441,9 @@ impl State {
                 continue;
             }
             let values = match &e.data {
-                EntryData::Assembly { .. } => self.assemblies.solved.get(&e.index).map(|s| &s.values),
+                EntryData::Assembly { .. } => {
+                    self.assemblies.solved.get(&e.index).map(|s| &s.values)
+                }
                 EntryData::Snapshot { .. } => self.assemblies.captured_values.get(&e.index),
                 _ => None,
             };
@@ -539,7 +546,10 @@ impl State {
                         };
                         frames[k] = match moving.is_empty() {
                             true => world,
-                            false => match self.path_transform(&moving).and_then(|t| matrix::inverse(&t)) {
+                            false => match self
+                                .path_transform(&moving)
+                                .and_then(|t| matrix::inverse(&t))
+                            {
                                 Some(inv) => matrix::multiply(&inv, &world),
                                 None => world,
                             },
@@ -564,7 +574,9 @@ impl State {
                             scalar_starts.len() - 1
                         })
                         .collect();
-                    joint_scalars.entry(index).or_insert_with(|| scalars.clone());
+                    joint_scalars
+                        .entry(index)
+                        .or_insert_with(|| scalars.clone());
                     rels.push(Rel::Joint {
                         slots: ends,
                         frames,
@@ -691,7 +703,9 @@ impl State {
         let custom = |d: &Direction| local(d.custom());
         match &j.motion {
             MotionSpec::Rigid => [None, None],
-            MotionSpec::Revolute { axis } | MotionSpec::Cylindrical { axis } => [custom(axis), None],
+            MotionSpec::Revolute { axis } | MotionSpec::Cylindrical { axis } => {
+                [custom(axis), None]
+            }
             MotionSpec::Slider { direction } => [custom(direction), None],
             MotionSpec::PinSlot { axis, slide } => [custom(axis), custom(slide)],
             MotionSpec::Planar { normal, primary } => [custom(normal), local(primary.as_deref())],
@@ -701,7 +715,12 @@ impl State {
 
     /// A joint's alignment values.
     fn joint_alignment(&self, j: &JointRecord) -> Alignment {
-        let v = |k: usize| j.params.get(k).and_then(|p| self.params.value(*p)).unwrap_or(0.0);
+        let v = |k: usize| {
+            j.params
+                .get(k)
+                .and_then(|p| self.params.value(*p))
+                .unwrap_or(0.0)
+        };
         Alignment {
             offset: [v(3), v(4), v(5)],
             angle: [v(0), v(1), v(2)],
@@ -729,8 +748,13 @@ impl State {
                 Some(x) => Some(x),
                 None => {
                     statuses.push(ComputeStatus::warning(JOINT_LOST[k]));
-                    let path = if k == 0 { &j.occurrence_one } else { &j.occurrence_two };
-                    j.frames.map(|(a, b)| (path.clone(), if k == 0 { a } else { b }))
+                    let path = if k == 0 {
+                        &j.occurrence_one
+                    } else {
+                        &j.occurrence_two
+                    };
+                    j.frames
+                        .map(|(a, b)| (path.clone(), if k == 0 { a } else { b }))
                 }
             };
         }
@@ -826,7 +850,11 @@ impl State {
             // The offset comes from the joints' values as the link is computed.
             let (_, k1) = l.motion_one.slot();
             let (_, k2) = l.motion_two.slot();
-            let a = self.joint_values(l.joint_one).get(k1).copied().unwrap_or(0.0);
+            let a = self
+                .joint_values(l.joint_one)
+                .get(k1)
+                .copied()
+                .unwrap_or(0.0);
             let b = self
                 .joint_values(l.joint_two.unwrap_or(l.joint_one))
                 .get(k2)
@@ -883,9 +911,9 @@ impl State {
         solved.values.iter().all(|(j, v)| {
             self.assemblies.joints.get(j).is_none_or(|r| {
                 r.locked
-                    || v.iter().enumerate().all(|(k, x)| {
-                        self.dof_limits(*j, k).is_none_or(|l| l.admits(*x))
-                    })
+                    || v.iter()
+                        .enumerate()
+                        .all(|(k, x)| self.dof_limits(*j, k).is_none_or(|l| l.admits(*x)))
             })
         })
     }
@@ -922,7 +950,11 @@ impl State {
 
     /// The next default name from a component's shared relationship counter.
     fn next_relation_number(&mut self, component: u64) -> u64 {
-        let n = self.assemblies.relation_counter.entry(component).or_insert(0);
+        let n = self
+            .assemblies
+            .relation_counter
+            .entry(component)
+            .or_insert(0);
         *n += 1;
         *n
     }
@@ -935,7 +967,9 @@ impl State {
         events: &mut Vec<DesignEvent>,
     ) -> DesignResult<u64> {
         if !self.components.contains_key(&component) {
-            return Err(DesignError::internal("assembly object in an unknown component"));
+            return Err(DesignError::internal(
+                "assembly object in an unknown component",
+            ));
         }
         if self.parametric() {
             let index = self.insert_at_marker(EntryData::Assembly { kind }, events)?;
@@ -958,7 +992,11 @@ impl State {
         use crate::construction::definition::SlotUnit;
         let mut out = Vec::new();
         for (role, expression, angle) in roles {
-            let unit = if *angle { SlotUnit::Angle } else { SlotUnit::Length };
+            let unit = if *angle {
+                SlotUnit::Angle
+            } else {
+                SlotUnit::Length
+            };
             out.push(self.new_model_parameter(entry, role, expression, unit, events)?);
         }
         self.write_through();
@@ -995,7 +1033,11 @@ impl State {
         if rotation && l.minimum_enabled != l.maximum_enabled {
             return Ok(());
         }
-        let unit = if rotation { SlotUnit::Angle } else { SlotUnit::Length };
+        let unit = if rotation {
+            SlotUnit::Angle
+        } else {
+            SlotUnit::Length
+        };
         let wanted = [
             (l.minimum_enabled, l.minimum),
             (l.maximum_enabled, l.maximum),
@@ -1006,11 +1048,21 @@ impl State {
             match (on, params[k]) {
                 (true, None) => {
                     let text = real_text(self, value, unit, 1);
-                    params[k] = Some(self.new_model_parameter(joint, limit_role(word, k), &text, unit, events)?);
+                    params[k] = Some(self.new_model_parameter(
+                        joint,
+                        limit_role(word, k),
+                        &text,
+                        unit,
+                        events,
+                    )?);
                 }
                 (true, Some(p)) => {
                     // A value set through the limits replaces the parameter's text.
-                    if self.params.value(p).is_none_or(|v| (v - value).abs() > 1e-12) {
+                    if self
+                        .params
+                        .value(p)
+                        .is_none_or(|v| (v - value).abs() > 1e-12)
+                    {
                         let text = real_text(self, value, unit, 1);
                         self.params
                             .modify(&[(p, crate::journal::ParamEdit::Expression(text))])
@@ -1024,7 +1076,12 @@ impl State {
                 (false, None) => {}
             }
         }
-        if let Some(d) = self.assemblies.joints.get_mut(&joint).and_then(|j| j.dofs.get_mut(dof)) {
+        if let Some(d) = self
+            .assemblies
+            .joints
+            .get_mut(&joint)
+            .and_then(|j| j.dofs.get_mut(dof))
+        {
             d.limit_params = params;
         }
         self.write_through();
@@ -1038,7 +1095,8 @@ impl State {
             .iter()
             .filter(|(i, j)| {
                 self.entry(**i).is_none_or(|e| !e.suppressed)
-                    && (j.occurrence_one.contains(&occurrence) || j.occurrence_two.contains(&occurrence))
+                    && (j.occurrence_one.contains(&occurrence)
+                        || j.occurrence_two.contains(&occurrence))
             })
             .map(|(i, _)| *i)
             .collect()
@@ -1061,7 +1119,9 @@ impl State {
     pub(crate) fn dof_limits(&self, joint: u64, dof: usize) -> Option<Limits> {
         let d = self.assemblies.joints.get(&joint)?.dofs.get(dof)?;
         let mut l = d.limits;
-        let read = |p: Option<u64>, fallback: f64| p.and_then(|p| self.params.value(p)).unwrap_or(fallback);
+        let read = |p: Option<u64>, fallback: f64| {
+            p.and_then(|p| self.params.value(p)).unwrap_or(fallback)
+        };
         l.minimum = read(d.limit_params[0], l.minimum);
         l.maximum = read(d.limit_params[1], l.maximum);
         l.rest = read(d.limit_params[2], l.rest);
@@ -1076,8 +1136,13 @@ impl State {
         let missing = || DesignError::internal("the assembly object does not exist");
         match op {
             AssemblyOp::AddOrigin(a) => {
-                let index = self.new_assembly_index(AssemblyKind::JointOrigin, a.component, events)?;
-                let n = self.assemblies.origin_counter.entry(a.component).or_insert(0);
+                let index =
+                    self.new_assembly_index(AssemblyKind::JointOrigin, a.component, events)?;
+                let n = self
+                    .assemblies
+                    .origin_counter
+                    .entry(a.component)
+                    .or_insert(0);
                 *n += 1;
                 let name = format!("Joint Origin{n}");
                 let roles: Vec<(&'static str, &str, bool)> = ORIGIN_ROLES
@@ -1121,12 +1186,21 @@ impl State {
                 let j = self.assemblies.joints.get(&r.index).ok_or_else(missing)?;
                 if j.motion.dofs() != r.motion.dofs() {
                     // The limits start afresh, so their parameters go.
-                    let old: Vec<u64> = j.dofs.iter().flat_map(|d| d.limit_params).flatten().collect();
+                    let old: Vec<u64> = j
+                        .dofs
+                        .iter()
+                        .flat_map(|d| d.limit_params)
+                        .flatten()
+                        .collect();
                     for p in old {
                         self.drop_model_parameter(p);
                     }
                 }
-                let j = self.assemblies.joints.get_mut(&r.index).ok_or_else(missing)?;
+                let j = self
+                    .assemblies
+                    .joints
+                    .get_mut(&r.index)
+                    .ok_or_else(missing)?;
                 let kinds_changed = j.motion.dofs() != r.motion.dofs();
                 j.one.clone_from(&r.one);
                 j.two.clone_from(&r.two);
@@ -1154,7 +1228,11 @@ impl State {
                 self.mark_assembly(r.index);
             }
             AssemblyOp::SetLocked(index, on) => {
-                self.assemblies.joints.get_mut(index).ok_or_else(missing)?.locked = *on;
+                self.assemblies
+                    .joints
+                    .get_mut(index)
+                    .ok_or_else(missing)?
+                    .locked = *on;
                 self.resolve_after_change();
                 events.push(DesignEvent::PositionsChanged);
             }
@@ -1173,7 +1251,8 @@ impl State {
                 occurrences,
                 include_children,
             } => {
-                let index = self.new_assembly_index(AssemblyKind::RigidGroup, *component, events)?;
+                let index =
+                    self.new_assembly_index(AssemblyKind::RigidGroup, *component, events)?;
                 let n = self.next_relation_number(*component);
                 self.assemblies.rigid_groups.insert(
                     index,
@@ -1191,13 +1270,18 @@ impl State {
                 occurrences,
                 include_children,
             } => {
-                let g = self.assemblies.rigid_groups.get_mut(index).ok_or_else(missing)?;
+                let g = self
+                    .assemblies
+                    .rigid_groups
+                    .get_mut(index)
+                    .ok_or_else(missing)?;
                 g.occurrences.clone_from(occurrences);
                 g.include_children = *include_children;
                 self.mark_assembly(*index);
             }
             AssemblyOp::AddLink(a) => {
-                let index = self.new_assembly_index(AssemblyKind::MotionLink, a.component, events)?;
+                let index =
+                    self.new_assembly_index(AssemblyKind::MotionLink, a.component, events)?;
                 let n = self.next_relation_number(a.component);
                 let angle = |m: JointMotionType| self.motion_kind(m) == DofKind::Rotation;
                 let roles = [
@@ -1277,7 +1361,11 @@ impl State {
                 face_one,
                 tangent_faces,
             } => {
-                let t = self.assemblies.tangents.get_mut(index).ok_or_else(missing)?;
+                let t = self
+                    .assemblies
+                    .tangents
+                    .get_mut(index)
+                    .ok_or_else(missing)?;
                 t.face_one = face_one.clone();
                 t.tangent_faces = tangent_faces.clone();
                 self.mark_assembly(*index);
@@ -1286,7 +1374,11 @@ impl State {
                 if let Some(r) = self.assemblies.origins.get_mut(index) {
                     r.light_bulb = *on;
                 } else {
-                    self.assemblies.joints.get_mut(index).ok_or_else(missing)?.light_bulb = *on;
+                    self.assemblies
+                        .joints
+                        .get_mut(index)
+                        .ok_or_else(missing)?
+                        .light_bulb = *on;
                 }
                 events.push(DesignEvent::DisplayChanged);
             }
@@ -1326,7 +1418,11 @@ impl State {
         };
         let (_, k1) = l.motion_one.slot();
         let (_, k2) = l.motion_two.slot();
-        let a = self.joint_values(l.joint_one).get(k1).copied().unwrap_or(0.0);
+        let a = self
+            .joint_values(l.joint_one)
+            .get(k1)
+            .copied()
+            .unwrap_or(0.0);
         let b = self
             .joint_values(l.joint_two.unwrap_or(l.joint_one))
             .get(k2)
@@ -1419,7 +1515,10 @@ impl State {
                 let geometry = matrix::multiply(&world(self, &ctx), &local);
                 let inv1 = matrix::inverse(&w1).unwrap_or(IDENTITY);
                 let inv2 = matrix::inverse(&w2).unwrap_or(IDENTITY);
-                (matrix::multiply(&inv1, &geometry), matrix::multiply(&inv2, &geometry))
+                (
+                    matrix::multiply(&inv1, &geometry),
+                    matrix::multiply(&inv2, &geometry),
+                )
             }
             None => (
                 matrix::multiply(&matrix::inverse(&w1).unwrap_or(IDENTITY), &w2),
@@ -1472,7 +1571,9 @@ impl State {
             let mut statuses = Vec::new();
             let (state, solved) =
                 self.run_solve(&relations, None, Some((joint, dof, value)), &mut statuses);
-            if state != SolveState::Failed && self.drive_within_limits(&solved, Some((joint, dof, value))) {
+            if state != SolveState::Failed
+                && self.drive_within_limits(&solved, Some((joint, dof, value)))
+            {
                 self.write_solution(&solved, true);
             }
         } else {
@@ -1490,7 +1591,9 @@ impl State {
             .entries
             .iter()
             .enumerate()
-            .filter(|(p, e)| *p < self.marker && !e.suppressed && matches!(e.data, EntryData::Assembly { .. }))
+            .filter(|(p, e)| {
+                *p < self.marker && !e.suppressed && matches!(e.data, EntryData::Assembly { .. })
+            })
             .map(|(p, e)| (p, e.index))
             .collect();
         for (pos, index) in order {
@@ -1526,17 +1629,26 @@ impl State {
         for r in &relations {
             text.push_str(&format!("{r}:"));
             if let Some(j) = self.assemblies.joints.get(r) {
-                text.push_str(&format!("{:?}{:?}{:?}{:?}", j.one, j.two, j.motion, j.locked));
+                text.push_str(&format!(
+                    "{:?}{:?}{:?}{:?}",
+                    j.one, j.two, j.motion, j.locked
+                ));
                 text.push_str(&format!("{:?}{:?}", j.is_flipped, j.x_flipped));
             }
             if let Some(o) = self.assemblies.origins.get(r) {
-                text.push_str(&format!("{:?}{:?}{:?}{:?}", o.geometry, o.is_flipped, o.x_axis, o.z_axis));
+                text.push_str(&format!(
+                    "{:?}{:?}{:?}{:?}",
+                    o.geometry, o.is_flipped, o.x_axis, o.z_axis
+                ));
             }
             if let Some(g) = self.assemblies.rigid_groups.get(r) {
                 text.push_str(&format!("{:?}{}", g.occurrences, g.include_children));
             }
             if let Some(l) = self.assemblies.links.get(r) {
-                text.push_str(&format!("{:?}{:?}{}", l.motion_one, l.motion_two, l.reversed));
+                text.push_str(&format!(
+                    "{:?}{:?}{}",
+                    l.motion_one, l.motion_two, l.reversed
+                ));
             }
             for p in self.params.owned_by(*r) {
                 text.push_str(&format!("{:?}", self.params.value(p)));
@@ -1546,17 +1658,26 @@ impl State {
         let before: BTreeSet<u64> = self.occurrences.keys().copied().collect();
         for o in before {
             let x = &self.occurrences[&o];
-            text.push_str(&format!("{o}{:?}{}{}", x.base, x.grounded, x.ground_to_parent));
+            text.push_str(&format!(
+                "{o}{:?}{}{}",
+                x.base, x.grounded, x.ground_to_parent
+            ));
         }
         for e in self.entries.iter().take(pos) {
             if e.suppressed {
                 continue;
             }
             match &e.data {
-                EntryData::Snapshot { captured, paths, .. } => {
+                EntryData::Snapshot {
+                    captured, paths, ..
+                } => {
                     text.push_str(&format!("{captured:?}{paths:?}"));
                 }
-                EntryData::Ground { occurrence, grounded, .. } => {
+                EntryData::Ground {
+                    occurrence,
+                    grounded,
+                    ..
+                } => {
                     text.push_str(&format!("g{occurrence}{grounded}"));
                 }
                 EntryData::Assembly { .. } => {
@@ -1574,8 +1695,9 @@ impl State {
     /// Forgets the captured joint values of a snapshot, and captures the pending ones
     /// into a new snapshot.
     pub(crate) fn capture_pending_values(&mut self, snapshot: u64) {
-        let values: Vec<(u64, Vec<f64>)> =
-            std::mem::take(&mut self.assemblies.pending_values).into_iter().collect();
+        let values: Vec<(u64, Vec<f64>)> = std::mem::take(&mut self.assemblies.pending_values)
+            .into_iter()
+            .collect();
         if !values.is_empty() {
             self.assemblies.captured_values.insert(snapshot, values);
         }
