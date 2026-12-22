@@ -1989,10 +1989,7 @@ mod tests {
         assert_eq!(fmt_real_18(f64::NAN), "nan");
         assert_eq!(fmt_real_18(f64::INFINITY), "inf");
         assert_eq!(fmt_real_18(1.0 / 3.0), "0.333333333333333315");
-        assert_eq!(
-            fmt_real_18(0.666_666_666_666_666_629_659_232_512_495),
-            "0.66666666666666663"
-        );
+        assert_eq!(fmt_real_18(2.0 / 3.0), "0.66666666666666663");
     }
 
     #[test]
