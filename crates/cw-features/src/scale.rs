@@ -63,7 +63,6 @@ use crate::assembly::OccurrenceId;
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
-use crate::extrude::value_text;
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::{ModelParameter, ParamId};
 use crate::sketch_driven::SketchDrivenState;
@@ -615,9 +614,7 @@ fn create_scale(
         FeatureError::InternalValidation("the fresh scale feature is not live"),
     )?;
     for (pid, value) in params.iter().zip(values) {
-        if let Some(param) = comp.param_mut(*pid) {
-            param.set_expression(&value_text(value));
-        }
+        comp.write_value(*pid, value);
     }
     let (scale_factor, axis_factors) = if input.is_uniform {
         (params.first().copied(), None)
@@ -838,9 +835,7 @@ impl<'a> ScaleFeature<'a> {
             Some(pid) => pid,
             None => comp.allocate_param(UNIFORM_ROLES[0], "1"),
         };
-        if let Some(param) = comp.param_mut(scalar) {
-            param.set_expression(&value_text(&factor));
-        }
+        comp.write_value(scalar, &factor);
         for pid in state.axis_factors.into_iter().flatten() {
             comp.remove_param(pid);
         }
@@ -895,9 +890,7 @@ impl<'a> ScaleFeature<'a> {
             ],
         };
         for (pid, value) in axes.iter().zip([&x, &y, &z]) {
-            if let Some(param) = comp.param_mut(*pid) {
-                param.set_expression(&value_text(value));
-            }
+            comp.write_value(*pid, value);
         }
         if let Some(pid) = state.scale_factor {
             comp.remove_param(pid);
@@ -1222,7 +1215,7 @@ mod tests {
         let view = ScaleFeatures::new(&comp).item(0).unwrap();
         assert!(view.is_uniform());
         assert_eq!(view.scale_factor().unwrap().role(), "ScaleFactor");
-        assert_eq!(view.scale_factor().unwrap().expression(), "2");
+        assert_eq!(view.scale_factor().unwrap().expression(), "2.00");
         assert!(view.x_scale().is_none());
         assert!(view.y_scale().is_none());
         assert!(view.z_scale().is_none());
@@ -1252,7 +1245,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["d1", "d2", "d3"]);
         assert_eq!(view.x_scale().unwrap().role(), "ScaleX");
-        assert_eq!(view.z_scale().unwrap().expression(), "4");
+        assert_eq!(view.z_scale().unwrap().expression(), "4.00");
     }
 
     #[test]
@@ -1474,7 +1467,7 @@ mod tests {
         let view = ScaleFeature::new(&comp, id);
         assert!(!view.is_uniform());
         assert!(view.scale_factor().is_none());
-        assert_eq!(view.y_scale().unwrap().expression(), "3");
+        assert_eq!(view.y_scale().unwrap().expression(), "3.00");
         assert!((volume(&comp, id) - 768.0).abs() < 1e-9);
         assert!(ScaleFeature::set_to_uniform(&mut comp, id, r(0.5)).unwrap());
         let view = ScaleFeature::new(&comp, id);
@@ -1505,7 +1498,7 @@ mod tests {
         let view = ScaleFeature::new(&comp, id);
         assert!(view.is_uniform());
         assert_eq!(view.scale_factor().unwrap().name(), scalar);
-        assert_eq!(view.scale_factor().unwrap().expression(), "0.5");
+        assert_eq!(view.scale_factor().unwrap().expression(), "0.50");
         // A uniform edit keeps the parameter and its name.
         assert!(ScaleFeature::set_to_uniform(&mut comp, id, r(2.0)).unwrap());
         assert_eq!(
