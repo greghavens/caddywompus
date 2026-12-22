@@ -3083,73 +3083,115 @@ fn loft_end_condition_read_is_not_gated() {
     assert!(sections.item(0).unwrap().end_condition().unwrap().is_some());
 }
 
-/// CF-59: the cell generation is a placeholder — one cell per tool, no cell
-/// bodies; `add` triggers generation when the input never enumerated cells.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn boundary_fill_cell_generation_placeholder() {
-    use cw_features::boundary_fill::{BoundaryFillFeatures, BoundaryFillTool};
-    use cw_features::extrude::FeatureOperations;
-    use cw_topology::BodyId;
-
+/// Two disjoint unit cubes registered as bodies 0 (x in [0, 1]) and 1 (x in
+/// [2, 3]).
+fn two_cube_component() -> Component {
+    let cube = |x: f64| {
+        let obb = cw_brep::OrientedBoundingBox3D::create(
+            Point3::new(x + 0.5, 0.5, 0.5),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            1.0,
+            1.0,
+            1.0,
+        )
+        .unwrap();
+        cw_brep::TemporaryBRepManager::get()
+            .create_box(&obb)
+            .unwrap()
+    };
     let mut comp = Component::new();
-    let tools = vec![
-        BoundaryFillTool::BRepBody(BodyId::new(0)),
-        BoundaryFillTool::BRepBody(BodyId::new(1)),
-    ];
-    let mut input =
-        BoundaryFillFeatures::create_input(tools, FeatureOperations::NewBodyFeatureOperation);
-    // Lazy generation: counting the cells rebuilds the list (one cell per tool).
-    assert_eq!(input.b_rep_cells().count().unwrap(), 2);
-    let cell = input.b_rep_cells().item(0).unwrap();
-    assert_eq!(cell.source_tools().len(), 1);
-    assert_eq!(cell.cell_body(), None);
-    // `add` without a prior enumeration also generates (unsettled).
-    let mut fresh = BoundaryFillFeatures::create_input(
-        vec![BoundaryFillTool::BRepBody(BodyId::new(2))],
-        FeatureOperations::NewBodyFeatureOperation,
-    );
-    assert!(fresh.cells().is_none());
-    let id = cw_features::add_boundary_fill(&mut comp, &mut fresh).unwrap();
-    assert_eq!(comp.boundary_fill_state(id).unwrap().cells().len(), 1);
+    comp.register_body_geometry(cw_topology::BodyId::new(0), cube(0.0));
+    comp.register_body_geometry(cw_topology::BodyId::new(1), cube(2.0));
+    comp
 }
 
-/// CF-60: freshly generated cells default to unselected (the silent path).
-#[test]
-#[ignore = "needs differential confirmation"]
-fn boundary_fill_default_cell_selection() {
+fn two_cube_input() -> cw_features::boundary_fill::BoundaryFillFeatureInput {
     use cw_features::boundary_fill::{BoundaryFillFeatures, BoundaryFillTool};
-    use cw_features::extrude::FeatureOperations;
-    use cw_topology::BodyId;
-
-    let mut comp = Component::new();
-    let mut input = BoundaryFillFeatures::create_input(
-        vec![BoundaryFillTool::BRepBody(BodyId::new(0))],
+    BoundaryFillFeatures::create_input(
+        vec![
+            BoundaryFillTool::BRepBody(cw_topology::BodyId::new(0)),
+            BoundaryFillTool::BRepBody(cw_topology::BodyId::new(1)),
+        ],
         FeatureOperations::NewBodyFeatureOperation,
-    );
-    assert_eq!(input.b_rep_cells().count().unwrap(), 1);
-    assert!(!input.b_rep_cells().item(0).unwrap().is_selected());
-    let id = cw_features::add_boundary_fill(&mut comp, &mut input).unwrap();
-    assert!(!comp.boundary_fill_state(id).unwrap().cells()[0].is_selected());
+    )
 }
 
-/// CF-61: `applyCellChanges` with nothing pending throws code 3 (the modeled
-/// code for the settled failure site).
+/// Two disjoint cubes give two cells, each bounded by its own cube and with a
+/// cell body. `add` never generates cells: without listing them, or with none
+/// selected, it fails with code 3; with cell 0 selected it succeeds.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn apply_cell_changes_nothing_pending() {
-    use cw_features::boundary_fill::{BoundaryFillFeature, BoundaryFillFeatures, BoundaryFillTool};
-    use cw_features::extrude::FeatureOperations;
-    use cw_topology::BodyId;
-
-    let mut comp = Component::new();
-    let mut input = BoundaryFillFeatures::create_input(
-        vec![BoundaryFillTool::BRepBody(BodyId::new(0))],
-        FeatureOperations::NewBodyFeatureOperation,
+fn boundary_fill_cells_come_from_the_tool_geometry() {
+    let mut comp = two_cube_component();
+    let mut input = two_cube_input();
+    let err = cw_features::add_boundary_fill(&mut comp, &mut input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert!(input.cells().is_none());
+    assert_eq!(
+        cw_features::boundary_fill::BoundaryFillFeatures::new(&comp).count(),
+        0
     );
-    input.b_rep_cells().count().unwrap();
+
+    assert_eq!(input.b_rep_cells(&comp).count().unwrap(), 2);
+    for index in 0..2 {
+        let cell = input.b_rep_cells(&comp).item(index).unwrap();
+        assert_eq!(cell.source_tools().len(), 1);
+        assert!(cell.cell_body().is_some());
+    }
+    let err = cw_features::add_boundary_fill(&mut comp, &mut input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    input.b_rep_cells(&comp).set_selected(0, true).unwrap();
+    cw_features::add_boundary_fill(&mut comp, &mut input).unwrap();
+    assert_eq!(
+        cw_features::boundary_fill::BoundaryFillFeatures::new(&comp).count(),
+        1
+    );
+}
+
+/// Fresh cells start unselected; the feature's cells, read rolled back,
+/// start from the committed selection.
+#[test]
+fn boundary_fill_cells_start_unselected() {
+    use cw_features::boundary_fill::BoundaryFillFeatures;
+
+    let mut comp = two_cube_component();
+    let mut input = two_cube_input();
+    for index in 0..2 {
+        assert!(!input.b_rep_cells(&comp).item(index).unwrap().is_selected());
+    }
+    input.b_rep_cells(&comp).set_selected(0, true).unwrap();
     let id = cw_features::add_boundary_fill(&mut comp, &mut input).unwrap();
     comp.roll_to(id).unwrap();
+    let mut cells = BoundaryFillFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .b_rep_cells()
+        .unwrap();
+    assert!(cells.item(0).unwrap().is_selected());
+    assert!(!cells.item(1).unwrap().is_selected());
+}
+
+/// `applyCellChanges` without an edit session fails with code 3; reading the
+/// feature's cells opens one, the apply commits it and releases it, so a
+/// second apply fails with code 3 again.
+#[test]
+fn apply_cell_changes_needs_an_open_edit_session() {
+    use cw_features::boundary_fill::{BoundaryFillFeature, BoundaryFillFeatures};
+
+    let mut comp = two_cube_component();
+    let mut input = two_cube_input();
+    input.b_rep_cells(&comp).set_selected(0, true).unwrap();
+    let id = cw_features::add_boundary_fill(&mut comp, &mut input).unwrap();
+    comp.roll_to(id).unwrap();
+    let err = BoundaryFillFeature::apply_cell_changes(&mut comp, id).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    BoundaryFillFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .b_rep_cells()
+        .unwrap();
+    assert!(BoundaryFillFeature::apply_cell_changes(&mut comp, id).unwrap());
     let err = BoundaryFillFeature::apply_cell_changes(&mut comp, id).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
