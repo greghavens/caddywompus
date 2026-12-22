@@ -8,7 +8,7 @@
 //! ([`TagNotifications`]): material tags, naming tags (the quick-lookup table, of which
 //! [`NamingLookup`] is a plain implementation) and tracked tags.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::tags::{
     AssociationAttribDef, CustomAttribute, GenericTagAttribDef, MaterialAttribDef,
@@ -75,20 +75,152 @@ pub enum Duplication {
     },
 }
 
-/// Two naming entries count as the same when their primary id bytes, secondary id,
-/// approach id and operation ids are all equal.
+/// Whether two primary ids are the same: equal stored length and equal bytes.
+fn same_primary_id(a: &TagData, b: &TagData) -> bool {
+    a.primary_id_len == b.primary_id_len && a.primary_id == b.primary_id
+}
+
+/// Two naming entries count as the same when their primary ids, secondary id, approach id
+/// and operation ids are all equal.
 fn same_naming_entry(a: &TagData, b: &TagData) -> bool {
-    a.primary_id == b.primary_id
+    same_primary_id(a, b)
         && a.secondary_id == b.secondary_id
         && a.approach_id == b.approach_id
         && a.operation_ids == b.operation_ids
 }
 
-/// The custom attributes on one entity, in attachment order.
+/// The compute that is merging naming tags, as far as the merge mode depends on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamingMergeOperation {
+    /// Combine.
+    Combine,
+    /// Split Body.
+    SplitBody,
+    /// A pattern.
+    Pattern,
+    /// Mirror.
+    Mirror,
+    /// Any other compute.
+    Other,
+}
+
+/// How dying naming entries are merged into the survivor's naming tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamingMergeMode {
+    /// Append every entry not already present.
+    Plain,
+    /// Also fold entries whose operation lists extend or negate a survivor entry's.
+    Optimised {
+        /// The compute is a pattern or mirror, which adds the partial-match rule.
+        pattern: bool,
+    },
+}
+
+/// The settings that pick the naming merge mode. None is saved with a design.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NamingMergeSettings {
+    /// The master switch of optimised tagging; on by default.
+    pub new_tagging: bool,
+    /// The design option that lets patterns and mirrors merge optimised; off by default.
+    pub pattern_tag_optimization: bool,
+    /// The design option that forces optimised merging for the four computes that support
+    /// it; off by default.
+    pub force_new_tagging: bool,
+}
+
+impl Default for NamingMergeSettings {
+    fn default() -> Self {
+        Self {
+            new_tagging: true,
+            pattern_tag_optimization: false,
+            force_new_tagging: false,
+        }
+    }
+}
+
+/// The naming merge mode for one compute at a tagging version (compared unsigned).
+/// Optimised needs the master switch and the compute's own condition: Combine above
+/// version 4, Split Body above 7, Pattern and Mirror from version 3 with the pattern
+/// option on; any of the four with the forcing option on.
+pub fn naming_merge_mode(
+    operation: NamingMergeOperation,
+    tagging_version: u32,
+    settings: NamingMergeSettings,
+) -> NamingMergeMode {
+    use NamingMergeOperation as O;
+    let own = match operation {
+        O::Combine => tagging_version > 4 || settings.force_new_tagging,
+        O::SplitBody => tagging_version > 7 || settings.force_new_tagging,
+        O::Pattern | O::Mirror => {
+            (tagging_version >= 3 && settings.pattern_tag_optimization)
+                || settings.force_new_tagging
+        }
+        O::Other => false,
+    };
+    if settings.new_tagging && own {
+        NamingMergeMode::Optimised {
+            pattern: matches!(operation, O::Pattern | O::Mirror),
+        }
+    } else {
+        NamingMergeMode::Plain
+    }
+}
+
+/// Adds minus the magnitude of `id` (32-bit wrapping) to `ops` unless already present.
+fn append_negated(ops: &mut Vec<i32>, id: i32) {
+    let value = id.wrapping_abs().wrapping_neg();
+    if !ops.contains(&value) {
+        ops.push(value);
+    }
+}
+
+/// The optimised rules for one incoming entry against one survivor entry with the same
+/// primary id and secondary id. Returns whether the incoming entry is consumed.
+fn fold_optimised(existing: &mut TagData, incoming: &TagData, pattern: bool) -> bool {
+    let (e, i) = (&existing.operation_ids, &incoming.operation_ids);
+    // One-longer extension.
+    if !e.is_empty() && i.len() == e.len() + 1 && e[..] == i[..e.len()] {
+        let last = i[i.len() - 1];
+        append_negated(&mut existing.operation_ids, last);
+        return true;
+    }
+    // Negation matches.
+    if let (Some(&el), Some(&il)) = (e.last(), i.last()) {
+        if e.len() == i.len()
+            && e[..e.len() - 1] == i[..i.len() - 1]
+            && el < 0
+            && il == el.wrapping_neg()
+        {
+            return true;
+        }
+        if il < 0 && el == il.wrapping_neg() {
+            return true;
+        }
+    }
+    // Partial match, patterns only.
+    if pattern {
+        let strip = |v: &[i32]| v.len() - v.iter().rev().take_while(|&&x| x < 0).count();
+        let (a, b) = (strip(e), strip(i));
+        if a == b && a >= 3 && e[..a - 1] == i[..a - 1] {
+            let k = a - 1;
+            let tail: Vec<i32> = i[k..].to_vec();
+            for id in tail {
+                append_negated(&mut existing.operation_ids, id);
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// The custom attributes on one entity, in attachment order, and the attributes each of
+/// them owns (an attribute can own attributes; naming tags can sit on a naming tag).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AttributeSet {
     /// The attributes.
     pub attributes: Vec<CustomAttribute>,
+    /// The attributes owned by the attribute at each index.
+    pub owned: BTreeMap<usize, AttributeSet>,
 }
 
 impl AttributeSet {
@@ -204,7 +336,8 @@ impl AttributeSet {
         mut notify: Option<&mut dyn TagNotifications>,
     ) -> AttributeSet {
         let mut copies = Vec::new();
-        for a in &self.attributes {
+        let mut owned = BTreeMap::new();
+        for (index, a) in self.attributes.iter().enumerate() {
             match a {
                 CustomAttribute::Feature(_)
                 | CustomAttribute::Pattern(_)
@@ -220,6 +353,21 @@ impl AttributeSet {
                     copies.push(a.clone());
                     if let Some(n) = notify.as_deref_mut() {
                         n.naming_added(new_owner, Some(g));
+                    }
+                    // The naming tags this tag owns: the first goes onto the copy, which
+                    // owns none yet, and is registered.
+                    if let Some(nested) = self.owned.get(&index).and_then(AttributeSet::naming) {
+                        let nested = nested.clone();
+                        if let Some(n) = notify.as_deref_mut() {
+                            n.naming_added(new_owner, Some(&nested));
+                        }
+                        owned.insert(
+                            copies.len() - 1,
+                            AttributeSet {
+                                attributes: vec![CustomAttribute::GenericTag(nested)],
+                                owned: BTreeMap::new(),
+                            },
+                        );
                     }
                 }
                 CustomAttribute::Tracked(t) => {
@@ -237,7 +385,30 @@ impl AttributeSet {
                 CustomAttribute::Unregistered { .. } => {}
             }
         }
-        AttributeSet { attributes: copies }
+        AttributeSet {
+            attributes: copies,
+            owned,
+        }
+    }
+
+    /// Removes the attribute at `index` with what it owns, keeping the other attributes'
+    /// ownership in place.
+    fn remove_at(&mut self, index: usize) -> CustomAttribute {
+        let removed = self.attributes.remove(index);
+        self.owned.remove(&index);
+        self.owned = std::mem::take(&mut self.owned)
+            .into_iter()
+            .map(|(k, v)| (if k > index { k - 1 } else { k }, v))
+            .collect();
+        removed
+    }
+
+    /// Attaches an attribute at the end, with what it owns.
+    fn push_owned(&mut self, attribute: CustomAttribute, owned: Option<AttributeSet>) {
+        if let Some(o) = owned {
+            self.owned.insert(self.attributes.len(), o);
+        }
+        self.attributes.push(attribute);
     }
 
     /// Merges one dying pattern tag into the survivor. Returns the tag when it stays on
@@ -286,12 +457,13 @@ impl AttributeSet {
     }
 
     /// Merges one dying naming tag into the survivor: into the survivor's naming tag when
-    /// it has one (its base part kept, each dying entry not already present appended in
-    /// order), otherwise as a new tag that is registered for the survivor.
+    /// it has one (its base part kept, entries merged by [`merge_naming_entries`]),
+    /// otherwise as a new tag that is registered for the survivor.
     fn merge_naming(
         &mut self,
         survivor: EntityId,
         dying: &GenericTagAttribDef,
+        mode: NamingMergeMode,
         notify: Option<&mut (dyn TagNotifications + '_)>,
     ) {
         match self.naming_index() {
@@ -299,11 +471,7 @@ impl AttributeSet {
                 let CustomAttribute::GenericTag(target) = &mut self.attributes[i] else {
                     unreachable!("index found by kind");
                 };
-                for entry in &dying.tag_info {
-                    if !target.tag_info.iter().any(|e| same_naming_entry(e, entry)) {
-                        target.tag_info.push(entry.clone());
-                    }
-                }
+                merge_naming_entries(&mut target.tag_info, &dying.tag_info, mode);
             }
             None => {
                 let copy = dying.clone();
@@ -325,7 +493,7 @@ impl AttributeSet {
     ///   the same pattern type (occurrence ids appended without duplicates; a missing
     ///   pattern id inserted whole). A tag without entries moves when such a tag exists and
     ///   nothing was merged yet. A tag with no same-type target stays on the dying entity;
-    /// - each naming tag merges into the survivor's naming tag (see above);
+    /// - each naming tag merges into the survivor's naming tag in the given mode;
     /// - an association tag moves when the survivor has none and stays otherwise;
     /// - a timestamp tag is copied when the survivor has none; otherwise the survivor keeps
     ///   the larger stamp.
@@ -337,10 +505,13 @@ impl AttributeSet {
         survivor: &mut AttributeSet,
         survivor_entity: EntityId,
         carries_attributes: bool,
+        naming_mode: NamingMergeMode,
         mut notify: Option<&mut dyn TagNotifications>,
     ) {
-        let mut kept = Vec::new();
-        for attribute in std::mem::take(&mut self.attributes) {
+        let mut kept = AttributeSet::new();
+        let mut owned = std::mem::take(&mut self.owned);
+        for (index, attribute) in std::mem::take(&mut self.attributes).into_iter().enumerate() {
+            let own = owned.remove(&index);
             if let CustomAttribute::Tracked(t) = &attribute {
                 if !survivor.has_tracked(t.tag_id) {
                     survivor.attributes.push(attribute.clone());
@@ -348,38 +519,43 @@ impl AttributeSet {
                         n.tracked_appeared(t.tag_id, None);
                     }
                 }
-                kept.push(attribute);
+                kept.push_owned(attribute, own);
                 continue;
             }
             if !carries_attributes {
-                kept.push(attribute);
+                kept.push_owned(attribute, own);
                 continue;
             }
             match attribute {
                 CustomAttribute::Feature(_) => {
                     if survivor.feature_index().is_none() {
-                        survivor.attributes.push(attribute);
+                        survivor.push_owned(attribute, own);
                     }
                 }
                 CustomAttribute::Material(_) => {
                     if survivor.material_index().is_none() {
-                        survivor.attributes.push(attribute);
+                        survivor.push_owned(attribute, own);
                     }
                 }
                 CustomAttribute::Pattern(dying) => {
                     if let Some(stays) = survivor.merge_pattern(dying) {
-                        kept.push(CustomAttribute::Pattern(stays));
+                        kept.push_owned(CustomAttribute::Pattern(stays), own);
                     }
                 }
                 CustomAttribute::GenericTag(ref dying) => {
-                    survivor.merge_naming(survivor_entity, dying, notify.as_deref_mut());
-                    kept.push(attribute);
+                    survivor.merge_naming(
+                        survivor_entity,
+                        dying,
+                        naming_mode,
+                        notify.as_deref_mut(),
+                    );
+                    kept.push_owned(attribute, own);
                 }
                 CustomAttribute::Association(_) => {
                     if survivor.association_index().is_none() {
-                        survivor.attributes.push(attribute);
+                        survivor.push_owned(attribute, own);
                     } else {
-                        kept.push(attribute);
+                        kept.push_owned(attribute, own);
                     }
                 }
                 CustomAttribute::Timestamp(dying) => {
@@ -393,12 +569,12 @@ impl AttributeSet {
                             target.stamp = target.stamp.max(dying.stamp);
                         }
                     }
-                    kept.push(CustomAttribute::Timestamp(dying));
+                    kept.push_owned(CustomAttribute::Timestamp(dying), own);
                 }
-                other => kept.push(other),
+                other => kept.push_owned(other, own),
             }
         }
-        self.attributes = kept;
+        *self = kept;
     }
 
     /// Losing the owner: each material tag went away, each naming tag is unregistered and
@@ -461,8 +637,9 @@ impl AttributeSet {
         guid: &[u8],
         notify: Option<&mut dyn TagNotifications>,
     ) {
-        self.attributes
-            .retain(|a| !matches!(a, CustomAttribute::Material(_)));
+        while let Some(i) = self.material_index() {
+            self.remove_at(i);
+        }
         self.attributes
             .push(CustomAttribute::Material(MaterialAttribDef::new(guid)));
         if let Some(n) = notify {
@@ -491,7 +668,7 @@ impl AttributeSet {
     pub fn strip_material(&mut self) -> bool {
         match self.material_index() {
             Some(i) => {
-                self.attributes.remove(i);
+                self.remove_at(i);
                 true
             }
             None => false,
@@ -549,6 +726,51 @@ impl AttributeSet {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Merges dying naming entries into a survivor's entries.
+///
+/// Both modes first skip an incoming entry equal (primary id, secondary id, approach id and
+/// operation ids) to one the survivor had before the merge or to an incoming entry already
+/// processed. In plain mode every other entry is appended. In optimised mode each other
+/// entry is checked, in order, against the survivor's current entries with the same
+/// primary id and secondary id:
+///
+/// 1. the incoming operation list is one longer than the survivor's (non-empty) list and
+///    starts with it: minus the magnitude of the incoming last id is added to the
+///    survivor's list (unless present) and the entry is consumed;
+/// 2. the lists are equally long, equal but for the last id, the survivor's last id is
+///    negative and the incoming last id is its negation; or the incoming last id is
+///    negative and the survivor's last id is its negation: the entry is skipped;
+/// 3. pattern and mirror only: with trailing negative ids stripped from both lists, equal
+///    lengths of at least 3 whose ids match up to the last: minus the magnitude of every
+///    incoming id from that position on is added to the survivor's list and the entry is
+///    consumed.
+///
+/// An entry no survivor entry consumes is appended.
+pub fn merge_naming_entries(
+    target: &mut Vec<TagData>,
+    incoming: &[TagData],
+    mode: NamingMergeMode,
+) {
+    let mut seen: Vec<TagData> = target.clone();
+    for entry in incoming {
+        if seen.iter().any(|e| same_naming_entry(e, entry)) {
+            continue;
+        }
+        seen.push(entry.clone());
+        let consumed = match mode {
+            NamingMergeMode::Plain => false,
+            NamingMergeMode::Optimised { pattern } => target.iter_mut().any(|existing| {
+                same_primary_id(existing, entry)
+                    && existing.secondary_id == entry.secondary_id
+                    && fold_optimised(existing, entry, pattern)
+            }),
+        };
+        if !consumed {
+            target.push(entry.clone());
         }
     }
 }
@@ -716,7 +938,10 @@ mod tests {
     }
 
     fn set(attributes: Vec<CustomAttribute>) -> AttributeSet {
-        AttributeSet { attributes }
+        AttributeSet {
+            attributes,
+            owned: BTreeMap::new(),
+        }
     }
 
     #[test]
@@ -764,13 +989,15 @@ mod tests {
         let mut dying = set(vec![feature(1)]);
         dying.create_material(1, b"A", None);
         let mut empty = AttributeSet::new();
-        dying.clone().merge_owner_into(&mut empty, 2, true, None);
+        dying
+            .clone()
+            .merge_owner_into(&mut empty, 2, true, NamingMergeMode::Plain, None);
         assert_eq!(empty.attributes.len(), 2);
 
         let mut tagged = set(vec![feature(2)]);
         tagged.create_material(2, b"B", None);
         let before = tagged.clone();
-        dying.merge_owner_into(&mut tagged, 2, true, None);
+        dying.merge_owner_into(&mut tagged, 2, true, NamingMergeMode::Plain, None);
         assert_eq!(tagged, before);
         assert!(dying.attributes.is_empty());
     }
@@ -783,7 +1010,13 @@ mod tests {
         ]);
         let mut survivor = AttributeSet::new();
         let mut log = Log::default();
-        dying.merge_owner_into(&mut survivor, 2, false, Some(&mut log));
+        dying.merge_owner_into(
+            &mut survivor,
+            2,
+            false,
+            NamingMergeMode::Plain,
+            Some(&mut log),
+        );
         assert_eq!(
             survivor.attributes,
             vec![CustomAttribute::Tracked(TrackedAttribDef { tag_id: 4 })]
@@ -794,7 +1027,7 @@ mod tests {
         let mut again = set(vec![CustomAttribute::Tracked(TrackedAttribDef {
             tag_id: 4,
         })]);
-        dying.merge_owner_into(&mut again, 2, false, None);
+        dying.merge_owner_into(&mut again, 2, false, NamingMergeMode::Plain, None);
         assert_eq!(again.attributes.len(), 1);
     }
 
@@ -809,7 +1042,7 @@ mod tests {
             CustomAttribute::Pattern(pattern(0x800, &[(1, 9, &[7])])),
             CustomAttribute::Pattern(pattern(0x400, &[(5, 1, &[2])])),
         ]);
-        dying.merge_owner_into(&mut survivor, 2, true, None);
+        dying.merge_owner_into(&mut survivor, 2, true, NamingMergeMode::Plain, None);
         let tags: Vec<_> = survivor.patterns().collect();
         // First entry of the dying tag is pattern id 1 (lowest).
         assert_eq!(tags[0].entry(1).unwrap().occurrence_ids, vec![4, 1, 3]);
@@ -829,12 +1062,14 @@ mod tests {
             &[(1, 1, &[1])],
         ))]);
         let mut bare = AttributeSet::new();
-        dying.clone().merge_owner_into(&mut bare, 2, true, None);
+        dying
+            .clone()
+            .merge_owner_into(&mut bare, 2, true, NamingMergeMode::Plain, None);
         assert_eq!(bare.patterns().count(), 1);
 
         let mut other_type = set(vec![CustomAttribute::Pattern(pattern(0x800, &[]))]);
         let mut d = dying.clone();
-        d.merge_owner_into(&mut other_type, 2, true, None);
+        d.merge_owner_into(&mut other_type, 2, true, NamingMergeMode::Plain, None);
         assert_eq!(other_type.patterns().count(), 1);
         assert_eq!(d.attributes.len(), 1);
 
@@ -843,7 +1078,7 @@ mod tests {
             0x400,
             &[(3, 1, &[1])],
         ))]);
-        empty_dying.merge_owner_into(&mut same_type, 2, true, None);
+        empty_dying.merge_owner_into(&mut same_type, 2, true, NamingMergeMode::Plain, None);
         assert_eq!(same_type.patterns().count(), 2);
         assert!(empty_dying.attributes.is_empty());
     }
@@ -856,7 +1091,13 @@ mod tests {
             ..naming(&["b", "c"])
         })]);
         let mut log = Log::default();
-        dying.merge_owner_into(&mut survivor, 2, true, Some(&mut log));
+        dying.merge_owner_into(
+            &mut survivor,
+            2,
+            true,
+            NamingMergeMode::Plain,
+            Some(&mut log),
+        );
         let n = survivor.naming().unwrap();
         assert_eq!(n.base_tag_id, 9);
         let ids: Vec<_> = n.tag_info.iter().map(|t| t.primary_id.clone()).collect();
@@ -864,7 +1105,7 @@ mod tests {
         assert!(log.0.is_empty());
 
         let mut bare = AttributeSet::new();
-        dying.merge_owner_into(&mut bare, 3, true, Some(&mut log));
+        dying.merge_owner_into(&mut bare, 3, true, NamingMergeMode::Plain, Some(&mut log));
         assert_eq!(bare.naming(), Some(&naming(&["a", "b"])));
         assert_eq!(log.0, vec!["N+3:true"]);
     }
@@ -877,14 +1118,16 @@ mod tests {
             CustomAttribute::Timestamp(TimestampAttribDef { stamp: 1 << 63 }),
         ]);
         let mut bare = AttributeSet::new();
-        dying.clone().merge_owner_into(&mut bare, 2, true, None);
+        dying
+            .clone()
+            .merge_owner_into(&mut bare, 2, true, NamingMergeMode::Plain, None);
         assert_eq!(bare.attributes.len(), 2);
 
         let mut survivor = set(vec![
             CustomAttribute::Association(AssociationAttribDef::with_version(7)),
             CustomAttribute::Timestamp(TimestampAttribDef { stamp: 5 }),
         ]);
-        dying.merge_owner_into(&mut survivor, 2, true, None);
+        dying.merge_owner_into(&mut survivor, 2, true, NamingMergeMode::Plain, None);
         // Unsigned compare: the top-bit stamp is the larger one.
         assert_eq!(survivor.timestamp().unwrap().stamp, 1 << 63);
         assert_eq!(survivor.attributes.len(), 2);
@@ -1000,5 +1243,141 @@ mod tests {
         assert!(table.get(4).is_some());
         source.lose_owner(4, Some(&mut table));
         assert!(table.is_empty());
+    }
+
+    fn entry(id: &str, secondary: i32, ops: &[i32]) -> TagData {
+        TagData::new(id.as_bytes(), secondary, ops.to_vec(), 0)
+    }
+
+    fn ops(entries: &[TagData]) -> Vec<Vec<i32>> {
+        entries.iter().map(|e| e.operation_ids.clone()).collect()
+    }
+
+    #[test]
+    fn naming_merge_mode_rules() {
+        use NamingMergeOperation as O;
+        let d = NamingMergeSettings::default();
+        let opt = NamingMergeMode::Optimised { pattern: false };
+        let pat = NamingMergeMode::Optimised { pattern: true };
+        assert_eq!(naming_merge_mode(O::Combine, 5, d), opt);
+        assert_eq!(naming_merge_mode(O::Combine, 4, d), NamingMergeMode::Plain);
+        assert_eq!(naming_merge_mode(O::SplitBody, 8, d), opt);
+        assert_eq!(
+            naming_merge_mode(O::SplitBody, 7, d),
+            NamingMergeMode::Plain
+        );
+        assert_eq!(naming_merge_mode(O::Pattern, 9, d), NamingMergeMode::Plain);
+        let with_pattern = NamingMergeSettings {
+            pattern_tag_optimization: true,
+            ..d
+        };
+        assert_eq!(naming_merge_mode(O::Mirror, 3, with_pattern), pat);
+        assert_eq!(
+            naming_merge_mode(O::Mirror, 2, with_pattern),
+            NamingMergeMode::Plain
+        );
+        let forced = NamingMergeSettings {
+            force_new_tagging: true,
+            ..d
+        };
+        assert_eq!(naming_merge_mode(O::SplitBody, 1, forced), opt);
+        assert_eq!(
+            naming_merge_mode(O::Other, 99, forced),
+            NamingMergeMode::Plain
+        );
+        let master_off = NamingMergeSettings {
+            new_tagging: false,
+            ..forced
+        };
+        assert_eq!(
+            naming_merge_mode(O::Combine, 9, master_off),
+            NamingMergeMode::Plain
+        );
+    }
+
+    #[test]
+    fn plain_merge_skips_exact_repeats_only() {
+        let mut target = vec![entry("1", 0, &[5])];
+        let incoming = [
+            entry("1", 0, &[5]),
+            entry("1", 0, &[5, 6]),
+            entry("1", 0, &[5, 6]),
+        ];
+        merge_naming_entries(&mut target, &incoming, NamingMergeMode::Plain);
+        assert_eq!(ops(&target), vec![vec![5], vec![5, 6]]);
+    }
+
+    #[test]
+    fn optimised_merge_folds_extensions_and_negations() {
+        let opt = NamingMergeMode::Optimised { pattern: false };
+        // One-longer extension: minus the magnitude of the last id is added.
+        let mut target = vec![entry("1", 0, &[5])];
+        merge_naming_entries(&mut target, &[entry("1", 0, &[5, 7])], opt);
+        assert_eq!(ops(&target), vec![vec![5, -7]]);
+        // Different secondary id: no match, appended.
+        merge_naming_entries(&mut target, &[entry("1", 1, &[5, 8])], opt);
+        assert_eq!(target.len(), 2);
+        // Negation of the survivor's negative last id: skipped.
+        let mut target = vec![entry("2", 0, &[3, -4])];
+        merge_naming_entries(&mut target, &[entry("2", 0, &[3, 4])], opt);
+        assert_eq!(ops(&target), vec![vec![3, -4]]);
+        // Incoming negative last id negating the survivor's last id: skipped, whatever
+        // the lengths.
+        let mut target = vec![entry("2", 0, &[9])];
+        merge_naming_entries(&mut target, &[entry("2", 0, &[1, 2, -9])], opt);
+        assert_eq!(ops(&target), vec![vec![9]]);
+        // The same primary id bytes with a different stored length do not match.
+        let mut longer = entry("2", 0, &[9, 1]);
+        longer.primary_id_len = 5;
+        let mut target = vec![entry("2", 0, &[9])];
+        merge_naming_entries(&mut target, &[longer], opt);
+        assert_eq!(target.len(), 2);
+    }
+
+    #[test]
+    fn partial_matches_fold_only_for_patterns() {
+        let incoming = [entry("3", 0, &[1, 2, 8, -4])];
+        let mut plain = vec![entry("3", 0, &[1, 2, 6])];
+        merge_naming_entries(
+            &mut plain,
+            &incoming,
+            NamingMergeMode::Optimised { pattern: false },
+        );
+        assert_eq!(plain.len(), 2);
+        let mut pattern = vec![entry("3", 0, &[1, 2, 6])];
+        merge_naming_entries(
+            &mut pattern,
+            &incoming,
+            NamingMergeMode::Optimised { pattern: true },
+        );
+        assert_eq!(ops(&pattern), vec![vec![1, 2, 6, -8, -4]]);
+    }
+
+    #[test]
+    fn split_carries_the_first_naming_tag_a_naming_tag_owns() {
+        let mut source = set(vec![
+            feature(1),
+            CustomAttribute::GenericTag(naming(&["a"])),
+        ]);
+        source.owned.insert(
+            1,
+            set(vec![
+                CustomAttribute::GenericTag(naming(&["n1"])),
+                CustomAttribute::GenericTag(naming(&["n2"])),
+            ]),
+        );
+        let mut log = Log::default();
+        let copy = source.split_owner(7, Duplication::Split, Some(&mut log));
+        assert_eq!(log.0, vec!["N+7:true", "N+7:true"]);
+        let nested = copy.owned.get(&1).unwrap();
+        assert_eq!(nested.attributes.len(), 1);
+        assert_eq!(nested.naming(), Some(&naming(&["n1"])));
+        // Removing an earlier attribute keeps the ownership with its attribute.
+        let mut face = copy.clone();
+        face.attributes
+            .insert(0, CustomAttribute::Material(MaterialAttribDef::new(b"M")));
+        face.owned = face.owned.into_iter().map(|(k, v)| (k + 1, v)).collect();
+        assert!(face.strip_material());
+        assert_eq!(face.owned.keys().copied().collect::<Vec<_>>(), vec![1]);
     }
 }
