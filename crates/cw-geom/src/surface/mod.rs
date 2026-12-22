@@ -148,6 +148,48 @@ impl Surface {
     }
 }
 
+/// Fusion's `isClosedInU`/`isClosedInV` for an analytic surface: the parameter range along
+/// the direction is bounded at both ends and the surface points at the two ends coincide
+/// within the point tolerance, at two values of the other parameter (its range ends, 0 for
+/// an unbounded end). A periodic direction closes; so does the latitude range of a sphere
+/// of radius 0, whose poles meet.
+pub(crate) fn closed_by_ends<S: SurfaceEvaluator + ?Sized>(s: &S, along_u: bool) -> bool {
+    let (r, other) = if along_u {
+        (s.u_range(), s.v_range())
+    } else {
+        (s.v_range(), s.u_range())
+    };
+    if !(r.start.is_finite() && r.end.is_finite())
+        || r.start.abs() == f64::MAX
+        || r.end.abs() == f64::MAX
+    {
+        return false;
+    }
+    let tol = cw_math::Tolerance::GLOBAL.equal_point;
+    let at = |a: f64, b: f64| {
+        if along_u {
+            Point2::new(a, b)
+        } else {
+            Point2::new(b, a)
+        }
+    };
+    let finite_or_zero = |x: f64| {
+        if x.is_finite() && x.abs() != f64::MAX {
+            x
+        } else {
+            0.0
+        }
+    };
+    [finite_or_zero(other.start), finite_or_zero(other.end)]
+        .into_iter()
+        .all(
+            |o| match (s.evaluate(at(r.start, o), 0), s.evaluate(at(r.end, o), 0)) {
+                (Ok(p), Ok(q)) => p.point.distance_squared_to(q.point) <= tol * tol,
+                _ => false,
+            },
+        )
+}
+
 /// Distance from `point` to the NURBS surface (infinite for a non-finite point).
 /// The closest point comes from the projection itself: the API parameter lookup fails for
 /// any point off the surface, so it cannot measure a distance.
