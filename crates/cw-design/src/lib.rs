@@ -18,6 +18,7 @@ pub mod configurations;
 pub mod construction;
 pub mod csv;
 pub mod design;
+mod design_geometry;
 pub mod document;
 pub mod error;
 pub mod events;
