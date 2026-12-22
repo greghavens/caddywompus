@@ -193,7 +193,7 @@ fn exercise(bytes: &[u8]) {
     for item in file.items() {
         let item = item.unwrap();
         w.item(&item, h.marker_word()).unwrap();
-        if let Item::Stop(_) = item {
+        if let Item::Stop(_) | Item::End(_) = item {
             w.raw(file.ignored_tail());
         }
     }
