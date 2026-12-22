@@ -257,12 +257,16 @@ pub struct FoldBendLineDefinition {
 }
 
 impl FoldBendLineDefinition {
+    /// A member read through the API boundary: a removed line fails with the
+    /// deleted-object error.
     fn read<R>(&self, read: impl FnOnce(&LineData) -> R) -> Result<R, SheetMetalError> {
-        self.owner.read(|lines| {
-            lines
-                .position(self.serial)
-                .map(|index| read(&lines.lines[index]))
-                .ok_or(SheetMetalError::Deleted)
+        api(|| {
+            self.owner.read(|lines| {
+                lines
+                    .position(self.serial)
+                    .map(|index| read(&lines.lines[index]))
+                    .ok_or(SheetMetalError::Deleted)
+            })
         })
     }
 
@@ -1746,6 +1750,10 @@ mod tests {
         // The removed handle finds nothing any more.
         assert!(line_a.delete_me().is_err());
         assert_eq!(line_a.bend_line().unwrap_err(), SheetMetalError::Deleted);
+        assert_eq!(
+            cw_features::get_last_error().code(),
+            FeatureErrorCode::UnderlyingObjectDeletedError
+        );
         // A feature-side handle refuses to delete a line removed from the feature.
         let mut features = FoldFeatures::new();
         let input = one_line_input(&features);
