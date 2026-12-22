@@ -1073,19 +1073,12 @@ mod tests {
 
     /// UNCERTAIN-62 (item 4): the segment evaluator is settled; the per-type maths stands.
     /// Settled (2026-12-21): the AVK core graph library's control-point-map segment
-    /// evaluator (the struct name recorded in the registry); other callers exist (the
-    /// caller set and call-site locators recorded in the registry). Structure: empty → 0.0; clamp at both ends (x ≤ first key → first
-    /// value; x ≥ last key → last value); the selection rule supplies the
-    /// evaluation (recorded in the
-    /// registry). The
-    /// interpolation-type strings exist (type name, unsupported-type diagnostic and the
-    /// cubic/smooth/linear/nearest kind names — recorded in the registry), and a callable region is
-    /// referenced (locators recorded in the registry)
-    /// — but the bodies are not transcribed. Open: which of Cubic and Smooth uses
-    /// the Hermite form, each one's tangent rule, and Nearest's tie at the midpoint.
-    /// Caution: the pointer-reference bodies may be VolCircle-related (the type name
-    /// recorded in the registry) — verify linkage before citing them (addresses recorded in the
-    /// registry). The crate uses the
+    /// evaluator is shared with other callers. Structure: empty → 0.0; clamp at both ends
+    /// (x ≤ first key → first value; x ≥ last key → last value); the selection rule
+    /// supplies the evaluation. The original names the cubic, smooth, linear and nearest
+    /// interpolation kinds and reports an unsupported kind, but the per-kind maths is not
+    /// determined. Open: which of Cubic and Smooth uses the Hermite form, each one's
+    /// tangent rule, and Nearest's tie at the midpoint. The crate uses the
     /// Hermite form with central-difference neighbour tangents for Cubic and Smooth
     /// (m0 forced to 0 on the first segment, m1 forced to 0 on the last), and
     /// nearest-ties-to-left. Compare these values against Fusion:
