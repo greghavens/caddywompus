@@ -756,11 +756,15 @@ pub(crate) fn request_pair(def: &Definition) -> (Option<RequestKind>, RequestKin
             PlaneDef::AtAngle { .. } | PlaneDef::AtAngleOnCurvedFace { .. } => {
                 (Some(R::PlaneLineAndAngle), R::PlaneLineAndAngle)
             }
-            PlaneDef::Tangent { .. } => (Some(R::PlaneTangentToCylinder), R::PlaneTangentToCylinder),
+            PlaneDef::Tangent { .. } => {
+                (Some(R::PlaneTangentToCylinder), R::PlaneTangentToCylinder)
+            }
             PlaneDef::Midplane { .. } => (Some(R::PlaneTwoPlanes), R::PlaneTwoPlanes),
             PlaneDef::TwoEdges { .. } => (Some(R::PlaneTwoLines), R::PlaneTwoLines),
             PlaneDef::ThreePoints { .. } => (Some(R::PlaneThreePoints), R::PlaneThreePoints),
-            PlaneDef::TangentAtPoint { .. } => (Some(R::PlaneTangentAtPoint), R::PlaneTangentAtPoint),
+            PlaneDef::TangentAtPoint { .. } => {
+                (Some(R::PlaneTangentAtPoint), R::PlaneTangentAtPoint)
+            }
             PlaneDef::Path { .. } => (Some(R::PlaneAlongPath), R::PlaneLocationAndVector),
             PlaneDef::Perpendicular { .. } => (Some(R::PlanePerpendicular), R::PlanePerpendicular),
         },
