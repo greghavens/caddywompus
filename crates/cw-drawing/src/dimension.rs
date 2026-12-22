@@ -692,6 +692,27 @@ impl Drawing {
         Ok(())
     }
 
+    /// Deletes a dimension. An automatic dimension deleted this way is remembered on its
+    /// sheet: later auto-dimension runs exclude it. Returns true.
+    pub fn delete_dimension(&mut self, id: EntityId) -> DrawingResult<bool> {
+        let sheet = self
+            .sheets
+            .iter_mut()
+            .find(|s| s.content.dimensions.iter().any(|d| d.id == id))
+            .ok_or_else(DrawingError::deleted)?;
+        let at = sheet
+            .content
+            .dimensions
+            .iter()
+            .position(|d| d.id == id)
+            .ok_or_else(DrawingError::deleted)?;
+        let d = sheet.content.dimensions.remove(at);
+        if d.automatic {
+            sheet.content.deleted_automatic.push(d);
+        }
+        Ok(true)
+    }
+
     /// The curve behind a curve argument; a reference to a missing curve counts as no curve.
     fn curve_arg(&self, c: Option<CurveRef>, message: &str) -> DrawingResult<CurveRef> {
         match c {
