@@ -408,8 +408,8 @@ impl<'a> Parser<'a> {
         if self.peek() == Some(b'^') {
             self.pos += 1;
             self.skip_ws();
-            // `^` is right-associative (UNCERTAIN-59 settles associativity; the reference's
-            // parse shape is right association).
+            // `^` is right-associative here; the original's associativity of `^` is still open
+            // (UNCERTAIN-59), so this is the crate's own choice.
             let exp = self.parse_power()?;
             return Ok(Formula::Pow(Box::new(base), Box::new(exp)));
         }
