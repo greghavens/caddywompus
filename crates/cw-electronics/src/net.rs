@@ -1714,14 +1714,6 @@ impl Schematic {
         wires + pins + ports
     }
 
-    fn add_auto_junction(&mut self, seg: SegmentId, p: EcadPoint2D) -> Option<JunctionId> {
-        let sheet = self.segment(seg)?.sheet;
-        if self.ends_at(seg, p) < 3 || self.junction_at(sheet, p).is_some() {
-            return None;
-        }
-        Some(self.insert_junction(seg, p))
-    }
-
     fn insert_junction(&mut self, seg: SegmentId, p: EcadPoint2D) -> JunctionId {
         let j = Junction {
             id: JunctionId::fresh(),
