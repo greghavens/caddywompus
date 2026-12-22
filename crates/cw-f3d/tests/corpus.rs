@@ -591,6 +591,11 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
             ));
         }
     }
+    // The archive is already in the order a save of an edited document produces.
+    let names: Vec<&str> = doc.member_names().collect();
+    if cw_f3d::document::save_order(&names, true) != (0..names.len()).collect::<Vec<_>>() {
+        return Err("members are not in breadth-first save order".into());
+    }
     totals.documents += 1;
     Ok(())
 }
