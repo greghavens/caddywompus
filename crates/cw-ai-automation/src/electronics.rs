@@ -1551,11 +1551,13 @@ mod tests {
     }
 
     use cw_electronics::enums::{
-        BendStyles, GateAddLevels, NetMergePolicies, PinDirections, PortBorderSides,
+        BendStyles, GateAddLevels, NetMergePolicies, PinDirections, PinLengths, PortBorderSides,
         PortDirections,
     };
     use cw_electronics::error::EcadError;
-    use cw_electronics::schematic::{GateSpec, PartDefinition, PartSource, PinSpec, TechnologySpec};
+    use cw_electronics::schematic::{
+        GateSpec, PartDefinition, PartSource, PinSpec, TechnologySpec,
+    };
     use cw_electronics::units::EcadPoint2D;
 
     /// The fixture library the tests place parts from, mirroring the
@@ -1581,6 +1583,7 @@ mod tests {
                     gates: vec![GateSpec {
                         name: "G$1".into(),
                         add_level: GateAddLevels::NextGateAddLevel,
+                        frames: Vec::new(),
                         pins: vec![
                             PinSpec {
                                 name: "1".into(),
@@ -1589,6 +1592,7 @@ mod tests {
                                 outward: 180,
                                 pad_numbers: vec!["1".into()],
                                 direction: PinDirections::PasPinDirection,
+                                length: PinLengths::ShortPinLength,
                             },
                             PinSpec {
                                 name: "2".into(),
@@ -1597,6 +1601,7 @@ mod tests {
                                 outward: 0,
                                 pad_numbers: vec!["2".into()],
                                 direction: PinDirections::PasPinDirection,
+                                length: PinLengths::ShortPinLength,
                             },
                         ],
                     }],
@@ -1666,10 +1671,7 @@ mod tests {
         let pins = call(&b, json!({"entity_type": "electronics.InstancePin"})).unwrap();
         let pins = pins["items"].as_array().unwrap();
         assert_eq!(pins.len(), 2);
-        for (pin, x, pad) in [
-            (&pins[0], json!(-0.2), "1"),
-            (&pins[1], json!(0.2), "2"),
-        ] {
+        for (pin, x, pad) in [(&pins[0], json!(-0.2), "1"), (&pins[1], json!(0.2), "2")] {
             assert_eq!(pin["x"], x);
             assert_eq!(pin["y"], json!(0.0));
             assert_eq!(pin["net"], "");
@@ -1789,11 +1791,7 @@ mod tests {
         let sheet = s.sheets()[0].id();
         let def = s.insert_bus_definition(None, "DATA:D[0..3]").unwrap();
         let bus = s
-            .insert_bus(
-                sheet,
-                "DATA:D[0..7]",
-                &[(point(0, 0), point(1_625_600, 0))],
-            )
+            .insert_bus(sheet, "DATA:D[0..7]", &[(point(0, 0), point(1_625_600, 0))])
             .unwrap();
         let def_id = def.value();
         let bus_id = bus.value();
@@ -1835,11 +1833,7 @@ mod tests {
             .unwrap();
         // Attaching a bus to the port instance yields one net mapping entry.
         let bus = s
-            .insert_bus(
-                sheet,
-                "A[0..3]",
-                &[(point(0, 0), point(1_625_600, 0))],
-            )
+            .insert_bus(sheet, "A[0..3]", &[(point(0, 0), point(1_625_600, 0))])
             .unwrap();
         let pi = s.module_instance_ports(mi)[0].id();
         let bus_id = bus.value();
@@ -1898,8 +1892,11 @@ mod tests {
         assert_eq!(pis[0]["port_object_id"], port_id);
         assert_eq!(pis[0]["side"], 3);
         assert_eq!(pis[0]["port_side_coord"], json!(0.1));
-        let mappings = call(&b, json!({"entity_type": "electronics.PortNetMappingEntry"}))
-            .unwrap();
+        let mappings = call(
+            &b,
+            json!({"entity_type": "electronics.PortNetMappingEntry"}),
+        )
+        .unwrap();
         let mappings = mappings["items"].as_array().unwrap();
         assert_eq!(mappings.len(), 1);
         assert_eq!(mappings[0]["internal_bus_spec"], "D[0..3]");
@@ -1915,14 +1912,8 @@ mod tests {
         let part_id = s.all_parts()[0].id().value();
         let def = s.add_variant_def(None, "v1").unwrap();
         let def_id = def.value();
-        s.add_part_variant(
-            s.all_parts()[0].id(),
-            def,
-            true,
-            "1k",
-            "",
-        )
-        .unwrap();
+        s.add_part_variant(s.all_parts()[0].id(), def, true, "1k", "")
+            .unwrap();
         s.select_variant(Some(def)).unwrap();
         let b = DocumentBackend::new(ElectronicsDocument::Schematic(Box::new(s)));
         let defs = call(&b, json!({"entity_type": "electronics.VariantDef"})).unwrap();
@@ -2034,7 +2025,7 @@ mod tests {
     fn schematic_document_rows() {
         let mut s = Schematic::new("s");
         s.push_error(EcadFinding {
-            code: "017".into(),
+            code: 17,
             description: "clearance too small".into(),
             sheet: 1,
             x: 812_800,
@@ -2113,8 +2104,7 @@ mod tests {
         assert_eq!(grid["items"], json!([]));
         assert_eq!(grid["coordinate_unit"], "mm");
         assert_eq!(
-            call(&b, json!({"entity_type": "electronics.Schematic"})).unwrap()["items"][0]
-                ["name"],
+            call(&b, json!({"entity_type": "electronics.Schematic"})).unwrap()["items"][0]["name"],
             "d.sch"
         );
         assert_eq!(
@@ -2135,11 +2125,37 @@ mod tests {
     fn model_less_classes_return_no_rows() {
         let b = schematic_backend();
         for name in [
-            "AirWire", "Circle", "Contact", "ContactRef", "Dimension", "Device",
-            "DeviceAttribute", "DeviceSet", "DeviceSetAttribute", "DocumentAttribute", "Frame",
-            "Gate", "Hole", "Library", "LibraryAttribute", "Pad", "Package", "Package3D",
-            "PartAttribute", "Pin", "PolyCutout", "PolyPour", "PolyShape", "PortRef",
-            "Rectangle", "Signal", "Smd", "Symbol", "Technology", "TechnologyAttribute", "Text",
+            "AirWire",
+            "Circle",
+            "Contact",
+            "ContactRef",
+            "Dimension",
+            "Device",
+            "DeviceAttribute",
+            "DeviceSet",
+            "DeviceSetAttribute",
+            "DocumentAttribute",
+            "Frame",
+            "Gate",
+            "Hole",
+            "Library",
+            "LibraryAttribute",
+            "Pad",
+            "Package",
+            "Package3D",
+            "PartAttribute",
+            "Pin",
+            "PolyCutout",
+            "PolyPour",
+            "PolyShape",
+            "PortRef",
+            "Rectangle",
+            "Signal",
+            "Smd",
+            "Symbol",
+            "Technology",
+            "TechnologyAttribute",
+            "Text",
             "Via",
         ] {
             let value = call(&b, json!({"entity_type": format!("electronics.{name}")})).unwrap();
