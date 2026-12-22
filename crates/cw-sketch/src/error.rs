@@ -290,11 +290,17 @@ impl SketchError {
                 // The §6.3–6.4 helper failures (items 35–38).
                 "sketch_placement_not_invertible" => "the sketch placement cannot be inverted",
                 "project_unsupported_entity" => "this entity kind cannot be projected",
-                "project_curve_not_in_plane" => "the curve to project does not lie in the sketch plane",
-                "intersect_unsupported_curve" => "this curve kind cannot be intersected with the sketch plane",
+                "project_curve_not_in_plane" => {
+                    "the curve to project does not lie in the sketch plane"
+                }
+                "intersect_unsupported_curve" => {
+                    "this curve kind cannot be intersected with the sketch plane"
+                }
                 // The §10 dimension creators' kind gates and geometry failures (§10.1
                 // failure modes; §22.1's over-constraint fixture — UNCERTAIN items 56/65).
-                "dimension_over_constrained" => "a matching driving dimension already exists; the sketch would be over-constrained",
+                "dimension_over_constrained" => {
+                    "a matching driving dimension already exists; the sketch would be over-constrained"
+                }
                 "degenerate_dimension_curve" => "the dimensioned curve has no usable length",
                 "not_parallel" => "the two lines must be parallel",
                 "entity_not_a_point" => "a sketch point is required",
@@ -349,9 +355,7 @@ impl SketchError {
                 "nothing_left" => "nothing usable remains in sketchEntities",
                 "degenerate_transform" => "transform produces degenerate geometry",
                 "blocked_by_fixed" => "the edit would move a fixed entity",
-                "attached_curve_conflict" => {
-                    "a curve attached to a moved point cannot follow it"
-                }
+                "attached_curve_conflict" => "a curve attached to a moved point cannot follow it",
                 // The retired Sketch.offset's null arguments.
                 "bad_curves" => "curves was not supplied",
                 "bad_direction_point" => "directionPoint was not supplied",
