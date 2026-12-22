@@ -199,6 +199,16 @@ impl SketchError {
                 "apexPoint" => "apexPoint has an unacceptable value",
                 "degree" => "degree has an unacceptable value",
                 "rhoValue" => "rhoValue must lie strictly between 0 and 1",
+                // The §11.2 constraint creators' null arguments and kind gates (code 3).
+                "value" => "value is missing or has an unacceptable value",
+                "lineOne" => "lineOne is missing or has an unacceptable value",
+                "lineTwo" => "lineTwo is missing or has an unacceptable value",
+                "line" => "line is missing or has an unacceptable value",
+                "curve" => "curve is missing or has an unacceptable value",
+                "entityOne" => "entityOne is missing or has an unacceptable value",
+                "entityTwo" => "entityTwo is missing or has an unacceptable value",
+                "point" => "point is missing or has an unacceptable value",
+                "sketchEntity" => "sketchEntity is missing or has an unacceptable value",
                 // The circle and rectangle creators' point arguments.
                 "pointOne" => "pointOne has an unacceptable value",
                 "pointTwo" => "pointTwo has an unacceptable value",
@@ -310,7 +320,10 @@ impl SketchError {
                 "pattern_out_of_range" => "a pattern copy would leave the finite coordinate range",
                 // Solving a new constraint or a driven dimension value.
                 "constraint_conflict" => {
-                    "the change conflicts with an existing constraint or driving dimension"
+                    "failed to create the constraint: the sketch cannot satisfy it together with its existing constraints and driving dimensions"
+                }
+                "dimension_conflict" => {
+                    "the dimension value cannot be reached together with the sketch's constraints and other driving dimensions"
                 }
                 "dimension_not_drivable" => "this dimension cannot be driven to a new value",
                 "kind_mismatch" => "the two curves must both be lines or both be circles or arcs",
@@ -437,6 +450,24 @@ impl SketchError {
                 // The §10.2 ellipse-radius creators' elliptical-arc rejection (§22.1: radii
                 // 3,1 spanning 0…2 raise code 2 in both creators — UNCERTAIN item 56).
                 "ellipse_required" => "internal check failed: an ellipse is required",
+                // The §11.2 constraint creators' argument conversions: an entity that no
+                // longer exists or is of the wrong family for a typed parameter.
+                "lineOne" => "internal check failed: lineOne is not a sketch line of this sketch",
+                "lineTwo" => "internal check failed: lineTwo is not a sketch line of this sketch",
+                "line" => "internal check failed: line is not a sketch line of this sketch",
+                "curve" => "internal check failed: curve is not a sketch curve of this sketch",
+                "curveOne" => {
+                    "internal check failed: curveOne is not a sketch curve of this sketch"
+                }
+                "curveTwo" => {
+                    "internal check failed: curveTwo is not a sketch curve of this sketch"
+                }
+                "entityOne" => "internal check failed: entityOne is not an entity of this sketch",
+                "entityTwo" => "internal check failed: entityTwo is not an entity of this sketch",
+                "point" => "internal check failed: point is not a sketch point of this sketch",
+                "sketchEntity" => {
+                    "internal check failed: sketchEntity is not an entity of this sketch"
+                }
                 // A control-point spline request with too few points to compute a curve.
                 "spline_not_computed" => "internal check failed: the spline could not be computed",
                 _ => "internal check failed",
