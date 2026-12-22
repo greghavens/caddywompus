@@ -34,7 +34,7 @@ use crate::error::{SheetMetalError, failure};
 use crate::overrides::{
     BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
 };
-use crate::rules::SheetMetalRule;
+use crate::rules::{RuleBinding, SheetMetalRule};
 use crate::value::{self, api};
 
 /// Identity of a created flange feature, allocated by [`FlangeFeatures::add`].
@@ -1490,7 +1490,7 @@ pub struct FlangeFeatures {
     /// The naming counter per definition kind (index = kind as usize; UNCERTAIN SM-21).
     kind_counts: [u32; 4],
     /// The component's active rule; `None` validates against the fail-safe rule.
-    active_rule: Option<SheetMetalRule>,
+    active_rule: RuleBinding,
 }
 
 impl FlangeFeatures {
@@ -1502,8 +1502,11 @@ impl FlangeFeatures {
 
     /// Sets the rule `add` and `changeFlangeType` validate against (the component's
     /// active rule); `None` falls back to the fail-safe rule (§4.4).
+    ///
+    /// While set, the rule is used by the component: its `isUsed` reads true and its
+    /// `deleteMe` is refused (§4.2).
     pub fn set_active_rule(&mut self, rule: Option<SheetMetalRule>) {
-        self.active_rule = rule;
+        self.active_rule.set(rule);
     }
 
     /// `count` (§6.1).
@@ -1572,7 +1575,7 @@ impl FlangeFeatures {
     /// definitions and overrides (`isTemporary` false, §1.6).
     pub fn add(&mut self, input: FlangeFeatureInput) -> Result<FlangeFeature, SheetMetalError> {
         api(|| {
-            validate_input(&input, &effective_rule(self.active_rule.as_ref()))?;
+            validate_input(&input, &effective_rule(self.active_rule.rule()))?;
             let kind = input.definition_type();
             let index = kind as usize;
             self.kind_counts[index] += 1;
@@ -1614,7 +1617,7 @@ impl FlangeFeatures {
                 .iter()
                 .position(|feature| feature.id == id)
                 .ok_or(SheetMetalError::Deleted)?;
-            validate_input(&input, &effective_rule(self.active_rule.as_ref()))?;
+            validate_input(&input, &effective_rule(self.active_rule.rule()))?;
             let feature = &mut self.features[position];
             feature.kind = input.definition_type();
             feature.input = input.materialized();
@@ -2214,6 +2217,27 @@ mod tests {
         let rule = SheetMetalRule::fail_safe();
         features.set_active_rule(Some(rule));
         assert!(features.add(FlangeFeatureInput::Edge(edge_input())).is_ok());
+    }
+
+    #[test]
+    fn the_active_rule_is_used_by_the_component_while_set() {
+        use crate::rules::SheetMetalRules;
+        let library = SheetMetalRules::library();
+        let design = SheetMetalRules::design("TestDesign");
+        let rule = design.add_by_copy(&library.item(0).unwrap(), "R").unwrap();
+        let mut features = FlangeFeatures::new();
+        features.set_active_rule(Some(rule.clone()));
+        assert!(rule.is_used().unwrap());
+        assert_eq!(
+            rule.delete_me().unwrap_err().message(),
+            "Cannot delete sheet metal rule that is being used by a component"
+        );
+        features.set_active_rule(None);
+        assert!(!rule.is_used().unwrap());
+        features.set_active_rule(Some(rule.clone()));
+        drop(features);
+        assert!(!rule.is_used().unwrap());
+        rule.delete_me().unwrap();
     }
 
     #[test]
