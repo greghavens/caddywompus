@@ -2274,6 +2274,7 @@ fn remap_constraint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity::SketchText;
 
     fn sketch() -> Sketch {
         Sketch::new("Draft", Matrix4::IDENTITY)
@@ -3162,11 +3163,30 @@ mod tests {
             s.entity_by_id(out[2]).unwrap(),
             SketchEntity::Point(_)
         ));
-        // One SymmetryConstraint per original/mirror pair.
-        assert!(s.constraints().iter().any(|c| matches!(
-            c,
-            GeometricConstraint::Symmetry { first, second } if *first == a && *second == out[0]
-        )));
+        // A line is held symmetric through its end points: one constraint per end point
+        // pair about the axis, none on the curves.
+        let ends = point_refs_of(&s, a);
+        let symmetry: Vec<GeometricConstraint> = s
+            .constraints()
+            .iter()
+            .filter(|c| matches!(c, GeometricConstraint::Symmetry { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(
+            symmetry,
+            vec![
+                GeometricConstraint::Symmetry {
+                    first: ends[0],
+                    second: out[1],
+                    line: axis
+                },
+                GeometricConstraint::Symmetry {
+                    first: ends[1],
+                    second: out[2],
+                    line: axis
+                },
+            ]
+        );
     }
 
     #[test]
@@ -4118,45 +4138,69 @@ mod tests {
                 Some(y_axis()),
             )
             .unwrap();
-        // Two direct mirrors, then one auxiliary point each (the mirrored centres).
-        assert_eq!(out.len(), 4);
+        // Two direct mirrors, then the created points in creation order: the ellipse's
+        // centre, then the elliptical arc's centre, end and start.
+        assert_eq!(out.len(), 6);
         match &curve_of(&s, out[0]).curve {
             CurveGeometry::Ellipse(e) => {
                 assert_eq!(e.center(), Point3::new(-1.0, 0.0, 0.0));
                 assert!((e.major_radius() - 3.0).abs() < 1e-12);
                 assert!((e.minor_radius() - 2.0).abs() < 1e-12);
-                // The reflected normal stays ±Z (the mirror flips its sign, not its plane).
-                assert!(e.normal().x.abs() < 1e-12 && e.normal().y.abs() < 1e-12);
+                // The reflection flips the normal; the mirror is turned back to +Z.
+                assert!((e.normal() - Vector3::Z).length() < 1e-12);
             }
             other => panic!("expected an ellipse, got {other:?}"),
         }
-        match &curve_of(&s, out[1]).curve {
+        let ends = match &curve_of(&s, out[1]).curve {
             CurveGeometry::EllipticalArc(ea2) => {
                 assert_eq!(ea2.center(), Point3::new(-1.0, 2.0, 0.0));
                 assert!((ea2.major_radius() - 3.0).abs() < 1e-12);
+                assert!((ea2.normal() - Vector3::Z).length() < 1e-12);
+                let f = crate::solve::features(&CurveGeometry::EllipticalArc(*ea2));
+                (f[1], f[2])
             }
             other => panic!("expected an elliptical arc, got {other:?}"),
-        }
-        // Auxiliary points: the mirrored centres, grouped per source in input order (U-88).
-        let expected_aux = [Point3::new(-1.0, 0.0, 0.0), Point3::new(-1.0, 2.0, 0.0)];
-        for (i, expected) in expected_aux.into_iter().enumerate() {
-            match s.entity_by_id(out[2 + i]).expect("auxiliary") {
-                SketchEntity::Point(p) => assert_eq!(p.point, expected),
+        };
+        // The source arc runs from (4, 2) to (1, 4); its mirror runs counter-clockwise from
+        // the mirror of the end to the mirror of the start.
+        assert!(ends.0.distance_to(Point3::new(-1.0, 4.0, 0.0)) < 1e-12);
+        assert!(ends.1.distance_to(Point3::new(-4.0, 2.0, 0.0)) < 1e-12);
+        let expected = [
+            Point3::new(-1.0, 0.0, 0.0),
+            Point3::new(-1.0, 2.0, 0.0),
+            Point3::new(-1.0, 4.0, 0.0),
+            Point3::new(-4.0, 2.0, 0.0),
+        ];
+        for (id, expected) in out[2..].iter().zip(expected) {
+            match s.entity_by_id(*id).expect("auxiliary") {
+                SketchEntity::Point(p) => assert!(p.point.distance_to(expected) < 1e-12),
                 _ => panic!("auxiliary must be a point"),
             }
         }
-        // One Symmetry constraint per source, original → mirror.
-        assert_eq!(s.constraints().len(), 2);
-        assert!(matches!(
-            s.constraints()[0],
-            GeometricConstraint::Symmetry { first, second }
-                if first == el && second == out[0]
-        ));
-        assert!(matches!(
-            s.constraints()[1],
-            GeometricConstraint::Symmetry { first, second }
-                if first == ea && second == out[1]
-        ));
+        assert_eq!(point_refs_of(&s, out[1]), out[3..6].to_vec());
+        // One curve-level symmetry constraint per source, about the added axis line.
+        let axis = s
+            .iter()
+            .find_map(|e| match e {
+                SketchEntity::Curve(c) if c.kind() == CurveKind::Line => Some(c.id),
+                _ => None,
+            })
+            .expect("axis line");
+        assert_eq!(
+            s.constraints(),
+            &[
+                GeometricConstraint::Symmetry {
+                    first: el,
+                    second: out[0],
+                    line: axis
+                },
+                GeometricConstraint::Symmetry {
+                    first: ea,
+                    second: out[1],
+                    line: axis
+                },
+            ]
+        );
     }
 
     #[test]
@@ -4166,7 +4210,7 @@ mod tests {
         let out = s
             .mirror(&[MirrorInput::Entity(conic_id)], Some(y_axis()))
             .unwrap();
-        // The mirror plus three auxiliary points — the reflected defining points.
+        // The mirror plus its created points: start, end, then apex.
         assert_eq!(out.len(), 4);
         match &curve_of(&s, out[0]).curve {
             CurveGeometry::Conic {
@@ -4183,7 +4227,7 @@ mod tests {
                         Point3::new(-5.0, 1.0, 0.0),
                     ]
                 );
-                // The §22.5 rational quadratic form is preserved: ρ = 0.5 gives the weight
+                // The rational quadratic form is preserved: ρ = 0.5 gives the weight
                 // ρ/(1−ρ) = 1 and the clamped knots repeat each endpoint three times.
                 assert_eq!(nurbs.degree(), 2);
                 assert_eq!(nurbs.weights(), Some(vec![1.0, 1.0, 1.0]));
@@ -4193,8 +4237,8 @@ mod tests {
         }
         for (i, expected) in [
             Point3::new(-1.0, 1.0, 0.0),
-            Point3::new(-2.0, 3.0, 0.0),
             Point3::new(-5.0, 1.0, 0.0),
+            Point3::new(-2.0, 3.0, 0.0),
         ]
         .into_iter()
         .enumerate()
@@ -4204,10 +4248,12 @@ mod tests {
                 _ => panic!("auxiliary must be a point"),
             }
         }
+        // The conic references its start, apex and end.
+        assert_eq!(point_refs_of(&s, out[0]), vec![out[1], out[3], out[2]]);
         assert_eq!(s.constraints().len(), 1);
         assert!(matches!(
             s.constraints()[0],
-            GeometricConstraint::Symmetry { first, second }
+            GeometricConstraint::Symmetry { first, second, .. }
                 if first == conic_id && second == out[0]
         ));
     }

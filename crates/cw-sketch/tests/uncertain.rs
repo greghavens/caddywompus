@@ -443,7 +443,7 @@ fn mirror_symmetry_attaches_to_curves() {
         .constraints()
         .iter()
         .find_map(|c| match c {
-            GeometricConstraint::Symmetry { first, second } => Some((*first, *second)),
+            GeometricConstraint::Symmetry { first, second, .. } => Some((*first, *second)),
             _ => None,
         })
         .expect("symmetry constraint");
