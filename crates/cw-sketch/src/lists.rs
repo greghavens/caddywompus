@@ -3,7 +3,7 @@
 //! when `i` is below the count, and null otherwise **without recording an error** (the
 //! typed collections of §2.5 record `BadIndex` instead).
 //!
-//! Membership is captured at query time (U-80, resolved by §§22.3/22.7): a saved list
+//! Membership is captured at query time: a saved list
 //! keeps its count while a freshly requested list reflects later changes — §22.7's
 //! constraint-list fixture reads zero from a list obtained before the constraint was
 //! added, one from a new query.
@@ -23,10 +23,9 @@
 //! - **`SketchLineList`'s item type.** The crate has no per-kind curve class (§2.5's
 //!   typed curve collections all yield `SketchCurve` filtered by kind), so
 //!   `SketchLineList` holds the sketch's Line-kind curves as `SketchCurve`.
-//! - **SketchLineList's producers.** Fusion's rectangle/polygon producers return the
-//!   created lines; the crate has no rectangle/polygon creators, so tests build the
-//!   snapshot from the line collection directly — the snapshot semantics are
-//!   producer-independent.
+//! - **SketchLineList's producers.** The crate's rectangle and polygon creators return the
+//!   created lines' ids; tests build the snapshot from the line collection directly — the
+//!   snapshot semantics are producer-independent.
 
 use crate::constraints::GeometricConstraint;
 use crate::dimensions::SketchDimension;
@@ -74,7 +73,7 @@ impl<T> ObjectList<T> {
 //
 // `SketchEntityList` holds [`SketchEntity`]s; `SketchPointList` holds
 // [`SketchPoint`]s; `SketchLineList` holds the Line-kind curves as
-// [`SketchCurve`]s (module-doc divergence); `SketchDimensionList` holds
+// [`SketchCurve`]s (see the module docs); `SketchDimensionList` holds
 // [`SketchDimension`]s; `GeometricConstraintList` holds
 // [`GeometricConstraint`]s.
 
@@ -142,7 +141,7 @@ mod tests {
     /// §22.7's snapshot fixture: delete a line after reading the list — the saved list
     /// keeps its count and membership, a fresh query reflects the deletion. The crate's
     /// saved item 0 stays a valid frozen copy where Fusion's item would be invalid
-    /// (module-doc divergence).
+    /// (see the module docs).
     #[test]
     fn snapshot_preserves_membership_and_order() {
         let mut s = sketch();
