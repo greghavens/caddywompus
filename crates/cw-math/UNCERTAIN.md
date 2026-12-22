@@ -214,15 +214,16 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     Test: `length_sign_and_overrun`.
     PINNED (the bodies did not answer the 3D case). What was checked: the reference
     length-at-parameter validates BOTH parameters with the on-curve test (throwing an
-    invalid-argument error per parameter) then delegates to the kernel curve length — both are
-    virtual dispatches, so the sign convention of length(from, to) is not statically
+    invalid-argument error per parameter) then delegates to the kernel curve length (call paths
+    in the review registry), so the sign convention of length(from, to) is not statically
     recoverable. Parameter-at-length: the 3D body checks the on-curve test then delegates to the
-    kernel's virtual parameter-at-length routine (name and call flag in the review registry) —
+    kernel's parameter-at-length routine (name and call flag in the review registry) —
     3D overrun behaviour remains unverified; the 2D body DOES clamp:
     when the requested length exceeds the remaining length to a bounded end it returns that end
     (upper/lowerBound) with success, no error. The 2D clamp structure also implies a DIRECTIONAL
-    (signed) length: the lower-bound branch compares requested < length(from, lowerBound) and
-    clamps, which only makes sense if length(from, lowerBound) is negative for lowerBound < from.
+    (signed) length: the lower-bound branch compares the requested length against the signed
+    length toward the bound and clamps, which only makes sense if that length is negative when
+    the bound lies before the parameter (branch comparison in the review registry).
     cw-math's "never negative" + "fail on overrun" likely diverges from the 2D contract, but the
     pin's scenario is a 3D curve whose path has no recoverable behaviour. Pin stands.
 
@@ -233,7 +234,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     PINNED (point count not recoverable). What was checked: the reference stroker rejects
     `tolerance <= 0` with an invalid-argument error in both the 2D and 3D bodies, and validates
     from/to with the on-curve test — cw-math's `Err(InvalidTolerance)` for tol 0 matches. The
-    exact point count depends on the kernel sampling, which is virtual and not statically
+    exact point count depends on the kernel sampling, which is not statically
     recoverable; the pin's 9-point expectation is a cw-math sampler value, not a Fusion value.
     Pin stands.
 
@@ -242,32 +243,29 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     algebraically larger value. Where: `surface_curvature_sign`, `principal_curvatures`. Test:
     `surface_curvature_sign`.
     CONFIRMED-DIVERGENT (mechanism confirmed; parity open; one edge divergence). The reference
-    principal-curvature core evaluates the surface with second derivatives and REQUESTS THE
-    NORMAL THROUGH SURFACE EVALUATION, negating the normal-curvature quotient — it does NOT
-    build an internal cross product (the earlier derivation from an internally constructed
-    normal and an inferred geographic parametrisation is WITHDRAWN; the six sphere exports
-    remain unconfirmed as a parametrisation source — their names live in the review registry).
-    Eigenvalues come from the quadratic formula; the maximum-curvature output is the
-    algebraically larger root (a final compare-and-swap promotes the larger); both curvatures
-    are written out; the tangent eigenvector is chosen by the better-conditioned candidate and
-    normalised with a zero-length guard. Exact sphere and umbilic parity is OPEN pending a
+    principal-curvature core evaluates the surface with second derivatives and derives its sign
+    from the surface's own normal (mechanism in the review registry; the earlier derivation from
+    an internally constructed normal and an inferred geographic parametrisation is WITHDRAWN;
+    the six sphere exports remain unconfirmed as a parametrisation source — their names live in
+    the review registry). The maximum-curvature output is the algebraically larger root and both
+    curvatures are written out (root ordering, eigen-solve and tangent-candidate selection
+    mechanics in the review registry). Exact sphere and umbilic parity is OPEN pending a
     reference fixture — `+1/r` is cw-math's own convention (sign = -1), and the sphere test is
     kept as a local regression of it, together with the local umbilic fallback (max tangent =
-    unit `du`). EDGE DIVERGENCE: at an umbilic both eigenvector candidates can be zero — Fusion
-    skips normalisation there while cw-math falls back to du. Model kept.
+    unit `du`). EDGE DIVERGENCE: at an umbilic the reference's tangent candidates can both
+    degenerate — Fusion skips normalisation there while cw-math falls back to du. Model kept.
 
 23. **Iso curves**: `isUDirection = true` means the curve runs along U with V fixed, and
     geometry evaluators do return an (untrimmed) curve. Where: `iso_direction_from_flag`,
     `IsoCurve`. Test: `iso_curve_flag_and_support`.
     CONFIRMED-DIVERGENT (geometry evaluators only). The reference geometry surface evaluator
-    validates the surface and then ALWAYS reports no iso curve — there is a single geometry
-    implementation (no overrides recorded; body-index evidence in the review registry), and the
-    V8 wrapper only marshals arguments.
+    validates the surface and then ALWAYS reports no iso curve (implementation-count evidence,
+    body-index notes and wrapper behaviour in the review registry).
     The flag semantics are therefore unobservable THROUGH THE GEOMETRY API. The FACE evaluator
-    is a SEPARATE implementation that USES the flag: it passes the flag to the topology
-    interface's parameter-curve call (true selects the u-parameter line, false the v-parameter
-    line), trims curves to the face, and there can be several pieces (on the top XY face of a
-    box, true runs along +X and false along +Y). cw-math's true→U mapping already agrees with
+    is a SEPARATE implementation that USES the flag: the flag selects the u-parameter line
+    (true) or the v-parameter line (false) before curves are trimmed to the face (forwarding
+    call in the review registry), and there can be several pieces (on the top XY face of a box,
+    true runs along +X and false along +Y). cw-math's true→U mapping already agrees with
     the face behaviour; the divergence is limited to geometry evaluators, where Fusion reports
     no iso curve and cw-math returns the untrimmed curve. Model kept; test un-pinned as its
     regression.

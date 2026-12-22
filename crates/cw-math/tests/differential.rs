@@ -337,10 +337,10 @@ fn tangent_and_curvature_conventions() {
 }
 
 #[test]
-#[ignore = "UNCERTAIN.md item 20: kernel curve length is virtual dispatch; sign/overrun not recoverable"]
+#[ignore = "UNCERTAIN.md item 20: curve-length call paths unresolved; sign/overrun not recoverable"]
 fn length_sign_and_overrun() {
     // PINNED: the 2D parameter-at-length clamps at bounded ends without error and implies a
-    // signed length; the 3D delegates to an unrecoverable virtual. The cw-math contract
+    // signed length; the 3D delegation is unrecoverable. The cw-math contract
     // (never negative, Err on overrun) likely diverges from Fusion's 2D path. Item 20.
     let h = Helix3 {
         radius: 1.0,
@@ -358,7 +358,7 @@ fn length_sign_and_overrun() {
 #[ignore = "UNCERTAIN.md item 21: Fusion stroke point count depends on kernel sampling, not recoverable"]
 fn strokes_point_counts() {
     // PINNED: tol <= 0 rejection matches Fusion, but the 9-point count is cw-math's own
-    // sampler — Fusion's depends on the kernel's virtual sample-points. Item 21.
+    // sampler — Fusion's depends on unrecoverable kernel sampling. Item 21.
     let c = Circle2 {
         center: Point2::ORIGIN,
         radius: 1.0,
