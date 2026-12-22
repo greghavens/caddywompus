@@ -1047,11 +1047,13 @@ fn corner_geometry_checks_unmodeled() {
         .create_corner_closure_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
         .unwrap();
     input.set_closure_type(CornerClosureTypes::TwoBend);
-    let mut feature: CornerClosureFeature = CornerClosureFeatures::new().add(input).unwrap();
+    let feature: CornerClosureFeature = CornerClosureFeatures::new().add(input).unwrap();
     assert_eq!(feature.closure_type(), CornerClosureTypes::TwoBend);
 
-    // The edge setters apply immediately but leave the stored kind untouched
+    // Rolled back to the feature, the edge setters apply but leave the stored kind
+    // untouched
     // (the recompute's classification is geometric and unmodeled).
+    assert!(feature.timeline_object().roll_to(true));
     assert!(feature.set_dominant_edge(Some(EdgeId::new(9))).unwrap());
     assert!(feature.set_submissive_edge(Some(EdgeId::new(8))).unwrap());
     assert_eq!(feature.closure_type(), CornerClosureTypes::TwoBend);
@@ -1060,7 +1062,7 @@ fn corner_geometry_checks_unmodeled() {
 /// SM-38: the alignment switchers run unconditionally — no state consultation
 /// (§10.3 expects one); the factory-default SymmetricGap input switches to
 /// Overlap with the given overlap stored as-is, and the feature-side
-/// switchers apply immediately.
+/// switchers apply once the feature is rolled back to.
 #[test]
 fn corner_alignment_state_machine() {
     use cw_features::ValueInput;
@@ -1088,8 +1090,10 @@ fn corner_alignment_state_machine() {
     assert_eq!(input.alignment_type(), CornerClosureAlignmentTypes::Overlap);
     assert_eq!(input.overlap(), Some(&ValueInput::Real(0.25)));
 
-    // The feature-side switcher applies the same way (immediate, unconditional).
-    let mut feature = CornerClosureFeatures::new().add(input).unwrap();
+    // The feature-side switcher applies the same way (unconditional) once the
+    // feature is rolled back to.
+    let feature = CornerClosureFeatures::new().add(input).unwrap();
+    assert!(feature.timeline_object().roll_to(true));
     assert!(feature.set_to_symmetric_gap_alignment_type().unwrap());
     assert_eq!(
         feature.alignment_type(),
