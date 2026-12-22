@@ -25,20 +25,16 @@ fn user_parameter_creation() {
     close(d.parameter_value(b).unwrap(), 12.7);
     assert_eq!(d.parameter_expression(b).unwrap(), "5 in");
     // Empty units: a unitless parameter from a real value. A string is standardized
-    // with the default distance unit first (registered in UNCERTAIN.md), so a bare
-    // number becomes a length and does not fit the unitless parameter.
+    // with the default distance unit first, so a bare number becomes a length; empty
+    // units set no unit expectation, so the length is kept while the unit reads empty.
     let c = d
         .add_user_parameter("c", &ValueInput::Real(3.0), "", "")
         .unwrap();
     assert_eq!(d.parameter_unit(c).unwrap(), "");
     close(d.parameter_value(c).unwrap(), 3.0);
-    assert_eq!(
-        d.add_user_parameter("c2", &expr("3"), "", "")
-            .unwrap_err()
-            .code()
-            .value(),
-        3
-    );
+    let c2 = d.add_user_parameter("c2", &expr("3"), "", "").unwrap();
+    assert_eq!(d.parameter_unit(c2).unwrap(), "");
+    close(d.parameter_value(c2).unwrap(), 0.3);
     // Text.
     let t = d
         .add_user_parameter("t", &expr("'hello'"), "Text", "")
@@ -99,27 +95,28 @@ fn setters_report_their_codes() {
     let mut d = Design::new_parametric();
     let a = d.add_user_parameter("a", &expr("1"), "mm", "").unwrap();
     let b = d.add_user_parameter("b", &expr("a * 2"), "mm", "").unwrap();
+    // Every expression failure is code 3: cycles, self references, syntax.
     assert_eq!(
         d.set_parameter_expression(a, "b")
             .unwrap_err()
             .code()
             .value(),
-        200
+        3
     );
-    assert_eq!(last_error().0, 200);
+    assert_eq!(last_error().0, 3);
     assert_eq!(
         d.set_parameter_expression(a, "a")
             .unwrap_err()
             .code()
             .value(),
-        200
+        3
     );
     assert_eq!(
         d.set_parameter_expression(a, "1 +")
             .unwrap_err()
             .code()
             .value(),
-        6
+        3
     );
     assert_eq!(
         d.set_parameter_value(a, f64::NAN)
@@ -133,7 +130,10 @@ fn setters_report_their_codes() {
     // Rename follows into references.
     d.set_parameter_name(a, "len").unwrap();
     assert_eq!(d.parameter_expression(b).unwrap(), "len * 2");
-    assert_eq!(d.set_parameter_name(a, "b").unwrap_err().code().value(), 3);
+    // A duplicate name is skipped: true, no error, the name stays.
+    assert!(d.set_parameter_name(a, "b").unwrap());
+    assert_eq!(last_error().0, 0);
+    assert_eq!(d.parameter_name(a).unwrap(), "len");
     d.set_parameter_comment(a, "note").unwrap();
     d.set_parameter_favorite(a, true).unwrap();
     assert!(d.parameter_is_favorite(a).unwrap());
@@ -146,8 +146,9 @@ fn deletion_rules() {
     let mut d = Design::new_parametric();
     let a = d.add_user_parameter("a", &expr("1"), "mm", "").unwrap();
     let e = feature(&mut d, FeatureClass::Extrude, &["a"]);
-    // A referenced user parameter is not deleted, yet the call reports success.
-    assert!(d.delete_parameter(a).unwrap());
+    // A referenced user parameter is not deleted: false without an error.
+    assert!(!d.delete_parameter(a).unwrap());
+    assert_eq!(last_error().0, 0);
     assert!(d.user_parameter_by_name(Some("a")).unwrap().is_some());
     // A model parameter with a live owner is not deletable.
     let m = d.entry_parameters(e)[0];
