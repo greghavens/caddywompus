@@ -5,4 +5,5 @@ pub mod bounds;
 pub mod cylinder;
 pub mod fitting;
 pub mod metrology;
+pub mod results;
 pub mod schema;
