@@ -299,7 +299,13 @@ fn header(o: &mut Out, db: &CadDatabase, version: CadVersion, seed: u64, materia
     o.pair(9, "$ACADVER");
     o.pair(1, version.acadver());
     o.pair(9, "$ACADMAINTVER");
-    o.pair(70, 105);
+    // The release's maintenance number: a 32-bit value for 2018, 16-bit before.
+    match version {
+        CadVersion::R2018 => o.pair(90, 421),
+        CadVersion::R2013 => o.pair(70, 125),
+        CadVersion::R2010 => o.pair(70, 226),
+        CadVersion::R2007 => o.pair(70, 50),
+    }
     o.pair(9, "$DWGCODEPAGE");
     o.pair(3, "ANSI_1252");
     o.pair(9, "$INSBASE");
