@@ -337,9 +337,8 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     jump with a segment. Fusion's own point count and placement are not reproduced. Where:
     `curve_length.rs` (`stroke`). Test: `strokes_and_inverse_length_rules`.
     **Checked (2026-12-21):** no confirmation found (items 20 and 21 share this
-    note). Corpus searches for stroke, arc-length and parameter-at-length bodies on NURBS
-    curves find only unrelated code (revolve-cloud setup, font stroking, loft options,
-    arc-length symbol placement). The crate's bisect-until-every-control-point-is-chord-
+    note). Fusion's stroking, arc-length and parameter-at-length rules for NURBS curves are
+    not determined. The crate's bisect-until-every-control-point-is-chord-
     certified rule, the segment connecting the two sides of a jump, and the
     first-parameter-at-length rule stay local policy; the pin stays ignored.
 21. **Parameter at length** returns the first parameter at which the requested length is
