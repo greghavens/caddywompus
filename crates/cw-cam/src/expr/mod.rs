@@ -8,8 +8,10 @@
 
 pub mod eval;
 pub mod parse;
+pub mod table;
 pub mod units;
 pub mod value;
 
+pub use table::Table;
 pub use units::{Quantity, Unit};
 pub use value::{ExprCode, Value};
