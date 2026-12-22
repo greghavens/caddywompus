@@ -83,9 +83,9 @@ impl State {
                     Some(EntryData::Sketch { .. })
                 ) && !self.is_rolled_back(e)
             }
-            // The design holds no construction geometry entries of its own; a
-            // construction member never resolves.
-            GroupMember::Construction(_) => false,
+            // A user construction entity that exists at the marker (a timeline feature
+            // the marker does not roll back, or an entity without history).
+            GroupMember::Construction(e) => self.construction_live(e),
             GroupMember::Group(g) => self.group_live(g),
         }
     }
