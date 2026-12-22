@@ -128,8 +128,6 @@ pub trait PmiGeometryHost {
         face: Option<&EntityRef>,
         target: Point3,
     ) -> Option<PlaneFrame>;
-    /// Whether the current entitlement enables this annotation kind.
-    fn annotation_entitled(&self) -> bool;
 }
 
 fn finite(p: Point3) -> ApiResult<Point3> {
@@ -234,19 +232,11 @@ impl AnnotationLayout {
         self.show_imported_geometry
     }
 
-    /// `isShowImportedGeometry` (set): the entitlement is checked first, for both values;
-    /// turning it on needs imported geometry.
+    /// `isShowImportedGeometry` (set): turning it on needs imported geometry.
     ///
     /// # Errors
-    /// Code 3 when not entitled, or when turning it on without imported geometry.
-    pub fn set_show_imported_geometry(
-        &mut self,
-        host: &dyn PmiGeometryHost,
-        v: bool,
-    ) -> ApiResult<bool> {
-        if !host.annotation_entitled() {
-            return Err(ApiError::bad_call("this annotation is not enabled"));
-        }
+    /// Code 3 when turning it on without imported geometry.
+    pub fn set_show_imported_geometry(&mut self, v: bool) -> ApiResult<bool> {
         if v && !self.has_imported_geometry {
             return Err(ApiError::bad_call(
                 "the annotation has no imported geometry",

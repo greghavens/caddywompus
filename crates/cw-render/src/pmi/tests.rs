@@ -9,9 +9,7 @@ use crate::enums::{
 use crate::host::EntityRef;
 use crate::image::PlaneFrame;
 
-struct Host {
-    entitled: bool,
-}
+struct Host;
 
 const PLANE: PlaneFrame = PlaneFrame {
     origin: Point3::ORIGIN,
@@ -82,12 +80,9 @@ impl PmiGeometryHost for Host {
     ) -> Option<PlaneFrame> {
         Some(PlaneFrame { origin: t, ..PLANE })
     }
-    fn annotation_entitled(&self) -> bool {
-        self.entitled
-    }
 }
 
-const HOST: Host = Host { entitled: true };
+const HOST: Host = Host;
 
 fn iso() -> PmiSettings {
     let mut s = PmiSettings::default();
@@ -236,15 +231,11 @@ fn leader_line_input_rules() {
 #[test]
 fn show_imported_geometry_rules() {
     let mut l = LeaderNoteData::new(&HOST, &EntityRef::Face(1)).unwrap();
-    assert!(
-        l.layout
-            .set_show_imported_geometry(&Host { entitled: false }, false)
-            .is_err()
-    );
-    assert!(l.layout.set_show_imported_geometry(&HOST, true).is_err());
-    l.layout.set_show_imported_geometry(&HOST, false).unwrap();
+    // Never withheld behind an entitlement: turning it off always succeeds.
+    l.layout.set_show_imported_geometry(false).unwrap();
+    assert!(l.layout.set_show_imported_geometry(true).is_err());
     l.layout.mark_converted();
-    l.layout.set_show_imported_geometry(&HOST, true).unwrap();
+    l.layout.set_show_imported_geometry(true).unwrap();
     assert!(
         l.layout
             .set_annotation_text_point(Point3::new(f64::NAN, 0.0, 0.0))
