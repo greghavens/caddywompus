@@ -5,3 +5,4 @@ pub mod obj;
 pub mod sat;
 pub mod stl;
 pub mod tmf;
+pub mod usd;
