@@ -55,6 +55,7 @@ use crate::rectangular_pattern::RectangularPatternState;
 use crate::rollback::RollBackState;
 use crate::split::{SplitBodyState, SplitFaceState};
 use crate::stitch::StitchState;
+use crate::surface_delete_face::SurfaceDeleteFaceState;
 use crate::sweep::SweepState;
 use crate::thicken::ThickenState;
 use crate::thread::ThreadState;
@@ -248,6 +249,11 @@ pub struct Component {
     /// for features that are not thickens or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
     thicken_states: Vec<Option<ThickenState>>,
+    /// The stored surface delete face state (M-Z §11.2), indexed by
+    /// [`FeatureId`]; `None` for features that are not surface delete faces
+    /// or that have been deleted. Stored on parametric designs only (§6.3
+    /// state pattern).
+    surface_delete_face_states: Vec<Option<SurfaceDeleteFaceState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -299,6 +305,7 @@ impl Component {
             patch_states: Vec::new(),
             stitch_states: Vec::new(),
             thicken_states: Vec::new(),
+            surface_delete_face_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1469,6 +1476,48 @@ impl Component {
         self.thicken_states[idx] = Some(state);
     }
 
+    /// The stored surface delete face state of a live surface delete face
+    /// feature (M-Z §11.2), when it has one. Foreign handles resolve to
+    /// nothing here (finding 2).
+    #[must_use]
+    pub fn surface_delete_face_state(&self, id: FeatureId) -> Option<&SurfaceDeleteFaceState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.surface_delete_face_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored surface delete face state of a live surface
+    /// delete face feature. Foreign handles resolve to nothing here (finding 2).
+    pub fn surface_delete_face_state_mut(
+        &mut self,
+        id: FeatureId,
+    ) -> Option<&mut SurfaceDeleteFaceState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.surface_delete_face_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the surface delete face state of a surface delete face feature
+    /// (the family `add` path allocates the state; the table is parallel to
+    /// the feature arena, `None` for non-members). A foreign handle stores
+    /// nothing here (finding 2).
+    pub fn set_surface_delete_face_state(&mut self, id: FeatureId, state: SurfaceDeleteFaceState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.surface_delete_face_states.len() <= idx {
+            self.surface_delete_face_states.resize(idx + 1, None);
+        }
+        self.surface_delete_face_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1798,6 +1847,11 @@ impl Component {
         }
         // The thicken table loses the feature with it too (M-Z §11.3).
         if let Some(slot) = self.thicken_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The surface delete face table loses the feature with it too
+        // (M-Z §11.2).
+        if let Some(slot) = self.surface_delete_face_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

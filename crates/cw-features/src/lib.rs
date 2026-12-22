@@ -75,6 +75,7 @@ pub mod rectangular_pattern;
 pub mod rollback;
 pub mod split;
 pub mod stitch;
+pub mod surface_delete_face;
 pub mod sweep;
 pub mod thicken;
 pub mod thread;
@@ -191,6 +192,10 @@ pub use split::{
     SplitFaceState, SplitTool, SplitToolSource, add_split_body, add_split_face,
 };
 pub use stitch::{StitchFeature, StitchFeatureInput, StitchFeatures, StitchState, add_stitch};
+pub use surface_delete_face::{
+    SurfaceDeleteFaceFeature, SurfaceDeleteFaceFeatures, SurfaceDeleteFaceState,
+    add_surface_delete_face,
+};
 pub use sweep::{
     ConstructionAxisId, SweepAxisSource, SweepExtentTypes, SweepFeature, SweepFeatureInput,
     SweepFeatures, SweepOrientationTypes, SweepProfile, SweepProfileMember,

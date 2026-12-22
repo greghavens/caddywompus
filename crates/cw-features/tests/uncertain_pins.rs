@@ -4354,3 +4354,70 @@ fn thicken_symmetric_thickness_doubling() {
     let param = feature.thickness().expect("the thickness parameter");
     assert_eq!(param.expression(), "0");
 }
+
+/// CF-156: the §23.3 table has no surface delete face row; the model follows
+/// the Revolve precedent with the provisional key `FeatureSurfaceDeleteFace`
+/// and the provisional display name `Surface Delete Face`.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn surface_delete_face_default_name_key() {
+    use cw_features::FeatureClass;
+    use cw_features::{Component, SurfaceDeleteFaceFeatures, add_surface_delete_face};
+
+    let mut comp = Component::new();
+    add_surface_delete_face(&mut comp, vec![cw_topology::FaceId::new(0)]).unwrap();
+    assert_eq!(
+        FeatureClass::SurfaceDeleteFace.default_name_key(),
+        "FeatureSurfaceDeleteFace"
+    );
+    let feature = SurfaceDeleteFaceFeatures::new(&comp).item(0).unwrap();
+    // The model's provisional name: the display string plus the running number.
+    assert_eq!(feature.feature().unwrap().name(), "Surface Delete Face1");
+}
+
+/// CF-157: the §11.2 header says `deletedFaces` "needs rollTo", but §21.1d
+/// does not list the class and its preamble settles that an unlisted member
+/// runs no roll-back check at the API layer. The model's setter stores
+/// without the gate.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn surface_delete_face_setter_runs_no_rollback_gate() {
+    use cw_features::{
+        Component, SurfaceDeleteFaceFeature, SurfaceDeleteFaceFeatures, add_surface_delete_face,
+    };
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    let id = add_surface_delete_face(&mut comp, vec![FaceId::new(0)]).unwrap();
+    // The marker sits at the end — the feature is not rolled back — and the
+    // ungated setter still succeeds.
+    comp.rollback_state(id)
+        .check()
+        .expect_err("the gate itself fails for the marker position");
+    SurfaceDeleteFaceFeature::set_deleted_faces(&mut comp, id, vec![FaceId::new(5)]).unwrap();
+    assert_eq!(
+        SurfaceDeleteFaceFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .deleted_faces(),
+        Some(&[FaceId::new(5)][..])
+    );
+}
+
+/// CF-158: §11.2 states no empty-list rule for the family; the model accepts
+/// an empty face list at `add`.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn surface_delete_face_add_empty_faces() {
+    use cw_features::{Component, SurfaceDeleteFaceFeatures, add_surface_delete_face};
+
+    let mut comp = Component::new();
+    add_surface_delete_face(&mut comp, Vec::new()).unwrap();
+    assert_eq!(
+        SurfaceDeleteFaceFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .deleted_faces(),
+        Some(&[][..])
+    );
+}

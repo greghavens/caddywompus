@@ -1519,3 +1519,30 @@ and allocates the ModelParameter without computing.
 for a symmetric thicken.
 **Pin:** `thicken_symmetric_thickness_doubling`.
 
+### CF-156 — SurfaceDeleteFace default name key
+The §23.3 table covers only classes A–L and has no surface delete face row.
+The model follows the Revolve precedent with the provisional key
+`FeatureSurfaceDeleteFace` and the provisional display name
+`Surface Delete Face`.
+**Needs:** differential confirmation of the localized name of a surface
+delete face feature created through the API.
+**Pin:** `surface_delete_face_default_name_key`.
+
+### CF-157 — SurfaceDeleteFace deletedFaces setter runs no roll-back gate
+The §11.2 header says `deletedFaces` "needs rollTo", but §21.1d does not
+list the surface delete face class, and its preamble settles the
+consequence: a member of the area that is not listed runs no roll-back
+check at the API layer, whatever its header says. The model's setter
+therefore stores without the gate (and a direct feature carries no state,
+so the setter is a no-op that still succeeds).
+**Needs:** differential confirmation that setting `deletedFaces` on a
+non-rolled-back feature succeeds without a roll-back error.
+**Pin:** `surface_delete_face_setter_runs_no_rollback_gate`.
+
+### CF-158 — SurfaceDeleteFace empty face list at add
+§11.2 states no empty-list rule for the family. The model accepts an empty
+face list at `add`.
+**Needs:** differential confirmation of a surface delete face with an empty
+face list.
+**Pin:** `surface_delete_face_add_empty_faces`.
+

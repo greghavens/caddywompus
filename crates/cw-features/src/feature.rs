@@ -76,6 +76,7 @@ pub enum FeatureClass {
     Offset,
     Patch,
     Stitch,
+    SurfaceDeleteFace,
     Thicken,
 }
 
@@ -119,8 +120,9 @@ impl FeatureClass {
             Self::Offset => 31,
             Self::Patch => 32,
             Self::Stitch => 33,
-            // Thicken takes 35: SurfaceDeleteFace is planned for 34 (the
-            // per-class counter array has a harmless hole meanwhile).
+            // SurfaceDeleteFace takes 34, the slot the Thicken arm skips
+            // over (the per-class counter array is contiguous again).
+            Self::SurfaceDeleteFace => 34,
             Self::Thicken => 35,
         }
     }
@@ -167,6 +169,7 @@ impl FeatureClass {
             Self::Offset => "adsk::fusion::OffsetFeature",
             Self::Patch => "adsk::fusion::PatchFeature",
             Self::Stitch => "adsk::fusion::StitchFeature",
+            Self::SurfaceDeleteFace => "adsk::fusion::SurfaceDeleteFaceFeature",
             Self::Thicken => "adsk::fusion::ThickenFeature",
         }
     }
@@ -257,6 +260,10 @@ impl FeatureClass {
             // `UNCERTAIN.md`); the key below follows the Revolve precedent
             // (provisional).
             Self::Stitch => "FeatureStitch",
+            // SurfaceDeleteFace's key is not in the §23.3 table either (capture
+            // item, `UNCERTAIN.md`); the key below follows the Revolve
+            // precedent (provisional).
+            Self::SurfaceDeleteFace => "FeatureSurfaceDeleteFace",
             // Thicken's key is not in the §23.3 table either (capture item,
             // `UNCERTAIN.md`); the key below follows the Revolve precedent
             // (provisional).
@@ -321,6 +328,9 @@ impl FeatureClass {
             // Provisional display string for Stitch (same reason as the key
             // above; `UNCERTAIN.md`).
             Self::Stitch => "Stitch",
+            // Provisional display string for SurfaceDeleteFace (same reason as
+            // the key above; `UNCERTAIN.md`).
+            Self::SurfaceDeleteFace => "Surface Delete Face",
             // Provisional display string for Thicken (same reason as the key
             // above; `UNCERTAIN.md`).
             Self::Thicken => "Thicken",
