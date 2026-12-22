@@ -25,6 +25,9 @@ pub struct SheetContent {
     /// Drawing symbols.
     #[serde(default)]
     pub(crate) symbols: Vec<crate::symbol::DrawingSymbol>,
+    /// Images.
+    #[serde(default)]
+    pub(crate) images: Vec<crate::image::SheetImage>,
 }
 
 impl SheetContent {
