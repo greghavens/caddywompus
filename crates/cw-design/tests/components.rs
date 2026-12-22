@@ -1036,3 +1036,46 @@ fn group_bulbs_are_their_own_flag() {
     assert!(d.is_light_bulb_on(Entity::Body(body)).unwrap());
     assert!(!d.is_light_bulb_on(Entity::BrowserGroup(g)).unwrap());
 }
+
+#[test]
+fn the_component_tree_survives_save_and_reload() {
+    let dir = scratch_dir("components-reload");
+    let mut d = Design::new_parametric();
+    let root = d.root_component_key();
+    let a = add(&mut d, root);
+    let ca = comp(&d, a);
+    d.set_component_name(ca, "Frame").unwrap();
+    d.set_component_part_number(ca, "F-1").unwrap();
+    let b = d
+        .add_existing_component(root, ca, translation(3.0, 0.0, 0.0))
+        .unwrap();
+    d.set_occurrence_grounded(b, true).unwrap();
+    let g = d
+        .add_browser_group(GroupCollection::Component(ca, GroupFamily::Body), "Kit", &[])
+        .unwrap();
+    d.set_browser_group_light_bulb(g, false).unwrap();
+    let id = d.component_id(ca).unwrap();
+    let rev = d.component_revision_id(ca).unwrap();
+    let path = dir.join("Assembly.c3d");
+    Document::new(d).save_as(&path, "v1").unwrap();
+    let doc = Document::open(&path).unwrap();
+    let d = doc.design();
+    let ca = d.component_by_name("Frame").unwrap();
+    assert_eq!(d.component_id(ca).unwrap(), id);
+    assert_eq!(d.component_revision_id(ca).unwrap(), rev);
+    assert_eq!(d.component_part_number(ca).unwrap(), "F-1");
+    let occ = d.component_occurrences(d.root_component_key()).unwrap();
+    assert_eq!(occ.len(), 2);
+    assert_eq!(d.occurrence_name(occ[1]).unwrap(), "Frame:2");
+    assert!(d.occurrence_is_grounded(occ[1]).unwrap());
+    assert!(close(
+        &d.occurrence_transform2(occ[1]).unwrap(),
+        &translation(3.0, 0.0, 0.0)
+    ));
+    let groups = d
+        .browser_groups(GroupCollection::Component(ca, GroupFamily::Body))
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(d.browser_group_name(groups[0]).unwrap(), "Kit");
+    assert!(!d.browser_group_light_bulb(groups[0]).unwrap());
+}
