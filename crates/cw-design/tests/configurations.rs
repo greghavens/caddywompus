@@ -660,21 +660,30 @@ fn rules_correct_configurations_and_report_statuses() {
     let mut rule = Rule::create();
     rule.name = "At least 20 mm".into();
     rule.body = vec![Statement::Set(block)];
+    // A second rule asks for a lower minimum than the first already set: a conflict.
+    let mut looser = rule.clone();
+    looser.name = "At least 10 mm".into();
+    if let Statement::Set(b) = &mut looser.body[0] {
+        b.value = Some(RuleValue::Number(1.0));
+    }
     let mut input = ModifyInput::create();
-    input.rules = vec![rule];
+    input.rules = vec![rule, looser];
     let r = d.modify_config_rules(&input).unwrap();
     let id = r.rules[0].id.clone();
+    let id2 = r.rules[1].id.clone();
     // The active row is corrected to the minimum and so is the model.
     let row = d.config_rows(&top).unwrap()[0].clone();
     let cell = d.config_row_cell(&row, 1).unwrap();
     assert!((d.config_cell_value(&cell).unwrap() - 2.0).abs() < 1e-9);
     assert!((d.parameter_value(p).unwrap() - 2.0).abs() < 1e-9);
     let all = d.config_rule_statuses().unwrap();
-    assert_eq!(all.info_count, 1);
-    assert_eq!(all.statuses[0].code, "INFO_CONSTRAIN");
+    assert_eq!((all.error_count, all.warning_count, all.info_count), (1, 0, 0));
+    assert_eq!(all.statuses[0].code, "ERR_CONSTRAIN");
+    assert_eq!(all.statuses[0].rule_id, id2);
     let row_id = d.config_row_id(&row).unwrap();
     assert_eq!(all.statuses[0].configuration_id, row_id);
-    assert_eq!(d.config_rule_statuses_by_rule(&id).unwrap().unwrap().statuses.len(), 1);
+    // A rule without problems has an empty status list; an unknown one has none.
+    assert!(d.config_rule_statuses_by_rule(&id).unwrap().unwrap().statuses.is_empty());
     assert!(d.config_rule_statuses_by_rule("nothing").unwrap().is_none());
     assert!(d.config_rule_statuses_by_configuration("nothing").unwrap().is_none());
     assert_eq!(code(d.config_rule_statuses_by_rule("")), 3);
