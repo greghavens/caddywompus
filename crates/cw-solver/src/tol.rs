@@ -58,9 +58,11 @@ impl VcsMathTol {
 
     /// `isMultipleOf`: true when `value` is an integer multiple of `step` within tolerance.
     ///
-    /// Verified structure (`VCSMathTol::isMultipleOf`): reduce `value` modulo `step`; false
-    /// only when BOTH `|fmod| >= tol` AND `||fmod| − |step|| >= tol`. The verified kernel
-    /// selects the angular tolerance for a flagged call; this entry uses the linear one.
+    /// Verified boundary (`VCSMathTol::isMultipleOf`): the predicate is true exactly when the
+    /// distance to the nearest multiple of `step` is strictly inside `tol` — exactly `tol`
+    /// away is not a multiple. The native computation structure (modulo reduction and
+    /// two-end tests): private registry §11. The verified kernel selects the angular
+    /// tolerance for a flagged call; this entry uses the linear one.
     #[must_use]
     pub fn is_multiple_of(&self, value: f64, step: f64) -> bool {
         if step == 0.0 {
@@ -79,9 +81,10 @@ impl VcsMathTol {
 
     /// `angle90`: angle a multiple of π/2 (0, π/2, π, …) within `ang`.
     ///
-    /// Verified structure (`VCSMathTol::angle90`): reduce modulo π/2 and test both ends of
-    /// the period — the predicate is true when the distance to the nearest multiple of π/2
-    /// is strictly inside `ang` (0 and π ARE multiples of π/2).
+    /// Verified boundary (`VCSMathTol::angle90`): the predicate is true when the distance
+    /// to the nearest multiple of π/2 is strictly inside `ang` (0 and π ARE multiples of
+    /// π/2). The native computation structure (modulo reduction and two-end tests):
+    /// private registry §11.
     #[must_use]
     pub fn angle90(&self, angle: f64) -> bool {
         self.angle_near_multiple(angle, std::f64::consts::FRAC_PI_2)
@@ -93,9 +96,9 @@ impl VcsMathTol {
         self.angle_near_multiple(angle, std::f64::consts::PI)
     }
 
-    /// Verified shape shared by `angle0`/`angle0Or180`/`angle90`: `fmod` against the period,
-    /// false only when BOTH `|fmod| >= ang` AND `||fmod| − period| >= ang`; equivalently
-    /// true when the distance to the nearer end of the period is strictly inside `ang`.
+    /// Verified shape shared by `angle0`/`angle0Or180`/`angle90`: true when the
+    /// distance to the nearer end of the period is strictly inside `ang`. The native
+    /// computation structure (`fmod` reduction and two-end tests): private registry §11.
     fn angle_near_multiple(&self, angle: f64, period: f64) -> bool {
         let f = angle % period;
         f.abs() < self.ang || (f.abs() - period).abs() < self.ang

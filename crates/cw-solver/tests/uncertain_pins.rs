@@ -96,7 +96,7 @@ fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver
 
 /// U-SOL-1 (resolved): a failed single-constraint solve passes the verified
 /// abort boundary — phase re-set (1,0,0), transaction aborted with false,
-/// sketch graph cleared (both failure branches) — and then the
+/// sketch graph cleared (abort-site count: registry §11) — and then the
 /// epilogue; the final observable phase is CLEAN. Pose rollback lives at the
 /// sketch-document layer (the document transaction manager's abort); the model keeps the bodies
 /// at the VCS layer (no pose rollback) and resets the derived constraint
@@ -346,8 +346,8 @@ fn pin_error_code_mapping() {
 /// restores the pre-solve poses on failure, and the equal-constraint variant
 /// delegates with restore on. Checked 2026-12-21 (refined on review): the
 /// replay shapes are verified — the first replay reads its six inputs and
-/// invokes the min-movement slot (the slot call's reserved argument: value
-/// and ABI position — registry §11); the equal-cons replay forwards the transcript's recorded
+/// invokes the min-movement slot (the slot call's extra argument: value
+/// and position — registry §11); the equal-cons replay forwards the transcript's recorded
 /// restore value to its slot (it does not
 /// force restore on internally; init/overwrite order and native slot offsets:
 /// registry §11);
@@ -367,8 +367,7 @@ fn pin_min_movement_replay_shape() {
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
 /// written on DISTINCT paths — `solveWithMultiCons` has direct writes at
 /// multiple sites (write-site count and source lines, the full branch
-/// predicates and their collection-state tie, and the second write's
-/// placement relative to the internal scan: registry §11),
+/// predicates, the gate check and write placement: registry §11),
 /// and `solveWithOffsets` enters offset processing through either entry
 /// family (the entry predicates, source lines and the binding/write
 /// ordering: registry §11).

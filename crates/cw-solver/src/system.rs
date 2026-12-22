@@ -644,15 +644,13 @@ impl VcssSystem {
         Ok(order)
     }
 
-    /// `minMovementSolve`: solve with minimal body movement. Replay shape: reconstructs the
-    /// constraint handle and excluded-body collection, reads the replay inputs (an
-    /// additional option, the redundancy check, the disturbance tolerance and the restore
-    /// flag), invokes the min-movement solve slot and destroys the temporary collection
-    /// (native construction/teardown sequencing; the slot call's reserved argument is an
-    /// ABI constant, not a replay input — value and position: registry §11) — and **returns
-    /// true without checking solve status**. The assembly-side wrapper passes option 0,
-    /// redundancy check on, disturbance tolerance 0.0002 and restore on (the ordinary
-    /// solve uses a different slot).
+    /// `minMovementSolve`: solve with minimal body movement. Replay shape: reads the
+    /// replay inputs (an additional option, the redundancy check, the disturbance tolerance
+    /// and the restore flag), invokes the min-movement solve slot and **returns true
+    /// without checking solve status** (native replay lifecycle — temporary collection
+    /// construction, slot invocation and destruction — and the slot call's extra argument:
+    /// value and position: registry §11). The assembly-side wrapper passes option 0,
+    /// redundancy check on, disturbance tolerance 0.0002 and restore on.
     ///
     /// Model: bodies whose displacement stays within `disturbance_tolerance` keep their
     /// original pose (the disturbance band); with `restore`, a failed solve rolls every body
@@ -665,7 +663,7 @@ impl VcssSystem {
     /// The replay entry carrying all six verified inputs (F9): new constraint handles
     /// (one or two), excluded bodies, the disturbed constraint handles, the redundancy
     /// check flag, the disturbance tolerance and the restore flag. The begin journal
-    /// record writes all six in the reference's replay read order (native read sequence:
+    /// record writes all six (native read sequence:
     /// registry §11); the internal effect of
     /// the handle/body lists beyond the disturbance band is unverified (U-SOL-4).
     ///
@@ -673,9 +671,8 @@ impl VcssSystem {
     /// private registry §11): the third
     /// field is the replay's "additional option" slot — the option argument of the
     /// min-movement slot call. The crate models that slot as disturbed constraint handles;
-    /// the verified assembly-side path passes the option as 0, and the record omits the
-    /// slot call's reserved argument (an ABI constant, not a replay input — value and
-    /// position: registry §11). What
+    /// the verified assembly-side path passes the option as 0, and the record omits one
+    /// further argument of the slot call (value and position: registry §11). What
     /// the option slot selects is internal to VCS.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_with(
@@ -751,12 +748,11 @@ impl VcssSystem {
     ) -> bool {
         // F8/F9: the begin record carries all six verified inputs — typed (P-F8: each
         // handle, body, flag and number as its own argument) plus the legacy projection.
-        // P-F9: the argument order is the reference's replay read order (native read
-        // sequence: registry §11) — handle
-        // collection, excluded-body collection, the additional-option slot (modelled as
-        // disturbed constraint handles), redundancy check, disturbance tolerance, restore
-        // flag. The record omits the slot call's reserved argument (an ABI constant of
-        // the slot call, not a replay input; value and position: registry §11).
+        // P-F9: the begin record's argument order — handle collection, excluded-body
+        // collection, the additional-option slot (modelled as disturbed constraint
+        // handles), redundancy check, disturbance tolerance, restore flag (native read
+        // sequence: registry §11). The record omits one further argument of the slot
+        // call (value and position: registry §11).
         let mut args: Vec<JournalArg> =
             Vec::with_capacity(new_cons.len() + excluded_bodies.len() + disturbed_cons.len() + 3);
         args.extend(new_cons.iter().map(|&h| JournalArg::Handle(h)));
@@ -3390,9 +3386,9 @@ mod tests {
         );
     }
 
-    /// P-F9: the begin record's typed arguments follow the reference's replay read
-    /// order (native read sequence: registry §11) — handle collection, excluded-body collection, the additional-option slot
-    /// (modelled as the disturbed handles), redundancy flag, tolerance, restore flag.
+    /// P-F9: the begin record's typed arguments — handle collection, excluded-body collection, the additional-option slot
+    /// (modelled as the disturbed handles), redundancy flag, tolerance, restore flag
+    /// (native read sequence: registry §11).
     #[test]
     fn min_movement_begin_record_arguments_follow_the_reference_order() {
         let mut s = two_bodies();
