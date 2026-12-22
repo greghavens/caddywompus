@@ -345,10 +345,10 @@ fn pin_error_code_mapping() {
 /// restores the pre-solve poses on failure, and the equal-constraint variant
 /// delegates with restore on. Checked 2026-12-21 (refined on review): the
 /// replay shapes are verified — the first replay reads its six inputs and
-/// calls the min-movement slot with a reserved zero; the equal-cons replay
-/// initialises restore to true, then forwards the transcript's recorded
-/// restore value to its slot (it does not force restore on internally;
-/// native slot offsets: registry §11);
+/// calls the min-movement slot with a reserved zero argument (ABI position:
+/// registry §11); the equal-cons replay initialises restore to true, then
+/// forwards the transcript's recorded restore value to its slot (it does not
+/// force restore on internally; native slot offsets: registry §11);
 /// the internal semantics of the slot calls stay unverified.
 #[test]
 #[ignore = "U-SOL-4: assembly min-movement rule unverified"]

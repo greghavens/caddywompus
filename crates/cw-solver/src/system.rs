@@ -647,7 +647,7 @@ impl VcssSystem {
     /// `minMovementSolve`: solve with minimal body movement. Replay shape: reconstructs the
     /// constraint handle and excluded-body collection, reads an additional option,
     /// redundancy check, disturbance tolerance and restore flag, invokes the min-movement
-    /// solve slot with a zero between the redundancy and tolerance arguments, destroys the
+    /// solve slot with a reserved zero argument (ABI position: registry §11), destroys the
     /// temporary collection and **returns true without checking solve status**. The
     /// assembly-side wrapper passes option 0, redundancy check on, reserved argument 0,
     /// disturbance tolerance 0.0002 and restore on (the ordinary solve uses a different
@@ -672,8 +672,8 @@ impl VcssSystem {
     /// field is the replay's "additional option" slot — the option argument of the
     /// min-movement virtual slot call. The crate models that slot as disturbed constraint handles;
     /// the verified assembly-side path passes the option as 0, and the slot call
-    /// additionally inserts a reserved zero between the redundancy and tolerance
-    /// arguments (an ABI constant, not a replay input, so the record omits it). What
+    /// additionally inserts a reserved zero (an ABI constant, not a replay input,
+    /// so the record omits it; its position in the call: registry §11). What
     /// the option slot selects is internal to VCS.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_with(
@@ -752,8 +752,8 @@ impl VcssSystem {
         // P-F9: the argument order is the reference's replay read order — handle
         // collection, excluded-body collection, the additional-option slot (modelled as
         // disturbed constraint handles), redundancy check, disturbance tolerance, restore
-        // flag. The slot call additionally inserts a reserved zero between the
-        // redundancy and tolerance arguments; that zero is an ABI constant of the slot
+        // flag. The slot call additionally inserts a reserved zero (position in the
+        // call: registry §11); that zero is an ABI constant of the slot
         // call, not a replay input, so the record does not carry it.
         let mut args: Vec<JournalArg> =
             Vec::with_capacity(new_cons.len() + excluded_bodies.len() + disturbed_cons.len() + 3);

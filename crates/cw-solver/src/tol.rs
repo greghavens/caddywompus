@@ -16,8 +16,9 @@ impl Default for VcsMathTol {
     fn default() -> Self {
         // U-TOL-1 (resolved): the library's TLS template block initialises the linear slot
         // (read by `linTol`) to 1e-5 and the angular slot (read by `angTol`)
-        // to 1e-4; no load-time code overwrites them (slot offsets and template/getter
-        // addresses: private registry §11).
+        // to 1e-4; the template's internal writer path is the set-tolerance
+        // transcript replay only (template/getter addresses, slot offsets and
+        // the write path: private registry §11).
         Self {
             lin: 1e-5,
             ang: 1e-4,

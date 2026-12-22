@@ -91,13 +91,13 @@ function names and the field offset: registry §11) and on the min-movement repl
 journaling convention; the wire format / binary serialization of the typed
 records remains unverified (P-F8).
 **Checked 2026-12-21 — status enum (revised on review):** the status
-formatter is a 21-case switch over the status enum (cases 0–7, 9–10,
-0xb–0xe and 0x10–0x16 enumerated; case 8 is unenumerated), with a fixed
-fallback string for values without a case (native case labels and fallback
-string: registry §11). The same type is the return type of the
+formatter is a 21-case switch over the status enum, with a fixed
+fallback string for values without a case (native case labels, numeric
+ranges, the unenumerated case and the fallback string: registry §11). The
+same type is the return type of the
 constraint-handle status getter AND the argument
-type of the transcript-manager status logger (virtual function
-#18), so the earlier "per-constraint vs system-level" framing was a false
+type of the transcript-manager status logger (vtable index: registry §11),
+so the earlier "per-constraint vs system-level" framing was a false
 choice: one shared status enum feeds both the per-constraint getter and the
 transcript logger. The crate's four states are a projection of the 21-state
 native enum; the full enum stays unverified against crate behaviour, and the
@@ -135,8 +135,7 @@ review):** both replays are verified —
 the min-movement replay reads the constraint handles,
 excluded bodies, the additional-option slot, the redundancy-check flag, the
 disturbance tolerance and the restore flag (default on), and calls the virtual
-min-movement slot with a reserved zero between the redundancy and tolerance
-arguments; the equal-cons replay reads the two
+min-movement slot with a reserved zero argument (ABI position: registry §11); the equal-cons replay reads the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
 flag, the disturbance tolerance and the restore field, and calls its slot
 with the RECORDED restore value (native replay names and slot offsets:
@@ -160,8 +159,8 @@ flag) and the begin journal record writes them. The third field is the
 replay's "additional option" slot — the option argument of the min-movement
 slot call; the crate models it as disturbed constraint handles. The verified
 assembly-side path passes the option as 0, and the slot call additionally
-inserts a reserved zero between the redundancy and tolerance arguments (an
-ABI constant, not a replay input, so the record omits it); what the option
+inserts a reserved zero argument (an ABI constant, not a replay input, so the
+record omits it; its position in the call: registry §11); what the option
 slot selects is internal to VCS. The disturbance band snaps back bodies that
 moved less than the tolerance only while the result still satisfies the active
 constraint set (otherwise the Newton pose is kept); with restore on, a failed
@@ -213,14 +212,15 @@ version setter, so the host-settable round trip stays a crate convention.
 ## U-TOL-1 — Tolerance defaults
 
 **Resolved (2026-12-21):** the literal initials of the thread-local tolerances are read
-off the library's TLS template block (the TLS directory's
-`StartAddressOfRawData`): the linear slot starts at `1e-5`, the angular slot
-at `1e-4` (slot offsets: registry §11). The `linTol` / `angTol` getters read those
+off the library's TLS template block (TLS-directory field identity and slot
+offsets: registry §11): the linear slot starts at `1e-5`, the angular slot
+at `1e-4`. The `linTol` / `angTol` getters read those
 two slots; `setTol` writes angle first, linear second — confirmed by the
 set-tolerance replay transcript field order (reads `angTol` then
 `linTol`). The `VCSMathTol` constructor reads the two getters at
-construction time, angle first, linear second. The template's only internal writer
-path is that transcript replay — no load-time code overwrites the template.
+construction time, angle first, linear second. The template's only internal
+writer path is that transcript replay (no load-time overwrite;
+mechanism: registry §11).
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
 1e-7 pair, which the template evidence contradicts).
 **Pins:** `pin_default_tolerances` (active).
