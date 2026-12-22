@@ -9,12 +9,12 @@ use std::collections::HashMap;
 
 use cw_brep::BRepBody;
 use cw_geom::{Curve3D, Surface};
-use cw_math::{Matrix4, Point2, Vector2};
+use cw_math::{Matrix4, Point2, Point3, Vector2, Vector3};
 
 use crate::drawing::{Drawing, SheetId, ViewId};
 use crate::enums::{
-    DrawingViewStyleTypes, PerspectiveLensLengthTypes, ProjectionAngleTypes,
-    TangentEdgeDisplayTypes, ViewCurveTypes, ViewOrientationTypes, ViewTypes,
+    DrawingViewStyleTypes, PerspectiveLensLengthTypes, ProjectionAngleTypes, SheetOrientationTypes,
+    SheetSizes, TangentEdgeDisplayTypes, ViewCurveTypes, ViewOrientationTypes, ViewTypes,
 };
 use crate::error::{
     DrawingError, DrawingResult, EngineStatus, check_status, rejected_index, rejected_value,
@@ -25,28 +25,85 @@ use crate::projection::{
 };
 use crate::settings::{CenterLineOptions, CenterMarkOptions};
 
-/// The standard view scales offered for automatic scaling (ISO 5455 ratios).
-pub const STANDARD_SCALES: [f64; 19] = [
-    0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0,
-    200.0, 500.0, 1000.0,
+/// The scales an automatic scale snaps to on ISO sheets.
+pub const ISO_SCALES: [f64; 13] = [
+    0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0,
 ];
 
-/// Fraction of the sheet width and height an automatically scaled base view may span.
-pub const AUTO_SCALE_FILL: f64 = 0.35;
+/// The extra scales offered on ANSI sheets (A..E).
+pub const ANSI_EXTRA_SCALES: [f64; 8] = [
+    1.0 / 40.0,
+    1.0 / 30.0,
+    1.0 / 16.0,
+    1.0 / 8.0,
+    1.0 / 4.0,
+    4.0,
+    8.0,
+    16.0,
+];
 
-/// The automatic scale for a model extent (centimetres) on a paper size (mm): the largest
-/// standard scale whose view spans at most [`AUTO_SCALE_FILL`] of the sheet in both
-/// directions.
+/// The sheet reach `R` of the automatic scale: a model whose bounding-box diagonal is `R`
+/// centimetres is drawn at 1:1. Portrait and landscape differ; a custom sheet uses its
+/// shorter side.
 #[must_use]
-pub fn auto_scale(extent_cm: (f64, f64), paper_mm: (f64, f64)) -> f64 {
-    let (w, h) = (extent_cm.0 * 10.0, extent_cm.1 * 10.0);
-    let limit = (paper_mm.0 * AUTO_SCALE_FILL, paper_mm.1 * AUTO_SCALE_FILL);
-    STANDARD_SCALES
-        .iter()
-        .rev()
-        .copied()
-        .find(|s| w * s <= limit.0 + 1e-9 && h * s <= limit.1 + 1e-9)
-        .unwrap_or(STANDARD_SCALES[0])
+pub fn auto_scale_reach(
+    size: SheetSizes,
+    orientation: SheetOrientationTypes,
+    paper_mm: (f64, f64),
+) -> f64 {
+    let (portrait, landscape) = match size {
+        SheetSizes::A0Iso => (33.11, 38.7),
+        SheetSizes::A1Iso => (23.39, 26.35),
+        SheetSizes::A2Iso => (16.54, 17.65),
+        SheetSizes::A3Iso => (11.69, 11.5),
+        SheetSizes::A4Iso => (9.0, 7.15),
+        SheetSizes::AAsme => (9.83, 6.65),
+        SheetSizes::BAsme => (11.0, 9.28),
+        SheetSizes::CAsme => (17.0, 16.51),
+        SheetSizes::DAsme => (22.0, 23.5),
+        SheetSizes::EAsme => (34.0, 37.46),
+        SheetSizes::Custom => {
+            // Scaled like an A3 landscape sheet by the shorter side.
+            let short = paper_mm.0.min(paper_mm.1);
+            let r = short * 11.5 / 297.0;
+            return r;
+        }
+    };
+    if orientation == SheetOrientationTypes::Portrait {
+        portrait
+    } else {
+        landscape
+    }
+}
+
+/// The automatic scale for a model whose bounding-box diagonal is `diag_cm`, with the sheet
+/// reach `reach` ([`auto_scale_reach`]): the raw ratio `reach / diag` is rounded (below 1 up
+/// to the next hundredth, from 1 down to a whole number) and snapped to the largest offered
+/// scale not above it; a ratio below every offered scale is kept.
+#[must_use]
+pub fn auto_scale(diag_cm: f64, reach: f64, ansi: bool) -> f64 {
+    if diag_cm <= 0.0 || !diag_cm.is_finite() {
+        return 1.0;
+    }
+    let mut s = reach / diag_cm;
+    if (0.007..=130.0).contains(&s) {
+        s = if s < 1.0 {
+            (s * 100.0 - 1e-9).ceil() / 100.0
+        } else {
+            s.trunc()
+        };
+    }
+    let mut candidates: Vec<f64> = ISO_SCALES.to_vec();
+    if ansi {
+        candidates.extend_from_slice(&ANSI_EXTRA_SCALES);
+    }
+    candidates
+        .into_iter()
+        .filter(|c| *c <= s + 1e-12)
+        .fold(None, |best: Option<f64>, c| {
+            Some(best.map_or(c, |b| b.max(c)))
+        })
+        .unwrap_or(s)
 }
 
 /// A reference to one view curve: the view and the curve's handle.
@@ -108,11 +165,11 @@ impl DrawingPoint {
 /// What a round view curve shows (automatic center marks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RoundKind {
-    /// A circular edge bounding a hole or round cut (an inner loop of a planar face).
+    /// The end-on circle of a concave cylinder or cone: a hole or round cut.
     Hole,
-    /// The circular edge of a round extrusion (the outer loop of a planar face).
+    /// The end-on circle of a convex cylinder or cone: a round extrusion.
     Boss,
-    /// A partial arc on a cylindrical face (fillet).
+    /// A torus edge or an arc of less than half a turn: a fillet.
     Fillet,
 }
 
@@ -555,20 +612,57 @@ fn origin_key(o: &CurveOrigin) -> (u8, usize, u64) {
     }
 }
 
-fn classify_round(body: &BRepBody, curve: &ProjectedCurve) -> Option<(RoundKind, f64)> {
+/// Whether the material of a body lies outside a round face at a point of its edge: the
+/// face is concave (a hole or cut) when a point just beyond its radius, moved slightly into
+/// the face along the axis, is inside the body.
+fn round_face_is_concave(
+    body: &(BRepBody, Matrix4),
+    on_edge: Point3,
+    origin: Point3,
+    axis: Vector3,
+    face_mid: f64,
+    radius: f64,
+) -> Option<bool> {
+    let d = (on_edge - origin).dot(axis);
+    let radial = ((on_edge - origin) - axis * d).try_normalized()?;
+    let step = (radius * 1e-3).max(1e-7);
+    let along = if face_mid >= d { step } else { -step };
+    let q = on_edge + radial * step + axis * along;
+    Some(crate::projection::point_in_solids(
+        std::slice::from_ref(body),
+        q,
+    ))
+}
+
+/// Classifies a round view curve for automatic center marks. Only circles seen end-on
+/// count: a full circle bounding a cylindrical or conical face whose axis runs along the
+/// view direction is a hole or cut when that face is concave and a boss (round extrude)
+/// when it is convex; a torus face or an arc of less than half a turn is a fillet. The
+/// radius is in model centimetres.
+fn classify_round(
+    body: &(BRepBody, Matrix4),
+    curve: &ProjectedCurve,
+    view_dir: Vector3,
+) -> Option<(RoundKind, f64)> {
     let CurveOrigin::Edge { edge, .. } = curve.origin else {
         return None;
     };
-    let topo = body.topology();
+    let (b, m) = body;
+    let topo = b.topology();
     let e = topo.edge(edge)?;
-    let (full, radius) = match &e.curve {
+    let mut c3 = e.curve.clone();
+    if *m != Matrix4::IDENTITY {
+        c3.transform_by(m).ok()?;
+    }
+    let (full, radius) = match &c3 {
         Curve3D::Circle(c) => (true, c.radius()),
         Curve3D::Arc(a) => (false, a.radius()),
         _ => return None,
     };
-    let mut inner = false;
-    let mut outer_disk = false;
-    let mut cylinder = false;
+    let r = cw_math::eval::CurveEvaluator::parameter_range(&c3);
+    let on_edge = cw_math::eval::CurveEvaluator::point_at(&c3, r.start).ok()?;
+    let mut torus = false;
+    let mut round: Option<bool> = None;
     for ce in topo.edge_coedges(edge) {
         let Some(c) = topo.coedge(*ce) else { continue };
         let Some(lp) = topo.loop_(c.in_loop) else {
@@ -577,33 +671,88 @@ fn classify_round(body: &BRepBody, curve: &ProjectedCurve) -> Option<(RoundKind,
         let Some(face) = topo.face(lp.face) else {
             continue;
         };
-        match face.surface {
-            Surface::Plane(_) => {
-                let index = face.loops.iter().position(|l| *l == c.in_loop).unwrap_or(0);
-                if index > 0 {
-                    inner = true;
-                } else if lp.coedges.len() == 1 {
-                    outer_disk = true;
+        let mut surface = face.surface.clone();
+        if *m != Matrix4::IDENTITY && surface.transform_by(m).is_err() {
+            continue;
+        }
+        let (origin, axis) = match &surface {
+            Surface::Torus(_) => {
+                torus = true;
+                continue;
+            }
+            Surface::Cylinder(c) => (c.origin(), c.axis()),
+            Surface::Cone(c) => (c.origin(), c.axis()),
+            _ => continue,
+        };
+        let Some(axis) = axis.try_normalized() else {
+            continue;
+        };
+        if axis.dot(view_dir).abs() < 1.0 - 1e-6 {
+            continue;
+        }
+        // The face's middle along its axis, from its loop vertices.
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for lid in &face.loops {
+            let Some(l) = topo.loop_(*lid) else { continue };
+            for ce2 in &l.coedges {
+                let Some(c2) = topo.coedge(*ce2) else {
+                    continue;
+                };
+                let Some(e2) = topo.edge(c2.edge) else {
+                    continue;
+                };
+                let mut k = e2.curve.clone();
+                if *m != Matrix4::IDENTITY && k.transform_by(m).is_err() {
+                    continue;
+                }
+                let kr = cw_math::eval::CurveEvaluator::parameter_range(&k);
+                for t in [kr.start, 0.5 * (kr.start + kr.end), kr.end] {
+                    if let Ok(p) = cw_math::eval::CurveEvaluator::point_at(&k, t) {
+                        let d = (p - origin).dot(axis);
+                        lo = lo.min(d);
+                        hi = hi.max(d);
+                    }
                 }
             }
-            Surface::Cylinder(_) | Surface::Cone(_) => cylinder = true,
-            _ => {}
+        }
+        if !(lo.is_finite() && hi > lo) {
+            continue;
+        }
+        round = round_face_is_concave(body, on_edge, origin, axis, 0.5 * (lo + hi), radius);
+        if round.is_some() {
+            break;
         }
     }
-    if !full {
-        return cylinder.then_some((RoundKind::Fillet, radius));
+    if torus {
+        return Some((RoundKind::Fillet, radius));
     }
-    if inner {
-        Some((RoundKind::Hole, radius))
-    } else if outer_disk {
-        Some((RoundKind::Boss, radius))
-    } else {
-        None
+    if !full {
+        let half_turn = match curve.geometry {
+            ViewGeometry::Arc {
+                start_angle,
+                end_angle,
+                ..
+            } => end_angle - start_angle < std::f64::consts::PI,
+            _ => false,
+        };
+        return half_turn.then_some((RoundKind::Fillet, radius));
+    }
+    match round? {
+        true => Some((RoundKind::Hole, radius)),
+        false => Some((RoundKind::Boss, radius)),
     }
 }
 
-/// Paper-space side of `p` relative to a box: (-1, 0, 1) per axis, 0 inside the span.
-fn side_of(p: Point2, lo: Point2, hi: Point2) -> (i32, i32) {
+/// Margin (mm) added around a parent view's curves to form the box a projected view's
+/// placement point is compared with.
+pub const PROJECTION_BOX_MARGIN_MM: f64 = 3.25;
+
+/// The side of a box a projected view goes to, `(sx, sy)` with each -1, 0 or 1. Outside the
+/// box (edges count as inside), the point's position gives one of eight directions. Inside,
+/// the box's diagonals split it into four triangles and the triangle holding the point gives
+/// top, bottom, left or right; the exact centre gives none.
+fn projection_side(p: Point2, lo: Point2, hi: Point2) -> Option<(i32, i32)> {
     let sx = if p.x > hi.x {
         1
     } else if p.x < lo.x {
@@ -618,7 +767,22 @@ fn side_of(p: Point2, lo: Point2, hi: Point2) -> (i32, i32) {
     } else {
         0
     };
-    (sx, sy)
+    if (sx, sy) != (0, 0) {
+        return Some((sx, sy));
+    }
+    let c = lo.midpoint(hi);
+    let (w, h) = ((hi.x - lo.x).max(1e-12), (hi.y - lo.y).max(1e-12));
+    // Normalised offsets: the diagonals are |u| = |v|.
+    let u = (p.x - c.x) / w;
+    let v = (p.y - c.y) / h;
+    if u == 0.0 && v == 0.0 {
+        return None;
+    }
+    Some(if u.abs() > v.abs() {
+        (if u > 0.0 { 1 } else { -1 }, 0)
+    } else {
+        (0, if v > 0.0 { 1 } else { -1 })
+    })
 }
 
 impl Drawing {
@@ -839,9 +1003,11 @@ impl Drawing {
         Ok(v)
     }
 
-    /// Adds a projected view: the side of the parent the placement point lies on chooses the
-    /// direction (left/right/above/below: orthographic; a diagonal: isometric). Orthographic
-    /// projections stay aligned with the parent. Scale and style come from the parent.
+    /// Adds a projected view: the side of the parent's box (its curves grown by
+    /// [`PROJECTION_BOX_MARGIN_MM`]) the placement point lies on chooses the direction
+    /// (left/right/above/below: orthographic; a diagonal: isometric). Orthographic
+    /// projections are snapped into line with the parent's centre. Scale and style come from
+    /// the parent.
     pub fn add_projected_view(
         &mut self,
         sheet: SheetId,
@@ -855,10 +1021,12 @@ impl Drawing {
             return check_status(EngineStatus::InvalidInput, "projected view creation")
                 .map(|()| ViewId(0));
         };
-        let (sx, sy) = side_of(at, lo, hi);
-        if (sx, sy) == (0, 0) {
-            check_status(EngineStatus::InvalidInput, "projected view creation")?;
-        }
+        let m = Vector2::new(PROJECTION_BOX_MARGIN_MM, PROJECTION_BOX_MARGIN_MM);
+        let (lo, hi) = (lo - m, hi + m);
+        let Some((sx, sy)) = projection_side(at, lo, hi) else {
+            return check_status(EngineStatus::InvalidInput, "projected view creation")
+                .map(|()| ViewId(0));
+        };
         let frame = parent
             .frame
             .projected(sx, sy, self.third_angle())
@@ -930,7 +1098,7 @@ impl Drawing {
         let toward = at - mid;
         let frame = parent
             .frame
-            .auxiliary(line, toward)
+            .auxiliary(line, toward, self.third_angle())
             .ok_or_else(|| DrawingError::bad_call("the orientation edge is not valid"))?;
         let p = &input.view_parameters;
         let style = if p.style == DrawingViewStyleTypes::FromParent {
@@ -1019,12 +1187,21 @@ impl Drawing {
             }
         }
         view.id = ViewId(self.next());
-        let count = self
-            .sheets
-            .iter()
-            .map(|s| s.content.views.len())
-            .sum::<usize>();
-        view.label = view_label(count);
+        // Auxiliary views take the next letter not used by another auxiliary view; other
+        // view kinds carry no label.
+        if view.kind == ViewTypes::Auxiliary {
+            let used: Vec<String> = self
+                .sheets
+                .iter()
+                .flat_map(|s| s.content.views.iter())
+                .filter(|v| v.kind == ViewTypes::Auxiliary)
+                .map(|v| v.label.clone())
+                .collect();
+            view.label = (0..)
+                .map(view_label)
+                .find(|l| !used.contains(l))
+                .unwrap_or_default();
+        }
         let id = view.id;
         self.sheet_mut(sheet)?.content.views.push(view);
         if let Err(e) = self.regenerate_view(id) {
@@ -1059,6 +1236,10 @@ impl Drawing {
         }
     }
 
+    pub(crate) fn effective_style_of(&self, view: &View) -> DrawingViewStyleTypes {
+        self.effective_style(view)
+    }
+
     /// The style a view draws with (a from-parent style resolved through its parents).
     pub fn view_effective_style(&self, id: ViewId) -> DrawingResult<DrawingViewStyleTypes> {
         let v = self.view(id)?;
@@ -1085,7 +1266,10 @@ impl Drawing {
     pub(crate) fn regenerate_view(&mut self, id: ViewId) -> DrawingResult<()> {
         let view = self.view(id)?.clone();
         let sheet = self.view_sheet(id)?;
-        let paper = self.sheet(sheet)?.paper_mm;
+        let (paper, size, orientation) = {
+            let s = self.sheet(sheet)?;
+            (s.paper_mm, s.size, s.orientation)
+        };
         // Frame of a dependent view follows its parent.
         let mut frame = view.frame;
         let mut parent_scale = None;
@@ -1097,9 +1281,10 @@ impl Drawing {
                     .frame
                     .projected(sx, sy, self.third_angle())
                     .unwrap_or(frame),
-                ViewDirection::Auxiliary { line, toward } => {
-                    parent.frame.auxiliary(line, toward).unwrap_or(frame)
-                }
+                ViewDirection::Auxiliary { line, toward } => parent
+                    .frame
+                    .auxiliary(line, toward, self.third_angle())
+                    .unwrap_or(frame),
                 _ => frame,
             };
         }
@@ -1135,7 +1320,15 @@ impl Drawing {
         } else if let Some(s) = parent_scale {
             s
         } else {
-            auto_scale((hi.x - lo.x, hi.y - lo.y), paper)
+            let diag = bodies_extent(&bodies).map_or(0.0, |(a, b)| a.distance_to(b));
+            let mut reach = auto_scale_reach(size, orientation, paper);
+            if view.kind == ViewTypes::FlatPattern {
+                reach *= 2.0;
+            }
+            let ansi = size.is_asme()
+                || (size == SheetSizes::Custom
+                    && self.standard() == crate::enums::DrawingStandardTypes::Asme);
+            auto_scale(diag, reach, ansi)
         };
         // Stable handles: reuse the handle of the same source piece.
         let mut previous: HashMap<PieceKey, u64> = HashMap::new();
@@ -1169,7 +1362,7 @@ impl Drawing {
             };
             let round = bodies
                 .get(body_index)
-                .and_then(|(b, _)| classify_round(b, c));
+                .and_then(|b| classify_round(b, c, frame.z));
             curves.push(ViewCurveRecord {
                 handle,
                 geometry: c.geometry.placed(&placement),
@@ -1180,7 +1373,13 @@ impl Drawing {
             });
         }
         let axis_lines = if view.center_lines.any() {
-            axis_lines(&bodies, &projector, &placement, &view.center_lines)
+            axis_lines(
+                &bodies,
+                &projector,
+                &placement,
+                &view.center_lines,
+                center_extension_mm(self.standard()),
+            )
         } else {
             Vec::new()
         };
@@ -1253,12 +1452,29 @@ impl Drawing {
     /// The scale setting of a view as reported: the effective scale (the automatic or
     /// inherited value when the setting is 0).
     pub fn view_scale(&self, id: ViewId) -> DrawingResult<f64> {
+        Ok(self.view(id)?.scale)
+    }
+
+    /// The scale the view is drawn at (an automatic or inherited scale resolved).
+    pub fn view_effective_scale(&self, id: ViewId) -> DrawingResult<f64> {
         Ok(self.view(id)?.effective_scale)
     }
 
-    /// The stored scale setting (0 = automatic / inherit).
-    pub fn view_scale_setting(&self, id: ViewId) -> DrawingResult<f64> {
-        Ok(self.view(id)?.scale)
+    /// The scale curve measurements divide by: the scale setting, inherited through parents
+    /// for 0 on projected and auxiliary views; an automatic scale counts as 1 (on-sheet
+    /// sizes).
+    pub(crate) fn measuring_scale(&self, id: ViewId) -> DrawingResult<f64> {
+        let mut v = self.view(id)?;
+        for _ in 0..64 {
+            if v.scale > 0.0 {
+                return Ok(v.scale);
+            }
+            match v.parent {
+                Some(p) => v = self.view(p)?,
+                None => return Ok(1.0),
+            }
+        }
+        Ok(1.0)
     }
 
     /// Sets a view's scale (0 = automatic, or the parent's for projected/auxiliary views).
@@ -1483,9 +1699,8 @@ impl Drawing {
     }
 
     fn model_size(&self, c: CurveRef, paper: f64) -> DrawingResult<f64> {
-        let scale = self.view(c.view)?.effective_scale;
-        let v = if scale > 0.0 { paper / scale } else { paper };
-        Ok(self.units().paper_to_document(v))
+        let scale = self.measuring_scale(c.view)?;
+        Ok(self.units().paper_to_document(paper / scale))
     }
 
     /// Length of a line curve: model size in the document unit (paper length over scale).
@@ -1513,25 +1728,29 @@ impl Drawing {
 
 /// View labels: A, B, ... Z, AA, AB, ...
 fn view_label(index: usize) -> String {
-    let mut n = index;
-    let mut s = Vec::new();
-    loop {
-        s.push(b'A' + (n % 26) as u8);
-        if n < 26 {
-            break;
-        }
-        n = n / 26 - 1;
-    }
-    s.reverse();
-    String::from_utf8(s).unwrap_or_default()
+    crate::settings::alpha_label(index)
 }
 
-/// Center lines of the cylinders and cones whose axis lies in the view plane.
+/// Paper length (mm) a center mark arm or center line runs past its feature: 3.5 mm on
+/// ISO drawings, 0.12 inch on ASME drawings.
+#[must_use]
+pub fn center_extension_mm(standard: crate::enums::DrawingStandardTypes) -> f64 {
+    match standard {
+        crate::enums::DrawingStandardTypes::Iso => 3.5,
+        crate::enums::DrawingStandardTypes::Asme => 0.12 * 25.4,
+    }
+}
+
+/// Center lines of the cylinders and cones seen side-on (axis in the view plane): concave
+/// faces (holes, cuts) when holes or cuts are asked for, convex faces (round extrudes) when
+/// extrudes are. Each line spans the face along its axis and runs `overshoot` mm past both
+/// ends.
 fn axis_lines(
     bodies: &[(BRepBody, Matrix4)],
     projector: &Projector,
     placement: &Placement,
     options: &CenterLineOptions,
+    overshoot: f64,
 ) -> Vec<(Point2, Point2)> {
     let frame = projector.frame();
     let mut out: Vec<(Point2, Point2)> = Vec::new();
@@ -1554,17 +1773,10 @@ fn axis_lines(
             if axis.dot(frame.z).abs() > 1e-6 {
                 continue;
             }
-            // Holes and cuts are concave (inner loops); extrudes convex. Without a face sense,
-            // the loop structure of the neighbours decides like for center marks.
-            let wanted = options.is_applied_to_holes
-                || options.is_applied_to_round_cuts
-                || options.is_applied_to_round_extrudes;
-            if !wanted {
-                continue;
-            }
-            // Extent of the face along the axis from its loop vertices.
+            // Extent of the face along the axis from its loop vertices, and a boundary point.
             let mut lo = f64::INFINITY;
             let mut hi = f64::NEG_INFINITY;
+            let mut boundary: Option<Point3> = None;
             for lid in &face.loops {
                 let Some(lp) = topo.loop_(*lid) else { continue };
                 for ce in &lp.coedges {
@@ -1580,6 +1792,7 @@ fn axis_lines(
                             let d = (p - origin).dot(axis);
                             lo = lo.min(d);
                             hi = hi.max(d);
+                            boundary.get_or_insert(p);
                         }
                     }
                 }
@@ -1587,9 +1800,31 @@ fn axis_lines(
             if !(lo.is_finite() && hi > lo) {
                 continue;
             }
-            let overshoot = 0.1 * (hi - lo);
-            let a = placement.map(projector.project(origin + axis * (lo - overshoot)));
-            let b = placement.map(projector.project(origin + axis * (hi + overshoot)));
+            let Some(edge_point) = boundary else { continue };
+            let radius = ((edge_point - origin) - axis * (edge_point - origin).dot(axis)).length();
+            let concave = round_face_is_concave(
+                &(body.clone(), *m),
+                edge_point,
+                origin,
+                axis,
+                0.5 * (lo + hi),
+                radius,
+            );
+            let wanted = match concave {
+                Some(true) => options.is_applied_to_holes || options.is_applied_to_round_cuts,
+                Some(false) => options.is_applied_to_round_extrudes,
+                None => false,
+            };
+            if !wanted {
+                continue;
+            }
+            let a0 = placement.map(projector.project(origin + axis * lo));
+            let b0 = placement.map(projector.project(origin + axis * hi));
+            let Some(dir) = (b0 - a0).try_normalized() else {
+                continue;
+            };
+            let a = a0 - dir * overshoot;
+            let b = b0 + dir * overshoot;
             let duplicate = out.iter().any(|(p, q)| {
                 (p.distance_to(a) < 1e-6 && q.distance_to(b) < 1e-6)
                     || (p.distance_to(b) < 1e-6 && q.distance_to(a) < 1e-6)
@@ -1667,11 +1902,31 @@ mod tests {
     fn automatic_scale_picks_a_standard_ratio() {
         let mut d = drawing_with_block();
         let v = base(&mut d, 100.0, 120.0, 0.0);
-        // 100 x 60 mm model; 35 % of A3 landscape is 147 x 103.95 mm: 1:1.
-        assert_eq!(d.view_scale(v).unwrap(), 1.0);
-        assert_eq!(d.view_scale_setting(v).unwrap(), 0.0);
-        assert_eq!(auto_scale((100.0, 1.0), (420.0, 297.0)), 0.1);
-        assert_eq!(auto_scale((1.0, 1.0), (420.0, 297.0)), 10.0);
+        // A 10 x 6 x 4 cm block has a 12.33 cm diagonal; A3 landscape reaches 11.5 cm:
+        // 0.933 rounds up to 0.94 and snaps down to 1:2.
+        assert_eq!(d.view_scale(v).unwrap(), 0.0);
+        assert_eq!(d.view_effective_scale(v).unwrap(), 0.5);
+        // Measurements of an automatically scaled view are on-sheet sizes.
+        let c = d.view_curves(v).unwrap()[0];
+        let len = d.curve_length(c).unwrap();
+        assert!(
+            (len - 50.0).abs() < 1e-6 || (len - 30.0).abs() < 1e-6,
+            "{len}"
+        );
+        assert_eq!(auto_scale(152f64.sqrt(), 11.5, false), 0.5);
+        assert_eq!(auto_scale(1.0, 11.5, false), 10.0);
+        assert_eq!(auto_scale(1.0, 9.28, true), 8.0);
+        assert_eq!(auto_scale(3.0, 9.28, true), 2.0);
+        assert!((auto_scale(10_000.0, 11.5, false) - 0.00115).abs() < 1e-12);
+        assert_eq!(auto_scale(0.0, 11.5, false), 1.0);
+        assert_eq!(
+            auto_scale_reach(
+                SheetSizes::A3Iso,
+                SheetOrientationTypes::Portrait,
+                (297.0, 420.0)
+            ),
+            11.69
+        );
     }
 
     #[test]
@@ -1696,9 +1951,32 @@ mod tests {
             DrawingViewStyleTypes::VisibleEdges
         );
         assert!(d.view_orientation(right).is_err());
-        // Inside the parent's border: refused by the engine.
+        // The exact centre of the parent gives no direction.
         input.placement_point = Some(DrawingPoint::create(Point2::new(100.0, 120.0)));
         assert!(d.add_projected_view(sheet, &input).is_err());
+        // Inside the box the diagonals decide: this point is in the right-hand triangle.
+        input.placement_point = Some(DrawingPoint::create(Point2::new(140.0, 125.0)));
+        let inner = d.add_projected_view(sheet, &input).unwrap();
+        assert!((d.view(inner).unwrap().center_mm().y - 120.0).abs() < 1e-9);
+        assert!(d.view(inner).unwrap().frame().z.x < 0.0);
+        // The box edge (curves grown by 3.25 mm) still counts as inside: below the centre
+        // line of the box but within its height, the triangle gives "right" again.
+        assert_eq!(
+            projection_side(
+                Point2::new(153.25, 120.0),
+                Point2::new(46.75, 86.75),
+                Point2::new(153.25, 153.25)
+            ),
+            Some((1, 0))
+        );
+        assert_eq!(
+            projection_side(
+                Point2::new(153.26, 153.26),
+                Point2::new(46.75, 86.75),
+                Point2::new(153.25, 153.25)
+            ),
+            Some((1, 1))
+        );
         // Diagonal: an isometric view.
         input.placement_point = Some(DrawingPoint::create(Point2::new(250.0, 250.0)));
         let iso = d.add_projected_view(sheet, &input).unwrap();
@@ -1711,9 +1989,7 @@ mod tests {
                 .count(),
             9
         );
-        // A projected view of an isometric view is refused? No: parents must be base or
-        // projected, which the iso projected view is.
-        assert_eq!(d.view_count(sheet).unwrap(), 3);
+        assert_eq!(d.view_count(sheet).unwrap(), 4);
     }
 
     #[test]
@@ -1778,7 +2054,10 @@ mod tests {
         let (lo, hi) = av.extent_mm().unwrap();
         assert!(((hi.x - lo.x) - 100.0).abs() < 1e-6, "{lo:?} {hi:?}");
         assert!(((hi.y - lo.y) - 40.0).abs() < 1e-6);
-        assert_eq!(d.view_scale(aux).unwrap(), 1.0);
+        assert_eq!(d.view_scale(aux).unwrap(), 0.0);
+        assert_eq!(d.view_effective_scale(aux).unwrap(), 1.0);
+        assert_eq!(av.label(), "A");
+        assert_eq!(d.view(v).unwrap().label(), "");
         // An edge from another view is refused.
         let mut other = d.create_auxiliary_view_input(aux).unwrap();
         assert!(d.set_auxiliary_orientation_edge(&mut other, top).is_err());
@@ -1805,5 +2084,77 @@ mod tests {
         assert_eq!(before, after);
         assert!(before[0].is_same(Some(&after[0])));
         assert!(!before[0].is_same(None));
+    }
+
+    #[test]
+    fn concavity_looks_for_material_beyond_the_radius() {
+        let cyl = TemporaryBRepManager::get()
+            .create_cylinder_or_cone(
+                Point3::new(0.0, 0.0, 0.0),
+                2.0,
+                Point3::new(0.0, 0.0, 3.0),
+                2.0,
+            )
+            .unwrap()
+            .unwrap();
+        let body = (cyl, Matrix4::IDENTITY);
+        let on_edge = Point3::new(2.0, 0.0, 0.0);
+        // About its own axis the cylinder face is convex.
+        assert_eq!(
+            round_face_is_concave(&body, on_edge, Point3::ORIGIN, Vector3::Z, 1.5, 2.0),
+            Some(false)
+        );
+        // Seen from an axis outside the body, the material lies beyond the radius: concave.
+        assert_eq!(
+            round_face_is_concave(
+                &body,
+                on_edge,
+                Point3::new(5.0, 0.0, 0.0),
+                Vector3::Z,
+                1.5,
+                3.0
+            ),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn center_lines_overshoot_side_on_cylinders() {
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let cyl = TemporaryBRepManager::get()
+            .create_cylinder_or_cone(
+                Point3::new(0.0, 0.0, 0.0),
+                1.0,
+                Point3::new(0.0, 0.0, 3.0),
+                1.0,
+            )
+            .unwrap()
+            .unwrap();
+        let model = StaticModel::new("Pin")
+            .with_body(ModelBody::new("Body1", "Pin", cyl))
+            .into_ref();
+        d.set_model_reference(model, None);
+        let mut input = d.create_base_view_input();
+        input.placement_point = Some(DrawingPoint::create(Point2::new(100.0, 100.0)));
+        input.view_parameters.set_scale_value(1.0).unwrap();
+        input
+            .view_parameters
+            .set_orientation(ViewOrientationTypes::Top)
+            .unwrap();
+        input
+            .view_parameters
+            .center_line_options
+            .is_applied_to_holes = true;
+        let sheet = d.active_sheet();
+        let v = d.add_base_view(sheet, &input).unwrap();
+        // A boss is not a hole: no line.
+        assert!(d.view(v).unwrap().axis_lines().is_empty());
+        let mut o = d.view_center_line_options(v).unwrap();
+        o.is_applied_to_round_extrudes = true;
+        d.set_view_center_line_options(v, o).unwrap();
+        let lines = d.view(v).unwrap().axis_lines().to_vec();
+        assert_eq!(lines.len(), 1);
+        // 30 mm long axis plus 3.5 mm past each end.
+        assert!((lines[0].0.distance_to(lines[0].1) - 37.0).abs() < 1e-6);
     }
 }
