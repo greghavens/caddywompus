@@ -432,9 +432,9 @@ impl MenuContext {
     }
 
     fn any_planar_solid_face(&self) -> bool {
-        self.picks.iter().any(|p| {
-            p.iter().any(|c| c == "Faces") && p.iter().any(|c| c == "SolidFaces")
-        })
+        self.picks
+            .iter()
+            .any(|p| p.iter().any(|c| c == "Faces") && p.iter().any(|c| c == "SolidFaces"))
     }
 
     /// Whether the context-list command `id` is offered: each rule is the one the
@@ -478,13 +478,17 @@ impl MenuContext {
             "FusionChangeDesignDocTypeCmd" => self.design_type,
             "FusionChangeActiveUnitsCommand" => self.units,
             "AddNamedViewCommand" => self.named_views,
-            "VisibilityToggleCmd" | "SelectabilityToggleCmd" | "CopyCommand" | "CutCommand"
+            "VisibilityToggleCmd"
+            | "SelectabilityToggleCmd"
+            | "CopyCommand"
+            | "CutCommand"
             | "FindInWindow" => deletable && !self.any("Features"),
             "ShowAllComponentsCmd" | "ShowAllBodiesCmd" => self.any("Occurrences"),
             "LookAtCommand" => self.any("Sketches") || self.any("ConstructionPlanes"),
             "FindInBrowser" => picked && self.source != MenuSource::Browser,
             "FusionFindInTimeline" => {
-                (self.any("Sketches") || self.any("Features")) && self.source != MenuSource::Timeline
+                (self.any("Sketches") || self.any("Features"))
+                    && self.source != MenuSource::Timeline
             }
             "RenameBrowserCmd" => self.source == MenuSource::Browser && deletable,
             _ => false,
@@ -1031,9 +1035,8 @@ impl Shell {
             let at = response.interact_pointer_pos();
             self.chrome.marking = at;
             self.marking_sketch = false;
-            self.marking_over_geometry = at
-                .zip(self.app.documents.active())
-                .is_some_and(|(p, d)| {
+            self.marking_over_geometry =
+                at.zip(self.app.documents.active()).is_some_and(|(p, d)| {
                     let prims = viewport::construction_scene(d.design());
                     let local = [f64::from(p.x - origin.x), f64::from(p.y - origin.y)];
                     viewport::pick(&prims, &d.camera, rect, local).is_some()
