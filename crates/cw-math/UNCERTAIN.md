@@ -237,22 +237,20 @@ Status vocabulary:
     curvature (a sphere with outward normals reports `+1/r`), and "max" is the algebraically
     larger value. Where: `surface_curvature_sign`, `principal_curvatures`. Test:
     `surface_curvature_sign`.
-    CONFIRMED-DIVERGENT (mechanism confirmed; sign derived; one edge divergence).
-    Xl::SurfaceEvaluator::getCurvature_raw (@0x1801_5ab50) -> the principal-curvature core
-    (@0x1801_5a5a0): evalPoint with second derivatives; internal normal n = normalise(du x dv)
-    (NOT the surface's own normal); second fundamental form via dot products with n; eigenvalues
-    from the quadratic formula with NO sign flip; maxCurvature is the algebraically larger root
-    (a final compare-and-swap promotes the larger); both curvatures are written out; the tangent
-    eigenvector is chosen by the better-conditioned candidate and normalised with a zero-length
-    guard. SIGN DERIVATION: the AcGeSphere exports (northAxis / northPole / southPole / refAxis /
-    anglesInU / anglesInV in acgex26 / acgex232) imply a geographic parametrisation (v =
-    colatitude from the north axis), under which du x dv points INWARD (-r^2 sin v along the
-    inward radial) and Fusion reports +1/r for an outward-normalled sphere — matching cw-math's
-    `+0.5` pin (sign = -1). CAVEAT: the parametrisation is inferred from export names, not
-    directly observed (the sphere's evalPoint is unnamed; its vftable is .rdata data). EDGE
+    CONFIRMED-DIVERGENT (mechanism confirmed; parity open; one edge divergence). The reference
+    principal-curvature core evaluates the surface with second derivatives and REQUESTS THE
+    NORMAL THROUGH SURFACE EVALUATION, negating the normal-curvature quotient — it does NOT
+    build an internal cross product (the earlier derivation from an internally constructed
+    normal and an inferred geographic parametrisation is WITHDRAWN; the sphere exports
+    northAxis / northPole / southPole / refAxis / anglesInU / anglesInV remain unconfirmed as a
+    parametrisation source). Eigenvalues come from the quadratic formula; maxCurvature is the
+    algebraically larger root (a final compare-and-swap promotes the larger); both curvatures
+    are written out; the tangent eigenvector is chosen by the better-conditioned candidate and
+    normalised with a zero-length guard. Exact sphere and umbilic parity is OPEN pending a
+    reference fixture — the sphere assertion in the test is kept as a local regression of
+    cw-math's own convention (sign = -1, `+1/r` for an outward-normalled sphere). EDGE
     DIVERGENCE: at an umbilic both eigenvector candidates can be zero — Fusion skips
-    normalisation there while cw-math falls back to du; the pin does not test that case. Model
-    kept; test un-pinned with this caveat recorded.
+    normalisation there while cw-math falls back to du. Model kept.
 
 23. **Iso curves**: `isUDirection = true` means the curve runs along U with V fixed, and
     geometry evaluators do return an (untrimmed) curve. Where: `iso_direction_from_flag`,

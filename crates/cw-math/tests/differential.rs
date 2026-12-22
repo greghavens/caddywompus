@@ -351,9 +351,10 @@ fn strokes_point_counts() {
 
 #[test]
 fn surface_curvature_sign() {
-    // Confirmed-divergent (mechanism): Fusion's core (@0x1801_5a5a0) computes du x dv internally
-    // with NO sign flip; the +1/r sphere result implies a geographic parametrisation (inferred
-    // from export names, not directly observed). Matches cw-math's +0.5. Item 22.
+    // Confirmed-divergent (mechanism): the reference core requests the normal through surface
+    // evaluation and negates the normal-curvature quotient; exact sphere/umbilic parity is OPEN
+    // pending a reference fixture. This sphere assertion is kept as a local regression of
+    // cw-math's own convention. Item 22.
     let s = Sphere {
         center: Point3::ORIGIN,
         radius: 2.0,

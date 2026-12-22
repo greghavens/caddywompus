@@ -156,12 +156,12 @@ pub struct PrincipalCurvatures {
 /// With `-1.0`, a surface that bends away from its normal has positive curvature, so a sphere
 /// with outward normals reports `+1/r` in both directions.
 ///
-/// Fusion's principal-curvature core (XLayer10 @0x1801_5a5a0, reached via getCurvature_raw
-/// @0x1801_5ab50) computes `du × dv` internally and applies NO sign flip; for an
-/// outward-normalled sphere it reports `+1/r`, which matches this sign. Caveat: Fusion's sphere
-/// parametrisation is inferred from export names (geographic, v = colatitude), not directly
-/// observed — see `UNCERTAIN.md` item 22. This function is the single place that decides the
-/// sign.
+/// Fusion's principal-curvature core requests the normal through surface evaluation and negates
+/// the normal-curvature quotient — it does NOT build an internal `du × dv`; for an
+/// outward-normalled sphere it reports `+1/r`, which matches this sign. Caveat: exact sphere and
+/// umbilic parity is OPEN pending a reference fixture (the sphere exports remain unconfirmed as
+/// a parametrisation source) — see `UNCERTAIN.md` item 22. This function is the single place
+/// that decides the sign.
 #[inline]
 #[must_use]
 pub const fn surface_curvature_sign() -> f64 {
