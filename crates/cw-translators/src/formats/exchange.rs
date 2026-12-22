@@ -100,12 +100,14 @@ impl XBody {
     }
 }
 
-/// Points along an edge between its vertices.
-fn sample_edge(e: &XEdge, vertices: &[Point3]) -> Vec<Point3> {
+/// The curve parameters of an edge's start and end vertex, the end past the start (a
+/// closed edge spans one period); `None` when a vertex is off the curve.
+#[must_use]
+pub fn edge_span(e: &XEdge, vertices: &[Point3]) -> Option<(f64, f64)> {
     let c = &e.curve;
     let (p0, p1) = (vertices[e.start], vertices[e.end]);
     let (Ok(mut t0), Ok(mut t1)) = (c.parameter_at_point(p0), c.parameter_at_point(p1)) else {
-        return Vec::new();
+        return None;
     };
     if let Some(period) = c.period() {
         if e.start == e.end {
@@ -114,7 +116,19 @@ fn sample_edge(e: &XEdge, vertices: &[Point3]) -> Vec<Point3> {
         } else if t1 <= t0 {
             t1 += period;
         }
+    } else if e.start == e.end {
+        let r = c.parameter_range();
+        (t0, t1) = (r.start, r.end);
     }
+    Some((t0, t1))
+}
+
+/// Points along an edge between its vertices.
+fn sample_edge(e: &XEdge, vertices: &[Point3]) -> Vec<Point3> {
+    let c = &e.curve;
+    let Some((t0, t1)) = edge_span(e, vertices) else {
+        return Vec::new();
+    };
     (1..8)
         .filter_map(|k| {
             let t = t0 + (t1 - t0) * f64::from(k) / 8.0;
@@ -288,15 +302,15 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
             }
         }
     }
-    // A face with no loops is a whole closed surface; that is valid for a sphere or a
-    // torus (the kernel's own sphere is one) and for a NURBS closed both ways.
+    // A face with no loops is a whole surface; that is valid for a sphere or a torus
+    // (the kernel's own sphere is one) and for a NURBS surface, whose domain is bounded.
     let whole = |i: u32| {
-        t.face(cw_topology::FaceId::new(i))
-            .is_some_and(|f| match &f.surface {
-                Surface::Sphere(_) | Surface::Torus(_) => true,
-                Surface::Nurbs(n) => n.is_closed_u() && n.is_closed_v(),
-                _ => false,
-            })
+        t.face(cw_topology::FaceId::new(i)).is_some_and(|f| {
+            matches!(
+                &f.surface,
+                Surface::Sphere(_) | Surface::Torus(_) | Surface::Nurbs(_)
+            )
+        })
     };
     // A shell made only of such faces has no edges at all, which the closed-shell check
     // counts as open.
@@ -309,9 +323,48 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
                     .all(|f| whole(f.index()) && t.face_loops(*f).is_empty())
         })
     };
+    // A seam (an edge used both ways in one loop) is taken on a NURBS surface that
+    // closes on itself without being periodic in form (a clamped closed spline): the
+    // faceter treats such a surface as periodic.
+    let closed_seam = |i: u32| {
+        if t.edge(EdgeId::new(i)).is_none() {
+            return false;
+        }
+        let uses: Vec<_> = t
+            .edge_coedges(EdgeId::new(i))
+            .iter()
+            .filter_map(|c| t.coedge(*c))
+            .collect();
+        // The same error kind names a loop whose co-edges do not chain; such a loop
+        // with this index is not exempt.
+        let chain_ok = t.loop_(cw_topology::LoopId::new(i)).is_none_or(|_| {
+            let ces: Vec<_> = t
+                .loop_coedges(cw_topology::LoopId::new(i))
+                .iter()
+                .filter_map(|c| t.coedge(*c))
+                .collect();
+            (0..ces.len()).all(|k| {
+                let (a, b) = (ces[k], ces[(k + 1) % ces.len()]);
+                let (Some(ea), Some(eb)) = (t.edge(a.edge), t.edge(b.edge)) else {
+                    return false;
+                };
+                let end = if a.forward { ea.end } else { ea.start };
+                let start = if b.forward { eb.start } else { eb.end };
+                end == start
+            })
+        });
+        chain_ok
+            && uses.len() == 2
+            && uses[0].in_loop == uses[1].in_loop
+            && uses[0].forward != uses[1].forward
+            && t.loop_(uses[0].in_loop)
+                .and_then(|l| t.face(l.face))
+                .is_some_and(|f| matches!(&f.surface, Surface::Nurbs(n) if n.is_closed_u() || n.is_closed_v()))
+    };
     let problem = cw_topology::validity::check(&t).into_iter().find(|e| {
         !matches!(e, cw_topology::TopologyError::FaceWithoutLoops { index } if whole(*index))
             && !matches!(e, cw_topology::TopologyError::SheetNotClosed { index } if whole_shell(*index))
+            && !matches!(e, cw_topology::TopologyError::InconsistentCoedges { index } if closed_seam(*index))
     });
     if let Some(e) = problem {
         return Err(TranslatorError::failed(format!("topology: {e}")));
@@ -323,16 +376,27 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
         bb.expand(*p);
     }
     out.set_bounding_box(bb);
-    // Curved faces bulge past their edges: the extent comes from a coarse facet.
+    // Curved faces bulge past their edges: the extent comes from a coarse facet (a
+    // fiftieth of the edge box's diagonal), grown by that chord so it still holds the
+    // surface.
+    const COARSE: f64 = 0.02;
     let coarse = crate::atf::settings::TessellationSettings {
-        surface_tolerance: 0.0,
+        surface_tolerance: COARSE,
+        surface_tolerance_relative: true,
         ..crate::atf::settings::TessellationSettings::default()
     };
+    let diagonal = bb.min.distance_to(bb.max);
     if let Ok(mesh) = crate::tess::tessellate_body(&out, &coarse)
         && let Some(mb) = mesh.bounding_box()
     {
-        bb.expand(mb.min);
-        bb.expand(mb.max);
+        let grow = if diagonal.is_finite() {
+            COARSE * diagonal
+        } else {
+            0.0
+        };
+        let g = Vector3::new(grow, grow, grow);
+        bb.expand(mb.min - g);
+        bb.expand(mb.max + g);
         out.set_bounding_box(bb);
     }
     Ok(out)
