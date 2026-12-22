@@ -134,12 +134,18 @@ version setter, so the host-settable round trip stays a crate convention.
 
 ## U-TOL-1 — Tolerance defaults
 
-**Unknown:** the literal initial values of the thread-local tolerances
-(`VCSSystem::angTol()` / `linTol()`). The construction mechanism is verified:
-the `VCSMathTol` constructor (180356c10) reads the two thread-local getters at
-construction time, angle first, linear second.
-**Modelled:** `lin = ang = 1e-7`, the kernel-typical pair.
-**Pins:** `pin_default_tolerances`
+**Resolved (2026-12-21):** the literal initials of the thread-local tolerances are read
+off the library's TLS template block (1803e2cf0, the TLS directory's
+`StartAddressOfRawData`): the linear slot (+0x08) starts at `1e-5`, the angular slot
+(+0x10) at `1e-4`. The `linTol` (1802e3e30) / `angTol` (180269cc0) getters read those
+two slots; `setTol` (1802eb030) writes angle first, linear second — confirmed by the
+`replay_VCSSystem_setTol` transcript field order (18033a480, reads `angTol` then
+`linTol`). The `VCSMathTol` constructor (180356c10) reads the two getters at
+construction time, angle first, linear second. The template's only internal writer
+path is that transcript replay — no load-time code overwrites the template.
+**Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
+1e-7 pair, which the template evidence contradicts).
+**Pins:** `pin_default_tolerances` (active).
 
 ## U-CRT-1 — Unmodelled creator inventory
 

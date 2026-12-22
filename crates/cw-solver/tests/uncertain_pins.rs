@@ -378,21 +378,21 @@ fn pin_version_string_roundtrip() {
     assert_eq!(s2.version_number(), "6.1.4.0");
 }
 
-/// U-TOL-1: the modelled tolerance defaults are the kernel-typical 1e-7 pair.
+/// U-TOL-1 (resolved): the modelled tolerance defaults are the library's verified
+/// thread-local initials — linear `1e-5`, angular `1e-4` (see `UNCERTAIN.md`).
 /// P-F12: the pin drives the defaults THROUGH the residual decisions — the
 /// boundary at the default tolerance (inclusive `abs() <= tol`) and the
 /// per-row-kind selection (angular rows against `angTol`, the rest against
 /// `linTol`) — not just the stored values.
 #[test]
-#[ignore = "U-TOL-1: tolerance defaults unverified"]
 fn pin_default_tolerances() {
     let t = VcsMathTol::default();
-    assert_eq!(t.lin_tol(), 1e-7);
-    assert_eq!(t.ang_tol(), 1e-7);
+    assert_eq!(t.lin_tol(), 1e-5);
+    assert_eq!(t.ang_tol(), 1e-4);
 
     // The linear boundary at the default tolerance: a residual of exactly the
     // tolerance is satisfied (the verdict is inclusive); one ulp above is not.
-    let tol = 1e-7f64;
+    let tol = 1e-5f64;
     let mut at = VcssSystem::new();
     at.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     at.add_body(RigidBody::new(1, tol, 0.0, 0.0));

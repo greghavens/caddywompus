@@ -2,8 +2,8 @@
 //!
 //! Exports verified: `setTol`, `linTol`, `angTol`, `isEqual`, `isMultipleOf`, `angle0`,
 //! `angle90`, `angle0Or180`. The tolerance values themselves are settable; the defaults are
-//! registered UNCERTAIN U-TOL-1 (the constructors' literal defaults were not visible in
-//! the export table).
+//! verified (U-TOL-1, resolved): the library's thread-local template initialises the linear
+//! slot to `1e-5` and the angular slot to `1e-4` (see `UNCERTAIN.md`).
 
 /// Linear tolerance (distance comparisons).
 #[derive(Clone, Copy, Debug)]
@@ -14,11 +14,12 @@ pub struct VcsMathTol {
 
 impl Default for VcsMathTol {
     fn default() -> Self {
-        // UNCERTAIN U-TOL-1: Fusion's literal defaults; 1e-7 rad/units is the kernel-typical
-        // pair.
+        // U-TOL-1 (resolved): the library's TLS template block (1803e2cf0) initialises the
+        // linear slot (+0x08, read by `linTol` 1802e3e30) to 1e-5 and the angular slot
+        // (+0x10, read by `angTol` 180269cc0) to 1e-4; no load-time code overwrites them.
         Self {
-            lin: 1e-7,
-            ang: 1e-7,
+            lin: 1e-5,
+            ang: 1e-4,
         }
     }
 }

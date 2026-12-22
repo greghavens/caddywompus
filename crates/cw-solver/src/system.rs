@@ -2799,7 +2799,13 @@ mod tests {
         let (x0, y0) = (s.body(0).unwrap().x, s.body(0).unwrap().y);
         let (x1, y1) = (s.body(1).unwrap().x, s.body(1).unwrap().y);
         let d = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
-        assert!((d - 10.0).abs() < 1e-6, "final distance {d}");
+        // The convergence guarantee is the model's own row gate: every residual
+        // ends within its per-row tolerance (U-TOL-1 resolved: the default linear
+        // tolerance is 1e-5, so the bound tracks it rather than a literal).
+        assert!(
+            (d - 10.0).abs() <= s.lin_tol(),
+            "final distance {d} outside the linear tolerance"
+        );
     }
 
     #[test]
