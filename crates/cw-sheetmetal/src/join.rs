@@ -769,7 +769,7 @@ mod tests {
         };
         assert_eq!(
             join_bend_compute_check(&values),
-            Some("JoinByBendComputeUtil.InvalidBendRadius")
+            Some(failure::JOIN_BY_BEND_INVALID_BEND_RADIUS)
         );
         let values = JoinBendComputeValues {
             bend_radius: 1e-6,
@@ -777,7 +777,7 @@ mod tests {
         };
         assert_eq!(
             join_bend_compute_check(&values),
-            Some("JoinByBendComputeUtil.InvalidBendRadius")
+            Some(failure::JOIN_BY_BEND_INVALID_BEND_RADIUS)
         );
         let values = JoinBendComputeValues {
             bend_radius: 0.001,
@@ -790,7 +790,7 @@ mod tests {
         };
         assert_eq!(
             join_bend_compute_check(&values),
-            Some("JoinByBendComputeUtil.InvalidBendRadius")
+            Some(failure::JOIN_BY_BEND_INVALID_BEND_RADIUS)
         );
         let values = JoinBendComputeValues {
             bend_radius: f64::INFINITY,
@@ -798,7 +798,7 @@ mod tests {
         };
         assert_eq!(
             join_bend_compute_check(&values),
-            Some("JoinByBendComputeUtil.InvalidBendRadius")
+            Some(failure::JOIN_BY_BEND_INVALID_BEND_RADIUS)
         );
     }
 
