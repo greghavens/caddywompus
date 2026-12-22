@@ -1,31 +1,42 @@
 //! What happens to tags when the modeling kernel changes topology, and the operations that
 //! put material and pattern tags on faces.
 //!
-//! The feature-face, pattern and material tags stay as they are through local operations,
-//! transforms and replacement of the underlying geometry; only splitting, merging, losing an
-//! owner and rolling history change them. The rules below act on the attributes of one
-//! entity ([`AttributeSet`]). Naming tags follow the kernel's naming framework, whose only
-//! rule here is the quick-lookup table kept across roll back and roll forward
-//! ([`NamingLookup`]).
+//! The tags stay as they are through local operations, transforms and replacement of the
+//! underlying geometry; only splitting or copying, merging, losing an owner and rolling
+//! history change them. The rules below act on the attributes of one entity
+//! ([`AttributeSet`]) and report what happened to an installed receiver
+//! ([`TagNotifications`]): material tags, naming tags (the quick-lookup table, of which
+//! [`NamingLookup`] is a plain implementation) and tracked tags.
 
 use std::collections::HashMap;
 
 use crate::tags::{
-    CustomAttribute, GenericTagAttribDef, MaterialAttribDef, PATTERN_ATTRIB_DEF_NEW_VERSION,
-    PatternAttribDef, PatternEntry,
+    AssociationAttribDef, CustomAttribute, GenericTagAttribDef, MaterialAttribDef,
+    PATTERN_ATTRIB_DEF_NEW_VERSION, PatternAttribDef, PatternEntry, TagData, TimestampAttribDef,
+    TrackedAttribDef,
 };
 
 /// An entity (face, edge or body) of a body file.
 pub type EntityId = u64;
 
-/// Receivers of the material tag notifications. The most recently installed receiver is
-/// the only one notified.
-pub trait MaterialCallbacks {
-    /// A material tag appeared: on restore, copy (with no entity), roll forward, create and
-    /// when a body's faces are registered.
-    fn appeared(&mut self, entity: Option<EntityId>, guid: &str);
+/// The receiver of tag notifications. Every method does nothing by default; with no
+/// receiver installed nothing is reported.
+pub trait TagNotifications {
+    /// A material tag appeared: on restore, split or copy (with no entity), roll forward,
+    /// create and when a body's faces are registered. `guid` is the tag's GUID, `None` when
+    /// cleared.
+    fn material_appeared(&mut self, _entity: Option<EntityId>, _guid: Option<&[u8]>) {}
     /// A material tag went away: on roll back and when its owner is lost.
-    fn went_away(&mut self, entity: EntityId, guid: &str);
+    fn material_went_away(&mut self, _entity: EntityId, _guid: Option<&[u8]>) {}
+    /// A naming tag was registered for an entity. The definition is absent when the
+    /// registration comes from a roll forward.
+    fn naming_added(&mut self, _entity: EntityId, _tag: Option<&GenericTagAttribDef>) {}
+    /// An entity's naming tag was unregistered.
+    fn naming_removed(&mut self, _entity: EntityId) {}
+    /// A tracked tag appeared; `entity` is absent on split, copy and merge.
+    fn tracked_appeared(&mut self, _tag_id: i32, _entity: Option<EntityId>) {}
+    /// A tracked tag went away (lose owner and roll back).
+    fn tracked_gone(&mut self, _tag_id: i32, _entity: EntityId) {}
 }
 
 /// The kind of history roll the kernel reports.
@@ -51,6 +62,28 @@ impl Roll {
     }
 }
 
+/// Whether a topology change copies an owner or splits it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Duplication {
+    /// The owner is split in two.
+    Split,
+    /// The owner is copied. `copy_tracked` is the process-wide switch that lets tracked
+    /// tags travel with a copy.
+    Copy {
+        /// Whether tracked tags are copied.
+        copy_tracked: bool,
+    },
+}
+
+/// Two naming entries count as the same when their primary id bytes, secondary id,
+/// approach id and operation ids are all equal.
+fn same_naming_entry(a: &TagData, b: &TagData) -> bool {
+    a.primary_id == b.primary_id
+        && a.secondary_id == b.secondary_id
+        && a.approach_id == b.approach_id
+        && a.operation_ids == b.operation_ids
+}
+
 /// The custom attributes on one entity, in attachment order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AttributeSet {
@@ -72,20 +105,50 @@ impl AttributeSet {
         self.position(|a| matches!(a, CustomAttribute::Feature(_)))
     }
 
-    fn pattern_index(&self) -> Option<usize> {
-        self.position(|a| matches!(a, CustomAttribute::Pattern(_)))
-    }
-
     fn material_index(&self) -> Option<usize> {
         self.position(|a| matches!(a, CustomAttribute::Material(_)))
     }
 
+    fn naming_index(&self) -> Option<usize> {
+        self.position(|a| matches!(a, CustomAttribute::GenericTag(_)))
+    }
+
+    fn association_index(&self) -> Option<usize> {
+        self.position(|a| matches!(a, CustomAttribute::Association(_)))
+    }
+
+    fn timestamp_index(&self) -> Option<usize> {
+        self.position(|a| matches!(a, CustomAttribute::Timestamp(_)))
+    }
+
+    fn has_tracked(&self, tag_id: i32) -> bool {
+        self.attributes
+            .iter()
+            .any(|a| matches!(a, CustomAttribute::Tracked(t) if t.tag_id == tag_id))
+    }
+
+    fn has_any_pattern(&self) -> bool {
+        self.attributes
+            .iter()
+            .any(|a| matches!(a, CustomAttribute::Pattern(_)))
+    }
+
     /// The first pattern tag.
     pub fn pattern(&self) -> Option<&PatternAttribDef> {
-        self.attributes.iter().find_map(|a| match a {
+        self.patterns().next()
+    }
+
+    /// Every pattern tag, in attachment order.
+    pub fn patterns(&self) -> impl Iterator<Item = &PatternAttribDef> {
+        self.attributes.iter().filter_map(|a| match a {
             CustomAttribute::Pattern(p) => Some(p),
             _ => None,
         })
+    }
+
+    /// The first pattern tag of a pattern type.
+    pub fn pattern_of_type(&self, pattern_type: i32) -> Option<&PatternAttribDef> {
+        self.patterns().find(|p| p.pattern_type == pattern_type)
     }
 
     /// The first material tag.
@@ -97,13 +160,29 @@ impl AttributeSet {
     }
 
     /// The GUID of the first material tag.
-    pub fn material_guid(&self) -> Option<&str> {
+    pub fn material_guid(&self) -> Option<&[u8]> {
         self.material().and_then(|m| m.guid.as_deref())
     }
 
+    /// The first naming tag.
+    pub fn naming(&self) -> Option<&GenericTagAttribDef> {
+        self.attributes.iter().find_map(|a| match a {
+            CustomAttribute::GenericTag(g) => Some(g),
+            _ => None,
+        })
+    }
+
+    /// The first timestamp tag.
+    pub fn timestamp(&self) -> Option<&TimestampAttribDef> {
+        self.attributes.iter().find_map(|a| match a {
+            CustomAttribute::Timestamp(t) => Some(t),
+            _ => None,
+        })
+    }
+
     /// Whether the entity has a material tag and, when `guid` is given, whether the first
-    /// tag's GUID equals it exactly (case-sensitive).
-    pub fn has_material(&self, guid: Option<&str>) -> bool {
+    /// tag's GUID equals it exactly (byte for byte).
+    pub fn has_material(&self, guid: Option<&[u8]>) -> bool {
         match (self.material(), guid) {
             (None, _) => false,
             (Some(_), None) => true,
@@ -111,45 +190,171 @@ impl AttributeSet {
         }
     }
 
-    /// Splitting or copying the owner: the new owner gets identical copies of the
-    /// feature-face, pattern and material tags (each its own copy). The material receiver
-    /// is told a tag appeared, with no entity.
-    pub fn split_owner(&self, callbacks: Option<&mut dyn MaterialCallbacks>) -> AttributeSet {
-        let copies: Vec<CustomAttribute> = self
-            .attributes
-            .iter()
-            .filter(|a| {
-                matches!(
-                    a,
-                    CustomAttribute::Feature(_)
-                        | CustomAttribute::Pattern(_)
-                        | CustomAttribute::Material(_)
-                )
-            })
-            .cloned()
-            .collect();
-        if let Some(cb) = callbacks {
-            for a in &copies {
-                if let CustomAttribute::Material(m) = a {
-                    cb.appeared(None, m.guid.as_deref().unwrap_or(""));
+    /// Splitting or copying the owner into `new_owner`. The new owner gets an exact copy of
+    /// every feature-face, pattern, material, naming, timestamp and association tag. A
+    /// tracked tag is copied on a split, and on a copy only while the copy switch is on.
+    ///
+    /// Reported: each copied material tag appeared (no entity); each copied naming tag is
+    /// registered for the new owner; each copied tracked tag appeared (no entity).
+    /// Unregistered attributes are not copied.
+    pub fn split_owner(
+        &self,
+        new_owner: EntityId,
+        duplication: Duplication,
+        mut notify: Option<&mut dyn TagNotifications>,
+    ) -> AttributeSet {
+        let mut copies = Vec::new();
+        for a in &self.attributes {
+            match a {
+                CustomAttribute::Feature(_)
+                | CustomAttribute::Pattern(_)
+                | CustomAttribute::Timestamp(_)
+                | CustomAttribute::Association(_) => copies.push(a.clone()),
+                CustomAttribute::Material(m) => {
+                    copies.push(a.clone());
+                    if let Some(n) = notify.as_deref_mut() {
+                        n.material_appeared(None, m.guid.as_deref());
+                    }
                 }
+                CustomAttribute::GenericTag(g) => {
+                    copies.push(a.clone());
+                    if let Some(n) = notify.as_deref_mut() {
+                        n.naming_added(new_owner, Some(g));
+                    }
+                }
+                CustomAttribute::Tracked(t) => {
+                    let travels = match duplication {
+                        Duplication::Split => true,
+                        Duplication::Copy { copy_tracked } => copy_tracked,
+                    };
+                    if travels {
+                        copies.push(a.clone());
+                        if let Some(n) = notify.as_deref_mut() {
+                            n.tracked_appeared(t.tag_id, None);
+                        }
+                    }
+                }
+                CustomAttribute::Unregistered { .. } => {}
             }
         }
         AttributeSet { attributes: copies }
     }
 
-    /// Merging this (dying) entity into `survivor`. Nothing happens unless the kernel
-    /// marks the merge as one that carries attributes (`carries_attributes`). Then a
-    /// feature-face or material tag moves to the survivor when it has none of that kind and
-    /// is dropped otherwise; a pattern tag moves when the survivor has none, and otherwise
-    /// the entries merge: occurrence ids of an existing pattern id are merged without
-    /// duplicates and new pattern ids are added.
-    pub fn merge_owner_into(&mut self, survivor: &mut AttributeSet, carries_attributes: bool) {
-        if !carries_attributes {
-            return;
+    /// Merges one dying pattern tag into the survivor. Returns the tag when it stays on
+    /// the dying entity.
+    fn merge_pattern(&mut self, dying: PatternAttribDef) -> Option<PatternAttribDef> {
+        if !self.has_any_pattern() {
+            self.attributes.push(CustomAttribute::Pattern(dying));
+            return None;
         }
+        let mut merged = false;
+        let targets: Vec<usize> = self
+            .attributes
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| matches!(a, CustomAttribute::Pattern(p) if p.pattern_type == dying.pattern_type))
+            .map(|(i, _)| i)
+            .collect();
+        for i in targets {
+            let CustomAttribute::Pattern(target) = &self.attributes[i] else {
+                unreachable!("index found by kind");
+            };
+            let mut copy = target.clone();
+            match dying.entries().first() {
+                None => {
+                    if !merged {
+                        self.attributes.push(CustomAttribute::Pattern(dying));
+                        return None;
+                    }
+                    continue;
+                }
+                Some(first) => match copy.entry_mut(first.pattern_id) {
+                    Some(existing) => {
+                        for id in &first.occurrence_ids {
+                            existing.merge_occurrence_id(*id);
+                        }
+                    }
+                    None => {
+                        copy.insert_if_absent(first.clone());
+                    }
+                },
+            }
+            self.attributes[i] = CustomAttribute::Pattern(copy);
+            merged = true;
+        }
+        Some(dying)
+    }
+
+    /// Merges one dying naming tag into the survivor: into the survivor's naming tag when
+    /// it has one (its base part kept, each dying entry not already present appended in
+    /// order), otherwise as a new tag that is registered for the survivor.
+    fn merge_naming(
+        &mut self,
+        survivor: EntityId,
+        dying: &GenericTagAttribDef,
+        notify: Option<&mut (dyn TagNotifications + '_)>,
+    ) {
+        match self.naming_index() {
+            Some(i) => {
+                let CustomAttribute::GenericTag(target) = &mut self.attributes[i] else {
+                    unreachable!("index found by kind");
+                };
+                for entry in &dying.tag_info {
+                    if !target.tag_info.iter().any(|e| same_naming_entry(e, entry)) {
+                        target.tag_info.push(entry.clone());
+                    }
+                }
+            }
+            None => {
+                let copy = dying.clone();
+                if let Some(n) = notify {
+                    n.naming_added(survivor, Some(&copy));
+                }
+                self.attributes.push(CustomAttribute::GenericTag(copy));
+            }
+        }
+    }
+
+    /// Merging this (dying) entity into `survivor`. `carries_attributes` is the kernel's
+    /// mark that the merge carries attributes. With the mark:
+    ///
+    /// - feature-face and material tags move to the survivor when it has none of that kind
+    ///   and are dropped otherwise;
+    /// - each pattern tag moves whole when the survivor has no pattern tag at all.
+    ///   Otherwise its first (lowest pattern id) entry is merged into every survivor tag of
+    ///   the same pattern type (occurrence ids appended without duplicates; a missing
+    ///   pattern id inserted whole). A tag without entries moves when such a tag exists and
+    ///   nothing was merged yet. A tag with no same-type target stays on the dying entity;
+    /// - each naming tag merges into the survivor's naming tag (see above);
+    /// - an association tag moves when the survivor has none and stays otherwise;
+    /// - a timestamp tag is copied when the survivor has none; otherwise the survivor keeps
+    ///   the larger stamp.
+    ///
+    /// With or without the mark, a tracked tag whose id the survivor lacks is copied to it
+    /// and reported as appeared (no entity).
+    pub fn merge_owner_into(
+        &mut self,
+        survivor: &mut AttributeSet,
+        survivor_entity: EntityId,
+        carries_attributes: bool,
+        mut notify: Option<&mut dyn TagNotifications>,
+    ) {
         let mut kept = Vec::new();
         for attribute in std::mem::take(&mut self.attributes) {
+            if let CustomAttribute::Tracked(t) = &attribute {
+                if !survivor.has_tracked(t.tag_id) {
+                    survivor.attributes.push(attribute.clone());
+                    if let Some(n) = notify.as_deref_mut() {
+                        n.tracked_appeared(t.tag_id, None);
+                    }
+                }
+                kept.push(attribute);
+                continue;
+            }
+            if !carries_attributes {
+                kept.push(attribute);
+                continue;
+            }
             match attribute {
                 CustomAttribute::Feature(_) => {
                     if survivor.feature_index().is_none() {
@@ -161,86 +366,107 @@ impl AttributeSet {
                         survivor.attributes.push(attribute);
                     }
                 }
-                CustomAttribute::Pattern(dying) => match survivor.pattern_index() {
-                    None => survivor.attributes.push(CustomAttribute::Pattern(dying)),
-                    Some(i) => {
-                        let CustomAttribute::Pattern(target) = &mut survivor.attributes[i] else {
-                            unreachable!("index found by kind");
-                        };
-                        for entry in dying.entries() {
-                            match target.entry_mut(entry.pattern_id) {
-                                Some(existing) => {
-                                    for id in &entry.occurrence_ids {
-                                        existing.merge_occurrence_id(*id);
-                                    }
-                                }
-                                None => {
-                                    target.insert_if_absent(entry.clone());
-                                }
-                            }
+                CustomAttribute::Pattern(dying) => {
+                    if let Some(stays) = survivor.merge_pattern(dying) {
+                        kept.push(CustomAttribute::Pattern(stays));
+                    }
+                }
+                CustomAttribute::GenericTag(ref dying) => {
+                    survivor.merge_naming(survivor_entity, dying, notify.as_deref_mut());
+                    kept.push(attribute);
+                }
+                CustomAttribute::Association(_) => {
+                    if survivor.association_index().is_none() {
+                        survivor.attributes.push(attribute);
+                    } else {
+                        kept.push(attribute);
+                    }
+                }
+                CustomAttribute::Timestamp(dying) => {
+                    match survivor.timestamp_index() {
+                        None => survivor.attributes.push(CustomAttribute::Timestamp(dying)),
+                        Some(i) => {
+                            let CustomAttribute::Timestamp(target) = &mut survivor.attributes[i]
+                            else {
+                                unreachable!("index found by kind");
+                            };
+                            target.stamp = target.stamp.max(dying.stamp);
                         }
                     }
-                },
+                    kept.push(CustomAttribute::Timestamp(dying));
+                }
                 other => kept.push(other),
             }
         }
         self.attributes = kept;
     }
 
-    /// Losing the owner: the material receiver is told each material tag went away. The
-    /// feature-face and pattern tags change nothing persistent.
-    pub fn lose_owner(&self, entity: EntityId, callbacks: Option<&mut dyn MaterialCallbacks>) {
-        if let Some(cb) = callbacks {
-            for a in &self.attributes {
-                if let CustomAttribute::Material(m) = a {
-                    cb.went_away(entity, m.guid.as_deref().unwrap_or(""));
-                }
+    /// Losing the owner: each material tag went away, each naming tag is unregistered and
+    /// each tracked tag is gone. The other tags change nothing persistent.
+    pub fn lose_owner(&self, entity: EntityId, notify: Option<&mut dyn TagNotifications>) {
+        let Some(n) = notify else { return };
+        for a in &self.attributes {
+            match a {
+                CustomAttribute::Material(m) => n.material_went_away(entity, m.guid.as_deref()),
+                CustomAttribute::GenericTag(_) => n.naming_removed(entity),
+                CustomAttribute::Tracked(t) => n.tracked_gone(t.tag_id, entity),
+                _ => {}
             }
         }
     }
 
-    /// A history roll for this entity's material tags: roll back reports them gone, roll
-    /// forward reports them appeared, replacement does nothing. An unknown roll code is
-    /// refused (returns false); the feature-face and pattern tags accept every roll.
+    /// A history roll for this entity's material and tracked tags: roll back reports them
+    /// gone, roll forward reports them appeared (with the entity), replacement does nothing.
+    /// An unknown roll code is refused (returns false) when the entity has a material or
+    /// tracked tag; every other tag accepts every roll. Naming tags follow
+    /// [`naming_roll`].
     pub fn roll_notify(
         &self,
         entity: EntityId,
         roll_code: i32,
-        callbacks: Option<&mut dyn MaterialCallbacks>,
+        notify: Option<&mut dyn TagNotifications>,
     ) -> bool {
-        let has_material = self.material_index().is_some();
         let Some(roll) = Roll::from_code(roll_code) else {
-            return !has_material;
+            return !self.attributes.iter().any(|a| {
+                matches!(
+                    a,
+                    CustomAttribute::Material(_) | CustomAttribute::Tracked(_)
+                )
+            });
         };
-        if let Some(cb) = callbacks {
-            for a in &self.attributes {
-                if let CustomAttribute::Material(m) = a {
-                    let guid = m.guid.as_deref().unwrap_or("");
-                    match roll {
-                        Roll::Back => cb.went_away(entity, guid),
-                        Roll::Forward => cb.appeared(Some(entity), guid),
-                        Roll::Replace => {}
-                    }
+        let Some(n) = notify else { return true };
+        for a in &self.attributes {
+            match (a, roll) {
+                (CustomAttribute::Material(m), Roll::Back) => {
+                    n.material_went_away(entity, m.guid.as_deref())
                 }
+                (CustomAttribute::Material(m), Roll::Forward) => {
+                    n.material_appeared(Some(entity), m.guid.as_deref())
+                }
+                (CustomAttribute::Tracked(t), Roll::Back) => n.tracked_gone(t.tag_id, entity),
+                (CustomAttribute::Tracked(t), Roll::Forward) => {
+                    n.tracked_appeared(t.tag_id, Some(entity))
+                }
+                _ => {}
             }
         }
         true
     }
 
     /// Puts a material on a face: removes every material tag, then attaches one holding
-    /// `guid`, and tells the receiver it appeared.
+    /// `guid`, and reports it appeared.
     pub fn create_material(
         &mut self,
         entity: EntityId,
-        guid: &str,
-        callbacks: Option<&mut dyn MaterialCallbacks>,
+        guid: &[u8],
+        notify: Option<&mut dyn TagNotifications>,
     ) {
         self.attributes
             .retain(|a| !matches!(a, CustomAttribute::Material(_)));
         self.attributes
             .push(CustomAttribute::Material(MaterialAttribDef::new(guid)));
-        if let Some(cb) = callbacks {
-            cb.appeared(Some(entity), guid);
+        if let Some(n) = notify {
+            n.material_appeared(Some(entity), Some(guid));
         }
     }
 
@@ -250,14 +476,14 @@ impl AttributeSet {
     pub fn update_material(
         &mut self,
         entity: EntityId,
-        guid: &str,
-        callbacks: Option<&mut dyn MaterialCallbacks>,
+        guid: &[u8],
+        notify: Option<&mut dyn TagNotifications>,
     ) {
         match self.material_index() {
             Some(i) => {
                 self.attributes[i] = CustomAttribute::Material(MaterialAttribDef::new(guid));
             }
-            None => self.create_material(entity, guid, callbacks),
+            None => self.create_material(entity, guid, notify),
         }
     }
 
@@ -272,10 +498,21 @@ impl AttributeSet {
         }
     }
 
-    /// Tags a face as a pattern instance. Without a pattern tag, a new one at the creation
-    /// version gets the pattern type and one entry. With one, an existing entry for the
-    /// pattern id has its occurrences replaced by the single `occurrence` and its face
-    /// association overwritten; otherwise a new entry is added. Other entries are kept.
+    /// Adds an association tag.
+    pub fn add_association(&mut self, tag: AssociationAttribDef) {
+        self.attributes.push(CustomAttribute::Association(tag));
+    }
+
+    /// Adds a tracked tag.
+    pub fn add_tracked(&mut self, tag: TrackedAttribDef) {
+        self.attributes.push(CustomAttribute::Tracked(tag));
+    }
+
+    /// Tags a face as a pattern instance of the manager's pattern type. Without a pattern
+    /// tag of that type, a new one at the creation version gets the type and one entry.
+    /// With one, an existing entry for the pattern id has its occurrences replaced by the
+    /// single `occurrence` and its face association overwritten; otherwise a new entry is
+    /// added. Other entries and tags of other types are kept.
     pub fn tag_pattern_face(
         &mut self,
         pattern_id: i32,
@@ -288,7 +525,10 @@ impl AttributeSet {
             face_association_id,
             occurrence_ids: vec![occurrence],
         };
-        match self.pattern_index() {
+        let found = self.position(
+            |a| matches!(a, CustomAttribute::Pattern(p) if p.pattern_type == pattern_type),
+        );
+        match found {
             None => {
                 let mut def = PatternAttribDef::new(PATTERN_ATTRIB_DEF_NEW_VERSION);
                 def.pattern_type = pattern_type;
@@ -313,6 +553,26 @@ impl AttributeSet {
     }
 }
 
+/// A history roll for an entity's naming registration: roll back unregisters it; roll
+/// forward registers it with no definition; replacement unregisters it and registers it
+/// again with the other state's tag. Any other code does nothing.
+pub fn naming_roll(
+    entity: EntityId,
+    roll_code: i32,
+    other_state_tag: &GenericTagAttribDef,
+    notify: &mut dyn TagNotifications,
+) {
+    match Roll::from_code(roll_code) {
+        Some(Roll::Back) => notify.naming_removed(entity),
+        Some(Roll::Forward) => notify.naming_added(entity, None),
+        Some(Roll::Replace) => {
+            notify.naming_removed(entity);
+            notify.naming_added(entity, Some(other_state_tag));
+        }
+        None => {}
+    }
+}
+
 /// The faces of a body that carry any material tag, in face order.
 pub fn faces_with_any_material<'a>(
     faces: impl IntoIterator<Item = (EntityId, &'a AttributeSet)>,
@@ -327,7 +587,7 @@ pub fn faces_with_any_material<'a>(
 /// The faces of a body whose first material tag holds exactly `guid`, in face order.
 pub fn faces_with_material<'a>(
     faces: impl IntoIterator<Item = (EntityId, &'a AttributeSet)>,
-    guid: &str,
+    guid: &[u8],
 ) -> Vec<EntityId> {
     faces
         .into_iter()
@@ -336,22 +596,24 @@ pub fn faces_with_material<'a>(
         .collect()
 }
 
-/// Tells the receiver about every material-tagged face of a body.
+/// Reports every material-tagged face of a body (its first material tag, whatever its
+/// GUID, a cleared one included).
 pub fn register_body_faces<'a>(
     faces: impl IntoIterator<Item = (EntityId, &'a AttributeSet)>,
-    callbacks: &mut dyn MaterialCallbacks,
+    notify: &mut dyn TagNotifications,
 ) {
     for (id, attributes) in faces {
-        if let Some(guid) = attributes.material_guid() {
-            callbacks.appeared(Some(id), guid);
+        if let Some(m) = attributes.material() {
+            notify.material_appeared(Some(id), m.guid.as_deref());
         }
     }
 }
 
-/// The quick-lookup table of naming tags, kept in step with history rolls.
+/// A plain naming-registration receiver: entity to registered definition (absent when it
+/// was registered by a roll forward).
 #[derive(Clone, Debug, Default)]
 pub struct NamingLookup {
-    table: HashMap<EntityId, GenericTagAttribDef>,
+    table: HashMap<EntityId, Option<GenericTagAttribDef>>,
 }
 
 impl NamingLookup {
@@ -360,9 +622,14 @@ impl NamingLookup {
         Self::default()
     }
 
-    /// The naming tag registered for an entity.
+    /// Whether an entity is registered.
+    pub fn contains(&self, entity: EntityId) -> bool {
+        self.table.contains_key(&entity)
+    }
+
+    /// The definition an entity was registered with.
     pub fn get(&self, entity: EntityId) -> Option<&GenericTagAttribDef> {
-        self.table.get(&entity)
+        self.table.get(&entity).and_then(Option::as_ref)
     }
 
     /// The number of registered entities.
@@ -374,49 +641,48 @@ impl NamingLookup {
     pub fn is_empty(&self) -> bool {
         self.table.is_empty()
     }
+}
 
-    /// Applies a roll: roll back removes the entity; replacement removes it and registers it
-    /// again with the other state's tag; roll forward registers it with `tag`. Any other
-    /// code leaves the table unchanged.
-    pub fn roll_notify(
-        &mut self,
-        entity: EntityId,
-        roll_code: i32,
-        tag: &GenericTagAttribDef,
-        other_state_tag: Option<&GenericTagAttribDef>,
-    ) {
-        match Roll::from_code(roll_code) {
-            Some(Roll::Back) => {
-                self.table.remove(&entity);
-            }
-            Some(Roll::Replace) => {
-                self.table.remove(&entity);
-                if let Some(other) = other_state_tag {
-                    self.table.insert(entity, other.clone());
-                }
-            }
-            Some(Roll::Forward) => {
-                self.table.insert(entity, tag.clone());
-            }
-            None => {}
-        }
+impl TagNotifications for NamingLookup {
+    fn naming_added(&mut self, entity: EntityId, tag: Option<&GenericTagAttribDef>) {
+        self.table.insert(entity, tag.cloned());
+    }
+
+    fn naming_removed(&mut self, entity: EntityId) {
+        self.table.remove(&entity);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tags::{FeatureAttribDef, FeatureData, FeaturePayload, TagData};
+    use crate::tags::{FeatureAttribDef, FeatureData, FeaturePayload};
 
     #[derive(Default)]
     struct Log(Vec<String>);
 
-    impl MaterialCallbacks for Log {
-        fn appeared(&mut self, entity: Option<EntityId>, guid: &str) {
-            self.0.push(format!("+{entity:?}:{guid}"));
+    fn text(guid: Option<&[u8]>) -> String {
+        guid.map_or("<none>".into(), |g| String::from_utf8_lossy(g).into_owned())
+    }
+
+    impl TagNotifications for Log {
+        fn material_appeared(&mut self, entity: Option<EntityId>, guid: Option<&[u8]>) {
+            self.0.push(format!("+{entity:?}:{}", text(guid)));
         }
-        fn went_away(&mut self, entity: EntityId, guid: &str) {
-            self.0.push(format!("-{entity}:{guid}"));
+        fn material_went_away(&mut self, entity: EntityId, guid: Option<&[u8]>) {
+            self.0.push(format!("-{entity}:{}", text(guid)));
+        }
+        fn naming_added(&mut self, entity: EntityId, tag: Option<&GenericTagAttribDef>) {
+            self.0.push(format!("N+{entity}:{}", tag.is_some()));
+        }
+        fn naming_removed(&mut self, entity: EntityId) {
+            self.0.push(format!("N-{entity}"));
+        }
+        fn tracked_appeared(&mut self, tag_id: i32, entity: Option<EntityId>) {
+            self.0.push(format!("T+{tag_id}:{entity:?}"));
+        }
+        fn tracked_gone(&mut self, tag_id: i32, entity: EntityId) {
+            self.0.push(format!("T-{tag_id}:{entity}"));
         }
     }
 
@@ -426,19 +692,19 @@ mod tests {
         )))
     }
 
-    fn naming(id: &str) -> GenericTagAttribDef {
+    fn naming(ids: &[&str]) -> GenericTagAttribDef {
         GenericTagAttribDef {
-            tag_info: vec![TagData {
-                primary_id: id.into(),
-                ..Default::default()
-            }],
+            tag_info: ids
+                .iter()
+                .map(|id| TagData::new(id.as_bytes(), 0, vec![1], 0))
+                .collect(),
             ..Default::default()
         }
     }
 
-    fn pattern_set(entries: &[(i32, i32, &[i32])]) -> AttributeSet {
+    fn pattern(pattern_type: i32, entries: &[(i32, i32, &[i32])]) -> PatternAttribDef {
         let mut def = PatternAttribDef::new(1);
-        def.pattern_type = 0x400;
+        def.pattern_type = pattern_type;
         for (pid, assoc, occ) in entries {
             def.insert_if_absent(PatternEntry {
                 pattern_id: *pid,
@@ -446,127 +712,252 @@ mod tests {
                 occurrence_ids: occ.to_vec(),
             });
         }
-        AttributeSet {
-            attributes: vec![CustomAttribute::Pattern(def)],
-        }
+        def
+    }
+
+    fn set(attributes: Vec<CustomAttribute>) -> AttributeSet {
+        AttributeSet { attributes }
     }
 
     #[test]
-    fn split_copies_the_three_fusion_tags_and_reports_material_without_entity() {
-        let mut source = pattern_set(&[(1, 2, &[3])]);
-        source.attributes.push(feature(7));
-        source
-            .attributes
-            .push(CustomAttribute::GenericTag(naming("4")));
-        source.create_material(9, "M1", None);
+    fn split_copies_every_registered_tag_and_reports_them() {
+        let mut source = set(vec![
+            CustomAttribute::Pattern(pattern(0x400, &[(1, 2, &[3])])),
+            feature(7),
+            CustomAttribute::GenericTag(naming(&["4"])),
+            CustomAttribute::Timestamp(TimestampAttribDef { stamp: 5 }),
+            CustomAttribute::Tracked(TrackedAttribDef { tag_id: 8 }),
+            CustomAttribute::Association(AssociationAttribDef::new([1, 2, 3, 4])),
+            CustomAttribute::Unregistered {
+                name: b"x".to_vec(),
+                items: vec![],
+            },
+        ]);
+        source.create_material(9, b"M1", None);
         let mut log = Log::default();
-        let copy = source.split_owner(Some(&mut log));
-        assert_eq!(copy.attributes.len(), 3);
-        assert_eq!(copy.material_guid(), Some("M1"));
-        assert_eq!(copy.pattern(), source.pattern());
-        assert_eq!(log.0, vec!["+None:M1"]);
+        let copy = source.split_owner(20, Duplication::Split, Some(&mut log));
+        assert_eq!(copy.attributes.len(), 7);
+        assert_eq!(copy.material_guid(), Some(&b"M1"[..]));
+        assert_eq!(copy.naming(), source.naming());
+        assert_eq!(log.0, vec!["N+20:true", "T+8:None", "+None:M1"]);
+    }
+
+    #[test]
+    fn copy_takes_tracked_tags_only_with_the_switch() {
+        let source = set(vec![CustomAttribute::Tracked(TrackedAttribDef {
+            tag_id: 3,
+        })]);
+        let off = source.split_owner(
+            1,
+            Duplication::Copy {
+                copy_tracked: false,
+            },
+            None,
+        );
+        assert!(off.attributes.is_empty());
+        let on = source.split_owner(1, Duplication::Copy { copy_tracked: true }, None);
+        assert_eq!(on.attributes.len(), 1);
     }
 
     #[test]
     fn merge_moves_into_an_untagged_survivor_and_drops_otherwise() {
-        let mut dying = AttributeSet {
-            attributes: vec![feature(1)],
-        };
-        dying.create_material(1, "A", None);
+        let mut dying = set(vec![feature(1)]);
+        dying.create_material(1, b"A", None);
         let mut empty = AttributeSet::new();
-        dying.clone().merge_owner_into(&mut empty, true);
+        dying.clone().merge_owner_into(&mut empty, 2, true, None);
         assert_eq!(empty.attributes.len(), 2);
 
-        let mut tagged = AttributeSet {
-            attributes: vec![feature(2)],
-        };
-        tagged.create_material(2, "B", None);
+        let mut tagged = set(vec![feature(2)]);
+        tagged.create_material(2, b"B", None);
         let before = tagged.clone();
-        dying.merge_owner_into(&mut tagged, true);
+        dying.merge_owner_into(&mut tagged, 2, true, None);
         assert_eq!(tagged, before);
         assert!(dying.attributes.is_empty());
     }
 
     #[test]
-    fn merge_without_the_carry_flag_does_nothing() {
-        let mut dying = AttributeSet {
-            attributes: vec![feature(1)],
-        };
+    fn merge_without_the_carry_flag_moves_only_tracked_tags() {
+        let mut dying = set(vec![
+            feature(1),
+            CustomAttribute::Tracked(TrackedAttribDef { tag_id: 4 }),
+        ]);
         let mut survivor = AttributeSet::new();
-        dying.merge_owner_into(&mut survivor, false);
-        assert!(survivor.attributes.is_empty());
+        let mut log = Log::default();
+        dying.merge_owner_into(&mut survivor, 2, false, Some(&mut log));
+        assert_eq!(
+            survivor.attributes,
+            vec![CustomAttribute::Tracked(TrackedAttribDef { tag_id: 4 })]
+        );
+        assert_eq!(dying.attributes.len(), 2);
+        assert_eq!(log.0, vec!["T+4:None"]);
+        // A survivor already holding that id gets nothing.
+        let mut again = set(vec![CustomAttribute::Tracked(TrackedAttribDef {
+            tag_id: 4,
+        })]);
+        dying.merge_owner_into(&mut again, 2, false, None);
+        assert_eq!(again.attributes.len(), 1);
+    }
+
+    #[test]
+    fn merging_a_pattern_tag_merges_only_its_first_entry_into_same_type_tags() {
+        let mut dying = set(vec![CustomAttribute::Pattern(pattern(
+            0x400,
+            &[(2, 6, &[8]), (1, 5, &[3, 4])],
+        ))]);
+        let mut survivor = set(vec![
+            CustomAttribute::Pattern(pattern(0x400, &[(1, 9, &[4, 1])])),
+            CustomAttribute::Pattern(pattern(0x800, &[(1, 9, &[7])])),
+            CustomAttribute::Pattern(pattern(0x400, &[(5, 1, &[2])])),
+        ]);
+        dying.merge_owner_into(&mut survivor, 2, true, None);
+        let tags: Vec<_> = survivor.patterns().collect();
+        // First entry of the dying tag is pattern id 1 (lowest).
+        assert_eq!(tags[0].entry(1).unwrap().occurrence_ids, vec![4, 1, 3]);
+        assert_eq!(tags[0].face_association_id(1), Some(9));
+        assert!(tags[0].entry(2).is_none());
+        assert_eq!(tags[1].entry(1).unwrap().occurrence_ids, vec![7]);
+        assert_eq!(tags[2].entry(1).unwrap().occurrence_ids, vec![3, 4]);
+        assert_eq!(tags[2].face_association_id(1), Some(5));
+        // The dying tag stays on the dying entity.
         assert_eq!(dying.attributes.len(), 1);
     }
 
     #[test]
-    fn merging_pattern_tags_merges_entries() {
-        let mut dying = pattern_set(&[(1, 5, &[3, 4]), (2, 6, &[8])]);
-        let mut survivor = pattern_set(&[(1, 9, &[4, 1])]);
-        dying.merge_owner_into(&mut survivor, true);
-        let p = survivor.pattern().unwrap();
-        assert_eq!(p.entry(1).unwrap().occurrence_ids, vec![4, 1, 3]);
-        assert_eq!(p.face_association_id(1), Some(9));
-        assert_eq!(p.entry(2).unwrap().occurrence_ids, vec![8]);
+    fn pattern_merge_moves_whole_or_stays_by_survivor_tags() {
+        let dying = set(vec![CustomAttribute::Pattern(pattern(
+            0x400,
+            &[(1, 1, &[1])],
+        ))]);
+        let mut bare = AttributeSet::new();
+        dying.clone().merge_owner_into(&mut bare, 2, true, None);
+        assert_eq!(bare.patterns().count(), 1);
+
+        let mut other_type = set(vec![CustomAttribute::Pattern(pattern(0x800, &[]))]);
+        let mut d = dying.clone();
+        d.merge_owner_into(&mut other_type, 2, true, None);
+        assert_eq!(other_type.patterns().count(), 1);
+        assert_eq!(d.attributes.len(), 1);
+
+        let mut empty_dying = set(vec![CustomAttribute::Pattern(pattern(0x400, &[]))]);
+        let mut same_type = set(vec![CustomAttribute::Pattern(pattern(
+            0x400,
+            &[(3, 1, &[1])],
+        ))]);
+        empty_dying.merge_owner_into(&mut same_type, 2, true, None);
+        assert_eq!(same_type.patterns().count(), 2);
+        assert!(empty_dying.attributes.is_empty());
     }
 
     #[test]
-    fn lose_owner_and_rolls_report_material_changes() {
-        let mut face = AttributeSet::new();
-        face.create_material(5, "M", None);
+    fn naming_merge_appends_missing_entries_or_adds_and_registers() {
+        let mut dying = set(vec![CustomAttribute::GenericTag(naming(&["a", "b"]))]);
+        let mut survivor = set(vec![CustomAttribute::GenericTag(GenericTagAttribDef {
+            base_tag_id: 9,
+            ..naming(&["b", "c"])
+        })]);
+        let mut log = Log::default();
+        dying.merge_owner_into(&mut survivor, 2, true, Some(&mut log));
+        let n = survivor.naming().unwrap();
+        assert_eq!(n.base_tag_id, 9);
+        let ids: Vec<_> = n.tag_info.iter().map(|t| t.primary_id.clone()).collect();
+        assert_eq!(ids, vec![b"b".to_vec(), b"c".to_vec(), b"a".to_vec()]);
+        assert!(log.0.is_empty());
+
+        let mut bare = AttributeSet::new();
+        dying.merge_owner_into(&mut bare, 3, true, Some(&mut log));
+        assert_eq!(bare.naming(), Some(&naming(&["a", "b"])));
+        assert_eq!(log.0, vec!["N+3:true"]);
+    }
+
+    #[test]
+    fn association_and_timestamp_merges() {
+        let assoc = CustomAttribute::Association(AssociationAttribDef::new([1, 2, 3, 4]));
+        let mut dying = set(vec![
+            assoc.clone(),
+            CustomAttribute::Timestamp(TimestampAttribDef { stamp: 1 << 63 }),
+        ]);
+        let mut bare = AttributeSet::new();
+        dying.clone().merge_owner_into(&mut bare, 2, true, None);
+        assert_eq!(bare.attributes.len(), 2);
+
+        let mut survivor = set(vec![
+            CustomAttribute::Association(AssociationAttribDef::with_version(7)),
+            CustomAttribute::Timestamp(TimestampAttribDef { stamp: 5 }),
+        ]);
+        dying.merge_owner_into(&mut survivor, 2, true, None);
+        // Unsigned compare: the top-bit stamp is the larger one.
+        assert_eq!(survivor.timestamp().unwrap().stamp, 1 << 63);
+        assert_eq!(survivor.attributes.len(), 2);
+        assert_eq!(dying.attributes[0], assoc);
+    }
+
+    #[test]
+    fn lose_owner_and_rolls_report_changes() {
+        let mut face = set(vec![
+            CustomAttribute::GenericTag(naming(&["a"])),
+            CustomAttribute::Tracked(TrackedAttribDef { tag_id: 6 }),
+        ]);
+        face.create_material(5, b"M", None);
         let mut log = Log::default();
         face.lose_owner(5, Some(&mut log));
+        assert_eq!(log.0, vec!["N-5", "T-6:5", "-5:M"]);
+        log.0.clear();
         assert!(face.roll_notify(5, 0, Some(&mut log)));
         assert!(face.roll_notify(5, 1, Some(&mut log)));
         assert!(face.roll_notify(5, 2, Some(&mut log)));
         assert!(!face.roll_notify(5, 7, Some(&mut log)));
-        assert_eq!(log.0, vec!["-5:M", "-5:M", "+Some(5):M"]);
-        // Without a material tag every roll is accepted.
-        assert!(AttributeSet::new().roll_notify(5, 7, None));
+        assert_eq!(log.0, vec!["T-6:5", "-5:M", "T+6:Some(5)", "+Some(5):M"]);
+        let tracked_only = set(vec![CustomAttribute::Tracked(TrackedAttribDef {
+            tag_id: 1,
+        })]);
+        assert!(!tracked_only.roll_notify(5, 3, None));
+        assert!(set(vec![feature(1)]).roll_notify(5, 7, None));
     }
 
     #[test]
     fn material_create_update_strip_and_queries() {
-        let mut face = AttributeSet {
-            attributes: vec![feature(1)],
-        };
+        let mut face = set(vec![feature(1)]);
         let mut log = Log::default();
-        face.create_material(3, "A", Some(&mut log));
+        face.create_material(3, b"A", Some(&mut log));
         face.attributes
-            .push(CustomAttribute::Material(MaterialAttribDef::new("B")));
-        face.create_material(3, "C", Some(&mut log));
+            .push(CustomAttribute::Material(MaterialAttribDef::new(b"B")));
+        face.create_material(3, b"C", Some(&mut log));
         assert_eq!(face.attributes.len(), 2);
-        assert_eq!(face.material_guid(), Some("C"));
-        face.update_material(3, "D", Some(&mut log));
-        assert_eq!(face.material_guid(), Some("D"));
+        assert_eq!(face.material_guid(), Some(&b"C"[..]));
+        face.update_material(3, b"D", Some(&mut log));
+        assert_eq!(face.material_guid(), Some(&b"D"[..]));
         assert_eq!(log.0, vec!["+Some(3):A", "+Some(3):C"]);
         assert!(face.has_material(None));
-        assert!(face.has_material(Some("D")));
-        assert!(!face.has_material(Some("d")));
+        assert!(face.has_material(Some(b"D")));
+        assert!(!face.has_material(Some(b"d")));
         assert!(face.strip_material());
         assert!(!face.strip_material());
         let mut bare = AttributeSet::new();
-        bare.update_material(4, "E", Some(&mut log));
-        assert_eq!(bare.material_guid(), Some("E"));
+        bare.update_material(4, b"E", Some(&mut log));
+        assert_eq!(bare.material_guid(), Some(&b"E"[..]));
         assert_eq!(log.0.last().unwrap(), "+Some(4):E");
     }
 
     #[test]
-    fn body_face_material_searches() {
+    fn body_face_material_searches_and_registration() {
         let mut a = AttributeSet::new();
-        a.create_material(1, "X", None);
+        a.create_material(1, b"X", None);
         let b = AttributeSet::new();
         let mut c = AttributeSet::new();
-        c.create_material(3, "Y", None);
-        let faces = [(1, &a), (2, &b), (3, &c)];
-        assert_eq!(faces_with_any_material(faces), vec![1, 3]);
-        assert_eq!(faces_with_material(faces, "Y"), vec![3]);
+        c.create_material(3, b"Y", None);
+        let d = set(vec![CustomAttribute::Material(MaterialAttribDef {
+            guid: None,
+        })]);
+        let faces = [(1, &a), (2, &b), (3, &c), (4, &d)];
+        assert_eq!(faces_with_any_material(faces), vec![1, 3, 4]);
+        assert_eq!(faces_with_material(faces, b"Y"), vec![3]);
         let mut log = Log::default();
         register_body_faces(faces, &mut log);
-        assert_eq!(log.0, vec!["+Some(1):X", "+Some(3):Y"]);
+        assert_eq!(log.0, vec!["+Some(1):X", "+Some(3):Y", "+Some(4):<none>"]);
     }
 
     #[test]
-    fn tagging_pattern_faces_creates_then_retags() {
+    fn tagging_pattern_faces_is_per_pattern_type() {
         let mut face = AttributeSet::new();
         face.tag_pattern_face(1, 0x800, 3, 7);
         let p = face.pattern().unwrap();
@@ -574,27 +965,40 @@ mod tests {
         assert_eq!(p.pattern_type, 0x800);
         assert_eq!(p.entry(1).unwrap().occurrence_ids, vec![3]);
 
-        let mut retag = pattern_set(&[(1, 7, &[3, 4]), (2, 1, &[9])]);
-        retag.tag_pattern_face(1, 0x800, 5, 8);
-        retag.tag_pattern_face(4, 0x800, 6, 2);
-        let p = retag.pattern().unwrap();
-        assert_eq!(p.pattern_type, 0x400);
+        let mut retag = set(vec![CustomAttribute::Pattern(pattern(
+            0x400,
+            &[(1, 7, &[3, 4]), (2, 1, &[9])],
+        ))]);
+        retag.tag_pattern_face(1, 0x400, 5, 8);
+        retag.tag_pattern_face(4, 0x400, 6, 2);
+        let p = retag.pattern_of_type(0x400).unwrap();
         assert_eq!(p.entry(1).unwrap().occurrence_ids, vec![5]);
         assert_eq!(p.face_association_id(1), Some(8));
         assert_eq!(p.entry(2).unwrap().occurrence_ids, vec![9]);
         assert_eq!(p.entry(4).unwrap().occurrence_ids, vec![6]);
+        // A different type gets its own tag.
+        retag.tag_pattern_face(1, 0x800, 5, 8);
+        assert_eq!(retag.patterns().count(), 2);
+        assert_eq!(retag.pattern_of_type(0x800).unwrap().version, 1);
     }
 
     #[test]
-    fn naming_lookup_follows_rolls() {
+    fn naming_registration_follows_rolls() {
         let mut table = NamingLookup::new();
-        table.roll_notify(1, 2, &naming("a"), None);
-        assert_eq!(table.get(1).unwrap().tag_info[0].primary_id, "a");
-        table.roll_notify(1, 1, &naming("a"), Some(&naming("b")));
-        assert_eq!(table.get(1).unwrap().tag_info[0].primary_id, "b");
-        table.roll_notify(1, 9, &naming("c"), None);
+        naming_roll(1, 2, &naming(&["a"]), &mut table);
+        assert!(table.contains(1));
+        assert!(table.get(1).is_none());
+        naming_roll(1, 1, &naming(&["b"]), &mut table);
+        assert_eq!(table.get(1).unwrap().tag_info[0].primary_id, b"b");
+        naming_roll(1, 9, &naming(&["c"]), &mut table);
         assert_eq!(table.len(), 1);
-        table.roll_notify(1, 0, &naming("b"), None);
+        naming_roll(1, 0, &naming(&["b"]), &mut table);
+        assert!(table.is_empty());
+
+        let source = set(vec![CustomAttribute::GenericTag(naming(&["z"]))]);
+        source.split_owner(4, Duplication::Split, Some(&mut table));
+        assert!(table.get(4).is_some());
+        source.lose_owner(4, Some(&mut table));
         assert!(table.is_empty());
     }
 }
