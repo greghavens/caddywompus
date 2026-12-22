@@ -391,3 +391,15 @@ fn a_joint_is_visible_only_with_its_bulb_and_its_components_joints_folder_on() {
     d.set_joint_light_bulb(&j, false).unwrap();
     assert!(!d.joint_is_visible(&j).unwrap());
 }
+
+#[test]
+fn deleting_a_joined_occurrence_takes_its_joint_with_it() {
+    let mut d = Design::new_parametric();
+    let (a, _, j) = joined(&mut d, None);
+    let r = root(&d);
+    assert_eq!(d.joints(r).unwrap().len(), 1);
+    d.delete_occurrence(a).unwrap();
+    assert!(d.joints(r).unwrap().is_empty());
+    d.undo().unwrap();
+    assert_eq!(d.joints(r).unwrap(), vec![j]);
+}
