@@ -2,19 +2,28 @@
 
 use cw_math::{Interval, Matrix4, Point3};
 
-use crate::basis::{basis_functions, find_span, knot_vector_is_valid};
-use crate::curve::{NurbsCurve3, range_slack, wrap};
+use crate::basis::basis_functions;
+use crate::curve::{NurbsCurve3, POINT_TOLERANCE};
 use crate::error::{NurbsError, invalid};
-use crate::point::{
-    ControlPoint, Homogeneous, axpy, cache_is_exact, dehomogenize, homogeneous_points,
-};
-use crate::policy::{
-    MAX_DEGREE, MIN_DEGREE, PERIODIC_REQUIRES_WRAPPED_POINTS, PROPERTIES_U_ERROR_NAME,
-    closure_tolerance, output_properties, properties_input_valid, surface_point_index,
-    weights_are_valid,
-};
+use crate::point::{Homogeneous, axpy};
 use crate::properties::NurbsSurfaceProperties;
-use crate::spline::{Spline, periodic_parts};
+use crate::spline::Spline;
+
+/// Highest degree a surface direction may have; other surfaces are stored empty.
+pub const MAX_SURFACE_DEGREE: usize = 25;
+
+/// Smallest weight a surface may have; other surfaces are stored empty.
+pub const MIN_SURFACE_WEIGHT: f64 = 1e-11;
+
+/// Knot tolerance of surfaces: neighbouring knots closer than this are the same knot.
+pub const SURFACE_KNOT_TOLERANCE: f64 = 1e-10;
+
+/// Squared tolerance of the control-row comparisons of the periodic test.
+const ROW_TOLERANCE_SQUARED: f64 = 1e-12;
+
+/// Sample fractions of the closure test along the other direction.
+const CLOSURE_NEAR: f64 = 0.6251637485769099;
+const CLOSURE_FAR: f64 = 0.37483625142309;
 
 /// A parameter direction of a surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,28 +34,131 @@ pub enum Direction {
     V,
 }
 
+/// Index of control point `(i, j)` (`i` along U, `j` along V) in a surface's flat
+/// control-point array with `count_v` points along V: U-major, `i · count_v + j`.
+#[inline]
+#[must_use]
+pub const fn surface_point_index(i: usize, j: usize, count_v: usize) -> usize {
+    i * count_v + j
+}
+
+/// One parameter direction of a surface.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub(crate) struct Axis {
+    pub(crate) degree: usize,
+    pub(crate) count: usize,
+    /// Knots as `getData` reports them.
+    pub(crate) knots: Vec<f64>,
+    /// Knots the direction is evaluated with (`count + degree + 1`).
+    pub(crate) ev_knots: Vec<f64>,
+    /// True when the geometry is periodic in this direction (see
+    /// [`NurbsSurface::properties_u`]).
+    pub(crate) periodic: bool,
+    /// True when the boundary iso curves coincide (see [`NurbsSurface::is_closed_u`]).
+    pub(crate) closed: bool,
+}
+
+impl Axis {
+    /// The parameter range `[ev_knots[degree], ev_knots[count]]`, `[0, 1]` when empty.
+    pub(crate) fn range(&self) -> Interval {
+        if self.ev_knots.is_empty() {
+            return Interval::new(0.0, 1.0);
+        }
+        Interval::new(self.ev_knots[self.degree], self.ev_knots[self.count])
+    }
+
+    /// The period of a periodic direction (the range length).
+    pub(crate) fn period(&self) -> Option<f64> {
+        self.periodic.then(|| {
+            let r = self.range();
+            r.end - r.start
+        })
+    }
+
+    /// True when the first `degree` knots after the first and before the last equal the end
+    /// knots within [`SURFACE_KNOT_TOLERANCE`].
+    fn is_clamped(knots: &[f64], degree: usize) -> bool {
+        let m = knots.len();
+        (1..=degree).all(|i| {
+            (knots[i] - knots[0]).abs() < SURFACE_KNOT_TOLERANCE
+                && (knots[m - 1 - i] - knots[m - 1]).abs() < SURFACE_KNOT_TOLERANCE
+        })
+    }
+
+    /// Builds a direction from its full knot vector (`count + degree + 1` knots, already
+    /// checked). A clamped or degree-1 direction is stored with its first and last
+    /// `degree + 1` knots replaced by the range ends; an unclamped one is evaluated on the
+    /// given knots and reports them without the first and the last. A knot within
+    /// [`SURFACE_KNOT_TOLERANCE`] of the previous one is set equal to it.
+    fn new(degree: usize, count: usize, full: &[f64]) -> Self {
+        let mut k = full.to_vec();
+        for i in 1..k.len() {
+            if (k[i] - k[i - 1]).abs() < SURFACE_KNOT_TOLERANCE {
+                k[i] = k[i - 1];
+            }
+        }
+        let (knots, ev_knots) = if degree == 1 || Self::is_clamped(&k, degree) {
+            let (a, b) = (k[degree], k[count]);
+            let mut c = k.clone();
+            for x in &mut c[..=degree] {
+                *x = a;
+            }
+            for x in &mut c[count..] {
+                *x = b;
+            }
+            (c.clone(), c)
+        } else {
+            (k[1..k.len() - 1].to_vec(), k)
+        };
+        Self {
+            degree,
+            count,
+            knots,
+            ev_knots,
+            periodic: false,
+            closed: false,
+        }
+    }
+
+    /// Multiplicity of the end knot at the start (`end = false`) or the end of the knots.
+    fn end_multiplicity(&self, end: bool) -> usize {
+        let k = &self.ev_knots;
+        if k.is_empty() {
+            return 0;
+        }
+        if end {
+            let last = k[k.len() - 1];
+            k.iter().rev().take_while(|&&x| x == last).count()
+        } else {
+            k.iter().take_while(|&&x| x == k[0]).count()
+        }
+    }
+}
+
 /// A NURBS surface (Fusion's `NurbsSurface`).
 ///
 /// `count_u × count_v` control points stored U-major (see [`surface_point_index`]), a degree
-/// and knot vector per direction (each following the curve rules), and optionally one weight
-/// per control point. A direction is periodic when its input properties have the Periodic
-/// flag; periodic directions use the wrapped encoding described on
-/// [`NurbsCurve`](crate::NurbsCurve).
+/// and knot vector per direction, and optionally one weight per control point. The control
+/// points and weights are kept as given and combined only during evaluation. Whether a
+/// direction is closed or periodic is decided from the geometry (see
+/// [`properties_u`](Self::properties_u)).
 ///
-/// The control points, knots and weights are kept exactly as given.
-#[derive(Clone, Debug, PartialEq)]
+/// A definition the surface kernel cannot hold (a degree above [`MAX_SURFACE_DEGREE`], a
+/// weight below [`MIN_SURFACE_WEIGHT`] or not finite, knots that are not finite or decrease,
+/// an interior knot repeated more than `degree` times or an end knot more than `degree + 1`
+/// times, or a periodic direction given only `count` knots) is accepted by
+/// [`create`](Self::create) but stored as the empty surface: degrees and counts 0, no points
+/// or knots, every evaluation `(0, 0, 0)`, ranges `[0, 1]`, closed in both directions.
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct NurbsSurface {
-    degree_u: usize,
-    degree_v: usize,
-    count_u: usize,
-    count_v: usize,
-    points: Vec<Point3>,
-    weights: Option<Vec<f64>>,
-    knots_u: Vec<f64>,
-    knots_v: Vec<f64>,
-    periodic_u: bool,
-    periodic_v: bool,
-    hw: Vec<Homogeneous>,
+    pub(crate) u: Axis,
+    pub(crate) v: Axis,
+    pub(crate) points: Vec<Point3>,
+    pub(crate) weights: Option<Vec<f64>>,
+    pub(crate) rational: bool,
+    pub(crate) empty: bool,
+    /// The homogeneous control points used by evaluation.
+    pub(crate) hw: Vec<Homogeneous>,
 }
 
 /// The full definition of a surface, as Fusion's `getData` returns it.
@@ -68,13 +180,13 @@ pub struct NurbsSurfaceData {
     pub knots_v: Vec<f64>,
     /// Weights; empty for a non-rational surface.
     pub weights: Vec<f64>,
-    /// U properties (see [`output_properties`]).
+    /// U properties.
     pub properties_u: NurbsSurfaceProperties,
     /// V properties.
     pub properties_v: NurbsSurfaceProperties,
 }
 
-/// Validates a surface definition in Fusion's argument order.
+/// Validates a surface definition in Fusion's order.
 #[allow(clippy::too_many_arguments)]
 fn validate(
     degree_u: usize,
@@ -88,39 +200,71 @@ fn validate(
     properties_u: NurbsSurfaceProperties,
     properties_v: NurbsSurfaceProperties,
 ) -> Result<(), NurbsError> {
-    if !(MIN_DEGREE..=MAX_DEGREE).contains(&degree_u) {
-        return invalid("degreeU");
-    }
-    if !(MIN_DEGREE..=MAX_DEGREE).contains(&degree_v) {
-        return invalid("degreeV");
-    }
-    if count_u <= degree_u {
-        return invalid("controlPointCountU");
-    }
-    if count_v <= degree_v {
-        return invalid("controlPointCountV");
-    }
-    if count_u.checked_mul(count_v) != Some(points.len())
-        || points.iter().any(|p| !ControlPoint::is_finite(*p))
-    {
-        return invalid("controlPoints");
-    }
-    if !knot_vector_is_valid(knots_u, degree_u, count_u) {
+    if knots_u.is_empty() {
         return invalid("knotsU");
     }
-    if !knot_vector_is_valid(knots_v, degree_v, count_v) {
+    if knots_v.is_empty() {
         return invalid("knotsV");
     }
-    if !weights.is_empty() && (weights.len() != points.len() || !weights_are_valid(weights)) {
-        return invalid("weights");
+    if degree_u < 1 {
+        return invalid("degreeU");
     }
-    if !properties_input_valid(properties_u) {
-        return invalid(PROPERTIES_U_ERROR_NAME);
+    if degree_v < 1 {
+        return invalid("degreeV");
     }
-    if !properties_input_valid(properties_v) {
+    let count_ok = |len: usize, count: usize, degree: usize, p: NurbsSurfaceProperties| {
+        len == count + degree + 1 || (p.contains(NurbsSurfaceProperties::PERIODIC) && len == count)
+    };
+    if !count_ok(knots_u.len(), count_u, degree_u, properties_u) {
+        return invalid("controlPointCountU");
+    }
+    if !count_ok(knots_v.len(), count_v, degree_v, properties_v) {
+        return invalid("controlPointCountV");
+    }
+    if count_u.checked_mul(count_v) != Some(points.len()) {
+        return invalid("controlPoints");
+    }
+    let rational = properties_u.contains(NurbsSurfaceProperties::RATIONAL);
+    if rational != properties_v.contains(NurbsSurfaceProperties::RATIONAL) {
         return invalid("PropertiesV");
     }
+    if !rational && !weights.is_empty() {
+        return invalid("weights");
+    }
+    if rational && weights.len() != points.len() {
+        return invalid("weights");
+    }
     Ok(())
+}
+
+/// True when the kernel holds a direction with these knots: finite, non-decreasing (knots
+/// within [`SURFACE_KNOT_TOLERANCE`] count as equal), no interior knot repeated more than
+/// `degree` times and no end knot more than `degree + 1` times.
+fn kernel_knots_ok(knots: &[f64], degree: usize) -> bool {
+    if knots.iter().any(|k| !k.is_finite()) {
+        return false;
+    }
+    if knots
+        .windows(2)
+        .any(|w| w[1] < w[0] && (w[1] - w[0]).abs() >= SURFACE_KNOT_TOLERANCE)
+    {
+        return false;
+    }
+    let m = knots.len();
+    let mut i = 0;
+    while i < m {
+        let mut j = i + 1;
+        while j < m && (knots[j] - knots[i]).abs() < SURFACE_KNOT_TOLERANCE {
+            j += 1;
+        }
+        let mult = j - i;
+        let at_end = i == 0 || j == m;
+        if mult > degree + 1 || (!at_end && mult > degree) {
+            return false;
+        }
+        i = j;
+    }
+    true
 }
 
 impl NurbsSurface {
@@ -128,19 +272,19 @@ impl NurbsSurface {
 
     /// Fusion's `NurbsSurface.create`.
     ///
-    /// `weights` is empty for a non-rational surface, otherwise one per control point. A
-    /// direction is periodic when its properties contain
-    /// [`NurbsSurfaceProperties::PERIODIC`]; the other flags are descriptive on input (the
-    /// reported properties are computed, see [`properties_u`](Self::properties_u)).
+    /// `weights` is one per control point when the properties carry the Rational flag (both
+    /// directions must agree), empty otherwise. A direction whose properties carry the
+    /// Periodic flag may also be given only `count` knots. No other input flag has an
+    /// effect: closure and periodicity are decided from the geometry.
     ///
     /// # Errors
-    /// In argument order: `invalid argument degreeU` / `degreeV` (outside 1 to
-    /// [`MAX_DEGREE`]), `controlPointCountU` / `controlPointCountV` (not above the degree),
-    /// `controlPoints` (count not `count_u · count_v`, or a non-finite coordinate),
-    /// `knotsU` / `knotsV` (see [`knot_vector_is_valid`]), `weights`, and `PropertiesV` (see
-    /// [`properties_input_valid`]). `controlPoints` is also refused when no common scale of
-    /// the weights keeps every `weight · coordinate` product finite and nonzero (see
-    /// [`cache_is_exact`]).
+    /// In Fusion's order: `invalid argument knotsU` / `knotsV` (no knots), `degreeU` /
+    /// `degreeV` (below 1), `controlPointCountU` / `controlPointCountV` (a knot count other
+    /// than `count + degree + 1`, or `count` for a periodic direction), `controlPoints` (not
+    /// `count_u · count_v` points), `PropertiesV` (the Rational flags of the two directions
+    /// differ), `weights` (weights on a non-rational surface, or not one per point on a
+    /// rational one). A definition passing these checks that the kernel cannot hold gives the
+    /// empty surface (see [`NurbsSurface`]).
     #[allow(clippy::too_many_arguments)]
     pub fn create(
         degree_u: usize,
@@ -166,92 +310,86 @@ impl NurbsSurface {
             properties_u,
             properties_v,
         )?;
-        let s = Self::from_parts(
+        let rational = properties_u.contains(NurbsSurfaceProperties::RATIONAL);
+        let full_u = knots_u.len() == control_point_count_u + degree_u + 1;
+        let full_v = knots_v.len() == control_point_count_v + degree_v + 1;
+        let held = full_u
+            && full_v
+            && (1..=MAX_SURFACE_DEGREE).contains(&degree_u)
+            && (1..=MAX_SURFACE_DEGREE).contains(&degree_v)
+            && weights
+                .iter()
+                .all(|w| w.is_finite() && *w >= MIN_SURFACE_WEIGHT)
+            && kernel_knots_ok(knots_u, degree_u)
+            && kernel_knots_ok(knots_v, degree_v);
+        if !held {
+            return Ok(Self::empty_surface());
+        }
+        Ok(Self::build(
             [degree_u, degree_v],
             [control_point_count_u, control_point_count_v],
             control_points.to_vec(),
-            (!weights.is_empty()).then(|| weights.to_vec()),
-            [knots_u.to_vec(), knots_v.to_vec()],
-            [
-                properties_u.contains(NurbsSurfaceProperties::PERIODIC),
-                properties_v.contains(NurbsSurfaceProperties::PERIODIC),
-            ],
-        );
-        if !cache_is_exact(control_points, &s.hw) {
-            return invalid("controlPoints");
-        }
-        if PERIODIC_REQUIRES_WRAPPED_POINTS {
-            for dir in [Direction::U, Direction::V] {
-                if s.periodic(dir)
-                    && !s
-                        .lines(dir)
-                        .iter()
-                        .all(|l| l.is_wrapped_periodic(closure_tolerance()))
-                {
-                    return invalid("controlPoints");
-                }
-            }
-        }
-        Ok(s)
+            rational.then(|| weights.to_vec()),
+            [knots_u, knots_v],
+        ))
     }
 
-    fn from_parts(
+    /// The empty surface (see [`NurbsSurface`]).
+    fn empty_surface() -> Self {
+        let mut s = Self {
+            empty: true,
+            ..Self::default()
+        };
+        s.u.closed = true;
+        s.v.closed = true;
+        s
+    }
+
+    /// Builds a held surface from full knot vectors and decides its closure and periodicity.
+    pub(crate) fn build(
         degree: [usize; 2],
         count: [usize; 2],
         points: Vec<Point3>,
         weights: Option<Vec<f64>>,
-        knots: [Vec<f64>; 2],
-        periodic: [bool; 2],
+        knots: [&[f64]; 2],
     ) -> Self {
-        let hw = homogeneous_points(&points, weights.as_deref());
-        let [knots_u, knots_v] = knots;
-        Self {
-            degree_u: degree[0],
-            degree_v: degree[1],
-            count_u: count[0],
-            count_v: count[1],
+        let mut s = Self {
+            u: Axis::new(degree[0], count[0], knots[0]),
+            v: Axis::new(degree[1], count[1], knots[1]),
             points,
+            rational: weights.is_some(),
             weights,
-            knots_u,
-            knots_v,
-            periodic_u: periodic[0],
-            periodic_v: periodic[1],
-            hw,
-        }
+            empty: false,
+            hw: Vec::new(),
+        };
+        s.hw = s.homogeneous_points();
+        s.u.closed = s.ends_coincide(Direction::U);
+        s.v.closed = s.ends_coincide(Direction::V);
+        s.u.periodic = s.detect_periodic(Direction::U);
+        s.v.periodic = s.detect_periodic(Direction::V);
+        s
     }
 
+    /// Builds a surface from homogeneous control points (an edit's result).
     fn from_homogeneous(
         degree: [usize; 2],
         count: [usize; 2],
-        hw: Vec<Homogeneous>,
+        hw: &[Homogeneous],
         rational: bool,
-        knots: [Vec<f64>; 2],
-        periodic: [bool; 2],
+        knots: [&[f64]; 2],
     ) -> Self {
         let points = hw
             .iter()
-            .map(|&h| Point3::from_xyz(dehomogenize(h, rational)))
+            .map(|h| {
+                if rational {
+                    Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3])
+                } else {
+                    Point3::new(h[0], h[1], h[2])
+                }
+            })
             .collect();
         let weights = rational.then(|| hw.iter().map(|h| h[3]).collect());
-        let hw = if rational {
-            hw
-        } else {
-            hw.iter().map(|h| [h[0], h[1], h[2], 1.0]).collect()
-        };
-        let [knots_u, knots_v] = knots;
-        Self {
-            degree_u: degree[0],
-            degree_v: degree[1],
-            count_u: count[0],
-            count_v: count[1],
-            points,
-            weights,
-            knots_u,
-            knots_v,
-            periodic_u: periodic[0],
-            periodic_v: periodic[1],
-            hw,
-        }
+        Self::build(degree, count, points, weights, knots)
     }
 
     // ----- data access -----
@@ -260,13 +398,13 @@ impl NurbsSurface {
     #[must_use]
     pub fn get_data(&self) -> NurbsSurfaceData {
         NurbsSurfaceData {
-            degree_u: self.degree_u,
-            degree_v: self.degree_v,
-            control_point_count_u: self.count_u,
-            control_point_count_v: self.count_v,
+            degree_u: self.u.degree,
+            degree_v: self.v.degree,
+            control_point_count_u: self.u.count,
+            control_point_count_v: self.v.count,
             control_points: self.points.clone(),
-            knots_u: self.knots_u.clone(),
-            knots_v: self.knots_v.clone(),
+            knots_u: self.u.knots.clone(),
+            knots_v: self.v.knots.clone(),
             weights: self.weights.clone().unwrap_or_default(),
             properties_u: self.properties_u(),
             properties_v: self.properties_v(),
@@ -274,7 +412,7 @@ impl NurbsSurface {
     }
 
     /// Fusion's `set`: replaces the whole definition (same arguments and rules as
-    /// [`create`](Self::create)). On failure the surface is unchanged.
+    /// [`create`](Self::create)). On failure the surface is unchanged. Returns `true`.
     ///
     /// # Errors
     /// As [`create`](Self::create).
@@ -291,7 +429,7 @@ impl NurbsSurface {
         weights: &[f64],
         properties_u: NurbsSurfaceProperties,
         properties_v: NurbsSurfaceProperties,
-    ) -> Result<(), NurbsError> {
+    ) -> Result<bool, NurbsError> {
         *self = Self::create(
             degree_u,
             degree_v,
@@ -304,52 +442,59 @@ impl NurbsSurface {
             properties_u,
             properties_v,
         )?;
-        Ok(())
+        Ok(true)
+    }
+
+    /// True for the empty surface the kernel stores for a definition it cannot hold.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.empty
     }
 
     /// Degree in U.
     #[inline]
     #[must_use]
     pub fn degree_u(&self) -> usize {
-        self.degree_u
+        self.u.degree
     }
 
     /// Degree in V.
     #[inline]
     #[must_use]
     pub fn degree_v(&self) -> usize {
-        self.degree_v
+        self.v.degree
     }
 
     /// Control points along U.
     #[inline]
     #[must_use]
     pub fn control_point_count_u(&self) -> usize {
-        self.count_u
+        self.u.count
     }
 
     /// Control points along V.
     #[inline]
     #[must_use]
     pub fn control_point_count_v(&self) -> usize {
-        self.count_v
+        self.v.count
     }
 
-    /// Number of U knots.
+    /// Number of reported U knots.
     #[inline]
     #[must_use]
     pub fn knot_count_u(&self) -> usize {
-        self.knots_u.len()
+        self.u.knots.len()
     }
 
-    /// Number of V knots.
+    /// Number of reported V knots.
     #[inline]
     #[must_use]
     pub fn knot_count_v(&self) -> usize {
-        self.knots_v.len()
+        self.v.knots.len()
     }
 
-    /// Control points, U-major.
+    /// Control points, U-major, as given.
     #[inline]
     #[must_use]
     pub fn control_points(&self) -> &[Point3] {
@@ -363,22 +508,37 @@ impl NurbsSurface {
     #[inline]
     #[must_use]
     pub fn control_point(&self, i: usize, j: usize) -> Point3 {
-        assert!(i < self.count_u && j < self.count_v);
-        self.points[surface_point_index(i, j, self.count_v)]
+        assert!(i < self.u.count && j < self.v.count);
+        self.points[surface_point_index(i, j, self.v.count)]
     }
 
-    /// U knots.
+    /// U knots as `getData` reports them: a clamped direction's full knots, an unclamped
+    /// direction's knots without the first and the last.
     #[inline]
     #[must_use]
     pub fn knots_u(&self) -> &[f64] {
-        &self.knots_u
+        &self.u.knots
     }
 
-    /// V knots.
+    /// V knots (see [`knots_u`](Self::knots_u)).
     #[inline]
     #[must_use]
     pub fn knots_v(&self) -> &[f64] {
-        &self.knots_v
+        &self.v.knots
+    }
+
+    /// The full U knot vector the surface is evaluated with.
+    #[inline]
+    #[must_use]
+    pub fn evaluation_knots_u(&self) -> &[f64] {
+        &self.u.ev_knots
+    }
+
+    /// The full V knot vector the surface is evaluated with.
+    #[inline]
+    #[must_use]
+    pub fn evaluation_knots_v(&self) -> &[f64] {
+        &self.v.ev_knots
     }
 
     /// Weights, `None` for a non-rational surface.
@@ -388,338 +548,285 @@ impl NurbsSurface {
         self.weights.as_deref()
     }
 
-    /// Homogeneous control points `(w·x, w·y, w·z, w)` used for evaluation, indexed like
-    /// [`control_point`](Self::control_point) (`i` along U, `j` along V). The weights are the
-    /// given ones, except that extreme weights are rescaled by an exact power of two (see
-    /// [`weight_scale`](crate::policy::weight_scale)).
-    #[inline]
+    /// Homogeneous control points `(w·x, w·y, w·z, w)` (`w = 1` for a non-rational surface),
+    /// indexed like [`control_point`](Self::control_point).
     #[must_use]
-    pub fn homogeneous_points(&self) -> &[Homogeneous] {
-        &self.hw
+    pub fn homogeneous_points(&self) -> Vec<Homogeneous> {
+        match &self.weights {
+            Some(w) => self
+                .points
+                .iter()
+                .zip(w)
+                .map(|(p, &w)| [p.x * w, p.y * w, p.z * w, w])
+                .collect(),
+            None => self.points.iter().map(|p| [p.x, p.y, p.z, 1.0]).collect(),
+        }
     }
 
-    /// True when the surface has weights.
+    /// True when the surface is rational.
     #[inline]
     #[must_use]
     pub fn is_rational(&self) -> bool {
-        self.weights.is_some()
+        self.rational
     }
 
     /// True when periodic in U.
     #[inline]
     #[must_use]
     pub fn is_periodic_u(&self) -> bool {
-        self.periodic_u
+        self.u.periodic
     }
 
     /// True when periodic in V.
     #[inline]
     #[must_use]
     pub fn is_periodic_v(&self) -> bool {
-        self.periodic_v
+        self.v.periodic
     }
 
-    /// Reported U properties (see [`output_properties`]).
+    /// Reported U properties: Closed (2) when [`is_closed_u`](Self::is_closed_u), else Open
+    /// (1); plus Periodic (4) when periodic in U and Rational (8) when rational.
     #[must_use]
     pub fn properties_u(&self) -> NurbsSurfaceProperties {
-        output_properties(self.periodic_u, self.is_closed_u(), self.is_rational())
+        Self::properties(&self.u, self.rational)
     }
 
-    /// Reported V properties (see [`output_properties`]).
+    /// Reported V properties (see [`properties_u`](Self::properties_u)).
     #[must_use]
     pub fn properties_v(&self) -> NurbsSurfaceProperties {
-        output_properties(self.periodic_v, self.is_closed_v(), self.is_rational())
+        Self::properties(&self.v, self.rational)
     }
 
-    /// U parameter range `[knots_u[degree_u], knots_u[count_u]]`.
+    fn properties(axis: &Axis, rational: bool) -> NurbsSurfaceProperties {
+        let mut p = if axis.closed {
+            NurbsSurfaceProperties::CLOSED
+        } else {
+            NurbsSurfaceProperties::OPEN
+        };
+        if axis.periodic {
+            p |= NurbsSurfaceProperties::PERIODIC;
+        }
+        if rational {
+            p |= NurbsSurfaceProperties::RATIONAL;
+        }
+        p
+    }
+
+    /// U parameter range `[knots[degree], knots[count]]` of the evaluation knots.
     #[inline]
     #[must_use]
     pub fn u_range(&self) -> Interval {
-        Interval::new(self.knots_u[self.degree_u], self.knots_u[self.count_u])
+        self.u.range()
     }
 
-    /// V parameter range `[knots_v[degree_v], knots_v[count_v]]`.
+    /// V parameter range.
     #[inline]
     #[must_use]
     pub fn v_range(&self) -> Interval {
-        Interval::new(self.knots_v[self.degree_v], self.knots_v[self.count_v])
+        self.v.range()
     }
 
     /// U period, `None` when not periodic in U.
     #[inline]
     #[must_use]
     pub fn period_u(&self) -> Option<f64> {
-        self.periodic_u.then(|| self.u_range().length())
+        self.u.period()
     }
 
     /// V period, `None` when not periodic in V.
     #[inline]
     #[must_use]
     pub fn period_v(&self) -> Option<f64> {
-        self.periodic_v.then(|| self.v_range().length())
+        self.v.period()
     }
 
-    /// True when periodic in U, or the iso curves at the two ends of the U range coincide
-    /// within [`closure_tolerance`] (compared knot span by knot span along V, see
-    /// [`ends_coincide`](Self::ends_coincide)).
+    /// True when the surface points at both ends of the U range coincide within the point
+    /// tolerance at two V parameters, `0.6251637485769099·v_hi + 0.37483625142309·v_lo` and
+    /// the mirrored one.
+    #[inline]
     #[must_use]
     pub fn is_closed_u(&self) -> bool {
-        self.periodic_u || self.ends_coincide(Direction::U)
+        self.u.closed
     }
 
-    /// True when periodic in V, or the iso curves at the two ends of the V range coincide.
+    /// The same test in V.
+    #[inline]
     #[must_use]
     pub fn is_closed_v(&self) -> bool {
-        self.periodic_v || self.ends_coincide(Direction::V)
+        self.v.closed
     }
 
-    /// Whether the two boundary iso curves of `dir` coincide: they are compared at
-    /// `2 · degree + 3` evenly spaced parameters in every knot span of the other direction.
-    /// Inside one span the difference of the two curves is a polynomial (for rational
-    /// surfaces, its numerator is one of degree `2 · degree`), so these samples bound it on
-    /// the whole span, and a difference between samples cannot go unnoticed.
+    fn axis(&self, dir: Direction) -> &Axis {
+        match dir {
+            Direction::U => &self.u,
+            Direction::V => &self.v,
+        }
+    }
+
+    /// Point at `(u, v)` with `dir`'s parameter first.
+    fn point_dir(&self, dir: Direction, a: f64, b: f64) -> [f64; 3] {
+        match dir {
+            Direction::U => self.eval_uv(a, b, 0)[0][0],
+            Direction::V => self.eval_uv(b, a, 0)[0][0],
+        }
+    }
+
+    /// The closure test (see [`is_closed_u`](Self::is_closed_u)).
     fn ends_coincide(&self, dir: Direction) -> bool {
-        let (ur, vr) = (self.u_range(), self.v_range());
-        let (p_other, count_other, knots_other) = match dir {
-            Direction::U => (self.degree_v, self.count_v, &self.knots_v),
-            Direction::V => (self.degree_u, self.count_u, &self.knots_u),
+        let (r, o) = match dir {
+            Direction::U => (self.u.range(), self.v.range()),
+            Direction::V => (self.v.range(), self.u.range()),
         };
-        let (fixed_count, fixed_deg, fixed_knots, fixed_range) = match dir {
-            Direction::U => (self.count_u, self.degree_u, &self.knots_u, ur),
-            Direction::V => (self.count_v, self.degree_v, &self.knots_v, vr),
-        };
-        let s0 = find_span(fixed_deg, fixed_knots, fixed_count, fixed_range.start);
-        let s1 = find_span(fixed_deg, fixed_knots, fixed_count, fixed_range.end);
-        let m = 2 * p_other + 2;
-        let tol = closure_tolerance();
-        (p_other..count_other)
-            .filter(|&k| knots_other[k] < knots_other[k + 1])
-            .all(|k| {
-                let (a, b) = (knots_other[k], knots_other[k + 1]);
-                (0..=m).all(|i| {
-                    let t = if i == m {
-                        b
-                    } else {
-                        a + (b - a) * (i as f64 / m as f64)
-                    };
-                    let (x, y) = match dir {
-                        Direction::U => (
-                            self.eval_spans_unchecked(s0, k, fixed_range.start, t, 0),
-                            self.eval_spans_unchecked(s1, k, fixed_range.end, t, 0),
-                        ),
-                        Direction::V => (
-                            self.eval_spans_unchecked(k, s0, t, fixed_range.start, 0),
-                            self.eval_spans_unchecked(k, s1, t, fixed_range.end, 0),
-                        ),
-                    };
-                    let d2: f64 = (0..3).map(|c| (x[0][0][c] - y[0][0][c]).powi(2)).sum();
-                    d2 <= tol * tol
-                })
-            })
+        let s1 = CLOSURE_NEAR * o.end + CLOSURE_FAR * o.start;
+        let s2 = CLOSURE_NEAR * o.start + CLOSURE_FAR * o.end;
+        [s1, s2].iter().all(|&s| {
+            let a = self.point_dir(dir, r.start, s);
+            let b = self.point_dir(dir, r.end, s);
+            let d2 = (a[0] - b[0]) * (a[0] - b[0])
+                + (a[1] - b[1]) * (a[1] - b[1])
+                + (a[2] - b[2]) * (a[2] - b[2]);
+            d2 <= POINT_TOLERANCE * POINT_TOLERANCE
+        })
     }
 
-    /// Parameter values in `dir` where the surface degenerates to a point: an end of the
-    /// parameter range whose boundary iso curve collapses, i.e. all the control points of that
-    /// iso curve coincide within [`closure_tolerance`]. For a clamped end those are the
-    /// boundary row of control points; for an unclamped end they are blended from the rows
-    /// of the boundary span. Collapsed iso curves inside the range are not reported (see the
-    /// crate's `UNCERTAIN.md`).
+    /// Control point of row `row` (index along `dir`) at index `k` along the other direction.
+    fn row_point(&self, dir: Direction, row: usize, k: usize) -> usize {
+        match dir {
+            Direction::U => surface_point_index(row, k, self.v.count),
+            Direction::V => surface_point_index(k, row, self.v.count),
+        }
+    }
+
+    /// True when boundary row `row` of `dir` collapses to a point: the end knot there has
+    /// multiplicity at least the degree and consecutive control points of the row lie within
+    /// a squared distance of `1e-12`.
+    fn row_collapsed(&self, dir: Direction, at_end: bool) -> bool {
+        let (axis, other) = match dir {
+            Direction::U => (&self.u, &self.v),
+            Direction::V => (&self.v, &self.u),
+        };
+        if axis.end_multiplicity(at_end) < axis.degree {
+            return false;
+        }
+        let row = if at_end { axis.count - 1 } else { 0 };
+        (0..other.count.saturating_sub(1)).all(|k| {
+            let a = self.points[self.row_point(dir, row, k)];
+            let b = self.points[self.row_point(dir, row, k + 1)];
+            let d = [a.x - b.x, a.y - b.y, a.z - b.z];
+            d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= ROW_TOLERANCE_SQUARED
+        })
+    }
+
+    /// Fusion's periodic test for `dir`.
+    ///
+    /// The first and last control rows must match (squared difference at most `1e-12`, the
+    /// weight counted as a fourth coordinate), neither boundary row may be collapsed, and at
+    /// five parameters across the other direction (both ends included, skipping an end whose
+    /// boundary row is collapsed) the unit derivatives along `dir` at the two ends must be
+    /// parallel or opposite: `|T₀ × T₁|² <= 1e-16`.
+    fn detect_periodic(&self, dir: Direction) -> bool {
+        let (axis, other) = match dir {
+            Direction::U => (&self.u, &self.v),
+            Direction::V => (&self.v, &self.u),
+        };
+        if axis.count < 2 {
+            return false;
+        }
+        let last = axis.count - 1;
+        let rows_match = (0..other.count).all(|k| {
+            let ia = self.row_point(dir, 0, k);
+            let ib = self.row_point(dir, last, k);
+            let (a, b) = (self.points[ia], self.points[ib]);
+            let mut d2 = (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)
+                + (a.z - b.z) * (a.z - b.z);
+            if let Some(w) = &self.weights {
+                d2 += (w[ia] - w[ib]) * (w[ia] - w[ib]);
+            }
+            d2 <= ROW_TOLERANCE_SQUARED
+        });
+        if !rows_match || self.row_collapsed(dir, false) || self.row_collapsed(dir, true) {
+            return false;
+        }
+        let other_dir = match dir {
+            Direction::U => Direction::V,
+            Direction::V => Direction::U,
+        };
+        let (r, o) = (axis.range(), other.range());
+        let lo_collapsed = self.row_collapsed(other_dir, false);
+        let hi_collapsed = self.row_collapsed(other_dir, true);
+        let unit = |t: [f64; 3]| {
+            let l2 = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+            if l2 >= 1e-20 {
+                let l = l2.sqrt();
+                [t[0] / l, t[1] / l, t[2] / l]
+            } else {
+                [0.0; 3]
+            }
+        };
+        let tangent = |a: f64, s: f64| match dir {
+            Direction::U => self.eval_uv(a, s, 1)[1][0],
+            Direction::V => self.eval_uv(s, a, 1)[0][1],
+        };
+        let limit = ((POINT_TOLERANCE * 100.0) * POINT_TOLERANCE) * 100.0;
+        (0..5).all(|i| {
+            let s = ((i as f64 * (o.end - o.start)) * 0.25) + o.start;
+            if (s - o.start).abs() < 1e-11 && lo_collapsed
+                || (s - o.end).abs() < 1e-11 && hi_collapsed
+            {
+                return true;
+            }
+            let t0 = unit(tangent(r.start, s));
+            let t1 = unit(tangent(r.end, s));
+            let c = [
+                t0[1] * t1[2] - t0[2] * t1[1],
+                t0[2] * t1[0] - t0[0] * t1[2],
+                t0[0] * t1[1] - t0[1] * t1[0],
+            ];
+            c[0] * c[0] + c[1] * c[1] + c[2] * c[2] <= limit
+        })
+    }
+
+    /// Singular parameters in `dir`: none (Fusion reports no singularities for NURBS
+    /// surfaces).
     #[must_use]
-    pub fn singular_parameters(&self, dir: Direction) -> ([f64; 2], usize) {
-        let (p, count, knots, other_count) = match dir {
-            Direction::U => (self.degree_u, self.count_u, &self.knots_u, self.count_v),
-            Direction::V => (self.degree_v, self.count_v, &self.knots_v, self.count_u),
-        };
-        let tol = closure_tolerance();
-        let collapsed = |t: f64| {
-            let span = find_span(p, knots, count, t);
-            let mut n = [0.0; MAX_DEGREE + 1];
-            basis_functions(p, knots, span, t, &mut n);
-            let iso_point = |k: usize| {
-                let mut acc = [0.0; 4];
-                for (r, &nr) in n.iter().enumerate().take(p + 1) {
-                    let i = span - p + r;
-                    let idx = match dir {
-                        Direction::U => surface_point_index(i, k, self.count_v),
-                        Direction::V => surface_point_index(k, i, self.count_v),
-                    };
-                    acc = axpy(acc, nr, self.hw[idx]);
-                }
-                [acc[0] / acc[3], acc[1] / acc[3], acc[2] / acc[3]]
-            };
-            let first = iso_point(0);
-            (1..other_count).all(|k| {
-                let q = iso_point(k);
-                (0..3).map(|c| (q[c] - first[c]).powi(2)).sum::<f64>() <= tol * tol
-            })
-        };
-        let (start, end) = (knots[p], knots[count]);
-        let mut out = [0.0; 2];
-        let mut n = 0;
-        if collapsed(start) {
-            out[n] = start;
-            n += 1;
-        }
-        if collapsed(end) {
-            out[n] = end;
-            n += 1;
-        }
-        (out, n)
-    }
-
-    // ----- evaluation -----
-
-    /// Maps parameters into the ranges (wrap periodic, clamp the slack).
-    #[inline]
-    pub fn map_uv(&self, u: f64, v: f64) -> (f64, f64) {
-        let (ur, vr) = (self.u_range(), self.v_range());
-        let u = if self.periodic_u {
-            wrap(u, ur.start, ur.length())
-        } else {
-            ur.clamp(u)
-        };
-        let v = if self.periodic_v {
-            wrap(v, vr.start, vr.length())
-        } else {
-            vr.clamp(v)
-        };
-        (u, v)
-    }
-
-    /// Knot spans of mapped parameters (see [`map_uv`](Self::map_uv)).
-    #[inline]
-    pub fn spans(&self, u: f64, v: f64) -> (usize, usize) {
-        (
-            find_span(self.degree_u, &self.knots_u, self.count_u, u),
-            find_span(self.degree_v, &self.knots_v, self.count_v, v),
-        )
-    }
-
-    /// Cartesian derivatives `S[k][l]` for `k + l <= order` at mapped parameters.
-    #[inline]
-    pub fn eval_mapped(&self, u: f64, v: f64, order: usize) -> [[[f64; 3]; 4]; 4] {
-        let (su, sv) = self.spans(u, v);
-        self.eval_spans_unchecked(su, sv, u, v, order)
-    }
-
-    /// As [`eval_mapped`](Self::eval_mapped) with known spans (see [`spans`](Self::spans)).
-    /// At a knot of multiplicity above zero the derivatives are the one-sided ones of the span.
-    ///
-    /// # Errors
-    /// `invalid argument span` when either span is outside its direction's active range
-    /// (`[degree, count - 1]`) or covers a zero-width knot interval, and `invalid argument
-    /// parameter` when `u` or `v` is outside the selected span's closed interval. Both sides
-    /// of a knot stay evaluable at the knot itself, from their own span.
-    #[inline]
-    pub fn eval_spans(
-        &self,
-        su: usize,
-        sv: usize,
-        u: f64,
-        v: f64,
-        order: usize,
-    ) -> Result<[[[f64; 3]; 4]; 4], NurbsError> {
-        if su < self.degree_u
-            || su >= self.count_u
-            || self.knots_u[su] >= self.knots_u[su + 1]
-            || sv < self.degree_v
-            || sv >= self.count_v
-            || self.knots_v[sv] >= self.knots_v[sv + 1]
-        {
-            return invalid("span");
-        }
-        let ok = u >= self.knots_u[su]
-            && u <= self.knots_u[su + 1]
-            && v >= self.knots_v[sv]
-            && v <= self.knots_v[sv + 1];
-        if !ok {
-            return invalid("parameter");
-        }
-        Ok(self.eval_spans_unchecked(su, sv, u, v, order))
-    }
-
-    /// Unchecked explicit-span kernel. Internal callers derive the spans with
-    /// [`find_span`](crate::basis::find_span) (or [`find_span_hinted`]) from parameters
-    /// inside the range, which guarantees active, non-degenerate spans containing them.
-    ///
-    /// A cache rescued away from an underflow whose Cartesian quotient is finite while its
-    /// homogeneous accumulation overflows is re-evaluated on a scaled copy (see
-    /// [`with_eval_headroom`](crate::point::with_eval_headroom) and the note on
-    /// [`eval_span_unchecked`](NurbsCurve::eval_span_unchecked)).
-    #[inline]
-    pub(crate) fn eval_spans_unchecked(
-        &self,
-        su: usize,
-        sv: usize,
-        u: f64,
-        v: f64,
-        order: usize,
-    ) -> [[[f64; 3]; 4]; 4] {
-        let rational = self.weights.is_some();
-        crate::point::with_eval_headroom(
-            rational,
-            &self.hw,
-            |cache| {
-                let h = crate::eval::surface_hders(
-                    self.degree_u,
-                    self.degree_v,
-                    &self.knots_u,
-                    &self.knots_v,
-                    cache,
-                    self.count_v,
-                    su,
-                    sv,
-                    u,
-                    v,
-                    order,
-                );
-                crate::eval::rational_surface_ders(&h, order, rational)
-            },
-            |s| s.iter().flatten().flatten().all(|c| c.is_finite()),
-            |out, s| {
-                for block in out.iter_mut() {
-                    for row in block.iter_mut() {
-                        for c in row.iter_mut() {
-                            *c *= s;
-                        }
-                    }
-                }
-            },
-        )
+    pub fn singular_parameters(&self, _dir: Direction) -> ([f64; 2], usize) {
+        ([0.0; 2], 0)
     }
 
     // ----- editing -----
 
-    /// Splines along `dir`: one per control-point line in the other direction.
+    /// Splines along `dir` over the evaluation knots: one per control-point line in the
+    /// other direction.
     fn lines(&self, dir: Direction) -> Vec<Spline> {
+        let hw = self.homogeneous_points();
+        let cv = self.v.count;
         match dir {
-            Direction::U => (0..self.count_v)
+            Direction::U => (0..cv)
                 .map(|j| Spline {
-                    degree: self.degree_u,
-                    knots: self.knots_u.clone(),
-                    cps: (0..self.count_u)
-                        .map(|i| self.hw[surface_point_index(i, j, self.count_v)])
+                    degree: self.u.degree,
+                    knots: self.u.ev_knots.clone(),
+                    cps: (0..self.u.count)
+                        .map(|i| hw[surface_point_index(i, j, cv)])
                         .collect(),
                 })
                 .collect(),
-            Direction::V => (0..self.count_u)
+            Direction::V => (0..self.u.count)
                 .map(|i| Spline {
-                    degree: self.degree_v,
-                    knots: self.knots_v.clone(),
-                    cps: self.hw[i * self.count_v..(i + 1) * self.count_v].to_vec(),
+                    degree: self.v.degree,
+                    knots: self.v.ev_knots.clone(),
+                    cps: hw[i * cv..(i + 1) * cv].to_vec(),
                 })
                 .collect(),
         }
     }
 
     /// Rebuilds from lines along `dir` (all with the same knots), keeping the other direction.
-    fn with_lines(&self, dir: Direction, lines: Vec<Spline>, periodic: bool) -> Self {
-        let rational = self.is_rational();
+    fn with_lines(&self, dir: Direction, lines: &[Spline]) -> Self {
         let first = &lines[0];
-        let (deg, knots, n) = (first.degree, first.knots.clone(), first.cps.len());
+        let (deg, n) = (first.degree, first.cps.len());
         match dir {
             Direction::U => {
-                let cv = self.count_v;
+                let cv = self.v.count;
                 let mut hw = vec![[0.0; 4]; n * cv];
                 for (j, l) in lines.iter().enumerate() {
                     for (i, &h) in l.cps.iter().enumerate() {
@@ -727,67 +834,43 @@ impl NurbsSurface {
                     }
                 }
                 Self::from_homogeneous(
-                    [deg, self.degree_v],
+                    [deg, self.v.degree],
                     [n, cv],
-                    hw,
-                    rational,
-                    [knots, self.knots_v.clone()],
-                    [periodic, self.periodic_v],
+                    &hw,
+                    self.rational,
+                    [&first.knots, &self.v.ev_knots],
                 )
             }
             Direction::V => {
-                let cu = self.count_u;
+                let cu = self.u.count;
                 let mut hw = Vec::with_capacity(cu * n);
-                for l in &lines {
+                for l in lines {
                     hw.extend_from_slice(&l.cps);
                 }
                 Self::from_homogeneous(
-                    [self.degree_u, deg],
+                    [self.u.degree, deg],
                     [cu, n],
-                    hw,
-                    rational,
-                    [self.knots_u.clone(), knots],
-                    [self.periodic_u, periodic],
+                    &hw,
+                    self.rational,
+                    [&self.u.ev_knots, &first.knots],
                 )
             }
-        }
-    }
-
-    fn range(&self, dir: Direction) -> Interval {
-        match dir {
-            Direction::U => self.u_range(),
-            Direction::V => self.v_range(),
-        }
-    }
-
-    fn periodic(&self, dir: Direction) -> bool {
-        match dir {
-            Direction::U => self.periodic_u,
-            Direction::V => self.periodic_v,
         }
     }
 
     fn edit_parameter(&self, dir: Direction, t: f64) -> Result<f64, NurbsError> {
-        if !t.is_finite() {
+        let r = self.axis(dir).range();
+        if self.empty || !(t >= r.start && t <= r.end) {
             return invalid("parameter");
         }
-        let r = self.range(dir);
-        if self.periodic(dir) {
-            return Ok(wrap(t, r.start, r.length()));
-        }
-        let slack = range_slack(r.start, r.end);
-        if t < r.start - slack || t > r.end + slack {
-            return invalid("parameter");
-        }
-        Ok(r.clamp(t))
+        Ok(t)
     }
 
     /// Inserts the knot `t` in direction `dir` up to `times` times (capped at the degree).
-    /// The geometry is unchanged; that direction stops being periodic when a knot is
-    /// inserted. Returns the number of insertions.
+    /// The geometry is unchanged. Returns the number of insertions.
     ///
     /// # Errors
-    /// `invalid argument parameter` for a non-finite or out-of-range `t`.
+    /// `invalid argument parameter` for a parameter outside the range.
     pub fn insert_knot(
         &mut self,
         dir: Direction,
@@ -800,131 +883,87 @@ impl NurbsSurface {
         for l in &mut lines {
             n = l.insert_knot(t, times);
         }
-        if n > 0 && !lines.iter().all(Spline::is_valid) {
-            return invalid("parameter");
-        }
         if n > 0 {
-            *self = self.with_lines(dir, lines, false);
+            *self = self.with_lines(dir, &lines);
         }
         Ok(n)
     }
 
     /// Raises the degree in direction `dir` by `by` without changing the geometry. That
-    /// direction is clamped first and stops being periodic.
+    /// direction is clamped to its range first.
     ///
     /// # Errors
     /// `invalid argument degreeU` / `degreeV` when the new degree would exceed
-    /// [`MAX_DEGREE`].
+    /// [`MAX_SURFACE_DEGREE`] or the surface is empty.
     pub fn elevate_degree(&mut self, dir: Direction, by: usize) -> Result<(), NurbsError> {
         if by == 0 {
             return Ok(());
         }
-        let (deg, name) = match dir {
-            Direction::U => (self.degree_u, "degreeU"),
-            Direction::V => (self.degree_v, "degreeV"),
+        let name = match dir {
+            Direction::U => "degreeU",
+            Direction::V => "degreeV",
         };
-        if by > MAX_DEGREE - deg {
+        let axis = self.axis(dir);
+        if self.empty || by > MAX_SURFACE_DEGREE - axis.degree {
             return invalid(name);
         }
-        let r = self.range(dir);
+        let r = axis.range();
         let lines: Vec<Spline> = self
             .lines(dir)
             .into_iter()
             .map(|l| l.sub_spline(r.start, r.end).elevate_degree(by))
             .collect();
-        if !lines.iter().all(Spline::is_valid) {
-            return invalid(name);
-        }
-        *self = self.with_lines(dir, lines, false);
+        *self = self.with_lines(dir, &lines);
         Ok(())
     }
 
-    /// The patch over `[u0, u1] × [v0, v1]`, clamped and keeping the original parameters. A
-    /// periodic direction wraps (an end at or before its start runs through the seam).
+    /// The patch over `[u0, u1] × [v0, v1]`, clamped and keeping the original parameters.
     ///
     /// # Errors
-    /// `invalid argument parameter` for non-finite or out-of-range parameters, or an empty
-    /// range in a non-periodic direction.
+    /// `invalid argument parameter` for parameters outside the ranges or an empty range.
     pub fn extract(&self, u0: f64, u1: f64, v0: f64, v1: f64) -> Result<Self, NurbsError> {
         let mut s = self.clone();
         for (dir, a, b) in [(Direction::U, u0, u1), (Direction::V, v0, v1)] {
             let a = s.edit_parameter(dir, a)?;
             let b = s.edit_parameter(dir, b)?;
-            let lines = if s.periodic(dir) {
-                periodic_parts(&s.lines(dir), a, b, closure_tolerance())
-            } else {
-                if b <= a {
-                    return invalid("parameter");
-                }
-                s.lines(dir)
-                    .into_iter()
-                    .map(|l| l.sub_spline(a, b))
-                    .collect()
-            };
-            if !lines.iter().all(Spline::is_valid) {
+            if b <= a {
                 return invalid("parameter");
             }
-            s = s.with_lines(dir, lines, false);
+            let lines: Vec<Spline> = s
+                .lines(dir)
+                .into_iter()
+                .map(|l| l.sub_spline(a, b))
+                .collect();
+            s = s.with_lines(dir, &lines);
         }
         Ok(s)
     }
 
-    /// Reverses direction `dir` in place (control-point order flipped, knots mirrored over
-    /// the range), keeping the shape.
-    ///
-    /// Errors with `invalid argument knots` when the mirrored knot vector is not a valid knot
-    /// vector (mirroring can carry an exterior knot out of the finite range or collapse
-    /// distinct knots onto one another), or when mirroring collapses a nonzero-width active
-    /// span to zero width, which would silently drop the polynomial piece that span carried,
-    /// and leaves the surface unchanged.
-    pub fn reverse(&mut self, dir: Direction) -> Result<(), NurbsError> {
-        let r = self.range(dir);
-        let periodic = self.periodic(dir);
+    /// Reverses direction `dir` in place: control points flipped and knots mirrored over the
+    /// knot vector (`k′ᵢ = k₀ + k_last − k_(last − i)`), keeping the shape.
+    pub fn reverse(&mut self, dir: Direction) {
+        if self.empty {
+            return;
+        }
         let lines: Vec<Spline> = self
             .lines(dir)
             .into_iter()
-            .map(|l| l.reversed(|k| crate::policy::reversed_knot(r.start, r.end, k)))
+            .map(|l| {
+                let m = l.knots.len();
+                let sum = l.knots[0] + l.knots[m - 1];
+                l.reversed(|k| sum - k)
+            })
             .collect();
-        let first = &lines[0];
-        if !knot_vector_is_valid(&first.knots, first.degree, first.cps.len()) {
-            return invalid("knots");
-        }
-        // As in `NurbsCurve::reverse`: reject when mirroring collapses a nonzero-width
-        // active span to zero width. All lines along `dir` share its knots, so the first
-        // line's mirrored knots represent the whole direction.
-        let old = match dir {
-            Direction::U => self.knots_u(),
-            Direction::V => self.knots_v(),
-        };
-        let m = first.knots.len();
-        if (first.degree..first.cps.len())
-            .any(|s| old[s] < old[s + 1] && first.knots[m - 1 - s] <= first.knots[m - 2 - s])
-        {
-            return invalid("knots");
-        }
-        *self = self.with_lines(dir, lines, periodic);
-        Ok(())
+        *self = self.with_lines(dir, &lines);
     }
 
     /// The same surface with U and V swapped.
     #[must_use]
     pub fn transposed(&self) -> Self {
-        let (cu, cv) = (self.count_u, self.count_v);
-        let mut hw = Vec::with_capacity(cu * cv);
-        for j in 0..cv {
-            for i in 0..cu {
-                hw.push(self.hw[surface_point_index(i, j, cv)]);
-            }
+        if self.empty {
+            return self.clone();
         }
-        let mut out = Self::from_homogeneous(
-            [self.degree_v, self.degree_u],
-            [cv, cu],
-            hw,
-            self.is_rational(),
-            [self.knots_v.clone(), self.knots_u.clone()],
-            [self.periodic_v, self.periodic_u],
-        );
-        // Keep the exact input points and weights.
+        let (cu, cv) = (self.u.count, self.v.count);
         let mut pts = Vec::with_capacity(cu * cv);
         let mut ws = self.weights.as_ref().map(|_| Vec::with_capacity(cu * cv));
         for j in 0..cv {
@@ -936,91 +975,86 @@ impl NurbsSurface {
                 }
             }
         }
-        out.points = pts;
-        out.weights = ws;
-        out
+        Self::build(
+            [self.v.degree, self.u.degree],
+            [cv, cu],
+            pts,
+            ws,
+            [&self.v.ev_knots, &self.u.ev_knots],
+        )
     }
 
     /// The exact iso curve with the parameter of direction `fixed` held at `t`: `fixed = U`
     /// gives the curve running along V at `u = t`, and the reverse. The curve keeps the
-    /// running direction's degree, knots and periodicity.
+    /// running direction's degree and evaluation knots.
     ///
     /// # Errors
-    /// `invalid argument parameter` for a non-finite or out-of-range `t`.
+    /// `invalid argument parameter` for a parameter outside the range.
     pub fn iso_curve(&self, fixed: Direction, t: f64) -> Result<NurbsCurve3, NurbsError> {
         let t = self.edit_parameter(fixed, t)?;
-        let (p, count, knots) = match fixed {
-            Direction::U => (self.degree_u, self.count_u, &self.knots_u),
-            Direction::V => (self.degree_v, self.count_v, &self.knots_v),
+        let (axis, other) = match fixed {
+            Direction::U => (&self.u, &self.v),
+            Direction::V => (&self.v, &self.u),
         };
-        let span = find_span(p, knots, count, t);
-        let mut n = [0.0; MAX_DEGREE + 1];
-        basis_functions(p, knots, span, t, &mut n);
-        let (other_count, other_deg, other_knots, other_periodic) = match fixed {
-            Direction::U => (self.count_v, self.degree_v, &self.knots_v, self.periodic_v),
-            Direction::V => (self.count_u, self.degree_u, &self.knots_u, self.periodic_u),
-        };
-        let cps: Vec<Homogeneous> = (0..other_count)
+        let p = axis.degree;
+        let span = crate::surface_eval::surface_span(axis, t);
+        let mut n = vec![0.0; p + 1];
+        basis_functions(p, &axis.ev_knots, span, t, &mut n);
+        let hw = self.homogeneous_points();
+        let cps: Vec<Homogeneous> = (0..other.count)
             .map(|k| {
                 let mut acc = [0.0; 4];
-                for (r, &nr) in n.iter().enumerate().take(p + 1) {
+                for (r, &nr) in n.iter().enumerate() {
                     let i = span - p + r;
                     let idx = match fixed {
-                        Direction::U => surface_point_index(i, k, self.count_v),
-                        Direction::V => surface_point_index(k, i, self.count_v),
+                        Direction::U => surface_point_index(i, k, self.v.count),
+                        Direction::V => surface_point_index(k, i, self.v.count),
                     };
-                    acc = axpy(acc, nr, self.hw[idx]);
+                    acc = axpy(acc, nr, hw[idx]);
                 }
                 acc
             })
             .collect();
-        Ok(NurbsCurve3::from_spline(
-            Spline {
-                degree: other_deg,
-                knots: other_knots.clone(),
-                cps,
-            },
-            self.is_rational(),
-            other_periodic,
-        ))
+        let pts: Vec<Point3> = cps
+            .iter()
+            .map(|h| {
+                if self.rational {
+                    Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3])
+                } else {
+                    Point3::new(h[0], h[1], h[2])
+                }
+            })
+            .collect();
+        if self.rational {
+            let w: Vec<f64> = cps.iter().map(|h| h[3]).collect();
+            NurbsCurve3::create_rational(&pts, other.degree, &other.ev_knots, &w, false)
+        } else {
+            NurbsCurve3::create_non_rational(&pts, other.degree, &other.ev_knots, false)
+        }
     }
 
-    /// Fusion's `transformBy`: transforms the surface by `m` in place.
-    ///
-    /// An affine matrix (bottom row `0 0 0 1`) maps the control points and keeps the weights.
-    /// Any other matrix is applied to the homogeneous control points, which is exact for
-    /// projective maps; the surface then becomes rational.
+    /// Fusion's `transformBy` (see [`transform_points`](Self::transform_points)).
     ///
     /// # Errors
-    /// `invalid argument matrix` when the result is not a valid surface (a non-finite point or
-    /// a weight that is not positive). The surface is then unchanged.
+    /// Never; the `Result` keeps the shape of the other geometry types' transforms.
     pub fn transform_by(&mut self, m: &Matrix4) -> Result<(), NurbsError> {
-        if Point3::matrix_is_affine(m) {
-            let points: Vec<Point3> = self.points.iter().map(|p| m.transform_point(*p)).collect();
-            if !points.iter().all(|p| ControlPoint::is_finite(*p)) {
-                return invalid("matrix");
-            }
-            self.hw = homogeneous_points(&points, self.weights.as_deref());
-            self.points = points;
+        if self.empty {
             return Ok(());
         }
-        let hw: Vec<Homogeneous> = self
-            .hw
-            .iter()
-            .map(|&h| Point3::transform_homogeneous(h, m))
-            .collect();
-        let weights: Vec<f64> = hw.iter().map(|h| h[3]).collect();
-        if !weights_are_valid(&weights) || !hw.iter().all(|h| h.iter().all(|x| x.is_finite())) {
-            return invalid("matrix");
-        }
-        *self = Self::from_homogeneous(
-            [self.degree_u, self.degree_v],
-            [self.count_u, self.count_v],
-            hw,
-            true,
-            [self.knots_u.clone(), self.knots_v.clone()],
-            [self.periodic_u, self.periodic_v],
+        let pts = self.transform_points(m);
+        let weights = self.weights.clone();
+        *self = Self::build(
+            [self.u.degree, self.v.degree],
+            [self.u.count, self.v.count],
+            pts,
+            weights,
+            [&self.u.ev_knots, &self.v.ev_knots],
         );
         Ok(())
+    }
+
+    /// The control points mapped by the similarity part of `m`.
+    fn transform_points(&self, m: &Matrix4) -> Vec<Point3> {
+        self.points.iter().map(|p| m.transform_point(*p)).collect()
     }
 }
