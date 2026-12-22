@@ -3827,3 +3827,185 @@ fn offset_edit_mode_operation_rebuild() {
         cw_features::error::FeatureErrorCode::BadApiCallError
     );
 }
+
+/// CF-135: the Patch default-name key is provisional ("FeaturePatch",
+/// display "Patch1"); the original's localized value is unconfirmed.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn patch_default_name_key() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, PatchBoundaryCurve, PatchFeatures, add_patch};
+    use cw_topology::EdgeId;
+
+    let mut comp = Component::new();
+    let input = PatchFeatures::create_input(
+        PatchBoundaryCurve::BRepEdge(EdgeId::new(0)),
+        FeatureOperations::NewBodyFeatureOperation,
+    )
+    .unwrap();
+    add_patch(&mut comp, &input).unwrap();
+    // The model's provisional name: the display string plus the running number.
+    assert_eq!(
+        PatchFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .feature()
+            .unwrap()
+            .name(),
+        "Patch1"
+    );
+}
+
+/// CF-136: §5.2 names no ModelParameter property and §24.6 has no patch row;
+/// the model allocates no role parameters on either design kind.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn patch_no_role_parameters() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, PatchBoundaryCurve, PatchFeatures, add_patch};
+    use cw_topology::EdgeId;
+
+    for mut comp in [Component::new(), Component::new_direct()] {
+        let input = PatchFeatures::create_input(
+            PatchBoundaryCurve::BRepEdge(EdgeId::new(0)),
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
+        let id = add_patch(&mut comp, &input).unwrap();
+        assert!(comp.feature(id).unwrap().parameters().is_empty());
+    }
+}
+
+/// CF-137: the original's `boundaryCurve` getter returns the resolved
+/// ObjectCollection of edges/curves; the model returns the stored source form.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn patch_boundary_curve_readback_shape() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, PatchBoundaryCurve, PatchFeatures, add_patch};
+    use cw_topology::EdgeId;
+
+    let mut comp = Component::new();
+    let input = PatchFeatures::create_input(
+        PatchBoundaryCurve::BRepEdge(EdgeId::new(7)),
+        FeatureOperations::NewBodyFeatureOperation,
+    )
+    .unwrap();
+    add_patch(&mut comp, &input).unwrap();
+    // The model reports the source form verbatim (not a resolved collection).
+    assert_eq!(
+        PatchFeatures::new(&comp).item(0).unwrap().boundary_curve(),
+        Some(&PatchBoundaryCurve::BRepEdge(EdgeId::new(7)))
+    );
+}
+
+/// CF-138: `add` with continuity arrays whose length differs from the
+/// boundary edge count — the model accepts any lengths (the length against
+/// the edge count is settled only for `setContinuity` agreement, not at add).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn patch_continuity_length_at_add() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, PatchBoundaryCurve, PatchFeatures, add_patch};
+    use cw_topology::EdgeId;
+
+    let mut comp = Component::new();
+    let mut input = PatchFeatures::create_input(
+        PatchBoundaryCurve::BRepEdge(EdgeId::new(0)),
+        FeatureOperations::NewBodyFeatureOperation,
+    )
+    .unwrap();
+    // One boundary edge, three continuity entries: the model accepts at add.
+    assert!(
+        input
+            .set_continuity(
+                Some(vec![1, 2, 0]),
+                Some(vec![0.5; 3]),
+                Some(vec![false; 3])
+            )
+            .unwrap()
+    );
+    let id = add_patch(&mut comp, &input).unwrap();
+    comp.roll_to(id).unwrap();
+    assert_eq!(
+        PatchFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .continuity_values(),
+        Some(&[1, 2, 0][..])
+    );
+}
+
+/// CF-139: the closedness rules (an open curve/edge gets connected entities
+/// found to close the loop; a collection or Path must be closed) are BRep
+/// properties; the model applies no closedness check.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn patch_boundary_closedness_rules() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, PatchBoundaryCurve, PatchFeatures, add_patch};
+    use cw_topology::EdgeId;
+
+    let mut comp = Component::new();
+    // A single open BRep edge: §5.2 says Fusion would find connected edges to
+    // close the loop; the model accepts the source unchanged.
+    let input = PatchFeatures::create_input(
+        PatchBoundaryCurve::BRepEdge(EdgeId::new(0)),
+        FeatureOperations::NewBodyFeatureOperation,
+    )
+    .unwrap();
+    assert!(add_patch(&mut comp, &input).is_ok());
+}
+
+/// CF-140: the feature `setContinuity` commits as one named undo step (a
+/// failed commit is code 2); the model stores the arrays directly with no
+/// undo machinery.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn patch_set_continuity_undo_commit() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, PatchBoundaryCurve, PatchFeature, PatchFeatures, add_patch};
+    use cw_topology::EdgeId;
+
+    let mut comp = Component::new();
+    let input = PatchFeatures::create_input(
+        PatchBoundaryCurve::BRepEdge(EdgeId::new(0)),
+        FeatureOperations::NewBodyFeatureOperation,
+    )
+    .unwrap();
+    let id = add_patch(&mut comp, &input).unwrap();
+    comp.roll_to(id).unwrap();
+    // The model commits by direct store (no named undo step exists here).
+    assert!(
+        PatchFeature::set_continuity(
+            &mut comp,
+            id,
+            Some(vec![1]),
+            Some(vec![0.5]),
+            Some(vec![true])
+        )
+        .unwrap()
+    );
+    let feature = PatchFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.continuity_values(), Some(&[1][..]));
+    assert_eq!(feature.continuity_weights(), Some(&[0.5][..]));
+    assert_eq!(feature.continuity_flipped(), Some(&[true][..]));
+    // A successful setContinuity cleared the grouping (§22.1 fixtures).
+    assert!(!feature.is_group_edges().unwrap());
+}
+
+/// CF-141: §5.2 settles no rule for `add` on an input built without
+/// `createInput` (no boundary curve); the model accepts it.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn patch_add_without_boundary_curve() {
+    use cw_features::{Component, PatchFeatureInput, PatchFeatures, add_patch};
+
+    let mut comp = Component::new();
+    // The constructor default (operation 3) with no boundary curve: the model
+    // accepts the add.
+    let input = PatchFeatureInput::new();
+    assert_eq!(PatchFeatures::new(&comp).count(), 0);
+    let id = add_patch(&mut comp, &input);
+    assert!(id.is_ok());
+}

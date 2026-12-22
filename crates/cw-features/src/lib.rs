@@ -65,6 +65,7 @@ pub mod mirror;
 pub mod r#move;
 pub mod offset;
 pub mod parameter;
+pub mod patch;
 pub mod path_pattern;
 pub mod pattern_elements;
 pub mod pipe;
@@ -155,6 +156,10 @@ pub use offset::{
     OffsetFeature, OffsetFeatureInput, OffsetFeatures, OffsetState, OffsetTypes, add_offset,
 };
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
+pub use patch::{
+    PatchBoundaryCurve, PatchFeature, PatchFeatureInput, PatchFeatures, PatchInteriorEntity,
+    PatchState, add_patch,
+};
 pub use path_pattern::{
     DEFAULT_START_POINT, PathPatternEntity, PathPatternFeature, PathPatternFeatureInput,
     PathPatternFeatures, PathPatternState, PatternDistanceType, add_path_pattern,

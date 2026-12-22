@@ -48,6 +48,7 @@ use crate::mirror::MirrorState;
 use crate::r#move::MoveState;
 use crate::offset::OffsetState;
 use crate::parameter::{ParamId, ParameterRegistry};
+use crate::patch::PatchState;
 use crate::path_pattern::PathPatternState;
 use crate::pipe::PipeState;
 use crate::rectangular_pattern::RectangularPatternState;
@@ -233,6 +234,10 @@ pub struct Component {
     /// features that are not offsets or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
     offset_states: Vec<Option<OffsetState>>,
+    /// The stored patch state (M-Z §5.2), indexed by [`FeatureId`]; `None` for
+    /// features that are not patches or that have been deleted. Stored on
+    /// parametric designs only (§6.3 state pattern).
+    patch_states: Vec<Option<PatchState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -281,6 +286,7 @@ impl Component {
             rectangular_pattern_states: Vec::new(),
             move_states: Vec::new(),
             offset_states: Vec::new(),
+            patch_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1340,6 +1346,43 @@ impl Component {
         self.offset_states[idx] = Some(state);
     }
 
+    /// The stored patch state of a live patch feature (M-Z §5.2), when it has
+    /// one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn patch_state(&self, id: FeatureId) -> Option<&PatchState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.patch_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored patch state of a live patch feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn patch_state_mut(&mut self, id: FeatureId) -> Option<&mut PatchState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.patch_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the patch state of a patch feature (the patch `add` path
+    /// allocates the state; the table is parallel to the feature arena, `None`
+    /// for non-patches). A foreign handle stores nothing here (finding 2).
+    pub fn set_patch_state(&mut self, id: FeatureId, state: PatchState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.patch_states.len() <= idx {
+            self.patch_states.resize(idx + 1, None);
+        }
+        self.patch_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1657,6 +1700,10 @@ impl Component {
         }
         // The offset table loses the feature with it too (M-Z §5.1).
         if let Some(slot) = self.offset_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The patch table loses the feature with it too (M-Z §5.2).
+        if let Some(slot) = self.patch_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

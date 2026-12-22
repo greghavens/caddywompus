@@ -1,0 +1,1585 @@
+//! The patch (surface) feature family (M-Z §5.2): the `PatchFeatures`
+//! collection, the `PatchFeatureInput` request builder and the `PatchFeature`
+//! readback surface, modelled on the settled §5.2 ground truth.
+//!
+//! Settled facts modelled here:
+//! - §5.2 `createInput(boundaryCurve: Base, operation)`: the input's
+//!   `operation` setter (`1804ad3f0`) accepts only 3 (`NewBodyFeatureOperation`)
+//!   or 4 (`NewComponentFeatureOperation`) and fails with code 3 for any other
+//!   value; the input constructor stores 3 before `createInput` applies its
+//!   argument, and the rejection happens at `createInput` (`1804af980`, which
+//!   calls the setter) — the caller sees the setter's code 3 and text, not
+//!   createInput's own internal code 2 (the §1.2 code-3 rule).
+//! - §5.2 `boundaryCurve` may be a sketch Profile, one sketch curve or one
+//!   BRep edge (if open, Fusion finds connected curves/edges to close a loop),
+//!   an ObjectCollection (must form a closed shape) or a Path (must be closed).
+//!   The closedness/connectivity rules are kernel properties this layer cannot
+//!   read (capture item, `UNCERTAIN.md`).
+//! - §5.2 input defaults: `continuity`/`groupContinuity`
+//!   ConnectedSurfaceContinuityType, `targetBaseFeature` null,
+//!   `creationOccurrence` null, `interiorRailsAndPoints` null (set null to
+//!   clear), `isGroupEdges` **true**, `groupWeight` **0.5** (code-confirmed,
+//!   constructor `1804a8180`), `groupIsContinuityDirectionFlipped` false.
+//! - §5.2 `groupWeight` setter (`1804ac110`): a value <= 0 fails with code 3,
+//!   except exactly -1.0 (accepted; matched 0.5 in the grouped circular case).
+//!   No upper bound.
+//! - §5.2 `setContinuity(int[], double[], bool[])` (input, `1804ad7b0`): a
+//!   null or empty continuity array, a weight array whose length differs from
+//!   the continuity array, or a flip array whose length differs, each fail
+//!   with code 3; then the arrays are walked in order — a continuity value
+//!   other than 0/1/2 fails with code 3, and a weight that is negative and not
+//!   exactly -1.0 fails with code 3 (0 is accepted per edge, unlike
+//!   `groupWeight`). Values are copied into the input's own lists; the length
+//!   against the boundary edge count is decided at `add` or recompute (capture
+//!   item). A successful `setContinuity` cleared the grouping (§22.1 fixtures).
+//! - §5.2/§21.1d: the feature's `setContinuity` (`1804a7000`) runs the rollTo
+//!   gate **first**, rebuilds an input from the feature, calls the same input
+//!   setter (so every check applies and its code 3 is what the caller sees,
+//!   §1.2), and commits the edit as one named undo step (a failed commit is
+//!   code 2 — the undo layer is not modelled, capture item). §21.1d gates
+//!   exactly eight members: the `boundaryCurve`, `continuity`,
+//!   `groupContinuity`, `groupIsContinuityDirectionFlipped`, `groupWeight` and
+//!   `interiorRailsAndPoints` setters and `isGroupEdges`, plus `setContinuity`.
+//!   The getters run no roll-back check (§21.1d: a member not listed runs
+//!   none, whatever the header says — including `getContinuity`, whose header
+//!   §5.2 claims rollTo for).
+//! - §5.2: `PatchFeature` has the input's members except `targetBaseFeature`
+//!   and `creationOccurrence` (both input-only; the persisted
+//!   `DcSurfacePatchFeature` data names neither, §21.2) plus `nativeObject`
+//!   and `createForAssemblyContext` (not modelled, house pattern).
+//! - §5.2 names no `ModelParameter` property and §24.6 has no patch row: the
+//!   family allocates **no** role parameters (capture item, `UNCERTAIN.md`).
+//!
+//! Open items (pins in `tests/uncertain_pins.rs`, register in `UNCERTAIN.md`):
+//! the default-name key (CF-135), the no-roles allocation (CF-136), the
+//! boundaryCurve readback shape (CF-137), the continuity-length rule at `add`
+//! (CF-138), the boundary closedness rules (CF-139), the `setContinuity` undo
+//! commit (CF-140) and an `add` without a boundary curve (CF-141).
+
+use cw_topology::EdgeId;
+
+use crate::assembly::OccurrenceId;
+use crate::component::Component;
+use crate::error::{FeatureError, record_feature_error};
+use crate::extrude::{FeatureOperations, ProfileId};
+use crate::feature::{Feature, FeatureClass, FeatureId};
+use crate::fillet::SurfaceContinuityTypes;
+use crate::loft::{ConstructionPointId, Path, PathEntity, SketchCurveId, SketchPointId};
+
+// ---------------------------------------------------------------------------
+// The boundary-curve source kinds (§5.2)
+// ---------------------------------------------------------------------------
+
+/// The `boundaryCurve` source (§5.2): a sketch Profile, one sketch curve, one
+/// BRep edge, an ObjectCollection (must form a closed shape) or a Path (must
+/// be closed). The closedness/connectivity rules are kernel properties this
+/// layer cannot read (capture item, `UNCERTAIN.md`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatchBoundaryCurve {
+    /// A sketch Profile.
+    Profile(ProfileId),
+    /// One sketch curve (if open, Fusion finds connected curves to close a
+    /// loop).
+    SketchCurve(SketchCurveId),
+    /// One BRep edge (if open, Fusion finds connected edges to close a loop).
+    BRepEdge(EdgeId),
+    /// An ObjectCollection of sketch curves and BRep edges (must form a closed
+    /// shape).
+    Collection(Vec<PathEntity>),
+    /// A Path (must be closed).
+    Path(Path),
+}
+
+/// One entry of `interiorRailsAndPoints` (§5.2): the property accepts
+/// connected-curve collections, Paths, sketch curves, sketch points, BRep
+/// edges and construction points; on read the entries are edges, curves,
+/// points, vertices, or nested ObjectCollections (groups).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatchInteriorEntity {
+    /// A sketch curve.
+    SketchCurve(SketchCurveId),
+    /// A sketch point.
+    SketchPoint(SketchPointId),
+    /// A BRep edge.
+    BRepEdge(EdgeId),
+    /// A construction point.
+    ConstructionPoint(ConstructionPointId),
+    /// A Path.
+    Path(Path),
+    /// A nested ObjectCollection (a group on read, §5.2).
+    Collection(Vec<PatchInteriorEntity>),
+}
+
+// ---------------------------------------------------------------------------
+// The input object (§5.2)
+// ---------------------------------------------------------------------------
+
+/// The `PatchFeatureInput` request object (§5.2).
+///
+/// The `operation` field stores the raw API integer: the input constructor
+/// stores 3 before `createInput` applies its argument, and the setter
+/// (`1804ad3f0`) filters every value to 3/4, so the stored value is always in
+/// {3, 4}. The `targetBaseFeature` and `creationOccurrence` fields are
+/// input-only: `PatchFeature` does not expose them and the persisted
+/// `DcSurfacePatchFeature` data names neither (§5.2, §21.2).
+#[derive(Clone, Debug)]
+pub struct PatchFeatureInput {
+    boundary_curve: Option<PatchBoundaryCurve>,
+    operation: i32,
+    /// The RETIRED `continuity` property (§5.2: replaced by `groupContinuity`
+    /// or `setContinuity`).
+    continuity: SurfaceContinuityTypes,
+    target_base_feature: Option<FeatureId>,
+    creation_occurrence: Option<OccurrenceId>,
+    interior_rails_and_points: Option<Vec<PatchInteriorEntity>>,
+    is_group_edges: bool,
+    group_continuity: SurfaceContinuityTypes,
+    group_weight: f64,
+    group_is_continuity_direction_flipped: bool,
+    /// The `setContinuity` arrays (§5.2), in the edge order `getContinuity`
+    /// returns.
+    continuity_values: Vec<i32>,
+    continuity_weights: Vec<f64>,
+    continuity_flipped: Vec<bool>,
+}
+
+impl Default for PatchFeatureInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PatchFeatureInput {
+    /// A fresh input (§5.2 defaults): operation 3 (the constructor stores 3
+    /// before `createInput` applies its argument), continuity/groupContinuity
+    /// Connected, isGroupEdges true, groupWeight 0.5 (code-confirmed,
+    /// constructor `1804a8180`), flip flag false, the two reference fields
+    /// null.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            boundary_curve: None,
+            operation: FeatureOperations::NewBodyFeatureOperation.api_value(),
+            continuity: SurfaceContinuityTypes::ConnectedSurfaceContinuityType,
+            target_base_feature: None,
+            creation_occurrence: None,
+            interior_rails_and_points: None,
+            is_group_edges: true,
+            group_continuity: SurfaceContinuityTypes::ConnectedSurfaceContinuityType,
+            group_weight: 0.5,
+            group_is_continuity_direction_flipped: false,
+            continuity_values: Vec::new(),
+            continuity_weights: Vec::new(),
+            continuity_flipped: Vec::new(),
+        }
+    }
+
+    /// `boundaryCurve` (get, §5.2).
+    #[must_use]
+    pub const fn boundary_curve(&self) -> Option<&PatchBoundaryCurve> {
+        self.boundary_curve.as_ref()
+    }
+
+    /// `boundaryCurve` (set, §5.2): stores the source. No value check: the
+    /// closedness/connectivity rules are kernel properties (§5.2, capture
+    /// item).
+    pub fn set_boundary_curve(&mut self, curve: Option<PatchBoundaryCurve>) {
+        self.boundary_curve = curve;
+    }
+
+    /// `operation` (get, §5.2): the raw API integer (always in {3, 4}: the
+    /// constructor stores 3 and the setter filters).
+    #[must_use]
+    pub const fn operation(&self) -> i32 {
+        self.operation
+    }
+
+    /// `operation` as the typed enum.
+    #[must_use]
+    pub const fn operation_typed(&self) -> Option<FeatureOperations> {
+        FeatureOperations::from_api_value(self.operation)
+    }
+
+    /// `operation` (set, §5.2) from the typed value: delegates to the raw
+    /// setter, so the 3/4 filter runs.
+    pub fn set_operation(&mut self, operation: FeatureOperations) -> Result<(), FeatureError> {
+        self.set_operation_raw(operation.api_value())
+    }
+
+    /// `operation` (set, §5.2) from the raw API integer (`1804ad3f0`): only
+    /// 3 (`NewBodyFeatureOperation`) and 4 (`NewComponentFeatureOperation`)
+    /// are accepted; every other value fails with code 3.
+    ///
+    /// # Errors
+    /// Code 3 for a value outside {3, 4}.
+    pub fn set_operation_raw(&mut self, operation: i32) -> Result<(), FeatureError> {
+        if operation != FeatureOperations::NewBodyFeatureOperation.api_value()
+            && operation != FeatureOperations::NewComponentFeatureOperation.api_value()
+        {
+            return Err(FeatureError::InvalidArgument("operation"));
+        }
+        self.operation = operation;
+        Ok(())
+    }
+
+    /// `continuity` (get, §5.2): the RETIRED property (replaced by
+    /// `groupContinuity` or `setContinuity`); default Connected.
+    #[must_use]
+    pub const fn continuity(&self) -> SurfaceContinuityTypes {
+        self.continuity
+    }
+
+    /// `continuity` (set, §5.2) from the typed value (RETIRED property).
+    pub fn set_continuity_value(
+        &mut self,
+        continuity: SurfaceContinuityTypes,
+    ) -> Result<(), FeatureError> {
+        self.set_continuity_value_raw(continuity.api_value())
+    }
+
+    /// `continuity` (set, §5.2) from the raw API integer (RETIRED property):
+    /// the shared range check fails every value outside 0..=2 with code 3
+    /// (§24.7 general rule for enum setters).
+    ///
+    /// # Errors
+    /// Code 3 for an out-of-range value.
+    pub fn set_continuity_value_raw(&mut self, value: i32) -> Result<(), FeatureError> {
+        if SurfaceContinuityTypes::from_api_value(value).is_none() {
+            return Err(FeatureError::EnumOutOfRange("continuity"));
+        }
+        self.continuity = match value {
+            1 => SurfaceContinuityTypes::TangentSurfaceContinuityType,
+            2 => SurfaceContinuityTypes::CurvatureSurfaceContinuityType,
+            _ => SurfaceContinuityTypes::ConnectedSurfaceContinuityType,
+        };
+        Ok(())
+    }
+
+    /// `targetBaseFeature` (get, §5.2): null by default; input-only (the
+    /// feature does not expose it).
+    #[must_use]
+    pub const fn target_base_feature(&self) -> Option<FeatureId> {
+        self.target_base_feature
+    }
+
+    /// `targetBaseFeature` (set, §5.2): stores the reference; null is the
+    /// default read-back.
+    pub const fn set_target_base_feature(&mut self, feature: Option<FeatureId>) -> bool {
+        self.target_base_feature = feature;
+        true
+    }
+
+    /// `creationOccurrence` (get, §5.2): null by default; input-only.
+    #[must_use]
+    pub const fn creation_occurrence(&self) -> Option<OccurrenceId> {
+        self.creation_occurrence
+    }
+
+    /// `creationOccurrence` (set, §5.2): stores the occurrence; null is the
+    /// default read-back.
+    pub const fn set_creation_occurrence(&mut self, occurrence: Option<OccurrenceId>) -> bool {
+        self.creation_occurrence = occurrence;
+        true
+    }
+
+    /// `interiorRailsAndPoints` (get, §5.2): null by default (set null to
+    /// clear).
+    #[must_use]
+    pub fn interior_rails_and_points(&self) -> Option<&[PatchInteriorEntity]> {
+        self.interior_rails_and_points.as_deref()
+    }
+
+    /// `interiorRailsAndPoints` (set, §5.2): stores the collection; null
+    /// clears it. No value check is settled (§5.2 names the accepted kinds
+    /// only; the kernel resolves them).
+    pub fn set_interior_rails_and_points(&mut self, points: Option<Vec<PatchInteriorEntity>>) {
+        self.interior_rails_and_points = points;
+    }
+
+    /// `isGroupEdges` (get, §5.2): default true.
+    #[must_use]
+    pub const fn is_group_edges(&self) -> bool {
+        self.is_group_edges
+    }
+
+    /// `isGroupEdges` (set, §5.2): when true, every edge uses
+    /// `groupContinuity` (setting it true copies edge 1's continuity and
+    /// weight to all edges — an edge-array rule this layer cannot apply
+    /// without boundary geometry); setting it false starts every edge with the
+    /// same values.
+    pub const fn set_is_group_edges(&mut self, group: bool) {
+        self.is_group_edges = group;
+    }
+
+    /// `groupContinuity` (get, §5.2): default Connected. Applies to BRep
+    /// edges only; sketch curves ignore it; ignored entirely while
+    /// `isGroupEdges` is false.
+    #[must_use]
+    pub const fn group_continuity(&self) -> SurfaceContinuityTypes {
+        self.group_continuity
+    }
+
+    /// `groupContinuity` (set, §5.2) from the typed value: delegates to the
+    /// raw setter, so the range check runs.
+    pub fn set_group_continuity(
+        &mut self,
+        continuity: SurfaceContinuityTypes,
+    ) -> Result<(), FeatureError> {
+        self.set_group_continuity_raw(continuity.api_value())
+    }
+
+    /// `groupContinuity` (set, §5.2) from the raw API integer: the shared
+    /// range check fails every value outside 0..=2 with code 3 (§24.7).
+    ///
+    /// # Errors
+    /// Code 3 for an out-of-range value.
+    pub fn set_group_continuity_raw(&mut self, value: i32) -> Result<(), FeatureError> {
+        if SurfaceContinuityTypes::from_api_value(value).is_none() {
+            return Err(FeatureError::EnumOutOfRange("groupContinuity"));
+        }
+        self.group_continuity = match value {
+            1 => SurfaceContinuityTypes::TangentSurfaceContinuityType,
+            2 => SurfaceContinuityTypes::CurvatureSurfaceContinuityType,
+            _ => SurfaceContinuityTypes::ConnectedSurfaceContinuityType,
+        };
+        Ok(())
+    }
+
+    /// `groupWeight` (get, §5.2): default 0.5 (code-confirmed, constructor
+    /// `1804a8180`).
+    #[must_use]
+    pub const fn group_weight(&self) -> f64 {
+        self.group_weight
+    }
+
+    /// `groupWeight` (set, §5.2) (`1804ac110`): a value <= 0 fails with code 3,
+    /// except exactly -1.0 (accepted; matched 0.5 in the grouped circular
+    /// case). No upper bound is checked.
+    ///
+    /// # Errors
+    /// Code 3 for a value <= 0 that is not exactly -1.0.
+    pub fn set_group_weight(&mut self, weight: f64) -> Result<(), FeatureError> {
+        if weight <= 0.0 && weight != -1.0 {
+            return Err(FeatureError::InvalidArgument("groupWeight"));
+        }
+        self.group_weight = weight;
+        Ok(())
+    }
+
+    /// `groupIsContinuityDirectionFlipped` (get, §5.2): default false.
+    #[must_use]
+    pub const fn group_is_continuity_direction_flipped(&self) -> bool {
+        self.group_is_continuity_direction_flipped
+    }
+
+    /// `groupIsContinuityDirectionFlipped` (set, §5.2): BRep edges only;
+    /// ignored while `isGroupEdges` is false.
+    pub const fn set_group_is_continuity_direction_flipped(&mut self, flipped: bool) {
+        self.group_is_continuity_direction_flipped = flipped;
+    }
+
+    /// The `setContinuity` continuity values (the `getContinuity` continuity
+    /// output; §5.2). The `edges` output array (the BRep boundary edge order)
+    /// is a kernel property this layer cannot produce (capture item).
+    #[must_use]
+    pub fn continuity_values(&self) -> &[i32] {
+        &self.continuity_values
+    }
+
+    /// The `setContinuity` weights (the `getContinuity` weight output, §5.2).
+    #[must_use]
+    pub fn continuity_weights(&self) -> &[f64] {
+        &self.continuity_weights
+    }
+
+    /// The `setContinuity` flip flags (the `getContinuity` flipped output,
+    /// §5.2).
+    #[must_use]
+    pub fn continuity_flipped(&self) -> &[bool] {
+        &self.continuity_flipped
+    }
+
+    /// `setContinuity(continuity: int[], weight: double[], isContinuityDirectionFlipped:
+    /// bool[]) -> bool` (§5.2, `1804ad7b0`): the checks run in the settled
+    /// order — a null or empty continuity array first, then the weight and flip
+    /// length mismatches, then the value walk (a continuity value other than
+    /// 0/1/2 fails; a weight that is negative and not exactly -1.0 fails; 0 is
+    /// accepted per edge). The values are copied into the input's own lists;
+    /// the length against the boundary edge count is decided at `add` or
+    /// recompute (capture item). A successful call clears the grouping
+    /// (§22.1 fixtures).
+    ///
+    /// # Errors
+    /// Code 3 for a null or empty continuity array, a length mismatch, an
+    /// out-of-range continuity value or an invalid weight.
+    pub fn set_continuity(
+        &mut self,
+        continuity: Option<Vec<i32>>,
+        weight: Option<Vec<f64>>,
+        flipped: Option<Vec<bool>>,
+    ) -> Result<bool, FeatureError> {
+        let Some(continuity) = continuity else {
+            return Err(FeatureError::NullArgument("continuity"));
+        };
+        if continuity.is_empty() {
+            return Err(FeatureError::InvalidArgument("continuity"));
+        }
+        let weight = weight.unwrap_or_default();
+        let flipped = flipped.unwrap_or_default();
+        if weight.len() != continuity.len() {
+            return Err(FeatureError::InvalidArgument("weight"));
+        }
+        if flipped.len() != continuity.len() {
+            return Err(FeatureError::InvalidArgument(
+                "isContinuityDirectionFlipped",
+            ));
+        }
+        for &value in &continuity {
+            if SurfaceContinuityTypes::from_api_value(value).is_none() {
+                return Err(FeatureError::EnumOutOfRange("continuity"));
+            }
+        }
+        for &w in &weight {
+            if w < 0.0 && w != -1.0 {
+                return Err(FeatureError::InvalidArgument("weight"));
+            }
+        }
+        self.continuity_values = continuity;
+        self.continuity_weights = weight;
+        self.continuity_flipped = flipped;
+        // A successful setContinuity cleared the grouping (§22.1 fixtures).
+        self.is_group_edges = false;
+        Ok(true)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stored patch state (Component side table, indexed by FeatureId)
+// ---------------------------------------------------------------------------
+
+/// The stored state of a parametric patch feature (§5.2). Direct features
+/// have no state (§6.3 state pattern): their state readbacks return null.
+///
+/// `targetBaseFeature` and `creationOccurrence` are **not** stored: the
+/// feature does not expose them and the persisted `DcSurfacePatchFeature`
+/// data names neither (§5.2, §21.2). No role parameters are allocated (§5.2
+/// names no ModelParameter property; §24.6 has no patch row — CF-136).
+#[derive(Clone, Debug)]
+pub struct PatchState {
+    boundary_curve: Option<PatchBoundaryCurve>,
+    operation: i32,
+    /// The RETIRED `continuity` property (§5.2).
+    continuity: SurfaceContinuityTypes,
+    interior_rails_and_points: Option<Vec<PatchInteriorEntity>>,
+    is_group_edges: bool,
+    group_continuity: SurfaceContinuityTypes,
+    group_weight: f64,
+    group_is_continuity_direction_flipped: bool,
+    /// The `setContinuity` arrays (§5.2).
+    continuity_values: Vec<i32>,
+    continuity_weights: Vec<f64>,
+    continuity_flipped: Vec<bool>,
+}
+
+impl PatchState {
+    fn new(input: &PatchFeatureInput) -> Self {
+        Self {
+            boundary_curve: input.boundary_curve.clone(),
+            operation: input.operation,
+            continuity: input.continuity,
+            interior_rails_and_points: input.interior_rails_and_points.clone(),
+            is_group_edges: input.is_group_edges,
+            group_continuity: input.group_continuity,
+            group_weight: input.group_weight,
+            group_is_continuity_direction_flipped: input.group_is_continuity_direction_flipped,
+            continuity_values: input.continuity_values.clone(),
+            continuity_weights: input.continuity_weights.clone(),
+            continuity_flipped: input.continuity_flipped.clone(),
+        }
+    }
+
+    /// The stored boundary curve.
+    #[must_use]
+    pub const fn boundary_curve(&self) -> Option<&PatchBoundaryCurve> {
+        self.boundary_curve.as_ref()
+    }
+
+    /// The stored raw operation value.
+    #[must_use]
+    pub const fn operation(&self) -> i32 {
+        self.operation
+    }
+
+    /// The stored RETIRED continuity property.
+    #[must_use]
+    pub const fn continuity(&self) -> SurfaceContinuityTypes {
+        self.continuity
+    }
+
+    /// The stored interior rails and points.
+    #[must_use]
+    pub fn interior_rails_and_points(&self) -> Option<&[PatchInteriorEntity]> {
+        self.interior_rails_and_points.as_deref()
+    }
+
+    /// The stored grouping flag.
+    #[must_use]
+    pub const fn is_group_edges(&self) -> bool {
+        self.is_group_edges
+    }
+
+    /// The stored group continuity.
+    #[must_use]
+    pub const fn group_continuity(&self) -> SurfaceContinuityTypes {
+        self.group_continuity
+    }
+
+    /// The stored group weight.
+    #[must_use]
+    pub const fn group_weight(&self) -> f64 {
+        self.group_weight
+    }
+
+    /// The stored group flip flag.
+    #[must_use]
+    pub const fn group_is_continuity_direction_flipped(&self) -> bool {
+        self.group_is_continuity_direction_flipped
+    }
+
+    /// The stored continuity values.
+    #[must_use]
+    pub fn continuity_values(&self) -> &[i32] {
+        &self.continuity_values
+    }
+
+    /// The stored continuity weights.
+    #[must_use]
+    pub fn continuity_weights(&self) -> &[f64] {
+        &self.continuity_weights
+    }
+
+    /// The stored flip flags.
+    #[must_use]
+    pub fn continuity_flipped(&self) -> &[bool] {
+        &self.continuity_flipped
+    }
+
+    // -----------------------------------------------------------------------
+    // Edit storage (the gated setters)
+    // -----------------------------------------------------------------------
+
+    /// `boundaryCurve` storage (§5.2).
+    pub fn set_boundary_curve(&mut self, curve: Option<PatchBoundaryCurve>) {
+        self.boundary_curve = curve;
+    }
+
+    /// The RETIRED `continuity` property storage (§5.2).
+    pub const fn set_continuity_value(&mut self, continuity: SurfaceContinuityTypes) {
+        self.continuity = continuity;
+    }
+
+    /// `interiorRailsAndPoints` storage (§5.2).
+    pub fn set_interior_rails_and_points(&mut self, points: Option<Vec<PatchInteriorEntity>>) {
+        self.interior_rails_and_points = points;
+    }
+
+    /// `isGroupEdges` storage (§5.2).
+    pub const fn set_is_group_edges(&mut self, group: bool) {
+        self.is_group_edges = group;
+    }
+
+    /// `groupContinuity` storage (§5.2).
+    pub const fn set_group_continuity(&mut self, continuity: SurfaceContinuityTypes) {
+        self.group_continuity = continuity;
+    }
+
+    /// `groupWeight` storage (§5.2).
+    pub const fn set_group_weight(&mut self, weight: f64) {
+        self.group_weight = weight;
+    }
+
+    /// `groupIsContinuityDirectionFlipped` storage (§5.2).
+    pub const fn set_group_is_continuity_direction_flipped(&mut self, flipped: bool) {
+        self.group_is_continuity_direction_flipped = flipped;
+    }
+
+    /// `setContinuity` array storage (§5.2): the three lists together with
+    /// the grouping-clear side effect (a successful `setContinuity` cleared
+    /// the grouping, §22.1 fixtures).
+    pub fn set_continuity_arrays(
+        &mut self,
+        continuity: Vec<i32>,
+        weight: Vec<f64>,
+        flipped: Vec<bool>,
+    ) {
+        self.continuity_values = continuity;
+        self.continuity_weights = weight;
+        self.continuity_flipped = flipped;
+        self.is_group_edges = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The collection (§5.2)
+// ---------------------------------------------------------------------------
+
+/// The `PatchFeatures` collection view (§5.2): `createInput`, `add`, `item`,
+/// `count`, `itemByName`.
+#[derive(Clone, Copy, Debug)]
+pub struct PatchFeatures<'a> {
+    comp: &'a Component,
+}
+
+impl<'a> PatchFeatures<'a> {
+    /// The collection view of a component.
+    #[must_use]
+    pub const fn new(comp: &'a Component) -> Self {
+        Self { comp }
+    }
+
+    /// The Patch features in creation order (§5.2).
+    fn live_ids(&self) -> Vec<FeatureId> {
+        self.comp
+            .iter_creation_order()
+            .filter(|f| f.class() == FeatureClass::Patch)
+            .map(Feature::id)
+            .collect()
+    }
+
+    /// `item(index)` (§5.2): index out of range → code 3 (§1.2).
+    pub fn item(&self, index: usize) -> Result<PatchFeature<'a>, FeatureError> {
+        let Some(&id) = self.live_ids().get(index) else {
+            return Err(FeatureError::BadIndex);
+        };
+        if self.comp.feature(id).is_none() {
+            return Err(FeatureError::EmptySlot);
+        }
+        Ok(PatchFeature::new(self.comp, id))
+    }
+
+    /// `count` (§5.2): the live Patch features.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.live_ids().len()
+    }
+
+    /// `itemByName(name)` (§5.2): the first exact case-sensitive match in
+    /// creation order; an unknown name is `None` without an error (§24.7).
+    #[must_use]
+    pub fn item_by_name(&self, name: &str) -> Option<PatchFeature<'a>> {
+        let id = self
+            .live_ids()
+            .into_iter()
+            .find(|id| self.comp.feature(*id).is_some_and(|f| f.name() == name))?;
+        Some(PatchFeature::new(self.comp, id))
+    }
+
+    /// §5.2 `createInput(boundaryCurve, operation)`: the two arguments fill
+    /// the input. The operation runs through the input setter (`1804ad3f0`),
+    /// so values outside {3, 4} fail with code 3 here — the rejection happens
+    /// at `createInput` (`1804af980`), and the caller sees the setter's code 3
+    /// and text (§1.2).
+    ///
+    /// # Errors
+    /// Code 3 for an operation outside {3, 4}.
+    pub fn create_input(
+        boundary_curve: PatchBoundaryCurve,
+        operation: FeatureOperations,
+    ) -> Result<PatchFeatureInput, FeatureError> {
+        let mut input = PatchFeatureInput::new();
+        input.boundary_curve = Some(boundary_curve);
+        input.set_operation(operation)?;
+        Ok(input)
+    }
+
+    /// §5.2 `createInput` from the raw API: a null boundary curve fails with
+    /// code 3 first (§24.7 general rule: null object arguments fail), then the
+    /// operation rule (the setter's {3, 4} filter).
+    ///
+    /// # Errors
+    /// Code 3 for a null boundary curve or an operation outside {3, 4}.
+    pub fn create_input_raw(
+        boundary_curve: Option<PatchBoundaryCurve>,
+        operation: i32,
+    ) -> Result<PatchFeatureInput, FeatureError> {
+        let Some(boundary_curve) = boundary_curve else {
+            return Err(FeatureError::NullArgument("boundaryCurve"));
+        };
+        let mut input = PatchFeatureInput::new();
+        input.boundary_curve = Some(boundary_curve);
+        input.set_operation_raw(operation)?;
+        Ok(input)
+    }
+
+    /// §5.2 `add(input)`: creates the patch. See [`add_patch`].
+    pub fn add(comp: &mut Component, input: &PatchFeatureInput) -> Result<FeatureId, FeatureError> {
+        add_patch(comp, input)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The creation routine (§5.2)
+// ---------------------------------------------------------------------------
+
+/// §5.2 `add(input)`: the failed calls are recorded into the last-error sink
+/// (§24) before they are returned.
+///
+/// # Errors
+/// No argument check runs here: the input setter already filtered the
+/// operation to {3, 4} and the constructor default is 3 (§5.2). A null
+/// boundary curve (an input built without `createInput`) is accepted — §5.2
+/// settles no rule for it (capture item, `UNCERTAIN.md`).
+pub fn add_patch(
+    comp: &mut Component,
+    input: &PatchFeatureInput,
+) -> Result<FeatureId, FeatureError> {
+    match create_patch(comp, input) {
+        Ok(id) => Ok(id),
+        Err(err) => {
+            record_feature_error(&err);
+            Err(err)
+        }
+    }
+}
+
+/// The creation routine (§5.2): the feature is created with **no** role
+/// parameters (§5.2 names no ModelParameter property; §24.6 has no patch
+/// row), and the state is stored on parametric designs only.
+fn create_patch(
+    comp: &mut Component,
+    input: &PatchFeatureInput,
+) -> Result<FeatureId, FeatureError> {
+    // No argument checks: the input guarantees the operation (the setter
+    // filters to {3, 4} and the constructor default is 3).
+    let id = if comp.is_parametric_component() {
+        comp.add_feature_with_roles(FeatureClass::Patch, &[])
+    } else {
+        comp.add_feature_without_timeline(FeatureClass::Patch, &[])
+    };
+
+    // The state is stored on parametric designs only (the §6.3 state
+    // pattern): a direct feature has no timeline object, so its state readbacks
+    // return null. No role parameters are allocated on either design kind
+    // (§5.2 has no ModelParameter property; CF-136).
+    if comp.is_parametric_component() {
+        comp.set_patch_state(id, PatchState::new(input));
+    }
+
+    Ok(id)
+}
+
+// ---------------------------------------------------------------------------
+// The feature view (§5.2)
+// ---------------------------------------------------------------------------
+
+/// The `PatchFeature` readback surface (§5.2). The getters run no roll-back
+/// check (§21.1d: a member not listed runs none, whatever the header says —
+/// including `getContinuity`); they are state-gated instead (§6.3): null for a
+/// direct feature.
+#[derive(Clone, Copy, Debug)]
+pub struct PatchFeature<'a> {
+    comp: &'a Component,
+    feature: FeatureId,
+}
+
+impl<'a> PatchFeature<'a> {
+    pub(crate) const fn new(comp: &'a Component, feature: FeatureId) -> Self {
+        Self { comp, feature }
+    }
+
+    /// The underlying feature record.
+    #[must_use]
+    pub fn feature(&self) -> Option<&'a Feature> {
+        self.comp.feature(self.feature)
+    }
+
+    /// The feature id.
+    #[must_use]
+    pub const fn id(&self) -> FeatureId {
+        self.feature
+    }
+
+    fn state(&self) -> Option<&'a PatchState> {
+        self.comp.patch_state(self.feature)
+    }
+
+    /// `boundaryCurve` (get, §5.2): null for a direct feature (§6.3). The
+    /// original returns an ObjectCollection of sketch curves or BRep edges
+    /// (§5.2 read rule); the model returns the stored source form (capture
+    /// item, `UNCERTAIN.md`).
+    #[must_use]
+    pub fn boundary_curve(&self) -> Option<&'a PatchBoundaryCurve> {
+        self.state().and_then(PatchState::boundary_curve)
+    }
+
+    /// `operation` (get, §5.2): read-only; the raw stored integer (always in
+    /// {3, 4}), null for a direct feature (§6.3).
+    #[must_use]
+    pub fn operation(&self) -> Option<i32> {
+        self.state().map(PatchState::operation)
+    }
+
+    /// `continuity` (get, §5.2): the RETIRED property; null for a direct
+    /// feature (§6.3).
+    #[must_use]
+    pub fn continuity(&self) -> Option<SurfaceContinuityTypes> {
+        self.state().map(PatchState::continuity)
+    }
+
+    /// `interiorRailsAndPoints` (get, §5.2): null for a direct feature (§6.3).
+    #[must_use]
+    pub fn interior_rails_and_points(&self) -> Option<&'a [PatchInteriorEntity]> {
+        self.state().and_then(PatchState::interior_rails_and_points)
+    }
+
+    /// `isGroupEdges` (get, §5.2): null for a direct feature (§6.3).
+    #[must_use]
+    pub fn is_group_edges(&self) -> Option<bool> {
+        self.state().map(PatchState::is_group_edges)
+    }
+
+    /// `groupContinuity` (get, §5.2): null for a direct feature (§6.3).
+    #[must_use]
+    pub fn group_continuity(&self) -> Option<SurfaceContinuityTypes> {
+        self.state().map(PatchState::group_continuity)
+    }
+
+    /// `groupWeight` (get, §5.2): null for a direct feature (§6.3).
+    #[must_use]
+    pub fn group_weight(&self) -> Option<f64> {
+        self.state().map(PatchState::group_weight)
+    }
+
+    /// `groupIsContinuityDirectionFlipped` (get, §5.2): null for a direct
+    /// feature (§6.3).
+    #[must_use]
+    pub fn group_is_continuity_direction_flipped(&self) -> Option<bool> {
+        self.state()
+            .map(PatchState::group_is_continuity_direction_flipped)
+    }
+
+    /// `getContinuity` readbacks (§5.2): the continuity values, weights and
+    /// flip flags; null for a direct feature (§6.3). The `edges` output array
+    /// (the BRep boundary edge order) is a kernel property this layer cannot
+    /// produce (capture item, `UNCERTAIN.md`). The getter runs no roll-back
+    /// check (§21.1d does not list it, whatever the §5.2 header says).
+    #[must_use]
+    pub fn continuity_values(&self) -> Option<&'a [i32]> {
+        self.state().map(PatchState::continuity_values)
+    }
+
+    /// `getContinuity` weight readback (§5.2); null for a direct feature.
+    #[must_use]
+    pub fn continuity_weights(&self) -> Option<&'a [f64]> {
+        self.state().map(PatchState::continuity_weights)
+    }
+
+    /// `getContinuity` flip-flag readback (§5.2); null for a direct feature.
+    #[must_use]
+    pub fn continuity_flipped(&self) -> Option<&'a [bool]> {
+        self.state().map(PatchState::continuity_flipped)
+    }
+
+    // -----------------------------------------------------------------------
+    // The gated setters (§5.2/§21.1d): associated functions over the component,
+    // the house pattern for feature-side setters. §21.1d gates exactly the
+    // eight members below. §1.6: the gate runs **first** ("the check runs
+    // before any request is built"), then the rebuilt input applies the same
+    // argument checks (§5.2's setContinuity ordering is explicit about it).
+    // -----------------------------------------------------------------------
+
+    /// `boundaryCurve` (set [RB], §5.2): the roll-back gate first (code 3
+    /// when not editable), then the store. No value check (§5.2 settles none
+    /// for the setter; the closedness rules are kernel properties).
+    ///
+    /// # Errors
+    /// Code 3 for a feature that cannot be edited (§1.6).
+    pub fn set_boundary_curve(
+        comp: &mut Component,
+        feature: FeatureId,
+        curve: Option<PatchBoundaryCurve>,
+    ) -> Result<(), FeatureError> {
+        comp.rollback_state(feature).check()?;
+        if let Some(s) = comp.patch_state_mut(feature) {
+            s.set_boundary_curve(curve);
+        }
+        Ok(())
+    }
+
+    /// The RETIRED `continuity` property (set [RB], §5.2): the gate first,
+    /// then the store (typed value; no range check needed).
+    ///
+    /// # Errors
+    /// Code 3 for a feature that cannot be edited (§1.6).
+    pub fn set_continuity_value(
+        comp: &mut Component,
+        feature: FeatureId,
+        continuity: SurfaceContinuityTypes,
+    ) -> Result<(), FeatureError> {
+        comp.rollback_state(feature).check()?;
+        if let Some(s) = comp.patch_state_mut(feature) {
+            s.set_continuity_value(continuity);
+        }
+        Ok(())
+    }
+
+    /// `interiorRailsAndPoints` (set [RB], §5.2): the gate first, then the
+    /// store (null clears).
+    ///
+    /// # Errors
+    /// Code 3 for a feature that cannot be edited (§1.6).
+    pub fn set_interior_rails_and_points(
+        comp: &mut Component,
+        feature: FeatureId,
+        points: Option<Vec<PatchInteriorEntity>>,
+    ) -> Result<(), FeatureError> {
+        comp.rollback_state(feature).check()?;
+        if let Some(s) = comp.patch_state_mut(feature) {
+            s.set_interior_rails_and_points(points);
+        }
+        Ok(())
+    }
+
+    /// `isGroupEdges` (set [RB], §5.2): the gate first, then the store.
+    ///
+    /// # Errors
+    /// Code 3 for a feature that cannot be edited (§1.6).
+    pub fn set_is_group_edges(
+        comp: &mut Component,
+        feature: FeatureId,
+        group: bool,
+    ) -> Result<(), FeatureError> {
+        comp.rollback_state(feature).check()?;
+        if let Some(s) = comp.patch_state_mut(feature) {
+            s.set_is_group_edges(group);
+        }
+        Ok(())
+    }
+
+    /// `groupContinuity` (set [RB], §5.2) from the typed value: delegates to
+    /// the raw setter, so the gate runs and the range check follows (§1.6
+    /// ordering).
+    ///
+    /// # Errors
+    /// Code 3 for a feature that cannot be edited, then for an out-of-range
+    /// value.
+    pub fn set_group_continuity(
+        comp: &mut Component,
+        feature: FeatureId,
+        continuity: SurfaceContinuityTypes,
+    ) -> Result<(), FeatureError> {
+        Self::set_group_continuity_raw(comp, feature, continuity.api_value())
+    }
+
+    /// `groupContinuity` (set [RB], §5.2) from the raw API integer: the gate
+    /// first (§1.6), then the shared range check fails every value outside
+    /// 0..=2 with code 3 (§24.7), then the store.
+    ///
+    /// # Errors
+    /// Code 3 for a feature that cannot be edited, then for an out-of-range
+    /// value.
+    pub fn set_group_continuity_raw(
+        comp: &mut Component,
+        feature: FeatureId,
+        value: i32,
+    ) -> Result<(), FeatureError> {
+        comp.rollback_state(feature).check()?;
+        if SurfaceContinuityTypes::from_api_value(value).is_none() {
+            return Err(FeatureError::EnumOutOfRange("groupContinuity"));
+        }
+        let continuity = match value {
+            1 => SurfaceContinuityTypes::TangentSurfaceContinuityType,
+            2 => SurfaceContinuityTypes::CurvatureSurfaceContinuityType,
+            _ => SurfaceContinuityTypes::ConnectedSurfaceContinuityType,
+        };
+        if let Some(s) = comp.patch_state_mut(feature) {
+            s.set_group_continuity(continuity);
+        }
+        Ok(())
+    }
+
+    /// `groupWeight` (set [RB], §5.2): the gate first (§1.6), then the input
+    /// setter's value check (`1804ac110`: <= 0 fails, except exactly -1.0),
+    /// then the store.
+    ///
+    /// # Errors
+    /// Code 3 for a feature that cannot be edited, then for a value <= 0 that
+    /// is not exactly -1.0.
+    pub fn set_group_weight(
+        comp: &mut Component,
+        feature: FeatureId,
+        weight: f64,
+    ) -> Result<(), FeatureError> {
+        comp.rollback_state(feature).check()?;
+        if weight <= 0.0 && weight != -1.0 {
+            return Err(FeatureError::InvalidArgument("groupWeight"));
+        }
+        if let Some(s) = comp.patch_state_mut(feature) {
+            s.set_group_weight(weight);
+        }
+        Ok(())
+    }
+
+    /// `groupIsContinuityDirectionFlipped` (set [RB], §5.2): the gate first,
+    /// then the store.
+    ///
+    /// # Errors
+    /// Code 3 for a feature that cannot be edited (§1.6).
+    pub fn set_group_is_continuity_direction_flipped(
+        comp: &mut Component,
+        feature: FeatureId,
+        flipped: bool,
+    ) -> Result<(), FeatureError> {
+        comp.rollback_state(feature).check()?;
+        if let Some(s) = comp.patch_state_mut(feature) {
+            s.set_group_is_continuity_direction_flipped(flipped);
+        }
+        Ok(())
+    }
+
+    /// `setContinuity(continuity, weight, flipped) -> bool` (set [RB], §5.2,
+    /// `1804a7000`): the roll-back gate runs **first** (§5.2: "runs the rollTo
+    /// gate ... rebuilds an input from the feature, calls this same input
+    /// setter"), then the rebuilt input applies every input-setter check (the
+    /// caller sees their code 3, §1.2), then the arrays are committed to the
+    /// state together with the grouping-clear side effect (§22.1 fixtures).
+    /// The named undo-step commit (a failed commit is code 2) is not modelled
+    /// (capture item, `UNCERTAIN.md`).
+    ///
+    /// # Errors
+    /// Code 3 for a feature that cannot be edited (§1.6), then for any
+    /// input-setter check failure (§5.2).
+    pub fn set_continuity(
+        comp: &mut Component,
+        feature: FeatureId,
+        continuity: Option<Vec<i32>>,
+        weight: Option<Vec<f64>>,
+        flipped: Option<Vec<bool>>,
+    ) -> Result<bool, FeatureError> {
+        comp.rollback_state(feature).check()?;
+        if let Some(s) = comp.patch_state_mut(feature) {
+            // Rebuild an input from the feature (§1.6) and re-run the input
+            // setter, so every check applies and its code 3 is what the
+            // caller sees (§5.2, §1.2).
+            let mut rebuilt = PatchFeatureInput::new();
+            rebuilt.boundary_curve = s.boundary_curve.clone();
+            rebuilt.operation = s.operation;
+            rebuilt.is_group_edges = s.is_group_edges;
+            rebuilt.group_continuity = s.group_continuity;
+            rebuilt.group_weight = s.group_weight;
+            rebuilt.group_is_continuity_direction_flipped = s.group_is_continuity_direction_flipped;
+            rebuilt.continuity_values = s.continuity_values.clone();
+            rebuilt.continuity_weights = s.continuity_weights.clone();
+            rebuilt.continuity_flipped = s.continuity_flipped.clone();
+            rebuilt.set_continuity(continuity, weight, flipped)?;
+            s.set_continuity_arrays(
+                rebuilt.continuity_values.clone(),
+                rebuilt.continuity_weights.clone(),
+                rebuilt.continuity_flipped.clone(),
+            );
+        }
+        Ok(true)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::component::ComponentId;
+    use crate::error::FeatureErrorCode;
+    use crate::{Component, add_patch};
+
+    fn curve() -> PatchBoundaryCurve {
+        PatchBoundaryCurve::BRepEdge(EdgeId::new(0))
+    }
+
+    fn closed_path() -> PatchBoundaryCurve {
+        PatchBoundaryCurve::Path(Path::from_entities_closed(
+            vec![
+                PathEntity::BRepEdge(EdgeId::new(0)),
+                PathEntity::BRepEdge(EdgeId::new(1)),
+            ],
+            true,
+        ))
+    }
+
+    fn sketch_curve() -> SketchCurveId {
+        SketchCurveId(ComponentId::NULL, 0)
+    }
+
+    #[test]
+    fn create_input_defaults() {
+        // §5.2 defaults: the constructor stores operation 3, continuity and
+        // groupContinuity Connected, isGroupEdges true, groupWeight 0.5
+        // (code-confirmed), flip flag false, the reference fields null.
+        let input = PatchFeatureInput::new();
+        assert_eq!(input.operation(), 3);
+        assert_eq!(
+            input.continuity(),
+            SurfaceContinuityTypes::ConnectedSurfaceContinuityType
+        );
+        assert_eq!(
+            input.group_continuity(),
+            SurfaceContinuityTypes::ConnectedSurfaceContinuityType
+        );
+        assert!(input.is_group_edges());
+        assert_eq!(input.group_weight(), 0.5);
+        assert!(!input.group_is_continuity_direction_flipped());
+        assert!(input.boundary_curve().is_none());
+        assert!(input.target_base_feature().is_none());
+        assert!(input.creation_occurrence().is_none());
+        assert!(input.interior_rails_and_points().is_none());
+    }
+
+    #[test]
+    fn create_input_operation_rule() {
+        // §5.2 (1804ad3f0/1804af980): createInput rejects any operation
+        // outside {3, 4} with the setter's code 3.
+        for value in [0, 1, 2, 5, -1] {
+            let err = PatchFeatures::create_input_raw(Some(curve()), value).unwrap_err();
+            assert!(matches!(err, FeatureError::InvalidArgument("operation")));
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        }
+        let input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+        assert_eq!(input.operation(), 3);
+        assert_eq!(
+            input.operation_typed(),
+            Some(FeatureOperations::NewBodyFeatureOperation)
+        );
+        let input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewComponentFeatureOperation)
+                .unwrap();
+        assert_eq!(
+            input.operation_typed(),
+            Some(FeatureOperations::NewComponentFeatureOperation)
+        );
+    }
+
+    #[test]
+    fn create_input_null_boundary_first() {
+        // §24.7 general rule: a null boundary curve fails with code 3, before
+        // the operation rule (argument order).
+        let err = PatchFeatures::create_input_raw(None, 0).unwrap_err();
+        assert!(matches!(err, FeatureError::NullArgument("boundaryCurve")));
+    }
+
+    #[test]
+    fn boundary_curve_forms() {
+        // §5.2: the five accepted source forms store and read back.
+        let forms = [
+            PatchBoundaryCurve::Profile(ProfileId(ComponentId::NULL, 0)),
+            PatchBoundaryCurve::SketchCurve(sketch_curve()),
+            PatchBoundaryCurve::BRepEdge(EdgeId::new(3)),
+            PatchBoundaryCurve::Collection(vec![
+                PathEntity::BRepEdge(EdgeId::new(0)),
+                PathEntity::SketchCurve(sketch_curve()),
+            ]),
+            closed_path(),
+        ];
+        for form in forms {
+            let input = PatchFeatures::create_input(
+                form.clone(),
+                FeatureOperations::NewBodyFeatureOperation,
+            )
+            .unwrap();
+            assert_eq!(input.boundary_curve(), Some(&form));
+        }
+    }
+
+    #[test]
+    fn group_weight_setter() {
+        // §5.2 (1804ac110): <= 0 fails except exactly -1.0; no upper bound.
+        let mut input = PatchFeatureInput::new();
+        let err = input.set_group_weight(0.0).unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument("groupWeight")));
+        let err = input.set_group_weight(-2.0).unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument("groupWeight")));
+        input.set_group_weight(-1.0).unwrap();
+        assert_eq!(input.group_weight(), -1.0);
+        input.set_group_weight(1e9).unwrap();
+        assert_eq!(input.group_weight(), 1e9);
+    }
+
+    #[test]
+    fn continuity_property_setter() {
+        // The RETIRED property: typed round-trip; the raw setter range-checks
+        // 0..=2 (§24.7).
+        let mut input = PatchFeatureInput::new();
+        input
+            .set_continuity_value(SurfaceContinuityTypes::TangentSurfaceContinuityType)
+            .unwrap();
+        assert_eq!(
+            input.continuity(),
+            SurfaceContinuityTypes::TangentSurfaceContinuityType
+        );
+        let err = input.set_continuity_value_raw(3).unwrap_err();
+        assert!(matches!(err, FeatureError::EnumOutOfRange("continuity")));
+        let err = input.set_group_continuity_raw(-1).unwrap_err();
+        assert!(matches!(
+            err,
+            FeatureError::EnumOutOfRange("groupContinuity")
+        ));
+        input
+            .set_group_continuity(SurfaceContinuityTypes::CurvatureSurfaceContinuityType)
+            .unwrap();
+        assert_eq!(
+            input.group_continuity(),
+            SurfaceContinuityTypes::CurvatureSurfaceContinuityType
+        );
+    }
+
+    #[test]
+    fn set_continuity_input_checks() {
+        // §5.2 (1804ad7b0) check order: null/empty continuity, then the length
+        // mismatches, then the value walk.
+        let mut input = PatchFeatureInput::new();
+        let err = input.set_continuity(None, None, None).unwrap_err();
+        assert!(matches!(err, FeatureError::NullArgument("continuity")));
+        let err = input
+            .set_continuity(Some(Vec::new()), Some(vec![0.5]), Some(vec![false]))
+            .unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument("continuity")));
+        let err = input
+            .set_continuity(Some(vec![1, 2]), Some(vec![0.5]), Some(vec![false]))
+            .unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument("weight")));
+        let err = input
+            .set_continuity(Some(vec![1, 2]), Some(vec![0.5, 0.5]), None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            FeatureError::InvalidArgument("isContinuityDirectionFlipped")
+        ));
+        let err = input
+            .set_continuity(Some(vec![3]), Some(vec![0.5]), Some(vec![false]))
+            .unwrap_err();
+        assert!(matches!(err, FeatureError::EnumOutOfRange("continuity")));
+        let err = input
+            .set_continuity(Some(vec![1]), Some(vec![-2.0]), Some(vec![false]))
+            .unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument("weight")));
+        // -1.0 and 0.0 are accepted weights (§5.2).
+        assert!(
+            input
+                .set_continuity(
+                    Some(vec![1, 0]),
+                    Some(vec![-1.0, 0.0]),
+                    Some(vec![true, false])
+                )
+                .unwrap()
+        );
+        assert_eq!(input.continuity_values(), &[1, 0]);
+        assert_eq!(input.continuity_weights(), &[-1.0, 0.0]);
+        assert_eq!(input.continuity_flipped(), &[true, false]);
+        // A successful setContinuity cleared the grouping (§22.1 fixtures).
+        assert!(!input.is_group_edges());
+    }
+
+    #[test]
+    fn interior_rails_and_points() {
+        // §5.2: the collection stores; null clears; nested groups model.
+        let mut input = PatchFeatureInput::new();
+        let points = vec![
+            PatchInteriorEntity::SketchPoint(SketchPointId(ComponentId::NULL, 1)),
+            PatchInteriorEntity::Collection(vec![PatchInteriorEntity::BRepEdge(EdgeId::new(2))]),
+            PatchInteriorEntity::ConstructionPoint(ConstructionPointId(ComponentId::NULL, 3)),
+        ];
+        input.set_interior_rails_and_points(Some(points.clone()));
+        assert_eq!(input.interior_rails_and_points(), Some(points.as_slice()));
+        input.set_interior_rails_and_points(None);
+        assert!(input.interior_rails_and_points().is_none());
+    }
+
+    #[test]
+    fn add_stores_state_parametric() {
+        // §5.2 + §6.3: the parametric feature stores its state; the readbacks
+        // report it.
+        let mut comp = Component::new();
+        let input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+        let id = add_patch(&mut comp, &input).unwrap();
+        let feature = PatchFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(feature.id(), id);
+        assert_eq!(feature.boundary_curve(), Some(&curve()));
+        assert_eq!(feature.operation(), Some(3));
+        assert_eq!(
+            feature.continuity(),
+            Some(SurfaceContinuityTypes::ConnectedSurfaceContinuityType)
+        );
+        assert_eq!(feature.is_group_edges(), Some(true));
+        assert_eq!(feature.group_weight(), Some(0.5));
+        assert_eq!(PatchFeatures::new(&Component::new()).count(), 0);
+    }
+
+    #[test]
+    fn add_no_role_parameters() {
+        // CF-136: §5.2 names no ModelParameter property and §24.6 has no patch
+        // row — the family allocates no role parameters on either design kind.
+        let mut comp = Component::new();
+        let input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+        let id = add_patch(&mut comp, &input).unwrap();
+        assert!(comp.feature(id).unwrap().parameters().is_empty());
+        let mut comp = Component::new_direct();
+        let input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+        let id = add_patch(&mut comp, &input).unwrap();
+        assert!(comp.feature(id).unwrap().parameters().is_empty());
+    }
+
+    #[test]
+    fn add_direct_design_state_null() {
+        // §6.3 state pattern: a direct feature has no state (the readbacks are
+        // null), and the gated setters fail (no timeline object, §1.6).
+        let mut comp = Component::new_direct();
+        let input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+        let id = add_patch(&mut comp, &input).unwrap();
+        let feature = PatchFeature::new(&comp, id);
+        assert!(feature.boundary_curve().is_none());
+        assert!(feature.operation().is_none());
+        assert!(feature.is_group_edges().is_none());
+        assert!(feature.group_weight().is_none());
+        assert!(feature.continuity_values().is_none());
+        let err = PatchFeature::set_is_group_edges(&mut comp, id, false).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    fn gated_setters_need_rollback() {
+        // §1.6/§21.1d: the marker is at the end — every gated member fails
+        // with code 3; after the roll they store.
+        let mut comp = Component::new();
+        let input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+        let id = add_patch(&mut comp, &input).unwrap();
+        let err = PatchFeature::set_boundary_curve(
+            &mut comp,
+            id,
+            Some(PatchBoundaryCurve::SketchCurve(sketch_curve())),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = PatchFeature::set_group_weight(&mut comp, id, 0.25).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = PatchFeature::set_group_continuity(
+            &mut comp,
+            id,
+            SurfaceContinuityTypes::TangentSurfaceContinuityType,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = PatchFeature::set_interior_rails_and_points(&mut comp, id, None).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = PatchFeature::set_is_group_edges(&mut comp, id, false).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = PatchFeature::set_group_is_continuity_direction_flipped(&mut comp, id, true)
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = PatchFeature::set_continuity_value(
+            &mut comp,
+            id,
+            SurfaceContinuityTypes::TangentSurfaceContinuityType,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = PatchFeature::set_continuity(
+            &mut comp,
+            id,
+            Some(vec![1]),
+            Some(vec![0.5]),
+            Some(vec![false]),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        // Roll the marker to the feature: the setters store.
+        comp.roll_to(id).unwrap();
+        PatchFeature::set_boundary_curve(
+            &mut comp,
+            id,
+            Some(PatchBoundaryCurve::SketchCurve(sketch_curve())),
+        )
+        .unwrap();
+        PatchFeature::set_group_weight(&mut comp, id, 0.25).unwrap();
+        PatchFeature::set_group_continuity(
+            &mut comp,
+            id,
+            SurfaceContinuityTypes::TangentSurfaceContinuityType,
+        )
+        .unwrap();
+        PatchFeature::set_is_group_edges(&mut comp, id, false).unwrap();
+        PatchFeature::set_group_is_continuity_direction_flipped(&mut comp, id, true).unwrap();
+        PatchFeature::set_continuity_value(
+            &mut comp,
+            id,
+            SurfaceContinuityTypes::CurvatureSurfaceContinuityType,
+        )
+        .unwrap();
+        let feature = PatchFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(
+            feature.boundary_curve(),
+            Some(&PatchBoundaryCurve::SketchCurve(sketch_curve()))
+        );
+        assert_eq!(feature.group_weight(), Some(0.25));
+        assert_eq!(
+            feature.group_continuity(),
+            Some(SurfaceContinuityTypes::TangentSurfaceContinuityType)
+        );
+        assert!(!feature.is_group_edges().unwrap());
+        assert!(feature.group_is_continuity_direction_flipped().unwrap());
+        assert_eq!(
+            feature.continuity(),
+            Some(SurfaceContinuityTypes::CurvatureSurfaceContinuityType)
+        );
+    }
+
+    #[test]
+    fn feature_set_continuity_gate_first() {
+        // §5.2 ordering: the gate runs first — an invalid array fails with the
+        // gate's code 3 before the input-setter checks even run; after the
+        // roll the input-setter checks apply.
+        let mut comp = Component::new();
+        let input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+        let id = add_patch(&mut comp, &input).unwrap();
+        let err = PatchFeature::set_continuity(&mut comp, id, None, None, None).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        comp.roll_to(id).unwrap();
+        let err = PatchFeature::set_continuity(&mut comp, id, None, None, None).unwrap_err();
+        assert!(matches!(err, FeatureError::NullArgument("continuity")));
+        let err = PatchFeature::set_continuity(
+            &mut comp,
+            id,
+            Some(vec![1, 2]),
+            Some(vec![0.5]),
+            Some(vec![false]),
+        )
+        .unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument("weight")));
+        assert!(
+            PatchFeature::set_continuity(
+                &mut comp,
+                id,
+                Some(vec![1, 2]),
+                Some(vec![0.5, 0.5]),
+                Some(vec![false, true])
+            )
+            .unwrap()
+        );
+        let feature = PatchFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(feature.continuity_values(), Some(&[1, 2][..]));
+        assert_eq!(feature.continuity_weights(), Some(&[0.5, 0.5][..]));
+        assert_eq!(feature.continuity_flipped(), Some(&[false, true][..]));
+    }
+
+    #[test]
+    fn feature_set_continuity_clears_grouping() {
+        // §22.1 fixtures: a successful setContinuity cleared the grouping —
+        // the feature readback reports it even though the input set
+        // isGroupEdges true at create time.
+        let mut comp = Component::new();
+        let input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+        let id = add_patch(&mut comp, &input).unwrap();
+        comp.roll_to(id).unwrap();
+        assert_eq!(PatchFeature::new(&comp, id).is_group_edges(), Some(true));
+        PatchFeature::set_continuity(
+            &mut comp,
+            id,
+            Some(vec![1]),
+            Some(vec![0.5]),
+            Some(vec![false]),
+        )
+        .unwrap();
+        let feature = PatchFeatures::new(&comp).item(0).unwrap();
+        assert!(!feature.is_group_edges().unwrap());
+    }
+
+    #[test]
+    fn feature_group_weight_value_check_after_gate() {
+        // §1.6 ordering: gate first, then the input setter's value check.
+        let mut comp = Component::new();
+        let input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+        let id = add_patch(&mut comp, &input).unwrap();
+        comp.roll_to(id).unwrap();
+        let err = PatchFeature::set_group_weight(&mut comp, id, 0.0).unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument("groupWeight")));
+        PatchFeature::set_group_weight(&mut comp, id, -1.0).unwrap();
+        assert_eq!(PatchFeature::new(&comp, id).group_weight(), Some(-1.0));
+        // The groupContinuity raw range check runs after the gate too.
+        let err = PatchFeature::set_group_continuity_raw(&mut comp, id, 7).unwrap_err();
+        assert!(matches!(
+            err,
+            FeatureError::EnumOutOfRange("groupContinuity")
+        ));
+    }
+
+    #[test]
+    fn interior_rails_state_gated() {
+        // §5.2: interiorRailsAndPoints stores and reads back state-gated.
+        let mut comp = Component::new();
+        let mut input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+        input.set_interior_rails_and_points(Some(vec![PatchInteriorEntity::SketchPoint(
+            SketchPointId(ComponentId::NULL, 0),
+        )]));
+        let id = add_patch(&mut comp, &input).unwrap();
+        let feature = PatchFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(
+            feature.interior_rails_and_points(),
+            Some(
+                &[PatchInteriorEntity::SketchPoint(SketchPointId(
+                    ComponentId::NULL,
+                    0
+                ))][..]
+            )
+        );
+        // The gated setter replaces it after the roll.
+        comp.roll_to(id).unwrap();
+        PatchFeature::set_interior_rails_and_points(&mut comp, id, None).unwrap();
+        let feature = PatchFeatures::new(&comp).item(0).unwrap();
+        assert!(feature.interior_rails_and_points().is_none());
+    }
+
+    #[test]
+    fn item_by_name_and_default_name() {
+        // The provisional display name (§23.3 has no Patch key — CF-135): the
+        // per-class running number appends to "Patch".
+        let mut comp = Component::new();
+        let input =
+            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+        add_patch(&mut comp, &input).unwrap();
+        let input2 = PatchFeatures::create_input(
+            closed_path(),
+            FeatureOperations::NewComponentFeatureOperation,
+        )
+        .unwrap();
+        add_patch(&mut comp, &input2).unwrap();
+        let collection = PatchFeatures::new(&comp);
+        assert_eq!(collection.count(), 2);
+        let first = collection.item(0).unwrap();
+        assert_eq!(first.feature().unwrap().name(), "Patch1");
+        assert!(collection.item_by_name("Patch1").is_some());
+        assert!(collection.item_by_name("Patch2").is_some());
+        assert!(collection.item_by_name("Nope").is_none());
+        assert!(collection.item(2).is_err());
+    }
+}

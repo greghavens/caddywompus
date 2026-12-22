@@ -1339,3 +1339,62 @@ fails its own gated setters even after the roll.
 **Needs:** differential confirmation of the gated setters on a
 NewComponent offset feature.
 **Pin:** `offset_edit_mode_operation_rebuild`.
+
+### CF-135 — Patch default-name key
+Patch is not in the §23.3 name-key table. The model follows the Revolve
+precedent: the provisional key "FeaturePatch" and the per-class running
+display name "Patch1". The key is unsettled.
+**Needs:** differential confirmation of the Patch default-name key and
+display name.
+**Pin:** `patch_default_name_key`.
+
+### CF-136 — Patch role-parameter allocation
+§5.2 names no `ModelParameter` property for the patch family and §24.6 has
+no patch row. The model allocates no role parameters on either design kind.
+Whether the original allocates any parameter (even a placeholder) at patch
+`add` is unsettled.
+**Needs:** differential confirmation of the patch feature's parameter list
+at `add`.
+**Pin:** `patch_no_role_parameters`.
+
+### CF-137 — Patch boundaryCurve readback shape
+§5.2 states the read rule returns an ObjectCollection of sketch curves or
+BRep edges (the resolved boundary), not the source form. The model returns
+the stored source form (Profile / SketchCurve / BRepEdge / Collection /
+Path). The conversion to the resolved edge collection is unsettled.
+**Needs:** differential confirmation of the `boundaryCurve` getter on a
+patch feature.
+**Pin:** `patch_boundary_curve_readback_shape`.
+
+### CF-138 — Patch continuity length at add
+§5.2 settles the `setContinuity` input checks (lengths must agree, values in
+range) but not whether `add` (or recompute) compares the array lengths
+against the boundary edge count. The model accepts any lengths at `add`.
+**Needs:** differential confirmation of `add` with a continuity array whose
+length differs from the boundary edge count.
+**Pin:** `patch_continuity_length_at_add`.
+
+### CF-139 — Patch boundary closedness rules
+§5.2 states the kernel closedness rules (an open curve/edge gets connected
+curves/edges found to close the loop; a collection or Path must be closed)
+but these are BRep properties the model layer cannot read. The model stores
+the source and applies no closedness check.
+**Needs:** differential confirmation of `add`/recompute with open and closed
+boundary sources.
+**Pin:** `patch_boundary_closedness_rules`.
+
+### CF-140 — Patch setContinuity undo commit
+§5.2 states the feature `setContinuity` commits the edit as one named undo
+step (a failed commit is code 2). The model stores the arrays directly; the
+undo-step machinery is not modelled.
+**Needs:** differential confirmation of the undo-step behaviour of
+`setContinuity`.
+**Pin:** `patch_set_continuity_undo_commit`.
+
+### CF-141 — Patch add without a boundary curve
+§5.2 settles no rule for `add` on an input built without `createInput` (no
+boundary curve). The model accepts it (the operation setter already filtered
+the value; nothing else is checked).
+**Needs:** differential confirmation of `add` on a boundary-less patch
+input.
+**Pin:** `patch_add_without_boundary_curve`.
