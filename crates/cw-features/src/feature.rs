@@ -1024,7 +1024,7 @@ mod tests {
         let mut taken = HashSet::new();
         assert_eq!(unique_name("Extrude1", &taken), "Extrude1");
         taken.insert("Extrude1".to_owned());
-        // The first duplicate gets the suffix " (1)" (U-NM2 wine fixture).
+        // The first duplicate gets the suffix " (1)".
         assert_eq!(unique_name("Extrude1", &taken), "Extrude1 (1)");
         taken.insert("Extrude1 (1)".to_owned());
         assert_eq!(unique_name("Extrude1", &taken), "Extrude1 (2)");
