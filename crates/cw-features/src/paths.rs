@@ -46,8 +46,8 @@
 //!
 //! §6.2 `PathEntity` readbacks: [`PathEntityView`] (`Path::entity_view`)
 //! exposes `curve`, `curveType`, `parentPath` and `isOpposedToEntity`. The
-//! curve readback resolves the registered geometry (a fresh copy each call,
-//! as the original makes a new Curve3D each call); an unregistered entity
+//! curve readback resolves the registered geometry (a fresh copy each
+//! call); an unregistered entity
 //! has no geometry in the handle layer and reads none.
 //!
 //! Open items (pins in `tests/uncertain_pins.rs`, register in
@@ -55,7 +55,7 @@
 //! option-1 closed-edge exception and the option-3/4 free-edge precondition
 //! on unregistered edges (CF-143, CF-144), the collection end-to-end rule on
 //! unregistered entities (CF-145) and the untraced `curve` getter null-flag
-//! state at offset `0x58` (CF-228).
+//! state (CF-228).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -579,7 +579,7 @@ fn settle_path(path: &mut Path) {
 
 /// The create body (§6.1): the builder result becomes the path; the closure
 /// and orientation flags settle from the registered geometry when the whole
-/// chain has it (kernel-computed in the original).
+/// chain has it (computed by the kernel).
 fn create_inner(
     source: &ChainedCurveSource,
     options: ChainedCurveOptions,
@@ -635,10 +635,10 @@ impl<'a> PathEntityView<'a> {
     }
 
     /// The settled curve (§6.2 `curve`): the registered geometry's curve — a
-    /// fresh copy each call, as the original makes a new Curve3D each call.
+    /// fresh copy each call.
     /// `None` while the entity's geometry is unregistered: the handle layer
-    /// carries no geometry (the untraced null-flag state of the original
-    /// getter is the CF-228 pin).
+    /// carries no geometry (the getter's null-flag state is
+    /// the CF-228 pin).
     #[must_use]
     pub fn curve(&self) -> Option<Curve3D> {
         registered_geometry(&self.entity()).map(|geometry| geometry.curve().clone())
