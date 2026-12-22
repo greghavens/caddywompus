@@ -22,6 +22,9 @@
 //! Units are centimetres, as everywhere in caddywompus.
 
 #![warn(missing_docs)]
+// Comparisons such as `!(a < b)` are written so that a NaN operand takes the reference
+// product's branch; rewriting them through `partial_cmp` would hide that.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 pub mod basis;
 pub mod convert;
