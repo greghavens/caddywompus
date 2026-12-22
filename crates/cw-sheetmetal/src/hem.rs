@@ -1844,7 +1844,7 @@ mod tests {
     #[test]
     fn redefine_refuses_the_same_values_as_the_setters() {
         // §1.10: the redefineAs* members build the same request and refuse the same
-        // values. A failed call changes nothing (U-70 modeled).
+        // values. A failed call changes nothing.
         let mut features = plate_features();
         let feature = features.add(flat_input()).unwrap();
         assert!(feature.timeline_object().roll_to(true));
