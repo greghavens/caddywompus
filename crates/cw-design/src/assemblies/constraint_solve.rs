@@ -26,15 +26,9 @@ pub(crate) enum Prim {
     /// A point.
     Point([f64; 3]),
     /// A line through `origin` along unit `dir`.
-    Axis {
-        origin: [f64; 3],
-        dir: [f64; 3],
-    },
+    Axis { origin: [f64; 3], dir: [f64; 3] },
     /// A plane through `origin` with unit `normal`.
-    Plane {
-        origin: [f64; 3],
-        normal: [f64; 3],
-    },
+    Plane { origin: [f64; 3], normal: [f64; 3] },
     /// A circle: centre, unit normal and radius.
     Circle {
         center: [f64; 3],
@@ -42,10 +36,7 @@ pub(crate) enum Prim {
         radius: f64,
     },
     /// A sphere.
-    Sphere {
-        center: [f64; 3],
-        radius: f64,
-    },
+    Sphere { center: [f64; 3], radius: f64 },
     /// A cylinder about an axis.
     Cylinder {
         origin: [f64; 3],
@@ -102,7 +93,11 @@ impl Prim {
                 center: p(*center),
                 radius: *radius,
             },
-            Self::Cylinder { origin, dir, radius } => Self::Cylinder {
+            Self::Cylinder {
+                origin,
+                dir,
+                radius,
+            } => Self::Cylinder {
                 origin: p(*origin),
                 dir: v(*dir),
                 radius: *radius,
@@ -184,12 +179,11 @@ pub(crate) fn align_prim(g: &Geo) -> Option<Prim> {
         Geo::Plane(_) | Geo::Profile { .. } => plane_prim(g),
         Geo::Face { surface, .. } => match surface {
             SurfaceGeometry::Plane(_) => plane_prim(g),
-            SurfaceGeometry::Cylinder { origin, axis, .. } | SurfaceGeometry::Cone { origin, axis, .. } => {
-                Some(Prim::Axis {
-                    origin: *origin,
-                    dir: unit(*axis)?,
-                })
-            }
+            SurfaceGeometry::Cylinder { origin, axis, .. }
+            | SurfaceGeometry::Cone { origin, axis, .. } => Some(Prim::Axis {
+                origin: *origin,
+                dir: unit(*axis)?,
+            }),
             SurfaceGeometry::Sphere { center, .. } => Some(Prim::Point(*center)),
             SurfaceGeometry::Torus {
                 center,
@@ -240,7 +234,11 @@ pub(crate) fn tangent_prim(g: &Geo) -> Option<Prim> {
             ..
         } => Some(match surface {
             SurfaceGeometry::Plane(_) => plane_prim(g)?,
-            SurfaceGeometry::Cylinder { origin, axis, radius } => Prim::Cylinder {
+            SurfaceGeometry::Cylinder {
+                origin,
+                axis,
+                radius,
+            } => Prim::Cylinder {
                 origin: *origin,
                 dir: unit(*axis)?,
                 radius: *radius,
@@ -335,11 +333,20 @@ pub(crate) fn tangent_supported(a: &Prim, b: &Prim) -> bool {
     use Class::{Axis, Circle, Cylinder, Plane};
     let (ca, cb) = (class(a), class(b));
     let pair = |x, y| (ca == x && cb == y) || (ca == y && cb == x);
-    let face = |c: Class| matches!(c, Class::Plane | Class::Sphere | Class::Cylinder | Class::Cone | Class::Surface);
+    let face = |c: Class| {
+        matches!(
+            c,
+            Class::Plane | Class::Sphere | Class::Cylinder | Class::Cone | Class::Surface
+        )
+    };
     if face(ca) && face(cb) {
         return !(ca == Plane && cb == Plane);
     }
-    pair(Plane, Circle) || pair(Circle, Cylinder) || pair(Axis, Cylinder) || pair(Circle, Circle) || pair(Axis, Circle)
+    pair(Plane, Circle)
+        || pair(Circle, Cylinder)
+        || pair(Axis, Cylinder)
+        || pair(Circle, Circle)
+        || pair(Axis, Circle)
 }
 
 /// The number of rows an align pair writes.
@@ -369,10 +376,12 @@ pub(crate) fn align_residual(a: &Prim, b: &Prim, offset: f64, flipped: bool, out
     let s = if flipped { -1.0 } else { 1.0 };
     match (a, b) {
         (Prim::Point(p), Prim::Point(q)) => put(out, 0, sub(*p, *q)),
-        (Prim::Point(p), Prim::Axis { origin, dir }) | (Prim::Axis { origin, dir }, Prim::Point(p)) => {
+        (Prim::Point(p), Prim::Axis { origin, dir })
+        | (Prim::Axis { origin, dir }, Prim::Point(p)) => {
             put(out, 0, across(sub(*p, *origin), *dir));
         }
-        (Prim::Point(p), Prim::Plane { origin, normal }) | (Prim::Plane { origin, normal }, Prim::Point(p)) => {
+        (Prim::Point(p), Prim::Plane { origin, normal })
+        | (Prim::Plane { origin, normal }, Prim::Point(p)) => {
             out[0] = dot(sub(*p, *origin), *normal) - offset;
         }
         (Prim::Axis { origin: o, dir: d }, Prim::Plane { origin, normal })
@@ -380,32 +389,74 @@ pub(crate) fn align_residual(a: &Prim, b: &Prim, offset: f64, flipped: bool, out
             out[0] = dot(*d, *normal);
             out[1] = dot(sub(*o, *origin), *normal) - offset;
         }
-        (Prim::Plane { origin: o1, normal: n1 }, Prim::Plane { origin: o2, normal: n2 }) => {
+        (
+            Prim::Plane {
+                origin: o1,
+                normal: n1,
+            },
+            Prim::Plane {
+                origin: o2,
+                normal: n2,
+            },
+        ) => {
             put(out, 0, add(*n1, scale(*n2, s)));
             out[3] = dot(sub(*o1, *o2), *n2) - offset;
         }
-        (Prim::Axis { origin: o1, dir: d1 }, Prim::Axis { origin: o2, dir: d2 }) => {
+        (
+            Prim::Axis {
+                origin: o1,
+                dir: d1,
+            },
+            Prim::Axis {
+                origin: o2,
+                dir: d2,
+            },
+        ) => {
             put(out, 0, across(sub(*o1, *o2), *d2));
             put(out, 3, add(*d1, scale(*d2, s)));
         }
         (
             Prim::Circle {
-                center: c1, normal: n1, ..
+                center: c1,
+                normal: n1,
+                ..
             },
             Prim::Circle {
-                center: c2, normal: n2, ..
+                center: c2,
+                normal: n2,
+                ..
             },
         ) => {
             put(out, 0, sub(*c1, add(*c2, scale(*n2, offset))));
             put(out, 3, add(*n1, scale(*n2, s)));
         }
-        (Prim::Circle { center, normal: nc, .. }, Prim::Plane { origin, normal })
-        | (Prim::Plane { origin, normal }, Prim::Circle { center, normal: nc, .. }) => {
+        (
+            Prim::Circle {
+                center, normal: nc, ..
+            },
+            Prim::Plane { origin, normal },
+        )
+        | (
+            Prim::Plane { origin, normal },
+            Prim::Circle {
+                center, normal: nc, ..
+            },
+        ) => {
             put(out, 0, add(*nc, scale(*normal, s)));
             out[3] = dot(sub(*center, *origin), *normal) - offset;
         }
-        (Prim::Circle { center, normal: nc, .. }, Prim::Axis { origin, dir })
-        | (Prim::Axis { origin, dir }, Prim::Circle { center, normal: nc, .. }) => {
+        (
+            Prim::Circle {
+                center, normal: nc, ..
+            },
+            Prim::Axis { origin, dir },
+        )
+        | (
+            Prim::Axis { origin, dir },
+            Prim::Circle {
+                center, normal: nc, ..
+            },
+        ) => {
             put(out, 0, across(sub(*center, *origin), *dir));
             put(out, 3, add(*nc, scale(*dir, s)));
         }
@@ -476,11 +527,16 @@ pub(crate) fn centered_residual(mid: &Prim, other: &Prim, out: &mut [f64]) {
             out[0] = dot(*dir, *normal);
             out[1] = dot(sub(*o, *origin), *normal);
         }
-        Prim::Plane { origin: o, normal: n } => {
+        Prim::Plane {
+            origin: o,
+            normal: n,
+        } => {
             put(out, 0, cross(*n, *normal));
             out[3] = dot(sub(*o, *origin), *normal);
         }
-        Prim::Circle { center, normal: n, .. } => {
+        Prim::Circle {
+            center, normal: n, ..
+        } => {
             // A curve in the midplane: its normal along the midplane's normal.
             put(out, 0, cross(*n, *normal));
             out[3] = dot(sub(*center, *origin), *normal);
@@ -493,7 +549,12 @@ pub(crate) fn centered_residual(mid: &Prim, other: &Prim, out: &mut [f64]) {
 pub(crate) fn tangent_rows(a: &Prim, b: &Prim) -> usize {
     use Class::{Axis, Circle, Cone, Cylinder, Plane};
     match (class(a), class(b)) {
-        (Plane, Cylinder) | (Cylinder, Plane) | (Plane, Cone) | (Cone, Plane) | (Plane, Circle) | (Circle, Plane) => 2,
+        (Plane, Cylinder)
+        | (Cylinder, Plane)
+        | (Plane, Cone)
+        | (Cone, Plane)
+        | (Plane, Circle)
+        | (Circle, Plane) => 2,
         (Cylinder, Cylinder) | (Axis, Cylinder) | (Cylinder, Axis) => 4,
         (Circle, Circle) => 5,
         (Axis, Circle) | (Circle, Axis) => 3,
@@ -517,18 +578,29 @@ fn cone_distance(p: [f64; 3], apex: [f64; 3], dir: [f64; 3], half_angle: f64) ->
 /// The closest point of a primitive surface to `p`, with its outward normal.
 fn surface_point(s: &Prim, p: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
     match s {
-        Prim::Plane { origin, normal } => Some((sub(p, scale(*normal, dot(sub(p, *origin), *normal))), *normal)),
+        Prim::Plane { origin, normal } => Some((
+            sub(p, scale(*normal, dot(sub(p, *origin), *normal))),
+            *normal,
+        )),
         Prim::Sphere { center, radius } => {
             let n = unit(sub(p, *center))?;
             Some((add(*center, scale(n, *radius)), n))
         }
-        Prim::Cylinder { origin, dir, radius } => {
+        Prim::Cylinder {
+            origin,
+            dir,
+            radius,
+        } => {
             let v = sub(p, *origin);
             let n = unit(across(v, *dir))?;
             let foot = add(*origin, scale(*dir, dot(v, *dir)));
             Some((add(foot, scale(n, *radius)), n))
         }
-        Prim::Cone { apex, dir, half_angle } => {
+        Prim::Cone {
+            apex,
+            dir,
+            half_angle,
+        } => {
             let v = sub(p, *apex);
             let radial = unit(across(v, *dir))?;
             let (s, c) = half_angle.sin_cos();
@@ -571,10 +643,21 @@ fn surface_gap(a: &Prim, b: &Prim) -> Option<f64> {
 }
 
 /// The smallest distance from the points of a circle to an axis.
-fn circle_axis_distance(center: [f64; 3], normal: [f64; 3], radius: f64, origin: [f64; 3], dir: [f64; 3]) -> f64 {
+fn circle_axis_distance(
+    center: [f64; 3],
+    normal: [f64; 3],
+    radius: f64,
+    origin: [f64; 3],
+    dir: [f64; 3],
+) -> f64 {
     let e1 = crate::assemblies::frame::secondary_axis(normal, None);
     let e2 = cross(normal, e1);
-    let at = |t: f64| add(center, scale(add(scale(e1, t.cos()), scale(e2, t.sin())), radius));
+    let at = |t: f64| {
+        add(
+            center,
+            scale(add(scale(e1, t.cos()), scale(e2, t.sin())), radius),
+        )
+    };
     let f = |t: f64| line_distance(at(t), origin, dir);
     let n = 360;
     let step = std::f64::consts::TAU / f64::from(n);
@@ -606,8 +689,22 @@ pub(crate) fn tangent_residual(a: &Prim, b: &Prim, flipped: bool, out: &mut [f64
     let s = if flipped { -1.0 } else { 1.0 };
     let both = |r1: f64, r2: f64| if flipped { (r1 - r2).abs() } else { r1 + r2 };
     match (a, b) {
-        (Prim::Plane { origin, normal }, Prim::Cylinder { origin: o, dir, radius })
-        | (Prim::Cylinder { origin: o, dir, radius }, Prim::Plane { origin, normal }) => {
+        (
+            Prim::Plane { origin, normal },
+            Prim::Cylinder {
+                origin: o,
+                dir,
+                radius,
+            },
+        )
+        | (
+            Prim::Cylinder {
+                origin: o,
+                dir,
+                radius,
+            },
+            Prim::Plane { origin, normal },
+        ) => {
             out[0] = dot(*dir, *normal);
             out[1] = dot(sub(*o, *origin), *normal) - s * radius;
         }
@@ -615,13 +712,41 @@ pub(crate) fn tangent_residual(a: &Prim, b: &Prim, flipped: bool, out: &mut [f64
         | (Prim::Sphere { center, radius }, Prim::Plane { origin, normal }) => {
             out[0] = dot(sub(*center, *origin), *normal) - s * radius;
         }
-        (Prim::Plane { origin, normal }, Prim::Cone { apex, dir, half_angle })
-        | (Prim::Cone { apex, dir, half_angle }, Prim::Plane { origin, normal }) => {
+        (
+            Prim::Plane { origin, normal },
+            Prim::Cone {
+                apex,
+                dir,
+                half_angle,
+            },
+        )
+        | (
+            Prim::Cone {
+                apex,
+                dir,
+                half_angle,
+            },
+            Prim::Plane { origin, normal },
+        ) => {
             out[0] = dot(sub(*apex, *origin), *normal);
             out[1] = dot(*dir, *normal) - s * half_angle.sin();
         }
-        (Prim::Plane { origin, normal }, Prim::Circle { center, normal: nc, radius })
-        | (Prim::Circle { center, normal: nc, radius }, Prim::Plane { origin, normal }) => {
+        (
+            Prim::Plane { origin, normal },
+            Prim::Circle {
+                center,
+                normal: nc,
+                radius,
+            },
+        )
+        | (
+            Prim::Circle {
+                center,
+                normal: nc,
+                radius,
+            },
+            Prim::Plane { origin, normal },
+        ) => {
             out[0] = dot(*nc, *normal);
             out[1] = dot(sub(*center, *origin), *normal) - s * radius;
         }
@@ -640,20 +765,77 @@ pub(crate) fn tangent_residual(a: &Prim, b: &Prim, flipped: bool, out: &mut [f64
             put(out, 0, cross(*d1, *d2));
             out[3] = line_distance(*o1, *o2, *d2) - both(*r1, *r2);
         }
-        (Prim::Axis { origin: o1, dir: d1 }, Prim::Cylinder { origin: o2, dir: d2, radius })
-        | (Prim::Cylinder { origin: o2, dir: d2, radius }, Prim::Axis { origin: o1, dir: d1 }) => {
+        (
+            Prim::Axis {
+                origin: o1,
+                dir: d1,
+            },
+            Prim::Cylinder {
+                origin: o2,
+                dir: d2,
+                radius,
+            },
+        )
+        | (
+            Prim::Cylinder {
+                origin: o2,
+                dir: d2,
+                radius,
+            },
+            Prim::Axis {
+                origin: o1,
+                dir: d1,
+            },
+        ) => {
             put(out, 0, cross(*d1, *d2));
             out[3] = line_distance(*o1, *o2, *d2) - radius;
         }
-        (Prim::Cylinder { origin, dir, radius: r1 }, Prim::Sphere { center, radius: r2 })
-        | (Prim::Sphere { center, radius: r2 }, Prim::Cylinder { origin, dir, radius: r1 }) => {
+        (
+            Prim::Cylinder {
+                origin,
+                dir,
+                radius: r1,
+            },
+            Prim::Sphere { center, radius: r2 },
+        )
+        | (
+            Prim::Sphere { center, radius: r2 },
+            Prim::Cylinder {
+                origin,
+                dir,
+                radius: r1,
+            },
+        ) => {
             out[0] = line_distance(*center, *origin, *dir) - both(*r1, *r2);
         }
-        (Prim::Sphere { center: c1, radius: r1 }, Prim::Sphere { center: c2, radius: r2 }) => {
+        (
+            Prim::Sphere {
+                center: c1,
+                radius: r1,
+            },
+            Prim::Sphere {
+                center: c2,
+                radius: r2,
+            },
+        ) => {
             out[0] = norm(sub(*c1, *c2)) - both(*r1, *r2);
         }
-        (Prim::Sphere { center, radius }, Prim::Cone { apex, dir, half_angle })
-        | (Prim::Cone { apex, dir, half_angle }, Prim::Sphere { center, radius }) => {
+        (
+            Prim::Sphere { center, radius },
+            Prim::Cone {
+                apex,
+                dir,
+                half_angle,
+            },
+        )
+        | (
+            Prim::Cone {
+                apex,
+                dir,
+                half_angle,
+            },
+            Prim::Sphere { center, radius },
+        ) => {
             out[0] = cone_distance(*center, *apex, *dir, *half_angle) - s * radius;
         }
         (
@@ -672,14 +854,50 @@ pub(crate) fn tangent_residual(a: &Prim, b: &Prim, flipped: bool, out: &mut [f64
             out[3] = dot(sub(*c2, *c1), *n1);
             out[4] = norm(sub(*c1, *c2)) - both(*r1, *r2);
         }
-        (Prim::Axis { origin, dir }, Prim::Circle { center, normal, radius })
-        | (Prim::Circle { center, normal, radius }, Prim::Axis { origin, dir }) => {
+        (
+            Prim::Axis { origin, dir },
+            Prim::Circle {
+                center,
+                normal,
+                radius,
+            },
+        )
+        | (
+            Prim::Circle {
+                center,
+                normal,
+                radius,
+            },
+            Prim::Axis { origin, dir },
+        ) => {
             out[0] = dot(*dir, *normal);
             out[1] = dot(sub(*origin, *center), *normal);
             out[2] = line_distance(*center, *origin, *dir) - radius;
         }
-        (Prim::Circle { center, normal, radius }, Prim::Cylinder { origin, dir, radius: rc })
-        | (Prim::Cylinder { origin, dir, radius: rc }, Prim::Circle { center, normal, radius }) => {
+        (
+            Prim::Circle {
+                center,
+                normal,
+                radius,
+            },
+            Prim::Cylinder {
+                origin,
+                dir,
+                radius: rc,
+            },
+        )
+        | (
+            Prim::Cylinder {
+                origin,
+                dir,
+                radius: rc,
+            },
+            Prim::Circle {
+                center,
+                normal,
+                radius,
+            },
+        ) => {
             let d = circle_axis_distance(*center, *normal, *radius, *origin, *dir);
             out[0] = d - rc;
         }
@@ -736,9 +954,23 @@ mod tests {
             dir: Z,
         };
         let mut out = [9.0; 2];
-        angle_residual(&a, &b, Some(&r), std::f64::consts::FRAC_PI_2, false, &mut out);
+        angle_residual(
+            &a,
+            &b,
+            Some(&r),
+            std::f64::consts::FRAC_PI_2,
+            false,
+            &mut out,
+        );
         assert!(out.iter().all(|x| x.abs() < 1e-15));
-        angle_residual(&a, &b, Some(&r), std::f64::consts::FRAC_PI_2, true, &mut out);
+        angle_residual(
+            &a,
+            &b,
+            Some(&r),
+            std::f64::consts::FRAC_PI_2,
+            true,
+            &mut out,
+        );
         assert!((out[1] + 2.0).abs() < 1e-15);
         let mut one = [9.0; 1];
         angle_residual(&a, &b, None, std::f64::consts::FRAC_PI_2, false, &mut one);
