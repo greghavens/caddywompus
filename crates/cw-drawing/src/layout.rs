@@ -1,16 +1,18 @@
+
 //! Layout of automatically generated sheets (drawing spec §6).
 //!
 //! * Projections: the candidate projected views of a base view are placed two view widths
 //!   (heights) away on each side, the back view four widths to the right as a projection of
-//!   the right-hand view; each candidate is kept inside the printable area. Pairs of views
-//!   that repeat each other are then thinned out (see [`view_difference`]).
-//! * Free space: the area inside the sheet border, less the title block and the tables.
-//! * Nesting: every view of the sheet moves as one group, each view padded by one drawing text
-//!   height around its curves and annotations, to the nest target of the preferences, or to
-//!   the first corner where every padded view lies in free space.
+//!   the right-hand view; each candidate is kept inside the printable area. Views that
+//!   repeat another are then removed in stages, by containment and by a percentage test on
+//!   cell grids of their visible edges (see [`Drawing::add_projections`]).
+//! * Nesting: the views of a sheet move as one group (each view's border padded by one
+//!   drawing text height), then each isometric view on its own toward its corner, on a grid
+//!   of the printable area where every other sheet item occupies the cells it draws (see
+//!   [`Drawing::nest_sheet_views`]). An entry with no place stays where it is.
 //! * Automatic scale: the views step along the sheet's standard scale list to the largest
-//!   scale at which they still fit; when they do not fit at all, the fit option decides.
 
+//!   scale at which the group still has a place; when it has none, the fit option decides.
 use cw_math::{Point2, Vector2};
 
 use crate::drawing::{Drawing, SheetId, ViewId};
@@ -40,65 +42,6 @@ pub const FALLBACK_PRINTABLE_MM: (f64, f64) = (420.0, 297.0);
 pub type Rect = (Point2, Point2);
 
 const EPS: f64 = 1e-9;
-
-fn overlaps(a: &Rect, b: &Rect) -> bool {
-    a.0.x < b.1.x - EPS && b.0.x < a.1.x - EPS && a.0.y < b.1.y - EPS && b.0.y < a.1.y - EPS
-}
-
-fn inside(a: &Rect, outer: &Rect) -> bool {
-    a.0.x >= outer.0.x - EPS
-        && a.0.y >= outer.0.y - EPS
-        && a.1.x <= outer.1.x + EPS
-        && a.1.y <= outer.1.y + EPS
-}
-
-/// The maximal rectangles of an area that no occupied rectangle overlaps, largest first.
-#[must_use]
-pub fn free_rectangles(area: &Rect, occupied: &[Rect]) -> Vec<Rect> {
-    let clip = |v: f64, lo: f64, hi: f64| v.clamp(lo, hi);
-    let mut xs = vec![area.0.x, area.1.x];
-    let mut ys = vec![area.0.y, area.1.y];
-    for (lo, hi) in occupied {
-        xs.extend([
-            clip(lo.x, area.0.x, area.1.x),
-            clip(hi.x, area.0.x, area.1.x),
-        ]);
-        ys.extend([
-            clip(lo.y, area.0.y, area.1.y),
-            clip(hi.y, area.0.y, area.1.y),
-        ]);
-    }
-    xs.sort_by(f64::total_cmp);
-    xs.dedup_by(|a, b| (*a - *b).abs() <= EPS);
-    ys.sort_by(f64::total_cmp);
-    ys.dedup_by(|a, b| (*a - *b).abs() <= EPS);
-    let mut free: Vec<Rect> = Vec::new();
-    for (i, x0) in xs.iter().enumerate() {
-        for x1 in &xs[i + 1..] {
-            for (j, y0) in ys.iter().enumerate() {
-                for y1 in &ys[j + 1..] {
-                    let r = (Point2::new(*x0, *y0), Point2::new(*x1, *y1));
-                    if !occupied.iter().any(|o| overlaps(&r, o)) {
-                        free.push(r);
-                    }
-                }
-            }
-        }
-    }
-    let area_of = |r: &Rect| (r.1.x - r.0.x) * (r.1.y - r.0.y);
-    let maximal: Vec<Rect> = free
-        .iter()
-        .filter(|r| {
-            !free
-                .iter()
-                .any(|o| o != *r && inside(r, o) && area_of(o) > area_of(r) + EPS)
-        })
-        .copied()
-        .collect();
-    let mut out = maximal;
-    out.sort_by(|a, b| area_of(b).total_cmp(&area_of(a)));
-    out
-}
 
 fn union(rects: &[Rect]) -> Option<Rect> {
     let mut it = rects.iter();
@@ -944,8 +887,8 @@ impl Drawing {
         Ok(())
     }
 
-    /// The free space of a sheet: the area inside its border (the paper on a sheet without
-    /// one) and the occupied rectangles in it (the title block and the tables).
+    /// The area inside a sheet's border (the paper on a sheet without one) and the boxes of
+    /// its title block and tables.
     pub fn sheet_free_space(&self, sheet: SheetId) -> DrawingResult<(Rect, Vec<Rect>)> {
         let s = self.sheet(sheet)?;
         let area = if s.bordered {
