@@ -13,9 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::model::{
-    ColumnBlock, Condition, GetOperator, Rule, RuleValue, SetOperator, Statement,
-};
+use super::model::{ColumnBlock, Condition, GetOperator, Rule, RuleValue, SetOperator, Statement};
 
 /// `ConfigurationRuleStatusSeverities`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -212,7 +210,13 @@ struct Run<'a> {
 }
 
 /// Snaps a number to `base + n * step`, rounding half up, kept within the bounds.
-fn snap_value_to_step(current: f64, step: f64, base: f64, min: Option<f64>, max: Option<f64>) -> f64 {
+fn snap_value_to_step(
+    current: f64,
+    step: f64,
+    base: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+) -> f64 {
     if step == 0.0 {
         return base;
     }
@@ -249,9 +253,7 @@ fn on_step(v: f64, base: f64, step: f64) -> bool {
 impl Run<'_> {
     fn aspect(&mut self, key: &str) -> Result<&mut Aspect, Stop> {
         let block = self.current_block.clone();
-        self.input
-            .get_mut(key)
-            .ok_or(Stop::InvalidInput(block))
+        self.input.get_mut(key).ok_or(Stop::InvalidInput(block))
     }
 
     fn data(
@@ -364,7 +366,12 @@ impl Run<'_> {
     }
 
     /// A get comparison; `Err` where the comparison itself fails.
-    fn compare(&self, cell: Option<&AspectValue>, op: GetOperator, value: &RuleValue) -> Result<bool, ()> {
+    fn compare(
+        &self,
+        cell: Option<&AspectValue>,
+        op: GetOperator,
+        value: &RuleValue,
+    ) -> Result<bool, ()> {
         use GetOperator as G;
         let cell = cell.ok_or(())?;
         let num = |v: &AspectValue| v.num().ok_or(());
@@ -381,9 +388,11 @@ impl Run<'_> {
                 };
                 let lo = bound(r.min_bound())?;
                 let hi = bound(r.max_bound())?;
-                Ok((lo.unwrap_or(f64::NEG_INFINITY) <= x && x <= hi.unwrap_or(f64::INFINITY))
-                    || lo.is_some_and(|l| isclose(x, l))
-                    || hi.is_some_and(|h| isclose(x, h)))
+                Ok(
+                    (lo.unwrap_or(f64::NEG_INFINITY) <= x && x <= hi.unwrap_or(f64::INFINITY))
+                        || lo.is_some_and(|l| isclose(x, l))
+                        || hi.is_some_and(|h| isclose(x, h)),
+                )
             }
             RuleValue::NumberSelection(entries) => {
                 let x = num(cell)?;
@@ -485,15 +494,32 @@ impl Run<'_> {
             (SetOperator::Equals | SetOperator::NotEquals, RuleValue::String(s))
                 if self.is_options(key) =>
             {
-                self.set_dropdown(key, vec![AspectValue::Text(s.clone())], op != SetOperator::Equals, block)
+                self.set_dropdown(
+                    key,
+                    vec![AspectValue::Text(s.clone())],
+                    op != SetOperator::Equals,
+                    block,
+                )
             }
-            (SetOperator::Equals, RuleValue::Boolean(v)) => self.set_value(key, AspectValue::Bool(*v), block),
-            (SetOperator::NotEquals, RuleValue::Boolean(v)) => self.set_value(key, AspectValue::Bool(!*v), block),
+            (SetOperator::Equals, RuleValue::Boolean(v)) => {
+                self.set_value(key, AspectValue::Bool(*v), block)
+            }
+            (SetOperator::NotEquals, RuleValue::Boolean(v)) => {
+                self.set_value(key, AspectValue::Bool(!*v), block)
+            }
             (SetOperator::Equals, RuleValue::Number(v)) => self.set_number(key, *v, block),
-            (SetOperator::Minimum, RuleValue::Number(v)) => self.set_bound(key, *v, true, None, block),
-            (SetOperator::Maximum, RuleValue::Number(v)) => self.set_bound(key, *v, false, None, block),
+            (SetOperator::Minimum, RuleValue::Number(v)) => {
+                self.set_bound(key, *v, true, None, block)
+            }
+            (SetOperator::Maximum, RuleValue::Number(v)) => {
+                self.set_bound(key, *v, false, None, block)
+            }
             (SetOperator::AnyOf, RuleValue::NumberSelection(entries)) => {
-                let values: Vec<f64> = entries.iter().filter(|e| e.is_selected).map(|e| e.value).collect();
+                let values: Vec<f64> = entries
+                    .iter()
+                    .filter(|e| e.is_selected)
+                    .map(|e| e.value)
+                    .collect();
                 if values.is_empty() {
                     return Ok(());
                 }
@@ -523,9 +549,9 @@ impl Run<'_> {
     }
 
     fn is_options(&self, key: &str) -> bool {
-        self.input.get(key).is_some_and(|a| {
-            a.values.is_some() && matches!(a.value, Some(AspectValue::Text(_)))
-        })
+        self.input
+            .get(key)
+            .is_some_and(|a| a.values.is_some() && matches!(a.value, Some(AspectValue::Text(_))))
     }
 
     /// Fixes a yes/no or text value (`set_boolean`, `set_text`).
@@ -556,23 +582,45 @@ impl Run<'_> {
         self.current_block = block.to_owned();
         let a = self.aspect(key)?.clone();
         let req = vec![(LimitKey::Value, one(&AspectValue::Number(v)))];
-        if a.custom_constrained && a.value.as_ref().is_some_and(|x| *x != AspectValue::Number(v)) {
+        if a.custom_constrained
+            && a.value
+                .as_ref()
+                .is_some_and(|x| *x != AspectValue::Number(v))
+        {
             self.warn_custom(block);
             return Ok(());
         }
         let cur = a.value.clone().unwrap_or(AspectValue::Number(0.0));
         if !a.by(LimitKey::Value).is_empty() && cur != AspectValue::Number(v) {
-            return Err(self.throw(key, block, vec![(LimitKey::Value, one(&cur))], req, LimitKey::Value));
+            return Err(self.throw(
+                key,
+                block,
+                vec![(LimitKey::Value, one(&cur))],
+                req,
+                LimitKey::Value,
+            ));
         }
         if let Some(m) = a.min
             && v < m
         {
-            return Err(self.throw(key, block, vec![(LimitKey::Min, LimitData::Number(m))], req, LimitKey::Min));
+            return Err(self.throw(
+                key,
+                block,
+                vec![(LimitKey::Min, LimitData::Number(m))],
+                req,
+                LimitKey::Min,
+            ));
         }
         if let Some(m) = a.max
             && v > m
         {
-            return Err(self.throw(key, block, vec![(LimitKey::Max, LimitData::Number(m))], req, LimitKey::Max));
+            return Err(self.throw(
+                key,
+                block,
+                vec![(LimitKey::Max, LimitData::Number(m))],
+                req,
+                LimitKey::Max,
+            ));
         }
         if let Some(step) = a.step {
             let base = a.min.unwrap_or(0.0);
@@ -581,7 +629,10 @@ impl Run<'_> {
                 return Err(self.throw(
                     key,
                     block,
-                    vec![(LimitKey::Step, LimitData::Number(step)), (LimitKey::Value, one(&shown))],
+                    vec![
+                        (LimitKey::Step, LimitData::Number(step)),
+                        (LimitKey::Value, one(&shown)),
+                    ],
                     req,
                     LimitKey::Step,
                 ));
@@ -590,7 +641,13 @@ impl Run<'_> {
         if let Some(values) = &a.values
             && !values.contains(&AspectValue::Number(v))
         {
-            return Err(self.throw(key, block, vec![(LimitKey::Values, list(values))], req, LimitKey::Values));
+            return Err(self.throw(
+                key,
+                block,
+                vec![(LimitKey::Values, list(values))],
+                req,
+                LimitKey::Values,
+            ));
         }
         let rule = self.rule.id.clone();
         let a = self.aspect(key)?;
@@ -609,7 +666,14 @@ impl Run<'_> {
     }
 
     /// `set_min_value` (`is_min`) and `set_max_value`.
-    fn set_bound(&mut self, key: &str, v: f64, is_min: bool, _unused: Option<()>, block: &str) -> Result<(), Stop> {
+    fn set_bound(
+        &mut self,
+        key: &str,
+        v: f64,
+        is_min: bool,
+        _unused: Option<()>,
+        block: &str,
+    ) -> Result<(), Stop> {
         self.current_block = block.to_owned();
         let (own, other) = if is_min {
             (LimitKey::Min, LimitKey::Max)
@@ -619,18 +683,23 @@ impl Run<'_> {
         let a = self.aspect(key)?.clone();
         let req = vec![(own, LimitData::Number(v))];
         let value = a.value.as_ref().and_then(AspectValue::num);
-        if a.custom_constrained
-            && value.is_some_and(|x| if is_min { v > x } else { v < x })
-        {
+        if a.custom_constrained && value.is_some_and(|x| if is_min { v > x } else { v < x }) {
             self.warn_custom(block);
             return Ok(());
         }
         if let Some(allowed) = &a.values {
             let valid = allowed.iter().any(|x| {
-                x.num().is_some_and(|n| if is_min { n >= v } else { n <= v })
+                x.num()
+                    .is_some_and(|n| if is_min { n >= v } else { n <= v })
             });
             if !valid {
-                return Err(self.throw(key, block, vec![(LimitKey::Values, list(allowed))], req, LimitKey::Values));
+                return Err(self.throw(
+                    key,
+                    block,
+                    vec![(LimitKey::Values, list(allowed))],
+                    req,
+                    LimitKey::Values,
+                ));
             }
         }
         let own_now = if is_min { a.min } else { a.max };
@@ -648,7 +717,13 @@ impl Run<'_> {
         if let Some(m) = own_now
             && (if is_min { v > m } else { v < m })
         {
-            self.info(key, block, vec![(own, LimitData::Number(m))], req.clone(), own);
+            self.info(
+                key,
+                block,
+                vec![(own, LimitData::Number(m))],
+                req.clone(),
+                own,
+            );
         }
         if !a.by(LimitKey::Value).is_empty() {
             let cur = a.value.clone().unwrap_or(AspectValue::Number(0.0));
@@ -676,7 +751,13 @@ impl Run<'_> {
             a.min = Some(v);
             // A new lower bound is the base of the step grid.
             if let (Some(step), Some(x)) = (a.step, a.value.as_ref().and_then(AspectValue::num)) {
-                a.value = Some(AspectValue::Number(snap_value_to_step(x, step, v, Some(v), a.max)));
+                a.value = Some(AspectValue::Number(snap_value_to_step(
+                    x,
+                    step,
+                    v,
+                    Some(v),
+                    a.max,
+                )));
             }
         } else {
             a.max = Some(v);
@@ -689,7 +770,14 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn check_step_single_increment(&mut self, key: &str, block: &str, step: f64, lo: Option<f64>, hi: Option<f64>) {
+    fn check_step_single_increment(
+        &mut self,
+        key: &str,
+        block: &str,
+        step: f64,
+        lo: Option<f64>,
+        hi: Option<f64>,
+    ) {
         if let (Some(lo), Some(hi)) = (lo, hi)
             && (hi - lo).abs() < step.abs()
         {
@@ -736,12 +824,24 @@ impl Run<'_> {
                 .iter()
                 .any(|x| x.num().is_some_and(|n| on_step(n, base, step)));
             if !valid {
-                return Err(self.throw(key, block, vec![(LimitKey::Values, list(allowed))], req, LimitKey::Values));
+                return Err(self.throw(
+                    key,
+                    block,
+                    vec![(LimitKey::Values, list(allowed))],
+                    req,
+                    LimitKey::Values,
+                ));
             }
         }
         if !a.by(LimitKey::Step).is_empty() && a.step != Some(step) {
             let cur = a.step.unwrap_or(0.0);
-            return Err(self.throw(key, block, vec![(LimitKey::Step, LimitData::Number(cur))], req, LimitKey::Step));
+            return Err(self.throw(
+                key,
+                block,
+                vec![(LimitKey::Step, LimitData::Number(cur))],
+                req,
+                LimitKey::Step,
+            ));
         }
         if !a.by(LimitKey::Value).is_empty()
             && let Some(cur) = a.value.clone()
@@ -762,7 +862,9 @@ impl Run<'_> {
             let base = min_being_set.or(a.min).unwrap_or(0.0);
             let lo = min_being_set.or(a.min);
             let hi = max_being_set.or(a.max);
-            a.value = Some(AspectValue::Number(snap_value_to_step(x, step, base, lo, hi)));
+            a.value = Some(AspectValue::Number(snap_value_to_step(
+                x, step, base, lo, hi,
+            )));
         }
         self.finish(key, LimitKey::Step, block);
         Ok(())
@@ -789,7 +891,11 @@ impl Run<'_> {
             }
         }
         let mut candidate = values.clone();
-        let mut filter = |run: &mut Self, keep: &dyn Fn(f64) -> bool, k: LimitKey, init: LimitData| -> Result<(), Stop> {
+        let mut filter = |run: &mut Self,
+                          keep: &dyn Fn(f64) -> bool,
+                          k: LimitKey,
+                          init: LimitData|
+         -> Result<(), Stop> {
             let before = candidate.len();
             candidate.retain(|v| keep(*v));
             let init = vec![(k, init)];
@@ -809,7 +915,12 @@ impl Run<'_> {
         }
         if let Some(step) = a.step {
             let base = a.min.unwrap_or(0.0);
-            filter(self, &|v| on_step(v, base, step), LimitKey::Step, LimitData::Number(step))?;
+            filter(
+                self,
+                &|v| on_step(v, base, step),
+                LimitKey::Step,
+                LimitData::Number(step),
+            )?;
         }
         if let Some(existing) = &a.values {
             let ex = existing.clone();
@@ -831,7 +942,13 @@ impl Run<'_> {
     }
 
     /// `set_dropdown`: equals (`exclude` false) or not equals.
-    fn set_dropdown(&mut self, key: &str, asked: Vec<AspectValue>, exclude: bool, block: &str) -> Result<(), Stop> {
+    fn set_dropdown(
+        &mut self,
+        key: &str,
+        asked: Vec<AspectValue>,
+        exclude: bool,
+        block: &str,
+    ) -> Result<(), Stop> {
         self.current_block = block.to_owned();
         let block_id = block.to_owned();
         let a = self.aspect(key)?;
@@ -928,7 +1045,10 @@ fn status_message(code: &str, data: Option<&ConstraintData>) -> String {
         LimitKey::Step => "increment",
     };
     let keys = |side: &[(LimitKey, LimitData)]| {
-        side.iter().map(|(k, _)| name(*k)).collect::<Vec<_>>().join(" and ")
+        side.iter()
+            .map(|(k, _)| name(*k))
+            .collect::<Vec<_>>()
+            .join(" and ")
     };
     match (code, data) {
         (ERR_CONSTRAIN, Some(d)) => format!(
@@ -998,7 +1118,9 @@ pub fn run_row(rules: &[Rule], row: &str, input: &RowData) -> RowOutcome {
                     Stop::InvalidInput(block) => {
                         push(StatusSeverity::Error, ERR_INVALID_INPUT, block, None);
                     }
-                    Stop::Unhandled(block) => push(StatusSeverity::Error, ERR_UNHANDLED, block, None),
+                    Stop::Unhandled(block) => {
+                        push(StatusSeverity::Error, ERR_UNHANDLED, block, None)
+                    }
                 }
             }
         }

@@ -990,8 +990,14 @@ impl Design {
     ) -> DesignResult<ConfigColumnKey> {
         api(|| {
             use crate::assemblies::store::AssemblyKind;
-            let i = self.assembly_index(joint, &[AssemblyKind::Joint, AssemblyKind::AsBuiltJoint])?;
-            let as_built = self.state().assemblies.joints.get(&i).is_none_or(|j| j.as_built);
+            let i =
+                self.assembly_index(joint, &[AssemblyKind::Joint, AssemblyKind::AsBuiltJoint])?;
+            let as_built = self
+                .state()
+                .assemblies
+                .joints
+                .get(&i)
+                .is_none_or(|j| j.as_built);
             if !aspect.is_joint() || (as_built && aspect != FeatureAspect::JointFlip) {
                 return Err(invalid("the joint does not have that aspect"));
             }
@@ -1019,7 +1025,9 @@ impl Design {
             if aspect.is_joint() || self.state().assemblies.joints.contains_key(&i) {
                 return Err(invalid("joint aspects are added through the joint"));
             }
-            Err(invalid("the feature has no thread or hole data to configure"))
+            Err(invalid(
+                "the feature has no thread or hole data to configure",
+            ))
         })
     }
 
@@ -1061,7 +1069,9 @@ impl Design {
             if !(0..=2).contains(&selector) {
                 return Err(invalid("the clearance column selection is not valid"));
             }
-            Err(invalid("the feature has no clearance-hole data to configure"))
+            Err(invalid(
+                "the feature has no clearance-hole data to configure",
+            ))
         })
     }
 

@@ -160,14 +160,22 @@ impl Design {
     /// # Errors
     /// Code 3 for a stale component.
     pub fn component_material(&self, component: ComponentKey) -> DesignResult<String> {
-        api(|| Ok(self.state().component_material(self.component_index(component)?)))
+        api(|| {
+            Ok(self
+                .state()
+                .component_material(self.component_index(component)?))
+        })
     }
 
     /// `Component.material` setter.
     ///
     /// # Errors
     /// Code 3 for an empty name or a stale component.
-    pub fn set_component_material(&mut self, component: ComponentKey, material: &str) -> DesignResult<bool> {
+    pub fn set_component_material(
+        &mut self,
+        component: ComponentKey,
+        material: &str,
+    ) -> DesignResult<bool> {
         api(|| {
             let c = self.component_index(component)?;
             if material.is_empty() {
@@ -179,7 +187,10 @@ impl Design {
             self.commit(
                 "material",
                 true,
-                vec![Op::Asset(AssetOp::ComponentMaterial(c, material.to_owned()))],
+                vec![Op::Asset(AssetOp::ComponentMaterial(
+                    c,
+                    material.to_owned(),
+                ))],
             )?;
             Ok(true)
         })
@@ -209,7 +220,14 @@ impl Design {
             if material.is_empty() {
                 return Err(DesignError::bad_call("the material is not valid"));
             }
-            if self.state().assets.body_material.get(&(body.source, body.ordinal)).map(String::as_str) == Some(material) {
+            if self
+                .state()
+                .assets
+                .body_material
+                .get(&(body.source, body.ordinal))
+                .map(String::as_str)
+                == Some(material)
+            {
                 return Ok(true);
             }
             self.commit(
@@ -258,13 +276,24 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for an empty name or an owner that no longer exists.
-    pub fn set_appearance(&mut self, owner: &AppearanceOwner, appearance: Option<&str>) -> DesignResult<bool> {
+    pub fn set_appearance(
+        &mut self,
+        owner: &AppearanceOwner,
+        appearance: Option<&str>,
+    ) -> DesignResult<bool> {
         api(|| {
             self.appearance_owner_check(owner)?;
             if appearance == Some("") {
                 return Err(DesignError::bad_call("the appearance is not valid"));
             }
-            if self.state().assets.appearance.get(owner).map(String::as_str) == appearance {
+            if self
+                .state()
+                .assets
+                .appearance
+                .get(owner)
+                .map(String::as_str)
+                == appearance
+            {
                 return Ok(true);
             }
             self.commit(
@@ -283,7 +312,10 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for a stale component.
-    pub fn component_sheet_metal_rule(&self, component: ComponentKey) -> DesignResult<Option<String>> {
+    pub fn component_sheet_metal_rule(
+        &self,
+        component: ComponentKey,
+    ) -> DesignResult<Option<String>> {
         api(|| {
             let c = self.component_index(component)?;
             Ok(self.state().assets.sheet_metal.get(&c).cloned())
@@ -294,7 +326,11 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for an empty name or a stale component.
-    pub fn set_component_sheet_metal_rule(&mut self, component: ComponentKey, rule: &str) -> DesignResult<bool> {
+    pub fn set_component_sheet_metal_rule(
+        &mut self,
+        component: ComponentKey,
+        rule: &str,
+    ) -> DesignResult<bool> {
         api(|| {
             let c = self.component_index(component)?;
             if rule.is_empty() {
@@ -324,7 +360,11 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for an empty name or a stale component.
-    pub fn set_component_plastic_rule(&mut self, component: ComponentKey, rule: &str) -> DesignResult<bool> {
+    pub fn set_component_plastic_rule(
+        &mut self,
+        component: ComponentKey,
+        rule: &str,
+    ) -> DesignResult<bool> {
         api(|| {
             let c = self.component_index(component)?;
             if rule.is_empty() {

@@ -3,9 +3,9 @@
 //! redefining its feature, which recomputes it.
 
 use super::table::{AssetTarget, Cell, FeatureAspect, Target};
+use crate::assemblies::record::{AssemblyOp, RedefineJoint};
 use crate::assets::{AppearanceOwner, AssetOp};
 use crate::components::ROOT;
-use crate::assemblies::record::{AssemblyOp, RedefineJoint};
 use crate::error::DesignResult;
 use crate::events::DesignEvent;
 use crate::journal::Op;

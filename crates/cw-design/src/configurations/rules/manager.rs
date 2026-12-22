@@ -393,9 +393,19 @@ fn validate_column_block(
     };
     let Some(leaf) = columns.column_leaf(&b.column_id) else {
         if columns.has_column(&b.column_id) {
-            fail(b, issues, "COLUMN_NOT_SUPPORTED", format!("column {column} is not supported for rules"));
+            fail(
+                b,
+                issues,
+                "COLUMN_NOT_SUPPORTED",
+                format!("column {column} is not supported for rules"),
+            );
         } else {
-            fail(b, issues, "VALIDATION_FAILED", format!("column {column} not found"));
+            fail(
+                b,
+                issues,
+                "VALIDATION_FAILED",
+                format!("column {column} not found"),
+            );
         }
         return;
     };
@@ -406,7 +416,10 @@ fn validate_column_block(
                 b,
                 issues,
                 "VALIDATION_FAILED",
-                format!("no applicable value remained for column {column} (removed: {})", dropped.join(", ")),
+                format!(
+                    "no applicable value remained for column {column} (removed: {})",
+                    dropped.join(", ")
+                ),
             );
             return;
         }

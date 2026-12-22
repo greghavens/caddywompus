@@ -830,7 +830,11 @@ impl Design {
                 .map(|s| strip_version_suffix(&s.to_string_lossy()).to_owned());
             // A reference to a configured design shows its active configuration.
             let shown_row = (mode == InsertMode::Referenced)
-                .then(|| source.configuration_top_table().map(|_| source.configs().active.clone()))
+                .then(|| {
+                    source
+                        .configuration_top_table()
+                        .map(|_| source.configs().active.clone())
+                })
                 .flatten();
             let as_bodies = mode == InsertMode::Referenced || !self.state.parametric();
             let mut tree = source
@@ -854,12 +858,14 @@ impl Design {
                 mode,
             }];
             if let Some(row) = shown_row {
-                ops.push(Op::Config(crate::configurations::apply::ConfigOp::Reference(
-                    crate::configurations::insert::ReferenceOp::Row { component, row },
-                )));
+                ops.push(Op::Config(
+                    crate::configurations::apply::ConfigOp::Reference(
+                        crate::configurations::insert::ReferenceOp::Row { component, row },
+                    ),
+                ));
             }
             self.commit("insert", true, ops)
-            .map_err(|e| DesignError::bad_call(e.message()))?;
+                .map_err(|e| DesignError::bad_call(e.message()))?;
             Ok(self.native_key(occurrence))
         })
     }

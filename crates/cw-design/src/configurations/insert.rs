@@ -102,14 +102,19 @@ impl State {
         match target {
             Target::Insert(path) => {
                 let c = self.path_component(path)?;
-                self.configs.reference_rows.get(&c).map(|r| Cell::Row(plain_row(r).to_owned()))
+                self.configs
+                    .reference_rows
+                    .get(&c)
+                    .map(|r| Cell::Row(plain_row(r).to_owned()))
             }
             Target::InsertStandard(path) => {
                 let c = self.path_component(path)?;
                 let file = self.reference_path(c)?;
-                let column = self.configs.tables.iter().find_map(|t| {
-                    t.columns.iter().find(|c| c.target == *target)
-                })?;
+                let column = self
+                    .configs
+                    .tables
+                    .iter()
+                    .find_map(|t| t.columns.iter().find(|c| c.target == *target))?;
                 if column.original.as_deref() == Some(file.as_str()) {
                     return Some(Cell::Replace(None));
                 }
@@ -152,7 +157,11 @@ impl State {
                 };
                 let file = match r {
                     None => column.original.clone(),
-                    Some(id) => column.replaces.iter().find(|x| x.id == *id).map(|x| x.path.clone()),
+                    Some(id) => column
+                        .replaces
+                        .iter()
+                        .find(|x| x.id == *id)
+                        .map(|x| x.path.clone()),
                 };
                 let Some(file) = file else {
                     return Ok(());
@@ -189,11 +198,15 @@ impl State {
             } => self.switch_reference(*occurrence, path, row.as_ref(), events)?,
             ReferenceOp::AddReplace { column, replace } => {
                 let (t, c) = self.configs.find_column(column).ok_or_else(missing)?;
-                self.configs.tables[t].columns[c].replaces.push(replace.clone());
+                self.configs.tables[t].columns[c]
+                    .replaces
+                    .push(replace.clone());
             }
             ReferenceOp::DeleteReplace { column, id } => {
                 let (t, c) = self.configs.find_column(column).ok_or_else(missing)?;
-                self.configs.tables[t].columns[c].replaces.retain(|r| r.id != *id);
+                self.configs.tables[t].columns[c]
+                    .replaces
+                    .retain(|r| r.id != *id);
             }
         }
         Ok(())
@@ -215,8 +228,7 @@ impl State {
             .map(|o| o.component)
             .ok_or_else(|| DesignError::internal("switch of an unknown occurrence"))?;
         let same = |s: &Self, c: u64| {
-            s.reference_path(c).as_deref() == Some(path)
-                && s.configs.reference_rows.get(&c) == row
+            s.reference_path(c).as_deref() == Some(path) && s.configs.reference_rows.get(&c) == row
         };
         if same(self, old) {
             return Ok(());
@@ -300,7 +312,9 @@ pub(crate) fn materialise(file: &str, row: Option<&str>) -> DesignResult<Compone
     }
     let mut tree = source
         .state()
-        .component_tree(ROOT, true, true, true, &mut |_| (random_guid(), Some(next_cycle_color())));
+        .component_tree(ROOT, true, true, true, &mut |_| {
+            (random_guid(), Some(next_cycle_color()))
+        });
     tree.name = Path::new(file)
         .file_stem()
         .map(|s| strip_version_suffix(&s.to_string_lossy()).to_owned());
@@ -326,7 +340,11 @@ impl Design {
         value: &str,
     ) -> DesignResult<()> {
         use super::api::ColumnKind as K;
-        let bad = || DesignError::bad_call(format!("the custom value of column {column} cannot be applied"));
+        let bad = || {
+            DesignError::bad_call(format!(
+                "the custom value of column {column} cannot be applied"
+            ))
+        };
         let col = self.config_column_by_id(top, column)?.ok_or_else(bad)?;
         let index = self.config_column_index(&col)?;
         let cell = self.config_row_cell(row, index)?;
@@ -385,11 +403,16 @@ impl Design {
             } else {
                 format!(
                     "{row}{CUSTOM_SEP}{}",
-                    serde_json::to_string(&overrides).map_err(|_| DesignError::internal("encode"))?
+                    serde_json::to_string(&overrides)
+                        .map_err(|_| DesignError::internal("encode"))?
                 )
             };
             let mut ops = Vec::new();
-            if !self.configs().prepared.contains_key(&(file.clone(), Some(key.clone()))) {
+            if !self
+                .configs()
+                .prepared
+                .contains_key(&(file.clone(), Some(key.clone())))
+            {
                 ops.push(Op::Config(ConfigOp::Reference(ReferenceOp::Prepare {
                     path: file.clone(),
                     row: Some(key.clone()),
@@ -478,7 +501,10 @@ impl Design {
         Ok(ops)
     }
 
-    fn reference_occurrence(&self, occurrence: &OccurrencePath) -> DesignResult<(Vec<u64>, u64, String)> {
+    fn reference_occurrence(
+        &self,
+        occurrence: &OccurrencePath,
+    ) -> DesignResult<(Vec<u64>, u64, String)> {
         let path = self.path_indices(occurrence)?;
         let c = self.state().occurrences[&path[path.len() - 1]].component;
         let file = self
@@ -505,11 +531,18 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::path_indices`].
-    pub fn occurrence_configuration_row(&self, occurrence: &OccurrencePath) -> DesignResult<Option<String>> {
+    pub fn occurrence_configuration_row(
+        &self,
+        occurrence: &OccurrencePath,
+    ) -> DesignResult<Option<String>> {
         api(|| {
             let path = self.path_indices(occurrence)?;
             let c = self.state().occurrences[&path[path.len() - 1]].component;
-            Ok(self.configs().reference_rows.get(&c).map(|r| plain_row(r).to_owned()))
+            Ok(self
+                .configs()
+                .reference_rows
+                .get(&c)
+                .map(|r| plain_row(r).to_owned()))
         })
     }
 
@@ -518,7 +551,10 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::path_indices`].
-    pub fn occurrence_configured_file(&self, occurrence: &OccurrencePath) -> DesignResult<Option<String>> {
+    pub fn occurrence_configured_file(
+        &self,
+        occurrence: &OccurrencePath,
+    ) -> DesignResult<Option<String>> {
         api(|| {
             let path = self.path_indices(occurrence)?;
             let c = self.state().occurrences[&path[path.len() - 1]].component;
@@ -532,8 +568,9 @@ impl Design {
 
     /// Whether a row id is a configuration of a configured design file.
     fn file_has_row(file: &str, row: &str) -> DesignResult<bool> {
-        let source = open_design_file(Path::new(file))
-            .map_err(|e| DesignError::bad_call(format!("cannot read the design: {}", e.message())))?;
+        let source = open_design_file(Path::new(file)).map_err(|e| {
+            DesignError::bad_call(format!("cannot read the design: {}", e.message()))
+        })?;
         let Some(top) = source.configuration_top_table() else {
             return Ok(false);
         };
@@ -545,11 +582,17 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for an occurrence that is not a configuration or a row of another design.
-    pub fn switch_configuration(&mut self, occurrence: &OccurrencePath, row: &str) -> DesignResult<bool> {
+    pub fn switch_configuration(
+        &mut self,
+        occurrence: &OccurrencePath,
+        row: &str,
+    ) -> DesignResult<bool> {
         api(|| {
             let (path, c, file) = self.reference_occurrence(occurrence)?;
             if !self.configs().reference_rows.contains_key(&c) {
-                return Err(DesignError::bad_call("the occurrence is not a configuration"));
+                return Err(DesignError::bad_call(
+                    "the occurrence is not a configuration",
+                ));
             }
             if !Self::file_has_row(&file, row)? {
                 return Err(DesignError::bad_call("the row belongs to another design"));
@@ -581,11 +624,17 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for any other occurrence; code 4 for a deleted table.
-    pub fn add_config_insert_column(&mut self, k: &ConfigTableKey, occurrence: &OccurrencePath) -> DesignResult<ConfigColumnKey> {
+    pub fn add_config_insert_column(
+        &mut self,
+        k: &ConfigTableKey,
+        occurrence: &OccurrencePath,
+    ) -> DesignResult<ConfigColumnKey> {
         api(|| {
             let (path, c, _) = self.reference_occurrence(occurrence)?;
             if !self.configs().reference_rows.contains_key(&c) {
-                return Err(DesignError::bad_call("the occurrence is not a configuration"));
+                return Err(DesignError::bad_call(
+                    "the occurrence is not a configuration",
+                ));
             }
             self.add_config_column_with(k, Target::Insert(path), None)
         })
@@ -597,11 +646,17 @@ impl Design {
     /// # Errors
     /// Code 3 for an occurrence that does not reference a design or references a
     /// configured one; code 4 for a deleted table.
-    pub fn add_config_insert_standard_column(&mut self, k: &ConfigTableKey, occurrence: &OccurrencePath) -> DesignResult<ConfigColumnKey> {
+    pub fn add_config_insert_standard_column(
+        &mut self,
+        k: &ConfigTableKey,
+        occurrence: &OccurrencePath,
+    ) -> DesignResult<ConfigColumnKey> {
         api(|| {
             let (path, c, file) = self.reference_occurrence(occurrence)?;
             if self.configs().reference_rows.contains_key(&c) {
-                return Err(DesignError::bad_call("the occurrence references a configured design"));
+                return Err(DesignError::bad_call(
+                    "the occurrence references a configured design",
+                ));
             }
             self.add_config_column_with(k, Target::InsertStandard(path), Some(file))
         })
@@ -615,7 +670,9 @@ impl Design {
         api(|| {
             let (t, c) = self.config_column(k)?;
             match &t.columns[c].target {
-                Target::Insert(p) | Target::InsertStandard(p) | Target::Visibility(super::table::VisTarget::Occurrence(p)) => {
+                Target::Insert(p)
+                | Target::InsertStandard(p)
+                | Target::Visibility(super::table::VisTarget::Occurrence(p)) => {
                     Ok(OccurrencePath {
                         design: self.state().uid,
                         path: p.clone(),
@@ -649,7 +706,11 @@ impl Design {
     /// # Errors
     /// Code 3 for a row of another design or another kind of cell; code 4 for a deleted
     /// row or column.
-    pub fn set_config_cell_insert_row(&mut self, k: &ConfigCellKey, row: &str) -> DesignResult<bool> {
+    pub fn set_config_cell_insert_row(
+        &mut self,
+        k: &ConfigCellKey,
+        row: &str,
+    ) -> DesignResult<bool> {
         api(|| {
             self.config_cell_insert_row(k)?;
             let (t, c) = self.config_column(&k.column)?;
@@ -660,7 +721,9 @@ impl Design {
                 .last()
                 .and_then(|o| self.state().occurrences.get(o))
                 .and_then(|o| self.state().reference_path(o.component))
-                .ok_or_else(|| DesignError::bad_call("the occurrence no longer references a design"))?;
+                .ok_or_else(|| {
+                    DesignError::bad_call("the occurrence no longer references a design")
+                })?;
             if !Self::file_has_row(&file, row)? {
                 return Err(DesignError::bad_call("the row belongs to another design"));
             }
@@ -672,7 +735,9 @@ impl Design {
         let (t, c) = self.config_column(k)?;
         match t.columns[c].target {
             Target::InsertStandard(_) => Ok(t.columns[c].replaces.clone()),
-            _ => Err(DesignError::bad_call("not an insert-standard-design column")),
+            _ => Err(DesignError::bad_call(
+                "not an insert-standard-design column",
+            )),
         }
     }
 
@@ -687,7 +752,10 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for another kind of column; code 4 for a deleted column.
-    pub fn config_replace_designs(&self, k: &ConfigColumnKey) -> DesignResult<Vec<ReplaceDesignKey>> {
+    pub fn config_replace_designs(
+        &self,
+        k: &ConfigColumnKey,
+    ) -> DesignResult<Vec<ReplaceDesignKey>> {
         api(|| {
             Ok(self
                 .replace_column(k)?
@@ -706,19 +774,30 @@ impl Design {
     /// # Errors
     /// Code 3 for a file that cannot be read as a design, a configured design, a file
     /// the column already offers (or places originally), or another kind of column.
-    pub fn add_config_replace_design(&mut self, k: &ConfigColumnKey, name: &str, file: &Path) -> DesignResult<ReplaceDesignKey> {
+    pub fn add_config_replace_design(
+        &mut self,
+        k: &ConfigColumnKey,
+        name: &str,
+        file: &Path,
+    ) -> DesignResult<ReplaceDesignKey> {
         api(|| {
             let replaces = self.replace_column(k)?;
             let (t, c) = self.config_column(k)?;
             let original = t.columns[c].original.clone();
             let path = file.to_string_lossy().into_owned();
-            if replaces.iter().any(|r| r.path == path) || original.as_deref() == Some(path.as_str()) {
-                return Err(DesignError::bad_call("the column already offers that design"));
+            if replaces.iter().any(|r| r.path == path) || original.as_deref() == Some(path.as_str())
+            {
+                return Err(DesignError::bad_call(
+                    "the column already offers that design",
+                ));
             }
-            let source = open_design_file(file)
-                .map_err(|e| DesignError::bad_call(format!("cannot read the design: {}", e.message())))?;
+            let source = open_design_file(file).map_err(|e| {
+                DesignError::bad_call(format!("cannot read the design: {}", e.message()))
+            })?;
             if source.configuration_top_table().is_some() {
-                return Err(DesignError::bad_call("a replace design must be a standard design"));
+                return Err(DesignError::bad_call(
+                    "a replace design must be a standard design",
+                ));
             }
             let name = if name.is_empty() {
                 file.file_stem()
@@ -778,15 +857,22 @@ impl Design {
         api(|| {
             self.replace_record(k)?;
             let (t, c) = self.config_column(&k.column)?;
-            if t.columns[c].cells.contains(&Cell::Replace(Some(k.id.clone()))) {
-                return Err(DesignError::bad_call("a configuration uses the replace design"));
+            if t.columns[c]
+                .cells
+                .contains(&Cell::Replace(Some(k.id.clone())))
+            {
+                return Err(DesignError::bad_call(
+                    "a configuration uses the replace design",
+                ));
             }
             self.commit_config_ops(
                 "delete replace design",
-                vec![Op::Config(ConfigOp::Reference(ReferenceOp::DeleteReplace {
-                    column: k.column.id.clone(),
-                    id: k.id.clone(),
-                }))],
+                vec![Op::Config(ConfigOp::Reference(
+                    ReferenceOp::DeleteReplace {
+                        column: k.column.id.clone(),
+                        id: k.id.clone(),
+                    },
+                ))],
             )?;
             Ok(true)
         })
@@ -797,7 +883,10 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for another kind of cell; code 4 for a deleted row or column.
-    pub fn config_cell_replace_design(&self, k: &ConfigCellKey) -> DesignResult<Option<ReplaceDesignKey>> {
+    pub fn config_cell_replace_design(
+        &self,
+        k: &ConfigCellKey,
+    ) -> DesignResult<Option<ReplaceDesignKey>> {
         api(|| {
             let (t, c) = self.config_column(&k.column)?;
             let p = t
@@ -819,12 +908,18 @@ impl Design {
     /// # Errors
     /// Code 3 for a replace design of another column or another kind of cell; code 4
     /// for a deleted row, column or replace design.
-    pub fn set_config_cell_replace_design(&mut self, k: &ConfigCellKey, replace: Option<&ReplaceDesignKey>) -> DesignResult<bool> {
+    pub fn set_config_cell_replace_design(
+        &mut self,
+        k: &ConfigCellKey,
+        replace: Option<&ReplaceDesignKey>,
+    ) -> DesignResult<bool> {
         api(|| {
             self.config_cell_replace_design(k)?;
             if let Some(r) = replace {
                 if r.column != k.column {
-                    return Err(DesignError::bad_call("the replace design belongs to another column"));
+                    return Err(DesignError::bad_call(
+                        "the replace design belongs to another column",
+                    ));
                 }
                 self.replace_record(r)?;
             }

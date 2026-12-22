@@ -80,10 +80,18 @@ impl State {
         match op {
             SnapOp::Add { at, snap, .. } => snaps.insert((*at).min(snaps.len()), snap.clone()),
             SnapOp::Rename { id, name, .. } => {
-                snaps.iter_mut().find(|s| s.id == *id).ok_or_else(missing)?.name = name.clone();
+                snaps
+                    .iter_mut()
+                    .find(|s| s.id == *id)
+                    .ok_or_else(missing)?
+                    .name = name.clone();
             }
             SnapOp::SetSide { id, side, .. } => {
-                snaps.iter_mut().find(|s| s.id == *id).ok_or_else(missing)?.side = side.clone();
+                snaps
+                    .iter_mut()
+                    .find(|s| s.id == *id)
+                    .ok_or_else(missing)?
+                    .side = side.clone();
             }
             SnapOp::Delete { id, .. } => {
                 let p = snaps.iter().position(|s| s.id == *id).ok_or_else(missing)?;
@@ -159,7 +167,11 @@ impl Design {
         let active = self
             .configs()
             .effective(
-                self.configs().tables.iter().position(|x| x.id == t.id).unwrap_or(0),
+                self.configs()
+                    .tables
+                    .iter()
+                    .position(|x| x.id == t.id)
+                    .unwrap_or(0),
                 c,
                 &self.configs().active,
             )
@@ -188,7 +200,11 @@ impl Design {
     /// # Errors
     /// Code 2 for an empty name; code 3 for another kind of column; code 4 for a
     /// deleted column.
-    pub fn config_snap_by_name(&self, k: &ConfigColumnKey, name: &str) -> DesignResult<Option<JointSnapKey>> {
+    pub fn config_snap_by_name(
+        &self,
+        k: &ConfigColumnKey,
+        name: &str,
+    ) -> DesignResult<Option<JointSnapKey>> {
         api(|| {
             if name.is_empty() {
                 return Err(DesignError::internal("the name is empty"));
@@ -206,18 +222,30 @@ impl Design {
     /// # Errors
     /// Code 2 for an empty id; code 3 for another kind of column; code 4 for a deleted
     /// column.
-    pub fn config_snap_by_id(&self, k: &ConfigColumnKey, id: &str) -> DesignResult<Option<JointSnapKey>> {
+    pub fn config_snap_by_id(
+        &self,
+        k: &ConfigColumnKey,
+        id: &str,
+    ) -> DesignResult<Option<JointSnapKey>> {
         api(|| {
             if id.is_empty() {
                 return Err(DesignError::internal("the id is empty"));
             }
             let (_, _, snaps) = self.snap_column(k)?;
-            Ok(snaps.iter().find(|s| s.id == id).map(|s| self.snap_key(k, &s.id)))
+            Ok(snaps
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| self.snap_key(k, &s.id)))
         })
     }
 
     /// A snap's geometry must lie in the occurrence the joint side uses.
-    fn snap_geometry_check(&self, joint: u64, aspect: FeatureAspect, g: &JointGeometry) -> DesignResult<()> {
+    fn snap_geometry_check(
+        &self,
+        joint: u64,
+        aspect: FeatureAspect,
+        g: &JointGeometry,
+    ) -> DesignResult<()> {
         let r = self
             .state()
             .assemblies
@@ -245,7 +273,12 @@ impl Design {
     /// Code 3 for a name another snap has, a joint that is suppressed or not rolled
     /// back, an active row not using the joint's snap, or geometry the joint cannot
     /// use; code 4 for a deleted column.
-    pub fn add_config_snap(&mut self, k: &ConfigColumnKey, name: &str, geometry: &JointGeometry) -> DesignResult<JointSnapKey> {
+    pub fn add_config_snap(
+        &mut self,
+        k: &ConfigColumnKey,
+        name: &str,
+        geometry: &JointGeometry,
+    ) -> DesignResult<JointSnapKey> {
         api(|| {
             let (j, a, snaps) = self.snap_column(k)?;
             self.snap_geometry_check(j, a, geometry)?;
@@ -330,10 +363,15 @@ impl Design {
                 return Err(DesignError::bad_call("the name is empty"));
             }
             if self.snap_gate(&k.column)? != k.id {
-                return Err(DesignError::bad_call("only the joint's current snap can change"));
+                return Err(DesignError::bad_call(
+                    "only the joint's current snap can change",
+                ));
             }
             let (_, _, snaps) = self.snap_column(&k.column)?;
-            if snaps.iter().any(|x| x.id != k.id && self.snap_name(j, a, x) == name) {
+            if snaps
+                .iter()
+                .any(|x| x.id != k.id && self.snap_name(j, a, x) == name)
+            {
                 return Err(DesignError::bad_call("another snap has that name"));
             }
             self.commit(
@@ -355,11 +393,17 @@ impl Design {
     /// # Errors
     /// Code 3 for another snap, a joint that cannot be edited or geometry it cannot use;
     /// code 4 for a deleted snap.
-    pub fn set_config_snap_geometry(&mut self, k: &JointSnapKey, geometry: &JointGeometry) -> DesignResult<bool> {
+    pub fn set_config_snap_geometry(
+        &mut self,
+        k: &JointSnapKey,
+        geometry: &JointGeometry,
+    ) -> DesignResult<bool> {
         api(|| {
             let (j, a, _) = self.snap_record(k)?;
             if self.snap_gate(&k.column)? != k.id {
-                return Err(DesignError::bad_call("only the joint's current snap can change"));
+                return Err(DesignError::bad_call(
+                    "only the joint's current snap can change",
+                ));
             }
             self.snap_geometry_check(j, a, geometry)?;
             let side = SideSpec::Geometry(self.geometry_spec(geometry)?);
@@ -441,7 +485,11 @@ impl Design {
     /// # Errors
     /// Code 3 for a snap of another column or another kind of cell; code 4 for a deleted
     /// row, column or snap.
-    pub fn set_config_cell_snap(&mut self, k: &super::api::ConfigCellKey, snap: &JointSnapKey) -> DesignResult<bool> {
+    pub fn set_config_cell_snap(
+        &mut self,
+        k: &super::api::ConfigCellKey,
+        snap: &JointSnapKey,
+    ) -> DesignResult<bool> {
         api(|| {
             self.config_cell_snap(k)?;
             if snap.column != k.column {

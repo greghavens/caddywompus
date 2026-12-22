@@ -11,8 +11,8 @@
 
 pub mod analyses;
 pub mod assemblies;
-pub mod assets;
 pub mod assembly;
+pub mod assets;
 pub mod components;
 pub mod configurations;
 pub mod construction;

@@ -48,7 +48,12 @@ struct Catalog<'a>(&'a Design);
 impl ColumnCatalog for Catalog<'_> {
     fn column_leaf(&self, column_id: &str) -> Option<ColumnLeaf> {
         let d = self.0;
-        let col = d.configs().top()?.columns.iter().find(|c| c.id == column_id)?;
+        let col = d
+            .configs()
+            .top()?
+            .columns
+            .iter()
+            .find(|c| c.id == column_id)?;
         let first = col.cells.first();
         let options = d.rule_options(col).map(|o| {
             o.into_iter()
@@ -69,9 +74,8 @@ impl ColumnCatalog for Catalog<'_> {
                     ColumnLeaf::Number
                 },
             ),
-            (Target::Suppress(_) | Target::Visibility(_), _) | (Target::Aspect(..), Some(Cell::Bool(_))) => {
-                Some(ColumnLeaf::Boolean)
-            }
+            (Target::Suppress(_) | Target::Visibility(_), _)
+            | (Target::Aspect(..), Some(Cell::Bool(_))) => Some(ColumnLeaf::Boolean),
             (Target::Aspect(..), Some(Cell::Text(_))) => Some(ColumnLeaf::Text),
             _ => None,
         }
@@ -101,7 +105,11 @@ fn file_rows(file: &str) -> Option<Vec<String>> {
     let source = open_design_file(Path::new(file)).ok()?;
     let top = source.configuration_top_table()?;
     let rows = source.config_rows(&top).ok()?;
-    Some(rows.iter().filter_map(|r| source.config_row_id(r).ok()).collect())
+    Some(
+        rows.iter()
+            .filter_map(|r| source.config_row_id(r).ok())
+            .collect(),
+    )
 }
 
 fn fatal(e: &RulesFatal) -> DesignError {
@@ -121,7 +129,9 @@ impl Design {
         if self.is_configured_design() {
             Ok(())
         } else {
-            Err(DesignError::bad_call("the design is not a configured design"))
+            Err(DesignError::bad_call(
+                "the design is not a configured design",
+            ))
         }
     }
 
@@ -210,9 +220,7 @@ impl Design {
             self.rules_guard()?;
             let before = self.rules_workspace();
             let mut ws = before.clone();
-            let result = ws
-                .modify(input, &Catalog(self))
-                .map_err(|e| fatal(&e))?;
+            let result = ws.modify(input, &Catalog(self)).map_err(|e| fatal(&e))?;
             self.store_rules(&before, &ws)?;
             Ok(result)
         })
@@ -230,9 +238,7 @@ impl Design {
             }
             let before = self.rules_workspace();
             let mut ws = before.clone();
-            let r = ws
-                .add_rule(name, &Catalog(self))
-                .map_err(|e| fatal(&e))?;
+            let r = ws.add_rule(name, &Catalog(self)).map_err(|e| fatal(&e))?;
             self.store_rules(&before, &ws)?;
             Ok(r)
         })
@@ -271,7 +277,10 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 when the design is not configured or the id is empty.
-    pub fn config_rule_statuses_by_rule(&self, rule_id: &str) -> DesignResult<Option<RuleStatusesResult>> {
+    pub fn config_rule_statuses_by_rule(
+        &self,
+        rule_id: &str,
+    ) -> DesignResult<Option<RuleStatusesResult>> {
         api(|| {
             self.rules_guard()?;
             if rule_id.is_empty() {
@@ -320,7 +329,9 @@ impl Design {
                 self.configs()
                     .statuses
                     .iter()
-                    .filter(|s| s.configuration_id == configuration_id || s.configuration_id.is_empty())
+                    .filter(|s| {
+                        s.configuration_id == configuration_id || s.configuration_id.is_empty()
+                    })
                     .cloned()
                     .collect(),
             )))

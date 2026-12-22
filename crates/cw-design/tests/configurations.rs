@@ -20,7 +20,9 @@ fn expr(s: &str) -> ValueInput {
 #[test]
 fn creating_the_table_gives_one_row_and_the_part_number_column() {
     let mut d = Design::new_parametric();
-    let p = d.add_user_parameter("len", &expr("10 mm"), "mm", "").unwrap();
+    let p = d
+        .add_user_parameter("len", &expr("10 mm"), "mm", "")
+        .unwrap();
     assert!(d.configuration_top_table().is_none());
     let top = d.create_configured_design().unwrap();
     assert_eq!(d.configuration_top_table(), Some(top.clone()));
@@ -65,7 +67,9 @@ fn creating_the_table_gives_one_row_and_the_part_number_column() {
 #[test]
 fn rows_copy_the_active_row_and_activation_drives_the_model() {
     let mut d = Design::new_parametric();
-    let p = d.add_user_parameter("len", &expr("10 mm"), "mm", "").unwrap();
+    let p = d
+        .add_user_parameter("len", &expr("10 mm"), "mm", "")
+        .unwrap();
     let top = d.create_configured_design().unwrap();
     let col = d.add_config_parameter_column(&top, p).unwrap();
     let r1 = d.config_row_item(&top, 0).unwrap();
@@ -73,7 +77,10 @@ fn rows_copy_the_active_row_and_activation_drives_the_model() {
     assert_eq!(d.config_row_name(&r2).unwrap(), "Configuration 2");
     // The new row is active and copies the active row's values.
     assert_eq!(d.config_active_row().unwrap(), r2);
-    let c2 = d.config_row_cell_by_id(&r2, &d.config_column_id(&col).unwrap()).unwrap().unwrap();
+    let c2 = d
+        .config_row_cell_by_id(&r2, &d.config_column_id(&col).unwrap())
+        .unwrap()
+        .unwrap();
     assert_eq!(d.config_cell_expression(&c2).unwrap(), "10 mm");
     // Each top row has its own part number.
     let pn = |d: &Design, r| {
@@ -138,7 +145,10 @@ fn row_names_follow_the_rules() {
     assert_eq!(d.config_row_name(&r3).unwrap(), "Small (2)");
     // Lookups.
     assert_eq!(code(d.config_row_by_name(&top, "")), 3);
-    assert_eq!(d.config_row_by_name(&top, "Small").unwrap(), Some(small.clone()));
+    assert_eq!(
+        d.config_row_by_name(&top, "Small").unwrap(),
+        Some(small.clone())
+    );
     assert_eq!(code(d.config_row_item(&top, 99)), 3);
     // The first row cannot be deleted.
     assert_eq!(code(d.delete_config_row(&r1)), 3);
@@ -164,14 +174,30 @@ fn suppression_and_visibility_columns() {
     let s = d.add_sketch(None).unwrap();
     let top = d.create_configured_design().unwrap();
     // A sketch cannot be suppressed by a configuration but its visibility can.
-    assert_eq!(code(d.add_config_suppress_column(&top, Entity::Feature(s))), 3);
-    let vis = d.add_config_visibility_column(&top, Entity::Feature(s)).unwrap();
-    let sup = d.add_config_suppress_column(&top, Entity::Feature(f)).unwrap();
-    assert_eq!(d.config_column_title(&sup).unwrap(), d.entry_name(f).unwrap());
+    assert_eq!(
+        code(d.add_config_suppress_column(&top, Entity::Feature(s))),
+        3
+    );
+    let vis = d
+        .add_config_visibility_column(&top, Entity::Feature(s))
+        .unwrap();
+    let sup = d
+        .add_config_suppress_column(&top, Entity::Feature(f))
+        .unwrap();
+    assert_eq!(
+        d.config_column_title(&sup).unwrap(),
+        d.entry_name(f).unwrap()
+    );
     let r1 = d.config_row_item(&top, 0).unwrap();
     let r2 = d.add_config_row(&top, "").unwrap();
-    let sc = d.config_row_cell_by_id(&r2, &d.config_column_id(&sup).unwrap()).unwrap().unwrap();
-    let vc = d.config_row_cell_by_id(&r2, &d.config_column_id(&vis).unwrap()).unwrap().unwrap();
+    let sc = d
+        .config_row_cell_by_id(&r2, &d.config_column_id(&sup).unwrap())
+        .unwrap()
+        .unwrap();
+    let vc = d
+        .config_row_cell_by_id(&r2, &d.config_column_id(&vis).unwrap())
+        .unwrap()
+        .unwrap();
     assert!(!d.config_cell_is_suppressed(&sc).unwrap());
     assert!(d.config_cell_is_visible(&vc).unwrap());
     d.set_config_cell_is_suppressed(&sc, true).unwrap();
@@ -183,14 +209,19 @@ fn suppression_and_visibility_columns() {
     assert!(d.is_light_bulb_on(Entity::Feature(s)).unwrap());
     // A direct suppression is echoed into the active row.
     d.set_suppressed(&[Entity::Feature(f)], true).unwrap();
-    let c1 = d.config_row_cell_by_id(&r1, &d.config_column_id(&sup).unwrap()).unwrap().unwrap();
+    let c1 = d
+        .config_row_cell_by_id(&r1, &d.config_column_id(&sup).unwrap())
+        .unwrap()
+        .unwrap();
     assert!(d.config_cell_is_suppressed(&c1).unwrap());
 }
 
 #[test]
 fn property_columns_and_titles() {
     let mut d = Design::new_parametric();
-    let p = d.add_user_parameter("len", &expr("10 mm"), "mm", "").unwrap();
+    let p = d
+        .add_user_parameter("len", &expr("10 mm"), "mm", "")
+        .unwrap();
     let top = d.create_configured_design().unwrap();
     let pn = d.config_column_item(&top, 0).unwrap();
     assert_eq!(code(d.delete_config_column(&pn)), 3);
@@ -230,9 +261,12 @@ fn custom_theme_tables_group_and_return_columns() {
     let r2 = d.add_config_row(&top, "").unwrap();
     let r3 = d.add_config_row(&top, "").unwrap();
     let cell = |d: &Design, r, c: &cw_design::configurations::api::ConfigColumnKey| {
-        d.config_row_cell_by_id(r, &d.config_column_id(c).unwrap()).unwrap().unwrap()
+        d.config_row_cell_by_id(r, &d.config_column_id(c).unwrap())
+            .unwrap()
+            .unwrap()
     };
-    d.set_config_cell_expression(&cell(&d, &r2, &ca), "2 mm").unwrap();
+    d.set_config_cell_expression(&cell(&d, &r2, &ca), "2 mm")
+        .unwrap();
     // Invalid theme inputs.
     assert_eq!(code(d.add_custom_theme_table(&[])), 3);
     assert_eq!(code(d.add_custom_theme_table(&[ca.clone(), ca.clone()])), 3);
@@ -266,8 +300,10 @@ fn custom_theme_tables_group_and_return_columns() {
     d.set_config_column_title(&tc, "Sizes").unwrap();
     assert_eq!(d.config_table_name(&theme).unwrap(), "Sizes");
     // Move b into the theme: rows split where b differs within a theme row.
-    d.set_config_cell_expression(&cell(&d, &r1, &cb), "5 mm").unwrap();
-    d.set_config_cell_expression(&cell(&d, &r3, &cb), "9 mm").unwrap();
+    d.set_config_cell_expression(&cell(&d, &r1, &cb), "5 mm")
+        .unwrap();
+    d.set_config_cell_expression(&cell(&d, &r3, &cb), "9 mm")
+        .unwrap();
     let moved = d.move_config_columns(&top, &[cb.clone()], &theme).unwrap();
     assert_eq!(code(d.config_column_title(&cb)), 4);
     assert_eq!(d.config_column_table(&moved[0]).unwrap(), theme);
@@ -297,7 +333,9 @@ fn custom_theme_tables_group_and_return_columns() {
 #[test]
 fn the_table_survives_save_and_reopen() {
     let mut d = Design::new_parametric();
-    let p = d.add_user_parameter("len", &expr("10 mm"), "mm", "").unwrap();
+    let p = d
+        .add_user_parameter("len", &expr("10 mm"), "mm", "")
+        .unwrap();
     let top = d.create_configured_design().unwrap();
     d.add_config_parameter_column(&top, p).unwrap();
     let r2 = d.add_config_row(&top, "Big").unwrap();
@@ -308,7 +346,10 @@ fn the_table_survives_save_and_reopen() {
     let rows = reopened.config_rows(&top2).unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(reopened.config_row_name(&rows[1]).unwrap(), "Big");
-    assert_eq!(reopened.config_row_id(&rows[1]).unwrap(), d.config_row_id(&r2).unwrap());
+    assert_eq!(
+        reopened.config_row_id(&rows[1]).unwrap(),
+        d.config_row_id(&r2).unwrap()
+    );
     let p2 = common::param(&reopened, "len");
     assert!((reopened.parameter_value(p2).unwrap() - 3.0).abs() < 1e-9);
     assert!(reopened.is_configured_design());
@@ -316,17 +357,19 @@ fn the_table_survives_save_and_reopen() {
 
 mod joints {
     use super::code;
+    use cw_design::Design;
     use cw_design::assemblies::api::AssemblyKey;
     use cw_design::assemblies::geometry::JointGeometry;
     use cw_design::assemblies::input::JointSide;
     use cw_design::configurations::table::FeatureAspect;
     use cw_design::construction::{ConstructionEntity, OriginItem};
     use cw_design::types::{OccurrencePath, translation};
-    use cw_design::Design;
 
     fn occurrence(d: &mut Design, x: f64) -> OccurrencePath {
         let r = d.root_component_key();
-        d.add_new_component(r, translation(x, 0.0, 0.0)).unwrap().into()
+        d.add_new_component(r, translation(x, 0.0, 0.0))
+            .unwrap()
+            .into()
     }
 
     fn origin_point(d: &Design, o: &OccurrencePath) -> JointGeometry {
@@ -348,7 +391,11 @@ mod joints {
         };
         let mut input = d.create_construction_plane_input(comp, None).unwrap();
         input
-            .set_by_offset(d, &plane(d, OriginItem::XyPlane), &cw_design::ValueInput::Real(2.0))
+            .set_by_offset(
+                d,
+                &plane(d, OriginItem::XyPlane),
+                &cw_design::ValueInput::Real(2.0),
+            )
             .unwrap();
         let offset = d.add_construction_plane(&input).unwrap();
         let mut input = d.create_construction_point_input(comp, None).unwrap();
@@ -361,7 +408,9 @@ mod joints {
             )
             .unwrap();
         let point = d.add_construction_point(&input).unwrap();
-        let proxy = d.construction_create_for_assembly_context(&point, o).unwrap();
+        let proxy = d
+            .construction_create_for_assembly_context(&point, o)
+            .unwrap();
         JointGeometry::create_by_point(Some(&ConstructionEntity::Construction(proxy))).unwrap()
     }
 
@@ -404,7 +453,10 @@ mod joints {
         let snaps = d.config_snaps(&snap).unwrap();
         assert_eq!(snaps.len(), 1);
         let joint_name = d.assembly_name(&j).unwrap();
-        assert_eq!(d.config_snap_name(&snaps[0]).unwrap(), format!("{joint_name} Snap 1"));
+        assert_eq!(
+            d.config_snap_name(&snaps[0]).unwrap(),
+            format!("{joint_name} Snap 1")
+        );
         let r1 = d.config_row_item(&top, 0).unwrap();
         let cell1 = d.config_row_cell(&r1, 2).unwrap();
         assert_eq!(d.config_cell_snap(&cell1).unwrap(), snaps[0]);
@@ -425,14 +477,20 @@ mod joints {
         let new = d.add_config_snap(&snap, "", &other).unwrap();
         assert_eq!(d.config_snap_name(&new).unwrap(), "New Snap");
         // The new snap goes in front of the default one.
-        assert_eq!(d.config_snaps(&snap).unwrap(), vec![new.clone(), snaps[0].clone()]);
+        assert_eq!(
+            d.config_snaps(&snap).unwrap(),
+            vec![new.clone(), snaps[0].clone()]
+        );
         assert_eq!(code(d.add_config_snap(&snap, "New Snap", &own)), 3);
         // A snap no row uses can be deleted; one in use cannot.
         assert_eq!(code(d.delete_config_snap(&snaps[0])), 3);
         // Only the joint's current snap can be renamed.
         assert_eq!(code(d.set_config_snap_name(&new, "Other")), 3);
         d.set_config_snap_name(&snaps[0], "Home").unwrap();
-        assert_eq!(d.config_snap_by_name(&snap, "Home").unwrap(), Some(snaps[0].clone()));
+        assert_eq!(
+            d.config_snap_by_name(&snap, "Home").unwrap(),
+            Some(snaps[0].clone())
+        );
         assert_eq!(code(d.config_snap_by_name(&snap, "")), 2);
         d.move_to_end().unwrap();
         // A second row snapping side one onto the other occurrence's origin.
@@ -454,9 +512,9 @@ mod joints {
 
 mod builtin {
     use super::{code, feature};
+    use cw_design::Design;
     use cw_design::configurations::builtin::AssetEntity;
     use cw_design::configurations::table::TableKind;
-    use cw_design::Design;
     use cw_features::FeatureClass;
 
     #[test]
@@ -470,8 +528,13 @@ mod builtin {
         // An empty built-in table reads as having no columns or rows.
         assert!(d.config_columns(&mat).unwrap().is_empty());
         assert_eq!(code(d.clear_builtin_table(&mat)), 2);
-        assert_eq!(d.config_table_name(&mat).unwrap(), "Physical Material Themes");
-        let col = d.add_config_material_column(&AssetEntity::Body(body)).unwrap();
+        assert_eq!(
+            d.config_table_name(&mat).unwrap(),
+            "Physical Material Themes"
+        );
+        let col = d
+            .add_config_material_column(&AssetEntity::Body(body))
+            .unwrap();
         // The root column comes first, then the body; one row "Theme 1".
         let cols = d.config_columns(&mat).unwrap();
         assert_eq!(cols.len(), 2);
@@ -488,12 +551,18 @@ mod builtin {
         // The top table gained a theme column named after the table.
         let top_cols = d.config_columns(&top).unwrap();
         let theme_col = top_cols.last().unwrap();
-        assert_eq!(d.config_column_title(theme_col).unwrap(), "Physical Material Themes");
+        assert_eq!(
+            d.config_column_title(theme_col).unwrap(),
+            "Physical Material Themes"
+        );
         assert_eq!(code(d.set_config_column_title(theme_col, "X")), 3);
         // Cells start with the current material; editing the active theme row's cell
         // assigns it.
         let cell = d.config_row_cell(&theme_rows[0], 1).unwrap();
-        assert_eq!(d.config_cell_asset(&cell).unwrap().as_deref(), Some("Steel"));
+        assert_eq!(
+            d.config_cell_asset(&cell).unwrap().as_deref(),
+            Some("Steel")
+        );
         assert_eq!(code(d.set_config_cell_asset(&cell, None)), 3);
         d.set_config_cell_asset(&cell, Some("Aluminum")).unwrap();
         assert_eq!(d.body_material(body).unwrap(), "Aluminum");
@@ -505,7 +574,10 @@ mod builtin {
         d.set_config_cell_asset(&c2, Some("Brass")).unwrap();
         assert_eq!(d.body_material(body).unwrap(), "Aluminum");
         let r2 = d.add_config_row(&top, "").unwrap();
-        let pick = d.config_row_cell_by_id(&r2, &d.config_column_id(theme_col).unwrap()).unwrap().unwrap();
+        let pick = d
+            .config_row_cell_by_id(&r2, &d.config_column_id(theme_col).unwrap())
+            .unwrap()
+            .unwrap();
         d.set_config_cell_theme_row(&pick, &t2).unwrap();
         assert_eq!(d.body_material(body).unwrap(), "Brass");
         // Clearing removes the table and its theme column.
@@ -514,7 +586,9 @@ mod builtin {
         assert!(d.config_columns(&mat).unwrap().is_empty());
 
         // Appearances: null inherits; an occurrence of a non-root component is fine.
-        let app = d.add_config_appearance_column(&AssetEntity::Body(body)).unwrap();
+        let app = d
+            .add_config_appearance_column(&AssetEntity::Body(body))
+            .unwrap();
         let at = d.config_builtin_table(TableKind::Appearance).unwrap();
         assert_eq!(d.config_columns(&at).unwrap().len(), 2);
         let row = d.config_rows(&at).unwrap()[0].clone();
@@ -525,7 +599,10 @@ mod builtin {
         assert_eq!(d.config_cell_asset(&cell).unwrap(), None);
         d.set_config_cell_asset(&cell, Some("Paint - Red")).unwrap();
         let owner = cw_design::assets::AppearanceOwner::Body(body.source(), body.ordinal());
-        assert_eq!(d.appearance(&owner).unwrap().as_deref(), Some("Paint - Red"));
+        assert_eq!(
+            d.appearance(&owner).unwrap().as_deref(),
+            Some("Paint - Red")
+        );
         d.set_config_cell_asset(&cell, None).unwrap();
         assert_eq!(d.appearance(&owner).unwrap(), None);
     }
@@ -535,22 +612,35 @@ mod builtin {
         let mut d = Design::new_parametric();
         let root = d.root_component_key();
         d.create_configured_design().unwrap();
-        assert_eq!(code(d.add_config_rule_column(TableKind::SheetMetalRule, root)), 3);
-        d.set_component_sheet_metal_rule(root, "Steel (mm)").unwrap();
-        let col = d.add_config_rule_column(TableKind::SheetMetalRule, root).unwrap();
+        assert_eq!(
+            code(d.add_config_rule_column(TableKind::SheetMetalRule, root)),
+            3
+        );
+        d.set_component_sheet_metal_rule(root, "Steel (mm)")
+            .unwrap();
+        let col = d
+            .add_config_rule_column(TableKind::SheetMetalRule, root)
+            .unwrap();
         let t = d.config_builtin_table(TableKind::SheetMetalRule).unwrap();
         let row = d.config_rows(&t).unwrap()[0].clone();
         let cell = d
             .config_row_cell_by_id(&row, &d.config_column_id(&col).unwrap())
             .unwrap()
             .unwrap();
-        assert_eq!(d.config_cell_asset(&cell).unwrap().as_deref(), Some("Steel (mm)"));
-        d.set_config_cell_asset(&cell, Some("Aluminum (mm)")).unwrap();
+        assert_eq!(
+            d.config_cell_asset(&cell).unwrap().as_deref(),
+            Some("Steel (mm)")
+        );
+        d.set_config_cell_asset(&cell, Some("Aluminum (mm)"))
+            .unwrap();
         assert_eq!(
             d.component_sheet_metal_rule(root).unwrap().as_deref(),
             Some("Aluminum (mm)")
         );
-        assert_eq!(code(d.add_config_rule_column(TableKind::PlasticRule, root)), 3);
+        assert_eq!(
+            code(d.add_config_rule_column(TableKind::PlasticRule, root)),
+            3
+        );
     }
 }
 
@@ -563,7 +653,9 @@ fn insert_columns_switch_referenced_configurations() {
     let dir = scratch_dir("config-insert");
     // A configured design with two configurations.
     let mut src = Design::new_parametric();
-    let p = src.add_user_parameter("len", &expr("10 mm"), "mm", "").unwrap();
+    let p = src
+        .add_user_parameter("len", &expr("10 mm"), "mm", "")
+        .unwrap();
     feature(&mut src, FeatureClass::Box, &[]);
     let stop = src.create_configured_design().unwrap();
     src.add_config_parameter_column(&stop, p).unwrap();
@@ -587,10 +679,16 @@ fn insert_columns_switch_referenced_configurations() {
         .into();
     // The reference shows the configuration that was active when the design was saved.
     assert!(d.occurrence_is_configuration(&occ).unwrap());
-    assert_eq!(d.occurrence_configuration_row(&occ).unwrap(), Some(second.clone()));
+    assert_eq!(
+        d.occurrence_configuration_row(&occ).unwrap(),
+        Some(second.clone())
+    );
     assert!(d.occurrence_configured_file(&occ).unwrap().is_some());
     assert!(d.switch_configuration(&occ, &first).unwrap());
-    assert_eq!(d.occurrence_configuration_row(&occ).unwrap(), Some(first.clone()));
+    assert_eq!(
+        d.occurrence_configuration_row(&occ).unwrap(),
+        Some(first.clone())
+    );
     assert_eq!(code(d.switch_configuration(&occ, "no such row")), 3);
 
     let plain_occ: OccurrencePath = d
@@ -608,28 +706,49 @@ fn insert_columns_switch_referenced_configurations() {
     assert!(d.is_configured_design());
     assert_eq!(d.config_column_occurrence(&col).unwrap(), occ);
     let row = d.config_rows(&top).unwrap()[0].clone();
-    let idx = d.config_columns(&top).unwrap().iter().position(|c| *c == col).unwrap();
+    let idx = d
+        .config_columns(&top)
+        .unwrap()
+        .iter()
+        .position(|c| *c == col)
+        .unwrap();
     let cell = d.config_row_cell(&row, idx).unwrap();
     // The cell starts on the configuration the occurrence shows.
     assert_eq!(d.config_cell_insert_row(&cell).unwrap(), first);
     assert_eq!(code(d.set_config_cell_insert_row(&cell, "no such row")), 3);
     // Editing the active row's cell switches the occurrence.
     assert!(d.set_config_cell_insert_row(&cell, &second).unwrap());
-    assert_eq!(d.occurrence_configuration_row(&occ).unwrap(), Some(second.clone()));
+    assert_eq!(
+        d.occurrence_configuration_row(&occ).unwrap(),
+        Some(second.clone())
+    );
     // A new row copies the active row; activating the first row again follows its cell.
     let other = d.add_config_row(&top, "").unwrap();
     let ocell = d.config_row_cell(&other, idx).unwrap();
     assert_eq!(d.config_cell_insert_row(&ocell).unwrap(), second);
     assert!(d.set_config_cell_insert_row(&ocell, &first).unwrap());
     assert!(d.activate_config_row(&row).unwrap());
-    assert_eq!(d.occurrence_configuration_row(&occ).unwrap(), Some(second.clone()));
+    assert_eq!(
+        d.occurrence_configuration_row(&occ).unwrap(),
+        Some(second.clone())
+    );
     assert!(d.activate_config_row(&other).unwrap());
-    assert_eq!(d.occurrence_configuration_row(&occ).unwrap(), Some(first.clone()));
+    assert_eq!(
+        d.occurrence_configuration_row(&occ).unwrap(),
+        Some(first.clone())
+    );
 
     // Standard-design columns start with no replacement: the original design.
-    let scol = d.add_config_insert_standard_column(&top, &plain_occ).unwrap();
+    let scol = d
+        .add_config_insert_standard_column(&top, &plain_occ)
+        .unwrap();
     assert!(d.config_replace_designs(&scol).unwrap().is_empty());
-    let sidx = d.config_columns(&top).unwrap().iter().position(|c| *c == scol).unwrap();
+    let sidx = d
+        .config_columns(&top)
+        .unwrap()
+        .iter()
+        .position(|c| *c == scol)
+        .unwrap();
     let scell = d.config_row_cell(&other, sidx).unwrap();
     assert_eq!(d.config_cell_replace_design(&scell).unwrap(), None);
     // An insert cell member on a standard cell is refused.
@@ -639,10 +758,14 @@ fn insert_columns_switch_referenced_configurations() {
 #[test]
 fn rules_correct_configurations_and_report_statuses() {
     use cw_design::configurations::rules::manager::ModifyInput;
-    use cw_design::configurations::rules::model::{ColumnBlock, Rule, RuleValue, SetOperator, Statement};
+    use cw_design::configurations::rules::model::{
+        ColumnBlock, Rule, RuleValue, SetOperator, Statement,
+    };
 
     let mut d = Design::new_parametric();
-    let p = d.add_user_parameter("len", &expr("10 mm"), "mm", "").unwrap();
+    let p = d
+        .add_user_parameter("len", &expr("10 mm"), "mm", "")
+        .unwrap();
     let top = d.create_configured_design().unwrap();
     // No manager until the design is configured.
     assert!(!d.has_configuration_rules_manager());
@@ -677,15 +800,28 @@ fn rules_correct_configurations_and_report_statuses() {
     assert!((d.config_cell_value(&cell).unwrap() - 2.0).abs() < 1e-9);
     assert!((d.parameter_value(p).unwrap() - 2.0).abs() < 1e-9);
     let all = d.config_rule_statuses().unwrap();
-    assert_eq!((all.error_count, all.warning_count, all.info_count), (1, 0, 0));
+    assert_eq!(
+        (all.error_count, all.warning_count, all.info_count),
+        (1, 0, 0)
+    );
     assert_eq!(all.statuses[0].code, "ERR_CONSTRAIN");
     assert_eq!(all.statuses[0].rule_id, id2);
     let row_id = d.config_row_id(&row).unwrap();
     assert_eq!(all.statuses[0].configuration_id, row_id);
     // A rule without problems has an empty status list; an unknown one has none.
-    assert!(d.config_rule_statuses_by_rule(&id).unwrap().unwrap().statuses.is_empty());
+    assert!(
+        d.config_rule_statuses_by_rule(&id)
+            .unwrap()
+            .unwrap()
+            .statuses
+            .is_empty()
+    );
     assert!(d.config_rule_statuses_by_rule("nothing").unwrap().is_none());
-    assert!(d.config_rule_statuses_by_configuration("nothing").unwrap().is_none());
+    assert!(
+        d.config_rule_statuses_by_configuration("nothing")
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(code(d.config_rule_statuses_by_rule("")), 3);
     // A cell edited below the minimum is corrected in the same step.
     d.set_config_cell_expression(&cell, "5 mm").unwrap();

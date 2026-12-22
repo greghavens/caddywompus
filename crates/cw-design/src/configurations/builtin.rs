@@ -107,15 +107,22 @@ impl Design {
     /// # Errors
     /// Code 3 without a top table, for a component other than the root, or an entity
     /// that no longer exists.
-    pub fn add_config_appearance_column(&mut self, entity: &AssetEntity) -> DesignResult<ConfigColumnKey> {
+    pub fn add_config_appearance_column(
+        &mut self,
+        entity: &AssetEntity,
+    ) -> DesignResult<ConfigColumnKey> {
         api(|| {
             if self.configs().top().is_none() {
-                return Err(DesignError::bad_call("the design has no configuration table"));
+                return Err(DesignError::bad_call(
+                    "the design has no configuration table",
+                ));
             }
             let target = match entity {
                 AssetEntity::Component(c) => {
                     if self.component_index(*c)? != ROOT {
-                        return Err(DesignError::bad_call("only the root component can be added"));
+                        return Err(DesignError::bad_call(
+                            "only the root component can be added",
+                        ));
                     }
                     AssetTarget::Root
                 }
@@ -142,15 +149,22 @@ impl Design {
     /// # Errors
     /// Code 3 without a top table, for a component other than the root, or an entity
     /// that no longer exists.
-    pub fn add_config_material_column(&mut self, entity: &AssetEntity) -> DesignResult<ConfigColumnKey> {
+    pub fn add_config_material_column(
+        &mut self,
+        entity: &AssetEntity,
+    ) -> DesignResult<ConfigColumnKey> {
         api(|| {
             if self.configs().top().is_none() {
-                return Err(DesignError::bad_call("the design has no configuration table"));
+                return Err(DesignError::bad_call(
+                    "the design has no configuration table",
+                ));
             }
             let target = match entity {
                 AssetEntity::Component(c) => {
                     if self.component_index(*c)? != ROOT {
-                        return Err(DesignError::bad_call("only the root component can be added"));
+                        return Err(DesignError::bad_call(
+                            "only the root component can be added",
+                        ));
                     }
                     AssetTarget::Root
                 }
@@ -158,7 +172,9 @@ impl Design {
                     let path = self.path_indices(p)?;
                     let last = path[path.len() - 1];
                     if self.state().occurrences[&last].component != ROOT {
-                        return Err(DesignError::bad_call("only the root component can be added"));
+                        return Err(DesignError::bad_call(
+                            "only the root component can be added",
+                        ));
                     }
                     AssetTarget::Root
                 }
@@ -183,10 +199,16 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 without a top table, for a stale component or one without such a rule.
-    pub fn add_config_rule_column(&mut self, kind: TableKind, component: ComponentKey) -> DesignResult<ConfigColumnKey> {
+    pub fn add_config_rule_column(
+        &mut self,
+        kind: TableKind,
+        component: ComponentKey,
+    ) -> DesignResult<ConfigColumnKey> {
         api(|| {
             if self.configs().top().is_none() {
-                return Err(DesignError::bad_call("the design has no configuration table"));
+                return Err(DesignError::bad_call(
+                    "the design has no configuration table",
+                ));
             }
             let c = self.component_index(component)?;
             let assets = &self.state().assets;
@@ -214,7 +236,11 @@ impl Design {
             if self.configs().table(&k.id).is_none() {
                 return Err(DesignError::internal("the table holds nothing"));
             }
-            self.commit("clear theme table", true, vec![Op::Config(ConfigOp::ClearBuiltin(kind))])?;
+            self.commit(
+                "clear theme table",
+                true,
+                vec![Op::Config(ConfigOp::ClearBuiltin(kind))],
+            )?;
             Ok(true)
         })
     }
@@ -273,7 +299,11 @@ impl Design {
     /// # Errors
     /// Code 3 for `None` or an empty name where not allowed, or another kind of cell;
     /// code 4 for a deleted row or column.
-    pub fn set_config_cell_asset(&mut self, k: &ConfigCellKey, value: Option<&str>) -> DesignResult<bool> {
+    pub fn set_config_cell_asset(
+        &mut self,
+        k: &ConfigCellKey,
+        value: Option<&str>,
+    ) -> DesignResult<bool> {
         api(|| {
             self.config_cell_asset(k)?;
             let (t, c) = self.config_column(&k.column)?;

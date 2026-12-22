@@ -535,7 +535,8 @@ pub struct ConfigStore {
     /// While set, model edits are the table's own and are not echoed into the cells.
     pub applying: bool,
     /// What design files give for configurations, as recorded in the history.
-    pub prepared: std::collections::BTreeMap<(String, Option<String>), crate::journal::ComponentTree>,
+    pub prepared:
+        std::collections::BTreeMap<(String, Option<String>), crate::journal::ComponentTree>,
     /// The configuration row each referenced component of a configured design shows.
     pub reference_rows: std::collections::BTreeMap<u64, String>,
     /// The configuration rules, in order, in their descriptor JSON.
