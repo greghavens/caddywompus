@@ -57,7 +57,9 @@ use crate::overrides::{
     BendRadiusOverride, BendReliefOverride, OverrideHost, TwoBendCornerOverride,
 };
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::parameters::ParameterStore;
+use crate::parameters::{
+    Display, Numbers, ParameterStore, Quantity, Scope, SheetMetalParameter, Slot, normalize,
+};
 use crate::timeline::{
     BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
 };
@@ -346,13 +348,19 @@ impl FoldBendLineDefinition {
         self.read(|line| line.bend_line)
     }
 
-    /// The stored angle in either context (the `bendAngle` ModelParameter of §12.4 is not
-    /// modeled, U-4/U-30); §12.6 step 4 validates the evaluated angle.
-    ///
-    /// # Errors
-    /// [`SheetMetalError::Deleted`] when the line was removed.
-    pub fn bend_angle_value_stored(&self) -> Result<ValueInput, SheetMetalError> {
-        self.read(|line| line.angle.clone())
+    /// `bendAngle` (§12.4): the parameter that holds the line's signed angle on a created
+    /// fold; null on an input's line and on a removed line.
+    #[must_use]
+    pub fn bend_angle(&self) -> Option<SheetMetalParameter> {
+        let LinesOwner::Feature(feature) = &self.owner else {
+            return None;
+        };
+        let record = feature.record.borrow();
+        record.state.lines.position(self.serial)?;
+        let ordinal = usize::try_from(self.serial).ok()?;
+        record
+            .numbers
+            .parameter(&record.timeline.timeline(), "BendAngle", ordinal)
     }
 
     /// `bendAngleValue` (§12.4): get — **null on a feature** (the getter
@@ -672,6 +680,31 @@ struct FoldState {
     two_bend_corner_override: TwoBendCornerOverride,
 }
 
+impl FoldState {
+    /// The fold values parameters hold, in creation order: one signed `BendAngle` per bend
+    /// line in line order (a line keeps its parameter while it stays), then the active
+    /// overrides.
+    fn slots(&mut self) -> Vec<Slot<'_>> {
+        let mut rank = 0;
+        let mut slots: Vec<Slot<'_>> = Vec::new();
+        for line in &mut self.lines.lines {
+            slots.push(Slot {
+                role: "BendAngle",
+                ordinal: usize::try_from(line.serial).unwrap_or(usize::MAX),
+                quantity: Quantity::Angle,
+                display: Display::Radians,
+                rank: Some(rank),
+                value: &mut line.angle,
+            });
+            rank += 1;
+        }
+        slots.extend(self.bend_radius_override.slots(&mut rank));
+        slots.extend(self.bend_relief_override.slots(&mut rank));
+        slots.extend(self.two_bend_corner_override.slots(&mut rank));
+        slots
+    }
+}
+
 /// The fold request and compute validation (§1.10, §12.6): a missing stationary face,
 /// zero bend lines, a bend angle that does not evaluate as an angle (a real in radians, a
 /// string with bare numbers in degrees), then [`fold_validate_inputs`] over the
@@ -680,6 +713,7 @@ struct FoldState {
 fn validate_fold(
     state: &FoldState,
     rule: &SheetMetalRule,
+    scope: &Scope,
 ) -> Result<(Vec<f64>, EffectiveRuleValues), SheetMetalError> {
     if state.stationary_face.is_none() {
         return Err(SheetMetalError::BadApi(STATIONARY_FACE_MUST_BE_SET_MSG));
@@ -692,15 +726,16 @@ fn validate_fold(
         .lines
         .iter()
         .map(|line| {
-            value::evaluate(&line.angle, value::ANGLE)
+            scope
+                .evaluate(&line.angle, value::ANGLE)
                 .ok_or(SheetMetalError::BadApi(INVALID_BEND_ANGLE_MSG))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut effective = EffectiveRuleValues::from_rule(rule)?;
     effective
-        .apply_bend_radius(&state.bend_radius_override)
-        .and_then(|()| effective.apply_bend_relief(&state.bend_relief_override))
-        .and_then(|()| effective.apply_two_bend(&state.two_bend_corner_override))
+        .apply_bend_radius(&state.bend_radius_override, scope)
+        .and_then(|()| effective.apply_bend_relief(&state.bend_relief_override, scope))
+        .and_then(|()| effective.apply_two_bend(&state.two_bend_corner_override, scope))
         .map_err(SheetMetalError::BadApi)?;
     let values = FoldComputeValues {
         bend_angles: bend_angles.clone(),
@@ -749,7 +784,8 @@ impl ComputeStep for FoldStep {
             .map_or_else(SheetMetalRule::fail_safe, |shared| {
                 effective_rule(shared.borrow().active_rule.rule())
             });
-        let (angles, effective) = validate_fold(&state, &rule)?;
+        let scope = parameters.scope(Some(rule.thickness().value()?));
+        let (angles, effective) = validate_fold(&state, &rule, &scope)?;
         let face = state
             .stationary_face
             .ok_or(SheetMetalError::BadApi(STATIONARY_FACE_MUST_BE_SET_MSG))?;
@@ -796,6 +832,18 @@ struct FoldRecord {
     name: String,
     timeline: TimelineObject,
     state: FoldState,
+    /// The parameters that hold the bend angles and the override values.
+    numbers: Numbers,
+}
+
+impl FoldRecord {
+    /// Brings the fold's parameters in line with its state.
+    fn reconcile(&mut self) {
+        let timeline = self.timeline.timeline();
+        let entry = self.timeline.entry();
+        self.numbers
+            .reconcile(&timeline, entry, self.state.slots());
+    }
 }
 
 /// The collection state the feature handles see.
@@ -831,9 +879,14 @@ impl FoldFeature {
             .edit_gate(CANNOT_BE_EDITED_MSG)?;
         let mut candidate = self.record.borrow().state.clone();
         let result = edit(&mut candidate)?;
+        normalize(candidate.slots());
         let rule = effective_rule(self.shared.borrow().active_rule.rule());
-        validate_fold(&candidate, &rule)?;
-        self.record.borrow_mut().state = candidate;
+        let timeline = self.record.borrow().timeline.timeline();
+        let scope = timeline.scope(Some(rule.thickness().value()?));
+        validate_fold(&candidate, &rule, &scope)?;
+        let mut record = self.record.borrow_mut();
+        record.state = candidate;
+        record.reconcile();
         Ok(result)
     }
 
@@ -917,6 +970,7 @@ impl FoldFeature {
     pub fn bend_radius_override(&self) -> BendRadiusOverride {
         let (read, write) = (self.clone(), self.clone());
         BendRadiusOverride::hosted(OverrideHost::new(
+            self.record.borrow().timeline.timeline(),
             move || read.record.borrow().state.bend_radius_override.clone(),
             move |change| {
                 api(|| {
@@ -934,6 +988,7 @@ impl FoldFeature {
     pub fn bend_relief_override(&self) -> BendReliefOverride {
         let (read, write) = (self.clone(), self.clone());
         BendReliefOverride::hosted(OverrideHost::new(
+            self.record.borrow().timeline.timeline(),
             move || read.record.borrow().state.bend_relief_override.clone(),
             move |change| {
                 api(|| {
@@ -953,6 +1008,7 @@ impl FoldFeature {
     pub fn two_bend_corner_override(&self) -> TwoBendCornerOverride {
         let (read, write, check) = (self.clone(), self.clone(), self.clone());
         TwoBendCornerOverride::hosted(OverrideHost::new(
+            self.record.borrow().timeline.timeline(),
             move || read.record.borrow().state.two_bend_corner_override.clone(),
             move |change| {
                 api(|| {
@@ -1087,7 +1143,7 @@ impl FoldFeatures {
     /// [`SheetMetalError::BadApi`] with the first failing message or compute identifier.
     pub fn add(&mut self, input: FoldFeatureInput) -> Result<FoldFeature, SheetMetalError> {
         api(|| {
-            let state = FoldState {
+            let mut state = FoldState {
                 stationary_face: input.stationary_face,
                 lines: input.bend_lines.borrow().clone(),
                 is_use_corner_relief: input.is_use_corner_relief,
@@ -1102,8 +1158,11 @@ impl FoldFeatures {
             {
                 return Err(SheetMetalError::BadApi(NO_CORNER_MSG));
             }
+            // The fold computes with the values its parameters will hold.
+            normalize(state.slots());
             let rule = effective_rule(self.shared.borrow().active_rule.rule());
-            validate_fold(&state, &rule)?;
+            let scope = self.timeline.scope(Some(rule.thickness().value()?));
+            validate_fold(&state, &rule, &scope)?;
             let step = Rc::new(FoldStep {
                 record: OnceCell::new(),
                 initial: state.clone(),
@@ -1117,10 +1176,14 @@ impl FoldFeatures {
                 name,
                 timeline,
                 state,
+                numbers: Numbers::default(),
             }));
             let _ = step.record.set(Rc::downgrade(&record));
             shared.records.push(Rc::clone(&record));
+            // The rule enters the design before the fold's values become parameters.
+            shared.active_rule.enter_design(&self.timeline)?;
             drop(shared);
+            record.borrow_mut().reconcile();
             Ok(FoldFeature {
                 record,
                 shared: Rc::clone(&self.shared),
