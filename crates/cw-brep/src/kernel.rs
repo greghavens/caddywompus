@@ -3788,9 +3788,7 @@ pub fn projected_body_outline(
     let native_plane = if assembly == Matrix4::IDENTITY {
         *plane
     } else {
-        let inv = assembly.inverse().map_err(|_| {
-            BRepError::validation_message("the outline occurrence transform is not invertible")
-        })?;
+        let inv = assembly.inverse();
         let mut native = *plane;
         native.transform_by(&inv).map_err(BRepError::from)?;
         native
