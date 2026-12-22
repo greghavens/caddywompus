@@ -61,7 +61,12 @@ impl State {
         self.construction
             .records
             .iter()
-            .filter(|(i, r)| r.component == component && r.kind == kind && r.ucs.is_none() && self.construction_live(**i))
+            .filter(|(i, r)| {
+                r.component == component
+                    && r.kind == kind
+                    && r.ucs.is_none()
+                    && self.construction_live(**i)
+            })
             .map(|(i, _)| *i)
             .collect()
     }
@@ -100,7 +105,11 @@ const fn display_flag(kind: ConstructionKind, origin: bool) -> VisibilityFlag {
 impl Design {
     // =================================================================== handles
 
-    pub(crate) fn construction_key(&self, kind: ConstructionKind, target: Target) -> ConstructionKey {
+    pub(crate) fn construction_key(
+        &self,
+        kind: ConstructionKind,
+        target: Target,
+    ) -> ConstructionKey {
         ConstructionKey {
             design: self.state.uid,
             kind,
@@ -121,7 +130,12 @@ impl Design {
             Target::Origin(c, item) => item.kind() == k.kind && self.state.component_live(c),
             Target::User(i) => {
                 self.state.construction_live(i)
-                    && self.state.construction.records.get(&i).is_some_and(|r| r.kind == k.kind)
+                    && self
+                        .state
+                        .construction
+                        .records
+                        .get(&i)
+                        .is_some_and(|r| r.kind == k.kind)
             }
         }
     }
@@ -168,7 +182,11 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for a component of another design; code 2 for one that no longer exists.
-    pub fn constructions(&self, component: ComponentKey, kind: ConstructionKind) -> DesignResult<Vec<ConstructionKey>> {
+    pub fn constructions(
+        &self,
+        component: ComponentKey,
+        kind: ConstructionKind,
+    ) -> DesignResult<Vec<ConstructionKey>> {
         api(|| {
             let c = self.component_index(component)?;
             let mut out: Vec<ConstructionKey> = match kind {
@@ -195,7 +213,11 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::constructions`].
-    pub fn construction_count(&self, component: ComponentKey, kind: ConstructionKind) -> DesignResult<usize> {
+    pub fn construction_count(
+        &self,
+        component: ComponentKey,
+        kind: ConstructionKind,
+    ) -> DesignResult<usize> {
         Ok(self.constructions(component, kind)?.len())
     }
 
@@ -233,7 +255,11 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::constructions`].
-    pub fn origin_construction(&self, component: ComponentKey, item: OriginItem) -> DesignResult<ConstructionKey> {
+    pub fn origin_construction(
+        &self,
+        component: ComponentKey,
+        item: OriginItem,
+    ) -> DesignResult<ConstructionKey> {
         api(|| {
             let c = self.component_index(component)?;
             Ok(self.construction_key(item.kind(), Target::Origin(c, item)))
@@ -242,7 +268,11 @@ impl Design {
 
     // =================================================================== inputs
 
-    fn new_input<S>(&self, component: ComponentKey, occurrence: Option<OccurrencePath>) -> DesignResult<ConstructionInput<S>> {
+    fn new_input<S>(
+        &self,
+        component: ComponentKey,
+        occurrence: Option<OccurrencePath>,
+    ) -> DesignResult<ConstructionInput<S>> {
         let c = self.component_index(component)?;
         if let Some(o) = &occurrence {
             self.path_indices(o)
@@ -296,7 +326,10 @@ impl Design {
     /// Code 3 for an input of another design, an input with no definition, a fixed plane
     /// or transient input in a parametric design, a target feature that is not being
     /// edited, or inputs that do not define a plane (with the request's message).
-    pub fn add_construction_plane(&mut self, input: &ConstructionPlaneInput) -> DesignResult<ConstructionKey> {
+    pub fn add_construction_plane(
+        &mut self,
+        input: &ConstructionPlaneInput,
+    ) -> DesignResult<ConstructionKey> {
         api(|| {
             let setting = self.input_setting(input)?;
             let def = self.plane_definition(setting)?;
@@ -308,7 +341,10 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::add_construction_plane`].
-    pub fn add_construction_axis(&mut self, input: &ConstructionAxisInput) -> DesignResult<ConstructionKey> {
+    pub fn add_construction_axis(
+        &mut self,
+        input: &ConstructionAxisInput,
+    ) -> DesignResult<ConstructionKey> {
         api(|| {
             let setting = self.input_setting(input)?;
             let def = self.axis_definition(setting)?;
@@ -320,7 +356,10 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::add_construction_plane`].
-    pub fn add_construction_point(&mut self, input: &ConstructionPointInput) -> DesignResult<ConstructionKey> {
+    pub fn add_construction_point(
+        &mut self,
+        input: &ConstructionPointInput,
+    ) -> DesignResult<ConstructionKey> {
         api(|| {
             let setting = self.input_setting(input)?;
             let def = self.point_definition(setting)?;
@@ -360,7 +399,11 @@ impl Design {
         }
     }
 
-    fn add_construction<S>(&mut self, input: &ConstructionInput<S>, def: Definition) -> DesignResult<ConstructionKey> {
+    fn add_construction<S>(
+        &mut self,
+        input: &ConstructionInput<S>,
+        def: Definition,
+    ) -> DesignResult<ConstructionKey> {
         let kind = def.kind();
         let component = input.component;
         if !self.state.component_live(component) {
@@ -410,13 +453,15 @@ impl Design {
         self.commit(
             add_label(kind),
             true,
-            vec![Op::Construction(ConstructionOp::Add(Box::new(AddConstruction {
-                component,
-                definition,
-                base_feature,
-                extended: input.extended,
-                creation_path,
-            })))],
+            vec![Op::Construction(ConstructionOp::Add(Box::new(
+                AddConstruction {
+                    component,
+                    definition,
+                    base_feature,
+                    extended: input.extended,
+                    creation_path,
+                },
+            )))],
         )?;
         if parametric {
             self.withdraw_failed_compute(index)?;
@@ -436,7 +481,8 @@ impl Design {
         });
         if let Some(status) = failed {
             self.retract_last()?;
-            let text = m::text(&status.identifier).unwrap_or("the construction feature could not be computed");
+            let text = m::text(&status.identifier)
+                .unwrap_or("the construction feature could not be computed");
             return Err(DesignError::bad_call(text));
         }
         Ok(())
@@ -501,7 +547,9 @@ impl Design {
     pub fn construction_plane_geometry(&self, k: &ConstructionKey) -> DesignResult<PlaneFrame> {
         api(|| match self.shape_in_context(k)? {
             Shape::Plane(f) => Ok(f),
-            _ => Err(DesignError::bad_call("the entity is not a construction plane")),
+            _ => Err(DesignError::bad_call(
+                "the entity is not a construction plane",
+            )),
         })
     }
 
@@ -512,7 +560,9 @@ impl Design {
     pub fn construction_axis_geometry(&self, k: &ConstructionKey) -> DesignResult<AxisLine> {
         api(|| match self.shape_in_context(k)? {
             Shape::Axis(a) => Ok(a),
-            _ => Err(DesignError::bad_call("the entity is not a construction axis")),
+            _ => Err(DesignError::bad_call(
+                "the entity is not a construction axis",
+            )),
         })
     }
 
@@ -523,7 +573,9 @@ impl Design {
     pub fn construction_point_geometry(&self, k: &ConstructionKey) -> DesignResult<[f64; 3]> {
         api(|| match self.shape_in_context(k)? {
             Shape::Point(p) => Ok(p),
-            _ => Err(DesignError::bad_call("the entity is not a construction point")),
+            _ => Err(DesignError::bad_call(
+                "the entity is not a construction point",
+            )),
         })
     }
 
@@ -558,7 +610,9 @@ impl Design {
                 return Err(DesignError::bad_call("an origin entity cannot be renamed"));
             };
             if self.record(i)?.ucs.is_some() {
-                return Err(DesignError::internal("the entities of a user coordinate system cannot be renamed"));
+                return Err(DesignError::internal(
+                    "the entities of a user coordinate system cannot be renamed",
+                ));
             }
             if name.is_empty() {
                 return Err(DesignError::bad_call("the name must not be empty"));
@@ -583,7 +637,15 @@ impl Design {
                 Some(i) => {
                     let r = self.record(i)?;
                     // The entities of a coordinate system follow its feature.
-                    r.parametric || r.ucs.is_some_and(|u| self.state.construction.ucs.records.get(&u).is_some_and(|s| s.parametric))
+                    r.parametric
+                        || r.ucs.is_some_and(|u| {
+                            self.state
+                                .construction
+                                .ucs
+                                .records
+                                .get(&u)
+                                .is_some_and(|s| s.parametric)
+                        })
                 }
                 None => false,
             })
@@ -647,11 +709,17 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::construction_plane_geometry`].
-    pub fn set_construction_light_bulb(&mut self, k: &ConstructionKey, on: bool) -> DesignResult<bool> {
+    pub fn set_construction_light_bulb(
+        &mut self,
+        k: &ConstructionKey,
+        on: bool,
+    ) -> DesignResult<bool> {
         api(|| {
             self.construction_check(k)?;
             let op = match k.target {
-                Target::Origin(c, item) => Op::Construction(ConstructionOp::SetOriginBulb(c, item, on)),
+                Target::Origin(c, item) => {
+                    Op::Construction(ConstructionOp::SetOriginBulb(c, item, on))
+                }
                 Target::User(i) => Op::SetLightBulbs(vec![(BulbTarget::Construction(i), on)]),
             };
             self.commit(bulb_label(k.kind), true, vec![op])?;
@@ -671,8 +739,16 @@ impl Design {
             self.construction_check(k)?;
             let component = self.key_component(k)?;
             let (bulb, origin, folder) = match k.target {
-                Target::Origin(c, item) => (self.state.origin_bulb(c, item), true, ComponentFolder::Origin),
-                Target::User(i) => (self.record(i)?.light_bulb, false, ComponentFolder::Construction),
+                Target::Origin(c, item) => (
+                    self.state.origin_bulb(c, item),
+                    true,
+                    ComponentFolder::Origin,
+                ),
+                Target::User(i) => (
+                    self.record(i)?.light_bulb,
+                    false,
+                    ComponentFolder::Construction,
+                ),
             };
             let folder_on = self
                 .state
@@ -716,7 +792,10 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::construction_plane_geometry`].
-    pub fn construction_error_or_warning_message(&self, k: &ConstructionKey) -> DesignResult<String> {
+    pub fn construction_error_or_warning_message(
+        &self,
+        k: &ConstructionKey,
+    ) -> DesignResult<String> {
         api(|| {
             let Some(i) = self.user_index(k)? else {
                 return Ok(String::new());
@@ -724,7 +803,12 @@ impl Design {
             if !self.record(i)?.parametric {
                 return Ok(String::new());
             }
-            let statuses = self.state.results.get(&i).map(|r| r.statuses.clone()).unwrap_or_default();
+            let statuses = self
+                .state
+                .results
+                .get(&i)
+                .map(|r| r.statuses.clone())
+                .unwrap_or_default();
             Ok(error_or_warning_message(
                 self.state.entry_health(i),
                 &statuses,
@@ -737,7 +821,10 @@ impl Design {
     ///
     /// # Errors
     /// As [`Design::construction_plane_geometry`].
-    pub fn construction_timeline_object(&self, k: &ConstructionKey) -> DesignResult<Option<EntryKey>> {
+    pub fn construction_timeline_object(
+        &self,
+        k: &ConstructionKey,
+    ) -> DesignResult<Option<EntryKey>> {
         api(|| {
             Ok(match self.user_index(k)? {
                 Some(i) if self.record(i)?.parametric => Some(self.state.entry_key(i)),
@@ -753,7 +840,10 @@ impl Design {
     pub fn construction_base_feature(&self, k: &ConstructionKey) -> DesignResult<Option<EntryKey>> {
         api(|| {
             Ok(match self.user_index(k)? {
-                Some(i) => self.record(i)?.base_feature.map(|f| self.state.entry_key(f)),
+                Some(i) => self
+                    .record(i)?
+                    .base_feature
+                    .map(|f| self.state.entry_key(f)),
                 None => None,
             })
         })
@@ -768,7 +858,9 @@ impl Design {
             if let Some(f) = self.construction_base_feature(k)? {
                 return Ok(ConstructionParent::BaseFeature(f));
             }
-            Ok(ConstructionParent::Component(self.construction_component(k)?))
+            Ok(ConstructionParent::Component(
+                self.construction_component(k)?,
+            ))
         })
     }
 
@@ -797,14 +889,20 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for a parametric or origin plane or a matrix that is not rigid.
-    pub fn set_construction_plane_transform(&mut self, k: &ConstructionKey, t: &Transform) -> DesignResult<bool> {
+    pub fn set_construction_plane_transform(
+        &mut self,
+        k: &ConstructionKey,
+        t: &Transform,
+    ) -> DesignResult<bool> {
         api(|| {
             let i = self
                 .user_index(k)?
                 .ok_or_else(|| DesignError::bad_call(m::TRANSFORM_READ_ONLY))?;
             let r = self.record(i)?;
             if r.kind != ConstructionKind::Plane {
-                return Err(DesignError::bad_call("the entity is not a construction plane"));
+                return Err(DesignError::bad_call(
+                    "the entity is not a construction plane",
+                ));
             }
             if r.parametric {
                 return Err(DesignError::bad_call(m::TRANSFORM_READ_ONLY));
@@ -843,7 +941,9 @@ impl Design {
         api(|| {
             self.construction_check(k)?;
             if k.kind != ConstructionKind::Plane {
-                return Err(DesignError::bad_call("the entity is not a construction plane"));
+                return Err(DesignError::bad_call(
+                    "the entity is not a construction plane",
+                ));
             }
             Ok(match k.target {
                 Target::User(i) => self.record(i)?.bounds.unwrap_or(DEFAULT_BOUNDS),
@@ -864,7 +964,11 @@ impl Design {
     /// # Errors
     /// Code 3 for an entity that is not a plane or bounds that are not finite or are
     /// inverted. Origin planes keep their bounds per component.
-    pub fn set_construction_display_bounds(&mut self, k: &ConstructionKey, bounds: Option<[f64; 4]>) -> DesignResult<bool> {
+    pub fn set_construction_display_bounds(
+        &mut self,
+        k: &ConstructionKey,
+        bounds: Option<[f64; 4]>,
+    ) -> DesignResult<bool> {
         api(|| {
             let Some(b) = bounds else {
                 return Err(DesignError::bad_call(m::invalid_argument("boundingbox")));
@@ -873,18 +977,26 @@ impl Design {
                 return Err(DesignError::bad_call(m::invalid_argument("boundingbox")));
             }
             if k.kind != ConstructionKind::Plane {
-                return Err(DesignError::bad_call("the entity is not a construction plane"));
+                return Err(DesignError::bad_call(
+                    "the entity is not a construction plane",
+                ));
             }
             let op = match self.user_index(k)? {
                 Some(i) => ConstructionOp::SetBounds(i, b),
                 None => {
                     let Target::Origin(c, item) = k.target else {
-                        return Err(DesignError::internal("an origin handle without an origin item"));
+                        return Err(DesignError::internal(
+                            "an origin handle without an origin item",
+                        ));
                     };
                     ConstructionOp::SetOriginBounds(c, item, b)
                 }
             };
-            self.commit("change construction plane size", true, vec![Op::Construction(op)])?;
+            self.commit(
+                "change construction plane size",
+                true,
+                vec![Op::Construction(op)],
+            )?;
             Ok(true)
         })
     }
@@ -906,16 +1018,24 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for a point, an origin entity or an entity without history.
-    pub fn set_construction_is_extended(&mut self, k: &ConstructionKey, on: bool) -> DesignResult<bool> {
+    pub fn set_construction_is_extended(
+        &mut self,
+        k: &ConstructionKey,
+        on: bool,
+    ) -> DesignResult<bool> {
         api(|| {
             let message = match k.kind {
                 ConstructionKind::Plane => m::EXTENDED_PLANES,
                 ConstructionKind::Axis => m::EXTENDED_AXES,
                 ConstructionKind::Point => {
-                    return Err(DesignError::bad_call("construction points have no isExtended"));
+                    return Err(DesignError::bad_call(
+                        "construction points have no isExtended",
+                    ));
                 }
             };
-            let i = self.user_index(k)?.ok_or_else(|| DesignError::bad_call(message))?;
+            let i = self
+                .user_index(k)?
+                .ok_or_else(|| DesignError::bad_call(message))?;
             if !self.record(i)?.parametric {
                 return Err(DesignError::bad_call(message));
             }
@@ -923,7 +1043,11 @@ impl Design {
                 ConstructionKind::Plane => "extend construction plane",
                 _ => "extend construction axis",
             };
-            self.commit(label, true, vec![Op::Construction(ConstructionOp::SetExtended(i, on))])?;
+            self.commit(
+                label,
+                true,
+                vec![Op::Construction(ConstructionOp::SetExtended(i, on))],
+            )?;
             Ok(true)
         })
     }
@@ -945,7 +1069,9 @@ impl Design {
             }
             let path = self.path_indices(occurrence)?;
             let component = self.key_component(k)?;
-            let last = *path.last().ok_or_else(|| DesignError::bad_call("the occurrence is null"))?;
+            let last = *path
+                .last()
+                .ok_or_else(|| DesignError::bad_call("the occurrence is null"))?;
             if self.state.occurrences.get(&last).map(|o| o.component) != Some(component) {
                 return Err(DesignError::bad_call(
                     "the occurrence does not reference the entity's component",
@@ -968,7 +1094,9 @@ impl Design {
     pub fn start_edit(&mut self, feature: EntryKey) -> DesignResult<bool> {
         api(|| {
             if !self.is_base_or_form_feature(feature) {
-                return Err(DesignError::bad_call("the object is not a base or form feature"));
+                return Err(DesignError::bad_call(
+                    "the object is not a base or form feature",
+                ));
             }
             self.commit(
                 "edit feature",
@@ -990,7 +1118,9 @@ impl Design {
     pub fn finish_edit(&mut self, feature: EntryKey) -> DesignResult<bool> {
         api(|| {
             if !self.is_base_or_form_feature(feature) {
-                return Err(DesignError::bad_call("the object is not a base or form feature"));
+                return Err(DesignError::bad_call(
+                    "the object is not a base or form feature",
+                ));
             }
             self.commit(
                 "finish feature edit",
@@ -1011,7 +1141,9 @@ impl Design {
     pub fn is_editing(&self, feature: EntryKey) -> DesignResult<bool> {
         api(|| {
             if !self.is_base_or_form_feature(feature) {
-                return Err(DesignError::bad_call("the object is not a base or form feature"));
+                return Err(DesignError::bad_call(
+                    "the object is not a base or form feature",
+                ));
             }
             Ok(self.state.feature_editing(feature.index))
         })
