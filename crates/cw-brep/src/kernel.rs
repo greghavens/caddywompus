@@ -160,11 +160,9 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
     for face in &mut parts.faces {
         face.surface.transform_by(matrix)?;
     }
-    // The extent follows the transformed vertices (the crate's sampling rule; see
-    // `UNCERTAIN.md`).
-    let points: Vec<Point3> = parts.vertices.iter().map(|v| v.point).collect();
-    let extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
     *body.topology_mut().parts_mut() = parts;
+    // The exact extent of the moved geometry.
+    let extent = crate::extent::topology_extent(body.topology());
     body.set_bounding_box(extent);
     Ok(())
 }
