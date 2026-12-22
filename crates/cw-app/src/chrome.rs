@@ -160,6 +160,8 @@ pub struct Chrome {
     pub hide_inactive_features: bool,
     /// The timeline shows component colour swatches.
     pub component_color_swatch: bool,
+    /// How many recovered documents wait (File → Open Recovered Documents shows them).
+    pub recovered: usize,
     /// The theme the style was last set for.
     pub(crate) styled: Option<Theme>,
 }
@@ -167,6 +169,7 @@ pub struct Chrome {
 impl Default for Chrome {
     fn default() -> Self {
         Self {
+            recovered: 0,
             view_cube: true,
             browser: true,
             comments: true,
@@ -252,7 +255,7 @@ impl Chrome {
             "ShowWorkspaceFullScreenCommand" => !self.full_screen,
             "ShowWorkspaceNormalCommand" => self.full_screen,
             // Shown only while recovered documents wait.
-            "NotifyAutoSaveFilesCommand" => false,
+            "NotifyAutoSaveFilesCommand" => self.recovered > 0,
             // A drawing's print command.
             "FusionDrawingPrintCommand" => false,
             _ => true,
@@ -592,7 +595,7 @@ impl Shell {
                     }
                 }
                 ToolbarControl::Command { id, .. } => {
-                    if ui.button(menu_label(id)).clicked() {
+                    if ui.button(self.item_text(id)).clicked() {
                         acts.push(Act::Run(id.clone(), String::new()));
                     }
                     last_was_separator = false;
@@ -625,6 +628,16 @@ impl Shell {
                     last_was_separator = false;
                 }
             }
+        }
+    }
+
+    /// A menu item's text, with its count filled in.
+    pub(crate) fn item_text(&self, id: &str) -> String {
+        let text = menu_label(id);
+        if id == "NotifyAutoSaveFilesCommand" {
+            text.replace("%1%", &self.recovered.to_string())
+        } else {
+            text
         }
     }
 
