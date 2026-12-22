@@ -570,6 +570,9 @@ pub struct ObjProducerOptions {
     pub respect_hierarchy: i32,
     /// `UnitType`.
     pub unit_type: i32,
+    /// How polygons are read: 0 splits them into triangles, 2 keeps each polygon
+    /// (as the fan of its triangles with its size recorded).
+    pub polygon_mode: i32,
 }
 
 /// `ATF::C3MFConsumerOptions` (inlined constructor).

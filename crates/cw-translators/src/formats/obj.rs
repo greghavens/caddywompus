@@ -126,7 +126,28 @@ pub fn write(
         }
         let segmented = face_segments && m.face_segments.len() == m.triangles.len();
         let mut current = None;
-        for (k, t) in m.triangles.iter().enumerate() {
+        // Polygons are written as they are; plain meshes triangle by triangle.
+        let faces: Vec<(usize, Vec<u32>)> = match m.polygons() {
+            Some(polys) => {
+                let mut first = 0;
+                polys
+                    .into_iter()
+                    .map(|p| {
+                        let at = first;
+                        first += p.len() - 2;
+                        (at, p)
+                    })
+                    .collect()
+            }
+            None => m
+                .triangles
+                .iter()
+                .enumerate()
+                .map(|(k, t)| (k, t.to_vec()))
+                .collect(),
+        };
+        for (k, t) in &faces {
+            let k = *k;
             if segmented && current != Some(m.face_segments[k]) {
                 current = Some(m.face_segments[k]);
                 let _ = writeln!(s, "g {segment_number}");
@@ -157,7 +178,7 @@ pub fn write(
         if has_n {
             nvn += m.normals.len();
         }
-        nf += m.triangles.len();
+        nf += faces.len();
     }
     let _ = writeln!(s, "# {nv} vertices");
     let _ = writeln!(s, "# {nvt} texture coordinates");
@@ -338,9 +359,20 @@ impl Producer for ObjProducer {
                 positions: pm.node_coordinates(),
                 ..AtfMesh::default()
             };
-            for t in pm.triangle_node_indices().as_chunks::<3>().0 {
-                mesh.triangles
-                    .push(t.map(|i| u32::try_from(i).unwrap_or(0)));
+            // Every face in file order: triangles, quads and larger polygons alike.
+            let polygons: Vec<Vec<u32>> = pm
+                .faces()
+                .iter()
+                .map(|f| {
+                    f.indices()
+                        .iter()
+                        .map(|&i| u32::try_from(i).unwrap_or(0))
+                        .collect()
+                })
+                .collect();
+            mesh.set_polygons(&polygons);
+            if self.options.polygon_mode != 2 {
+                mesh.polygon_sizes.clear();
             }
             let name = if b.name().is_empty() {
                 self.name.clone()
@@ -450,5 +482,64 @@ mod tests {
         };
         assert_eq!(m.triangles.len(), 1);
         assert!((m.positions[1].x - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn quads_and_polygons_are_read_and_written() {
+        // A triangle, a quad and a pentagon.
+        let obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 2 0 0\nv 3 1 0\nv 2 2 0\n\
+                   f 1 2 3\nf 1 2 3 4\nf 2 5 6 7 3\n"
+            .to_string();
+        let read = |mode: i32| {
+            let mut p = ObjProducer::new(
+                obj.clone().into_bytes(),
+                "x",
+                ObjProducerOptions {
+                    polygon_mode: mode,
+                    ..ObjProducerOptions::default()
+                },
+                AtfUnit::Centimeter,
+            );
+            let u = p.load_universe(&mut EventManager::default()).unwrap();
+            let occ = u.occurrences();
+            let AtfData::PolygonMesh(m) = &u.node(occ[0].node).data else {
+                panic!()
+            };
+            m.clone()
+        };
+        // Split into triangles: 1 + 2 + 3, nothing dropped.
+        let tri = read(0);
+        assert_eq!(tri.triangles.len(), 6);
+        assert!(tri.polygon_sizes.is_empty());
+        // Kept: the same fans with their sizes.
+        let kept = read(2);
+        assert_eq!(kept.triangles, tri.triangles);
+        assert_eq!(kept.polygon_sizes, [3, 4, 5]);
+        assert_eq!(
+            kept.polygons().unwrap(),
+            [vec![0, 1, 2], vec![0, 1, 2, 3], vec![1, 4, 5, 6, 2]]
+        );
+        // The writer gives the polygons back as they were.
+        let item = MeshItem {
+            name: "P".into(),
+            instance_names: Vec::new(),
+            node: 0,
+            world: cw_math::Matrix4::IDENTITY,
+            style: None,
+            mesh: kept,
+            color: None,
+        };
+        let (text, _) = write(std::slice::from_ref(&item), 1.0, false, false, "x.mtl");
+        let faces: Vec<&str> = text.lines().filter(|l| l.starts_with("f ")).collect();
+        assert_eq!(faces, ["f 1 2 3", "f 1 2 3 4", "f 2 5 6 7 3"]);
+        assert!(text.contains("# 3 facets"));
+        let (text, _) = write(
+            &[MeshItem { mesh: tri, ..item }],
+            1.0,
+            false,
+            false,
+            "x.mtl",
+        );
+        assert_eq!(text.lines().filter(|l| l.starts_with("f ")).count(), 6);
     }
 }

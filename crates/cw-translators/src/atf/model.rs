@@ -179,6 +179,10 @@ pub struct AtfMesh {
     pub face_segments: Vec<u32>,
     /// Colour per triangle (empty when absent).
     pub triangle_colors: Vec<Rgba>,
+    /// The polygons the triangles came from (empty when the mesh is plain triangles):
+    /// polygon `k` has `polygon_sizes[k]` corners and is the fan of its next
+    /// `polygon_sizes[k] - 2` triangles, all sharing the polygon's first corner.
+    pub polygon_sizes: Vec<u32>,
 }
 
 impl AtfMesh {
@@ -210,11 +214,69 @@ impl AtfMesh {
         }
         // A mirroring transform flips the winding.
         if m.determinant() < 0.0 {
-            for t in &mut out.triangles {
-                t.swap(1, 2);
+            if let Some(polys) = self.polygons() {
+                let reversed: Vec<Vec<u32>> = polys
+                    .into_iter()
+                    .map(|p| {
+                        std::iter::once(p[0])
+                            .chain(p[1..].iter().rev().copied())
+                            .collect()
+                    })
+                    .collect();
+                out.set_polygons(&reversed);
+            } else {
+                for t in &mut out.triangles {
+                    t.swap(1, 2);
+                }
             }
         }
         out
+    }
+
+    /// The polygons as corner lists, when `polygon_sizes` describes the triangles.
+    #[must_use]
+    pub fn polygons(&self) -> Option<Vec<Vec<u32>>> {
+        if self.polygon_sizes.is_empty() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(self.polygon_sizes.len());
+        let mut t = 0usize;
+        for &n in &self.polygon_sizes {
+            if n < 3 {
+                return None;
+            }
+            let fan = self.triangles.get(t..t + n as usize - 2)?;
+            let mut corners = vec![fan[0][0], fan[0][1], fan[0][2]];
+            for w in fan.windows(2) {
+                if w[1][0] != fan[0][0] || w[1][1] != w[0][2] {
+                    return None;
+                }
+                corners.push(w[1][2]);
+            }
+            out.push(corners);
+            t += n as usize - 2;
+        }
+        (t == self.triangles.len()).then_some(out)
+    }
+
+    /// Replaces the triangles with the fans of `polygons` and records their sizes; the
+    /// per-triangle channels are cleared when their length no longer matches.
+    pub fn set_polygons(&mut self, polygons: &[Vec<u32>]) {
+        self.triangles.clear();
+        self.polygon_sizes.clear();
+        for p in polygons.iter().filter(|p| p.len() >= 3) {
+            for k in 1..p.len() - 1 {
+                self.triangles.push([p[0], p[k], p[k + 1]]);
+            }
+            self.polygon_sizes
+                .push(u32::try_from(p.len()).unwrap_or(u32::MAX));
+        }
+        if self.face_segments.len() != self.triangles.len() {
+            self.face_segments.clear();
+        }
+        if self.triangle_colors.len() != self.triangles.len() {
+            self.triangle_colors.clear();
+        }
     }
 
     /// The mesh with every coordinate multiplied by `s`.
@@ -243,6 +305,10 @@ impl AtfMesh {
             !self.triangle_colors.is_empty(),
             !other.triangle_colors.is_empty(),
         );
+        let polys = keep(
+            !self.polygon_sizes.is_empty(),
+            !other.polygon_sizes.is_empty(),
+        );
         self.positions.extend_from_slice(&other.positions);
         if normals {
             self.normals.extend_from_slice(&other.normals);
@@ -266,6 +332,11 @@ impl AtfMesh {
                 .extend_from_slice(&other.triangle_colors);
         } else {
             self.triangle_colors.clear();
+        }
+        if polys {
+            self.polygon_sizes.extend_from_slice(&other.polygon_sizes);
+        } else {
+            self.polygon_sizes.clear();
         }
     }
 
@@ -934,5 +1005,41 @@ mod tests {
         assert_eq!(a.triangles[1], [3, 4, 5]);
         assert!(a.normals.is_empty());
         assert_eq!(a.computed_normals().len(), 6);
+    }
+
+    #[test]
+    fn polygon_fans_survive_mirroring_and_appending() {
+        let mut m = AtfMesh {
+            positions: (0..5)
+                .map(|k| Point3::new(f64::from(k), f64::from(k * k), 0.0))
+                .collect(),
+            ..AtfMesh::default()
+        };
+        m.set_polygons(&[vec![0, 1, 2, 3], vec![1, 4, 2], vec![0, 1]]);
+        assert_eq!(m.polygon_sizes, [4, 3]);
+        assert_eq!(m.triangles, [[0, 1, 2], [0, 2, 3], [1, 4, 2]]);
+        let mut mirror = Matrix4::IDENTITY;
+        mirror.set_cell(0, 0, -1.0).unwrap();
+        let r = m.transformed(&mirror);
+        assert_eq!(r.polygons().unwrap(), [vec![0, 3, 2, 1], vec![1, 2, 4]]);
+        // Mirrored and rewound, each polygon still faces the way it did.
+        for (k, first) in [(0, 0), (1, 0), (2, 2)] {
+            assert!(
+                r.triangle_normal(k).z * m.triangle_normal(first).z > 0.0,
+                "{k}"
+            );
+        }
+        // Appending a plain triangle mesh drops the polygon record.
+        let mut a = m.clone();
+        a.append(&tri());
+        assert!(a.polygon_sizes.is_empty() && a.polygons().is_none());
+        let mut b = m.clone();
+        b.append(&m);
+        assert_eq!(b.polygon_sizes, [4, 3, 4, 3]);
+        assert_eq!(b.polygons().unwrap()[2], [5, 6, 7, 8]);
+        // Sizes that do not match the triangles are not polygons.
+        let mut bad = m.clone();
+        bad.polygon_sizes = vec![5];
+        assert!(bad.polygons().is_none());
     }
 }

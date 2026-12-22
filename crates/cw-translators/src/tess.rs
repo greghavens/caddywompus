@@ -1199,6 +1199,7 @@ pub fn welded(mesh: &AtfMesh) -> AtfMesh {
     let mut out = AtfMesh {
         face_segments: mesh.face_segments.clone(),
         triangle_colors: mesh.triangle_colors.clone(),
+        polygon_sizes: mesh.polygon_sizes.clone(),
         ..AtfMesh::default()
     };
     let mut remap = Vec::with_capacity(mesh.positions.len());
