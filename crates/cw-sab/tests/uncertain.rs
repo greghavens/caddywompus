@@ -21,8 +21,8 @@ fn accepted_magic_variants() {
 }
 
 /// Compare: a stream with the legacy magic as Fusion's kernel reads it (integer width, byte
-/// order, marker spelling). The kernel selects the marker spelling by the saved version
-/// number (selection in the registry); this pin checks the magic-based helper, so its parity
+/// order, marker spelling). The kernel keys the marker spelling off a different input
+/// (selection in the registry); this pin checks the magic-based helper, so its parity
 /// claim covers only the cases where the two readings agree.
 #[test]
 fn legacy_magic_format_and_markers() {

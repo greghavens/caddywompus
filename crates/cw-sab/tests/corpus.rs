@@ -103,10 +103,10 @@ fn check_member(m: &Member, totals: &mut Totals) {
         m.name
     );
     // Ground truth (every recovered member, kernel 229.10): revision 1. The writer stores the
-    // writing kernel's save file-format version in flags bits 1-7 (@1804c06f0 → @1804bd9e0),
-    // and the reader uses the revision for comparison only (@1801159f0, restore gates
-    // @180113cd0), so the value tracks the writing kernel rather than a fixed constant (the
-    // write-site sequencing, comparison routing and validation behavior are in the registry).
+    // writing kernel's save file-format version in flags bits 1-7 (@1804c06f0, @1804bd9e0),
+    // and the reader uses the revision for comparison only (@1801159f0, @180113cd0), so the
+    // value tracks the writing kernel rather than a fixed constant (the write-site
+    // sequencing, comparison routing and validation behavior are in the registry).
     // Scoped to the recovered kernel: a valid member from another kernel may carry another
     // revision without failing the lossless round trip.
     if recovered_kernel {
@@ -122,10 +122,10 @@ fn check_member(m: &Member, totals: &mut Totals) {
     assert_eq!(h.resabs, FUSION_RESABS, "{}", m.name);
     assert_eq!(h.resnor, FUSION_RESNOR, "{}", m.name);
     // Ground truth (kernel 229.10): history bodies (.smbh) store the writing kernel's minor
-    // version × 10.0 (= 100.0 here); ordinary bodies (.smb) always store 10.0 (@180069140 →
-    // @1805c7670 for history bodies, @1800694d0 for ordinary ones; the native save-path
-    // routing is in the registry). `history_units`'s coarse 226/227-era rule gives
-    // 30.0 for 229.10 and is not the stored contract.
+    // version × 10.0 (= 100.0 here; registry-backed rule); ordinary bodies (.smb) always
+    // store 10.0 (@180069140, @1805c7670 for history bodies, @1800694d0 for ordinary ones;
+    // the native save-path routing is in the registry). `history_units`'s coarse 226/227-era
+    // rule gives 30.0 for 229.10 and is not the stored contract.
     let units = if m.history {
         let version = h.kernel_version.as_str().unwrap_or("");
         let minor = version

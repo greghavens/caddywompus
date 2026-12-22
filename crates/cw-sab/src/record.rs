@@ -12,7 +12,8 @@
 //!
 //! Records outside the history section form one index space (counting from 0 at the first
 //! record, `asmheader`); pointer tokens in them are indexes into it. Records inside the history
-//! section are numbered in a space of their own (see [`HISTORY_HAS_OWN_INDEX_SPACE`]).
+//! section are numbered in a space of their own — the crate's interpretation of the recovered
+//! corpus (see [`HISTORY_HAS_OWN_INDEX_SPACE`]).
 
 use std::fmt;
 
@@ -44,8 +45,7 @@ pub const HISTORY_HAS_OWN_INDEX_SPACE: bool = true;
 /// current magics and `ACIS` for the legacy one.
 ///
 /// Only the current magics occur in the recovered corpus. This helper keys the word off the
-/// magic; the native kernel selects it by the saved version number instead (UNCERTAIN item 2,
-/// registry).
+/// magic; the native kernel keys it off a different input (UNCERTAIN item 2, registry).
 pub const fn marker_word(magic: Magic) -> &'static [u8] {
     match magic {
         Magic::Asm(_) => b"ASM",

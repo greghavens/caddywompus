@@ -11,7 +11,8 @@ pub const HISTORY_FLAG: i64 = 1;
 /// Bits of [`Header::flags`] holding the file-format revision (bits 1 to 7).
 pub const REVISION_MASK: i64 = 0xFE;
 
-/// The product id Fusion writes in every stream.
+/// The product id observed in the recovered streams; this crate's writer stores it in new
+/// headers.
 pub const FUSION_PRODUCT_ID: &str = "Autodesk Neutron";
 
 /// The save version (divided by 100) [`version_for_kernel`] falls back to for a kernel version
@@ -28,16 +29,18 @@ pub const FUSION_FORMAT_REVISION: i64 = 2;
 /// the centimetre.
 pub const FUSION_UNITS: f64 = 10.0;
 
-/// The absolute resolution in every header Fusion writes.
+/// The absolute resolution observed in the recovered headers; this crate's writer stores it
+/// in new headers.
 pub const FUSION_RESABS: f64 = 1e-6;
 
-/// The normal resolution in every header Fusion writes.
+/// The normal resolution observed in the recovered headers; this crate's writer stores it
+/// in new headers.
 pub const FUSION_RESNOR: f64 = 1e-10;
 
 /// The units value this crate's writer stores in the header of a body with modelling history.
 ///
-/// It is not the model unit. The recovered rule is the kernel's minor version × 10.0 (the
-/// 229.10 corpus stores 100.0); the rule used here (`227.2.x`→20.0, else→30.0) is a coarse
+/// It is not the model unit. The registry-backed rule is the kernel's minor version × 10.0
+/// (the 229.10 corpus stores 100.0); the rule used here (`227.2.x`→20.0, else→30.0) is a coarse
 /// approximation that only holds for 226.x/227.x-era kernels (UNCERTAIN item 3).
 pub fn history_units(kernel_version: &[u8]) -> f64 {
     if kernel_version.starts_with(b"ASM 227.2.") {
@@ -79,15 +82,15 @@ pub struct Header<'a> {
     pub entity_count: i64,
     /// Bit 0: history present ([`HISTORY_FLAG`]); bits 1 to 7: file-format revision.
     pub flags: i64,
-    /// Product id string ([`FUSION_PRODUCT_ID`] in Fusion's files).
+    /// Product id string ([`FUSION_PRODUCT_ID`] in the recovered files).
     pub product_id: Str<'a>,
     /// Kernel version string, for example `ASM 227.3.1.65535 NT`.
     pub kernel_version: Str<'a>,
     /// Local time of the save in `ctime` style without the newline, or empty.
     pub save_date: Str<'a>,
     /// Millimetres per model unit: 10.0 for bodies without history (Fusion's model unit is
-    /// the centimetre); history bodies store the kernel's minor version × 10.0 in the
-    /// recovered corpus (UNCERTAIN item 3).
+    /// the centimetre); the recovered history bodies store 100.0, and the kernel's
+    /// minor-version × 10.0 rule behind that value is registry-backed (UNCERTAIN item 3).
     pub units: f64,
     /// Absolute (distance) resolution at save time.
     pub resabs: f64,
