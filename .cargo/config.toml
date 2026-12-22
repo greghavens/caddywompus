@@ -1,0 +1,3 @@
+# The interpreter cw-addins embeds: the pinned CPython built by scripts/build-cpython.sh.
+[env]
+PYO3_PYTHON = { value = "target/cpython-3.14.7/bin/python3.14", relative = true }
