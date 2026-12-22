@@ -9,8 +9,8 @@ needed and remove the `#[ignore]`.
 
 ## Validation
 
-1. **Coincident line end points are rejected** (`invalid argument endPoint` from the factories,
-   `invalid argument value` from the setters). Where: `LINE_REJECTS_COINCIDENT_POINTS`,
+1. **Coincident line end points are rejected** (`invalid argument for endPoint` from the factories,
+   `invalid argument for value` from the setters). Where: `LINE_REJECTS_COINCIDENT_POINTS`,
    `line_points_are_valid`. Test: `line_with_coincident_points_is_rejected`.
 2. **A radius of zero is rejected** for circles, arcs and spheres (only strictly positive,
    finite radii are accepted). Where: `curve_radius_is_valid`. Test: `zero_radius_is_rejected`.
@@ -41,7 +41,7 @@ needed and remove the `#[ignore]`.
    message of the offending argument. Test: `non_finite_inputs_are_rejected`.
 9. **A failed setter, `set` or `transformBy` leaves the object unchanged.** Test:
    `failed_setter_leaves_object_unchanged`.
-10. **Setter failures report `invalid argument value`** (the setter's parameter name).
+10. **Setter failures report `invalid argument for value`** (the setter's parameter name).
     Test: `setter_messages`.
 
 ## Parameterisation of curves
@@ -67,22 +67,22 @@ needed and remove the `#[ignore]`.
     unit direction gives about `+X`. Where: `circle_reference_direction`,
     `three_point_circle3d_reference`. Test: `circle_parameter_origin`.
 14. **`Line3D.asInfiniteLine` keeps the direction unnormalised** (`end − start`). Confirmed by
-    the public call path (call-path evidence: registry §14 L7): the conversion's parameter-1
-    endpoint — the point at parameter 1 is the segment's end point — only holds under raw
-    storage; the spec's normalised direction is the unit-vector getter reading. Where:
-    `AS_INFINITE_LINE_NORMALIZES`. Test: `as_infinite_line_direction`.
-15. **`isCircular` compares translated points**: exactly equal radii read circular first (the
-    translated-point comparison overflows for huge radii); otherwise the centre translated
-    along the major axis by each radius gives two points, and the arc is circular when they
-    agree within the global point tolerance — not when the radii differ by the tolerance, so
-    with a far centre the two points can round to the same coordinates and a radius gap beyond
-    the tolerance still reads
-    circular. Where: `IS_CIRCULAR_TOLERANCE`. Test:
+    the public call path (call-path evidence: registry §14 L7): the parameter-1 endpoint — the
+    point at parameter 1 is the segment's end point — and the unnormalised direction are the
+    observed readings (the raw-storage inference behind them is recorded in §14 L7); the spec's
+    normalised direction is the unit-vector getter reading. Where: `AS_INFINITE_LINE_NORMALIZES`.
+    Test: `as_infinite_line_direction`.
+15. **`isCircular` compares translated points**: cw-geom checks exact radii first (the
+    translated-point comparison overflows for huge radii), then translates the centre along the
+    major axis by each radius to get two points, and reads the arc as circular when they agree
+    within the global point tolerance — not when the radii differ by the tolerance, so with a
+    far centre the two points can round to the same coordinates and a radius gap beyond the
+    tolerance still reads circular. Where: `IS_CIRCULAR_TOLERANCE`. Test:
     `is_circular_tolerance`.
-16. **Colinearity**: parallel directions and the other line's origin on this line, under the
-    global tolerances — both overloads check the other line's start point/origin only, so a
-    far bounded endpoint can leave the line by more than the point tolerance while its
-    direction still reads parallel. Where: `Line3D::is_colinear_to`,
+16. **Colinearity**: cw-geom checks parallel directions first and the other line's origin on
+    this line second, under the global tolerances — both overloads check the other line's start
+    point/origin only, so a far bounded endpoint can leave the line by more than the point
+    tolerance while its direction still reads parallel. Where: `Line3D::is_colinear_to`,
     `InfiniteLine3D::is_colinear_to`. Test: `colinear_rule`.
 
 ## Parameterisation of surfaces
@@ -113,7 +113,7 @@ needed and remove the `#[ignore]`.
 
 22. **`transformBy` on circular and elliptical geometry accepts only similarity transforms**
     (rotation, translation, uniform scale, mirror); a non-uniform scale or shear fails with
-    `invalid argument matrix`, as does a matrix whose result is not finite. The frame is
+    `invalid argument for matrix`, as does a matrix whose result is not finite. The frame is
     carried along, so the point at a parameter maps to the new point at the same parameter:
     for 2D arcs the start angle is recomputed and a mirror flips `isClockwise`, and full 2D
     circles and ellipses carry their parameter origin and sense too (a mirrored 2D circle or

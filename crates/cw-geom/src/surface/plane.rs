@@ -15,8 +15,9 @@ use crate::util::{check_affine4, finite_p3, finite3, normalized_guarded3, unit_s
 /// [`create`](Self::create) derives them from the normal (`u` is the arbitrary perpendicular of
 /// the normal, `v = normal × u`, both normalised, so `(u, v, normal)` is right-handed);
 /// [`create_using_directions`](Self::create_using_directions) stores them as given. The
-/// getters normalise on the way out, each normalisation skipped when the length is at most
-/// `1e-12`: `normal = unit(u × v)`, `uDirection = unit(u)`, `vDirection = unit(normal × u)`.
+/// getters normalise on the way out through cw-geom's guarded normalisation (skipped at or
+/// below the equal-vector tolerance; the native decision is recorded in the registry):
+/// `normal = unit(u × v)`, `uDirection = unit(u)`, `vDirection = unit(normal × u)`.
 ///
 /// Evaluator: `S(s, t) = origin + s·U + t·V` with the unit directions (see
 /// [`PLANE_EVALUATOR_USES_UNIT_DIRECTIONS`](crate::conventions::PLANE_EVALUATOR_USES_UNIT_DIRECTIONS)),
@@ -59,10 +60,10 @@ impl Frame3 {
     }
 }
 
-/// `(u, v)` as the geometry library derives them from a normal given as is. The normal is
-/// normalised first (scaled normals give the same frame); `w` is the world axis least parallel
-/// to it — the one minimising `|n · axis|`, ties going to the higher index (Z > Y > X); then
-/// `u = unit(w × n)` and `v = n × u`, so `u × v = n` (right-handed). Confirmed by the
+/// `(u, v)` as cw-geom's `axes_from_normal` derives them from a normal given as is. The normal
+/// is normalised first (scaled normals give the same frame); `w` is the world axis least
+/// parallel to it — the one minimising `|n · axis|`, ties going to the higher index (Z > Y > X);
+/// then `u = unit(w × n)` and `v = n × u`, so `u × v = n` (right-handed). Confirmed by the
 /// differential harness for all six axis normals and a tilted normal.
 #[inline]
 fn axes_from_normal(normal: Vector3) -> (Vector3, Vector3) {
@@ -85,10 +86,10 @@ fn axes_from_normal(normal: Vector3) -> (Vector3, Vector3) {
 /// Validates `u`/`v` for `createUsingDirections` and `setUVDirections`.
 fn check_directions(u: Vector3, v: Vector3) -> Result<(), GeomError> {
     if !finite3(u) {
-        return invalid("invalid argument uDirection");
+        return invalid("invalid argument for uDirection");
     }
     if !finite3(v) {
-        return invalid("invalid argument vDirection");
+        return invalid("invalid argument for vDirection");
     }
     if u.is_zero_length() || v.is_zero_length() {
         return Err(GeomError::ZeroLengthVector);
@@ -123,14 +124,14 @@ impl Plane {
     /// normalisation, to derive the U and V directions).
     ///
     /// # Errors
-    /// `invalid argument origin` / `invalid argument normal` for non-finite input;
+    /// `invalid argument for origin` / `invalid argument for normal` for non-finite input;
     /// [`GeomError::ZeroLengthVector`] for a normal of zero length under the global tolerance.
     pub fn create(origin: Point3, normal: Vector3) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argument origin");
+            return invalid("invalid argument for origin");
         }
         if !finite3(normal) {
-            return invalid("invalid argument normal");
+            return invalid("invalid argument for normal");
         }
         if normal.is_zero_length() {
             return Err(GeomError::ZeroLengthVector);
@@ -143,17 +144,17 @@ impl Plane {
     /// as given; the normal is `u × v`.
     ///
     /// # Errors
-    /// `invalid argument origin` / `invalid argument uDirection` / `invalid argument
-    /// vDirection` for non-finite input; [`GeomError::ZeroLengthVector`] when either vector is
-    /// zero-length and [`GeomError::VectorsNotPerpendicular`] when they are not perpendicular,
-    /// both under the global tolerance.
+    /// `invalid argument for origin` / `invalid argument for uDirection` /
+    /// `invalid argument for vDirection` for non-finite input; [`GeomError::ZeroLengthVector`]
+    /// when either vector is zero-length and [`GeomError::VectorsNotPerpendicular`] when they
+    /// are not perpendicular, both under the global tolerance.
     pub fn create_using_directions(
         origin: Point3,
         u_direction: Vector3,
         v_direction: Vector3,
     ) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argument origin");
+            return invalid("invalid argument for origin");
         }
         check_directions(u_direction, v_direction)?;
         Ok(Self::from_parts(origin, u_direction, v_direction))
@@ -176,17 +177,17 @@ impl Plane {
     /// Replaces the origin.
     ///
     /// # Errors
-    /// `invalid argument value` for a non-finite point.
+    /// `invalid argument for value` for a non-finite point.
     pub fn set_origin(&mut self, value: Point3) -> Result<(), GeomError> {
         if !finite_p3(value) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         self.origin = value;
         Ok(())
     }
 
-    /// Unit normal `u × v` (left unnormalised when its length is at most `1e-12`; zero for a
-    /// plane whose normal was set to zero).
+    /// Unit normal `u × v` through cw-geom's guarded normalisation (left unnormalised at or
+    /// below the equal-vector tolerance; zero for a plane whose normal was set to zero).
     #[inline]
     #[must_use]
     pub fn normal(&self) -> Vector3 {
@@ -209,10 +210,10 @@ impl Plane {
     /// and every direction then reads back as the zero vector.
     ///
     /// # Errors
-    /// `invalid argument value` for a non-finite vector; the plane is unchanged.
+    /// `invalid argument for value` for a non-finite vector; the plane is unchanged.
     pub fn set_normal(&mut self, value: Vector3) -> Result<(), GeomError> {
         if !finite3(value) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         let (u, v) = axes_from_normal(value);
         self.set_vectors(u, v);
@@ -339,7 +340,7 @@ impl Plane {
     /// Applies an affine transform (origin as a point, U and V as vectors).
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix or one that collapses the plane;
+    /// `invalid argument for matrix` for a non-affine matrix or one that collapses the plane;
     /// unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         check_affine4(matrix)?;

@@ -38,7 +38,7 @@ pub enum ErrorCode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GeomError {
     /// An argument was rejected. The payload is the complete message naming the offending
-    /// argument, for example `"invalid argument radius"` or `"invalid argument axisVector"`.
+    /// argument, for example `"invalid argument for radius"` or `"invalid argument for axisVector"`.
     /// Code [`ErrorCode::BadApiCallError`].
     InvalidArgument(&'static str),
     /// A vector argument of a plane has zero length. Code [`ErrorCode::BadApiCallError`].
@@ -52,9 +52,9 @@ pub enum GeomError {
     /// An internal validation check failed. The payload describes the failed condition. Code
     /// [`ErrorCode::InternalValidationError`].
     InternalValidation(&'static str),
-    /// A null result was added to a result collection; this is how Fusion reports
-    /// `Plane.intersectWithSurface` with a parallel plane. Code
-    /// [`ErrorCode::BadApiCallError`].
+    /// The parallel-plane failure of `Plane.intersectWithSurface`: the native call surfaces a
+    /// null result through its result collection (collection sequence recorded in the
+    /// registry). Code [`ErrorCode::BadApiCallError`].
     NullCollectionItem,
     /// A failure reported by the NURBS layer (for example a NURBS curve or surface that a
     /// transform would make invalid). Code [`ErrorCode::BadApiCallError`].
@@ -131,10 +131,10 @@ mod tests {
 
     #[test]
     fn codes_and_messages() {
-        let e = GeomError::InvalidArgument("invalid argument axisVector");
+        let e = GeomError::InvalidArgument("invalid argument for axisVector");
         assert_eq!(e.code(), ErrorCode::BadApiCallError);
         assert_eq!(e.code() as i32, 3);
-        assert_eq!(e.to_string(), "invalid argument axisVector");
+        assert_eq!(e.to_string(), "invalid argument for axisVector");
         let e = GeomError::InternalValidation("radius >= 0");
         assert_eq!(e.code() as i32, 2);
         assert_eq!(e.to_string(), "InternalValidationError : radius >= 0");

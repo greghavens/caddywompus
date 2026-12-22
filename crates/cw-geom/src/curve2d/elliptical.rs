@@ -26,7 +26,7 @@ struct Transformed {
 /// major axis as a vector (renormalised whatever the scale), the radii scaled.
 ///
 /// # Errors
-/// `invalid argument matrix` for a matrix that is not a similarity or whose result is not
+/// `invalid argument for matrix` for a matrix that is not a similarity or whose result is not
 /// finite (or collapses a radius).
 fn transformed_frame(
     matrix: &Matrix3,
@@ -53,8 +53,8 @@ fn transformed_frame(
 fn check_radii(major: f64, minor: f64) -> Result<(), GeomError> {
     match ellipse_radii_are_valid(major, minor) {
         Ok(()) => Ok(()),
-        Err(true) => invalid("invalid argument majorRadius"),
-        Err(false) => invalid("invalid argument minorRadius"),
+        Err(true) => invalid("invalid argument for majorRadius"),
+        Err(false) => invalid("invalid argument for minorRadius"),
     }
 }
 
@@ -73,10 +73,10 @@ macro_rules! elliptical2d_common {
             /// Replaces the centre.
             ///
             /// # Errors
-            /// `invalid argument value` for a non-finite point.
+            /// `invalid argument for value` for a non-finite point.
             pub fn set_center(&mut self, value: Point2) -> Result<(), GeomError> {
                 if !finite_p2(value) {
-                    return invalid("invalid argument value");
+                    return invalid("invalid argument for value");
                 }
                 self.center = value;
                 Ok(())
@@ -92,10 +92,10 @@ macro_rules! elliptical2d_common {
             /// Replaces the major-axis direction (normalised).
             ///
             /// # Errors
-            /// `invalid argument value` for a zero-length or non-finite
+            /// `invalid argument for value` for a zero-length or non-finite
             /// vector.
             pub fn set_major_axis(&mut self, value: Vector2) -> Result<(), GeomError> {
-                self.major_axis = unit2(value, "invalid argument value")?;
+                self.major_axis = unit2(value, "invalid argument for value")?;
                 Ok(())
             }
 
@@ -109,11 +109,11 @@ macro_rules! elliptical2d_common {
             /// Replaces the major radius.
             ///
             /// # Errors
-            /// `invalid argument value` when the radii would become invalid (see
+            /// `invalid argument for value` when the radii would become invalid (see
             /// [`ellipse_radii_are_valid`](crate::conventions::ellipse_radii_are_valid)).
             pub fn set_major_radius(&mut self, value: f64) -> Result<(), GeomError> {
                 if ellipse_radii_are_valid(value, self.minor_radius).is_err() {
-                    return invalid("invalid argument value");
+                    return invalid("invalid argument for value");
                 }
                 self.major_radius = value;
                 Ok(())
@@ -129,10 +129,10 @@ macro_rules! elliptical2d_common {
             /// Replaces the minor radius.
             ///
             /// # Errors
-            /// `invalid argument value` when the radii would become invalid.
+            /// `invalid argument for value` when the radii would become invalid.
             pub fn set_minor_radius(&mut self, value: f64) -> Result<(), GeomError> {
                 if ellipse_radii_are_valid(self.major_radius, value).is_err() {
-                    return invalid("invalid argument value");
+                    return invalid("invalid argument for value");
                 }
                 self.minor_radius = value;
                 Ok(())
@@ -170,8 +170,8 @@ impl Ellipse2D {
     ///
     /// # Errors
     /// `invalid argument for center` (non-finite centre), `invalid argument for majorAxis`
-    /// (zero-length or non-finite axis), `invalid argument majorRadius` /
-    /// `invalid argument minorRadius` (see
+    /// (zero-length or non-finite axis), `invalid argument for majorRadius` /
+    /// `invalid argument for minorRadius` (see
     /// [`ellipse_radii_are_valid`](crate::conventions::ellipse_radii_are_valid)).
     pub fn create(
         center: Point2,
@@ -232,7 +232,7 @@ impl Ellipse2D {
     /// `t`, so a mirror reverses the sense of the parameter.
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// `invalid argument for matrix` for a non-affine matrix, a non-uniform scale or a shear, or
     /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
         let t = transformed_frame(
@@ -304,7 +304,7 @@ impl EllipticalArc2D {
     /// Creates the arc (counter-clockwise from `start_angle` to `end_angle`).
     ///
     /// # Errors
-    /// As [`Ellipse2D::create`], plus `invalid argument endAngle` when the angles give no
+    /// As [`Ellipse2D::create`], plus `invalid argument for endAngle` when the angles give no
     /// sweep (equal or non-finite).
     pub fn create(
         center: Point2,
@@ -316,7 +316,7 @@ impl EllipticalArc2D {
     ) -> Result<Self, GeomError> {
         let e = Ellipse2D::create(center, major_axis, major_radius, minor_radius)?;
         if !arc_angles_are_valid(start_angle, end_angle) {
-            return invalid("invalid argument endAngle");
+            return invalid("invalid argument for endAngle");
         }
         Ok(Self {
             center: e.center,
@@ -346,10 +346,10 @@ impl EllipticalArc2D {
     /// Replaces the start angle.
     ///
     /// # Errors
-    /// `invalid argument value` when the arc would have no sweep.
+    /// `invalid argument for value` when the arc would have no sweep.
     pub fn set_start_angle(&mut self, value: f64) -> Result<(), GeomError> {
         if !arc_angles_are_valid(value, self.end_angle) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         self.start_angle = value;
         Ok(())
@@ -365,10 +365,10 @@ impl EllipticalArc2D {
     /// Replaces the end angle.
     ///
     /// # Errors
-    /// `invalid argument value` when the arc would have no sweep.
+    /// `invalid argument for value` when the arc would have no sweep.
     pub fn set_end_angle(&mut self, value: f64) -> Result<(), GeomError> {
         if !arc_angles_are_valid(self.start_angle, value) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         self.end_angle = value;
         Ok(())
@@ -457,7 +457,7 @@ impl EllipticalArc2D {
     /// conic's negated minor-axis term carries the direction).
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// `invalid argument for matrix` for a non-affine matrix, a non-uniform scale or a shear, or
     /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
         let t = transformed_frame(
@@ -533,16 +533,16 @@ mod tests {
         );
         assert_eq!(
             Ellipse2D::create(Point2::ORIGIN, Vector2::X, 1.0, 2.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument minorRadius")
+            GeomError::InvalidArgument("invalid argument for minorRadius")
         );
         assert_eq!(
             Ellipse2D::create(Point2::ORIGIN, Vector2::X, -1.0, 2.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument majorRadius")
+            GeomError::InvalidArgument("invalid argument for majorRadius")
         );
         let mut e2 = e;
         assert_eq!(
             e2.set_major_axis(Vector2::ZERO).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument value")
+            GeomError::InvalidArgument("invalid argument for value")
         );
         assert!(e2.set_minor_radius(4.0).is_err());
         assert_eq!(e2, e);
@@ -564,7 +564,7 @@ mod tests {
         assert!(close(a.end_point(), Point2::new(0.0, 1.0)));
         assert_eq!(
             EllipticalArc2D::create(Point2::ORIGIN, Vector2::X, 2.0, 1.0, 1.0, 1.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument endAngle")
+            GeomError::InvalidArgument("invalid argument for endAngle")
         );
         let mut m = a;
         let mut mirror = Matrix3::IDENTITY;

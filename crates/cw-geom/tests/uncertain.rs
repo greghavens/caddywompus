@@ -55,20 +55,20 @@ fn line_with_coincident_points_is_rejected() {
     let a = p3(1.0, 2.0, 3.0);
     assert_eq!(
         Line3D::create(a, a).unwrap_err(),
-        bad("invalid argument endPoint")
+        bad("invalid argument for endPoint")
     );
     assert_eq!(
         Line2D::create(p2(1.0, 2.0), p2(1.0, 2.0)).unwrap_err(),
-        bad("invalid argument endPoint")
+        bad("invalid argument for endPoint")
     );
     let mut l = Line3D::create(a, p3(2.0, 2.0, 3.0)).unwrap();
     assert_eq!(
         l.set_end_point(a).unwrap_err(),
-        bad("invalid argument value")
+        bad("invalid argument for value")
     );
     assert_eq!(
         l.set_start_point(p3(2.0, 2.0, 3.0)).unwrap_err(),
-        bad("invalid argument value")
+        bad("invalid argument for value")
     );
 }
 
@@ -85,7 +85,7 @@ fn zero_radius_is_rejected() {
     );
     assert_eq!(
         Sphere::create(Point3::ORIGIN, 0.0).unwrap_err(),
-        bad("invalid argument radius")
+        bad("invalid argument for radius")
     );
     // A cylinder of radius 0 is accepted (its check is `radius >= 0`).
     assert!(Cylinder::create(Point3::ORIGIN, Vector3::Z, 0.0).is_ok());
@@ -97,7 +97,7 @@ fn zero_radius_is_rejected() {
 fn ellipse_minor_above_major_is_rejected() {
     assert_eq!(
         Ellipse2D::create(Point2::ORIGIN, Vector2::X, 1.0, 2.0).unwrap_err(),
-        bad("invalid argument minorRadius")
+        bad("invalid argument for minorRadius")
     );
     assert!(Ellipse3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 1.0, 2.0).is_err());
     let e = Ellipse2D::create(Point2::ORIGIN, Vector2::X, 1.0, 1.0).unwrap();
@@ -133,7 +133,8 @@ fn arc_angles_round_trip() {
 /// Item 6.
 #[test]
 fn cone_half_angle_range() {
-    // Fusion performs no half-angle validation: every value is accepted.
+    // cw-geom performs no half-angle validation: every value is accepted (the native
+    // no-validation decision is recorded in the registry).
     for h in [0.0, FRAC_PI_2, -FRAC_PI_2, 2.0, -1.5, f64::NAN] {
         assert!(cone_half_angle_is_valid(h));
         assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, h).is_ok());
@@ -247,12 +248,12 @@ fn non_finite_inputs_are_rejected() {
     let inf = f64::INFINITY;
     assert_eq!(
         Circle2D::create_by_center(p2(nan, 0.0), 1.0).unwrap_err(),
-        bad("invalid argument center")
+        bad("invalid argument for center")
     );
     assert!(Circle2D::create_by_center(Point2::ORIGIN, inf).is_err());
     assert_eq!(
         Sphere::create(p3(0.0, inf, 0.0), 1.0).unwrap_err(),
-        bad("invalid argument origin")
+        bad("invalid argument for origin")
     );
     assert!(Plane::create(p3(nan, 0.0, 0.0), Vector3::Z).is_err());
     assert!(Plane::create(Point3::ORIGIN, v3(nan, 0.0, 1.0)).is_err());
@@ -293,17 +294,17 @@ fn setter_messages() {
     let mut c = Circle2D::create_by_center(Point2::ORIGIN, 1.0).unwrap();
     assert_eq!(
         c.set_radius(0.0).unwrap_err(),
-        bad("invalid argument value")
+        bad("invalid argument for value")
     );
     let mut e = Ellipse2D::create(Point2::ORIGIN, Vector2::X, 2.0, 1.0).unwrap();
     assert_eq!(
         e.set_major_axis(Vector2::ZERO).unwrap_err(),
-        bad("invalid argument value")
+        bad("invalid argument for value")
     );
     let mut s = Sphere::create(Point3::ORIGIN, 1.0).unwrap();
     assert_eq!(
         s.set_radius(-2.0).unwrap_err(),
-        bad("invalid argument value")
+        bad("invalid argument for value")
     );
 }
 
@@ -546,7 +547,7 @@ fn non_uniform_transform_is_rejected() {
     let mut c = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).unwrap();
     assert_eq!(
         c.transform_by(&squash).unwrap_err(),
-        bad("invalid argument matrix")
+        bad("invalid argument for matrix")
     );
     let mut s = Sphere::create(Point3::ORIGIN, 1.0).unwrap();
     assert!(s.transform_by(&squash).is_err());

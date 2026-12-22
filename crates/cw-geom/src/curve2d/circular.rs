@@ -58,15 +58,15 @@ impl Circle2D {
     /// Creates the circle with the given centre and radius.
     ///
     /// # Errors
-    /// `invalid argument center` for a non-finite centre; `invalid argument radius` for a
+    /// `invalid argument for center` for a non-finite centre; `invalid argument for radius` for a
     /// radius that is not finite and strictly positive (see
     /// [`curve_radius_is_valid`](crate::conventions::curve_radius_is_valid)).
     pub fn create_by_center(center: Point2, radius: f64) -> Result<Self, GeomError> {
         if !finite_p2(center) {
-            return invalid("invalid argument center");
+            return invalid("invalid argument for center");
         }
         if !curve_radius_is_valid(radius) {
-            return invalid("invalid argument radius");
+            return invalid("invalid argument for radius");
         }
         Ok(Self {
             center,
@@ -107,10 +107,10 @@ impl Circle2D {
     /// Replaces the centre.
     ///
     /// # Errors
-    /// `invalid argument value` for a non-finite point.
+    /// `invalid argument for value` for a non-finite point.
     pub fn set_center(&mut self, value: Point2) -> Result<(), GeomError> {
         if !finite_p2(value) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         self.center = value;
         Ok(())
@@ -126,10 +126,10 @@ impl Circle2D {
     /// Replaces the radius.
     ///
     /// # Errors
-    /// `invalid argument value` for a radius that is not finite and strictly positive.
+    /// `invalid argument for value` for a radius that is not finite and strictly positive.
     pub fn set_radius(&mut self, value: f64) -> Result<(), GeomError> {
         if !curve_radius_is_valid(value) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         self.radius = value;
         Ok(())
@@ -157,7 +157,7 @@ impl Circle2D {
     /// parameter).
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// `invalid argument for matrix` for a non-affine matrix, a non-uniform scale or a shear, or
     /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
         let s = similarity3(matrix)?;
@@ -230,7 +230,7 @@ impl Arc2D {
     /// Creates an arc from its centre, radius and angles.
     ///
     /// # Errors
-    /// `invalid argument center` for a non-finite centre, `invalid argument radius` for an
+    /// `invalid argument for center` for a non-finite centre, `invalid argument for radius` for an
     /// invalid radius, and [`ARC2D_OVERLOAD_MESSAGE`] when the angles give no sweep (equal or
     /// non-finite, see [`arc_angles_are_valid`](crate::conventions::arc_angles_are_valid)).
     pub fn create_by_center(
@@ -241,10 +241,10 @@ impl Arc2D {
         is_clockwise: bool,
     ) -> Result<Self, GeomError> {
         if !finite_p2(center) {
-            return invalid("invalid argument center");
+            return invalid("invalid argument for center");
         }
         if !curve_radius_is_valid(radius) {
-            return invalid("invalid argument radius");
+            return invalid("invalid argument for radius");
         }
         if !arc_angles_are_valid(start_angle, end_angle) {
             return invalid(ARC2D_OVERLOAD_MESSAGE);
@@ -300,10 +300,10 @@ impl Arc2D {
     /// Replaces the centre.
     ///
     /// # Errors
-    /// `invalid argument value` for a non-finite point.
+    /// `invalid argument for value` for a non-finite point.
     pub fn set_center(&mut self, value: Point2) -> Result<(), GeomError> {
         if !finite_p2(value) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         self.center = value;
         Ok(())
@@ -319,10 +319,10 @@ impl Arc2D {
     /// Replaces the radius.
     ///
     /// # Errors
-    /// `invalid argument value` for an invalid radius.
+    /// `invalid argument for value` for an invalid radius.
     pub fn set_radius(&mut self, value: f64) -> Result<(), GeomError> {
         if !curve_radius_is_valid(value) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         self.radius = value;
         Ok(())
@@ -338,10 +338,10 @@ impl Arc2D {
     /// Replaces the start angle.
     ///
     /// # Errors
-    /// `invalid argument value` when the arc would have no sweep.
+    /// `invalid argument for value` when the arc would have no sweep.
     pub fn set_start_angle(&mut self, value: f64) -> Result<(), GeomError> {
         if !arc_angles_are_valid(value, self.end_angle) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         self.start_angle = value;
         Ok(())
@@ -357,10 +357,10 @@ impl Arc2D {
     /// Replaces the end angle.
     ///
     /// # Errors
-    /// `invalid argument value` when the arc would have no sweep.
+    /// `invalid argument for value` when the arc would have no sweep.
     pub fn set_end_angle(&mut self, value: f64) -> Result<(), GeomError> {
         if !arc_angles_are_valid(self.start_angle, value) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         self.end_angle = value;
         Ok(())
@@ -430,7 +430,7 @@ impl Arc2D {
     /// flips `is_clockwise`.
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// `invalid argument for matrix` for a non-affine matrix, a non-uniform scale or a shear, or
     /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
         let s = similarity3(matrix)?;
@@ -514,7 +514,7 @@ mod tests {
         assert!((dir.x + 0.3f64.cos()).abs() < 1e-15);
         assert_eq!(
             Circle2D::create_by_center(Point2::ORIGIN, 0.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument radius")
+            GeomError::InvalidArgument("invalid argument for radius")
         );
         let t = Circle2D::create_by_three_points(
             Point2::new(1.0, 0.0),

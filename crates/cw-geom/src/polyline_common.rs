@@ -18,11 +18,11 @@ macro_rules! polyline_common {
             /// allowed).
             ///
             /// # Errors
-            /// `invalid argument points` when there are fewer than two points or a coordinate
+            /// `invalid argument for points` when there are fewer than two points or a coordinate
             /// is not finite.
             pub fn create(points: Vec<$P>) -> Result<Self, GeomError> {
                 if points.len() < 2 || !crate::polyline_common::polyline_points_are_valid(&points) {
-                    return crate::error::invalid("invalid argument points");
+                    return crate::error::invalid("invalid argument for points");
                 }
                 let knots = crate::polyline_common::polyline_knots(&points);
                 Ok(Self { points, knots })
@@ -33,18 +33,18 @@ macro_rules! polyline_common {
             /// pair is rejected, not truncated).
             ///
             /// # Errors
-            /// `invalid argument pointCoordinates` when the array does not hold a whole
+            /// `invalid argument for pointCoordinates` when the array does not hold a whole
             /// number of vertices, fewer than two vertices, or a non-finite coordinate.
             pub fn create_by_array(coordinates: &[f64]) -> Result<Self, GeomError> {
                 if coordinates.len() % $dim != 0 || coordinates.len() / $dim < 2 {
-                    return crate::error::invalid("invalid argument pointCoordinates");
+                    return crate::error::invalid("invalid argument for pointCoordinates");
                 }
                 let mut points = Vec::with_capacity(coordinates.len() / $dim);
                 for chunk in coordinates.chunks($dim) {
                     points.push(($mk)(chunk));
                 }
                 if !crate::polyline_common::polyline_points_are_valid(&points) {
-                    return crate::error::invalid("invalid argument pointCoordinates");
+                    return crate::error::invalid("invalid argument for pointCoordinates");
                 }
                 let knots = crate::polyline_common::polyline_knots(&points);
                 Ok(Self { points, knots })
@@ -68,11 +68,11 @@ macro_rules! polyline_common {
             /// allowed).
             ///
             /// # Errors
-            /// `invalid argument value` when there are fewer than two points or a coordinate
+            /// `invalid argument for value` when there are fewer than two points or a coordinate
             /// is not finite; the polyline is unchanged.
             pub fn set_points(&mut self, points: Vec<$P>) -> Result<(), GeomError> {
                 if points.len() < 2 || !crate::polyline_common::polyline_points_are_valid(&points) {
-                    return crate::error::invalid("invalid argument value");
+                    return crate::error::invalid("invalid argument for value");
                 }
                 self.points = points;
                 self.knots = crate::polyline_common::polyline_knots(&self.points);
@@ -122,7 +122,7 @@ macro_rules! polyline_common {
             /// Applies an affine transform to every vertex.
             ///
             /// # Errors
-            /// `invalid argument matrix` when the matrix is not affine or not finite, or maps
+            /// `invalid argument for matrix` when the matrix is not affine or not finite, or maps
             /// a vertex onto a non-finite point; the polyline is unchanged.
             pub fn transform_by(&mut self, matrix: &$M) -> Result<(), GeomError> {
                 $affine(matrix)?;

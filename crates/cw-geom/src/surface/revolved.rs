@@ -29,14 +29,14 @@ impl Sphere {
     /// Creates the sphere.
     ///
     /// # Errors
-    /// `invalid argument origin` for a non-finite origin; `invalid argument radius` for a
+    /// `invalid argument for origin` for a non-finite origin; `invalid argument for radius` for a
     /// radius that is not finite and strictly positive.
     pub fn create(origin: Point3, radius: f64) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argument origin");
+            return invalid("invalid argument for origin");
         }
         if !curve_radius_is_valid(radius) {
-            return invalid("invalid argument radius");
+            return invalid("invalid argument for radius");
         }
         Ok(Self {
             frame: Frame::from_axis(origin, SPHERE_AXIS),
@@ -61,10 +61,10 @@ impl Sphere {
     /// Replaces the centre.
     ///
     /// # Errors
-    /// `invalid argument value` for a non-finite point.
+    /// `invalid argument for value` for a non-finite point.
     pub fn set_origin(&mut self, value: Point3) -> Result<(), GeomError> {
         if !finite_p3(value) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         self.frame.origin = value;
         Ok(())
@@ -80,10 +80,10 @@ impl Sphere {
     /// Replaces the radius.
     ///
     /// # Errors
-    /// `invalid argument value` for a radius that is not finite and strictly positive.
+    /// `invalid argument for value` for a radius that is not finite and strictly positive.
     pub fn set_radius(&mut self, value: f64) -> Result<(), GeomError> {
         if !curve_radius_is_valid(value) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         self.radius = value;
         Ok(())
@@ -109,7 +109,7 @@ impl Sphere {
     /// Applies a similarity transform (the parameterisation axes are carried along).
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// `invalid argument for matrix` for a non-affine matrix, a non-uniform scale or a shear, or
     /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         let s = similarity4(matrix)?;
@@ -246,7 +246,7 @@ fn check_torus_radii(major: f64, minor: f64) -> Result<(), GeomError> {
         return Err(GeomError::InternalValidation("minorRadius > 0"));
     }
     if !TORUS_ALLOWS_SPINDLE && minor > major {
-        return invalid("invalid argument minorRadius");
+        return invalid("invalid argument for minorRadius");
     }
     Ok(())
 }
@@ -255,7 +255,7 @@ impl Torus {
     /// Creates the torus.
     ///
     /// # Errors
-    /// `invalid argument origin` (non-finite), `invalid argument axisVector` (zero-length or
+    /// `invalid argument for origin` (non-finite), `invalid argument for axisVector` (zero-length or
     /// non-finite axis), and an internal validation error when a radius is not finite and
     /// strictly positive. A minor radius above the major radius is accepted (see
     /// [`TORUS_ALLOWS_SPINDLE`](crate::conventions::TORUS_ALLOWS_SPINDLE)).
@@ -266,9 +266,9 @@ impl Torus {
         minor_radius: f64,
     ) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argument origin");
+            return invalid("invalid argument for origin");
         }
-        let z = unit3(axis, "invalid argument axisVector")?;
+        let z = unit3(axis, "invalid argument for axisVector")?;
         check_torus_radii(major_radius, minor_radius)?;
         Ok(Self {
             frame: Frame::from_axis(origin, z),
@@ -294,10 +294,10 @@ impl Torus {
     /// Replaces the centre.
     ///
     /// # Errors
-    /// `invalid argument value` for a non-finite point.
+    /// `invalid argument for value` for a non-finite point.
     pub fn set_origin(&mut self, value: Point3) -> Result<(), GeomError> {
         if !finite_p3(value) {
-            return invalid("invalid argument value");
+            return invalid("invalid argument for value");
         }
         self.frame.origin = value;
         Ok(())
@@ -313,9 +313,9 @@ impl Torus {
     /// Replaces the axis; the reference direction is recomputed from it.
     ///
     /// # Errors
-    /// `invalid argument value` for a zero-length or non-finite vector.
+    /// `invalid argument for value` for a zero-length or non-finite vector.
     pub fn set_axis(&mut self, value: Vector3) -> Result<(), GeomError> {
-        let z = unit3(value, "invalid argument value")?;
+        let z = unit3(value, "invalid argument for value")?;
         self.frame = Frame::from_axis(self.frame.origin, z);
         Ok(())
     }
@@ -391,7 +391,7 @@ impl Torus {
     /// Applies a similarity transform (the frame is carried along, radii scale).
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// `invalid argument for matrix` for a non-affine matrix, a non-uniform scale or a shear, or
     /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         let s = similarity4(matrix)?;
@@ -554,7 +554,7 @@ mod tests {
         assert_eq!(s.singularities_v().as_slice(), &[-FRAC_PI_2, FRAC_PI_2]);
         assert_eq!(
             Sphere::create(Point3::ORIGIN, 0.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument radius")
+            GeomError::InvalidArgument("invalid argument for radius")
         );
         assert!(s.area().is_err());
     }
@@ -583,7 +583,7 @@ mod tests {
         assert!((k.max_curvature - 1.0).abs() < 1e-14 && (k.min_curvature - 0.25).abs() < 1e-14);
         assert_eq!(
             Torus::create(Point3::ORIGIN, Vector3::ZERO, 3.0, 1.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument axisVector")
+            GeomError::InvalidArgument("invalid argument for axisVector")
         );
         assert_eq!(
             Torus::create(Point3::ORIGIN, Vector3::Z, 0.0, 1.0)

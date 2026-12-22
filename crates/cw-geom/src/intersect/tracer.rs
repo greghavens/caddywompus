@@ -5,12 +5,14 @@
 //! along a curve that the analytic geometry cannot represent in closed form, so the section is
 //! traced: the plane-distance function `F(u, v) = n·(S(u, v) − o)` is sampled on a coarse grid
 //! over the parameter range, its zero crossings are found by edge bisection, chained into
-//! ordered loops, and fitted with a C1 cubic Hermite NURBS. Spans whose midpoint is further
-//! than [`TRACER_FIT_TOLERANCE`] from the true section are refined by projecting their
-//! midpoint onto the section (Newton on the plane constraint and the closest-point
-//! condition) and re-fitting, until the fit error is within tolerance. A final validation
-//! re-measures every span midpoint of the fitted curves and reports the section as an error
-//! rather than a loose fit when the worst deviation is over [`TRACER_FIT_TOLERANCE`].
+//! ordered loops, and fitted with a C1 cubic Hermite NURBS. Spans whose sampled midpoint is
+//! further than the refinement target — a quarter of [`TRACER_FIT_TOLERANCE`] — from the true
+//! section are refined by projecting their midpoint onto the section (Newton on the plane
+//! constraint and the closest-point condition) and re-fitting; the loop also stops early on
+//! stagnating insertions or on the round cap. A separate sampled acceptance check re-measures
+//! every span midpoint of the fitted curves and reports the section as an error rather than a
+//! loose fit when the worst deviation is over [`TRACER_FIT_TOLERANCE`]; a bulge between the
+//! sampled points can still escape it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -33,11 +35,12 @@ const BISECT_BRACKET: f64 = 1e-14;
 const MAX_REFINE_ROUNDS: usize = 32;
 const MAX_LOOP_POINTS: usize = 8192;
 
-/// Refinement target: the loop aims to bring every span midpoint within this distance of the
-/// acceptance tolerance, but can also stop on stagnating insertions or on the round cap.
-/// The Hermite fit's largest deviation from the true section can sit between two seed midpoints,
-/// so the midpoint sample underestimates the true error; the margin buffers the
-/// underestimation rather than bounding the true error. Current choice: a factor of four.
+/// Refinement target: the loop compares each span's sampled midpoint error directly against
+/// this distance — one quarter of [`TRACER_FIT_TOLERANCE`] — and refines every span that
+/// exceeds it; it can also stop on stagnating insertions or on the round cap. The Hermite
+/// fit's largest deviation from the true section can sit between two seed midpoints, so the
+/// midpoint sample underestimates the true error; the margin buffers the underestimation
+/// rather than bounding the true error. Current choice: a factor of four.
 const REFINE_TARGET: f64 = TRACER_FIT_TOLERANCE / 4.0;
 
 /// Enclosed-component search: a section component can lie entirely inside one grid cell
@@ -695,7 +698,7 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
             None => fallback,
         }
     };
-    // Refine: for every span whose fitted midpoint is further than the fit tolerance from
+    // Refine: for every span whose fitted midpoint is further than the refinement target from
     // the true section, insert the section point nearest the span's parameter midpoint and
     // re-fit. The projection is seeded inside the span's parameter region (unwrapped across
     // periodic seams), so it converges to the section point of this span and cannot jump to
@@ -759,6 +762,8 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                 }
             }
         }
+        // Early exits: the target is reached (every sampled midpoint error within it), or no
+        // further insertion is possible (projections failed or the seed cap is reached).
         if worst <= REFINE_TARGET || insertions.is_empty() {
             break;
         }
@@ -789,8 +794,9 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
 /// the upper half of the tolerance is re-checked at its quarter points. The check is a
 /// sampled acceptance criterion: a bulge between the sampled points can still escape it. The
 /// refinement loop stops on its (tighter) target, on stagnating insertions or on the round
-/// cap, and its last re-fit is never measured inside the loop; this is the single enforcement
-/// of the fit tolerance.
+/// cap; each fit it produces is measured inside the loop at the start of the next round,
+/// except the last re-fit when the round cap ends the loop right after it. This is the single
+/// enforcement of the fit tolerance on every stopping path.
 fn validate_fit(
     measure: &dyn Fn(Point3) -> f64,
     loops: &[(Vec<Point2>, Vec<Point3>, bool)],

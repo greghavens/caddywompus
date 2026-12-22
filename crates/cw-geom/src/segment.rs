@@ -9,13 +9,13 @@ macro_rules! segment_common {
             /// (parameter 1).
             ///
             /// # Errors
-            /// `invalid argument endPoint` when the points coincide under the global point
+            /// `invalid argument for endPoint` when the points coincide under the global point
             /// tolerance or a coordinate is not finite (see
             /// [`line_points_are_valid`](crate::conventions::line_points_are_valid)).
             #[inline]
             pub fn create(start_point: $P, end_point: $P) -> Result<Self, GeomError> {
                 if !line_points_are_valid(start_point, end_point) {
-                    return invalid("invalid argument endPoint");
+                    return invalid("invalid argument for endPoint");
                 }
                 Ok(Self {
                     start: start_point,
@@ -47,11 +47,11 @@ macro_rules! segment_common {
             /// Replaces the start point.
             ///
             /// # Errors
-            /// `invalid argument value` when the new start coincides with the end point or is
+            /// `invalid argument for value` when the new start coincides with the end point or is
             /// not finite; the segment is unchanged.
             pub fn set_start_point(&mut self, value: $P) -> Result<(), GeomError> {
                 if !line_points_are_valid(value, self.end) {
-                    return invalid("invalid argument value");
+                    return invalid("invalid argument for value");
                 }
                 self.start = value;
                 Ok(())
@@ -60,11 +60,11 @@ macro_rules! segment_common {
             /// Replaces the end point.
             ///
             /// # Errors
-            /// `invalid argument value` when the new end coincides with the start point or is
+            /// `invalid argument for value` when the new end coincides with the start point or is
             /// not finite; the segment is unchanged.
             pub fn set_end_point(&mut self, value: $P) -> Result<(), GeomError> {
                 if !line_points_are_valid(self.start, value) {
-                    return invalid("invalid argument value");
+                    return invalid("invalid argument for value");
                 }
                 self.end = value;
                 Ok(())
@@ -113,7 +113,7 @@ macro_rules! segment_common {
             /// Applies an affine transform to both end points.
             ///
             /// # Errors
-            /// `invalid argument matrix` when the matrix is not affine or not finite, or maps
+            /// `invalid argument for matrix` when the matrix is not affine or not finite, or maps
             /// the end points onto each other; the segment is unchanged.
             pub fn transform_by(&mut self, matrix: &$M) -> Result<(), GeomError> {
                 $affine(matrix)?;

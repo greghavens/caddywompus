@@ -169,7 +169,9 @@ pub const AS_INFINITE_LINE_NORMALIZES: bool = false;
 /// Knot range of the NURBS form (`asNurbsCurve`) of a circular or elliptical curve whose own
 /// parameter range is `[start, end]`. Current choice: the curve's own range, so the knots at
 /// the segment joints are the curve parameters (angles) of the joints and the NURBS curve
-/// has the same parameter extents as the curve. (Lines use `[0, 1]`, their own range too.)
+/// has the same parameter extents as the curve. (Lines are the exception: their NURBS form
+/// runs over `[0, L]` with `L` the segment length, while the segment itself runs over
+/// `[0, 1]`.)
 ///
 /// The rest of the form (rational quadratic, one Bézier segment per started quarter turn,
 /// interior knots of multiplicity 2, middle weights `cos(Δθ/2)`) is the standard exact
@@ -224,11 +226,11 @@ pub const PLANE_EVALUATOR_USES_UNIT_DIRECTIONS: bool = true;
 /// flags of `param_anomaly` carrying the information that the range is unbounded.
 pub const UNBOUNDED_PARAMETRIC_RANGE_IS_ZERO_BOX: bool = true;
 
-/// True when `half_angle` is a valid cone half-angle. The facade performs no half-angle
+/// True when `half_angle` is a valid cone half-angle. cw-geom performs no half-angle
 /// validation: any value is accepted, including `0`, angles beyond `π/2` and NaN (the native
-/// no-validation decision is recorded in the registry). A zero half-angle is the cylinder of
-/// the same radii (a cylinder is a zero-half-angle cone), so `0` must be accepted. Current
-/// choice: accept all values; the stored angle is normalised by [`cone_half_angle_reflect`].
+/// no-validation decision this mirrors is recorded in the registry). A zero half-angle is the
+/// cylinder of the same radii (a cylinder is a zero-half-angle cone), so `0` must be accepted.
+/// Current choice: accept all values; the stored angle is normalised by [`cone_half_angle_reflect`].
 #[inline]
 #[must_use]
 pub fn cone_half_angle_is_valid(_half_angle: f64) -> bool {
@@ -279,7 +281,7 @@ pub const TORUS_ALLOWS_SPINDLE: bool = true;
 /// Relative tolerance of the similarity test used by `transformBy` on circular and elliptical
 /// geometry: the columns of the linear part must have equal lengths and be pairwise orthogonal
 /// within this fraction of the scale. A matrix that fails it (non-uniform scale or shear) is
-/// rejected with `invalid argument matrix`.
+/// rejected with `invalid argument for matrix`.
 pub const UNIFORM_SCALE_RELATIVE_TOLERANCE: f64 = 1e-10;
 
 // ----- intersections -----
@@ -404,7 +406,8 @@ mod tests {
         assert_eq!(ellipse_radii_are_valid(0.0, 0.0), Err(true));
         assert!(cone_half_angle_is_valid(0.3));
         assert!(cone_half_angle_is_valid(-0.3));
-        // Fusion performs no half-angle validation: every value is accepted.
+        // cw-geom performs no half-angle validation: every value is accepted (the native
+        // no-validation decision is recorded in the registry).
         assert!(cone_half_angle_is_valid(0.0));
         assert!(cone_half_angle_is_valid(FRAC_PI_2));
         assert!(cone_half_angle_is_valid(f64::NAN));

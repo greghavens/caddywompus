@@ -110,9 +110,9 @@ pub(crate) struct Similarity {
 }
 
 /// The message of every `transformBy` rejection.
-pub(crate) const MATRIX_MESSAGE: &str = "invalid argument matrix";
+pub(crate) const MATRIX_MESSAGE: &str = "invalid argument for matrix";
 
-/// `length · scale` for a transformed radius, or `invalid argument matrix` when the result
+/// `length · scale` for a transformed radius, or `invalid argument for matrix` when the result
 /// overflows, or underflows to zero from a positive length.
 #[inline]
 pub(crate) fn scaled_length(length: f64, scale: f64) -> Result<f64, GeomError> {
@@ -124,7 +124,7 @@ pub(crate) fn scaled_length(length: f64, scale: f64) -> Result<f64, GeomError> {
     }
 }
 
-/// `Ok(point)` when the transformed point is finite, otherwise `invalid argument matrix`.
+/// `Ok(point)` when the transformed point is finite, otherwise `invalid argument for matrix`.
 #[inline]
 pub(crate) fn finite_point3(p: Point3) -> Result<Point3, GeomError> {
     if finite_p3(p) {
@@ -178,7 +178,7 @@ pub(crate) fn check_affine3(m: &Matrix3) -> Result<(), GeomError> {
     }
 }
 
-/// The similarity parameters of an affine 3D matrix, or `invalid argument matrix` when it is
+/// The similarity parameters of an affine 3D matrix, or `invalid argument for matrix` when it is
 /// not affine, has a non-uniform scale or shear, or is singular.
 pub(crate) fn similarity4(m: &Matrix4) -> Result<Similarity, GeomError> {
     check_affine4(m)?;
@@ -235,7 +235,7 @@ mod tests {
         m.m[2][2] = 3.0;
         assert_eq!(
             similarity4(&m).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument matrix")
+            GeomError::InvalidArgument("invalid argument for matrix")
         );
         let mut p = Matrix4::IDENTITY;
         p.m[3][0] = 1.0;
