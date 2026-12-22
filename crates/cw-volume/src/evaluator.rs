@@ -231,11 +231,13 @@ fn evaluate_output(
                 manhattan: flag("Manhattan", false),
             };
             let p = xyz()?;
-            Ok(FieldValue::Scalar(if node.node_type() == "PerlinNoiseCell" {
-                eval::perlin_noise_cell(p, &prm)
-            } else {
-                eval::voronoi_noise_cell(p, &prm)
-            }))
+            Ok(FieldValue::Scalar(
+                if node.node_type() == "PerlinNoiseCell" {
+                    eval::perlin_noise_cell(p, &prm)
+                } else {
+                    eval::voronoi_noise_cell(p, &prm)
+                },
+            ))
         }
         "VoronoiNoise" => {
             let prm = eval::VoronoiParams {
@@ -447,9 +449,9 @@ fn evaluate_output(
                     .signed_distance(id, q.x, q.y, q.z)
                     .ok_or(VolumeError::BadProperty)??,
                 // The band caps a beam network's distance from above.
-                GeometrySlot::Beam(net) => band.map_or(net.signed_distance(q), |b| {
-                    net.signed_distance(q).min(b)
-                }),
+                GeometrySlot::Beam(net) => {
+                    band.map_or(net.signed_distance(q), |b| net.signed_distance(q).min(b))
+                }
                 GeometrySlot::GeometryGroup { paths } => {
                     resolver(env)?.signed_distance(paths, q, band)
                 }
@@ -701,8 +703,18 @@ mod tests {
         set(&mut g, c, "value", NodePropertyValue::Scalar(0.2));
         let shell = add(&mut g, "s", "ShellSDF");
         set(&mut g, shell, "offset", NodePropertyValue::Scalar(0.1));
-        set(&mut g, shell, "inner thickness", NodePropertyValue::Scalar(0.05));
-        set(&mut g, shell, "outer thickness", NodePropertyValue::Scalar(0.02));
+        set(
+            &mut g,
+            shell,
+            "inner thickness",
+            NodePropertyValue::Scalar(0.05),
+        );
+        set(
+            &mut g,
+            shell,
+            "outer thickness",
+            NodePropertyValue::Scalar(0.02),
+        );
         g.connect(out(&g, c), inp(&g, shell, 0), &ctx()).unwrap();
         let v = eval_at(&g, out(&g, shell), Vector3D::ZERO).unwrap();
         assert!((v.as_scalar().unwrap() - 0.08).abs() < 1e-15);
@@ -718,7 +730,12 @@ mod tests {
         // The fresh formula is empty: not usable.
         let err = eval_at(&g, out(&g, f), Vector3D::ZERO).unwrap_err();
         assert_eq!(err, VolumeError::BadProperty);
-        set(&mut g, f, "function", NodePropertyValue::Str("x * 2".to_owned()));
+        set(
+            &mut g,
+            f,
+            "function",
+            NodePropertyValue::Str("x * 2".to_owned()),
+        );
         let v = eval_at(&g, out(&g, f), Vector3D::ZERO).unwrap();
         assert_eq!(v.as_scalar(), Some(10.0));
         let fv = add(&mut g, "fv", "FunctionVectorToVector");
@@ -741,7 +758,12 @@ mod tests {
         let mut map = ControlPointMap::new();
         map.add_point(0.0, 0.0, 0, &ctx()).unwrap();
         map.add_point(1.0, 2.0, 0, &ctx()).unwrap();
-        set(&mut g, m, "control point map", NodePropertyValue::ScalarMap(map));
+        set(
+            &mut g,
+            m,
+            "control point map",
+            NodePropertyValue::ScalarMap(map),
+        );
         let v = eval_at(&g, out(&g, m), Vector3D::ZERO).unwrap();
         assert_eq!(v.as_scalar(), Some(1.0));
     }
@@ -750,16 +772,31 @@ mod tests {
     fn operator_nodes_read_op_and_strengths() {
         let mut g = graph();
         let a = add(&mut g, "a", "ConstantColor");
-        set(&mut g, a, "value", NodePropertyValue::Color(Color::new(2.0, 2.0, 2.0, 2.0)));
+        set(
+            &mut g,
+            a,
+            "value",
+            NodePropertyValue::Color(Color::new(2.0, 2.0, 2.0, 2.0)),
+        );
         let b = add(&mut g, "b", "ConstantColor");
-        set(&mut g, b, "value", NodePropertyValue::Color(Color::new(3.0, 3.0, 3.0, 3.0)));
+        set(
+            &mut g,
+            b,
+            "value",
+            NodePropertyValue::Color(Color::new(3.0, 3.0, 3.0, 3.0)),
+        );
         let op = add(&mut g, "op", "BinaryOperatorColor");
         g.connect(out(&g, a), inp(&g, op, 0), &ctx()).unwrap();
         g.connect(out(&g, b), inp(&g, op, 1), &ctx()).unwrap();
         // Default: add with unit strengths.
         let v = eval_at(&g, out(&g, op), Vector3D::ZERO).unwrap();
         assert_eq!(v.as_color(), Some(Color::new(5.0, 5.0, 5.0, 5.0)));
-        set(&mut g, op, "op", NodePropertyValue::Str("subtract".to_owned()));
+        set(
+            &mut g,
+            op,
+            "op",
+            NodePropertyValue::Str("subtract".to_owned()),
+        );
         set(&mut g, op, "strengthA", NodePropertyValue::Scalar(0.5));
         set(&mut g, op, "strengthB", NodePropertyValue::Scalar(2.0));
         let v = eval_at(&g, out(&g, op), Vector3D::ZERO).unwrap();
@@ -789,12 +826,20 @@ mod tests {
     fn split_vector_outputs_select_by_index() {
         let mut g = graph();
         let c = add(&mut g, "c", "ConstantVector");
-        set(&mut g, c, "value", NodePropertyValue::Vector(Vector3D::new(1.0, 2.0, 3.0)));
+        set(
+            &mut g,
+            c,
+            "value",
+            NodePropertyValue::Vector(Vector3D::new(1.0, 2.0, 3.0)),
+        );
         let s = add(&mut g, "s", "SplitVectorToScalars");
         g.connect(out(&g, c), inp(&g, s, 0), &ctx()).unwrap();
         for (index, expected) in [(0, 1.0), (1, 2.0), (2, 3.0)] {
             let pin = g.node_by_id(s).unwrap().output_pins()[index].pin_ref(g.graph_type());
-            assert_eq!(eval_at(&g, pin, Vector3D::ZERO).unwrap().as_scalar(), Some(expected));
+            assert_eq!(
+                eval_at(&g, pin, Vector3D::ZERO).unwrap().as_scalar(),
+                Some(expected)
+            );
         }
         // Unconnected, the position input splits the sample point.
         let s2 = add(&mut g, "s2", "SplitVectorToScalars");
@@ -830,7 +875,10 @@ mod tests {
         }
     }
 
-    fn geometry_mut(g: &mut Graph, id: crate::graph::NodeId) -> &mut crate::properties::GeometryProperty {
+    fn geometry_mut(
+        g: &mut Graph,
+        id: crate::graph::NodeId,
+    ) -> &mut crate::properties::GeometryProperty {
         match g
             .node_by_id_mut(id)
             .unwrap()
@@ -878,21 +926,30 @@ mod tests {
             .set_custom_sdf_callback_id(Some("cb"), &ctx())
             .unwrap();
         let at = |g: &Graph, p: Vector3D| {
-            evaluate_pin(g, out(g, r), p, &env).unwrap().as_scalar().unwrap()
+            evaluate_pin(g, out(g, r), p, &env)
+                .unwrap()
+                .as_scalar()
+                .unwrap()
         };
         assert_eq!(at(&g, Vector3D::new(1.0, 1.0, 1.0)), 3.0);
         assert_eq!(at(&g, Vector3D::new(100.0, 0.0, 0.0)), 100.0);
         // The source copy maps the point, the target copy maps it back.
         tfm_mut(&mut g, r, "source tfm ref")
             .set_value(
-                Some(("o1", Matrix4::from_translation(Vector3D::new(1.0, 0.0, 0.0)))),
+                Some((
+                    "o1",
+                    Matrix4::from_translation(Vector3D::new(1.0, 0.0, 0.0)),
+                )),
                 &ctx(),
             )
             .unwrap();
         assert_eq!(at(&g, Vector3D::ZERO), 1.0);
         tfm_mut(&mut g, r, "target tfm ref")
             .set_value(
-                Some(("o2", Matrix4::from_translation(Vector3D::new(0.0, 2.0, 0.0)))),
+                Some((
+                    "o2",
+                    Matrix4::from_translation(Vector3D::new(0.0, 2.0, 0.0)),
+                )),
                 &ctx(),
             )
             .unwrap();
@@ -922,7 +979,9 @@ mod tests {
             vec![0, 1],
             vec![0.5, 0.25],
         );
-        geometry_mut(&mut g, r).set_beam_network(Some(&net), &ctx()).unwrap();
+        geometry_mut(&mut g, r)
+            .set_beam_network(Some(&net), &ctx())
+            .unwrap();
         let v = eval_at(&g, out(&g, r), Vector3D::new(5.0, 3.0, 0.0)).unwrap();
         assert!((v.as_scalar().unwrap() - 2.625).abs() < 1e-15);
         // The thin band caps the distance at |band|, whatever the band's sign; inside a beam
@@ -932,18 +991,34 @@ mod tests {
             vec![0, 1],
             vec![0.1, 0.1],
         );
-        geometry_mut(&mut g, r).set_beam_network(Some(&net), &ctx()).unwrap();
+        geometry_mut(&mut g, r)
+            .set_beam_network(Some(&net), &ctx())
+            .unwrap();
         let far = Vector3D::new(0.5, 2.0, 0.0);
         let inside = Vector3D::new(0.5, 0.05, 0.0);
         for (band, want_far) in [(0.0, 1.9), (0.5, 0.5), (-0.5, 0.5), (3.0, 1.9)] {
-            set(&mut g, r, "thin band limit", NodePropertyValue::Scalar(band));
+            set(
+                &mut g,
+                r,
+                "thin band limit",
+                NodePropertyValue::Scalar(band),
+            );
             let v = eval_at(&g, out(&g, r), far).unwrap().as_scalar().unwrap();
             assert!((v - want_far).abs() < 1e-12, "band {band}: {v}");
-            let v = eval_at(&g, out(&g, r), inside).unwrap().as_scalar().unwrap();
+            let v = eval_at(&g, out(&g, r), inside)
+                .unwrap()
+                .as_scalar()
+                .unwrap();
             assert!((v + 0.05).abs() < 1e-12, "band {band}: {v}");
         }
         // A distance type outside 0–2 gives NaN.
         set(&mut g, r, "distance type", NodePropertyValue::Int(5));
-        assert!(eval_at(&g, out(&g, r), far).unwrap().as_scalar().unwrap().is_nan());
+        assert!(
+            eval_at(&g, out(&g, r), far)
+                .unwrap()
+                .as_scalar()
+                .unwrap()
+                .is_nan()
+        );
     }
 }
