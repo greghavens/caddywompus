@@ -331,12 +331,40 @@ pub fn call_tool(server: &mut Server, name: &str, arguments: Value) -> Value {
         Err(message) => return failed_call(&message),
     };
     let result = server.dispatch(tool.command, &arguments);
-    if tool.command == electronics::TOOL_ELECTRONICS_READ
-        && let Some(error) = result.get("error").and_then(Value::as_str)
-    {
-        return failed_call(error);
+    if tool.command == electronics::TOOL_ELECTRONICS_READ {
+        if let Some(error) = result.get("error").and_then(Value::as_str) {
+            return failed_call(error);
+        }
+        // The electronics payload keeps its own key order.
+        return json!({"content": [{"type": "text", "text": pretty(&result)}]});
     }
     json!({"content": [content_item(&result)]})
+}
+
+/// The text a design tool's result is carried as (§2.6): the JSON with every
+/// object's keys in ascending byte order, pretty-printed with 4-space indents.
+#[must_use]
+pub fn format_tool_output(result: &Value) -> String {
+    pretty(&sorted(result))
+}
+
+/// A copy of `value` with every object's keys in ascending byte order, the order the
+/// original's JSON objects keep.
+#[must_use]
+pub fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            Value::Object(
+                keys.into_iter()
+                    .map(|k| (k.clone(), sorted(&map[k])))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
 }
 
 /// The content item of a successful call: an image item for a result carrying
@@ -349,7 +377,7 @@ fn content_item(result: &Value) -> Value {
     ) {
         return json!({"type": "image", "data": data, "mimeType": mime});
     }
-    json!({"type": "text", "text": pretty(result)})
+    json!({"type": "text", "text": format_tool_output(result)})
 }
 
 /// A failed call: `isError`, a top-level `error` and the message as the text item.
@@ -362,7 +390,7 @@ fn failed_call(message: &str) -> Value {
 }
 
 /// A JSON value pretty-printed with 4-space indents.
-fn pretty(value: &Value) -> String {
+pub(crate) fn pretty(value: &Value) -> String {
     let mut out = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
     let mut serializer = serde_json::Serializer::with_formatter(&mut out, formatter);
@@ -782,7 +810,7 @@ fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
 
 /// Writes an HTTP-level error with a JSON error body.
 fn http_error(stream: &mut TcpStream, status: u16, headers: &[(String, String)], message: &str) {
-    let body = json!({"error": message}).to_string();
+    let body = sorted(&json!({"error": message})).to_string();
     let _ = write_response(stream, status, "application/json", headers, body.as_bytes());
 }
 
@@ -794,7 +822,7 @@ fn write_rpc(
     extra_headers: &[(String, String)],
     response: &Value,
 ) {
-    let body = serde_json::to_vec(response).unwrap_or_default();
+    let body = serde_json::to_vec(&sorted(response)).unwrap_or_default();
     if sse {
         let mut event = b"event: message\ndata: ".to_vec();
         event.extend_from_slice(&body);
