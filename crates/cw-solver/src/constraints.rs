@@ -7,10 +7,14 @@
 //! Constraints modelled: point-point distance (unsigned and signed), point-line distance,
 //! the angle between two directions, equal radii, coincident points, perpendicular and
 //! parallel lines, tangent circles (external and internal), a point on a line, and two points
-//! mirrored about a line. The remaining 2D creators (gear,
-//! patterns, curvature continuity, offset, variable curves) and the whole 3D set are
-//! registered UNCERTAIN U-CRT-1 — they need the BRep/external-geometry handles this crate
-//! does not model yet.
+//! mirrored about a line. The remaining 2D creators (gear, patterns, curvature continuity,
+//! offset, variable curves) and the whole 3D set need the BRep/external-geometry handles
+//! this crate does not model yet.
+//!
+//! Each constraint has two evaluations over the same zero set: the residual rows
+//! ([`Constraint2D::residuals`]) the met test reads, and the equation rows
+//! ([`Constraint2D::equations`]) the numeric solver drives to zero, which stay smooth where
+//! a residual has a kink.
 
 use crate::rigid::RigidBody;
 use crate::system::SolverError;
@@ -47,7 +51,8 @@ impl Local {
 #[derive(Clone, Debug)]
 pub enum Constraint2D {
     /// Point-point distance over `(body1, local1, body2, local2, value)` — unsigned; the signed form adds
-    /// the direction the measurement follows.
+    /// the direction the measurement follows. The unsigned form compares by absolute value:
+    /// its residual is `|measured − |value||`, so a negative target is met at its magnitude.
     PointPointDistance {
         geom: BodyPair,
         local1: Local,
@@ -68,20 +73,23 @@ pub enum Constraint2D {
         line2_body: usize,
         value: f64,
     },
-    /// Angle between two directions over `(body1, dir1, body2, dir2, value)` — signed
-    /// angle in (-π, π].
+    /// Angle between two directions over `(body1, dir1, body2, dir2, value)`. The residual
+    /// is the unsigned angle between the unit directions minus the magnitude of the target
+    /// normalised into (-π, π]: the sense of the turn is not checked.
     DirectionAngle {
         geom: BodyPair,
         dir1: Local,
         dir2: Local,
         value: f64,
     },
-    /// Circle-circle equality — radii of the two bodies are equal. Ellipse-ellipse
-    /// equality is NOT covered: an ellipse carries two radii and the crate has no
-    /// ellipse geometry (UNCERTAIN U-CRT-1). Radii are static here; the
-    /// variable-radius handles are UNCERTAIN U-CRT-1.
+    /// Circle-circle equality — one row, `|r1 − r2|`. Before a solve the system rewires
+    /// variable radii so the pair agrees (see
+    /// [`ConstraintSystem::set_radius_variable`](crate::system::ConstraintSystem::set_radius_variable));
+    /// between two fixed radii the constraint is a pure check. Ellipse-ellipse equality is
+    /// not covered: the crate has no ellipse geometry.
     EqualRadii { geom: BodyPair },
-    /// Mate (coincidence) of a point of body1 with a point of body2 — two residual rows.
+    /// Coincidence of a point of body1 with a point of body2 — one residual row, the
+    /// distance between the two points (the solver drives both coordinate differences).
     CoincidentPoints {
         geom: BodyPair,
         local1: Local,
@@ -153,11 +161,12 @@ impl Constraint2D {
         }
     }
 
-    /// Number of residual rows.
+    /// Number of residual rows the met test reads ([`Self::residuals`]). A point-point
+    /// coincidence is one row: the distance between its two points.
     #[must_use]
     pub fn rows(&self) -> usize {
         match self {
-            Self::CoincidentPoints { .. } | Self::MirroredPoints { .. } => 2,
+            Self::MirroredPoints { .. } => 2,
             _ => 1,
         }
     }
@@ -167,6 +176,24 @@ impl Constraint2D {
     /// carries angular rows.
     #[must_use]
     pub fn row_is_angular(&self, row: usize) -> bool {
+        matches!(self, Self::DirectionAngle { .. }) && row == 0
+    }
+
+    /// Number of equation rows the numeric solver drives to zero ([`Self::equations`]).
+    /// The equations have exactly the zero set of the residual rows but stay smooth where
+    /// the residual has a kink: a coincidence solves its two coordinate differences
+    /// instead of their distance.
+    #[must_use]
+    pub fn eq_rows(&self) -> usize {
+        match self {
+            Self::CoincidentPoints { .. } | Self::MirroredPoints { .. } => 2,
+            _ => 1,
+        }
+    }
+
+    /// Whether the equation row at `row` is angular (see [`Self::row_is_angular`]).
+    #[must_use]
+    pub fn eq_row_is_angular(&self, row: usize) -> bool {
         matches!(self, Self::DirectionAngle { .. }) && row == 0
     }
 
@@ -225,8 +252,8 @@ impl Constraint2D {
         out
     }
 
-    /// Evaluate the residual rows given a pose function. `pose(body)` returns `(x, y, angle,
-    /// radius)`.
+    /// Evaluate the residual rows ([`Self::rows`]) the met test reads, given a pose
+    /// function. `pose(body)` returns `(x, y, angle, radius)`.
     ///
     /// Unchecked fast path: `row_offset` must not overflow `rows()` and the pose closure
     /// must answer every body index in [`Self::bodies`] (the contract insertion validation
@@ -237,14 +264,41 @@ impl Constraint2D {
     where
         F: Fn(usize) -> (f64, f64, f64, f64),
     {
-        out.resize(row_offset + self.rows(), 0.0);
+        self.eval(row_offset, pose, out, false);
+    }
+
+    /// Evaluate the equation rows ([`Self::eq_rows`]) the numeric solver drives to zero.
+    /// Same contract as [`Self::residuals`].
+    ///
+    /// - point-point distance (unsigned): `measured − |target|`;
+    /// - direction angle: the signed angle between the directions minus the absolute
+    ///   target on the side the directions currently lie, wrapped into [-π, π);
+    /// - coincidence: the two coordinate differences;
+    /// - every other kind: the residual row itself.
+    pub fn equations<F>(&self, row_offset: usize, pose: F, out: &mut Vec<f64>)
+    where
+        F: Fn(usize) -> (f64, f64, f64, f64),
+    {
+        self.eval(row_offset, pose, out, true);
+    }
+
+    fn eval<F>(&self, row_offset: usize, pose: F, out: &mut Vec<f64>, equations: bool)
+    where
+        F: Fn(usize) -> (f64, f64, f64, f64),
+    {
+        let n = if equations {
+            self.eq_rows()
+        } else {
+            self.rows()
+        };
+        out.resize(row_offset + n, 0.0);
         // A missing geometry operand poisons every row with NaN (which the solver's
         // NaN-propagating residual scan turns into a failed solve) instead of panicking on
         // an unwrap. Insertion-time validation keeps well-formed systems off this path;
         // only a directly constructed constraint can reach it. Body indices must be valid
         // for the pose closure — the same contract insertion validation enforces.
         if !self.pair_operands_present() {
-            out[row_offset..row_offset + self.rows()].fill(f64::NAN);
+            out[row_offset..row_offset + n].fill(f64::NAN);
             return;
         }
         let pt = |body: usize, l: Local| {
@@ -264,6 +318,8 @@ impl Constraint2D {
             }
             (dx, dy)
         };
+        let pi = std::f64::consts::PI;
+        let two_pi = 2.0 * pi;
         match self {
             Self::PointPointDistance {
                 geom,
@@ -275,13 +331,15 @@ impl Constraint2D {
             } => {
                 let (p1x, p1y) = pt(geom.body_a.unwrap(), *local1);
                 let (p2x, p2y) = pt(geom.body_b.unwrap(), *local2);
-                let r = if *signed {
+                out[row_offset] = if *signed {
                     let (dx, dy) = dir(geom.body_a.unwrap(), *d);
                     (p2x - p1x) * dx + (p2y - p1y) * dy - *value
                 } else {
-                    ((p2x - p1x).powi(2) + (p2y - p1y).powi(2)).sqrt() - *value
+                    // The target compares by absolute value: a negative target names
+                    // the same distance as its magnitude.
+                    let e = (p2x - p1x).hypot(p2y - p1y) - value.abs();
+                    if equations { e } else { e.abs() }
                 };
-                out[row_offset] = r;
             }
             Self::PointLineDistance {
                 point_body,
@@ -298,12 +356,11 @@ impl Constraint2D {
                 let (l2x, l2y) = pt(*line2_body, *line2);
                 let (dx, dy) = (l2x - l1x, l2y - l1y);
                 let len = dx.hypot(dy);
-                let r = if len > 0.0 {
+                out[row_offset] = if len > 0.0 {
                     ((px - l1x) * dy - (py - l1y) * dx).abs() / len - *value
                 } else {
                     (px - l1x).hypot(py - l1y) - *value
                 };
-                out[row_offset] = r;
             }
             Self::DirectionAngle {
                 geom,
@@ -315,18 +372,29 @@ impl Constraint2D {
                 let (d2x, d2y) = dir(geom.body_b.unwrap(), *dir2);
                 let cross = d1x * d2y - d1y * d2x;
                 let dot = d1x * d2x + d1y * d2y;
-                // Wrap the difference into [-π, π) — orientations a full turn apart
-                // are the same angle, and an unwrapped residual would report a ~2π error
-                // across the branch cut.
-                let a = cross.atan2(dot) - *value;
-                let two_pi = 2.0 * std::f64::consts::PI;
-                out[row_offset] =
-                    (a + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI;
+                // The target is normalised into (-π, π] and compared by magnitude with
+                // the unsigned angle between the directions: the sense of the turn
+                // does not matter.
+                let mut target = (value + pi).rem_euclid(two_pi) - pi;
+                if target == -pi {
+                    target = pi;
+                }
+                let target = target.abs();
+                let signed_angle = cross.atan2(dot);
+                out[row_offset] = if equations {
+                    // Smooth form: the signed angle against the target on the side the
+                    // directions lie on, wrapped so a full turn is no error.
+                    let side = if signed_angle < 0.0 { -1.0 } else { 1.0 };
+                    let e = signed_angle - side * target;
+                    (e + pi).rem_euclid(two_pi) - pi
+                } else {
+                    signed_angle.abs() - target
+                };
             }
             Self::EqualRadii { geom } => {
                 let (_, _, _, r1) = pose(geom.body_a.unwrap());
                 let (_, _, _, r2) = pose(geom.body_b.unwrap());
-                out[row_offset] = r1 - r2;
+                out[row_offset] = if equations { r1 - r2 } else { (r1 - r2).abs() };
             }
             Self::CoincidentPoints {
                 geom,
@@ -335,8 +403,12 @@ impl Constraint2D {
             } => {
                 let (p1x, p1y) = pt(geom.body_a.unwrap(), *local1);
                 let (p2x, p2y) = pt(geom.body_b.unwrap(), *local2);
-                out[row_offset] = p2x - p1x;
-                out[row_offset + 1] = p2y - p1y;
+                if equations {
+                    out[row_offset] = p2x - p1x;
+                    out[row_offset + 1] = p2y - p1y;
+                } else {
+                    out[row_offset] = (p2x - p1x).hypot(p2y - p1y);
+                }
             }
             Self::Perpendicular {
                 geom, dir1, dir2, ..
@@ -514,12 +586,30 @@ mod tests {
     }
 
     #[test]
-    fn direction_angle_residual_wraps_across_the_branch_cut() {
-        // Orientations a full turn apart are the same angle; the residual must
-        // take the short way across the branch cut ([-π, π) representative), not
-        // report the ~2π detour.
+    fn direction_angle_residual_ignores_the_sense_of_the_turn() {
+        // The residual compares the unsigned angle between the directions with the
+        // magnitude of the normalised target, so a turn of +3π/4 meets a target of
+        // -3π/4, and a target a full turn away (5π/4 ≡ -3π/4) too.
+        let quarter = std::f64::consts::FRAC_PI_4;
         let mut bs = bodies();
-        bs[1].angle = 3.0 * std::f64::consts::FRAC_PI_4; // d2 at +3π/4
+        bs[1].angle = 3.0 * quarter; // d2 at +3π/4
+        for value in [-3.0 * quarter, 3.0 * quarter, 5.0 * quarter] {
+            let c = Constraint2D::DirectionAngle {
+                geom: BodyPair {
+                    body_a: Some(0),
+                    body_b: Some(1),
+                },
+                dir1: Local::dir(1.0, 0.0),
+                dir2: Local::dir(1.0, 0.0),
+                value,
+            };
+            let mut out = Vec::new();
+            c.residuals(0, pose_fn(&bs, &radii()), &mut out);
+            assert!(out[0].abs() < 1e-12, "target {value}: residual {}", out[0]);
+            c.equations(0, pose_fn(&bs, &radii()), &mut out);
+            assert!(out[0].abs() < 1e-12, "target {value}: equation {}", out[0]);
+        }
+        // A 3π/4 turn against a π/4 target: the residual is the unsigned difference π/2.
         let c = Constraint2D::DirectionAngle {
             geom: BodyPair {
                 body_a: Some(0),
@@ -527,20 +617,39 @@ mod tests {
             },
             dir1: Local::dir(1.0, 0.0),
             dir2: Local::dir(1.0, 0.0),
-            value: -3.0 * std::f64::consts::FRAC_PI_4, // target -3π/4 ≡ +5π/4
+            value: -quarter,
         };
         let mut out = Vec::new();
         c.residuals(0, pose_fn(&bs, &radii()), &mut out);
-        // 3π/4 - (-3π/4) = 3π/2 unwrapped; wrapped representative is -π/2.
-        assert!(
-            (out[0] + std::f64::consts::FRAC_PI_2).abs() < 1e-12,
-            "residual {}",
-            out[0]
-        );
+        assert!((out[0] - 2.0 * quarter).abs() < 1e-12, "residual {}", out[0]);
     }
 
     #[test]
-    fn coincident_points_have_two_rows() {
+    fn point_distance_compares_the_target_by_magnitude() {
+        // Points 5 apart: a target of -5 is met, a target of 10 leaves |5 - 10| = 5.
+        let c = |value: f64| Constraint2D::PointPointDistance {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        };
+        let mut out = Vec::new();
+        c(-5.0).residuals(0, pose_fn(&bodies(), &radii()), &mut out);
+        assert!(out[0].abs() < 1e-12);
+        c(10.0).residuals(0, pose_fn(&bodies(), &radii()), &mut out);
+        assert!((out[0] - 5.0).abs() < 1e-12);
+        // The equation keeps the sign so the solver sees the direction to move.
+        c(10.0).equations(0, pose_fn(&bodies(), &radii()), &mut out);
+        assert!((out[0] + 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn coincident_points_have_one_distance_row() {
         let c = Constraint2D::CoincidentPoints {
             geom: BodyPair {
                 body_a: Some(0),
@@ -549,10 +658,15 @@ mod tests {
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
         };
-        assert_eq!(c.rows(), 2);
+        assert_eq!(c.rows(), 1);
         let mut out = Vec::new();
         c.residuals(0, pose_fn(&bodies(), &radii()), &mut out);
-        // Residual is p2 - p1: (3 - 0, 4 - 0).
+        // The residual is the distance between (0, 0) and (3, 4).
+        assert_eq!(out.len(), 1);
+        assert!((out[0] - 5.0).abs() < 1e-12);
+        // The solver drives the two coordinate differences p2 - p1 = (3, 4).
+        assert_eq!(c.eq_rows(), 2);
+        c.equations(0, pose_fn(&bodies(), &radii()), &mut out);
         assert!((out[0] - 3.0).abs() < 1e-12);
         assert!((out[1] - 4.0).abs() < 1e-12);
     }
@@ -661,7 +775,7 @@ mod tests {
         c.residuals(0, pose_fn(&bs, &radii()), &mut out);
         assert_eq!(out.len(), 1);
         assert!(out[0].is_nan());
-        // A two-row variant poisons both rows.
+        // A two-row equation set poisons both rows.
         let m = Constraint2D::CoincidentPoints {
             geom: BodyPair {
                 body_a: Some(0),
@@ -671,7 +785,8 @@ mod tests {
             local2: Local::pt(0.0, 0.0),
         };
         let mut out = Vec::new();
-        m.residuals(0, pose_fn(&bs, &radii()), &mut out);
+        m.equations(0, pose_fn(&bs, &radii()), &mut out);
+        assert_eq!(out.len(), 2);
         assert!(out.iter().all(|r| r.is_nan()));
     }
 
@@ -746,13 +861,17 @@ mod tests {
                 .unwrap_err(),
             SolverError::InvalidHandle
         );
-        let m = Constraint2D::CoincidentPoints {
+        let m = Constraint2D::MirroredPoints {
             geom: BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
+            line1: Local::pt(0.0, 0.0),
+            line1_body: 0,
+            line2: Local::pt(1.0, 0.0),
+            line2_body: 1,
         };
         assert_eq!(
             m.try_residuals(usize::MAX - 1, pose_fn_checked(&bs, &radii()), &mut out)
