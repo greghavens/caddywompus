@@ -61,7 +61,7 @@ fn rebuild_index_picks_up_coedges_appended_through_parts_mut() {
         shell,
         loops: Vec::new(),
         reversed: false,
-        double_sided: true,
+        sides: cw_topology::FaceSides::Sheet,
     });
     let face1 = FaceId::new((topo.parts().faces.len() - 1) as u32);
     let loop1 = cw_topology::LoopId::new(topo.parts().loops.len() as u32);
@@ -121,7 +121,7 @@ fn body_faces_dedups_repeated_lumps_and_shells() {
                 shell,
                 loops: Vec::new(),
                 reversed: false,
-                double_sided: true,
+                sides: cw_topology::FaceSides::Sheet,
             })
             .collect(),
         ..TopologyParts::default()
@@ -183,14 +183,14 @@ fn body_faces_requires_reciprocal_ownership_and_resolution() {
                 shell: ShellId::new(0),
                 loops: Vec::new(),
                 reversed: false,
-                double_sided: true,
+                sides: cw_topology::FaceSides::Sheet,
             },
             Face {
                 surface: unit_z_plane(),
                 shell: ShellId::new(1),
                 loops: Vec::new(),
                 reversed: false,
-                double_sided: true,
+                sides: cw_topology::FaceSides::Sheet,
             },
         ],
         ..TopologyParts::default()
