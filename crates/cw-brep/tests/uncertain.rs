@@ -197,24 +197,22 @@ fn wire_self_intersection_semantics() {
     );
 }
 
-/// Helix open conventions (register item 15): §8 records the quarter-turn
-/// endpoint and the pitch-0 / turns-0 / turns-−1 rejections, but not the edge
-/// representation, the taper sign, negative pitch, the taper-reaches-the-axis
-/// turn or the on-axis start. The crate builds the edge as a degree-1 NURBS
-/// through a polyline approximation (256 samples per turn; ends exact,
-/// interior chordal), tapers by tan(taper_angle) per unit of axial rise,
-/// allows a negative pitch, and lets the radius continue linearly through
-/// zero. Compare against Fusion: edge curve type and sampling, taper fixtures,
-/// negative pitch, on-axis start.
+/// `createHelixWire` conventions: the parameter is the angle in radians, the edge
+/// follows the exact helix, a negative pitch descends, a positive taper with a positive
+/// pitch widens, the radius may reach or cross the axis, and the kernel refuses an
+/// on-axis start, a pitch or turn count at or below its point tolerance, and a
+/// non-finite pitch — all code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn helix_taper_limits() {
-    use cw_brep::points_equal;
-    use cw_geom::Curve3D;
+fn helix_conventions() {
+    use cw_brep::error::GenericErrorCode;
     use cw_math::eval::CurveEvaluator;
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
     let mgr = TemporaryBRepManager::get();
     let start = Point3::new(1.0, 0.0, 0.0);
-    let end_point_of = |body: &cw_brep::BRepBody| -> Point3 {
+    let helix = |pitch: f64, turns: f64, taper: f64| {
+        mgr.create_helix_wire(Point3::ORIGIN, Vector3::Z, start, pitch, turns, taper)
+    };
+    let end_of = |body: &cw_brep::BRepBody| -> Point3 {
         let edge = body.edge(body.edges()[0]).expect("the edge resolves");
         let range = edge.curve.parameter_range();
         edge.curve
@@ -222,80 +220,68 @@ fn helix_taper_limits() {
             .expect("the curve evaluates")
             .point
     };
+    let close = |a: Point3, b: Point3| (a - b).length() < 1e-9;
 
-    // Representation: one Nurbs edge. Halfway between two samples the curve
-    // is chordal — within the sampling error of the exact helix.
-    let body = mgr
-        .create_helix_wire(Point3::ORIGIN, Vector3::Z, start, 1.0, 0.25, 0.0)
-        .expect("the helix builds");
+    // The quarter turn: parameter range [0, π/2]; interior points on the exact helix.
+    let body = helix(1.0, 0.25, 0.0).expect("the helix builds");
     let edge = body.edge(body.edges()[0]).expect("the edge resolves");
-    assert!(matches!(edge.curve, Curve3D::Nurbs(_)));
     let range = edge.curve.parameter_range();
-    // The parameter is the knot index: s spans map to the angle
-    // (0.25·2π)·s/(range end), and the rise is the angle over 2π.
-    let s = (range.start + range.end) / 2.0 + 0.5;
-    let p = edge.curve.evaluate(s, 0).expect("evaluates").point;
-    let angle = 0.25 * std::f64::consts::TAU * s / (range.end - range.start);
-    let exact = Point3::new(angle.cos(), angle.sin(), angle / std::f64::consts::TAU);
-    let dev = (p - exact).length();
-    // The chordal deviation at half a span is r·(1−cos(Δθ/2)) ≈ 7.5e-5; the
-    // pin only needs the interior to stay within a loose bound of the helix.
-    assert!(dev < 1e-3, "interior deviates {dev} from the exact helix");
-
-    // Negative pitch: the helix descends; the crate allows it.
-    let body = mgr
-        .create_helix_wire(Point3::ORIGIN, Vector3::Z, start, -1.0, 0.25, 0.0)
-        .expect("the crate allows a negative pitch");
-    assert!(points_equal(
-        end_point_of(&body),
-        Point3::new(0.0, 1.0, -0.25)
+    assert!(range.start.abs() < 1e-15);
+    assert!((range.end - FRAC_PI_2).abs() < 1e-15);
+    for k in 1..16 {
+        let t = FRAC_PI_2 * k as f64 / 16.0;
+        let p = edge.curve.evaluate(t, 0).expect("evaluates").point;
+        let exact = Point3::new(t.cos(), t.sin(), t / std::f64::consts::TAU);
+        assert!(close(p, exact), "t {t}: {p:?} vs {exact:?}");
+    }
+    let mid = edge.curve.evaluate(FRAC_PI_4, 0).expect("evaluates").point;
+    assert!(close(
+        mid,
+        Point3::new(FRAC_PI_4.cos(), FRAC_PI_4.sin(), 0.125)
     ));
+    assert!(close(end_of(&body), Point3::new(0.0, 1.0, 0.25)));
 
-    // Taper sign: a positive taper narrows as the helix rises — here the
-    // radius reaches zero exactly at the end of one full turn (pitch 1,
-    // taper π/4), so the far end sits on the axis.
-    let body = mgr
+    // A start offset along the axis shifts the parameter: h = 0.5 at pitch 1 starts
+    // at π.
+    let raised = mgr
         .create_helix_wire(
             Point3::ORIGIN,
             Vector3::Z,
-            start,
+            Point3::new(1.0, 0.0, 0.5),
             1.0,
-            1.0,
-            std::f64::consts::FRAC_PI_4,
+            0.25,
+            0.0,
         )
-        .expect("the taper-reaching-the-axis turn builds");
-    let end = end_point_of(&body);
-    assert!(points_equal(end, Point3::new(0.0, 0.0, 1.0)));
+        .expect("the raised helix builds");
+    let edge = raised.edge(raised.edges()[0]).expect("the edge resolves");
+    let range = edge.curve.parameter_range();
+    assert!((range.start - std::f64::consts::PI).abs() < 1e-15);
+    assert!(close(end_of(&raised), Point3::new(0.0, 1.0, 0.75)));
 
-    // Past the axis: the radius continues linearly through zero (taper atan 2
-    // over one full turn leaves radius −1, so the far end mirrors past the
-    // axis to (−1, 0, 1)).
-    let body = mgr
-        .create_helix_wire(Point3::ORIGIN, Vector3::Z, start, 1.0, 1.0, 2.0f64.atan())
-        .expect("the radius past the axis builds");
-    assert!(points_equal(
-        end_point_of(&body),
-        Point3::new(-1.0, 0.0, 1.0)
-    ));
+    // A negative pitch descends.
+    let body = helix(-1.0, 0.25, 0.0).expect("a negative pitch builds");
+    assert!(close(end_of(&body), Point3::new(0.0, 1.0, -0.25)));
 
-    // On-axis start: the angle reference direction is arbitrary; the crate
-    // still builds (a zero-radius helix is a segment along the axis).
-    let body = mgr
+    // Taper over one full turn at pitch 1: +π/4 widens to radius 2, −π/4 reaches the
+    // axis, −atan 2 crosses it to radius −1.
+    let body = helix(1.0, 1.0, FRAC_PI_4).expect("the widening helix builds");
+    assert!(close(end_of(&body), Point3::new(2.0, 0.0, 1.0)));
+    let body = helix(1.0, 1.0, -FRAC_PI_4).expect("the narrowing helix builds");
+    assert!(close(end_of(&body), Point3::new(0.0, 0.0, 1.0)));
+    let body = helix(1.0, 1.0, -(2.0f64.atan())).expect("the crossing helix builds");
+    assert!(close(end_of(&body), Point3::new(-1.0, 0.0, 1.0)));
+
+    // The kernel refusals: an on-axis start, a pitch or turn count at or below the
+    // tolerance, a non-finite pitch.
+    let on_axis = mgr
         .create_helix_wire(Point3::ORIGIN, Vector3::Z, Point3::ORIGIN, 1.0, 0.25, 0.0)
-        .expect("the on-axis start builds");
-    assert!(points_equal(
-        end_point_of(&body),
-        Point3::new(0.0, 0.0, 0.25)
-    ));
-
-    // Non-finite inputs raise 3 (the parameter names are the crate's mapping).
-    let err = mgr
-        .create_helix_wire(Point3::ORIGIN, Vector3::Z, start, f64::NAN, 0.25, 0.0)
-        .expect_err("a non-finite pitch fails");
-    assert_eq!(
-        err.code(),
-        cw_brep::error::GenericErrorCode::BadApiCallError
-    );
+        .expect_err("an on-axis start fails");
+    assert_eq!(on_axis.code(), GenericErrorCode::BadApiCallError);
+    for (pitch, turns) in [(5e-7, 1.0), (1.0, 5e-7), (f64::NAN, 0.25)] {
+        let err = helix(pitch, turns, 0.0).expect_err("the kernel refuses");
+        assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
+    }
+    helix(2e-6, 1.0, 0.0).expect("a pitch just past the tolerance builds");
 }
 
 /// `planeIntersection` disk sizing (UNCERTAIN.md item 10): Fusion's section is
