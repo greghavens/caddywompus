@@ -20,9 +20,7 @@
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::matrix;
-use crate::properties::inertia::{
-    InertiaTensor, Matrix3, principal_rotations, radii_of_gyration,
-};
+use crate::properties::inertia::{InertiaTensor, Matrix3, principal_rotations, radii_of_gyration};
 use crate::properties::solid::{BodySolid, SolidMoments, add, scale};
 use crate::types::{BodyKey, ComponentKey, IDENTITY, OccurrencePath, Transform};
 
@@ -158,7 +156,10 @@ impl PhysicalProperties {
         self.area += m.area;
         let total = self.mass + mass;
         let divisor = if total > 0.0 { total } else { 1.0 };
-        self.center = scale(add(scale(self.center, self.mass), scale(centroid, mass)), 1.0 / divisor);
+        self.center = scale(
+            add(scale(self.center, self.mass), scale(centroid, mass)),
+            1.0 / divisor,
+        );
         self.mass = total;
     }
 
@@ -290,7 +291,11 @@ impl Design {
             return;
         }
         let state = self.state();
-        for b in state.bodies().into_iter().filter(|b| b.component == component) {
+        for b in state
+            .bodies()
+            .into_iter()
+            .filter(|b| b.component == component)
+        {
             let key = self.body_key(b.source, b.ordinal);
             self.mass_body(key, placement, source, out);
         }
@@ -350,10 +355,9 @@ impl Design {
                     }
                     MassInput::Occurrence(p) => {
                         let path = self.path_indices(p)?;
-                        let placement = self
-                            .state()
-                            .path_transform(&path)
-                            .ok_or_else(|| DesignError::internal("the occurrence path is not valid"))?;
+                        let placement = self.state().path_transform(&path).ok_or_else(|| {
+                            DesignError::internal("the occurrence path is not valid")
+                        })?;
                         let component = self.state().occurrences[&path[path.len() - 1]].component;
                         self.mass_component(component, &placement, source, &mut out, 0);
                     }
