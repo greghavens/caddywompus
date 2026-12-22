@@ -1164,9 +1164,8 @@ mod tests {
     #[ignore = "needs differential confirmation"]
     fn offset_link_offsets_stores_independent_sides() {
         // Item 33: §13.3/§22.5 — with linkOffsets = true the second side's parameter is
-        // created with an expression referring to the first side's parameter ("the negated
-        // first parameter name"); the crate has no parameter table, so both sides are
-        // stored independently.
+        // created with an expression that negates the first side's parameter; the crate
+        // has no parameter table, so both sides are stored independently.
         let mut s = sketch();
         let input = ab_input(&mut s, ValueInput::Real(0.3));
         let constraints = s.add_two_sides_offset(&input, true).expect("linked");
