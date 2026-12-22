@@ -361,9 +361,14 @@ impl State {
                     replaces: Vec::new(),
                     original: None,
                 });
+                // What referenced designs show stays: it belongs to the inserts.
+                let prepared = std::mem::take(&mut self.configs.prepared);
+                let reference_rows = std::mem::take(&mut self.configs.reference_rows);
                 self.configs = ConfigStore {
                     tables: vec![top],
                     active: row.clone(),
+                    prepared,
+                    reference_rows,
                     ..ConfigStore::default()
                 };
                 self.config_write_row(row, None, events)?;
