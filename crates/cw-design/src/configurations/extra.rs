@@ -38,6 +38,7 @@ impl State {
                         .map(|s| Cell::Snap(s.id.clone()))
                 })
             }
+            Target::Insert(_) | Target::InsertStandard(_) => self.insert_model_cell(target),
             Target::Appearance(a) => {
                 let owner = asset_owner(a);
                 self.asset_target_live(&owner)
@@ -98,6 +99,9 @@ impl State {
         if let Some(op) = asset {
             events.extend(self.apply(&Op::Asset(op))?);
             return Ok(());
+        }
+        if matches!(target, Target::Insert(_) | Target::InsertStandard(_)) {
+            return self.insert_write(target, cell, events);
         }
         let Target::Aspect(j, aspect) = target else {
             return Ok(());
