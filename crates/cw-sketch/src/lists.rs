@@ -1,11 +1,7 @@
-//! §18 read-only result containers: the five `*List` types are instances of ONE
-//! template in `FusionXLayer10`, `Xl::ObjectList<List, Item>` (for example
-//! `Xl::ObjectList<SketchLineList, SketchLine>`: `count_raw` at 0x1808_3d460,
-//! `item_raw` at 0x1808_3ee60). The template holds a vector of item pointers plus a
-//! "filled" flag: `count` and `item` call the fill method first when the flag is clear,
-//! then read the vector — `count` is the vector length; `item(i)` returns the stored
-//! object when `i` is below the length, and null otherwise **without recording an
-//! error** (the typed collections of §2.5 record `BadIndex` instead).
+//! §18 read-only result containers: the five `*List` types share one behaviour, modelled
+//! here by one generic type. `count` is the number of members; `item(i)` returns the member
+//! when `i` is below the count, and null otherwise **without recording an error** (the
+//! typed collections of §2.5 record `BadIndex` instead).
 //!
 //! Membership is captured at query time (U-80, resolved by §§22.3/22.7): a saved list
 //! keeps its count while a freshly requested list reflects later changes — §22.7's
@@ -13,23 +9,22 @@
 //! added, one from a new query.
 //!
 //! The five §18 producers (entity constraints, entity dimensions, fitted spline points,
-//! rectangle and polygon lines, point connections) all populate their own vectors before
-//! returning, so the filled flag's timing is not observable for them ("check the
-//! producer before inferring timing from that flag"); the crate fills eagerly at
-//! construction, which is equivalent for all five.
+//! rectangle and polygon lines, point connections) all produce their members before
+//! returning, so when a list is populated is not observable for them; the crate fills
+//! eagerly at construction, which is equivalent for all five.
 //!
 //! # Divergences
 //!
-//! - **Invalid items.** Native lists hold references, so a member deleted after the
-//!   query becomes invalid (§22.7: "The count stays four, item 0 is invalid and item 3
-//!   is a SketchLine"). The crate's items are cloned owned values: a deleted member
-//!   stays a valid frozen copy. Callers that need the native validity distinction can
-//!   check the member's id against the sketch's current entities.
+//! - **Invalid items.** Fusion's lists hold references, so a member deleted after the
+//!   query becomes invalid (§22.7: after deleting a member the count is still four, item 0
+//!   reads as invalid and item 3 is still a SketchLine). The crate's items are cloned owned
+//!   values: a deleted member stays a valid frozen copy. Callers that need Fusion's
+//!   validity distinction can check the member's id against the sketch's current entities.
 //! - **`SketchLineList`'s item type.** The crate has no per-kind curve class (§2.5's
 //!   typed curve collections all yield `SketchCurve` filtered by kind), so
 //!   `SketchLineList` holds the sketch's Line-kind curves as `SketchCurve`.
-//! - **SketchLineList's producers.** The native rectangle/polygon producers return the
-//!   request's lines; the crate has no rectangle/polygon creators, so tests build the
+//! - **SketchLineList's producers.** Fusion's rectangle/polygon producers return the
+//!   created lines; the crate has no rectangle/polygon creators, so tests build the
 //!   snapshot from the line collection directly — the snapshot semantics are
 //!   producer-independent.
 
@@ -37,7 +32,7 @@ use crate::constraints::GeometricConstraint;
 use crate::dimensions::SketchDimension;
 use crate::entity::{SketchCurve, SketchEntity, SketchPoint};
 
-/// The `Xl::ObjectList<List, Item>` template (§18): a snapshot list whose membership
+/// The shared §18 list behaviour: a snapshot list whose membership
 /// and order are frozen at construction. `count` is the stored length; `item(index)`
 /// is `None` out of range **without recording an error** — the opposite of the typed
 /// collections' `BadIndex`.
@@ -75,7 +70,7 @@ impl<T> ObjectList<T> {
     }
 }
 
-// §18's five list instances of the one template:
+// §18's five list types, all instances of the one generic list:
 //
 // `SketchEntityList` holds [`SketchEntity`]s; `SketchPointList` holds
 // [`SketchPoint`]s; `SketchLineList` holds the Line-kind curves as
@@ -146,7 +141,7 @@ mod tests {
 
     /// §22.7's snapshot fixture: delete a line after reading the list — the saved list
     /// keeps its count and membership, a fresh query reflects the deletion. The crate's
-    /// saved item 0 stays a valid frozen copy where the native item would be invalid
+    /// saved item 0 stays a valid frozen copy where Fusion's item would be invalid
     /// (module-doc divergence).
     #[test]
     fn snapshot_preserves_membership_and_order() {
