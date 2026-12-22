@@ -1272,45 +1272,86 @@ mod tests {
     }
 
     #[test]
-    fn projections_go_two_sizes_away_and_stay_printable() {
-        // Metric preference: the right and top views stay.
-        let (mut d, s) = block_drawing(6.0, 4.0, 1.0);
-        let v = base(&mut d, s, (150.0, 140.0), 1.0, ViewOrientationTypes::Front);
-        let p = d.add_projections(s, v, KEEP_TOP | KEEP_RIGHT).unwrap();
-        assert!(p.left.is_none() && p.bottom.is_none() && p.back.is_none());
-        let right = p.right.unwrap();
-        let top = p.top.unwrap();
-        assert!(close(
-            d.view(right).unwrap().center_mm(),
-            Point2::new(270.0, 140.0)
-        ));
-        assert!(close(
-            d.view(top).unwrap().center_mm(),
-            Point2::new(150.0, 220.0)
-        ));
+    fn projections_go_two_sizes_away_and_repeats_are_removed() {
+        let metric = KEEP_TOP | KEEP_RIGHT;
+        let imperial = KEEP_LEFT | KEEP_BOTTOM;
+        // A 10 x 6 x 2 block, front on the 10 x 6 face, drawn 50 x 30 mm. The back repeats the
+        // front; the side views are too far from the front's size to be tested against it;
+        // right and left repeat each other, as do top and bottom; a side view turned a
+        // quarter turn is not the size of a top view. Metric keeps right and top.
+        let (mut d, s) = block_drawing(10.0, 6.0, 2.0);
+        let v = base(&mut d, s, (150.0, 140.0), 0.5, ViewOrientationTypes::Front);
+        let p = d.add_projections(s, v, metric).unwrap();
+        assert!(p.left.is_none() && p.bottom.is_none() && p.back.is_none() && !p.swapped);
+        let at = |d: &Drawing, v: Option<ViewId>| d.view(v.unwrap()).unwrap().center_mm();
+        assert!(close(at(&d, p.right), Point2::new(250.0, 140.0)));
+        assert!(close(at(&d, p.top), Point2::new(150.0, 200.0)));
         assert_eq!(d.view_count(s).unwrap(), 3);
-        // Imperial preference: the left and bottom views.
-        let (mut d, s) = block_drawing(6.0, 4.0, 1.0);
-        let v = base(&mut d, s, (150.0, 140.0), 1.0, ViewOrientationTypes::Front);
-        let p = d.add_projections(s, v, KEEP_LEFT | KEEP_BOTTOM).unwrap();
-        assert!(p.right.is_none() && p.top.is_none());
-        assert!(close(
-            d.view(p.left.unwrap()).unwrap().center_mm(),
-            Point2::new(30.0, 140.0)
-        ));
-        assert!(close(
-            d.view(p.bottom.unwrap()).unwrap().center_mm(),
-            Point2::new(150.0, 60.0)
-        ));
+        // Inch: the back goes and the left bit is set, so left is tested first and right
+        // (the second member) goes; bottom first, top goes.
+        let (mut d, s) = block_drawing(10.0, 6.0, 2.0);
+        let v = base(&mut d, s, (150.0, 140.0), 0.5, ViewOrientationTypes::Front);
+        let p = d.add_projections(s, v, imperial).unwrap();
+        assert!(p.right.is_none() && p.top.is_none() && p.back.is_none());
+        assert!(close(at(&d, p.left), Point2::new(50.0, 140.0)));
+        assert!(close(at(&d, p.bottom), Point2::new(150.0, 80.0)));
+        assert_eq!(d.view_count(s).unwrap(), 3);
+        // A cube: every projection lies inside the front, which stays alone.
+        for kept in [metric, imperial] {
+            let (mut d, s) = block_drawing(4.0, 4.0, 4.0);
+            let v = base(&mut d, s, (150.0, 140.0), 1.0, ViewOrientationTypes::Front);
+            let p = d.add_projections(s, v, kept).unwrap();
+            assert!(p.kept().is_empty());
+            assert_eq!(d.view_count(s).unwrap(), 1);
+        }
         // Near the paper's right edge the right view is moved in until the base view's half
         // width touches the edge.
-        let (mut d, s) = block_drawing(6.0, 4.0, 1.0);
-        let v = base(&mut d, s, (300.0, 140.0), 1.0, ViewOrientationTypes::Front);
-        let p = d.add_projections(s, v, KEEP_TOP | KEEP_RIGHT).unwrap();
-        assert!(close(
-            d.view(p.right.unwrap()).unwrap().center_mm(),
-            Point2::new(390.0, 140.0)
+        let (mut d, s) = block_drawing(10.0, 6.0, 2.0);
+        let v = base(&mut d, s, (350.0, 140.0), 0.5, ViewOrientationTypes::Front);
+        let p = d.add_projections(s, v, metric).unwrap();
+        assert!(close(at(&d, p.right), Point2::new(395.0, 140.0)));
+    }
+
+    #[test]
+    fn a_front_whose_back_shows_more_is_turned_around() {
+        // A 6 x 4 x 1 plate with ribs on its back face only: from the front they are hidden,
+        // so the front lies inside the back and loses; the base view is turned to look from
+        // behind and the step runs again, where the old front, now the back, goes.
+        let bx = |x: f64, y: f64, z: f64, l: f64, w: f64, h: f64| {
+            let b = cw_brep::OrientedBoundingBox3D::create(
+                Point3::new(x + l / 2.0, y + w / 2.0, z + h / 2.0),
+                cw_math::Vector3::X,
+                cw_math::Vector3::Y,
+                l,
+                w,
+                h,
+            )
+            .unwrap();
+            TemporaryBRepManager::get().create_box(&b).unwrap()
+        };
+        let mut model = StaticModel::new("R").with_body(ModelBody::new(
+            "p",
+            "R",
+            bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0),
         ));
+        for k in 0..4 {
+            model = model.with_body(ModelBody::new(
+                format!("r{k}"),
+                "R",
+                bx(0.5 + 1.4 * f64::from(k), 0.5, -0.5, 0.3, 3.0, 0.5),
+            ));
+        }
+        let (mut d, s) = drawing(model);
+        let v = base(&mut d, s, (150.0, 140.0), 1.0, ViewOrientationTypes::Front);
+        let front_eye = d.view(v).unwrap().frame().z;
+        let p = d.add_projections(s, v, KEEP_TOP | KEEP_RIGHT).unwrap();
+        assert!(p.swapped);
+        assert!(p.back.is_none());
+        let view = d.view(v).unwrap();
+        assert_eq!(view.orientation, ViewOrientationTypes::Back);
+        assert!((view.frame().z + front_eye).length() < 1e-12);
+        // Only the projections of the second pass are on the sheet.
+        assert_eq!(d.view_count(s).unwrap(), 1 + p.kept().len());
     }
 
     #[test]
