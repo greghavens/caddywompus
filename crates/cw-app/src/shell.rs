@@ -631,7 +631,7 @@ impl Shell {
         let Some(doc) = self.app.documents.get(doc_id) else {
             return;
         };
-        let units = doc.design().unit_context().default_units().to_owned();
+        let units = doc.design().unit_context().length.to_string();
         let tree = browser::build(doc.design(), doc.name(), &units, &[]);
         let view = self.browsers.entry(doc_id).or_default();
         let rows: Vec<(usize, browser::Node, bool)> = view
@@ -842,21 +842,28 @@ impl Shell {
             doc.camera = c;
         }
         if let Some(hover) = response.hover_pos() {
-            let scroll = ui.input(|i| i.raw_scroll_delta);
-            if scroll != egui::Vec2::ZERO {
+            let wheel: Vec<(egui::MouseWheelUnit, egui::Vec2)> = ui.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::MouseWheel { unit, delta, .. } => Some((*unit, *delta)),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for (unit, d) in wheel {
                 if touchpad {
+                    let (dx, dy) = (f64::from(d.x), f64::from(d.y));
                     if ctrl {
-                        viewport::zoom_at(&mut doc.camera, rect, viewport::wheel_factor(-f64::from(scroll.y) * 2.0, prefs_reversed), local(hover));
+                        viewport::zoom_at(&mut doc.camera, rect, viewport::wheel_factor(wheel_eighths(unit, d.y), prefs_reversed), local(hover));
                     } else if mods.shift {
                         let scene = doc.scene;
-                        viewport::orbit(&mut doc.camera, &scene, f64::from(scroll.x), f64::from(scroll.y), constrained);
+                        viewport::orbit(&mut doc.camera, &scene, dx, dy, constrained);
                     } else {
-                        viewport::pan(&mut doc.camera, rect, f64::from(scroll.x), f64::from(scroll.y));
+                        viewport::pan(&mut doc.camera, rect, dx, dy);
                     }
                 } else {
-                    // One detent arrives as about 50 points of scroll; scale to eighths.
-                    let delta = -f64::from(scroll.y) * 120.0 / 50.0;
-                    viewport::zoom_at(&mut doc.camera, rect, viewport::wheel_factor(delta, prefs_reversed), local(hover));
+                    viewport::zoom_at(&mut doc.camera, rect, viewport::wheel_factor(wheel_eighths(unit, d.y), prefs_reversed), local(hover));
                 }
             }
         }
@@ -1059,6 +1066,18 @@ impl Shell {
         if let Err(e) = self.app.store_user_files() {
             self.status = format!("Settings were not saved: {e}");
         }
+    }
+}
+
+/// A wheel movement in eighths of a degree (120 per detent, positive forward). A detent
+/// arrives as one line; pixel scrolling counts 50 points as a detent.
+#[must_use]
+pub fn wheel_eighths(unit: egui::MouseWheelUnit, dy: f32) -> f64 {
+    let dy = f64::from(dy);
+    match unit {
+        egui::MouseWheelUnit::Line => dy * 120.0,
+        egui::MouseWheelUnit::Point => dy * 120.0 / 50.0,
+        egui::MouseWheelUnit::Page => dy * 120.0 * 3.0,
     }
 }
 
