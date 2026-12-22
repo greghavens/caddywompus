@@ -204,7 +204,7 @@ struct RuleData {
     /// The unfold-method record; `None` makes the `kFactor` getter return [`DEFAULT_K_FACTOR`].
     unfold_method: Option<UnfoldMethod>,
     /// The components using the rule (§4.2 `isUsed`, `deleteMe`): one entry per
-    /// [`RuleBinding`] that holds the rule; an entry whose binding is gone no longer counts.
+    /// rule binding that holds the rule; an entry whose binding is gone no longer counts.
     users: Vec<Weak<()>>,
     /// Set by `deleteMe`: the rule has left its collection.
     deleted: bool,
@@ -1202,7 +1202,7 @@ impl SheetMetalRule {
     }
 
     /// `isUsed` getter (§4.2, §1.10): design rules only — true while some component uses the
-    /// rule (a feature collection holds it as its active rule, [`RuleBinding`]); on a library rule it throws
+    /// rule (a feature collection holds it as its active rule, its rule binding); on a library rule it throws
     /// `LIBRARY_IS_USED_MSG` (code 3, §1.10 supersedes the
     /// "expected: false" of §4.2).
     pub fn is_used(&self) -> Result<bool, SheetMetalError> {
@@ -1217,7 +1217,7 @@ impl SheetMetalRule {
         })
     }
 
-    /// Whether some component's [`RuleBinding`] holds the rule.
+    /// Whether some component's rule binding holds the rule.
     fn in_use(&self) -> bool {
         self.data
             .borrow()
