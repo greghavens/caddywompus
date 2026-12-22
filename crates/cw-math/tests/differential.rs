@@ -376,8 +376,10 @@ fn surface_curvature_sign() {
 
 #[test]
 fn iso_curve_flag_and_support() {
-    // Confirmed-divergent: Fusion's getIsoCurve (@0x1801_5bc30) ALWAYS returns false — the flag
-    // semantics are unobservable; cw-math's IsoCurve is an extension. Item 23.
+    // Confirmed-divergent (geometry evaluators only): Fusion's geometry surface evaluator ALWAYS
+    // reports no iso curve; the face evaluator is a separate implementation that USES the flag
+    // (trimmed pieces, can be several). cw-math's true→U mapping agrees with the face behaviour;
+    // its untrimmed IsoCurve on geometry is the extension. Item 23.
     assert_eq!(iso_direction_from_flag(true), IsoDirection::U);
     let cyl = Cylinder { radius: 3.0 };
     let iso = IsoCurve::new(&cyl, 0.5, iso_direction_from_flag(true)).unwrap();

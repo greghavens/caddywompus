@@ -256,12 +256,16 @@ Status vocabulary:
 23. **Iso curves**: `isUDirection = true` means the curve runs along U with V fixed, and
     geometry evaluators do return an (untrimmed) curve. Where: `iso_direction_from_flag`,
     `IsoCurve`. Test: `iso_curve_flag_and_support`.
-    CONFIRMED-DIVERGENT. Xl::SurfaceEvaluator::getIsoCurve_raw (@0x1801_5bc30) validates the
-    surface (null -> throw "InternalValidationError : surface_" via @0x1801_60030) and then
-    ALWAYS returns false — there is a single SurfaceEvaluator implementation (no overrides in the
-    XLayer10 body index), and the V8 wrapper (@0x1802_89750) only marshals arguments. Fusion's
-    flag semantics are therefore not observable through this API; cw-math's IsoCurve support is
-    an extension with no Fusion counterpart. Model kept as an extension; test un-pinned as its
+    CONFIRMED-DIVERGENT (geometry evaluators only). The reference geometry surface evaluator
+    validates the surface and then ALWAYS reports no iso curve — there is a single geometry
+    implementation (no overrides in the body index), and the V8 wrapper only marshals arguments.
+    The flag semantics are therefore unobservable THROUGH THE GEOMETRY API. The FACE evaluator
+    is a SEPARATE implementation that USES the flag: it passes the flag to the topology
+    interface's parameter-curve call (true selects the u-parameter line, false the v-parameter
+    line), trims curves to the face, and there can be several pieces (on the top XY face of a
+    box, true runs along +X and false along +Y). cw-math's true→U mapping already agrees with
+    the face behaviour; the divergence is limited to geometry evaluators, where Fusion reports
+    no iso curve and cw-math returns the untrimmed curve. Model kept; test un-pinned as its
     regression.
 
 24. **Parameter anomaly array** for a non-periodic direction has length 1 (`[0]`). Where:
