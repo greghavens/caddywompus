@@ -201,6 +201,8 @@ pub struct Rule {
     pub class_scope: Option<Vec<Term>>,
     /// For a built-in rule, its built-in identity; a user rule has none.
     pub builtin: Option<u8>,
+    /// The rule's main value (a clearance, width or size), when it has one.
+    pub value: Option<i32>,
 }
 
 /// The next rule identity.
@@ -223,6 +225,7 @@ impl Rule {
             scope2: None,
             class_scope: None,
             builtin: None,
+            value: None,
         }
     }
 
@@ -304,6 +307,103 @@ impl RuleKind {
     }
 }
 
+/// The prefixes of generated rule names, by kind.
+const NAME_PREFIXES: [&str; 18] = [
+    "copper-clearance",
+    "keepout-clearance",
+    "solder-mask-clearance",
+    "dimension-clearance",
+    "drill-distance",
+    "restrict-clearance",
+    "minimum-drill-size",
+    "minimum-copper-width",
+    "acute-angle",
+    "air-wire",
+    "small-gap",
+    "wire-stub",
+    "matched-lengths",
+    "via-restrict-clearance",
+    "teardrop",
+    "annular-ring",
+    "solder-mask",
+    "stencil",
+];
+
+impl RuleKind {
+    /// The prefix of a generated rule name; `undefined-rule` for a number that
+    /// names no kind.
+    #[must_use]
+    pub fn name_prefix(self) -> &'static str {
+        usize::try_from(self.0)
+            .ok()
+            .and_then(|i| NAME_PREFIXES.get(i))
+            .copied()
+            .unwrap_or("undefined-rule")
+    }
+}
+
+/// Where the add-rule command puts a new rule in its kind's list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// At this priority; a negative one puts the rule first without a priority.
+    Priority(i32),
+    /// First, at priority 0.
+    First,
+    /// After the last rule.
+    Last,
+    /// After the last rule, then the list is put in its automatic order
+    /// ([`auto_order`]).
+    Auto,
+}
+
+/// The automatic order of a kind's rules: whether `a` goes before `b`.
+///
+/// For the clearance, size and width kinds (numbers below 8, and 12 and 13) a
+/// larger value goes first (an unset value counts as 0); on equal values, for every
+/// kind but copper clearance, a rule without the same-signal option goes before
+/// one with it. Then, for every kind, user rules go before built-in ones and lower
+/// built-in identities first; then a rule without a first scope goes first, then
+/// (for two-object kinds) one without a second scope; the remaining ties go to the
+/// newer rule. The original breaks the scope and final ties by where the objects
+/// sit in memory; the order in which they were made stands in for that here.
+#[must_use]
+pub fn auto_order(a: &Rule, b: &Rule) -> bool {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let k = a.kind.0;
+    if (0..8).contains(&k) || k == 12 || k == 13 {
+        let (va, vb) = (a.value.unwrap_or(0), b.value.unwrap_or(0));
+        if va != vb {
+            return vb < va;
+        }
+        if k != 0 {
+            let (sa, sb) = (a.options & 0x10 != 0, b.options & 0x10 != 0);
+            if sa != sb {
+                return !sa && sb;
+            }
+        }
+    }
+    let bi = |r: &Rule| r.builtin.map_or(-1, i16::from);
+    match bi(a).cmp(&bi(b)) {
+        Less => return true,
+        Greater => return false,
+        Equal => {}
+    }
+    let scope_key = |s: &Option<Vec<Term>>, r: &Rule| s.as_ref().map(|_| r.id);
+    match scope_key(&a.scope1, a).cmp(&scope_key(&b.scope1, b)) {
+        Less => return true,
+        Greater => return false,
+        Equal => {}
+    }
+    if !a.unary {
+        match scope_key(&a.scope2, a).cmp(&scope_key(&b.scope2, b)) {
+            Less => return true,
+            Greater => return false,
+            Equal => {}
+        }
+    }
+    b.id < a.id
+}
+
 /// How a delete-rule command ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeleteResult {
@@ -336,6 +436,111 @@ impl RuleSet {
     /// Appends a rule to its kind's list.
     pub fn push(&mut self, rule: Rule) {
         self.lists.entry(rule.kind.0).or_default().push(rule);
+    }
+
+    /// Adds a rule to its kind's list at a placement, naming it: a given non-empty
+    /// name is used; otherwise a rule with a priority and no name is named after
+    /// its kind and its priority plus one (`copper-clearance-3`). The list is then
+    /// renumbered.
+    pub fn add(&mut self, mut rule: Rule, placement: Placement, name: Option<&str>) {
+        let list = self.lists.entry(rule.kind.0).or_default();
+        let after_last = list.last().map_or(0, |r| r.priority + 1);
+        let index = match placement {
+            Placement::Priority(p) if p < 0 => 0,
+            Placement::Priority(p) => {
+                rule.priority = p;
+                p
+            }
+            Placement::First => {
+                rule.priority = 0;
+                0
+            }
+            Placement::Last | Placement::Auto => {
+                rule.priority = after_last;
+                after_last
+            }
+        };
+        match name {
+            Some(n) if !n.is_empty() => rule.name = n.to_owned(),
+            _ => {
+                if rule.priority >= 0 && rule.name.is_empty() {
+                    rule.name = format!("{}-{}", rule.kind.name_prefix(), rule.priority + 1);
+                }
+            }
+        }
+        let index = usize::try_from(index).unwrap_or(0).min(list.len());
+        list.insert(index, rule);
+        if placement == Placement::Auto {
+            // A stable insertion sort, as the original uses for short lists; the
+            // order has no ties, so any stable sort gives the same list.
+            list.sort_by(|a, b| {
+                if auto_order(a, b) {
+                    std::cmp::Ordering::Less
+                } else if auto_order(b, a) {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            });
+        }
+        for (i, r) in list.iter_mut().enumerate() {
+            r.priority = i32::try_from(i).unwrap_or(i32::MAX);
+        }
+    }
+
+    /// Moves one rule of a kind (by its identity) as the change-rule command does
+    /// when it changes a single rule's priority: an explicit priority (a negative
+    /// one counts as 0), first (0), or last and automatic (the last rule's
+    /// priority). The rules in between shift by one and the list is put in
+    /// priority order; with the automatic placement the list is put in its
+    /// automatic order and renumbered instead. Returns false when no rule of the
+    /// kind has the identity.
+    pub fn change_priority(&mut self, kind: RuleKind, id: i32, placement: Placement) -> bool {
+        let Some(list) = self.lists.get_mut(&kind.0) else {
+            return false;
+        };
+        let Some(at) = list.iter().position(|r| r.id == id) else {
+            return false;
+        };
+        let last = list.last().map_or(0, |r| r.priority);
+        let new = match placement {
+            Placement::Priority(p) => p.max(0),
+            Placement::First => 0,
+            Placement::Last | Placement::Auto => last,
+        };
+        let old = list[at].priority;
+        if new == old {
+            return true;
+        }
+        if placement == Placement::Auto {
+            list[at].priority = new;
+            list.sort_by(|a, b| {
+                if auto_order(a, b) {
+                    std::cmp::Ordering::Less
+                } else if auto_order(b, a) {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            });
+            for (i, r) in list.iter_mut().enumerate() {
+                r.priority = i32::try_from(i).unwrap_or(i32::MAX);
+            }
+            return true;
+        }
+        let (lo, hi, step) = if old < new {
+            (old + 1, new, -1)
+        } else {
+            (new, old - 1, 1)
+        };
+        for r in list.iter_mut() {
+            if r.id != id && (lo..=hi).contains(&r.priority) {
+                r.priority += step;
+            }
+        }
+        list[at].priority = new;
+        list.sort_by_key(|r| r.priority);
+        true
     }
 
     /// Deletes the user rules of a kind that `matches` selects. A rule that is kept
@@ -642,5 +847,108 @@ mod tests {
         assert_eq!(set.rules(RuleKind(0))[0].options & 1, 0);
         // A one-object rule ignores its second scope.
         assert_eq!(set.rules(RuleKind(6))[0].options & 1, 1);
+    }
+
+    #[test]
+    fn adding_places_and_names_rules() {
+        let mut set = RuleSet::default();
+        set.push(named(0, "base", 0, Some(0)));
+        set.add(Rule::new(RuleKind(0), false), Placement::Last, None);
+        set.add(Rule::new(RuleKind(0), false), Placement::First, None);
+        set.add(
+            Rule::new(RuleKind(0), false),
+            Placement::Priority(1),
+            Some("mine"),
+        );
+        set.add(Rule::new(RuleKind(0), false), Placement::Priority(-5), None);
+        let got: Vec<(&str, i32)> = set
+            .rules(RuleKind(0))
+            .iter()
+            .map(|r| (r.name.as_str(), r.priority))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("", 0),
+                ("copper-clearance-1", 1),
+                ("mine", 2),
+                ("base", 3),
+                ("copper-clearance-2", 4),
+            ]
+        );
+        assert_eq!(RuleKind(99).name_prefix(), "undefined-rule");
+    }
+
+    #[test]
+    fn automatic_order_puts_larger_values_and_user_rules_first() {
+        let mut set = RuleSet::default();
+        let mut base = named(5, "base", 0, Some(5));
+        base.value = Some(100);
+        set.push(base);
+        let mut small = Rule::new(RuleKind(5), false);
+        small.value = Some(50);
+        set.add(small, Placement::Auto, Some("small"));
+        let mut big = Rule::new(RuleKind(5), false);
+        big.value = Some(200);
+        set.add(big, Placement::Auto, Some("big"));
+        let mut same = Rule::new(RuleKind(5), false);
+        same.value = Some(100);
+        set.add(same.clone(), Placement::Auto, Some("same"));
+        let mut same_sig = same;
+        same_sig.id += 1000;
+        same_sig.options |= 0x10;
+        set.add(same_sig, Placement::Auto, Some("same-signal"));
+        let got: Vec<&str> = set
+            .rules(RuleKind(5))
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(got, vec!["big", "same", "base", "same-signal", "small"]);
+    }
+
+    #[test]
+    fn changing_a_priority_shifts_the_rules_between() {
+        let mut set = RuleSet::default();
+        for n in ["a", "b", "c", "d"] {
+            set.add(Rule::new(RuleKind(0), false), Placement::Last, Some(n));
+        }
+        let id_of = |set: &RuleSet, n: &str| {
+            set.rules(RuleKind(0))
+                .iter()
+                .find(|r| r.name == n)
+                .unwrap()
+                .id
+        };
+        let order = |set: &RuleSet| {
+            set.rules(RuleKind(0))
+                .iter()
+                .map(|r| (r.name.clone(), r.priority))
+                .collect::<Vec<_>>()
+        };
+        let a = id_of(&set, "a");
+        assert!(set.change_priority(RuleKind(0), a, Placement::Priority(2)));
+        assert_eq!(
+            order(&set),
+            vec![
+                ("b".into(), 0),
+                ("c".into(), 1),
+                ("a".into(), 2),
+                ("d".into(), 3)
+            ]
+        );
+        let d = id_of(&set, "d");
+        assert!(set.change_priority(RuleKind(0), d, Placement::First));
+        assert_eq!(
+            order(&set),
+            vec![
+                ("d".into(), 0),
+                ("b".into(), 1),
+                ("c".into(), 2),
+                ("a".into(), 3)
+            ]
+        );
+        assert!(set.change_priority(RuleKind(0), d, Placement::Last));
+        assert_eq!(order(&set)[3].0, "d");
+        assert!(!set.change_priority(RuleKind(0), -7, Placement::First));
     }
 }

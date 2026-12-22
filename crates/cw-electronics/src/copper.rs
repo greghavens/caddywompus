@@ -1032,6 +1032,75 @@ impl Board {
             .is_some_and(|p| p.layers.contains(&layer))
     }
 
+    /// The scope facts of an element's pad or SMD, placed: its kind, layers (a
+    /// pad spans every layer it reaches), signal, element, and the bounds of its
+    /// copper shape. `None` when the element or contact does not exist.
+    #[must_use]
+    pub fn contact_scope_facts(
+        &self,
+        element: ElementId,
+        contact: &str,
+    ) -> Option<crate::scope::ScopeObject> {
+        use crate::scope::{ObjectKind, ScopeObject};
+        let (el, pkg) = self.element_package(element)?;
+        let is_pad = pkg.pad(contact).is_some();
+        let piece = self.contact_piece(element, contact, None)?;
+        let pts: Vec<P> = match &piece.shape {
+            Shape::Capsule { a, b, r } => vec![
+                (a.0.min(b.0) - r, a.1.min(b.1) - r),
+                (a.0.max(b.0) + r, a.1.max(b.1) + r),
+            ],
+            Shape::Polygon(v) => v.clone(),
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let bounds = pts
+            .iter()
+            .fold(None, |acc: Option<(i32, i32, i32, i32)>, q| {
+                let (x, y) = (round_half_away(q.0), round_half_away(q.1));
+                Some(acc.map_or((x, y, x, y), |b| {
+                    (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
+                }))
+            })?;
+        let layers: Vec<u16> = piece
+            .layers
+            .iter()
+            .map(|&l| u16::try_from(l).unwrap_or(u16::MAX))
+            .collect();
+        let signal = self
+            .copper
+            .contacts
+            .iter()
+            .find(|c| c.element() == element && c.contact() == contact)
+            .and_then(|c| self.copper.signal(c.signal()))
+            .map(|s| {
+                (
+                    s.name().to_owned(),
+                    i32::try_from(s.net_class()).unwrap_or(i32::MAX),
+                )
+            });
+        Some(ScopeObject {
+            kind: if is_pad {
+                ObjectKind::Pad
+            } else {
+                ObjectKind::Smd
+            },
+            object_type: if is_pad { 29 } else { 48 },
+            layer: if is_pad {
+                None
+            } else {
+                layers.first().copied()
+            },
+            on_layers: layers.clone(),
+            span: if is_pad { Some(layers) } else { None },
+            signal,
+            element: Some(el.name().to_owned()),
+            element_attribute: None,
+            via: None,
+            ringless_layers: Vec::new(),
+            bounds,
+        })
+    }
+
     fn contact_piece(
         &self,
         element: ElementId,
@@ -2557,6 +2626,48 @@ pub mod scope_facts {
         o
     }
 
+    fn plain(
+        kind: ObjectKind,
+        object_type: i32,
+        layer: u16,
+        bounds: (i32, i32, i32, i32),
+    ) -> ScopeObject {
+        ScopeObject {
+            kind,
+            object_type,
+            layer: Some(layer),
+            on_layers: vec![layer],
+            span: None,
+            signal: None,
+            element: None,
+            element_attribute: None,
+            via: None,
+            ringless_layers: Vec::new(),
+            bounds,
+        }
+    }
+
+    /// A free text on a layer with the bounds of its drawn box.
+    #[must_use]
+    pub fn text(layer: u16, bounds: (i32, i32, i32, i32)) -> ScopeObject {
+        plain(ObjectKind::Text, 52, layer, bounds)
+    }
+
+    /// An element's attribute text: the element, the attribute name, its layer and
+    /// the bounds of its drawn box.
+    #[must_use]
+    pub fn attribute(
+        element: &str,
+        name: &str,
+        layer: u16,
+        bounds: (i32, i32, i32, i32),
+    ) -> ScopeObject {
+        let mut o = plain(ObjectKind::Attribute, 1, layer, bounds);
+        o.element = Some(element.to_owned());
+        o.element_attribute = Some(name.to_owned());
+        o
+    }
+
     /// A copper pour: on its layer, bounded by its outline.
     #[must_use]
     pub fn pour(p: &PolyPour, signal: &Signal) -> ScopeObject {
@@ -2628,6 +2739,38 @@ mod tests {
             Some("2")
         );
         assert!(b.contact_ref_by_name("R1.1").is_none());
+    }
+
+    #[test]
+    fn contacts_give_their_scope_facts() {
+        use crate::scope::{ScopeContext, parse_scope, scope_holds};
+        let mut lib = Library::new("lib");
+        let pkg = lib.add_package("C", "").unwrap();
+        lib.add_smd_inputs(
+            pkg,
+            &[SmdInput::new("1", p(0, 0), mil2u(40.0), mil2u(20.0))],
+        )
+        .unwrap();
+        let mut b = Board::new("b");
+        b.add_package(lib.package(pkg).unwrap().clone());
+        let c = b.insert_element("C1", "", "C", false, p(0, 0)).unwrap();
+        let o = b.contact_scope_facts(c, "1").unwrap();
+        assert_eq!(o.object_type, 48);
+        assert_eq!(o.layer, Some(1));
+        assert_eq!(o.element.as_deref(), Some("C1"));
+        let (hx, hy) = (mil2u(20.0), mil2u(10.0));
+        assert_eq!(o.bounds, (-hx, -hy, hx, hy));
+        let ctx = ScopeContext::default();
+        assert!(scope_holds(&parse_scope("is_smd").unwrap(), &o, &ctx));
+        assert!(!scope_holds(&parse_scope("is_pad").unwrap(), &o, &ctx));
+        assert!(b.contact_scope_facts(c, "9").is_none());
+        let t = scope_facts::text(21, (0, 0, 10, 10));
+        assert!(scope_holds(&parse_scope("is_text").unwrap(), &t, &ctx));
+        let n = scope_facts::attribute("C1", "NAME", 25, (0, 0, 10, 10));
+        assert!(scope_holds(&parse_scope("is_name").unwrap(), &n, &ctx));
+        assert!(!scope_holds(&parse_scope("is_value").unwrap(), &n, &ctx));
+        let v = scope_facts::attribute("C1", "VALUE", 27, (0, 0, 10, 10));
+        assert!(scope_holds(&parse_scope("is_value").unwrap(), &v, &ctx));
     }
 
     #[test]
