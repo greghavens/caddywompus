@@ -84,6 +84,17 @@ const TO_OBJECT_KIND_MSG: &str = "a flange can only run up to a flat face, a con
 const TO_OBJECT_FACE_NOT_FLAT_MSG: &str = "a flange can only run up to a flat face";
 /// Refusal: an edge flange's to-object extent was not set before add.
 const TO_OBJECT_UNSET_MSG: &str = "set the object the flange runs up to before adding it";
+/// Refusal: a flange edge is not an edge of the design.
+const EDGE_UNRESOLVED_MSG: &str = "the flange edge is not an edge of this design";
+/// Refusal: a flange edge is not straight.
+const EDGE_NOT_STRAIGHT_MSG: &str = "a flange can only be added to a straight edge";
+/// Refusal: the flange edges lie on more than one body.
+const EDGES_ON_SEVERAL_BODIES_MSG: &str = "the flange edges must all lie on one sheet-metal body";
+/// Refusal: a flange edge does not run along the outline of a flat face of the sheet.
+const EDGE_NOT_SHEET_OUTLINE_MSG: &str =
+    "a flange edge must run along the outline of a flat face of the sheet";
+/// Refusal: a flange width reaches past an end of its edge.
+const WIDTH_TOO_WIDE_MSG: &str = "the flange width does not fit on its edge";
 /// Refusal: an edge flange's distance extent was not set before add.
 const DISTANCE_UNSET_MSG: &str = "set the flange distance before adding it";
 /// Refusal: a symmetric flange width needs a value.
@@ -1170,7 +1181,10 @@ impl FlangeFeature {
                 .timeline
                 .edit_gate(CANNOT_BE_EDITED_MSG)?;
             let shared = self.shared.borrow_mut();
-            validate_input(&input, &effective_rule(shared.active_rule.rule()))?;
+            let timeline = self.record.borrow().timeline.timeline();
+            timeline.with_bodies(|bodies| {
+                validate_input(&input, &effective_rule(shared.active_rule.rule()), bodies)
+            })?;
             let kind = input.definition_type();
             // The feature keeps its number and takes the new kind's base word (§22.1: the
             // second flange becomes `BaseFlange2`).
@@ -1525,23 +1539,14 @@ fn positive_width(value: &ValueInput, message: &'static str) -> Result<(), Sheet
     Ok(())
 }
 
-/// The edge-input add-time validation (§6.1 factory note, §6.9 U-31, §22.1 measurements).
-/// The order below is the modeled one: the empty-edge and duplicate checks first, then the
-/// extent gates (with the distance or offset evaluated as a length), then the width checks
-/// (each value evaluated as a finite length); the measured duplicate failure is at add
-/// (both orientations).
-fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
+/// The edge-input add-time validation (§6.1, §6.9), against the design's `bodies`: at least
+/// one edge, then the extent gates (with the distance or offset evaluated as a length), then
+/// each edge definition in list order (the edge, then its widths, each value evaluated as a
+/// finite length). A duplicate edge fails at add in either orientation.
+fn validate_edge_input(input: &EdgeFlangeInput, bodies: &BodySet) -> Result<(), SheetMetalError> {
     // The factory accepts an empty edge array; add needs at least one.
     if input.edge_definitions().is_empty() {
         return Err(SheetMetalError::BadApi(NO_EDGES_MSG));
-    }
-    // Duplicate edges survive input creation and fail at add (U-31; §22.1 measured).
-    let mut seen: Vec<EdgeRef> = Vec::with_capacity(input.edge_definitions().len());
-    for def in input.edge_definitions() {
-        if seen.contains(&def.edge()) {
-            return Err(SheetMetalError::BadApi(DUPLICATE_EDGE_MSG));
-        }
-        seen.push(def.edge());
     }
     // The extent gates (the messages keep their leading space).
     match input.extent_type() {
@@ -1563,10 +1568,36 @@ fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
             }
         }
     }
-    // The width checks (§6.9): set/positive/finite are representable; the
-    // geometry-dependent checks (width vs. edge length, end-vertex resolution) are
-    // UNCERTAIN SM-23.
+    // Each definition in list order: the edge resolves on a body of the design, is
+    // straight, is not listed twice, lies on the first edge's body and runs along the
+    // outline of a flat face of the sheet; then its widths are set, positive and fit on
+    // the edge (half the edge to each side of its midpoint).
+    let mut seen: Vec<EdgeRef> = Vec::with_capacity(input.edge_definitions().len());
+    let first_body = input.edge_definitions()[0].edge().body();
     for def in input.edge_definitions() {
+        let edge = def.edge();
+        let body = bodies
+            .body_of_edge(edge)
+            .ok_or(SheetMetalError::BadApi(EDGE_UNRESOLVED_MSG))?;
+        if !matches!(body.edge_curve(edge), Some(cw_geom::Curve3D::Line(_))) {
+            return Err(SheetMetalError::BadApi(EDGE_NOT_STRAIGHT_MSG));
+        }
+        if seen.contains(&edge) {
+            return Err(SheetMetalError::BadApi(DUPLICATE_EDGE_MSG));
+        }
+        seen.push(edge);
+        if edge.body() != first_body {
+            return Err(SheetMetalError::BadApi(EDGES_ON_SEVERAL_BODIES_MSG));
+        }
+        if geometry::panel_edge(body, edge).is_err() {
+            return Err(SheetMetalError::BadApi(EDGE_NOT_SHEET_OUTLINE_MSG));
+        }
+        let half = body
+            .edge_ends(edge)
+            .map_or(0.0, |(a, b)| (b - a).length() / 2.0);
+        let fits = |value: &ValueInput| {
+            length_of(value, EDGE_VALUE_NOT_LENGTH_MSG).map(|w| w <= half + 1e-7)
+        };
         match def.width_type() {
             FlangeWidthTypes::FullEdge => {}
             FlangeWidthTypes::Symmetric => {
@@ -1574,6 +1605,9 @@ fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
                     return Err(SheetMetalError::BadApi(SYMMETRIC_WIDTH_UNSET_MSG));
                 };
                 positive_width(width, SYMMETRIC_WIDTH_MSG)?;
+                if !fits(width)? {
+                    return Err(SheetMetalError::BadApi(WIDTH_TOO_WIDE_MSG));
+                }
             }
             FlangeWidthTypes::TwoSided => {
                 let (Some(one), Some(two)) = (def.first_value(), def.second_value()) else {
@@ -1581,6 +1615,9 @@ fn validate_edge_input(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
                 };
                 for value in [one, two] {
                     positive_width(value, TWO_SIDED_WIDTH_MSG)?;
+                }
+                if !fits(one)? || !fits(two)? {
+                    return Err(SheetMetalError::BadApi(WIDTH_TOO_WIDE_MSG));
                 }
             }
             FlangeWidthTypes::TwoOffsets => {
@@ -1630,6 +1667,7 @@ fn validate_contour_input(contour: &ContourFlangeInput) -> Result<(), SheetMetal
 fn validate_input(
     input: &FlangeFeatureInput,
     rule: &SheetMetalRule,
+    bodies: &BodySet,
 ) -> Result<(), SheetMetalError> {
     match input {
         FlangeFeatureInput::Base(base) => {
@@ -1639,7 +1677,7 @@ fn validate_input(
         }
         FlangeFeatureInput::Contour(contour) => validate_contour_input(contour)?,
         FlangeFeatureInput::Edge(edge) => {
-            validate_edge_input(edge)?;
+            validate_edge_input(edge, bodies)?;
             edge_angle_check(edge)?;
             let values = edge_effective_values(rule, edge)?;
             if let Some(failure) = validate_rule_overrides(&values) {
@@ -1670,7 +1708,7 @@ impl ComputeStep for FlangeStep {
             .map_or_else(SheetMetalRule::fail_safe, |shared| {
                 effective_rule(shared.borrow().active_rule.rule())
             });
-        validate_input(&input, &rule)?;
+        validate_input(&input, &rule, bodies)?;
         let thickness = rule.thickness().value()?;
         match &input {
             FlangeFeatureInput::Base(base) => {
@@ -2016,7 +2054,8 @@ impl FlangeFeatures {
     pub fn add(&mut self, input: FlangeFeatureInput) -> Result<FlangeFeature, SheetMetalError> {
         api(|| {
             let rule = effective_rule(self.shared.borrow().active_rule.rule());
-            validate_input(&input, &rule)?;
+            self.timeline
+                .with_bodies(|bodies| validate_input(&input, &rule, bodies))?;
             let definition = input.clone();
             let input = input.materialized();
             let step = Rc::new(FlangeStep {
@@ -2135,6 +2174,18 @@ mod tests {
         let timeline = crate::testing::plate();
         let features = FlangeFeatures::with_timeline(&timeline);
         (timeline, features)
+    }
+
+    /// A 2 cm edge flange input on the plate's near bottom edge (y = 0).
+    fn near_edge_input(timeline: &Timeline) -> EdgeFlangeInput {
+        EdgeFlangeInput::new(
+            vec![crate::testing::edge(
+                timeline,
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+            )],
+            Some(ValueInput::Real(2.0)),
+        )
     }
 
     /// A 2 cm edge flange input on the plate's far bottom edge.
@@ -2268,7 +2319,7 @@ mod tests {
     #[test]
     fn edge_add_rejects_missing_extent_and_duplicates() {
         // §6.1/§6.9, U-31, §22.1: the add-time gates with their messages.
-        let mut features = FlangeFeatures::new();
+        let (timeline, mut features) = on_plate();
 
         // No edges at all.
         let err = features
@@ -2280,7 +2331,14 @@ mod tests {
         assert_eq!(err.message(), NO_EDGES_MSG);
 
         // Distance extent without a distance.
-        let no_distance = EdgeFlangeInput::new(vec![crate::testing::loose_edge(0)], None);
+        let no_distance = EdgeFlangeInput::new(
+            vec![crate::testing::edge(
+                &timeline,
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+            )],
+            None,
+        );
         let err = features
             .add(FlangeFeatureInput::Edge(no_distance))
             .unwrap_err();
@@ -2288,7 +2346,10 @@ mod tests {
 
         // Duplicate edges (measured: both orientations fail at add, code 3).
         let dup = EdgeFlangeInput::new(
-            vec![crate::testing::loose_edge(5), crate::testing::loose_edge(5)],
+            vec![
+                crate::testing::edge(&timeline, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+                crate::testing::edge(&timeline, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+            ],
             Some(ValueInput::Real(2.0)),
         );
         let err = features.add(FlangeFeatureInput::Edge(dup)).unwrap_err();
@@ -2296,7 +2357,14 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
         // To-object extent without setToObjectExtent.
-        let mut to_object = EdgeFlangeInput::new(vec![crate::testing::loose_edge(0)], None);
+        let mut to_object = EdgeFlangeInput::new(
+            vec![crate::testing::edge(
+                &timeline,
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+            )],
+            None,
+        );
         to_object
             .set_to_object_extent(
                 FlangeToEntity::ConstructionPlane {
@@ -2307,7 +2375,11 @@ mod tests {
             )
             .unwrap();
         let mut two_edges = to_object.clone();
-        let _ = two_edges.add_full_length_edge(crate::testing::loose_edge(1));
+        let _ = two_edges.add_full_length_edge(crate::testing::edge(
+            &timeline,
+            [10.0, 0.0, 0.0],
+            [10.0, 6.0, 0.0],
+        ));
         let err = features
             .add(FlangeFeatureInput::Edge(two_edges))
             .unwrap_err();
@@ -2371,21 +2443,32 @@ mod tests {
     #[test]
     fn width_set_and_positive_checks() {
         // §6.9: the representable width literals.
-        let mut features = FlangeFeatures::new();
+        let (timeline, mut features) = on_plate();
         let mut input = EdgeFlangeInput::new(
-            vec![crate::testing::loose_edge(0)],
+            vec![crate::testing::edge(
+                &timeline,
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+            )],
             Some(ValueInput::Real(2.0)),
         );
-        let _ = input.add_symmetric_edge(crate::testing::loose_edge(1), ValueInput::Real(-1.0));
+        let _ = input.add_symmetric_edge(
+            crate::testing::edge(&timeline, [10.0, 0.0, 0.0], [10.0, 6.0, 0.0]),
+            ValueInput::Real(-1.0),
+        );
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
         assert_eq!(err.message(), SYMMETRIC_WIDTH_MSG);
 
         let mut input = EdgeFlangeInput::new(
-            vec![crate::testing::loose_edge(0)],
+            vec![crate::testing::edge(
+                &timeline,
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+            )],
             Some(ValueInput::Real(2.0)),
         );
         let index = input.add_two_sided_edge(
-            crate::testing::loose_edge(1),
+            crate::testing::edge(&timeline, [10.0, 0.0, 0.0], [10.0, 6.0, 0.0]),
             ValueInput::Real(1.0),
             ValueInput::Real(0.0),
         );
@@ -2657,7 +2740,11 @@ mod tests {
         let (timeline, mut features) = on_plate();
         for distance in ["25 deg", "height"] {
             let input = EdgeFlangeInput::new(
-                vec![crate::testing::loose_edge(0)],
+                vec![crate::testing::edge(
+                    &timeline,
+                    [0.0, 0.0, 0.0],
+                    [10.0, 0.0, 0.0],
+                )],
                 Some(ValueInput::Expression(distance.to_owned())),
             );
             let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
@@ -2671,11 +2758,11 @@ mod tests {
             assert_eq!(err.message(), DISTANCE_NOT_LENGTH_MSG);
         }
         // "180 deg" is a full fold-back, rejected like π.
-        let mut input = edge_input();
+        let mut input = near_edge_input(&timeline);
         input.set_angle(ValueInput::Expression("180 deg".to_owned()));
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
         assert_eq!(err.message(), failure::FLANGE_PROFILE_REJECTED);
-        let mut input = edge_input();
+        let mut input = near_edge_input(&timeline);
         input.set_angle(ValueInput::Expression("2 cm".to_owned()));
         let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
         assert_eq!(err.message(), ANGLE_NOT_ANGLE_MSG);
@@ -2690,18 +2777,66 @@ mod tests {
     }
 
     #[test]
+    fn each_edge_definition_is_checked_against_the_design_in_order() {
+        let timeline = crate::testing::flanged_plate();
+        let mut features = FlangeFeatures::with_timeline(&timeline);
+        let near = crate::testing::edge(&timeline, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+        let add = |features: &mut FlangeFeatures, input: EdgeFlangeInput| {
+            features
+                .add(FlangeFeatureInput::Edge(input))
+                .unwrap_err()
+                .message()
+        };
+        // An edge of no body of the design.
+        let input = EdgeFlangeInput::new(
+            vec![crate::testing::loose_edge(0)],
+            Some(ValueInput::Real(2.0)),
+        );
+        assert_eq!(add(&mut features, input), EDGE_UNRESOLVED_MSG);
+        // The arc where the plate's side meets the bend is not straight; it is reported
+        // before the duplicate that follows it.
+        let arc = crate::testing::edge(&timeline, [10.0, 6.0, 0.0], [10.0, 6.25, -0.25]);
+        let input = EdgeFlangeInput::new(vec![near, arc, near], Some(ValueInput::Real(2.0)));
+        assert_eq!(add(&mut features, input), EDGE_NOT_STRAIGHT_MSG);
+        // A thickness edge does not run along the outline of a flat face.
+        let thickness = crate::testing::edge(&timeline, [10.0, 0.0, 0.0], [10.0, 0.0, 0.25]);
+        let input = EdgeFlangeInput::new(vec![near, thickness], Some(ValueInput::Real(2.0)));
+        assert_eq!(add(&mut features, input), EDGE_NOT_SHEET_OUTLINE_MSG);
+        // A width over half the 10 cm edge does not fit; 5 cm does.
+        for (width, fits) in [(5.1, false), (5.0, true)] {
+            let mut input = EdgeFlangeInput::new(vec![], Some(ValueInput::Real(2.0)));
+            let _ = input.add_symmetric_edge(near, ValueInput::Real(width));
+            let result = features.add(FlangeFeatureInput::Edge(input));
+            if fits {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err().message(), WIDTH_TOO_WIDE_MSG);
+            }
+        }
+        // Edges of two bodies.
+        let timeline = Timeline::new();
+        let (one, two) = crate::testing::join_pair(&timeline, 0.0);
+        let mut features = FlangeFeatures::with_timeline(&timeline);
+        let input = EdgeFlangeInput::new(vec![one, two], Some(ValueInput::Real(2.0)));
+        assert_eq!(add(&mut features, input), EDGES_ON_SEVERAL_BODIES_MSG);
+    }
+
+    #[test]
     fn non_finite_widths_are_rejected() {
         // A NaN or infinite symmetric or two-sided width fails add (code 3).
-        let mut features = FlangeFeatures::new();
+        let (timeline, mut features) = on_plate();
         for bad in [f64::NAN, f64::INFINITY] {
             let mut input = EdgeFlangeInput::new(vec![], Some(ValueInput::Real(2.0)));
-            let _ = input.add_symmetric_edge(crate::testing::loose_edge(0), ValueInput::Real(bad));
+            let _ = input.add_symmetric_edge(
+                crate::testing::edge(&timeline, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+                ValueInput::Real(bad),
+            );
             let err = features.add(FlangeFeatureInput::Edge(input)).unwrap_err();
             assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
             assert_eq!(err.message(), EDGE_VALUE_NOT_LENGTH_MSG);
             let mut input = EdgeFlangeInput::new(vec![], Some(ValueInput::Real(2.0)));
             let _ = input.add_two_sided_edge(
-                crate::testing::loose_edge(0),
+                crate::testing::edge(&timeline, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
                 ValueInput::Real(1.0),
                 ValueInput::Real(bad),
             );
@@ -2722,7 +2857,7 @@ mod tests {
                 .add(FlangeFeatureInput::Edge(plate_edge_input(&timeline)))
                 .is_ok()
         );
-        let mut input = edge_input();
+        let mut input = near_edge_input(&timeline);
         input
             .bend_radius_override_mut()
             .set_override(Some(ValueInput::Real(0.0005)))
@@ -2731,7 +2866,7 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), failure::BEND_RADIUS_TOO_SMALL);
         // A Round relief override whose depth is below half the width.
-        let mut input = edge_input();
+        let mut input = near_edge_input(&timeline);
         input
             .bend_relief_override_mut()
             .set_override(
