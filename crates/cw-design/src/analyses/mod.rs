@@ -243,9 +243,7 @@ fn check_entities(kind: AnalysisKind, entities: &[AnalysisEntity]) -> DesignResu
                 takes_bodies_only(kind) || kind == AnalysisKind::IsoCurve
             }
             (AnalysisKind::CurvatureComb, AnalysisEntity::Entity(ConstructionEntity::Edge(_)))
-            | (AnalysisKind::IsoCurve, AnalysisEntity::Entity(ConstructionEntity::Face(_))) => {
-                true
-            }
+            | (AnalysisKind::IsoCurve, AnalysisEntity::Entity(ConstructionEntity::Face(_))) => true,
             _ => false,
         };
         if !ok {
@@ -306,9 +304,7 @@ fn tightest_radius(s: &SurfaceGeometry, axial: Option<[f64; 2]>) -> Option<f64> 
             Some(radius.abs())
         }
         SurfaceGeometry::Cone {
-            radius,
-            half_angle,
-            ..
+            radius, half_angle, ..
         } => {
             // The radius of curvature across the cone is the section radius over the
             // cosine of the half angle; the tightest is at the narrow end of the face.
@@ -360,7 +356,9 @@ pub fn optimal_minimum_radius(faces: &[(SurfaceGeometry, Option<[f64; 2]>)]) -> 
     faces
         .iter()
         .filter_map(|(s, a)| tightest_radius(s, *a))
-        .fold(None, |acc: Option<f64>, r| Some(acc.map_or(r, |a| a.min(r))))
+        .fold(None, |acc: Option<f64>, r| {
+            Some(acc.map_or(r, |a| a.min(r)))
+        })
         .unwrap_or(0.0)
 }
 
@@ -439,11 +437,18 @@ impl State {
                     .apply(e, true)?;
             }
             AnalysisOp::SetEntities(i, v) => {
-                self.analyses.records.get_mut(i).ok_or_else(missing)?.entities = v.clone();
+                self.analyses
+                    .records
+                    .get_mut(i)
+                    .ok_or_else(missing)?
+                    .entities = v.clone();
             }
             AnalysisOp::SetDirection(i, d) => {
-                self.analyses.records.get_mut(i).ok_or_else(missing)?.direction =
-                    Some((**d).clone());
+                self.analyses
+                    .records
+                    .get_mut(i)
+                    .ok_or_else(missing)?
+                    .direction = Some((**d).clone());
             }
             AnalysisOp::SetCutPlane(i, d, initial) => {
                 let r = self.analyses.records.get_mut(i).ok_or_else(missing)?;
@@ -461,7 +466,11 @@ impl State {
                 self.analyses.records.get_mut(i).ok_or_else(missing)?.name = name;
             }
             AnalysisOp::SetBulb(i, on) => {
-                self.analyses.records.get_mut(i).ok_or_else(missing)?.light_bulb = *on;
+                self.analyses
+                    .records
+                    .get_mut(i)
+                    .ok_or_else(missing)?
+                    .light_bulb = *on;
             }
             AnalysisOp::SetFolderBulb(on) => self.analyses.light_bulb = *on,
             AnalysisOp::Delete(i) => {
@@ -674,7 +683,11 @@ impl Design {
     /// `MinimumRadiusAnalysisInput.optimalMinimumRadius`: the tightest radius of
     /// curvature of the input bodies' faces, 0 when nothing is measurable.
     #[must_use]
-    pub fn input_optimal_minimum_radius(&self, input: &AnalysisInput, faces: &dyn BodyFaces) -> f64 {
+    pub fn input_optimal_minimum_radius(
+        &self,
+        input: &AnalysisInput,
+        faces: &dyn BodyFaces,
+    ) -> f64 {
         let all: Vec<_> = input
             .entities
             .iter()
@@ -722,13 +735,21 @@ impl Design {
                 *initial = frame;
                 if *transform == crate::types::IDENTITY {
                     let y = [frame[1], frame[5], frame[9]];
-                    *transform = crate::types::translation(y[0] * *distance, y[1] * *distance, y[2] * *distance);
+                    *transform = crate::types::translation(
+                        y[0] * *distance,
+                        y[1] * *distance,
+                        y[2] * *distance,
+                    );
                 }
                 if *flipped {
                     let current = crate::matrix::multiply(transform, initial);
                     let axis = [current[2], current[6], current[10]];
                     let origin = [current[3], current[7], current[11]];
-                    let turn = crate::assemblies::motion::rotation_about(axis, origin, std::f64::consts::PI);
+                    let turn = crate::assemblies::motion::rotation_about(
+                        axis,
+                        origin,
+                        std::f64::consts::PI,
+                    );
                     *transform = crate::matrix::multiply(&turn, transform);
                 }
             }
@@ -833,7 +854,11 @@ impl Design {
 
     /// `itemByName(name)` of a collection.
     #[must_use]
-    pub fn analysis_item_by_name(&self, kind: Option<AnalysisKind>, name: &str) -> Option<AnalysisKey> {
+    pub fn analysis_item_by_name(
+        &self,
+        kind: Option<AnalysisKind>,
+        name: &str,
+    ) -> Option<AnalysisKey> {
         self.analyses(kind).into_iter().find(|k| {
             self.state()
                 .analyses
@@ -1032,10 +1057,17 @@ impl Design {
     ///
     /// # Errors
     /// Code 4 for a deleted analysis.
-    pub fn analysis_direction_entity(&self, k: AnalysisKey) -> DesignResult<Option<ConstructionEntity>> {
+    pub fn analysis_direction_entity(
+        &self,
+        k: AnalysisKey,
+    ) -> DesignResult<Option<ConstructionEntity>> {
         api(|| {
             Ok(match &self.analysis_record(k)?.direction {
-                Some(StoredEntity::Ref(r)) if self.state().stored_entity_live(&StoredEntity::Ref(r.clone())) => {
+                Some(StoredEntity::Ref(r))
+                    if self
+                        .state()
+                        .stored_entity_live(&StoredEntity::Ref(r.clone())) =>
+                {
                     Some(self.ref_entity(r))
                 }
                 _ => None,
@@ -1083,7 +1115,10 @@ impl Design {
             let Some(StoredEntity::Ref(spec)) = &r.direction else {
                 return Ok(None);
             };
-            if !self.state().stored_entity_live(&StoredEntity::Ref(spec.clone())) {
+            if !self
+                .state()
+                .stored_entity_live(&StoredEntity::Ref(spec.clone()))
+            {
                 return Ok(None);
             }
             Ok(self.state().resolve_ref(spec, None).and_then(|g| g.plane()))
