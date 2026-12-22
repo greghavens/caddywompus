@@ -1,9 +1,9 @@
-//! The two bridge call shapes over [`VcssSystem`](crate::system::VcssSystem):
+//! The two bridge call shapes over [`ConstraintSystem`](crate::system::ConstraintSystem):
 //!
-//! - the sketch-side [`SketchConstraintSolver`]: the solve protocol with the status triple,
+//! - the sketch-side [`SketchSolveBridge`]: the solve protocol with the status triple,
 //!   the phase transitions and the abort behaviour observed in the bridge replay;
-//! - the assembly-side [`VCSInterface`]: one system per assembly solve, null-system guards
-//!   and the min-movement solve call the crate's wrapper forwards (option 0, redundancy
+//! - the assembly-side [`AssemblySolveBridge`]: one system per assembly solve, null-system guards
+//!   and the least-motion solve call the crate's wrapper forwards (option 0, redundancy
 //!   check on, disturbance tolerance 0.0002, restore on — the crate's wrapper defaults).
 //!
 //! Convergence details behind the solve status triple are internal to the solver library;
@@ -11,7 +11,9 @@
 //! are registered in `UNCERTAIN.md`.
 
 use crate::rigid::RigidBody;
-use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, VcssSystem};
+use crate::system::{
+    BodyStatus, ConstraintHandle, ConstraintStatus, ConstraintSystem, SolveReport, SolverError,
+};
 
 /// The sketch solve status triple: `(started, entered, offset)`.
 ///
@@ -24,7 +26,7 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 /// - single-constraint `solve`: `(1,0,0)` entry, `(0,0,0)` terminus — no
 ///   entered step; a failed solve re-sets the status `(1,0,0)` and resets the
 ///   derived constraint statuses before the terminus.
-/// - [`SketchConstraintSolver::solve_with_multi_cons`]: `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)`
+/// - [`SketchSolveBridge::solve_subset`]: `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)`
 ///   terminus; failures end at CLEAN with no status re-set.
 ///
 /// This crate has no legacy-offset concept, so `(1,0,1)` is never produced by the modelled
@@ -66,7 +68,7 @@ impl SolvePhase {
     };
 }
 
-/// Error codes reported through [`SketchConstraintSolver::error_code`] after a failed solve.
+/// Error codes reported through [`SketchSolveBridge::error_code`] after a failed solve.
 /// UNCERTAIN (U-SOL-3): the observable failure classes are modelled here as crate-assigned
 /// codes; parity with the reference codes is unverified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +89,7 @@ pub enum SolveErrorCode {
 }
 
 impl SolveErrorCode {
-    /// The numeric code reported by [`SketchConstraintSolver::error_code`].
+    /// The numeric code reported by [`SketchSolveBridge::error_code`].
     #[must_use]
     pub fn as_i32(self) -> i32 {
         match self {
@@ -115,23 +117,23 @@ impl SolveErrorCode {
         }
     }
 
-    fn from_error(e: &VcssError) -> Self {
+    fn from_error(e: &SolverError) -> Self {
         match e {
-            VcssError::NonConvergent { .. } => Self::NonConvergent,
-            VcssError::SingularSystem => Self::SingularSystem,
-            VcssError::NullSystem => Self::NullSystem,
-            VcssError::InvalidHandle => Self::InvalidHandle,
-            VcssError::Numerical => Self::Numerical,
+            SolverError::NonConvergent { .. } => Self::NonConvergent,
+            SolverError::SingularSystem => Self::SingularSystem,
+            SolverError::NullSystem => Self::NullSystem,
+            SolverError::InvalidHandle => Self::InvalidHandle,
+            SolverError::Numerical => Self::Numerical,
         }
     }
 }
 
-/// The sketch-side solver wrapper: owns one [`VcssSystem`] and drives the documented solve
+/// The sketch-side solver wrapper: owns one [`ConstraintSystem`] and drives the documented solve
 /// protocol over it (`solve`, the constraint overload, drag, fully-constrained checks, the
 /// changed-geometry queries).
 #[derive(Clone, Debug)]
-pub struct SketchConstraintSolver {
-    system: VcssSystem,
+pub struct SketchSolveBridge {
+    system: ConstraintSystem,
     phase: SolvePhase,
     /// The phase transitions observed during the last solve path, in order (the crate's
     /// recorded local sequence; the final phase is `phase` itself).
@@ -140,18 +142,18 @@ pub struct SketchConstraintSolver {
     error_message: String,
 }
 
-impl Default for SketchConstraintSolver {
+impl Default for SketchSolveBridge {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl SketchConstraintSolver {
+impl SketchSolveBridge {
     /// An empty solver over a fresh system.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            system: VcssSystem::new(),
+            system: ConstraintSystem::new(),
             phase: SolvePhase::CLEAN,
             transitions: Vec::new(),
             error_code: SolveErrorCode::Ok,
@@ -161,12 +163,12 @@ impl SketchConstraintSolver {
 
     /// The underlying system.
     #[must_use]
-    pub fn system(&self) -> &VcssSystem {
+    pub fn system(&self) -> &ConstraintSystem {
         &self.system
     }
 
     /// Mutable access to the underlying system (body/constraint creation).
-    pub fn system_mut(&mut self) -> &mut VcssSystem {
+    pub fn system_mut(&mut self) -> &mut ConstraintSystem {
         &mut self.system
     }
 
@@ -183,7 +185,7 @@ impl SketchConstraintSolver {
     }
 
     /// The error code: 0 on success, non-zero after a failed solve. The numeric protocol
-    /// view; the typed class is [`SketchConstraintSolver::error`].
+    /// view; the typed class is [`SketchSolveBridge::error`].
     #[must_use]
     pub fn error_code(&self) -> i32 {
         self.error_code.as_i32()
@@ -208,7 +210,7 @@ impl SketchConstraintSolver {
     /// On failure the crate's recorded abort outcome re-sets the status `(1,0,0)` and
     /// resets the derived constraint statuses; every exit ends at `(0,0,0)` and returns
     /// the outcome with the error code and message. The moved poses are not rolled back
-    /// here — the bodies stay at the system layer, and the multi-constraint entry reports
+    /// here — the bodies stay at the system layer, and the subset entry reports
     /// failure by returning `false` and exposing the recorded error code and message
     /// through its accessors (UNCERTAIN U-SOL-1).
     pub fn solve(&mut self) -> bool {
@@ -247,7 +249,7 @@ impl SketchConstraintSolver {
     /// system-level
     /// effect of a non-empty set on the solved subset is unverified (U-SOL-1):
     /// the modelled solve covers the whole system.
-    pub fn solve_with_multi_cons(&mut self, cons: &[usize]) -> bool {
+    pub fn solve_subset(&mut self, cons: &[usize]) -> bool {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
         self.set_phase(SolvePhase::ENTERED);
@@ -284,7 +286,7 @@ impl SketchConstraintSolver {
     /// outcome resets the derived statuses at the abort boundary).
     fn reset_handle_statuses(&mut self) {
         for h in self.system.constraint_handles_mut() {
-            h.status = ConStatus::Unsolved;
+            h.status = ConstraintStatus::Unsolved;
         }
     }
 
@@ -316,174 +318,175 @@ impl SketchConstraintSolver {
     /// cannot certify full
     /// constraint, so the conservative answer is `false`.
     #[must_use]
-    pub fn check_fully_constrained(&self) -> bool {
+    pub fn verify_fully_constrained(&self) -> bool {
         self.system.is_fully_constrained().unwrap_or(false)
     }
 
-    /// The light fully-constrained check: the rank-wise status variant. A numerical
+    /// The quick fully-constrained check: the rank-wise status variant. A numerical
     /// (non-finite) Jacobian cannot certify constraint, so the conservative answer
     /// is `false`.
     #[must_use]
-    pub fn check_fully_constrained_light(&self) -> bool {
+    pub fn verify_fully_constrained_quick(&self) -> bool {
         self.system
-            .body_constrained_status_analysis(true)
+            .body_freedom_report(true)
             .map(|statuses| statuses.iter().all(|s| s.constrained))
             .unwrap_or(false)
     }
 
-    /// The light fully-constrained check with an explicit exclusion set of constraint
+    /// The quick fully-constrained check with an explicit exclusion set of constraint
     /// handle ids (F7). Excluded constraints are
     /// dropped BEFORE
     /// the Jacobian is formed, so they contribute no rows.
     #[must_use]
-    pub fn check_fully_constrained_light_excluding(&self, excluded: &[usize]) -> bool {
+    pub fn verify_fully_constrained_quick_excluding(&self, excluded: &[usize]) -> bool {
         self.system
-            .body_constrained_status_analysis_with_exclusions(excluded)
+            .body_freedom_report_excluding(excluded)
             .map(|statuses| statuses.iter().all(|s| s.constrained))
             .unwrap_or(false)
     }
 
     /// Whether every active constraint is met.
     #[must_use]
-    pub fn is_constraint_met(&self) -> bool {
-        self.system.is_constraint_met()
+    pub fn all_constraints_met(&self) -> bool {
+        self.system.all_constraints_met()
     }
 
     /// The constraints that failed the last solve.
     #[must_use]
-    pub fn failed_constraints(&self) -> Vec<ConHandle> {
-        self.system.failed_constraints()
+    pub fn unmet_constraints(&self) -> Vec<ConstraintHandle> {
+        self.system.unmet_constraints()
     }
 
     /// The bodies the last solve moved.
     #[must_use]
-    pub fn changed_geometries(&self) -> &[usize] {
-        self.system.changed_geometries()
+    pub fn moved_bodies(&self) -> &[usize] {
+        self.system.moved_bodies()
     }
 
     /// Whether the last solve moved any body.
     #[must_use]
-    pub fn solve_changed_any_geometry(&self) -> bool {
-        self.system.solve_changed_any_geometry()
+    pub fn solve_moved_anything(&self) -> bool {
+        self.system.solve_moved_anything()
     }
 
     /// Whether the 2D system is in use: this crate models the 2D system only, so always
     /// true.
     #[must_use]
-    pub fn use_2d_vcs(&self) -> bool {
+    pub fn is_planar(&self) -> bool {
         true
     }
 
     /// True when no constraint touches any body.
     #[must_use]
-    pub fn is_leaf_geometry_set(&self) -> bool {
+    pub fn leaf_bodies_empty(&self) -> bool {
         self.system.leaf_bodies().is_empty()
     }
 
     /// The system's auto-constraining flag.
     #[must_use]
-    pub fn auto_constraining(&self) -> bool {
-        self.system.auto_constraining()
+    pub fn infers_constraints(&self) -> bool {
+        self.system.infers_constraints()
     }
 
     /// The system's over-constraint check flag.
     #[must_use]
-    pub fn need_check_overconstraint(&self) -> bool {
-        self.system.need_check_overconstraint()
+    pub fn overconstraint_check(&self) -> bool {
+        self.system.overconstraint_check()
     }
 
     /// Sets the system's interrupt-test flag.
-    pub fn set_interrupt_test_flag(&mut self, value: bool) {
-        self.system.set_interrupt_tester(value);
+    pub fn set_interrupt_requested(&mut self, value: bool) {
+        self.system.set_interruptible(value);
     }
 
-    /// Whether an interrupt tester is set.
+    /// Whether the system is interruptible.
     #[must_use]
-    pub fn has_interrupt_tester(&self) -> bool {
-        self.system.has_interrupt_tester()
+    pub fn is_interruptible(&self) -> bool {
+        self.system.is_interruptible()
     }
 
     /// The system's creation instant.
     #[must_use]
-    pub fn birthday(&self) -> Option<std::time::SystemTime> {
-        self.system.birthday()
+    pub fn created_at(&self) -> Option<std::time::SystemTime> {
+        self.system.created_at()
     }
 
     /// Assigns ids to bodies that lack one.
-    pub fn fillup_ids(&mut self) {
-        self.system.fillup_ids();
+    pub fn assign_body_ids(&mut self) {
+        self.system.assign_body_ids();
     }
 }
 
-/// The assembly-side interface wrapper: one [`VcssSystem`] per assembly solve, created and
-/// destroyed through `make`/`destroy`. Every wrapper call returns the null result when the
-/// system is null (the observed wrappers return 0 for a null system).
+/// The assembly-side interface wrapper: one [`ConstraintSystem`] per assembly solve, created and
+/// released through `new`/`release` (`default` is the null wrapper). Every wrapper call
+/// returns the null result when the system is null (the observed wrappers return 0 for a
+/// null system).
 #[derive(Clone, Debug, Default)]
-pub struct VCSInterface {
-    system: Option<VcssSystem>,
+pub struct AssemblySolveBridge {
+    system: Option<ConstraintSystem>,
 }
 
-impl VCSInterface {
-    /// A wrapper over a fresh system.
+impl AssemblySolveBridge {
+    /// A wrapper over a fresh system (unlike `default`, which holds none).
     #[must_use]
-    pub fn make() -> Self {
+    pub fn new() -> Self {
         Self {
-            system: Some(VcssSystem::new()),
+            system: Some(ConstraintSystem::new()),
         }
     }
 
     /// Drops the system; later calls take the null path.
-    pub fn destroy(&mut self) {
+    pub fn release(&mut self) {
         self.system = None;
     }
 
     /// Empties the system in place (the system handle stays valid).
     pub fn clear(&mut self) {
         if let Some(s) = &mut self.system {
-            *s = VcssSystem::new();
+            *s = ConstraintSystem::new();
         }
     }
 
     /// The system, or None when it is null.
     #[must_use]
-    pub fn vcs_system(&self) -> Option<&VcssSystem> {
+    pub fn system(&self) -> Option<&ConstraintSystem> {
         self.system.as_ref()
     }
 
     /// Mutable system access.
-    pub fn vcs_system_mut(&mut self) -> Option<&mut VcssSystem> {
+    pub fn system_mut(&mut self) -> Option<&mut ConstraintSystem> {
         self.system.as_mut()
     }
 
     /// Adds a rigid body. None when the system is null.
-    pub fn create_rbody(&mut self, body: RigidBody) -> Option<usize> {
+    pub fn add_body(&mut self, body: RigidBody) -> Option<usize> {
         self.system.as_mut().map(|s| s.add_body(body))
     }
 
     /// Solves the system. None when the system is null; otherwise the solve report or the
     /// solver error.
-    pub fn solve(&mut self) -> Option<Result<SolveReport, VcssError>> {
+    pub fn solve(&mut self) -> Option<Result<SolveReport, SolverError>> {
         self.system.as_mut().map(|s| s.solve())
     }
 
     /// Solves for one body. None when the system is null.
-    pub fn solve1body(&mut self, body: usize) -> Option<Result<SolveReport, VcssError>> {
-        self.system.as_mut().map(|s| s.solve1body(body))
+    pub fn solve_body(&mut self, body: usize) -> Option<Result<SolveReport, SolverError>> {
+        self.system.as_mut().map(|s| s.solve_body(body))
     }
 
-    /// Runs a min-movement solve with the crate's defaults: option 0, redundancy check
+    /// Runs a least-motion solve with the crate's defaults: option 0, redundancy check
     /// on, disturbance tolerance 0.0002 and restore on. The replay returns true
     /// unconditionally; this method returns false only when the system is null.
-    pub fn min_movement_solve(&mut self) -> bool {
+    pub fn least_motion_solve(&mut self) -> bool {
         // The crate's assembly-side wrapper defaults (F9).
-        self.min_movement_solve_with(&[], &[], true, &[], 0.0002, true)
+        self.least_motion_solve_with(&[], &[], true, &[], 0.0002, true)
     }
 
     /// Carries the six Rust inputs through both entries (F9: the bridge used to
     /// hardcode them with no way to carry the inputs). The replay returns true
     /// unconditionally; false only when the system is null.
     #[allow(clippy::too_many_arguments)]
-    pub fn min_movement_solve_with(
+    pub fn least_motion_solve_with(
         &mut self,
         new_cons: &[usize],
         excluded_bodies: &[usize],
@@ -494,7 +497,7 @@ impl VCSInterface {
     ) -> bool {
         match self.system.as_mut() {
             None => false,
-            Some(s) => s.min_movement_solve_with(
+            Some(s) => s.least_motion_solve_with(
                 new_cons,
                 excluded_bodies,
                 check_redundancy,
@@ -510,7 +513,7 @@ impl VCSInterface {
     /// entries exercised one). The replay returns true unconditionally; false only when
     /// the system is null.
     #[allow(clippy::too_many_arguments)]
-    pub fn min_movement_solve_for_equal_cons_with(
+    pub fn least_motion_solve_equal_with(
         &mut self,
         new_cons: &[usize],
         excluded_bodies: &[usize],
@@ -521,7 +524,7 @@ impl VCSInterface {
     ) -> bool {
         match self.system.as_mut() {
             None => false,
-            Some(s) => s.min_movement_solve_for_equal_cons_with(
+            Some(s) => s.least_motion_solve_equal_with(
                 new_cons,
                 excluded_bodies,
                 check_redundancy,
@@ -537,61 +540,56 @@ impl VCSInterface {
         &mut self,
         body: usize,
         target: (f64, f64, f64),
-    ) -> Option<Result<SolveReport, VcssError>> {
+    ) -> Option<Result<SolveReport, SolverError>> {
         self.system.as_mut().map(|s| s.drag(body, target))
     }
 
     /// Prioritized drag of a body. None when the system is null.
-    pub fn prioritized_drag(
+    pub fn drag_with_priorities(
         &mut self,
         body: usize,
         target: (f64, f64, f64),
-    ) -> Option<Result<SolveReport, VcssError>> {
+    ) -> Option<Result<SolveReport, SolverError>> {
         self.system
             .as_mut()
-            .map(|s| s.prioritized_drag(body, target))
+            .map(|s| s.drag_with_priorities(body, target))
     }
 
-    /// The rigid sets of the system. None when the system is null.
+    /// The rigid clusters of the system. None when the system is null.
     #[must_use]
-    pub fn form_rigid_set(&self) -> Option<Vec<Vec<usize>>> {
-        self.system.as_ref().map(|s| s.form_rigid_set())
+    pub fn rigid_clusters(&self) -> Option<Vec<Vec<usize>>> {
+        self.system.as_ref().map(|s| s.rigid_clusters())
     }
 
-    /// Per-body constrained-status analysis. None when the system is null; `Err` when the
+    /// Per-body freedom report. None when the system is null; `Err` when the
     /// rank computation hits a non-finite Jacobian (never a silent status).
     #[must_use]
-    pub fn body_constrained_status_analysis(
-        &self,
-        light: bool,
-    ) -> Option<Result<Vec<BodyStatus>, VcssError>> {
-        self.system
-            .as_ref()
-            .map(|s| s.body_constrained_status_analysis(light))
+    pub fn body_freedom_report(&self, quick: bool) -> Option<Result<Vec<BodyStatus>, SolverError>> {
+        self.system.as_ref().map(|s| s.body_freedom_report(quick))
     }
 
     /// Deletes a constraint. None when the system is null.
-    pub fn delete_constraint(&mut self, handle: usize) -> Option<Result<(), VcssError>> {
-        self.system.as_mut().map(|s| s.delete_constraint(handle))
+    pub fn remove_constraint(&mut self, handle: usize) -> Option<Result<(), SolverError>> {
+        self.system.as_mut().map(|s| s.remove_constraint(handle))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::constraints::{Constraint2D, GeomPair, Local};
+    use crate::constraints::{BodyPair, Constraint2D, Local};
     use crate::rigid::RigidBody;
 
-    fn solver_with_distance(value: f64) -> SketchConstraintSolver {
-        let mut s = SketchConstraintSolver::new();
+    fn solver_with_distance(value: f64) -> SketchSolveBridge {
+        let mut s = SketchSolveBridge::new();
         {
             let sys = s.system_mut();
             sys.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
             sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-            sys.add_constraint(Constraint2D::DistPtPt {
-                geom: GeomPair {
-                    geom1: Some(0),
-                    geom2: Some(1),
+            sys.add_constraint(Constraint2D::PointPointDistance {
+                geom: BodyPair {
+                    body_a: Some(0),
+                    body_b: Some(1),
                 },
                 local1: Local::pt(0.0, 0.0),
                 local2: Local::pt(0.0, 0.0),
@@ -631,7 +629,7 @@ mod tests {
         assert!(!s.error_message().is_empty());
         // The crate's recorded failure path resets the derived constraint
         // statuses.
-        assert!(!s.is_constraint_met());
+        assert!(!s.all_constraints_met());
     }
 
     #[test]
@@ -646,11 +644,11 @@ mod tests {
 
     #[test]
     fn constraint_overload_has_its_own_entered_transition() {
-        // F5: the multi-constraint path has its own recorded phase sequence — entry,
+        // F5: the subset path has its own recorded phase sequence — entry,
         // entered, then the (0,0,0) terminus — with no abort-boundary re-set, and
         // every exit of this entry ends at the (0,0,0) phase.
         let mut s = solver_with_distance(10.0);
-        assert!(s.solve_with_multi_cons(&[]));
+        assert!(s.solve_subset(&[]));
         assert_eq!(
             s.solve_transitions(),
             &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
@@ -658,7 +656,7 @@ mod tests {
         assert_eq!(s.phase(), SolvePhase::CLEAN);
 
         let mut bad = solver_with_distance(-5.0);
-        assert!(!bad.solve_with_multi_cons(&[]));
+        assert!(!bad.solve_subset(&[]));
         // No abort-boundary re-set on this path: the recorded sequence stays
         // entry → entered → (0,0,0).
         assert_eq!(
@@ -670,7 +668,7 @@ mod tests {
         // The crate's handle-validation convention fails closed on an unknown
         // handle, before the solve, with the recorded error naming it.
         let mut set = solver_with_distance(10.0);
-        assert!(!set.solve_with_multi_cons(&[99]));
+        assert!(!set.solve_subset(&[99]));
         assert_eq!(
             set.solve_transitions(),
             &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
@@ -681,17 +679,17 @@ mod tests {
 
     #[test]
     fn fully_constrained_checks_agree() {
-        let mut s = SketchConstraintSolver::new();
+        let mut s = SketchSolveBridge::new();
         {
             let sys = s.system_mut();
             let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
             anchored.set_grounded(true);
             sys.add_body(anchored);
             sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-            sys.add_constraint(Constraint2D::DistPtPt {
-                geom: GeomPair {
-                    geom1: Some(0),
-                    geom2: Some(1),
+            sys.add_constraint(Constraint2D::PointPointDistance {
+                geom: BodyPair {
+                    body_a: Some(0),
+                    body_b: Some(1),
                 },
                 local1: Local::pt(0.0, 0.0),
                 local2: Local::pt(0.0, 0.0),
@@ -702,66 +700,66 @@ mod tests {
             .unwrap();
         }
         // One free body (3 DOF); the distance removes only one of them.
-        assert!(!s.check_fully_constrained());
+        assert!(!s.verify_fully_constrained());
         // Mate (2 rows) + angle (1 row) remove the remaining DOF.
         s.system_mut()
-            .add_constraint(Constraint2D::MatePtPt {
-                geom: GeomPair {
-                    geom1: Some(0),
-                    geom2: Some(1),
+            .add_constraint(Constraint2D::CoincidentPoints {
+                geom: BodyPair {
+                    body_a: Some(0),
+                    body_b: Some(1),
                 },
                 local1: Local::pt(0.0, 0.0),
                 local2: Local::pt(0.0, 0.0),
             })
             .unwrap();
         s.system_mut()
-            .add_constraint(Constraint2D::AngleVecVec {
-                geom: GeomPair {
-                    geom1: Some(0),
-                    geom2: Some(1),
+            .add_constraint(Constraint2D::DirectionAngle {
+                geom: BodyPair {
+                    body_a: Some(0),
+                    body_b: Some(1),
                 },
                 dir1: Local::pt(1.0, 0.0),
                 dir2: Local::pt(1.0, 0.0),
                 value: 0.0,
             })
             .unwrap();
-        assert!(s.check_fully_constrained());
-        // The light check agrees on this configuration: since P-F7 both checks are
+        assert!(s.verify_fully_constrained());
+        // The quick check agrees on this configuration: since P-F7 both checks are
         // rank-based over the same Jacobian and the same numerical-rank policy
         // ("every body retains no motion" <=> "full column rank"), so they agree by
         // construction.
         assert_eq!(
-            s.check_fully_constrained_light(),
-            s.check_fully_constrained()
+            s.verify_fully_constrained_quick(),
+            s.verify_fully_constrained()
         );
     }
 
     #[test]
-    fn interface_null_system_paths() {
-        let mut i = VCSInterface::make();
-        assert!(i.vcs_system().is_some());
+    fn assembly_bridge_null_system_paths() {
+        let mut i = AssemblySolveBridge::new();
+        assert!(i.system().is_some());
         assert!(i.solve().is_some());
-        i.destroy();
-        assert!(i.vcs_system().is_none());
+        i.release();
+        assert!(i.system().is_none());
         assert!(i.solve().is_none());
-        assert!(i.solve1body(0).is_none());
-        assert!(!i.min_movement_solve());
+        assert!(i.solve_body(0).is_none());
+        assert!(!i.least_motion_solve());
         assert!(i.drag(0, (0.0, 0.0, 0.0)).is_none());
-        assert!(i.form_rigid_set().is_none());
-        assert!(i.delete_constraint(0).is_none());
+        assert!(i.rigid_clusters().is_none());
+        assert!(i.remove_constraint(0).is_none());
     }
 
     #[test]
-    fn interface_min_movement_uses_the_replay_arguments() {
-        let mut i = VCSInterface::make();
-        i.create_rbody(RigidBody::new(0, 0.0, 0.0, 0.0));
-        i.create_rbody(RigidBody::new(1, 3.0, 4.0, 0.0));
-        i.vcs_system_mut()
+    fn assembly_bridge_least_motion_uses_the_replay_arguments() {
+        let mut i = AssemblySolveBridge::new();
+        i.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        i.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+        i.system_mut()
             .unwrap()
-            .add_constraint(Constraint2D::DistPtPt {
-                geom: GeomPair {
-                    geom1: Some(0),
-                    geom2: Some(1),
+            .add_constraint(Constraint2D::PointPointDistance {
+                geom: BodyPair {
+                    body_a: Some(0),
+                    body_b: Some(1),
                 },
                 local1: Local::pt(0.0, 0.0),
                 local2: Local::pt(0.0, 0.0),
@@ -771,6 +769,6 @@ mod tests {
             })
             .unwrap();
         // Even an unsatisfiable system returns true.
-        assert!(i.min_movement_solve());
+        assert!(i.least_motion_solve());
     }
 }
