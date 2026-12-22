@@ -628,6 +628,12 @@ impl Shell {
             .active_workspace()
             .unwrap_or_default()
             .to_owned();
+        let mode = self
+            .app
+            .documents
+            .active()
+            .map_or("", |d| design_mode(d.design()))
+            .to_owned();
         let mut switch_to: Option<&str> = None;
         let mut run: Option<String> = None;
         ui.horizontal(|ui| {
@@ -647,7 +653,7 @@ impl Shell {
             let tabs: Vec<String> = self
                 .app
                 .layout
-                .shown_tabs(&active_ws, Some(&active_ws), "", &|_| false)
+                .shown_tabs(&active_ws, Some(&active_ws), &mode, &|_| false)
                 .into_iter()
                 .map(|t| t.id.clone())
                 .collect();
@@ -1352,6 +1358,16 @@ pub fn wheel_eighths(unit: egui::MouseWheelUnit, dy: f32) -> f64 {
     }
 }
 
+/// The design mode a design's tabs filter on (`ApplicableModes`): its design intent.
+#[must_use]
+pub fn design_mode(design: &cw_design::Design) -> &'static str {
+    match design.design_intent() {
+        cw_design::DesignIntent::Part => "PART",
+        cw_design::DesignIntent::Assembly => "ASSEMBLY",
+        cw_design::DesignIntent::Hybrid => "HYBRID",
+    }
+}
+
 /// The selection id of a timeline item.
 #[must_use]
 pub fn timeline_entity_id(key: cw_design::EntryKey) -> String {
@@ -1476,6 +1492,20 @@ mod tests {
             shapes = out.shapes.len();
         }
         assert!(shapes > 50, "{shapes} shapes");
+        // The Design workspace shows its tabs and the first tab's panels.
+        assert_eq!(
+            s.tab.get("FusionSolidEnvironment").map(String::as_str),
+            Some("SolidTab")
+        );
+        let mode = design_mode(s.app.documents.active().unwrap().design());
+        assert_eq!(mode, "HYBRID");
+        let tabs = s.app.layout.shown_tabs(
+            "FusionSolidEnvironment",
+            Some("FusionSolidEnvironment"),
+            mode,
+            &|_| false,
+        );
+        assert!(tabs.len() > 3);
         // The viewport saw a real size.
         assert!(s.rect.width > 100.0 && s.rect.height > 100.0);
         s.show_preferences = true;
