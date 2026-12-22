@@ -906,7 +906,6 @@ mod tests {
                 Point3::new(0.0, 0.0, 2.0),
                 1.0,
             )
-            .unwrap()
             .unwrap(),
             m.create_cylinder_or_cone(
                 Point3::new(0.0, 0.0, 0.0),
@@ -914,7 +913,6 @@ mod tests {
                 Point3::new(0.0, 0.0, 2.0),
                 0.0,
             )
-            .unwrap()
             .unwrap(),
             m.create_sphere(Point3::new(1.0, 2.0, 3.0), 1.5).unwrap(),
         ];
