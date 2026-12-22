@@ -370,7 +370,9 @@ fn change_flange_type_renames() {
     assert_eq!(edge.name(), "EdgeFlange");
     // The modeled counter gives the first base the plain name; the measured BaseFlange2
     // implies a prior base (or different counter semantics) — unsettled.
-    let base_input = features.create_base_flange_input(vec![profile]).unwrap();
+    let base_input = features
+        .create_base_flange_input(&component, vec![profile])
+        .unwrap();
     assert!(
         features
             .change_flange_type(edge.id(), FlangeFeatureInput::Base(base_input))
@@ -388,7 +390,18 @@ fn change_flange_type_renames() {
 #[ignore = "needs differential confirmation"]
 fn contour_distance_two_messages() {
     let features = FlangeFeatures::new();
-    let mut input = features.create_contour_flange_input(vec![], ValueInput::Real(1.0));
+    let mut component = Component::new();
+    let open = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Polygon {
+            points: vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)],
+            closed: false,
+        },
+    });
+    let mut input = features
+        .create_contour_flange_input(&component, vec![open], ValueInput::Real(1.0))
+        .unwrap();
     let err = input
         .set_distance_two(Some(ValueInput::Real(2.0)))
         .unwrap_err();
@@ -436,12 +449,22 @@ fn edge_definition_geometry_checks_unmodeled() {
 fn unrepresentable_factory_literals() {
     let features = FlangeFeatures::new();
     // Reachable: the empty-profile base factory literal.
-    let err = features.create_base_flange_input(vec![]).unwrap_err();
+    let mut component = Component::new();
+    let err = features
+        .create_base_flange_input(&component, vec![])
+        .unwrap_err();
     assert_eq!(err.message(), "profiles must contain at least one profile");
     // Unrepresentable: a null profile element ("profile must not be null") — ProfileId
-    // has no null. The contour factory is infallible on the modeled surface
-    // ("distance must not be null" cannot fire).
-    let mut component = Component::new();
+    // has no null. "distance must not be null" cannot fire on the contour factory either
+    // (its distance is not optional).
+    let open = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Polygon {
+            points: vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)],
+            closed: false,
+        },
+    });
     let profile = component.add_profile(ProfileGeometry {
         normal: Vector3::new(0.0, 0.0, 1.0),
         origin: Point3::ORIGIN,
@@ -450,14 +473,18 @@ fn unrepresentable_factory_literals() {
             radius: 1.0,
         },
     });
-    let contour = features.create_contour_flange_input(vec![profile], ValueInput::Real(1.0));
+    let contour = features
+        .create_contour_flange_input(&component, vec![open], ValueInput::Real(1.0))
+        .unwrap();
     assert_eq!(
         contour.direction(),
         cw_sheetmetal::enums::FlangeDirections::OneSide
     );
     // Unrepresentable: "invalid flange orientation" (out-of-range i32) and the bend
     // position range rejection — the enums cover exactly the accepted values.
-    let mut base = features.create_base_flange_input(vec![profile]).unwrap();
+    let mut base = features
+        .create_base_flange_input(&component, vec![profile])
+        .unwrap();
     for orientation in [
         cw_sheetmetal::enums::FlangeOrientations::SideOne,
         cw_sheetmetal::enums::FlangeOrientations::SideTwo,
