@@ -2,9 +2,10 @@
 //!
 //! Every implementation method reports failure by carrying an integer code from
 //! `core::GenericErrors`: **3** (`BadApiCallError`) for caller mistakes (null or
-//! out-of-range argument, wrong state, duplicate name) and **2**
-//! (`InternalValidationError`) for internal post-condition failures. A failed
-//! request reports its status text with **code 3**. The caller then sees the
+//! out-of-range argument, wrong state) and **2**
+//! (`InternalValidationError`) for internal post-condition failures; a call on
+//! an entity that no longer exists is **4** (`UnderlyingObjectDeletedError`). A
+//! failed request reports its status text with **code 3**. The caller then sees the
 //! method's neutral value (null, empty array, `false`, 0) and the code and
 //! message in `Application.getLastError`. The message texts are implementation
 //! strings; this crate spells its own.
@@ -44,6 +45,15 @@ impl TsplineError {
         Self {
             message: message.into(),
             code: ErrorCode::InternalValidationError,
+        }
+    }
+
+    /// A call on an entity that no longer exists: code 4
+    /// (`UnderlyingObjectDeletedError`).
+    pub fn deleted(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            code: ErrorCode::UnderlyingObjectDeletedError,
         }
     }
 
