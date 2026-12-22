@@ -1,4 +1,3 @@
-
 //! Layout of automatically generated sheets (drawing spec §6).
 //!
 //! * Projections: the candidate projected views of a base view are placed two view widths
@@ -303,7 +302,8 @@ impl NestGrid {
         for j in 0..ny {
             for i in 0..nx {
                 let k = j * nx + i;
-                let corner_free = j + rows < ny && i + cols < nx && !used[(j + rows) * nx + i + cols];
+                let corner_free =
+                    j + rows < ny && i + cols < nx && !used[(j + rows) * nx + i + cols];
                 fit[k] = across[k] && up[k] && corner_free;
             }
         }
@@ -921,9 +921,8 @@ impl Drawing {
                 }
             }
         }
-        let goes = |v: ViewId| {
-            step.removed.contains(&v) && v != base && !(v == right && !back_goes)
-        };
+        let goes =
+            |v: ViewId| step.removed.contains(&v) && v != base && !(v == right && !back_goes);
         let mut out = Projections::default();
         for (v, slot) in [
             (back, &mut out.back),
@@ -1087,7 +1086,10 @@ impl Drawing {
             .iter()
             .find(|v| v.parent().is_none() && !Self::is_isometric_root(v))
             .map(View::center_mm);
-        let forced = self.automation.view_layout_preferences.forced_isometric_corner;
+        let forced = self
+            .automation
+            .view_layout_preferences
+            .forced_isometric_corner;
         let corner_of = |sx: f64, sy: f64| {
             use NestTargetTypes as T;
             match (sx >= 0.0, sy >= 0.0) {
@@ -1290,9 +1292,7 @@ impl Drawing {
         if s0 <= 0.0 {
             return Ok(false);
         }
-        let fits_at = |d: &Drawing, s: f64| -> DrawingResult<bool> {
-            d.group_fits(sheet, s / s0)
-        };
+        let fits_at = |d: &Drawing, s: f64| -> DrawingResult<bool> { d.group_fits(sheet, s / s0) };
         let list = self.sheet_scale_list(sheet)?;
         if fits_at(self, s0)? {
             let mut best = s0;
@@ -1438,9 +1438,9 @@ impl Drawing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preferences::{KEEP_BOTTOM, KEEP_RIGHT};
     use crate::enums::{DrawingStandardTypes, DrawingUnitTypes, SheetSizes};
     use crate::model::{ModelBody, StaticModel};
+    use crate::preferences::{KEEP_BOTTOM, KEEP_RIGHT};
     use crate::test_support::block;
     use crate::view::DrawingPoint;
     use cw_brep::TemporaryBRepManager;
@@ -1502,7 +1502,10 @@ mod tests {
                 .map(|g| g.unwrap().size())
                 .collect()
         };
-        assert_eq!(sizes(&[front, side, top]), [(512, 256), (102, 256), (512, 102)]);
+        assert_eq!(
+            sizes(&[front, side, top]),
+            [(512, 256), (102, 256), (512, 102)]
+        );
         assert_eq!(
             sizes(&[front, side, top, rod]),
             [(512, 256), (102, 256), (512, 102), (1024, 51)]
@@ -1603,8 +1606,20 @@ mod tests {
                 .with_body(ModelBody::new("h", "Bars", bar(4.0, 0.05)))
                 .with_body(ModelBody::new("v", "Bars", bar(0.05, 4.0))),
         );
-        let plain = base(&mut d2, s2, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
-        let both = base(&mut d2, s2, (300.0, 100.0), 1.0, ViewOrientationTypes::Front);
+        let plain = base(
+            &mut d2,
+            s2,
+            (100.0, 100.0),
+            1.0,
+            ViewOrientationTypes::Front,
+        );
+        let both = base(
+            &mut d2,
+            s2,
+            (300.0, 100.0),
+            1.0,
+            ViewOrientationTypes::Front,
+        );
         d2.set_view_components(plain, Some(vec!["Disc".into()]))
             .unwrap();
         let g = d2.repeat_grids(&[plain, both]).unwrap();
@@ -1648,14 +1663,21 @@ mod tests {
         assert!(d.nest_sheet_views(s, target).unwrap());
         let (lo, hi) = group_box(&d, s);
         let c = lo.midpoint(hi);
-        assert!((c - Point2::new(210.0, 148.5)).length() < 2.0 * grid.cell, "{c:?}");
+        assert!(
+            (c - Point2::new(210.0, 148.5)).length() < 2.0 * grid.cell,
+            "{c:?}"
+        );
         let (_, occupied) = d.sheet_free_space(s).unwrap();
         let tb = occupied[0];
         assert!(hi.x <= tb.0.x || lo.y >= tb.1.y);
         // A group with no place anywhere stays where it is, for every target.
         let (mut d, s) = block_drawing(50.0, 40.0, 1.0);
         let v2 = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
-        for t in [target, NestTargetTypes::UpperLeft, NestTargetTypes::LowerRight] {
+        for t in [
+            target,
+            NestTargetTypes::UpperLeft,
+            NestTargetTypes::LowerRight,
+        ] {
             assert!(!d.nest_sheet_views(s, t).unwrap());
             assert!(close(
                 d.view(v2).unwrap().center_mm(),
@@ -1684,12 +1706,18 @@ mod tests {
         assert_eq!(grid.span(&(lo, hi)), (10, 10));
         assert!(d.nest_sheet_views(s, NestTargetTypes::UpperLeft).unwrap());
         let (lo, _) = group_box(&d, s);
-        assert!(close(lo, Point2::new(0.0, (362 - 2 - 10) as f64 * cell)), "{lo:?}");
+        assert!(
+            close(lo, Point2::new(0.0, (362 - 2 - 10) as f64 * cell)),
+            "{lo:?}"
+        );
         // Toward the lower-right corner: the bottom row, the rightmost column whose window of
         // 10 more cells along the row stays off the last column.
         assert!(d.nest_sheet_views(s, NestTargetTypes::LowerRight).unwrap());
         let (lo, _) = group_box(&d, s);
-        assert!(close(lo, Point2::new((512 - 2 - 10) as f64 * cell, 0.0)), "{lo:?}");
+        assert!(
+            close(lo, Point2::new((512 - 2 - 10) as f64 * cell, 0.0)),
+            "{lo:?}"
+        );
     }
 
     #[test]
@@ -1757,7 +1785,10 @@ mod tests {
                 file_name: "half.png".into(),
             });
         let v = base(&mut d, s, (30.0, 30.0), 1.0, ViewOrientationTypes::Front);
-        assert!(d.nest_sheet_views(s, NestTargetTypes::MiddleCenter).unwrap());
+        assert!(
+            d.nest_sheet_views(s, NestTargetTypes::MiddleCenter)
+                .unwrap()
+        );
         let c = d.view(v).unwrap().center_mm();
         assert!((c - Point2::new(210.0, 148.5)).length() < 2.0, "{c:?}");
     }
@@ -1811,14 +1842,18 @@ mod tests {
         let outside_used = (0..grid.ny).any(|j| {
             (0..grid.nx).any(|i| {
                 let p = grid.corner(i, j);
-                grid.is_used(i, j) && (p.x < lo.x - 1.0 || p.x > hi.x || p.y < lo.y - 1.0 || p.y > hi.y)
+                grid.is_used(i, j)
+                    && (p.x < lo.x - 1.0 || p.x > hi.x || p.y < lo.y - 1.0 || p.y > hi.y)
             })
         });
         assert!(outside_used);
         // The view itself takes no cells while it moves.
         let (i, j) = grid.index(lo.midpoint(hi)).unwrap();
         assert!(!grid.is_used(i, j));
-        assert!(d.nest_sheet_views(s, NestTargetTypes::MiddleCenter).unwrap());
+        assert!(
+            d.nest_sheet_views(s, NestTargetTypes::MiddleCenter)
+                .unwrap()
+        );
         assert!(!close(
             d.view(v).unwrap().center_mm(),
             Point2::new(210.0, 148.5)
@@ -1845,10 +1880,7 @@ mod tests {
         // fits (1:2, a 300 x 200 view).
         let (mut d, s) = block_drawing(60.0, 40.0, 1.0);
         let v = base(&mut d, s, (200.0, 150.0), 1.0, ViewOrientationTypes::Front);
-        assert!(
-            !d.auto_scale_sheet_views(s, ViewFitTypes::None)
-                .unwrap()
-        );
+        assert!(!d.auto_scale_sheet_views(s, ViewFitTypes::None).unwrap());
         assert!((d.view(v).unwrap().effective_scale() - 1.0).abs() < 1e-12);
         assert!(
             d.auto_scale_sheet_views(s, ViewFitTypes::ScaleDown)
@@ -1976,8 +2008,16 @@ mod tests {
         assert_eq!(d.view_count(s).unwrap(), 1 + p.kept().len());
         // The same views as a fresh run looking from behind.
         let (mut fresh, fs) = drawing(ribbed());
-        let fv = base(&mut fresh, fs, (150.0, 140.0), 1.0, ViewOrientationTypes::Back);
-        let q = fresh.add_projections(fs, fv, KEEP_TOP | KEEP_RIGHT).unwrap();
+        let fv = base(
+            &mut fresh,
+            fs,
+            (150.0, 140.0),
+            1.0,
+            ViewOrientationTypes::Back,
+        );
+        let q = fresh
+            .add_projections(fs, fv, KEEP_TOP | KEEP_RIGHT)
+            .unwrap();
         assert!(!q.swapped);
         assert_eq!(fresh.view_count(fs).unwrap(), d.view_count(s).unwrap());
     }
