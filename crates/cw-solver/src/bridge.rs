@@ -480,12 +480,13 @@ impl VCSInterface {
         self.system.as_mut().map(|s| s.solve1body(body))
     }
 
-    /// The min-movement solve slot: option 0, redundancy check on, disturbance
-    /// tolerance 0.0002 and restore on. The slot call's argument shape (registry §11). The
+    /// The min-movement solve slot: the crate's wrapper defaults are option 0,
+    /// redundancy check on, disturbance tolerance 0.0002 and restore on (the assembly
+    /// wrapper's native argument list: registry §11). The slot call's argument shape (registry §11). The
     /// replay returns true unconditionally (status-check mechanics: registry §11); the wrapper
     /// returns false only when the system is null.
     pub fn min_movement_solve(&mut self) -> bool {
-        // The assembly-side wrapper's verified arguments (F9).
+        // The crate's assembly-side wrapper defaults (F9; native argument list: registry §11).
         self.min_movement_solve_with(&[], &[], true, &[], 0.0002, true)
     }
 

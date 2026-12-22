@@ -650,8 +650,9 @@ impl VcssSystem {
     /// replay inputs (an additional option, the redundancy check, the disturbance tolerance
     /// and the restore flag) and **returns true
     /// unconditionally** (the native destination, replay lifecycle, the slot call's argument
-    /// shape and the status-check mechanics: registry §11). The assembly-side wrapper passes option 0,
-    /// redundancy check on, disturbance tolerance 0.0002 and restore on.
+    /// shape and the status-check mechanics: registry §11). The crate's assembly-side wrapper
+    /// passes option 0, redundancy check on, disturbance tolerance 0.0002 and restore on (the
+    /// assembly wrapper's native argument list: registry §11).
     ///
     /// Model: bodies whose displacement stays within `disturbance_tolerance` keep their
     /// original pose (the disturbance band); with `restore`, a failed solve rolls every body
@@ -671,8 +672,9 @@ impl VcssSystem {
     /// P-F9 field mapping (reference min-movement replay entry — native function name and
     /// the field-to-call mapping: private registry §11): the option field
     /// is the replay's "additional option" slot. The crate models that slot as disturbed
-    /// constraint handles; the verified assembly-side path passes the option as 0, and the
-    /// slot call's argument shape (registry §11). What
+    /// constraint handles; the crate models the assembly-side path as passing the option as
+    /// 0 (the assembly wrapper's native argument list: registry §11), and the slot call's
+    /// argument shape is likewise registry §11. What
     /// the option slot selects is internal to VCS.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_with(
@@ -697,8 +699,8 @@ impl VcssSystem {
 
     /// `minMovementSolveForEqualCons`: the equal-constraint variant — same replay shape;
     /// which constraint set the redundancy check covers for this variant is unresolved
-    /// (UNCERTAIN U-SOL-4). The verified assembly-side wrapper passes restore on; the pinned
-    /// signature keeps that default.
+    /// (UNCERTAIN U-SOL-4). The crate's assembly-side wrapper passes restore on; the pinned
+    /// signature keeps that default (the assembly wrapper's native argument list: registry §11).
     pub fn min_movement_solve_for_equal_cons(&mut self, disturbance_tolerance: f64) -> bool {
         self.min_movement_solve_for_equal_cons_with(
             &[],

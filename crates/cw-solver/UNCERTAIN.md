@@ -139,10 +139,10 @@ default); the call destination is
 internal (argument shape and ABI position: registry §11). The equal-cons replay reads the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
 flag, the disturbance tolerance and the restore field (native replay names and slot offsets:
-registry §11). Both replays take the restore value from
-the transcript's restore record (init/overwrite order: registry §11), so the
-equal variant uses the recorded flag (the replay's internal override
-behaviour: registry §11). Native replay read order: registry §11. What the slot calls do internally — which constraint set the
+registry §11). The crate models both replays as taking the restore value from
+the transcript's restore record, so the
+equal variant uses the recorded flag — the native restore-flag routing
+(init/overwrite order, the override behaviour and the replay read order: registry §11). What the slot calls do internally — which constraint set the
 redundancy check covers, what the option slot selects, what the equal-cons slot
 does with the restore flag — is not visible from the replay bodies.
 **Unknown:** the exact solve order of joints versus assembly constraints, which
@@ -156,9 +156,10 @@ constraint handles) selects.
 constraint handles, redundancy-check flag, disturbance tolerance, restore
 flag) and the begin journal record writes them in that order. The option field is the
 replay's "additional option" slot (the field-to-call mapping: registry §11); the crate
-models it as disturbed constraint handles. The verified
-assembly-side path passes the option as 0, and the slot call's argument shape
-(registry §11); what the option
+models it as disturbed constraint handles. The crate models the
+assembly-side path as passing the option as 0 (the assembly wrapper's native
+argument list: registry §11), and the slot call's argument shape
+is likewise registry §11; what the option
 slot selects is internal to VCS. The disturbance band snaps back bodies that
 moved less than the tolerance only while the result still satisfies the active
 constraint set (otherwise the Newton pose is kept); with restore on, a failed
@@ -166,23 +167,24 @@ solve rolls every body back to its pre-solve pose; changes are reported from
 the committed pose.
 The replay always returns true (status-check mechanics: registry §11). The equal-constraint
 convenience wrapper (`minMovementSolveForEqualCons`) delegates to the same
-replay shape with restore on — that forced restore (and the 0.0002 tolerance
-the assembly-side wrapper passes) is the wrapper's default, NOT a verified
-property of the equal variant: the replay itself takes the restore flag and
-tolerance as inputs (verified: the restore value is taken from the transcript's
-restore record — init/overwrite order: registry §11), and what the
-equal-cons slot does with the recorded flag is unverified.
+replay shape with restore on — the crate models that delegation, and the
+forced restore (and the 0.0002 tolerance its assembly-side wrapper passes) are
+the wrapper's defaults, NOT verified properties of the equal variant (native
+delegation routing: registry §11): the replay itself takes the restore flag and
+tolerance as inputs (the crate models the restore value as taken from the
+transcript's restore record — native init/overwrite order: registry §11), and
+what the equal-cons slot does with the recorded flag is unverified.
 **Pins:** `pin_min_movement_replay_shape`
 
 ## U-SOL-5 — Offset phase
 
-**Resolved (2026-12-21), refined on review:** `(1,0,1)` is produced by
-the native entries (all native entry assignments and write routing —
+**Resolved (2026-12-21), refined on review:** `(1,0,1)` is the
+observed offset phase (all native entry assignments and write routing —
 write-site count, source lines, predicates and placement details: registry
 §11). The crate has no offsets and no
-offset solver, so no modelled path can produce `(1,0,1)`; the active
+offset solver, so no current crate path produces `(1,0,1)`; the active
 regression keeps the crate-level claim honest, and a future offset
-implementation must model the native entries.
+implementation must follow the entry assignments recorded in registry §11.
 **Modelled:** the triple is defined for parity with the observed shape, but no
 solve path in this crate produces it; every modelled path ends at `(0,0,0)`,
 success or failure, and records its local transition sequence separately.

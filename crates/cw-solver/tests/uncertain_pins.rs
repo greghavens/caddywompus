@@ -344,12 +344,13 @@ fn pin_error_code_mapping() {
 }
 
 /// U-SOL-4: the min-movement replay returns true unconditionally (status-check
-/// mechanics: registry §11); the crate restores the pre-solve poses on failure, and the equal-constraint
-/// convenience wrapper delegates with restore on as its default. Checked 2026-12-21 (refined on review): the
+/// mechanics: registry §11); the crate restores the pre-solve poses on failure, and the crate's
+/// equal-constraint convenience wrapper forwards with restore on as its default (native
+/// delegation routing: registry §11). Checked 2026-12-21 (refined on review): the
 /// replay shapes are verified — the first replay reads its six inputs
-/// (the slot call's argument shape — registry §11); the equal-cons replay uses the transcript's recorded
-/// restore value (the replay's internal override behaviour —
-/// init/overwrite order and native slot offsets:
+/// (the slot call's argument shape — registry §11); the crate models the equal-cons replay as
+/// using the transcript's recorded restore value (native restore-flag routing —
+/// init/overwrite order, override behaviour and native slot offsets:
 /// registry §11);
 /// the internal semantics of the slot calls stay unverified.
 #[test]
@@ -365,10 +366,11 @@ fn pin_min_movement_replay_shape() {
 }
 
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
-/// produced by the native entries (all native entry assignments and write
-/// routing — write-site count, source lines, predicates and
+/// the observed offset phase — all native entry assignments and write
+/// routing (write-site count, source lines, predicates and
 /// placement details: registry §11).
-/// This crate models no offsets, so every modelled solve path ends at CLEAN,
+/// This crate models no offsets, so no current crate path produces it: every modelled solve
+/// path ends at CLEAN,
 /// success or failure, and records its local transition sequence separately;
 /// the regression below keeps that crate-level claim honest.
 #[test]
