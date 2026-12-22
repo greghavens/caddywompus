@@ -626,6 +626,10 @@ fn surface_ranges_and_anomalies() {
         assert_eq!(s.is_closed_in_u(), closed_u);
         assert_eq!(s.is_closed_in_v(), closed_v);
     }
+    // Closedness compares the surface points at the two ends of a bounded range: the
+    // latitude range of a zero-radius sphere closes because its poles meet.
+    let point_sphere = Sphere::create(o, 0.0).unwrap();
+    assert!(point_sphere.is_closed_in_u() && point_sphere.is_closed_in_v());
     // The plane, unbounded and non-periodic both ways, has no range.
     assert!(surfaces[0].0.reported_parametric_range().is_none());
     // Sphere: latitude u, longitude v.
