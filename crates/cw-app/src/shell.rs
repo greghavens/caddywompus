@@ -582,12 +582,14 @@ pub fn wheel_eighths(unit: egui::MouseWheelUnit, dy: f32) -> f64 {
     }
 }
 
-/// The design mode a design's tabs filter on (`ApplicableModes`): its design intent.
+/// The design mode a design's tabs filter on (`ApplicableModes`): its design intent. An
+/// assembly design without a design-experience record allows modeling, so it is
+/// `ASSEMBLY_MODELING`.
 #[must_use]
 pub fn design_mode(design: &cw_design::Design) -> &'static str {
     match design.design_intent() {
         cw_design::DesignIntent::Part => "PART",
-        cw_design::DesignIntent::Assembly => "ASSEMBLY",
+        cw_design::DesignIntent::Assembly => "ASSEMBLY_MODELING",
         cw_design::DesignIntent::Hybrid => "HYBRID",
     }
 }
