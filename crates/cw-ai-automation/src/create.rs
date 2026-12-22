@@ -9,9 +9,9 @@
 //! The design layer creates features through `add_feature` with the class's parameter
 //! roles; only the roles `cw-features` declares (extrude, hole, box, cylinder, thread)
 //! can carry values, so the schema fields without a matching role stay at the class
-//! defaults (pin). Sketch entities, construction planes, shells, materials and
-//! selections have no design-layer API (pins); the queries that need them fail with the
-//! pin's absence.
+//! defaults. Sketch entities, construction planes, shells, materials and selections
+//! have no design-layer API, so the types that need them report that they are
+//! unavailable.
 
 use serde_json::{Map, Value, json};
 
@@ -205,9 +205,7 @@ fn create_feature(
             if let Some(token) = design.entity_token(key) {
                 result.insert("entityToken".to_owned(), json!(tokens.encode(&token)));
             }
-            // bodyName: box and cylinder document it (§4.3); the design layer has no
-            // body API, so the field is null (pin). sphere, torus and coil results are
-            // not documented (capture pin).
+            // bodyName: the design layer reports no body names, so the field is null.
             result.insert("bodyName".to_owned(), Value::Null);
             Value::Object(result)
         }
@@ -218,8 +216,8 @@ fn create_feature(
 
 /// Creates a sketch at the marker (§4.4). The base-plane inputs (`basePlaneType`,
 /// `planeName`, `planeToken`, `faceToken`, `offsetDistance`) select the plane the
-/// original binds; the design layer has no sketch plane API (pin), so the sketch is
-/// created by name only.
+/// original binds; the design layer has no sketch plane API, so the sketch is created
+/// by name only.
 fn create_sketch(design: &mut Design, object: &Value, tokens: &mut TokenCache) -> Value {
     let Some(plane_type) = arg_str(object, "basePlaneType") else {
         return failure_object("missing required property basePlaneType");
@@ -239,7 +237,7 @@ fn create_sketch(design: &mut Design, object: &Value, tokens: &mut TokenCache) -
             let mut result = Map::new();
             result.insert("success".to_owned(), json!(true));
             result.insert("sketchName".to_owned(), json!(sketch_name));
-            // entityToken: the design layer exposes tokens for features only (pin).
+            // entityToken: the design layer gives sketches no token.
             result.insert("entityToken".to_owned(), Value::Null);
             let _ = tokens;
             Value::Object(result)
@@ -249,8 +247,7 @@ fn create_sketch(design: &mut Design, object: &Value, tokens: &mut TokenCache) -
 }
 
 /// Creates user parameters (§4): the `parameters` array of `{name, expression?, unit?,
-/// comment?, isFavorite?}`. Each item is one design transaction (pin: a batch is N
-/// transactions, not one).
+/// comment?, isFavorite?}`. Each item is its own design transaction.
 fn create_user_parameters(design: &mut Design, object: &Value) -> Value {
     let Some(items) = object.get("parameters").and_then(Value::as_array) else {
         return failure_object("missing required property parameters");
@@ -354,7 +351,7 @@ mod tests {
         assert_eq!(value["success"], true);
         assert!(value["featureName"].as_str().unwrap().starts_with("Box"));
         assert!(value["entityToken"].as_u64().is_some());
-        // bodyName: no body API (pin).
+        // bodyName: the design layer reports no body names.
         assert!(value["bodyName"].is_null());
     }
 
@@ -362,7 +359,7 @@ mod tests {
     fn box_defaults_are_five_five_three() {
         let mut tokens = TokenCache::new();
         let buffers = TokenBufferStore::new();
-        // The default expressions land in the class roles (§4.3; U-32 fixture).
+        // The default expressions land in the class roles (§4.3).
         let expressions = role_expressions("box", &json!({}));
         assert_eq!(expressions, vec!["5cm", "5cm", "3cm"][..]);
         let mut design = design();
@@ -443,7 +440,7 @@ mod tests {
         );
         assert_eq!(value["success"], true);
         assert_eq!(value["sketchName"], "Sketch1");
-        // entityToken: features only (pin).
+        // entityToken: the design layer gives sketches no token.
         assert!(value["entityToken"].is_null());
     }
 
