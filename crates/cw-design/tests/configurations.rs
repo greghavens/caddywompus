@@ -304,7 +304,9 @@ fn custom_theme_tables_group_and_return_columns() {
         .unwrap();
     d.set_config_cell_expression(&cell(&d, &r3, &cb), "9 mm")
         .unwrap();
-    let moved = d.move_config_columns(&top, std::slice::from_ref(&cb), &theme).unwrap();
+    let moved = d
+        .move_config_columns(&top, std::slice::from_ref(&cb), &theme)
+        .unwrap();
     assert_eq!(code(d.config_column_title(&cb)), 4);
     assert_eq!(d.config_column_table(&moved[0]).unwrap(), theme);
     assert_eq!(d.config_rows(&theme).unwrap().len(), 3);
