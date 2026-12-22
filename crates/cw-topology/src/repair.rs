@@ -3,7 +3,7 @@
 //! [`reverse_loop`] reverses a loop's cyclic order and flips every co-edge:
 //! the loop stays a closed chain and the face orientation flips (this is what
 //! a consistently oriented shell does to a mis-oriented face). [`flip_coedge`]
-//! flips a single co-edge (the kernel's Euler-operator direction flip); it can
+//! flips a single co-edge; it can
 //! break the loop's chaining, so re-run [`crate::validity::check`] after
 //! repairing. [`weld_vertices`] is the explicit tolerance-based merge of
 //! coincident vertices that updates the edge incidence.
@@ -13,8 +13,8 @@ use crate::ids::{CoEdgeId, LoopId, VertexId};
 use crate::topology::Topology;
 
 /// Flips every co-edge of a loop: reverses the cyclic order as well as each
-/// co-edge's direction, so the chained loop stays a closed chain (the kernel
-/// reverses the loop and flips every co-edge). The face orientation flips.
+/// co-edge's direction, so the chained loop stays a closed chain. The face
+/// orientation flips.
 /// Only co-edges that genuinely belong to this loop are flipped, each at
 /// most once: a stored loop listing another loop's co-edge or a duplicate
 /// cannot corrupt the other loop or flip the same co-edge twice.
