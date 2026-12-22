@@ -126,12 +126,12 @@ impl<'a> Tokenizer<'a> {
 
     #[inline]
     fn f64x2(&mut self) -> Result<[f64; 2]> {
-        Ok([self.f64()?, self.f64()?])
+        Ok([self.finite()?, self.finite()?])
     }
 
     #[inline]
     fn f64x3(&mut self) -> Result<[f64; 3]> {
-        Ok([self.f64()?, self.f64()?, self.f64()?])
+        Ok([self.finite()?, self.finite()?, self.finite()?])
     }
 
     /// Reads a raw (untagged) signed integer of the stream's width, as the header stores them.
@@ -161,32 +161,57 @@ impl<'a> Tokenizer<'a> {
         })
     }
 
-    /// Reads a signed length prefix of the stream's integer width for a token with tag `t`; a
-    /// negative value or one above [`MAX_WIDE_LEN`] fails.
+    /// Reads the length of a string token: one unsigned byte, a signed 2-byte value or a
+    /// signed integer of the stream's width. The kernel bounds the length plus one when it
+    /// reads a string token whole: a length of -1 is [`ErrorKind::IdentifierTooLong`], one of -2
+    /// or less, or of [`MAX_WIDE_LEN`] or more, is [`ErrorKind::Inconsistent`].
     #[inline]
-    fn wide_len(&mut self, t: u8) -> Result<usize> {
+    fn str_len(&mut self, form: StrForm) -> Result<usize> {
+        let at = self.pos;
+        let len = match form {
+            StrForm::Short => return Ok(usize::from(self.u8()?)),
+            StrForm::Medium => i64::from(self.u16()?.cast_signed()),
+            StrForm::Long | StrForm::Text { .. } => self.raw_int()?,
+        };
+        match len {
+            -1 => Err(SabError::new(ErrorKind::IdentifierTooLong, at)),
+            ..-1 => Err(SabError::new(
+                ErrorKind::Inconsistent("negative string length"),
+                at,
+            )),
+            // Non-negative, and below `MAX_WIDE_LEN` once checked.
+            _ if len >= MAX_WIDE_LEN as i64 => Err(SabError::new(
+                ErrorKind::Inconsistent("string length too large"),
+                at,
+            )),
+            _ => Ok(len as usize),
+        }
+    }
+
+    /// Reads the length of a text block: a signed integer of the stream's width from 0 to
+    /// [`MAX_WIDE_LEN`].
+    #[inline]
+    pub(crate) fn text_len(&mut self) -> Result<usize> {
         let at = self.pos;
         let len = self.raw_int()?;
-        let len =
-            usize::try_from(len).map_err(|_| SabError::new(ErrorKind::NegativeLength(len), at))?;
-        if len > MAX_WIDE_LEN {
-            return Err(SabError::new(ErrorKind::StringTooLong { tag: t, len }, at));
+        if len < 0 {
+            return Err(SabError::new(
+                ErrorKind::Inconsistent("negative text block length"),
+                at,
+            ));
         }
-        Ok(len)
+        if len > MAX_WIDE_LEN as i64 {
+            return Err(SabError::new(
+                ErrorKind::Inconsistent("text block length too large"),
+                at,
+            ));
+        }
+        Ok(len as usize)
     }
 
     #[inline]
     fn str(&mut self, form: StrForm) -> Result<Str<'a>> {
-        let len = match form {
-            StrForm::Short => usize::from(self.u8()?),
-            StrForm::Medium => {
-                let at = self.pos;
-                let len = self.u16()?.cast_signed();
-                usize::try_from(len)
-                    .map_err(|_| SabError::new(ErrorKind::NegativeLength(i64::from(len)), at))?
-            }
-            StrForm::Long => self.wide_len(tag::STR_LONG)?,
-        };
+        let len = self.str_len(form)?;
         Ok(Str {
             form,
             bytes: self.take(len)?,
@@ -199,8 +224,23 @@ impl<'a> Tokenizer<'a> {
         self.take(len)
     }
 
-    /// Reads the next token; `Ok(None)` at the end of the data. On error the position is left
-    /// at the start of the offending token.
+    /// A double that must be finite, as every double the kernel reads.
+    #[inline]
+    fn finite(&mut self) -> Result<f64> {
+        let at = self.pos;
+        let v = self.f64()?;
+        if v.is_finite() {
+            Ok(v)
+        } else {
+            Err(SabError::new(ErrorKind::Inconsistent("non-finite number"), at))
+        }
+    }
+
+    /// Reads the next token as the kernel reads one whole token: `Ok(None)` at the end of the
+    /// data. A byte that is not a token tag is a token of its own ([`Token::Unknown`]). The
+    /// kernel's checks apply: lengths (see [`Tokenizer::str_len`]), the 32-bit range of the
+    /// integers of 8-byte streams, finite numbers. On error the position is left at the start
+    /// of the offending token.
     #[inline]
     pub fn next_token(&mut self) -> Result<Option<Token<'a>>> {
         let start = self.pos;
@@ -213,8 +253,17 @@ impl<'a> Tokenizer<'a> {
             tag::CHAR => self.u8().map(Token::Char),
             tag::SHORT => self.u16().map(|v| Token::Short(v.cast_signed())),
             tag::INT => self.raw_int().map(Token::Int),
-            tag::FLOAT => self.f32().map(Token::Float),
-            tag::DOUBLE => self.f64().map(Token::Double),
+            tag::FLOAT => {
+                let at = self.pos;
+                self.f32().and_then(|v| {
+                    if v.is_finite() {
+                        Ok(Token::Float(v))
+                    } else {
+                        Err(SabError::new(ErrorKind::Inconsistent("non-finite number"), at))
+                    }
+                })
+            }
+            tag::DOUBLE => self.finite().map(Token::Double),
             tag::STR_SHORT => self.str(StrForm::Short).map(Token::Str),
             tag::STR_MEDIUM => self.str(StrForm::Medium).map(Token::Str),
             tag::TRUE => Ok(Token::Bool(true)),
@@ -227,7 +276,7 @@ impl<'a> Tokenizer<'a> {
             tag::END_RECORD => Ok(Token::EndRecord),
             tag::STR_LONG => self.str(StrForm::Long).map(Token::Str),
             tag::TEXT => self
-                .wide_len(tag::TEXT)
+                .text_len()
                 .and_then(|len| self.take(len))
                 .map(Token::Text),
             tag::POSITION => self.f64x3().map(Token::Position),
@@ -235,7 +284,7 @@ impl<'a> Tokenizer<'a> {
             tag::ENUM => self.raw_int().map(Token::Enum),
             tag::PARAM_POSITION => self.f64x2().map(Token::ParamPosition),
             tag::INT64 => self.i64().map(Token::Int64),
-            other => Err(SabError::new(ErrorKind::UnknownTag(other), start)),
+            other => Ok(Token::Unknown(other)),
         };
         match token {
             Ok(token) => Ok(Some(token)),
@@ -249,26 +298,25 @@ impl<'a> Tokenizer<'a> {
         }
     }
 
-    /// Skips the next token without decoding its value; returns its tag, or `None` at the end.
+    /// Skips the next token, with the checks of [`Tokenizer::next_token`]; returns its tag, or
+    /// `None` at the end.
     #[inline]
     pub fn skip_token(&mut self) -> Result<Option<u8>> {
         let start = self.pos;
         let Some(&t) = self.data.get(start) else {
             return Ok(None);
         };
-        // Integers of 8-byte streams are range-checked, so only 4-byte ones skip unread.
+        // Integers of 8-byte streams are range-checked and numbers must be finite, so only
+        // these skip unread.
         let narrow = self.format.width() == 4;
         let fixed = match t {
             tag::INT | tag::POINTER | tag::ENUM if narrow => Some(4),
             tag::BYTE | tag::CHAR => Some(1),
             tag::SHORT => Some(2),
-            tag::FLOAT => Some(4),
-            tag::DOUBLE | tag::INT64 => Some(8),
+            tag::INT64 => Some(8),
             tag::TRUE | tag::FALSE | tag::SUBTYPE_OPEN | tag::SUBTYPE_CLOSE | tag::END_RECORD => {
                 Some(0)
             }
-            tag::PARAM_POSITION => Some(16),
-            tag::POSITION | tag::VECTOR => Some(24),
             _ => None,
         };
         if let Some(n) = fixed {
