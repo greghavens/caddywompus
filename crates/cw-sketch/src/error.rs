@@ -302,6 +302,12 @@ impl SketchError {
                 // The §12 pattern resource and range limits.
                 "pattern_too_large" => "the pattern would create too many entities",
                 "pattern_out_of_range" => "a pattern copy would leave the finite coordinate range",
+                // Solving a new constraint or a driven dimension value.
+                "constraint_conflict" => {
+                    "the change conflicts with an existing constraint or driving dimension"
+                }
+                "dimension_not_drivable" => "this dimension cannot be driven to a new value",
+                "kind_mismatch" => "the two curves must both be lines or both be circles or arcs",
                 _ => "the geometry is not usable",
             },
             Self::MirrorInput(cond) => match *cond {
