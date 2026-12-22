@@ -384,7 +384,7 @@ impl Topology {
             .map_or(&[], |l| l.coedges.as_slice())
     }
 
-    /// The loops of a face, in kernel order (first is the outer loop).
+    /// The loops of a face, in insertion order (first is the outer loop).
     #[must_use]
     pub fn face_loops(&self, id: FaceId) -> &[LoopId] {
         self.parts
@@ -393,7 +393,7 @@ impl Topology {
             .map_or(&[], |f| f.loops.as_slice())
     }
 
-    /// The faces of a shell, in kernel order.
+    /// The faces of a shell, in insertion order.
     #[must_use]
     pub fn shell_faces(&self, id: ShellId) -> &[FaceId] {
         self.parts
@@ -437,8 +437,8 @@ impl Topology {
 
     /// True when the body is a closed solid: it has at least one lump, every
     /// lump has at least one shell and every shell is closed. Fails with
-    /// `MissingOrEmptyBody` when the body has no lumps (the kernel's solid
-    /// check fails on an empty body).
+    /// `MissingOrEmptyBody` when the body has no lumps (an empty body is
+    /// not a solid, and this crate reports it as an error).
     pub fn is_solid(&self, body: BodyId) -> Result<bool, TopologyError> {
         let Some(part) = self.body(body) else {
             return Err(TopologyError::MissingOrEmptyBody {
@@ -481,7 +481,7 @@ impl Topology {
         Ok(solid)
     }
 
-    /// The faces of a body (lumps to shells to faces), in kernel order.
+    /// The faces of a body (lumps to shells to faces), in insertion order.
     ///
     /// Repeated lump or shell ids in malformed parts would emit the same
     /// faces many times (cubic output on adversarial input); the first
