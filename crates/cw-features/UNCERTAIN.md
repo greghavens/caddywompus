@@ -1211,3 +1211,98 @@ follows the §4.4 path-pattern order precedent: `inputEntities`,
 `patternDistanceType` range check, then the same-kind validation.
 **Needs:** differential confirmation of the `createInput` argument null order.
 **Pin:** `rectangular_create_input_null_order`.
+
+### CF-120 — move default name key
+The §23.3 default-name table has no key for the move family. The model reads
+`FeatureMove` (the Revolve/Split/Mirror/PathPattern/RectangularPattern
+precedent for families the table misses) and the provisional display string
+`Move`.
+**Needs:** oracle readback of the default timeline name of a move created by
+`add`.
+**Pin:** `move_default_name_key`.
+
+### CF-121 — move roles provisional
+§24.6 is silent on the move families. The model allocates the parameters with
+provisional role strings taken from the API member names: `XDistance`,
+`YDistance`, `ZDistance` (TranslateXYZ and PointToPosition), `Distance`
+(TranslateAlongEntity); Rotate reuses the existing §24.6 role
+`Rotate Angle` (the header description wrongly calls the member a distance —
+it is the rotation angle). FreeMove and PointToPoint carry no parameter. The
+allocation order (X, Y, Z within the XYZ-style types) is also unconfirmed.
+**Needs:** oracle readback of the move parameter roles and their allocation
+order.
+**Pin:** `move_roles_provisional`.
+
+### CF-122 — move transform layout and tolerance
+The API takes a Matrix3D for FreeMove (orthogonal: no scale, no mirror). No
+matrix type exists in the workspace; the model stores the row-major entries of
+a 3×4 affine matrix and checks orthogonality with unit columns, pairwise
+orthogonality and det = +1 at a 1e-9 tolerance. The layout, the row/column
+convention and the API's actual tolerance are capture items.
+**Needs:** differential confirmation of the matrix layout and the
+orthogonality tolerance.
+**Pin:** `move_transform_layout`.
+
+### CF-123 — move add returns null on direct designs
+§4.2 settles that `add` returns **null** in a non-parametric design (the
+helper creates the feature but returns no feature handle). The model returns
+the feature view on both design kinds — the returned view carries the same
+identity the API discards.
+**Needs:** differential confirmation of the null return on direct designs.
+**Pin:** `move_add_null_direct`.
+
+### CF-124 — move initial moveMethodType
+The request's initial `moveMethodType` is FreeMove (5, the persisted value).
+The model fails `add` with code 3 when no `defineAs*` call has run (it does
+not default to FreeMove).
+**Needs:** differential confirmation of `add` with no `defineAs*` call.
+**Pin:** `move_initial_method_type`.
+
+### CF-125 — createInput null order
+The §4.2 retired `createInput(inputEntities, transform)` null order is not
+settled; the model follows the argument order: `inputEntities` (code 3), then
+`transform` (code 3).
+**Needs:** differential confirmation of the `createInput` argument null order.
+**Pin:** `move_create_input_null_order`.
+
+### CF-126 — createInput entity set
+The non-parametric docs allow a mix of bodies and features in the retired
+`createInput`; the parametric rule takes BRepBody objects only. The static
+create path has no design kind, so the model uses the parametric (narrower)
+rule.
+**Needs:** differential confirmation of the `createInput` entity set on a
+direct design.
+**Pin:** `move_create_input_entity_set`.
+
+### CF-127 — redefineAs* role re-allocation
+§4.2 does not settle whether the `redefineAs*` methods re-allocate the role
+parameters when they replace the move type. The model keeps the parameters
+allocated at `add` (a TranslateXYZ move redefined as Rotate keeps its
+`XDistance`/`YDistance`/`ZDistance` and gains no `Rotate Angle`).
+**Needs:** differential confirmation of the role parameters after `redefineAs*`.
+**Pin:** `move_redefine_no_reallocation`.
+
+### CF-128 — point-to-point accepted point classes
+The headers do not list the accepted point classes for point-to-point (they do
+for point-to-position: SketchPoint, ConstructionPoint, BRepVertex). §22.1
+settles only that BRepEdge and BRepFace failed in both slots. The model's
+`MovePointEntity` follows the point-to-position set.
+**Needs:** differential confirmation of the full accepted point set.
+**Pin:** `move_point_to_point_point_set`.
+
+### CF-129 — direct-design TweakFacesRequest path unmodelled
+§4.2 settles that the direct-design helper first sorts the input into faces
+and features and, if there are any, runs an `Na::TweakFacesRequest` before the
+move (compute layer). The model skips the sort and the tweak entirely — the
+feature record and its parameters are the same on both design kinds.
+**Needs:** differential confirmation of the face-sort/tweak path on direct
+designs.
+**Pin:** `move_direct_tweak_faces_unmodelled`.
+
+### CF-130 — createInput2 empty entity collection
+§4.2 settles the empty-collection failure for `add` (code 3) but not for
+`createInput2`. The model accepts an empty list at `createInput2` (the same
+kind passes vacuously) and fails at `add`.
+**Needs:** differential confirmation of `createInput2` with an empty entity
+list.
+**Pin:** `move_create_input2_empty`.

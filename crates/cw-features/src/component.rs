@@ -45,6 +45,7 @@ use crate::fillet::FilletState;
 use crate::hole::HoleState;
 use crate::loft::LoftState;
 use crate::mirror::MirrorState;
+use crate::r#move::MoveState;
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::path_pattern::PathPatternState;
 use crate::pipe::PipeState;
@@ -223,6 +224,10 @@ pub struct Component {
     /// that have been deleted. Stored on parametric designs only (§6.3 state
     /// pattern).
     rectangular_pattern_states: Vec<Option<RectangularPatternState>>,
+    /// The stored move state (M-Z §4.2), indexed by [`FeatureId`]; `None` for
+    /// features that are not moves or that have been deleted. Stored on
+    /// parametric designs only (§6.3 state pattern).
+    move_states: Vec<Option<MoveState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -269,6 +274,7 @@ impl Component {
             mirror_states: Vec::new(),
             path_pattern_states: Vec::new(),
             rectangular_pattern_states: Vec::new(),
+            move_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1254,6 +1260,43 @@ impl Component {
         self.rectangular_pattern_states[idx] = Some(state);
     }
 
+    /// The stored move state of a live move feature (M-Z §4.2), when it has
+    /// one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn move_state(&self, id: FeatureId) -> Option<&MoveState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.move_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored move state of a live move feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn move_state_mut(&mut self, id: FeatureId) -> Option<&mut MoveState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.move_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the move state of a move feature (the move `add` path allocates
+    /// the state; the table is parallel to the feature arena, `None` for
+    /// non-moves). A foreign handle stores nothing here (finding 2).
+    pub fn set_move_state(&mut self, id: FeatureId, state: MoveState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.move_states.len() <= idx {
+            self.move_states.resize(idx + 1, None);
+        }
+        self.move_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1563,6 +1606,10 @@ impl Component {
         }
         // The rectangular pattern table loses the feature with it too (M-Z §4.5).
         if let Some(slot) = self.rectangular_pattern_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The move table loses the feature with it too (M-Z §4.2).
+        if let Some(slot) = self.move_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

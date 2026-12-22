@@ -62,6 +62,7 @@ pub mod hole_add;
 pub mod hole_tables;
 pub mod loft;
 pub mod mirror;
+pub mod r#move;
 pub mod parameter;
 pub mod path_pattern;
 pub mod pattern_elements;
@@ -144,6 +145,10 @@ pub use loft::{
 pub use mirror::{
     DEFAULT_STITCH_TOLERANCE, MirrorEntity, MirrorFeature, MirrorFeatureInput, MirrorFeatures,
     MirrorPlane, MirrorState, add_mirror,
+};
+pub use r#move::{
+    MoveEntity, MoveFeature, MoveFeatureDefinition, MoveFeatureInput, MoveFeatures,
+    MoveLinearEntity, MovePointEntity, MoveState, MoveTransform, MoveType, add_move,
 };
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
 pub use path_pattern::{
