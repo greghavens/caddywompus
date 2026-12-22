@@ -1430,7 +1430,7 @@ mod tests {
             .set_quantity(ValueInput::Expression("1 cm".to_owned()))
             .unwrap();
         let err = add_circular_pattern(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(CircularPatternFeatures::new(&comp).count(), 1);
 
         // A length is not an angle either: code 6.
