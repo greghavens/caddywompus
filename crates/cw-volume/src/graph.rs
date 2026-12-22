@@ -14,7 +14,7 @@
 //! [`Graph::derived_model_type`]).
 //!
 //! Edit flow: every mutating method checks the shared edit preconditions (code 3) and the
-//! argument checks, then runs an undoable request (modelled in [`crate::requests`]).
+//! argument checks, then runs an undoable request (modelled in `requests`).
 //! A new connector is refused when a source or destination node is missing (outcome 6), on a
 //! self-join or a closed cycle (24), a pin index out of range (9), differing value types (10),
 //! an already connected destination input (11) or an already present connector (8); outcomes
@@ -616,8 +616,8 @@ impl Graph {
     /// `outputNode` ordinals 0–5 reach plus the two surface-pattern channels), the cell graph
     /// three (lattice and texture cell shape plus the surface-pattern cell shape). Channel
     /// nodes can be deleted like any other node.
-    #[must_use]
-    pub fn new(graph_type: GraphTypes) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(graph_type: GraphTypes) -> Self {
         Self::for_model(fresh_model_id(), graph_type, Arc::default())
     }
 
@@ -819,8 +819,8 @@ impl Graph {
     }
 
     /// The request log: the graph edit requests this graph has run, in order.
-    #[must_use]
-    pub fn request_log(&self) -> &RequestLog {
+    #[cfg(test)]
+    pub(crate) fn request_log(&self) -> &RequestLog {
         &self.log
     }
 
@@ -973,8 +973,8 @@ impl Graph {
     }
 
     /// `GraphNodePin.connect(otherPin)`: the edit preconditions (code 3), the shared pin
-    /// checks of [`Self::connector_pins`], then an undoable connect request; a connector it
-    /// refuses (see [`Self::check_new_connector`]) is code 3. A connection to an input pin
+    /// checks of `connector_pins`, then an undoable connect request; a connector it
+    /// refuses (see `check_new_connector`) is code 3. A connection to an input pin
     /// that is already connected replaces its existing connector; if the new connector is
     /// refused, the earlier connector stays.
     pub fn connect(&mut self, a: PinRef, b: PinRef, ctx: &EditContext) -> Result<(), VolumeError> {
