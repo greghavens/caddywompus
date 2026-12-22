@@ -26,7 +26,7 @@
 //!   the registry node types.
 //! - [`graph`]: `Graph`, `GraphNodes`, `GraphNode`, `GraphNodePin`, `GraphConnector` and the
 //!   `canEvaluateGraph` recursive input check.
-//! - [`refstore`]: the `AvkRefStore` reference store and the custom SDF callback registry.
+//! - [`refstore`]: the `ReferenceStore` reference store and the custom SDF callback registry.
 //! - [`model`]: `VolFieldModel` — the document model tying graphs, reference store, timeline and
 //!   volume type together.
 //! - [`sampler`]: `VolumetricSampler` and the sample types, including the level-set formula.
@@ -66,7 +66,7 @@ pub use properties::{
     GeometryProperty, GeometrySlot, NodeProperties, NodePropertyInstance, NodePropertyValue,
     StoredPath, TransformReferenceProperty,
 };
-pub use refstore::{AvkRefStore, BoundingBoxOut, CustomSDFCallbackEventHandler};
+pub use refstore::{ReferenceStore, BoundingBoxOut, CustomSDFCallbackEventHandler};
 pub use registry::{NodeDescription, NodeRegistry, PinDecl, PropertyDecl, PropertyKind};
 pub use requests::{GraphRequest, RequestLog};
 pub use sampler::{SampleValue, SamplingPlane, VolumetricSample, VolumetricSampler};
