@@ -501,11 +501,8 @@ impl Shell {
                 });
                 let n = plane.normal();
                 let normal = Vector3::new(n[0], n[1], n[2]);
-                let look_at = self
-                    .app
-                    .preferences
-                    .design()
-                    .auto_look_at_sketch;
+                let look_at = self.app.preferences.design.auto_look_at_sketch
+                    != cw_design::preferences::AutoLookAtSketch::Off;
                 if look_at {
                     let to = crate::canvas::look_along(&doc.camera, &doc.scene, normal);
                     self.transition_to(to);
