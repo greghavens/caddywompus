@@ -91,7 +91,7 @@ impl fmt::Display for EvalError {
                     "output length {actual} does not match input length {expected}"
                 )
             }
-            EvalError::InvalidTolerance => f.write_str("invalid argument 'tolerance'"),
+            EvalError::InvalidTolerance => f.write_str("argument 'tolerance' is invalid"),
             EvalError::Degenerate => f.write_str("degenerate geometry at the requested parameter"),
             EvalError::Unbounded => f.write_str("the parameter range is unbounded"),
             EvalError::NoSolution => f.write_str("no solution found"),
@@ -110,7 +110,7 @@ pub const PARAMETER_RANGE_RELATIVE_SLACK: f64 = 1e-10;
 /// Whether evaluating outside the parameter range fails (`true`) or extrapolates (`false`).
 ///
 /// Confirmed against Fusion (UNCERTAIN.md item 18) for curve point evaluation, 2D and 3D
-/// including batches: out-of-range parameters throw (details in the review registry), never
+/// including batches: out-of-range parameters throw, never
 /// extrapolate. [`check_parameter`] honours this; [`check_uv`] applies it per coordinate as
 /// cw-math's rule.
 pub const OUT_OF_RANGE_FAILS: bool = true;
@@ -191,7 +191,7 @@ pub fn check_batch(input_len: usize, output_len: usize) -> Result<(), EvalError>
 /// Confirmed against Fusion (UNCERTAIN.md item 18): the reference batch throws an out-of-range
 /// error when any element is out of range and publishes no output — cw-math keeps the earlier
 /// successful writes (divergence recorded, sentinel-output regression pins it). Scope note: the
-/// range-check details are recorded in the review registry — they establish fail-not-extrapolate
+/// recorded range checks establish fail-not-extrapolate
 /// but not cw-math's relative
 /// `1e-10` slack (a cw-math design choice).
 ///
@@ -244,7 +244,7 @@ mod tests {
         );
         assert_eq!(
             EvalError::InvalidTolerance.to_string(),
-            "invalid argument 'tolerance'"
+            "argument 'tolerance' is invalid"
         );
     }
 }
