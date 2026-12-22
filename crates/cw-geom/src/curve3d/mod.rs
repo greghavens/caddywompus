@@ -60,11 +60,12 @@ impl Curve3D {
         }
     }
 
-    /// Transforms the curve in place (see each type's `transform_by`; a NURBS curve accepts
-    /// any matrix).
+    /// Transforms the curve in place (see each type's `transform_by`). Every matrix is
+    /// accepted; a NURBS curve maps its control points, and keeps its definition when the
+    /// mapped curve would not be a valid NURBS curve (non-finite or invalid weights).
     ///
     /// # Errors
-    /// As the variant's `transform_by`; unchanged on error.
+    /// None; the `Result` keeps the transform shape.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         match self {
             Curve3D::Line(c) => c.transform_by(matrix),
