@@ -23,8 +23,9 @@
 //! (`#[ignore = "needs differential confirmation"]`).
 //!
 //! Units: the mesh layer works in millimetres internally (the import request's unit
-//! factor, §7.1 step 3); `cw-math` points are unitless and carry the file-unit
-//! values after the factor was applied by the caller-facing layers.
+//! factor, §7.1 step 3; registry cw-mesh r1 fix relocation B11); `cw-math` points
+//! are unitless and carry the file-unit values after the factor was applied by
+//! the caller-facing layers.
 
 pub mod body;
 pub mod enums;

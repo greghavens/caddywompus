@@ -33,9 +33,10 @@
 //!   code 2 — the helpers themselves are not reproduced here (the faceter gap).
 //!
 //! Not modelled (documented only): `nativeObject()`,
-//! `createForAssemblyContext(occurrence)`, the 32 private vtable placeholder
-//! slots of `MeshFeature`, and `Feature.bodies`/`faces` returning null on
-//! `MeshFeature`. `MeshConvertFeature` derives from `Feature` directly (§8.4).
+//! `createForAssemblyContext(occurrence)`, the private vtable placeholder
+//! slots of `MeshFeature` (count: registry D5), and `Feature.bodies`/`faces`
+//! returning null on `MeshFeature`. `MeshConvertFeature` derives from
+//! `Feature` directly (§8.4).
 
 // `MeshTimeline` intentionally holds `RefCell`/`Cell` state (single-threaded
 // design tool); the `Arc` is for shared ownership between a collection and its
@@ -477,19 +478,22 @@ impl MeshSelection {
 pub struct PlaneCutPlane;
 
 /// The local entitlement inputs of the §8.4 Convert method gate. The native
-/// local entitlement cache (`Ns::ServerEntitlementHelper`) holds two 2-byte
-/// flag pairs (offsets 0x11 and 0x1f), read as "known and restricted" [I],
-/// and the feature-pack switch for `productdesign.organic-mesh`. The cache is
-/// filled from Autodesk's servers (out of scope); the host keeps these local
-/// inputs so tests can drive both branches. Defaults: the restriction flags
-/// are "not restricted" and the organic feature pack is not enabled.
+/// local entitlement cache holds two 2-byte flag pairs (pair A and pair B,
+/// read as "known and restricted" [I]; the native offsets land in registry
+/// D1) and the feature-pack switch for the organic mesh pack (the native
+/// feature-pack identifier lands in registry D1). The cache is filled from
+/// Autodesk's servers (out of scope); the host keeps these local inputs so
+/// tests can drive both branches. Defaults: the restriction flags are "not
+/// restricted" and the organic feature pack is not enabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConvertEntitlements {
-    /// The 0x11 flag pair is known and restricted (both bytes non-zero).
-    known_and_restricted_0x11: bool,
-    /// The 0x1f flag pair is known and restricted (both bytes non-zero).
-    known_and_restricted_0x1f: bool,
-    /// The `productdesign.organic-mesh` feature pack is enabled.
+    /// The first flag pair (native pair A) is known and restricted (both
+    /// bytes non-zero).
+    known_and_restricted_pair_a: bool,
+    /// The second flag pair (native pair B) is known and restricted (both
+    /// bytes non-zero).
+    known_and_restricted_pair_b: bool,
+    /// The organic feature pack is enabled.
     organic_mesh_feature_pack_enabled: bool,
 }
 
@@ -500,15 +504,15 @@ impl ConvertEntitlements {
         Self::default()
     }
 
-    /// Sets the 0x11 restriction flag.
-    pub fn set_known_and_restricted_0x11(&mut self, value: bool) -> &Self {
-        self.known_and_restricted_0x11 = value;
+    /// Sets the first (pair A) restriction flag.
+    pub fn set_known_and_restricted_pair_a(&mut self, value: bool) -> &Self {
+        self.known_and_restricted_pair_a = value;
         self
     }
 
-    /// Sets the 0x1f restriction flag.
-    pub fn set_known_and_restricted_0x1f(&mut self, value: bool) -> &Self {
-        self.known_and_restricted_0x1f = value;
+    /// Sets the second (pair B) restriction flag.
+    pub fn set_known_and_restricted_pair_b(&mut self, value: bool) -> &Self {
+        self.known_and_restricted_pair_b = value;
         self
     }
 
@@ -522,7 +526,7 @@ impl ConvertEntitlements {
     /// check 2a: any non-zero method value is refused).
     #[must_use]
     pub fn any_restricted(&self) -> bool {
-        self.known_and_restricted_0x11 || self.known_and_restricted_0x1f
+        self.known_and_restricted_pair_a || self.known_and_restricted_pair_b
     }
 
     /// Whether the organic-mesh feature pack is enabled (§8.4 check 2b).
@@ -655,9 +659,9 @@ impl MeshCombineFeatureInput {
 }
 
 /// The existing `MeshCombineFeature` (§8.2). Derives from `MeshFeature`;
-/// `nativeObject()`, `createForAssemblyContext(occurrence)`, the 32 private
-/// vtable placeholder slots and `Feature.bodies`/`faces` returning null are
-/// documented, not modelled.
+/// `nativeObject()`, `createForAssemblyContext(occurrence)`, the private
+/// vtable placeholder slots (count: registry D5) and `Feature.bodies`/`faces`
+/// returning null are documented, not modelled.
 ///
 /// Every setter calls the §8.1 item 6 marker gate first. `targetBody` and
 /// `toolBodies` are rw; `isNewComponent` is **read-only** on the feature.
@@ -1148,9 +1152,8 @@ impl MeshConvertFeatureInput {
     /// 2a. any non-zero value (Prismatic or Organic) is refused when either
     ///     local entitlement flag pair is known and restricted;
     ///
-    /// 2b. **Organic only** is refused when the `productdesign.organic-mesh`
-    ///     feature pack is not enabled (Prismatic is not subject to the
-    ///     feature-pack test).
+    /// 2b. **Organic only** is refused when the organic feature pack is
+    ///     not enabled (Prismatic is not subject to the feature-pack test).
     pub fn set_method_type(&mut self, value: MeshConvertMethodTypes) -> Result<(), MeshError> {
         if !matches!(value, MeshConvertMethodTypes::Faceted) && self.entitlements.any_restricted() {
             return Err(MeshError::validation("meshConvertMethodType"));
@@ -4696,7 +4699,9 @@ mod tests {
         assert_eq!(input.method_type(), MeshConvertMethodTypes::Prismatic);
 
         // 2a: either flag pair known and restricted refuses any non-zero.
-        input.entitlements_mut().set_known_and_restricted_0x11(true);
+        input
+            .entitlements_mut()
+            .set_known_and_restricted_pair_a(true);
         assert_code(
             &input
                 .set_method_type(MeshConvertMethodTypes::Prismatic)
@@ -4721,7 +4726,7 @@ mod tests {
         // 2b: Organic only, refused without the feature pack, accepted with.
         input
             .entitlements_mut()
-            .set_known_and_restricted_0x11(false);
+            .set_known_and_restricted_pair_a(false);
         assert_code(
             &input
                 .set_method_type(MeshConvertMethodTypes::Organic)

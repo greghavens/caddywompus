@@ -13,7 +13,9 @@
 //! (the settled native details of §7.1: argument checks each code 3, normals
 //! ignored after validation, unreferenced nodes dropped and renumbered,
 //! coordinates narrowed to `f32` and interpreted as cm, index count not checked
-//! for multiple-of-3, non-finite coordinates not checked).
+//! for multiple-of-3, non-finite coordinates not checked). The native
+//! routing/branch-order details behind these behaviors are recorded in the
+//! registry (cw-mesh r1 fix relocation B2-B5).
 
 use crate::enums::MeshUnits;
 use crate::error::MeshError;
@@ -162,7 +164,7 @@ pub struct MeshBodies {
     list: MeshBodyList,
     /// The raw `units` ordinal of the last [`MeshBodies::add`] (§7.1 step 3):
     /// the native layer hands the derived factor to the import request, where
-    /// any integer outside 0..=4 is treated as millimetres.
+    /// any integer outside 0..=4 is treated as millimetres (registry B3).
     last_units: Option<i32>,
 }
 
@@ -210,6 +212,11 @@ impl MeshBodies {
     /// 5. the result list is the bodies appended to the component by this call;
     ///    **if the count did not grow, the call fails (code 2)**;
     /// 6. any import failure returns null (encoded here as code 2).
+    ///
+    /// The settled native two-layer routing behind these steps (the outer
+    /// extension match and the geometry-layer dispatch, including the
+    /// internal seven-character extension and the caller format flags) is
+    /// recorded in the registry (cw-mesh r1 fix relocation B2).
     ///
     /// Parametric design: the call itself makes a fresh mesh-type base feature
     /// to hold the result (the caller does no startEdit/finishEdit bracketing);
@@ -299,6 +306,8 @@ impl MeshBodies {
     ///
     /// Context (UNCERTAIN-23 resolved): works in both modes with no edit
     /// bracket; the returned body is the **first** body produced by the request.
+    /// The native check order behind these items is recorded in the registry
+    /// (cw-mesh r1 fix relocation B4).
     ///
     /// # Errors
     /// Code 3 for any argument-check failure; code 2 for an empty index list or

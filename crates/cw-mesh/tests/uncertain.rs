@@ -42,8 +42,9 @@ fn scratch_dir(tag: &str) -> PathBuf {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 1: import failure error texts are the crate's own (register 01).
-// Settled 2026-12-22 from the decompiled add_raw throw-sites (registry holds
-// the addresses): the failure codes split in two — code 3 for an unsupported
+// Settled 2026-12-22 from the decompiled import-add throw-sites (registry
+// holds the addresses and verbatim strings): the failure codes split in two —
+// code 3 for an unsupported
 // extension or bad filename parameter, code 2 for content/validation/execute
 // failures. The native throw-site texts are request-internal strings, not
 // user-facing file-naming texts, and the binding surfaces carry no
@@ -79,19 +80,22 @@ fn import_failure_error_texts_are_crate_own() {
 #[test]
 fn format_is_decided_by_extension_only() {
     let dir = scratch_dir("format_by_extension");
-    // A real ASCII STL renamed to .obj: the OBJ reader is selected, and STL
-    // content has no `v`/`f` statements, so the OBJ reader finds no geometry.
+    // A real ASCII STL renamed to .obj, driven through MeshBodies::add so the
+    // filename dispatch itself is under test: the extension selects the OBJ
+    // reader, and STL content has no `v`/`f` statements, so the OBJ reader
+    // finds no geometry (code 2).
     let misnamed = dir.join("misnamed.obj");
     let stl = "solid x\nfacet normal 0 0 1\n outer loop\n  vertex 0 0 0\n  vertex 1 0 0\n  vertex 0 1 0\n endloop\nendfacet\nendsolid x\n";
     std::fs::write(&misnamed, stl).unwrap();
-    let err = add_mesh_file(misnamed.to_str().unwrap(), ImportFormat::Obj, 10.0)
+    let mut bodies = MeshBodies::new();
+    let err = bodies
+        .add(Some(misnamed.to_str().unwrap()), 0, None)
         .expect_err("extension decides: OBJ reader fails on STL content");
     assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
 
     // An unsupported extension fails before any content is read (code 3).
     let unknown = dir.join("model.xyz");
     std::fs::write(&unknown, stl).unwrap();
-    let mut bodies = MeshBodies::new();
     let err = bodies
         .add(Some(unknown.to_str().unwrap()), 0, None)
         .expect_err("unsupported extension");
@@ -205,7 +209,8 @@ const UNIT_MODEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 #[test]
 fn tmf_build_items_and_components_pinned() {
     // Active regression since 2026-12-21: the build-item walk order and the
-    // recursive component expansion are confirmed from the decompiled loop.
+    // recursive component expansion are confirmed from the decompiled loop
+    // (registry C6).
     let dir = scratch_dir("tmf_components");
     // The component object expands recursively: its two references each
     // yield one body, in document order.
@@ -246,7 +251,8 @@ fn tmf_micron_unit_is_100x_too_large() {
     // 10 cm instead of 0.1 cm: the quirk is reproduced here [N]. Active
     // regression since 2026-12-21: the table is confirmed from the
     // decompiled unit-scale builder — every non-exact entry is an
-    // f32-widened constant and the crate's table is bit-identical.
+    // f32-widened constant and the crate's table is bit-identical
+    // (registry C2/C6).
     let dir = scratch_dir("tmf_micron");
     let file = dir.join("micron.3mf");
     std::fs::write(&file, make_3mf(UNIT_MODEL)).unwrap();
@@ -263,10 +269,10 @@ fn tmf_micron_unit_is_100x_too_large() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 5: OBJ groups in file order (register 83) — active regression
-// since 2026-12-22: confirmed from the decompiled atf_obj_producer parse+emit
-// body (one body per o/g group in file order; malformed input is lenient —
-// bad faces skipped, no geometry is code 2). The unnamed-group default name
-// is a recorded divergence: the crate keeps "MeshBody".
+// since 2026-12-22: confirmed from the decompiled OBJ producer parse+emit
+// body (registry C10; one body per o/g group in file order; malformed input
+// is lenient — bad faces skipped, no geometry is code 2). The unnamed-group
+// default name is a recorded divergence: the crate keeps "MeshBody".
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -284,6 +290,35 @@ fn obj_groups_in_file_order() {
     assert_eq!(bodies.len(), 2, "one body per o/g group");
     assert_eq!(bodies[0].name(), "first");
     assert_eq!(bodies[1].name(), "second");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// UNCERTAIN 5 (disposition alignment): a face whose normal reference is out
+// of range is skipped whole while parsing continues — the settled native
+// disposition (registry E1). Driven through MeshBodies::add: the malformed
+// face alongside a valid one changes the triangle count (the pre-fix crate
+// kept the malformed face; this test pins the aligned behavior).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn obj_out_of_range_normal_index_skips_face() {
+    let dir = scratch_dir("obj_bad_normal");
+    let file = dir.join("bad_normal.obj");
+    std::fs::write(
+        &file,
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nvn 0 0 1\n\
+         f 1/1/1 2/1/1 3/1/1\nf 1/1/2 2/1/1 3/1/1\n",
+    )
+    .unwrap();
+    let mut bodies = MeshBodies::new();
+    let produced = bodies
+        .add(Some(file.to_str().unwrap()), 0, None)
+        .expect("the valid face carries the body");
+    assert_eq!(produced.len(), 1);
+    // The first face is valid; the second references normal index 2, out of
+    // range (one vn collected) — that face is skipped, leaving one triangle.
+    assert_eq!(produced[0].mesh().triangle_count(), 1);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -433,12 +468,13 @@ fn wall_thickness_round_trips() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 11: convex hull (register 49) — resolved 2026-12-22. The kernel
-// is the GTE `ConvexHull3<float>` port (single-threaded). The wrapper widens
-// each vertex f32→f64, applies the caller's transform, narrows back to f32,
-// and fails with code 2 when there are no vertices. Degenerate hulls
-// (dimension below 3) are discarded with code 2. Vertices emit in ascending
-// sparse-id order widened to `double`; triangles remap through a compact
-// old-id→new-index table.
+// is the public GeometricTools `ConvexHull3<float>` port (single-threaded;
+// provenance established against the public upstream source — registry cw-mesh
+// r1 fix relocation A1-A17). The wrapper widens each vertex f32→f64, applies
+// the caller's transform, narrows back to f32, and fails with code 2 when
+// there are no vertices. Degenerate hulls (dimension below 3) are discarded
+// with code 2. Vertices emit in ascending sparse-id order widened to `double`;
+// triangles remap through a compact old-id→new-index table.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -541,11 +577,14 @@ fn obj_texture_coordinates_are_dropped() {
     )
     .unwrap();
     let bodies = add_mesh_file(file.to_str().unwrap(), ImportFormat::Obj, 10.0).expect("reads");
-    // The face parses (references validated), but the imported geometry's
-    // texture array is fed only by the document texture-image store (empty on
-    // a fresh import), so the file's vt lines never reach the geometry: the
-    // mesh stores positions only and no texture-coordinate array exists on the
-    // import path (UNCERTAIN.md item 13, resolved 2026-12-22).
+    // Coverage note: this test observes body count and node count only. The
+    // face parses (references validated), but the crate carries no
+    // texture-coordinate storage on the import path at all — "the file's vt
+    // lines never reach the geometry" is a structural fact of the container,
+    // not an observed array — plus the settled decompiled finding that the
+    // imported geometry's texture array is fed only by the document
+    // texture-image store, which is empty on a fresh import (UNCERTAIN.md
+    // item 13, resolved 2026-12-22; the registry holds the chain).
     assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0].mesh().node_count(), 3);
     std::fs::remove_dir_all(&dir).ok();

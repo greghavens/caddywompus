@@ -34,7 +34,9 @@
 //! equivalent. Repeated instances of one resource each contribute their own
 //! body; a cyclic component reference has no native counterpart (the native
 //! walk would exhaust the stack), so the depth guard below is a deliberate
-//! robustness divergence.
+//! robustness divergence. The settled native walk internals (Lib3MF
+//! model/reader, build-item iterator, missing-object exception with no catch)
+//! are recorded in the registry (cw-mesh r1 fix relocation C1-C6).
 
 use cw_zip::ZipArchive;
 use xml::attribute::OwnedAttribute;
@@ -47,7 +49,7 @@ use crate::mesh_data::{PolygonFace, PolygonMesh};
 /// The settled unit table (§7.1 step 8): millimetres per file unit. The
 /// native table holds single-precision constants widened to double when used
 /// (confirmed from the decompiled unit-scale builder, 2026-12-21; this table
-/// is bit-identical to it).
+/// is bit-identical to it — registry C2).
 ///
 /// **Quirk**: the micrometre entry is 0.1 mm, not the correct 0.001 mm — that
 /// is the native value — so micrometre files come in 100 times too large [N].
@@ -91,7 +93,7 @@ struct BuildItem {
 /// part, or invalid XML (the settled error texts are UNCERTAIN-01).
 pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
     // The file is read with a Lib3MF model and reader; a read failure raises a
-    // Lib3MF exception, so the import fails.
+    // Lib3MF exception, so the import fails (registry C3).
     let archive = ZipArchive::new(bytes)
         .map_err(|e| MeshError::internal(format!("3mf: cannot open package: {e}")))?;
     let model = find_model_part(&archive)?;
@@ -104,7 +106,8 @@ pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
     let doc = parse_model(text)?;
 
     // Walk the build items with the build-item iterator; each item contributes
-    // its results in iterator order (document order, settled 2026-12-21).
+    // its results in iterator order (document order, settled 2026-12-21 —
+    // registry C3).
     let unit_mm = f64::from(UNIT_MM[doc.unit]);
     let cm_per_unit = unit_mm * MM_TO_CM;
     let mut bodies = Vec::new();
@@ -112,7 +115,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
         let Some(object) = doc.object(item.object_id) else {
             // Settled (2026-12-21): the native walk throws a Lib3MF exception
             // when a build item's object lookup is null, and nothing in the
-            // walk catches it — the whole import fails.
+            // walk catches it — the whole import fails (registry C3).
             return Err(MeshError::internal(format!(
                 "3mf: build item references missing object {}",
                 item.object_id
@@ -334,7 +337,7 @@ fn parse_transform(text: &str) -> Option<cw_math::Matrix4> {
 /// Composes two transforms: `parent` after `local` (the local transform applies
 /// first, then the parent places the result). Settled (2026-12-21): this is the
 /// native order — the accumulated chain is the left operand, the child's local
-/// transform the right one.
+/// transform the right one (registry C4).
 fn compose(parent: &cw_math::Matrix4, local: &cw_math::Matrix4) -> cw_math::Matrix4 {
     let mut out = cw_math::Matrix4::IDENTITY;
     for r in 0..4 {
@@ -353,10 +356,10 @@ fn compose(parent: &cw_math::Matrix4, local: &cw_math::Matrix4) -> cw_math::Matr
 ///
 /// A mesh object with no triangles adds nothing. A components object is
 /// expanded through the recursive helper carrying the accumulated transform
-/// (the settled per-item routine); at each mesh leaf the same unit scale is
-/// applied. The `depth` guard breaks cyclic component references — a
-/// deliberate divergence: the native walk has no cycle guard and would
-/// exhaust the stack on a cyclic file.
+/// (the settled per-item routine — registry C5); at each mesh leaf the same
+/// unit scale is applied. The `depth` guard breaks cyclic component references
+/// — a deliberate divergence: the native walk has no cycle guard and would
+/// exhaust the stack on a cyclic file (registry C5).
 fn emit_leaves(
     object: &ObjectResource,
     accumulated: &cw_math::Matrix4,
@@ -372,7 +375,8 @@ fn emit_leaves(
         for (child_id, transform) in &object.components {
             let Some(child) = objects.get(*child_id as usize).and_then(|o| o.as_ref()) else {
                 // Settled (2026-12-21): a null component reference throws in
-                // the native walk, which has no catch — the import fails.
+                // the native walk, which has no catch — the import fails
+                // (registry C3).
                 return Err(MeshError::internal(format!(
                     "3mf: component references missing object {child_id}"
                 )));
@@ -663,7 +667,7 @@ mod tests {
 
     /// Settled (2026-12-21): a reference to a missing object — from a build
     /// item or from a component — throws in the native walk, which has no
-    /// catch, so the whole import fails with code 2.
+    /// catch, so the whole import fails with code 2 (registry C3).
     #[test]
     fn missing_object_reference_fails_import() {
         let model = r#"<?xml version="1.0" encoding="UTF-8"?>

@@ -14,6 +14,9 @@
 //!   unparseable lines is UNCERTAIN (error text, §12 item 01);
 //! - every body gets the full imported mesh; the file's coordinates are
 //!   unitless and scaled into cm by the caller.
+//!
+//! The settled native parser internals are recorded in the registry (cw-mesh
+//! r1 fix relocation C7-C10).
 
 use crate::MeshError;
 use crate::body::MeshBody;
@@ -53,7 +56,7 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
                 // Vertex normals: the form is accepted; a PolygonMesh normal is
                 // per node (§9.5) while an OBJ normal is per face corner, so
                 // the list is collected for the settled form check but not
-                // stored (UNCERTAIN-46/80 territory).
+                // stored (registry C8).
                 let v: Vec<f32> = tokens.filter_map(|t| t.parse().ok()).collect();
                 if v.len() >= 3 {
                     normals.push([v[0], v[1], v[2]]);
@@ -69,7 +72,7 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
                 let _ = !v.is_empty();
             }
             "f" => {
-                if let Some(face) = parse_face(&mut tokens, &positions) {
+                if let Some(face) = parse_face(&mut tokens, &positions, &normals) {
                     current.push(face);
                 }
             }
@@ -86,7 +89,7 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
             "l" | "p" => {
                 // Lines and patches: modelled as polygons with the referenced
                 // vertices (settled native behavior: n-gon data survives import).
-                if let Some(face) = parse_face(&mut tokens, &positions) {
+                if let Some(face) = parse_face(&mut tokens, &positions, &normals) {
                     current.push(face);
                 }
             }
@@ -121,8 +124,7 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
         // back to this fixed default. The native names an unnamed group with a
         // "Mesh."-prefixed string whose exact derivation is not cleanly
         // recoverable from the decompiled parse+emit body, so this
-        // filename-agnostic constant is a recorded divergence (UNCERTAIN.md
-        // item 5).
+        // filename-agnostic constant is a recorded divergence (registry C9).
         let mut body = MeshBody::new(if name.is_empty() {
             "MeshBody".to_string()
         } else {
@@ -143,10 +145,14 @@ pub fn read(bytes: &[u8], cm_per_unit: f64) -> Result<Vec<MeshBody>, MeshError> 
 /// three or more references become a face (three a triangle, four a quad, more
 /// an n-gon); a reference with too few parts is skipped (the whole face then
 /// fails). Texture and normal references are validated but not stored (which
-/// node they belong to is UNCERTAIN-80).
+/// node they belong to is UNCERTAIN-80). A normal reference that fails
+/// validation — a non-numeric token or an out-of-range index against the
+/// collected `vn` list — fails the whole face while parsing continues (the
+/// settled native disposition: the offending face is skipped, registry E1).
 fn parse_face<'a, I>(
     tokens: &mut std::iter::Peekable<I>,
     positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
 ) -> Option<PolygonFace>
 where
     I: Iterator<Item = &'a str>,
@@ -157,7 +163,10 @@ where
         let pos: i64 = parts.first().and_then(|p| p.parse().ok())?;
         let resolved = resolve(pos, positions.len())?;
         let _ = parts.get(1).and_then(|p| p.parse::<i64>().ok());
-        let _ = parts.get(2).and_then(|p| p.parse::<i64>().ok());
+        if let Some(n) = parts.get(2) {
+            let n: i64 = n.parse().ok()?;
+            let _ = resolve(n, normals.len())?;
+        }
         indices.push(resolved);
     }
     face_from_indices(indices)

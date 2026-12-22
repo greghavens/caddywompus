@@ -2,11 +2,11 @@
 //! (§9.4), [`PolygonMesh`] (§9.5), [`TextureImage`] (§9.6, hidden) and the
 //! [`TriangleMeshCalculator`] (§9.2).
 //!
-//! Coordinates are stored as `f32` (the native mesh-layer width: §7.1
-//! `addByTriangleMeshData` narrows coordinates to 32-bit floats before storing,
-//! and the API exposes widened `double` views of the same data). Node normals are
-//! **per node**, not per triangle (§9.3). Units: lengths cm, angles radians
-//! (dispatch Conventions).
+//! Coordinates are stored as `f32` (the native mesh-layer width — registry
+//! D9: §7.1 `addByTriangleMeshData` narrows coordinates to 32-bit floats
+//! before storing, and the API exposes widened `double` views of the same
+//! data). Node normals are **per node**, not per triangle (§9.3). Units:
+//! lengths cm, angles radians (dispatch Conventions).
 
 use cw_math::Point3;
 
@@ -308,9 +308,9 @@ impl PolygonFace {
 ///
 /// The triangle, quad and polygon index arrays index **both** the node array and
 /// the normal array with the same value (§9.5 [H]), so the normal array is
-/// addressed per node and its length equals `nodeCount`: the native
-/// `nodeCount` getter and the normal count are the same counter (identical
-/// code folding). Storage holds exactly one normal per vertex — there is no
+/// addressed per node and its length equals `nodeCount`: the native layer
+/// exposes both counts through one shared counter (registry D5). Storage
+/// holds exactly one normal per vertex — there is no
 /// crease mechanism in mesh storage (creases live in the selection tool) —
 /// so a node that needs two normals (sharp edge) must appear twice in the
 /// node array as distinct vertices; the normal array is never longer than
@@ -476,14 +476,15 @@ impl PolygonMesh {
 
     /// The per-node wall thickness, cm (§9.5 `wallThickness`).
     ///
-    /// Produced by `AMM::MMI_THICKNESS` (UNCERTAIN-48, resolved 2026-12-22):
-    /// a local ray kernel fans 20 rays around the flipped (inward) vertex
-    /// normal and stores the minimum unsigned ray-hit distance per vertex
-    /// (propagated to hit faces' vertices); a vertex no ray hits keeps
-    /// FLT_MAX ("infinitely thick"). The returned array is that per-vertex
-    /// vector copied verbatim; the X-layer hard-codes the float argument to
-    /// 1.0 (`getWallThickness(body, 1.0, &out)`, code 2 on a false result),
-    /// which feeds coloring/defect thresholds only, not the values.
+    /// Produced by the native thickness kernel (registry D6; UNCERTAIN-48,
+    /// resolved 2026-12-22): a local ray kernel fans 20 rays around the
+    /// flipped (inward) vertex normal and stores the minimum unsigned
+    /// ray-hit distance per vertex (propagated to hit faces' vertices); a
+    /// vertex no ray hits keeps FLT_MAX ("infinitely thick"). The returned
+    /// array is that per-vertex vector copied verbatim; the X-layer
+    /// hard-codes the float argument to 1.0 (`getWallThickness(body, 1.0,
+    /// &out)`, code 2 on a false result), which feeds coloring/defect
+    /// thresholds only, not the values.
     #[must_use]
     pub fn wall_thickness(&self) -> &[f32] {
         &self.wall_thickness
@@ -536,7 +537,7 @@ impl PolygonMesh {
         // Rust (no runtime class tag); noted here for the differential hook.
         let _ = other;
         Err(MeshError::internal(
-            "compareWith: AMM comparison kernel not reproduced (known gap, section 14)",
+            "compareWith: comparison kernel not reproduced (known gap, section 14)",
         ))
     }
 
@@ -719,8 +720,8 @@ impl TriangleMeshCalculator {
 
     /// The surface tolerance, cm (§9.2), or `None` when unset. A fresh
     /// calculator leaves this unset: the native constructor never writes the
-    /// tolerance slot and its allocator does not zero-fill, so `None` ("never
-    /// set") is the faithful encoding (UNCERTAIN-44).
+    /// tolerance slot and its allocator does not zero-fill (registry D7), so
+    /// `None` ("never set") is the faithful encoding (UNCERTAIN-44).
     #[must_use]
     pub fn surface_tolerance(&self) -> Option<f64> {
         self.surface_tolerance
@@ -787,7 +788,7 @@ impl TriangleMeshCalculator {
     /// the display meshes [I].
     ///
     /// The native path requires at least one face to mesh (internal error
-    /// otherwise) and runs `Ns::BREP::TriangleMeshFaceter` (`NsBody10`,
+    /// otherwise) and runs the native triangle mesher (registry D8;
     /// decompiled but not reproduced in this lane): passing the surface
     /// tolerance, the aspect ratio, the normal deviation and the side length,
     /// in that order. This lane has no faceter
@@ -799,7 +800,7 @@ impl TriangleMeshCalculator {
     /// Code 2: no face to mesh (the faceter is not reproduced in this lane).
     pub fn calculate(&self) -> Result<TriangleMesh, MeshError> {
         Err(MeshError::internal(
-            "calculate: no face to mesh (TriangleMeshFaceter not reproduced, section 14)",
+            "calculate: no face to mesh (faceter not reproduced, section 14)",
         ))
     }
 }

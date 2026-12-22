@@ -16,6 +16,9 @@
 //! 5. a file that passes neither test is not recognised: import failure
 //!    (code 2 here; the settled error text is UNCERTAIN-01).
 //!
+//! The settled native detection chain behind these steps is recorded in the
+//! registry (cw-mesh r1 fix relocation B8-B9).
+//!
 //! Binary layout: 80-byte header, `uint32` triangle count, then 50 bytes per
 //! facet (`float[3]` normal, `float[3 × 3]` vertices, `uint16` attribute).
 
@@ -186,7 +189,8 @@ fn read_binary(bytes: &[u8], cm_per_unit: f64) -> Result<PolygonMesh, MeshError>
     for _ in 0..count {
         if offset + 50 > bytes.len() {
             // Truncated: the settled native reader reads what it can; the
-            // partial facet is skipped here (text unknown, UNCERTAIN-01).
+            // partial facet is skipped here (text unknown, UNCERTAIN-01;
+            // registry B9).
             break;
         }
         let mut floats = [0f32; 12];

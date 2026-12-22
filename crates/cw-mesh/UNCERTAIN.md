@@ -1,18 +1,21 @@
 # Unconfirmed behavior in cw-mesh
 
 Each item below is the choice the crate makes where the mesh feature map
-(`tspline-mesh-volume`, § numbers) leaves a behaviour open.
-Each has a test in `tests/uncertain.rs` marked
-`#[ignore = "needs differential confirmation"]` that states what to compare
-against Fusion. Register references are to the §12 UNCERTAIN register of that
-feature map; items 25 and 26 are new and are proposed as register rows 89 and
-90.
+(`tspline-mesh-volume`, § numbers) leaves a behaviour open. Register
+references are to the §12 UNCERTAIN register of that feature map; items 25
+and 26 are new and are proposed as register rows 89 and 90. Pin state:
+eleven pins are active regressions (items 2–6, 8–13); thirteen Y pins stand
+ignored pending Wine-differential confirmation (items 1, 7, 14–24); two N
+pins stand ignored (items 25–26). Each ignored item has its test in
+`tests/uncertain.rs` marked `#[ignore = "needs differential confirmation"]`,
+stating what to compare against Fusion.
 
 ## Import (§7.1)
 
-1. **Import failure error texts** (register 01) — **pin stands, annotated
-   2026-12-22**. Settled from the decompiled `add_raw` throw-sites (the private
-   registry holds the addresses and verbatim strings): the failure codes split in
+1. **Import failure error texts** (register 01) — **pin stands, ignored
+   (annotated 2026-12-22)**. Settled from the decompiled import-add
+   throw-sites (the private registry holds the addresses and verbatim
+   strings): the failure codes split in
    two — code 3 for an unsupported extension or a bad filename parameter, code 2
    (`InternalValidationError`) for content, validation and execute failures. The
    native throw-site texts are request-internal strings, not user-facing
@@ -28,10 +31,11 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    including the dot); within STL, step 7 decides text vs binary from content.
    Confirmed from the decompiled import path: the outer layer matches the
    lower-cased last four characters against the three supported extensions
-   (no match fails with "Unsupport file format", code 3), and the geometry
-   layer lower-cases the filename and dispatches on the extension (.stl/.obj/
-   .3mf at four characters, the internal .ttmesh at seven), gated by caller
-   format flags. There is no content sniffing for OBJ or 3MF anywhere — the
+   (no match fails with code 3; the native throw-site text is a recorded
+   misspelling — registry B1), and the geometry layer lower-cases the
+   filename and dispatches on the extension (.stl/.obj/.3mf at four
+   characters, the internal .ttmesh at seven), gated by caller format flags
+   (registry B2). There is no content sniffing for OBJ or 3MF anywhere — the
    STL reader's own text/binary test is the only content check — so a misnamed
    file fails the chosen reader's test instead of being read as its real
    format, exactly as the crate models. Settled detail: a zero-triangle STL
@@ -39,7 +43,8 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    files under Wine (optional runtime differential). Isolated in
    `body::format_from_extension` /
    `readers::add_mesh_file`; test `format_is_decided_by_extension_only`
-   (active regression).
+   (active regression — drives a renamed file through `MeshBodies::add`, so
+   the filename dispatch itself is under test).
 3. **3MF build-item order, per-item results and transform composition**
    (register 83) — **resolved 2026-12-21**. Confirmed from the decompiled
    walk: build items are iterated in document order and each item's results
@@ -70,8 +75,8 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    Wine (optional runtime differential). Isolated in `readers::tmf`; test
    `tmf_micron_unit_is_100x_too_large` (active regression).
 5. **OBJ group order and malformed files** (register 83) — **resolved
-   2026-12-22**. Confirmed from the decompiled `atf_obj_producer` parse+emit
-   body (the private registry holds the addresses): the importer drives the
+   2026-12-22**. Confirmed from the decompiled OBJ producer parse+emit body
+   (registry C10): the importer drives the
    producer over the file and emits one polygon mesh per part/leaf in parse
    order, and the consumer records append in that order, so bodies come out
    one per `o`/`g` group in file order — as the crate does, with file-global
@@ -79,14 +84,18 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    handled leniently: an out-of-range vertex/normal index or a non-float
    token is reported as an event and the offending face/token is skipped
    while parsing continues; the whole file fails only when no geometry
-   results or the file cannot be opened, matching the crate's bad-face skip
-   and no-geometry code 2. The throw sites in the output-mesh accessors are
+   results or the file cannot be opened. The crate matches this disposition
+   (registry E1): a face whose normal reference fails validation — a
+   non-numeric token or an out-of-range index against the collected `vn`
+   list — is dropped whole while parsing continues, and no geometry is code
+   2. The throw sites in the output-mesh accessors are
    internal-misuse guards, not parse-path failures. Divergence: an unnamed
    group is named "MeshBody" here, while the native default is a "Mesh."-
    prefixed string whose exact derivation is not cleanly recoverable; the
    filename-agnostic reader keeps the constant. Compare: a multi-group
-   fixture and malformed files under Wine. Isolated in `readers::obj`; test
-   `obj_groups_in_file_order` (active regression).
+   fixture and malformed files under Wine. Isolated in `readers::obj`; tests
+   `obj_groups_in_file_order` and `obj_out_of_range_normal_index_skips_face`
+   (active regressions).
 
 ## `addByTriangleMeshData` (§7.1)
 
@@ -111,7 +120,8 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
 ## Mesh data (§9)
 
 7. **Calculator default `surfaceTolerance` and the `calculate` faceter**
-   (register 44). The default tolerance is settled: the constructor writes
+   (register 44) — **pin stands, ignored**. The default tolerance is settled:
+   the constructor writes
    the vtables, mesh manager, owning body and face vector but never writes
    the tolerance slot, and the allocator is a bare `malloc` wrapper with no
    zero-fill, so the native default is indeterminate (fresh-page `0.0` in
@@ -121,9 +131,9 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    faceter-setter failure; the faceter is configured in the order surface
    tolerance, aspect ratio, normal deviation, side length (aspect ratio and
    side length share one slot). The crate fails `calculate` with code 2 on
-   the no-face path, matching. The faceting kernel itself
-   (`Ns::BREP::TriangleMeshFaceter`, `NsBody10` — now decompiled) is not
-   reproduced in this lane and stays a Wine-differential parity target.
+   the no-face path, matching. The faceting kernel itself (the native
+   triangle-mesh faceter — decompiled but not reproduced in this lane;
+   registry D8) stays a Wine-differential parity target.
    Compare: read back a fresh calculator's tolerance and run `calculate`
    under Wine. Isolated in `TriangleMeshCalculator`; test
    `calculator_default_tolerance_is_unset`.
@@ -175,9 +185,9 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    so a 0.0 would read as a defect. The returned array is the per-vertex
    value vector copied verbatim, indexed by vertex id; the 1.0 float the
    X-layer hard-codes feeds coloring/defect thresholds only, not the values
-   (its error string names it literally, the body 4×4 transform rides along
-   through `duplicateGeometry`, and a false result throws code 2
-   `"InternalValidationError : meshBody->getWallThickness(1, wallthickness)"`).
+   (its error string names it literally and the body 4×4 transform rides
+   along through the geometry-duplication step — registry D4 — and a false
+   result throws code 2).
    The crate stores per-node values as given, signs accepted; the container
    matches. Compare: returned values on a known-thickness mesh under Wine
    (optional runtime differential). Isolated in `PolygonMesh`; test
@@ -187,8 +197,8 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
     private registry holds the addresses): the hull kernel is local to the
     mesh library and is a port of the GeometricTools incremental 3-D convex
     hull (the decompiled constants match the upstream implementation,
-    single-threaded — the thread-count argument at the call site is 0, so
-    the output order is deterministic). Hull input: the input-mesh vertices
+    single-threaded — the thread-count argument at the call site is 0
+    (registry A1), so the output order is deterministic). Hull input: the input-mesh vertices
     in ascending vertex-id order, widened to double, transformed by the
     caller's matrix (null = identity), narrowed back to float and packed
     densely. Output: vertices are emitted in ascending sparse-id order
@@ -238,11 +248,14 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
     not reach the geometry texture argument on the visible path); and the
     `displayMesh`-length half of register 80 stays a Wine-differential item
     outside cw-mesh. Isolated in `readers::obj` / `PolygonMesh`; test
-    `obj_texture_coordinates_are_dropped` (active regression).
+    `obj_texture_coordinates_are_dropped` (active regression — observes body
+    count and node count only; the crate carries no texture-coordinate
+    storage on the import path, so "vt never reaches the geometry" is a
+    structural fact of the container, not an observed array).
 
 ## Feature inputs and existing features (§8)
 
-14. **`ValueInput` out-of-range values at `add`** (register 31). Settled: no
+14. **`ValueInput` out-of-range values at `add`** (register 31) — **pin stands, ignored**. Settled: no
     range check at set time on any mesh-feature `ValueInput`. Open: whether
     `add` rejects or clamps out-of-range values (the execute helpers are
     disassembly-only). The crate's `add` accepts any finite value and stores it
@@ -254,105 +267,101 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
     Compare: sweep the boundaries under Wine. Isolated in the
     feature inputs' `set_*` methods and `from_input`; test
     `value_inputs_accept_out_of_range_values`.
-15. **Convert's unset `numberOfFaces`** (register 33). Settled: `numberOfFaces`
+15. **Convert's unset `numberOfFaces`** (register 33) — **pin stands, ignored**. Settled: `numberOfFaces`
     is unset on a fresh input (the getter returns null without an error). Open:
     the value `add` uses when it is unset. The crate creates the `ModelParameter`
     only when the input carried a value; the feature getter returns `None`
-    otherwise. Decompiled NaFusion10: `Ns::MeshConvertActionRequestContext`
-    holds `numberOfFaces` as an optional `Ns::Parameters::ParameterValue<int>`
-    behind trivial getters, so unset means "no value carried" and the kernel's
-    use of an unset value is Wine-differential parity. Compare: create the
+    otherwise. Decompiled NaFusion10: the convert request context holds
+    `numberOfFaces` as an optional parameter-value field behind trivial
+    getters (registry §12 row 15), so unset means "no value carried" and the
+    kernel's use of an unset value is Wine-differential parity. Compare: create the
     feature without setting it, read the
     ModelParameter. Isolated in `MeshConvertFeature`; test
     `convert_number_of_faces_stays_unset`.
-16. **Convert `add` in BaseFeature mode** (register 34). Open: what
+16. **Convert `add` in BaseFeature mode** (register 34) — **pin stands, ignored**. Open: what
     `MeshConvertFeatures.add` returns when `meshConvertOperationType` is
     `BaseFeatureMeshConvertOperationType` (the result would go into a base
     feature instead of a parametric convert feature). The crate returns the
     parametric feature regardless of the operation type. Decompiled
-    NaFusion10: the operation type rides into
-    `Ns::MeshConvertActionRequestContext` as a plain int field with no mode
-    branching in the context, so the base-feature routing is command/kernel
-    behavior — Wine-differential parity target. Compare: differential
+    NaFusion10: the operation type rides into the convert request context as
+    a plain int field with no mode branching there (registry §12 row 16), so
+    the base-feature routing is command/kernel behavior — Wine-differential
+    parity target. Compare: differential
     test under Wine. Isolated in `MeshConvertFeatures::add`; test
     `convert_base_feature_mode_returns_parametric`.
-17. **`boundaryTolerance` unit** (register 35). Open: the unit of
+17. **`boundaryTolerance` unit** (register 35) — **pin stands, ignored**. Open: the unit of
     `boundaryTolerance` (cm or relative). The crate stores the raw value in the
-    `ModelParameter` either way. Decompiled NaFusion10:
-    `Ns::MeshGenerateFaceGroupsActionRequestContext::getBoundaryTolerance` is
-    a trivial `ParameterValue<double>` field accessor storing the raw double,
-    so the unit convention is a kernel/consumer question — Wine-differential
+    `ModelParameter` either way. Decompiled NaFusion10: the face-groups request context's `getBoundaryTolerance` is a
+    trivial field accessor storing the raw double (registry §12 row 17), so
+    the unit convention is a kernel/consumer question — Wine-differential
     parity target. Compare: check the ModelParameter's unit under
     Wine. Isolated in `MeshGenerateFaceGroupsFeature`; test
     `boundary_tolerance_stored_raw`.
-18. **Plane Cut trim side when `isFlip=false`** (register 36). Open: which side
+18. **Plane Cut trim side when `isFlip=false`** (register 36) — **pin stands, ignored**. Open: which side
     Plane Cut trims when `isFlip` is false. The crate stores the flag and the
-    cut plane and reproduces no geometry. Decompiled NaFusion10:
-    `Ns::MeshPlaneCutActionRequestContext` stores the flip flag and cut-plane
-    path as fields and reproduces no geometry, so the trimmed side is kernel
-    behavior — Wine-differential parity target. Compare: differential test under
+    cut plane and reproduces no geometry. Decompiled NaFusion10: the plane-cut request context stores the flip flag and
+    cut-plane path as fields and reproduces no geometry (registry §12 row 18),
+    so the trimmed side is kernel behavior — Wine-differential parity target. Compare: differential test under
     Wine. Isolated in `MeshPlaneCutFeature`; test
     `plane_cut_is_flip_round_trips`.
-19. **Reduce's unset `proportion` and `facecount`** (register 37). Settled: both
+19. **Reduce's unset `proportion` and `facecount`** (register 37) — **pin stands, ignored**. Settled: both
     are unset on a fresh input (the getters fail, code 2); the header defaults
     are not even documented. Open: the values `add` uses when they are unset.
     The crate leaves the feature parameters unset (`None`). Decompiled
-    NaFusion10: `Ns::MeshReduceActionRequestContext` holds them as optional
-    `ParameterValue<double>` fields behind trivial getters, so unset means "no
-    value carried" and the kernel's use of unset values is Wine-differential
-    parity. Compare: create the
+    NaFusion10: the reduce request context holds them as optional
+    parameter-value fields behind trivial getters (registry §12 row 19), so
+    unset means "no value carried" and the kernel's use of unset values is
+    Wine-differential parity. Compare: create the
     feature without setting them, read the ModelParameters. Isolated in
     `MeshReduceFeature`; test `reduce_unset_parameters_fail_and_stay_unset`.
-20. **Remove in direct modeling** (register 38). Settled: `createInput` has no
+20. **Remove in direct modeling** (register 38) — **pin stands, ignored**. Settled: `createInput` has no
     design-type check; `add` fails with code 2 when its execute helper fails
     (§8.11). Open: whether the helper fails in direct mode, and the order of
     the returned features. The crate models the direct-mode helper as producing
     **no features** (an empty array), and in parametric mode one feature per
-    input body in input order [I]. Decompiled NaFusion10:
-    `Ns::MeshRemoveActionRequestContext::editFeature` only returns the cached
-    design-capture pointer, so the direct-mode failure and feature ordering live
-    in the command/kernel — Wine-differential parity target. Compare:
+    input body in input order [I]. Decompiled NaFusion10: the remove request context's `editFeature` only returns the
+    cached design-capture pointer (registry §12 row 20), so the direct-mode
+    failure and feature ordering live in the command/kernel — Wine-differential
+    parity target. Compare:
     differential test under Wine.
     Isolated in `MeshRemoveFeatures::add`; test
     `remove_direct_mode_is_empty_array`.
-21. **Shell thickness direction and sign** (register 39). Open: whether the
+21. **Shell thickness direction and sign** (register 39) — **pin stands, ignored**. Open: whether the
     shell grows inward or outward, and whether negative values are accepted.
     The header default 0.2 has no unit given (cm assumed from the internal-unit
     rule [I]). The crate stores the value as given — negative accepted, no
-    range check. Decompiled NaFusion10:
-    `Ns::MeshShellActionRequestContext::getThickness` is a trivial
-    `ParameterValue<double>` field accessor with no sign or range logic, so
+    range check. Decompiled NaFusion10: the shell request context's `getThickness` is a trivial field
+    accessor with no sign or range logic (registry §12 row 21), so
     direction/sign interpretation is kernel behavior — Wine-differential parity
     target. Compare: differential test under Wine. Isolated in
     `MeshShellFeature`; test `shell_thickness_stored_as_given`.
-22. **Tessellate's unset Custom `ValueInput`s** (register 40). Settled:
+22. **Tessellate's unset Custom `ValueInput`s** (register 40) — **pin stands, ignored**. Settled:
     `createQuads` defaults to false, refinement to Medium, and the four Custom
     `ValueInput`s (`surfaceDeviation`, `normalDeviation`, `maximumEdgeLength`,
     `aspectRatio`) are unset on the input. Open: the values `add` uses when
     they are unset. The crate leaves the feature parameters unset (`None`).
-    Decompiled NaFusion10: `Ns::TessellateActionRequestContext` (no `Mesh`
-    prefix) holds the four Custom inputs as optional `ParameterValue<double>`
-    fields behind trivial getters, so unset means "no value carried" and the
-    kernel's use of unset values is Wine-differential parity. Compare: create a
+    Decompiled NaFusion10: the tessellate request context (no `Mesh` prefix on the class)
+    holds the four Custom inputs as optional parameter-value fields behind
+    trivial getters (registry §12 row 22), so unset means "no value carried"
+    and the kernel's use of unset values is Wine-differential parity. Compare: create a
     Custom feature without setting them, read the
     ModelParameters. Isolated in `TessellateFeature`; test
     `tessellate_custom_inputs_stay_unset`.
-23. **Tessellate preset numerics** (register 41). Open: the numeric values
+23. **Tessellate preset numerics** (register 41) — **pin stands, ignored**. Open: the numeric values
     behind the High/Medium/Low tessellate presets. The crate stores only the
-    refinement type; no preset deviation values exist. Decompiled NaFusion10:
-    `Ns::TessellateActionRequestContext` stores only the refinement type plus
-    the four optional deviations the caller supplies — the preset names map to
-    deviation values in the command/UI layer, not in this context — so the
-    preset numerics are a Wine-differential parity target. Compare: read the
+    refinement type; no preset deviation values exist. Decompiled NaFusion10: the tessellate request context stores only the refinement type
+    plus the four optional deviations the caller supplies (registry §12 row 23)
+    — the preset names map to deviation values in the command/UI layer, not in
+    this context — so the preset numerics are a Wine-differential parity target. Compare: read the
     feature parameters after creation under Wine. Isolated in
     `TessellateFeature`; test `tessellate_presets_have_no_numeric_values`.
-24. **The six Repair rebuild styles** (register 03). Settled: all six
+24. **The six Repair rebuild styles** (register 03) — **pin stands, ignored**. Settled: all six
     `MeshRepairRebuildTypes` values (0 to 5) are accepted by the input and
     feature setters (validator settled [N] in `FusionXLayer10`). Open:
     does each of the six behave distinctly, given that the Rebuild comment
     mentions four styles? The crate accepts all six and reads each back.
-    Decompiled NaFusion10: `Ns::MeshRepairActionRequestContext` stores the
-    rebuild value as a field behind trivial getters, so acceptance is settled
+    Decompiled NaFusion10: the repair request context stores the rebuild value as a field
+    behind trivial getters (registry §12 row 24), so acceptance is settled
     but the six-way behavioral distinctness is kernel behavior —
     Wine-differential parity target.
     Compare: run Rebuild with all 6 values under Wine. Isolated in
@@ -361,7 +370,7 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
 
 ## New items (proposed register rows 89 and 90)
 
-25. **Timeline entry names** (proposed row 89). The native mesh timeline entry
+25. **Timeline entry names** (proposed row 89) — **pin stands, ignored**. The native mesh timeline entry
     names (the browser/timeline labels) are not recorded anywhere in §8. The
     crate generates sequential per-collection names: `MeshCombine1`,
     `MeshCombineFaceGroups1`, `MeshConvert1`, `MeshGenerateFaceGroups1`,
@@ -371,7 +380,7 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
     prefix (also unconfirmed). Compare: record the timeline after each `add`
     under Wine. Isolated in `MeshTimeline` / the collections' `add`; test
     `timeline_names_are_generated`.
-26. **ModelParameter identifiers outside Reduce** (proposed row 90). Reduce's
+26. **ModelParameter identifiers outside Reduce** (proposed row 90) — **pin stands, ignored**. Reduce's
     three parameter names are settled [N] (§8.7): `maxdev`, `proportion`,
     `facecount`. For every other feature the crate names the `ModelParameter`
     after the property identifier (`angleThreshold`, `numberOfFaces`,

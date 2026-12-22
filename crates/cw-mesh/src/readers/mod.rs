@@ -5,7 +5,9 @@
 //! coordinates the `units` argument scales into cm (cm ×1, mm ×0.1, m ×100,
 //! in ×2.54, ft ×30.48 — the request receives the millimetres-per-unit factor
 //! and converts to the document unit); a 3MF that declares its own units
-//! **ignores** `units` and uses the Lib3MF unit table (step 8).
+//! **ignores** `units` and uses the Lib3MF unit table (step 8). The settled
+//! native scaling chain is recorded in the registry (cw-mesh r1 fix
+//! relocation B6-B7).
 
 use std::fs;
 
@@ -38,7 +40,9 @@ pub enum ImportFormat {
 /// Code 2 (`InternalValidationError`) for any import failure: an unreadable
 /// file, an unrecognised STL (§7.1 step 7: "a file that passes neither test is
 /// not recognised"), or any parser failure. The settled error **texts** are not
-/// recorded (UNCERTAIN-01); the texts here are this crate's own.
+/// recorded (UNCERTAIN-01); the texts here are this crate's own. The settled
+/// native dispatch chain is recorded in the registry (cw-mesh r1 fix
+/// relocation B7).
 pub fn add_mesh_file(
     filename: &str,
     format: ImportFormat,
