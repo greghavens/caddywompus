@@ -72,6 +72,7 @@ pub mod fillet;
 pub mod form;
 pub mod hole;
 pub mod hole_add;
+pub(crate) mod hole_geometry;
 pub mod hole_tables;
 pub mod loft;
 pub mod mirror;
