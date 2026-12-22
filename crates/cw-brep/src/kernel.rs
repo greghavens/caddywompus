@@ -338,8 +338,8 @@ fn add_box_sheet(
 /// sphere body "has no loop at index 0" (§16.1a).
 ///
 /// The extent is the exact box of the sphere — centre ± radius on every axis. The
-/// kernel's `getEntityBox` is exact (§8) and the vertex-sampling rule cannot apply: a
-/// sphere body has no vertices (`UNCERTAIN.md` item 6 registers the open comparison).
+/// kernel's `getEntityBox` is exact (§8): the box comes from the surface, not from
+/// vertices (a sphere body has none).
 ///
 /// Two divergences follow from the loopless recorded representation and are accepted:
 /// cw-topology's validity flags the face (`FaceWithoutLoops`, outcome code 33 — the
@@ -1173,10 +1173,11 @@ fn segment_contacts_3d(a: Point3, b: Point3, c: Point3, d: Point3, tol: f64) -> 
 }
 
 // ---------------------------------------------------------------------------
-// booleans (§8 `booleanOperation`): the M1 engine, planar-polygon faces only
+// booleans (§8 `booleanOperation`): the planar engine (polyhedral operands; the prism
+// engine in `prism.rs` takes operands with cylinder faces)
 // ---------------------------------------------------------------------------
 
-/// The three boolean operations the M1 engine runs (§8 `booleanOperation`).
+/// The three boolean operations (§8 `booleanOperation`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BooleanOp {
     /// `Difference`: target pieces outside the tool are kept; kept tool pieces
@@ -4540,11 +4541,10 @@ fn copy_loop_chain(
     true
 }
 
-/// Wraps a finished topology into a temporary body. The extent follows the crate's
-/// sampling rule (from the vertices; curved geometry is not sampled, `UNCERTAIN.md`).
+/// Wraps a finished topology into a temporary body with its exact extent (the extremes
+/// of its edge curves and of its faces within their trims).
 fn finish(topo: Topology) -> BRepBody {
-    let points: Vec<Point3> = topo.parts().vertices.iter().map(|v| v.point).collect();
-    let extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
+    let extent = crate::extent::topology_extent(&topo, &|_| false);
     BRepBody::from_topology(topo, extent)
 }
 
@@ -5086,8 +5086,7 @@ fn curve_coincident_with_edges(curve: &Curve3D, edge_curves: &[Curve3D]) -> bool
     false
 }
 
-/// The silhouette curves as a wire body: free edges, no faces (`UNCERTAIN.md`
-/// item 10 registers the wire-body representation).
+/// The silhouette curves as a wire body: free edges, no faces.
 pub fn silhouette_wire_body(curves: Vec<Curve3D>) -> Result<BRepBody, BRepError> {
     let mut topo = Topology::new();
     // The wire body owns the free edges; it has no lumps, but the body must
