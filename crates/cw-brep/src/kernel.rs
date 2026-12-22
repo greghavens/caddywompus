@@ -4812,4 +4812,19 @@ mod tests {
         assert_eq!(wire.edges().len(), wire_edges_before);
         assert_eq!(box_body.faces().len(), 6);
     }
+
+    #[test]
+    fn outline_tolerance_floor_selects_the_default() {
+        // The 2×4×6 box: diagonal √56, floor 1e-5·√56 ≈ 7.483e-5, default √56/1000.
+        let diagonal = 56f64.sqrt();
+        let default = diagonal / 1000.0;
+        for t in [-1.0, 0.0, 1e-9, 7e-5, f64::NAN] {
+            assert!((outline_effective_tolerance(t, diagonal) - default).abs() < 1e-15);
+        }
+        assert!((default - 7.483e-3).abs() < 1e-6);
+        assert_eq!(outline_effective_tolerance(8e-5, diagonal), 8e-5);
+        // The absolute floor of 2e-6 governs a tiny body.
+        assert_eq!(outline_effective_tolerance(1.5e-6, 1e-3), 1e-3 / 1000.0);
+        assert_eq!(outline_effective_tolerance(3e-6, 1e-3), 3e-6);
+    }
 }
