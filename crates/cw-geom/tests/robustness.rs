@@ -247,6 +247,10 @@ fn huge_axes_are_normalised() {
     assert_eq!(c.axis(), Vector3::Z);
     let k = Circle3D::create_by_center(Point3::ORIGIN, Vector3::new(1e300, 0.0, 0.0), 1.0).unwrap();
     assert_eq!(k.normal(), Vector3::X);
+    // The frame follows the same rule: the arbitrary perpendicular of (1e300, 0, 0) is
+    // (0, 1e300, 0), scaled to (0, 1, 0), so parameter 0 sits at +Y.
+    let k0 = k.point_at(0.0).unwrap();
+    assert!(k0.distance_to(p3(0.0, 1.0, 0.0)) < 1e-12, "{k0:?}");
     let e = Ellipse2D::create(Point2::ORIGIN, Vector2::new(0.0, 1e300), 2.0, 1.0).unwrap();
     assert_eq!(e.major_axis(), Vector2::Y);
     // Plane: the rule is applied to the normal as given, then the axes are normalised.
@@ -254,6 +258,19 @@ fn huge_axes_are_normalised() {
     assert_eq!(p.u_direction(), Vector3::X);
     assert_eq!(p.v_direction(), Vector3::Y);
     assert_eq!(p.normal(), Vector3::Z);
+}
+
+#[test]
+fn tiny_perpendicular_gives_a_unit_circle_frame() {
+    // Normal (0, 6e-13, 9e-13): its length ≈ 1.08e-12 passes the 1e-12 zero-length guard,
+    // but the selected perpendicular (−6e-13, 0, 0) sits below that guard, so a guarded
+    // normalisation would leave it tiny and the unit circle would evaluate near its centre.
+    let n = Vector3::new(0.0, 6e-13, 9e-13);
+    let c = Circle3D::create_by_center(Point3::ORIGIN, n, 1.0).unwrap();
+    let r = c.reference_vector();
+    assert!((r - Vector3::new(-1.0, 0.0, 0.0)).length() < 1e-12, "{r:?}");
+    let p0 = c.point_at(0.0).unwrap();
+    assert!(p0.distance_to(Point3::ORIGIN) > 1.0 - 1e-12, "{p0:?}");
 }
 
 #[test]

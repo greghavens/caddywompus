@@ -9,6 +9,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cw_math::{Point2, Point3, Tolerance, Vector3};
 
+use crate::util::unit_scaled3;
+
 /// Whether a line segment whose start and end points coincide (under the global point
 /// tolerance) is rejected. Current choice: rejected.
 pub const LINE_REJECTS_COINCIDENT_POINTS: bool = true;
@@ -125,12 +127,14 @@ pub fn three_point_arc3d_reference(center: Point3, first: Point3) -> Vector3 {
 
 /// Reference direction (parameter 0) of a circle built from a centre and a normal. Current
 /// choice: the arbitrary perpendicular of the normal **as given** (the rule is applied to the
-/// raw components, not to a pre-normalised direction), normalised — so a normal given with a
-/// large enough length can land in a different rule branch than its unit direction.
+/// raw components, not to a pre-normalised direction), scaled to unit length by the scale-safe
+/// helper: a normal given with a large enough length can land in a different rule branch than
+/// its unit direction, and the selected perpendicular can sit below the zero-length
+/// tolerance, where a guarded normalisation would leave it unchanged.
 #[inline]
 #[must_use]
 pub fn circle_reference_direction(normal: Vector3) -> Vector3 {
-    normal.arbitrary_perpendicular().normalized()
+    unit_scaled3(normal.arbitrary_perpendicular())
 }
 
 /// Reference direction (parameter 0) of a `Circle3D` built from three points. Current choice:
