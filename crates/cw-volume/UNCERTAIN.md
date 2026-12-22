@@ -64,19 +64,12 @@ the volumetric feature map (section 12) where an item exists there.
    difference tangents, and nearest-ties-to-left. Isolated in `properties::cpmap_eval`; test
    `uncertain_interpolator_maths`.
    **Checked (2026-12-21): the segment evaluator is settled; the per-type maths
-   stands open.** The AVK core graph library's control-point-map segment evaluator (the struct name recorded in the
-   registry); other callers exist (the caller set and call-site locators recorded in the registry). Structure: empty map → 0.0;
-   clamp at both ends (x ≤ first key → first value; x ≥ last key → last value); the selection
-   rule supplies the evaluation (recorded in the registry).
-   The interpolation-type strings exist (type name, an unsupported-type diagnostic
-   and the cubic/smooth/linear/nearest kind names — recorded in the registry), and a callable
-   region is referenced (locators recorded in the registry) — but
-   the bodies are not transcribed, so the tangent rules, the Cubic/Smooth Hermite
-   assignment and Nearest's midpoint tie remain open. Caution: two of the referenced
-   addresses may be VolCircle-related (the type name recorded in the
-   registry); verify linkage before citing
-   them (addresses recorded in the registry).
-   The pin stands.
+   stands open.** The AVK core graph library's control-point-map segment evaluator is shared
+   with other callers. Structure: empty map → 0.0; clamp at both ends (x ≤ first key → first
+   value; x ≥ last key → last value); the selection rule supplies the evaluation. The
+   original names the cubic, smooth, linear and nearest interpolation kinds and reports an
+   unsupported kind, but the per-kind maths is not determined, so the tangent rules, the
+   Cubic/Smooth Hermite assignment and Nearest's midpoint tie remain open. The pin stands.
 5. **U-84 — defaults and formulas of the remaining nodes.** The noise, falloff, sine-wave,
    coordinate-mapper, smooth-minimum, function, operator and referenced-geometry nodes have no
    settled defaults or formulas (the five SDF primitives do). The crate implements reference
