@@ -125,15 +125,22 @@ that state what to compare against Fusion.
     centre excluded, mirroring the reference's input vector). Active regression
     `polygon_duplicate_constraint_error` in `tests/uncertain.rs`.
 
-15. **Fitted-spline degree validation and the <degree+1-point failure code.** §8.8 says the
-    fitted-spline body does not validate degree (any degree passes); the kernel fit with fewer
-    than degree+1 points would be attempted, and the crate's NURBS layer cannot run that fit —
-    the failure (if any) would be an internal error (code 2). The crate stores the degree as
-    given and attempts the fit only when at least degree+1 points exist; below that the
-    spline is created with the requested degree and a clamped-knot placeholder (no failure
-    observable without the kernel). §22.1 says both degrees 3 and 5 work from two points,
-    which contradicts the "kernel needs degree+1" reading — registered as a divergence in the
-    module doc.
+15. **Fitted-spline degree validation. RESOLVED (verified) — the premise was stale.** The
+    X14 fitted-spline API has **no degree parameter**: the analytics literal is
+    `add(adsk::core::ObjectCollection* fitPoints)` (X14:93266), and the body validates the
+    collection, not a degree. The previous entry described a degree-taking API and a kernel-fit
+    attempt the crate does not have. Verified behaviour: a null collection → code 3
+    "Invalid parameter fitPoints" (X14:93273); count < 2 → code 3 "fitPoitns lenth less than 1"
+    (X14:93278–93283 — the check is `count < 2` despite the "less than 1" spelling, and runs
+    before the entries are inspected); a null/invalid entry in a collection of two or more →
+    code 3 "Invalid parameter in fitPoints" (X14:93423). The crate's `add_fitted_spline` takes
+    no degree, matches all three strings, and now checks the count before the entries too
+    (it previously inspected entries first, so a one-item invalid collection returned the
+    per-entry error instead of the length error). The null-collection case is not expressible
+    in the crate's slice API; an empty slice takes the same length-error path an empty
+    collection does. The stored degree is 3 and the fit points are kept as-is — the reference's
+    kernel interpolation is not modelled (a documented simplification). Active regression
+    `fitted_spline_length_and_entry_errors` in `tests/uncertain.rs`.
 
 16. **Conic rho message text. RESOLVED (verified).** The message is verified verbatim: X14's
     conic creator rejects `rho <= 0.0 || 1.0 <= rho` with code 3 "invalid argument rhoValue"

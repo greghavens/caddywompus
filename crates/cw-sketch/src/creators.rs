@@ -1352,16 +1352,30 @@ impl Sketch {
     // ------------------------------------------------------------------
 
     /// §8.10 `SketchFitSpline::add(ObjectCollection fitPoints)`: the fitted spline through the
-    /// fit points. Null entries → code 3 "invalid parameter in fitPoints"; fewer than two
-    /// points → code 3 "fitPoitns lenth less than 1" (the reference's spelling).
+    /// fit points. The reference's API takes **no degree** (the analytics literal is
+    /// `add(adsk::core::ObjectCollection* fitPoints)`, X14:93266); the stored degree is 3
+    /// (the cubic interpolation default — the kernel's fit is not modelled yet).
+    ///
+    /// X14 checks the collection count before examining the entries (X14:93278–93283): a
+    /// collection with fewer than two items raises code 3 "fitPoitns lenth less than 1"
+    /// (the reference's spelling) without inspecting them — the crate matches. A null
+    /// collection raises "Invalid parameter fitPoints" (X14:93273), which a slice cannot
+    /// express; an empty slice takes the same length-error path an empty collection does. A
+    /// null/invalid entry in a collection of two or more raises code 3 "Invalid parameter in
+    /// fitPoints" (X14:93423).
     ///
     /// A foreign handle fails the internal sketch check with code 2
-    /// ("pPoint->sketch() == mSketch"). The stored degree is 3 (the cubic interpolation
-    /// default — the kernel's fit is not modelled yet; registered).
+    /// ("pPoint->sketch() == mSketch").
     pub fn add_fitted_spline(
         &mut self,
         fit_points: &[SplinePointArg<'_>],
     ) -> Result<EntityId, SketchError> {
+        // The count check runs before the entries are examined (X14:93278–93283): any
+        // collection with fewer than two items raises the length error regardless of their
+        // validity.
+        if fit_points.len() < 2 {
+            return Err(SketchError::InvalidGeometry("fit_points_length"));
+        }
         let mut points = Vec::with_capacity(fit_points.len());
         for p in fit_points {
             match p {
@@ -1385,9 +1399,6 @@ impl Sketch {
                 },
                 SplinePointArg::Other => return Err(SketchError::InvalidParameter("in fitPoints")),
             }
-        }
-        if points.len() < 2 {
-            return Err(SketchError::InvalidGeometry("fit_points_length"));
         }
         let degree = 3u32;
         let geometry = CurveGeometry::FittedSpline {

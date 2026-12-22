@@ -1,7 +1,7 @@
 //! Choices the crate makes where the XLayer bodies leave a behaviour open (see
 //! `UNCERTAIN.md`). Each test pins the current choice and is ignored until a differential run
-//! against Fusion confirms it; the choices with direct evidence (items 3, 4, 11, 12, 14) are
-//! active regressions here.
+//! against Fusion confirms it; the choices with direct evidence (items 3, 4, 11, 12, 14, 15,
+//! 16) are active regressions here.
 //!
 //! Four choices are pinned by ignored unit tests inside the crate instead, because the public
 //! API cannot construct them: the legacy-text `is2D` rule (item 2, `entity.rs`), the
@@ -9,7 +9,7 @@
 //! (item 5, `sketch.rs`) and the spline-trim divergence (item 13, `sketch.rs`).
 
 use cw_math::{Matrix4, Point3, Vector3};
-use cw_sketch::creators::PolygonInput;
+use cw_sketch::creators::{PolygonInput, SplinePointArg};
 use cw_sketch::{
     CurveGeometry, GeometricConstraint, MirrorInput, MirrorLineArg, PointArg, Sketch, SketchEntity,
     SketchError, SketchErrorCode, SketchPointHandle,
@@ -645,5 +645,53 @@ fn conic_rho_boundaries() {
     match curve_of(&s, id).geometry() {
         CurveGeometry::Conic { rho, .. } => assert_eq!(*rho, 0.5),
         _ => panic!("not a conic"),
+    }
+}
+
+/// The fitted-spline creator is verified (item 15): the reference's API takes no degree
+/// (`add(adsk::core::ObjectCollection* fitPoints)`, X14:93266) and checks the collection
+/// count before examining the entries — fewer than two items raise "fitPoitns lenth less
+/// than 1" (X14:93278–93283) without inspecting them, and a null/invalid entry in a
+/// collection of two or more raises "Invalid parameter in fitPoints" (X14:93423). The crate
+/// matches, including the count-first ordering.
+#[test]
+fn fitted_spline_length_and_entry_errors() {
+    let mut s = sketch();
+    // Fewer than two items: the length error wins regardless of entry validity.
+    let err = s.add_fitted_spline(&[]).unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "fitPoitns lenth less than 1");
+    let one = [SplinePointArg::Raw(Point3::new(0.0, 0.0, 0.0))];
+    assert_eq!(
+        s.add_fitted_spline(&one).unwrap_err().message(),
+        "fitPoitns lenth less than 1"
+    );
+    let one_bad = [SplinePointArg::Other];
+    assert_eq!(
+        s.add_fitted_spline(&one_bad).unwrap_err().message(),
+        "fitPoitns lenth less than 1"
+    );
+    // Two or more items with an invalid entry: the per-entry error.
+    let bad = [
+        SplinePointArg::Raw(Point3::new(0.0, 0.0, 0.0)),
+        SplinePointArg::Other,
+    ];
+    let err = s.add_fitted_spline(&bad).unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "Invalid parameter in fitPoints");
+    // Two valid points: the cubic fitted spline is created (degree fixed at 3).
+    let two = [
+        SplinePointArg::Raw(Point3::new(0.0, 0.0, 0.0)),
+        SplinePointArg::Raw(Point3::new(1.0, 1.0, 0.0)),
+    ];
+    let id = s.add_fitted_spline(&two).unwrap();
+    match curve_of(&s, id).geometry() {
+        CurveGeometry::FittedSpline {
+            degree, fit_points, ..
+        } => {
+            assert_eq!(*degree, 3);
+            assert_eq!(fit_points.len(), 2);
+        }
+        _ => panic!("not a fitted spline"),
     }
 }
