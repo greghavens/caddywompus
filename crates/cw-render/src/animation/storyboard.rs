@@ -229,28 +229,31 @@ impl Storyboard {
         self.animation_transform(path, t) * view.original_transform(path)
     }
 
-    /// The visibility action in effect for a component at time `t`. An instant action has
-    /// started from its time on, a duration action only after its start. Of the started
-    /// actions, the one whose interval contains `t` is in effect (the latest-starting when
-    /// several do); when none contains `t`, the started one with the latest end.
+    /// The visibility action in effect for a component at time `t`. The actor's visibility
+    /// actions are walked in storyboard order (enabled or not, scratch zone included); an
+    /// action starting after `t`, or of positive length starting exactly at `t`, is skipped.
+    /// The first remaining action is taken without further checks; after it, the first
+    /// action whose end is at or after `t` is taken and the walk stops, and otherwise an
+    /// action replaces the one taken when it ends later.
     fn effective_visibility(&self, path: &OccurrencePath, t: f64) -> Option<&Action> {
         let key = ActorKey::Component(path.clone());
-        let started: Vec<&Action> = self
+        let mut best: Option<&Action> = None;
+        for a in self
             .actions
             .iter()
-            .filter(|a| {
-                a.actor == key
-                    && a.enabled
-                    && matches!(a.payload, ActionPayload::Visibility { .. })
-                    && if a.instant { a.start <= t } else { a.start < t }
-            })
-            .collect();
-        started
-            .iter()
-            .rev()
-            .find(|a| t <= a.end)
-            .or_else(|| started.iter().max_by(|a, b| a.end.total_cmp(&b.end)))
-            .copied()
+            .filter(|a| a.actor == key && matches!(a.payload, ActionPayload::Visibility { .. }))
+        {
+            if a.start > t || (a.start == t && a.end - a.start > 0.0) {
+                continue;
+            }
+            match best {
+                None => best = Some(a),
+                Some(_) if a.end >= t => return Some(a),
+                Some(b) if a.end > b.end => best = Some(a),
+                Some(_) => {}
+            }
+        }
+        best
     }
 
     /// The visibility of a component at time `t`: the value of the visibility action in
@@ -706,6 +709,32 @@ mod tests {
             })
             .collect();
         assert_eq!(vis, vec![(false, 0.0), (true, 4.0)]);
+    }
+
+    #[test]
+    fn the_visibility_in_effect_follows_the_walk_rule() {
+        let (a, p) = assembly();
+        let vis = |id, visible, s: f64, e: f64, instant| Action {
+            id: ActionId(id),
+            actor: ActorKey::Component(p.clone()),
+            payload: ActionPayload::Visibility { visible },
+            start: s,
+            end: e,
+            instant,
+            enabled: true,
+        };
+        let mut sb = Storyboard::new("id".into(), "S".into());
+        sb.add_action(vis(1, false, 1.0, 3.0, false));
+        assert!(sb.visibility_at(&a, &p, 1.0));
+        assert!(!sb.visibility_at(&a, &p, 2.0));
+        let mut sb = Storyboard::new("id".into(), "S".into());
+        sb.add_action(vis(1, true, 0.0, 0.0, true));
+        sb.add_action(vis(2, false, 1.0, 3.0, false));
+        assert!(sb.visibility_at(&a, &p, 0.0));
+        assert!(!sb.visibility_at(&a, &p, 2.0));
+        // Past every action: the one ending last wins; the first one taken is kept on a tie.
+        sb.add_action(vis(3, true, 1.5, 3.0, false));
+        assert!(!sb.visibility_at(&a, &p, 5.0));
     }
 
     #[test]
