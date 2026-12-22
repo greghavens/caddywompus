@@ -430,6 +430,7 @@ pub fn test_data_root(manager: &ScriptManager) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::enums::LocationType;
     use crate::manager::tests::{Fixture, Script};
 
     fn table() -> Vec<CommandName<'static>> {
@@ -649,5 +650,158 @@ mod tests {
             Ok("None".to_owned())
         );
         assert_eq!(TextCommand::StopAll.full_name(), "Scripts.StopAll");
+    }
+
+    fn store(fixture: &Fixture) -> Option<String> {
+        std::fs::read_to_string(crate::store::store_path(fixture.manager.paths())).ok()
+    }
+
+    #[test]
+    fn load_script_registers_linked_and_queues_the_run() {
+        let mut fixture = Fixture::new();
+        let elsewhere = fixture.dir.path().join("elsewhere");
+        let entry = fixture.write_program(
+            &elsewhere,
+            "Loose",
+            r#"{"product": "Fusion", "type": "addin"}"#,
+            Script::default(),
+        );
+        let before = store(&fixture);
+        let mut commands = TextCommands::new(&mut fixture.manager);
+        assert_eq!(
+            commands.execute(&format!("APIDebug.loadScript \"{entry}\" /run")),
+            Ok(String::new())
+        );
+        // Queued, not yet running; running again is refused once it runs.
+        assert!(!commands.manager.is_running(&entry));
+        commands.manager.process_idle();
+        assert!(commands.manager.is_running(&entry));
+        assert_eq!(
+            commands.execute(&format!("apidebug.loadscript {entry} /RUN")),
+            Err(format!("{entry} could not be run"))
+        );
+        // Registering the same path again without /run succeeds.
+        assert_eq!(
+            commands.execute(&format!("APIDebug.loadScript {entry}")),
+            Ok(String::new())
+        );
+        let record = commands.manager.record(&entry).unwrap();
+        assert_eq!(record.location, LocationType::LINKED);
+        assert_eq!(record.kind(), ScriptKind::AddIn);
+        assert!(entry.folder().join(".vscode/launch.json").is_file());
+        // Stop, then unload; a second unload fails while the stop still succeeds.
+        assert_eq!(
+            commands.execute(&format!("APIDebug.stopScript {entry} /unload")),
+            Ok(String::new())
+        );
+        assert!(!commands.manager.is_running(&entry));
+        assert!(commands.manager.record(&entry).is_none());
+        assert_eq!(
+            commands.execute(&format!("APIDebug.stopScript {entry} /unload")),
+            Err(format!("{entry} could not be unloaded"))
+        );
+        assert_eq!(
+            commands.execute(&format!("APIDebug.stopScript {entry}")),
+            Ok(String::new())
+        );
+        assert!(commands.manager.unloaded().contains(&entry));
+        // Neither command rewrites the per-user list.
+        assert_eq!(store(&fixture), before);
+    }
+
+    #[test]
+    fn load_script_failures_in_order() {
+        let mut fixture = Fixture::new();
+        let elsewhere = fixture.dir.path().join("elsewhere");
+        let wrong_case = fixture.write_program(
+            &elsewhere,
+            "WrongCase",
+            r#"{"product": "Fusion", "type": "Script"}"#,
+            Script::default(),
+        );
+        let untyped = fixture.write_program(
+            &elsewhere,
+            "Untyped",
+            r#"{"product": "Fusion"}"#,
+            Script::default(),
+        );
+        let bare = elsewhere.join("Bare").join("Bare.py");
+        std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
+        std::fs::write(&bare, "# no manifest").unwrap();
+        let sample = fixture.add_program("Sample", "addin", Script::default());
+        let missing = elsewhere.join("Gone").join("Gone.py");
+        let mut commands = TextCommands::new(&mut fixture.manager);
+        let load = |commands: &mut TextCommands<'_>, rest: &str| {
+            commands.execute(&format!("APIDebug.loadScript {rest}"))
+        };
+        assert_eq!(
+            load(&mut commands, ""),
+            Err("a program path is needed".to_owned())
+        );
+        assert_eq!(
+            load(&mut commands, "\"\""),
+            Err("the program path is not valid".to_owned())
+        );
+        assert!(
+            load(&mut commands, &missing.to_string_lossy())
+                .unwrap_err()
+                .ends_with("does not exist")
+        );
+        assert!(
+            load(&mut commands, &bare.to_string_lossy())
+                .unwrap_err()
+                .starts_with("no manifest exists")
+        );
+        assert!(
+            load(&mut commands, untyped.as_str())
+                .unwrap_err()
+                .ends_with("names no type")
+        );
+        // `Script` is a script to the command but an add-in to the manifest's own kind.
+        assert_eq!(
+            load(&mut commands, wrong_case.as_str()),
+            Err(format!("{wrong_case} could not be added"))
+        );
+        // With a second positional argument the failure is not reported.
+        assert_eq!(
+            load(&mut commands, &format!("{wrong_case} extra")),
+            Ok(String::new())
+        );
+        assert!(commands.manager.record(&wrong_case).is_none());
+        // A known program of another kind fails; one of the same kind becomes linked.
+        std::fs::write(
+            sample.folder().join("Sample.manifest"),
+            r#"{"product": "Fusion", "type": "script"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load(&mut commands, sample.as_str()),
+            Err(format!("{sample} could not be added"))
+        );
+        std::fs::write(
+            sample.folder().join("Sample.manifest"),
+            r#"{"product": "Fusion", "type": "addin"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            commands.manager.record(&sample).unwrap().location,
+            LocationType::USER
+        );
+        assert_eq!(load(&mut commands, sample.as_str()), Ok(String::new()));
+        assert_eq!(
+            commands.manager.record(&sample).unwrap().location,
+            LocationType::LINKED
+        );
+        // stopScript makes the same first checks.
+        assert_eq!(
+            commands.execute("APIDebug.stopScript"),
+            Err("a program path is needed".to_owned())
+        );
+        assert!(
+            commands
+                .execute(&format!("APIDebug.stopScript {}", missing.display()))
+                .unwrap_err()
+                .ends_with("does not exist")
+        );
     }
 }
