@@ -1,11 +1,10 @@
 //! `cw-sketch`: the sketch layer of the Fusion API surface — the `Sketch` document, its typed
-//! entity collections, and the creation/editing methods with the validation semantics read off
-//! the decompiled `FusionXLayer10` bodies.
+//! entity collections, and the creation/editing methods with validation semantics that match
+//! the reference behaviour.
 //!
-//! Source of truth: the sketch feature map (derived from the decompile) cross-checked
-//! against the `*_raw` bodies in
-//! the XLayer function files (`Applications/Fusion/FusionXLayer10`). Where the bodies
-//! leave a behaviour open, the crate registers it in `UNCERTAIN.md` with an ignored pin test.
+//! Source of truth: the sketch behaviour specification, checked against the reference. Where
+//! a behaviour is not yet confirmed, the crate registers it in `UNCERTAIN.md` with an ignored
+//! pin test.
 
 pub mod auto_constrain;
 pub mod collections;
