@@ -842,7 +842,7 @@ mod tests {
         assert!(out.iter().all(|r| r.is_nan()));
     }
 
-    // P1: the safe public evaluator reports invalid indices/offsets instead of panicking.
+    // The safe public evaluator reports invalid indices/offsets instead of panicking.
 
     #[test]
     fn try_residuals_rejects_out_of_range_operand() {
