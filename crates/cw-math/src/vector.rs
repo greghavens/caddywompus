@@ -46,8 +46,17 @@ pub trait EuclideanVector:
     /// The zero vector.
     const ZERO: Self;
 
+    /// Number of components (2 or 3).
+    const DIMENSION: usize;
+
     /// Dot product.
     fn dot(self, other: Self) -> f64;
+
+    /// Curvature vector of a curve with first derivative `d1` and second derivative `d2`:
+    /// the vector toward the centre of curvature whose length is the curvature
+    /// `|d1 × d2| / |d1|³` (see [`Vector2::curvature_vector`] and
+    /// [`Vector3::curvature_vector`]).
+    fn curvature_vector(d1: Self, d2: Self) -> Self;
 
     /// Squared length.
     #[inline]
@@ -345,9 +354,14 @@ macro_rules! vector_common {
 
         impl EuclideanVector for $V {
             const ZERO: $V = $V::ZERO;
+            const DIMENSION: usize = $N;
             #[inline]
             fn dot(self, other: $V) -> f64 {
                 $V::dot(self, other)
+            }
+            #[inline]
+            fn curvature_vector(d1: $V, d2: $V) -> $V {
+                $V::curvature_vector(d1, d2)
             }
         }
     };
@@ -407,6 +421,22 @@ impl Vector2 {
     #[must_use]
     pub fn cross(self, o: Vector2) -> f64 {
         self.x * o.y - self.y * o.x
+    }
+
+    /// Curvature vector of a plane curve from its first two derivatives: with
+    /// `c = d1.x·d2.y − d1.y·d2.x` and `q = |d1|⁴`, the vector `(−d1.y·c / q, c·d1.x / q)`.
+    /// It is the left normal scaled by the curvature, so it points toward the centre of
+    /// curvature; a zero `d1` gives NaN components.
+    #[inline]
+    #[must_use]
+    pub fn curvature_vector(d1: Vector2, d2: Vector2) -> Vector2 {
+        let c = d1.x * d2.y - d1.y * d2.x;
+        let s = d1.y * d1.y + d1.x * d1.x;
+        let q = s * s;
+        Vector2 {
+            x: (-d1.y * c) / q,
+            y: (c * d1.x) / q,
+        }
     }
 
     /// The vector rotated by +90° (counter-clockwise): `(−y, x)`.
@@ -499,6 +529,23 @@ impl Vector3 {
             x: self.y * o.z - self.z * o.y,
             y: self.z * o.x - self.x * o.z,
             z: self.x * o.y - self.y * o.x,
+        }
+    }
+
+    /// Curvature vector of a space curve from its first two derivatives:
+    /// `((d1 × d2) × d1) / |d1|⁴`, divided component by component. Its length is the curvature
+    /// `|d1 × d2| / |d1|³` and it points toward the centre of curvature; a zero `d1` gives NaN
+    /// components.
+    #[inline]
+    #[must_use]
+    pub fn curvature_vector(d1: Vector3, d2: Vector3) -> Vector3 {
+        let w = d1.cross(d2).cross(d1);
+        let s = (d1.y * d1.y + d1.x * d1.x) + d1.z * d1.z;
+        let q = s * s;
+        Vector3 {
+            x: w.x / q,
+            y: w.y / q,
+            z: w.z / q,
         }
     }
 
