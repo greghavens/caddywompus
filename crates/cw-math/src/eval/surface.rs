@@ -1,9 +1,7 @@
 //! The surface evaluator trait.
 
 use crate::bbox::BoundingBox2;
-use crate::eval::{
-    CurveEvaluator2, EvalError, IsoDirection, check_batch, run_batch, untrimmed_iso_curve_span,
-};
+use crate::eval::{CurveEvaluator2, EvalError, IsoDirection, check_batch, check_uv, run_batch};
 use crate::interval::Interval;
 use crate::point::{Point2, Point3};
 use crate::vector::Vector3;
@@ -59,17 +57,14 @@ pub struct Periodicity {
     pub start: f64,
 }
 
-/// Length of the periodicity array for a non-periodic direction (`[0]` when 1,
-/// `[0, 0]` when 2). Confirmed-divergent (UNCERTAIN.md item 24): Fusion's parameter-anomaly
-/// export always emits size-2 arrays and uses `[0, 0]` for non-periodic directions; cw-math keeps the
-/// length-1 convention. This constant is the single place that decides it.
-pub const NOT_PERIODIC_ARRAY_LEN: usize = 1;
+/// Length of the periodicity array for a non-periodic direction: `[0, 0]`, the same length
+/// as a periodic direction's `[period, start]`.
+pub const NOT_PERIODIC_ARRAY_LEN: usize = 2;
 
 impl Periodicity {
-    /// cw-math's periodicity output for an optional periodicity: `[period, start]` when
-    /// periodic, otherwise `[0]` (see [`NOT_PERIODIC_ARRAY_LEN`]). Returned as a fixed buffer
-    /// and the number of valid entries. For Fusion's own output — always size-2 arrays — see
-    /// UNCERTAIN.md item 24.
+    /// The periodicity array for an optional periodicity: `[period, start]` when periodic,
+    /// otherwise `[0, 0]`. Returned as a fixed buffer and the number of valid entries, which
+    /// is always 2.
     #[inline]
     #[must_use]
     pub fn to_fusion_array(p: Option<Periodicity>) -> ([f64; 2], usize) {
@@ -139,125 +134,166 @@ pub struct ParamAnomaly {
     pub unbounded_v: bool,
 }
 
-/// Principal curvatures at one surface point.
+/// Curvature output at one surface point (see [`principal_curvatures`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PrincipalCurvatures {
-    /// Unit tangent direction of the maximum curvature. The minimum-curvature direction is
-    /// `normal × max_tangent`.
+    /// Tangent direction reported with the maximum curvature (unit unless zero-length).
     pub max_tangent: Vector3,
-    /// Maximum principal curvature (algebraically larger, sign per
-    /// [`surface_curvature_sign`]).
+    /// Reported maximum curvature.
     pub max_curvature: f64,
-    /// Minimum principal curvature.
+    /// Reported minimum curvature.
     pub min_curvature: f64,
 }
 
-/// Sign applied to normal curvatures before they are reported.
+/// Value reported for a curvature whose denominator vanishes (`−1e12` when the numerator is
+/// non-negative, `+1e12` otherwise).
+const FLAT_CURVATURE: f64 = 1e12;
+
+/// Curvature output of a geometry surface evaluator from the derivatives `d` and the unit
+/// normal `n` (the vector [`SurfaceEvaluator::normal_at_parameter`] returns).
 ///
-/// cw-math's own convention: with `-1.0`, a surface that bends away from its normal has
-/// positive curvature, so cw-math reports `+1/r` in both directions for a sphere with
-/// outward normals — cw-math's own result, not a reference read-back.
+/// The formula combines, in this order, `D0 = du`, `D1 = duu`, `D2 = dv`, `D3 = dvv`,
+/// `D4 = duv`: `e = D0·D0`, `f = D1·D0`, `g = D1·D1`, `l = N·D2`, `p = N·D3`, `q = N·D4`;
+/// `A = p·f − q·g`, `B = p·e + g·l`, `C = q·e − l·f`; `s = sqrt(|B² − 4AC|)`, `r1 = B − s`,
+/// `r2 = s + B`. Two coefficient pairs follow: `(r1, −2C)` and `(−2A, r1)` when
+/// `|r2| < |r1|`, else `(−2A, r2)` and `(r2, −2C)`; the second pair is negated when the pairs
+/// turn clockwise. Each pair `(x, y)` gives the direction `x·D0 + y·D1` (normalised unless
+/// zero-length) and the value `−num/den` with `num = q·x² + l·2xy + p·y²` and
+/// `den = f·2xy + e·x² + g·y²` (`∓1e12` when `den` is zero).
 ///
-/// The reference's exact sphere parity stays OPEN pending a fixture — the open parity
-/// question is recorded in `UNCERTAIN.md` item 22. This function is the single place that decides the sign.
-#[inline]
+/// Output: when the first value is at least the second, it is the maximum with its direction
+/// and the second is the minimum; otherwise (including NaN) the second value is reported as
+/// both maximum and minimum, with its direction. A plane or cylinder therefore reports
+/// `−1e12` for both with a zero tangent. This is the geometry evaluator's own formula, not the
+/// textbook principal curvatures.
 #[must_use]
-pub const fn surface_curvature_sign() -> f64 {
-    -1.0
+pub fn principal_curvatures(d: &SurfaceDerivatives, n: Vector3) -> PrincipalCurvatures {
+    let (d0, d1, d2, d3, d4) = (d.du, d.duu, d.dv, d.dvv, d.duv);
+    let e = (d0.y * d0.y + d0.x * d0.x) + d0.z * d0.z;
+    let f = (d1.y * d0.y + d1.x * d0.x) + d1.z * d0.z;
+    let g = (d1.y * d1.y + d1.x * d1.x) + d1.z * d1.z;
+    let l = (n.y * d2.y + n.x * d2.x) + n.z * d2.z;
+    let p = (n.y * d3.y + n.x * d3.x) + n.z * d3.z;
+    let q = (n.y * d4.y + n.x * d4.x) + n.z * d4.z;
+    let a = p * f - q * g;
+    let b = p * e - (-g) * l;
+    let c = q * e - l * f;
+    let s = (b * b - (a * 4.0) * c).abs().sqrt();
+    let r1 = b - s;
+    let r2 = s + b;
+    let a2 = a * (-2.0);
+    let c2 = c * (-2.0);
+    let ((x1, y1), (mut x2, mut y2)) = if r2.abs() < r1.abs() {
+        ((r1, c2), (a2, r1))
+    } else {
+        ((a2, r2), (r2, c2))
+    };
+    if (y2 * x1 - x2 * y1) < 0.0 {
+        x2 = -x2;
+        y2 = -y2;
+    }
+    let pair = |x: f64, y: f64| -> (Vector3, f64) {
+        let mut t = d0 * x + d1 * y;
+        if (t.y * t.y + t.x * t.x) + t.z * t.z > 1e-24 {
+            t = t.normalized();
+        }
+        let xx = x * x;
+        let yy = y * y;
+        let xy = (x + x) * y;
+        let num = (q * xx + l * xy) + p * yy;
+        let den = (f * xy + e * xx) + g * yy;
+        let k = if den == 0.0 {
+            if 0.0 <= num {
+                -FLAT_CURVATURE
+            } else {
+                FLAT_CURVATURE
+            }
+        } else {
+            (-num) / den
+        };
+        (t, k)
+    };
+    let (t1, k1) = pair(x1, y1);
+    let (t2, k2) = pair(x2, y2);
+    if k1 >= k2 {
+        PrincipalCurvatures {
+            max_tangent: t1,
+            max_curvature: k1,
+            min_curvature: k2,
+        }
+    } else {
+        PrincipalCurvatures {
+            max_tangent: t2,
+            max_curvature: k2,
+            min_curvature: k2,
+        }
+    }
 }
 
-/// Principal curvatures from first and second partials and the unit normal.
-///
-/// Uses the first fundamental form `E, F, G` and the second `L, M, N` (taken against
-/// `normal`, then multiplied by [`surface_curvature_sign`]). `max_curvature >= min_curvature`
-/// algebraically. At an umbilic point (equal curvatures) the max tangent is the unit `du`
-/// (cw-math's fallback convention; exact sphere/umbilic parity is an open question, see
-/// `UNCERTAIN.md` item 22).
-///
-/// # Errors
-/// [`EvalError::Degenerate`] when `du` and `dv` are parallel or zero (`EG − F² <= 0`).
-pub fn principal_curvatures(
-    d: &SurfaceDerivatives,
-    normal: Vector3,
-) -> Result<PrincipalCurvatures, EvalError> {
-    let e = d.du.dot(d.du);
-    let f = d.du.dot(d.dv);
-    let g = d.dv.dot(d.dv);
-    let sign = surface_curvature_sign();
-    let l = sign * d.duu.dot(normal);
-    let m = sign * d.duv.dot(normal);
-    let n = sign * d.dvv.dot(normal);
-    let den = e * g - f * f;
-    if den.is_nan() || den <= 0.0 {
-        return Err(EvalError::Degenerate);
-    }
-    // Shape operator S = I⁻¹·II = [[sa, sb], [sc, sd]] acting on (du, dv) coefficients. Its
-    // eigenvalues are the principal curvatures; the discriminant form below stays accurate at
-    // umbilic points, where H² − K would cancel catastrophically.
-    let inv = 1.0 / den;
-    let sa = (g * l - f * m) * inv;
-    let sb = (g * m - f * n) * inv;
-    let sc = (e * m - f * l) * inv;
-    let sd = (e * n - f * m) * inv;
-    let h = 0.5 * (sa + sd);
-    let half_diff = 0.5 * (sa - sd);
-    let disc = (half_diff * half_diff + sb * sc).max(0.0).sqrt();
-    let kmax = h + disc;
-    let kmin = h - disc;
-    let umbilic = disc <= 1e-12 * h.abs().max(disc).max(f64::MIN_POSITIVE);
-    let max_tangent = if umbilic {
-        d.du.normalized()
+/// Tolerance of the zero-partial test of [`surface_normal`] (cm per unit parameter).
+pub const ZERO_PARTIAL_TOLERANCE: f64 = 1e-10;
+
+/// Smallest squared length of `du × dv` (and of the limit normal) that is normalised.
+const NORMAL_MIN_SQUARED: f64 = 1e-20;
+
+/// Unit vector `v / |v|` (division per component) when `|v|² >= 1e-20`, else zero.
+#[inline]
+fn unit_or_zero(v: Vector3) -> Vector3 {
+    let s2 = (v.x * v.x + v.y * v.y) + v.z * v.z;
+    if s2 >= NORMAL_MIN_SQUARED {
+        v / s2.sqrt()
     } else {
-        // Two candidate eigenvectors of S for kmax; take the better conditioned one.
-        let c1 = d.du * sb + d.dv * (kmax - sa);
-        let c2 = d.du * (kmax - sd) + d.dv * sc;
-        let c = if c1.length_squared() >= c2.length_squared() {
-            c1
+        Vector3::ZERO
+    }
+}
+
+/// True when every component lies in `[−tol, tol]` and the squared length is at most `tol²`.
+#[inline]
+fn is_zero_partial(v: Vector3) -> bool {
+    let tol = ZERO_PARTIAL_TOLERANCE;
+    let within = |c: f64| -tol <= c && c <= tol;
+    within(v.x) && within(v.y) && within(v.z) && (v.y * v.y + v.x * v.x) + v.z * v.z <= tol * tol
+}
+
+/// The general surface normal from the partials in `d` (first and second order).
+///
+/// 1. `n = du × dv`; when `|n|² >= 1e-20` (an absolute threshold) the result is `n / |n|`.
+/// 2. Otherwise, when both partials are zero ([`ZERO_PARTIAL_TOLERANCE`] per component and
+///    in squared length), the result is the zero vector.
+/// 3. Otherwise a limit normal from the second partials: `duv × dv` when `du` is zero
+///    (negated when `v_past_mid`), `du × duv` when `dv` is zero (negated when `u_past_mid`),
+///    and for parallel partials `a = duu × dv + du × duv`, `b = du × dvv + duv × dv`: `b`
+///    (negated when `v_past_mid`) when `|a|² <= |b|²`, else `a` (negated when `u_past_mid`).
+///    It is normalised the same way, or zero when shorter.
+///
+/// `u_past_mid` / `v_past_mid` say whether the parameter lies past the midpoint of its range.
+/// The normal is never an error.
+#[must_use]
+pub fn surface_normal(d: &SurfaceDerivatives, u_past_mid: bool, v_past_mid: bool) -> Vector3 {
+    let n = d.du.cross(d.dv);
+    if (n.x * n.x + n.y * n.y) + n.z * n.z >= NORMAL_MIN_SQUARED {
+        return unit_or_zero(n);
+    }
+    let du_zero = is_zero_partial(d.du);
+    let dv_zero = is_zero_partial(d.dv);
+    if du_zero && dv_zero {
+        return Vector3::ZERO;
+    }
+    let flip = |m: Vector3, past: bool| if past { -m } else { m };
+    let m = if du_zero {
+        flip(d.duv.cross(d.dv), v_past_mid)
+    } else if dv_zero {
+        flip(d.du.cross(d.duv), u_past_mid)
+    } else {
+        let a = d.duu.cross(d.dv) + d.du.cross(d.duv);
+        let b = d.du.cross(d.dvv) + d.duv.cross(d.dv);
+        if a.length_squared() <= b.length_squared() {
+            flip(b, v_past_mid)
         } else {
-            c2
-        };
-        // Any non-zero candidate is a valid direction, however small the curvatures are, so
-        // normalise without the global vector tolerance (which would discard eigenvectors of
-        // a surface whose curvatures are tiny and fall back to the wrong direction).
-        let len = c.length();
-        if len > 0.0 && len.is_finite() {
-            c * (1.0 / len)
-        } else {
-            d.du.normalized()
+            flip(a, u_past_mid)
         }
     };
-    Ok(PrincipalCurvatures {
-        max_tangent,
-        max_curvature: kmax,
-        min_curvature: kmin,
-    })
-}
-
-/// Relative threshold of [`surface_normal`]: the normal is degenerate when
-/// `|du × dv| <= SURFACE_NORMAL_RELATIVE_TOLERANCE · |du| · |dv|`, i.e. when the sine of the
-/// angle between the partials is at most this value.
-pub const SURFACE_NORMAL_RELATIVE_TOLERANCE: f64 = 1e-12;
-
-/// Unit normal `du × dv / |du × dv|` from the first partials.
-///
-/// The degeneracy test is relative to the partials' lengths, so it does not depend on how the
-/// surface is parameterised (a plane with partials of length `1e-7` still has a normal), and
-/// is exact zero when either partial vanishes.
-///
-/// # Errors
-/// [`EvalError::Degenerate`] when either partial is zero, the partials are parallel within
-/// [`SURFACE_NORMAL_RELATIVE_TOLERANCE`], or the result is not finite.
-#[inline]
-pub fn surface_normal(du: Vector3, dv: Vector3) -> Result<Vector3, EvalError> {
-    let n = du.cross(dv);
-    let len = n.length();
-    let scale = du.length() * dv.length();
-    // Written so that a NaN anywhere also counts as degenerate.
-    let regular = len.is_finite() && len > SURFACE_NORMAL_RELATIVE_TOLERANCE * scale;
-    if !regular {
-        return Err(EvalError::Degenerate);
-    }
-    Ok(n * (1.0 / len))
+    unit_or_zero(m)
 }
 
 /// Fusion's parametric-range box from the U and V ranges: X holds U, Y holds V. Per
@@ -282,6 +318,13 @@ pub fn fusion_parametric_range(u: Interval, v: Interval) -> BoundingBox2 {
     }
 }
 
+/// Midpoint of a parameter range, `(start + end) · 0.5` (NaN for an unbounded range, which
+/// is never exceeded).
+#[inline]
+fn range_mid(r: Interval) -> f64 {
+    (r.start + r.end) * 0.5
+}
+
 /// Evaluates a parametric surface `S(u, v)`.
 ///
 /// Mirrors Fusion's surface evaluator. Parameters are passed as [`Point2`] with `x = u` and
@@ -292,8 +335,8 @@ pub fn fusion_parametric_range(u: Interval, v: Interval) -> BoundingBox2 {
 /// Required: [`u_range`](Self::u_range), [`v_range`](Self::v_range),
 /// [`evaluate`](Self::evaluate) and [`parameter_at_point`](Self::parameter_at_point). Override
 /// the period, closure and singularity queries as they apply, `normal_at_parameter` where the
-/// cross product of the partials vanishes (poles, apexes) or where the face orientation flips
-/// the normal, and any batch method with a faster path.
+/// surface has a closed-form normal (planes, spheres, tori, cones, cylinders) or where the
+/// face orientation flips the normal, and any batch method with a faster path.
 ///
 /// Iso-parametric curves and curves mapped from parameter space are provided as zero-copy
 /// adapters that implement [`CurveEvaluator3`](crate::eval::CurveEvaluator3):
@@ -302,13 +345,18 @@ pub fn fusion_parametric_range(u: Interval, v: Interval) -> BoundingBox2 {
 ///
 /// # Conventions of the provided methods
 ///
-/// - The normal is `du × dv`, normalised.
-/// - Principal curvatures follow [`principal_curvatures`].
+/// - Point and derivative queries validate their parameters with
+///   [`validate_uv`](Self::validate_uv) first. The normal and curvature queries do not: they
+///   evaluate at any parameter.
+/// - The normal follows [`surface_normal`] and never fails for degenerate partials.
+/// - Curvature follows [`principal_curvatures`].
+/// - A geometry evaluator reports no iso curve ([`iso_curve_spans`](Self::iso_curve_spans)
+///   gives no pieces); face evaluators override it.
 /// - [`area`](Self::area) fails with [`EvalError::NotSupported`]: Fusion provides area only
 ///   for face (topology) evaluators; in this trait, face evaluators override the provided
 ///   version.
-/// - Batch methods require every output slice to have the input's length and fail as a whole
-///   on the first failing element.
+/// - Batch methods follow [`run_batch`]: an empty input fails, output slices must match the
+///   input's length, and every element is validated before anything is written.
 pub trait SurfaceEvaluator {
     // ----- required -----
 
@@ -319,11 +367,11 @@ pub trait SurfaceEvaluator {
     /// Natural V range (same rules as [`u_range`](Self::u_range)).
     fn v_range(&self) -> Interval;
 
-    /// Point and partials up to `order` (0 to 3) at `uv`.
+    /// Point and partials up to `order` (0 to 3) at `uv`, computed at `uv` as given (no
+    /// validation).
     ///
     /// # Errors
-    /// Out-of-range or non-finite parameters (see [`check_uv`](crate::eval::check_uv)), or
-    /// implementation-specific failures.
+    /// Implementation-specific failures only.
     fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError>;
 
     /// Parameters of `point`. For a point on the surface (within model tolerance) this is its
@@ -372,17 +420,19 @@ pub trait SurfaceEvaluator {
         Singularities::NONE
     }
 
-    /// Fusion's parameter-anomaly data.
+    /// Fusion's parameter-anomaly data. A periodic direction reports its period and the lower
+    /// end of its range (0 when that end is unbounded).
     fn param_anomaly(&self) -> ParamAnomaly {
         let (u, v) = (self.u_range(), self.v_range());
+        let start = |r: Interval| if r.start.is_finite() { r.start } else { 0.0 };
         ParamAnomaly {
             periodicity_u: self.period_u().map(|period| Periodicity {
                 period,
-                start: u.start,
+                start: start(u),
             }),
             periodicity_v: self.period_v().map(|period| Periodicity {
                 period,
-                start: v.start,
+                start: start(v),
             }),
             singularities_u: self.singularities_u(),
             singularities_v: self.singularities_v(),
@@ -407,30 +457,30 @@ pub trait SurfaceEvaluator {
     }
 
     /// Iso-curve pieces: the parameter spans (in the running direction) of the iso curve with
-    /// the other parameter held at `fixed`, written to `out` in parameter order — cw-math's
-    /// buffer contract clears `out` before writing the spans. Build each piece with
+    /// the other parameter held at `fixed`, written to `out` in parameter order (`out` is
+    /// cleared first). Build each piece with
     /// [`IsoCurve::with_span`](crate::eval::IsoCurve::with_span).
     ///
-    /// The provided version is cw-math's geometry-evaluator rule: one untrimmed piece over the
-    /// full range ([`untrimmed_iso_curve_span`]) — a DIVERGENCE from Fusion, whose geometry
-    /// surface evaluators report no iso curve (`UNCERTAIN.md` item 23). Face evaluators
-    /// override it to report the pieces trimmed to the face, which can be several.
+    /// A geometry evaluator reports no iso curve: the provided version clears `out` and
+    /// succeeds, whatever `fixed` and `direction` are. Face evaluators override it to report
+    /// the pieces of the iso line trimmed to the face, which can be several.
     ///
     /// # Errors
-    /// When `fixed` is outside the other direction's range, or implementation failures.
+    /// None in the provided version; implementation failures in overrides.
     fn iso_curve_spans(
         &self,
         fixed: f64,
         direction: IsoDirection,
         out: &mut Vec<Interval>,
     ) -> Result<(), EvalError> {
-        untrimmed_iso_curve_span(self, fixed, direction, out)
+        let _ = (fixed, direction);
+        out.clear();
+        Ok(())
     }
 
     /// Model-curve pieces: the parameter spans of `curve` (a
     /// curve in this surface's `(u, v)` space) whose images form the model curve, written to
-    /// `out` in parameter order — cw-math's buffer contract clears `out` before writing the
-    /// spans. Build each piece with
+    /// `out` in parameter order (`out` is cleared first). Build each piece with
     /// [`CurveOnSurface::with_span`](crate::eval::CurveOnSurface::with_span).
     ///
     /// The provided version is the geometry-evaluator rule: one untrimmed piece over the
@@ -458,23 +508,43 @@ pub trait SurfaceEvaluator {
         Err(EvalError::NotSupported)
     }
 
+    // ----- validation -----
+
+    /// Whether `uv` may be evaluated by the point and derivative queries. Provided version:
+    /// [`check_uv`] over the ranges and periods.
+    ///
+    /// # Errors
+    /// As [`check_uv`].
+    #[inline]
+    fn validate_uv(&self, uv: Point2) -> Result<(), EvalError> {
+        check_uv(
+            self.u_range(),
+            self.v_range(),
+            self.period_u(),
+            self.period_v(),
+            uv,
+        )
+    }
+
     // ----- single evaluation -----
 
     /// Point at `uv`.
     ///
     /// # Errors
-    /// As [`evaluate`](Self::evaluate).
+    /// As [`validate_uv`](Self::validate_uv) and [`evaluate`](Self::evaluate).
     #[inline]
     fn point_at(&self, uv: Point2) -> Result<Point3, EvalError> {
+        self.validate_uv(uv)?;
         Ok(self.evaluate(uv, 0)?.point)
     }
 
     /// First partials `(du, dv)` at `uv`.
     ///
     /// # Errors
-    /// As [`evaluate`](Self::evaluate).
+    /// As [`point_at`](Self::point_at).
     #[inline]
     fn first_derivative(&self, uv: Point2) -> Result<(Vector3, Vector3), EvalError> {
+        self.validate_uv(uv)?;
         let d = self.evaluate(uv, 1)?;
         Ok((d.du, d.dv))
     }
@@ -482,9 +552,10 @@ pub trait SurfaceEvaluator {
     /// Second partials `(duu, duv, dvv)` at `uv`.
     ///
     /// # Errors
-    /// As [`evaluate`](Self::evaluate).
+    /// As [`point_at`](Self::point_at).
     #[inline]
     fn second_derivative(&self, uv: Point2) -> Result<(Vector3, Vector3, Vector3), EvalError> {
+        self.validate_uv(uv)?;
         let d = self.evaluate(uv, 2)?;
         Ok((d.duu, d.duv, d.dvv))
     }
@@ -493,22 +564,29 @@ pub trait SurfaceEvaluator {
     /// interface; use [`evaluate`](Self::evaluate) for them).
     ///
     /// # Errors
-    /// As [`evaluate`](Self::evaluate).
+    /// As [`point_at`](Self::point_at).
     #[inline]
     fn third_derivative(&self, uv: Point2) -> Result<(Vector3, Vector3), EvalError> {
+        self.validate_uv(uv)?;
         let d = self.evaluate(uv, 3)?;
         Ok((d.duuu, d.dvvv))
     }
 
-    /// Unit normal at `uv`: `du × dv`, normalised (see [`surface_normal`]).
+    /// Unit normal at `uv`, at any parameter (no range check). Provided version: the general
+    /// rule of [`surface_normal`] on derivatives up to order 2, with the range midpoints
+    /// deciding the side of a limit normal. Degenerate partials give a limit normal or the
+    /// zero vector, never an error.
     ///
     /// # Errors
-    /// [`EvalError::Degenerate`] where the partials are (nearly) parallel or zero, or as
-    /// [`evaluate`](Self::evaluate).
+    /// As [`evaluate`](Self::evaluate).
     #[inline]
     fn normal_at_parameter(&self, uv: Point2) -> Result<Vector3, EvalError> {
-        let d = self.evaluate(uv, 1)?;
-        surface_normal(d.du, d.dv)
+        let d = self.evaluate(uv, 2)?;
+        Ok(surface_normal(
+            &d,
+            uv.x > range_mid(self.u_range()),
+            uv.y > range_mid(self.v_range()),
+        ))
     }
 
     /// Unit normal at a point that should lie on the surface (its parameters are found with
@@ -522,14 +600,15 @@ pub trait SurfaceEvaluator {
         self.normal_at_parameter(self.parameter_at_point(point)?)
     }
 
-    /// Principal curvatures at `uv` (see [`principal_curvatures`]).
+    /// Curvature output at `uv` (see [`principal_curvatures`]), at any parameter (no range
+    /// check), with the normal from [`normal_at_parameter`](Self::normal_at_parameter).
     ///
     /// # Errors
-    /// As [`principal_curvatures`] and [`normal_at_parameter`](Self::normal_at_parameter).
+    /// As [`evaluate`](Self::evaluate) and [`normal_at_parameter`](Self::normal_at_parameter).
     fn curvature(&self, uv: Point2) -> Result<PrincipalCurvatures, EvalError> {
         let d = self.evaluate(uv, 2)?;
         let n = self.normal_at_parameter(uv)?;
-        principal_curvatures(&d, n)
+        Ok(principal_curvatures(&d, n))
     }
 
     // ----- batch evaluation -----
@@ -537,15 +616,20 @@ pub trait SurfaceEvaluator {
     /// Points at `uvs`, written to `out`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`], or the first element failure.
+    /// As [`run_batch`] with [`validate_uv`](Self::validate_uv).
     fn points_at(&self, uvs: &[Point2], out: &mut [Point3]) -> Result<(), EvalError> {
-        run_batch(uvs, out, |uv| self.point_at(uv))
+        run_batch(
+            uvs,
+            out,
+            |uv| self.validate_uv(uv),
+            |uv| Ok(self.evaluate(uv, 0)?.point),
+        )
     }
 
     /// First partials at `uvs`, written to `du` and `dv`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`] (any output), or the first element failure.
+    /// As [`points_at`](Self::points_at) (every output's length is checked).
     fn first_derivatives(
         &self,
         uvs: &[Point2],
@@ -554,8 +638,12 @@ pub trait SurfaceEvaluator {
     ) -> Result<(), EvalError> {
         check_batch(uvs.len(), du.len())?;
         check_batch(uvs.len(), dv.len())?;
+        for &uv in uvs {
+            self.validate_uv(uv)?;
+        }
         for (i, &uv) in uvs.iter().enumerate() {
-            (du[i], dv[i]) = self.first_derivative(uv)?;
+            let d = self.evaluate(uv, 1)?;
+            (du[i], dv[i]) = (d.du, d.dv);
         }
         Ok(())
     }
@@ -563,7 +651,7 @@ pub trait SurfaceEvaluator {
     /// Second partials at `uvs`, written to `duu`, `duv` and `dvv`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`] (any output), or the first element failure.
+    /// As [`points_at`](Self::points_at) (every output's length is checked).
     fn second_derivatives(
         &self,
         uvs: &[Point2],
@@ -574,8 +662,12 @@ pub trait SurfaceEvaluator {
         check_batch(uvs.len(), duu.len())?;
         check_batch(uvs.len(), duv.len())?;
         check_batch(uvs.len(), dvv.len())?;
+        for &uv in uvs {
+            self.validate_uv(uv)?;
+        }
         for (i, &uv) in uvs.iter().enumerate() {
-            (duu[i], duv[i], dvv[i]) = self.second_derivative(uv)?;
+            let d = self.evaluate(uv, 2)?;
+            (duu[i], duv[i], dvv[i]) = (d.duu, d.duv, d.dvv);
         }
         Ok(())
     }
@@ -583,7 +675,7 @@ pub trait SurfaceEvaluator {
     /// Pure third partials at `uvs`, written to `duuu` and `dvvv`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`] (any output), or the first element failure.
+    /// As [`points_at`](Self::points_at) (every output's length is checked).
     fn third_derivatives(
         &self,
         uvs: &[Point2],
@@ -592,41 +684,46 @@ pub trait SurfaceEvaluator {
     ) -> Result<(), EvalError> {
         check_batch(uvs.len(), duuu.len())?;
         check_batch(uvs.len(), dvvv.len())?;
+        for &uv in uvs {
+            self.validate_uv(uv)?;
+        }
         for (i, &uv) in uvs.iter().enumerate() {
-            (duuu[i], dvvv[i]) = self.third_derivative(uv)?;
+            let d = self.evaluate(uv, 3)?;
+            (duuu[i], dvvv[i]) = (d.duuu, d.dvvv);
         }
         Ok(())
     }
 
-    /// Normals at `uvs`, written to `out`.
+    /// Normals at `uvs` (no range check), written to `out`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`], or the first element failure.
+    /// As [`check_batch`], or the first evaluation failure.
     fn normals_at_parameters(&self, uvs: &[Point2], out: &mut [Vector3]) -> Result<(), EvalError> {
-        run_batch(uvs, out, |uv| self.normal_at_parameter(uv))
+        run_batch(uvs, out, |_| Ok(()), |uv| self.normal_at_parameter(uv))
     }
 
     /// Normals at points on the surface, written to `out`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`], or the first element failure.
+    /// As [`check_batch`], or the first element failure.
     fn normals_at_points(&self, points: &[Point3], out: &mut [Vector3]) -> Result<(), EvalError> {
-        run_batch(points, out, |p| self.normal_at_point(p))
+        run_batch(points, out, |_| Ok(()), |p| self.normal_at_point(p))
     }
 
     /// Parameters of `points`, written to `out`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`], or the first element failure.
+    /// As [`check_batch`], or the first element failure.
     fn parameters_at_points(&self, points: &[Point3], out: &mut [Point2]) -> Result<(), EvalError> {
-        run_batch(points, out, |p| self.parameter_at_point(p))
+        run_batch(points, out, |_| Ok(()), |p| self.parameter_at_point(p))
     }
 
-    /// Principal curvatures at `uvs`, written to `max_tangents`, `max_curvatures` and
-    /// `min_curvatures`.
+    /// Curvature outputs at `uvs` (no range check), written to `max_tangents`,
+    /// `max_curvatures` and `min_curvatures`.
     ///
     /// # Errors
-    /// [`EvalError::LengthMismatch`] (any output), or the first element failure.
+    /// As [`check_batch`] (every output's length is checked), or the first evaluation
+    /// failure.
     fn curvatures(
         &self,
         uvs: &[Point2],
