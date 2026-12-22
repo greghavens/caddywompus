@@ -364,9 +364,11 @@ impl<'a> Manager<'a> {
     /// set. Every input must be a face, an edge or a vertex (a body, a grip or
     /// a null entry is code 3), all of one type and of one body of the
     /// manager's parent; an empty array, mixed types, two bodies and an
-    /// unusable `transform` are code 3. `transform` gives the X and Y axes of
-    /// the directional types (null: world axes); a directional step that
-    /// cannot be made returns the inputs unchanged. The output has the
+    /// unusable `transform` are code 3. The directional types map each cage
+    /// displacement through `transform` (translation ignored; null: none)
+    /// and step towards its +X, +Y, -X or -Y axis; when a group of inputs
+    /// does not step back onto itself every input comes back unchanged. The
+    /// output is in ascending id order and has the
     /// input's type and occurrence context.
     pub fn get_related_entities(
         &self,
@@ -394,17 +396,18 @@ impl<'a> Manager<'a> {
             }
         }
         let (index, occurrence) = self.one_body(entities)?;
-        let (x_axis, y_axis) = match transform {
-            None => (Vector3::X, Vector3::Y),
-            Some(m) => usable_axes(m).ok_or_else(|| TsplineError::validation("transform"))?,
-        };
-        // The axes are given in the context's space; the walk runs in body
-        // space.
-        let to_body = crate::body::finite_inverse(&self.context_matrix(index, occurrence)?)
-            .ok_or_else(|| TsplineError::internal("the occurrence transform is singular"))?;
-        let tol = Tolerance::GLOBAL;
-        let x_axis = to_body.transform_vector(x_axis).normalized_with(tol);
-        let y_axis = to_body.transform_vector(y_axis).normalized_with(tol);
+        // A cage displacement (body space) is taken into the context's space
+        // and then through the caller's transform, its translation ignored;
+        // the directional types compare it with that frame's X and Y axes.
+        if let Some(m) = transform
+            && usable_axes(m).is_none()
+        {
+            return Err(TsplineError::validation("transform"));
+        }
+        let mut map = self.context_matrix(index, occurrence)?;
+        if let Some(m) = transform {
+            map.transform_by(m);
+        }
         let mut raw = Vec::new();
         for entity in entities {
             let r = match entity.target {
@@ -418,7 +421,7 @@ impl<'a> Manager<'a> {
             }
         }
         let cage = self.bodies[index].cage();
-        let related = relations::related(cage, kind, &raw, relationship, x_axis, y_axis)?;
+        let related = relations::related(cage, kind, &raw, relationship, &map);
         Ok(related
             .into_iter()
             .map(|r| {
@@ -1947,10 +1950,10 @@ mod tests {
                 .get_related_entities(&[face], r, Some(&flat))
                 .is_err()
         );
-        // Grow returns the input plus the faces across its edges (a corner
-        // face of the 2 × 2 grid has two), not just the input.
+        // Grow returns the input plus the faces sharing a vertex with it (a
+        // corner face of the 2 × 2 grid has three), not just the input.
         let grown = manager.get_related_entities(&[face], r, None).unwrap();
-        assert_eq!(grown.len(), 3);
+        assert_eq!(grown.len(), 4);
         assert_eq!(grown[0], face);
         // Invert returns the complement.
         let inverted = manager
@@ -1973,7 +1976,9 @@ mod tests {
         let next = manager
             .get_related_entities(&[centre], RelationshipType::NextX, Some(&rotated))
             .unwrap();
-        assert_eq!(next, vec![Entity::vertex(v[2][1])]);
+        // The displacements are mapped by the transform: a quarter turn
+        // takes the -Y neighbour onto +X.
+        assert_eq!(next, vec![Entity::vertex(v[0][1])]);
         let corner = Entity::vertex(v[0][0]);
         let stuck = manager
             .get_related_entities(&[corner], RelationshipType::PreviousX, None)
