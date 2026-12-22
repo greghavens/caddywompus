@@ -5602,7 +5602,7 @@ mod tests {
     #[test]
     fn a_moved_rational_spline_keeps_its_weights_and_knots() {
         let mut s = sketch();
-        let weights = vec![1.0, 0.7071, 1.0];
+        let weights = vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0];
         let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let id = s.push_curve(
             CurveKind::FixedSpline,
