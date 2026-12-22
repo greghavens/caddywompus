@@ -920,6 +920,9 @@ fn create_pipe(
     // §3.5: a participant body an active Remove has removed is absent
     // (code 3).
     comp.check_body_inputs(&input.participant_bodies)?;
+    // §3.5: a creation occurrence an active Remove has removed is absent
+    // (code 3).
+    comp.check_occurrence_inputs(&input.creation_occurrence)?;
 
     // The four ModelParameters in the provisional PIPE_ROLES order (CF-69);
     // the settled expressions overwrite the "0" placeholders (§24.6).
@@ -1374,6 +1377,28 @@ mod tests {
         let id = add_pipe(&mut comp, &mut ok).unwrap();
         comp.roll_to(id).unwrap();
         let err = PipeFeature::set_participant_bodies(&mut comp, id, vec![gone]).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(remove).unwrap();
+        assert!(add_pipe(&mut comp, &mut input).is_ok());
+    }
+
+    #[test]
+    fn a_creation_occurrence_a_remove_has_removed_is_refused() {
+        // §3.5: a creation occurrence an active Remove has removed is absent
+        // from the end of the Remove onward, so add refuses it (code 3);
+        // rolled back before the Remove it is a context again.
+        let mut comp = Component::new();
+        let occurrence = comp.allocate_occurrence();
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
+        )
+        .unwrap();
+        let mut input = PipeFeatureInput::new();
+        input.set_path(open_path());
+        input.set_creation_occurrence(Some(occurrence));
+        let err = add_pipe(&mut comp, &mut input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
         comp.roll_to(remove).unwrap();
