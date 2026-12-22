@@ -922,7 +922,7 @@ mod tests {
     /// crate's parse-time `Err`. `rnd` is seeded from the system random device at runtime
     /// (non-reproducible); the `FunctionBinaryVectorScalar` scalar variable is `t`
     /// (signature string "f(xyz, t)" — the crate registers the same literal; the node's
-    /// evaluator binds x/y/z/t; function addresses recorded in the registry).
+    /// evaluator binds x/y/z/t).
     #[test]
     fn uncertain_formula_gaps() {
         let mut e = env();
