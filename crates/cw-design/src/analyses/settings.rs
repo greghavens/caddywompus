@@ -78,6 +78,7 @@ pub enum UvDirection {
 }
 
 /// The settings of one analysis.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Settings {
     /// Accessibility.
