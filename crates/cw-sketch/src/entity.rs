@@ -9,7 +9,7 @@
 use cw_geom::{Arc3D, Circle3D, Ellipse3D, EllipticalArc3D, NurbsCurve3};
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
-/// `is2D` epsilon for points. Checked (2026-12-21): a point is 3D when `1e-6 < |z|`, so a
+/// `is2D` epsilon for points: a point is 3D when `1e-6 < |z|`, so a
 /// point is 2D when its sketch-space z is within `1e-6` of zero, boundary inclusive.
 pub const IS_2D_POINT_TOLERANCE: f64 = 1e-6;
 
