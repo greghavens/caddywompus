@@ -270,8 +270,8 @@ impl Builder {
         if last.toolpath_id != self.toolpath_id {
             return 0;
         }
-        if let Some(path) = self.current_path.map(|i| &self.data.toolpath_results[i]) {
-            if path.toolpath_id == last.toolpath_id {
+        if let Some(path) = self.current_path.map(|i| &self.data.toolpath_results[i])
+            && path.toolpath_id == last.toolpath_id {
                 if path.pattern_instance == self.pattern_instance {
                     return 1;
                 }
@@ -279,7 +279,6 @@ impl Builder {
                     return 0;
                 }
             }
-        }
         2
     }
 
@@ -301,19 +300,15 @@ impl Builder {
                 .set(super::results::STATUS_DATA_OUTSIDE_SECTION, true);
             return false;
         }
-        if let Some(last) = self.last.map(|i| &self.data.toolpath_results[i]) {
-            if last.toolpath_id == self.toolpath_id {
-                if let ResultBody::Feature {
+        if let Some(last) = self.last.map(|i| &self.data.toolpath_results[i])
+            && last.toolpath_id == self.toolpath_id
+                && let ResultBody::Feature {
                     code: last_code, ..
                 } = &last.body
-                {
-                    if last_code == code && last.pattern_instance == self.pattern_instance {
+                    && last_code == code && last.pattern_instance == self.pattern_instance {
                         self.status.set(STATUS_TOOLPATH_MISMATCH, true);
                         return false;
                     }
-                }
-            }
-        }
         true
     }
 

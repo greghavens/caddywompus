@@ -810,15 +810,13 @@ impl LineParser<'_> {
     ) -> bool {
         let i = *at;
         if let Some((a, a_end)) = self.perpendicular_x(lines, i, end) {
-            if a_end + 1 < end {
-                if let Some((b, b_end)) = self.perpendicular_y(lines, a_end + 1, end) {
-                    if rectangle_pairs(&a, &b) {
+            if a_end + 1 < end
+                && let Some((b, b_end)) = self.perpendicular_y(lines, a_end + 1, end)
+                    && rectangle_pairs(&a, &b) {
                         cb.rectangle(&a.code, &a.size, &b.size, &a.position, &b.position);
                         *at = b_end;
                         return true;
                     }
-                }
-            }
             cb.perpendicular_x(&a.code, &a.size, &a.position, a.other.nominal);
             *at = a_end;
             return true;
@@ -1179,15 +1177,14 @@ pub fn split_sections(parser: &LineParser<'_>, lines: &[String]) -> Sections {
     let mut open: Option<usize> = None;
     let mut outside: Option<usize> = Some(0);
     let check_outside = |outside: Option<usize>, upto: usize, status: &mut ExtractionStatus| {
-        if let Some(from) = outside {
-            if from != upto {
+        if let Some(from) = outside
+            && from != upto {
                 let mut id = OutsideIdentifier {
                     status: ExtractionStatus::default(),
                 };
                 parse_range(parser, lines, from, upto, &mut id);
                 status.merge(id.status);
             }
-        }
     };
     for (i, line) in lines.iter().enumerate() {
         if parser.grammar.is_start(line) {
@@ -1197,12 +1194,11 @@ pub fn split_sections(parser: &LineParser<'_>, lines: &[String]) -> Sections {
             }
             open = Some(i);
             outside = None;
-        } else if parser.grammar.is_end(line) {
-            if let Some(from) = open.take() {
+        } else if parser.grammar.is_end(line)
+            && let Some(from) = open.take() {
                 ranges.push((from, i + 1));
                 outside = Some(i + 1);
             }
-        }
     }
     if let Some(from) = open {
         ranges.push((from, lines.len()));
@@ -1297,11 +1293,10 @@ pub fn extract_file_references(bytes: &[u8]) -> FileReferences {
     let mut found: [String; 7] = Default::default();
     for line in read_lines(bytes) {
         for (slot, pattern) in found.iter_mut().zip(&patterns) {
-            if slot.is_empty() {
-                if let Some(c) = pattern.captures(&line).filter(|c| count(c) == 2) {
+            if slot.is_empty()
+                && let Some(c) = pattern.captures(&line).filter(|c| count(c) == 2) {
                     *slot = group(&c, 1).to_owned();
                 }
-            }
         }
         if found.iter().all(|s| !s.is_empty()) {
             break;
