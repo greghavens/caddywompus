@@ -16,7 +16,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use cw_geom::Surface;
 use cw_math::eval::{
     CurveEvaluator, CurveEvaluator2, EvalError, IsoDirection, PrincipalCurvatures, Singularities,
-    SurfaceDerivatives, SurfaceEvaluator, fusion_parametric_range, principal_curvatures,
+    SurfaceDerivatives, SurfaceEvaluator, parametric_range_box, principal_curvatures,
 };
 use cw_math::{BoundingBox2, Interval, Matrix4, Point2, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, Topology};
@@ -100,7 +100,9 @@ impl BRepBody {
         let (transform, inverse) = if assembly == Matrix4::IDENTITY {
             (None, None)
         } else {
-            (Some(assembly), assembly.inverse().ok())
+            let det = assembly.determinant();
+            let inverse = (det.is_finite() && det != 0.0).then(|| assembly.inverse());
+            (Some(assembly), inverse)
         };
         Some(FaceEvaluator {
             topo,
@@ -617,6 +619,40 @@ impl<'a> FaceEvaluator<'a> {
     }
 }
 
+/// Every output slice must have the input's length (an empty input with empty outputs
+/// included).
+fn check_lengths(input: usize, outputs: &[usize]) -> Result<(), EvalError> {
+    match outputs.iter().find(|&&len| len != input) {
+        Some(&actual) => Err(EvalError::LengthMismatch {
+            expected: input,
+            actual,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// A face-evaluator batch: an empty input succeeds with empty outputs; otherwise every
+/// element is computed before anything is written, so the first failure leaves the outputs
+/// untouched and fails the whole call.
+fn all_or_nothing<I: Copy, T: Copy, const N: usize>(
+    inputs: &[I],
+    outs: &mut [&mut [T]; N],
+    mut compute: impl FnMut(I) -> Result<[T; N], EvalError>,
+) -> Result<(), EvalError> {
+    let lengths: Vec<usize> = outs.iter().map(|o| o.len()).collect();
+    check_lengths(inputs.len(), &lengths)?;
+    let values = inputs
+        .iter()
+        .map(|&i| compute(i))
+        .collect::<Result<Vec<[T; N]>, EvalError>>()?;
+    for (i, row) in values.into_iter().enumerate() {
+        for (out, value) in outs.iter_mut().zip(row) {
+            out[i] = value;
+        }
+    }
+    Ok(())
+}
+
 /// The singular value nearest `on` on its high (`toward_high`) or low side.
 fn nearest_singular(values: &[f64], on: f64, toward_high: bool) -> Option<f64> {
     values
@@ -635,7 +671,11 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
         self.surface.v_range()
     }
 
+    /// The untrimmed surface at any finite parameters; non-finite ones fail.
     fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
+        if !uv.x.is_finite() || !uv.y.is_finite() {
+            return Err(EvalError::NonFinite);
+        }
         let mut d = self.surface.evaluate(uv, order)?;
         if let Some(m) = &self.transform {
             transform_derivatives(&mut d, m);
@@ -681,7 +721,7 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
     /// end; a face without loops, or one whose loops are all holes on a closed surface,
     /// reports the surface's range (a box of zeros for an unbounded plane).
     fn parametric_range(&self) -> BoundingBox2 {
-        let whole = fusion_parametric_range(self.surface.u_range(), self.surface.v_range());
+        let whole = parametric_range_box(self.surface.u_range(), self.surface.v_range());
         let Some(region) = &self.region else {
             return whole;
         };
@@ -750,9 +790,13 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
         direction: IsoDirection,
         out: &mut Vec<Interval>,
     ) -> Result<(), EvalError> {
-        cw_math::eval::untrimmed_iso_curve_span(self, fixed, direction, out)?;
-        let Some(full) = out.first().copied() else {
-            return Ok(());
+        out.clear();
+        if !fixed.is_finite() {
+            return Err(EvalError::NonFinite);
+        }
+        let full = match direction {
+            IsoDirection::U => self.surface.u_range(),
+            IsoDirection::V => self.surface.v_range(),
         };
         let bounds = self.parametric_range();
         let (lo, hi) = match direction {
@@ -815,6 +859,80 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
         Ok(raw.max(0.0))
     }
 
+    fn points_at(&self, uvs: &[Point2], out: &mut [Point3]) -> Result<(), EvalError> {
+        all_or_nothing(uvs, &mut [out], |uv| Ok([self.evaluate(uv, 0)?.point]))
+    }
+
+    fn first_derivatives(
+        &self,
+        uvs: &[Point2],
+        du: &mut [Vector3],
+        dv: &mut [Vector3],
+    ) -> Result<(), EvalError> {
+        all_or_nothing(uvs, &mut [du, dv], |uv| {
+            let d = self.evaluate(uv, 1)?;
+            Ok([d.du, d.dv])
+        })
+    }
+
+    fn second_derivatives(
+        &self,
+        uvs: &[Point2],
+        duu: &mut [Vector3],
+        duv: &mut [Vector3],
+        dvv: &mut [Vector3],
+    ) -> Result<(), EvalError> {
+        all_or_nothing(uvs, &mut [duu, duv, dvv], |uv| {
+            let d = self.evaluate(uv, 2)?;
+            Ok([d.duu, d.duv, d.dvv])
+        })
+    }
+
+    fn third_derivatives(
+        &self,
+        uvs: &[Point2],
+        duuu: &mut [Vector3],
+        dvvv: &mut [Vector3],
+    ) -> Result<(), EvalError> {
+        all_or_nothing(uvs, &mut [duuu, dvvv], |uv| {
+            let d = self.evaluate(uv, 3)?;
+            Ok([d.duuu, d.dvvv])
+        })
+    }
+
+    fn normals_at_parameters(&self, uvs: &[Point2], out: &mut [Vector3]) -> Result<(), EvalError> {
+        all_or_nothing(uvs, &mut [out], |uv| Ok([self.normal_at_parameter(uv)?]))
+    }
+
+    fn normals_at_points(&self, points: &[Point3], out: &mut [Vector3]) -> Result<(), EvalError> {
+        all_or_nothing(points, &mut [out], |p| Ok([self.normal_at_point(p)?]))
+    }
+
+    fn parameters_at_points(&self, points: &[Point3], out: &mut [Point2]) -> Result<(), EvalError> {
+        all_or_nothing(points, &mut [out], |p| Ok([self.parameter_at_point(p)?]))
+    }
+
+    fn curvatures(
+        &self,
+        uvs: &[Point2],
+        max_tangents: &mut [Vector3],
+        max_curvatures: &mut [f64],
+        min_curvatures: &mut [f64],
+    ) -> Result<(), EvalError> {
+        check_lengths(uvs.len(), &[max_curvatures.len(), min_curvatures.len()])?;
+        let mut values = Vec::with_capacity(uvs.len());
+        all_or_nothing(uvs, &mut [max_tangents], |uv| {
+            let c = self.curvature(uv)?;
+            values.push((c.max_curvature, c.min_curvature));
+            Ok([c.max_tangent])
+        })?;
+        for (i, (max, min)) in values.into_iter().enumerate() {
+            max_curvatures[i] = max;
+            min_curvatures[i] = min;
+        }
+        Ok(())
+    }
+
     fn normal_at_parameter(&self, uv: Point2) -> Result<Vector3, EvalError> {
         let mut n = self.surface.normal_at_parameter(uv)?;
         if self.reversed {
@@ -833,6 +951,6 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
         if let Some(m) = &self.transform {
             n = m.transform_vector(n).normalized();
         }
-        principal_curvatures(&d, n)
+        Ok(principal_curvatures(&d, n))
     }
 }
