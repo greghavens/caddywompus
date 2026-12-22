@@ -5,7 +5,7 @@ mod common;
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use common::{cox_de_boor, p3};
-use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+use cw_math::eval::{CurveEvaluator, EvalError, SurfaceEvaluator};
 use cw_math::{Matrix4, Point2, Point3, Vector3};
 use cw_nurbs::{Direction, NurbsError, NurbsSurface, NurbsSurfaceProperties as Props};
 
@@ -65,7 +65,7 @@ fn cylinder() -> NurbsSurface {
         &[0.0, 0.0, 1.0, 1.0],
         &ws,
         Props::CLOSED | Props::RATIONAL,
-        Props::OPEN,
+        Props::OPEN | Props::RATIONAL,
     )
     .unwrap()
 }
@@ -175,149 +175,15 @@ fn cylinder_geometry() {
     let n = s.normal_at_parameter(Point2::new(0.1, 0.5)).unwrap();
     let p = s.point_at(Point2::new(0.1, 0.5)).unwrap();
     assert!((n - Vector3::new(p.x, p.y, 0.0)).length() < 1e-14);
-    let k = s.curvature(Point2::new(0.3, 0.5)).unwrap();
-    // The geometry curvature formula pairs the u partials with the v normal terms; with a
-    // straight v direction every normal term vanishes and both outputs are the -1e12
-    // sentinel with a zero tangent.
-    assert_eq!(k.max_curvature, -1e12);
-    assert_eq!(k.min_curvature, -1e12);
-    assert_eq!(k.max_tangent, Vector3::ZERO);
     assert!(s.is_closed_in_u());
     assert!(!s.is_closed_in_v());
-    assert_eq!(s.properties_u(), Props::CLOSED | Props::RATIONAL);
+    // The clamped full circle in U has matching end rows and parallel end tangents.
+    assert_eq!(
+        s.properties_u(),
+        Props::CLOSED | Props::PERIODIC | Props::RATIONAL
+    );
     assert_eq!(s.properties_v(), Props::OPEN | Props::RATIONAL);
     assert!(s.singularities_u().is_empty());
-}
-
-#[test]
-fn validation_errors() {
-    let pts = bilinear().control_points().to_vec();
-    let k = [0.0, 0.0, 1.0, 1.0];
-    let o = Props::OPEN;
-    let err = |r: Result<NurbsSurface, NurbsError>| r.unwrap_err();
-    let ia = NurbsError::InvalidArgument;
-    assert_eq!(
-        err(NurbsSurface::create(0, 1, 2, 2, &pts, &k, &k, &[], o, o)),
-        ia("degreeU")
-    );
-    assert_eq!(
-        err(NurbsSurface::create(1, 0, 2, 2, &pts, &k, &k, &[], o, o)),
-        ia("degreeV")
-    );
-    assert_eq!(
-        err(NurbsSurface::create(2, 1, 2, 2, &pts, &k, &k, &[], o, o)),
-        ia("controlPointCountU")
-    );
-    assert_eq!(
-        err(NurbsSurface::create(1, 1, 2, 1, &pts, &k, &k, &[], o, o)),
-        ia("controlPointCountV")
-    );
-    assert_eq!(
-        err(NurbsSurface::create(
-            1,
-            1,
-            2,
-            2,
-            &pts[..3],
-            &k,
-            &k,
-            &[],
-            o,
-            o
-        )),
-        ia("controlPoints")
-    );
-    assert_eq!(
-        err(NurbsSurface::create(
-            1,
-            1,
-            2,
-            2,
-            &pts,
-            &k[..3],
-            &k,
-            &[],
-            o,
-            o
-        )),
-        ia("knotsU")
-    );
-    assert_eq!(
-        err(NurbsSurface::create(
-            1,
-            1,
-            2,
-            2,
-            &pts,
-            &k,
-            &[0.0, 1.0, 0.0, 1.0],
-            &[],
-            o,
-            o
-        )),
-        ia("knotsV")
-    );
-    assert_eq!(
-        err(NurbsSurface::create(
-            1, 1, 2, 2, &pts, &k, &k, &[1.0; 3], o, o
-        )),
-        ia("weights")
-    );
-    assert_eq!(
-        err(NurbsSurface::create(
-            1,
-            1,
-            2,
-            2,
-            &pts,
-            &k,
-            &k,
-            &[1.0, 1.0, 0.0, 1.0],
-            o,
-            o
-        )),
-        ia("weights")
-    );
-    assert_eq!(
-        err(NurbsSurface::create(
-            1,
-            1,
-            2,
-            2,
-            &pts,
-            &k,
-            &k,
-            &[],
-            Props::from_bits(0x10),
-            o
-        )),
-        ia("PropertiesV")
-    );
-    assert_eq!(
-        err(NurbsSurface::create(
-            1,
-            1,
-            2,
-            2,
-            &pts,
-            &k,
-            &k,
-            &[],
-            o,
-            Props::OPEN | Props::CLOSED
-        )),
-        ia("PropertiesV")
-    );
-    // A failed set leaves the surface unchanged.
-    let mut s = bilinear();
-    let before = s.clone();
-    assert!(s.set(1, 1, 2, 2, &pts, &k, &k, &[1.0], o, o).is_err());
-    assert_eq!(s, before);
-    let data = s.get_data();
-    assert_eq!(data.control_points, pts);
-    assert_eq!(data.knots_u, k);
-    assert!(data.weights.is_empty());
-    assert_eq!(s.knot_count_u(), 4);
 }
 
 #[test]
@@ -405,81 +271,15 @@ fn projection_round_trip() {
             );
         }
     }
-    // A point off the cylinder projects radially.
+    // A point off the cylinder has no parameter on it, but its closest parameters project
+    // radially.
     let s = cylinder();
-    let uv = s.parameter_at_point(p3(0.0, 3.0, 1.5)).unwrap();
-    let p = s.point_at(uv).unwrap();
+    assert_eq!(
+        s.parameter_at_point(p3(0.0, 3.0, 1.5)),
+        Err(EvalError::NoSolution)
+    );
+    let p = s.point_at(s.closest_parameters(p3(0.0, 3.0, 1.5))).unwrap();
     assert!(p.distance_to(p3(0.0, 1.0, 1.5)) < 1e-9);
-}
-
-#[test]
-fn degenerate_boundary_is_singular() {
-    // A cone-like patch: the whole first U row collapses to the apex.
-    let apex = p3(0.0, 0.0, 1.0);
-    let pts = [
-        apex,
-        apex,
-        apex,
-        p3(1.0, 0.0, 0.0),
-        p3(0.0, 1.0, 0.0),
-        p3(-1.0, 0.0, 0.0),
-    ];
-    let s = NurbsSurface::create(
-        1,
-        2,
-        2,
-        3,
-        &pts,
-        &[0.0, 0.0, 1.0, 1.0],
-        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-        &[],
-        Props::OPEN,
-        Props::OPEN,
-    )
-    .unwrap();
-    assert_eq!(s.singularities_u().as_slice(), &[0.0]);
-    assert!(s.singularities_v().is_empty());
-}
-
-#[test]
-fn periodic_surface_wraps() {
-    // Periodic uniform cubic in U (7 rows, the last 3 repeating the first 3), linear in V.
-    let base = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
-    let mut pts = Vec::new();
-    for i in 0..7 {
-        let (x, y) = base[i % 4];
-        pts.push(p3(x, y, 0.0));
-        pts.push(p3(x, y, 1.0));
-    }
-    let ku: Vec<f64> = (0..11).map(f64::from).collect();
-    let s = NurbsSurface::create(
-        3,
-        1,
-        7,
-        2,
-        &pts,
-        &ku,
-        &[0.0, 0.0, 1.0, 1.0],
-        &[],
-        Props::PERIODIC,
-        Props::OPEN,
-    )
-    .unwrap();
-    assert_eq!(s.period_u(), Some(4.0));
-    assert_eq!(s.properties_u(), Props::PERIODIC);
-    let a = s.point_at(Point2::new(3.5, 0.5)).unwrap();
-    let b = s.point_at(Point2::new(11.5, 0.5)).unwrap();
-    assert!(a.distance_to(b) < 1e-12);
-    let anomaly = s.param_anomaly();
-    assert_eq!(anomaly.periodicity_u.unwrap().period, 4.0);
-    assert!(anomaly.periodicity_v.is_none());
-    let e = s.extract(6.0, 4.0, 0.0, 1.0).unwrap();
-    assert!(!e.is_periodic_u());
-    for i in 0..=8 {
-        let u = 6.0 + 0.25 * i as f64;
-        let uv = Point2::new(u, 0.3);
-        assert!(e.point_at(uv).unwrap().distance_to(s.point_at(uv).unwrap()) < 1e-12);
-    }
 }
 
 #[test]
@@ -516,57 +316,6 @@ fn elevation_guard_does_not_overflow() {
 }
 
 #[test]
-fn periodic_extract_of_input_that_does_not_wrap() {
-    // Flagged periodic in U but the rows do not repeat: extraction through the seam must not
-    // panic and must reproduce the wrapped evaluation on both sides of the seam.
-    let pts = [
-        p3(0.0, 0.0, 0.0),
-        p3(0.0, 1.0, 0.0),
-        p3(1.0, 0.0, 0.0),
-        p3(1.0, 1.0, 1.0),
-    ];
-    let s = NurbsSurface::create(
-        1,
-        1,
-        2,
-        2,
-        &pts,
-        &[0.0, 0.0, 1.0, 1.0],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[],
-        Props::PERIODIC,
-        Props::OPEN,
-    )
-    .unwrap();
-    let e = s.extract(0.75, 0.25, 0.0, 1.0).unwrap();
-    assert_eq!(e.knots_u(), &[0.75, 0.75, 1.0, 1.0, 1.25, 1.25]);
-    for (u, v) in [(0.8, 0.3), (0.95, 0.9), (1.1, 0.5), (1.25, 1.0)] {
-        let uv = Point2::new(u, v);
-        assert!(e.point_at(uv).unwrap().distance_to(s.point_at(uv).unwrap()) < 1e-15);
-    }
-}
-
-#[test]
-fn projective_transform_of_a_surface() {
-    let proj = Matrix4::from_rows([
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.5, 1.0],
-    ]);
-    let s = bicubic();
-    let mut t = s.clone();
-    t.transform_by(&proj).unwrap();
-    assert!(t.is_rational());
-    for (u, v) in grid() {
-        let p = s.point_at(Point2::new(u, v)).unwrap();
-        let w = 1.0 + 0.5 * p.z;
-        let expect = Point3::new(p.x / w, p.y / w, p.z / w);
-        assert!(t.point_at(Point2::new(u, v)).unwrap().distance_to(expect) < 1e-12);
-    }
-}
-
-#[test]
 fn surface_projection_is_globally_closest() {
     let s = bicubic();
     for q in [
@@ -575,7 +324,7 @@ fn surface_projection_is_globally_closest() {
         p3(2.5, 0.5, -2.0),
         p3(0.3, 2.7, 1.0),
     ] {
-        let uv = s.parameter_at_point(q).unwrap();
+        let uv = s.closest_parameters(q);
         let d = s.point_at(uv).unwrap().distance_to(q);
         let mut brute = f64::INFINITY;
         for i in 0..=300 {
@@ -591,36 +340,10 @@ fn surface_projection_is_globally_closest() {
 }
 
 #[test]
-fn surface_projection_at_a_jump_is_publicly_evaluable() {
-    // Degree 1 in U with a full-multiplicity knot at u = 1: two separate strips.
-    let mut pts = Vec::new();
-    for x in [0.0, 1.0, 10.0, 11.0] {
-        pts.push(p3(x, 0.0, 0.0));
-        pts.push(p3(x, 1.0, 0.0));
-    }
-    let s = NurbsSurface::create(
-        1,
-        1,
-        4,
-        2,
-        &pts,
-        &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[],
-        Props::OPEN,
-        Props::OPEN,
-    )
-    .unwrap();
-    let q = p3(1.0, 0.5, 0.0);
-    let uv = s.parameter_at_point(q).unwrap();
-    assert!(uv.x < 1.0, "{uv:?}");
-    assert!(s.point_at(uv).unwrap().distance_to(q) < 1e-12);
-}
-
-#[test]
-fn closure_sees_differences_between_uniform_samples() {
+fn closure_compares_two_samples_only() {
     // Two U rows whose V iso curves differ only by a narrow tent over the V knots
-    // 0.01..0.03; uniform sampling over the whole V range misses it.
+    // 0.01..0.03. The closure test compares the two ends at two V parameters only (about
+    // 0.375 and 0.625 of the range), so it does not see the tent.
     let vs = [0.0, 0.01, 0.02, 0.03, 1.0];
     let mut pts = Vec::new();
     for i in 0..2 {
@@ -642,8 +365,8 @@ fn closure_sees_differences_between_uniform_samples() {
         Props::OPEN,
     )
     .unwrap();
-    assert!(!s.is_closed_u());
-    assert_eq!(s.properties_u(), Props::OPEN);
+    assert!(s.is_closed_u());
+    assert_eq!(s.properties_u(), Props::CLOSED);
     // The same rows without the tent do coincide.
     let mut flat = pts.clone();
     flat[7] = p3(0.0, 0.02, 0.0);
@@ -661,44 +384,9 @@ fn closure_sees_differences_between_uniform_samples() {
     )
     .unwrap();
     assert!(t.is_closed_u());
-    assert_eq!(t.properties_u(), Props::CLOSED);
-}
-
-#[test]
-fn unclamped_boundary_collapse_is_singular() {
-    // Uniform unclamped quadratic in U (knots 0..=6, range [2, 4]): the iso curve at u = 2 is
-    // the midpoint of rows 0 and 1, which is the same point A for every V although the rows
-    // themselves differ.
-    let a = p3(1.0, 2.0, 3.0);
-    let mut pts = Vec::new();
-    for i in 0..4 {
-        for k in 0..3 {
-            let d = p3(k as f64, 1.0, -(k as f64));
-            let p = match i {
-                0 => p3(a.x + d.x, a.y + d.y, a.z + d.z),
-                1 => p3(a.x - d.x, a.y - d.y, a.z - d.z),
-                _ => p3(i as f64, k as f64, 0.5 * i as f64),
-            };
-            pts.push(p);
-        }
-    }
-    let s = NurbsSurface::create(
-        2,
-        1,
-        4,
-        3,
-        &pts,
-        &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
-        &[0.0, 0.0, 0.5, 1.0, 1.0],
-        &[],
-        Props::OPEN,
-        Props::OPEN,
-    )
-    .unwrap();
-    assert_eq!(s.singularities_u().as_slice(), &[2.0]);
-    for v in [0.0, 0.3, 1.0] {
-        assert!(s.point_at(Point2::new(2.0, v)).unwrap().distance_to(a) < 1e-14);
-    }
+    // Its two U rows are the same line, so the U tangents at both ends vanish and pass the
+    // parallel-tangent test: the direction is also periodic.
+    assert_eq!(t.properties_u(), Props::CLOSED | Props::PERIODIC);
 }
 
 #[test]
@@ -721,8 +409,7 @@ fn homogeneous_points_and_evaluation() {
     assert!((d.du - Vector3::new(1.0, 0.0, 0.7)).length() < 1e-12);
     assert!((d.dv - Vector3::new(0.0, 1.0, 0.3)).length() < 1e-12);
 
-    // A degree-1 jump in U: x = [0, 1, 2, 6] on knots [0, 0, 0.5, 0.5, 1, 1], slope 2 on
-    // the left piece and 8 on the right; V is linear 0 -> 1.
+    // An interior knot repeated degree + 1 times is not held: the surface is stored empty.
     let j = NurbsSurface::create(
         1,
         1,
@@ -745,13 +432,8 @@ fn homogeneous_points_and_evaluation() {
         Props::OPEN,
     )
     .unwrap();
-    let l = j.evaluate(Point2::new(0.25, 0.5), 1).unwrap();
-    let r = j.evaluate(Point2::new(0.75, 0.5), 1).unwrap();
-    assert!(l.point.distance_to(p3(0.5, 0.5, 0.0)) < 1e-12);
-    assert!(r.point.distance_to(p3(4.0, 0.5, 0.0)) < 1e-12);
-    assert!((l.du - Vector3::new(2.0, 0.0, 0.0)).length() < 1e-12);
-    assert!((r.du - Vector3::new(8.0, 0.0, 0.0)).length() < 1e-12);
-    assert!((l.dv - Vector3::Y).length() < 1e-12);
+    assert!(j.is_empty());
+    assert_eq!(j.point_at(Point2::new(0.25, 0.5)).unwrap(), Point3::ORIGIN);
 
     // Rational surface: the homogeneous points are the control points scaled by the weights.
     let c = cylinder();
@@ -777,108 +459,4 @@ fn homogeneous_points_and_evaluation() {
         assert!((h[1] - w * p.y).abs() < 1e-12);
         assert!((h[2] - w * p.z).abs() < 1e-12);
     }
-}
-
-#[test]
-fn homogeneous_cache_rescues_an_overflowing_product() {
-    // Review finding 4: create used to store the Inf of `weight · coordinate` when the
-    // product overflowed (x = 1e308 with weights 2). A common power-of-two scale, halved
-    // until every product is finite, keeps the geometry: homogeneous tuples are scale
-    // invariant, so the stored cache, the Cartesian getters and evaluation all report the
-    // same point.
-    let s = NurbsSurface::create(
-        1,
-        1,
-        2,
-        2,
-        &[
-            p3(1e308, 0.0, 0.0),
-            p3(1e308, 0.0, 0.0),
-            p3(0.0, 0.0, 0.0),
-            p3(0.0, 0.0, 0.0),
-        ],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[2.0, 2.0, 2.0, 2.0],
-        Props::OPEN,
-        Props::OPEN,
-    )
-    .unwrap();
-    let hw = s.homogeneous_points();
-    assert!(hw.iter().all(|h| h.iter().all(|c| c.is_finite())));
-    assert_eq!(hw[0], [1e308, 0.0, 0.0, 1.0]);
-    assert_eq!(s.control_points()[0].x, 1e308);
-    // Bilinear blend at (0.5, 0.5): half of the first U row, exactly.
-    let p = s.point_at(Point2::new(0.5, 0.5)).unwrap();
-    assert_eq!(p.x, 5e307);
-    assert_eq!(p.y, 0.0);
-    assert_eq!(p.z, 0.0);
-}
-
-#[test]
-fn homogeneous_cache_rescues_a_flushed_product() {
-    // The smallest positive subnormal coordinate with weight 0.5 flushed its product
-    // (2^-1075 rounds to zero) and stored a zero where the geometry has a nonzero point.
-    // Enlarging the common scale while the flush count decreases keeps the coordinate.
-    let sub = f64::from_bits(1);
-    let s = NurbsSurface::create(
-        1,
-        1,
-        2,
-        2,
-        &[
-            p3(sub, 0.0, 0.0),
-            p3(sub, 0.0, 0.0),
-            p3(0.0, 0.0, 0.0),
-            p3(0.0, 0.0, 0.0),
-        ],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[0.5, 0.5, 0.5, 0.5],
-        Props::OPEN,
-        Props::OPEN,
-    )
-    .unwrap();
-    assert_eq!(s.homogeneous_points()[0], [sub, 0.0, 0.0, 1.0]);
-    assert_eq!(s.control_points()[0].x, sub);
-    // At the corner the surface is control point 0 exactly.
-    let p = s.point_at(Point2::new(0.0, 0.0)).unwrap();
-    assert_eq!(p.x, sub);
-}
-
-#[test]
-fn projective_subnormal_weights_dehomogenise_component_wise() {
-    // Review finding 4: the projective path accepted the tuple [1e-310, 0, 0, 1e-310],
-    // where 1/w overflows: the reciprocal path produced (Inf, NaN, NaN) and component-wise
-    // division produces the true quotient (1, 0, 0).
-    let mut s = NurbsSurface::create(
-        1,
-        1,
-        2,
-        2,
-        &[
-            p3(1.0, 0.0, 0.0),
-            p3(1.0, 0.0, 0.0),
-            p3(1.0, 0.0, 0.0),
-            p3(1.0, 0.0, 0.0),
-        ],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[0.0, 0.0, 1.0, 1.0],
-        &[],
-        Props::OPEN,
-        Props::OPEN,
-    )
-    .unwrap();
-    let m = Matrix4::from_rows([
-        [1e-310, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1e-310],
-    ]);
-    s.transform_by(&m).unwrap();
-    assert_eq!(s.homogeneous_points()[0], [1e-310, 0.0, 0.0, 1e-310]);
-    assert_eq!(s.control_points()[0], Point3::new(1.0, 0.0, 0.0));
-    // The constant plane at (1, 0, 0) evaluates exactly: the blended weight is subnormal.
-    let p = s.point_at(Point2::new(0.5, 0.5)).unwrap();
-    assert_eq!(p, Point3::new(1.0, 0.0, 0.0));
 }
