@@ -347,7 +347,7 @@ impl FeatureClass {
         }
     }
 
-    /// The provisional display string the Rust string table yields for this key. The
+    /// The provisional display string this crate yields for this key. The
     /// original appends a running number (`Extrude1`, ...); the only confirmed value is
     /// `Extrude1` (U-NM2). The rest are provisional — the harness compares against the
     /// original's localized value per key at run time (`UNCERTAIN.md`).
@@ -451,7 +451,7 @@ impl FeatureClass {
             Self::Extrude => &["AlongDistance", "TaperAngle"],
             // U-GEN4: HoleDepth, HoleDiameter, TipAngle.
             Self::Hole => &["HoleDepth", "HoleDiameter", "TipAngle"],
-            // §21.1 DcBoxPrimitive::make: DistanceX, DistanceY, DistanceZ, OffsetDistanceX,
+            // §21.1 box primitive roles: DistanceX, DistanceY, DistanceZ, OffsetDistanceX,
             // OffsetDistanceY in that order.
             Self::Box => &[
                 "DistanceX",
@@ -460,7 +460,7 @@ impl FeatureClass {
                 "OffsetDistanceX",
                 "OffsetDistanceY",
             ],
-            // §21.1 DcCylinderPrimitive::make: Height, Diameter.
+            // §21.1 cylinder primitive roles: Height, Diameter.
             Self::Cylinder => &["Height", "Diameter"],
             // U-HO9 (the tapped hole's hidden thread): roles ThreadOffset then
             // ThreadDepth; §14.3: the partial-thread parameters always exist.
