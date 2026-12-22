@@ -1,13 +1,15 @@
-//! The assembly solve: rigid placements that satisfy joints and assembly constraints.
+//! The assembly solve: rigid placements and joint values that satisfy joints, motion
+//! links and assembly constraints.
 //!
 //! The unknowns are rigid clusters of occurrence slots (an occurrence alone, or the
-//! members of a rigid group moving as one). A cluster that holds a grounded slot is fixed.
-//! Every relation contributes residual rows computed from the current placements of the
-//! slots; the solve drives all rows to zero with a damped Gauss–Newton
+//! members of a rigid group moving as one) and scalar values (the degree-of-freedom values
+//! of joints). A cluster that holds a grounded slot is fixed; a scalar can be fixed too.
+//! Every relation contributes residual rows computed from the current placements and
+//! scalars; the solve drives all rows to zero with a damped Gauss–Newton
 //! (Levenberg–Marquardt) iteration whose steps have the least weighted motion: each
 //! cluster's six motion parameters (a rotation vector about the cluster's pivot and a
-//! translation) are weighted by the cluster's weight, so a heavy cluster moves only when
-//! nothing lighter can satisfy the relations.
+//! translation) and each scalar are weighted, so a heavy unknown changes only when nothing
+//! lighter can satisfy the relations.
 //!
 //! The Jacobian is formed by forward differences, as the sketch and assembly solver layer
 //! of the workspace does.
@@ -25,13 +27,11 @@ const STEP: f64 = 1e-7;
 /// The iteration limit.
 const MAX_ITERATIONS: usize = 200;
 
-/// Writes a relation's residual rows from the placements of all slots.
-pub type ResidualFn = Box<dyn Fn(&[Transform], &mut [f64])>;
+/// Writes a relation's residual rows from the placements of all slots and all scalars.
+pub type ResidualFn = Box<dyn Fn(&[Transform], &[f64], &mut [f64])>;
 
-/// One relation: residual rows computed from the slot placements.
+/// One relation: residual rows computed from the slot placements and scalars.
 pub struct Relation {
-    /// The slots whose placements the rows read.
-    pub slots: Vec<usize>,
     /// The number of rows.
     pub rows: usize,
     /// Writes the rows.
@@ -41,7 +41,6 @@ pub struct Relation {
 impl std::fmt::Debug for Relation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Relation")
-            .field("slots", &self.slots)
             .field("rows", &self.rows)
             .finish_non_exhaustive()
     }
@@ -53,7 +52,7 @@ impl std::fmt::Debug for Relation {
 pub enum SolveState {
     /// The solve broke down (a non-finite value); nothing is updated.
     Failed = 0,
-    /// The relations cannot all be met; the placements are the closest found.
+    /// The relations cannot all be met; the result is the closest found.
     Inconsistent = 1,
     /// Every relation is met.
     Solved = 2,
@@ -68,12 +67,32 @@ struct Cluster {
     pivot: [f64; 3],
 }
 
+/// A scalar unknown.
+#[derive(Clone, Copy, Debug)]
+struct Scalar {
+    start: f64,
+    fixed: bool,
+    weight: f64,
+}
+
+/// The result of a solve.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Solution {
+    /// How the solve ended.
+    pub state: SolveState,
+    /// The placement of every slot.
+    pub placements: Vec<Transform>,
+    /// The value of every scalar.
+    pub scalars: Vec<f64>,
+}
+
 /// The system of one assembly solve.
 #[derive(Debug, Default)]
 pub struct System {
     start: Vec<Transform>,
     cluster_of: Vec<usize>,
     clusters: Vec<Cluster>,
+    scalars: Vec<Scalar>,
     relations: Vec<Relation>,
 }
 
@@ -108,12 +127,14 @@ pub fn motion(w: [f64; 3], t: [f64; 3], pivot: [f64; 3]) -> Transform {
     ]
 }
 
+/// The number of rows [`frame_mismatch`] writes.
+pub const FRAME_ROWS: usize = 12;
+
 /// The orientation and position mismatch of two frames given as placements: the
-/// difference of the origins and of each axis (12 rows).
+/// difference of the origins and of each axis.
 pub fn frame_mismatch(a: &Transform, b: &Transform, out: &mut [f64]) {
     for (row, (i, j)) in [(0, 3), (4, 7), (8, 11)].iter().enumerate() {
         out[row] = a[*j] - b[*j];
-        // Columns 0..3 of each row are the axis components.
         for col in 0..3 {
             out[3 + col * 3 + row] = a[i + col] - b[i + col];
         }
@@ -150,7 +171,7 @@ fn solve_dense(mut m: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
 
 impl System {
     /// A system over slots with their current placements; every slot starts as its own
-    /// cluster of weight 1.
+    /// free cluster of weight 1.
     #[must_use]
     pub fn new(placements: Vec<Transform>) -> Self {
         let clusters = placements
@@ -167,8 +188,29 @@ impl System {
             cluster_of: (0..placements.len()).collect(),
             start: placements,
             clusters,
+            scalars: Vec::new(),
             relations: Vec::new(),
         }
+    }
+
+    /// Adds a scalar unknown and returns its index.
+    pub fn add_scalar(&mut self, value: f64, fixed: bool, weight: f64) -> usize {
+        self.scalars.push(Scalar {
+            start: value,
+            fixed,
+            weight,
+        });
+        self.scalars.len() - 1
+    }
+
+    /// Fixes or frees a scalar.
+    pub fn set_scalar_fixed(&mut self, scalar: usize, fixed: bool) {
+        self.scalars[scalar].fixed = fixed;
+    }
+
+    /// Sets a scalar's starting value.
+    pub fn set_scalar(&mut self, scalar: usize, value: f64) {
+        self.scalars[scalar].start = value;
     }
 
     /// Joins the clusters of two slots so they move as one rigid body.
@@ -218,73 +260,103 @@ impl System {
         self.relations.push(relation);
     }
 
-    /// The free clusters in a fixed order and their parameter offsets.
-    fn free(&self) -> Vec<usize> {
-        self.clusters
+    /// The free clusters and free scalars in a fixed order.
+    fn free(&self) -> (Vec<usize>, Vec<usize>) {
+        let clusters = self
+            .clusters
             .iter()
             .enumerate()
             .filter(|(_, c)| !c.fixed && !c.members.is_empty())
             .map(|(i, _)| i)
-            .collect()
+            .collect();
+        let scalars = self
+            .scalars
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.fixed)
+            .map(|(i, _)| i)
+            .collect();
+        (clusters, scalars)
     }
 
-    /// The placements of all slots for the parameters `x` of the free clusters.
-    fn placements(&self, free: &[usize], x: &[f64]) -> Vec<Transform> {
+    /// The placements and scalars for the parameters `x` of the free unknowns.
+    fn unpack(&self, free: &(Vec<usize>, Vec<usize>), x: &[f64]) -> (Vec<Transform>, Vec<f64>) {
         let mut deltas = vec![IDENTITY; self.clusters.len()];
-        for (k, c) in free.iter().enumerate() {
+        for (k, c) in free.0.iter().enumerate() {
             let p = &x[6 * k..6 * k + 6];
             deltas[*c] = motion([p[0], p[1], p[2]], [p[3], p[4], p[5]], self.clusters[*c].pivot);
         }
-        self.start
+        let placements = self
+            .start
             .iter()
             .enumerate()
             .map(|(i, s)| crate::matrix::multiply(&deltas[self.cluster_of[i]], s))
-            .collect()
+            .collect();
+        let mut scalars: Vec<f64> = self.scalars.iter().map(|s| s.start).collect();
+        let base = 6 * free.0.len();
+        for (k, s) in free.1.iter().enumerate() {
+            scalars[*s] += x[base + k];
+        }
+        (placements, scalars)
     }
 
-    fn residual(&self, placements: &[Transform]) -> Vec<f64> {
+    fn residual(&self, placements: &[Transform], scalars: &[f64]) -> Vec<f64> {
         let rows: usize = self.relations.iter().map(|r| r.rows).sum();
         let mut out = vec![0.0; rows];
         let mut at = 0;
         for r in &self.relations {
-            (r.residual)(placements, &mut out[at..at + r.rows]);
+            (r.residual)(placements, scalars, &mut out[at..at + r.rows]);
             at += r.rows;
         }
         out
     }
 
-    /// Solves the system. Returns the state and the placements of every slot (the
-    /// starting placements when the solve failed).
+    fn failed(&self) -> Solution {
+        Solution {
+            state: SolveState::Failed,
+            placements: self.start.clone(),
+            scalars: self.scalars.iter().map(|s| s.start).collect(),
+        }
+    }
+
+    /// Solves the system.
     #[must_use]
-    pub fn solve(&self) -> (SolveState, Vec<Transform>) {
+    pub fn solve(&self) -> Solution {
         let free = self.free();
-        let n = 6 * free.len();
+        let n = 6 * free.0.len() + free.1.len();
         let mut x = vec![0.0; n];
-        let mut placements = self.placements(&free, &x);
-        let mut r = self.residual(&placements);
+        let (mut placements, mut scalars) = self.unpack(&free, &x);
+        let mut r = self.residual(&placements, &scalars);
         if r.iter().any(|v| !v.is_finite()) {
-            return (SolveState::Failed, self.start.clone());
+            return self.failed();
         }
         let met = |r: &[f64]| r.iter().all(|v| v.abs() <= RESIDUAL_TOLERANCE);
+        let done = |state, placements, scalars| Solution {
+            state,
+            placements,
+            scalars,
+        };
         if met(&r) {
-            return (SolveState::Solved, placements);
+            return done(SolveState::Solved, placements, scalars);
         }
         if n == 0 {
-            return (SolveState::Inconsistent, placements);
+            return done(SolveState::Inconsistent, placements, scalars);
         }
         let weights: Vec<f64> = free
+            .0
             .iter()
             .flat_map(|c| std::iter::repeat_n(self.clusters[*c].weight, 6))
+            .chain(free.1.iter().map(|s| self.scalars[*s].weight))
             .collect();
         let mut mu = 1e-9;
         for _ in 0..MAX_ITERATIONS {
             let cost: f64 = r.iter().map(|v| v * v).sum();
-            // Forward-difference Jacobian, one column per parameter.
             let mut jac = vec![vec![0.0; r.len()]; n];
             for (k, col) in jac.iter_mut().enumerate() {
                 let mut xh = x.clone();
                 xh[k] += STEP;
-                let rh = self.residual(&self.placements(&free, &xh));
+                let (p, s) = self.unpack(&free, &xh);
+                let rh = self.residual(&p, &s);
                 for (j, v) in col.iter_mut().enumerate() {
                     *v = (rh[j] - r[j]) / STEP;
                 }
@@ -307,12 +379,13 @@ impl System {
                     continue;
                 };
                 let xn: Vec<f64> = x.iter().zip(&dx).map(|(a, b)| a + b).collect();
-                let pn = self.placements(&free, &xn);
-                let rn = self.residual(&pn);
+                let (pn, sn) = self.unpack(&free, &xn);
+                let rn = self.residual(&pn, &sn);
                 let cn: f64 = rn.iter().map(|v| v * v).sum();
                 if cn.is_finite() && cn < cost {
                     x = xn;
                     placements = pn;
+                    scalars = sn;
                     r = rn;
                     mu = (mu * 0.1).max(1e-15);
                     accepted = true;
@@ -321,16 +394,16 @@ impl System {
                 mu *= 10.0;
             }
             if met(&r) {
-                return (SolveState::Solved, placements);
+                return done(SolveState::Solved, placements, scalars);
             }
             if !accepted {
                 break;
             }
         }
         if r.iter().any(|v| !v.is_finite()) {
-            return (SolveState::Failed, self.start.clone());
+            return self.failed();
         }
-        (SolveState::Inconsistent, placements)
+        done(SolveState::Inconsistent, placements, scalars)
     }
 }
 
@@ -339,7 +412,7 @@ fn dot_n(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// The rotation vector that turns unit vector `a` onto unit vector `b` (the shortest
-/// turn; a half turn about any perpendicular for opposite vectors).
+/// turn; a half turn about a perpendicular for opposite vectors).
 #[must_use]
 pub fn turn_between(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     let c = cross(a, b);
@@ -376,10 +449,19 @@ mod tests {
     /// Slot `a`'s placement must equal slot `b`'s placement times `rel`.
     fn rigid(a: usize, b: usize, rel: Transform) -> Relation {
         Relation {
-            slots: vec![a, b],
-            rows: 12,
-            residual: Box::new(move |p, out| {
+            rows: FRAME_ROWS,
+            residual: Box::new(move |p, _, out| {
                 frame_mismatch(&p[a], &matrix::multiply(&p[b], &rel), out);
+            }),
+        }
+    }
+
+    /// Slot `a` sits at slot `b` shifted by scalar `s` along X.
+    fn slide(a: usize, b: usize, s: usize) -> Relation {
+        Relation {
+            rows: FRAME_ROWS,
+            residual: Box::new(move |p, v, out| {
+                frame_mismatch(&p[a], &matrix::multiply(&p[b], &at(v[s], 0.0, 0.0)), out);
             }),
         }
     }
@@ -390,7 +472,7 @@ mod tests {
         assert!((r[0][1] + 1.0).abs() < 1e-15 && (r[1][0] - 1.0).abs() < 1e-15);
         let m = motion([0.0, 0.0, std::f64::consts::PI], [0.0; 3], [1.0, 0.0, 0.0]);
         let p = matrix::apply_point(&m, [2.0, 0.0, 0.0]);
-        assert!((p[0] - 0.0).abs() < 1e-12 && p[1].abs() < 1e-12);
+        assert!(p[0].abs() < 1e-12 && p[1].abs() < 1e-12);
         let w = turn_between([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         assert!((w[2] - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
         let h = turn_between([0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
@@ -402,10 +484,10 @@ mod tests {
         let mut s = System::new(vec![at(0.0, 0.0, 0.0), at(10.0, 3.0, 0.0)]);
         s.fix(0);
         s.add(rigid(1, 0, at(1.0, 0.0, 0.0)));
-        let (state, p) = s.solve();
-        assert_eq!(state, SolveState::Solved);
-        assert_eq!(origin(&p[0]), [0.0; 3]);
-        let o = origin(&p[1]);
+        let r = s.solve();
+        assert_eq!(r.state, SolveState::Solved);
+        assert_eq!(origin(&r.placements[0]), [0.0; 3]);
+        let o = origin(&r.placements[1]);
         assert!((o[0] - 1.0).abs() < 1e-9 && o[1].abs() < 1e-9);
     }
 
@@ -414,10 +496,10 @@ mod tests {
         let mut s = System::new(vec![at(0.0, 0.0, 0.0), at(10.0, 0.0, 0.0)]);
         s.set_weight(0, 1e8);
         s.add(rigid(1, 0, IDENTITY));
-        let (state, p) = s.solve();
-        assert_eq!(state, SolveState::Solved);
-        assert!(origin(&p[0])[0].abs() < 1e-5);
-        assert!(origin(&p[1])[0].abs() < 1e-5);
+        let r = s.solve();
+        assert_eq!(r.state, SolveState::Solved);
+        assert!(origin(&r.placements[0])[0].abs() < 1e-5);
+        assert!(origin(&r.placements[1])[0].abs() < 1e-5);
     }
 
     #[test]
@@ -426,10 +508,10 @@ mod tests {
         let mut s = System::new(vec![IDENTITY, at(5.0, 5.0, 5.0)]);
         s.fix(0);
         s.add(rigid(1, 0, half));
-        let (state, p) = s.solve();
-        assert_eq!(state, SolveState::Solved);
-        let mut out = [0.0; 12];
-        frame_mismatch(&p[1], &half, &mut out);
+        let r = s.solve();
+        assert_eq!(r.state, SolveState::Solved);
+        let mut out = [0.0; FRAME_ROWS];
+        frame_mismatch(&r.placements[1], &half, &mut out);
         assert!(out.iter().all(|v| v.abs() < 1e-9));
     }
 
@@ -440,30 +522,50 @@ mod tests {
         s.join(1, 2);
         assert!(s.same_cluster(1, 2));
         s.add(rigid(1, 0, at(2.0, 0.0, 0.0)));
-        let (state, p) = s.solve();
-        assert_eq!(state, SolveState::Solved);
-        assert!((origin(&p[2])[0] - 12.0).abs() < 1e-9);
-        // Two incompatible demands on one free slot.
+        let r = s.solve();
+        assert_eq!(r.state, SolveState::Solved);
+        assert!((origin(&r.placements[2])[0] - 12.0).abs() < 1e-9);
         let mut c = System::new(vec![at(0.0, 0.0, 0.0), at(10.0, 0.0, 0.0)]);
         c.fix(0);
         c.add(rigid(1, 0, at(1.0, 0.0, 0.0)));
         c.add(rigid(1, 0, at(3.0, 0.0, 0.0)));
-        let (state, p) = c.solve();
-        assert_eq!(state, SolveState::Inconsistent);
-        assert!((origin(&p[1])[0] - 2.0).abs() < 1e-6);
+        let r = c.solve();
+        assert_eq!(r.state, SolveState::Inconsistent);
+        assert!((origin(&r.placements[1])[0] - 2.0).abs() < 1e-6);
     }
 
     #[test]
     fn a_satisfied_system_is_solved_without_moving_and_nothing_free_is_inconsistent() {
         let mut s = System::new(vec![at(0.0, 0.0, 0.0), at(1.0, 0.0, 0.0)]);
         s.add(rigid(1, 0, at(1.0, 0.0, 0.0)));
-        let (state, p) = s.solve();
-        assert_eq!(state, SolveState::Solved);
-        assert_eq!(origin(&p[1]), [1.0, 0.0, 0.0]);
+        let r = s.solve();
+        assert_eq!(r.state, SolveState::Solved);
+        assert_eq!(origin(&r.placements[1]), [1.0, 0.0, 0.0]);
         let mut f = System::new(vec![at(0.0, 0.0, 0.0), at(1.0, 0.0, 0.0)]);
         f.fix(0);
         f.fix(1);
         f.add(rigid(1, 0, at(2.0, 0.0, 0.0)));
-        assert_eq!(f.solve().0, SolveState::Inconsistent);
+        assert_eq!(f.solve().state, SolveState::Inconsistent);
+    }
+
+    #[test]
+    fn free_scalars_take_up_what_the_bodies_cannot() {
+        // Both bodies held: only the slide value can satisfy the relation.
+        let mut s = System::new(vec![at(0.0, 0.0, 0.0), at(4.0, 0.0, 0.0)]);
+        s.fix(0);
+        s.fix(1);
+        let v = s.add_scalar(0.0, false, 1.0);
+        s.add(slide(1, 0, v));
+        let r = s.solve();
+        assert_eq!(r.state, SolveState::Solved);
+        assert!((r.scalars[v] - 4.0).abs() < 1e-9);
+        // A fixed scalar moves the free body instead.
+        let mut t = System::new(vec![at(0.0, 0.0, 0.0), at(4.0, 0.0, 0.0)]);
+        t.fix(0);
+        let v = t.add_scalar(1.5, true, 1.0);
+        t.add(slide(1, 0, v));
+        let r = t.solve();
+        assert_eq!(r.scalars[v], 1.5);
+        assert!((origin(&r.placements[1])[0] - 1.5).abs() < 1e-9);
     }
 }
