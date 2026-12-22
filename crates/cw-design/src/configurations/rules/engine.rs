@@ -567,3 +567,182 @@ pub fn run_row(
     }
     statuses
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::model::{ColumnBlock, IfBlock};
+    use super::*;
+
+    struct Env;
+    impl RowEnv for Env {
+        fn evaluate(&self, _column: &str, expression: &str) -> Option<RuleCell> {
+            expression
+                .strip_suffix(" mm")
+                .and_then(|n| n.parse::<f64>().ok())
+                .map(|n| RuleCell::Number(n / 10.0))
+        }
+        fn options(&self, column: &str) -> Option<Vec<String>> {
+            (column == "theme").then(|| vec!["a".into(), "b".into(), "c".into()])
+        }
+        fn settable(&self, column: &str) -> bool {
+            column != "prop"
+        }
+    }
+
+    fn block(id: &str, column: &str, op: &str, value: RuleValue) -> ColumnBlock {
+        ColumnBlock {
+            block_id: id.into(),
+            column_id: column.into(),
+            op_code: op.into(),
+            value: Some(value),
+        }
+    }
+
+    fn set(id: &str, column: &str, op: SetOperator, value: RuleValue) -> Statement {
+        let mut b = block(id, column, "", value);
+        b.set_set_operator(op);
+        Statement::Set(b)
+    }
+
+    fn get(id: &str, column: &str, op: GetOperator, value: RuleValue) -> Condition {
+        let mut b = block(id, column, "", value);
+        b.set_get_operator(op);
+        Condition::Get(b)
+    }
+
+    fn rule(id: &str, body: Vec<Statement>) -> Rule {
+        let mut r = Rule::create();
+        r.id = id.into();
+        r.body = body;
+        r
+    }
+
+    fn row() -> BTreeMap<String, RuleCell> {
+        [
+            ("len".to_owned(), RuleCell::Number(2.0)),
+            ("shown".to_owned(), RuleCell::Bool(true)),
+            ("theme".to_owned(), RuleCell::Key("a".into())),
+            ("prop".to_owned(), RuleCell::Text("PN-1".into())),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    #[test]
+    fn equals_assigns_and_later_blocks_see_it() {
+        let rules = [rule(
+            "r1",
+            vec![
+                set("b1", "len", SetOperator::Equals, RuleValue::Expression("50 mm".into())),
+                Statement::If(Box::new(IfBlock {
+                    block_id: "b2".into(),
+                    condition: Some(get("b3", "len", GetOperator::Equals, RuleValue::Number(5.0))),
+                    then_blocks: vec![set("b4", "shown", SetOperator::Equals, RuleValue::Boolean(false))],
+                    else_if_branches: Vec::new(),
+                    else_blocks: Vec::new(),
+                })),
+            ],
+        )];
+        let mut v = row();
+        let s = run_row(&rules, "row1", &mut v, &Env);
+        assert!(s.is_empty());
+        assert_eq!(v["len"], RuleCell::Number(5.0));
+        assert_eq!(v["shown"], RuleCell::Bool(false));
+    }
+
+    #[test]
+    fn limits_clamp_and_report_information() {
+        let range = SetRangeValue::create(true, 1.0, true, 1.75, true, 0.5).unwrap();
+        let rules = [rule("r1", vec![set("b1", "len", SetOperator::Range, RuleValue::SetRange(range))])];
+        let mut v = row();
+        let s = run_row(&rules, "row1", &mut v, &Env);
+        // 2 clamps to 1.75, then the 0.5 grid from 1 gives 1.5.
+        assert_eq!(v["len"], RuleCell::Number(1.5));
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].code, INFO_CONSTRAIN);
+        assert_eq!(s[0].severity, StatusSeverity::Information);
+        assert_eq!(s[0].block_id, "b1");
+        assert_eq!(s[0].configuration_id, "row1");
+        // A value already inside the limits gives no status.
+        let rules = [rule("r1", vec![set("b1", "len", SetOperator::Minimum, RuleValue::Number(1.0))])];
+        let mut v = row();
+        assert!(run_row(&rules, "row1", &mut v, &Env).is_empty());
+        let sel = vec![NumberSelectionEntry::create(1.0, true), NumberSelectionEntry::create(3.0, true)];
+        let rules = [rule("r1", vec![set("b1", "len", SetOperator::AnyOf, RuleValue::NumberSelection(sel))])];
+        let mut v = row();
+        run_row(&rules, "row1", &mut v, &Env);
+        // 2 is as near to 1 as to 3: the smaller wins.
+        assert_eq!(v["len"], RuleCell::Number(1.0));
+    }
+
+    #[test]
+    fn an_error_turns_the_rule_off_for_the_row() {
+        let rules = [
+            rule(
+                "r1",
+                vec![
+                    set("b1", "shown", SetOperator::Equals, RuleValue::Boolean(false)),
+                    set("b2", "len", SetOperator::Equals, RuleValue::Expression("oops".into())),
+                ],
+            ),
+            rule("r2", vec![set("b3", "theme", SetOperator::Equals, RuleValue::String("c".into()))]),
+        ];
+        let mut v = row();
+        let s = run_row(&rules, "row1", &mut v, &Env);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].code, ERR_EXPRESSION_INVALID);
+        assert_eq!(s[0].severity, StatusSeverity::Error);
+        assert_eq!(s[0].rule_id, "r1");
+        assert_eq!(s[0].block_id, "b2");
+        // The first rule's change is dropped; the second rule still runs.
+        assert_eq!(v["shown"], RuleCell::Bool(true));
+        assert_eq!(v["theme"], RuleCell::Key("c".into()));
+    }
+
+    #[test]
+    fn options_read_only_columns_and_placeholders() {
+        let rules = [rule("r1", vec![set("b1", "theme", SetOperator::Equals, RuleValue::String("z".into()))])];
+        let mut v = row();
+        assert_eq!(run_row(&rules, "row1", &mut v, &Env)[0].code, ERR_CONSTRAIN);
+        let rules = [rule("r1", vec![set("b1", "theme", SetOperator::NotEquals, RuleValue::String("a".into()))])];
+        let mut v = row();
+        run_row(&rules, "row1", &mut v, &Env);
+        assert_eq!(v["theme"], RuleCell::Key("b".into()));
+        let rules = [rule("r1", vec![set("b1", "prop", SetOperator::Equals, RuleValue::String("x".into()))])];
+        let mut v = row();
+        assert_eq!(run_row(&rules, "row1", &mut v, &Env)[0].code, ERR_INVALID_INPUT);
+        let mut placeholder = block("b1", "len", "", RuleValue::Number(1.0));
+        placeholder.value = None;
+        let rules = [rule("r1", vec![Statement::Set(placeholder)])];
+        let mut v = row();
+        let s = run_row(&rules, "row1", &mut v, &Env);
+        assert_eq!(s[0].code, WARN_INCOMPLETE);
+        assert_eq!(s[0].severity, StatusSeverity::Warning);
+        // Inactive rules do not run.
+        let mut off = rule("r1", vec![set("b1", "len", SetOperator::Equals, RuleValue::Number(9.0))]);
+        off.is_active = false;
+        let mut v = row();
+        assert!(run_row(&[off], "row1", &mut v, &Env).is_empty());
+        assert_eq!(v["len"], RuleCell::Number(2.0));
+    }
+
+    #[test]
+    fn a_later_rule_changing_a_read_column_is_a_cycle() {
+        let read = Statement::If(Box::new(IfBlock {
+            block_id: "b1".into(),
+            condition: Some(get("b2", "len", GetOperator::GreaterThan, RuleValue::Number(1.0))),
+            then_blocks: Vec::new(),
+            else_if_branches: Vec::new(),
+            else_blocks: Vec::new(),
+        }));
+        let rules = [
+            rule("r1", vec![read]),
+            rule("r2", vec![set("b3", "len", SetOperator::Equals, RuleValue::Number(4.0))]),
+        ];
+        let mut v = row();
+        let s = run_row(&rules, "row1", &mut v, &Env);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].code, INFO_CYCLE);
+        assert_eq!(s[0].rule_id, "r2");
+    }
+}
