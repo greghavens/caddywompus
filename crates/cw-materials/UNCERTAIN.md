@@ -337,10 +337,11 @@ load the old pair read-only, create the export pair, copy-and-override for
 every definition whose identifier is in the filter set, commit both (the native operation
 order is recorded in the private registry) — but they run only
 after a gate that precedes any platform action. The
-gate runs its five steps — history read+parse, manager init, content-root build,
-filter-file read (`<base>/<tag>/ReducedLibraryContent.xml`, where `<tag>` is the history's current
-tag), stat check on both Mats folders (the execution order is recorded in the private
-registry) — and the platform actions run only when all five succeed; both
+gate succeeds only when all of its checks pass — history read+parse, manager init,
+content-root build, filter-file read (`<base>/<tag>/ReducedLibraryContent.xml`, where
+`<tag>` is the history's current tag) and the stat checks on both Mats folders (the
+check order is recorded in the private registry) — and the platform actions run only
+when all of them succeed; both
 Mats folders of the current tag (`assetlibrary_base.fbm/1/Mats` and `assetlibrary_base.fbm/Mats`)
 are REQUIRED. Any
 gate failure produces a silent exit with status 1 before any platform action, with no
