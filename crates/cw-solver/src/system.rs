@@ -1585,7 +1585,8 @@ impl ConstraintSystem {
                     let turn = (-p1).atan2(p0) - body.angle;
                     let turn = (turn + pi).rem_euclid(2.0 * pi) - pi;
                     body.angle += turn;
-                    body.norm = p0.hypot(p1);
+                    // The solved rotation is re-orthogonalised to unit length.
+                    body.norm = 1.0;
                 }
                 Unknown::X(b) => self.any_body_mut(b).x = st.poses[b][2],
                 Unknown::Y(b) => self.any_body_mut(b).y = st.poses[b][3],
@@ -3463,7 +3464,20 @@ impl AttemptProblem for SystemProblem<'_> {
     }
 
     fn accepted_at(&mut self, x: &[f64]) -> bool {
-        let st = self.state_at(x);
+        let mut st = self.state_at(x);
+        // The met test runs after every solved body's rotation is re-orthogonalised to
+        // unit length, so a length the normalisation row did not reach counts against the
+        // constraints.
+        for &u in &self.layout.unknowns {
+            if let Unknown::P0(b) = u {
+                let [p0, p1, ..] = st.poses[b];
+                let len = p0.hypot(p1);
+                if len > 0.0 {
+                    st.poses[b][0] = p0 / len;
+                    st.poses[b][1] = p1 / len;
+                }
+            }
+        }
         let ctx = st.ctx();
         let mut rows = Vec::new();
         self.cons.iter().all(|c| {
