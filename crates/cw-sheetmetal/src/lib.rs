@@ -47,6 +47,7 @@ pub mod hem;
 pub mod join;
 pub mod lofted;
 pub mod overrides;
+pub mod parameters;
 pub mod rip;
 pub mod rules;
 #[cfg(test)]
