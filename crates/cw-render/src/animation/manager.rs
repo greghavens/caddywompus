@@ -358,31 +358,92 @@ impl AnimationManager {
     }
 
     /// `Storyboards.add(isCleanStoryboard)`: appends a new, inactive storyboard named from
-    /// the counter. A non-clean storyboard starts with every component where the previous
-    /// storyboard leaves it: each component's net animation transform at the previous end
-    /// is placed as a scratch-zone action over `[−1, 0]` (`UNCERTAIN.md` U-RND-ANI-INIT).
-    /// Returns the new storyboard's id.
-    pub fn add(&mut self, is_clean: bool) -> String {
+    /// the counter. A storyboard that is not clean starts where the active storyboard ends,
+    /// through scratch-zone actions: for every component actor of the active storyboard
+    /// except the root, an instant visibility action over `[−1, 0]` with the value of its
+    /// last visibility action (when it has any), and a transform action over `[−1, −0.5]`
+    /// carrying its animated transform at the active storyboard's end (when it has any move
+    /// or rotation) — a rotation when it has a rotation action, otherwise a move by the
+    /// transform's translation, kept even when it is the identity. Its appearance overrides for
+    /// that storyboard only are copied, each keeping its on/off state. When the design has an
+    /// active camera, one camera action over `[−1, 0]` holds the active storyboard's camera at
+    /// its end. Returns the new storyboard's id.
+    pub fn add(&mut self, view: &dyn AssemblyView, is_clean: bool) -> String {
         let name = self.next_storyboard_name();
         let mut sb = Storyboard::new(random_uuid(), name);
-        if !is_clean && let Some(prev) = self.storyboards.last().cloned() {
-            let end = prev.end();
-            for actor in prev.actors() {
-                if let ActorKey::Component(path) = &actor {
-                    let m = prev.animation_transform(path, end);
-                    if !m.is_equal_to(&Matrix4::IDENTITY) {
-                        let id = self.alloc_action();
-                        sb.add_action(Action {
-                            id,
-                            actor: actor.clone(),
-                            payload: ActionPayload::Rotation { matrix: m },
-                            start: -1.0,
-                            end: 0.0,
-                            instant: false,
-                            enabled: true,
-                        });
-                    }
+        if !is_clean {
+            let src = self.active_storyboard().clone();
+            let end = src.end();
+            for actor in src.actors() {
+                let ActorKey::Component(path) = &actor else {
+                    continue;
+                };
+                if path.is_root() {
+                    continue;
                 }
+                let own = src.actor_actions(&actor, AnimationActionType::None);
+                if let Some(ActionPayload::Visibility { visible }) = own
+                    .iter()
+                    .rev()
+                    .find(|a| matches!(a.payload, ActionPayload::Visibility { .. }))
+                    .map(|a| a.payload.clone())
+                {
+                    let id = self.alloc_action();
+                    sb.add_action(Action {
+                        id,
+                        actor: actor.clone(),
+                        payload: ActionPayload::Visibility { visible },
+                        start: -1.0,
+                        end: 0.0,
+                        instant: true,
+                        enabled: true,
+                    });
+                }
+                if own.iter().any(|a| a.is_transform()) {
+                    let m = src.animation_transform(path, end);
+                    let payload = if own
+                        .iter()
+                        .any(|a| matches!(a.payload, ActionPayload::Rotation { .. }))
+                    {
+                        ActionPayload::Rotation { matrix: m }
+                    } else {
+                        ActionPayload::Move {
+                            translation: m.translation(),
+                        }
+                    };
+                    let id = self.alloc_action();
+                    sb.add_action(Action {
+                        id,
+                        actor: actor.clone(),
+                        payload,
+                        start: -1.0,
+                        end: -0.5,
+                        instant: false,
+                        enabled: true,
+                    });
+                }
+            }
+            let copied: Vec<(OccurrencePath, AppearanceOverride)> = self
+                .overrides_one
+                .iter()
+                .filter(|((sid, path), _)| *sid == src.id && !path.is_root())
+                .map(|((_, path), o)| (path.clone(), o.clone()))
+                .collect();
+            for (path, o) in copied {
+                self.overrides_one.insert((sb.id.clone(), path), o);
+            }
+            if let Some(camera) = view.active_camera() {
+                let camera = src.camera_at_end().unwrap_or(camera);
+                let id = self.alloc_action();
+                sb.add_action(Action {
+                    id,
+                    actor: ActorKey::Camera,
+                    payload: ActionPayload::View { camera },
+                    start: -1.0,
+                    end: 0.0,
+                    instant: false,
+                    enabled: true,
+                });
             }
         }
         let id = sb.id.clone();
@@ -1301,9 +1362,9 @@ pub(crate) mod tests {
     fn names_come_from_the_counter_without_collision_checks() {
         let mut m = AnimationManager::new();
         assert_eq!(m.item(0).unwrap().name(), "Storyboard1");
-        let id2 = m.add(true);
+        let id2 = m.add(&StaticAssembly::new("root"), true);
         m.rename(&id2, "Storyboard3").unwrap();
-        let id3 = m.add(true);
+        let id3 = m.add(&StaticAssembly::new("root"), true);
         assert_eq!(m.storyboard(&id3).unwrap().name(), "Storyboard3");
         // Exact, case-sensitive lookup returns the first match.
         assert_eq!(m.item_by_name("Storyboard3").unwrap().unwrap().id(), id2);
@@ -1319,7 +1380,7 @@ pub(crate) mod tests {
     fn copy_move_and_delete() {
         let mut m = AnimationManager::new();
         let first = m.item(0).unwrap().id().to_owned();
-        let second = m.add(true);
+        let second = m.add(&StaticAssembly::new("root"), true);
         let c = m.copy(&first, "", None, true).unwrap();
         assert_eq!(m.item(2).unwrap().id(), c);
         assert_eq!(m.item(2).unwrap().name(), "Storyboard1");
@@ -1437,8 +1498,8 @@ pub(crate) mod tests {
             false,
         )
         .unwrap();
-        let cont = m.add(false);
-        let clean = m.add(true);
+        let cont = m.add(&a, false);
+        let clean = m.add(&StaticAssembly::new("root"), true);
         assert!(m.storyboard(&clean).unwrap().actions().is_empty());
         let sb = m.storyboard(&cont).unwrap();
         let t = sb.transform_at(&a, &p, 0.0);
@@ -1469,7 +1530,7 @@ pub(crate) mod tests {
         m.set_appearance(&id, &a, std::slice::from_ref(&p), Some(&app), true)
             .unwrap();
         assert_eq!(m.appearance_scope(), 2);
-        let other = m.add(true);
+        let other = m.add(&StaticAssembly::new("root"), true);
         assert!(m.appearance_override(&other, &p).unwrap().enabled);
         m.toggle_appearance_override(&id, &a, std::slice::from_ref(&p), false)
             .unwrap();
@@ -1617,8 +1678,8 @@ pub(crate) mod tests {
         assert_eq!(m.count(), 1);
         assert_eq!(m.item(0).unwrap().name(), "Storyboard1");
         assert_eq!(m.recording_mode(), RecordingMode::OverlappedByHalfSeconds);
-        let s2 = m.add(true);
-        let s3 = m.add(true);
+        let s2 = m.add(&StaticAssembly::new("root"), true);
+        let s3 = m.add(&StaticAssembly::new("root"), true);
         assert_eq!(m.storyboard(&s2).unwrap().name(), "Storyboard2");
         m.activate(&s2).unwrap();
         m.delete(&s2).unwrap();
@@ -1691,43 +1752,69 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_continuing_storyboard_and_reverse_payloads() {
-        // U-RND-ANI-INIT: a non-clean storyboard starts where the last one ends, as a
-        // scratch-zone action. U-ANI-9: reversing negates a move.
-        // Open: the spec does not say what a non-clean storyboard is seeded with, nor how
-        // each action class inverts its payload when reversed.
-        let (s, [a, ..]) = three_levels();
+    fn a_continuing_storyboard_starts_where_the_active_one_ends() {
+        let (mut s, [a, b, c, _]) = three_levels();
+        let pose = super::super::action::CameraPose {
+            eye: cw_math::Point3::new(0.0, 0.0, 10.0),
+            target: cw_math::Point3::ORIGIN,
+            up: Vector3::Y,
+        };
+        s.camera = Some(pose);
         let mut m = AnimationManager::new();
         let id = m.active_storyboard().id().to_owned();
-        m.move_component(
-            &id,
-            &s,
-            Some(&a),
-            Vector3::new(2.0, 0.0, 0.0),
-            0.0,
-            1.0,
-            false,
-        )
-        .unwrap();
-        let next = m.add(false);
-        let seeded = m.storyboard(&next).unwrap().all_actions().to_vec();
-        assert_eq!(seeded.len(), 1);
-        assert_eq!((seeded[0].start, seeded[0].end), (-1.0, 0.0));
+        let x = Vector3::new(1.0, 0.0, 0.0);
+        m.move_component(&id, &s, Some(&c), x, 0.0, 2.0, false)
+            .unwrap();
+        let r = Matrix4::rotation_about_unit_axis(0.5, Vector3::new(0.0, 0.0, 1.0));
+        m.rotate_component(&id, &s, Some(&c), r, 2.0, 3.0, false)
+            .unwrap();
+        m.actor_show_hide(&id, &s, &c, 1.0).unwrap();
+        m.move_component(&id, &s, Some(&b), x, 0.0, 1.0, false)
+            .unwrap();
+        // a moves away and back: its seed is kept although it is the identity.
+        m.move_component(&id, &s, Some(&a), x, 0.0, 1.0, false)
+            .unwrap();
+        m.move_component(&id, &s, Some(&a), -x, 1.0, 2.0, false)
+            .unwrap();
+        let end_c = m.active_storyboard().animation_transform(&c, 3.0);
+        let next = m.add(&s, false);
+        assert!(!m.is_active(&next).unwrap());
+        let sb = m.storyboard(&next).unwrap();
+        let of = |p: &OccurrencePath| {
+            sb.actor_actions(&ActorKey::Component(p.clone()), AnimationActionType::None)
+        };
+        let cs = of(&c);
+        assert_eq!(cs.len(), 2);
+        let vis = cs.iter().find(|x| x.is_instant()).unwrap();
+        assert_eq!((vis.start, vis.end), (-1.0, 0.0));
+        assert_eq!(vis.payload, ActionPayload::Visibility { visible: false });
+        let rot = cs.iter().find(|x| x.is_transform()).unwrap();
+        assert_eq!((rot.start, rot.end), (-1.0, -0.5));
+        assert_eq!(rot.payload, ActionPayload::Rotation { matrix: end_c });
+        let bm = of(&b);
+        assert_eq!(bm.len(), 1);
+        assert_eq!(bm[0].payload, ActionPayload::Move { translation: x });
+        let am = of(&a);
+        assert_eq!(am.len(), 1);
         assert_eq!(
-            seeded[0].final_transform().translation(),
-            Vector3::new(2.0, 0.0, 0.0)
+            am[0].payload,
+            ActionPayload::Move {
+                translation: Vector3::ZERO
+            }
         );
-        m.reverse(&id, &s).unwrap();
-        let reversed = m.storyboard(&id).unwrap();
-        let moves: Vec<_> = reversed
-            .all_actions()
-            .iter()
-            .filter(|x| x.start >= 0.0)
-            .map(|x| x.payload.clone())
-            .collect();
-        assert!(moves.contains(&ActionPayload::Move {
-            translation: Vector3::new(-2.0, 0.0, 0.0)
-        }));
+        let cam = sb.actor_actions(&ActorKey::Camera, AnimationActionType::None);
+        assert_eq!(cam.len(), 1);
+        assert_eq!((cam[0].start, cam[0].end), (-1.0, 0.0));
+        assert_eq!(cam[0].payload, ActionPayload::View { camera: pose });
+        // Without an active camera no camera action is seeded; a clean storyboard is empty.
+        s.camera = None;
+        let plain = m.add(&s, false);
+        let sb = m.storyboard(&plain).unwrap();
+        assert!(
+            sb.actor_actions(&ActorKey::Camera, AnimationActionType::None)
+                .is_empty()
+        );
+        let clean = m.add(&s, true);
+        assert!(m.storyboard(&clean).unwrap().all_actions().is_empty());
     }
 }

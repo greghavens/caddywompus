@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use cw_math::Matrix4;
 
-use super::action::{Action, ActionId, ActionPayload, ActorKey};
+use super::action::{Action, ActionId, ActionPayload, ActorKey, CameraPose};
 use super::interpolate::{interpolate, normalized_time};
 use crate::enums::AnimationActionType;
 use crate::host::{AssemblyView, OccurrencePath};
@@ -164,6 +164,15 @@ impl Storyboard {
         removed
     }
 
+    /// The camera pose the storyboard leaves the view in: the pose of its last camera action
+    /// in storyboard order, `None` without camera actions.
+    pub(crate) fn camera_at_end(&self) -> Option<CameraPose> {
+        self.actions.iter().rev().find_map(|a| match a.payload {
+            ActionPayload::View { camera } => Some(camera),
+            _ => None,
+        })
+    }
+
     /// Whether an actor's trail lines are shown.
     #[must_use]
     pub fn trail_visible(&self, actor: &ActorKey) -> bool {
@@ -236,11 +245,7 @@ impl Storyboard {
             .iter()
             .rev()
             .find(|a| t <= a.end)
-            .or_else(|| {
-                started
-                    .iter()
-                    .max_by(|a, b| a.end.total_cmp(&b.end))
-            })
+            .or_else(|| started.iter().max_by(|a, b| a.end.total_cmp(&b.end)))
             .copied()
     }
 
