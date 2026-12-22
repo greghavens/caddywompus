@@ -1572,7 +1572,7 @@ impl ViewData {
 }
 
 /// Every standard sheet size, smallest first per standard.
-const STANDARD_SIZES: [SheetSizes; 10] = [
+pub(crate) const STANDARD_SIZES: [SheetSizes; 10] = [
     SheetSizes::A4Iso,
     SheetSizes::A3Iso,
     SheetSizes::A2Iso,
