@@ -277,7 +277,7 @@ impl Ellipse2D {
     }
 }
 
-conic_evaluator!(Ellipse2D, Point2, Vector2);
+conic_evaluator!(Ellipse2D, Point2, Vector2, major_radius);
 
 /// A 2D elliptical arc (Fusion's `EllipticalArc2D`).
 ///
@@ -505,7 +505,7 @@ impl EllipticalArc2D {
     }
 }
 
-conic_evaluator!(EllipticalArc2D, Point2, Vector2);
+conic_evaluator!(EllipticalArc2D, Point2, Vector2, major_radius);
 
 #[cfg(test)]
 mod tests {
@@ -551,7 +551,8 @@ mod tests {
         assert!((c.length_between(0.0, TAU).unwrap() - 4.0 * PI).abs() < 1e-12);
         // Numeric perimeter of a 2:1 ellipse (reference value 9.688448220547676).
         let f = Ellipse2D::create(Point2::ORIGIN, Vector2::X, 2.0, 1.0).unwrap();
-        assert!((f.length_between(0.0, TAU).unwrap() - 9.688_448_220_547_676).abs() < 1e-10);
+        // The adaptive integral stops at a relative accuracy of about 1e-10.
+        assert!((f.length_between(0.0, TAU).unwrap() - 9.688_448_220_547_676).abs() < 1e-9);
     }
 
     #[test]
