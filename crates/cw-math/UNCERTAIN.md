@@ -63,14 +63,13 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 5. **`transform_by` order**: `self = M · self` ("apply self, then M"). Where:
    `Matrix4::transform_by`, `Matrix3::transform_by`. Test: `matrix_transform_by_order`.
    CONFIRMED (airtight, assembly-verified). The reference transform computes the product
-   (argument, self) — pre-multiplication; the kernel matrix product is standard row-major L·R
-   (return-slot handling in the review registry).
+   (argument, self) — pre-multiplication (the kernel product's row-major layout and return-slot
+   handling are in the review registry).
 
 6. **Array layout**: row-major, column vectors, translation in the last column. Where:
    `as_array` / `from_array`. Test: `matrix_array_layout`.
-   CONFIRMED. Cell (r, c) sits at the standard row-major offset in the reference layout
-   (byte-offset formula in the review registry); its array export emits the same row-major
-   order; translation occupies cells 3/7/11.
+   CONFIRMED. The reference array export emits row-major order (the internal cell-offset
+   formula is in the review registry); translation occupies cells 3/7/11.
 
 7. **`get_cell`/`set_cell` out of range** fail with an index error. Test:
    `matrix_cell_out_of_range`.
@@ -160,10 +159,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     true for touching boxes (both dimensions). Test: `bounding_box_3d_boundaries`.
     CONFIRMED-DIVERGENT (partially unrecoverable). The reference 3D box contains is
     boundary-inclusive but applies an outer tolerance whose value is NOT recoverable
-    (storage and dump-coverage notes in the review registry).
-    The reference intersects returns the negated disjoint test. cw-math's exact
-    boundary-inclusive rule corresponds to tolerance 0; kept, with the unrecovered tolerance
-    noted.
+    (storage and dump-coverage notes in the review registry). The reference intersects is the
+    negation of an internal disjoint test (function-level identification in the review
+    registry). cw-math's exact boundary-inclusive rule corresponds to tolerance 0; kept, with
+    the unrecovered tolerance noted.
 
 17. **Oriented box**: zero sizes allowed, negative or non-finite rejected
     (`is_valid_obb_size`); length and width directions must be perpendicular under the global
