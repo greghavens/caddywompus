@@ -136,7 +136,11 @@ impl Design {
         out: &mut Vec<Placed>,
     ) {
         let state = self.state();
-        for b in state.bodies().into_iter().filter(|b| b.component == component) {
+        for b in state
+            .bodies()
+            .into_iter()
+            .filter(|b| b.component == component)
+        {
             // Only visible bodies of an occurrence take part.
             if !state.body_shown(b.source, b.ordinal, component) {
                 continue;
