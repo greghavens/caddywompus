@@ -647,10 +647,10 @@ impl ConstraintSystem {
         Ok(order)
     }
 
-    /// Solve with minimal body movement. Replay shape: the crate entry takes the
-    /// disturbance tolerance and the restore flag and **returns true unconditionally**.
-    /// The crate's assembly-side wrapper passes option 0, redundancy check on,
-    /// disturbance tolerance 0.0002 and restore on.
+    /// Solve with minimal body movement. Takes the disturbance tolerance and the restore
+    /// flag and **returns true unconditionally**. The crate's assembly-side wrapper passes
+    /// no new, excluded or disturbed constraints, redundancy check on, disturbance
+    /// tolerance 0.0002 and restore on.
     ///
     /// Model: bodies whose displacement stays within `disturbance_tolerance` keep their
     /// original pose (the disturbance band); with `restore`, a failed solve rolls every body
@@ -686,7 +686,7 @@ impl ConstraintSystem {
         )
     }
 
-    /// The equal-constraint variant — same replay shape; which constraint set the
+    /// The equal-constraint variant — same inputs and result; which constraint set the
     /// redundancy check covers for this variant is unresolved (UNCERTAIN U-SOL-4). The
     /// crate's assembly-side wrapper passes restore on; the pinned signature keeps that
     /// default.
@@ -694,7 +694,7 @@ impl ConstraintSystem {
         self.least_motion_solve_equal_with(&[], &[], true, &[], disturbance_tolerance, true)
     }
 
-    /// The equal-constraint replay entry carrying all six Rust inputs (F9).
+    /// The equal-constraint entry carrying all six inputs.
     #[allow(clippy::too_many_arguments)]
     pub fn least_motion_solve_equal_with(
         &mut self,
@@ -716,7 +716,7 @@ impl ConstraintSystem {
         )
     }
 
-    /// Shared replay body: journals the six-input begin record, runs the Newton solve,
+    /// Shared least-motion body: journals the six-input begin record, runs the Newton solve,
     /// applies the disturbance band (satisfaction-preserving, F9) or the restore, and
     /// tracks the changes from the committed pose.
     #[allow(clippy::too_many_arguments)]
@@ -730,11 +730,10 @@ impl ConstraintSystem {
         disturbance_tolerance: f64,
         restore: bool,
     ) -> bool {
-        // F8/F9: the begin record carries all six Rust inputs — typed (P-F8: each
-        // handle, body, flag and number as its own argument) plus the legacy projection.
-        // P-F9: the begin record's argument order — handle collection, excluded-body
-        // collection, the additional-option input (modelled as disturbed constraint
-        // handles), redundancy check, disturbance tolerance, restore flag.
+        // The begin record carries all six inputs, each handle, body, flag and number as
+        // its own argument, plus the rendered line. Argument order: new constraint
+        // handles, excluded bodies, disturbed constraint handles, redundancy check,
+        // disturbance tolerance, restore flag.
         let mut args: Vec<JournalArg> =
             Vec::with_capacity(new_cons.len() + excluded_bodies.len() + disturbed_cons.len() + 3);
         args.extend(new_cons.iter().map(|&h| JournalArg::Handle(h)));
