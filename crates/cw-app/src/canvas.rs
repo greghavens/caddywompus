@@ -112,7 +112,7 @@ pub const PRESET_TEXT: [&str; 3] = ["Performance", "Quality", "Custom"];
 
 /// The canvas settings the navigation bar menus change.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CanvasSettings {
     /// The layout grid shows.
     pub layout_grid: bool,
