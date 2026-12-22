@@ -8,9 +8,14 @@ use std::f64::consts::TAU;
 use cw_features::extrude::{ProfileGeometry, ProfileShape};
 use cw_math::{Point3, Vector3};
 
-use crate::body::{BodyKey, Frame, P2, Seg, SheetBody};
-use crate::enums::FlangeOrientations;
-use crate::error::SheetMetalError;
+use crate::body::{
+    BodyKey, EPS, EdgeKind, EdgeRef, FaceKind, FaceRef, Frame, P2, Panel, Piece, Seg, SheetBody,
+    Zone, collinear_overlap, loop_area, polygon,
+};
+use crate::enums::{
+    BendPositionTypes, FlangeHeightDatumTypes, FlangeOrientations, HemFeatureDefinitionTypes,
+};
+use crate::error::{SheetMetalError, failure};
 
 /// An in-plane axis for a plane with unit normal `n`: the world X axis projected into
 /// the plane, or the world Y axis when X is (nearly) normal to it.
@@ -89,6 +94,953 @@ pub(crate) fn base_flange_body(
     Ok(SheetBody::from_panel(key, thickness, outline, frame))
 }
 
+// ---------------------------------------------------------------------------
+// Bends grown from an outline edge
+// ---------------------------------------------------------------------------
+
+/// The edge is not a face edge of the body (code 3 at compute).
+const EDGE_NOT_IN_BODY_MSG: &str = "the edge does not belong to a sheet-metal body here";
+/// The edge does not run along the outline of a flat face.
+const EDGE_NOT_OUTLINE_MSG: &str = "the edge must be a straight edge on the outline of a flat face";
+/// The cut-back or extension of the face beside the edge has no room.
+const NO_ROOM_MSG: &str = "the face beside the edge is too small for the bend";
+/// The neighbouring outline at an edge end is curved or parallel, so it cannot be cut back.
+const NEIGHBOUR_MSG: &str = "the outline next to the edge cannot be cut back for the bend";
+
+/// The bend values a feature applies: the inner radius and the K factor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BendValues {
+    pub(crate) radius: f64,
+    pub(crate) k_factor: f64,
+}
+
+impl BendValues {
+    /// The flat length of a bend sweeping `angle`: `|angle|·(R + K·T)`.
+    pub(crate) fn allowance(&self, angle: f64, thickness: f64) -> f64 {
+        angle.abs() * (self.radius + self.k_factor * thickness)
+    }
+}
+
+/// A straight outline edge of a panel, in flat space.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PanelEdge {
+    pub(crate) piece: usize,
+    loop_index: usize,
+    seg_index: usize,
+    /// The start of the outline segment the edge lies on.
+    a: P2,
+    /// The outline segment's length.
+    seg_length: f64,
+    /// The edge's stretch along the segment, as distances from `a`.
+    pub(crate) s0: f64,
+    pub(crate) s1: f64,
+    /// Unit direction of the outline segment (the panel's outline runs counter-clockwise).
+    pub(crate) along: P2,
+    /// Unit direction out of the panel, across the edge.
+    pub(crate) outward: P2,
+    /// The side the edge lies on: 0 (reference side) or the thickness (opposite side).
+    pub(crate) w: f64,
+}
+
+impl PanelEdge {
+    /// The flat point at distance `s` along the segment, `inward` back into the panel.
+    pub(crate) fn point(&self, s: f64, inward: f64) -> P2 {
+        self.a
+            .add(self.along.scale(s))
+            .sub(self.outward.scale(inward))
+    }
+
+    /// The length of the selected edge.
+    pub(crate) fn length(&self) -> f64 {
+        self.s1 - self.s0
+    }
+
+    /// The sign of a bend toward the side the edge lies on: −1 on the reference side,
+    /// +1 on the opposite side (a positive zone angle folds toward `+w`).
+    pub(crate) fn side_sign(&self) -> f64 {
+        if self.w > 0.0 { 1.0 } else { -1.0 }
+    }
+}
+
+/// Resolves `edge` to a straight outline edge of a flat face of `body`.
+pub(crate) fn panel_edge(body: &SheetBody, edge: EdgeRef) -> Result<PanelEdge, SheetMetalError> {
+    let info = body
+        .edge_info(edge)
+        .ok_or(SheetMetalError::Compute(EDGE_NOT_IN_BODY_MSG))?;
+    let flat = match info.kind {
+        EdgeKind::ReferenceOutline | EdgeKind::OppositeOutline => info.flat,
+        EdgeKind::Thickness | EdgeKind::Tangent => None,
+    }
+    .ok_or(SheetMetalError::Compute(EDGE_NOT_OUTLINE_MSG))?;
+    let Seg::Line { a, b } = flat.seg else {
+        return Err(SheetMetalError::Compute(EDGE_NOT_OUTLINE_MSG));
+    };
+    locate_edge(body, flat.piece, a, b, flat.w)
+}
+
+/// Finds the outline segment of panel `piece` that runs along the stretch `ea → eb` (in
+/// that direction) and returns the part of the stretch it still covers.
+pub(crate) fn locate_edge(
+    body: &SheetBody,
+    piece: usize,
+    ea: P2,
+    eb: P2,
+    w: f64,
+) -> Result<PanelEdge, SheetMetalError> {
+    let Some(Piece::Panel(panel)) = body.pieces.get(piece) else {
+        return Err(SheetMetalError::Compute(EDGE_NOT_OUTLINE_MSG));
+    };
+    for (loop_index, segs) in panel.loops.iter().enumerate() {
+        for (seg_index, seg) in segs.iter().enumerate() {
+            let Seg::Line { a, b } = *seg else { continue };
+            let seg_length = b.sub(a).len();
+            if seg_length <= EPS {
+                continue;
+            }
+            let along = b.sub(a).scale(1.0 / seg_length);
+            if collinear_overlap(a, b, ea, eb) <= EPS * 10.0 || eb.sub(ea).dot(along) <= 0.0 {
+                continue;
+            }
+            return Ok(PanelEdge {
+                piece,
+                loop_index,
+                seg_index,
+                a,
+                seg_length,
+                s0: ea.sub(a).dot(along).max(0.0),
+                s1: eb.sub(a).dot(along).min(seg_length),
+                along,
+                outward: along.right(),
+                w,
+            });
+        }
+    }
+    Err(SheetMetalError::Compute(EDGE_NOT_OUTLINE_MSG))
+}
+
+/// The intersection of the line through `p` along `d` with the line through `q` along `e`,
+/// as the parameter along the first line.
+fn line_meet(p: P2, d: P2, q: P2, e: P2) -> Option<f64> {
+    let den = d.cross(e);
+    (den.abs() > 1e-12).then(|| q.sub(p).cross(e) / den)
+}
+
+/// Cuts the panel of `edge` back by `depth` over the stretch `[s0, s1]` of its outline
+/// segment and returns the ends of the new outline line there (at `s0` and `s1`). At a
+/// stretch end that is a segment end, the neighbouring outline segment is shortened (or
+/// lengthened) to meet the cut-back line; at an interior end, the outline steps in.
+pub(crate) fn cut_back(
+    body: &mut SheetBody,
+    edge: &PanelEdge,
+    s0: f64,
+    s1: f64,
+    depth: f64,
+) -> Result<(P2, P2), SheetMetalError> {
+    let tol = EPS * 10.0;
+    if s1 - s0 <= tol {
+        return Err(SheetMetalError::Compute(NO_ROOM_MSG));
+    }
+    let Piece::Panel(panel) = &mut body.pieces[edge.piece] else {
+        return Err(SheetMetalError::Compute(EDGE_NOT_OUTLINE_MSG));
+    };
+    let segs = &mut panel.loops[edge.loop_index];
+    let n = segs.len();
+    let k = edge.seg_index;
+    let a = edge.a;
+    let b = edge.point(edge.seg_length, 0.0);
+    let p0 = edge.point(s0, depth);
+    let p1 = edge.point(s1, depth);
+    let at_start = s0 <= tol;
+    let at_end = s1 >= edge.seg_length - tol;
+    let mut start_point = p0;
+    let mut end_point = p1;
+    if depth.abs() > tol {
+        if at_start {
+            let prev = (k + n - 1) % n;
+            let Seg::Line { a: pa, b: pb } = segs[prev] else {
+                return Err(SheetMetalError::Compute(NEIGHBOUR_MSG));
+            };
+            let pd = pb.sub(pa);
+            let t =
+                line_meet(pa, pd, p0, edge.along).ok_or(SheetMetalError::Compute(NEIGHBOUR_MSG))?;
+            if t <= tol / pd.len() {
+                return Err(SheetMetalError::Compute(NO_ROOM_MSG));
+            }
+            start_point = pa.add(pd.scale(t));
+            segs[prev] = Seg::Line {
+                a: pa,
+                b: start_point,
+            };
+        }
+        if at_end {
+            let next = (k + 1) % n;
+            let Seg::Line { a: na, b: nb } = segs[next] else {
+                return Err(SheetMetalError::Compute(NEIGHBOUR_MSG));
+            };
+            let nd = na.sub(nb);
+            let t =
+                line_meet(nb, nd, p1, edge.along).ok_or(SheetMetalError::Compute(NEIGHBOUR_MSG))?;
+            if t <= tol / nd.len() {
+                return Err(SheetMetalError::Compute(NO_ROOM_MSG));
+            }
+            end_point = nb.add(nd.scale(t));
+            segs[next] = Seg::Line {
+                a: end_point,
+                b: nb,
+            };
+        }
+    }
+    let mut replacement = Vec::new();
+    let mut push = |from: P2, to: P2| {
+        if to.sub(from).len() > tol {
+            replacement.push(Seg::Line { a: from, b: to });
+        }
+    };
+    let s0_point = edge.point(s0, 0.0);
+    let s1_point = edge.point(s1, 0.0);
+    if !at_start {
+        push(a, s0_point);
+        push(s0_point, start_point);
+    }
+    push(start_point, end_point);
+    if !at_end {
+        push(end_point, s1_point);
+        push(s1_point, b);
+    }
+    segs.splice(k..=k, replacement);
+    if loop_area(segs) <= 0.0 && edge.loop_index == 0 {
+        return Err(SheetMetalError::Compute(NO_ROOM_MSG));
+    }
+    body.invalidate();
+    Ok((start_point, end_point))
+}
+
+/// A bend whose flat width is below this (cm) is too small to build: the sheet runs on
+/// flat instead.
+const MIN_BEND_WIDTH: f64 = 1e-6;
+
+/// Whether a bend sweeping `angle` is too small to build.
+pub(crate) fn is_negligible_bend(angle: f64, bend: BendValues, thickness: f64) -> bool {
+    bend.allowance(angle, thickness) <= MIN_BEND_WIDTH
+}
+
+/// Adds the zones of one bend whose start line runs from `start` along `along` for
+/// `length`, growing across `across`. A bend sweeping more than a quarter turn is built
+/// from equal parts of at most a quarter turn each (they share one bend identity and one
+/// pair of walls). Returns the zones and the start of the line where the bend ends.
+pub(crate) fn add_bend(
+    body: &mut SheetBody,
+    start: P2,
+    along: P2,
+    across: P2,
+    length: f64,
+    angle: f64,
+    bend: BendValues,
+) -> (Vec<usize>, P2) {
+    let t = body.thickness;
+    let parts = (angle.abs() / std::f64::consts::FRAC_PI_2).ceil().max(1.0) as usize;
+    let width = bend.allowance(angle, t) / parts as f64;
+    let id = body.new_bend_id();
+    let mut at = start;
+    let mut zones = Vec::with_capacity(parts);
+    for _ in 0..parts {
+        zones.push(body.add_piece(Piece::Zone(Zone {
+            start: at,
+            along,
+            across,
+            length,
+            width,
+            angle: angle / parts as f64,
+            radius: bend.radius,
+            k_factor: bend.k_factor,
+            flattened: false,
+            bend: id,
+        })));
+        at = at.add(across.scale(width));
+    }
+    (zones, at)
+}
+
+/// One step of a strip grown from a start line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Step {
+    /// A bend sweeping the signed `angle` (positive toward `+w`) with inner `radius`.
+    Bend { angle: f64, radius: f64 },
+    /// A flat stretch of the given length.
+    Straight(f64),
+}
+
+/// Grows a strip from the start line `p0 → p1`, across `outward`, through `steps`. Returns
+/// the new pieces' indices.
+pub(crate) fn grow(
+    body: &mut SheetBody,
+    p0: P2,
+    p1: P2,
+    outward: P2,
+    steps: &[Step],
+    k_factor: f64,
+) -> Result<Vec<usize>, SheetMetalError> {
+    let along = p1.sub(p0);
+    let length = along.len();
+    if length <= EPS * 10.0 {
+        return Err(SheetMetalError::Compute(NO_ROOM_MSG));
+    }
+    let along = along.scale(1.0 / length);
+    let mut start = p0;
+    let mut added = Vec::new();
+    let t = body.thickness;
+    for step in steps {
+        match *step {
+            Step::Bend { angle, radius } => {
+                let bend = BendValues { radius, k_factor };
+                if is_negligible_bend(angle, bend, t) {
+                    continue;
+                }
+                let (pieces, next) = add_bend(body, start, along, outward, length, angle, bend);
+                added.extend(pieces);
+                start = next;
+            }
+            Step::Straight(run) => {
+                if run <= EPS * 10.0 {
+                    continue;
+                }
+                let end = start.add(along.scale(length));
+                let far = outward.scale(run);
+                added.push(body.add_piece(Piece::Panel(Panel::new(polygon(&[
+                    start,
+                    end,
+                    end.add(far),
+                    start.add(far),
+                ])))));
+                start = start.add(far);
+            }
+        }
+    }
+    Ok(added)
+}
+
+// ---------------------------------------------------------------------------
+// Edge flanges
+// ---------------------------------------------------------------------------
+
+/// The flange's straight part would have no length.
+const FLANGE_TOO_SHORT_MSG: &str = "the flange is too short for its bend";
+/// The width of a partial flange does not fit on its edge.
+const WIDTH_OUTSIDE_EDGE_MSG: &str = "the flange width does not fit on the edge";
+/// The flange edges lie on more than one body.
+const EDGES_ON_SEVERAL_BODIES_MSG: &str = "the flange edges must all lie on one sheet-metal body";
+
+/// Where along its edge a flange runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum WidthSpan {
+    /// The whole edge.
+    Full,
+    /// `width` to each side of the edge midpoint.
+    Symmetric(f64),
+    /// `first` before and `second` after the edge midpoint (along the edge).
+    TwoSided(f64, f64),
+    /// In from the edge start by `first` and in from its end by `second`.
+    TwoOffsets(f64, f64),
+}
+
+impl WidthSpan {
+    /// The stretch `[s0, s1]` of an edge of length `length` the flange covers, measured
+    /// from the edge start.
+    fn stretch(self, length: f64) -> Result<(f64, f64), SheetMetalError> {
+        let mid = length / 2.0;
+        let (s0, s1) = match self {
+            Self::Full => (0.0, length),
+            Self::Symmetric(width) => (mid - width, mid + width),
+            Self::TwoSided(first, second) => (mid - first, mid + second),
+            Self::TwoOffsets(first, second) => (first, length - second),
+        };
+        let tol = EPS * 10.0;
+        if s0 < -tol || s1 > length + tol || s1 - s0 <= tol {
+            return Err(SheetMetalError::Compute(WIDTH_OUTSIDE_EDGE_MSG));
+        }
+        Ok((s0.max(0.0), s1.min(length)))
+    }
+}
+
+/// The values of one edge flange compute.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EdgeFlangeGeometry {
+    /// The flange angle (radians); negative folds the other way.
+    pub(crate) angle: f64,
+    /// The flange height, measured from the height datum.
+    pub(crate) distance: f64,
+    pub(crate) position: BendPositionTypes,
+    pub(crate) datum: FlangeHeightDatumTypes,
+    pub(crate) flipped: bool,
+    pub(crate) bend: BendValues,
+}
+
+/// `tan(θ/2)` for the setback of a bend sweeping `θ` up to a right angle; past a right
+/// angle the virtual sharp runs away, so the setback is taken at the tangent instead (1).
+fn sharp_factor(sweep: f64) -> f64 {
+    if sweep <= std::f64::consts::FRAC_PI_2 {
+        (sweep / 2.0).tan()
+    } else {
+        1.0
+    }
+}
+
+impl EdgeFlangeGeometry {
+    /// How far the base is cut back from the edge before the bend starts.
+    pub(crate) fn setback(&self, thickness: f64) -> f64 {
+        let sweep = self.angle.abs();
+        let (r, t) = (self.bend.radius, thickness);
+        match self.position {
+            BendPositionTypes::StartEdge => 0.0,
+            BendPositionTypes::Legacy | BendPositionTypes::Inside => (r + t) * sharp_factor(sweep),
+            BendPositionTypes::Outside => r * sharp_factor(sweep),
+            BendPositionTypes::TangentToSide => {
+                if sweep >= std::f64::consts::FRAC_PI_2 {
+                    r + t
+                } else {
+                    (r + t) * sweep.sin()
+                }
+            }
+        }
+    }
+
+    /// The distance that leaves a straight part of `straight` beyond the bend.
+    pub(crate) fn distance_for_straight(&self, straight: f64, thickness: f64) -> f64 {
+        let mut probe = *self;
+        probe.distance = 0.0;
+        straight - probe.straight(thickness)
+    }
+
+    /// The length of the flat part beyond the bend.
+    pub(crate) fn straight(&self, thickness: f64) -> f64 {
+        let sweep = self.angle.abs();
+        let (r, t) = (self.bend.radius, thickness);
+        match self.datum {
+            FlangeHeightDatumTypes::OuterFaces => self.distance - (r + t) * sharp_factor(sweep),
+            FlangeHeightDatumTypes::InnerFaces => self.distance - r * sharp_factor(sweep),
+            FlangeHeightDatumTypes::TangentToBend => self.distance,
+        }
+    }
+}
+
+/// Adds an edge flange on every `(edge, span)` of `body` and returns, per edge, the centre
+/// of the flange's far end in model space (the middle of its end, half-way through the
+/// thickness). A span is measured along the edge's own direction (from its start vertex).
+pub(crate) fn edge_flange(
+    body: &mut SheetBody,
+    edges: &[(EdgeRef, WidthSpan)],
+    geometry: &EdgeFlangeGeometry,
+) -> Result<Vec<[f64; 3]>, SheetMetalError> {
+    let t = body.thickness;
+    body.build().map_err(|e| SheetMetalError::Compute(e.0))?;
+    // Resolve every edge on the body as it was before any flange of this feature.
+    let mut resolved = Vec::with_capacity(edges.len());
+    for &(edge, span) in edges {
+        if edge.body != body.key() {
+            return Err(SheetMetalError::Compute(EDGES_ON_SEVERAL_BODIES_MSG));
+        }
+        let located = panel_edge(body, edge)?;
+        let length = located.length();
+        let (mut s0, mut s1) = span.stretch(length)?;
+        // The flat outline may run against the edge's own direction.
+        let (edge_start, _) = body
+            .edge_ends(edge)
+            .ok_or(SheetMetalError::Compute(EDGE_NOT_IN_BODY_MSG))?;
+        let flat_start = body.model_point(located.piece, located.point(located.s0, 0.0), located.w);
+        let reversed = (flat_start[0] - edge_start.x).abs()
+            + (flat_start[1] - edge_start.y).abs()
+            + (flat_start[2] - edge_start.z).abs()
+            > 1e-7;
+        if reversed {
+            (s0, s1) = (length - s1, length - s0);
+        }
+        let start = located.point(located.s0, 0.0);
+        let end = located.point(located.s1, 0.0);
+        resolved.push((located.piece, start, end, located.w, s0, s1));
+    }
+    let straight = geometry.straight(t);
+    let setback = geometry.setback(t);
+    let flat = is_negligible_bend(geometry.angle, geometry.bend, t);
+    if !flat && straight <= EPS * 10.0 {
+        return Err(SheetMetalError::Compute(FLANGE_TOO_SHORT_MSG));
+    }
+    let mut tips = Vec::with_capacity(resolved.len());
+    for (piece, start, end, w, s0, s1) in resolved {
+        let located = locate_edge(body, piece, start, end, w)?;
+        let base = located.s0;
+        let length = located.length();
+        let depth = if flat { 0.0 } else { setback };
+        let cut0 = base + s0.max(0.0);
+        let cut1 = base + s1.min(length);
+        let (mut p0, mut p1) = cut_back(body, &located, cut0, cut1, depth)?;
+        // A flange wider than its edge overhangs the edge ends.
+        if s0 < 0.0 {
+            p0 = located.point(base + s0, depth);
+        }
+        if s1 > length {
+            p1 = located.point(base + s1, depth);
+        }
+        let steps = if flat {
+            vec![Step::Straight(geometry.distance)]
+        } else {
+            let mut sign = located.side_sign();
+            if geometry.flipped {
+                sign = -sign;
+            }
+            vec![
+                Step::Bend {
+                    angle: sign * geometry.angle,
+                    radius: geometry.bend.radius,
+                },
+                Step::Straight(straight),
+            ]
+        };
+        let added = grow(
+            body,
+            p0,
+            p1,
+            located.outward,
+            &steps,
+            geometry.bend.k_factor,
+        )?;
+        let last = *added.last().expect("a flange adds pieces");
+        let Piece::Panel(panel) = &body.pieces[last] else {
+            unreachable!("a flange ends in a flat stretch")
+        };
+        // The far side of the last stretch is its outline's third corner onward; take the
+        // midpoint of the start line moved across the whole stretch.
+        let far = panel.loops[0]
+            .iter()
+            .map(Seg::start)
+            .fold(P2::new(0.0, 0.0), |acc, p| acc.add(p))
+            .scale(1.0 / panel.loops[0].len() as f64);
+        let run = steps
+            .iter()
+            .rev()
+            .find_map(|step| match step {
+                Step::Straight(run) => Some(*run),
+                Step::Bend { .. } => None,
+            })
+            .unwrap_or(0.0);
+        let tip = far.add(located.outward.scale(run / 2.0));
+        tips.push((last, tip));
+    }
+    body.build().map_err(|e| SheetMetalError::Compute(e.0))?;
+    Ok(tips
+        .into_iter()
+        .map(|(piece, tip)| body.model_point(piece, tip, t / 2.0))
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
+// Hems
+// ---------------------------------------------------------------------------
+
+/// The values of one hem compute.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HemGeometry {
+    pub(crate) kind: HemFeatureDefinitionTypes,
+    pub(crate) length: f64,
+    pub(crate) gap: f64,
+    pub(crate) radius: f64,
+    pub(crate) angle: f64,
+    pub(crate) setback: f64,
+    pub(crate) flipped: bool,
+    pub(crate) position: BendPositionTypes,
+    /// The bend radius of the rule (or the hem's override) for the hem's plain bends.
+    pub(crate) rule_radius: f64,
+    pub(crate) k_factor: f64,
+}
+
+/// The cut-back of the base and the strip a hem grows, with `sign` the fold direction.
+fn hem_shape(
+    hem: &HemGeometry,
+    thickness: f64,
+    sign: f64,
+) -> Result<(f64, Vec<Step>), SheetMetalError> {
+    use std::f64::consts::PI;
+    let t = thickness;
+    let tangent = hem.position == BendPositionTypes::TangentToSide;
+    match hem.kind {
+        HemFeatureDefinitionTypes::Flat | HemFeatureDefinitionTypes::Open => {
+            let inner = hem.gap / 2.0;
+            let back = hem.length - (t + inner);
+            let fail = if hem.kind == HemFeatureDefinitionTypes::Flat {
+                failure::SM_HEM_FLAT_INVALID_INPUTS
+            } else {
+                failure::SM_HEM_OPEN_INVALID_INPUTS
+            };
+            if inner <= 0.0 || back <= EPS * 10.0 {
+                return Err(SheetMetalError::Compute(fail));
+            }
+            Ok((
+                if tangent { inner + t } else { 0.0 },
+                vec![
+                    Step::Bend {
+                        angle: sign * PI,
+                        radius: inner,
+                    },
+                    Step::Straight(back),
+                ],
+            ))
+        }
+        HemFeatureDefinitionTypes::Rolled => {
+            let sweep = hem.angle;
+            let setback = if !tangent {
+                0.0
+            } else if sweep >= PI / 2.0 {
+                hem.radius + t
+            } else {
+                (hem.radius + t) * sweep.sin()
+            };
+            Ok((
+                setback,
+                vec![Step::Bend {
+                    angle: sign * sweep,
+                    radius: hem.radius,
+                }],
+            ))
+        }
+        HemFeatureDefinitionTypes::Teardrop
+        | HemFeatureDefinitionTypes::Rope
+        | HemFeatureDefinitionTypes::Double
+        | HemFeatureDefinitionTypes::Undefined => {
+            Err(SheetMetalError::Compute(failure::SM_COMPUTE_FLANGE_PROFILE))
+        }
+    }
+}
+
+/// Adds a hem on the outline edge `edge` of `body`: it folds toward the side of the sheet
+/// the edge lies on (the other side when flipped).
+pub(crate) fn hem(
+    body: &mut SheetBody,
+    edge: EdgeRef,
+    hem: &HemGeometry,
+) -> Result<(), SheetMetalError> {
+    let t = body.thickness;
+    body.build().map_err(|e| SheetMetalError::Compute(e.0))?;
+    let located = panel_edge(body, edge)?;
+    let mut sign = located.side_sign();
+    if hem.flipped {
+        sign = -sign;
+    }
+    let (setback, steps) = hem_shape(hem, t, sign)?;
+    let (p0, p1) = cut_back(body, &located, located.s0, located.s1, setback)?;
+    grow(body, p0, p1, located.outward, &steps, hem.k_factor)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Splitting a panel along a line, and the fold
+// ---------------------------------------------------------------------------
+
+/// A line that does not cross the face it should split.
+const LINE_MISSES_FACE_MSG: &str = "the bend line does not cross the face";
+
+/// Splits the panel outline `segs` (straight segments only, counter-clockwise) along the
+/// line through `p` with unit direction `d`: returns the part on the left of the line and
+/// the part on its right. The line must cross the outline exactly twice.
+fn split_outline(segs: &[Seg], p: P2, d: P2) -> Result<(Vec<Seg>, Vec<Seg>), SheetMetalError> {
+    let tol = EPS * 10.0;
+    let mut points = Vec::with_capacity(segs.len());
+    for seg in segs {
+        let Seg::Line { a, .. } = *seg else {
+            return Err(SheetMetalError::Compute(failure::FOLD_INVALID_BEND_LINE));
+        };
+        points.push(a);
+    }
+    let side = |q: P2| {
+        let v = d.cross(q.sub(p));
+        if v.abs() <= tol { 0.0 } else { v }
+    };
+    // Walk the outline, inserting the crossing points; mark which inserted points lie on
+    // the line.
+    let n = points.len();
+    let mut walk: Vec<(P2, f64)> = Vec::with_capacity(n + 2);
+    for i in 0..n {
+        let a = points[i];
+        let b = points[(i + 1) % n];
+        let (sa, sb) = (side(a), side(b));
+        walk.push((a, sa));
+        if sa * sb < 0.0 {
+            let t = sa / (sa - sb);
+            walk.push((a.add(b.sub(a).scale(t)), 0.0));
+        }
+    }
+    let on_line: Vec<usize> = (0..walk.len()).filter(|&i| walk[i].1 == 0.0).collect();
+    // The crossings: points on the line where the outline passes from one side to the
+    // other (a vertex merely touching the line is not a crossing).
+    let crossings: Vec<usize> = on_line
+        .into_iter()
+        .filter(|&i| {
+            let m = walk.len();
+            let before = (1..m)
+                .map(|k| walk[(i + m - k) % m].1)
+                .find(|v| *v != 0.0)
+                .unwrap_or(0.0);
+            let after = (1..m)
+                .map(|k| walk[(i + k) % m].1)
+                .find(|v| *v != 0.0)
+                .unwrap_or(0.0);
+            before * after < 0.0
+        })
+        .collect();
+    if crossings.len() != 2 {
+        return Err(SheetMetalError::Compute(if crossings.is_empty() {
+            LINE_MISSES_FACE_MSG
+        } else {
+            failure::FOLD_UNEXPECTED_SPLIT_DETECTED
+        }));
+    }
+    let m = walk.len();
+    let take = |from: usize, to: usize| -> Vec<P2> {
+        let mut out = vec![walk[from].0];
+        let mut k = from;
+        while k != to {
+            k = (k + 1) % m;
+            if walk[k].1 != 0.0 || k == to {
+                out.push(walk[k].0);
+            }
+        }
+        out
+    };
+    let first = take(crossings[0], crossings[1]);
+    let second = take(crossings[1], crossings[0]);
+    // The part whose interior is on the left of the line.
+    let first_left = first
+        .iter()
+        .map(|&q| side(q))
+        .find(|v| *v != 0.0)
+        .is_some_and(|v| v > 0.0);
+    let (left, right) = if first_left {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    Ok((polygon(&left), polygon(&right)))
+}
+
+/// Whether `segs` is a rectangle with two sides along `d`, returning its corner at the
+/// lowest position along `d` on the side nearest `p`... as (start, length): the side on
+/// the line through `p` runs from `start` along `d` for `length`.
+fn strip_rectangle(segs: &[Seg], p: P2, d: P2) -> Option<(P2, f64)> {
+    if segs.len() != 4 {
+        return None;
+    }
+    let tol = EPS * 100.0;
+    let pts: Vec<P2> = segs.iter().map(Seg::start).collect();
+    // Two sides parallel to d and two perpendicular.
+    for i in 0..4 {
+        let e = pts[(i + 1) % 4].sub(pts[i]);
+        let along = e.dot(d).abs();
+        let across = e.cross(d).abs();
+        if along > tol && across > tol {
+            return None;
+        }
+    }
+    let on: Vec<P2> = pts
+        .iter()
+        .copied()
+        .filter(|q| d.cross(q.sub(p)).abs() <= tol)
+        .collect();
+    if on.len() != 2 {
+        return None;
+    }
+    let (a, b) = (on[0], on[1]);
+    let (start, end) = if b.sub(a).dot(d) >= 0.0 {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    Some((start, end.sub(start).len()))
+}
+
+/// Where a fold's bend zone lies relative to its line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FoldLinePosition {
+    /// The zone starts at the line, on the moving side.
+    Start,
+    /// The zone is centred on the line.
+    Center,
+    /// The zone ends at the line, on the stationary side.
+    End,
+}
+
+/// Folds the flat panel `piece` along the line through flat point `p` with unit direction
+/// `d`: the part on the `stationary_left` side stays where it is, the other part turns by
+/// the signed `angle` (positive toward `+w`) about a bend of inner radius `radius`.
+pub(crate) fn fold_panel(
+    body: &mut SheetBody,
+    piece: usize,
+    p: P2,
+    d: P2,
+    stationary_left: bool,
+    position: FoldLinePosition,
+    angle: f64,
+    bend: BendValues,
+) -> Result<(), SheetMetalError> {
+    let t = body.thickness;
+    body.reroot(piece)
+        .map_err(|e| SheetMetalError::Compute(e.0))?;
+    let Piece::Panel(panel) = body.pieces[piece].clone() else {
+        return Err(SheetMetalError::Compute(failure::FOLD_INVALID_BEND_LINE));
+    };
+    // Holes must stay clear of the bend.
+    let width = bend.allowance(angle, t);
+    // The unit normal toward the moving side.
+    let moving = if stationary_left { d.right() } else { d.left() };
+    let (c_s, c_m) = match position {
+        FoldLinePosition::Start => (0.0, width),
+        FoldLinePosition::Center => (-width / 2.0, width / 2.0),
+        FoldLinePosition::End => (-width, 0.0),
+    };
+    let ps = p.add(moving.scale(c_s));
+    let pm = p.add(moving.scale(c_m));
+    let outer = &panel.loops[0];
+    let (left, right) = split_outline(outer, ps, d)?;
+    let (stationary, rest) = if stationary_left {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    let (strip, moving_part) = {
+        let (l2, r2) = split_outline(&rest, pm, d)?;
+        if stationary_left { (l2, r2) } else { (r2, l2) }
+    };
+    let (start, length) = strip_rectangle(&strip, ps, d)
+        .ok_or(SheetMetalError::Compute(failure::FOLD_INVALID_BEND_LINE))?;
+    // Holes go with the side they lie on; one that reaches into the bend fails.
+    let mut stationary_panel = Panel::new(stationary);
+    let mut moving_panel = Panel::new(moving_part);
+    for hole in panel.loops.iter().skip(1) {
+        let offsets: Vec<f64> = hole
+            .iter()
+            .flat_map(|seg| [seg.start(), seg.at(0.5)])
+            .map(|q| q.sub(p).dot(moving))
+            .collect();
+        let lo = offsets.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = offsets.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if hi <= c_s {
+            stationary_panel.loops.push(hole.clone());
+        } else if lo >= c_m {
+            moving_panel.loops.push(hole.clone());
+        } else {
+            return Err(SheetMetalError::Compute(failure::FOLD_INVALID_BEND_LINE));
+        }
+    }
+    body.pieces[piece] = Piece::Panel(stationary_panel);
+    add_bend(body, start, d, moving, length, angle, bend);
+    body.add_piece(Piece::Panel(moving_panel));
+    body.invalidate();
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Unfold and refold
+// ---------------------------------------------------------------------------
+
+/// A face that is not a flat face of the body cannot stay put.
+const STATIONARY_NOT_FLAT_MSG: &str = "the stationary face must be a flat face of the sheet";
+/// A face in a bend selection that is not a bend wall.
+const NOT_A_BEND_FACE_MSG: &str = "only the curved faces of bends can be unfolded";
+
+/// The panel a flat face lies on and the side it is on (0 or the thickness).
+pub(crate) fn flat_face_piece(
+    body: &SheetBody,
+    face: FaceRef,
+) -> Result<(usize, f64), SheetMetalError> {
+    let info = body
+        .face_info(face)
+        .ok_or(SheetMetalError::Compute(STATIONARY_NOT_FLAT_MSG))?;
+    let w = match info.kind {
+        FaceKind::Reference => 0.0,
+        FaceKind::Opposite => body.thickness,
+        _ => return Err(SheetMetalError::Compute(STATIONARY_NOT_FLAT_MSG)),
+    };
+    let piece = info
+        .pieces
+        .iter()
+        .copied()
+        .find(|&i| matches!(body.pieces[i], Piece::Panel(_)))
+        .or_else(|| info.pieces.first().copied())
+        .ok_or(SheetMetalError::Compute(STATIONARY_NOT_FLAT_MSG))?;
+    Ok((piece, w))
+}
+
+/// The bends whose walls `faces` are; any other face fails.
+pub(crate) fn bends_of_faces(
+    body: &SheetBody,
+    faces: &[FaceRef],
+) -> Result<Vec<u32>, SheetMetalError> {
+    let mut bends = Vec::new();
+    for &face in faces {
+        let info = body
+            .face_info(face)
+            .ok_or(SheetMetalError::Compute(NOT_A_BEND_FACE_MSG))?;
+        if !matches!(info.kind, FaceKind::BendInner | FaceKind::BendOuter) {
+            return Err(SheetMetalError::Compute(NOT_A_BEND_FACE_MSG));
+        }
+        for &i in &info.pieces {
+            if let Piece::Zone(z) = &body.pieces[i]
+                && !bends.contains(&z.bend)
+            {
+                bends.push(z.bend);
+            }
+        }
+    }
+    Ok(bends)
+}
+
+/// Every wall of the given bends, in face order.
+pub(crate) fn bend_walls(body: &SheetBody, bends: &[u32]) -> Vec<FaceRef> {
+    body.faces()
+        .into_iter()
+        .filter(|&face| {
+            body.face_info(face).is_some_and(|info| {
+                matches!(info.kind, FaceKind::BendInner | FaceKind::BendOuter)
+                    && info.pieces.iter().any(
+                        |&i| matches!(&body.pieces[i], Piece::Zone(z) if bends.contains(&z.bend)),
+                    )
+            })
+        })
+        .collect()
+}
+
+/// The bends of `body` that are currently bent.
+pub(crate) fn bent_bends(body: &SheetBody) -> Vec<u32> {
+    let mut bends = Vec::new();
+    for piece in &body.pieces {
+        if let Piece::Zone(z) = piece
+            && z.is_bent()
+            && !bends.contains(&z.bend)
+        {
+            bends.push(z.bend);
+        }
+    }
+    bends
+}
+
+/// Flattens (`flatten` true) or refolds the bends in `bends`, keeping `stationary` (a
+/// panel) where it is.
+pub(crate) fn set_bends_flat(
+    body: &mut SheetBody,
+    stationary: usize,
+    bends: &[u32],
+    flatten: bool,
+) -> Result<(), SheetMetalError> {
+    body.reroot(stationary)
+        .map_err(|e| SheetMetalError::Compute(e.0))?;
+    for piece in &mut body.pieces {
+        if let Piece::Zone(z) = piece
+            && bends.contains(&z.bend)
+        {
+            z.flattened = flatten;
+        }
+    }
+    body.invalidate();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +1067,135 @@ mod tests {
             design: 7,
             index: 0,
         }
+    }
+
+    fn plate() -> SheetBody {
+        let mut body =
+            base_flange_body(key(), &rectangle(), FlangeOrientations::SideOne, 0.25).unwrap();
+        body.build().unwrap();
+        body
+    }
+
+    fn bottom_edge_at_y6(body: &SheetBody) -> EdgeRef {
+        body.find_edge(Point3::new(0.0, 6.0, 0.0), Point3::new(10.0, 6.0, 0.0))
+            .unwrap()
+    }
+
+    fn bounds(body: &SheetBody) -> [f64; 6] {
+        let bb = body.bounding_box();
+        [bb.min.x, bb.min.y, bb.min.z, bb.max.x, bb.max.y, bb.max.z]
+    }
+
+    fn assert_bounds(body: &SheetBody, expected: [f64; 6]) {
+        let got = bounds(body);
+        for (g, e) in got.iter().zip(expected) {
+            assert!((g - e).abs() < 1e-9, "{got:?} vs {expected:?}");
+        }
+    }
+
+    fn flange(position: BendPositionTypes, angle: f64) -> EdgeFlangeGeometry {
+        EdgeFlangeGeometry {
+            angle,
+            distance: 2.0,
+            position,
+            datum: FlangeHeightDatumTypes::OuterFaces,
+            flipped: false,
+            bend: BendValues {
+                radius: 0.25,
+                k_factor: 0.44,
+            },
+        }
+    }
+
+    #[test]
+    fn the_measured_legacy_and_start_edge_flanges() {
+        // §22.1: Legacy keeps the flange's outer face in the side plane y = 6; StartEdge
+        // starts the bend at the edge, so the outer face is at y = 6 + R + T.
+        for (position, max_y) in [
+            (BendPositionTypes::Legacy, 6.0),
+            (BendPositionTypes::StartEdge, 6.5),
+        ] {
+            let mut body = plate();
+            let edge = bottom_edge_at_y6(&body);
+            edge_flange(
+                &mut body,
+                &[(edge, WidthSpan::Full)],
+                &flange(position, std::f64::consts::FRAC_PI_2),
+            )
+            .unwrap();
+            body.build().unwrap();
+            assert_bounds(&body, [0.0, 0.0, -1.75, 10.0, max_y, 0.25]);
+            for e in body.edges() {
+                assert_eq!(body.edge_faces(e).len(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_angle_flange_runs_the_face_on() {
+        let mut body = plate();
+        let edge = bottom_edge_at_y6(&body);
+        edge_flange(
+            &mut body,
+            &[(edge, WidthSpan::Full)],
+            &flange(BendPositionTypes::StartEdge, 0.0),
+        )
+        .unwrap();
+        body.build().unwrap();
+        assert_bounds(&body, [0.0, 0.0, 0.0, 10.0, 8.0, 0.25]);
+    }
+
+    #[test]
+    fn a_flipped_flange_rises_and_an_opposite_side_edge_rises_too() {
+        let mut body = plate();
+        let edge = bottom_edge_at_y6(&body);
+        let mut geometry = flange(BendPositionTypes::StartEdge, std::f64::consts::FRAC_PI_2);
+        geometry.flipped = true;
+        edge_flange(&mut body, &[(edge, WidthSpan::Full)], &geometry).unwrap();
+        body.build().unwrap();
+        assert_bounds(&body, [0.0, 0.0, 0.0, 10.0, 6.5, 2.0]);
+
+        let mut body = plate();
+        let top = body
+            .find_edge(Point3::new(0.0, 6.0, 0.25), Point3::new(10.0, 6.0, 0.25))
+            .unwrap();
+        edge_flange(
+            &mut body,
+            &[(top, WidthSpan::Full)],
+            &flange(BendPositionTypes::StartEdge, std::f64::consts::FRAC_PI_2),
+        )
+        .unwrap();
+        body.build().unwrap();
+        assert_bounds(&body, [0.0, 0.0, 0.0, 10.0, 6.5, 2.0]);
+    }
+
+    #[test]
+    fn a_symmetric_flange_covers_the_middle_of_the_edge() {
+        let mut body = plate();
+        let edge = bottom_edge_at_y6(&body);
+        edge_flange(
+            &mut body,
+            &[(edge, WidthSpan::Symmetric(2.0))],
+            &flange(BendPositionTypes::StartEdge, std::f64::consts::FRAC_PI_2),
+        )
+        .unwrap();
+        body.build().unwrap();
+        assert_bounds(&body, [0.0, 0.0, -1.75, 10.0, 6.5, 0.25]);
+        let flange_face = body
+            .find_edge(Point3::new(3.0, 6.5, -1.75), Point3::new(7.0, 6.5, -1.75))
+            .or_else(|| {
+                body.find_edge(Point3::new(3.0, 6.25, -1.75), Point3::new(7.0, 6.25, -1.75))
+            });
+        assert!(flange_face.is_some());
+        let too_wide = edge_flange(
+            &mut plate(),
+            &[(edge, WidthSpan::Symmetric(6.0))],
+            &flange(BendPositionTypes::StartEdge, std::f64::consts::FRAC_PI_2),
+        );
+        assert_eq!(
+            too_wide.unwrap_err(),
+            SheetMetalError::Compute(WIDTH_OUTSIDE_EDGE_MSG)
+        );
     }
 
     #[test]
