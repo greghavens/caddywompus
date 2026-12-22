@@ -17,7 +17,7 @@ use crate::properties::ControlPointMap;
 use crate::types::{Color, Point3D, Vector3D};
 
 /// `1/π`.
-const INV_PI: f64 = 0.318_309_886_183_790_7;
+const INV_PI: f64 = std::f64::consts::FRAC_1_PI;
 
 /// Divides a vector by its length; a zero vector stays zero.
 fn normalize(v: Vector3D) -> Vector3D {
@@ -1336,7 +1336,7 @@ mod tests {
         );
         let v = sphere_uvw(Point3D::new(0.5, 0.25, 2.0), 1.0, o, true);
         assert!(
-            close_p(v, (4.33e-17, 0.7071067811865476, 0.7071067811865475), 1e-15),
+            close_p(v, (4.33e-17, std::f64::consts::FRAC_1_SQRT_2, 0.7071067811865475), 1e-15),
             "{v:?}"
         );
         let v = sphere_uvw(
@@ -1373,10 +1373,10 @@ mod tests {
         let e = Point3D::new(0.0, 0.0, 1.0);
         let cases = [
             ((0.3, 0.0, 0.5), (0.5, 0.0, 0.2)),
-            ((0.0, 0.2, 0.5), (0.5, 1.5707963267948966, 0.1)),
+            ((0.0, 0.2, 0.5), (0.5, std::f64::consts::FRAC_PI_2, 0.1)),
             (
                 (0.1, 0.1, 1.5),
-                (1.5, 0.7853981633974483, 0.4196152422706632),
+                (1.5, std::f64::consts::FRAC_PI_4, 0.4196152422706632),
             ),
             ((0.2, 0.0, -0.5), (-0.5, 0.0, 0.43851648071345045)),
         ];
