@@ -199,6 +199,12 @@ impl NurbsSurface {
         }
     }
 
+    /// `c` with each component divided by `l`, with no length threshold: the limit-normal
+    /// path takes the direction of an `Su × Sv` far below the plain normal's cutoff.
+    fn divided(c: [f64; 3], l: f64) -> [f64; 3] {
+        [c[0] / l, c[1] / l, c[2] / l]
+    }
+
     /// The reported unit normal: [`normal_at`](Self::normal_at), negated when a transform
     /// reversed the surface's sense.
     fn oriented_normal(&self, u: f64, v: f64, d: &[[[f64; 3]; 4]; 4]) -> [f64; 3] {
@@ -239,7 +245,7 @@ impl NurbsSurface {
         let typ = typ2.sqrt();
         let acc = |x: f64| x > 1e-9 * typ;
         if c2.sqrt() > 1e-9 * typ {
-            return Self::normal_from(d[1][0], d[0][1]);
+            return Self::divided(c, c2.sqrt());
         }
         // Candidate boundaries: (is a U boundary, at the high end, distance).
         let (u_hi, du) = if (ru.end - u).abs() <= (ru.start - u).abs() {
@@ -345,7 +351,7 @@ impl NurbsSurface {
                 [0.0; 3]
             }
         };
-        let regular = || Self::normal_from(d[1][0], d[0][1]);
+        let regular = || Self::divided(c, c2.sqrt());
         let step_s = || {
             let pok = acc(dot(pr, pr)) && acc(dot(ps, ps));
             if pok && acc(ls) && acc(lr) {
