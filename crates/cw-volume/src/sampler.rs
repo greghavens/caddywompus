@@ -504,7 +504,7 @@ impl<'a> VolumetricSampler<'a> {
     /// texture, `B = boundary_sdf + voltex_cellshape × voltex_density` (the product first),
     /// otherwise `B = boundary_sdf`; with neither lattice nor texture, `B` itself
     /// (unreachable for the three model types). Graph-evaluation failure is code 3,
-    /// evaluator-creation failure code 2. The original's `evaluateLevelSet_raw`
+    /// evaluator-creation failure code 2. The original's `evaluateLevelSet`
     /// instead evaluates the volume's boundary field per point (recorded in the
     /// registry); the portable formula is built only by the export path (the
     /// builder recorded in the registry); whether that field evaluates to the
@@ -806,7 +806,7 @@ mod tests {
     fn uncertain_nan_element_size() {
         // UNCERTAIN item 12 (U-64b): a NaN element size is not refused by the `≤ 0` check
         // (`NaN <= 0` is false); the fill ends in an escaping allocation exception that
-        // `setBoundingBoxSampling_raw` does not catch (the guard-to-allocation path
+        // `setBoundingBoxSampling` does not catch (the guard-to-allocation path
         // recorded in the registry). The crate's code-2
         // allocation failure is a local model (POINT_BUDGET); what code the host logs for
         // the escaping allocation exception (its bridge model suggests 1, UnexpectedError)
@@ -934,8 +934,8 @@ mod tests {
     fn uncertain_plane_sampling_zero_axis() {
         // UNCERTAIN item 11 (U-86, settled): a zero-length `primaryAxis` reaches the core
         // `isPerpendicularTo` test and its code 100 propagates out of
-        // `setPlaneSampling_raw` unwrapped — the call site (`isPerpendicularTo_raw`,
-        // vtable slot recorded in the registry) has no try/catch. The host runs the axis
+        // `setPlaneSampling` unwrapped — the call site (`isPerpendicularTo`,
+        // virtual-dispatch slot recorded in the registry) has no try/catch. The host runs the axis
         // normalisation (the copy + normalization path recorded in the registry),
         // so a zero-length copy stays zero-length; the guards pass a
         // zero-length axis (the null/proxy-state guard branching recorded in the registry), so the test
@@ -1093,7 +1093,7 @@ mod tests {
         // UNCERTAIN item 7 (U-66, settled): the crate evaluates the portable formula —
         // with a texture, B = boundary_sdf + cell shape × density (product first); with
         // a lattice, level = max(1 − clamp(density, 0, 1) − clamp(cell shape, 0, 1), B).
-        // The original's `evaluateLevelSet_raw` does not inline the formula:
+        // The original's `evaluateLevelSet` does not inline the formula:
         // it evaluates the volume's boundary field per point (recorded in the
         // registry). The formula is built only by
         // the export path and its builder chain (the builder and the emitted
@@ -1282,8 +1282,8 @@ mod tests {
     /// Item 16 (evaluation half): what `evaluateLevelSet` does when nothing is connected to
     /// the BoundarySDF output node. Settled in the crate: the evaluation fails with code 3
     /// (no synthesis from the boundary body, which would need the geometry crates).
-    /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): Fusion wires a geometry
-    /// reference into that channel (recorded in the registry); the sampling evidence is item 7's evaluation — `evaluateLevelSet_raw`
+    /// Settled (2026-12-21; UNCERTAIN.md item 16): Fusion wires a geometry
+    /// reference into that channel (recorded in the registry); the sampling evidence is item 7's evaluation — `evaluateLevelSet`
     /// evaluates the boundary field reference (recorded in the registry) per point, and
     /// that boundary field is built
     /// from the volume's boundary_sdf descriptor (the evaluation and construction recorded
