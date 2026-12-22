@@ -17,7 +17,7 @@
 
 use crate::command::{CommandInterpreter, EcadCommandBatchResult, EcadCommandInput, execute_batch};
 use crate::document::{DocumentType, EcadDrawing};
-use crate::enums::{GateAddLevels, PinDirections, VerticalTextModes};
+use crate::enums::{GateAddLevels, PinDirections, PinLengths, VerticalTextModes};
 use crate::error::EcadError;
 use crate::ids::{InstanceId, ModuleId, PartId, PinId, SheetId, VariantDefId};
 use crate::layers::{Classes, DocumentKind, Error, Grid, Layers};
@@ -94,9 +94,9 @@ pub struct PinSpec {
     pub pad_numbers: Vec<String>,
     /// The electrical direction (§4); `NC` pins cannot be connected (§9.1).
     pub direction: PinDirections,
-    /// The pin line's length in internal units (0 for a point pin); `addByPins`
-    /// starts its escape stubs this far beyond the connection point.
-    pub length: i32,
+    /// The pin line length (§4 `PinLengths`); `addByPins` adds its enum value, in
+    /// internal units, to the escape distance beyond the connection point.
+    pub length: PinLengths,
 }
 
 /// One gate of a device set (§14.8 / §8.4): its add level and symbol pins.
@@ -1589,7 +1589,7 @@ pub(crate) mod fixtures {
             outward,
             pad_numbers: vec![pad.to_owned()],
             direction: PinDirections::PasPinDirection,
-            length: 0,
+            length: PinLengths::PointPinLength,
         }
     }
 
