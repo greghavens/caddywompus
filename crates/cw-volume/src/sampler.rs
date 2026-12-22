@@ -81,8 +81,27 @@ struct StructuredLayout {
 }
 
 /// The point container's maximum size: the largest count of 24-byte points whose storage
-/// size fits in 64 bits. A larger request fails the allocation (code 1).
-const MAX_POINTS: u64 = 768_614_336_404_564_650;
+/// size fits in 64 bits. Growing past it is a length error (code 1).
+const MAX_POINTS: u64 = u64::MAX / 24;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only cap on the point storage, standing in for the memory a huge grid exhausts.
+    static ALLOCATION_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+/// Grows the point storage to exactly `capacity` points; failure is code 1.
+fn grow_points(points: &mut Vec<Point3D>, capacity: u64) -> Result<(), VolumeError> {
+    const FAILED: VolumeError = VolumeError::Unexpected("sample point allocation failed");
+    let capacity = usize::try_from(capacity).map_err(|_| FAILED)?;
+    #[cfg(test)]
+    if capacity > ALLOCATION_CAP.with(std::cell::Cell::get) {
+        return Err(FAILED);
+    }
+    points
+        .try_reserve_exact(capacity.saturating_sub(points.len()))
+        .map_err(|_| FAILED)
+}
 
 /// The grid count from an `extent / elementSize` quotient, converted to an unsigned 64-bit
 /// integer the way the x64 conversion does: NaN, infinities and quotients outside
@@ -102,12 +121,15 @@ fn count_of(quotient: f64) -> u64 {
 }
 
 /// Fills `points` (already cleared, capacity kept) with the grid points. Storage for the
-/// product of the counts (wrapping at 2⁶⁴) is reserved first: a product of
-/// [`MAX_POINTS`]` − 1` or more, or a reservation that cannot be made, fails with code 1
-/// leaving `points` empty. Then the points are generated one at a time, the last axis
-/// fastest; storage that cannot grow fails with code 1 and keeps the points filled so far. A
-/// grid whose true point count exceeds [`MAX_POINTS`] can never complete: it fails at once
-/// with code 1 rather than exhausting memory one point at a time.
+/// product of the counts (wrapping at 2⁶⁴) is reserved first, only when it exceeds the
+/// current capacity: a product above [`MAX_POINTS`] is a length error and a product of
+/// `MAX_POINTS − 1` or `MAX_POINTS` overflows the storage size, both code 1, and a reservation
+/// that cannot be made is code 1; each leaves `points` empty. Then the points are generated
+/// one at a time, the last axis fastest, the storage growing by half its capacity (at least to
+/// the new length, at most to `MAX_POINTS`) whenever it is full; a growth that cannot be made,
+/// or a push onto `MAX_POINTS` points, fails with code 1 and keeps the points filled so far. A
+/// grid whose wrapped product is small but whose true count is huge (every count 2⁶³ for a NaN
+/// element size) therefore fills until the storage cannot grow.
 fn fill_grid(
     points: &mut Vec<Point3D>,
     counts: &[u64],
@@ -118,20 +140,31 @@ fn fill_grid(
     if wrapped >= MAX_POINTS - 1 {
         return Err(FAILED);
     }
-    let wanted = usize::try_from(wrapped).map_err(|_| FAILED)?;
-    points
-        .try_reserve_exact(wanted.saturating_sub(points.len()))
-        .map_err(|_| FAILED)?;
-    let total = counts
-        .iter()
-        .try_fold(1u64, |a, &n| a.checked_mul(n))
-        .filter(|&t| t <= MAX_POINTS)
-        .ok_or(FAILED)?;
+    if wrapped > points.capacity() as u64 {
+        grow_points(points, wrapped)?;
+    }
     let mut index = vec![0u64; counts.len()];
-    for _ in 0..total {
-        points.try_reserve(1).map_err(|_| FAILED)?;
+    loop {
+        if points.len() == points.capacity() {
+            let len = points.len() as u64;
+            if len == MAX_POINTS {
+                return Err(FAILED);
+            }
+            let cap = points.capacity() as u64;
+            let wanted = if cap > MAX_POINTS - cap / 2 {
+                MAX_POINTS
+            } else {
+                (cap + cap / 2).max(len + 1)
+            };
+            grow_points(points, wanted)?;
+        }
         points.push(point_at(&index));
-        for axis in (0..counts.len()).rev() {
+        let mut axis = counts.len();
+        loop {
+            if axis == 0 {
+                return Ok(());
+            }
+            axis -= 1;
             index[axis] += 1;
             if index[axis] < counts[axis] {
                 break;
@@ -139,7 +172,6 @@ fn fill_grid(
             index[axis] = 0;
         }
     }
-    Ok(())
 }
 
 /// `VolumetricSampler`: the sampler of a [`VolFieldModel`] — its points, its (un)structured
@@ -152,9 +184,12 @@ pub struct VolumetricSampler {
 }
 
 impl VolumetricSampler {
-    /// A fresh sampler over `model` with no points (rank 0). It keeps the model object alive;
-    /// once the document deletes the model, the evaluation methods fail with code 4 while
-    /// the layout methods and getters keep working.
+    /// A fresh sampler over `model` with no points (rank 0). It keeps the model object alive,
+    /// so the model is never absent: the missing-model case is a model the document deleted,
+    /// and then the four evaluation methods return no samples with code 4 (`evaluate` checks
+    /// its null-node and negative-index arguments, code 3, first) while the layout methods and
+    /// getters keep working. Samplers come only from `createSampler` on a live model, so no
+    /// sampler without a model exists.
     #[must_use]
     pub fn new(model: &SharedModel) -> Self {
         Self {
@@ -240,7 +275,7 @@ impl VolumetricSampler {
     /// `min + (i·sx, j·sy, k·sz)`.
     ///
     /// A null box or `elementSize ≤ 0` is code 3 (a NaN element size passes that test). Per
-    /// axis the count is `extent / elementSize` converted as [`count_of`] describes (no +1);
+    /// axis the count is `extent / elementSize` converted as `count_of` describes (no +1);
     /// any count below 2 is code 3 with the sampler unchanged. The points are then cleared
     /// and the grid built; a grid that cannot be allocated is code 1, leaving no points and
     /// the previous layout. Only a built grid writes the new layout.
@@ -959,23 +994,34 @@ mod tests {
     fn unallocatable_grids_fail_with_code_1_keeping_the_layout() {
         let model = VolFieldModel::new(VolFieldModelType::Lattice).shared();
         let mut s = VolumetricSampler::new(&model);
-        // A NaN element size passes the `≤ 0` test; every count is 2⁶³ and the grid cannot
-        // be allocated.
+        // Memory runs out after 1000 points.
+        ALLOCATION_CAP.with(|c| c.set(1000));
+        // A NaN element size passes the `≤ 0` test; every count is 2⁶³, the wrapped product
+        // is 0, and the points fill one at a time until the storage cannot grow; the points
+        // filled so far stay.
         let err = s
             .set_bounding_box_sampling(f64::NAN, Some(&unit_box()))
             .unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::UnexpectedError);
-        assert_eq!(s.sample_point_count(), 0);
+        let filled = s.sample_point_count();
+        assert!(filled > 0 && filled <= 1000, "{filled}");
+        let step = 2f64.powi(-63);
+        for (k, p) in s.points.iter().enumerate() {
+            assert_eq!((p.x, p.y), (0.0, 0.0));
+            assert_eq!(p.z, k as f64 * step);
+        }
         assert_eq!(s.structured_sampling_rank(), 0);
-        // After a successful call the layout survives the failure; the points do not.
+        // After a successful call the layout survives the failure.
         s.set_bounding_box_sampling(0.5, Some(&unit_box())).unwrap();
         let err = s
             .set_bounding_box_sampling(f64::NAN, Some(&unit_box()))
             .unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::UnexpectedError);
-        assert_eq!(s.sample_point_count(), 0);
+        assert!(s.sample_point_count() > 0);
         assert_eq!(s.structured_sampling_rank(), 3);
         assert_eq!(s.sample_dimensions(), &[2, 2, 2]);
+        // A wrapped product above the container maximum fails before any point.
+        assert_eq!(MAX_POINTS, 768_614_336_404_564_650);
         for element_size in [1e-300, 1e-7] {
             let err = s
                 .set_bounding_box_sampling(element_size, Some(&unit_box()))
