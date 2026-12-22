@@ -25,15 +25,18 @@
 //!   the selection (§1.10);
 //! - [`UnfoldFeatures::add`] / [`RefoldFeatures::add`]: a null input and an
 //!   input not made by `createInput` — the typed model cannot hold a null or
-//!   wrong-type input. The add-path validation additionally refuses an empty
-//!   selection with unfold-all off (code 3, §22.1/U-44) — modelled in
-//!   [`UnfoldFeatures::add`];
+//!   wrong-type input. The add-path validation additionally refuses an input
+//!   without a stationary face and an empty selection with unfold-all off
+//!   (code 3, §22.1/U-44) — modelled in [`UnfoldFeatures::add`]. The refold
+//!   add refuses an unfold of another timeline and an unfold that already has
+//!   its refold (code 3), and pairs the two features;
 //! - [`UnfoldFeature::set_unfold_bends`] (edit pattern of §1.10): the roll-back
 //!   guard, internal validation (code 2), an empty list with unfold-all off
 //!   (code 3 — fails before anything changes, U-72), internal validation of the
 //!   rebuilt input (code 2), a failed clear of the bend faces (code 3). The
 //!   per-face check inside it is geometric and unmodeled (UNCERTAIN SM-45);
-//! - the feature's `stationaryFace` setter: internal validation only (code 2);
+//! - the feature's `stationaryFace` setter: the roll-back gate (code 3), the
+//!   input setter's null check (code 3), internal validation (code 2);
 //! - [`RefoldFeatureInput::set_unfold_feature`]: a null unfold — the setter
 //!   rejects null before replacing the stored unfold, so the previous value
 //!   survives a failed call (§1.10).
@@ -59,9 +62,14 @@
 //! `CommandsInsideUnfold` and `UnfoldInsideOtherGroup` (§13.4) are command
 //! layer, unmodeled.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use cw_topology::FaceId;
 
 use crate::error::{SheetMetalError, failure};
+use crate::timeline::{Timeline, TimelineObject};
+use crate::value::api;
 
 /// The null-stationary-face message (createInput and the input's setter).
 const INVALID_STATIONARY_FACE_ARG_MSG: &str = "Invalid stationaryFace argument";
@@ -107,6 +115,12 @@ const WHEN_FALSE_AT_LEAST_ONE_FACE_MSG: &str =
 /// The roll-back guard (also the feature `stationaryFace` setter's guard,
 /// §1.4).
 const FEATURE_CANNOT_BE_EDITED_MSG: &str = "The feature cannot be edited";
+/// The refold add's refusal of an unfold that sits in another timeline (another
+/// component's features).
+const UNFOLD_NOT_IN_TIMELINE_MSG: &str = "The unfold feature is not in this component's timeline";
+/// The refold add's refusal of an unfold that already has its refold (§13.4: an
+/// unfold pairs with one refold).
+const UNFOLD_ALREADY_REFOLDED_MSG: &str = "The unfold feature already has a refold";
 /// The failed-clear message of `setUnfoldBends` with unfold-all true.
 #[allow(dead_code)]
 const FAILED_TO_CLEAR_BEND_FACES_MSG: &str = "Failed to clear bend faces on unfold input.";
@@ -271,11 +285,12 @@ impl UnfoldFeatureInput {
 // §13.3 UnfoldFeature
 // ---------------------------------------------------------------------------
 
-/// A created unfold feature (§13.3).
-#[derive(Clone, Debug)]
-pub struct UnfoldFeature {
+/// The one record every handle of a created unfold shares.
+#[derive(Debug)]
+struct UnfoldRecord {
     id: UnfoldId,
     name: String,
+    timeline: TimelineObject,
     stationary_face: Option<FaceId>,
     /// The selection resolved at creation. `bendFaces` (§13.3) returns every
     /// face of each selected bend (both curved walls and the partner side
@@ -287,109 +302,113 @@ pub struct UnfoldFeature {
     /// undocumented (U-44).
     bend_faces: Vec<FaceId>,
     is_unfold_all_bends: bool,
-    /// The paired refold, null when there is none (§13.3). The timeline's
-    /// group mechanism that establishes the pairing is unmodeled;
-    /// [`UnfoldFeatures::link_refold`] stands in for it (§13.4, UNCERTAIN
-    /// SM-44).
+    /// The paired refold, null when there is none (§13.3). The refold's `add`
+    /// sets it: the two features are created together in a group (§13.4), and
+    /// the timeline group a user sees is unmodeled (UNCERTAIN SM-44).
     refold_pairing: Option<RefoldId>,
-    can_be_edited: bool,
+}
+
+/// A created unfold feature (§13.3): a handle onto the feature's record — every
+/// handle of the same feature (the one `add` returns, `item`, `itemByName`, a
+/// refold's `unfoldFeature`) reads and edits the same state.
+#[derive(Clone, Debug)]
+pub struct UnfoldFeature {
+    record: Rc<RefCell<UnfoldRecord>>,
 }
 
 impl UnfoldFeature {
-    fn new(id: UnfoldId, name: String, input: &UnfoldFeatureInput) -> Self {
-        Self {
-            id,
-            name,
-            stationary_face: input.stationary_face,
-            bend_faces: input.bend_faces.clone(),
-            is_unfold_all_bends: input.is_unfold_all_bends,
-            refold_pairing: None,
-            can_be_edited: true,
-        }
-    }
-
     /// The feature identity.
     #[must_use]
-    pub const fn id(&self) -> UnfoldId {
-        self.id
+    pub fn id(&self) -> UnfoldId {
+        self.record.borrow().id
     }
 
     /// The feature name (§12.1 naming convention; unmeasured for unfolds,
     /// UNCERTAIN SM-44).
     #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn name(&self) -> String {
+        self.record.borrow().name.clone()
     }
 
-    /// `canBeEdited` (§1.4 roll-back guard).
+    /// `timelineObject`: the feature's node in its timeline.
     #[must_use]
-    pub const fn can_be_edited(&self) -> bool {
-        self.can_be_edited
+    pub fn timeline_object(&self) -> TimelineObject {
+        self.record.borrow().timeline.clone()
     }
 
-    /// Sets `canBeEdited` (test support for the roll-back guard).
-    pub const fn set_can_be_edited(&mut self, can_be_edited: bool) {
-        self.can_be_edited = can_be_edited;
+    /// `canBeEdited` (§1.4): the feature is rolled back to and not suppressed.
+    #[must_use]
+    pub fn can_be_edited(&self) -> bool {
+        self.record.borrow().timeline.can_be_edited()
     }
 
     /// `refoldFeature` getter (§13.3): the paired refold, null when there is
     /// none.
     #[must_use]
-    pub const fn refold_feature_id(&self) -> Option<RefoldId> {
-        self.refold_pairing
+    pub fn refold_feature_id(&self) -> Option<RefoldId> {
+        self.record.borrow().refold_pairing
     }
 
     /// `stationaryFace` getter (§13.3, preview).
     #[must_use]
-    pub const fn stationary_face(&self) -> Option<FaceId> {
-        self.stationary_face
+    pub fn stationary_face(&self) -> Option<FaceId> {
+        self.record.borrow().stationary_face
+    }
+
+    /// The input the edit pattern (§1.10) rebuilds from the feature.
+    fn rebuilt_input(&self) -> UnfoldFeatureInput {
+        let record = self.record.borrow();
+        UnfoldFeatureInput {
+            stationary_face: record.stationary_face,
+            bend_faces: record.bend_faces.clone(),
+            is_unfold_all_bends: record.is_unfold_all_bends,
+        }
     }
 
     /// `stationaryFace` setter on the feature (§13.3, roll-back, preview).
     ///
-    /// Edit pattern (§1.10): the setter rebuilds a temporary input from the
+    /// Edit pattern (§1.10): after the roll-back gate ("The feature cannot be
+    /// edited", code 3), the setter rebuilds a temporary input from the
     /// feature and applies the change through the input's own setter, so the
     /// argument checks are the input's checks — a null face fails with "Invalid
     /// stationaryFace argument" (code 3). The member additionally carries
     /// internal-validation failures (code 2) for the feature-side resolution
-    /// chain (unrepresentable here) and the
-    /// roll-back guard "The feature cannot be edited". The geometric
-    /// checks are the input's (UNCERTAIN SM-45).
+    /// chain (unrepresentable here). The geometric
+    /// checks are the input's (UNCERTAIN SM-45). A failed call changes nothing.
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the null-face literal or the
     /// roll-back-guard literal.
-    pub fn set_stationary_face(&mut self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
-        if !self.can_be_edited {
-            return Err(SheetMetalError::BadApi(FEATURE_CANNOT_BE_EDITED_MSG));
-        }
-        // The edit pattern: the input's setter performs the checks.
-        let mut input = UnfoldFeatureInput::new();
-        input.stationary_face = self.stationary_face;
-        input.set_bend_faces(self.bend_faces.clone());
-        input.is_unfold_all_bends = self.is_unfold_all_bends;
-        input.set_stationary_face(face)?;
-        self.stationary_face = input.stationary_face;
-        Ok(true)
+    pub fn set_stationary_face(&self, face: Option<FaceId>) -> Result<bool, SheetMetalError> {
+        api(|| {
+            self.record
+                .borrow()
+                .timeline
+                .edit_gate(FEATURE_CANNOT_BE_EDITED_MSG)?;
+            let mut input = self.rebuilt_input();
+            input.set_stationary_face(face)?;
+            self.record.borrow_mut().stationary_face = input.stationary_face;
+            Ok(true)
+        })
     }
 
-    /// `bendFaces` getter (§13.3): the resolved bend faces (see the struct
+    /// `bendFaces` getter (§13.3): the resolved bend faces (see the record
     /// doc for the expansion residue, U-44).
     #[must_use]
-    pub fn bend_faces(&self) -> &[FaceId] {
-        &self.bend_faces
+    pub fn bend_faces(&self) -> Vec<FaceId> {
+        self.record.borrow().bend_faces.clone()
     }
 
     /// `isUnfoldAllBends` getter (§13.3).
     #[must_use]
-    pub const fn is_unfold_all_bends(&self) -> bool {
-        self.is_unfold_all_bends
+    pub fn is_unfold_all_bends(&self) -> bool {
+        self.record.borrow().is_unfold_all_bends
     }
 
     /// `setUnfoldBends(isUnfoldAllBends, bendFaces = empty vector)`
     /// (§13.3, roll-back).
     ///
-    /// Order: after the roll-back guard ("The feature cannot be
+    /// Order: after the roll-back gate ("The feature cannot be
     /// edited", code 3), with `isUnfoldAllBends` false an empty list fails
     /// with "When isUnfoldAllBends is false, at least one bend face must be
     /// provided" (code 3) **before anything changes** (U-72). The change then
@@ -406,27 +425,34 @@ impl UnfoldFeature {
     /// [`SheetMetalError::BadApi`] with the roll-back-guard or the
     /// empty-selection literal.
     pub fn set_unfold_bends(
-        &mut self,
+        &self,
         is_unfold_all_bends: bool,
         bend_faces: Vec<FaceId>,
     ) -> Result<bool, SheetMetalError> {
-        if !self.can_be_edited {
-            return Err(SheetMetalError::BadApi(FEATURE_CANNOT_BE_EDITED_MSG));
-        }
-        if !is_unfold_all_bends && bend_faces.is_empty() {
-            return Err(SheetMetalError::BadApi(WHEN_FALSE_AT_LEAST_ONE_FACE_MSG));
-        }
-        // The edit applies through the rebuilt input; the per-face geometric
-        // checks are unmodeled (UNCERTAIN SM-45).
-        self.is_unfold_all_bends = is_unfold_all_bends;
-        if is_unfold_all_bends {
-            // When all is true the stored selection is cleared and the faces
-            // are ignored (§13.3).
-            self.bend_faces.clear();
-        } else {
-            self.bend_faces = bend_faces;
-        }
-        Ok(true)
+        api(|| {
+            self.record
+                .borrow()
+                .timeline
+                .edit_gate(FEATURE_CANNOT_BE_EDITED_MSG)?;
+            if !is_unfold_all_bends && bend_faces.is_empty() {
+                return Err(SheetMetalError::BadApi(WHEN_FALSE_AT_LEAST_ONE_FACE_MSG));
+            }
+            // The edit applies through the rebuilt input; the per-face geometric
+            // checks are unmodeled (UNCERTAIN SM-45).
+            let mut input = self.rebuilt_input();
+            input.set_is_unfold_all_bends(is_unfold_all_bends);
+            if is_unfold_all_bends {
+                // When all is true the stored selection is cleared and the faces
+                // are ignored (§13.3).
+                input.set_bend_faces(Vec::new());
+            } else {
+                input.set_bend_faces(bend_faces);
+            }
+            let mut record = self.record.borrow_mut();
+            record.is_unfold_all_bends = input.is_unfold_all_bends;
+            record.bend_faces = input.bend_faces;
+            Ok(true)
+        })
     }
 }
 
@@ -435,37 +461,60 @@ impl UnfoldFeature {
 // ---------------------------------------------------------------------------
 
 /// The unfold collection (§13.1).
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct UnfoldFeatures {
-    features: Vec<UnfoldFeature>,
+    records: Rc<RefCell<Vec<Rc<RefCell<UnfoldRecord>>>>>,
     count: u32,
+    timeline: Timeline,
 }
 
 impl UnfoldFeatures {
-    /// An empty collection.
+    /// An empty collection with a timeline of its own.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// An empty collection whose features go into `timeline`.
+    #[must_use]
+    pub fn with_timeline(timeline: &Timeline) -> Self {
+        Self {
+            timeline: timeline.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// The timeline the collection's features sit in.
+    #[must_use]
+    pub fn timeline(&self) -> Timeline {
+        self.timeline.clone()
+    }
+
     /// `count` (§13.1).
     #[must_use]
-    pub const fn count(&self) -> usize {
-        self.features.len()
+    pub fn count(&self) -> usize {
+        self.records.borrow().len()
     }
 
     /// `item` (§13.1): the feature at `index`, null out of range. (The raw
     /// `item` throws BadApiCallError out of range, §1.10; the typed model
     /// returns null, mirroring the crate's other collections.)
     #[must_use]
-    pub fn item(&self, index: usize) -> Option<&UnfoldFeature> {
-        self.features.get(index)
+    pub fn item(&self, index: usize) -> Option<UnfoldFeature> {
+        let record = Rc::clone(self.records.borrow().get(index)?);
+        Some(UnfoldFeature { record })
     }
 
     /// `itemByName` (§13.1): exact-name match, null when absent.
     #[must_use]
-    pub fn item_by_name(&self, name: &str) -> Option<&UnfoldFeature> {
-        self.features.iter().find(|feature| feature.name == name)
+    pub fn item_by_name(&self, name: &str) -> Option<UnfoldFeature> {
+        let record = self
+            .records
+            .borrow()
+            .iter()
+            .find(|record| record.borrow().name == name)
+            .cloned()?;
+        Some(UnfoldFeature { record })
     }
 
     /// `createInput(stationaryFace)` (§13.1): the factory — the face that
@@ -478,58 +527,62 @@ impl UnfoldFeatures {
         &self,
         stationary_face: Option<FaceId>,
     ) -> Result<UnfoldFeatureInput, SheetMetalError> {
-        let Some(stationary_face) = stationary_face else {
-            return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
-        };
-        let mut input = UnfoldFeatureInput::new();
-        input.set_stationary_face(Some(stationary_face))?;
-        Ok(input)
+        api(|| {
+            let Some(stationary_face) = stationary_face else {
+                return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
+            };
+            let mut input = UnfoldFeatureInput::new();
+            input.set_stationary_face(Some(stationary_face))?;
+            Ok(input)
+        })
     }
 
     /// `add(input)` (§13.1): creates the unfold feature.
     ///
-    /// The add-path validation refuses an empty bend-face selection with
-    /// unfold-all off — "At least one bend face must be specified, or
-    /// isUnfoldAllBends must be set to true" (code 3, §22.1/U-44). The
-    /// geometric per-face and stationary-face checks (§13.5 step 2, §1.10) are
-    /// unmodeled (UNCERTAIN SM-45). The feature then copies the input: the
-    /// stationary face, the selection and the flag. Compute discards the
-    /// resolved bend faces when unfold-all is on (§13.5 step 2).
+    /// The add-path validation refuses an input without a stationary face
+    /// ("Invalid stationaryFace argument", code 3 — reachable through
+    /// [`UnfoldFeatureInput::new`], which the factory never returns; the unfold
+    /// always needs the face that stays put, unfold-all or not) and an empty
+    /// bend-face selection with unfold-all off — "At least one bend face must
+    /// be specified, or isUnfoldAllBends must be set to true" (code 3,
+    /// §22.1/U-44). The geometric per-face and stationary-face checks (§13.5
+    /// step 2, §1.10) are unmodeled (UNCERTAIN SM-45). The feature then copies
+    /// the input: the stationary face, the selection and the flag. Compute
+    /// discards the resolved bend faces when unfold-all is on (§13.5 step 2).
+    /// The feature goes into the timeline at the marker.
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the empty-selection literal (the only
-    /// reachable refusal; the null/wrong-type literals are unrepresentable,
-    /// the geometric refusals are unmodeled).
+    /// [`SheetMetalError::BadApi`] with the missing-face or the
+    /// empty-selection literal (the null/wrong-type literals are
+    /// unrepresentable, the geometric refusals are unmodeled).
     pub fn add(&mut self, input: UnfoldFeatureInput) -> Result<UnfoldFeature, SheetMetalError> {
-        if input.bend_faces.is_empty() && !input.is_unfold_all_bends {
-            return Err(SheetMetalError::BadApi(AT_LEAST_ONE_BEND_FACE_MSG));
-        }
-        self.count += 1;
-        // Naming by the flange/hem convention (first plain, nth "Unfold{n}") —
-        // unmeasured for unfolds (UNCERTAIN SM-44).
-        let name = if self.count <= 1 {
-            "Unfold".to_owned()
-        } else {
-            format!("Unfold{}", self.count)
-        };
-        let feature = UnfoldFeature::new(UnfoldId::new(self.features.len() as u32), name, &input);
-        self.features.push(feature.clone());
-        Ok(feature)
-    }
-
-    /// Stands in for the timeline's group linkage (§13.4: the unfold and the
-    /// refold are created together in a group, which resolves the pairing).
-    /// The internal mechanism is unmodeled
-    /// (UNCERTAIN SM-44), so the link is applied explicitly. Returns false
-    /// for an out-of-range index.
-    pub fn link_refold(&mut self, index: usize, refold_id: RefoldId) -> bool {
-        match self.features.get_mut(index) {
-            Some(feature) => {
-                feature.refold_pairing = Some(refold_id);
-                true
+        api(|| {
+            if input.stationary_face.is_none() {
+                return Err(SheetMetalError::BadApi(INVALID_STATIONARY_FACE_ARG_MSG));
             }
-            None => false,
-        }
+            if input.bend_faces.is_empty() && !input.is_unfold_all_bends {
+                return Err(SheetMetalError::BadApi(AT_LEAST_ONE_BEND_FACE_MSG));
+            }
+            self.count += 1;
+            // Naming by the flange/hem convention (first plain, nth "Unfold{n}") —
+            // unmeasured for unfolds (UNCERTAIN SM-44).
+            let name = if self.count <= 1 {
+                "Unfold".to_owned()
+            } else {
+                format!("Unfold{}", self.count)
+            };
+            let record = Rc::new(RefCell::new(UnfoldRecord {
+                id: UnfoldId::new(self.records.borrow().len() as u32),
+                name,
+                timeline: self.timeline.insert(),
+                stationary_face: input.stationary_face,
+                bend_faces: input.bend_faces,
+                is_unfold_all_bends: input.is_unfold_all_bends,
+                refold_pairing: None,
+            }));
+            self.records.borrow_mut().push(Rc::clone(&record));
+            Ok(UnfoldFeature { record })
+        })
     }
 }
 
@@ -539,23 +592,32 @@ impl UnfoldFeatures {
 
 /// The refold input (§13.4): the unfold whose body gets refolded. The body
 /// that gets refolded is the one that holds the unfold's stationary face.
+///
+/// The input holds the unfold feature itself, not an id, so it can only name a
+/// feature that was created.
 #[derive(Clone, Debug, Default)]
 pub struct RefoldFeatureInput {
-    unfold_id: Option<UnfoldId>,
+    unfold: Option<UnfoldFeature>,
 }
 
 impl RefoldFeatureInput {
     /// An input with no unfold yet (the factory supplies it).
     #[must_use]
     pub const fn new() -> Self {
-        Self { unfold_id: None }
+        Self { unfold: None }
     }
 
     /// `unfoldFeature` getter (§13.4): set by `createInput`; may be changed
     /// before `add`.
     #[must_use]
-    pub const fn unfold_feature_id(&self) -> Option<UnfoldId> {
-        self.unfold_id
+    pub fn unfold_feature(&self) -> Option<UnfoldFeature> {
+        self.unfold.clone()
+    }
+
+    /// The identity of [`Self::unfold_feature`].
+    #[must_use]
+    pub fn unfold_feature_id(&self) -> Option<UnfoldId> {
+        self.unfold.as_ref().map(UnfoldFeature::id)
     }
 
     /// `unfoldFeature` setter: rejects a null argument before
@@ -566,78 +628,122 @@ impl RefoldFeatureInput {
     /// [`SheetMetalError::BadApi`] with the null literal.
     pub fn set_unfold_feature(
         &mut self,
-        unfold: Option<UnfoldId>,
+        unfold: Option<&UnfoldFeature>,
     ) -> Result<bool, SheetMetalError> {
-        let Some(unfold) = unfold else {
-            return Err(SheetMetalError::BadApi(INVALID_UNFOLD_FEATURE_ARG_MSG));
-        };
-        self.unfold_id = Some(unfold);
-        Ok(true)
+        api(|| {
+            let Some(unfold) = unfold else {
+                return Err(SheetMetalError::BadApi(INVALID_UNFOLD_FEATURE_ARG_MSG));
+            };
+            self.unfold = Some(unfold.clone());
+            Ok(true)
+        })
     }
 }
 
-/// A created refold feature (§13.4).
-#[derive(Clone, Debug)]
-pub struct RefoldFeature {
+/// The one record every handle of a created refold shares.
+#[derive(Debug)]
+struct RefoldRecord {
     id: RefoldId,
     name: String,
+    timeline: TimelineObject,
     /// The associated unfold. `RefoldFeature.unfoldFeature` (§13.4) is never
-    /// null — the header explains this by the two features being created
-    /// together in a group.
-    unfold_id: UnfoldId,
+    /// null — the two features are created together in a group.
+    unfold: UnfoldFeature,
+}
+
+/// A created refold feature (§13.4): a handle onto the feature's record.
+#[derive(Clone, Debug)]
+pub struct RefoldFeature {
+    record: Rc<RefoldRecord>,
 }
 
 impl RefoldFeature {
     /// The feature identity.
     #[must_use]
-    pub const fn id(&self) -> RefoldId {
-        self.id
+    pub fn id(&self) -> RefoldId {
+        self.record.id
     }
 
     /// The feature name (§12.1 naming convention; unmeasured for refolds,
     /// UNCERTAIN SM-44).
     #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn name(&self) -> String {
+        self.record.name.clone()
+    }
+
+    /// `timelineObject`: the feature's node in its timeline.
+    #[must_use]
+    pub fn timeline_object(&self) -> TimelineObject {
+        self.record.timeline.clone()
     }
 
     /// `unfoldFeature` getter (§13.4): never null.
     #[must_use]
-    pub const fn unfold_feature_id(&self) -> UnfoldId {
-        self.unfold_id
+    pub fn unfold_feature(&self) -> UnfoldFeature {
+        self.record.unfold.clone()
+    }
+
+    /// The identity of [`Self::unfold_feature`].
+    #[must_use]
+    pub fn unfold_feature_id(&self) -> UnfoldId {
+        self.record.unfold.id()
     }
 }
 
 /// The refold collection (§13.4).
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct RefoldFeatures {
-    features: Vec<RefoldFeature>,
+    records: Rc<RefCell<Vec<Rc<RefoldRecord>>>>,
     count: u32,
+    timeline: Timeline,
 }
 
 impl RefoldFeatures {
-    /// An empty collection.
+    /// An empty collection with a timeline of its own.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// An empty collection whose features go into `timeline` — the timeline of
+    /// the unfolds it refolds.
+    #[must_use]
+    pub fn with_timeline(timeline: &Timeline) -> Self {
+        Self {
+            timeline: timeline.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// The timeline the collection's features sit in.
+    #[must_use]
+    pub fn timeline(&self) -> Timeline {
+        self.timeline.clone()
+    }
+
     /// `count` (§13.4).
     #[must_use]
-    pub const fn count(&self) -> usize {
-        self.features.len()
+    pub fn count(&self) -> usize {
+        self.records.borrow().len()
     }
 
     /// `item` (§13.4): the feature at `index`, null out of range.
     #[must_use]
-    pub fn item(&self, index: usize) -> Option<&RefoldFeature> {
-        self.features.get(index)
+    pub fn item(&self, index: usize) -> Option<RefoldFeature> {
+        let record = Rc::clone(self.records.borrow().get(index)?);
+        Some(RefoldFeature { record })
     }
 
     /// `itemByName` (§13.4): exact-name match, null when absent.
     #[must_use]
-    pub fn item_by_name(&self, name: &str) -> Option<&RefoldFeature> {
-        self.features.iter().find(|feature| feature.name == name)
+    pub fn item_by_name(&self, name: &str) -> Option<RefoldFeature> {
+        let record = self
+            .records
+            .borrow()
+            .iter()
+            .find(|record| record.name == name)
+            .cloned()?;
+        Some(RefoldFeature { record })
     }
 
     /// `createInput(unfold)` (§13.4): the factory — the body that gets
@@ -650,44 +756,62 @@ impl RefoldFeatures {
         &self,
         unfold: Option<&UnfoldFeature>,
     ) -> Result<RefoldFeatureInput, SheetMetalError> {
-        let Some(unfold) = unfold else {
-            return Err(SheetMetalError::BadApi(INVALID_UNFOLD_ARG_MSG));
-        };
-        let mut input = RefoldFeatureInput::new();
-        input.set_unfold_feature(Some(unfold.id()))?;
-        Ok(input)
+        api(|| {
+            let Some(unfold) = unfold else {
+                return Err(SheetMetalError::BadApi(INVALID_UNFOLD_ARG_MSG));
+            };
+            let mut input = RefoldFeatureInput::new();
+            input.set_unfold_feature(Some(unfold))?;
+            Ok(input)
+        })
     }
 
-    /// `add(input)` (§13.4): creates the refold feature.
+    /// `add(input)` (§13.4): creates the refold feature and pairs it with its
+    /// unfold, so the unfold's `refoldFeature` reports it.
     ///
-    /// Null on failure (`REFOLD_NO_VALID_INPUT`, `REFOLD_NO_BODY_INPUT`,
-    /// §13.4). The typed model surfaces the reachable refusal — an input with
-    /// no unfold feature — as a [`SheetMetalError::BadApi`] carrying the
-    /// toolkit failure ID; the body-path and target-component refusals
+    /// Refusals, in order, all code 3 and before anything changes: an input
+    /// with no unfold feature ([`failure::REFOLD_NO_VALID_INPUT`], a compute
+    /// status the typed model surfaces as the error), an unfold in another
+    /// timeline (another component's features), and an unfold that already has
+    /// its refold. The body-path and target-component refusals
     /// ([`refold_validate_inputs`]) are geometric and unmodeled (UNCERTAIN
-    /// SM-45).
+    /// SM-45). The feature goes into the timeline at the marker.
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with [`failure::REFOLD_NO_VALID_INPUT`].
+    /// [`SheetMetalError::BadApi`] with the first failing refusal.
     pub fn add(&mut self, input: RefoldFeatureInput) -> Result<RefoldFeature, SheetMetalError> {
-        let Some(unfold_id) = input.unfold_id else {
-            return Err(SheetMetalError::BadApi(failure::REFOLD_NO_VALID_INPUT));
-        };
-        self.count += 1;
-        // Naming by the flange/hem convention (first plain, nth "Refold{n}") —
-        // unmeasured for refolds (UNCERTAIN SM-44).
-        let name = if self.count <= 1 {
-            "Refold".to_owned()
-        } else {
-            format!("Refold{}", self.count)
-        };
-        let feature = RefoldFeature {
-            id: RefoldId::new(self.features.len() as u32),
-            name,
-            unfold_id,
-        };
-        self.features.push(feature.clone());
-        Ok(feature)
+        api(|| {
+            let Some(unfold) = input.unfold else {
+                return Err(SheetMetalError::BadApi(failure::REFOLD_NO_VALID_INPUT));
+            };
+            {
+                let unfold_record = unfold.record.borrow();
+                if !unfold_record.timeline.timeline().ptr_eq(&self.timeline) {
+                    return Err(SheetMetalError::BadApi(UNFOLD_NOT_IN_TIMELINE_MSG));
+                }
+                if unfold_record.refold_pairing.is_some() {
+                    return Err(SheetMetalError::BadApi(UNFOLD_ALREADY_REFOLDED_MSG));
+                }
+            }
+            self.count += 1;
+            // Naming by the flange/hem convention (first plain, nth "Refold{n}") —
+            // unmeasured for refolds (UNCERTAIN SM-44).
+            let name = if self.count <= 1 {
+                "Refold".to_owned()
+            } else {
+                format!("Refold{}", self.count)
+            };
+            let id = RefoldId::new(self.records.borrow().len() as u32);
+            unfold.record.borrow_mut().refold_pairing = Some(id);
+            let record = Rc::new(RefoldRecord {
+                id,
+                name,
+                timeline: self.timeline.insert(),
+                unfold,
+            });
+            self.records.borrow_mut().push(Rc::clone(&record));
+            Ok(RefoldFeature { record })
+        })
     }
 }
 
@@ -772,4 +896,135 @@ pub fn refold_validate_inputs(
         return Some(failure::REFOLD_NO_TARGET_COMPONENT);
     }
     None
+}
+
+// ---------------------------------------------------------------------------
+// Tests: the add-path refusals, the refold pairing and the shared feature record
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cw_features::FeatureErrorCode;
+
+    fn unfold_in(unfolds: &mut UnfoldFeatures, stationary: u32, bend: u32) -> UnfoldFeature {
+        let mut input = unfolds.create_input(Some(FaceId::new(stationary))).unwrap();
+        input.set_bend_faces(vec![FaceId::new(bend)]);
+        unfolds.add(input).unwrap()
+    }
+
+    #[test]
+    fn an_unfold_needs_its_stationary_face_even_with_unfold_all() {
+        let mut unfolds = UnfoldFeatures::new();
+        let mut input = UnfoldFeatureInput::new();
+        input.set_is_unfold_all_bends(true);
+        let err = unfolds.add(input).expect_err("no stationary face");
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), INVALID_STATIONARY_FACE_ARG_MSG);
+        assert_eq!(unfolds.count(), 0);
+        assert_eq!(unfolds.timeline().count(), 0);
+    }
+
+    #[test]
+    fn the_refold_pairs_with_its_unfold() {
+        let mut unfolds = UnfoldFeatures::new();
+        let mut refolds = RefoldFeatures::with_timeline(&unfolds.timeline());
+        let unfold = unfold_in(&mut unfolds, 7, 1);
+        assert_eq!(unfold.refold_feature_id(), None);
+        let input = refolds.create_input(Some(&unfold)).unwrap();
+        let refold = refolds.add(input).unwrap();
+        assert_eq!(refold.unfold_feature_id(), unfold.id());
+        // The handle `add` returned and the collection's item both see the pairing.
+        assert_eq!(unfold.refold_feature_id(), Some(refold.id()));
+        assert_eq!(
+            unfolds.item(0).unwrap().refold_feature_id(),
+            Some(refold.id())
+        );
+        assert_eq!(unfolds.timeline().count(), 2);
+    }
+
+    #[test]
+    fn a_second_refold_for_the_same_unfold_is_refused() {
+        let mut unfolds = UnfoldFeatures::new();
+        let mut refolds = RefoldFeatures::with_timeline(&unfolds.timeline());
+        let unfold = unfold_in(&mut unfolds, 7, 1);
+        let first = refolds
+            .add(refolds.create_input(Some(&unfold)).unwrap())
+            .unwrap();
+        let err = refolds
+            .add(refolds.create_input(Some(&unfold)).unwrap())
+            .expect_err("second refold");
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), UNFOLD_ALREADY_REFOLDED_MSG);
+        assert_eq!(refolds.count(), 1);
+        assert_eq!(unfold.refold_feature_id(), Some(first.id()));
+    }
+
+    #[test]
+    fn a_refold_of_another_components_unfold_is_refused() {
+        let mut other_unfolds = UnfoldFeatures::new();
+        let foreign = unfold_in(&mut other_unfolds, 7, 1);
+        let mut unfolds = UnfoldFeatures::new();
+        let _own = unfold_in(&mut unfolds, 7, 1);
+        let mut refolds = RefoldFeatures::with_timeline(&unfolds.timeline());
+        let err = refolds
+            .add(refolds.create_input(Some(&foreign)).unwrap())
+            .expect_err("foreign unfold");
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), UNFOLD_NOT_IN_TIMELINE_MSG);
+        assert_eq!(refolds.count(), 0);
+        assert_eq!(foreign.refold_feature_id(), None);
+        // An input without an unfold reports the compute refusal.
+        let err = refolds
+            .add(RefoldFeatureInput::new())
+            .expect_err("no unfold");
+        assert_eq!(err.message(), failure::REFOLD_NO_VALID_INPUT);
+    }
+
+    #[test]
+    fn unfold_edits_need_the_roll_back_and_share_the_record() {
+        let mut unfolds = UnfoldFeatures::new();
+        let unfold = unfold_in(&mut unfolds, 7, 1);
+        // At the end of the timeline the edit fails and changes nothing.
+        let err = unfold
+            .set_unfold_bends(false, vec![FaceId::new(2)])
+            .expect_err("not rolled back");
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), FEATURE_CANNOT_BE_EDITED_MSG);
+        let err = unfold
+            .set_stationary_face(Some(FaceId::new(8)))
+            .expect_err("not rolled back");
+        assert_eq!(err.message(), FEATURE_CANNOT_BE_EDITED_MSG);
+        assert_eq!(unfold.bend_faces(), vec![FaceId::new(1)]);
+        assert_eq!(unfold.stationary_face(), Some(FaceId::new(7)));
+
+        assert!(unfold.timeline_object().roll_to(true));
+        // The empty-selection refusal changes nothing (U-72).
+        let err = unfold
+            .set_unfold_bends(false, vec![])
+            .expect_err("empty selection");
+        assert_eq!(err.message(), WHEN_FALSE_AT_LEAST_ONE_FACE_MSG);
+        assert_eq!(unfold.bend_faces(), vec![FaceId::new(1)]);
+        // A null stationary face is refused and the previous face survives.
+        let err = unfold
+            .set_stationary_face(None)
+            .expect_err("null stationary face");
+        assert_eq!(err.message(), INVALID_STATIONARY_FACE_ARG_MSG);
+        assert_eq!(unfold.stationary_face(), Some(FaceId::new(7)));
+
+        assert!(
+            unfold
+                .set_unfold_bends(false, vec![FaceId::new(3)])
+                .unwrap()
+        );
+        assert!(unfold.set_stationary_face(Some(FaceId::new(8))).unwrap());
+        // Every handle of the feature sees the edit.
+        let item = unfolds.item(0).unwrap();
+        assert_eq!(item.bend_faces(), vec![FaceId::new(3)]);
+        assert_eq!(item.stationary_face(), Some(FaceId::new(8)));
+        // Unfold-all clears the stored selection and ignores the faces.
+        assert!(unfold.set_unfold_bends(true, vec![FaceId::new(5)]).unwrap());
+        assert!(item.is_unfold_all_bends());
+        assert!(item.bend_faces().is_empty());
+    }
 }
