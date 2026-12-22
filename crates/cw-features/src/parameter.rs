@@ -21,8 +21,8 @@
 //! expression needs no roll-back (§1.6): [`ParameterRegistry::set_expression`] validates
 //! the edit and re-evaluates every dependent parameter.
 //!
-//! The role→quantity mapping below is read off the role names of §24.6; the two roles the
-//! section does not pin down (`MidParams`, `Revolutions`) are registered in `UNCERTAIN.md`.
+//! The role→quantity mapping below is read off the role names of §24.6: the fillet
+//! mid-point position (`MidParams`) and the coil `Revolutions` are unitless.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -152,7 +152,7 @@ impl fmt::Display for ModelParameter {
 }
 
 /// Roles created unitless by the modeling layer (§24.6): tangency weights, pattern counts.
-/// `Revolutions` (coil) is a count but its unitless-ness is a capture item (`UNCERTAIN.md`).
+/// `MidParams` (the fillet mid-point position) and `Revolutions` (coil) are unitless.
 /// `countV` is confirmed by the rectangular-pattern data (a count parameter) — §24.6 is silent
 /// but the count is a count.
 /// (The same set is encoded in [`role_units`]; the table exists for documentation reads.)
@@ -162,6 +162,8 @@ pub const UNITLESS_ROLES: &[&str] = &[
     "TangencyWeight",
     "Start Weight",
     "End Weight",
+    "MidParams",
+    "Revolutions",
     "ScaleFactor",
     "ScaleX",
     "ScaleY",
@@ -169,8 +171,7 @@ pub const UNITLESS_ROLES: &[&str] = &[
 ];
 
 /// The expected unit string of a role: `cm` for lengths, `rad` for angles, `""` for
-/// unitless counts and weights. Read off the §24.6 role list; roles the section does not
-/// pin down (`MidParams`) are registered in `UNCERTAIN.md`. The sketch-driven families
+/// unitless counts and weights. Read off the §24.6 role list. The sketch-driven families
 /// (M-Z §9) have no §24.6 row; their roles are the stored system names of the
 /// parameters: `AlongAngle`/`AgainstAngle`, `ruledAngle` and `DraftAngle` (Web keeps
 /// `rDraftAngle`) are angles, `ScaleFactor`/`ScaleX`/`ScaleY`/`ScaleZ` unitless.
@@ -195,7 +196,8 @@ pub fn role_units(role: &str) -> &'static str {
         | "DraftAngle"
         | "rDraftAngle" => "rad",
         // Unitless counts, weights and scale factors.
-        "countU" | "countV" | "TangencyWeight" | "Start Weight" | "End Weight" => "",
+        "countU" | "countV" | "TangencyWeight" | "Start Weight" | "End Weight" | "MidParams"
+        | "Revolutions" => "",
         "ScaleFactor" | "ScaleX" | "ScaleY" | "ScaleZ" => "",
         // Everything else in the §24.6 list is a length (cm internally), including the
         // chamfer labels that contain a space exactly as §24.6 shows them.
