@@ -17,7 +17,8 @@ pub(crate) struct Frame {
 
 impl Frame {
     /// Frame about a unit axis, with the reference direction from
-    /// [`surface_reference_direction`].
+    /// [`surface_reference_direction`] (the axis must be unit: the rule's branch choice
+    /// depends on the input length).
     #[inline]
     pub fn from_axis(origin: Point3, z: Vector3) -> Self {
         Self::from_axes(origin, z, surface_reference_direction(z))
