@@ -682,10 +682,10 @@ impl Parser {
                 }
                 match self.next() {
                     Some(Tok::RParen) => {
-                        if self.take_push_unit() {
-                            if let Some(u) = self.default_unit {
-                                inner.set_literal_units(u);
-                            }
+                        if self.take_push_unit()
+                            && let Some(u) = self.default_unit
+                        {
+                            inner.set_literal_units(u);
                         }
                         Ok(inner)
                     }

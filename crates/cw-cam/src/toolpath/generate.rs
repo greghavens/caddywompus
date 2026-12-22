@@ -121,13 +121,13 @@ impl Builder {
 }
 
 fn validate(i: &GenerationInput) -> Result<(), GenerationError> {
-    if !(i.tool_diameter > 0.0) {
+    if i.tool_diameter.is_nan() || i.tool_diameter <= 0.0 {
         return Err(GenerationError::NoTool);
     }
-    if !(i.stepover > 0.0) {
+    if i.stepover.is_nan() || i.stepover <= 0.0 {
         return Err(GenerationError::InvalidParameter("stepover"));
     }
-    if !(i.stepdown > 0.0) {
+    if i.stepdown.is_nan() || i.stepdown <= 0.0 {
         return Err(GenerationError::InvalidParameter("maximumStepdown"));
     }
     if i.bottom_height > i.top_height {
@@ -136,7 +136,7 @@ fn validate(i: &GenerationInput) -> Result<(), GenerationError> {
     if i.retract_height < i.top_height || i.clearance_height < i.retract_height {
         return Err(GenerationError::InvalidParameter("retractHeight"));
     }
-    if !(i.cutting_feed > 0.0) {
+    if i.cutting_feed.is_nan() || i.cutting_feed <= 0.0 {
         return Err(GenerationError::InvalidParameter("tool_feedCutting"));
     }
     Ok(())

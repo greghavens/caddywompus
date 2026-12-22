@@ -477,7 +477,7 @@ pub enum MeshPayload {
     /// The data.
     Data {
         /// To insert centre, to holder MCS, to tool-block MCS (column by column).
-        matrices: [[f64; 16]; 3],
+        matrices: Box<[[f64; 16]; 3]>,
         /// Segments.
         segments: Vec<MeshSegment>,
         /// Embedded frames by id (ascending): origin, x axis, z axis.
@@ -811,7 +811,7 @@ impl NciWriter {
             self.u32(tag::GEOMETRY_DATA);
             self.u32(1);
             self.f64(m.tolerance);
-            for mat in matrices {
+            for mat in matrices.iter() {
                 for v in mat {
                     self.f64(*v);
                 }
@@ -1134,7 +1134,7 @@ fn read_mesh(c: &mut Cursor<'_>) -> Result<ToolMesh, NciError> {
             return Err(NciError::BadValue(tag::GEOMETRY_END));
         }
         MeshPayload::Data {
-            matrices,
+            matrices: Box::new(matrices),
             segments,
             frames,
         }
@@ -1646,7 +1646,7 @@ mod tests {
                 tolerance: mesh_tolerance(1),
                 name: "holder".into(),
                 payload: MeshPayload::Data {
-                    matrices: m,
+                    matrices: Box::new(m),
                     segments: vec![MeshSegment {
                         class: 0,
                         sub_kind: 2,

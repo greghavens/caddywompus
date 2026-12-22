@@ -91,10 +91,10 @@ impl Element {
         s.push_str(&pad);
         s.push('<');
         s.push_str(&self.name);
-        if depth == 0 {
-            if let Some(ns) = &self.namespace {
-                s.push_str(&format!(" xmlns=\"{}\"", escape(ns)));
-            }
+        if depth == 0
+            && let Some(ns) = &self.namespace
+        {
+            s.push_str(&format!(" xmlns=\"{}\"", escape(ns)));
         }
         for (k, v) in &self.attrs {
             s.push_str(&format!(" {k}=\"{}\"", escape(v)));

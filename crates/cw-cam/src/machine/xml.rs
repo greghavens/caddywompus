@@ -178,9 +178,9 @@ fn quantity(s: &str, q: Q, what: &str) -> R<f64> {
 /// A value of an attribute read as one of the legacy suffix sets (lengths to mm, feeds to
 /// mm/min); kept for attributes whose quantity is fixed.
 fn number(s: &str, allowed: &[&str], what: &str) -> R<f64> {
-    if allowed.iter().any(|u| *u == "mm/min") {
+    if allowed.contains(&"mm/min") {
         quantity(s, Q::LinearFeed, what)
-    } else if allowed.iter().any(|u| *u == "mm") {
+    } else if allowed.contains(&"mm") {
         quantity(s, Q::Length, what)
     } else {
         let (num, unit) = split_unit(s);
@@ -484,10 +484,10 @@ fn apply(root: &Element, m: &mut LegacyMachine) -> R<()> {
                 } else {
                     LENGTH
                 };
-                if let Some(v) = non_negative(e, key, units, &format!("{tag} {key}"))? {
-                    if tag == "dimensions" {
-                        c.dimensions[i] = v;
-                    }
+                if let Some(v) = non_negative(e, key, units, &format!("{tag} {key}"))?
+                    && tag == "dimensions"
+                {
+                    c.dimensions[i] = v;
                 }
             }
         }
@@ -607,15 +607,15 @@ fn apply(root: &Element, m: &mut LegacyMachine) -> R<()> {
                 &format!("multi-axis {key}"),
             )?;
         }
-        if let Some(m) = e.get("method") {
-            if !["off", "linearize linear", "linearize rotary"].contains(&m) {
-                return err("invalid singularity method");
-            }
+        if let Some(m) = e.get("method")
+            && !["off", "linearize linear", "linearize rotary"].contains(&m)
+        {
+            return err("invalid singularity method");
         }
-        if let Some(t) = e.get("feedrateType") {
-            if !["standard", "combination", "inverse time"].contains(&t) {
-                return err("invalid multi-axis feedrate type");
-            }
+        if let Some(t) = e.get("feedrateType")
+            && !["standard", "combination", "inverse time"].contains(&t)
+        {
+            return err("invalid multi-axis feedrate type");
         }
         yes_no(e, "adjust", "singularity adjust")?;
         yes_no(e, "virtualToolTip", "multi-axis virtual tool tip")?;

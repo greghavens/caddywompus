@@ -166,7 +166,7 @@ impl ToolUnit {
     /// A length in cm, in this unit. Of the doubles next to the plain product, the one with the
     /// shortest decimal form that maps back to `v` exactly is chosen, so a value read from a file
     /// is written back unchanged and a value set in cm is written without float noise.
-    fn from_cm(self, v: f64) -> f64 {
+    fn to_file(self, v: f64) -> f64 {
         let c = match self {
             ToolUnit::Millimeters => v * 10.0,
             ToolUnit::Inches => v / 2.54,
@@ -499,8 +499,8 @@ impl Tool {
         let put = |m: &mut Map<String, Json>, key: &str, v: Json| {
             m.insert(key.to_string(), v);
         };
-        put(&mut geometry, "DC", json!(u.from_cm(g.cutter_diameter)));
-        put(&mut geometry, "RE", json!(u.from_cm(g.corner_radius)));
+        put(&mut geometry, "DC", json!(u.to_file(g.cutter_diameter)));
+        put(&mut geometry, "RE", json!(u.to_file(g.corner_radius)));
         if self.tool_type == ToolType::CenterDrill {
             put(&mut geometry, "SIG", json!(g.taper_angle));
             put(&mut geometry, "TA", json!(g.second_taper_angle));
@@ -513,50 +513,50 @@ impl Tool {
         put(
             &mut geometry,
             "tip-length",
-            json!(u.from_cm(g.second_length)),
+            json!(u.to_file(g.second_length)),
         );
-        put(&mut geometry, "LCF", json!(u.from_cm(g.flute_length)));
+        put(&mut geometry, "LCF", json!(u.to_file(g.flute_length)));
         put(
             &mut geometry,
             "shoulder-length",
-            json!(u.from_cm(g.shoulder_length)),
+            json!(u.to_file(g.shoulder_length)),
         );
         put(
             &mut geometry,
             "shoulder-diameter",
-            json!(u.from_cm(g.shoulder_diameter)),
+            json!(u.to_file(g.shoulder_diameter)),
         );
-        put(&mut geometry, "SFDM", json!(u.from_cm(g.shaft_diameter)));
-        put(&mut geometry, "LB", json!(u.from_cm(g.body_length)));
-        put(&mut geometry, "OAL", json!(u.from_cm(g.overall_length)));
+        put(&mut geometry, "SFDM", json!(u.to_file(g.shaft_diameter)));
+        put(&mut geometry, "LB", json!(u.to_file(g.body_length)));
+        put(&mut geometry, "OAL", json!(u.to_file(g.overall_length)));
         put(&mut geometry, "NOF", json!(g.number_of_flutes));
         put(
             &mut geometry,
             "tip-diameter",
-            json!(u.from_cm(g.tip_diameter)),
+            json!(u.to_file(g.tip_diameter)),
         );
         put(
             &mut geometry,
             "thread-profile-angle",
             json!(g.thread_profile_angle),
         );
-        put(&mut geometry, "TP", json!(u.from_cm(g.thread_pitch)));
+        put(&mut geometry, "TP", json!(u.to_file(g.thread_pitch)));
         put(
             &mut geometry,
             "upper-radius",
-            json!(u.from_cm(g.upper_radius)),
+            json!(u.to_file(g.upper_radius)),
         );
         if self.tool_type == ToolType::FaceMill {
-            put(&mut geometry, "DCX", json!(u.from_cm(g.maximum_diameter)));
+            put(&mut geometry, "DCX", json!(u.to_file(g.maximum_diameter)));
         }
         let segments = |s: &[Segment]| -> Json {
             Json::Array(
                 s.iter()
                     .map(|x| {
                         json!({
-                            "height": u.from_cm(x.height),
-                            "lower-diameter": u.from_cm(x.lower_diameter),
-                            "upper-diameter": u.from_cm(x.upper_diameter),
+                            "height": u.to_file(x.height),
+                            "lower-diameter": u.to_file(x.lower_diameter),
+                            "upper-diameter": u.to_file(x.upper_diameter),
                         })
                     })
                     .collect(),
@@ -571,7 +571,7 @@ impl Tool {
         if !g.holder_sections.is_empty() || !holder.is_empty() {
             let gauge: f64 = g.holder_sections.iter().map(|x| x.height).sum();
             put(&mut holder, "segments", segments(&g.holder_sections));
-            put(&mut holder, "gaugeLength", json!(u.from_cm(gauge)));
+            put(&mut holder, "gaugeLength", json!(u.to_file(gauge)));
         }
         let mut post = self.extra_post.clone();
         put(&mut post, "number", json!(self.number));

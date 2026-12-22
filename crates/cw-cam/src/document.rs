@@ -1104,10 +1104,10 @@ impl CamDocument {
                 input.strategy.name
             )));
         }
-        if let (Some(tool), Some(pid)) = (&input.tool, &input.tool_preset_id) {
-            if pid.is_empty() || tool.preset_by_id(pid).is_none() {
-                return Err(bad("the tool preset is not one of the tool's presets"));
-            }
+        if let (Some(tool), Some(pid)) = (&input.tool, &input.tool_preset_id)
+            && (pid.is_empty() || tool.preset_by_id(pid).is_none())
+        {
+            return Err(bad("the tool preset is not one of the tool's presets"));
         }
         let name = if input.display_name.is_empty() {
             if input.strategy.is_named_without_number() {
@@ -1680,18 +1680,18 @@ impl CamDocument {
             .iter()
             .map(|o| self.parent_setup(*o).ok().flatten())
             .collect();
-        if let Some(Some(s)) = setups.first() {
-            if setups.iter().all(|x| *x == Some(*s)) {
-                let sp = &self.objects[s].parameters;
-                let ctx = EditContext::default();
-                for (from, to) in [
-                    ("job_programName", "nc_program_name"),
-                    ("job_programComment", "nc_program_comment"),
-                ] {
-                    if let Some(p) = sp.item_by_name(from) {
-                        let e = p.expression().to_string();
-                        let _ = input.parameters.set_expression(to, &e, ctx);
-                    }
+        if let Some(Some(s)) = setups.first()
+            && setups.iter().all(|x| *x == Some(*s))
+        {
+            let sp = &self.objects[s].parameters;
+            let ctx = EditContext::default();
+            for (from, to) in [
+                ("job_programName", "nc_program_name"),
+                ("job_programComment", "nc_program_comment"),
+            ] {
+                if let Some(p) = sp.item_by_name(from) {
+                    let e = p.expression().to_string();
+                    let _ = input.parameters.set_expression(to, &e, ctx);
                 }
             }
         }

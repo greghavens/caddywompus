@@ -92,13 +92,16 @@ fn crossings(r: &Range, from: f64, to: f64) -> (f64, f64) {
     (t_min, t_max)
 }
 
+/// A fraction interval of a move (start, end in 0..1).
+pub type Interval = (f64, f64);
+
 /// The out-of-range fraction intervals of a move: one at the start and one at the end.
 #[must_use]
 pub fn calculate_overtravels(
     limit: &AxisLimit,
     from: f64,
     to: f64,
-) -> (Option<(f64, f64)>, Option<(f64, f64)>) {
+) -> (Option<Interval>, Option<Interval>) {
     let r = &limit.range;
     if r.is_non_range() {
         return (None, None);

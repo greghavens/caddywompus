@@ -517,13 +517,13 @@ fn parse_part(v: &Json, path: &str) -> R<Part> {
                     d.min_speed, d.max_speed
                 ));
             }
-            if let Some(p) = d.peak_torque_speed {
-                if p < d.min_speed || p > d.max_speed {
-                    return bad(format!(
-                        "peak torque speed {p} is outside [{}, {}]",
-                        d.min_speed, d.max_speed
-                    ));
-                }
+            if let Some(p) = d.peak_torque_speed
+                && (p < d.min_speed || p > d.max_speed)
+            {
+                return bad(format!(
+                    "peak torque speed {p} is outside [{}, {}]",
+                    d.min_speed, d.max_speed
+                ));
             }
             Some(d)
         }
@@ -725,10 +725,9 @@ impl MachineDefinition {
             .controllers
             .get("default")
             .and_then(|c| c.max_normal_speed)
+            && r > 0.0
         {
-            if r > 0.0 {
-                o.rapid_feed = r;
-            }
+            o.rapid_feed = r;
         }
         if self.machining.feedrate_ratio > 0.0 {
             o.feed_ratio = self.machining.feedrate_ratio;
@@ -768,7 +767,7 @@ impl MachineDefinition {
         if let Some(rev) = get_num(general, "minimumRevision", "general")? {
             // Read as an integer and compared unsigned: a negative revision is refused too.
             let rev = rev.trunc() as i64;
-            if rev < 0 || rev > READER_REVISION {
+            if !(0..=READER_REVISION).contains(&rev) {
                 return Err(MachineFileError::NewerVersion(rev as f64));
             }
         }

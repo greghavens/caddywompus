@@ -208,12 +208,12 @@ impl CamTemplate {
         let mut t = CamTemplate::default();
         for op in ops {
             let setup = doc.parent_setup(op)?;
-            if let Some(s) = setup {
-                if doc.object(s)?.kind == ObjectKind::Setup(OperationTypes::AdditiveOperation) {
-                    return Err(CamError::bad_call(
-                        "operations of additive setups cannot go into a template",
-                    ));
-                }
+            if let Some(s) = setup
+                && doc.object(s)?.kind == ObjectKind::Setup(OperationTypes::AdditiveOperation)
+            {
+                return Err(CamError::bad_call(
+                    "operations of additive setups cannot go into a template",
+                ));
             }
             let o = doc.object(op)?;
             let strategy = Strategy::from_name(&o.strategy)?;

@@ -292,8 +292,10 @@ mod tests {
         assert_eq!((r.min, r.max), (-2.0, 4.0));
         r.reduce(10.0).unwrap();
         assert_eq!((r.min, r.max), (1.0, 1.0));
-        let mut n = Range::default();
-        n.actuator = Actuator::Linear;
+        let mut n = Range {
+            actuator: Actuator::Linear,
+            ..Range::default()
+        };
         n.expand_to_range(&Range::new(0.0, 2.0, Actuator::Rotational));
         assert_eq!((n.min, n.max, n.actuator), (0.0, 2.0, Actuator::Linear));
         assert!(Range::default().translate(1.0).is_err());

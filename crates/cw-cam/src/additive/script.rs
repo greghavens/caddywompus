@@ -370,6 +370,9 @@ pub fn factory_configuration_xml() -> String {
         .to_document()
 }
 
+/// One factory entry: an id with its named groups of key/value settings.
+pub type FactoryEntry = (u32, Vec<(String, Vec<(String, String)>)>);
+
 /// Reads a factory configuration document: per entity type, option id to its attributes.
 /// The root name is not checked; `factory_settings` and `factory_set` are looked up below it
 /// (the parent stands in when `factory_set` is missing), and a factory's `id` overrides its
@@ -377,9 +380,7 @@ pub fn factory_configuration_xml() -> String {
 ///
 /// # Errors
 /// Invalid XML or no `factory_settings`.
-pub fn read_factory_configuration(
-    text: &str,
-) -> Result<Vec<(u32, Vec<(String, Vec<(String, String)>)>)>, ScriptError> {
+pub fn read_factory_configuration(text: &str) -> Result<Vec<FactoryEntry>, ScriptError> {
     let root = xml::parse(text).map_err(|e| ScriptError(format!("invalid XML: {e}")))?;
     let settings = root
         .find("factory_settings")

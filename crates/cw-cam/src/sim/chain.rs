@@ -302,12 +302,12 @@ impl Stage for TurningThreading {
                 out.push(ev);
             }
             Event::Record(Record::AxisValues(mut v)) => {
-                if self.synchronized && self.turning_tool {
-                    if let Some(i) = self.ordering.iter().position(|n| *n == self.spindle_axis) {
-                        if let Some(x) = v.get_mut(i) {
-                            *x = 0.0;
-                        }
-                    }
+                if self.synchronized
+                    && self.turning_tool
+                    && let Some(i) = self.ordering.iter().position(|n| *n == self.spindle_axis)
+                    && let Some(x) = v.get_mut(i)
+                {
+                    *x = 0.0;
                 }
                 self.last_axis_values = v.clone();
                 out.push(Event::Record(Record::AxisValues(v)));

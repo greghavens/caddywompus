@@ -328,8 +328,10 @@ fn plane(c: &mut Cursor<'_>) -> Result<Plane, NciError> {
 
 /// Reads the payload of a context tag.
 pub(super) fn read_context(t: u32, c: &mut Cursor<'_>) -> Result<NciContext, NciError> {
-    let mut x = NciContext::default();
-    x.unit = c.u32()?;
+    let mut x = NciContext {
+        unit: c.u32()?,
+        ..NciContext::default()
+    };
     if x.unit > 1 {
         return Err(NciError::BadValue(t));
     }

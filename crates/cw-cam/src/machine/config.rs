@@ -381,7 +381,8 @@ impl MachineConfiguration {
             return Ok(vec![if max.abs() < min.abs() { max } else { min }]);
         }
         let res = w.resolution;
-        if !((max - min) / res <= MAX_AGGREGATE_STEPS) {
+        let steps = (max - min) / res;
+        if steps.is_nan() || steps > MAX_AGGREGATE_STEPS {
             return Err(ScriptError::TooManyAggregateSteps);
         }
         let n_min = (min / res).ceil() as i64;

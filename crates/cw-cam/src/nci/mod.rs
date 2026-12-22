@@ -741,7 +741,9 @@ impl Cursor<'_> {
         let n = self.u32()? as usize;
         let raw = self.take(n * 2)?;
         let units: Vec<u16> = raw
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         Ok(String::from_utf16_lossy(&units))
