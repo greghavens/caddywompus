@@ -2,18 +2,18 @@
 //! B-Rep of every body (advanced faces on analytic surfaces where the surface is
 //! analytic, B-splines otherwise; edge curves without parameter-space curves).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cw_geom::{Curve3D, Surface};
-use cw_math::eval::SurfaceEvaluator;
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{Matrix4, Point3, Vector3};
 use cw_nurbs::NurbsSurface;
 
 use super::p21::{Writer, logical, r, real, reals, refs, string};
-use crate::atf::model::{AtfData, NodeId, RenderStyle, Universe};
+use crate::atf::model::{AtfData, AtfMesh, NodeId, RenderStyle, Universe};
 use crate::atf::processor::EventManager;
 use crate::error::Result;
-use crate::formats::exchange::{XBody, XEdge, XFace, from_body, surface_as_nurbs};
+use crate::formats::exchange::{XBody, XEdge, XFace, face_walk, from_body, surface_as_nurbs};
 use crate::options::{StepConsumerOptions, StepProtocol};
 use crate::units::AtfUnit;
 
@@ -220,7 +220,12 @@ impl Out<'_> {
 
     /// The curve of an edge.
     fn curve(&mut self, e: &XEdge, vertices: &[Point3]) -> u64 {
-        match &e.curve {
+        self.basis(&e.curve, vertices[e.start], vertices[e.end])
+    }
+
+    /// The basis curve entity of a curve; a line runs from `a` to `b`.
+    fn basis(&mut self, curve: &Curve3D, a: Point3, b: Point3) -> u64 {
+        match curve {
             Curve3D::Arc(a) => {
                 let pl = self.placement(a.center(), a.normal(), a.reference_vector());
                 self.w.add(format!(
@@ -261,8 +266,7 @@ impl Out<'_> {
                 self.w.add(format!("POLYLINE('',{})", refs(&pts)))
             }
             _ => {
-                // Lines (bounded or not) run from the start vertex to the end vertex.
-                let (a, b) = (vertices[e.start], vertices[e.end]);
+                // Lines (bounded or not) run from the start point to the end point.
                 let d = b - a;
                 let len = d.length();
                 let p = self.point(a);
@@ -385,8 +389,9 @@ impl Out<'_> {
     }
 
     /// The topological items of a body: one solid model per lump of closed shells, one
-    /// shell-based surface model for the open shells. Returns (solids, sheets).
-    fn body(&mut self, x: &XBody, name: &str) -> Result<(Vec<u64>, Vec<u64>)> {
+    /// shell-based surface model for the open shells, and the face entity of every face
+    /// in walk order (none for a face left out).
+    fn body(&mut self, x: &XBody, name: &str) -> Result<BodyOut> {
         let vids: Vec<u64> = x
             .vertices
             .iter()
@@ -398,6 +403,7 @@ impl Out<'_> {
         let mut eids: HashMap<usize, u64> = HashMap::new();
         let mut solids = Vec::new();
         let mut sheet_shells = Vec::new();
+        let mut face_out = Vec::new();
         for lump in &x.lumps {
             let mut shell_ids = Vec::new();
             for shell in lump {
@@ -457,6 +463,7 @@ impl Out<'_> {
                             self.events.warning(format!(
                                 "a face of {name} has no boundary and is left out"
                             ));
+                            face_out.push(None);
                             continue;
                         };
                         let cp = self.point(p);
@@ -465,12 +472,14 @@ impl Out<'_> {
                         bounds.push(self.w.add(format!("FACE_BOUND('',{},.T.)", r(vl))));
                     }
                     let sense = f.same_sense == agree;
-                    faces.push(self.w.add(format!(
+                    let face = self.w.add(format!(
                         "ADVANCED_FACE('',{},{},{})",
                         refs(&bounds),
                         r(surf),
                         logical(sense)
-                    )));
+                    ));
+                    faces.push(face);
+                    face_out.push(Some(face));
                 }
                 let kind = if shell.closed {
                     "CLOSED_SHELL"
@@ -517,7 +526,67 @@ impl Out<'_> {
                 refs(&sheet_shells)
             ))]
         };
-        Ok((solids, sheets))
+        Ok(BodyOut {
+            solids,
+            sheets,
+            faces: face_out,
+        })
+    }
+
+    /// A free (wireframe) curve: bounded curves are trimmed at their end points.
+    fn free_curve(&mut self, c: &Curve3D) -> Option<u64> {
+        if let Curve3D::InfiniteLine(l) = c {
+            let o = l.origin();
+            return Some(self.basis(c, o, o + l.direction()));
+        }
+        let range = c.parameter_range();
+        let a = c.evaluate(range.start, 0).ok()?.point;
+        let b = c.evaluate(range.end, 0).ok()?.point;
+        let basis = self.basis(c, a, b);
+        match c {
+            Curve3D::Line(_) | Curve3D::Arc(_) | Curve3D::EllipticalArc(_) => {
+                let (pa, pb) = (self.point(a), self.point(b));
+                Some(self.w.add(format!(
+                    "TRIMMED_CURVE('',{},({}),({}),.T.,.CARTESIAN.)",
+                    r(basis),
+                    r(pa),
+                    r(pb)
+                )))
+            }
+            _ => Some(basis),
+        }
+    }
+
+    /// A triangle mesh as a complex triangulated surface set, one strip per triangle.
+    /// The set is a representation item of its own: a tessellated solid wrapping it
+    /// (with no geometric link) is not read by every STEP reader.
+    fn mesh(&mut self, m: &AtfMesh, name: &str) -> Option<u64> {
+        if m.triangles.is_empty() {
+            return None;
+        }
+        let s = self.scale;
+        let pts: Vec<String> = m
+            .positions
+            .iter()
+            .map(|p| reals(&[p.x * s, p.y * s, p.z * s]))
+            .collect();
+        let coords = self.w.add(format!(
+            "COORDINATES_LIST('',{},({}))",
+            m.positions.len(),
+            pts.join(",")
+        ));
+        let strips: Vec<String> = m
+            .triangles
+            .iter()
+            .map(|t| format!("({},{},{})", t[0] + 1, t[1] + 1, t[2] + 1))
+            .collect();
+        Some(self.w.add(format!(
+            "COMPLEX_TRIANGULATED_SURFACE_SET({},{},{},(),(),({}),())",
+            string(name),
+            r(coords),
+            m.positions.len(),
+            strips.join(",")
+        )))
     }
 
     /// The presentation of a body colour: a styled item over the representation item.
@@ -567,12 +636,41 @@ struct Product {
     origin: u64,
 }
 
+/// The items written for one body.
+struct BodyOut {
+    solids: Vec<u64>,
+    sheets: Vec<u64>,
+    faces: Vec<Option<u64>>,
+}
+
 struct Ctx<'u> {
     u: &'u Universe,
+    protocol: StepProtocol,
+    /// The objects the run admitted; every object when absent.
+    admitted: Option<&'u HashSet<NodeId>>,
     product_context: u64,
     pd_context: u64,
     styled: Vec<u64>,
+    invisible: Vec<u64>,
     done: HashMap<NodeId, Product>,
+}
+
+impl Ctx<'_> {
+    /// Whether an object is written: admitted by the run, or, without a run, visible.
+    fn writes(&self, id: NodeId) -> bool {
+        match self.admitted {
+            Some(a) => a.contains(&id),
+            None => self.u.node(id).visible,
+        }
+    }
+
+    /// The render style of a style node.
+    fn style_of(&self, s: NodeId) -> Option<(String, RenderStyle)> {
+        match &self.u.node(s).data {
+            AtfData::RenderStyle(rs) => Some((self.u.node(s).name.clone(), rs.clone())),
+            _ => None,
+        }
+    }
 }
 
 fn matrix_placement(o: &mut Out<'_>, m: &Matrix4) -> u64 {
@@ -622,6 +720,9 @@ fn product(o: &mut Out<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<Product> {
     let mut items = vec![origin];
     let mut solids = Vec::new();
     let mut sheets = Vec::new();
+    let mut meshes = Vec::new();
+    let mut curve_sets = Vec::new();
+    let mut geoset = Vec::new();
     let mut stack: Vec<NodeId> = node.data.children().iter().rev().copied().collect();
     let mut nauo_n = 0;
     while let Some(ch) = stack.pop() {
@@ -660,27 +761,136 @@ fn product(o: &mut Out<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<Product> {
                 ));
             }
             AtfData::Brep { body, .. } => {
-                if !child.visible {
+                if !c.writes(ch) {
                     continue;
                 }
                 let x = from_body(body)?;
-                let (s, sh) = o.body(&x, &child.name)?;
-                let style = child.style.and_then(|s| match &c.u.node(s).data {
-                    AtfData::RenderStyle(rs) => Some((c.u.node(s).name.clone(), rs.clone())),
-                    _ => None,
-                });
-                if let Some((sname, rs)) = style {
-                    for &i in s.iter().chain(&sh) {
-                        let st = o.style(i, &rs, &sname);
-                        c.styled.push(st);
+                let out = o.body(&x, &child.name)?;
+                let mut styled_here = Vec::new();
+                if let Some((sname, rs)) = child.style.and_then(|s| c.style_of(s)) {
+                    for &i in out.solids.iter().chain(&out.sheets) {
+                        styled_here.push(o.style(i, &rs, &sname));
                     }
                 }
-                solids.extend(s);
-                sheets.extend(sh);
+                if !child.face_styles.is_empty() {
+                    let walk = face_walk(body);
+                    for (fid, sid) in &child.face_styles {
+                        let Some(k) = walk.iter().position(|f| f == fid) else {
+                            continue;
+                        };
+                        let (Some(Some(face)), Some((sname, rs))) =
+                            (out.faces.get(k), c.style_of(*sid))
+                        else {
+                            continue;
+                        };
+                        styled_here.push(o.style(*face, &rs, &sname));
+                    }
+                }
+                if !child.visible {
+                    if styled_here.is_empty() {
+                        // Invisibility lists styled items: give the body a null style.
+                        for &i in out.solids.iter().chain(&out.sheets) {
+                            let psa =
+                                o.w.add("PRESENTATION_STYLE_ASSIGNMENT((NULL_STYLE(.NULL.)))");
+                            styled_here.push(o.w.add(format!(
+                                "STYLED_ITEM('',({}),{})",
+                                r(psa),
+                                r(i)
+                            )));
+                        }
+                    }
+                    c.invisible.extend(styled_here.iter().copied());
+                }
+                c.styled.extend(styled_here);
+                solids.extend(out.solids);
+                sheets.extend(out.sheets);
             }
-            AtfData::PolygonMesh(_) => {
-                o.events
-                    .warning(format!("mesh body {} is not written to STEP", child.name));
+            AtfData::PolygonMesh(m) => {
+                if !c.writes(ch) {
+                    continue;
+                }
+                if c.protocol != StepProtocol::Ap242 {
+                    o.events.warning(format!(
+                        "mesh body {} is written to AP242 files only",
+                        child.name
+                    ));
+                    continue;
+                }
+                if let Some(id) = o.mesh(m, &child.name) {
+                    if let Some((sname, rs)) = child.style.and_then(|s| c.style_of(s)) {
+                        let st = o.style(id, &rs, &sname);
+                        c.styled.push(st);
+                    }
+                    meshes.push(id);
+                }
+            }
+            AtfData::GeometricSet { children } => {
+                if !c.writes(ch) {
+                    continue;
+                }
+                let mut members = Vec::new();
+                let mut inner: Vec<NodeId> = children.iter().rev().copied().collect();
+                while let Some(m) = inner.pop() {
+                    if !c.writes(m) {
+                        continue;
+                    }
+                    match &c.u.node(m).data {
+                        AtfData::Curve(cv) => members.extend(o.free_curve(cv)),
+                        AtfData::Point(p) => members.push(o.point(*p)),
+                        AtfData::GeometricSet { children } => {
+                            inner.extend(children.iter().rev().copied());
+                        }
+                        AtfData::Sketch { curves, points, .. } => {
+                            members.extend(curves.iter().filter_map(|cv| o.free_curve(cv)));
+                            members.extend(points.iter().map(|p| o.point(*p)));
+                        }
+                        _ => {}
+                    }
+                }
+                if !members.is_empty() {
+                    curve_sets.push(o.w.add(format!(
+                        "GEOMETRIC_CURVE_SET({},{})",
+                        string(&child.name),
+                        refs(&members)
+                    )));
+                }
+            }
+            AtfData::Sketch { curves, points, .. } => {
+                if !c.writes(ch) {
+                    continue;
+                }
+                let mut members: Vec<u64> =
+                    curves.iter().filter_map(|cv| o.free_curve(cv)).collect();
+                members.extend(points.iter().map(|p| o.point(*p)));
+                if !members.is_empty() {
+                    curve_sets.push(o.w.add(format!(
+                        "GEOMETRIC_CURVE_SET({},{})",
+                        string(&child.name),
+                        refs(&members)
+                    )));
+                }
+            }
+            AtfData::Curve(cv) => {
+                if c.writes(ch) {
+                    geoset.extend(o.free_curve(cv));
+                }
+            }
+            AtfData::Point(p) => {
+                if c.writes(ch) {
+                    let pt = o.point(*p);
+                    geoset.push(pt);
+                }
+            }
+            AtfData::WorkPlane {
+                origin: po,
+                normal,
+                x_axis,
+            } => {
+                if c.writes(ch) {
+                    let pl = o.placement(*po, *normal, *x_axis);
+                    let plane = o.w.add(format!("PLANE({},{})", string(&child.name), r(pl)));
+                    geoset.push(plane);
+                }
             }
             d if d.kind().is_container() => {
                 stack.extend(d.children().iter().rev().copied());
@@ -692,13 +902,59 @@ fn product(o: &mut Out<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<Product> {
     for (kind, list) in [
         ("ADVANCED_BREP_SHAPE_REPRESENTATION", &solids),
         ("SHAPE_REPRESENTATION", &sheets),
+        ("TESSELLATED_SHAPE_REPRESENTATION", &meshes),
     ] {
         if list.is_empty() {
             continue;
         }
         let mut its = vec![origin];
         its.extend(list.iter().copied());
+        if kind == "TESSELLATED_SHAPE_REPRESENTATION" {
+            its.remove(0);
+        }
         let rep = o.w.add(format!("{kind}('',{},{})", refs(&its), r(ctx)));
+        o.w.add(format!(
+            "SHAPE_REPRESENTATION_RELATIONSHIP('','',{},{})",
+            r(sr),
+            r(rep)
+        ));
+    }
+    if !curve_sets.is_empty() {
+        if c.protocol == StepProtocol::Ap242 {
+            let rep = o.w.add(format!(
+                "CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',{},{})",
+                refs(&curve_sets),
+                r(ctx)
+            ));
+            o.w.add(format!(
+                "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',{},{})",
+                r(sr),
+                r(rep)
+            ));
+        } else {
+            let mut its = vec![origin];
+            its.extend(curve_sets.iter().copied());
+            let rep = o.w.add(format!(
+                "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',{},{})",
+                refs(&its),
+                r(ctx)
+            ));
+            o.w.add(format!(
+                "SHAPE_REPRESENTATION_RELATIONSHIP('','',{},{})",
+                r(sr),
+                r(rep)
+            ));
+        }
+    }
+    if !geoset.is_empty() {
+        let set =
+            o.w.add(format!("GEOMETRIC_SET('GEOSET',{})", refs(&geoset)));
+        let rep = o.w.add(format!(
+            "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION('',({},{}),{})",
+            r(origin),
+            r(set),
+            r(ctx)
+        ));
         o.w.add(format!(
             "SHAPE_REPRESENTATION_RELATIONSHIP('','',{},{})",
             r(sr),
@@ -733,11 +989,11 @@ fn product(o: &mut Out<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<Product> {
             let e2 = o.w.add(format!("DERIVED_UNIT_ELEMENT({},-3.)", r(metre)));
             let du = o.w.add(format!("DERIVED_UNIT(({},{}))", r(e1), r(e2)));
             let pdd = o.w.add(format!(
-                "PROPERTY_DEFINITION('material property','density',{})",
+                "PROPERTY_DEFINITION('material property','density of part',{})",
                 r(pd)
             ));
             let mri = o.w.add(format!(
-                "MEASURE_REPRESENTATION_ITEM('density',POSITIVE_RATIO_MEASURE({}),{})",
+                "MEASURE_REPRESENTATION_ITEM('density measure',POSITIVE_RATIO_MEASURE({}),{})",
                 real(d),
                 r(du)
             ));
@@ -793,12 +1049,29 @@ fn header(
 ///
 /// `file_name` is the bare target name for the header, `unit` the length unit of the
 /// file (a unit STEP cannot state falls back to centimetres) and `stamp` the header time
-/// stamp.
+/// stamp. Every visible object is written.
 ///
 /// # Errors
 /// A body the exchange form cannot take.
 pub fn write(
     u: &Universe,
+    file_name: &str,
+    options: &StepConsumerOptions,
+    unit: Option<AtfUnit>,
+    stamp: &str,
+    events: &mut EventManager,
+) -> Result<String> {
+    write_admitted(u, None, file_name, options, unit, stamp, events)
+}
+
+/// As [`write`], writing the objects of `admitted` (the objects a translation run
+/// passed to the consumer), visible or not; hidden ones are listed as invisible.
+///
+/// # Errors
+/// A body the exchange form cannot take.
+pub fn write_admitted(
+    u: &Universe,
+    admitted: Option<&HashSet<NodeId>>,
     file_name: &str,
     options: &StepConsumerOptions,
     unit: Option<AtfUnit>,
@@ -851,9 +1124,12 @@ pub fn write(
     ));
     let mut c = Ctx {
         u,
+        protocol,
+        admitted,
         product_context,
         pd_context,
         styled: Vec::new(),
+        invisible: Vec::new(),
         done: HashMap::new(),
     };
     product(&mut o, &mut c, u.root())?;
@@ -863,6 +1139,9 @@ pub fn write(
             refs(&c.styled),
             r(o.ctx)
         ));
+    }
+    if !c.invisible.is_empty() {
+        o.w.add(format!("INVISIBILITY({})", refs(&c.invisible)));
     }
     Ok(o.w.finish(&header(file_name, protocol, options, stamp)))
 }
