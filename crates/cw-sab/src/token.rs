@@ -4,6 +4,12 @@ use std::fmt;
 
 /// Token tag bytes. Every token starts with one of these.
 pub mod tag {
+    /// One raw byte.
+    pub const BYTE: u8 = 0x01;
+    /// One character byte.
+    pub const CHAR: u8 = 0x02;
+    /// Signed 2-byte integer.
+    pub const SHORT: u8 = 0x03;
     /// Signed integer of the stream's width.
     pub const INT: u8 = 0x04;
     /// Single-precision value, 4 bytes.
@@ -12,8 +18,10 @@ pub mod tag {
     pub const DOUBLE: u8 = 0x06;
     /// String with a 1-byte length.
     pub const STR_SHORT: u8 = 0x07;
-    /// String with a 2-byte length.
+    /// String with a signed 2-byte length.
     pub const STR_MEDIUM: u8 = 0x08;
+    /// String with a signed length of the stream's integer width.
+    pub const STR_LONG: u8 = 0x09;
     /// Logical true, no payload.
     pub const TRUE: u8 = 0x0A;
     /// Logical false, no payload.
@@ -30,24 +38,34 @@ pub mod tag {
     pub const SUBTYPE_CLOSE: u8 = 0x10;
     /// Ends a record, no payload.
     pub const END_RECORD: u8 = 0x11;
-    /// String with a 4-byte length.
-    pub const STR_LONG: u8 = 0x12;
+    /// Embedded text block: a signed length of the stream's integer width, then that many
+    /// bytes of whitespace-separated text tokens.
+    pub const TEXT: u8 = 0x12;
     /// Position: three doubles.
     pub const POSITION: u8 = 0x13;
     /// Vector: three doubles.
     pub const VECTOR: u8 = 0x14;
     /// Enumeration value of the stream's width.
     pub const ENUM: u8 = 0x15;
+    /// Parameter-space position: two doubles.
+    pub const PARAM_POSITION: u8 = 0x16;
+    /// Signed integer, always 8 bytes.
+    pub const INT64: u8 = 0x17;
 }
+
+/// The largest length a string or text block of the stream-width forms can carry: lengths are
+/// signed and must fit 32 bits, on 8-byte streams too.
+pub const MAX_WIDE_LEN: usize = i32::MAX as usize;
 
 /// The three encodings of a string token, which differ only in the size of the length prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StrForm {
-    /// Tag 0x07, 1-byte length (the only form seen in the recovered corpus).
+    /// Tag 0x07, unsigned 1-byte length (the only form seen in the recovered corpus).
     Short,
-    /// Tag 0x08, 2-byte length.
+    /// Tag 0x08, signed 2-byte length in the stream's byte order (0 to 32,767).
     Medium,
-    /// Tag 0x12, 4-byte length.
+    /// Tag 0x09, signed length of the stream's integer width in its byte order (0 to
+    /// [`MAX_WIDE_LEN`], on 8-byte streams too).
     Long,
 }
 
@@ -65,21 +83,21 @@ impl StrForm {
     pub const fn max_len(self) -> usize {
         match self {
             Self::Short => u8::MAX as usize,
-            Self::Medium => u16::MAX as usize,
-            Self::Long => u32::MAX as usize,
+            Self::Medium => i16::MAX as usize,
+            Self::Long => MAX_WIDE_LEN,
         }
     }
 
-    /// The form this crate's writer uses for a new string of `len` bytes: the smallest that
-    /// fits.
+    /// The form the kernel's writer uses for a new string of `len` bytes: the 1-byte form
+    /// below 255 bytes, the 2-byte form from 255 to 32,766 bytes, and the stream-width form
+    /// from 32,767 bytes on. A string of exactly 255 bytes therefore takes the 2-byte form,
+    /// although the 1-byte form could hold it.
     ///
-    /// The recovered corpus only contains strings shorter than 256 bytes, all in the short
-    /// form; the kernel's own long-string forms differ from this crate's (UNCERTAIN item 4).
-    /// `None` when `len` exceeds `u32::MAX`.
+    /// `None` when `len` exceeds [`MAX_WIDE_LEN`].
     pub const fn for_len(len: usize) -> Option<Self> {
-        if len <= Self::Short.max_len() {
+        if len < u8::MAX as usize {
             Some(Self::Short)
-        } else if len <= Self::Medium.max_len() {
+        } else if len < i16::MAX as usize {
             Some(Self::Medium)
         } else if len <= Self::Long.max_len() {
             Some(Self::Long)
@@ -105,9 +123,9 @@ impl<'a> Str<'a> {
     /// A string in the form [`StrForm::for_len`] picks for its length.
     ///
     /// # Panics
-    /// If `bytes` is longer than `u32::MAX`.
+    /// If `bytes` is longer than [`MAX_WIDE_LEN`].
     pub fn new(bytes: &'a [u8]) -> Self {
-        let form = StrForm::for_len(bytes.len()).expect("string longer than u32::MAX bytes");
+        let form = StrForm::for_len(bytes.len()).expect("string longer than i32::MAX bytes");
         Self { form, bytes }
     }
 
@@ -138,13 +156,19 @@ impl<'a> From<&'a str> for Str<'a> {
 /// their exact bit patterns, so encoding a token reproduces its bytes).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Token<'a> {
+    /// Tag 0x01: one raw byte.
+    Byte(u8),
+    /// Tag 0x02: one character byte.
+    Char(u8),
+    /// Tag 0x03: a signed 2-byte integer in the stream's byte order.
+    Short(i16),
     /// Tag 0x04: a signed integer, sign-extended from the stream's width.
     Int(i64),
     /// Tag 0x05: a single-precision value.
     Float(f32),
     /// Tag 0x06: a double.
     Double(f64),
-    /// Tags 0x07, 0x08, 0x12: a string.
+    /// Tags 0x07, 0x08, 0x09: a string.
     Str(Str<'a>),
     /// Tag 0x0A (`true`) or 0x0B (`false`).
     Bool(bool),
@@ -160,18 +184,29 @@ pub enum Token<'a> {
     SubtypeClose,
     /// Tag 0x11: ends a record.
     EndRecord,
+    /// Tag 0x12: an embedded text block, kept as its bytes. The kernel parses the typed
+    /// values that follow from the block's whitespace-separated text until only whitespace
+    /// remains, then resumes reading binary tokens after it.
+    Text(&'a [u8]),
     /// Tag 0x13: a position.
     Position([f64; 3]),
     /// Tag 0x14: a vector.
     Vector([f64; 3]),
     /// Tag 0x15: an enumeration value, sign-extended from the stream's width.
     Enum(i64),
+    /// Tag 0x16: a position in parameter space, two doubles.
+    ParamPosition([f64; 2]),
+    /// Tag 0x17: a signed integer that is 8 bytes wide whatever the stream's width.
+    Int64(i64),
 }
 
 impl Token<'_> {
     /// The tag byte this token is encoded with.
     pub const fn tag(&self) -> u8 {
         match self {
+            Self::Byte(_) => tag::BYTE,
+            Self::Char(_) => tag::CHAR,
+            Self::Short(_) => tag::SHORT,
             Self::Int(_) => tag::INT,
             Self::Float(_) => tag::FLOAT,
             Self::Double(_) => tag::DOUBLE,
@@ -184,9 +219,12 @@ impl Token<'_> {
             Self::SubtypeOpen => tag::SUBTYPE_OPEN,
             Self::SubtypeClose => tag::SUBTYPE_CLOSE,
             Self::EndRecord => tag::END_RECORD,
+            Self::Text(_) => tag::TEXT,
             Self::Position(_) => tag::POSITION,
             Self::Vector(_) => tag::VECTOR,
             Self::Enum(_) => tag::ENUM,
+            Self::ParamPosition(_) => tag::PARAM_POSITION,
+            Self::Int64(_) => tag::INT64,
         }
     }
 
@@ -194,19 +232,23 @@ impl Token<'_> {
     /// `width` bytes wide.
     pub const fn encoded_len(&self, width: u8) -> usize {
         1 + match self {
+            Self::Byte(_) | Self::Char(_) => 1,
+            Self::Short(_) => 2,
             Self::Int(_) | Self::Pointer(_) | Self::Enum(_) => width as usize,
             Self::Float(_) => 4,
-            Self::Double(_) => 8,
+            Self::Double(_) | Self::Int64(_) => 8,
             Self::Str(s) => {
                 s.bytes.len()
                     + match s.form {
                         StrForm::Short => 1,
                         StrForm::Medium => 2,
-                        StrForm::Long => 4,
+                        StrForm::Long => width as usize,
                     }
             }
+            Self::Text(b) => width as usize + b.len(),
             Self::Ident(b) | Self::SubIdent(b) => 1 + b.len(),
             Self::Bool(_) | Self::SubtypeOpen | Self::SubtypeClose | Self::EndRecord => 0,
+            Self::ParamPosition(_) => 16,
             Self::Position(_) | Self::Vector(_) => 24,
         }
     }
@@ -218,6 +260,9 @@ impl Token<'_> {
             (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
             (Self::Double(a), Self::Double(b)) => a.to_bits() == b.to_bits(),
             (Self::Position(a), Self::Position(b)) | (Self::Vector(a), Self::Vector(b)) => {
+                a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+            }
+            (Self::ParamPosition(a), Self::ParamPosition(b)) => {
                 a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
             }
             _ => self == other,
