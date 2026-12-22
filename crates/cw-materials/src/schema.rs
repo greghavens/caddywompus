@@ -86,8 +86,9 @@ pub const COMMON_METADATA_PROPERTIES: &[&str] = &[
 /// Template records carry only these four properties (section 3.5).
 pub const TEMPLATE_PROPERTIES: &[&str] = &["category", "keyword", "version", "revision"];
 
-/// Prism lobe selection: `interior_model` selects the lobe set (section 5). Value 4 is not
-/// observed anywhere (presumably `PrismWood`; U-AL-6).
+/// Prism lobe selection: `interior_model` selects the lobe set (section 5). Value 4 is the
+/// wood lobe set (`wood_*`), settled from the renderer's dispatch and per-model default
+/// registration (U-AL-6); no shipped sample stores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InteriorModel {
     /// 0: opaque (`opaque_*`).
@@ -98,8 +99,9 @@ pub enum InteriorModel {
     Layered,
     /// 3: transparent (`transparent_*`).
     Transparent,
-    /// 4: not observed anywhere (presumably `PrismWood`; U-AL-6).
-    Unobserved,
+    /// 4: wood (`wood_*`). Settled from the renderer binary (U-AL-6); not observed in any
+    /// shipped sample.
+    Wood,
     /// 5: glazing (`glazing_*`).
     Glazing,
     /// Any other stored integer.
@@ -115,7 +117,7 @@ impl InteriorModel {
             1 => Self::Metal,
             2 => Self::Layered,
             3 => Self::Transparent,
-            4 => Self::Unobserved,
+            4 => Self::Wood,
             5 => Self::Glazing,
             other => Self::Other(other),
         }
@@ -129,7 +131,8 @@ impl InteriorModel {
             Self::Metal => "metal_",
             Self::Layered => "layered_",
             Self::Transparent => "transparent_",
-            Self::Unobserved | Self::Other(_) => "",
+            Self::Wood => "wood_",
+            Self::Other(_) => "",
             Self::Glazing => "glazing_",
         }
     }
@@ -604,7 +607,8 @@ mod tests {
     fn interior_models() {
         assert_eq!(InteriorModel::from_i64(0), InteriorModel::Opaque);
         assert_eq!(InteriorModel::from_i64(5), InteriorModel::Glazing);
-        assert_eq!(InteriorModel::from_i64(4), InteriorModel::Unobserved);
+        assert_eq!(InteriorModel::from_i64(4), InteriorModel::Wood);
+        assert_eq!(InteriorModel::Wood.property_prefix(), "wood_");
         assert_eq!(InteriorModel::Opaque.property_prefix(), "opaque_");
     }
 

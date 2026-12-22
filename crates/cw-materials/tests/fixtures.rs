@@ -895,3 +895,148 @@ fn protein_library_link_contract_matches_documented_facts() {
         "{where_}: diagnostic link libraries: {prism_diags:?}"
     );
 }
+
+#[test]
+fn interior_model_values_match_documented_facts() {
+    // U-AL-6 (§6): the renderer settles interior_model 4 as the wood lobe set — dispatch
+    // FUN_1400e7280 accepts exactly stored 0..5 (anything else: "Invalid interior_model.")
+    // and registration FUN_14004e130 registers the 46 `wood_*` parameters for case 4
+    // (UNCERTAIN.md U-AL-6). The sample-side facts this test pins:
+    // - library.spdc stores 603 interior_model values, {0: 417, 1: 104, 2: 20, 3: 38,
+    //   5: 24}; prism_library.spdc stores 741, {0: 594, 1: 97, 2: 16, 3: 34};
+    // - every stored value is an integer within 0..=5 — the renderer's valid domain — and
+    //   no record stores 4, so no shipped sample uses the wood lobe set; the contract is
+    //   renderer-evidenced, not sample-evidenced;
+    // - no property id starts with `wood_` in either library (the Hardwood records carry
+    //   `hardwood_*`, an unrelated texture family);
+    // - the single PrismWood record (library.spdc) is the template stub: exactly
+    //   category/keyword/version/revision with keyword "materials;wood" and no
+    //   interior_model; prism_library.spdc has no PrismWood record.
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut library: Option<(cw_materials::model::Library, String)> = None;
+    let mut prism: Option<(cw_materials::model::Library, String)> = None;
+    for path in &paths {
+        let base = path.file_name().unwrap().to_string_lossy().into_owned();
+        let where_ = short(&root, path);
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap_or_else(|e| panic!("{where_}: {e}"));
+        let segment = file
+            .segments
+            .iter()
+            .find(|s| s.name == "__spd_index__.xml")
+            .unwrap_or_else(|| panic!("{where_}: no library segment"));
+        let doc = document::parse(&segment.payload).unwrap_or_else(|e| panic!("{where_}: {e}"));
+        let (lib, _diags) = doc.to_library();
+        match base.as_str() {
+            "prism_library.spdc" => prism = Some((lib, where_)),
+            "library.spdc" => library = Some((lib, where_)),
+            _ => {}
+        }
+    }
+    let (library, lib_where) = library.expect("library.spdc is required for this test");
+    let (prism, prism_where) = prism.expect("prism_library.spdc is required for this test");
+
+    /// Interior_model distribution over the renderer domain 0..5, plus the two invariants
+    /// the domain check enforces: every value integer and in-domain, no `wood_*` property.
+    fn profile(lib: &cw_materials::model::Library, where_: &str) -> [usize; 6] {
+        let mut counts = [0usize; 6];
+        for asset in lib.assets() {
+            let asset_name = asset.name.as_str();
+            for property in asset.all_of("interior_model") {
+                let value = property.as_f64().unwrap_or_else(|| {
+                    panic!(
+                        "{where_}: {asset_name}: interior_model is not numeric: {:?}",
+                        property.value
+                    )
+                });
+                assert!(
+                    value.fract() == 0.0,
+                    "{where_}: {asset_name}: interior_model is not an integer: {value}"
+                );
+                let model = value as i64;
+                assert!(
+                    (0..=5).contains(&model),
+                    "{where_}: {asset_name}: interior_model {model} is outside the renderer domain 0..5"
+                );
+                counts[model as usize] += 1;
+            }
+            for property in &asset.properties {
+                assert!(
+                    !property.id.starts_with("wood_"),
+                    "{where_}: {asset_name}: {} carries a wood_* lobe property",
+                    property.id
+                );
+            }
+        }
+        counts
+    }
+
+    // §6 distributions: exact, index 4 (wood) zero in both.
+    let lib_counts = profile(&library, &lib_where);
+    assert_eq!(
+        lib_counts,
+        [417, 104, 20, 38, 0, 24],
+        "{lib_where}: interior_model distribution"
+    );
+    assert_eq!(
+        lib_counts.iter().sum::<usize>(),
+        603,
+        "{lib_where}: interior_model total"
+    );
+    let prism_counts = profile(&prism, &prism_where);
+    assert_eq!(
+        prism_counts,
+        [594, 97, 16, 34, 0, 0],
+        "{prism_where}: interior_model distribution"
+    );
+    assert_eq!(
+        prism_counts.iter().sum::<usize>(),
+        741,
+        "{prism_where}: interior_model total"
+    );
+
+    // §3.5/§6: the only PrismWood record is the template stub; prism has none.
+    let woods: Vec<&cw_materials::model::Asset> = library
+        .assets()
+        .iter()
+        .filter(|asset| asset.class == "PrismWood")
+        .collect();
+    assert_eq!(woods.len(), 1, "{lib_where}: PrismWood record count");
+    let wood = woods[0];
+    assert!(
+        wood.is_template(),
+        "{lib_where}: the PrismWood record must be the class template"
+    );
+    assert_eq!(
+        wood.properties.len(),
+        cw_materials::schema::TEMPLATE_PROPERTIES.len(),
+        "{lib_where}: PrismWood template property count"
+    );
+    for property in &wood.properties {
+        assert!(
+            cw_materials::schema::TEMPLATE_PROPERTIES.contains(&property.id.as_str()),
+            "{lib_where}: the PrismWood template carries non-template property {}",
+            property.id
+        );
+    }
+    let keyword = wood
+        .get("keyword")
+        .unwrap_or_else(|| panic!("{lib_where}: PrismWood has no keyword"));
+    assert_eq!(
+        keyword.value, "materials;wood",
+        "{lib_where}: PrismWood keyword"
+    );
+    assert!(
+        wood.get("interior_model").is_none(),
+        "{lib_where}: the PrismWood template must not carry interior_model"
+    );
+    assert!(
+        prism
+            .assets()
+            .iter()
+            .all(|asset| asset.class != "PrismWood"),
+        "{prism_where}: prism_library.spdc must have no PrismWood record"
+    );
+}

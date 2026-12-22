@@ -234,10 +234,32 @@ thin-delegates to a runtime vtable — the library's identity is runtime state,
 unanswerable from the binaries. Ignored pin:
 `protein_library_identity_requires_runtime_observation`.
 
-## U-AL-6 — shader mode 4 (§6)
+## U-AL-6 — shader mode 4 (§6) — RESOLVED
 
-Not observed anywhere (presumably `PrismWood`); the conversion to the ten shader modes stays
-open until the shader-conversion item is settled.
+Resolved 2026-12-22. The renderer binary answers this statically. The Prism material dispatch
+(`FUN_1400e7280`, lines 152665–152773) reads the stored `interior_model` string (1404a32c0)
+and switches on its value: the stored values {0, 1, 2, 3, 4, 5} map to lobe-registration
+cases {2, 1, 0, 3, 4, 5} (case 0 keeps the pre-switch initialization of 2), and any other
+stored integer reaches "Material %s: Invalid interior_model." (1404a3350). So the valid
+domain of `interior_model` is exactly 0..5, and stored 4 is a valid domain value. The default
+lobe registration (`FUN_14004e130`, switch at line 58387) registers a parameter set per case:
+case 0 = `layered_*`, 1 = metal (`metal_f0`), 2 = `opaque_*`, 3 = `transparent_*`,
+4 = `wood_*` (46 parameters, lines 58521–58802), 5 = `glazing_*`;
+`surface_anisotropy`/`surface_rotation` are registered unconditionally for every model. The
+dispatch permutation maps all five previously known stored models onto matching registration
+cases (0→opaque, 1→metal, 2→layered, 3→transparent, 5→glazing), so stored 4 → case 4 →
+`wood_*` is settled: interior_model 4 is the wood lobe set, confirming the former
+"presumably PrismWood" guess.
+
+Sample state (both shipped libraries): neither stores 4 — interior_model counts are
+{0: 417, 1: 104, 2: 20, 3: 38, 5: 24} in library.spdc and {0: 594, 1: 97, 2: 16, 3: 34} in
+prism_library.spdc; the single `PrismWood` record (library.spdc) is a template stub carrying
+only category/keyword/version/revision (keyword `materials;wood`) and has no interior_model;
+the `hardwood_*` properties on Hardwood records are an unrelated texture-family class. Code:
+`InteriorModel::Wood` replaces `Unobserved`; `property_prefix` returns `wood_`. Because no
+shipped sample stores 4, the `wood_*` lobe-set contract is recorded from the renderer, not
+asserted against data. The conversion to the ten shader modes is a separate item (U-AL-8) and
+stays open.
 
 ## U-MIG-1 — fallback identifier list and its loop bound (§9.4) — RESOLVED
 
