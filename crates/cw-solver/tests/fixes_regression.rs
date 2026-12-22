@@ -107,8 +107,9 @@ fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
     assert!(!s.is_constraint_met());
     assert_eq!(s.failed_constraints().len(), 1);
     assert_eq!(s.system().handle(hid).unwrap().status, ConStatus::Unsolved);
-    // Bodies and constraints stay in place (pose rollback is library-internal,
-    // U-SOL-1).
+    // Bodies and constraints stay in place: the pose rollback lives at the
+    // document layer (TransactionMgr::abort, U-SOL-1), and this crate keeps
+    // bodies at the VCS layer.
     assert!(s.system().body(0).is_some());
     assert!(s.system().body(1).is_some());
 }

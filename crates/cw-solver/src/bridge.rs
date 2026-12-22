@@ -208,7 +208,10 @@ impl SketchConstraintSolver {
     /// On failure the abort boundary re-sets `(1,0,0)`, aborts the transaction and clears
     /// the sketch graph (modelled here as: derived constraint statuses reset); the epilogue
     /// then always resets `(0,0,0)` and returns the outcome. The transaction rollback of the
-    /// moved poses is internal to the solver library (UNCERTAIN U-SOL-1).
+    /// moved poses lives at the document layer — the abort site invokes the document
+    /// transaction manager (`TransactionMgr::abort`) — not inside the solver library, and
+    /// the multi-constraint entry has no abort site and reports failure through its status
+    /// object (UNCERTAIN U-SOL-1).
     pub fn solve(&mut self) -> bool {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
