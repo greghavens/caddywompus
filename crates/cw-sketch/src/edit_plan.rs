@@ -344,9 +344,15 @@ impl Sketch {
                     other => other,
                 }
             }
-            CurveGeometry::FittedSpline { degree, .. } => CurveGeometry::FittedSpline {
+            // A fitted spline is refit from scratch through its moved points under its
+            // conditions.
+            CurveGeometry::FittedSpline {
+                degree, conditions, ..
+            } => CurveGeometry::FittedSpline {
                 degree: *degree,
                 fit_points: now,
+                conditions: conditions.clone(),
+                curve: None,
             },
             CurveGeometry::ControlPointSpline { degree, knots, .. } => {
                 CurveGeometry::ControlPointSpline {
