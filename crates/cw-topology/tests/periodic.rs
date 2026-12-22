@@ -1,6 +1,6 @@
 //! Periodic faces and degenerate (pole) edges.
 //!
-//! The seam model is "model A" of the construction spec: a face on a periodic
+//! The crate's seam model: a face on a periodic
 //! surface carries one loop that runs the seam edge twice in opposite
 //! directions, plus the closed rim circles (see `UNCERTAIN.md`).
 
