@@ -607,13 +607,6 @@ impl Schematic {
         )
     }
 
-    /// `Net.columnRange`/`rowRange`: frames are not modelled, so every net lies
-    /// outside every frame and both read `""`.
-    #[must_use]
-    pub fn net_column_range(&self, _net: NetId) -> String {
-        String::new()
-    }
-
     /// The segment listing pin `pin`, if any.
     fn segment_of_pin(&self, pin: PinId) -> Option<&Segment> {
         self.segments.iter().find(|s| s.pins.contains(&pin))
