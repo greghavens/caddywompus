@@ -16,8 +16,8 @@ fn inequality_and_negation_spellings() {
     let e = ev("!1", "").unwrap_err();
     assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 0));
     assert_eq!(ev("not(1 > 2)", "").unwrap(), 1.0);
-    // A single `=` is not a comparison.
-    assert_eq!(kind("1 = 1", ""), ErrorKind::FailedToParse);
+    // A single `=` is not a comparison: two tokens are left over, so there is no result.
+    assert_eq!(kind("1 = 1", ""), ErrorKind::NoResult);
 }
 
 #[test]
@@ -87,11 +87,13 @@ fn constant_e_versus_exa_prefix() {
     assert_eq!(ev("E", "").unwrap(), core::f64::consts::E);
     assert_eq!(ev("2 * E", "").unwrap(), 2.0 * core::f64::consts::E);
     close(ev("1 Em", "m").unwrap(), 1e20);
-    close(ev("1Em", "m").unwrap(), 1e20);
-    // A number literal's exponent needs digits: `1E3` is 1000, `1Em` one exametre.
+    // Right after the digits, `E` starts an exponent, which needs digits: `1Em` is no number.
     assert_eq!(ev("1E3", "").unwrap(), 1000.0);
+    let e = ev("1Em", "m").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 0));
     // The constant cannot follow a number like a unit.
-    assert_eq!(kind("2 E", ""), ErrorKind::FailedToParse);
+    let e = ev("2 E", "").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 2));
 }
 
 #[test]
@@ -111,10 +113,10 @@ fn constants_exact_values_and_units() {
 
 #[test]
 fn operator_precedence_and_associativity() {
-    // Highest first: unary minus, `^` (left-associative), `* / %`, `+ -`, comparisons,
-    // `and`, `or`. Fusion's power level folds left (recorded at registry r2 item 1), so
-    // `2^3^2` is `(2^3)^2`.
-    assert_eq!(ev("2 ^ 3 ^ 2", "").unwrap(), 64.0);
+    // Highest first: unary minus and plus, `^` (right-associative), `* / %`, `+ -`, ordering
+    // comparisons, `==` and `<>`, `and`, `or`.
+    assert_eq!(ev("2 ^ 3 ^ 2", "").unwrap(), 512.0);
+    assert_eq!(ev("1 < 2 == 3 > 2", "").unwrap(), 1.0);
     assert_eq!(ev("2 ^ -1", "").unwrap(), 0.5);
     assert_eq!(ev("10 - 2 - 3", "").unwrap(), 5.0);
     assert_eq!(ev("12 / 3 / 2", "").unwrap(), 2.0);
@@ -129,19 +131,22 @@ fn operator_precedence_and_associativity() {
 #[test]
 fn argument_separator() {
     assert_eq!(ev("pow(2; 10)", "").unwrap(), 1024.0);
-    assert_eq!(ev("max(1; 5; 3)", "").unwrap(), 5.0);
-    assert_eq!(kind("pow(2, 10)", ""), ErrorKind::FailedToParse);
-    // Wrong argument counts fail at the function name.
-    for s in [
-        "pow(2)",
-        "if(1; 2)",
-        "sin()",
-        "max()",
-        "random(1)",
-        "not(1; 2)",
+    assert_eq!(ev("max(1; 5)", "").unwrap(), 5.0);
+    // `2,` is the number 2, so a `;` is missing at the 10.
+    let e = ev("pow(2, 10)", "").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 7));
+    // Wrong argument counts fail where the missing `;` or `)` belongs.
+    for (s, at) in [
+        ("pow(2)", 5),
+        ("if(1; 2)", 7),
+        ("sin()", 4),
+        ("max()", 4),
+        ("max(1; 5; 3)", 8),
+        ("random(1)", 7),
+        ("not(1; 2)", 5),
     ] {
         let e = ev(s, "").unwrap_err();
-        assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 0), "{s}");
+        assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, at), "{s}");
     }
 }
 
@@ -153,12 +158,12 @@ fn function_values() {
     close(ev("cos(60)", "").unwrap(), 0.5);
     close(ev("tan(45 deg)", "").unwrap(), 1.0);
     close(ev(&format!("sin({} rad)", pi / 6.0), "").unwrap(), 0.5);
-    // Inverse functions return an angle (internally radians).
+    // Inverse functions return an angle (internally radians) of the raw internal value.
     close(ev("asin(1)", "deg").unwrap(), pi / 2.0);
     close(ev("acos(0.5)", "deg").unwrap(), pi / 3.0);
     close(ev("atan(1)", "rad").unwrap(), pi / 4.0);
     assert_eq!(kind("asin(1)", "mm"), ErrorKind::UnitMismatch);
-    assert_eq!(kind("asin(1 mm)", "deg"), ErrorKind::UnitsDontEval);
+    close(ev("asin(1 mm)", "deg").unwrap(), 0.1f64.asin());
     // exp, ln, log (base 10), sqrt, pow.
     close(ev("exp(1)", "").unwrap(), core::f64::consts::E);
     close(ev("ln(E)", "").unwrap(), 1.0);
@@ -173,10 +178,11 @@ fn function_values() {
     assert_eq!(ev("round(2.5)", "").unwrap(), 3.0);
     close(ev("floor(2.7 in)", "in").unwrap(), 2.0 * 2.54);
     close(ev("abs(-3 mm)", "mm").unwrap(), 0.3);
-    close(ev("sign(-3 mm)", "mm").unwrap(), -0.1);
-    // max / min keep the unit; arguments must be equivalent.
-    close(ev("max(1 mm; 2 in; 3 cm)", "mm").unwrap(), 5.08);
-    close(ev("min(1 mm; 2 in; 3 cm)", "mm").unwrap(), 0.1);
+    assert_eq!(ev("sign(-3 mm)", "").unwrap(), 0.0);
+    assert_eq!(ev("sign(3 mm)", "").unwrap(), 1.0);
+    // max / min take the first argument's unit; arguments must be equivalent.
+    close(ev("max(1 mm; 2 in)", "mm").unwrap(), 5.08);
+    close(ev("min(1 mm; 2 in)", "mm").unwrap(), 0.1);
     assert_eq!(kind("max(1 mm; 1 kg)", ""), ErrorKind::UnitsDontEval);
     // if picks a branch; branches must be equivalent.
     close(ev("if(1 > 2; 1 mm; 2 in)", "mm").unwrap(), 5.08);
@@ -189,7 +195,8 @@ fn documented_api_examples() {
     assert_eq!(ev("1", "mm").unwrap(), 0.1);
     close(ev("1cm + 1in", "cm").unwrap(), 3.54);
     close(ev("1cm + 1in", "DefaultDistance").unwrap(), 3.54);
-    close(ev("1 cm + 1", "internalUnits").unwrap(), 2.0);
+    // With no expected unit, the bare 1 takes the document's length unit.
+    close(ev("1 cm + 1", "internalUnits").unwrap(), 1.1);
     // A unit argument that is not a unit.
     assert_eq!(
         kind("1", "furlongs per fortnight"),
