@@ -769,7 +769,7 @@ fn build_record(
             TwoBendReliefShapes::Round | TwoBendReliefShapes::Square
         ) {
             let size = size.ok_or(SheetMetalError::BadApi(TWO_BEND_SIZE_REQUIRED_MSG))?;
-            data.two_bend_size = evaluated(size, value::LENGTH);
+            data.two_bend_size = evaluated(&size, value::LENGTH);
         }
         data.is_two_bend_shape_default = false;
     } else {
@@ -789,7 +789,7 @@ fn build_record(
             .or_else(|| input.three_bend_override.radius());
         if data.three_bend_shape == ThreeBendReliefShapes::RoundWithRadius {
             let radius = radius.ok_or(SheetMetalError::BadApi(THREE_BEND_RADIUS_REQUIRED_MSG))?;
-            data.three_bend_radius = evaluated(radius, value::LENGTH);
+            data.three_bend_radius = evaluated(&radius, value::LENGTH);
         }
         data.is_three_bend_shape_default = false;
     } else {
@@ -1506,21 +1506,31 @@ mod tests {
         assert_eq!(err.message(), "corner_gap_too_small");
         // Step 5: TwoBend Square with Tangent placement.
         let mut input = two_bend_input();
-        assert!(input.two_bend_override.set_override(
-            TwoBendReliefShapes::Square,
-            Some(real(1.0)),
-            TwoBendCornerOverridePlacements::Tangent
-        ));
+        assert!(
+            input
+                .two_bend_override
+                .set_override(
+                    TwoBendReliefShapes::Square,
+                    Some(real(1.0)),
+                    TwoBendCornerOverridePlacements::Tangent
+                )
+                .unwrap()
+        );
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.message(), "corner_square_relief_tangent");
         // Step 5: Round with the size below the floor.
         let mut input = two_bend_input();
-        assert!(input.two_bend_override.set_override(
-            TwoBendReliefShapes::Round,
-            Some(real(1e-6)),
-            TwoBendCornerOverridePlacements::Intersection
-        ));
+        assert!(
+            input
+                .two_bend_override
+                .set_override(
+                    TwoBendReliefShapes::Round,
+                    Some(real(1e-6)),
+                    TwoBendCornerOverridePlacements::Intersection
+                )
+                .unwrap()
+        );
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.message(), "corner_two_bend_relief_too_small");
@@ -1530,6 +1540,7 @@ mod tests {
             input
                 .three_bend_override
                 .set_override(ThreeBendReliefShapes::RoundWithRadius, Some(real(1e-6)))
+                .unwrap()
         );
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
@@ -1543,15 +1554,21 @@ mod tests {
         // `set_shape` to Round/Square (the input override is temporary, so the
         // setter has an effect).
         let mut input = two_bend_input();
-        assert!(input.two_bend_override.set_override(
-            TwoBendReliefShapes::Tear,
-            None,
-            TwoBendCornerOverridePlacements::Intersection
-        ));
+        assert!(
+            input
+                .two_bend_override
+                .set_override(
+                    TwoBendReliefShapes::Tear,
+                    None,
+                    TwoBendCornerOverridePlacements::Intersection
+                )
+                .unwrap()
+        );
         assert!(
             input
                 .two_bend_override
                 .set_shape(TwoBendReliefShapes::Square)
+                .unwrap()
         );
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
@@ -1563,11 +1580,13 @@ mod tests {
             input
                 .three_bend_override
                 .set_override(ThreeBendReliefShapes::NoReplacement, None)
+                .unwrap()
         );
         assert!(
             input
                 .three_bend_override
                 .set_shape(ThreeBendReliefShapes::RoundWithRadius)
+                .unwrap()
         );
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
@@ -1643,11 +1662,16 @@ mod tests {
         // The add copies: the active two-bend override clears the shape-default
         // flag and stores the placement in the internal numbering.
         let mut input = two_bend_input();
-        assert!(input.two_bend_override.set_override(
-            TwoBendReliefShapes::Round,
-            Some(real(0.5)),
-            TwoBendCornerOverridePlacements::Vertex
-        ));
+        assert!(
+            input
+                .two_bend_override
+                .set_override(
+                    TwoBendReliefShapes::Round,
+                    Some(real(0.5)),
+                    TwoBendCornerOverridePlacements::Vertex
+                )
+                .unwrap()
+        );
         let mut features = CornerClosureFeatures::new();
         let feature = features.add(input).unwrap();
         // The feature carries its input; the record state is observable through
@@ -1805,6 +1829,7 @@ mod tests {
                     Some(real(0.5)),
                     TwoBendCornerOverridePlacements::Tangent,
                 )
+                .unwrap()
             })
             .unwrap_err();
         assert_eq!(err.message(), failure::CORNER_SQUARE_RELIEF_TANGENT);
@@ -1815,17 +1840,21 @@ mod tests {
     fn created_feature_keeps_feature_side_overrides() {
         // §1.6: the created closure's overrides are not temporary.
         let mut input = two_bend_input();
-        input.two_bend_corner_override_mut().unwrap().set_override(
-            TwoBendReliefShapes::Round,
-            Some(real(0.5)),
-            TwoBendCornerOverridePlacements::Vertex,
-        );
+        input
+            .two_bend_corner_override_mut()
+            .unwrap()
+            .set_override(
+                TwoBendReliefShapes::Round,
+                Some(real(0.5)),
+                TwoBendCornerOverridePlacements::Vertex,
+            )
+            .unwrap();
         let mut features = CornerClosureFeatures::new();
         let feature = features.add(input).unwrap();
         let override_ = feature.two_bend_corner_override().unwrap();
         assert!(!override_.is_temporary());
         assert!(override_.size_value().is_none());
-        assert_eq!(override_.size(), Some(&real(0.5)));
+        assert_eq!(override_.size(), Some(real(0.5)));
         // The input-side mutable accessor has the kind gate.
         let mut input = three_bend_input();
         assert!(input.two_bend_corner_override_mut().is_err());
