@@ -742,14 +742,20 @@ fn intersection_order() {
 /// Item 26.
 #[test]
 fn plane_plane_line_origin() {
-    let xy = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
+    // The first plane sits away from the world origin: the foot is the point of the
+    // intersection line closest to THIS plane's origin, so moving the origin moves the foot
+    // (a foot measured from the world origin, or a normalised direction, would differ).
+    let xy = Plane::create(p3(3.0, 4.0, 0.0), Vector3::Z).unwrap();
     let x1 = Plane::create(p3(1.0, 5.0, 5.0), Vector3::X).unwrap();
     let l = xy.intersect_with_plane(&x1).unwrap();
-    assert!(near3(l.origin(), p3(1.0, 0.0, 0.0)));
+    assert!(near3(l.origin(), p3(1.0, 4.0, 0.0)));
     assert_eq!(l.raw_direction(), Vector3::Y);
     let tilted = Plane::create(p3(0.0, 0.0, 1.0), v3(0.0, 2.0, 2.0)).unwrap();
     let l = xy.intersect_with_plane(&tilted).unwrap();
-    assert!(near3(l.origin(), p3(0.0, 1.0, 0.0)));
+    // The foot closest to (3, 4, 0), not the one closest to the world origin (0, 1, 0);
+    // the raw direction is the cross product of the unit normals — length 1/√2, not unit.
+    assert!(near3(l.origin(), p3(3.0, 1.0, 0.0)));
+    assert!((l.raw_direction() - v3(-2.0f64.sqrt() / 2.0, 0.0, 0.0)).length() < 1e-12);
     assert!(
         xy.intersect_with_plane(&Plane::create(p3(0.0, 0.0, 3.0), -Vector3::Z).unwrap())
             .is_none()
