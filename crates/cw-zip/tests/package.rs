@@ -330,9 +330,34 @@ fn unread_methods_give_zeros_and_bad_members_fail_the_open() {
     let at = 30 + 1;
     bytes[at] ^= 1;
     let archive = ZipArchive::new(&bytes).unwrap();
+    let Err(ZipError::PackageOpen(cause)) = Package::open(&archive) else {
+        panic!("a bad member must fail the open");
+    };
+    assert!(matches!(*cause, ZipError::CrcMismatch { .. }));
+}
+
+#[test]
+fn every_failure_is_one_package_open_failure_with_the_first_check_as_cause() {
+    // A bad local header signature and a bad CRC: the local header is checked first.
+    let mut bytes = build(&[file("x", b"abc")]);
+    bytes[0] = b'Q';
+    bytes[31] ^= 1;
+    let Err(ZipError::PackageOpen(cause)) = Package::from_bytes(&bytes, OpenOptions::default())
+    else {
+        panic!("expected one package open failure");
+    };
+    assert!(matches!(*cause, ZipError::BadSignature { .. }), "{cause}");
+    // Not an archive at all: the same failure.
+    let Err(ZipError::PackageOpen(cause)) =
+        Package::from_bytes(b"not a zip", OpenOptions::default())
+    else {
+        panic!("expected one package open failure");
+    };
+    assert!(matches!(*cause, ZipError::NotZip));
+    // Names Fusion stops on are not an open failure.
     assert!(matches!(
-        Package::open(&archive),
-        Err(ZipError::CrcMismatch { .. })
+        Package::from_bytes(&build(&[file("/x", b"1")]), OpenOptions::default()),
+        Err(ZipError::PackageRefused(_))
     ));
 }
 
