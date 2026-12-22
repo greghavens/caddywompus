@@ -1053,6 +1053,27 @@ impl Shell {
             self.orbit_center = Some(viewport::point_under(&d.camera, rect, at));
             self.picking_orbit_center = false;
         }
+        // A sketch tool takes the clicks; Esc puts it down.
+        let sketching = self.sketch.as_ref().is_some_and(|s| s.tool.is_some());
+        if sketching {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape))
+                && let Some(s) = self.sketch.as_mut()
+            {
+                s.tool = None;
+                s.points.clear();
+            }
+            if response.clicked_by(egui::PointerButton::Primary)
+                && let Some(p) = response.interact_pointer_pos()
+            {
+                let at = [f64::from(p.x - origin.x), f64::from(p.y - origin.y)];
+                self.sketch_click(rect, at);
+            }
+            let hover = response
+                .hover_pos()
+                .map(|p| [f64::from(p.x - origin.x), f64::from(p.y - origin.y)]);
+            self.sketch_preview(&painter, origin, rect, hover);
+        }
+        let meshes = self.body_meshes();
         let pivot = self.orbit_center;
         let Some(doc) = self.app.documents.active_mut() else {
             return pressed;
@@ -1148,16 +1169,29 @@ impl Shell {
             }
             prims.push(p);
         }
+        for p in crate::modeling::sketch_scene(doc.design()) {
+            origins.push(None);
+            prims.push(p);
+        }
         let grid_count = prims.len() - origins.len();
+        // A line or point under the pointer wins over a face; a face over a plane or profile.
+        let pick_at = |px: [f64; 2]| -> Option<Selection> {
+            let prim = viewport::pick(&prims, &camera, rect, px);
+            if let Some(p) = prim
+                && !matches!(p.shape, Shape::Polygon(_))
+            {
+                return p.entity.clone().map(|e| Selection::new(e, None));
+            }
+            crate::modeling::pick_face(&meshes, &camera, rect, px)
+                .or_else(|| prim.and_then(|p| p.entity.clone()).map(|e| Selection::new(e, None)))
+        };
         // Selection.
-        let selecting = nav_mode.is_none() && !picking_center;
+        let selecting = nav_mode.is_none() && !picking_center && !sketching;
         if selecting
             && response.clicked_by(egui::PointerButton::Primary)
             && let Some(p) = response.interact_pointer_pos()
         {
-            let hit = viewport::pick(&prims, &camera, rect, local(p))
-                .and_then(|h| h.entity.clone())
-                .map(|e| Selection::new(e, None));
+            let hit = pick_at(local(p));
             viewport::click(
                 &mut doc.selection,
                 hit,
@@ -1245,9 +1279,8 @@ impl Shell {
             .collect();
         let hovered = response
             .hover_pos()
-            .and_then(|p| viewport::pick(&prims, &camera, rect, local(p)))
-            .and_then(|h| h.entity.as_ref())
-            .map(|e| e.id().to_owned());
+            .and_then(|p| pick_at(local(p)))
+            .map(|h| h.entity.id().to_owned());
         #[allow(clippy::cast_possible_truncation)]
         let to_screen = |p: Point3| {
             viewport::project(&camera, rect, p)
@@ -1258,6 +1291,16 @@ impl Shell {
         } else {
             Color32::BLACK
         };
+        crate::modeling::paint_bodies(
+            &painter,
+            &meshes,
+            &camera,
+            rect,
+            origin,
+            &selected,
+            hovered.as_deref(),
+            model_edge,
+        );
         for (i, prim) in prims.iter().enumerate() {
             let id = prim.entity.as_ref().map(|e| e.id().to_owned());
             let is_sel = id.as_ref().is_some_and(|i| selected.contains(i));
