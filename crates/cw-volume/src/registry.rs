@@ -1204,16 +1204,10 @@ mod tests {
     }
 
     /// U-55: the tuples are runtime-only; the inferred names stand. Settled
-    /// (2026-12-21): registration record contents (record examples recorded in the
-    /// registry);
-    /// the pin-record location and the runtime graph
-    /// node model read path are recorded in the registry
-    /// (accessor names included), so
-    /// ordered tuples are not statically enumerable. The literals
-    /// "sdf_a"/"sdf_b" are absent from every string pool — the crate's SmoothMinimum pin
-    /// names are a local convention. The old note's addresses do
-    /// not exist anywhere in the reference material (stale note; do not cite). Compare
-    /// against Fusion: for each of those node types, the ordered (name, value type, input
+    /// (2026-12-21): the registration record contents are known, but the pin tuples are
+    /// built at run time, so the ordered tuples cannot be listed without running Fusion.
+    /// The names "sdf_a"/"sdf_b" do not come from the original — the crate's SmoothMinimum
+    /// pin names are a local convention. Compare against Fusion: for each of those node types, the ordered (name, value type, input
     /// kind) pin tuples and the property ranges as the native registry declares them.
     #[test]
     #[ignore = "needs differential confirmation"]
