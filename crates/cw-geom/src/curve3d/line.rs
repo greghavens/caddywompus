@@ -1,6 +1,8 @@
 //! 3D line segment and unbounded line.
 
-use cw_math::eval::{CurveDerivatives, CurveEvaluator, EvalError, check_parameter};
+use cw_math::eval::{
+    CurveDerivatives, CurveEvaluator, EvalError, numeric, segment_parameter_valid,
+};
 use cw_math::{Interval, Matrix4, Point3, Tolerance, Vector3};
 
 use crate::conventions::{AS_INFINITE_LINE_NORMALIZES, line_points_are_valid};
@@ -213,7 +215,6 @@ impl CurveEvaluator for InfiniteLine3D {
         t: f64,
         order: usize,
     ) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
-        check_parameter(Interval::UNBOUNDED, None, t)?;
         let mut out = CurveDerivatives::at(self.origin + self.direction * t);
         if order >= 1 {
             out.d1 = self.direction;
@@ -232,40 +233,27 @@ impl CurveEvaluator for InfiniteLine3D {
         }
     }
 
+    /// Every parameter is valid on an unbounded line.
     #[inline]
-    fn length_between(&self, from: f64, to: f64) -> Result<f64, EvalError> {
-        check_parameter(Interval::UNBOUNDED, None, from)?;
-        check_parameter(Interval::UNBOUNDED, None, to)?;
-        Ok((to - from).abs() * self.direction.length())
-    }
-
-    #[inline]
-    fn parameter_at_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
-        check_parameter(Interval::UNBOUNDED, None, from)?;
-        if !length.is_finite() {
-            return Err(EvalError::NonFinite);
-        }
-        Ok(from + length / self.direction.length())
-    }
-
-    fn strokes(
-        &self,
-        from: f64,
-        to: f64,
-        tolerance: f64,
-        out: &mut Vec<Point3>,
-    ) -> Result<(), EvalError> {
-        if tolerance.is_nan() || tolerance <= 0.0 {
-            return Err(EvalError::InvalidTolerance);
-        }
-        let a = self.point_at(from)?;
-        let b = self.point_at(to)?;
-        out.clear();
-        out.push(a);
-        if from != to {
-            out.push(b);
-        }
+    fn validate_parameter(&self, _t: f64) -> Result<(), EvalError> {
         Ok(())
+    }
+
+    /// The chord distance between the two parameters' points, never negative
+    /// ([`numeric::line_length`]).
+    #[inline]
+    fn raw_length_between(&self, from: f64, to: f64) -> Result<f64, EvalError> {
+        Ok(numeric::line_length(self.origin, self.direction, from, to))
+    }
+
+    /// `from + length / |direction|` ([`numeric::line_parameter_at_length`]).
+    #[inline]
+    fn raw_parameter_at_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
+        Ok(numeric::line_parameter_at_length(
+            from,
+            length,
+            self.direction.length(),
+        ))
     }
 }
 
@@ -304,7 +292,15 @@ mod tests {
         assert_eq!(l.parameter_extents(), None);
         assert_eq!(l.end_points().unwrap(), (None, None));
         assert_eq!(l.length_between(-1.0, 1.0).unwrap(), 4.0);
+        assert_eq!(l.length_between(1.0, -1.0).unwrap(), 4.0);
         assert_eq!(l.parameter_at_length(0.0, -4.0).unwrap(), -2.0);
+        assert_eq!(l.point_at(f64::INFINITY).unwrap().y, f64::INFINITY);
+        let mut pts = Vec::new();
+        l.strokes(-1.0, 1.0, 0.01, &mut pts).unwrap();
+        assert_eq!(
+            pts,
+            [Point3::new(0.0, -2.0, 0.0), Point3::new(0.0, 2.0, 0.0)]
+        );
         assert_eq!(
             InfiniteLine3D::create(Point3::ORIGIN, Vector3::new(0.0, 0.0, 1e-13)).unwrap_err(),
             GeomError::InvalidArgument("argument direction is invalid")
