@@ -1915,8 +1915,8 @@ fn curve_to_curve3d(geometry: &CurveGeometry) -> Option<Curve3D> {
             .ok()
             .map(Curve3D::Nurbs),
         },
-        CurveGeometry::FittedSpline { fit_points, .. } => {
-            crate::spline_fit::fitted_curve(fit_points).map(Curve3D::Nurbs)
+        CurveGeometry::FittedSpline { .. } => {
+            crate::spline_fit::fitted_spline_curve(geometry).map(Curve3D::Nurbs)
         }
     }
 }
