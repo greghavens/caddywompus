@@ -664,7 +664,7 @@ impl State {
                     }
                 }
                 self.names.snapshot += 1;
-                let name = format!("Snapshot{}", self.names.snapshot);
+                let name = format!("Position{}", self.names.snapshot);
                 self.insert_at_marker(EntryData::Snapshot { name, captured }, &mut events)?;
                 events.push(DesignEvent::PositionsChanged);
             }
