@@ -164,7 +164,7 @@ impl Design {
     /// 0 when unset) is written in the design's length unit with at most seven decimals,
     /// or in degrees with one decimal (the angular display precision), trailing zeros
     /// hidden; a string is kept as written. Either text is then standardized.
-    fn expression_of(&self, v: Option<&ValueInput>, unit: SlotUnit) -> DesignResult<String> {
+    pub(crate) fn expression_of(&self, v: Option<&ValueInput>, unit: SlotUnit) -> DesignResult<String> {
         self.expression_with(v, unit, 1)
     }
 
@@ -287,7 +287,7 @@ impl Design {
     }
 
     /// Resolves a handle of the given kinds.
-    fn assembly_index(&self, k: &AssemblyKey, kinds: &[AssemblyKind]) -> DesignResult<u64> {
+    pub(crate) fn assembly_index(&self, k: &AssemblyKey, kinds: &[AssemblyKind]) -> DesignResult<u64> {
         if k.design != self.state.uid {
             return Err(bad("the object belongs to another design"));
         }
@@ -310,7 +310,7 @@ impl Design {
 
     /// The edit gate of the roll-back-first setters (§2.4): suppressed → 3, no
     /// timeline object → 2, not rolled back → 3; an object without history passes.
-    fn assembly_gate(&self, index: u64) -> DesignResult<()> {
+    pub(crate) fn assembly_gate(&self, index: u64) -> DesignResult<()> {
         if !self.state.parametric() {
             return Ok(());
         }
@@ -319,7 +319,7 @@ impl Design {
 
     /// The objects of a kind a component owns, in timeline order, that exist at the
     /// marker.
-    fn owned(&self, component: u64, kinds: &[AssemblyKind]) -> Vec<u64> {
+    pub(crate) fn owned(&self, component: u64, kinds: &[AssemblyKind]) -> Vec<u64> {
         let a = &self.state.assemblies;
         let mut all: Vec<u64> = Vec::new();
         all.extend(
@@ -348,6 +348,12 @@ impl Design {
         );
         all.extend(
             a.tangents
+                .iter()
+                .filter(|(_, r)| r.component == component)
+                .map(|(i, _)| *i),
+        );
+        all.extend(
+            a.sets
                 .iter()
                 .filter(|(_, r)| r.component == component)
                 .map(|(i, _)| *i),
@@ -406,7 +412,7 @@ impl Design {
         }
     }
 
-    fn occurrence_path(&self, path: &[u64]) -> Option<OccurrencePath> {
+    pub(crate) fn occurrence_path(&self, path: &[u64]) -> Option<OccurrencePath> {
         (!path.is_empty()).then(|| OccurrencePath {
             design: self.state.uid,
             path: path.to_vec(),
@@ -542,7 +548,7 @@ impl Design {
         })
     }
 
-    fn rename_assembly(&mut self, index: u64, name: &str) -> DesignResult<bool> {
+    pub(crate) fn rename_assembly(&mut self, index: u64, name: &str) -> DesignResult<bool> {
         if name.is_empty() {
             return Err(bad("a name must not be empty"));
         }
@@ -762,7 +768,7 @@ impl Design {
         })
     }
 
-    fn delete_assembly(&mut self, index: u64) -> DesignResult<bool> {
+    pub(crate) fn delete_assembly(&mut self, index: u64) -> DesignResult<bool> {
         let op = if self.state.entry(index).is_some() {
             Op::DeleteEntries(vec![index])
         } else {
@@ -2262,12 +2268,13 @@ impl Design {
 }
 
 /// Every kind of assembly object behind an [`AssemblyKey`].
-const ALL: [AssemblyKind; 5] = [
+const ALL: [AssemblyKind; 6] = [
     AssemblyKind::Joint,
     AssemblyKind::AsBuiltJoint,
     AssemblyKind::RigidGroup,
     AssemblyKind::MotionLink,
     AssemblyKind::TangentRelationship,
+    AssemblyKind::ConstraintSet,
 ];
 
 /// Joints and as-built joints.
