@@ -113,6 +113,12 @@ impl Default for Inflater {
 }
 
 impl Inflater {
+    /// Swap this inflater's context with `other`: lends it to a member decoder and takes it
+    /// back.
+    pub(crate) fn lend(&mut self, other: &mut Decompress) {
+        std::mem::swap(&mut self.inner, other);
+    }
+
     /// A raw (headerless) inflater.
     #[must_use]
     pub fn new() -> Self {
