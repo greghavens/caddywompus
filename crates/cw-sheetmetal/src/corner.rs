@@ -11,30 +11,28 @@
 //! the edge geometry (§10.1/§10.3); the standalone model has no geometry, so
 //! the kind stays Undefined until a modeling hook stores it (UNCERTAIN SM-37).
 //!
-//! Set-time checks (§10.1/§10.2, verified literals `180af23f0`–`180af27b0`):
+//! Set-time checks (§10.1/§10.2):
 //! the edge setters reject a null edge ("Invalid dominantEdge argument" /
 //! "Invalid submissiveEdge argument", code 3 — the factory sets both edges
 //! through these setters), the gap setter rejects null ("Invalid gap argument")
 //! and the bend-transition setter rejects an out-of-range value ("Invalid
 //! bendTransition argument", unrepresentable on the typed enum). The alignment
-//! switchers store unconditionally at the input layer (verified: the raw
-//! setters write the alignment slot and return true without a state check);
-//! the §10.3 state-machine expectation is a pin (UNCERTAIN SM-38).
+//! switchers store unconditionally at the input layer (they write the alignment
+//! and return true without a state check); the §10.3 state-machine expectation
+//! is a pin (UNCERTAIN SM-38).
 //!
-//! The feature-side switchers run the verified gate order: the support gate
+//! The feature-side switchers run this gate order: the support gate
 //! ("Feature not supported", code 3 — an environment/entitlement check that
 //! always passes here), then for the overlap variant the null-overlap check
 //! ("Invalid overlap argument", code 3), then the input retrieval (whose
-//! internal failure "InternalValidationError : input", code 2, is
-//! unrepresentable — the feature always carries its own input), then the input
-//! setter call (whose false return "InternalValidationError :
-//! input->…AlignmentType_raw(…)", code 2, is unreachable — the input setters
-//! always succeed). A successful apply re-executes the feature ("Update Corner
-//! Closure alignment to overlap/symmetric gap"); the standalone model has no
+//! internal failure, code 2, is unrepresentable — the feature always carries
+//! its own input), then the input setter call (whose internal failure on a
+//! false return, code 2, is unreachable — the input setters always succeed).
+//! A successful apply re-executes the feature; the standalone model has no
 //! compute.
 //!
-//! The `add` path builds the internal [`CornerData`] record from the input
-//! (the request executor `1806f2050`): the alignment is copied; for Overlap
+//! The `add` path builds the internal [`CornerData`] record from the input:
+//! the alignment is copied; for Overlap
 //! with a non-null overlap the overlap is evaluated and stored under the
 //! parameter name "CornerClosureOverlap" (an expression stays deferred — it
 //! resolves at compute); a **null gap flags the record's miter gap as the rule
@@ -44,47 +42,43 @@
 //! with an active override copies the relief shape, placement and (for Round
 //! and Square) the size ("TwoBendReliefSize") and clears the shape-default
 //! flag — a Round or Square override without a size fails the record build
-//! with "The two-bend corner override shape requires a size value" (code 3,
-//! `0x237`); the state is reachable through the modeled API (`setOverride` on
-//! a size-less shape followed by `set_shape`); a three-bend corner copies the
-//! same way (shape and radius, "ThreeBendReliefRadius", with
-//! "The three-bend corner override shape requires a radius value" code 3,
-//! `0x252`, for RoundWithRadius without a radius).
-//! The edge-path resolution and the toolkit classification are geometric and
+//! (code 3, [`TWO_BEND_SIZE_REQUIRED_MSG`]); the state is reachable through the
+//! modeled API (`setOverride` on a size-less shape followed by `set_shape`); a
+//! three-bend corner copies the same way (shape and radius, "ThreeBendReliefRadius",
+//! code 3 [`THREE_BEND_RADIUS_REQUIRED_MSG`] for RoundWithRadius without a radius).
+//! The edge-path resolution and the corner classification are geometric and
 //! unmodeled (UNCERTAIN SM-37); the record then runs [`CornerData::validate`].
 //!
-//! [`CornerData::validate`] (§10.4, `1818ef060`) adds **every** failing
-//! check's identifier to the compute status in the verified order; the model
+//! [`CornerData::validate`] (§10.4) adds **every** failing
+//! check's identifier to the compute status in this order; the model
 //! raises the first:
 //! 1. an empty edge reference → CORNER_INVALID_EDGE_SELECTION;
 //! 2. Overlap alignment with the overlap fraction `< 0.0 || > 1.0` →
 //!    CORNER_INVALID_OVERLAP;
 //! 3. gap `< 1e-5` cm → CORNER_INVALID_MITER_GAP (both alignments; the
-//!    decompiled check is unconditional on the stored gap — the rule-default
+//!    check is unconditional on the stored gap — the rule-default
 //!    flag is consumed at resolve time, when the design capture fills the
 //!    rule's gap in, so a resolved record always carries a value; the model
 //!    skips the check while the flag stands or the gap is a deferred
 //!    expression, because there is no rule to resolve against here);
-//! 4. closure type not TwoBend/ThreeBend → CORNER_INVALID_BEND_TYPE (the
-//!    decompiled validate skips steps 4–6 behind an internal context pointer
-//!    the standalone record does not carry; in the pipeline the pointer is
-//!    always set when validate runs, so the model runs them unconditionally);
+//! 4. closure type not TwoBend/ThreeBend → CORNER_INVALID_BEND_TYPE (steps
+//!    4–6 run only once the compute context is set, which it always is when
+//!    validation runs in the pipeline, so the model runs them unconditionally);
 //! 5. TwoBend: Square shape with a placement that is neither Intersection nor
 //!    Vertex (i.e. Tangent) → CORNER_INVALID_TWO_BEND_RELIEF_PLACEMENT; Round
 //!    or Square with size `< 1e-5` → CORNER_INVALID_TWO_BEND_RELIEF_SIZE;
 //! 6. ThreeBend: RoundWithRadius with radius `< 1e-5` →
 //!    CORNER_INVALID_THREE_BEND_RELIEF_RADIUS.
 //!
-//! The identifiers are compute status IDs (added via `FusionErrorInterface::addError`
-//! in `Na::CornerData::validate`, the same mechanism as the flange compute
-//! failures), so they surface with code 3 — the pattern the §6.11 measurement
-//! established for `SM_COMPUTE_FLANGE_PROFILE` and the committed flanges model
-//! uses (`SheetMetalError::BadApi(identifier)`).
+//! The identifiers are compute status IDs (reported the same way as the flange
+//! compute failures), so they surface with code 3 — the pattern the §6.11
+//! measurement established for `SM_COMPUTE_FLANGE_PROFILE` and the committed
+//! flanges model uses (`SheetMetalError::BadApi(identifier)`).
 //!
-//! The override getters (§10.2/§10.3, verified literals `180af1cf0`/`180af1d50`)
-//! gate on the closure kind: the input's getters throw "Not a two-bend corner
+//! The override getters (§10.2/§10.3)
+//! gate on the closure kind: the input's getters fail with "Not a two-bend corner
 //! closure" / "Not a three-bend corner closure" (code 3) when the kind is not
-//! the matching one (the Undefined kind fails the same way — the raw check is
+//! the matching one (the Undefined kind fails the same way — the check is
 //! `kind != 1` / `kind != 2`); the feature's getters run the history-based gate
 //! first ("This is currently supported just with history based model", code 3),
 //! then the kind gate, then the override retrieval (whose internal failure
@@ -103,40 +97,37 @@ use crate::enums::{
 use crate::error::{SheetMetalError, failure};
 use crate::overrides::{ThreeBendCornerOverride, TwoBendCornerOverride};
 
-/// §10.2: the null-edge literal of the input dominant-edge setter (`0x40`).
+/// §10.2: the null-edge message of the input dominant-edge setter.
 const INVALID_DOMINANT_EDGE_ARG_MSG: &str = "Invalid dominantEdge argument";
-/// §10.1: the null-edge literal of the input submissive-edge setter (`0x5c`).
+/// §10.1: the null-edge message of the input submissive-edge setter.
 const INVALID_SUBMISSIVE_EDGE_ARG_MSG: &str = "Invalid submissiveEdge argument";
-/// §10.2: the null-gap literal of the input gap setter (`180af2640`).
+/// §10.2: the null-gap message of the input gap setter.
 const INVALID_GAP_ARG_MSG: &str = "Invalid gap argument";
-/// §10.2: the out-of-range-transition literal of the bend-transition setter
-/// (`180af27b0`); the typed enum cannot hold an invalid value, so the throw
-/// path is unrepresentable (the setter stores and returns true).
+/// §10.2: the out-of-range-transition message of the bend-transition setter; the
+/// typed enum cannot hold an invalid value, so the failure path is unrepresentable
+/// (the setter stores and returns true).
 #[allow(dead_code)]
 const INVALID_BEND_TRANSITION_ARG_MSG: &str = "Invalid bendTransition argument";
-/// §10.2: the null-overlap literal of the alignment switchers (`0x83` input,
-/// `0xc1` feature).
+/// §10.2: the null-overlap message of the alignment switchers (input and feature).
 const INVALID_OVERLAP_ARG_MSG: &str = "Invalid overlap argument";
-/// §10.2: the support-gate literal of the switchers and the overlap accessors
-/// (`0x6c`/`0x7a` input, `0xae`/`0xc0` feature); an environment/entitlement
-/// check that always passes in this standalone model.
+/// §10.2: the support-gate message of the switchers and the overlap accessors
+/// (input and feature); an environment/entitlement check that always passes in
+/// this standalone model.
 #[allow(dead_code)]
 const FEATURE_NOT_SUPPORTED_MSG: &str = "Feature not supported";
-/// §10.3: the history-based gate literal of the feature override getters
-/// (`0x1dc`/`0x1f0`).
+/// §10.3: the history-based gate message of the feature override getters.
 const HISTORY_BASED_MSG: &str = "This is currently supported just with history based model";
-/// §10.2/§10.3: the kind-gate literals of the override getters (`0x13b`/`0x14b`
-/// input, `0x1dd`/`0x1f1` feature). The Undefined kind fails the same way — the
-/// raw check compares the kind to 1 and 2.
+/// §10.2/§10.3: the kind-gate messages of the override getters (input and
+/// feature). The Undefined kind fails the same way — the check compares the kind
+/// to 1 and 2.
 const NOT_A_TWO_BEND_CLOSURE_MSG: &str = "Not a two-bend corner closure";
 const NOT_A_THREE_BEND_CLOSURE_MSG: &str = "Not a three-bend corner closure";
-/// `1806f2050` (`0x237`): an active two-bend override whose shape is Round or
-/// Square but whose size is null fails the record build with this literal
-/// (code 3). The state is reachable through the modeled API (`setOverride` on
-/// a size-less shape, then `set_shape` to Round/Square).
+/// An active two-bend override whose shape is Round or Square but whose size is
+/// null fails the record build with this message (code 3). The state is reachable
+/// through the modeled API (`setOverride` on a size-less shape, then `set_shape`
+/// to Round/Square).
 const TWO_BEND_SIZE_REQUIRED_MSG: &str = "The two-bend corner override shape requires a size value";
-/// `1806f2050` (`0x252`): the three-bend counterpart for RoundWithRadius
-/// without a radius (code 3).
+/// The three-bend counterpart for RoundWithRadius without a radius (code 3).
 const THREE_BEND_RADIUS_REQUIRED_MSG: &str =
     "The three-bend corner override shape requires a radius value";
 /// §10.4 step 3: the gap floor (cm).
@@ -185,7 +176,7 @@ impl CornerClosureId {
 
 /// §10.4: the internal corner-data record (the design-capture class holds one).
 ///
-/// The defaults (`1818eeb50`) are **not** the API input defaults: both edge
+/// The defaults are **not** the API input defaults: both edge
 /// references empty; alignment SymmetricGap; overlap fraction 1.0; overlap
 /// flipped false; gap 0 (a placeholder — a real gap must be supplied before
 /// compute unless the rule-default flag is set); bend transition Smooth;
@@ -199,8 +190,8 @@ impl CornerClosureId {
 /// skipped); an expression overlap/size/radius stays deferred (it resolves at
 /// compute, so the standalone record keeps its default and the numeric checks
 /// skip it). The record is built by [`CornerClosureFeatures::add`] only; the
-/// decompiled record's setters (`1818ee*`) are the design-capture path the
-/// standalone model does not exercise.
+/// record's own setters belong to the design-capture path the standalone model
+/// does not exercise.
 #[derive(Clone, Debug)]
 pub struct CornerData {
     dominant_edge: Option<EdgeId>,
@@ -229,7 +220,7 @@ impl Default for CornerData {
 }
 
 impl CornerData {
-    /// The record defaults (`1818eeb50`, see the struct docs).
+    /// The record defaults (see the struct docs).
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -356,13 +347,13 @@ impl CornerData {
     /// The three-bend shape-default flag (true while the rule default stands;
     /// cleared when an active three-bend override copies its shape). The
     /// initial value is by symmetry with the two-bend flag (whose true default
-    /// is verified); the record constructor's byte for it is not decoded.
+    /// is confirmed); its own initial value is not confirmed.
     #[must_use]
     pub const fn is_three_bend_shape_default(&self) -> bool {
         self.is_three_bend_shape_default
     }
 
-    /// §10.4: the validation. Collects **every** failing check in the verified
+    /// §10.4: the validation. Collects **every** failing check in the
     /// order and raises the first one (the collection is internal — only the
     /// first failure surfaces).
     ///
@@ -377,7 +368,7 @@ impl CornerData {
             ));
         }
         // Step 2: the overlap fraction, checked only for Overlap alignment
-        // (the decompiled condition is `< 0.0 || 1.0 < value`; a NaN passes
+        // (the condition is `< 0.0 || 1.0 < value`; a NaN passes
         // both comparisons and is kept).
         if self.alignment == CornerClosureAlignmentTypes::Overlap
             && (self.overlap < 0.0 || 1.0 < self.overlap)
@@ -396,7 +387,7 @@ impl CornerData {
         match self.closure_type {
             CornerClosureTypes::TwoBend => {
                 // Step 5: Square with a placement that is neither Intersection
-                // nor Vertex (the decompiled condition is `placement != 0 &&
+                // nor Vertex (the condition is `placement != 0 &&
                 // placement != 2`; i.e. Tangent fails).
                 if self.two_bend_shape == TwoBendReliefShapes::Square
                     && self.two_bend_placement != TWO_BEND_PLACEMENT_INTERSECTION
@@ -440,7 +431,7 @@ impl CornerData {
 
 /// §10.2: the input the factory produces.
 ///
-/// The defaults (`1806f0a30`, U-39 resolved): both edges (the factory requires
+/// The defaults (U-39 resolved): both edges (the factory requires
 /// them), `gap` and `overlap` null, alignment SymmetricGap, `isOverlapFlipped`
 /// false, `isWidthExtentAligned` **true**, bend transition Smooth and closure
 /// type Undefined. The closure kind is reworked from the edge geometry by the
@@ -487,7 +478,7 @@ impl CornerClosureFeatureInput {
     }
 
     /// `dominantEdge(value)` (§10.2): set — a null edge throws "Invalid
-    /// dominantEdge argument" (code 3, `0x40`). Setting the edge reworks the
+    /// dominantEdge argument" (code 3). Setting the edge reworks the
     /// closure kind from the geometry (unmodeled — UNCERTAIN SM-37).
     pub fn set_dominant_edge(&mut self, edge: Option<EdgeId>) -> Result<bool, SheetMetalError> {
         let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_DOMINANT_EDGE_ARG_MSG))?;
@@ -502,7 +493,7 @@ impl CornerClosureFeatureInput {
     }
 
     /// `submissiveEdge(value)` (§10.2): set — a null edge throws "Invalid
-    /// submissiveEdge argument" (code 3, `0x5c`).
+    /// submissiveEdge argument" (code 3).
     pub fn set_submissive_edge(&mut self, edge: Option<EdgeId>) -> Result<bool, SheetMetalError> {
         let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_SUBMISSIVE_EDGE_ARG_MSG))?;
         self.submissive_edge = Some(edge);
@@ -529,9 +520,9 @@ impl CornerClosureFeatureInput {
         self.alignment
     }
 
-    /// `setToSymmetricGapAlignmentType()` (§10.2): the raw setter writes the
-    /// alignment slot unconditionally and returns true (verified: no state
-    /// check at this layer — `1806f3070` era); the §10.3 state-machine
+    /// `setToSymmetricGapAlignmentType()` (§10.2): the setter writes the
+    /// alignment unconditionally and returns true (no state
+    /// check at this layer); the §10.3 state-machine
     /// expectation is a pin (UNCERTAIN SM-38).
     pub fn set_to_symmetric_gap_alignment_type(&mut self) -> bool {
         self.alignment = CornerClosureAlignmentTypes::SymmetricGap;
@@ -544,9 +535,8 @@ impl CornerClosureFeatureInput {
         self.overlap.as_ref()
     }
 
-    /// `overlap(value)` (§10.2): set — the raw setter stores the value
-    /// unconditionally, **null included** (verified: the addref is guarded but
-    /// the slot write is not; `1806f2560` era).
+    /// `overlap(value)` (§10.2): set — the setter stores the value
+    /// unconditionally, **null included**.
     pub fn set_overlap(&mut self, overlap: Option<ValueInput>) -> bool {
         self.overlap = overlap;
         true
@@ -571,7 +561,7 @@ impl CornerClosureFeatureInput {
     }
 
     /// `gap(value)` (§10.2): set — a null argument throws "Invalid gap
-    /// argument" (code 3, `180af2640`).
+    /// argument" (code 3).
     pub fn set_gap(&mut self, gap: Option<ValueInput>) -> Result<bool, SheetMetalError> {
         let gap = gap.ok_or(SheetMetalError::BadApi(INVALID_GAP_ARG_MSG))?;
         self.gap = Some(gap);
@@ -596,8 +586,8 @@ impl CornerClosureFeatureInput {
         self.bend_transition
     }
 
-    /// `setBendTransition(value)` (§10.2): set — the raw setter throws "Invalid
-    /// bendTransition argument" (code 3, `180af27b0`) for an out-of-range
+    /// `setBendTransition(value)` (§10.2): set — the setter fails with "Invalid
+    /// bendTransition argument" (code 3) for an out-of-range
     /// value; the typed enum cannot hold one, so the throw path is
     /// unrepresentable and the setter stores and returns true.
     pub const fn set_bend_transition(&mut self, transition: BendTransitionTypes) -> bool {
@@ -606,9 +596,9 @@ impl CornerClosureFeatureInput {
     }
 
     /// `setToOverlapAlignmentType(overlap, isFlipped)` (§10.2): a null overlap
-    /// throws "Invalid overlap argument" (code 3, `0x83`); otherwise the
-    /// alignment becomes Overlap and the value and flip are stored (verified:
-    /// the raw setter writes the slots unconditionally — no state check at this
+    /// fails with "Invalid overlap argument" (code 3); otherwise the
+    /// alignment becomes Overlap and the value and flip are stored (the
+    /// setter writes them unconditionally — no state check at this
     /// layer). The fraction is **not** range-checked here: out of range fails
     /// at compute (CORNER_INVALID_OVERLAP, §10.4 step 2).
     ///
@@ -632,7 +622,7 @@ impl CornerClosureFeatureInput {
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with "Not a two-bend corner closure" (code
-    /// 3, `0x13b`) when the kind is not TwoBend (the Undefined kind fails the
+    /// 3) when the kind is not TwoBend (the Undefined kind fails the
     /// same way — the raw check is `kind != 1`). The override retrieval's
     /// internal failure ("InternalValidationError : twoBendCornerOverride_",
     /// code 2) is unrepresentable — the input always carries the override.
@@ -648,7 +638,7 @@ impl CornerClosureFeatureInput {
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with "Not a three-bend corner closure" (code
-    /// 3, `0x14b`) when the kind is not ThreeBend. The retrieval's internal
+    /// 3) when the kind is not ThreeBend. The retrieval's internal
     /// failure ("InternalValidationError : threeBendCornerOverride_", code 2)
     /// is unrepresentable.
     pub fn three_bend_corner_override(&self) -> Result<&ThreeBendCornerOverride, SheetMetalError> {
@@ -671,7 +661,7 @@ impl CornerClosureFeatureInput {
 /// "InternalValidationError : input", code 2, is unrepresentable here).
 ///
 /// Changing an edge reworks the closure kind from the edge geometry (U-71,
-/// `1810e8c10`: the toolkit classification maps the two/three-bend results to
+/// the corner classification maps the two/three-bend results to
 /// the kinds and 0 otherwise; a kind mismatch with the stored record raises
 /// CORNER_BEND_TYPE_CHANGED before the write, and a 0 result writes Undefined
 /// and raises CORNER_INVALID_BEND_TYPE). The classification is geometric and
@@ -718,7 +708,7 @@ impl CornerClosureFeature {
     }
 
     /// `dominantEdge(value)` (§10.3): set — "Update Corner Closure dominant
-    /// edge" (`180af14b8`); the input setter's checks throw here.
+    /// edge"; the input setter's checks apply here.
     pub fn set_dominant_edge(&mut self, edge: Option<EdgeId>) -> Result<bool, SheetMetalError> {
         self.input.set_dominant_edge(edge)
     }
@@ -730,7 +720,7 @@ impl CornerClosureFeature {
     }
 
     /// `submissiveEdge(value)` (§10.3): set — "Update Corner Closure submissive
-    /// edge" (`180af15b0`).
+    /// edge".
     pub fn set_submissive_edge(&mut self, edge: Option<EdgeId>) -> Result<bool, SheetMetalError> {
         self.input.set_submissive_edge(edge)
     }
@@ -747,13 +737,12 @@ impl CornerClosureFeature {
         self.input.alignment_type()
     }
 
-    /// `setToSymmetricGapAlignmentType()` (§10.3): the verified gate order —
+    /// `setToSymmetricGapAlignmentType()` (§10.3): the gate order —
     /// the support gate ("Feature not supported", code 3, always passes here),
     /// the input retrieval (unrepresentable), the input setter call (whose false
-    /// return "InternalValidationError :
-    /// input->setToSymmetricGapAlignmentType_raw()", code 2, is unreachable —
-    /// the input setter always succeeds), then the re-execution ("Update Corner
-    /// Closure alignment to symmetric gap"); no compute standalone.
+    /// return (internal validation, code 2) is unreachable —
+    /// the input setter always succeeds), then the re-execution; no compute
+    /// standalone.
     pub fn set_to_symmetric_gap_alignment_type(&mut self) -> Result<bool, SheetMetalError> {
         let applied = self.input.set_to_symmetric_gap_alignment_type();
         applied
@@ -773,14 +762,12 @@ impl CornerClosureFeature {
         self.input.overlap()
     }
 
-    /// `setToOverlapAlignmentType(overlap, isFlipped)` (§10.3): the verified
+    /// `setToOverlapAlignmentType(overlap, isFlipped)` (§10.3): the
     /// gate order — the support gate, then the null-overlap check ("Invalid
-    /// overlap argument", code 3, `0xc1`), then the input retrieval
+    /// overlap argument", code 3), then the input retrieval
     /// (unrepresentable), the input setter call (whose false return
-    /// "InternalValidationError :
-    /// input->setToOverlapAlignmentType_raw(overlap, isFlipped)", code 2, is
-    /// unreachable), then the re-execution ("Update Corner Closure alignment to
-    /// overlap"); no compute standalone.
+    /// (internal validation, code 2) is
+    /// unreachable), then the re-execution; no compute standalone.
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with "Invalid overlap argument" (code 3)
@@ -847,11 +834,11 @@ impl CornerClosureFeature {
         self.input.set_bend_transition(transition)
     }
 
-    /// `twoBendCornerOverride()` (§10.3): get — the verified gate order: the
+    /// `twoBendCornerOverride()` (§10.3): get — the gate order: the
     /// history-based gate ("This is currently supported just with history based
-    /// model", code 3, `0x1dc`), then the kind gate ("Not a two-bend corner
-    /// closure", code 3, `0x1dd`), then the override retrieval (whose internal
-    /// failure "InternalValidationError : override", code 2, `0x1e2`, is
+    /// model", code 3), then the kind gate ("Not a two-bend corner
+    /// closure", code 3), then the override retrieval (whose internal
+    /// failure "InternalValidationError : override", code 2, is
     /// unrepresentable).
     ///
     /// # Errors
@@ -866,7 +853,7 @@ impl CornerClosureFeature {
     }
 
     /// `threeBendCornerOverride()` (§10.3): get — the same gate order with
-    /// "Not a three-bend corner closure" (code 3, `0x1f1`).
+    /// "Not a three-bend corner closure" (code 3).
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the history literal when the feature is
@@ -921,7 +908,7 @@ impl CornerClosureFeatures {
     /// SM-37).
     ///
     /// # Errors
-    /// [`SheetMetalError::BadApi`] with the verified edge literal (code 3) when
+    /// [`SheetMetalError::BadApi`] with the edge message (code 3) when
     /// an edge is null.
     pub fn create_corner_closure_feature_input(
         &self,
@@ -936,7 +923,7 @@ impl CornerClosureFeatures {
 
     /// `add(input)` (§10.1): creates the corner closure feature.
     ///
-    /// The execute path (`1806f2050`) runs first the refusals (null edges —
+    /// The execute path runs first the refusals (null edges —
     /// unreachable here, the factory required them; the direct-modeling
     /// environment and the Overlap capability check — entitlement checks that
     /// are out of scope, this model always accepts Overlap), then the edge-path
@@ -1073,7 +1060,7 @@ mod tests {
 
     #[test]
     fn factory_null_literals() {
-        // §10.1 verified literals: dominant first, then submissive.
+        // §10.1 messages: dominant first, then submissive.
         let features = CornerClosureFeatures::new();
         let err = features
             .create_corner_closure_feature_input(None, Some(EdgeId::new(2)))
@@ -1113,7 +1100,7 @@ mod tests {
 
     #[test]
     fn input_setter_literals() {
-        // §10.2 verified literals.
+        // §10.2 messages.
         let mut input = two_bend_input();
         let err = input.set_dominant_edge(None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -1127,14 +1114,14 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), "Invalid overlap argument");
-        // The overlap setter stores null unconditionally (verified).
+        // The overlap setter stores null unconditionally.
         assert!(input.set_overlap(None));
         assert_eq!(input.overlap(), None);
     }
 
     #[test]
     fn alignment_switchers_store_unconditionally() {
-        // §10.2 verified: the input-layer setters write the alignment slot and
+        // §10.2: the input-layer setters write the alignment slot and
         // return true without a state check (§10.3 expectation: UNCERTAIN
         // SM-38).
         let mut input = two_bend_input();
@@ -1275,7 +1262,7 @@ mod tests {
 
     #[test]
     fn override_shape_needs_value_throws() {
-        // `1806f2050` (`0x237`/`0x252`): the size-less state is reachable
+        // The size-less state is reachable
         // through the modeled API — `set_override` on a size-less shape, then
         // `set_shape` to Round/Square (the input override is temporary, so the
         // setter has an effect).
@@ -1320,7 +1307,7 @@ mod tests {
 
     #[test]
     fn override_getter_gates() {
-        // §10.2/§10.3 verified literals: the kind gate (input and feature),
+        // §10.2/§10.3 messages: the kind gate (input and feature),
         // the history gate (feature only).
         let input = two_bend_input();
         assert!(input.two_bend_corner_override().is_ok());
