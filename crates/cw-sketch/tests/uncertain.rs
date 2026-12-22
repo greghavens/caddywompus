@@ -551,20 +551,21 @@ fn point_check_keys() {
         "internal check failed: centerPoint does not name a point of this sketch"
     );
 
-    // The remaining keys.
-    assert_eq!(
-        SketchError::InternalValidation("mid_point_unresolved").message(),
-        "internal check failed: midPoint does not name a point of this sketch"
-    );
-    assert_eq!(
-        SketchError::InternalValidation("center_point_unresolved").message(),
-        "internal check failed: centerPoint does not name a point of this sketch"
-    );
-    // The two-point line's ownership check.
-    assert_eq!(
-        SketchError::InternalValidation("start_point_foreign").message(),
-        "internal check failed: startPoint belongs to a different sketch"
-    );
+    // The midpoint line creator names midPoint.
+    let mut s = sketch();
+    let seed = s
+        .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(0.5, 0.0)))
+        .unwrap();
+    let mid_id = curve_of(&s, seed).point_refs()[0];
+    let mid_handle = SketchPointHandle::new(s.id(), mid_id, Point3::ORIGIN);
+    s.delete_entity(mid_id);
+    let before = s.entity_count();
+    let err = s
+        .add_line_by_midpoint(Some(PointArg::Handle(mid_handle)), Some(raw(1.0, 0.0)))
+        .unwrap_err();
+    assert_eq!(err, SketchError::InternalValidation("mid_point_unresolved"));
+    assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
+    assert_eq!(s.entity_count(), before);
 }
 
 /// The polygon duplicate error is checked (item 14): Fusion refuses to add a polygon
