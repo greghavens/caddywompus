@@ -603,3 +603,355 @@ impl RecordPrefix {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: Grammar = Grammar {
+        stream_revision: 4,
+        manifest_revision: 14,
+    };
+
+    fn encode(r: &Reference, g: Grammar) -> Vec<u8> {
+        let mut out = Vec::new();
+        r.write(&mut out, g).unwrap();
+        out
+    }
+
+    fn round_trip(r: &Reference, g: Grammar) -> Vec<u8> {
+        let bytes = encode(r, g);
+        let mut rd = Reader::new(&bytes, "t");
+        assert_eq!(&Reference::read(&mut rd, g).unwrap(), r);
+        assert_eq!(rd.pos(), bytes.len());
+        bytes
+    }
+
+    fn object(id: u64, place: Place) -> Reference {
+        Reference::Object {
+            id,
+            type_id: None,
+            place,
+        }
+    }
+
+    fn wide_bytes(s: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        put_wide(&mut out, &WideString::from(s), "t").unwrap();
+        out
+    }
+
+    #[test]
+    fn reference_branches_2707() {
+        let g = Grammar::FUSION_2707;
+        assert_eq!(round_trip(&Reference::Null, g), [0]);
+        let mut same = vec![1];
+        same.extend_from_slice(&55u64.to_le_bytes());
+        same.extend_from_slice(&[0, 0]);
+        assert_eq!(round_trip(&object(55, Place::SameSegment), g), same);
+        let mut seg = vec![1];
+        seg.extend_from_slice(&55u64.to_le_bytes());
+        seg.extend_from_slice(&[0, 1, 3, 0, 0, 0]);
+        assert_eq!(round_trip(&object(55, Place::Segment(3)), g), seg);
+        let same_doc = object(
+            9,
+            Place::Indexed {
+                key: IndexKey::Trailer(2),
+                external: None,
+            },
+        );
+        let mut want = vec![1];
+        want.extend_from_slice(&9u64.to_le_bytes());
+        want.push(1);
+        want.extend_from_slice(&2u64.to_le_bytes());
+        want.push(1);
+        assert_eq!(round_trip(&same_doc, g), want);
+        // Another document: the target's type id, then the flag byte, which is 0.
+        let other_doc = object(
+            9,
+            Place::Indexed {
+                key: IndexKey::Trailer(2),
+                external: Some(External {
+                    type_id: Some("C2CEDAE7".into()),
+                    link_name: None,
+                    flag: Some(0),
+                    document: None,
+                }),
+            },
+        );
+        let mut want = vec![1];
+        want.extend_from_slice(&9u64.to_le_bytes());
+        want.push(1);
+        want.extend_from_slice(&2u64.to_le_bytes());
+        want.push(0);
+        want.extend_from_slice(&8u32.to_le_bytes());
+        want.extend_from_slice(b"C2CEDAE7");
+        want.push(0);
+        assert_eq!(round_trip(&other_doc, g), want);
+    }
+
+    #[test]
+    fn reference_branches_of_older_streams() {
+        // Revision 4: the inline segment id and asset GUID, a link name, and the document
+        // GUID and URN after a flag of 1.
+        let r = object(
+            7,
+            Place::Indexed {
+                key: IndexKey::Inline {
+                    segment: 2,
+                    asset: "a".into(),
+                },
+                external: Some(External {
+                    type_id: Some("T".into()),
+                    link_name: Some("L".into()),
+                    flag: Some(1),
+                    document: Some(("g".into(), "u".into())),
+                }),
+            },
+        );
+        let mut want = vec![1];
+        want.extend_from_slice(&7u64.to_le_bytes());
+        want.push(1);
+        want.extend_from_slice(&2u32.to_le_bytes());
+        want.extend_from_slice(&wide_bytes("a"));
+        want.push(0);
+        want.extend_from_slice(&[1, 0, 0, 0, b'T']);
+        want.extend_from_slice(&wide_bytes("L"));
+        want.push(1);
+        want.extend_from_slice(&wide_bytes("g"));
+        want.extend_from_slice(&wide_bytes("u"));
+        assert_eq!(round_trip(&r, OLD), want);
+        // Revision 3 stores the type id after every object id and none for the external
+        // target; manifest revision 9 stores the document GUID and URN without a flag.
+        let g3 = Grammar {
+            stream_revision: 3,
+            manifest_revision: 9,
+        };
+        let r = Reference::Object {
+            id: 7,
+            type_id: Some("T".into()),
+            place: Place::Indexed {
+                key: IndexKey::Inline {
+                    segment: 2,
+                    asset: "a".into(),
+                },
+                external: Some(External {
+                    type_id: None,
+                    link_name: Some("L".into()),
+                    flag: None,
+                    document: Some(("g".into(), "u".into())),
+                }),
+            },
+        };
+        round_trip(&r, g3);
+        // Below manifest revision 9 nothing follows the link name.
+        let g8 = Grammar {
+            stream_revision: 4,
+            manifest_revision: 8,
+        };
+        let r = object(
+            7,
+            Place::Indexed {
+                key: IndexKey::Inline {
+                    segment: 2,
+                    asset: "a".into(),
+                },
+                external: Some(External {
+                    type_id: Some("T".into()),
+                    link_name: Some("L".into()),
+                    flag: None,
+                    document: None,
+                }),
+            },
+        );
+        round_trip(&r, g8);
+    }
+
+    #[test]
+    fn references_that_do_not_fit_the_grammar_are_refused() {
+        let inline = object(
+            1,
+            Place::Indexed {
+                key: IndexKey::Inline {
+                    segment: 0,
+                    asset: "a".into(),
+                },
+                external: None,
+            },
+        );
+        assert!(inline.write(&mut Vec::new(), Grammar::FUSION_2707).is_err());
+        let keyed = object(
+            1,
+            Place::Indexed {
+                key: IndexKey::Trailer(0),
+                external: None,
+            },
+        );
+        assert!(keyed.write(&mut Vec::new(), OLD).is_err());
+        let typed = Reference::Object {
+            id: 1,
+            type_id: Some("T".into()),
+            place: Place::SameSegment,
+        };
+        assert!(typed.write(&mut Vec::new(), Grammar::FUSION_2707).is_err());
+    }
+
+    fn every_scalar() -> Vec<MapValue> {
+        vec![
+            MapValue::Bool(1),
+            MapValue::I8(-2),
+            MapValue::U8(3),
+            MapValue::I16(-4),
+            MapValue::U16(5),
+            MapValue::I32(-6),
+            MapValue::U32(7),
+            MapValue::I64(-8),
+            MapValue::U64(9),
+            MapValue::F32(1.5f32.to_bits()),
+            MapValue::F64(2.5f64.to_bits()),
+            MapValue::Narrow("n".into()),
+            MapValue::Wide("w".into()),
+            MapValue::Uuid("035d3711-1234-5678-9abc-def012345678".into()),
+            MapValue::Opaque(10),
+            MapValue::Strong(object(11, Place::SameSegment)),
+            MapValue::Passive(Reference::Null),
+        ]
+    }
+
+    #[test]
+    fn prefixes_round_trip() {
+        let g = Grammar::FUSION_2707;
+        // Neither flag set: two zero bytes, and the members start right after them.
+        let empty = RecordPrefix::parse(&[0, 0, 0xAA], g).unwrap();
+        assert_eq!(
+            (empty.subjects.is_none(), empty.map.is_none()),
+            (true, true)
+        );
+        assert_eq!(empty.len, 2);
+        // An empty map is legal.
+        let p = RecordPrefix::parse(&[0, 1, 0, 0, 0, 0], g).unwrap();
+        assert_eq!((p.map, p.len), (Some(vec![]), 6));
+        let mut map: Vec<MapEntry> = every_scalar()
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| MapEntry {
+                name: format!("m{i:02}").as_str().into(),
+                value,
+            })
+            .collect();
+        map.push(MapEntry {
+            name: "v".into(),
+            value: MapValue::Vector(
+                "StrongRefMetaType".into(),
+                vec![
+                    MapValue::Strong(Reference::Null),
+                    MapValue::Strong(object(4, Place::Segment(1))),
+                ],
+            ),
+        });
+        let prefix = RecordPrefix {
+            subjects: Some(vec![
+                Subject {
+                    reference: object(3, Place::SameSegment),
+                    observer: 2,
+                },
+                Subject {
+                    reference: Reference::Null,
+                    observer: -1,
+                },
+            ]),
+            map: Some(map),
+            len: 0,
+        };
+        let mut bytes = prefix.to_vec(g).unwrap();
+        let len = bytes.len();
+        bytes.extend_from_slice(b"members");
+        let back = RecordPrefix::parse(&bytes, g).unwrap();
+        assert_eq!(back.len, len);
+        assert_eq!(back.subjects, prefix.subjects);
+        assert_eq!(back.map, prefix.map);
+        assert_eq!(back.to_vec(g).unwrap(), bytes[..len]);
+        // Revision 0 stores no observer index and reads it as -1.
+        let g0 = Grammar {
+            stream_revision: 0,
+            manifest_revision: 14,
+        };
+        let subject = RecordPrefix {
+            subjects: Some(vec![Subject {
+                reference: object(3, Place::SameSegment),
+                observer: -1,
+            }]),
+            map: None,
+            len: 0,
+        };
+        let b0 = subject.to_vec(g0).unwrap();
+        assert_eq!(b0.len(), 1 + 4 + 11 + 1);
+        assert_eq!(
+            RecordPrefix::parse(&b0, g0).unwrap().subjects,
+            subject.subjects
+        );
+    }
+
+    fn one_entry(id: &[u8], value: &[u8]) -> Vec<u8> {
+        let mut out = vec![0, 1, 1, 0, 0, 0, 1, 0, 0, 0, b'x'];
+        out.extend_from_slice(&(id.len() as u32).to_le_bytes());
+        out.extend_from_slice(id);
+        out.extend_from_slice(value);
+        out
+    }
+
+    #[test]
+    fn malformed_prefixes_are_refused() {
+        let g = Grammar::FUSION_2707;
+        // Truncated anywhere.
+        for body in [&[][..], &[1], &[1, 1, 0, 0, 0], &[0], &[0, 1, 1, 0]] {
+            assert!(RecordPrefix::parse(body, g).is_err(), "{body:?}");
+        }
+        // An unknown value type is refused rather than misread.
+        assert!(RecordPrefix::parse(&one_entry(b"Unknown", &[0; 8]), g).is_err());
+        // A map count above the limit.
+        let mut big = vec![0, 1];
+        big.extend_from_slice(&(MAX_MAP_ENTRIES + 1).to_le_bytes());
+        assert!(matches!(
+            RecordPrefix::parse(&big, g),
+            Err(F3dError::Invalid { .. })
+        ));
+        // Vectors: the element type must be allowed and the count within the limit.
+        let mut v = one_entry(b"Vector", &[]);
+        v.extend_from_slice(&21u32.to_le_bytes());
+        v.extend_from_slice(b"IntrinsicMetaTypebool");
+        v.extend_from_slice(&0u32.to_le_bytes());
+        assert!(RecordPrefix::parse(&v, g).is_err());
+        let mut v = one_entry(b"Vector", &[]);
+        v.extend_from_slice(&22u32.to_le_bytes());
+        v.extend_from_slice(b"IntrinsicMetaTypeint32");
+        v.extend_from_slice(&(MAX_VECTOR_ELEMENTS + 1).to_le_bytes());
+        assert!(matches!(
+            RecordPrefix::parse(&v, g),
+            Err(F3dError::Invalid { .. })
+        ));
+        let mut v = one_entry(b"Vector", &[]);
+        v.extend_from_slice(&22u32.to_le_bytes());
+        v.extend_from_slice(b"IntrinsicMetaTypeint32");
+        v.extend_from_slice(&2u32.to_le_bytes());
+        v.extend_from_slice(&[1, 0, 0, 0, 2, 0, 0, 0]);
+        let p = RecordPrefix::parse(&v, g).unwrap();
+        assert_eq!(
+            p.map.unwrap()[0].value,
+            MapValue::Vector(
+                "IntrinsicMetaTypeint32".into(),
+                vec![MapValue::I32(1), MapValue::I32(2)]
+            )
+        );
+        // The writer refuses a vector whose elements are not of its type.
+        let mixed = RecordPrefix {
+            subjects: None,
+            map: Some(vec![MapEntry {
+                name: "x".into(),
+                value: MapValue::Vector("IntrinsicMetaTypeint32".into(), vec![MapValue::U8(1)]),
+            }]),
+            len: 0,
+        };
+        assert!(mixed.to_vec(g).is_err());
+    }
+}
