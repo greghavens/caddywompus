@@ -973,8 +973,8 @@ impl HemDefinition {
 /// [`HemFeature`]: the created hem feature (§8.3), a handle onto the one record the
 /// collection keeps — `add`, `item`, `itemByName` and every clone see the same state.
 ///
-/// Fusion edits an existing feature through an edit request with the timeline rolled back
-/// to it (§1.10): the redefine members, the definition setters and the override edits need
+/// Editing an existing feature needs the timeline rolled back to it (§1.10): the redefine
+/// members, the definition setters and the override edits need
 /// the marker immediately before the feature ([`HemFeature::timeline_object`] →
 /// `roll_to(true)`); otherwise they fail with code 3 and change nothing. A redefine is
 /// checked for their arguments only; the values are checked when the feature computes.
