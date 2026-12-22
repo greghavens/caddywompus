@@ -262,11 +262,11 @@ fn format_internal_value_empty_units_prints_bare_number() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn format_internal_value_angle_precision_matches_fusion() {
-    // formatInternalValue forces the general precision only. Record
-    // formatInternalValue(0.5, "deg") with angular precision 1 and compare: this port keeps the
-    // angular preference ("28.6 deg"); a forced precision 7 would give "28.6478898 deg".
+    // Confirmed: formatInternalValue forces the general precision (7) with trailing zeros hidden
+    // and replaces only the general, trailing-minimum and minimum fields of a copy of the
+    // settings, so the angular precision is kept here. formatInternalValue(0.5, "deg") with
+    // angular precision 1 gives "28.6 deg"; a forced precision 7 would give "28.6478898 deg".
     let ctx = UnitContext::for_system(UnitSystem::MillimeterGram);
     let mut out = String::new();
     format_internal_value(
@@ -323,11 +323,11 @@ fn explicit_precision_replaces_general_precision_only() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn explicit_precision_on_angles_matches_fusion() {
-    // Record formatValue(pi/4, "deg", 3) with angular precision 1. This port follows the
-    // settings-copy rule (only the general precision is replaced) and gives "45.0 deg"; if
-    // Fusion gives "45.000 deg", the explicit precision also reaches angles.
+    // Confirmed: formatValue replaces only the general, trailing-minimum and minimum fields of a
+    // copy of the settings, so an explicit precision does not reach angles. Recorded proof:
+    // formatValue of pi/4 "deg" with general precision 4 and angular precision 1 gives
+    // "45.0 deg", not "45.000 deg".
     let s = DisplaySettings {
         angular_precision: 1,
         ..DisplaySettings::default()
@@ -411,8 +411,11 @@ fn degree_minute_second_display() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn degree_minute_second_layout_matches_fusion() {
-    // Compare formatValue of 45.504166 deg with the minutes-and-seconds preference (spacing,
-    // marks, seconds precision) against Fusion.
+    // The formatter roles are confirmed, but the exact rounding and the degree-minute-second,
+    // fractional and architectural denominators remain an open question in the decoded
+    // reference. Compare
+    // formatValue of 45.504166 deg with the minutes-and-seconds preference (spacing, marks,
+    // seconds precision) against Fusion.
     let ctx = UnitContext::default();
     let s = DisplaySettings {
         degree_display: DegreeDisplay::MinutesAndSeconds,
@@ -464,8 +467,10 @@ fn foot_and_inch_displays() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn fractional_and_architectural_layout_matches_fusion() {
-    // Compare the fractional and architectural displays (denominator per precision, spacing,
-    // dash between feet and inches) against Fusion's formatValue.
+    // The formatter roles are confirmed, but the exact rounding and the fractional and
+    // architectural denominators remain an open question in the decoded reference. Compare the fractional and
+    // architectural displays (denominator per precision, spacing, dash between feet and inches)
+    // against Fusion's formatValue.
     let ctx = UnitContext::for_system(UnitSystem::FootPound);
     let arch = DisplaySettings {
         length_display: FootAndInchDisplay::Architectural,
@@ -501,6 +506,8 @@ fn scientific_notation() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn scientific_layout_matches_fusion() {
+    // The threshold fields are confirmed, but the units-manager scientific display is a
+    // different engine from the decoded number formatter, and its layout was never recorded.
     // Compare thresholds (whole digits above, zero decimals below) and the mantissa/exponent
     // layout of scientific display against Fusion.
     let ctx = UnitContext::default();
@@ -517,7 +524,10 @@ fn scientific_layout_matches_fusion() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn default_display_preferences_match_fusion() {
-    // Read the Unit and Value Display preferences of a fresh profile and compare.
+    // The field list and the 0..9 precision range are confirmed, but no default values are
+    // recorded anywhere: the preferences header is an API wrapper only and the option-group
+    // defaults were not dumped. Read the Unit and Value Display preferences of a fresh profile
+    // and compare.
     let d = DisplaySettings::default();
     assert_eq!(
         (

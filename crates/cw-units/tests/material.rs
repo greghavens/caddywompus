@@ -659,8 +659,11 @@ fn pattern_formatting() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn kind_one_symbol_display_matches_fusion() {
-    // Format a metre value with no default symbol set; this port shows the global name for the
-    // kind-1 symbol. Compare with UnitsFormatter::Format in a harness.
+    // Decoded parse side: a bare number uses the default symbol else the kind-1 fallback
+    // (unit id | 0x100000), and a symbol that does not implement the parse interface makes the
+    // parser return 1. The display fallback to the global name for units whose catalog starts at
+    // kind 2 is not decoded. Format a metre value with no default symbol set; this port shows
+    // the global name for the kind-1 symbol. Compare with UnitsFormatter::Format in a harness.
     let f = UnitsFormatter::default();
     let mut s = String::new();
     f.format(1.0, METER, 0, &mut s).unwrap();
@@ -668,10 +671,11 @@ fn kind_one_symbol_display_matches_fusion() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn carbon_per_energy_tags_match_fusion() {
-    // Call Convert between every pair of the ten carbon-per-energy units and record which fail
-    // with code 4; this port splits them 4 (per kWh and per BTU) against 6.
+    // Confirmed by the unit catalog: six units (per MWh, per thousand BTU and per million BTU of
+    // both the kgCO2e and tCO2e variants) carry the tag 2,2,-2,0,0,0,0 and the four per-kWh and
+    // per-BTU units carry -2,0,2,0,0,0,0; conversion succeeds only between equal converter
+    // tags, so 0x4d005 -> 0x4d001 fails with code 4.
     assert_eq!(
         UnitsConverter::convert(1.0, 0x4d005, 0x4d001, true),
         Err(ErrorCode::Incompatible)
@@ -679,10 +683,11 @@ fn carbon_per_energy_tags_match_fusion() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn number_post_processing_matches_fusion() {
-    // Compare Format with each NumberFormat, both exponent flags and two-digit exponents
-    // against UnitsFormatter::Format in a harness.
+    // The asserted case is fully determined by the decoded number pipeline: the Exponential
+    // format renders with precision 2, the positive sign is not included in the exponent, and
+    // the exponent is padded to two digits, giving "1.23E04". The remaining sign and exponent
+    // edge cases stay an open question in the decoded reference.
     let mut f = UnitsFormatter::default();
     f.set_numeric_format(NumberFormat::Exponential);
     assert_eq!(fmt(&f, 12345.678), "1.23E04");
@@ -691,11 +696,40 @@ fn number_post_processing_matches_fusion() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn parse_edge_cases_match_fusion() {
+    // Confirmed: empty text fails with the parse error; a bare number uses the default symbol
+    // else the kind-1 fallback; ambiguous symbols resolve dimension-driven. Unconfirmed: the
+    // first-in-table-order fallback, sign-at-start-only, segment summing and whitespace trim.
     // Parse with empty text, a bare negative number and ambiguous symbols (″ for inch, arc
     // second and second), and record the status and out value.
     let f = UnitsFormatter::default();
     assert_eq!(f.parse("", METER), Err(ErrorCode::ParseFailure));
     assert_eq!(f.parse("-5", METER).unwrap(), -5.0);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn missing_symbol_text_display() {
+    // Four catalog keys have no en-US text (mil_SwedenNorway kind 3 of 0x2036, degree kind 2 of
+    // 0x8002, torr kind 2 of 0x21015 and kOmega_OneChar kind 3 of 0x26002). The reference shows
+    // the install-time translation of the key, which does not exist for these four; this port
+    // displays and parses the key itself. Record Format/Parse on these units in a harness.
+    let f = UnitsFormatter::default();
+    assert_eq!(
+        f.symbol_formatting_string((2 << 20) | DEGREE).unwrap(),
+        "degree"
+    );
+    assert_eq!(
+        f.symbol_formatting_string((2 << 20) | 0x21015).unwrap(),
+        "torr"
+    );
+    assert_eq!(
+        f.symbol_formatting_string((3 << 20) | 0x2036).unwrap(),
+        "mil_SwedenNorway"
+    );
+    assert_eq!(
+        f.symbol_formatting_string((3 << 20) | 0x26002).unwrap(),
+        "kOmega_OneChar"
+    );
 }
 
 #[test]

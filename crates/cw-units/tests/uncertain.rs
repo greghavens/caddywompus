@@ -7,8 +7,12 @@ use cw_units::{Dimensions, SimpleUnit, convert, format_units, parse_unit};
 #[test]
 #[ignore = "needs differential confirmation"]
 fn unconfirmed_unit_spellings() {
-    // evaluateExpression("1 <spelling>", "internalUnits") for each spelling below must succeed
-    // with the listed unit; also try the unit-name strings reported by the units manager.
+    // Decoded reference: the name strings below are NOT in the wide-string pool the parser
+    // matches against; the GNU substitution map registers ouncemass->ounce, ounceforce->ounce
+    // force and tonforce->tonf, but its scope of application is not decoded, so it only
+    // corroborates. The spellings below are this port's choice. evaluateExpression
+    // ("1 <spelling>", "internalUnits") for each spelling must succeed with the listed unit;
+    // also try the unit-name strings reported by the units manager.
     assert_eq!(names::CIRCULAR_MIL, ("circularmil", "cmil"));
     assert_eq!(names::NAUTICAL_MILE, ("nauticalmile", "nmi"));
     assert_eq!(names::FAHRENHEIT_NAME, "fahrenheit");
@@ -24,8 +28,11 @@ fn unconfirmed_unit_spellings() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn magnitude_prefix_support_set() {
-    // For every simple unit, evaluate "1 k<symbol>" and "1 m<symbol>": the set that parses
-    // must equal the units marked as accepting prefixes here.
+    // Decoded mechanism: onSupportsMagnitude is a per-class virtual; the export thunks that host
+    // it also host unrelated methods, so the per-class true/false split is not readable from the
+    // export table. The expectation is SI-style units only (not inch/foot/degree), which is the
+    // set below. For every simple unit, evaluate "1 k<symbol>" and "1 m<symbol>": the set that
+    // parses must equal the units marked as accepting prefixes here.
     let with: Vec<_> = SimpleUnit::ALL
         .iter()
         .filter(|u| u.def().supports_magnitude)
@@ -43,8 +50,13 @@ fn magnitude_prefix_support_set() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn case_plural_and_juxtaposition_rules() {
-    // Compare: "1 MM" (case), "2 inches" (plural), "1 N m" (juxtaposed units) and
-    // "1 kilom" (long prefix with a symbol).
+    // Decoded contract: the search matches the complete input first, then feeds leading
+    // characters into the prefix table one at a time with the residual matched against all four
+    // tables; there is NO binding rule between a prefix form (long/short) and a unit form
+    // (name/symbol). A second fallback that uppercases the whole spelling via a locale facet
+    // parses "INCH" and "FT" (units without magnitudes) but not "MM". So the reference parses
+    // "kilom" (long prefix + symbol), where this port rejects it: the assertion below records
+    // that known divergence. MM, inches and "N m" failures are confirmed.
     assert!(parse_unit("MM").is_err());
     assert!(parse_unit("inches").is_err());
     assert!(parse_unit("N m").is_err());
@@ -54,17 +66,21 @@ fn case_plural_and_juxtaposition_rules() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn canonical_spacing_matches_format_units() {
-    // formatUnits("kg/(m*s)") and formatUnits("N*s/m^2") under Fusion.
+    // The " * " / " / " spacing and the |power| exponent rule are confirmed by recorded
+    // formatUnits outputs (see parse_convert.rs::canonical_spacing_recorded_format_units_outputs
+    // and the reconstruction routine). Unrecorded: the paren form for a multi-factor
+    // denominator and the empty-numerator form. formatUnits("kg/(m*s)") under Fusion.
     let mut s = String::new();
     format_units("kg/(m*s)", &mut s).unwrap();
     assert_eq!(s, "kg / (m * s)");
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn temperature_offset_in_compound_units() {
-    // convert(1, "C/s", "K/s") must be 1 (difference semantics) and convert(1, "C^1", "K") must
-    // be 274.15 if a lone unit to the first power keeps its offset.
+    // Confirmed: the offset path is taken only when the numerator is a single factor to the
+    // first power and the denominator is empty; otherwise the conversion is a product chain of
+    // the no-offset factors starting at 1.0 (numerator multiplied in, denominator divided out),
+    // so C/s converts by difference while a lone unprefixed C keeps its offset.
     assert_eq!(convert(1.0, "C/s", "K/s", None).unwrap(), 1.0);
     assert_eq!(convert(1.0, "C", "K", None).unwrap(), 274.15);
 }
@@ -72,8 +88,12 @@ fn temperature_offset_in_compound_units() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn independent_dimensions() {
-    // Check whether percent, pieces, currency and angle are compatible with a plain number
-    // (evaluateExpression("50 %", "") and ("1 rad", "")). Here they are independent.
+    // Confirmed: angle, solid angle, currency, percentage and pieces are separate unit types, so
+    // % and rad are not compatible with a plain number. Unconfirmed: the exposure value's
+    // quantity assignment (its class entry shows conversion 1.0 / offset 0 only, and its symbol
+    // sits next to cd in the spelling pool). Check whether percent, pieces, currency and angle
+    // are compatible with a plain number (evaluateExpression("50 %", "") and ("1 rad", "")) and
+    // where EV sits. Here they are independent.
     let pct = parse_unit("%").unwrap().dimensions();
     assert_eq!(pct.0[Dimensions::PERCENTAGE], 1);
     assert!(convert(1.0, "%", "", None).is_err());
@@ -87,10 +107,12 @@ fn independent_dimensions() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn prefixed_factor_rounding() {
-    // convert(1, "mm", "internalUnits") must be bit-identical to 0.1, and
-    // convert(1, "in^3", "internalUnits") to 2.54*2.54*2.54 computed left to right.
+    // Confirmed: a unit's base factor is the product of its conversion value raised to its power
+    // times the prefix factor; the expression factor is a chain starting at 1.0 that multiplies
+    // numerator factors and divides denominator factors in written order (powers expanded to
+    // repeated entries), without cancelling equal factors first. So 1 mm is bit-identical to 0.1
+    // internal units, and in^3 is 2.54 multiplied three times left to right.
     assert_eq!(convert(1.0, "mm", "internalUnits", None).unwrap(), 0.1);
     assert_eq!(
         convert(1.0, "in^3", "internalUnits", None).unwrap(),

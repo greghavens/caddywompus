@@ -274,6 +274,21 @@ fn canonical_unit_text() {
 }
 
 #[test]
+fn canonical_spacing_recorded_format_units_outputs() {
+    // Recorded formatUnits outputs (run 20261221T143714Z): canonical text joins factors with
+    // " * ", separates numerator and denominator with " / ", prints a power as ^n with the
+    // exponent omitted when 1, and unknown unit strings raise 6.
+    assert_eq!(fmt_units("cm*cm*cm/s"), "cm^3 / s");
+    assert_eq!(fmt_units("m^3/s"), "m^3 / s");
+    assert_eq!(fmt_units("mm / s"), "mm / s");
+    assert_eq!(fmt_units("in*in"), "in^2");
+    assert_eq!(fmt_units("m/s^2"), "m / s^2");
+    let mut out = String::new();
+    assert_eq!(format_units("meters", &mut out).unwrap_err().api_code(), 6);
+    assert_eq!(format_units("badxx", &mut out).unwrap_err().api_code(), 6);
+}
+
+#[test]
 fn numerator_and_denominator_are_kept_apart() {
     let u = parse_unit("m*s/s").unwrap();
     assert_eq!(u.factors().len(), 3);
