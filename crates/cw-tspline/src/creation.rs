@@ -1339,7 +1339,12 @@ fn build_box_cage(nx: usize, ny: usize, nz: usize, corner: Point3, size: Vector3
     for i in 0..nx {
         for j in 0..ny {
             // Side z = 0 (outward −Z), then z = nz (outward +Z).
-            cage.push_face_loop(&[g(i, j, 0), g(i, j + 1, 0), g(i + 1, j + 1, 0), g(i + 1, j, 0)]);
+            cage.push_face_loop(&[
+                g(i, j, 0),
+                g(i, j + 1, 0),
+                g(i + 1, j + 1, 0),
+                g(i + 1, j, 0),
+            ]);
             cage.push_face_loop(&[
                 g(i, j, nz),
                 g(i + 1, j, nz),
@@ -1351,7 +1356,12 @@ fn build_box_cage(nx: usize, ny: usize, nz: usize, corner: Point3, size: Vector3
     for i in 0..nx {
         for k in 0..nz {
             // Side y = 0 (outward −Y), then y = ny (outward +Y).
-            cage.push_face_loop(&[g(i, 0, k), g(i + 1, 0, k), g(i + 1, 0, k + 1), g(i, 0, k + 1)]);
+            cage.push_face_loop(&[
+                g(i, 0, k),
+                g(i + 1, 0, k),
+                g(i + 1, 0, k + 1),
+                g(i, 0, k + 1),
+            ]);
             cage.push_face_loop(&[
                 g(i, ny, k),
                 g(i, ny, k + 1),
@@ -1363,7 +1373,12 @@ fn build_box_cage(nx: usize, ny: usize, nz: usize, corner: Point3, size: Vector3
     for j in 0..ny {
         for k in 0..nz {
             // Side x = 0 (outward −X), then x = nx (outward +X).
-            cage.push_face_loop(&[g(0, j, k), g(0, j, k + 1), g(0, j + 1, k + 1), g(0, j + 1, k)]);
+            cage.push_face_loop(&[
+                g(0, j, k),
+                g(0, j, k + 1),
+                g(0, j + 1, k + 1),
+                g(0, j + 1, k),
+            ]);
             cage.push_face_loop(&[
                 g(nx, j, k),
                 g(nx, j + 1, k),
@@ -1455,7 +1470,10 @@ fn build_sphere_cage(input: &SphereInput) -> Cage {
     );
     let lat = input.latitude_face_count as usize;
     debug_assert!(lon >= 3 && lat >= 2, "validated before the build");
-    let start = start_angle(!input.is_circular_symmetry && input.base.is_x_symmetric, lon);
+    let start = start_angle(
+        !input.is_circular_symmetry && input.base.is_x_symmetric,
+        lon,
+    );
     let mut cage = Cage::new();
     let rings: Vec<Vec<u32>> = (1..lat)
         .map(|r| {
@@ -1542,7 +1560,13 @@ fn build_torus_cage(input: &TorusInput) -> Cage {
 /// coordinates** of the placement frame; the caller maps both into the
 /// frame.
 fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
-    let flags = |base: &ShapeInputBase| [base.is_x_symmetric, base.is_y_symmetric, base.is_z_symmetric];
+    let flags = |base: &ShapeInputBase| {
+        [
+            base.is_x_symmetric,
+            base.is_y_symmetric,
+            base.is_z_symmetric,
+        ]
+    };
     match input {
         ShapeInput::Box(input) => {
             let size = Vector3::new(input.x_size, input.y_size, input.z_size);
@@ -1560,14 +1584,20 @@ fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
             let centre = Point3::new(input.x_size / 2.0, input.y_size / 2.0, 0.0);
             // The Z flag is ignored for the plane (§5.3).
             let [x, y, _] = flags(&input.base);
-            (build_plane_cage(input), mirror_relation([x, y, false], centre))
+            (
+                build_plane_cage(input),
+                mirror_relation([x, y, false], centre),
+            )
         }
         ShapeInput::Cylinder(input) => {
             let cage = build_cylinder_cage(input);
             let symmetry = if input.is_circular_symmetry {
                 circular_relation(input.symmetric_face_count as usize)
             } else {
-                mirror_relation(flags(&input.base), Point3::new(0.0, 0.0, input.height / 2.0))
+                mirror_relation(
+                    flags(&input.base),
+                    Point3::new(0.0, 0.0, input.height / 2.0),
+                )
             };
             (cage, symmetry)
         }
@@ -1655,7 +1685,10 @@ impl TsplineBodies {
     }
 
     fn allowed(&self) -> bool {
-        creator_allowed(self.context.owner(), self.context.design().is_direct_modeling())
+        creator_allowed(
+            self.context.owner(),
+            self.context.design().is_direct_modeling(),
+        )
     }
 
     /// The browser name of the next created body: sequential
@@ -1714,7 +1747,12 @@ impl TsplineBodies {
     /// Undoes the latest undoable change made to the collection's bodies (one
     /// manager call or one body edit is one step); false when there is none.
     pub fn undo(&mut self) -> bool {
-        let Some(latest) = self.bodies.iter().filter_map(TsplineBody::last_transaction).max() else {
+        let Some(latest) = self
+            .bodies
+            .iter()
+            .filter_map(TsplineBody::last_transaction)
+            .max()
+        else {
             return false;
         };
         for body in &mut self.bodies {
@@ -2647,7 +2685,10 @@ mod tests {
         let body = collection
             .add_by_shape_input(Some(&ShapeInput::Box(input)))
             .expect("created");
-        assert_eq!(body.bounding_box().unwrap().min(), Point3::new(10.0, 20.0, 30.0));
+        assert_eq!(
+            body.bounding_box().unwrap().min(),
+            Point3::new(10.0, 20.0, 30.0)
+        );
     }
 
     // -- §5.1 collection access and TSM import -----------------------------
@@ -2748,7 +2789,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
         assert!(collection.add_by_tsm_file(None).is_err());
-        let missing = std::env::temp_dir().join("cw-tspline-missing-dir").join("x.tsm");
+        let missing = std::env::temp_dir()
+            .join("cw-tspline-missing-dir")
+            .join("x.tsm");
         assert!(
             collection
                 .add_by_tsm_file(Some(missing.to_str().unwrap()))
@@ -2766,8 +2809,16 @@ mod tests {
         collection
             .add_by_shape_input(Some(&ShapeInput::Box(box_input())))
             .expect("created");
-        let serials: Vec<usize> = collection.bodies().iter().map(TsplineBody::serial).collect();
-        let before: Vec<Cage> = collection.bodies().iter().map(|b| b.cage().snapshot()).collect();
+        let serials: Vec<usize> = collection
+            .bodies()
+            .iter()
+            .map(TsplineBody::serial)
+            .collect();
+        let before: Vec<Cage> = collection
+            .bodies()
+            .iter()
+            .map(|b| b.cage().snapshot())
+            .collect();
         let mut manager = collection.manager();
         let input = EditFormInput::new(
             serials.iter().map(|&s| Entity::body(s)).collect(),
@@ -2782,8 +2833,14 @@ mod tests {
         }
         assert!(!collection.undo());
         assert!(collection.redo());
-        assert_eq!(collection.item(0).unwrap().bounding_box().unwrap().min().x, 1.0);
-        assert_eq!(collection.item(1).unwrap().bounding_box().unwrap().min().x, 1.0);
+        assert_eq!(
+            collection.item(0).unwrap().bounding_box().unwrap().min().x,
+            1.0
+        );
+        assert_eq!(
+            collection.item(1).unwrap().bounding_box().unwrap().min().x,
+            1.0
+        );
     }
 
     #[test]
