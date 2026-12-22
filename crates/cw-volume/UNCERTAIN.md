@@ -168,15 +168,12 @@ the volumetric feature map (section 12) where an item exists there.
     the crate propagates the core error (code 100). Isolated in `sampler::set_plane_sampling`;
     test `uncertain_plane_sampling_zero_axis`.
     **Resolved (2026-12-21): code 100 propagates unwrapped.**
-    `setPlaneSampling` runs the axis normalisation
-    (recorded in the registry), so a zero-length copy
-    stays zero-length. The guards
-    pass a zero-length axis (the guard branching recorded in the registry). The perpendicularity call (
-    `isPerpendicularTo`, core layer) throws code 100 with the zero-length-vector
-    diagnostic, recorded in the registry, for either zero-length vector, and the call site has no try/catch — the
-    exception escapes `setPlaneSampling`. The host's code-3 non-orthogonal-axis
-    branch (source line recorded in the registry) is only reached for non-zero non-perpendicular
-    axes. The crate's `ZeroLengthPerpendicularTest` (code 100) matches; the pin is un-ignored.
+    `setPlaneSampling` normalises a copy of the axis, so a zero-length copy stays
+    zero-length. The guards pass a zero-length axis. The perpendicularity test
+    (`isPerpendicularTo`, core layer) throws code 100 with the zero-length-vector diagnostic
+    for either zero-length vector, and nothing catches it — the exception escapes
+    `setPlaneSampling`. The host's code-3 non-orthogonal-axis error is only reached for
+    non-zero non-perpendicular axes. The crate's `ZeroLengthPerpendicularTest` (code 100) matches; the pin is un-ignored.
 12. **U-64b — NaN or overflowing `elementSize`.** A NaN `elementSize` is not refused by the
     `≤ 0` check; the huge count passes it and the point allocation fails. The crate
     saturates the quotient and fails the allocation with code 2; the observable original result is
