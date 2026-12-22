@@ -23,6 +23,7 @@ pub mod paths;
 pub mod permissions;
 pub mod products;
 pub mod store;
+pub mod textcmd;
 pub mod typescript;
 
 pub use error::{AddinError, AddinResult, ErrorCode, last_error};

@@ -1,0 +1,541 @@
+//! The text commands of the `Scripts` and `APIDebug` subject areas.
+//!
+//! **Lookup** ignores case. The full text is first matched exactly against every
+//! `<Area>.<Command>` name. Otherwise it is split at its first `.`: the subject area is
+//! matched exactly, else by a unique prefix among the visible areas (two candidates: no
+//! match); within that area the command is matched by a unique prefix (two candidates: no
+//! match). So `scripts.waituntilr` finds `Scripts.WaitUntilRunning` and `Scripts.Wait`
+//! finds nothing.
+//!
+//! **Arguments** are separated by white space; a double-quoted argument may contain spaces.
+//! A program path is used as given when absolute and otherwise resolved against the
+//! configured test-data folder; it names the entry file.
+//!
+//! **Results** are the exact words `OK`, `SCRIPT ERROR`, `Stopped`, `Failed`,
+//! `All stopped`, `Running` and `Done`; failures (a missing argument, an unknown program, a
+//! timeout) are errors with a message in our own words.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::context::RunStopContext;
+use crate::manager::ScriptManager;
+use crate::paths::EntryPath;
+
+/// A text command of this crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextCommand {
+    /// `Scripts.Run <path>`.
+    Run,
+    /// `Scripts.Stop <path>`.
+    Stop,
+    /// `Scripts.StopAll`.
+    StopAll,
+    /// `Scripts.WaitUntilRunning <path> [seconds]`.
+    WaitUntilRunning,
+    /// `Scripts.WaitUntilStopped <path> [seconds]`.
+    WaitUntilStopped,
+    /// `APIDebug.EventHandlers [<owner>]`.
+    EventHandlers,
+    /// `APIDebug.ReleaseEventHandlers <owner>`.
+    ReleaseEventHandlers,
+}
+
+impl TextCommand {
+    /// Every command with its subject area and name.
+    pub const ALL: [(Self, &'static str, &'static str); 7] = [
+        (Self::Run, "Scripts", "Run"),
+        (Self::Stop, "Scripts", "Stop"),
+        (Self::StopAll, "Scripts", "StopAll"),
+        (Self::WaitUntilRunning, "Scripts", "WaitUntilRunning"),
+        (Self::WaitUntilStopped, "Scripts", "WaitUntilStopped"),
+        (Self::EventHandlers, "APIDebug", "EventHandlers"),
+        (
+            Self::ReleaseEventHandlers,
+            "APIDebug",
+            "ReleaseEventHandlers",
+        ),
+    ];
+
+    /// The full command name, `<Area>.<Command>`.
+    #[must_use]
+    pub fn full_name(self) -> String {
+        Self::ALL
+            .iter()
+            .find(|(command, _, _)| *command == self)
+            .map(|(_, area, name)| format!("{area}.{name}"))
+            .unwrap_or_default()
+    }
+}
+
+/// A command table entry for lookup: subject area, command name, and whether the area is
+/// hidden from prefix matching.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandName<'a> {
+    /// The subject area.
+    pub area: &'a str,
+    /// The command name.
+    pub name: &'a str,
+    /// Whether the area is hidden (it still matches by its exact name).
+    pub hidden_area: bool,
+}
+
+/// Looks a command up by the rules in the module documentation; returns its index in
+/// `table`.
+#[must_use]
+pub fn lookup(text: &str, table: &[CommandName<'_>]) -> Option<usize> {
+    let wanted = text.to_lowercase();
+    if let Some(index) = table
+        .iter()
+        .position(|entry| format!("{}.{}", entry.area, entry.name).to_lowercase() == wanted)
+    {
+        return Some(index);
+    }
+    let (area_part, command_part) = wanted.split_once('.')?;
+    let mut areas: Vec<&str> = Vec::new();
+    for entry in table {
+        if !areas.contains(&entry.area) {
+            areas.push(entry.area);
+        }
+    }
+    let area = match areas.iter().find(|area| area.to_lowercase() == area_part) {
+        Some(area) => *area,
+        None => {
+            let visible = |area: &&str| {
+                table
+                    .iter()
+                    .any(|entry| entry.area == *area && !entry.hidden_area)
+            };
+            let mut hits = areas
+                .iter()
+                .filter(|area| visible(area) && area.to_lowercase().starts_with(area_part));
+            let first = hits.next()?;
+            if hits.next().is_some() {
+                return None;
+            }
+            *first
+        }
+    };
+    let mut hits = table.iter().enumerate().filter(|(_, entry)| {
+        entry.area == area && entry.name.to_lowercase().starts_with(command_part)
+    });
+    let (index, _) = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    Some(index)
+}
+
+/// Splits command arguments at white space, keeping double-quoted runs together.
+#[must_use]
+pub fn split_arguments(text: &str) -> Vec<String> {
+    let mut arguments = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut started = false;
+    for character in text.chars() {
+        match character {
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if started {
+                    arguments.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            c => {
+                current.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        arguments.push(current);
+    }
+    arguments
+}
+
+/// The result of a text command: its output, or an error message.
+pub type CommandResult = Result<String, String>;
+
+/// Runs text commands against a manager.
+#[derive(Debug)]
+pub struct TextCommands<'a> {
+    manager: &'a mut ScriptManager,
+    poll_interval: Duration,
+}
+
+impl<'a> TextCommands<'a> {
+    /// Commands over `manager`, polling every 100 ms while waiting.
+    pub fn new(manager: &'a mut ScriptManager) -> Self {
+        Self {
+            manager,
+            poll_interval: Duration::from_millis(100),
+        }
+    }
+
+    /// Changes the wait poll interval.
+    #[must_use]
+    pub const fn with_poll_interval(mut self, interval: Duration) -> Self {
+        self.poll_interval = interval;
+        self
+    }
+
+    fn resolve(&self, argument: &str) -> EntryPath {
+        let path = Path::new(argument);
+        if path.is_absolute() {
+            EntryPath::new(path)
+        } else {
+            EntryPath::new(self.manager.paths().test_data.join(path))
+        }
+    }
+
+    fn known_program(&self, arguments: &[String]) -> Result<EntryPath, String> {
+        let argument = arguments
+            .first()
+            .ok_or_else(|| "a program path is needed".to_owned())?;
+        let entry = self.resolve(argument);
+        if self.manager.record(&entry).is_none() {
+            return Err(format!("no program is known at {entry}"));
+        }
+        Ok(entry)
+    }
+
+    /// Runs one command line: the command name, then its arguments. An unknown command is
+    /// an error.
+    pub fn execute(&mut self, line: &str) -> CommandResult {
+        let line = line.trim();
+        let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let table: Vec<CommandName<'_>> = TextCommand::ALL
+            .iter()
+            .map(|(_, area, name)| CommandName {
+                area,
+                name,
+                hidden_area: false,
+            })
+            .collect();
+        let index = lookup(name, &table).ok_or_else(|| format!("{name} is not a command"))?;
+        let command = TextCommand::ALL[index].0;
+        self.run(command, &split_arguments(rest))
+    }
+
+    /// Runs one command with its arguments.
+    pub fn run(&mut self, command: TextCommand, arguments: &[String]) -> CommandResult {
+        match command {
+            TextCommand::Run => {
+                let entry = self.known_program(arguments)?;
+                self.manager.set_context(RunStopContext::api_run());
+                Ok(if self.manager.run_script(&entry) {
+                    "OK".to_owned()
+                } else {
+                    crate::hosts::SCRIPT_ERROR.to_owned()
+                })
+            }
+            TextCommand::Stop => {
+                let argument = arguments
+                    .first()
+                    .ok_or_else(|| "a program path is needed".to_owned())?;
+                let entry = self.resolve(argument);
+                self.manager.set_context(RunStopContext::api_stop());
+                Ok(if self.manager.stop_script(&entry) {
+                    "Stopped".to_owned()
+                } else {
+                    "Failed".to_owned()
+                })
+            }
+            TextCommand::StopAll => {
+                if self.manager.fire_closing_down() {
+                    Ok("All stopped".to_owned())
+                } else {
+                    Err("at least one program reported a failed stop".to_owned())
+                }
+            }
+            TextCommand::WaitUntilRunning | TextCommand::WaitUntilStopped => {
+                let want_running = command == TextCommand::WaitUntilRunning;
+                let argument = arguments
+                    .first()
+                    .ok_or_else(|| "a program path is needed".to_owned())?;
+                let entry = self.resolve(argument);
+                let seconds: u64 = match arguments.get(1) {
+                    Some(text) => text
+                        .parse()
+                        .map_err(|_| format!("{text} is not a number of seconds"))?,
+                    None => 10,
+                };
+                self.wait(&entry, want_running, seconds)
+            }
+            TextCommand::EventHandlers => {
+                let owner = arguments.first().map(String::as_str);
+                let listing = self.manager.hub().handler_listing(owner);
+                if listing.is_empty() {
+                    return Ok("None".to_owned());
+                }
+                let lines: Vec<String> = listing
+                    .iter()
+                    .map(|entry| {
+                        format!("{} {}", entry.event, entry.owner.as_deref().unwrap_or("-"))
+                    })
+                    .collect();
+                Ok(format!(
+                    "{} EventHandlers:\n\n{}",
+                    listing.len(),
+                    lines.join("\n")
+                ))
+            }
+            TextCommand::ReleaseEventHandlers => {
+                let owner = arguments
+                    .first()
+                    .ok_or_else(|| "a program entry path is needed".to_owned())?;
+                self.manager.hub().release_all_handlers(owner);
+                Ok("Done".to_owned())
+            }
+        }
+    }
+
+    fn wait(&mut self, entry: &EntryPath, want_running: bool, seconds: u64) -> CommandResult {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        loop {
+            if self.manager.is_running(entry) == want_running {
+                return Ok(if want_running { "Running" } else { "Stopped" }.to_owned());
+            }
+            if Instant::now() >= deadline {
+                return Err(if want_running {
+                    format!("the program was still not running after {seconds} seconds")
+                } else {
+                    format!("the program was still running after {seconds} seconds")
+                });
+            }
+            self.manager.process_idle();
+            std::thread::sleep(self.poll_interval);
+        }
+    }
+}
+
+/// The test-data folder relative command paths resolve against.
+#[must_use]
+pub fn test_data_root(manager: &ScriptManager) -> PathBuf {
+    manager.paths().test_data.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manager::tests::{Fixture, Script};
+
+    fn table() -> Vec<CommandName<'static>> {
+        vec![
+            CommandName {
+                area: "Scripts",
+                name: "Run",
+                hidden_area: false,
+            },
+            CommandName {
+                area: "Scripts",
+                name: "Stop",
+                hidden_area: false,
+            },
+            CommandName {
+                area: "Scripts",
+                name: "StopAll",
+                hidden_area: false,
+            },
+            CommandName {
+                area: "Python",
+                name: "RunScript",
+                hidden_area: false,
+            },
+            CommandName {
+                area: "Sketch",
+                name: "Show",
+                hidden_area: false,
+            },
+            CommandName {
+                area: "Secret",
+                name: "Do",
+                hidden_area: true,
+            },
+        ]
+    }
+
+    #[test]
+    fn lookup_rules() {
+        let table = table();
+        assert_eq!(lookup("scripts.stop", &table), Some(1));
+        assert_eq!(lookup("SCRIPTS.STOPALL", &table), Some(2));
+        // `Stop` is a prefix of `StopAll`, so only the exact full name finds it.
+        assert_eq!(lookup("Scripts.Sto", &table), None);
+        assert_eq!(lookup("Python.Run", &table), Some(3));
+        assert_eq!(lookup("py.r", &table), Some(3));
+        assert_eq!(lookup("Scr.Run", &table), Some(0));
+        // Two areas start with `S`.
+        assert_eq!(lookup("S.Run", &table), None);
+        // A hidden area matches only by its exact name.
+        assert_eq!(lookup("Sec.Do", &table), None);
+        assert_eq!(lookup("secret.d", &table), Some(5));
+        assert_eq!(lookup("Scripts", &table), None);
+        assert_eq!(lookup("Scripts.Nope", &table), None);
+    }
+
+    #[test]
+    fn arguments_split_and_quote() {
+        assert_eq!(
+            split_arguments(r#"  "/a b/c.py"  5 x"#),
+            ["/a b/c.py", "5", "x"]
+        );
+        assert_eq!(split_arguments(r#""""#), [""]);
+        assert!(split_arguments("   ").is_empty());
+    }
+
+    #[test]
+    fn run_stop_and_results() {
+        let mut fixture = Fixture::new();
+        let addin = fixture.add_program("Panel", "addin", Script::default());
+        let broken = fixture.add_program(
+            "Broken",
+            "addin",
+            Script {
+                fail_run: true,
+                ..Script::default()
+            },
+        );
+        let mut commands = TextCommands::new(&mut fixture.manager);
+        assert_eq!(
+            commands.execute(&format!("Scripts.Run \"{addin}\"")),
+            Ok("OK".to_owned())
+        );
+        assert_eq!(
+            commands.execute(&format!("scripts.run {broken}")),
+            Ok("SCRIPT ERROR".to_owned())
+        );
+        assert!(commands.execute("Scripts.Run").is_err());
+        let unknown = commands.execute("Scripts.Run /nowhere/X/X.py").unwrap_err();
+        assert!(unknown.contains("/nowhere/X/X.py"));
+        assert_eq!(
+            commands.execute(&format!("Scripts.Stop {addin}")),
+            Ok("Stopped".to_owned())
+        );
+        assert_eq!(
+            commands.execute("Scripts.StopAll"),
+            Ok("All stopped".to_owned())
+        );
+        assert!(commands.execute("Scripts.Nope").is_err());
+    }
+
+    #[test]
+    fn stop_reports_failed_and_stop_all_reports_failures() {
+        let mut fixture = Fixture::new();
+        let stubborn = fixture.add_program(
+            "Stubborn",
+            "addin",
+            Script {
+                stop_result: Some(false),
+                ..Script::default()
+            },
+        );
+        let other = fixture.add_program(
+            "Other",
+            "addin",
+            Script {
+                fail_stop: true,
+                ..Script::default()
+            },
+        );
+        fixture.manager.run_script(&stubborn);
+        fixture.manager.run_script(&other);
+        let mut commands = TextCommands::new(&mut fixture.manager);
+        assert_eq!(
+            commands.execute(&format!("Scripts.Stop {stubborn}")),
+            Ok("Failed".to_owned())
+        );
+        assert!(commands.execute("Scripts.StopAll").is_err());
+    }
+
+    #[test]
+    fn relative_paths_resolve_against_the_test_data_folder() {
+        let mut fixture = Fixture::new();
+        let root = fixture.manager.paths().test_data.clone();
+        let entry = fixture.write_program(
+            &root,
+            "Rel",
+            r#"{"product": "Fusion", "type": "addin"}"#,
+            Script::default(),
+        );
+        fixture.scan(&root, crate::enums::LocationType::USER);
+        let mut commands = TextCommands::new(&mut fixture.manager);
+        assert_eq!(
+            commands.execute("Scripts.Run Rel/Rel.py"),
+            Ok("OK".to_owned())
+        );
+        assert_eq!(test_data_root(commands.manager), root);
+        assert!(commands.manager.is_running(&entry));
+    }
+
+    #[test]
+    fn waits_pump_idle_work_and_time_out() {
+        let mut fixture = Fixture::new();
+        let addin = fixture.add_program("Panel", "addin", Script::default());
+        fixture.manager.queue_run(addin.clone());
+        let mut commands =
+            TextCommands::new(&mut fixture.manager).with_poll_interval(Duration::from_millis(1));
+        assert_eq!(
+            commands.execute(&format!("Scripts.WaitUntilRunning {addin} 5")),
+            Ok("Running".to_owned())
+        );
+        let timeout = commands
+            .execute(&format!("Scripts.WaitUntilStopped {addin} 0"))
+            .unwrap_err();
+        assert!(timeout.contains('0'));
+        commands
+            .manager
+            .runtime(&addin)
+            .unwrap()
+            .request_terminate();
+        assert_eq!(
+            commands.execute(&format!("Scripts.WaitUntilStopped {addin}")),
+            Ok("Stopped".to_owned())
+        );
+        assert!(
+            commands
+                .execute(&format!("Scripts.WaitUntilRunning {addin} x"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn handler_listing_and_release() {
+        use crate::events::{CustomEventArgs, EventHandler};
+        use std::rc::Rc;
+        struct Noop;
+        impl EventHandler<CustomEventArgs> for Noop {
+            fn notify(&self, _args: &CustomEventArgs) {}
+        }
+        let mut fixture = Fixture::new();
+        let event = fixture.manager.custom_events().register("tick").unwrap();
+        let handler: Rc<dyn EventHandler<CustomEventArgs>> = Rc::new(Noop);
+        fixture
+            .manager
+            .hub()
+            .active_scripts()
+            .with("/p/A/A.py", "run", || event.add(&handler));
+        let mut commands = TextCommands::new(&mut fixture.manager);
+        let listing = commands.execute("APIDebug.EventHandlers").unwrap();
+        assert!(listing.starts_with("1 EventHandlers:\n\n"));
+        assert!(listing.contains("tick") && listing.contains("/p/A/A.py"));
+        assert_eq!(
+            commands.execute("APIDebug.EventHandlers /p/B/B.py"),
+            Ok("None".to_owned())
+        );
+        assert!(commands.execute("APIDebug.ReleaseEventHandlers").is_err());
+        assert_eq!(
+            commands.execute("APIDebug.ReleaseEventHandlers /p/A/A.py"),
+            Ok("Done".to_owned())
+        );
+        assert_eq!(
+            commands.execute("APIDebug.EventHandlers"),
+            Ok("None".to_owned())
+        );
+        assert_eq!(TextCommand::StopAll.full_name(), "Scripts.StopAll");
+    }
+}
