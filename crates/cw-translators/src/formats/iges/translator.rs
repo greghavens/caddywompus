@@ -1,0 +1,563 @@
+//! The IGES consumer and producer (`ATF::IGESConsumer`, `ATF::IGESProducer`): the
+//! translation-run side of the writer and the reader.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use super::read::read;
+use super::write::write;
+use crate::atf::model::{NodeId, Universe};
+use crate::atf::processor::{
+    ConsumeContext, Consumer, ConsumptionReturn, EventManager, Producer, Severity,
+};
+use crate::clock::LocalTime;
+use crate::error::{FileErrorCode, Result, TranslatorError};
+use crate::options::{IgesConsumerOptions, IgesProducerOptions};
+
+/// The file name extensions of IGES files.
+pub const IGES_EXTENSIONS: [&str; 2] = ["igs", "iges"];
+
+/// The global-section date form `YYYYMMDD.HHNNSS`.
+#[must_use]
+pub fn iges_date(t: &LocalTime) -> String {
+    format!(
+        "{:04}{:02}{:02}.{:02}{:02}{:02}",
+        t.year, t.month, t.day, t.hour, t.minute, t.second
+    )
+}
+
+/// `ATF::IGESConsumer`: records the objects the run admits and writes them at the end.
+#[derive(Debug)]
+pub struct IgesConsumer {
+    path: PathBuf,
+    options: IgesConsumerOptions,
+    admitted: HashSet<NodeId>,
+    stamp: Option<LocalTime>,
+}
+
+impl IgesConsumer {
+    /// A consumer writing to `path`.
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>, options: IgesConsumerOptions) -> Self {
+        Self {
+            path: path.into(),
+            options,
+            admitted: HashSet::new(),
+            stamp: None,
+        }
+    }
+
+    /// Uses a fixed time stamp instead of the current local time.
+    #[must_use]
+    pub fn with_stamp(mut self, stamp: LocalTime) -> Self {
+        self.stamp = Some(stamp);
+        self
+    }
+}
+
+impl Consumer for IgesConsumer {
+    fn begin_process(&mut self, _u: &Universe, _e: &mut EventManager) -> Result<()> {
+        self.admitted.clear();
+        Ok(())
+    }
+
+    fn consume(
+        &mut self,
+        _u: &Universe,
+        ctx: &ConsumeContext,
+        _events: &mut EventManager,
+    ) -> ConsumptionReturn {
+        self.admitted.insert(ctx.node);
+        ConsumptionReturn::Release
+    }
+
+    fn end_process(&mut self, u: &Universe, events: &mut EventManager) -> Result<()> {
+        let stamp = self.stamp.unwrap_or_else(crate::clock::now);
+        let name = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let text = write(
+            u,
+            Some(&self.admitted),
+            &name,
+            &self.options,
+            &iges_date(&stamp),
+            events,
+        )?;
+        let mut file = match std::fs::File::create(&self.path) {
+            Ok(f) => f,
+            Err(e) => {
+                events.object(
+                    Severity::Warning,
+                    None,
+                    format!("{} not written: {e}", self.path.display()),
+                );
+                return Ok(());
+            }
+        };
+        std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| {
+            TranslatorError::file(
+                FileErrorCode::Unknown,
+                format!("{}: {e}", self.path.display()),
+            )
+        })
+    }
+}
+
+/// `ATF::IGESProducer`: reads an IGES file.
+#[derive(Debug)]
+pub struct IgesProducer {
+    path: PathBuf,
+    options: IgesProducerOptions,
+}
+
+impl IgesProducer {
+    /// A producer reading `path`.
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>, options: IgesProducerOptions) -> Self {
+        Self {
+            path: path.into(),
+            options,
+        }
+    }
+}
+
+impl Producer for IgesProducer {
+    fn load_universe(&mut self, events: &mut EventManager) -> Result<Universe> {
+        let bytes =
+            std::fs::read(&self.path).map_err(|e| TranslatorError::io(&self.path, &e, false))?;
+        let name = self
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        read(&bytes, &name, &self.options, events)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::atf::filter::ProcessorOptions;
+    use crate::atf::model::{AtfData, AtfNode, RenderStyle, Rgba};
+    use crate::atf::processor::{HostProductInfo, TranslationProcessor};
+    use crate::atf::settings::TessellationSettings;
+    use crate::formats::iges::file::parse;
+    use crate::tess::{mesh_volume, tessellate_body};
+    use crate::units::AtfUnit;
+    use cw_brep::{BRepBody, OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_math::{Matrix4, Point3, Vector3};
+
+    struct Once(Option<Universe>);
+    impl Producer for Once {
+        fn load_universe(&mut self, _: &mut EventManager) -> Result<Universe> {
+            self.0.take().ok_or_else(|| TranslatorError::failed("once"))
+        }
+    }
+
+    fn volume(b: &BRepBody) -> f64 {
+        let s = TessellationSettings {
+            surface_tolerance: 1e-2,
+            ..TessellationSettings::default()
+        };
+        mesh_volume(&tessellate_body(b, &s).unwrap())
+    }
+
+    fn area(b: &BRepBody) -> f64 {
+        let s = TessellationSettings {
+            surface_tolerance: 1e-2,
+            ..TessellationSettings::default()
+        };
+        let m = tessellate_body(b, &s).unwrap();
+        m.triangles
+            .iter()
+            .map(|t| {
+                let p = |k: usize| m.positions[t[k] as usize];
+                (p(1) - p(0)).cross(p(2) - p(0)).length() / 2.0
+            })
+            .sum()
+    }
+
+    fn bodies() -> Vec<(&'static str, BRepBody)> {
+        let m = TemporaryBRepManager::get();
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(1.0, 2.0, 3.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            2.0,
+            3.0,
+            4.0,
+        )
+        .unwrap();
+        vec![
+            ("Box", m.create_box(&obb).unwrap()),
+            (
+                "Cylinder",
+                m.create_cylinder_or_cone(
+                    Point3::new(0.0, 0.0, 0.0),
+                    1.5,
+                    Point3::new(0.0, 0.0, 4.0),
+                    1.5,
+                )
+                .unwrap()
+                .unwrap(),
+            ),
+            (
+                "Cone",
+                m.create_cylinder_or_cone(
+                    Point3::new(0.0, 0.0, 0.0),
+                    2.0,
+                    Point3::new(1.0, 0.0, 3.0),
+                    0.5,
+                )
+                .unwrap()
+                .unwrap(),
+            ),
+            (
+                "Sphere",
+                m.create_sphere(Point3::new(1.0, 1.0, 1.0), 2.0).unwrap(),
+            ),
+            (
+                "Torus",
+                m.create_torus(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Vector3::new(0.0, 1.0, 0.0),
+                    3.0,
+                    1.0,
+                )
+                .unwrap(),
+            ),
+        ]
+    }
+
+    fn universe(unit: AtfUnit, solid: bool) -> Universe {
+        let mut u = Universe::new("Parts", Some(unit), false);
+        let red = u.add(AtfNode::new(
+            "Red paint",
+            AtfData::RenderStyle(RenderStyle {
+                color: Rgba {
+                    r: 255,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                },
+                texture: None,
+            }),
+        ));
+        let root = u.root();
+        for (k, (name, b)) in bodies().into_iter().enumerate() {
+            let mut n = AtfNode::new(
+                name,
+                AtfData::Brep {
+                    body: Box::new(b),
+                    solid,
+                },
+            );
+            if k == 0 {
+                n.style = Some(red);
+            }
+            u.add_child(root, n);
+        }
+        u
+    }
+
+    fn write_with(u: &Universe, o: &IgesConsumerOptions) -> String {
+        let mut ev = EventManager::default();
+        write(u, None, "t.igs", o, "20261222.101500", &mut ev).unwrap()
+    }
+
+    fn breps(u: &Universe) -> Vec<(&str, &BRepBody, bool)> {
+        u.nodes()
+            .iter()
+            .filter_map(|n| match &n.data {
+                AtfData::Brep { body, solid } => Some((n.name.as_str(), &**body, *solid)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn solids_round_trip_as_brep_objects_in_each_unit() {
+        let originals = bodies();
+        for unit in [AtfUnit::Millimeter, AtfUnit::Inch, AtfUnit::Centimeter] {
+            let u = universe(unit, true);
+            let text = write_with(&u, &IgesConsumerOptions::default());
+            for l in text.lines() {
+                assert_eq!(l.len(), 80);
+            }
+            let (f, _) = parse(text.as_bytes()).unwrap();
+            assert_eq!(f.entities.iter().filter(|e| e.kind == 186).count(), 5);
+            let back = read(
+                text.as_bytes(),
+                "t",
+                &IgesProducerOptions::default(),
+                &mut EventManager::default(),
+            )
+            .unwrap();
+            assert_eq!(back.file.length_unit, Some(unit));
+            let got = breps(&back);
+            assert_eq!(got.len(), 5, "{unit:?}");
+            for ((name, b, solid), (oname, ob)) in got.iter().zip(&originals) {
+                assert_eq!(name, oname);
+                assert!(solid);
+                let (v0, v1) = (volume(ob), volume(b));
+                assert!((v0 - v1).abs() < 2e-3 * v0, "{unit:?} {name}: {v0} {v1}");
+            }
+            // The style came back on the box.
+            let bx = back.nodes().iter().find(|n| n.name == "Box").unwrap();
+            let st = bx.style.unwrap();
+            assert!(
+                matches!(&back.node(st).data, AtfData::RenderStyle(r) if r.color.r == 255 && r.color.g == 0)
+            );
+            assert_eq!(back.node(st).name, "Red paint");
+        }
+    }
+
+    #[test]
+    fn analytic_faces_and_surface_outputs() {
+        let originals = bodies();
+        let u = universe(AtfUnit::Millimeter, true);
+        // Analytic face entities in the B-rep objects.
+        let o = IgesConsumerOptions {
+            solid_face_type: 1,
+            ..IgesConsumerOptions::default()
+        };
+        let text = write_with(&u, &o);
+        let (f, _) = parse(text.as_bytes()).unwrap();
+        for k in [190, 192, 194, 196, 198] {
+            assert!(f.entities.iter().any(|e| e.kind == k), "{k}");
+        }
+        let back = read(
+            text.as_bytes(),
+            "t",
+            &IgesProducerOptions::default(),
+            &mut EventManager::default(),
+        )
+        .unwrap();
+        for ((name, b, _), (_, ob)) in breps(&back).iter().zip(&originals) {
+            let (v0, v1) = (volume(ob), volume(b));
+            assert!((v0 - v1).abs() < 2e-3 * v0, "analytic {name}: {v0} {v1}");
+        }
+        // Solids as bounded surfaces in a group, and as trimmed surfaces.
+        for (out, kind) in [(0, 143), (1, 144)] {
+            let o = IgesConsumerOptions {
+                solid_output_type: 0,
+                surface_output_type: out,
+                ..IgesConsumerOptions::default()
+            };
+            let text = write_with(&u, &o);
+            let (f, _) = parse(text.as_bytes()).unwrap();
+            assert_eq!(
+                f.entities
+                    .iter()
+                    .filter(|e| e.kind == 402 && e.form == 7)
+                    .count(),
+                5
+            );
+            let faces = f.entities.iter().filter(|e| e.kind == kind).count();
+            assert!(faces >= 5 + 6, "{kind}: {faces}");
+            if kind == 144 {
+                // Parameter-space curves: dependent, use flag 05.
+                assert!(
+                    f.entities.iter().any(|e| e.kind == 126
+                        && e.status.use_flag == 5
+                        && e.status.subordinate == 1)
+                );
+            }
+            let mut ev = EventManager::default();
+            let back = read(
+                text.as_bytes(),
+                "t",
+                &IgesProducerOptions::default(),
+                &mut ev,
+            )
+            .unwrap();
+            assert!(ev.events().is_empty(), "{kind}: {:?}", ev.events());
+            let sheets = breps(&back);
+            assert_eq!(
+                sheets.len(),
+                faces,
+                "{kind}: {:?}",
+                sheets.iter().map(|(n, _, _)| *n).collect::<Vec<_>>()
+            );
+            assert!(sheets.iter().all(|(_, _, solid)| !solid));
+            // Each original's surface area is the sum over its faces.
+            let total: f64 = sheets.iter().map(|(_, b, _)| area(b)).sum();
+            let want: f64 = originals.iter().map(|(_, b)| area(b)).sum();
+            assert!((total - want).abs() < 3e-3 * want, "{kind}: {total} {want}");
+        }
+        // Wireframe: the edges as free curves.
+        let o = IgesConsumerOptions {
+            solid_output_type: 2,
+            ..IgesConsumerOptions::default()
+        };
+        let text = write_with(&u, &o);
+        let back = read(
+            text.as_bytes(),
+            "t",
+            &IgesProducerOptions::default(),
+            &mut EventManager::default(),
+        )
+        .unwrap();
+        assert!(breps(&back).is_empty());
+        let curves = back
+            .nodes()
+            .iter()
+            .filter(|n| matches!(n.data, AtfData::Curve(_)))
+            .count();
+        // 12 box edges, the two circles of the cylinder and of the cone (the kernel's
+        // side faces have no seam edge), the sphere's and torus's none.
+        assert_eq!(curves, 12 + 2 + 2);
+    }
+
+    #[test]
+    fn assemblies_names_hidden_curves_and_sets() {
+        let m = TemporaryBRepManager::get();
+        let mut u = Universe::new("Asm", Some(AtfUnit::Millimeter), true);
+        let part = u.add(AtfNode::new("Ball", AtfData::Part { children: vec![] }));
+        let mut hidden = AtfNode::new(
+            "Hidden ball",
+            AtfData::Brep {
+                body: Box::new(m.create_sphere(Point3::new(0.0, 0.0, 0.0), 1.0).unwrap()),
+                solid: true,
+            },
+        );
+        hidden.visible = false;
+        u.add_child(part, hidden);
+        let line = cw_geom::Line3D::create(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0))
+            .unwrap();
+        u.add_child(
+            part,
+            AtfNode::new("Diagonal", AtfData::Curve(cw_geom::Curve3D::Line(line))),
+        );
+        let set = u.add_child(
+            part,
+            AtfNode::new("Marks", AtfData::GeometricSet { children: vec![] }),
+        );
+        u.add_child(
+            set,
+            AtfNode::new("Mark", AtfData::Point(Point3::new(1.0, 2.0, 3.0))),
+        );
+        let root = u.root();
+        for (k, x) in [0.0, 5.0].iter().enumerate() {
+            let mut t = Matrix4::IDENTITY;
+            t.m[0][3] = *x;
+            u.add_child(
+                root,
+                AtfNode::new(
+                    format!("Ball:{}", k + 1),
+                    AtfData::Instance {
+                        target: part,
+                        transform: t,
+                    },
+                ),
+            );
+        }
+        let text = write_with(&u, &IgesConsumerOptions::default());
+        let (f, _) = parse(text.as_bytes()).unwrap();
+        assert_eq!(f.entities.iter().filter(|e| e.kind == 308).count(), 1);
+        assert_eq!(f.entities.iter().filter(|e| e.kind == 408).count(), 2);
+        assert!(
+            f.entities
+                .iter()
+                .any(|e| e.kind == 186 && e.status.blank == 1)
+        );
+        // One name entity per distinct name.
+        let names: Vec<&str> = f
+            .entities
+            .iter()
+            .filter(|e| e.kind == 406 && e.form == 15)
+            .filter_map(|e| match e.p(1) {
+                Some(crate::formats::iges::file::Param::Str(s)) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut dedup = names.clone();
+        dedup.sort_unstable();
+        dedup.dedup();
+        assert_eq!(names.len(), dedup.len());
+        let back = read(
+            text.as_bytes(),
+            "asm",
+            &IgesProducerOptions::default(),
+            &mut EventManager::default(),
+        )
+        .unwrap();
+        assert!(back.is_assembly());
+        let occ = back.occurrences();
+        // Two placed balls, two curves and two set members (the root's own part is empty).
+        let balls: Vec<_> = occ
+            .iter()
+            .filter(|o| matches!(back.node(o.node).data, AtfData::Brep { .. }))
+            .collect();
+        assert_eq!(balls.len(), 2);
+        assert!(balls.iter().all(|o| !back.node(o.node).visible));
+        let xs: Vec<f64> = balls.iter().map(|o| o.world.m[0][3]).collect();
+        assert!(xs.contains(&0.0) && xs.iter().any(|x| (x - 5.0).abs() < 1e-12));
+        assert!(
+            back.nodes()
+                .iter()
+                .any(|n| n.name == "Diagonal" && matches!(n.data, AtfData::Curve(_)))
+        );
+        let marks = back.nodes().iter().find(|n| n.name == "Marks").unwrap();
+        let AtfData::GeometricSet { children } = &marks.data else {
+            panic!("set")
+        };
+        assert_eq!(children.len(), 1);
+        assert!(
+            matches!(back.node(children[0]).data, AtfData::Point(p) if p.distance_to(Point3::new(1.0, 2.0, 3.0)) < 1e-12)
+        );
+    }
+
+    #[test]
+    fn consumer_run_and_reader_errors() {
+        let dir = std::env::temp_dir().join(format!("cw-iges-run-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.igs");
+        let mut c = IgesConsumer::new(&path, IgesConsumerOptions::default())
+            .with_stamp(crate::clock::at_offset(1_766_400_000, 3600));
+        let mut p = Once(Some(universe(AtfUnit::Millimeter, true)));
+        let mut proc = TranslationProcessor::new(
+            HostProductInfo::new("t"),
+            &mut p,
+            &mut c,
+            ProcessorOptions::default(),
+        );
+        assert!(proc.process());
+        drop(proc);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("15H20251222.114000"));
+        let mut prod = IgesProducer::new(&path, IgesProducerOptions::default());
+        assert_eq!(
+            breps(&prod.load_universe(&mut EventManager::default()).unwrap()).len(),
+            5
+        );
+        // No global section: an invalid file; nothing readable: an empty file.
+        let err = read(
+            b"not iges",
+            "x",
+            &IgesProducerOptions::default(),
+            &mut EventManager::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.kind,
+            crate::error::ErrorKind::File(FileErrorCode::InvalidFile)
+        );
+        let empty = crate::formats::iges::file::IgesFile::default().write();
+        let err = read(
+            empty.as_bytes(),
+            "x",
+            &IgesProducerOptions::default(),
+            &mut EventManager::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.kind,
+            crate::error::ErrorKind::File(FileErrorCode::EmptyFile)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
