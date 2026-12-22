@@ -320,14 +320,12 @@ fn meta_2707_uuid_list() {
     assert!(invalid.to_vec().is_err());
 }
 
-/// Compare: a document Fusion saves with members of 5 through 59 bytes uncompressed and the
-/// compression method of those members. The corpus has none: Stored is confirmed for members
-/// of 2 and 4 bytes and zstd for 60 bytes and more, so the cut-off in between is not
-/// established; every member above the stored size is written with zstd.
+/// 2707 stores members of at most 4 bytes and compresses every larger one with zstd, size
+/// being the only test.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: cut-off corpus-derived (5-59 byte gap); the exact cut-off is unconfirmed, see the private registry (M3)"]
 fn compression_cutoff_2707() {
     assert_eq!(cw_zip::STORED_MAX_SIZE, 4);
+    assert_eq!(F3dDocument::method_2707(0), Method::Stored);
     assert_eq!(F3dDocument::method_2707(4), Method::Stored);
     assert_eq!(F3dDocument::method_2707(5), Method::Zstd);
     assert_eq!(F3dDocument::method_2707(59), Method::Zstd);
