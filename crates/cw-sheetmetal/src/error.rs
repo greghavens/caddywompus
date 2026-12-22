@@ -1,23 +1,21 @@
 //! Failure identifiers and the error type of the sheet-metal layer.
 //!
-//! Every validation failure of an API member is logged as a (message, code) pair to the
+//! Every validation failure of an API member is recorded as a (message, code) pair in the
 //! last-error record, and the member returns its zero value — null for factories, `false`
-//! for setters. [`SheetMetalError`] reproduces the (message, code) pairs;
-//! [`SheetMetalError::code`] gives the Fusion error code and [`SheetMetalError::message`] the
-//! logged string, which matches the reference behaviour.
+//! for setters. [`SheetMetalError`] carries the pair: [`SheetMetalError::code`] is the API
+//! error code and [`SheetMetalError::message`] the recorded text.
 //!
-//! The `failure` module holds the compute failure identifiers the sheet-metal compute reports
-//! into the compute status (§6.10, §12.5, §12.6, §16.4); [`failure::code`] maps an identifier
-//! onto the feature-layer error code used when the failure surfaces through the API.
+//! The `failure` module holds the compute failure codes the sheet-metal compute reports
+//! into the compute status (§6.10, §12.5, §12.6, §16.4); [`failure::code`] maps a failure
+//! code onto the feature-layer error code used when the failure surfaces through the API.
 
 use cw_features::FeatureErrorCode;
 use std::fmt;
 
-/// The compute failure identifiers of the sheet-metal area, as reported into the compute status.
+/// The compute failure codes of the sheet-metal area, as reported into the compute status.
 ///
-/// The identifiers are the status IDs the sheet-metal compute reports into the compute
-/// status; they are not thrown codes. [`code`] gives the feature-layer code the identifier surfaces
-/// with when it reaches the API layer.
+/// [`code`] gives the feature-layer error code a failure code surfaces with when it reaches
+/// the API layer.
 pub mod failure {
     use super::FeatureErrorCode;
     /// Edge flange: the profile/angle test failed (§6.11; measured with angle π).
@@ -147,10 +145,10 @@ pub mod failure {
     /// Lofted flange (§7.1, U-33): the compute received fewer than two profile bodies.
     pub const LOFT_MIN_PROFILES_NOT_MEET: &str = "LOFT_MIN_PROFILES_NOT_MEET";
     /// Lofted flange (§7.1): the profile selection is invalid.
-    pub const LOFTED_FLANGE_INVALID_SELECTION: &str = "LoftedFlangeInvalidSelection";
+    pub const LOFTED_FLANGE_INVALID_SELECTION: &str = "LOFTED_FLANGE_INVALID_SELECTION";
     /// Lofted flange (§7.1): the two sketch profiles could not be merged.
     pub const LOFTED_FLANGE_UNABLE_TO_MERGE_SKETCH_PROFILES: &str =
-        "LoftedFlangeUnableToMergeSketchProfiles";
+        "LOFTED_FLANGE_UNABLE_TO_MERGE_SKETCH_PROFILES";
     /// Hem (§8.4): the flat-hem inputs failed the compute validation.
     pub const SM_HEM_FLAT_INVALID_INPUTS: &str = "SM_HEM_FLAT_INVALID_INPUTS";
     /// Hem (§8.4): the open-hem inputs failed the compute validation.
@@ -176,7 +174,7 @@ pub mod failure {
     /// Rip (§9.2): the rip edge is not tangent-continuous.
     pub const RIP_NOT_TANGENT_CONTINUOUS: &str = "RIP_NOT_TANGENT_CONTINUOUS";
     /// Rip (§9.2): the two between-points entities do not lie on the same sheet-metal face.
-    pub const RIP_BETWEEN_POINTS_NO_SHARED_FACE: &str = "RipBetweenPointsNoSharedFace";
+    pub const RIP_BETWEEN_POINTS_NO_SHARED_FACE: &str = "RIP_BETWEEN_POINTS_NO_SHARED_FACE";
     /// Corner closure (§10.4 step 1): an edge reference is empty.
     pub const CORNER_INVALID_EDGE_SELECTION: &str = "CORNER_INVALID_EDGE_SELECTION";
     /// Corner closure (§10.4 step 2): the overlap fraction is outside [0, 1].
@@ -224,11 +222,10 @@ pub mod failure {
     pub const JOIN_BY_BEND_BODY_SPLIT: &str = "JOIN_BY_BEND_BODY_SPLIT";
     /// Join by bend (§11): a stored edge reference no longer resolves.
     pub const JOIN_BY_BEND_EDGE_REFERENCE_LOST: &str = "JOIN_BY_BEND_EDGE_REFERENCE_LOST";
-    /// Join by bend (§11): the effective bend radius is below 0.001 cm or not finite; the
-    /// failure is reported under this key.
-    pub const JOIN_BY_BEND_INVALID_BEND_RADIUS: &str = "JoinByBendComputeUtil.InvalidBendRadius";
+    /// Join by bend (§11): the effective bend radius is below 0.001 cm or not finite.
+    pub const JOIN_BY_BEND_INVALID_BEND_RADIUS: &str = "JOIN_BY_BEND_INVALID_BEND_RADIUS";
     /// Join by bend (§11): the compute has no valid context.
-    pub const JOIN_BY_BEND_INVALID_CONTEXT: &str = "JoinByBendComputeUtil.InvalidContext";
+    pub const JOIN_BY_BEND_INVALID_CONTEXT: &str = "JOIN_BY_BEND_INVALID_CONTEXT";
 
     /// The feature-layer code a compute failure identifier surfaces with. Compute failures are
     /// status IDs, not thrown codes; when one reaches the API layer it is logged as
@@ -241,36 +238,33 @@ pub mod failure {
 
 /// Failure of a sheet-metal factory, setter or editing operation.
 ///
-/// Factories return `Err` where Fusion returns null, setters `Err` where Fusion returns
-/// `false`. [`SheetMetalError::message`] is the string Fusion logs (values are interpolated
-/// with the default six-significant-digit float formatting).
+/// Factories return `Err` where the API returns null, setters `Err` where it returns
+/// `false`. [`SheetMetalError::code`] is the API error code and
+/// [`SheetMetalError::message`] the text recorded with it as the last error (values are
+/// written with the six-significant-digit formatting of [`fmt6`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SheetMetalError {
-    /// An internal check failed: message `"InternalValidationError : <cond>"`, code
-    /// [`FeatureErrorCode::InternalValidationError`]. The condition string names the broken
-    /// internal state; conditions this crate models without a confirmed text are registered
-    /// in `UNCERTAIN.md`.
+    /// An internal consistency check failed; the text says which, code
+    /// [`FeatureErrorCode::InternalValidationError`].
     InternalValidation(&'static str),
-    /// An argument was rejected: the message names the rejected argument, code
+    /// An argument or request was rejected; the text says why, code
     /// [`FeatureErrorCode::BadApiCallError`].
     BadApi(&'static str),
-    /// A rule value evaluated at or below its lower bound: message
-    /// `"<Name> set failed: <value> < <min> min"`, code
-    /// [`FeatureErrorCode::BadApiCallError`]. `<value>` and `<min>` are formatted like the
-    /// rule-value expression text (stream default float, six significant digits, §22.1).
+    /// A rule value evaluated at or below its lower bound, code
+    /// [`FeatureErrorCode::BadApiCallError`]. The message names the value and gives the
+    /// evaluated value and the bound in cm (§4.3, §22.1).
     ValueBelowMin {
-        /// The bound-failure name of the message (`"Thickness"`, `"Bend Radius"`, …).
+        /// The name of the rule value (`"thickness"`, `"bend radius"`, …).
         name: &'static str,
         /// The evaluated value in cm.
         value: f64,
         /// The rejected-at-or-below bound in cm.
         min: f64,
     },
-    /// A thickness set passed its bounds but the dependent-parameter refresh reported a problem:
-    /// message `"Thickness set failed: <report>"`, code [`FeatureErrorCode::BadApiCallError`].
+    /// A thickness change passed its own bound but would push a dependent rule value below
+    /// its bound; the report names that value, code [`FeatureErrorCode::BadApiCallError`].
     ThicknessUpdateFailed(String),
-    /// The rule-update settings request failed: message
-    /// `"Failed to update sheet metal rule value: <status>"`, code
+    /// A rule value could not be written back to its rule; the status says why, code
     /// [`FeatureErrorCode::BadApiCallError`].
     RuleUpdateFailed(String),
     /// The underlying model object is gone: code
@@ -285,7 +279,7 @@ pub enum SheetMetalError {
 }
 
 impl SheetMetalError {
-    /// The Fusion error code this failure maps to.
+    /// The API error code this failure maps to.
     #[must_use]
     pub fn code(&self) -> FeatureErrorCode {
         match self {
@@ -300,31 +294,24 @@ impl SheetMetalError {
         }
     }
 
-    /// The exact message Fusion logs for this failure.
+    /// The text recorded with the failure as the last error.
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::InternalValidation(cond) => format!("InternalValidationError : {cond}"),
+            Self::InternalValidation(what) => format!("internal check failed: {what}"),
             Self::BadApi(message) => (*message).to_owned(),
-            Self::ValueBelowMin { name, value, min } => {
-                // The thickness bound site repeats the name in the message body
-                // ("Thickness set failed: Thickness %1% < %2% min"); the other sites do not.
-                if *name == "Thickness" {
-                    format!(
-                        "{} set failed: Thickness {} < {} min",
-                        name,
-                        fmt6(*value),
-                        fmt6(*min)
-                    )
-                } else {
-                    format!("{} set failed: {} < {} min", name, fmt6(*value), fmt6(*min))
-                }
+            Self::ValueBelowMin { name, value, min } => format!(
+                "the {name} must be above {} cm, not {} cm",
+                fmt6(*min),
+                fmt6(*value)
+            ),
+            Self::ThicknessUpdateFailed(report) => {
+                format!("the new thickness is refused: {report}")
             }
-            Self::ThicknessUpdateFailed(report) => format!("Thickness set failed: {report}"),
             Self::RuleUpdateFailed(status) => {
-                format!("Failed to update sheet metal rule value: {status}")
+                format!("the rule value could not be updated: {status}")
             }
-            Self::Deleted => "UnderlyingObjectDeletedError".to_owned(),
+            Self::Deleted => "the object has been deleted".to_owned(),
             Self::Compute(reason) => (*reason).to_owned(),
             Self::Storage(reason) => format!("the rule library could not be stored: {reason}"),
         }
@@ -339,11 +326,11 @@ impl fmt::Display for SheetMetalError {
 
 impl std::error::Error for SheetMetalError {}
 
-/// The `std::ostream` default-float formatting (precision 6, trailing zeros stripped) the
+/// The default six-significant-digit float formatting (trailing zeros stripped) the
 /// rule-value expression text and the bound-failure messages use (§4.3, §22.1). `1e-6` formats
 /// as `1e-06`, `0.001` as `0.001`, `12.34567891` as `12.3457`, `2.5` as `2.5`.
 ///
-/// Emulates C++ `%g`: the decimal exponent `x` is taken from the value **after** rounding to
+/// Works like the `%g` conversion of C's `printf`: the decimal exponent `x` is taken from the value **after** rounding to
 /// six significant digits (so `999999.9` has `x = 6` and `9.999995e-5` has `x = -4`); fixed
 /// notation is used for `-4 <= x < 6` (with `5 - x` decimals, trailing zeros stripped) and
 /// scientific notation otherwise (mantissa with 5 decimals stripped, exponent with at least
@@ -357,7 +344,7 @@ pub fn fmt6(value: f64) -> String {
         return if value > 0.0 { "inf" } else { "-inf" }.to_owned();
     }
     if value == 0.0 {
-        // C++ keeps the sign of a negative zero.
+        // `%g` keeps the sign of a negative zero.
         return if value.is_sign_negative() { "-0" } else { "0" }.to_owned();
     }
     // The exponent of the six-significant-digit rounding decides the notation.
@@ -400,44 +387,48 @@ mod tests {
     #[test]
     fn codes_match_the_feature_layer() {
         assert_eq!(
-            SheetMetalError::BadApi("Invalid name").code(),
+            SheetMetalError::BadApi("a rejected argument").code(),
             FeatureErrorCode::BadApiCallError
         );
         assert_eq!(
-            SheetMetalError::InternalValidation("rule_").code(),
+            SheetMetalError::InternalValidation("a broken record").code(),
             FeatureErrorCode::InternalValidationError
         );
         assert_eq!(
             SheetMetalError::ValueBelowMin {
-                name: "Bend Radius",
+                name: "bend radius",
                 value: 0.0005,
                 min: 0.001
             }
             .code(),
             FeatureErrorCode::BadApiCallError
         );
+        assert_eq!(
+            SheetMetalError::Storage(String::new()).code(),
+            FeatureErrorCode::OperationFailed
+        );
     }
 
     #[test]
     fn bound_messages_are_formatted_like_the_expression_text() {
         let error = SheetMetalError::ValueBelowMin {
-            name: "Bend Radius",
+            name: "bend radius",
             value: 0.0005,
             min: 0.001,
         };
         assert_eq!(
             error.message(),
-            "Bend Radius set failed: 0.0005 < 0.001 min"
+            "the bend radius must be above 0.001 cm, not 0.0005 cm"
         );
-        // The measured thickness bound formats as 1e-06; the thickness site repeats the name.
+        // The measured thickness bound formats as 1e-06.
         let error = SheetMetalError::ValueBelowMin {
-            name: "Thickness",
+            name: "thickness",
             value: 0.0,
             min: 1e-6,
         };
         assert_eq!(
             error.message(),
-            "Thickness set failed: Thickness 0 < 1e-06 min"
+            "the thickness must be above 1e-06 cm, not 0 cm"
         );
     }
 
@@ -453,7 +444,7 @@ mod tests {
     #[test]
     fn fmt6_picks_the_notation_after_rounding() {
         // Both sides of the 1e6 boundary: a value that rounds up to 1e6 at six significant
-        // digits is printed in scientific notation, like C++ `%g`.
+        // digits is printed in scientific notation, like `%g`.
         assert_eq!(fmt6(999_999.4), "999999");
         assert_eq!(fmt6(999_999.9), "1e+06");
         assert_eq!(fmt6(1_000_000.0), "1e+06");
