@@ -739,6 +739,67 @@ impl<P: ControlPoint> NurbsCurve<P> {
         self.replace_keeping_mode(next);
     }
 
+    // ----- kernel operations (no API counterpart) -----
+
+    /// The same curve, clamped and not periodic. A periodic curve is opened (see
+    /// [`Spline::opened_periodic`]); a non-periodic curve is already stored clamped and is
+    /// returned unchanged.
+    #[must_use]
+    pub fn to_clamped(&self) -> Self {
+        if !self.periodic {
+            return self.clone();
+        }
+        let s = self.to_spline().opened_periodic(self.rational);
+        Self::from_stored(self.degree, s.knots, s.cps, self.rational, false)
+    }
+
+    /// Inserts the knot `t` up to `times` times (fewer when its multiplicity would exceed
+    /// the degree) without changing the geometry, and returns the number of insertions
+    /// made. A periodic curve is clamped first (see [`to_clamped`](Self::to_clamped)).
+    ///
+    /// # Errors
+    /// `invalid argument parameter` for a non-finite `t` or one outside the range.
+    pub fn insert_knot(&mut self, t: f64, times: usize) -> Result<usize, NurbsError> {
+        let r = self.parameter_range();
+        if !t.is_finite() || t < r.start || t > r.end {
+            return invalid("parameter");
+        }
+        let mut s = self.to_clamped().to_spline();
+        let made = s.insert_knot(t, times);
+        *self = Self::from_stored(self.degree, s.knots, s.cps, self.rational, false);
+        Ok(made)
+    }
+
+    /// Splits the curve at `t` (strictly inside the range) into the pieces before and after
+    /// it, each clamped and keeping the original parameters (see [`Spline::sub_spline`]).
+    /// A periodic curve is clamped first; neither piece is periodic.
+    ///
+    /// # Errors
+    /// `invalid argument parameter` for a non-finite `t` or one not strictly inside the
+    /// range.
+    pub fn split_at(&self, t: f64) -> Result<(Self, Self), NurbsError> {
+        let r = self.parameter_range();
+        if !t.is_finite() || t <= r.start || t >= r.end {
+            return invalid("parameter");
+        }
+        let s = self.to_clamped().to_spline();
+        let piece = |a: f64, b: f64| {
+            let p = s.sub_spline(a, b);
+            Self::from_stored(p.degree, p.knots, p.cps, self.rational, false)
+        };
+        Ok((piece(r.start, t), piece(t, r.end)))
+    }
+
+    /// Raises the degree by `by` without changing the geometry. A periodic curve is clamped
+    /// first (see [`to_clamped`](Self::to_clamped)).
+    pub fn elevate_degree(&mut self, by: usize) {
+        if by == 0 {
+            return;
+        }
+        let s = self.to_clamped().to_spline().elevate_degree(by);
+        *self = Self::from_stored(s.degree, s.knots, s.cps, self.rational, false);
+    }
+
     /// Removes one copy of the knot `u` where the curve is continuous there.
     ///
     /// Nothing happens unless a knot lies within [`KNOT_TOLERANCE`] of `u`. The knot `i` is
