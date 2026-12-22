@@ -18,9 +18,9 @@ pub const HISTORY_FLAG: i64 = 1;
 /// Bits of [`Header::flags`] holding the file-format revision (bits 1 to 7).
 pub const REVISION_MASK: i64 = 0xFE;
 
-/// The product id observed in the sample streams; this crate's writer stores it in new
-/// headers.
-pub const FUSION_PRODUCT_ID: &str = "Autodesk Neutron";
+/// The product id this crate's writer stores in new headers. No reader checks the product id
+/// (any string is accepted, an empty one too); a stream that was read keeps its own.
+pub const PRODUCT_ID: &str = "caddywompus";
 
 /// The major version of the newest kernel: newer save versions are refused.
 pub const CURRENT_KERNEL_MAJOR: i64 = 232;
@@ -442,7 +442,7 @@ pub struct Header<'a> {
     pub entity_count: i64,
     /// Bit 0: history present ([`HISTORY_FLAG`]); bits 1 to 7: file-format revision.
     pub flags: i64,
-    /// Product id string ([`FUSION_PRODUCT_ID`] in the sample files). Empty and not
+    /// Product id string ([`PRODUCT_ID`] in new headers; never checked by a reader). Empty and not
     /// written when the header has no block ([`Header::has_block`]); so are the strings and
     /// doubles below.
     pub product_id: Str<'a>,
@@ -465,7 +465,7 @@ impl<'a> Header<'a> {
     /// header version ([`version_for_kernel`]), record count 0, flags with that version's
     /// file-format revision ([`format_revision_for_version`]) and the history bit (each
     /// written only from the full version that carries it), product id
-    /// [`FUSION_PRODUCT_ID`], and units [`FUSION_UNITS`] (or [`history_units`] with history).
+    /// [`PRODUCT_ID`], and units [`FUSION_UNITS`] (or [`history_units`] with history).
     /// The magic is `ASM BinaryFile4` (4-byte little-endian integers), or the legacy magic
     /// in the same format below [`ASM_MAGIC_MIN_FULL_VERSION`]. A header that was read is
     /// written back as it was stored; this constructor only builds new ones.
@@ -502,7 +502,7 @@ impl<'a> Header<'a> {
             record_count: 0,
             entity_count,
             flags,
-            product_id: Str::from(FUSION_PRODUCT_ID),
+            product_id: Str::from(PRODUCT_ID),
             kernel_version: Str::from(kernel_version),
             save_date: Str::from(save_date),
             units,
