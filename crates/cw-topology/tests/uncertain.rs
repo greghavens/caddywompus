@@ -18,7 +18,7 @@ use cw_topology::{
 /// edge twice in opposite directions plus the closed rim circles ("model A");
 /// compare with Fusion's loop layout for a full cylinder side.
 #[test]
-#[ignore = "UNCERTAIN: periodic face loop layout (spec section 6.7) — seam machinery seen, loop count not settled; pin stands"]
+#[ignore = "UNCERTAIN: periodic face loop layout (spec section 6.7) — Fusion accepts seam faces, loop count not settled; pin stands"]
 fn periodic_faces_use_one_seam_loop() {
     let mut topo = Topology::new();
     let body = topo.add_body();
@@ -66,7 +66,7 @@ fn periodic_faces_use_one_seam_loop() {
 /// (more than two co-edges) is unconfirmed. This crate returns the first other
 /// co-edge in edge (back-reference) order; compare with Fusion.
 #[test]
-#[ignore = "UNCERTAIN: partner on non-manifold edges (spec section 6.8) — kernel stores partner; pin stands"]
+#[ignore = "UNCERTAIN: partner on non-manifold edges (spec section 6.8) — Fusion's choice not established; pin stands"]
 fn partner_on_nonmanifold_edge_returns_first_other() {
     let parts = TopologyParts {
         // one edge for the three co-edges to share: without it the back
@@ -117,7 +117,7 @@ fn partner_on_nonmanifold_edge_returns_first_other() {
 /// zero radii, so no real curve exists for a zero-length edge); compare with
 /// Fusion's code 37 behaviour for collapsed pole geometry.
 #[test]
-#[ignore = "UNCERTAIN: degenerate edge curve binding (pole geometry, outcome code 37 exempt) — kernel refuses curve props on degen; pin stands"]
+#[ignore = "UNCERTAIN: degenerate edge curve binding (pole geometry, outcome code 37 exempt) — Fusion binds no real curve to a degenerate edge; pin stands"]
 fn degenerate_edge_curve_is_unchecked() {
     let mut topo = Topology::new();
     let body = topo.add_body();
@@ -143,7 +143,7 @@ fn degenerate_edge_curve_is_unchecked() {
 /// boundary contact itself — fixture 1 touches at a single vertex on an outer
 /// segment, fixture 2 shares a whole segment with an outer edge.
 #[test]
-#[ignore = "UNCERTAIN: touching loops (construction-spec test 56) — strict side test is one containment branch; boundary-contact verdict open; pin stands"]
+#[ignore = "UNCERTAIN: touching loops (construction-spec test 56) — Fusion's boundary-contact verdict open; pin stands"]
 fn touching_loops_are_rejected() {
     // outer square (0,0)-(4,0)-(4,4)-(0,4), counter-clockwise, on the z plane
     let o = [
@@ -206,7 +206,7 @@ fn touching_loops_are_rejected() {
 /// skips it entirely, even for an inner loop far outside the outer loop;
 /// compare with Fusion's containment behaviour on curved faces.
 #[test]
-#[ignore = "UNCERTAIN: non-planar loop containment (p-curves deferred) — kernel containment on curved faces is classification-dependent; pin stands"]
+#[ignore = "UNCERTAIN: non-planar loop containment (p-curves deferred) — Fusion also checks some curved faces; pin stands"]
 fn non_planar_containment_is_skipped() {
     let mut topo = Topology::new();
     let body = topo.add_body();
@@ -313,7 +313,7 @@ fn face_sense_and_trim_are_not_stored() {
 /// validity check fails closed; compare with Fusion's wire topology before
 /// adding a wire owner (UNCERTAIN.md item 7).
 #[test]
-#[ignore = "UNCERTAIN: wire bodies cannot own edges (finding 12, spec 6.8/6.11) — kernel wire-owner chain; pin stands"]
+#[ignore = "UNCERTAIN: wire bodies cannot own edges (finding 12, spec 6.8/6.11) — Fusion supports wire-owned edges; pin stands"]
 fn wire_edges_have_no_owner() {
     let topo = Topology::from_parts(TopologyParts {
         vertices: vec![
@@ -350,7 +350,7 @@ fn wire_edges_have_no_owner() {
 /// This crate accepts an opposed pair even when the edge is nowhere near
 /// the surface; compare with Fusion's seam validation.
 #[test]
-#[ignore = "UNCERTAIN: seam direction and trim straddling need UV trim data — kernel checks seam placement; pin stands"]
+#[ignore = "UNCERTAIN: seam direction and trim straddling need UV trim data — Fusion checks seam placement; pin stands"]
 fn seam_edge_off_the_surface_is_accepted() {
     let mut topo = Topology::new();
     let body = topo.add_body();
