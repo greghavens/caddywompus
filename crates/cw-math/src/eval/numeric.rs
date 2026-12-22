@@ -131,7 +131,7 @@ pub fn integrate_speed<E: CurveEvaluator + ?Sized>(
 /// [`ARC_LENGTH_TOLERANCE`].
 ///
 /// Partially settled (UNCERTAIN.md item 20, pin stands): Fusion's 2D parameter-at-length
-/// clamps at bounded ends without error (details in the review registry); the 3D path is
+/// clamps at bounded ends without error; the 3D path is
 /// unrecoverable. cw-math keeps "never negative" as its contract; this function is the
 /// single place that decides it.
 ///
