@@ -1849,7 +1849,7 @@ fn region_rep(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Option<(f64, f
             }
         }
         xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        for pair in xs.chunks_exact(2) {
+        for pair in xs.as_chunks::<2>().0 {
             let score = (pair[1] - pair[0]).min(gap);
             if score > POINT_EQUALITY_TOL && best.is_none_or(|(s, _)| score > s) {
                 best = Some((score, (0.5 * (pair[0] + pair[1]), y)));
@@ -3022,13 +3022,11 @@ pub fn plane_intersection(body: &BRepBody, plane: &Plane) -> Result<BRepBody, BR
                     let range = curve.parameter_range();
                     let mid = 0.5 * (range.start + range.end);
                     let mut oriented = curve.clone();
-                    if let Ok(d) = curve.evaluate(mid, 1) {
-                        if let Ok(m) = surface.normal_at_point(d.point) {
-                            if d.d1.dot(n.cross(m)) < 0.0 {
+                    if let Ok(d) = curve.evaluate(mid, 1)
+                        && let Ok(m) = surface.normal_at_point(d.point)
+                            && d.d1.dot(n.cross(m)) < 0.0 {
                                 oriented = reverse_curve(curve)?;
                             }
-                        }
-                    }
                     emit(&mut topo, oriented)?;
                 }
             }
@@ -3267,13 +3265,12 @@ fn wire_plane(points: &[Point3]) -> Option<(Point3, Vector3)> {
     for i in 0..n {
         let p = points[i];
         let q = points[(i + 1) % n];
-        normal = normal
-            + Vector3::new(
+        normal += Vector3::new(
                 (p.y - q.y) * (p.z + q.z),
                 (p.z - q.z) * (p.x + q.x),
                 (p.x - q.x) * (p.y + q.y),
             );
-        sum = sum + Vector3::new(p.x, p.y, p.z);
+        sum += Vector3::new(p.x, p.y, p.z);
     }
     let normal = normal.try_normalized()?;
     let c = sum / n as f64;
@@ -4947,11 +4944,10 @@ fn face_degenerate_vertices(body: &BRepBody, face_id: FaceId) -> Vec<Point3> {
             let Some(edge) = topo.coedge(coedge_id).and_then(|c| topo.edge(c.edge)) else {
                 continue;
             };
-            if edge.is_degenerate() {
-                if let Some(v) = topo.vertex(edge.start) {
+            if edge.is_degenerate()
+                && let Some(v) = topo.vertex(edge.start) {
                     out.push(v.point);
                 }
-            }
         }
     }
     out
@@ -5407,8 +5403,7 @@ mod tests {
         let wire_edges_before = wire.edges().len();
         for (one, two) in [(&wire, &box_body), (&box_body, &wire)] {
             let err = imprint_overlap_bodies(one, two, false, 0.0)
-                .err()
-                .expect("a face-less operand is refused");
+                .expect_err("a face-less operand is refused");
             assert_eq!(err.code(), cw_geom::ErrorCode::BadApiCallError);
         }
         assert_eq!(wire.edges().len(), wire_edges_before);
