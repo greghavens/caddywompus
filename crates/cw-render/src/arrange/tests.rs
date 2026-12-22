@@ -568,6 +568,16 @@ fn add_creates_parameters_in_order_and_refuses_bad_inputs() {
         code(add(&mut features, &no_parts, &mut host, &mut names)),
         3
     );
+    // A 3D input whose only envelope is a plane envelope has no envelope it uses.
+    let mut plane_only = ArrangeFeatureInput::new(ArrangeSolverType::Box3D, false);
+    plane_only.add_component(&host, &occ(&a)).unwrap();
+    plane_only
+        .set_plane_envelope(&host, &XY, real(1.0), real(1.0))
+        .unwrap();
+    assert_eq!(
+        code(add(&mut features, &plane_only, &mut host, &mut names)),
+        3
+    );
 
     let mut bad = three_d_input(&mut host, std::slice::from_ref(&a));
     let h = bad.current_envelope().unwrap().handle();
@@ -576,7 +586,7 @@ fn add_creates_parameters_in_order_and_refuses_bad_inputs() {
         .set_height(Some(ValueInput::Expression("2 kg".to_owned())))
         .unwrap();
     assert_eq!(code(add(&mut features, &bad, &mut host, &mut names)), 3);
-    // Nothing was allocated by the refused add.
+    // Nothing was allocated by the refused adds.
     assert_eq!(names.next_name(), "d1");
 
     let input = three_d_input(&mut host, std::slice::from_ref(&a));
@@ -586,41 +596,56 @@ fn add_creates_parameters_in_order_and_refuses_bad_inputs() {
     let roles: Vec<_> = f
         .parameters()
         .iter()
-        .map(|p| (p.name.as_str(), p.role))
+        .map(|p| (p.name.as_str(), p.role, p.expression.as_str()))
         .collect();
     use ArrangeParamRole as R;
     assert_eq!(
         roles,
         vec![
-            ("d2", R::Length),
-            ("d3", R::Width),
-            ("d4", R::Height),
-            ("d5", R::OriginXOffset),
-            ("d6", R::OriginYOffset),
-            ("d7", R::CeilingClearance),
-            ("d8", R::FrameWidth),
-            ("d9", R::ObjectSpacing),
-            ("d10", R::PlacementClearance),
+            ("d2", R::OriginXOffset, "0"),
+            ("d3", R::OriginYOffset, "0"),
+            ("d4", R::Length, "10"),
+            ("d5", R::Width, "5"),
+            ("d6", R::Height, "10"),
+            ("d7", R::ObjectSpacing, "0"),
+            ("d8", R::FrameWidth, "0"),
+            ("d9", R::CeilingClearance, "0"),
+            ("d10", R::PlacementClearance, "0"),
         ]
     );
-    assert_eq!(f.parameter(R::Length).unwrap().expression, "10");
     assert!(f.parameter(R::GlobalQuantity).is_none());
     assert_eq!(features.count(), 1);
     assert_eq!(code(features.item(1)), 3);
     assert_eq!(code(features.item_by_name("")), 3);
     assert!(features.item_by_name("Arrange9").unwrap().is_none());
     assert!(features.item_by_name("Arrange1").unwrap().is_some());
+    // The name counter is shared by every solver type.
+    let mut two = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, false);
+    two.add_component(&host, &occ(&a)).unwrap();
+    two.set_plane_envelope(&host, &XY, real(30.0), real(20.0))
+        .unwrap();
+    let j = add(&mut features, &two, &mut host, &mut names).unwrap();
+    assert_eq!(features.item(j).unwrap().name(), "Arrange2");
 }
 
 #[test]
-fn two_d_parameters_and_count_domains() {
+fn two_d_parameters_and_value_domains() {
     let mut host = TestHost::new();
     let a = host.part(1, "A", Point3::new(0.0, 0.0, 0.0), Some([4.0, 4.0, 2.0]));
+    let b = host.part(2, "B", Point3::new(0.0, 0.0, 0.0), Some([2.0, 2.0, 2.0]));
     let mut features = ArrangeFeatures::default();
     let mut names = CountingNames::default();
 
     let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D, true);
     input.add_component(&host, &occ(&a)).unwrap();
+    let j = input.add_component(&host, &occ(&b)).unwrap().unwrap();
+    {
+        let mut c = input.component_mut(j).unwrap();
+        c.set_quantity(3).unwrap();
+        c.set_priority(ArrangePriority::High).unwrap();
+        c.set_is_filler(true).unwrap();
+        c.set_rotation(0.25).unwrap();
+    }
     input
         .set_plane_envelope(&host, &XY, real(30.0), real(20.0))
         .unwrap();
@@ -631,25 +656,35 @@ fn two_d_parameters_and_count_domains() {
     let i = add(&mut features, &input, &mut host, &mut names).unwrap();
     let f = features.item(i).unwrap();
     use ArrangeParamRole as R;
-    let roles: Vec<_> = f.parameters().iter().map(|p| p.role).collect();
+    let roles: Vec<_> = f
+        .parameters()
+        .iter()
+        .map(|p| (p.name.as_str(), p.role, p.index, p.expression.as_str()))
+        .collect();
     assert_eq!(
         roles,
         vec![
-            R::GlobalQuantity,
-            R::GrainDirection,
-            R::Length,
-            R::Width,
-            R::OriginXOffset,
-            R::OriginYOffset,
-            R::Quantity,
-            R::EnvelopeSpacing,
-            R::FrameWidth,
-            R::ObjectSpacing,
-            R::PlacementClearance,
+            ("d1", R::GlobalQuantity, 0, "1"),
+            // A component with quantity −1 has no quantity parameter.
+            ("d2", R::ComponentAngle, 0, "0 rad"),
+            ("d3", R::ComponentPriority, 0, "500"),
+            ("d4", R::ComponentQuantity, 1, "3"),
+            ("d5", R::ComponentAngle, 1, "0.25 rad"),
+            // A filler's weight is negated.
+            ("d6", R::ComponentPriority, 1, "-300"),
+            ("d7", R::OriginXOffset, 0, "0"),
+            ("d8", R::OriginYOffset, 0, "0"),
+            ("d9", R::Length, 0, "30"),
+            ("d10", R::Width, 0, "20"),
+            ("d11", R::EnvelopeSpacing, 0, "0"),
+            ("d12", R::Quantity, 0, "1"),
+            ("d13", R::GrainDirection, 0, "0.5 rad"),
+            ("d14", R::ObjectSpacing, 0, "0"),
+            ("d15", R::FrameWidth, 0, "0"),
+            ("d16", R::PlacementClearance, 0, "0"),
         ]
     );
     let grain = f.parameter(R::GrainDirection).unwrap();
-    assert_eq!(grain.expression, "0.5 rad");
     assert!(
         (evaluate_role(R::GrainDirection, &grain.expression, &ctx(), &NoVariables).unwrap() - 0.5)
             .abs()
@@ -663,31 +698,55 @@ fn two_d_parameters_and_count_domains() {
             < 1e-12
     );
 
-    // The rectangular solver has no grain parameter.
+    // Value domains are compute errors: the feature is added in error and nothing is solved.
     let mut rect = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D, true);
     rect.add_component(&host, &occ(&a)).unwrap();
     rect.set_plane_envelope(&host, &XY, real(30.0), real(20.0))
         .unwrap();
-    let i = add(&mut features, &rect, &mut host, &mut names).unwrap();
-    assert!(
-        features
-            .item(i)
-            .unwrap()
-            .parameter(R::GrainDirection)
-            .is_none()
-    );
-
-    // Count domains.
-    for bad in [0.0, 1.5, -1.0] {
+    let check = |features: &mut ArrangeFeatures,
+                 host: &mut TestHost,
+                 names: &mut CountingNames,
+                 rect: &ArrangeFeatureInput,
+                 expected: Option<&str>,
+                 what: &str| {
+        let i = add(features, rect, host, names).unwrap();
+        let f = features.item(i).unwrap();
+        let errors: Vec<_> = f
+            .messages()
+            .iter()
+            .filter(|m| m.severity == Severity::Error)
+            .map(|m| m.key)
+            .collect();
+        match expected {
+            Some(key) => {
+                assert_eq!(errors, vec![key], "{what}");
+                assert_eq!(
+                    f.health_state(),
+                    FeatureHealthState::ErrorFeatureHealthState
+                );
+                assert_eq!(f.arrange_statistics(), "", "{what}");
+            }
+            None => assert!(errors.is_empty(), "{what}: {errors:?}"),
+        }
+    };
+    for bad in [0.0, 1.5, -2.0] {
         rect.definition_mut()
             .set_global_quantity(Some(real(bad)))
             .unwrap();
-        assert_eq!(
-            code(add(&mut features, &rect, &mut host, &mut names)),
-            3,
-            "global {bad}"
+        check(
+            &mut features,
+            &mut host,
+            &mut names,
+            &rect,
+            Some(keys::INVALID_PARAMETER_COUNT),
+            &format!("global {bad}"),
         );
     }
+    // −1 is a valid count.
+    rect.definition_mut()
+        .set_global_quantity(Some(real(-1.0)))
+        .unwrap();
+    check(&mut features, &mut host, &mut names, &rect, None, "global -1");
     rect.definition_mut()
         .set_global_quantity(Some(real(2.0)))
         .unwrap();
@@ -697,17 +756,46 @@ fn two_d_parameters_and_count_domains() {
             .unwrap()
             .set_quantity(Some(real(bad)))
             .unwrap();
-        assert_eq!(
-            code(add(&mut features, &rect, &mut host, &mut names)),
-            3,
-            "sheets {bad}"
+        check(
+            &mut features,
+            &mut host,
+            &mut names,
+            &rect,
+            Some(keys::INVALID_PARAMETER_COUNT),
+            &format!("sheets {bad}"),
         );
     }
     rect.envelope_mut(h)
         .unwrap()
         .set_quantity(Some(real(2.0)))
         .unwrap();
-    add(&mut features, &rect, &mut host, &mut names).unwrap();
+    check(&mut features, &mut host, &mut names, &rect, None, "sheets 2");
+    let e = rect.envelope_mut(h).unwrap();
+    e.set_length(Some(real(0.0))).unwrap();
+    check(
+        &mut features,
+        &mut host,
+        &mut names,
+        &rect,
+        Some(keys::INVALID_PARAMETER_NOT_POSITIVE),
+        "length 0",
+    );
+    let e = rect.envelope_mut(h).unwrap();
+    e.set_length(Some(real(30.0))).unwrap();
+    e.set_frame_width(Some(real(-0.5))).unwrap();
+    check(
+        &mut features,
+        &mut host,
+        &mut names,
+        &rect,
+        Some(keys::INVALID_PARAMETER_NEGATIVE),
+        "frame width",
+    );
+    let e = rect.envelope_mut(h).unwrap();
+    e.set_frame_width(Some(real(0.0))).unwrap();
+    // The placement clearance is never checked.
+    e.set_placement_clearance(Some(real(-0.5))).unwrap();
+    check(&mut features, &mut host, &mut names, &rect, None, "placement clearance");
 }
 
 #[test]
