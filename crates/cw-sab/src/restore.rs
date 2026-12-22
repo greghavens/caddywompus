@@ -67,9 +67,11 @@ impl Restore {
     };
 }
 
-/// The type names a record's last name part (its base type) may take: a record whose last
-/// part is none of these is of an unknown type. The parts before it name derived types; the
-/// kernel restores a record whose leading parts it does not know as the deepest type it knows.
+/// The type names the last segment of a record's name text (its base type, see
+/// [`crate::TypeName::segments`]) may take: a record whose last segment is none of these is of
+/// an unknown type. The segments before it name derived types, matched right to left; the
+/// kernel restores a record from the first segment it does not know as the deepest type it
+/// matched, and every segment left of it is ignored.
 pub const ROOT_TYPES: [&str; 35] = [
     "APATTERN",
     "LAW",
@@ -108,7 +110,7 @@ pub const ROOT_TYPES: [&str; 35] = [
     "wire",
 ];
 
-/// Whether `base`, a record's last name part, names a type the kernel restores.
+/// Whether `base`, the last segment of a record's name text, names a type the kernel restores.
 pub fn is_root_type(base: &[u8]) -> bool {
     ROOT_TYPES
         .binary_search_by(|t| t.as_bytes().cmp(base))
