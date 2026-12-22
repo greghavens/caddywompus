@@ -25,15 +25,10 @@ the volumetric feature map (section 12) where an item exists there.
    name suffix inside the `PinDecl` table (no separate marker field) and records the input kinds
    as declared. Isolated in `registry.rs`; test `uncertain_full_pin_tuples`.
    **Checked (2026-12-21): the tuples are runtime-only; the inferred names
-   stand.** Registration record contents (record
-   examples recorded in the registry); the pin-record location and the runtime
-   graph node model read path are recorded in the registry
-   (accessor names included) —
-   ordered tuples are not statically enumerable. The literals "sdf_a"/"sdf_b"
-   are absent from every string pool, so the crate's SmoothMinimum pin names are a local
-   convention. The earlier note's two
-   addresses do not exist anywhere in the reference material (stale note, recorded in the
-   registry; do not cite). The pin stands.
+   stand.** The registration record contents are known, but the pin tuples are built at run
+   time, so the ordered tuples cannot be listed without running Fusion. The names
+   "sdf_a"/"sdf_b" do not come from the original, so the crate's SmoothMinimum pin names are
+   a local convention. The pin stands.
 3. **U-59 — formula engine gaps.** Binary minus and its precedence, associativity of `^`,
    whitespace and error handling, the seeding of the one- and two-argument `rnd` generator, and
    the variable names of `FunctionBinaryVectorScalar` (`t` is the scalar pin name). The crate
