@@ -275,6 +275,10 @@ pub enum SheetMetalError {
     /// The feature's geometry could not be built: the message says why, code
     /// [`FeatureErrorCode::BadApiCallError`] when it surfaces through `add`.
     Compute(&'static str),
+    /// A compute that checks every value before it fails: each failing check's
+    /// identifier, in check order (never empty). Code
+    /// [`FeatureErrorCode::BadApiCallError`] when it surfaces through `add`.
+    ComputeAll(Vec<&'static str>),
     /// The rule library's profile file could not be read or written: the message says why,
     /// code [`FeatureErrorCode::OperationFailed`].
     Storage(String),
@@ -290,7 +294,8 @@ impl SheetMetalError {
             | Self::ValueBelowMin { .. }
             | Self::ThicknessUpdateFailed(_)
             | Self::RuleUpdateFailed(_)
-            | Self::Compute(_) => FeatureErrorCode::BadApiCallError,
+            | Self::Compute(_)
+            | Self::ComputeAll(_) => FeatureErrorCode::BadApiCallError,
             Self::Deleted => FeatureErrorCode::UnderlyingObjectDeletedError,
             Self::Storage(_) => FeatureErrorCode::OperationFailed,
         }
@@ -315,6 +320,7 @@ impl SheetMetalError {
             }
             Self::Deleted => "the object has been deleted".to_owned(),
             Self::Compute(reason) => (*reason).to_owned(),
+            Self::ComputeAll(reasons) => reasons.join("; "),
             Self::Storage(reason) => format!("the rule library could not be stored: {reason}"),
         }
     }
