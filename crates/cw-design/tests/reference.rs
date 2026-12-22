@@ -798,7 +798,7 @@ fn f3d_export_uses_only_private_records_in_the_current_grammar() {
     let sub = active.manifest().unwrap();
     assert_eq!(sub.format_constant, 20);
     assert_eq!(sub.segments.len(), 1);
-    assert_eq!(sub.segments[0].folder(), "FusionDesignSegmentType1");
+    assert_eq!(sub.segment_folders(), ["FusionDesignSegmentType1"]);
     let design = active.design_in("FusionDesignSegmentType1").unwrap();
     for t in design.types() {
         assert_ne!(t.id.to_string(), cw_f3d::meta::BASE_ENTITY_TYPE);

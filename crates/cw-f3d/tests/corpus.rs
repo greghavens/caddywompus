@@ -398,9 +398,8 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         let folders = sub.segment_folders();
         if folders.len() != sm.segments.len()
             || sm
-                .segments
+                .segment_folders()
                 .iter()
-                .map(|s| s.folder())
                 .any(|f| !folders.contains(&f.as_str()))
         {
             return Err(format!(

@@ -84,12 +84,12 @@ impl Routing {
     /// member is the section `asset_section`.
     fn add_asset(&mut self, folder: String, asset_section: String, manifest: &SubAssetManifest) {
         self.assets.insert(folder.clone(), asset_section);
-        for seg in &manifest.segments {
+        for (seg, seg_folder) in manifest.segments.iter().zip(manifest.segment_folders()) {
             let kind = seg.segment_type.to_string();
             let index = seg.index;
             let base = format!("{SEGMENT_PREFIX}{folder}/{kind}/{index}");
             self.segments.insert(
-                (folder.clone(), seg.folder()),
+                (folder.clone(), seg_folder),
                 SegmentSections {
                     meta: base.clone(),
                     records: format!("{base}{RECORDS_SUFFIX}"),

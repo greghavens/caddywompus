@@ -342,7 +342,7 @@ pub struct Segment {
     /// Segment index (0 for the design segment).
     pub index: u32,
     /// Segment name ([`DESIGN_SEGMENT`] for the design segment; the folder name is this
-    /// string with a constant `1` suffix, see [`segment_folder`]).
+    /// string with an occurrence suffix, see [`segment_folders`]).
     pub name: NarrowString,
     /// Segment type (equal to [`Self::name`] except for the design segment of a 2707
     /// document, whose type is [`DESIGN_SEGMENT_TYPE`]).
@@ -371,24 +371,33 @@ impl Segment {
             segment_type: DESIGN_SEGMENT_TYPE.into(),
         }
     }
-
-    /// Name of the folder that holds this segment's streams (see [`segment_folder`]).
-    #[must_use]
-    pub fn folder(&self) -> String {
-        segment_folder(&self.name.to_string())
-    }
 }
 
-/// Name of the folder that holds the streams of the segment called `name`: the name followed
-/// by the constant suffix `1` (`Design1` for the design segment).
-///
-/// Every segment of every known 2707 sample is stored in a folder with the suffix `1`,
-/// whatever its index (the ACT segment's index ranges from 3 to 26 over the corpus); whether
-/// the suffix is a constant or a separate per-sub-asset counter is not confirmed (see
-/// `UNCERTAIN.md` item 2).
+/// Name of the folder that holds the streams of a segment called `name` that is the
+/// `occurrence`-th segment of its sub-asset with that name (counting from 1): the name
+/// followed by the occurrence in decimal (`Design1` for the design segment).
 #[must_use]
-pub fn segment_folder(name: &str) -> String {
-    format!("{name}1")
+pub fn segment_folder(name: &str, occurrence: usize) -> String {
+    format!("{name}{occurrence}")
+}
+
+/// The folder of every segment of `segments`, in list order. A segment's folder is its name
+/// followed by the number of segments, from the first up to and including this one, whose
+/// names are byte-for-byte equal to it ([`segment_folder`]); the segment index plays no part,
+/// so a second segment with an existing name gets the suffix `2`.
+#[must_use]
+pub fn segment_folders(segments: &[Segment]) -> Vec<String> {
+    segments
+        .iter()
+        .enumerate()
+        .map(|(i, seg)| {
+            let occurrence = segments[..=i]
+                .iter()
+                .filter(|s| s.name.as_bytes() == seg.name.as_bytes())
+                .count();
+            segment_folder(&seg.name.to_string(), occurrence)
+        })
+        .collect()
 }
 
 /// The extended block some 2707 sub-asset manifests store between the counter and the second
@@ -454,6 +463,12 @@ pub struct SubAssetManifest {
 }
 
 impl SubAssetManifest {
+    /// The folder of every segment, in [`Self::segments`] order (see [`segment_folders`]).
+    #[must_use]
+    pub fn segment_folders(&self) -> Vec<String> {
+        segment_folders(&self.segments)
+    }
+
     /// Parse a whole sub-asset `Manifest.dat`.
     ///
     /// # Errors
@@ -706,8 +721,40 @@ mod tests {
         };
         let bytes = m.to_vec().unwrap();
         assert_eq!(SubAssetManifest::parse(&bytes).unwrap(), m);
-        assert_eq!(m.segments[0].folder(), "Design1");
+        assert_eq!(m.segment_folders(), ["Design1"]);
         assert!(SubAssetManifest::parse(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn segment_folders_count_occurrences_of_each_name() {
+        let seg = |index, name: &str| Segment {
+            index,
+            name: name.into(),
+            segment_type: name.into(),
+        };
+        // A repeated name gets the next occurrence number, whatever the segment index.
+        assert_eq!(
+            segment_folders(&[seg(0, "Design"), seg(7, "Design")]),
+            ["Design1", "Design2"]
+        );
+        assert_eq!(
+            segment_folders(&[
+                seg(0, "Design"),
+                seg(3, ACT_SEGMENT),
+                seg(9, BROWSER_SEGMENT)
+            ]),
+            [
+                "Design1",
+                "FusionACTSegmentType1",
+                "FusionBrowserSegmentType1"
+            ]
+        );
+        // Names are compared byte for byte, so case matters.
+        assert_eq!(
+            segment_folders(&[seg(0, "design"), seg(1, "Design")]),
+            ["design1", "Design1"]
+        );
+        assert_eq!(segment_folder("Design", 2), "Design2");
     }
 
     #[test]
@@ -767,7 +814,7 @@ mod tests {
         };
         let bytes = m.to_vec().unwrap();
         assert_eq!(SubAssetManifest::parse(&bytes).unwrap(), m);
-        let folders: Vec<String> = m.segments.iter().map(|s| s.folder()).collect();
+        let folders = m.segment_folders();
         assert_eq!(
             folders,
             [

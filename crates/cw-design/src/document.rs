@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cw_c3d::Container;
-use cw_f3d::manifest::{DESIGN_SEGMENT_TYPE, FORMAT_CONSTANT_2707};
+use cw_f3d::manifest::{DESIGN_SEGMENT_TYPE, FORMAT_CONSTANT_2707, segment_folder};
 use cw_f3d::{
     BlobName, Design as F3dDesign, F3dDocument, Manifest, MetaHeader, ModuleVersions, Properties,
     RecordData, SaveOptions, Segment, SubAssetManifest, TypeEntry,
@@ -621,7 +621,11 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
     header.format_words = Some(FORMAT_WORDS);
     let segment = F3dDesign::build(header, types, &records, 1)
         .map_err(|e| DesignError::internal(format!("cannot build the design segment: {e}")))?;
-    doc.set_design(ACTIVE_FOLDER, &design_segment().folder(), segment);
+    doc.set_design(
+        ACTIVE_FOLDER,
+        &segment_folder(DESIGN_SEGMENT_TYPE, 1),
+        segment,
+    );
     doc.set_member(
         &format!("{ACTIVE_FOLDER}/{PAYLOAD_FOLDER}/{blob_name}"),
         json,
@@ -649,7 +653,7 @@ pub fn import_f3d_bytes(bytes: &[u8]) -> DesignResult<Design> {
         .active_sub_asset()
         .ok_or_else(|| DesignError::bad_call("the archive has no active design"))?;
     let segment = active
-        .design_in(&design_segment().folder())
+        .design_in(&segment_folder(DESIGN_SEGMENT_TYPE, 1))
         .map_err(|e| DesignError::bad_call(format!("the design segment cannot be read: {e}")))?;
     let name = segment
         .blob_references()

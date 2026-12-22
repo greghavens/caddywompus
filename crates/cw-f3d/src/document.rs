@@ -1033,8 +1033,8 @@ impl<'a> F3dDocument<'a> {
         }
         for s in self.sub_assets() {
             // Every segment the manifest lists, and every stored one.
-            for seg in &s.manifest()?.segments {
-                s.design_in(&seg.folder())?;
+            for folder in s.manifest()?.segment_folders() {
+                s.design_in(&folder)?;
             }
             for seg in s.segment_folders() {
                 s.design_in(seg)?;
@@ -1255,13 +1255,14 @@ impl<'d, 'a> SubAsset<'d, 'a> {
         self.doc.design_at(i)
     }
 
-    /// The design segment (`Design1`, the folder of segment 0 named `Design`).
+    /// The design segment (`Design1`, the folder of segment 0, the first segment named
+    /// `Design`).
     ///
     /// # Errors
     ///
     /// As [`Self::design_in`].
     pub fn design(&self) -> Result<&'d Design<'a>> {
-        self.design_in(&segment_folder(crate::manifest::DESIGN_SEGMENT))
+        self.design_in(&segment_folder(crate::manifest::DESIGN_SEGMENT, 1))
     }
 
     /// The blob parts, in archive order.
@@ -1359,8 +1360,7 @@ impl<'d, 'a> SubAsset<'d, 'a> {
                     format!("module {module} is listed twice"),
                 );
             }
-            for seg in &sm.segments {
-                let seg_folder = seg.folder();
+            for seg_folder in sm.segment_folders() {
                 for file in [META_STREAM, BULK_STREAM] {
                     let path = format!("{folder}/{seg_folder}/{file}");
                     if self.doc.index_of(&path).is_none() {

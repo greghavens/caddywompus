@@ -14,12 +14,13 @@ use cw_f3d::blob::{BlobKind, BlobName, IMAGES_FOLDER};
 use cw_f3d::document::{DEFAULT_PREVIEW, save_order};
 use cw_f3d::manifest::{
     DOCUMENT_TYPE_DESCRIPTION, DOCUMENT_TYPE_NAME, container_version_supported, segment_folder,
+    segment_folders,
 };
 use cw_f3d::meta::{MetaHeader, MetaStream, MetaTrailer};
 use cw_f3d::preview::{PreviewPatterns, PreviewSize, choose_filter, preview_match_ignores_case};
 use cw_f3d::properties::{ComponentReference, default_properties_json, reference_json};
 use cw_f3d::schema::{APPLICATION_MODULES, CORE_MODULES};
-use cw_f3d::{F3dDocument, Manifest, NarrowString, WideString};
+use cw_f3d::{F3dDocument, Manifest, NarrowString, Segment, WideString};
 use cw_zip::Method;
 
 /// Compare: open in Fusion a document whose application add-in is unavailable (and one with a
@@ -44,14 +45,20 @@ fn secondary_index_module_lists() {
     );
 }
 
-/// Compare: a document with a second persisted segment (if any segment type besides `Design`
-/// is ever saved) and the folder name Fusion gives it. Every 2707 sample stores every segment
-/// in a folder with the constant suffix `1`, whatever its index.
+/// A segment's folder is its name plus the count of same-named segments up to it; the index
+/// plays no part.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the naming rule is unconfirmed, see the private registry (H2); constant-1 rendering not settled"]
 fn segment_folder_naming() {
-    assert_eq!(segment_folder("Design"), "Design1");
-    assert_eq!(segment_folder("Browser"), "Browser1");
+    let seg = |index, name: &str| Segment {
+        index,
+        name: name.into(),
+        segment_type: name.into(),
+    };
+    assert_eq!(segment_folder("Design", 1), "Design1");
+    assert_eq!(
+        segment_folders(&[seg(0, "Design"), seg(5, "Browser"), seg(6, "Browser")]),
+        ["Design1", "Browser1", "Browser2"]
+    );
 }
 
 /// Compare: thumbnails of archives whose preview member names differ only in case

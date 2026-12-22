@@ -196,9 +196,7 @@ fn parse_member(name: &str, data: &[u8], members: &[(String, Vec<u8>)]) {
         "Manifest.dat" => {
             if let Ok(m) = SubAssetManifest::parse(data) {
                 let _ = m.to_vec();
-                for s in &m.segments {
-                    let _ = s.folder();
-                }
+                let _ = m.segment_folders();
             }
         }
         "Properties.dat" => {
