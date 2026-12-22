@@ -151,7 +151,11 @@ fn loop_continuation(cage: &Cage, edge: u32, vertex: u32) -> Option<u32> {
     let incident: Vec<u32> = v.edges().iter().map(|e| e.index()).collect();
     let is_boundary = |e: u32| cage.raw_edge(e).expect("live").faces().len() < 2;
     if is_boundary(edge) {
-        let boundary: Vec<u32> = incident.iter().copied().filter(|&e| is_boundary(e)).collect();
+        let boundary: Vec<u32> = incident
+            .iter()
+            .copied()
+            .filter(|&e| is_boundary(e))
+            .collect();
         return (boundary.len() == 2)
             .then(|| boundary.into_iter().find(|&e| e != edge))
             .flatten();
@@ -355,10 +359,7 @@ pub(crate) fn related(
                             if in_set.contains(&e.other(vertex)) {
                                 for piece in edge_loop(cage, edge.index()) {
                                     let p = cage.raw_edge(piece).expect("live");
-                                    extend_unique(
-                                        &mut out,
-                                        [p.start().index(), p.end().index()],
-                                    );
+                                    extend_unique(&mut out, [p.start().index(), p.end().index()]);
                                 }
                                 walked = true;
                             }
@@ -699,7 +700,12 @@ mod tests {
     #[test]
     fn range_spans_between_inputs() {
         let (cage, v) = grid(4, 3);
-        let range = run(&cage, Kind::Vertex, &[v[0][0], v[0][3]], RelationshipType::Range);
+        let range = run(
+            &cage,
+            Kind::Vertex,
+            &[v[0][0], v[0][3]],
+            RelationshipType::Range,
+        );
         assert_eq!(range, vec![v[0][0], v[0][1], v[0][2], v[0][3]]);
     }
 
