@@ -16,7 +16,11 @@ pub fn sort<T, F: FnMut(&T, &T) -> bool>(items: &mut Vec<T>, mut less: F) {
         sort_range(&mut order, 0, n, n as isize, &mut lt);
     }
     let mut slots: Vec<Option<T>> = items.drain(..).map(Some).collect();
-    items.extend(order.into_iter().map(|i| slots[i].take().expect("each index once")));
+    items.extend(
+        order
+            .into_iter()
+            .map(|i| slots[i].take().expect("each index once")),
+    );
 }
 
 fn sort_range<F: FnMut(usize, usize) -> bool>(
@@ -223,7 +227,7 @@ fn pop_heap_hole_by_index<F: FnMut(usize, usize) -> bool>(
         v[first + hole] = v[first + idx];
         hole = idx;
     }
-    if idx == max_non_leaf && bottom % 2 == 0 {
+    if idx == max_non_leaf && bottom.is_multiple_of(2) {
         v[first + hole] = v[first + bottom - 1];
         hole = bottom - 1;
     }
