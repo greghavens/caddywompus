@@ -13,7 +13,7 @@
 //!   ([`CurveEvaluator`](cw_math::eval::CurveEvaluator),
 //!   [`SurfaceEvaluator`](cw_math::eval::SurfaceEvaluator)): points and derivatives up to the
 //!   third order (all mixed partials for surfaces), rational quotient rule, periodic
-//!   wrapping, closest-point projection, span-wise arc length, and batch evaluation with span
+//!   wrapping, closest-point projection, and batch evaluation with span
 //!   caching that never allocates.
 //! - Editing beyond Fusion's API: knot insertion, refinement and removal, degree elevation,
 //!   splitting, clamping, iso curves, transposition and transformation.
@@ -35,7 +35,6 @@ mod candidates;
 pub mod convert;
 pub mod curve;
 pub mod curve_eval;
-mod curve_length;
 pub mod error;
 pub mod eval;
 pub mod point;
