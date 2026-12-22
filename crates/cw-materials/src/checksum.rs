@@ -25,10 +25,6 @@
 //! little-endian words and apply the accumulator updates, so the result depends
 //! only on the bytes. Finalization runs for every input except the empty one
 //! (pinned by the synthetic vectors below).
-//!
-//! The per-portion derivation record (the reference correspondence and the
-//! transcription mapping that established the equivalence) is recorded in the
-//! private registry.
 
 /// Primary seed supplied at Fusion's hash call sites.
 pub const PRIMARY_SEED: u32 = 33;
