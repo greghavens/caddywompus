@@ -14,6 +14,8 @@ cw-units = { path = "../cw-units" }
 # The desktop shell: a native window (Wayland or X11) drawn through wgpu, and the desktop's
 # own file dialogs through the XDG portal.
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wayland", "x11", "wgpu"] }
+# Local dates for the recovered-documents list.
+jiff = "1.1.1"
 rfd = "0.18.0"
 serde_json = "1.0.157"
 xml-rs = "0.8.29"
