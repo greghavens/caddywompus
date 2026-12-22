@@ -131,9 +131,9 @@ pub fn integrate_speed<E: CurveEvaluator + ?Sized>(
 /// [`ARC_LENGTH_TOLERANCE`].
 ///
 /// Partially settled (UNCERTAIN.md item 20, pin stands): Fusion's 2D parameter-at-length
-/// clamps at bounded ends without error, which implies a DIRECTIONAL (signed) length; the 3D
-/// path is unrecoverable. cw-math keeps "never negative" as its contract;
-/// this function is the single place that decides it.
+/// clamps at bounded ends without error; inspecting the implementation, the 2D path carries
+/// a DIRECTIONAL (signed) length; the 3D path is unrecoverable. cw-math keeps "never
+/// negative" as its contract; this function is the single place that decides it.
 ///
 /// # Errors
 /// As [`integrate_speed`].

@@ -6,14 +6,16 @@
 //!    `1e-10` cm and an equal-vector tolerance of `1e-12`. Every transient-geometry predicate
 //!    (point and vector `is_equal_to`, `is_parallel_to`, `is_perpendicular_to`, zero-length
 //!    tests, vector normalisation, matrix comparison) uses this pair, matching Fusion.
-//! 2. The **modelling-kernel tolerances** ([`kernel`]): `resabs` (absolute positional
-//!    tolerance, `1e-6` cm by default, per thread), `resnor` (normal/angular tolerance and
-//!    relative zero, `1e-10`, process-wide), `resfit` (fitting tolerance, `1e-3`) and
-//!    `resmch` (machine-level zero, `1e-11`). These are used by B-Rep modelling operations,
-//!    not by the transient value types.
+//! 2. The **modelling-kernel tolerances** ([`kernel`], cw-math's own settings): `resabs`
+//!    (absolute positional tolerance, `1e-6` cm by default, per thread), `resnor`
+//!    (normal/angular tolerance and relative zero, `1e-10`, process-wide), `resfit` (fitting
+//!    tolerance, `1e-3`) and `resmch` (machine-level zero, `1e-11`). These are used by B-Rep
+//!    modelling operations, not by the transient value types.
 //!
-//! Fusion's documented application "point tolerance" equals `resabs`
-//! ([`APPLICATION_POINT_TOLERANCE`]); it is *not* what the transient predicates use.
+//! Fusion's documented application "point tolerance" is `1e-6` cm
+//! ([`APPLICATION_POINT_TOLERANCE`]); the accessors and storage lifetimes behind
+//! [`application_point_tolerance`] are cw-math's own. It is *not* what the transient
+//! predicates use.
 
 /// A pair of tolerances used by geometric predicates.
 ///
@@ -79,8 +81,9 @@ impl Default for Tolerance {
     }
 }
 
-/// Fusion's documented application point tolerance (cm). Equal to the default
-/// [`kernel::RESABS_DEFAULT`]; the live value is [`application_point_tolerance`].
+/// Fusion's documented application point tolerance: `1e-6` cm. The live value is
+/// [`application_point_tolerance`], served by cw-math's thread-local `resabs` storage
+/// (default [`kernel::RESABS_DEFAULT`]).
 pub const APPLICATION_POINT_TOLERANCE: f64 = 1e-6;
 
 /// Fusion's application-point tolerance (cm), implemented by cw-math's thread-local kernel

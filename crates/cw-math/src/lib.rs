@@ -10,8 +10,8 @@
 //!   the translation in the last column.
 //! - [`BoundingBox2`], [`BoundingBox3`] and [`OrientedBoundingBox3`].
 //! - [`tolerance`]: the global geometric tolerance used by every predicate (equal point
-//!   `1e-10`, equal vector `1e-12`) and the modelling-kernel tolerances (`resabs`, `resnor`,
-//!   `resfit`, `resmch`).
+//!   `1e-10`, equal vector `1e-12`); the modelling-kernel tolerances (`resabs`, `resnor`,
+//!   `resfit`, `resmch`) are cw-math's own settings, accessors and storage lifetimes.
 //! - [`eval`]: the curve and surface evaluator traits ([`CurveEvaluator`],
 //!   [`SurfaceEvaluator`]) that the NURBS and analytic-geometry crates implement, with
 //!   allocation-free batch evaluation over slices.

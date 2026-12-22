@@ -105,10 +105,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     while cw-math's general inverse rejects linearly dependent frames with `SingularMatrix`.
     Model kept.
 
-11. **2D rotate-to sign**: the unsigned angle, negated when the turn is clockwise; zero
+11. **2D rotate-to sign**: clockwise turns return negative angles (magnitude unsigned); zero
     vectors give the identity. Where: `rotate_to_angle_2d`. Test: `matrix2d_rotate_to_sign`.
-    CONFIRMED-DIVERGENT. The reference 2D rotate-to computes the unsigned angle in [0, π],
-    negated when cross(from, to) < 0 — cw-math's sign convention matches. Divergence:
+    CONFIRMED-DIVERGENT. The reference 2D rotate-to returns negative angles for clockwise
+    turns — cw-math's sign convention matches. Divergence:
     zero-length from/to throw an invalid-argument error in Fusion; cw-math returns the identity.
     Model kept.
 
@@ -198,9 +198,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     `tangent_and_curvature_conventions`.
     CONFIRMED-DIVERGENT (tangent). The reference tangent output is the RAW first derivative —
     unnormalised, and a zero derivative is not an error; cw-math's unit tangent +
-    `Err(Degenerate)` is stricter. Curvature matches: unsigned |cross(d1, d2)| / |d1|^3 with the
-    direction the unit perpendicular toward the centre,
-    zero on straight pieces. Model kept.
+    `Err(Degenerate)` is stricter. Curvature output conventions match: direction is the unit
+    perpendicular toward the centre and zero on straight pieces; cw-math's magnitude formula is
+    unsigned |cross(d1, d2)| / |d1|^3. Model kept.
 
 20. **Length between parameters is never negative**, and **parameter at length fails when it
     runs past a bounded end**. Where: `numeric::arc_length`, `numeric::parameter_at_length`.
@@ -213,9 +213,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     behaviour remains unverified;
     the 2D evaluation DOES clamp:
     when the requested length exceeds the remaining length to a bounded end it returns that end
-    (upper or lower bound) with success, no error. The 2D clamp behaviour also implies a DIRECTIONAL
-    (signed) length: the signed length toward the bound is negative when the bound lies before
-    the parameter (details in the review registry).
+    (upper or lower bound) with success, no error. Inspecting the implementation, the 2D path
+    carries a DIRECTIONAL (signed) length: the signed length toward the bound is negative when
+    the bound lies before the parameter (details in the review registry).
     cw-math's "never negative" + "fail on overrun" likely diverges from the 2D contract, but the
     pin's scenario is a 3D curve whose path has no recoverable behaviour. Pin stands.
 

@@ -121,9 +121,8 @@ fn matrix_singular_threshold() {
 #[test]
 fn non_orthogonal_coordinate_systems() {
     // Confirmed-divergent: the reference returns the alignment matrix M = M_to · inverse(M_from)
-    // without orthogonalising, and fails only on zero-length axes — a coplanar-but-nonzero frame
-    // yields non-finite cells there, while cw-math returns SingularMatrix (details in the review
-    // registry).
+    // and fails only on zero-length axes — a coplanar-but-nonzero frame yields non-finite cells
+    // there, while cw-math returns SingularMatrix (details in the review registry).
     // Item 10.
     let m = Matrix4::from_coordinate_system(
         Point3::ORIGIN,
@@ -151,8 +150,8 @@ fn non_orthogonal_coordinate_systems() {
 
 #[test]
 fn matrix2d_rotate_to_sign() {
-    // Divergent: Fusion's angle convention matches (unsigned, negated when cross < 0) but zero
-    // vectors THROW there; cw-math returns identity. Item 11.
+    // Divergent: clockwise turns return negative angles in both (Fusion's angle convention
+    // matches) but zero vectors THROW there; cw-math returns identity. Item 11.
     let m = Matrix3::rotate_to(Vector2::X, -Vector2::Y);
     assert!(m.transform_vector(Vector2::X).is_equal_to(-Vector2::Y));
     assert_eq!(
@@ -346,9 +345,9 @@ fn tangent_and_curvature_conventions() {
 #[test]
 #[ignore = "UNCERTAIN.md item 20: curve-length call paths unresolved; sign/overrun not recoverable"]
 fn length_sign_and_overrun() {
-    // PINNED: the 2D parameter-at-length clamps at bounded ends without error and implies a
-    // signed length; the 3D path is unrecoverable. The cw-math contract
-    // (never negative, Err on overrun) likely diverges from Fusion's 2D path. Item 20.
+    // PINNED: the 2D parameter-at-length clamps at bounded ends without error; inspecting
+    // the implementation, a signed length follows; the 3D path is unrecoverable. The cw-math
+    // contract (never negative, Err on overrun) likely diverges from Fusion's 2D path. Item 20.
     let h = Helix3 {
         radius: 1.0,
         rise_per_radian: 0.0,
