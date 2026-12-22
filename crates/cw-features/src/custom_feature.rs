@@ -954,6 +954,25 @@ fn resolve_group(
     Ok(items)
 }
 
+/// Ownership and class check shared by the dependency mutators: the handle
+/// must name a live custom feature of this component, and a parametric one
+/// must carry its state. Only a genuine direct custom feature (no timeline
+/// slot, §6.3) is accepted without state. A dead, foreign or wrong-class
+/// handle, or a parametric custom feature without state, fails with code 3
+/// instead of being treated as a direct feature that accepts the edit and
+/// stores nothing.
+fn require_custom_target(comp: &Component, feature: FeatureId) -> Result<(), FeatureError> {
+    match comp.feature(feature) {
+        Some(f)
+            if f.class() == FeatureClass::Custom
+                && (!f.is_parametric() || comp.custom_state(feature).is_some()) =>
+        {
+            Ok(())
+        }
+        _ => Err(FeatureError::InvalidArgument("feature")),
+    }
+}
+
 /// The recompute flag the group edits set: the child-list update invalidates
 /// the timeline representations and the node and dependency maps (§22.5,
 /// `DcAPIFeature::setChildren`). Crate-local copy of the loft.rs pattern.
@@ -1362,14 +1381,15 @@ impl<'a> CustomFeatureDependencies<'a> {
         let Some(entity) = entity else {
             return Err(FeatureError::NullArgument("entity"));
         };
+        require_custom_target(comp, feature)?;
         if let Some(state) = comp.custom_state_mut(feature) {
             if state.dependencies.iter().any(|(dep_id, _)| dep_id == id) {
                 return Err(FeatureError::InvalidArgument("id"));
             }
             state.dependencies.push((id.to_owned(), entity));
         }
-        // Direct: accepted, stores nothing (§6.3).
-        // A dependency change triggers a recompute (§22.6).
+        // A genuine direct Custom feature carries no state: accepted, stores
+        // nothing (§6.3). A dependency change triggers a recompute (§22.6).
         mark_recompute(comp, feature);
         // The view carries the stable id (finding 12), not the stored
         // position — a later deletion never shifts this view.
@@ -1377,10 +1397,15 @@ impl<'a> CustomFeatureDependencies<'a> {
     }
 
     /// `deleteAll() -> bool` (§22.6): removes every dependency; the change
-    /// triggers a recompute (§22.6). Always true — no failure site is
-    /// listed (§24.7). On a direct feature the call is accepted and stores
+    /// triggers a recompute (§22.6). Reports true for a live custom feature
+    /// (§24.7 lists no failure site); a dead, foreign or wrong-class handle
+    /// reports false (finding 8: ownership and class are validated before the
+    /// edit). On a genuine direct feature the call is accepted and stores
     /// nothing (§6.3).
     pub fn delete_all(comp: &mut Component, feature: FeatureId) -> bool {
+        if require_custom_target(comp, feature).is_err() {
+            return false;
+        }
         if let Some(state) = comp.custom_state_mut(feature) {
             state.dependencies.clear();
         }
@@ -1451,6 +1476,7 @@ impl<'a> CustomFeatureDependency<'a> {
         let Some(entity) = entity else {
             return Err(FeatureError::NullArgument("entity"));
         };
+        require_custom_target(comp, feature)?;
         let changed = match comp.custom_state_mut(feature) {
             Some(state) => match state.dependencies.iter().position(|(id, _)| id == dep_id) {
                 Some(pos) => {
@@ -1460,7 +1486,7 @@ impl<'a> CustomFeatureDependency<'a> {
                 // Unknown id: nothing to change.
                 None => false,
             },
-            // Direct: accepted, stores nothing (§6.3).
+            // A genuine direct Custom feature: accepted, stores nothing (§6.3).
             None => true,
         };
         if changed {
@@ -1473,9 +1499,14 @@ impl<'a> CustomFeatureDependency<'a> {
     /// triggers a recompute (§22.6). The removal resolves by the stable id
     /// (finding 12): an unknown id has nothing to delete and reports false —
     /// deleting one dependency never shifts another edit onto a different
-    /// one. On a direct feature the call is accepted and stores nothing
-    /// (§6.3). No failure site is listed (§24.7).
+    /// one. A dead, foreign or wrong-class handle reports false (finding 8:
+    /// ownership and class are validated before the edit). On a genuine
+    /// direct feature the call is accepted and stores nothing (§6.3). No
+    /// failure site is listed for a live custom feature (§24.7).
     pub fn delete_me(comp: &mut Component, feature: FeatureId, dep_id: &str) -> bool {
+        if require_custom_target(comp, feature).is_err() {
+            return false;
+        }
         let deleted = match comp.custom_state_mut(feature) {
             Some(state) => match state.dependencies.iter().position(|(id, _)| id == dep_id) {
                 Some(pos) => {
@@ -1484,7 +1515,7 @@ impl<'a> CustomFeatureDependency<'a> {
                 }
                 None => false,
             },
-            // Direct: accepted, stores nothing (§6.3).
+            // A genuine direct Custom feature: accepted, stores nothing (§6.3).
             None => true,
         };
         if deleted {
@@ -2402,6 +2433,48 @@ mod tests {
                 .item(0),
             Err(FeatureError::BadIndex)
         ));
+    }
+
+    #[test]
+    fn dependency_mutators_reject_absent_foreign_and_wrong_class_targets() {
+        // Only a genuine direct custom feature accepts an edit without
+        // storing it (§6.3). A wrong-class, foreign or dead handle, or a
+        // parametric custom feature without state, is refused (code 3, or
+        // false for the bool members) instead of reporting success.
+        let face = || Some(CustomDependencyEntity::BRepFace(FaceId::new(3)));
+        let (mut comp, id) = feature_with_specs("acme.GearTest38");
+        let wrong_class = comp.add_feature(FeatureClass::Extrude);
+        let bare_custom = comp.add_feature(FeatureClass::Custom);
+        let (_other_comp, foreign) = feature_with_specs("acme.GearTest39");
+        let dead = FeatureId(comp.id(), 9999);
+        for target in [wrong_class, bare_custom, foreign, dead] {
+            let err = CustomFeatureDependencies::add(&mut comp, target, Some("depX"), face())
+                .unwrap_err();
+            assert!(matches!(err, FeatureError::InvalidArgument("feature")));
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+            let err =
+                CustomFeatureDependency::set_entity(&mut comp, target, "dep1", face()).unwrap_err();
+            assert!(matches!(err, FeatureError::InvalidArgument("feature")));
+            assert!(!CustomFeatureDependency::delete_me(
+                &mut comp, target, "dep1"
+            ));
+            assert!(!CustomFeatureDependencies::delete_all(&mut comp, target));
+        }
+        // The real custom feature is untouched by the refused edits.
+        let deps = CustomFeatures::new(&comp).item(0).unwrap().dependencies();
+        assert_eq!(deps.count(), 1);
+        assert_eq!(deps.item(0).unwrap().id(), Some("dep1"));
+        // A genuine direct custom feature still accepts the edit and stores
+        // nothing (§6.3).
+        let mut direct = Component::new_direct();
+        let input = CustomFeatures::create_input(def("acme.GearTest40", "Gear"));
+        let direct_id = add_custom(&mut direct, Some(&input)).unwrap();
+        assert!(CustomFeatureDependencies::add(&mut direct, direct_id, Some("d"), face()).is_ok());
+        assert!(CustomFeatureDependencies::delete_all(
+            &mut direct,
+            direct_id
+        ));
+        assert!(comp.custom_state(id).is_some());
     }
 
     #[test]
