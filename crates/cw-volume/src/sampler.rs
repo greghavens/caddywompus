@@ -667,18 +667,20 @@ mod tests {
             .id()
     }
 
-    /// Sets a scalar property on a node.
-    fn set_scalar(model: &mut VolFieldModel, graph: GraphTypes, id: NodeId, name: &str, v: f64) {
+    /// Sets a property through the gated setter.
+    fn set(model: &mut VolFieldModel, graph: GraphTypes, id: NodeId, name: &str, v: NodePropertyValue) {
         model
             .get_graph_mut(graph)
             .node_by_id_mut(id)
             .unwrap()
             .properties_mut()
-            .push(NodePropertyInstance {
-                name: name.to_owned(),
-                description: String::new(),
-                value: NodePropertyValue::Scalar(v),
-            });
+            .set_value(name, v, &ctx())
+            .unwrap();
+    }
+
+    /// Sets a scalar property on a node.
+    fn set_scalar(model: &mut VolFieldModel, graph: GraphTypes, id: NodeId, name: &str, v: f64) {
+        set(model, graph, id, name, NodePropertyValue::Scalar(v));
     }
 
     /// Connects a node's output pin 0 to the given channel output node's required input.
@@ -851,25 +853,82 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn uncertain_nan_element_size() {
-        // `UNCERTAIN.md` item 12: a NaN element size is not refused by the `≤ 0` check
-        // (`NaN <= 0` is false) and sampling fails on the allocation. The crate's code 2
-        // comes from its point budget; the code Fusion reports is open. Isolated in
-        // `sampler::set_bounding_box_sampling`; `set_plane_sampling` behaves the same.
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let mut s = VolumetricSampler::new(&model);
-        let bbox = BoundingBox3 {
+    fn unit_box() -> BoundingBox3 {
+        BoundingBox3 {
             min: Point3D::ORIGIN,
             max: Point3D::new(1.0, 1.0, 1.0),
-        };
-        let err = s
-            .set_bounding_box_sampling(f64::NAN, Some(&bbox))
-            .unwrap_err();
-        assert_eq!(err.code(), VolumeErrorCode::InternalValidationError);
-        // The failed allocation leaves the sampler as it was.
+        }
+    }
+
+    #[test]
+    fn grid_counts_truncate_the_quotient() {
+        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let mut s = VolumetricSampler::new(&model);
+        s.set_bounding_box_sampling(0.5, Some(&unit_box())).unwrap();
+        assert_eq!(s.sample_dimensions(), &[2, 2, 2]);
+        assert_eq!(s.sample_spacings(), &[1.0, 1.0, 1.0]);
+        assert_eq!(s.sample_point_count(), 8);
+        s.set_bounding_box_sampling(0.3, Some(&unit_box())).unwrap();
+        assert_eq!(s.sample_dimensions(), &[3, 3, 3]);
+        assert_eq!(s.sample_spacings(), &[0.5, 0.5, 0.5]);
+        // One point per axis: code 3, unchanged.
+        let err = s.set_bounding_box_sampling(1.0, Some(&unit_box())).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
+        assert_eq!(s.sample_point_count(), 27);
+        // The count conversion.
+        assert_eq!(count_of(f64::NAN), 1 << 63);
+        assert_eq!(count_of(f64::INFINITY), 1 << 63);
+        assert_eq!(count_of(1e300), 1 << 63);
+        assert_eq!(count_of(-1e300), 1 << 63);
+        assert_eq!(count_of(-1.0), u64::MAX);
+        assert_eq!(count_of(-2.7), u64::MAX - 1);
+        assert_eq!(count_of(-0.4), 0);
+        assert_eq!(count_of(1e19), 10_000_000_000_000_000_000);
+        assert_eq!(count_of(2.9), 2);
+    }
+
+    #[test]
+    fn unallocatable_grids_fail_with_code_1_keeping_the_layout() {
+        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let mut s = VolumetricSampler::new(&model);
+        // A NaN element size passes the `≤ 0` test; every count is 2⁶³ and the grid cannot
+        // be allocated.
+        let err = s.set_bounding_box_sampling(f64::NAN, Some(&unit_box())).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::UnexpectedError);
         assert_eq!(s.sample_point_count(), 0);
+        assert_eq!(s.structured_sampling_rank(), 0);
+        // After a successful call the layout survives the failure; the points do not.
+        s.set_bounding_box_sampling(0.5, Some(&unit_box())).unwrap();
+        let err = s.set_bounding_box_sampling(f64::NAN, Some(&unit_box())).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::UnexpectedError);
+        assert_eq!(s.sample_point_count(), 0);
+        assert_eq!(s.structured_sampling_rank(), 3);
+        assert_eq!(s.sample_dimensions(), &[2, 2, 2]);
+        for element_size in [1e-300, 1e-7] {
+            let err = s
+                .set_bounding_box_sampling(element_size, Some(&unit_box()))
+                .unwrap_err();
+            assert_eq!(err.code(), VolumeErrorCode::UnexpectedError, "{element_size}");
+        }
+        // An inverted box: x count 2⁶⁴ − 2 cannot be allocated; x count 0 is code 3.
+        let inverted = BoundingBox3 {
+            min: Point3D::new(1.0, 0.0, 0.0),
+            max: Point3D::new(0.0, 1.0, 1.0),
+        };
+        let err = s.set_bounding_box_sampling(0.5, Some(&inverted)).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::UnexpectedError);
+        let short = BoundingBox3 {
+            min: Point3D::new(0.2, 0.0, 0.0),
+            max: Point3D::new(0.0, 1.0, 1.0),
+        };
+        let err = s.set_bounding_box_sampling(0.5, Some(&short)).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
+        // Plane sampling follows the same rules.
+        let plane = SamplingPlane::new(Point3D::ORIGIN, Vector3D::Z);
+        let err = s
+            .set_plane_sampling(1.0, Some(&plane), Some(Vector3D::X), f64::NAN, 2.0)
+            .unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::UnexpectedError);
     }
 
     // ------------------------------------------------------------ plane ------------------
@@ -977,18 +1036,32 @@ mod tests {
     }
 
     #[test]
-    fn uncertain_plane_sampling_zero_axis() {
-        // `UNCERTAIN.md` item 11: a zero-length `primaryAxis` fails with code 100
-        // (zero-length vector), as in Fusion; a non-zero axis that is not perpendicular gives
-        // code 3. Isolated in `sampler::set_plane_sampling`.
+    fn plane_sampling_rejects_a_zero_axis_with_code_3() {
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
         let mut s = VolumetricSampler::new(&model);
         let plane = SamplingPlane::new(Point3D::ORIGIN, Vector3D::Z);
+        for axis in [Vector3D::ZERO, Vector3D::new(1e-13, 0.0, 0.0), Vector3D::new(1.0, 0.0, 1.0)] {
+            let err = s
+                .set_plane_sampling(1.0, Some(&plane), Some(axis), 4.0, 2.0)
+                .unwrap_err();
+            assert_eq!(err.code(), VolumeErrorCode::BadApiCallError, "{axis:?}");
+            assert_eq!(s.structured_sampling_rank(), 0);
+        }
+        // The perpendicularity test comes before the origin check.
+        let no_origin = SamplingPlane {
+            origin: None,
+            normal: Some(Vector3D::Z),
+        };
         let err = s
-            .set_plane_sampling(1.0, Some(&plane), Some(Vector3D::ZERO), 4.0, 2.0)
+            .set_plane_sampling(1.0, Some(&no_origin), Some(Vector3D::ZERO), 4.0, 2.0)
             .unwrap_err();
-        assert!(matches!(err, VolumeError::ZeroLengthPerpendicularTest));
-        assert_eq!(err.code(), VolumeErrorCode::ClassSpecificError);
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
+        // A non-unit axis is normalised.
+        s.set_plane_sampling(1.0, Some(&plane), Some(Vector3D::new(2.0, 0.0, 0.0)), 4.0, 2.0)
+            .unwrap();
+        assert_eq!(s.sample_axes(), &[Vector3D::X, Vector3D::Y]);
+        assert_eq!(s.sample_dimensions(), &[4, 2]);
+        assert_eq!(s.sample_spacings(), &[4.0 / 3.0, 2.0]);
     }
 
     // ------------------------------------------------------------ getters ----------------
@@ -1025,17 +1098,89 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_input_pin_resolves_to_the_sample_position() {
+    fn evaluate_unconnected_input_pins_fail_with_code_3() {
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let id = add(&mut model, GraphTypes::Primary, "s", "SphereSDF");
+        let sphere = add(&mut model, GraphTypes::Primary, "s", "SphereSDF");
+        let shell = add(&mut model, GraphTypes::Primary, "sh", "ShellSDF");
         let s = seeded(&model, &[Point3D::new(1.0, 2.0, 3.0)]);
-        let node = model.get_graph(GraphTypes::Primary).node_by_id(id).unwrap();
-        // The sphere's position input is unconnected: it evaluates to the sample position.
-        let samples = s.evaluate(node, false, 0).unwrap();
-        assert_eq!(
-            samples[0].value,
-            SampleValue::Vector(Vector3D::new(1.0, 2.0, 3.0))
-        );
+        let g = model.get_graph(GraphTypes::Primary);
+        // Position, optional and required pins alike: their defaults apply only when the
+        // node's output is evaluated.
+        for (node, index) in [(sphere, 0), (shell, 0), (shell, 1)] {
+            let node = g.node_by_id(node).unwrap();
+            let err = s.evaluate(node, false, index).unwrap_err();
+            assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
+        }
+    }
+
+    #[test]
+    fn evaluate_connected_input_pin_reads_its_source() {
+        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let c = add(&mut model, GraphTypes::Primary, "c", "ConstantScalar");
+        set_scalar(&mut model, GraphTypes::Primary, c, "value", 0.5);
+        let shell = add(&mut model, GraphTypes::Primary, "sh", "ShellSDF");
+        {
+            let g = model.get_graph_mut(GraphTypes::Primary);
+            let src = g.node_by_id(c).unwrap().output_pins()[0].pin_ref(GraphTypes::Primary);
+            let dst = g.node_by_id(shell).unwrap().input_pins()[0].pin_ref(GraphTypes::Primary);
+            g.connect(src, dst, &ctx()).unwrap();
+        }
+        let s = seeded(&model, &[Point3D::ORIGIN]);
+        let node = model.get_graph(GraphTypes::Primary).node_by_id(shell).unwrap();
+        assert_eq!(s.evaluate(node, false, 0).unwrap()[0].value, SampleValue::Scalar(0.5));
+    }
+
+    #[test]
+    fn evaluate_walk_failures_are_code_3() {
+        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let f = add(&mut model, GraphTypes::Primary, "f", "FunctionVectorToScalar");
+        let s = seeded(&model, &[Point3D::ORIGIN]);
+        // The fresh formula is empty: outcome 22.
+        let node = model.get_graph(GraphTypes::Primary).node_by_id(f).unwrap();
+        let err = s.evaluate(node, true, 0).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
+        // A required input missing below the node: outcome 20.
+        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let m = add(&mut model, GraphTypes::Primary, "m", "MultiplyScalar");
+        let s = seeded(&model, &[Point3D::ORIGIN]);
+        let node = model.get_graph(GraphTypes::Primary).node_by_id(m).unwrap();
+        let err = s.evaluate(node, true, 0).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
+    }
+
+    /// A handler that panics.
+    struct PanickingHandler;
+
+    impl crate::refstore::CustomSDFCallbackEventHandler for PanickingHandler {
+        fn bounding_box(&self, _bbox_out: &mut crate::refstore::BoundingBoxOut) -> bool {
+            false
+        }
+
+        fn signed_distance_at(&self, _x: f64, _y: f64, _z: f64) -> f64 {
+            panic!("handler failure")
+        }
+    }
+
+    #[test]
+    fn evaluate_custom_sdf_panic_is_code_1() {
+        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
+        model
+            .register_custom_sdf_callback("cb", std::sync::Arc::new(PanickingHandler))
+            .unwrap();
+        let r = add(&mut model, GraphTypes::Primary, "r", "ReferencedGeometrySDF");
+        if let Some(NodePropertyValue::Geometry(g)) = model
+            .get_graph_mut(GraphTypes::Primary)
+            .node_by_id_mut(r)
+            .unwrap()
+            .properties_mut()
+            .value_mut("geometry")
+        {
+            g.set_custom_sdf_callback_id(Some("cb"), &ctx()).unwrap();
+        }
+        let s = seeded(&model, &[Point3D::ORIGIN]);
+        let node = model.get_graph(GraphTypes::Primary).node_by_id(r).unwrap();
+        let err = s.evaluate(node, true, 0).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::UnexpectedError);
     }
 
     #[test]
@@ -1121,214 +1266,187 @@ mod tests {
 
     #[test]
     fn unconnected_channel_fails_with_code_3() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let model = VolFieldModel::new(VolFieldModelType::Textured);
         let s = seeded(&model, &[Point3D::ORIGIN]);
-        // The lattice density channel is required and unconnected.
+        // evaluateDensity reads the lattice density channel whatever the model type.
         let err = s.evaluate_density().unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
-    }
-
-    #[test]
-    fn uncertain_level_set_formula() {
-        // `UNCERTAIN.md` item 7: the crate evaluates the portable formula —
-        // with a texture, B = boundary_sdf + cell shape × density (product first); with
-        // a lattice, level = max(1 − clamp(density, 0, 1) − clamp(cell shape, 0, 1), B).
-        // Whether Fusion's samples equal the formula is open.
-        let mut model = VolFieldModel::new(VolFieldModelType::TexturedLattice);
-        let b = add(&mut model, GraphTypes::Primary, "b", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Primary, b, "value", 0.0);
-        to_channel(
-            &mut model,
-            GraphTypes::Primary,
-            GraphOutputNodeTypes::BoundarySdf,
-            b,
-        );
-        let d = add(&mut model, GraphTypes::Primary, "d", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Primary, d, "value", 0.9);
-        to_channel(
-            &mut model,
-            GraphTypes::Primary,
-            GraphOutputNodeTypes::LatticeDensity,
-            d,
-        );
-        let cs = add(&mut model, GraphTypes::Cell, "cs", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Cell, cs, "value", 0.05);
-        to_channel(
-            &mut model,
-            GraphTypes::Cell,
-            GraphOutputNodeTypes::CellLatticeShape,
-            cs,
-        );
-        let vd = add(&mut model, GraphTypes::Primary, "vd", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Primary, vd, "value", 0.5);
-        to_channel(
-            &mut model,
-            GraphTypes::Primary,
-            GraphOutputNodeTypes::TextureDensity,
-            vd,
-        );
-        let vcs = add(&mut model, GraphTypes::Cell, "vcs", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Cell, vcs, "value", 0.25);
-        to_channel(
-            &mut model,
-            GraphTypes::Cell,
-            GraphOutputNodeTypes::CellTextureShape,
-            vcs,
-        );
-        let s = seeded(&model, &[Point3D::ORIGIN]);
-        let samples = s.evaluate_level_set().unwrap();
-        // B = 0.0 + 0.25 × 0.5 = 0.125; lattice value = 1 − 0.9 − 0.05 = 0.05;
-        // level = max(0.05, 0.125) = 0.125.
-        assert_eq!(samples[0].value, SampleValue::Scalar(0.125));
-    }
-
-    /// `UNCERTAIN.md` item 7: the crate evaluates the portable formula exactly. All
-    /// values below are exact in binary floating point.
-    #[test]
-    fn level_set_follows_the_portable_formula() {
-        // Lattice: level = max(1 − clamp(density, 0, 1) − clamp(shape, 0, 1), B).
-        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let b = add(&mut model, GraphTypes::Primary, "b", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Primary, b, "value", 0.125);
-        to_channel(
-            &mut model,
-            GraphTypes::Primary,
-            GraphOutputNodeTypes::BoundarySdf,
-            b,
-        );
-        let d = add(&mut model, GraphTypes::Primary, "d", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Primary, d, "value", 0.25);
-        to_channel(
-            &mut model,
-            GraphTypes::Primary,
-            GraphOutputNodeTypes::LatticeDensity,
-            d,
-        );
-        let cs = add(&mut model, GraphTypes::Cell, "cs", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Cell, cs, "value", 0.125);
-        to_channel(
-            &mut model,
-            GraphTypes::Cell,
-            GraphOutputNodeTypes::CellLatticeShape,
-            cs,
-        );
-        let s = seeded(&model, &[Point3D::ORIGIN]);
-        // lattice value = 1 − 0.25 − 0.125 = 0.625; level = max(0.625, 0.125) = 0.625.
-        let samples = s.evaluate_level_set().unwrap();
-        assert_eq!(samples[0].value, SampleValue::Scalar(0.625));
-
-        // The max branch: the boundary wins when the lattice value falls below it.
-        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let b = add(&mut model, GraphTypes::Primary, "b", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Primary, b, "value", 0.75);
-        to_channel(
-            &mut model,
-            GraphTypes::Primary,
-            GraphOutputNodeTypes::BoundarySdf,
-            b,
-        );
-        let d = add(&mut model, GraphTypes::Primary, "d", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Primary, d, "value", 0.75);
-        to_channel(
-            &mut model,
-            GraphTypes::Primary,
-            GraphOutputNodeTypes::LatticeDensity,
-            d,
-        );
-        let cs = add(&mut model, GraphTypes::Cell, "cs", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Cell, cs, "value", 0.0);
-        to_channel(
-            &mut model,
-            GraphTypes::Cell,
-            GraphOutputNodeTypes::CellLatticeShape,
-            cs,
-        );
-        let s = seeded(&model, &[Point3D::ORIGIN]);
-        // lattice value = 0.25; level = max(0.25, 0.75) = 0.75.
-        let samples = s.evaluate_level_set().unwrap();
-        assert_eq!(samples[0].value, SampleValue::Scalar(0.75));
-
-        // The clamp branch: a density above 1 clamps to 1, a shape below 0 clamps to 0.
-        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let b = add(&mut model, GraphTypes::Primary, "b", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Primary, b, "value", 0.25);
-        to_channel(
-            &mut model,
-            GraphTypes::Primary,
-            GraphOutputNodeTypes::BoundarySdf,
-            b,
-        );
-        let d = add(&mut model, GraphTypes::Primary, "d", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Primary, d, "value", 1.5);
-        to_channel(
-            &mut model,
-            GraphTypes::Primary,
-            GraphOutputNodeTypes::LatticeDensity,
-            d,
-        );
-        let cs = add(&mut model, GraphTypes::Cell, "cs", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Cell, cs, "value", -0.5);
-        to_channel(
-            &mut model,
-            GraphTypes::Cell,
-            GraphOutputNodeTypes::CellLatticeShape,
-            cs,
-        );
-        let s = seeded(&model, &[Point3D::ORIGIN]);
-        // lattice value = 1 − 1 − 0 = 0; level = max(0, 0.25) = 0.25.
-        let samples = s.evaluate_level_set().unwrap();
-        assert_eq!(samples[0].value, SampleValue::Scalar(0.25));
-
-        // Textured: B = boundary_sdf + cell shape × density (the product first); with no
-        // lattice, that is the level set.
-        let mut model = VolFieldModel::new(VolFieldModelType::Textured);
-        let b = add(&mut model, GraphTypes::Primary, "b", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Primary, b, "value", 0.125);
-        to_channel(
-            &mut model,
-            GraphTypes::Primary,
-            GraphOutputNodeTypes::BoundarySdf,
-            b,
-        );
-        let td = add(&mut model, GraphTypes::Primary, "td", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Primary, td, "value", 0.5);
-        to_channel(
-            &mut model,
-            GraphTypes::Primary,
-            GraphOutputNodeTypes::TextureDensity,
-            td,
-        );
-        let vcs = add(&mut model, GraphTypes::Cell, "vcs", "ConstantScalar");
-        set_scalar(&mut model, GraphTypes::Cell, vcs, "value", 2.0);
-        to_channel(
-            &mut model,
-            GraphTypes::Cell,
-            GraphOutputNodeTypes::CellTextureShape,
-            vcs,
-        );
-        let s = seeded(&model, &[Point3D::ORIGIN]);
-        // B = 0.125 + 2.0 × 0.5 = 1.125.
-        let samples = s.evaluate_level_set().unwrap();
-        assert_eq!(samples[0].value, SampleValue::Scalar(1.125));
-    }
-
-    /// Item 16 (evaluation half): what `evaluateLevelSet` does when nothing is connected to
-    /// the BoundarySDF output node. Settled in the crate: the evaluation fails with code 3
-    /// (no synthesis from the boundary body, which would need the geometry crates).
-    /// Settled (`UNCERTAIN.md` item 16): setting the boundary body connects it to the
-    /// `boundary_sdf` channel in Fusion. Open: whether the level-set samples follow the body
-    /// when the output node is unconnected. Compare against Fusion with a
-    /// boundary body and an unconnected BoundarySDF output node: evaluate the level set
-    /// and check whether the body's SDF fills the channel. Both pins stand; the
-    /// automatic-fill trigger stays OPEN.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn uncertain_boundary_sdf_source_evaluation() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let s = seeded(&model, &[Point3D::ORIGIN]);
-        // Settled: with no source the crate fails with code 3.
-        let err = s.evaluate_level_set().unwrap_err();
+        let err = s.evaluate_color().unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
-        // Open: what Fusion's level set samples in this case.
+    }
+
+    /// The scalar channels of a level-set model, as constants; `None` leaves a channel
+    /// unconnected.
+    struct Channels {
+        boundary: Option<f64>,
+        lattice: Option<(f64, f64)>,
+        texture: Option<(f64, f64)>,
+        lattice_mapping: Option<Vector3D>,
+        texture_mapping: Option<Vector3D>,
+    }
+
+    impl Channels {
+        fn lattice(boundary: f64, density: f64, shape: f64) -> Self {
+            Self {
+                boundary: Some(boundary),
+                lattice: Some((density, shape)),
+                texture: None,
+                lattice_mapping: Some(Vector3D::ZERO),
+                texture_mapping: None,
+            }
+        }
+    }
+
+    fn constant(model: &mut VolFieldModel, graph: GraphTypes, output: GraphOutputNodeTypes, v: f64) {
+        let id = add(model, graph, &format!("{output:?}"), "ConstantScalar");
+        set_scalar(model, graph, id, "value", v);
+        to_channel(model, graph, output, id);
+    }
+
+    fn mapping(model: &mut VolFieldModel, output: GraphOutputNodeTypes, v: Vector3D) {
+        let id = add(model, GraphTypes::Primary, &format!("{output:?}"), "ConstantVector");
+        set(model, GraphTypes::Primary, id, "value", NodePropertyValue::Vector(v));
+        to_channel(model, GraphTypes::Primary, output, id);
+    }
+
+    fn level_set_model(ty: VolFieldModelType, c: &Channels) -> VolFieldModel {
+        use GraphOutputNodeTypes as O;
+        let mut model = VolFieldModel::new(ty);
+        if let Some(b) = c.boundary {
+            constant(&mut model, GraphTypes::Primary, O::BoundarySdf, b);
+        }
+        if let Some((d, sh)) = c.lattice {
+            constant(&mut model, GraphTypes::Primary, O::LatticeDensity, d);
+            constant(&mut model, GraphTypes::Cell, O::CellLatticeShape, sh);
+        }
+        if let Some((d, sh)) = c.texture {
+            constant(&mut model, GraphTypes::Primary, O::TextureDensity, d);
+            constant(&mut model, GraphTypes::Cell, O::CellTextureShape, sh);
+        }
+        if let Some(m) = c.lattice_mapping {
+            mapping(&mut model, O::LatticeCoordinates, m);
+        }
+        if let Some(m) = c.texture_mapping {
+            mapping(&mut model, O::TextureCoordinates, m);
+        }
+        model
+    }
+
+    fn level_set(model: &VolFieldModel) -> Result<f64, VolumeError> {
+        let s = seeded(model, &[Point3D::ORIGIN]);
+        match s.evaluate_level_set()?[0].value {
+            SampleValue::Scalar(v) => Ok(v),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn lattice_level_set_values() {
+        let cases = [
+            (0.125, 0.25, 0.125, 0.625),
+            (0.75, 0.75, 0.0, 0.75),
+            (0.25, 1.5, -0.5, 0.25),
+            // A NaN shape clamps to 1: L = −0.3.
+            (0.0, 0.3, f64::NAN, 0.0),
+            // A NaN boundary takes L.
+            (f64::NAN, 0.3, 0.2, 0.5),
+            // A NaN density clamps to 1: L = −0.1.
+            (0.2, f64::NAN, 0.1, 0.2),
+        ];
+        for (b, d, sh, want) in cases {
+            let model = level_set_model(VolFieldModelType::Lattice, &Channels::lattice(b, d, sh));
+            let v = level_set(&model).unwrap();
+            assert!((v - want).abs() < 1e-15, "{b} {d} {sh}: {v}");
+        }
+    }
+
+    #[test]
+    fn textured_level_set_values() {
+        let model = level_set_model(
+            VolFieldModelType::Textured,
+            &Channels {
+                boundary: Some(0.125),
+                lattice: None,
+                texture: Some((0.5, 2.0)),
+                lattice_mapping: None,
+                texture_mapping: Some(Vector3D::ZERO),
+            },
+        );
+        assert_eq!(level_set(&model).unwrap(), 1.125);
+        let model = level_set_model(
+            VolFieldModelType::TexturedLattice,
+            &Channels {
+                boundary: Some(0.0),
+                lattice: Some((0.9, 0.05)),
+                texture: Some((0.5, 0.25)),
+                lattice_mapping: Some(Vector3D::ZERO),
+                texture_mapping: Some(Vector3D::ZERO),
+            },
+        );
+        assert_eq!(level_set(&model).unwrap(), 0.125);
+    }
+
+    #[test]
+    fn level_set_cell_shape_reads_the_fractional_cell_mapping() {
+        use GraphOutputNodeTypes as O;
+        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
+        constant(&mut model, GraphTypes::Primary, O::BoundarySdf, 0.125);
+        constant(&mut model, GraphTypes::Primary, O::LatticeDensity, 0.25);
+        mapping(&mut model, O::LatticeCoordinates, Vector3D::new(1.25, -0.5, 2.0));
+        let sphere = add(&mut model, GraphTypes::Cell, "shape", "SphereSDF");
+        set_scalar(&mut model, GraphTypes::Cell, sphere, "radius", 0.25);
+        set(
+            &mut model,
+            GraphTypes::Cell,
+            sphere,
+            "center",
+            NodePropertyValue::Vector(Vector3D::new(0.5, 0.5, 0.5)),
+        );
+        to_channel(&mut model, GraphTypes::Cell, O::CellLatticeShape, sphere);
+        // q = (0.25, 0.5, 0): s = 0.30901699437494745, L = 0.44098300562505255.
+        let v = level_set(&model).unwrap();
+        assert!((v - 0.440_983_005_625_052_55).abs() < 1e-15, "{v}");
+    }
+
+    #[test]
+    fn level_set_channels_must_resolve() {
+        // An unconnected cell mapping.
+        let mut c = Channels::lattice(0.125, 0.25, 0.125);
+        c.lattice_mapping = None;
+        let model = level_set_model(VolFieldModelType::Lattice, &c);
+        assert_eq!(level_set(&model).unwrap_err().code(), VolumeErrorCode::BadApiCallError);
+        // An unusable node feeding a channel.
+        let mut model = level_set_model(VolFieldModelType::Lattice, &Channels::lattice(0.0, 0.5, 0.5));
+        let f = add(&mut model, GraphTypes::Primary, "f", "FunctionVectorToScalar");
+        to_channel(&mut model, GraphTypes::Primary, GraphOutputNodeTypes::BoundarySdf, f);
+        assert_eq!(level_set(&model).unwrap_err().code(), VolumeErrorCode::BadApiCallError);
+        // The texture channels are not read by a lattice model.
+        let model = level_set_model(VolFieldModelType::Lattice, &Channels::lattice(0.0, 0.5, 0.5));
+        assert!(level_set(&model).is_ok());
+    }
+
+    #[test]
+    fn level_set_with_the_boundary_channel_unconnected_is_code_3() {
+        // Nothing fills boundary_sdf from the boundary body.
+        for ty in [
+            VolFieldModelType::Lattice,
+            VolFieldModelType::Textured,
+            VolFieldModelType::TexturedLattice,
+        ] {
+            let model = level_set_model(
+                ty,
+                &Channels {
+                    boundary: None,
+                    lattice: Some((0.5, 0.5)),
+                    texture: Some((0.5, 0.5)),
+                    lattice_mapping: Some(Vector3D::ZERO),
+                    texture_mapping: Some(Vector3D::ZERO),
+                },
+            );
+            assert_eq!(
+                level_set(&model).unwrap_err().code(),
+                VolumeErrorCode::BadApiCallError
+            );
+        }
     }
 }
