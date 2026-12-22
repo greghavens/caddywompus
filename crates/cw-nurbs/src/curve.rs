@@ -356,32 +356,12 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
     }
 
-    /// Builds a non-periodic curve from a homogeneous spline.
-    pub(crate) fn from_spline(s: Spline, rational: bool) -> Self {
-        let hw = if rational {
-            s.cps
-        } else {
-            s.cps.iter().map(|h| [h[0], h[1], h[2], 1.0]).collect()
-        };
-        Self::from_stored(s.degree, s.knots, hw, rational, false)
-    }
-
     /// The stored homogeneous spline.
     pub(crate) fn to_spline(&self) -> Spline {
         Spline {
             degree: self.degree,
             knots: self.knots.clone(),
             cps: self.hw.clone(),
-        }
-    }
-
-    /// The evaluation spline (see [`NurbsCurve`]): for a periodic curve the knot sequence and
-    /// control points over one period plus `degree` spans on each side.
-    pub(crate) fn eval_spline(&self) -> Spline {
-        Spline {
-            degree: self.degree,
-            knots: self.ev_knots.clone(),
-            cps: self.ev_hw.clone(),
         }
     }
 
@@ -1027,9 +1007,4 @@ fn step_off(u: f64, sign: f64) -> f64 {
         e *= 2.0;
     }
     u + sign * e
-}
-
-/// Number of knots within [`KNOT_TOLERANCE`] of `u`.
-fn knot_multiplicity_near(knots: &[f64], u: f64) -> usize {
-    knots.iter().filter(|&&k| (k - u).abs() < KNOT_TOLERANCE).count()
 }
