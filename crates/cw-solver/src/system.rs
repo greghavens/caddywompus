@@ -1933,9 +1933,10 @@ impl VcssSystem {
     }
 
     /// `versionNumber`. Verified (F12): the static getter returns the literal
-    /// `187.0.0.65535`, which is the crate default. The host-settable round trip through
-    /// the setter is a crate convention; the role of the second version-like string
-    /// `6.1.4.0` stays open (U-SOL-8).
+    /// `187.0.0.65535`, which is the crate default. The second version-like string
+    /// `6.1.4.0` is confirmed to be an unrelated SDK telemetry version, not a
+    /// solver-version role; the export table carries no version setter, so the
+    /// host-settable round trip stays a crate convention (U-SOL-8, resolved).
     #[must_use]
     pub fn version_number(&self) -> &str {
         &self.version

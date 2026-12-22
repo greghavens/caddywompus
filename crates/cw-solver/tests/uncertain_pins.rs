@@ -364,11 +364,12 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
     );
 }
 
-/// U-SOL-8: the version number defaults to the build string observed in the
-/// static getter (`187.0.0.65535`); the host can overwrite it and the value
-/// round-trips (crate convention — the host-settable path is not verified).
+/// U-SOL-8 (resolved): the version number defaults to the build string returned
+/// by the static getter (`187.0.0.65535`). The second version-like string
+/// `6.1.4.0` is confirmed to be an unrelated SDK telemetry version, so the
+/// override value is just an arbitrary string. The host-settable round trip
+/// stays a crate convention: the export table carries no version setter.
 #[test]
-#[ignore = "U-SOL-8: version string roles unconfirmed"]
 fn pin_version_string_roundtrip() {
     let s = VcssSystem::new();
     assert_eq!(s.version_number(), "187.0.0.65535");

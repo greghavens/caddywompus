@@ -124,13 +124,13 @@ transition sequence separately.
 
 ## U-SOL-8 — Version string
 
-**Unknown:** the role of the second version-like string `6.1.4.0` carried by
-the solver library.
-**Verified:** `VCSSystem::versionNumber` (1802ecc10) is a static getter
-returning the literal `187.0.0.65535` — the crate's default is that string. The
-host-settable round trip through the setter is a crate convention; the host
-path itself is not verified.
-**Pins:** `pin_version_string_roundtrip`
+**Resolved (2026-12-21):** `VCSSystem::versionNumber` (1802ecc10) is a static getter
+returning the literal `187.0.0.65535` — the crate's default is that string. The second
+version-like string `6.1.4.0` (1803ceff8) sits inside the SDK telemetry string cluster
+(`_sdk_api_version` / `TrackAPI_AdpSDKCore` neighbours) and is referenced by no solver
+body: it is the SDK API version, not a solver-version role. The export table carries no
+version setter, so the host-settable round trip stays a crate convention.
+**Pins:** `pin_version_string_roundtrip` (active).
 
 ## U-TOL-1 — Tolerance defaults
 
