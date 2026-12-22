@@ -25,6 +25,7 @@ pub mod creation;
 pub mod design;
 pub mod enums;
 pub mod error;
+pub mod fbx;
 pub mod limit;
 pub mod manager;
 pub mod ops;

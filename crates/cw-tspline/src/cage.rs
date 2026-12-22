@@ -1496,6 +1496,13 @@ impl Cage {
         self.edge_mut(edge).is_creased = value;
     }
 
+    /// Sets the crease mark of a vertex (a sharp vertex). The first crease
+    /// edit gives the cage its crease records.
+    pub(crate) fn set_vertex_sharp(&mut self, vertex: u32, value: bool) {
+        self.crease_records = true;
+        self.vertex_mut(vertex).is_sharp = value;
+    }
+
     pub(crate) fn set_edge_immobilized(&mut self, edge: u32, value: bool) {
         self.edge_mut(edge).is_immobilized = value;
     }
