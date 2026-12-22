@@ -49,6 +49,9 @@ impl ModelBody {
 pub struct ModelComponent {
     /// The component name.
     pub name: String,
+    /// The occurrence name shown in the design browser (for example `Bracket:1`); empty
+    /// means the component name.
+    pub occurrence: String,
     /// The part number property.
     pub part_number: String,
     /// The description property.
@@ -61,6 +64,18 @@ pub struct ModelComponent {
     pub level: u32,
     /// Whether the component is visible.
     pub visible: bool,
+}
+
+impl ModelComponent {
+    /// The occurrence name, or the component name when no occurrence name is known.
+    #[must_use]
+    pub fn occurrence_name(&self) -> &str {
+        if self.occurrence.is_empty() {
+            &self.name
+        } else {
+            &self.occurrence
+        }
+    }
 }
 
 /// One bend of a flat pattern (bend tables, §15.2). Angles in radians, radii in centimetres.
@@ -135,6 +150,12 @@ pub trait ModelSource: fmt::Debug + Send + Sync {
     fn flat_pattern(&self) -> Option<ModelFlatPattern> {
         None
     }
+
+    /// The flat pattern of a sheet-metal component of the design (`None`: the component is
+    /// not sheet metal).
+    fn component_flat_pattern(&self, _component: &str) -> Option<ModelFlatPattern> {
+        None
+    }
 }
 
 /// A shared design reference.
@@ -154,6 +175,7 @@ pub struct StaticModel {
     properties: BTreeMap<String, String>,
     components: Vec<ModelComponent>,
     flat_pattern: Option<ModelFlatPattern>,
+    component_flat_patterns: BTreeMap<String, ModelFlatPattern>,
     has_sketches: bool,
 }
 
@@ -227,6 +249,17 @@ impl StaticModel {
         self
     }
 
+    /// Makes a component sheet metal with the given flat pattern.
+    #[must_use]
+    pub fn with_component_flat_pattern(
+        mut self,
+        component: impl Into<String>,
+        flat: ModelFlatPattern,
+    ) -> Self {
+        self.component_flat_patterns.insert(component.into(), flat);
+        self
+    }
+
     /// Records that the design has sketches.
     #[must_use]
     pub fn with_sketches(mut self) -> Self {
@@ -294,6 +327,10 @@ impl ModelSource for StaticModel {
     fn flat_pattern(&self) -> Option<ModelFlatPattern> {
         self.flat_pattern.clone()
     }
+
+    fn component_flat_pattern(&self, component: &str) -> Option<ModelFlatPattern> {
+        self.component_flat_patterns.get(component).cloned()
+    }
 }
 
 #[cfg(test)]
@@ -317,6 +354,21 @@ mod tests {
         assert_eq!(m.configurations(), vec!["Long".to_string()]);
         assert_eq!(m.bodies(Some("Long")).len(), 1);
         assert_eq!(m.bodies(None).len(), 0);
+        let flat = ModelFlatPattern {
+            body: ModelBody::new("f", "Panel", BRepBody::new_empty()),
+            bends: Vec::new(),
+        };
+        let sm = StaticModel::new("Asm").with_component_flat_pattern("Panel", flat.clone());
+        assert_eq!(sm.component_flat_pattern("Panel"), Some(flat));
+        assert_eq!(sm.component_flat_pattern("Other"), None);
+        assert_eq!(sm.flat_pattern(), None);
+        let mut c = ModelComponent {
+            name: "Bracket".into(),
+            ..ModelComponent::default()
+        };
+        assert_eq!(c.occurrence_name(), "Bracket");
+        c.occurrence = "Bracket:1".into();
+        assert_eq!(c.occurrence_name(), "Bracket:1");
         let mut e = StaticModel::new("x");
         e.edit_bodies(Vec::new());
         assert_eq!(e.revision(), 1);
