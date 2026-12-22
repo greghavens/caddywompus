@@ -307,23 +307,29 @@ fn setter_messages() {
     );
 }
 
-/// Item 11.
+/// Item 11 (probe-confirmed: the range is `[start, start + sweep]` in both senses; a clockwise
+/// arc stores frame angles — its world angles are the negated stored ones).
 #[test]
 fn clockwise_arc_parameterisation() {
-    let a = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, -FRAC_PI_2, true).unwrap();
+    // Probe case (radius 2): (0, π/2, cw) → start (2, 0), end (≈0, −2).
+    let a = Arc2D::create_by_center(Point2::ORIGIN, 2.0, 0.0, FRAC_PI_2, true).unwrap();
     let (s, e) = a.parameter_extents().unwrap();
     assert_eq!(s, 0.0);
     assert!((e - FRAC_PI_2).abs() < 1e-15);
-    assert!(near2(a.point_at(s).unwrap(), p2(1.0, 0.0)));
-    assert!(near2(a.point_at(e).unwrap(), p2(0.0, -1.0)));
+    assert!(near2(a.point_at(s).unwrap(), p2(2.0, 0.0)));
+    assert!(near2(a.point_at(e).unwrap(), p2(0.0, -2.0)));
     assert!(near2(
         a.point_at(FRAC_PI_4).unwrap(),
-        p2(0.5_f64.sqrt(), -(0.5_f64.sqrt()))
+        p2(2.0 * 0.5_f64.sqrt(), -(2.0 * 0.5_f64.sqrt()))
     ));
-    let b = Arc2D::create_by_center(Point2::ORIGIN, 1.0, FRAC_PI_2, 0.0, true).unwrap();
+    // Probe case (radius 2): (π, 0, cw) → data (π, 2π, true): the range runs from the stored
+    // start by the stored sweep, the end angle lifted to ≥ start.
+    let b = Arc2D::create_by_center(Point2::ORIGIN, 2.0, PI, 0.0, true).unwrap();
     let (s, e) = b.parameter_extents().unwrap();
-    assert_eq!(s, -FRAC_PI_2);
-    assert!(e.abs() < 1e-15);
+    assert!((s - PI).abs() < 1e-15);
+    assert!((e - TAU).abs() < 1e-15);
+    assert!(near2(b.point_at(s).unwrap(), p2(-2.0, 0.0)));
+    assert!(near2(b.point_at(e).unwrap(), p2(2.0, 0.0)));
 }
 
 /// Item 12.
@@ -801,16 +807,20 @@ fn clockwise_elliptical_arc_round_trip() {
     // The mirrored quarter runs clockwise from (2, 0) to (0, −1).
     assert!(near2(a.start_point(), p2(2.0, 0.0)) && near2(a.end_point(), p2(0.0, -1.0)));
     let (c, m, ra, rb, s, e) = a.get_data();
-    assert_eq!((s, e), (0.0, -FRAC_PI_2));
+    // A mirror keeps the stored angles and flips only the direction.
+    assert_eq!((s, e), (0.0, FRAC_PI_2));
     let mut b = a;
     b.set(c, m, ra, rb, s, e).unwrap();
-    // `set` gives the counter-clockwise arc from 0 to −π/2: the other three quarters.
+    // `set` gives the counter-clockwise arc back: the same quarter as the original.
     assert!(!b.is_clockwise());
     assert!(
-        (b.parameter_extents().unwrap().1 - b.parameter_extents().unwrap().0 - 1.5 * PI).abs()
+        (b.parameter_extents().unwrap().1 - b.parameter_extents().unwrap().0 - FRAC_PI_2).abs()
             < 1e-15
     );
-    assert!(near2(b.point_at(PI).unwrap(), p2(-2.0, 0.0)));
+    assert!(near2(
+        b.point_at(FRAC_PI_4).unwrap(),
+        p2(2.0 * 0.5_f64.sqrt(), 0.5_f64.sqrt())
+    ));
 }
 
 /// Item 29.
@@ -862,10 +872,11 @@ fn as_nurbs_curve_layout() {
     assert_eq!(n.knots()[11], TAU);
     assert!((n.knots()[3] - FRAC_PI_2).abs() < 1e-15);
     assert!(n.is_rational() && !n.is_periodic() && n.is_closed());
-    let a = Arc2D::create_by_center(p2(0.0, 0.0), 1.0, 0.0, FRAC_PI_2, true).unwrap();
+    // Clockwise, frame angles 0 to −π/2 (world angles 0 to +π/2 the long way): sweep 3π/2,
+    // three segments.
+    let a = Arc2D::create_by_center(p2(0.0, 0.0), 1.0, 0.0, -FRAC_PI_2, true).unwrap();
     let n = a.as_nurbs_curve().unwrap();
     assert_eq!(n.parameter_range(), a.parameter_range());
-    // Clockwise from 0 to π/2 sweeps 3π/2: three segments.
     assert_eq!(n.knots().len(), 10);
 }
 

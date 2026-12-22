@@ -47,15 +47,19 @@ needed and remove the `#[ignore]`.
 
 ## Parameterisation of curves
 
-11. **Clockwise 2D arcs are evaluated in a mirrored frame**: `C(t) = c + r·(cos t, −sin t)` over
-    `[−start, −start + sweep]`, so the parameter runs from the start point to the end point but
-    its values are the negated angles. Where: `arc2d_parameter_range`. Test:
-    `clockwise_arc_parameterisation`.
-12. **Three-point arcs**: a 2D arc stores the angles of its end points in `[0, 2π)` and is
-    clockwise when the points turn clockwise; a 3D arc uses the unit vector from the centre to
-    the first point as reference vector, start angle 0 and end angle equal to the sweep, with
-    the normal `(p2 − p1) × (p3 − p1)`. Where: `three_point_arc2d_angles`,
-    `three_point_arc3d_reference`. Test: `three_point_arc_frames`.
+11. **Clockwise 2D arcs store frame angles and take the same parameter range as
+    counter-clockwise arcs**: `C(t) = c + r·(cos t, −sin t)` over `[start, start + sweep]`, so
+    the parameter runs from the start point to the end point, the world angle at `t` is `−t`,
+    and the sense of rotation is carried by the conic's negated second axis, not by the range.
+    Confirmed by differential probe (a clockwise arc with angles `(0, π/2)` starts at `(r, 0)`
+    and ends at `(0, −r)`; the range `[start, start + sweep]` is the same in both senses).
+    Where: `arc2d_parameter_range`. Test: `clockwise_arc_parameterisation`.
+12. **Three-point arcs**: a 2D arc is clockwise when the points turn clockwise; the stored
+    angles are the end-point angles reduced to `[0, 2π)`, mirrored (negated) for a clockwise
+    arc — frame angles, as in item 11 — and stored as given for a counter-clockwise arc. A 3D
+    arc uses the unit vector from the centre to the first point as reference vector, start
+    angle 0 and end angle equal to the sweep, with the normal `(p2 − p1) × (p3 − p1)`. Where:
+    `three_point_arc2d_angles`, `three_point_arc3d_reference`. Test: `three_point_arc_frames`.
 13. **Circle parameter origin**: a 3D circle starts at the arbitrary perpendicular of its
     **unit** normal (the rule is applied after normalising), also when built from three points.
     For a normal given with a non-unit length the two readings can differ: `(0.02, 0, 2)` gives
@@ -149,8 +153,9 @@ needed and remove the `#[ignore]`.
 ## Definition round trips and limits
 
 28. **`getData` of a clockwise 2D elliptical arc** returns the six values without the sense of
-    rotation, so `set` with them gives the counter-clockwise (complementary) arc. Where:
-    `EllipticalArc2D::get_data`, `EllipticalArc2D::set`. Test:
+    rotation, so `set` with them gives the counter-clockwise arc — the reflection of the
+    original across the major-axis line (the stored angles are frame angles, as in item 11).
+    Where: `EllipticalArc2D::get_data`, `EllipticalArc2D::set`. Test:
     `clockwise_elliptical_arc_round_trip`.
 29. **`InfiniteLine3D.getData` returns the unit direction** (as the `direction` getter does),
     so `set` with it keeps the line but makes its parameter measure distance. Where:

@@ -72,8 +72,8 @@ pub fn arc_sweep(start: f64, end: f64) -> f64 {
 }
 
 /// True when `start` and `end` define an arc in either sense of rotation: the
-/// counter-clockwise sweep from `start` to `end` and the clockwise one (the counter-clockwise
-/// sweep from `−start` to `−end`, which 2D clockwise arcs evaluate over) are both valid (see
+/// counter-clockwise sweep from `start` to `end` and the sweep of the mirrored angles (from
+/// `−start` to `−end`, the frame angles a clockwise arc stores) are both valid (see
 /// [`arc_sweep_is_valid`]).
 #[inline]
 #[must_use]
@@ -91,22 +91,21 @@ pub fn arc_sweep_is_valid(sweep: f64) -> bool {
 
 /// Parameter range of a 2D arc or elliptical arc.
 ///
-/// Counter-clockwise arcs use the angle itself: `[start, start + sweep]`. A clockwise arc is
-/// evaluated in a mirrored frame (second axis negated), where an angle `a` becomes `−a`, so its
-/// range is `[−start, −start + sweep]` with `sweep` the clockwise sweep from start to end.
+/// Both directions use the angles as stored: `[start, start + sweep]`, where `sweep` is the
+/// counter-clockwise sweep of the stored angles. A clockwise arc stores frame angles (the world
+/// angle is the negated stored angle) and its conic form negates the second axis, so the
+/// direction of rotation is carried by the conic, not by the parameter range; the range length
+/// is the arc's own sweep in both directions.
 #[inline]
 #[must_use]
-pub fn arc2d_parameter_range(start: f64, end: f64, clockwise: bool) -> (f64, f64) {
-    if clockwise {
-        (-start, -start + arc_sweep(-start, -end))
-    } else {
-        (start, start + arc_sweep(start, end))
-    }
+pub fn arc2d_parameter_range(start: f64, end: f64, _clockwise: bool) -> (f64, f64) {
+    (start, start + arc_sweep(start, end))
 }
 
-/// Start and end angles (radians from +X, in `[0, 2π)`) stored by `Arc2D.createByThreePoints`
-/// for the given centre and end points. Current choice: each is `atan2` of the end point seen
-/// from the centre, reduced to `[0, 2π)`.
+/// World angles (radians from +X, in `[0, 2π)`) of the end points seen from `center`, as
+/// returned for `Arc2D.createByThreePoints`. Current choice: each is `atan2` of the end point
+/// seen from the centre, reduced to `[0, 2π)`; a clockwise arc stores their mirrors (frame
+/// angles), the counter-clockwise arc stores them as given.
 #[inline]
 #[must_use]
 pub fn three_point_arc2d_angles(center: Point2, start: Point2, end: Point2) -> (f64, f64) {
@@ -376,9 +375,13 @@ mod tests {
         assert!((arc_sweep(0.0, -0.5 * PI) - 1.5 * PI).abs() < 1e-15);
         assert!(!arc_sweep_is_valid(0.0));
         assert!(!arc_sweep_is_valid(f64::NAN));
+        // Both directions take the sweep in the arc's own direction from the start angle.
         let (a, b) = arc2d_parameter_range(0.0, -0.5 * PI, true);
         assert_eq!(a, 0.0);
-        assert!((b - 0.5 * PI).abs() < 1e-15);
+        assert!((b - 1.5 * PI).abs() < 1e-15);
+        let (a, b) = arc2d_parameter_range(0.0, -0.5 * PI, false);
+        assert_eq!(a, 0.0);
+        assert!((b - 1.5 * PI).abs() < 1e-15);
     }
 
     #[test]

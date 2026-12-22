@@ -7,7 +7,8 @@ use cw_math::{Interval, Matrix3, Point2, Tolerance, Vector2};
 use crate::conic::Conic;
 use crate::conic_eval::conic_evaluator;
 use crate::conventions::{
-    arc_angles_are_valid, arc2d_parameter_range, curve_radius_is_valid, three_point_arc2d_angles,
+    arc_angles_are_valid, arc2d_parameter_range, curve_radius_is_valid, normalize_angle,
+    three_point_arc2d_angles,
 };
 use crate::error::{GeomError, invalid};
 use crate::types::Curve2DType;
@@ -206,13 +207,16 @@ conic_evaluator!(Circle2D, Point2, Vector2);
 
 /// A 2D circular arc (Fusion's `Arc2D`).
 ///
-/// Angles are in radians, counter-clockwise from +X. The arc runs from the start angle to the
-/// end angle, counter-clockwise unless `is_clockwise`. The stored angles are returned as given.
+/// Angles are in radians. The arc runs from the start angle to the end angle, counter-clockwise
+/// unless `is_clockwise`. The stored angles are returned as given. For a counter-clockwise arc
+/// they are world angles (counter-clockwise from +X); for a clockwise arc they are frame
+/// angles: a point at parameter `t` has world angle `−t`, so the world angles of the end points
+/// are the negated stored ones.
 ///
-/// Parameterisation: a counter-clockwise arc is `C(t) = center + r·(cos t, sin t)` over
-/// `[start, start + sweep]`; a clockwise arc is evaluated in the mirrored frame,
-/// `C(t) = center + r·(cos t, −sin t)` over `[−start, −start + sweep]` (see
-/// [`arc2d_parameter_range`](crate::conventions::arc2d_parameter_range)).
+/// Parameterisation: `C(t) = center + r·(cos t, sin t)` counter-clockwise and
+/// `C(t) = center + r·(cos t, −sin t)` clockwise, both over `[start, start + sweep]` (see
+/// [`arc2d_parameter_range`](crate::conventions::arc2d_parameter_range)); the direction of
+/// rotation is carried by the conic's negated second axis, not by the parameter range.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Arc2D {
     center: Point2,
@@ -255,7 +259,9 @@ impl Arc2D {
     }
 
     /// Creates the arc from `start_point` through `point` to `end_point`. It is clockwise when
-    /// the three points turn clockwise.
+    /// the three points turn clockwise. A clockwise arc stores frame angles, so the world
+    /// angles of the end points are mirrored (negated) before storing; mirroring leaves the
+    /// sweep unchanged.
     ///
     /// # Errors
     /// [`ARC2D_OVERLOAD_MESSAGE`] when two points coincide or the three are collinear.
@@ -268,6 +274,11 @@ impl Arc2D {
             .ok_or(GeomError::InvalidArgument(ARC2D_OVERLOAD_MESSAGE))?;
         let turn = (point - start_point).cross(end_point - start_point);
         let (s, e) = three_point_arc2d_angles(c, start_point, end_point);
+        let (s, e) = if turn < 0.0 {
+            (normalize_angle(-s), normalize_angle(-e))
+        } else {
+            (s, e)
+        };
         Self::create_by_center(c, c.distance_to(start_point), s, e, turn < 0.0)
             .map_err(|_| GeomError::InvalidArgument(ARC2D_OVERLOAD_MESSAGE))
     }
@@ -413,8 +424,10 @@ impl Arc2D {
         Ok(())
     }
 
-    /// Applies a similarity transform. The new start angle is the direction of the
-    /// transformed start point; the sweep is kept, and a mirror flips `is_clockwise`.
+    /// Applies a similarity transform. The new start angle is the (frame) direction of the
+    /// transformed start point — negated for a clockwise arc, whose stored angles are frame
+    /// angles — the sweep is kept (`end = start + sweep` in both directions), and a mirror
+    /// flips `is_clockwise`.
     ///
     /// # Errors
     /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
@@ -422,10 +435,14 @@ impl Arc2D {
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
         let s = similarity3(matrix)?;
         let sweep = self.sweep();
+        // World direction of the start point: a clockwise arc's stored start angle is a frame
+        // angle, so its world direction is (cos s, −sin s).
         let (sn, cs) = self.start_angle.sin_cos();
-        let d = matrix.transform_vector(Vector2::new(cs, sn));
-        let start = d.y.atan2(d.x);
+        let (wx, wy) = if self.clockwise { (cs, -sn) } else { (cs, sn) };
+        let d = matrix.transform_vector(Vector2::new(wx, wy));
+        let dir = d.y.atan2(d.x);
         let clockwise = self.clockwise ^ s.mirror;
+        let start = if clockwise { -dir } else { dir };
         let center = matrix.transform_point(self.center);
         let radius = self.radius * s.scale;
         if !(finite_p2(center) && curve_radius_is_valid(radius)) {
@@ -434,11 +451,7 @@ impl Arc2D {
         self.center = center;
         self.radius = radius;
         self.start_angle = start;
-        self.end_angle = if clockwise {
-            start - sweep
-        } else {
-            start + sweep
-        };
+        self.end_angle = start + sweep;
         self.clockwise = clockwise;
         Ok(())
     }
@@ -480,7 +493,7 @@ conic_evaluator!(Arc2D, Point2, Vector2);
 mod tests {
     use super::*;
     use cw_math::eval::CurveEvaluator;
-    use std::f64::consts::{FRAC_PI_2, PI};
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
     fn close(a: Point2, b: Point2) -> bool {
         a.distance_to(b) < 1e-12
@@ -538,17 +551,19 @@ mod tests {
         assert!(close(a.end_point(), Point2::new(0.0, 2.0)));
         assert_eq!(a.parameter_extents(), Some((0.0, FRAC_PI_2)));
         assert!((a.length_between(0.0, FRAC_PI_2).unwrap() - PI).abs() < 1e-15);
-        // Clockwise from 0 to −π/2 (a quarter through the fourth quadrant).
-        let cw = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, -FRAC_PI_2, true).unwrap();
+        // Clockwise, frame angles 0 to +π/2: world angles 0 to −π/2 (a quarter through the
+        // fourth quadrant).
+        let cw = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, FRAC_PI_2, true).unwrap();
         assert!((cw.sweep() - FRAC_PI_2).abs() < 1e-15);
         assert!(close(cw.end_point(), Point2::new(0.0, -1.0)));
         assert!(close(
             cw.point_at(PI / 4.0).unwrap(),
             Point2::new(0.5f64.sqrt(), -(0.5f64.sqrt()))
         ));
-        // Clockwise from 0 to +π/2 goes the long way (3π/2).
-        let long = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, FRAC_PI_2, true).unwrap();
+        // Clockwise, frame angles 0 to −π/2: world angles 0 to +π/2, the long way (3π/2).
+        let long = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, -FRAC_PI_2, true).unwrap();
         assert!((long.sweep() - 1.5 * PI).abs() < 1e-15);
+        assert!(close(long.end_point(), Point2::new(0.0, 1.0)));
         assert_eq!(
             Arc2D::create_by_center(Point2::ORIGIN, 1.0, 1.0, 1.0, false).unwrap_err(),
             GeomError::InvalidArgument(ARC2D_OVERLOAD_MESSAGE)
@@ -581,6 +596,26 @@ mod tests {
             Point2::new(0.0, -1.0)
         ));
         assert!(close(b.end_point(), Point2::new(-1.0, 0.0)));
+        // A quarter clockwise arc through the fourth quadrant: the stored angles are the
+        // mirrored frame angles (0, π/2), so the parameter range runs from the start point to
+        // the mid point at π/4 and to the end point at π/2.
+        let q = Arc2D::create_by_three_points(
+            Point2::new(1.0, 0.0),
+            Point2::new(0.5f64.sqrt(), -(0.5f64.sqrt())),
+            Point2::new(0.0, -1.0),
+        )
+        .unwrap();
+        assert!(q.is_clockwise());
+        assert!(close(q.center(), Point2::ORIGIN));
+        assert_eq!(q.start_angle(), 0.0);
+        assert!((q.end_angle() - FRAC_PI_2).abs() < 1e-15);
+        assert!((q.sweep() - FRAC_PI_2).abs() < 1e-15);
+        assert_eq!(q.parameter_extents(), Some((0.0, FRAC_PI_2)));
+        assert!(close(
+            q.point_at(FRAC_PI_4).unwrap(),
+            Point2::new(0.5f64.sqrt(), -(0.5f64.sqrt()))
+        ));
+        assert!(close(q.end_point(), Point2::new(0.0, -1.0)));
     }
 
     #[test]

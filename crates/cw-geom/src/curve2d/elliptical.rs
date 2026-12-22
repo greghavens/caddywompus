@@ -283,9 +283,10 @@ conic_evaluator!(Ellipse2D, Point2, Vector2);
 ///
 /// The angles are eccentric angles from the major axis. An arc made by
 /// [`create`](Self::create) runs counter-clockwise from the start angle to the end angle; a
-/// mirroring transform makes it clockwise. Parameterisation as for [`Ellipse2D`] over
-/// `[start, start + sweep]`; a clockwise arc is evaluated in the mirrored frame (second axis
-/// negated) over `[−start, −start + sweep]`.
+/// mirroring transform makes it clockwise, keeping the stored angles and flipping only the
+/// direction — the conic's negated minor-axis term carries it. Parameterisation as for
+/// [`Ellipse2D`] over `[start, start + sweep]` in both directions (see
+/// [`arc2d_parameter_range`](crate::conventions::arc2d_parameter_range)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EllipticalArc2D {
     center: Point2,
@@ -442,7 +443,8 @@ impl EllipticalArc2D {
     }
 
     /// Applies a similarity transform. The angles are relative to the major axis, which turns
-    /// with the transform; a mirror negates both angles and flips `is_clockwise`.
+    /// with the transform, so they are unchanged; a mirror only flips `is_clockwise` (the
+    /// conic's negated minor-axis term carries the direction).
     ///
     /// # Errors
     /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
@@ -462,8 +464,6 @@ impl EllipticalArc2D {
             self.minor_radius,
         ) = (t.center, t.major_axis, t.major_radius, t.minor_radius);
         if t.mirror {
-            self.start_angle = -self.start_angle;
-            self.end_angle = -self.end_angle;
             self.clockwise = !self.clockwise;
         }
         Ok(())
