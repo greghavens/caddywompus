@@ -4070,7 +4070,7 @@ mod tests {
         s.push_curve(
             CurveKind::Conic,
             CurveGeometry::Conic {
-                nurbs: conic_nurbs(pts[0], pts[1], pts[2], 0.5),
+                nurbs: conic_nurbs(pts[0], pts[1], pts[2], 0.5).expect("valid conic"),
                 rho: 0.5,
                 control_points: pts.to_vec(),
             },
