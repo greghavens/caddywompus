@@ -21,10 +21,12 @@
 //! Unit table (settled [N]): unit 0 (micrometre) ×0.1 mm, 1
 //! (millimetre) ×1 mm, 2 (centimetre) ×10 mm, 3 (inch) ×25.4 mm, 4 (foot)
 //! ×304.8 mm, 5 (metre) ×1000 mm, each then multiplied by 0.1 to give cm.
-//! The 0.1, 25.4 and 304.8 constants (and the final 0.1 factor) are
-//! single-precision values widened to double (1, 10 and 1000 are exact), so
-//! even millimetre files are scaled by 0.10000000149011612 rather than exactly
-//! 0.1. **The micrometre entry is 0.1 mm, not 0.001 mm**, so micrometre files
+//! The 0.1, 25.4 and 304.8 constants (and the final 0.1 factor) are not
+//! exact binary values (1, 10 and 1000 are exact), so even millimetre files
+//! are scaled by 0.10000000149011612 rather than exactly 0.1 (the native
+//! table's single-precision-widened construction is recorded at registry
+//! C2).
+//! **The micrometre entry is 0.1 mm, not 0.001 mm**, so micrometre files
 //! come in 100 times too large [N; confirm with a fixture].
 //!
 //! Composition (settled 2026-12-21; registry C4/C6): a component child

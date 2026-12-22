@@ -426,7 +426,7 @@ fn polygon_mesh_normals_are_per_node() {
 // UNCERTAIN 9: ungrouped temp ids stored as given (register 47) — settled
 // 2026-12-22 from the native mesh-comparison library (registry
 // D11). Face-group ids are 1-based with 0 for "no group"
-// (the native assignment/clear paths land in registry D11).
+// (the assignment/clear paths are recorded in registry D11).
 // The record zeroing and the internal group-id validity range are
 // recorded in the registry (D11/D10a), so
 // ungrouped triangles read 0; the per-triangle

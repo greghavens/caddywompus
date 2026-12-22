@@ -475,11 +475,11 @@ impl MeshSelection {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PlaneCutPlane;
 
-/// The local entitlement inputs of the §8.4 Convert method gate. The native
-/// local entitlement cache holds the settled flag pairs (read as "known and
+/// The local entitlement inputs of the §8.4 Convert method gate: the
+/// settled flag pairs (read as "known and
 /// restricted" [I]) and the feature-pack switch for the organic mesh pack
-/// (the cache's storage layout, the native offsets and the feature-pack
-/// identifier land in registry D1). The cache is filled from
+/// (the native cache's storage layout, member inventory, the native offsets
+/// and the feature-pack identifier land in registry D1). The cache is filled from
 /// Autodesk's servers (out of scope); the host keeps these local inputs so
 /// tests can drive both branches. Defaults: the restriction flags are "not
 /// restricted" and the organic feature pack is not enabled.
@@ -1104,8 +1104,7 @@ impl MeshCombineFaceGroupsFeatures {
 /// The `MeshConvertFeatureInput` (§8.4). Derives the §8.1 item 9 defaults
 /// **except** the settled ones: accuracy defaults to `Medium` (=1). The
 /// entitlement-gate flag behavior on API-created inputs is recorded at
-/// registry D1, so the
-/// method setter's checks 2a/2b run for every input; the
+/// registry D1; the
 /// local entitlement state lives in [`ConvertEntitlements`] (registry D1;
 /// defaults: not restricted, organic pack not enabled).
 ///

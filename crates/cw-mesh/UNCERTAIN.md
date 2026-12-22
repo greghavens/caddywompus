@@ -46,13 +46,11 @@ stating what to compare against Fusion.
    (active regression — drives a renamed file through `MeshBodies::add`, so
    the filename dispatch itself is under test).
 3. **3MF build-item order, per-item results and transform composition**
-   (register 83) — **resolved 2026-12-21**. Confirmed from the native
-   walk: build items are iterated in document order and each item's results
-   are appended in iterator order, so the returned bodies are one per mesh
-   leaf in build-item document order, and repeated instances of one resource
-   each contribute their own body. A components object expands recursively,
-   composing each child as accumulated × child-local; the unit scale is
-   applied at each mesh leaf and composed with the
+   (register 83) — **resolved 2026-12-21**. The returned bodies are one per
+   mesh leaf in build-item document order — each build item contributes its
+   results in order, and repeated instances of one resource each contribute
+   their own body. A components object expands recursively, composing each
+   child as accumulated × child-local; the unit scale is composed with the
    leaf's transform (registry C4/C6), so build-item translations are scaled
    with the unit — scaling the composed coordinates, as the crate does, is
    equivalent. A reference to a missing object (build item or component)
@@ -64,8 +62,8 @@ stating what to compare against Fusion.
    `readers::tmf`; test `tmf_build_items_and_components_pinned`
    (active regression).
 4. **The 3MF micron entry is 0.1 mm, not 0.001 mm** (register 83) — **resolved
-   2026-12-21**. The native unit-scale table (registry C2/C6) maps micron to ×0.1 mm, and every non-exact entry is an
-   f32-widened constant — the crate's table is bit-identical (registry C2). A µm-unit file is therefore
+   2026-12-21**. The native unit-scale table (registry C2/C6) maps micron to ×0.1 mm; the crate's table is
+   bit-identical (registry C2, which also records the storage precision of every non-exact entry). A µm-unit file is therefore
    imported 100× too large (1000 µm becomes 10 cm, not 0.1 cm), and the crate
    reproduces the quirk. An unrecognised unit ordinal takes the default branch
    and is treated as millimetres, not rejected. Compare: a real fixture under
@@ -121,8 +119,7 @@ stating what to compare against Fusion.
    encoding. The `calculate` contract is settled from the body:
    code 2 for a null body, code 2 for no face to mesh, code 2 on any
    faceter-setter failure; the faceter is configured in the settled order
-   (registry D8; the aspect-ratio/side-length slot sharing is recorded
-   there). The crate fails `calculate` with code 2 on
+   (registry D8). The crate fails `calculate` with code 2 on
    the no-face path, matching. The faceting kernel itself (the native
    triangle-mesh faceter — not reproduced in this lane;
    registry D8) stays a Wine-differential parity target.
@@ -131,7 +128,7 @@ stating what to compare against Fusion.
    `calculator_default_tolerance_is_unset`.
 8. **PolygonMesh normals: is `k` always `nodeCount`?** (register 46) —
    **resolved 2026-12-22**. Confirmed from the native chain (registry
-   D5): yes — the normal array length always equals `nodeCount`; the shared-counter
+   D5): yes — the normal array length always equals `nodeCount`; the
    backing is recorded at registry D5. Storage
    holds exactly one normal per vertex: the normal-data getter emits one
    normal per live vertex id, ascending, and there is no per-corner normal
@@ -147,9 +144,9 @@ stating what to compare against Fusion.
    **resolved 2026-12-22**. Confirmed from the native chain (registry
    D11): group ids are 1-based and 0 is
    reserved for "no group" — ids are assigned from 1 ("max group id" reports
-   0 when no group exists), the group record area's initialization is
-   recorded at registry D11, and a triangle's group slot is written only when the
-   input mesh carries group information, so an ungrouped triangle reads 0.
+   0 when no group exists), the group record area's initialization and the
+   slot-write condition are recorded at registry D11, so an ungrouped
+   triangle reads 0.
    The getter emits exactly one entry per live triangle in increasing
    triangle-id order, and every layer (native object, wrapper, script
    bindings) passes the recorded values through verbatim — no sentinel
@@ -223,11 +220,10 @@ stating what to compare against Fusion.
 13. **Texture-coordinate arrays** (register 80) —
     **resolved 2026-12-22**. Confirmed from the native consumer path
     (the canonical home is the registry's "items 1/5/13 disposition"
-    subsection): the imported geometry's
-    texture-coordinate array comes from the document-level texture
-    store — the exclusive-source fact and the importer's feed chain are
-    recorded there. A fresh import has an empty texture store, so the array is empty
-    and the file's `vt` lines never reach the geometry. The crate's
+    subsection, which records the exclusive-source fact and the importer's
+    feed chain): a fresh import has an empty texture store, so the imported
+    geometry's texture-coordinate array is empty and the file's `vt` lines
+    never reach the geometry. The crate's
     `PolygonMesh` (§9.5) carries positions, normals and faces only — no
     texture-coordinate storage — the faithful encoding of the fresh-import
     case. Divergences recorded in the registry: the producer-side
@@ -268,8 +264,8 @@ stating what to compare against Fusion.
     `BaseFeatureMeshConvertOperationType` (the result would go into a base
     feature instead of a parametric convert feature). The crate returns the
     parametric feature regardless of the operation type. The operation
-    type rides into the convert request context with
-    no mode branching there (registry cw-mesh pin table row 16), so
+    type rides into the convert request context (the context's branching
+    handling is recorded at registry cw-mesh pin table row 16), so
     the base-feature routing is command/kernel behavior — Wine-differential
     parity target. Compare: differential
     test under Wine. Isolated in `MeshConvertFeatures::add`; test
@@ -277,15 +273,17 @@ stating what to compare against Fusion.
 17. **`boundaryTolerance` unit** (register 35) — **pin stands, ignored**. Open: the unit of
     `boundaryTolerance` (cm or relative). The crate stores the raw value in the
     `ModelParameter` either way. The face-groups request context stores
-    the boundary-tolerance value as the raw double (registry cw-mesh pin table row 17), so
+    the boundary-tolerance value (the stored type is recorded at registry
+    cw-mesh pin table row 17), so
     the unit convention is a kernel/consumer question — Wine-differential
     parity target. Compare: check the ModelParameter's unit under
     Wine. Isolated in `MeshGenerateFaceGroupsFeature`; test
     `boundary_tolerance_stored_raw`.
 18. **Plane Cut trim side when `isFlip=false`** (register 36) — **pin stands, ignored**. Open: which side
     Plane Cut trims when `isFlip` is false. The crate stores the flag and the
-    cut plane and reproduces no geometry. The plane-cut request context stores the flip flag and
-    cut-plane path and reproduces no geometry (registry cw-mesh pin table row 18),
+    cut plane and reproduces no geometry. The plane-cut request context
+    mirrors those inputs and reproduces no geometry (the stored payload is
+    recorded at registry cw-mesh pin table row 18),
     so the trimmed side is kernel behavior — Wine-differential parity target. Compare: differential test under
     Wine. Isolated in `MeshPlaneCutFeature`; test
     `plane_cut_is_flip_round_trips`.
@@ -293,8 +291,8 @@ stating what to compare against Fusion.
     are unset on a fresh input (the getters fail, code 2); the header defaults
     are not even documented. Open: the values `add` uses when they are unset.
     The crate leaves the feature parameters unset (`None`). The reduce
-    request context holds them as optional
-    parameter values (registry cw-mesh pin table row 19), so
+    request context holds them (the optional storage form is recorded at
+    registry cw-mesh pin table row 19), so
     unset means "no value carried" and the kernel's use of unset values is
     Wine-differential parity. Compare: create the
     feature without setting them, read the ModelParameters. Isolated in
@@ -315,8 +313,8 @@ stating what to compare against Fusion.
     shell grows inward or outward, and whether negative values are accepted.
     The header default 0.2 has no unit given (cm assumed from the internal-unit
     rule [I]). The crate stores the value as given — negative accepted, no
-    range check. The shell request context's thickness handling has no
-    sign or range logic (registry cw-mesh pin table row 21), so
+    range check. The shell request context's thickness handling is recorded
+    at registry cw-mesh pin table row 21, so
     direction/sign interpretation is kernel behavior — Wine-differential parity
     target. Compare: differential test under Wine. Isolated in
     `MeshShellFeature`; test `shell_thickness_stored_as_given`.
@@ -326,8 +324,8 @@ stating what to compare against Fusion.
     `aspectRatio`) are unset on the input. Open: the values `add` uses when
     they are unset. The crate leaves the feature parameters unset (`None`).
     The tessellate request context
-    holds the four Custom inputs as optional parameter values
-    (registry cw-mesh pin table row 22), so unset means "no value carried"
+    holds the four Custom inputs (the optional storage form is recorded at
+    registry cw-mesh pin table row 22), so unset means "no value carried"
     and the kernel's use of unset values is Wine-differential parity. Compare: create a
     Custom feature without setting them, read the
     ModelParameters. Isolated in `TessellateFeature`; test
@@ -336,8 +334,8 @@ stating what to compare against Fusion.
     behind the High/Medium/Low tessellate presets. The crate stores only the
     refinement type; no preset deviation values exist. The tessellate request context's
     stored content is recorded at registry cw-mesh pin table row 23
-    — the preset names map to deviation values in the command/UI layer, not in
-    this context — so the preset numerics are a Wine-differential parity target. Compare: read the
+    (including where the preset mapping occurs), so the preset numerics are
+    a Wine-differential parity target. Compare: read the
     feature parameters after creation under Wine. Isolated in
     `TessellateFeature`; test `tessellate_presets_have_no_numeric_values`.
 24. **The six Repair rebuild styles** (register 03) — **pin stands, ignored**. Settled: all six
