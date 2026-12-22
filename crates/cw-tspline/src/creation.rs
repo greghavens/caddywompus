@@ -36,7 +36,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use crate::cage::{Cage, Radial};
+use crate::cage::{Cage, Mirror, Radial};
 use crate::design::{BodiesContext, BodiesOwner, Design};
 use crate::manager::{Manager, ManagerOwner};
 use crate::symmetry::Symmetry;
@@ -1736,7 +1736,7 @@ fn build_cylinder_cage(input: &CylinderInput) -> Cage {
             periodic: false,
         },
         &control,
-        (1.0, 1.0),
+        (1.0 / radial as f64, 1.0 / length as f64),
     )
 }
 
@@ -1790,7 +1790,7 @@ fn build_sphere_cage(input: &SphereInput) -> Cage {
             periodic: false,
         },
         &control,
-        (1.0, 1.0),
+        (1.0 / lon as f64, 1.0 / lat as f64),
     )
 }
 
@@ -1829,7 +1829,7 @@ fn build_torus_cage(input: &TorusInput) -> Cage {
             periodic: true,
         },
         &control,
-        (1.0, 1.0),
+        (1.0 / major as f64, 1.0 / minor as f64),
     )
 }
 
@@ -1869,6 +1869,102 @@ fn radial_record(cage: &Cage, columns: usize, segments: usize, v_spans: usize, v
     }
     debug_assert!(radial.edges.keys().all(|&e| cage.raw_edge(e).is_some()));
     radial
+}
+
+/// The mirror flags that apply to a shape and the centre its mirror planes
+/// pass through (local coordinates): none under circular symmetry, and the
+/// plane ignores its Z flag.
+fn mirror_setup(input: &ShapeInput) -> ([bool; 3], Point3) {
+    let base = input.base();
+    let flags = [base.is_x_symmetric, base.is_y_symmetric, base.is_z_symmetric];
+    match input {
+        ShapeInput::Box(b) => (
+            flags,
+            Point3::new(b.x_size / 2.0, b.y_size / 2.0, b.z_size / 2.0),
+        ),
+        ShapeInput::Plane(p) => (
+            [flags[0], flags[1], false],
+            Point3::new(p.x_size / 2.0, p.y_size / 2.0, 0.0),
+        ),
+        ShapeInput::Cylinder(c) if c.is_circular_symmetry => ([false; 3], Point3::ORIGIN),
+        ShapeInput::Cylinder(c) => (flags, Point3::new(0.0, 0.0, c.height / 2.0)),
+        ShapeInput::Sphere(s) if s.is_circular_symmetry => ([false; 3], Point3::ORIGIN),
+        ShapeInput::Torus(t) if t.is_circular_symmetry => ([false; 3], Point3::ORIGIN),
+        _ => (flags, Point3::ORIGIN),
+    }
+}
+
+/// The mirror symmetry records of a fresh cage, one per flag in X, Y, Z
+/// order (local coordinates), each about the plane through `centre` normal
+/// to its axis. Every face, edge and vertex is paired with its exact mirror
+/// image (matched by centroid, midpoint and position); elements on the
+/// positive side of the plane are flagged, and elements on the plane are
+/// their own image. The frame's origin is the midpoint of the first vertex
+/// and its image, its first axis is local X made orthogonal to the normal
+/// (local Y when X is the normal), and its second axis is the normal crossed
+/// with the first. `None` when some element has no image: the kernel then
+/// refuses the symmetry. A cage that is not finite gets no records.
+fn mirror_records(cage: &Cage, flags: [bool; 3], centre: Point3) -> Option<Vec<Mirror>> {
+    if !cage.is_finite() {
+        return Some(Vec::new());
+    }
+    let scale = cage
+        .bounding_box()
+        .map_or(1.0, |b| (b.max() - b.min()).length().max(1.0));
+    let tolerance = 1e-9 * scale;
+    let mut records = Vec::new();
+    for (axis, normal) in [Vector3::X, Vector3::Y, Vector3::Z].into_iter().enumerate() {
+        if !flags[axis] {
+            continue;
+        }
+        let reflect = |p: Point3| p - normal * (2.0 * (p - centre).dot(normal));
+        let side = |p: Point3| (p - centre).dot(normal) > tolerance;
+        let pair = |points: &[(u32, Point3)]| -> Option<BTreeMap<u32, (u32, bool)>> {
+            points
+                .iter()
+                .map(|&(slot, p)| {
+                    let image = reflect(p);
+                    points
+                        .iter()
+                        .find(|(_, q)| q.distance_to(image) <= tolerance)
+                        .map(|&(other, _)| (slot, (other, side(p))))
+                })
+                .collect()
+        };
+        let vertices: Vec<(u32, Point3)> = cage
+            .vertices()
+            .map(|v| (v.id().index(), v.position()))
+            .collect();
+        let faces: Vec<(u32, Point3)> = cage
+            .faces()
+            .map(|f| (f.id().index(), cage.face_centroid(f.id().index())))
+            .collect();
+        let edges: Vec<(u32, Point3)> = cage
+            .edges()
+            .map(|e| (e.id().index(), cage.edge_midpoint(e.id().index())))
+            .collect();
+        let vertex_map = pair(&vertices)?;
+        let face_map = pair(&faces)?;
+        let edge_map = pair(&edges)?;
+        let first = vertices.first().map_or(centre, |&(_, p)| p);
+        let origin = first.midpoint(reflect(first));
+        let mut a = Vector3::X - normal * Vector3::X.dot(normal);
+        if a.length() <= 1e-12 {
+            a = Vector3::Y - normal * Vector3::Y.dot(normal);
+        }
+        let a = a / a.length();
+        let b = normal.cross(a);
+        records.push(Mirror {
+            plane: [
+                origin.x, origin.y, origin.z, 1.0, a.x, a.y, a.z, 0.0, b.x, b.y, b.z, 0.0,
+            ],
+            isolate: Vec::new(),
+            faces: face_map,
+            edges: edge_map,
+            vertices: vertex_map,
+        });
+    }
+    Some(records)
 }
 
 /// Builds the cage of a primitive and its symmetry relation in the **local
@@ -2248,6 +2344,9 @@ impl TsplineBodies {
         let z = x.cross(y);
         let frame = Matrix4::from_coordinate_system(input.base().origin, x, y, z);
         let (mut cage, symmetry) = build_cage(input);
+        let (flags, centre) = mirror_setup(input);
+        let mirrors = mirror_records(&cage, flags, centre).ok_or_else(kernel_refusal)?;
+        cage.set_mirrors(mirrors);
         cage.transform_all(&frame);
         let symmetry = symmetry.conjugated(&frame);
         let body = TsplineBody::new(
@@ -2724,9 +2823,18 @@ mod tests {
     fn mirror_symmetry_is_applied_and_kept_for_editing() {
         let mut collection = bodies();
         let (origin, x, y) = frame();
-        // X-only mirror with an odd radial count: the grid starts at π/2.
+        // Revolved grids start on local +X, so an odd radial count has no
+        // mirror image across the plane normal to X: the kernel refuses it.
+        let mut odd = CylinderInput::new(origin, x, y, 5.0, 4.0).expect("valid");
+        odd.radial_face_count = 5;
+        odd.base.is_x_symmetric = true;
+        let error = collection
+            .add_by_shape_input(Some(&ShapeInput::Cylinder(odd)))
+            .unwrap_err();
+        assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
+        assert_eq!(collection.count(), 0);
         let mut cyl = CylinderInput::new(origin, x, y, 5.0, 4.0).expect("valid");
-        cyl.radial_face_count = 5;
+        cyl.radial_face_count = 6;
         cyl.length_face_count = 2;
         cyl.base.is_x_symmetric = true;
         cyl.base.is_z_symmetric = true;
@@ -2754,6 +2862,8 @@ mod tests {
             .expect("created");
         let body = collection.item(1).unwrap();
         assert_eq!(body.symmetry().order(), 8);
+        // One mirror record per flag, X first.
+        assert_eq!(body.cage().mirrors().len(), 3);
         assert!(body.symmetry().holds_for(body.cage()));
         // Editing one vertex moves its partners and keeps the relation.
         let vertex = body.cage().vertices().next().unwrap().id();
@@ -2780,7 +2890,8 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Cylinder(cyl)))
             .expect("mirror flags ignored under circular symmetry");
         assert_eq!(body.cage().face_count(), 12);
-        assert_eq!(body.symmetry().order(), 2);
+        assert_eq!(body.symmetry().order(), 3);
+        assert!(body.cage().mirrors().is_empty());
     }
 
     // -- §5.1 direction checks (last) ------------------------------------
