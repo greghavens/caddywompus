@@ -9,10 +9,24 @@
 //! Open questions are registered in `UNCERTAIN.md`, each with an ignored pin test
 //! (`#[ignore = "needs differential confirmation"]`).
 
+pub mod design;
 pub mod error;
+pub mod events;
 pub mod health;
 pub mod journal;
 pub(crate) mod params;
 pub mod preferences;
+pub mod recompute;
+pub(crate) mod state;
+pub(crate) mod timeline;
 pub mod types;
 pub mod units;
+
+pub use design::{DEFAULT_NEW_DESIGN_INTENT, Design, NewDesignOptions};
+pub use error::{DesignError, DesignResult, ErrorCode, last_error};
+pub use events::{DesignEvent, SubscriptionId};
+pub use recompute::{ComputeInput, ComputeOutput, DefaultComputer, FeatureComputer};
+pub use types::{
+    DesignIntent, DesignType, Entity, EntryKey, EntryKind, HealthState, OccurrenceKey, ParamKey,
+    ParameterValueType, Transform, ValueInput, VisibilityFlag,
+};
