@@ -879,7 +879,7 @@ impl Schematic {
         if net.is_no_connect() {
             return Err(EcadError::caller("the no-connect net cannot be renamed"));
         }
-        validate_net_name(&name)?;
+        check_rename_net_name(&name)?;
         if name == NO_CONNECT_NET_NAME
             || self
                 .nets
