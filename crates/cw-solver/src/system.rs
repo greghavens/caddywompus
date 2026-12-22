@@ -646,7 +646,7 @@ impl VcssSystem {
 
     /// `minMovementSolve`: solve with minimal body movement. Replay shape: reads the
     /// replay inputs (an additional option, the redundancy check, the disturbance tolerance
-    /// and the restore flag), invokes the min-movement solve slot and **returns true
+    /// and the restore flag) and **returns true
     /// without checking solve status** (the native destination, replay lifecycle and the
     /// slot call's argument shape: value and position: registry §11). The assembly-side wrapper passes option 0,
     /// redundancy check on, disturbance tolerance 0.0002 and restore on.
@@ -1369,11 +1369,11 @@ impl VcssSystem {
         out
     }
 
-    /// `flattern` (the export name keeps VCS's spelling): flatten 3D bodies into the 2D
-    /// system. This crate is 2D-only, so the operation is the identity; registered UNCERTAIN
+    /// Flatten 3D bodies into the 2D system (the native export spelling: registry §11).
+    /// This crate is 2D-only, so the operation is the identity; registered UNCERTAIN
     /// (U-SOL-3) until the 3D creators land.
-    pub fn flattern(&mut self) -> bool {
-        self.journal("flattern", Vec::new(), "flattern".to_string());
+    pub fn flatten(&mut self) -> bool {
+        self.journal("flatten", Vec::new(), "flatten".to_string());
         true
     }
 

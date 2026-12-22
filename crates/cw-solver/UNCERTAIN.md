@@ -18,7 +18,7 @@ table stops at U-SOL-4. U-TOL and U-CRT are crate-local registries.
 **Resolved (2026-12-21) — abort boundary:** a failed
 one-constraint `solve` passes the abort sequence:
 status re-set `(1,0,0)`, transaction
-aborted with false, sketch graph
+aborted, sketch graph
 cleared (native call names, abort-site count and source lines: registry §11), and the epilogue ends `(0,0,0)`.
 Pose rollback lives at the sketch-document layer (the document-layer
 abort);
@@ -34,7 +34,7 @@ unverified: the reference's set walk has an internal purpose the crate
 does not model (registry §11).
 **Modelled (verified transition shapes):** the single-constraint path enters
 `(1,0,0)`; a failure passes the abort boundary — status re-set `(1,0,0)`,
-transaction aborted with false, sketch graph cleared (modelled as: all derived
+transaction aborted, sketch graph cleared (modelled as: all derived
 constraint statuses reset to `Unsolved`) — and the epilogue always ends
 `(0,0,0)`. The multi-constraint path enters `(1,0,0)` → `(1,1,0)`
 (entered-transition write placement: registry §11) —
@@ -63,8 +63,8 @@ the full variant of `bodyConstrainedStatusAnalysis` (rank-wise per body);
 parametric dependency ordering (not observable without a per-body solve order).
 **Modelled:** iteration cap 100 (crate convention; the library's cap is not
 verified); convergence is decided per row — angular rows against `angTol`, the
-rest against `linTol` (verified per-row tolerance selection; the max absolute
-residual is a diagnostic, not the convergence gate); both status-analysis
+rest against `linTol` (the crate's per-row selection rule; the native selection
+evidence: registry §11; the max absolute residual is a diagnostic, not the convergence gate); both status-analysis
 variants share ONE rank-wise computation (P-F7): each
 body's status is the projection of the Jacobian null space onto that body's
 DOF columns, the full active Jacobian and its null space rebuilt per body —
@@ -135,10 +135,10 @@ classes.
 review):** both replays are verified —
 the min-movement replay reads the constraint handles,
 excluded bodies, the additional-option slot, the redundancy-check flag, the
-disturbance tolerance and the restore flag (default on), and invokes
-its slot (the native destination, argument shape and ABI position: registry §11); the equal-cons replay reads the two
+disturbance tolerance and the restore flag (default on); the call destination is
+internal (argument shape and ABI position: registry §11). The equal-cons replay reads the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
-flag, the disturbance tolerance and the restore field, and its slot receives the RECORDED restore value (native replay names and slot offsets:
+flag, the disturbance tolerance and the restore field (native replay names and slot offsets:
 registry §11). Both replays initialise restore from
 the transcript's restore record (init/overwrite order: registry §11), so the
 equal variant forwards the recorded flag and does NOT
@@ -177,16 +177,13 @@ equal-cons slot does with the recorded flag is unverified.
 ## U-SOL-5 — Offset phase
 
 **Resolved (2026-12-21), refined on review:** `(1,0,1)` is produced by
-BOTH entries:
-`solveWithMultiCons` writes the triple
-(write-site count and source lines, the full branch predicates, the gate check
-and write placement: registry §11). `solveWithOffsets` enters offset
-processing and reaches the triple (the entry
-predicates, source lines and the
-binding/write ordering: registry §11). The crate has no offsets and no
+BOTH entries — `solveWithMultiCons` and `solveWithOffsets`
+(the write routing: write-site count and source lines, the full branch
+predicates, the gate check and write placement, the entry predicates, source
+lines and the binding/write ordering: registry §11). The crate has no offsets and no
 offset solver, so no modelled path can produce `(1,0,1)`; the active
 regression keeps the crate-level claim honest, and a future offset
-implementation must model both entry families.
+implementation must model both entries.
 **Modelled:** the triple is defined for parity with the observed shape, but no
 solve path in this crate produces it; every modelled path ends at `(0,0,0)`,
 success or failure, and records its local transition sequence separately.
@@ -271,7 +268,7 @@ modelled `DistPtPt` (its `signed` flag selects the signed projection form). The 
 mapping (full 86-entry classification: registry §11; the public pin keeps the
 counts, partition and representative gap spellings) is the checked inventory.
 **Modelled:** the ten 2D families listed in `constraints.rs`; static radii set
-via `setRadius`; the 3D operations (`flattern`, `globalizeBodies`,
+via `setRadius`; the 3D operations (`flatten`, `globalizeBodies`,
 `localizeBodies`) are identity operations returning true until the 3D creators
 land.
 **Pins:** `pin_modelled_creator_inventory` (active),

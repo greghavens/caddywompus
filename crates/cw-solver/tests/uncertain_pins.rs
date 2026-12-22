@@ -95,7 +95,7 @@ fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver
 }
 
 /// U-SOL-1 (resolved): a failed single-constraint solve passes the verified
-/// abort boundary — phase re-set (1,0,0), transaction aborted with false,
+/// abort boundary — phase re-set (1,0,0), transaction aborted,
 /// sketch graph cleared (abort-site count: registry §11) — and then the
 /// epilogue; the final observable phase is CLEAN. Pose rollback lives at the
 /// sketch-document layer (the document-layer abort); the model keeps the bodies
@@ -342,13 +342,13 @@ fn pin_error_code_mapping() {
     assert_eq!(SolveErrorCode::InvalidHandle.as_i32(), 4);
 }
 
-/// U-SOL-4: the min-movement slot returns true without checking solve status,
+/// U-SOL-4: the min-movement replay returns true without checking solve status,
 /// restores the pre-solve poses on failure, and the equal-constraint variant
 /// delegates with restore on. Checked 2026-12-21 (refined on review): the
-/// replay shapes are verified — the first replay reads its six inputs and
-/// invokes its slot (the slot call's argument shape: value
+/// replay shapes are verified — the first replay reads its six inputs
+/// (the slot call's argument shape: value
 /// and position — registry §11); the equal-cons replay forwards the transcript's recorded
-/// restore value to its slot (it does not
+/// restore value (it does not
 /// force restore on internally; init/overwrite order and native slot offsets:
 /// registry §11);
 /// the internal semantics of the slot calls stay unverified.
@@ -365,12 +365,10 @@ fn pin_min_movement_replay_shape() {
 }
 
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
-/// produced by BOTH entries — `solveWithMultiCons` writes it
-/// (write-site count and source lines, the full branch
-/// predicates, the gate check and write placement: registry §11),
-/// and `solveWithOffsets` enters offset processing and reaches it
-/// (the entry predicates, source lines and the binding/write
-/// ordering: registry §11).
+/// produced by BOTH entries — `solveWithMultiCons` and `solveWithOffsets`
+/// (the write routing: write-site count and source lines, the full branch
+/// predicates, the gate check and write placement, the entry predicates,
+/// source lines and the binding/write ordering: registry §11).
 /// This crate models no offsets, so every modelled solve path ends at CLEAN,
 /// success or failure, and records its local transition sequence separately;
 /// the regression below keeps that crate-level claim honest.
@@ -623,7 +621,7 @@ fn pin_3d_operations_are_identity() {
             .collect::<Vec<(f64, f64, f64)>>()
     };
     let before = poses(&s);
-    assert!(s.system_mut().flattern());
+    assert!(s.system_mut().flatten());
     assert!(s.system_mut().globalize_bodies());
     assert!(s.system_mut().localize_bodies());
     assert_eq!(before, poses(&s));
