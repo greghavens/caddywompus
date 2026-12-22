@@ -866,7 +866,11 @@ mod tests {
 
     #[test]
     fn round_trip_2707_header_and_trailer() {
-        let m = sample_2707();
+        let mut m = sample_2707();
+        // The two format words round-trip whatever values the header carries; a synthetic
+        // pair keeps the offsets under test without pinning the reference build's words
+        // (the canonical pair lives in the constructor and in the corpus check).
+        m.header.format_words = Some([7, 8]);
         let bytes = m.to_vec().unwrap();
         assert_eq!(bytes.len(), m.encoded_len());
         assert_eq!(MetaStream::parse(&bytes).unwrap(), m);
@@ -875,8 +879,8 @@ mod tests {
         // UUID count).
         assert_eq!(&bytes[0x5A..0x5E], &1234u32.to_le_bytes());
         assert_eq!(&bytes[0x5E..0x62], &HEADER_CONSTANT_A_2707.to_le_bytes());
-        assert_eq!(&bytes[0x62..0x66], &38u32.to_le_bytes());
-        assert_eq!(&bytes[0x66..0x6A], &0x2A4C_0040u32.to_le_bytes());
+        assert_eq!(&bytes[0x62..0x66], &7u32.to_le_bytes());
+        assert_eq!(&bytes[0x66..0x6A], &8u32.to_le_bytes());
         assert_eq!(&bytes[0x6A..0x6E], &23u32.to_le_bytes()); // len("FusionDesignSegmentType")
         assert_eq!(&bytes[0x85..0x89], &6u32.to_le_bytes()); // len("Fusion")
         assert_eq!(&bytes[0x8F..0x93], &1u32.to_le_bytes()); // segment number
