@@ -488,6 +488,42 @@ impl RuleSet {
         }
     }
 
+    /// The rule of a kind that applies to one object: the first rule in priority
+    /// order that is enabled, valid and whose first scope (with its net-class
+    /// scope) holds; the rule's sides are not consulted here.
+    #[must_use]
+    pub fn select_one(
+        &self,
+        kind: RuleKind,
+        obj: &ScopeObject,
+        ctx: &ScopeContext,
+    ) -> Option<&Rule> {
+        self.rules(kind).iter().find(|r| {
+            r.options & 1 != 0 && r.is_valid(ctx) && r.side_ok(r.scope1.as_ref(), Some(obj), ctx)
+        })
+    }
+
+    /// The rule of a kind that applies to a pair: the first rule in priority order
+    /// that is enabled, valid, whose scopes hold for the pair in either order (the
+    /// given order tried first), and that `accepts` the pair (the rule's own
+    /// check of the two objects, made in the given order).
+    pub fn select_pair(
+        &self,
+        kind: RuleKind,
+        a: &ScopeObject,
+        b: &ScopeObject,
+        ctx: &ScopeContext,
+        accepts: impl Fn(&Rule, &ScopeObject, &ScopeObject) -> bool,
+    ) -> Option<&Rule> {
+        self.rules(kind).iter().find(|r| {
+            let fits = |x, y| {
+                r.side_ok(r.scope1.as_ref(), Some(x), ctx)
+                    && r.side_ok(r.scope2.as_ref(), Some(y), ctx)
+            };
+            r.options & 1 != 0 && r.is_valid(ctx) && (fits(a, b) || fits(b, a)) && accepts(r, a, b)
+        })
+    }
+
     /// Moves one rule of a kind (by its identity) as the change-rule command does
     /// when it changes a single rule's priority: an explicit priority (a negative
     /// one counts as 0), first (0), or last and automatic (the last rule's
@@ -950,5 +986,41 @@ mod tests {
         assert!(set.change_priority(RuleKind(0), d, Placement::Last));
         assert_eq!(order(&set)[3].0, "d");
         assert!(!set.change_priority(RuleKind(0), -7, Placement::First));
+    }
+
+    #[test]
+    fn selection_takes_the_first_enabled_valid_applying_rule() {
+        let ctx = ScopeContext {
+            classes: vec![0, 1, 2],
+            has_document: true,
+            ..ScopeContext::default()
+        };
+        let mut set = RuleSet::default();
+        let mut off = Rule::new(RuleKind(0), false);
+        off.options = 0;
+        set.add(off, Placement::Last, Some("off"));
+        let mut vias = Rule::new(RuleKind(0), false);
+        vias.scope1 = parse_scope("is_via");
+        set.add(vias, Placement::Last, Some("vias"));
+        set.add(Rule::new(RuleKind(0), false), Placement::Last, Some("any"));
+        let via = obj(ObjectKind::Via, 1);
+        let pad = obj(ObjectKind::Pad, 2);
+        let pick = |a, b| {
+            set.select_pair(RuleKind(0), a, b, &ctx, |_, _, _| true)
+                .map(|r| r.name.clone())
+        };
+        assert_eq!(pick(&pad, &via).as_deref(), Some("vias"));
+        assert_eq!(pick(&pad, &pad).as_deref(), Some("any"));
+        let none = set.select_pair(RuleKind(0), &pad, &via, &ctx, |_, _, _| false);
+        assert!(none.is_none());
+        let mut one = RuleSet::default();
+        let mut w = Rule::new(RuleKind(7), true);
+        w.scope1 = parse_scope("is_pad");
+        one.add(w, Placement::Last, Some("pads"));
+        assert!(one.select_one(RuleKind(7), &via, &ctx).is_none());
+        assert_eq!(
+            one.select_one(RuleKind(7), &pad, &ctx).unwrap().name,
+            "pads"
+        );
     }
 }
