@@ -124,12 +124,14 @@ pub fn three_point_arc3d_reference(center: Point3, first: Point3) -> Vector3 {
 }
 
 /// Reference direction (parameter 0) of a circle built from a centre and a normal. Current
-/// choice: the arbitrary perpendicular of the **unit** normal, normalised (so the result does
-/// not depend on the length of the normal given).
+/// choice: the arbitrary perpendicular of the normal **as given** (the rule is applied to the
+/// raw components, not to a pre-normalised direction), normalised — the kernel applies its
+/// default-perpendicular routine to the raw components before normalising, so a normal given
+/// with a large enough length can land in a different rule branch than its unit direction.
 #[inline]
 #[must_use]
 pub fn circle_reference_direction(normal: Vector3) -> Vector3 {
-    normal.normalized().arbitrary_perpendicular().normalized()
+    normal.arbitrary_perpendicular().normalized()
 }
 
 /// Reference direction (parameter 0) of a `Circle3D` built from three points. Current choice:

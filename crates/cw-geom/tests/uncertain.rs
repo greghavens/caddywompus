@@ -379,10 +379,10 @@ fn circle_parameter_origin() {
     assert!(near3(c(n).point_at(0.0).unwrap(), Point3::ORIGIN + expect));
     // The check that separates the two readings of the rule: the same direction given with
     // length 2. As given, |x| = 0.02 >= 1/64 selects (−y, x, 0) = +Y; normalised first,
-    // |x| ≈ 0.01 < 1/64 selects (z, 0, −x) ≈ +X. This crate normalises first.
+    // |x| ≈ 0.01 < 1/64 selects (z, 0, −x) ≈ +X. The kernel applies the rule to the raw
+    // components, so +Y wins.
     let scaled = c(v3(0.02, 0.0, 2.0)).point_at(0.0).unwrap();
-    let k = 1.0 / (1.0f64 + 1e-4).sqrt();
-    assert!(near3(scaled, p3(k, 0.0, -0.01 * k)), "{scaled:?}");
+    assert!(near3(scaled, p3(0.0, 1.0, 0.0)), "{scaled:?}");
     let t =
         Circle3D::create_by_three_points(p3(0.0, 1.0, 0.0), p3(-1.0, 0.0, 0.0), p3(0.0, -1.0, 0.0))
             .unwrap();

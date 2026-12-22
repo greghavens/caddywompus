@@ -61,11 +61,12 @@ needed and remove the `#[ignore]`.
     angle 0 and end angle equal to the sweep, with the normal `(p2 − p1) × (p3 − p1)`. Where:
     `three_point_arc2d_angles`, `three_point_arc3d_reference`. Test: `three_point_arc_frames`.
 13. **Circle parameter origin**: a 3D circle starts at the arbitrary perpendicular of its
-    **unit** normal (the rule is applied after normalising), also when built from three points.
-    For a normal given with a non-unit length the two readings can differ: `(0.02, 0, 2)` gives
-    about `+X` here, while applying the rule to the components as given would give `+Y`.
-    Where: `circle_reference_direction`, `three_point_circle3d_reference`. Test:
-    `circle_parameter_origin`.
+    normal **as given** — the rule is applied to the raw components and the result is
+    normalised, not the other way round — also when built from three points. A normal given
+    with a large enough length can therefore land in a different rule branch than its unit
+    direction: `(0.02, 0, 2)` gives `+Y` (|x| ≥ 1/64 selects the first branch), while the
+    unit direction gives about `+X`. Where: `circle_reference_direction`,
+    `three_point_circle3d_reference`. Test: `circle_parameter_origin`.
 14. **`Line3D.asInfiniteLine` keeps the direction unnormalised** (`end − start`). Where:
     `AS_INFINITE_LINE_NORMALIZES`. Test: `as_infinite_line_direction`.
 15. **`isCircular` compares translated points**: the centre translated along the major axis by
