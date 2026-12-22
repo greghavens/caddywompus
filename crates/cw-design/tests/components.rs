@@ -644,9 +644,34 @@ fn grounding_a_direct_design_makes_no_entry() {
     let a = add(&mut d, root);
     d.set_occurrence_grounded(a, true).unwrap();
     assert!(d.occurrence_is_grounded(a).unwrap());
+    // The only occurrence of its parent starts grounded to it (the default preference).
+    assert!(d.occurrence_is_ground_to_parent(a).unwrap());
+    d.set_occurrence_ground_to_parent(a, false).unwrap();
     assert!(!d.occurrence_is_ground_to_parent(a).unwrap());
     d.set_occurrence_ground_to_parent(a, true).unwrap();
     assert!(d.occurrence_is_ground_to_parent(a).unwrap());
+}
+
+#[test]
+fn only_the_sole_new_occurrence_of_a_parent_is_grounded_to_it() {
+    let mut d = Design::new_parametric();
+    let root = d.root_component_key();
+    let a = add(&mut d, root);
+    let b = add(&mut d, root);
+    assert!(d.occurrence_is_ground_to_parent(a).unwrap());
+    assert!(!d.occurrence_is_ground_to_parent(b).unwrap());
+    // Inside a new component the first child is grounded again.
+    let ca = comp(&d, a);
+    let c = add(&mut d, ca);
+    assert!(d.occurrence_is_ground_to_parent(c).unwrap());
+    // With the preference off nothing is.
+    let mut off = Design::new_parametric();
+    let mut prefs = cw_design::preferences::ProductPreferences::default();
+    prefs.is_first_component_ground_to_parent = false;
+    off.set_product_preferences(&prefs);
+    let root = off.root_component_key();
+    let x = add(&mut off, root);
+    assert!(!off.occurrence_is_ground_to_parent(x).unwrap());
 }
 
 #[test]
