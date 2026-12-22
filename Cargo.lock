@@ -1513,6 +1513,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-electronics"
+version = "0.1.0"
+
+[[package]]
 name = "cw-expr"
 version = "0.1.0"
 dependencies = [

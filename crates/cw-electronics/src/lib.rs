@@ -1,0 +1,42 @@
+//! `cw-electronics`: the electronics documents of caddywompus — schematics, boards
+//! and the linked electronics design.
+//!
+//! - [`units`]: internal units (1 mm = 320 000), conversions, [`units::EcadPoint2D`]
+//!   and the angle rules;
+//! - [`enums`]: every enumeration of the electronics API;
+//! - [`error`]: [`error::EcadError`] with the three failure codes and the status
+//!   table;
+//! - [`names`]: the name rules and lookup case rules;
+//! - [`ids`]: process-wide object ids; every reference between objects is an id;
+//! - [`command`]: command batches with stop and rollback semantics;
+//! - [`document`]: drawings and the linked design that keeps the board in step
+//!   with the schematic;
+//! - [`schematic`]: sheets, parts, placed gates and their pins;
+//! - [`net`]: nets, segments, wires, junctions, labels, no-connect marks and buses;
+//! - [`bus`]: the bus-specification grammar;
+//! - [`module`]: modules, ports and module instances;
+//! - [`variant`]: assembly variants;
+//! - [`board`]: elements, board wires and the outline;
+//! - [`layers`]: layers, grid, net classes and DRC/ERC findings;
+//! - [`stackup`]: design-rule parameters, the layer stack and outline chaining.
+//!
+//! Every creator and setter validates before it changes anything, so a failed call
+//! leaves the document as it was.
+
+#![warn(missing_docs)]
+
+pub mod board;
+pub mod bus;
+pub mod command;
+pub mod document;
+pub mod enums;
+pub mod error;
+pub mod ids;
+pub mod layers;
+pub mod module;
+pub mod names;
+pub mod net;
+pub mod schematic;
+pub mod stackup;
+pub mod units;
+pub mod variant;
