@@ -4,19 +4,19 @@
 //! convention. They are `#[ignore]`d until the convention is verified against the
 //! live solver; run them with `cargo test -p cw-solver -- --ignored`.
 
-use cw_solver::constraints::{Constraint2D, GeomPair, Local, pose_fn};
+use cw_solver::constraints::{BodyPair, Constraint2D, Local, pose_fn};
 use cw_solver::rigid::RigidBody;
-use cw_solver::tol::VcsMathTol;
+use cw_solver::tol::Tolerances;
 use cw_solver::{
-    ConStatus, JournalArg, SketchConstraintSolver, SolveErrorCode, SolvePhase, VcssError,
-    VcssSystem,
+    ConstraintStatus, ConstraintSystem, JournalArg, SketchSolveBridge, SolveErrorCode, SolvePhase,
+    SolverError,
 };
 
 fn dist(value: f64) -> Constraint2D {
-    Constraint2D::DistPtPt {
-        geom: GeomPair {
-            geom1: Some(0),
-            geom2: Some(1),
+    Constraint2D::PointPointDistance {
+        geom: BodyPair {
+            body_a: Some(0),
+            body_b: Some(1),
         },
         local1: Local::pt(0.0, 0.0),
         local2: Local::pt(0.0, 0.0),
@@ -26,11 +26,11 @@ fn dist(value: f64) -> Constraint2D {
     }
 }
 
-fn mate() -> Constraint2D {
-    Constraint2D::MatePtPt {
-        geom: GeomPair {
-            geom1: Some(0),
-            geom2: Some(1),
+fn coincident() -> Constraint2D {
+    Constraint2D::CoincidentPoints {
+        geom: BodyPair {
+            body_a: Some(0),
+            body_b: Some(1),
         },
         local1: Local::pt(0.0, 0.0),
         local2: Local::pt(0.0, 0.0),
@@ -38,10 +38,10 @@ fn mate() -> Constraint2D {
 }
 
 fn angle() -> Constraint2D {
-    Constraint2D::AngleVecVec {
-        geom: GeomPair {
-            geom1: Some(0),
-            geom2: Some(1),
+    Constraint2D::DirectionAngle {
+        geom: BodyPair {
+            body_a: Some(0),
+            body_b: Some(1),
         },
         dir1: Local::pt(1.0, 0.0),
         dir2: Local::pt(1.0, 0.0),
@@ -53,10 +53,10 @@ fn angle() -> Constraint2D {
 /// residual is `atan2(0, 1) - value`, so the residual magnitude is exactly
 /// the value for parallel directions).
 fn angle_value(value: f64) -> Constraint2D {
-    Constraint2D::AngleVecVec {
-        geom: GeomPair {
-            geom1: Some(0),
-            geom2: Some(1),
+    Constraint2D::DirectionAngle {
+        geom: BodyPair {
+            body_a: Some(0),
+            body_b: Some(1),
         },
         dir1: Local::pt(1.0, 0.0),
         dir2: Local::pt(1.0, 0.0),
@@ -64,11 +64,11 @@ fn angle_value(value: f64) -> Constraint2D {
     }
 }
 
-fn symmetry() -> Constraint2D {
-    Constraint2D::SymmetryPtPtLn {
-        geom: GeomPair {
-            geom1: Some(0),
-            geom2: Some(1),
+fn mirrored() -> Constraint2D {
+    Constraint2D::MirroredPoints {
+        geom: BodyPair {
+            body_a: Some(0),
+            body_b: Some(1),
         },
         local1: Local::pt(0.0, 0.0),
         local2: Local::pt(0.0, 0.0),
@@ -80,13 +80,13 @@ fn symmetry() -> Constraint2D {
 }
 
 /// Two free bodies 5 apart plus one distance constraint.
-fn two_body_solver(value: f64) -> SketchConstraintSolver {
+fn two_body_solver(value: f64) -> SketchSolveBridge {
     two_body_solver_with_handle(value).0
 }
 
 /// As [`two_body_solver`], also returning the distance handle.
-fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver::ConHandle) {
-    let mut s = SketchConstraintSolver::new();
+fn two_body_solver_with_handle(value: f64) -> (SketchSolveBridge, cw_solver::ConstraintHandle) {
+    let mut s = SketchSolveBridge::new();
     let sys = s.system_mut();
     sys.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
@@ -108,15 +108,18 @@ fn pin_abort_resets_phase_and_keeps_system() {
     assert!(!s.error_message().is_empty());
     assert!(s.system().body(0).is_some());
     assert!(s.system().body(1).is_some());
-    assert_eq!(s.system().failed_constraints().len(), 1);
+    assert_eq!(s.system().unmet_constraints().len(), 1);
     // The failed solve leaves the constraint unsatisfied and its handle
     // status reflects the failure (the crate's recorded failure path resets
     // the derived statuses).
-    assert!(!s.system().is_constraint_met());
-    assert_eq!(s.system().handle(h.id).unwrap().status, ConStatus::Unsolved);
+    assert!(!s.system().all_constraints_met());
+    assert_eq!(
+        s.system().handle(h.id).unwrap().status,
+        ConstraintStatus::Unsolved
+    );
 }
 
-/// U-SOL-1: the multi-cons entry takes the modelled constraint set (the crate
+/// U-SOL-1: the subset entry takes the modelled constraint set (the crate
 /// models the set as the handle slice `cons: &[usize]`). The crate's
 /// `solve_transitions` records the ordered trace
 /// `(1,0,0)` → `(1,1,0)` → `(0,0,0)` with no abort re-set; failure returns
@@ -125,14 +128,14 @@ fn pin_abort_resets_phase_and_keeps_system() {
 /// system-level subset effect is unverified — and an unknown handle fails the
 /// entry closed before the solve (the crate's handle-validation convention).
 #[test]
-#[ignore = "U-SOL-1: multi-cons set effect unverified"]
-fn pin_multi_cons_set_effect_unverified() {
+#[ignore = "U-SOL-1: subset solve effect unverified"]
+fn pin_subset_solve_effect_unverified() {
     let (mut whole, _) = two_body_solver_with_handle(10.0);
-    assert!(whole.solve_with_multi_cons(&[]));
+    assert!(whole.solve_subset(&[]));
     let whole_pose = whole.system().body(1).map(|b| (b.x, b.y));
 
     let (mut subset, h) = two_body_solver_with_handle(10.0);
-    assert!(subset.solve_with_multi_cons(&[h.id]));
+    assert!(subset.solve_subset(&[h.id]));
     assert_eq!(
         whole_pose,
         subset.system().body(1).map(|b| (b.x, b.y)),
@@ -140,7 +143,7 @@ fn pin_multi_cons_set_effect_unverified() {
     );
 
     let (mut bad, _) = two_body_solver_with_handle(10.0);
-    assert!(!bad.solve_with_multi_cons(&[99]));
+    assert!(!bad.solve_subset(&[99]));
     assert_ne!(bad.error_code(), 0);
     assert!(bad.error_message().contains("99"));
 }
@@ -157,11 +160,11 @@ fn pin_convergence_report_shape() {
     let report = s.system_mut().solve().unwrap();
     assert!(report.converged);
     assert!((1..=100).contains(&report.iterations));
-    assert!(report.final_residual <= s.system().lin_tol());
+    assert!(report.final_residual <= s.system().linear_tolerance());
 
     let mut bad = two_body_solver(-5.0);
     match bad.system_mut().solve() {
-        Err(VcssError::NonConvergent { iterations }) => assert_eq!(iterations, 100),
+        Err(SolverError::NonConvergent { iterations }) => assert_eq!(iterations, 100),
         other => panic!("expected NonConvergent, got {other:?}"),
     }
 }
@@ -171,51 +174,49 @@ fn pin_convergence_report_shape() {
 /// onto that body's DOF columns, the full active Jacobian and its null space
 /// rebuilt per body (the exclusion set drops handles before the Jacobian is
 /// formed). Checked 2026-12-21: no new evidence for the reference solver's
-/// per-body status analysis being rank-wise — parity stays open, so the pin
+/// per-body freedom report being rank-wise — parity stays open, so the pin
 /// stays ignored.
 #[test]
-#[ignore = "U-SOL-2: rank-wise status analysis parity unverified"]
-fn pin_light_status_analysis_is_projected_motion() {
-    let mut s = VcssSystem::new();
+#[ignore = "U-SOL-2: rank-wise freedom report parity unverified"]
+fn pin_quick_freedom_report_is_projected_motion() {
+    let mut s = ConstraintSystem::new();
     let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
     anchored.set_grounded(true);
     s.add_body(anchored);
     s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-    let h_mate = s.add_constraint(mate()).unwrap();
+    let h_coincident = s.add_constraint(coincident()).unwrap();
     s.add_constraint(angle()).unwrap();
     s.add_constraint(dist(5.0)).unwrap();
-    let full = s.body_constrained_status_analysis(false).unwrap();
-    let light = s.body_constrained_status_analysis(true).unwrap();
-    assert_eq!(full, light);
+    let full = s.body_freedom_report(false).unwrap();
+    let quick = s.body_freedom_report(true).unwrap();
+    assert_eq!(full, quick);
     assert!(full.iter().all(|st| st.constrained));
-    // Excluding the mate leaves angle + distance: two independent rows remove two
+    // Excluding the coincidence leaves angle + distance: two independent rows remove two
     // of the three DOF (rotation about the grounded body's origin survives), so the
     // body is not constrained.
-    let excluded = s
-        .body_constrained_status_analysis_with_exclusions(&[h_mate.id])
-        .unwrap();
+    let excluded = s.body_freedom_report_excluding(&[h_coincident.id]).unwrap();
     assert!(!excluded[1].constrained);
 
     // Under-constrained: the distance alone leaves the free body unconstrained.
-    let mut under = VcssSystem::new();
+    let mut under = ConstraintSystem::new();
     under.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     under.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
     under.add_constraint(dist(5.0)).unwrap();
-    let statuses = under.body_constrained_status_analysis(false).unwrap();
+    let statuses = under.body_freedom_report(false).unwrap();
     assert!(!statuses[1].constrained); // 1 row < 3 DOF
 
     // Redundant-row discriminator (F5): two identical mates produce four rows,
     // but the duplicate adds no rank — the body keeps its rotation, so the
     // projected-motion analysis reports unconstrained. A row-counting proxy
     // comparing 4 rows against 3 DOF would report constrained.
-    let mut dup = VcssSystem::new();
+    let mut dup = ConstraintSystem::new();
     let mut dup_anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
     dup_anchored.set_grounded(true);
     dup.add_body(dup_anchored);
     dup.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-    dup.add_constraint(mate()).unwrap();
-    dup.add_constraint(mate()).unwrap();
-    let dup_statuses = dup.body_constrained_status_analysis(false).unwrap();
+    dup.add_constraint(coincident()).unwrap();
+    dup.add_constraint(coincident()).unwrap();
+    let dup_statuses = dup.body_freedom_report(false).unwrap();
     assert!(!dup_statuses[1].constrained); // 4 rows, rank 2 -> motion 1
     assert_eq!(dup_statuses[1].independent_constraints, 2);
 }
@@ -223,7 +224,7 @@ fn pin_light_status_analysis_is_projected_motion() {
 /// U-SOL-3: the constraint status enum carries the four observable states; a
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
 /// constraint Met. Checked 2026-12-21 (revised on review): one shared status
-/// enum (`ConStatus`) covers both status roles — return and argument type in
+/// enum (`ConstraintStatus`) covers both status roles — return and argument type in
 /// the crate's API — not two candidates — so the
 /// crate's API exposes four status states; the full enum
 /// stays unverified against crate behaviour.
@@ -234,29 +235,29 @@ fn pin_status_enum_observable_states() {
     // inequalities, which establish no behavior for any state): the exhaustive
     // match accounts for every modelled status state and forces an update here
     // when the enum grows.
-    let label = |st: ConStatus| match st {
-        ConStatus::Met => "met",
-        ConStatus::Unsolved => "unsolved",
-        ConStatus::Conflict => "conflict",
-        ConStatus::Ignored => "ignored",
+    let label = |st: ConstraintStatus| match st {
+        ConstraintStatus::Met => "met",
+        ConstraintStatus::Unsolved => "unsolved",
+        ConstraintStatus::Conflict => "conflict",
+        ConstraintStatus::Ignored => "ignored",
     };
-    assert_eq!(label(ConStatus::Met), "met");
-    assert_eq!(label(ConStatus::Unsolved), "unsolved");
-    assert_eq!(label(ConStatus::Conflict), "conflict");
-    assert_eq!(label(ConStatus::Ignored), "ignored");
+    assert_eq!(label(ConstraintStatus::Met), "met");
+    assert_eq!(label(ConstraintStatus::Unsolved), "unsolved");
+    assert_eq!(label(ConstraintStatus::Conflict), "conflict");
+    assert_eq!(label(ConstraintStatus::Ignored), "ignored");
 
     // Observed transition 1: a fresh handle is Unsolved.
-    let mut s = VcssSystem::new();
+    let mut s = ConstraintSystem::new();
     s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-    let h = s.add_constraint(mate()).unwrap();
-    assert_eq!(s.handle(h.id).unwrap().status, ConStatus::Unsolved);
+    let h = s.add_constraint(coincident()).unwrap();
+    assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Unsolved);
 
     // Observed transition 2: a failed solve records the unsatisfied constraint
     // Conflict at the system level (an unsatisfiable distance on a fixed
     // system; the crate's recorded abort outcome resets it at the abort
     // boundary).
-    let mut bad = VcssSystem::new();
+    let mut bad = ConstraintSystem::new();
     let mut g0 = RigidBody::new(0, 0.0, 0.0, 0.0);
     g0.set_grounded(true);
     bad.add_body(g0);
@@ -265,18 +266,24 @@ fn pin_status_enum_observable_states() {
     bad.add_body(g1);
     let hb = bad.add_constraint(dist(-5.0)).unwrap();
     assert!(bad.solve().is_err());
-    assert_eq!(bad.handle(hb.id).unwrap().status, ConStatus::Conflict);
+    assert_eq!(
+        bad.handle(hb.id).unwrap().status,
+        ConstraintStatus::Conflict
+    );
 
     // Observed transition 3: a successful solve flips the satisfied handle to
     // Met. Ignored is modelled but no modelled call path produces it.
-    let mut s2 = VcssSystem::new();
+    let mut s2 = ConstraintSystem::new();
     let mut grounded = RigidBody::new(0, 0.0, 0.0, 0.0);
     grounded.set_grounded(true);
     s2.add_body(grounded);
     s2.add_body(RigidBody::new(1, 1.0, 0.0, 0.0));
     let h2 = s2.add_constraint(dist(1.0)).unwrap();
     s2.solve().unwrap();
-    assert!(matches!(s2.handle(h2.id).unwrap().status, ConStatus::Met));
+    assert!(matches!(
+        s2.handle(h2.id).unwrap().status,
+        ConstraintStatus::Met
+    ));
 }
 
 /// U-SOL-3: freedom removals accumulate — removing translation after rotation
@@ -285,15 +292,15 @@ fn pin_status_enum_observable_states() {
 /// encoding of the reference DOF mode is not captured.
 #[test]
 #[ignore = "U-SOL-3: DOF-mode encoding unverified"]
-fn pin_dof_mode_removals_accumulate() {
+fn pin_dof_mode_locks_accumulate() {
     let mut b = RigidBody::new(0, 0.0, 0.0, 0.0);
     assert_eq!(b.dof_vars().len(), 3);
-    b.remove_rotation_freedom();
+    b.lock_rotation();
     assert_eq!(b.dof_vars().len(), 2);
-    b.remove_translation_freedom();
+    b.lock_translation();
     assert_eq!(b.dof_vars().len(), 0);
-    assert_eq!(b.state().n_dof, 0);
-    b.restore_dof();
+    assert_eq!(b.state().dof, 0);
+    b.unlock_all();
     assert_eq!(b.dof_vars().len(), 3);
 }
 
@@ -306,7 +313,7 @@ fn pin_dof_mode_removals_accumulate() {
 fn pin_transcript_records_structured_calls() {
     let (mut s, _h) = two_body_solver_with_handle(10.0);
     let sys = s.system_mut();
-    sys.activate_transcripting(true);
+    sys.set_journaling(true);
     sys.solve().unwrap();
     sys.explode(0.5);
     let t = sys.transcript();
@@ -333,7 +340,7 @@ fn pin_error_code_mapping() {
     assert_eq!(SolveErrorCode::InvalidHandle.as_i32(), 4);
 }
 
-/// U-SOL-4: the min-movement replay returns true unconditionally; the crate
+/// U-SOL-4: the least-motion replay returns true unconditionally; the crate
 /// restores the pre-solve poses on failure, and the crate's equal-constraint
 /// convenience wrapper forwards with restore on as its default. Checked
 /// 2026-12-21 (refined on review): the crate's replay entries take the
@@ -342,15 +349,15 @@ fn pin_error_code_mapping() {
 /// transcript's recorded restore value; what the reference solver does with
 /// these inputs stays unverified.
 #[test]
-#[ignore = "U-SOL-4: assembly min-movement rule unverified"]
-fn pin_min_movement_replay_shape() {
+#[ignore = "U-SOL-4: assembly least-motion rule unverified"]
+fn pin_least_motion_run_shape() {
     let mut s = two_body_solver(-5.0); // unsatisfiable
-    assert!(s.system_mut().min_movement_solve(0.0002, true));
+    assert!(s.system_mut().least_motion_solve(0.0002, true));
     let b0 = s.system().body(0).unwrap();
     let b1 = s.system().body(1).unwrap();
     assert_eq!((b0.x, b0.y), (0.0, 0.0));
     assert_eq!((b1.x, b1.y), (3.0, 4.0));
-    assert!(s.system_mut().min_movement_solve_for_equal_cons(0.0002));
+    assert!(s.system_mut().least_motion_solve_equal(0.0002));
 }
 
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
@@ -369,9 +376,9 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
         &[SolvePhase::ENTRY, SolvePhase::CLEAN]
     );
 
-    // Multi-constraint path: its own recorded sequence — entry → entered → CLEAN.
+    // Subset path: its own recorded sequence — entry → entered → CLEAN.
     let mut m = two_body_solver(10.0);
-    assert!(m.solve_with_multi_cons(&[]));
+    assert!(m.solve_subset(&[]));
     assert_eq!(
         m.solve_transitions(),
         &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
@@ -410,34 +417,34 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
 /// convention: the reference offers no version setter.
 #[test]
 fn pin_version_string_roundtrip() {
-    let s = VcssSystem::new();
-    assert_eq!(s.version_number(), env!("CARGO_PKG_VERSION"));
-    let mut s2 = VcssSystem::new();
-    s2.set_version_number("crate-owned-fixture");
-    assert_eq!(s2.version_number(), "crate-owned-fixture");
+    let s = ConstraintSystem::new();
+    assert_eq!(s.solver_version(), env!("CARGO_PKG_VERSION"));
+    let mut s2 = ConstraintSystem::new();
+    s2.set_solver_version("crate-owned-fixture");
+    assert_eq!(s2.solver_version(), "crate-owned-fixture");
 }
 
 /// U-TOL-1 (resolved): the modelled tolerance defaults are the verified
 /// initials — linear `1e-5`, angular `1e-4` (see `UNCERTAIN.md`).
 /// P-F12: the pin drives the defaults THROUGH the residual decisions — the
 /// boundary at the default tolerance (inclusive `abs() <= tol`) and the
-/// per-row-kind selection (angular rows against `ang_tol`, the rest against
-/// `lin_tol`) — not just the stored values.
+/// per-row-kind selection (angular rows against `angular_tolerance`, the rest against
+/// `linear_tolerance`) — not just the stored values.
 #[test]
 fn pin_default_tolerances() {
-    let t = VcsMathTol::default();
-    assert_eq!(t.lin_tol(), 1e-5);
-    assert_eq!(t.ang_tol(), 1e-4);
+    let t = Tolerances::default();
+    assert_eq!(t.linear_tolerance(), 1e-5);
+    assert_eq!(t.angular_tolerance(), 1e-4);
 
     // The linear boundary at the default tolerance: a residual of exactly the
     // tolerance is satisfied (the verdict is inclusive); one ulp above is not.
     let tol = 1e-5f64;
-    let mut at = VcssSystem::new();
+    let mut at = ConstraintSystem::new();
     at.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     at.add_body(RigidBody::new(1, tol, 0.0, 0.0));
     at.add_constraint(dist(0.0)).unwrap();
-    assert!(at.is_constraint_met());
-    let mut over = VcssSystem::new();
+    assert!(at.all_constraints_met());
+    let mut over = ConstraintSystem::new();
     over.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     over.add_body(RigidBody::new(
         1,
@@ -446,33 +453,33 @@ fn pin_default_tolerances() {
         0.0,
     ));
     over.add_constraint(dist(0.0)).unwrap();
-    assert!(!over.is_constraint_met());
+    assert!(!over.all_constraints_met());
 
     // The row-kind selection: a 5e-8 residual is satisfied as a linear row and
     // unsatisfied as an angular row under the split tolerances (lin=1e-3,
     // ang=1e-9), and satisfied as both rows under the default pair.
-    let mut split_lin = VcssSystem::new();
+    let mut split_lin = ConstraintSystem::new();
     split_lin.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     split_lin.add_body(RigidBody::new(1, 5e-8, 0.0, 0.0));
-    split_lin.set_tol(1e-3, 1e-9);
+    split_lin.set_tolerances(1e-3, 1e-9);
     split_lin.add_constraint(dist(0.0)).unwrap();
-    assert!(split_lin.is_constraint_met());
-    let mut split_ang = VcssSystem::new();
+    assert!(split_lin.all_constraints_met());
+    let mut split_ang = ConstraintSystem::new();
     split_ang.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     split_ang.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
-    split_ang.set_tol(1e-3, 1e-9);
+    split_ang.set_tolerances(1e-3, 1e-9);
     split_ang.add_constraint(angle_value(5e-8)).unwrap();
-    assert!(!split_ang.is_constraint_met());
-    let mut def_lin = VcssSystem::new();
+    assert!(!split_ang.all_constraints_met());
+    let mut def_lin = ConstraintSystem::new();
     def_lin.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     def_lin.add_body(RigidBody::new(1, 5e-8, 0.0, 0.0));
     def_lin.add_constraint(dist(0.0)).unwrap();
-    assert!(def_lin.is_constraint_met());
-    let mut def_ang = VcssSystem::new();
+    assert!(def_lin.all_constraints_met());
+    let mut def_ang = ConstraintSystem::new();
     def_ang.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     def_ang.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
     def_ang.add_constraint(angle_value(5e-8)).unwrap();
-    assert!(def_ang.is_constraint_met());
+    assert!(def_ang.all_constraints_met());
 }
 
 /// U-CRT-1 (resolved): the modelled creator inventory — every variant's row
@@ -484,10 +491,10 @@ fn pin_default_tolerances() {
 /// that the recorded gap families stay absent.
 #[test]
 fn pin_modelled_creator_inventory() {
-    let dpl = Constraint2D::DistPtLn {
-        geom: GeomPair {
-            geom1: Some(0),
-            geom2: None,
+    let dpl = Constraint2D::PointLineDistance {
+        geom: BodyPair {
+            body_a: Some(0),
+            body_b: None,
         },
         point: Local::pt(0.0, 0.0),
         point_body: 3,
@@ -498,15 +505,15 @@ fn pin_modelled_creator_inventory() {
         value: 1.0,
     };
     let dpl_bodies = dpl.bodies();
-    let geom = || GeomPair {
-        geom1: Some(0),
-        geom2: Some(1),
+    let geom = || BodyPair {
+        body_a: Some(0),
+        body_b: Some(1),
     };
     // Row counts over the whole modelled inventory: two rows for the two-row
     // families, one elsewhere.
     let inventory: Vec<(Constraint2D, usize)> = vec![
-        (mate(), 2),
-        (symmetry(), 2),
+        (coincident(), 2),
+        (mirrored(), 2),
         (dist(5.0), 1),
         (angle(), 1),
         (Constraint2D::EqualRadii { geom: geom() }, 1),
@@ -527,7 +534,7 @@ fn pin_modelled_creator_inventory() {
             1,
         ),
         (
-            Constraint2D::TangencyCirCir {
+            Constraint2D::TangentCircles {
                 geom: geom(),
                 internal: false,
             },
@@ -548,9 +555,9 @@ fn pin_modelled_creator_inventory() {
     for (c, rows) in &inventory {
         assert_eq!(c.rows(), *rows, "{} row count", c.kind_name());
     }
-    // The body fields ride on the geom pair: SymmetryPtPtLn's line bodies are
+    // The body fields ride on the geom pair: MirroredPoints's line bodies are
     // part of its body list (the deletion/renumbering contract).
-    let sym_bodies = symmetry().bodies();
+    let sym_bodies = mirrored().bodies();
     for b in [0, 1, 2] {
         assert!(
             sym_bodies.contains(&b),
@@ -574,9 +581,9 @@ fn pin_radii_are_static() {
     ];
     let rs = vec![1.0, 2.0];
     let c = Constraint2D::EqualRadii {
-        geom: GeomPair {
-            geom1: Some(0),
-            geom2: Some(1),
+        geom: BodyPair {
+            body_a: Some(0),
+            body_b: Some(1),
         },
     };
     let mut out = Vec::new();
@@ -592,7 +599,7 @@ fn pin_radii_are_static() {
 #[ignore = "U-CRT-1: 3D operations unverified"]
 fn pin_3d_operations_are_identity() {
     let mut s = two_body_solver(10.0);
-    let poses = |s: &SketchConstraintSolver| {
+    let poses = |s: &SketchSolveBridge| {
         (0..2)
             .map(|i| {
                 let b = s.system().body(i).unwrap();
@@ -602,7 +609,7 @@ fn pin_3d_operations_are_identity() {
     };
     let before = poses(&s);
     assert!(s.system_mut().flatten());
-    assert!(s.system_mut().globalize_bodies());
-    assert!(s.system_mut().localize_bodies());
+    assert!(s.system_mut().to_global_frames());
+    assert!(s.system_mut().to_local_frames());
     assert_eq!(before, poses(&s));
 }
