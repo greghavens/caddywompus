@@ -20,15 +20,74 @@
 //! Inversion is the cofactor inverse; a matrix is singular when `|det| <= 1e-12` or the
 //! determinant is not finite (see [`cpu::SINGULAR_DETERMINANT_TOLERANCE`]).
 //!
+//! # Quick start
+//!
+//! ```
+//! use cw_compute::{Compute, Target};
+//!
+//! # fn main() -> Result<(), cw_compute::ComputeError> {
+//! let m = [1.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 3.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+//! let src = vec![1.0, 2.0, 3.0];
+//! let mut dst = vec![0.0; 3];
+//! Compute::transform_points(Target::Cpu, &m, &src, &mut dst)?;
+//! assert_eq!(dst, [3.0, 5.0, 3.0]);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Kernels
+//!
+//! Every batch kernel processes `n` items per launch from flat f64 slices:
+//! point/vector transforms by one matrix or one matrix per item (`transform_points`,
+//! `transform_points_multi`, `transform_vectors`, `transform_vectors_multi`), `dot`, `cross`,
+//! `normalize` (scales by `1/len` only when `len > 1e-12`, shorter vectors pass through),
+//! `lengths`, `matmul3`/`matmul4`, one `gemm` (`m×k` times `k×n`), `determinant3`/
+//! `determinant4`, `inverse3`/`inverse4` (singular `dst` cells are left untouched and the
+//! singular indices are returned sorted), `pair_distances`, `min_distance`, and the NURBS
+//! basis kernels (`find_spans`, `basis_derivatives`).
+//!
+//! # Cargo features
+//!
+//! - *(default)*: the CPU reference only.
+//! - `cuda`: the CUDA backend through CubeCL (driver and NVRTC loaded at run time).
+//! - `wgpu`: the Vulkan backend through CubeCL's wgpu runtime with the SPIR-V compiler.
+//!
+//! GPU features are purely additive; the CPU reference is always available. Building `cuda`
+//! needs a C++17 compiler (set `CXX`), an order-insensitive linker (`lld` or `mold`, set through
+//! `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER`, because GNU `ld` can fail on the circular
+//! library dependencies CubeCL emits) and an unversioned `libstdc++.so` reachable through
+//! `LIBRARY_PATH`. The first launch of each CUDA kernel includes its JIT compilation; later
+//! runs use the CubeCL kernel cache.
+//!
+//! # Device probing and selection
+//!
+//! [`probe`] returns one [`DeviceInfo`] per device; the CPU is always present. Software
+//! rasterizers are excluded, and a device that panics while being queried is reported with
+//! `f64: false` instead of aborting the probe. [`select`] never picks a device without f64
+//! support. [`ComputeError::BackendNotCompiled`] means the requested GPU feature is not built
+//! in; [`ComputeError::NoDevice`] means it is built but no f64-capable device was found.
+//!
 //! # Environment
 //!
-//! - `CW_COMPUTE_BACKEND` (`cpu` | `cuda` | `wgpu`): force the backend for [`Target::Auto`].
-//! - `CW_COMPUTE_DEVICE_INDEX`: which device (within the chosen backend) to open.
+//! - `CW_COMPUTE_BACKEND` (`cpu` | `cuda` | `wgpu`, trimmed, case-insensitive): force the
+//!   backend for [`Target::Auto`]. Any other value is [`ComputeError::InvalidInput`], never a
+//!   silent fallback.
+//! - `CW_COMPUTE_DEVICE_INDEX`: which device (within the chosen backend) to open; the default
+//!   is the first f64-capable one.
 //! - `CW_CUDA_LIB_DIR` (with the `cuda` feature): a directory of CUDA driver libraries
 //!   (`libcuda*`, `libnvrtc*`, `libcudart*`) to `dlopen` with `RTLD_GLOBAL` before CubeCL
 //!   loads the driver itself, for driver libraries outside the default linker search path.
+//!   Preloading is best-effort: a missing library surfaces at kernel launch. Extending
+//!   `LD_LIBRARY_PATH` works as well.
 //!
 //! All kernels are f64. A device without f64 support is rejected by selection.
+//!
+//! # Tests and benchmarks
+//!
+//! The CPU semantics, backend selection and NURBS basis parity tests always run; the GPU
+//! equality tests are compiled with `cuda`/`wgpu` and skip with a notice when no f64-capable
+//! device is present. `benches/kernels.rs` sweeps batch sizes from 1e2 to 1e7 on the CPU
+//! reference and on every compiled GPU backend with a device.
 
 pub mod backend;
 pub mod cpu;
