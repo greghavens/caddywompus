@@ -163,20 +163,32 @@ impl UvLoop {
             coedge_samples(topo, surface, coedge, &mut samples)?;
         }
         // A loop of degenerate edges only, at a cone apex, separates the
-        // cone face from its apex.
+        // cone face from its apex: in (u, v) it is the apex line, one full
+        // period along u, run so the face's material lies on its left.
         if only_degenerate {
-            let at_apex = matches!(surface, Surface::Cone(_) | Surface::EllipticalCone(_))
-                && apex_vertex.is_some_and(|p| singular_parameter(surface, p).is_some());
+            let apex = matches!(surface, Surface::Cone(_) | Surface::EllipticalCone(_))
+                .then(|| apex_vertex.and_then(|p| singular_parameter(surface, p)))
+                .flatten()
+                .filter(|&(u_arbitrary, _)| u_arbitrary);
+            if let (Some((_, apex_v)), Some(_)) = (apex, period.0) {
+                let material = material_side_of_apex(topo, id, surface, apex_v);
+                let sign = orientation_sign(surface, &[Point2::new(0.0, apex_v + material)])
+                    * if face.reversed { -1.0 } else { 1.0 };
+                let direction = material * sign;
+                return Some(UvLoop {
+                    points: vec![Point2::new(0.0, apex_v)],
+                    period,
+                    wraps: (direction as i64, 0),
+                    sign,
+                    kind: LoopType::SeparationU,
+                });
+            }
             return Some(UvLoop {
                 points: samples.iter().map(|s| s.uv).collect(),
                 period,
                 wraps: (0, 0),
                 sign: 1.0,
-                kind: if at_apex {
-                    LoopType::SeparationU
-                } else {
-                    LoopType::Unknown
-                },
+                kind: LoopType::Unknown,
             });
         }
         let mut singular_values: Vec<(bool, f64)> = Vec::new();
@@ -528,4 +540,32 @@ fn distance_to_segment(p: Point2, a: Point2, b: Point2) -> f64 {
     };
     let (cx, cy) = (a.x + t * dx, a.y + t * dy);
     ((p.x - cx).powi(2) + (p.y - cy).powi(2)).sqrt()
+}
+
+/// Which side of the apex line `v = apex_v` the face's material lies on:
+/// +1 toward larger v, -1 toward smaller v, judged from the vertices of the
+/// face's other loops (+1 when the face has no other vertex).
+fn material_side_of_apex(topo: &Topology, id: LoopId, surface: &Surface, apex_v: f64) -> f64 {
+    let Some(face) = topo.loop_(id).and_then(|l| topo.face(l.face)) else {
+        return 1.0;
+    };
+    for &other in &face.loops {
+        if other == id {
+            continue;
+        }
+        for &cid in topo.loop_coedges(other) {
+            let Some(edge) = topo.coedge(cid).and_then(|c| topo.edge(c.edge)) else {
+                continue;
+            };
+            let Some(vertex) = topo.vertex(edge.start) else {
+                continue;
+            };
+            if let Ok(uv) = surface.parameter_at_point(vertex.point)
+                && (uv.y - apex_v).abs() > 0.0
+            {
+                return (uv.y - apex_v).signum();
+            }
+        }
+    }
+    1.0
 }
