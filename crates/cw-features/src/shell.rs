@@ -246,7 +246,9 @@ impl ShellFeatureInput {
     pub fn outside_thickness(&self) -> Result<&ValueInput, FeatureError> {
         self.outside_thickness
             .as_ref()
-            .ok_or(FeatureError::InternalValidation("outsideThickness is unset"))
+            .ok_or(FeatureError::InternalValidation(
+                "outsideThickness is unset",
+            ))
     }
 
     /// `outsideThickness` (set): null → code 3.
@@ -254,8 +256,7 @@ impl ShellFeatureInput {
     /// # Errors
     /// Code 3 for a null thickness.
     pub fn set_outside_thickness(&mut self, value: Option<ValueInput>) -> Result<(), FeatureError> {
-        self.outside_thickness =
-            Some(value.ok_or(FeatureError::NullArgument("outsideThickness"))?);
+        self.outside_thickness = Some(value.ok_or(FeatureError::NullArgument("outsideThickness"))?);
         Ok(())
     }
 
@@ -453,14 +454,17 @@ fn shell_convex(
     let inner_planes = shift(-inside);
     let failed = |what: &'static str| FeatureError::RequestFailed(what);
     let outer = convex_polyhedron(&outer_planes).ok_or(failed("the shell skin is empty"))?;
-    let inner = convex_polyhedron(&inner_planes)
-        .ok_or(failed("the shell thickness consumes the body"))?;
+    let inner =
+        convex_polyhedron(&inner_planes).ok_or(failed("the shell thickness consumes the body"))?;
     let volume = convex_volume(&outer) - convex_volume(&inner);
     if volume <= POINT_TOL {
         return Err(failed("the shell has no thickness"));
     }
     let on_plane = |faces: &[ConvexFace], i: usize| -> Option<Vec<Point3>> {
-        faces.iter().find(|f| f.plane == i).map(|f| f.points.clone())
+        faces
+            .iter()
+            .find(|f| f.plane == i)
+            .map(|f| f.points.clone())
     };
     let mut skin: Vec<PlanarFace> = Vec::new();
     let mut cavity: Vec<PlanarFace> = Vec::new();
@@ -522,23 +526,20 @@ fn compute_sorted(
     shell_type: ShellTypes,
 ) -> Result<ShellComputed, FeatureError> {
     if inside < 0.0 || outside < 0.0 {
-        return Err(FeatureError::RequestFailed(
-            "a shell thickness is negative",
-        ));
+        return Err(FeatureError::RequestFailed("a shell thickness is negative"));
     }
     if essentially_zero(inside) && essentially_zero(outside) {
-        return Err(FeatureError::RequestFailed("both shell thicknesses are zero"));
+        return Err(FeatureError::RequestFailed(
+            "both shell thicknesses are zero",
+        ));
     }
     if shell_type == ShellTypes::RoundedOffsetShellType && !essentially_zero(outside) {
         return Err(FeatureError::RequestFailed(
             "a rounded outward shell offset is not settled at this layer",
         ));
     }
-    let mut jobs: Vec<(BodyId, Vec<FaceId>)> = sorted
-        .faces
-        .iter()
-        .map(|(b, f)| (*b, f.clone()))
-        .collect();
+    let mut jobs: Vec<(BodyId, Vec<FaceId>)> =
+        sorted.faces.iter().map(|(b, f)| (*b, f.clone())).collect();
     jobs.extend(sorted.promoted_bodies.iter().map(|b| (*b, Vec::new())));
     jobs.extend(sorted.direct_bodies.iter().map(|b| (*b, Vec::new())));
     if jobs.is_empty() {
@@ -588,7 +589,9 @@ fn input_value(comp: &Component, value: Option<&ValueInput>) -> Result<f64, Feat
 pub fn compute_shell(comp: &Component, feature: FeatureId) -> Result<ShellComputed, FeatureError> {
     let state = comp
         .shell_state(feature)
-        .ok_or(FeatureError::InternalValidation("the shell has no stored state"))?;
+        .ok_or(FeatureError::InternalValidation(
+            "the shell has no stored state",
+        ))?;
     let context = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
     let side = |pid: Option<ParamId>| pid.map_or(Ok(0.0), |p| comp.params().value(p, &context));
     let inside = side(state.inside)?;
@@ -700,7 +703,10 @@ fn entity_bodies(entities: &[ShellInputEntity]) -> Vec<BodyId> {
 ///
 /// # Errors
 /// Code 3 as above, or for a removed body or occurrence.
-pub fn add_shell(comp: &mut Component, input: &ShellFeatureInput) -> Result<FeatureId, FeatureError> {
+pub fn add_shell(
+    comp: &mut Component,
+    input: &ShellFeatureInput,
+) -> Result<FeatureId, FeatureError> {
     create_shell(comp, input).inspect_err(record_feature_error)
 }
 
@@ -858,21 +864,21 @@ impl<'a> ShellFeature<'a> {
         else {
             return Ok(false);
         };
-        let mut apply = |old: Option<ParamId>, value: Option<ValueInput>, role: &'static str| {
-            match (old, value) {
-                (Some(pid), Some(v)) => {
-                    if let Some(param) = comp.param_mut(pid) {
-                        param.set_expression(&value_text(&v));
-                    }
-                    Some(pid)
+        let mut apply = |old: Option<ParamId>, value: Option<ValueInput>, role: &'static str| match (
+            old, value,
+        ) {
+            (Some(pid), Some(v)) => {
+                if let Some(param) = comp.param_mut(pid) {
+                    param.set_expression(&value_text(&v));
                 }
-                (None, Some(v)) => Some(comp.allocate_param(role, &value_text(&v))),
-                (Some(pid), None) => {
-                    comp.remove_param(pid);
-                    None
-                }
-                (None, None) => None,
+                Some(pid)
             }
+            (None, Some(v)) => Some(comp.allocate_param(role, &value_text(&v))),
+            (Some(pid), None) => {
+                comp.remove_param(pid);
+                None
+            }
+            (None, None) => None,
         };
         let new_in = apply(old_in, inside, INNER_ROLE);
         let new_out = apply(old_out, outside, OUTER_ROLE);
@@ -944,10 +950,14 @@ mod tests {
     ) -> Result<FeatureId, FeatureError> {
         let mut input = ShellFeatures::create_input(Some(entities), true).unwrap();
         if let Some(v) = inside {
-            input.set_inside_thickness(Some(ValueInput::Real(v))).unwrap();
+            input
+                .set_inside_thickness(Some(ValueInput::Real(v)))
+                .unwrap();
         }
         if let Some(v) = outside {
-            input.set_outside_thickness(Some(ValueInput::Real(v))).unwrap();
+            input
+                .set_outside_thickness(Some(ValueInput::Real(v)))
+                .unwrap();
         }
         add_shell(comp, &input)
     }
@@ -980,7 +990,13 @@ mod tests {
     fn whole_body_and_all_six_faces_give_the_same_12_face_body() {
         let mut comp = Component::new();
         let body = box_body(&mut comp);
-        let id = shell(&mut comp, vec![ShellInputEntity::Body(body)], Some(0.2), None).unwrap();
+        let id = shell(
+            &mut comp,
+            vec![ShellInputEntity::Body(body)],
+            Some(0.2),
+            None,
+        )
+        .unwrap();
         let computed = compute_shell(&comp, id).unwrap();
         assert_eq!(computed.bodies.len(), 1);
         assert_eq!(computed.bodies[0].faces, 12);
@@ -1030,7 +1046,10 @@ mod tests {
             .iter()
             .map(|v| v.point.z)
             .collect();
-        assert!(zs.iter().all(|z| z.abs() < 1e-12 || (z - 0.2).abs() < 1e-12));
+        assert!(
+            zs.iter()
+                .all(|z| z.abs() < 1e-12 || (z - 0.2).abs() < 1e-12)
+        );
     }
 
     #[test]
@@ -1061,13 +1080,16 @@ mod tests {
     fn one_sided_thicknesses_and_the_zero_side() {
         // §22.1: (0.2, 0) → 11.264 and (0, 0.2) → 14.464, only the nonzero
         // parameter; one side set leaves the other getter null.
-        for (inside, outside, volume) in [
-            (Some(0.2), None, 11.264),
-            (None, Some(0.2), 14.464),
-        ] {
+        for (inside, outside, volume) in [(Some(0.2), None, 11.264), (None, Some(0.2), 14.464)] {
             let mut comp = Component::new();
             let body = box_body(&mut comp);
-            let id = shell(&mut comp, vec![ShellInputEntity::Body(body)], inside, outside).unwrap();
+            let id = shell(
+                &mut comp,
+                vec![ShellInputEntity::Body(body)],
+                inside,
+                outside,
+            )
+            .unwrap();
             assert!((compute_shell(&comp, id).unwrap().bodies[0].volume - volume).abs() < 1e-9);
             let view = ShellFeature::new(&comp, id);
             assert_eq!(view.inside_thickness().is_some(), inside.is_some());
@@ -1077,7 +1099,13 @@ mod tests {
         // Both given, one zero: the zero side's getter is null.
         let mut comp = Component::new();
         let body = box_body(&mut comp);
-        let id = shell(&mut comp, vec![ShellInputEntity::Body(body)], Some(0.2), Some(0.0)).unwrap();
+        let id = shell(
+            &mut comp,
+            vec![ShellInputEntity::Body(body)],
+            Some(0.2),
+            Some(0.0),
+        )
+        .unwrap();
         let view = ShellFeature::new(&comp, id);
         assert_eq!(view.inside_thickness().unwrap().role(), INNER_ROLE);
         assert!(view.outside_thickness().is_none());
@@ -1089,14 +1117,24 @@ mod tests {
         let body = box_body(&mut comp);
         let err = shell(&mut comp, vec![ShellInputEntity::Body(body)], None, None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err = shell(&mut comp, vec![ShellInputEntity::Body(body)], Some(0.0), Some(0.0))
-            .unwrap_err();
+        let err = shell(
+            &mut comp,
+            vec![ShellInputEntity::Body(body)],
+            Some(0.0),
+            Some(0.0),
+        )
+        .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(ShellFeatures::new(&comp).count(), 0);
         assert_eq!(comp.params().len(), 0);
         // A thickness that consumes the box fails the request too.
-        let err = shell(&mut comp, vec![ShellInputEntity::Body(body)], Some(1.0), None)
-            .unwrap_err();
+        let err = shell(
+            &mut comp,
+            vec![ShellInputEntity::Body(body)],
+            Some(1.0),
+            None,
+        )
+        .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     }
 
@@ -1114,7 +1152,13 @@ mod tests {
             shell(&mut comp, both.clone(), Some(0.2), None),
             Err(FeatureError::InvalidArgument("inputEntities"))
         ));
-        let id = shell(&mut comp, vec![ShellInputEntity::Body(body)], Some(0.2), None).unwrap();
+        let id = shell(
+            &mut comp,
+            vec![ShellInputEntity::Body(body)],
+            Some(0.2),
+            None,
+        )
+        .unwrap();
         comp.roll_to(id).unwrap();
         assert!(!ShellFeature::set_input_entities(&mut comp, id, Some(both), true).unwrap());
         assert_eq!(
@@ -1127,7 +1171,13 @@ mod tests {
     fn set_thicknesses_and_the_gate() {
         let mut comp = Component::new();
         let body = box_body(&mut comp);
-        let id = shell(&mut comp, vec![ShellInputEntity::Body(body)], Some(0.2), None).unwrap();
+        let id = shell(
+            &mut comp,
+            vec![ShellInputEntity::Body(body)],
+            Some(0.2),
+            None,
+        )
+        .unwrap();
         let r = |v| Some(ValueInput::Real(v));
         assert!(matches!(
             ShellFeature::set_thicknesses(&mut comp, id, None, None),
@@ -1170,7 +1220,13 @@ mod tests {
     fn a_direct_design_shells_without_state() {
         let mut comp = Component::new_direct();
         let body = box_body(&mut comp);
-        let id = shell(&mut comp, vec![ShellInputEntity::Body(body)], Some(0.2), None).unwrap();
+        let id = shell(
+            &mut comp,
+            vec![ShellInputEntity::Body(body)],
+            Some(0.2),
+            None,
+        )
+        .unwrap();
         let view = ShellFeature::new(&comp, id);
         assert!(view.inside_thickness().is_none());
         assert!(view.shell_type().is_none());
