@@ -955,7 +955,7 @@ mod tests {
     use super::*;
     use crate::entity::{CurveGeometry, CurveKind, SketchCurve};
     use crate::error::SketchErrorCode;
-    use crate::sketch::Sketch;
+    use crate::sketch::{PointArg, Sketch, SketchCurveConstructionState, SketchPointHandle};
     use cw_math::Matrix4;
     use cw_math::Point3;
 
@@ -963,205 +963,34 @@ mod tests {
         Sketch::new("Patterns", Matrix4::IDENTITY)
     }
 
-    /// The §22.6 seed: line AB from (1, 1, 0) to (5, 1, 0), pushed directly.
+    /// The seed: line AB from (1, 1, 0) to (5, 1, 0), pushed directly (no points).
     fn push_ab(s: &mut Sketch) -> EntityId {
         let line = SketchLine::new(Point3::new(1.0, 1.0, 0.0), Point3::new(5.0, 1.0, 0.0));
         s.push_curve(CurveKind::Line, CurveGeometry::Line(line), vec![])
     }
 
-    /// The §22.6 direction line O→(1, 0).
+    /// The direction line O→(1, 0).
     fn direction_x() -> SketchLine {
         SketchLine::new(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))
+    }
+
+    fn input_of(s: &Sketch, ids: &[EntityId], kind: PatternDistanceType) -> RectangularPatternConstraintInput {
+        let entities = ids
+            .iter()
+            .map(|id| s.entity_by_id(*id).expect("seed").clone())
+            .collect();
+        s.create_rectangular_pattern_input(entities, kind)
+            .expect("input")
     }
 
     fn input_with(q1: f64, d1: f64) -> RectangularPatternConstraintInput {
         let mut s = sketch();
         let ab = push_ab(&mut s);
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Spacing,
-        );
-        input.set_direction_one(Some(direction_x()));
-        input.set_quantity_one(ValueInput::Real(q1));
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        input.set_direction_one(Some(direction_x())).unwrap();
+        input.set_quantity_one(ValueInput::Real(q1)).unwrap();
         input.set_distance_one(ValueInput::Real(d1));
         input
-    }
-
-    #[test]
-    fn fresh_input_defaults_match_22_3() {
-        let input =
-            RectangularPatternConstraintInput::new(Vec::new(), PatternDistanceType::Spacing);
-        assert!(input.quantity_one().is_none());
-        assert!(input.quantity_two().is_none());
-        assert!(input.distance_one().is_none());
-        assert!(input.distance_two().is_none());
-        assert!(!input.symmetric_one());
-        assert!(!input.symmetric_two());
-        assert!(input.suppressed().is_empty());
-        assert!(input.direction_one().is_none());
-        assert!(input.direction_two().is_none());
-    }
-
-    #[test]
-    fn instance_count_matches_22_4() {
-        assert_eq!(instance_count(3.0), Some(3));
-        assert_eq!(instance_count(2.5), Some(3)); // §22.4: 2.5 gives three instances
-        assert_eq!(instance_count(1.0), Some(1));
-        assert_eq!(instance_count(0.5), None); // §22.4: 0 and −1 fail code 3
-        assert_eq!(instance_count(0.0), None);
-        assert_eq!(instance_count(-1.0), None);
-        assert_eq!(instance_count(f64::NAN), None);
-        // The crate's resource bound: checked before the float is converted, so a huge
-        // finite quantity is refused instead of saturating to usize::MAX.
-        assert_eq!(
-            instance_count(MAX_PATTERN_AXIS_COUNT as f64),
-            Some(MAX_PATTERN_AXIS_COUNT)
-        );
-        assert_eq!(instance_count(MAX_PATTERN_AXIS_COUNT as f64 + 0.5), None);
-        assert_eq!(instance_count(f64::MAX), None);
-        assert_eq!(instance_count(f64::INFINITY), None);
-    }
-
-    #[test]
-    fn axis_offsets_match_22_6_and_22_4() {
-        // Non-symmetric: {0 .. n−1} · step (§22.6: 3 at step 0.7 → 0, 0.7, 1.4).
-        assert_eq!(axis_offsets(3, 0.7, false), vec![0.0, 0.7, 1.4]);
-        // Symmetric n = 3 (§22.6: displacements −0.7, 0, +0.7).
-        assert_eq!(axis_offsets(3, 0.7, true), vec![-0.7, 0.0, 0.7]);
-        // Symmetric n = 4 (§22.4: displacements −0.7, +0.7, +1.4 → offsets −1, 0, +1, +2).
-        assert_eq!(axis_offsets(4, 0.7, true), vec![-0.7, 0.0, 0.7, 1.4]);
-        // Negative steps keep the sign (§22.5: step −2 gives copies at −2, −4).
-        assert_eq!(axis_offsets(3, -2.0, false), vec![0.0, -2.0, -4.0]);
-    }
-
-    #[test]
-    fn pattern_cells_match_22_6_tables() {
-        // §22.6 non-symmetric row: AB at (1, 1), steps 0.7/0.2, q = 3×2.
-        let cells = pattern_cells(3, 2, 0.7, 0.2, false, false);
-        assert_eq!(
-            cells,
-            vec![(0.7, 0.0), (1.4, 0.0), (0.0, 0.2), (0.7, 0.2), (1.4, 0.2),]
-        );
-        // §22.6 symmetric-direction-one row.
-        let cells = pattern_cells(3, 2, 0.7, 0.2, true, false);
-        assert_eq!(
-            cells,
-            vec![(-0.7, 0.0), (0.7, 0.0), (-0.7, 0.2), (0.0, 0.2), (0.7, 0.2),]
-        );
-        // A 4×4 pattern has 15 entries and entry 3 is the first of the second row
-        // (§12.1): indices 0…2 are the rest of the first row along direction one, the
-        // next q1 entries are the second row.
-        let cells = pattern_cells(4, 4, 0.7, 0.2, false, false);
-        assert_eq!(cells.len(), 15);
-        assert_eq!(cells[3], (0.0, 0.2)); // first entry of the second row: original column,
-        // first copy row (axis-2 offset = one step).
-    }
-
-    #[test]
-    fn suppression_length_rule_matches_12_1() {
-        let mut input = input_with(3.0, 0.7);
-        input.set_quantity_two(ValueInput::Real(2.0));
-        // Without an assignment the getter reports the default mask of the current grid:
-        // five false entries for 3×2 (§22.4).
-        assert_eq!(input.suppressed(), vec![false; 5]);
-        // 3×2 → 5 entries required (§22.4: a 3×2 pattern refuses a one-entry mask).
-        assert!(input.set_suppressed(vec![false]).is_err());
-        assert_eq!(input.suppressed(), vec![false; 5]);
-        input
-            .set_suppressed(vec![false, true, false, false, false])
-            .expect("correct length");
-        // A wrong length keeps the previously assigned array (U-67).
-        let err = input.set_suppressed(vec![true; 4]).expect_err("4 entries");
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        assert_eq!(input.suppressed(), vec![false, true, false, false, false]);
-        // Before quantity two is set → code 3 (§22.4: a mask cannot be assigned until
-        // the second quantity exists).
-        let mut fresh = input_with(3.0, 0.7);
-        assert!(fresh.set_suppressed(vec![false; 5]).is_err());
-    }
-
-    #[test]
-    fn compound_setters_reject_nulls_22_3() {
-        let mut input = input_with(3.0, 0.7);
-        // §22.3: setDirectionOne with a null first direction fails code 3.
-        let err = input
-            .set_direction_one_compound(
-                None,
-                Some(ValueInput::Real(3.0)),
-                Some(ValueInput::Real(0.7)),
-            )
-            .expect_err("null direction");
-        assert!(matches!(
-            err,
-            SketchError::InvalidParameter("directionOneEntity")
-        ));
-        // A null quantity fails code 3 (§12.1).
-        let err = input
-            .set_direction_one_compound(Some(direction_x()), None, Some(ValueInput::Real(0.7)))
-            .expect_err("null quantity");
-        assert!(matches!(err, SketchError::InvalidParameter("quantityOne")));
-        // Direction two before direction one → code 3 (§12.1).
-        let mut fresh = input_with(3.0, 0.7);
-        fresh.set_direction_one(None);
-        let err = fresh
-            .set_direction_two(Some(direction_x()))
-            .expect_err("direction two first");
-        assert!(matches!(
-            err,
-            SketchError::InvalidParameter("directionTwoEntity")
-        ));
-    }
-
-    #[test]
-    fn direction_one_null_clears_direction_two() {
-        let mut input = input_with(3.0, 0.7);
-        input
-            .set_direction_two(Some(SketchLine::new(
-                Point3::ORIGIN,
-                Point3::new(0.0, 1.0, 0.0),
-            )))
-            .expect("direction two after direction one");
-        assert!(input.direction_two().is_some());
-        // §12.1: clearing direction one also clears directionTwoEntity.
-        input.set_direction_one(None);
-        assert!(input.direction_one().is_none());
-        assert!(input.direction_two().is_none());
-    }
-
-    #[test]
-    fn add_places_copies_in_row_major_order() {
-        let mut s = sketch();
-        let ab = push_ab(&mut s);
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Spacing,
-        );
-        input.set_direction_one(Some(direction_x()));
-        input.set_quantity_one(ValueInput::Real(3.0));
-        input.set_distance_one(ValueInput::Real(0.7));
-        // Direction two unset → quantity 1 and distance 0 (§22.4).
-        let before = s.entity_count();
-        let constraint = s
-            .add_rectangular_pattern(&input)
-            .expect("3×1 spacing pattern");
-        assert_eq!(constraint.created_entities().len(), 2);
-        assert_eq!(s.entity_count(), before + 2);
-        // §22.6: copies at (1.7, 1) and (2.4, 1) — AB translated by +0.7 and +1.4.
-        let first = s
-            .entity_by_id(constraint.created_entities()[0])
-            .expect("copy");
-        let SketchEntity::Curve(c) = first else {
-            panic!("not a curve")
-        };
-        let CurveGeometry::Line(l) = &c.curve else {
-            panic!("not a line")
-        };
-        assert_eq!(l.start(), Point3::new(1.7, 1.0, 0.0));
-        assert_eq!(l.end(), Point3::new(5.7, 1.0, 0.0));
-        // The unused direction two gets quantity 1 and distance 0 (§22.4).
-        assert_eq!(constraint.quantity_two(), 1);
-        assert_eq!(constraint.distance_two(), &ValueInput::Real(0.0));
-        assert_eq!(constraint.quantity_one(), 3);
     }
 
     /// The start point of the line with the given id.
@@ -1179,30 +1008,431 @@ mod tests {
         assert!(a.distance_to(b) < 1e-12, "{a:?} != {b:?}");
     }
 
+    fn starts(s: &Sketch, c: &RectangularPatternConstraint) -> Vec<Point3> {
+        c.created_entities()
+            .iter()
+            .map(|id| line_start(s, *id))
+            .collect()
+    }
+
     /// A 3×2 spacing pattern of AB (steps 0.7 and 0.2) built in `s`.
     fn grid_input(s: &mut Sketch) -> (EntityId, RectangularPatternConstraintInput) {
         let ab = push_ab(s);
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Spacing,
-        );
-        input.set_direction_one(Some(direction_x()));
-        input.set_quantity_one(ValueInput::Real(3.0));
-        input.set_quantity_two(ValueInput::Real(2.0));
+        let mut input = input_of(s, &[ab], PatternDistanceType::Spacing);
+        input.set_direction_one(Some(direction_x())).unwrap();
+        input.set_quantity_one(ValueInput::Real(3.0)).unwrap();
+        input.set_quantity_two(ValueInput::Real(2.0)).unwrap();
         input.set_distance_one(ValueInput::Real(0.7));
         input.set_distance_two(ValueInput::Real(0.2));
         (ab, input)
     }
 
     #[test]
-    fn suppression_omits_entries_from_created_entities() {
+    fn fresh_input_defaults() {
         let mut s = sketch();
-        let (ab, mut input) = grid_input(&mut s);
-        // §22.6: set just bit i of the five-element mask; createdEntities omits exactly
-        // entry i without reordering.
+        let ab = push_ab(&mut s);
+        let input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        assert!(input.quantity_one().is_none());
+        assert!(input.quantity_two().is_none());
+        assert!(input.distance_one().is_none());
+        assert!(input.distance_two().is_none());
+        assert!(!input.symmetric_one());
+        assert!(!input.symmetric_two());
+        // Unset quantities count 3: the default mask has 3 × 3 − 1 entries.
+        assert_eq!(input.suppressed(), vec![false; 8]);
+        assert!(input.direction_one().is_none());
+        assert!(input.direction_two().is_none());
+        // An empty entity list is refused.
+        assert_eq!(
+            RectangularPatternConstraintInput::new(Vec::new(), PatternDistanceType::Spacing)
+                .unwrap_err(),
+            SketchError::InvalidArgument("value")
+        );
+    }
+
+    #[test]
+    fn quantities_round_half_away_from_zero_in_their_setters() {
+        assert_eq!(instance_count(3.0), Some(3));
+        assert_eq!(instance_count(2.5), Some(3));
+        assert_eq!(instance_count(2.4), Some(2));
+        assert_eq!(instance_count(1.5), Some(2));
+        assert_eq!(instance_count(0.5), Some(1));
+        assert_eq!(instance_count(0.4), None);
+        assert_eq!(instance_count(-0.5), None);
+        assert_eq!(instance_count(f64::NAN), None);
+        assert_eq!(
+            instance_count(MAX_PATTERN_AXIS_COUNT as f64),
+            Some(MAX_PATTERN_AXIS_COUNT)
+        );
+        assert_eq!(instance_count(MAX_PATTERN_AXIS_COUNT as f64 + 0.5), None);
+        assert_eq!(instance_count(f64::MAX), None);
+        assert_eq!(instance_count(f64::INFINITY), None);
+        let mut input = input_with(3.0, 0.7);
+        for (v, n) in [(2.5, 3), (2.4, 2), (0.5, 1)] {
+            input.set_quantity_one(ValueInput::Real(v)).unwrap();
+            assert_eq!(input.count_one(), n);
+        }
+        for v in [0.4, -1.0, 0.0] {
+            let err = input.set_quantity_one(ValueInput::Real(v)).unwrap_err();
+            assert_eq!(err, SketchError::InvalidArgument("quantity"));
+            assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        }
+        // The failed sets kept the last good value.
+        assert_eq!(input.quantity_one(), Some(&ValueInput::Real(0.5)));
+    }
+
+    #[test]
+    fn rounded_quantities_place_the_copies() {
+        for (q, copies) in [(2.5, 2), (2.4, 1), (0.5, 0)] {
+            let mut s = sketch();
+            let ab = push_ab(&mut s);
+            let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+            input.set_quantity_one(ValueInput::Real(q)).unwrap();
+            input.set_distance_one(ValueInput::Real(0.7));
+            let c = s.add_rectangular_pattern(&input).unwrap();
+            assert_eq!(c.created_entities().len(), copies, "quantity {q}");
+        }
+    }
+
+    #[test]
+    fn expressions_evaluate_against_the_sketch_parameters() {
+        let mut s = sketch();
+        let ab = push_ab(&mut s);
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        // Unknown parameter, a length where a count is expected, bad syntax.
+        for text in ["d1 + 1", "2 mm", "2 +"] {
+            let err = input
+                .set_quantity_one(ValueInput::Expression(text.into()))
+                .unwrap_err();
+            assert_eq!(err, SketchError::InvalidExpression);
+            assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        }
+        input
+            .set_quantity_one(ValueInput::Expression("1 + 1".into()))
+            .unwrap();
+        assert_eq!(input.count_one(), 2);
+        // A distance is only evaluated when the pattern is applied.
+        input.set_distance_one(ValueInput::Expression("nope".into()));
+        let before = s.entity_count();
+        assert_eq!(
+            s.add_rectangular_pattern(&input).unwrap_err(),
+            SketchError::InvalidExpression
+        );
+        assert_eq!(s.entity_count(), before);
+        // A length expression in the default distance unit (cm here).
+        input.set_distance_one(ValueInput::Expression("7 mm".into()));
+        let c = s.add_rectangular_pattern(&input).unwrap();
+        assert_near(line_start(&s, c.created_entities()[0]), Point3::new(1.7, 1.0, 0.0));
+        // Parameters of the sketch's table take part.
+        let mut table = cw_expr::ParameterTable::new(cw_units::UnitContext::default());
+        table.add("d1", "2", "", "").expect("parameter");
+        s.set_parameters(table);
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        input
+            .set_quantity_one(ValueInput::Expression("d1 + 1".into()))
+            .unwrap();
+        assert_eq!(input.count_one(), 3);
+    }
+
+    #[test]
+    fn axis_offsets_and_steps() {
+        assert_eq!(axis_offsets(3, 0.7, false), vec![0.0, 0.7, 1.4]);
+        assert_eq!(axis_offsets(3, 0.7, true), vec![-0.7, 0.0, 0.7]);
+        assert_eq!(axis_offsets(4, 0.7, true), vec![-0.7, 0.0, 0.7, 1.4]);
+        assert_eq!(axis_offsets(3, -2.0, false), vec![0.0, -2.0, -4.0]);
+        // Small symmetric counts: n = 1 → {0}; n = 2 → {0, +1}.
+        assert_eq!(axis_offsets(1, 0.7, true), vec![0.0]);
+        assert_eq!(axis_offsets(2, 0.7, true), vec![0.0, 0.7]);
+        let extent = PatternDistanceType::Extent;
+        assert_eq!(axis_step(1.4, 3, false, extent), 0.7);
+        assert_eq!(axis_step(1.4, 3, true, extent), 1.4);
+        assert_eq!(axis_step(1.4, 4, true, extent), 0.7);
+        assert_eq!(axis_step(1.4, 1, false, extent), 0.0);
+        assert_eq!(axis_step(1.4, 3, true, PatternDistanceType::Spacing), 1.4);
+    }
+
+    #[test]
+    fn pattern_cells_follow_the_row_major_scan() {
+        let cells = pattern_cells(3, 2, 0.7, 0.2, false, false);
+        assert_eq!(
+            cells,
+            vec![(0.7, 0.0), (1.4, 0.0), (0.0, 0.2), (0.7, 0.2), (1.4, 0.2),]
+        );
+        let cells = pattern_cells(3, 2, 0.7, 0.2, true, false);
+        assert_eq!(
+            cells,
+            vec![(-0.7, 0.0), (0.7, 0.0), (-0.7, 0.2), (0.0, 0.2), (0.7, 0.2),]
+        );
+        let cells = pattern_cells(4, 4, 0.7, 0.2, false, false);
+        assert_eq!(cells.len(), 15);
+        assert_eq!(cells[3], (0.0, 0.2));
+    }
+
+    #[test]
+    fn suppression_needs_both_quantities_and_the_right_length() {
+        let mut input = input_with(3.0, 0.7);
+        // Quantity two is not set yet.
+        assert_eq!(
+            input.set_suppressed(vec![false; 8]).unwrap_err(),
+            SketchError::PatternInput("quantity_two_not_set")
+        );
+        input.set_quantity_two(ValueInput::Real(2.0)).unwrap();
+        assert_eq!(input.suppressed(), vec![false; 5]);
+        assert_eq!(
+            input.set_suppressed(vec![]).unwrap_err(),
+            SketchError::InvalidArgument("value")
+        );
+        assert_eq!(
+            input.set_suppressed(vec![false]).unwrap_err(),
+            SketchError::PatternInput("suppression_length")
+        );
+        input
+            .set_suppressed(vec![false, true, false, false, false])
+            .expect("correct length");
+        let err = input.set_suppressed(vec![true; 4]).expect_err("4 entries");
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(input.suppressed(), vec![false, true, false, false, false]);
+        // Quantity one is checked first.
+        let mut s = sketch();
+        let ab = push_ab(&mut s);
+        let mut fresh = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        fresh.set_quantity_two(ValueInput::Real(2.0)).unwrap();
+        assert_eq!(
+            fresh.set_suppressed(vec![false; 5]).unwrap_err(),
+            SketchError::PatternInput("quantity_one_not_set")
+        );
+    }
+
+    #[test]
+    fn direction_setters_reject_null_and_direction_two_first() {
+        let mut s = sketch();
+        let ab = push_ab(&mut s);
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        assert_eq!(
+            input.set_direction_one(None).unwrap_err(),
+            SketchError::InvalidArgument("value")
+        );
+        assert_eq!(
+            input.set_direction_two(Some(direction_x())).unwrap_err(),
+            SketchError::PatternInput("direction_one_not_set")
+        );
+        input.set_direction_one(Some(direction_x())).unwrap();
+        assert_eq!(
+            input.set_direction_two(None).unwrap_err(),
+            SketchError::InvalidArgument("value")
+        );
+        input
+            .set_direction_two(Some(SketchLine::new(
+                Point3::ORIGIN,
+                Point3::new(0.0, 1.0, 0.0),
+            )))
+            .unwrap();
+        assert!(input.direction_two().is_some());
+        // The compound setters reject every null argument.
+        let err = input
+            .set_direction_one_compound(
+                None,
+                Some(ValueInput::Real(3.0)),
+                Some(ValueInput::Real(0.7)),
+            )
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidArgument("value"));
+        let err = input
+            .set_direction_one_compound(Some(direction_x()), None, Some(ValueInput::Real(0.7)))
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidArgument("value"));
+        let err = input
+            .set_direction_one_compound(
+                Some(direction_x()),
+                Some(ValueInput::Real(0.2)),
+                Some(ValueInput::Real(0.7)),
+            )
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidArgument("quantity"));
+    }
+
+    #[test]
+    fn add_places_copies_in_row_major_order() {
+        let mut s = sketch();
+        let ab = push_ab(&mut s);
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        input.set_direction_one(Some(direction_x())).unwrap();
+        input.set_quantity_one(ValueInput::Real(3.0)).unwrap();
+        input.set_distance_one(ValueInput::Real(0.7));
+        let before = s.entity_count();
+        let constraint = s
+            .add_rectangular_pattern(&input)
+            .expect("3×1 spacing pattern");
+        assert_eq!(constraint.created_entities().len(), 2);
+        assert_eq!(s.entity_count(), before + 2);
+        let first = starts(&s, &constraint);
+        assert_eq!(first[0], Point3::new(1.7, 1.0, 0.0));
+        assert_eq!(first[1], Point3::new(2.4, 1.0, 0.0));
+        // Direction two unused: its default quantity 3 collapses on the zero distance.
+        assert_eq!(constraint.quantity_two(), 1);
+        assert_eq!(constraint.distance_two(), &ValueInput::Real(0.0));
+        assert_eq!(constraint.quantity_one(), 3);
+    }
+
+    #[test]
+    fn unset_quantity_defaults_to_three_and_unset_distance_to_zero() {
+        // Only distance one: three instances along direction one.
+        let mut s = sketch();
+        let ab = push_ab(&mut s);
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        input.set_direction_one(Some(direction_x())).unwrap();
+        input.set_distance_one(ValueInput::Real(0.7));
+        let c = s.add_rectangular_pattern(&input).unwrap();
+        let p = starts(&s, &c);
+        assert_eq!(p.len(), 2);
+        assert_near(p[0], Point3::new(1.7, 1.0, 0.0));
+        assert_near(p[1], Point3::new(2.4, 1.0, 0.0));
+        // Only a quantity: no distance, no copies.
+        let mut s = sketch();
+        let ab = push_ab(&mut s);
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        input.set_quantity_one(ValueInput::Real(4.0)).unwrap();
+        let c = s.add_rectangular_pattern(&input).unwrap();
+        assert!(c.created_entities().is_empty());
+        assert_eq!(c.quantity_one(), 1);
+        // Direction two's distance with its quantity unset: three instances along it.
+        let mut s = sketch();
+        let ab = push_ab(&mut s);
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        input.set_quantity_one(ValueInput::Real(1.0)).unwrap();
+        input.set_distance_two(ValueInput::Real(0.2));
+        let c = s.add_rectangular_pattern(&input).unwrap();
+        let p = starts(&s, &c);
+        assert_eq!(p.len(), 2);
+        assert_near(p[0], Point3::new(1.0, 1.2, 0.0));
+        assert_near(p[1], Point3::new(1.0, 1.4, 0.0));
+    }
+
+    #[test]
+    fn default_perpendicular_is_counter_clockwise() {
+        let mut s = sketch();
+        let ab = push_ab(&mut s);
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        input.set_direction_one(Some(direction_x())).unwrap();
+        input.set_quantity_one(ValueInput::Real(1.0)).unwrap();
+        input.set_quantity_two(ValueInput::Real(2.0)).unwrap();
+        input.set_distance_one(ValueInput::Real(0.0));
+        input.set_distance_two(ValueInput::Real(0.2));
+        let c = s.add_rectangular_pattern(&input).unwrap();
+        assert_eq!(starts(&s, &c), vec![Point3::new(1.0, 1.2, 0.0)]);
+        assert_eq!(
+            perpendicular(Vector3::new(0.0, 1.0, 0.0)),
+            Vector3::new(-1.0, 0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn both_directions_point_away_from_each_other() {
+        // Direction one (5,0)→(0,0) ends on direction two's line, so it is reversed to +X;
+        // direction two (0,0)→(0,3) starts on direction one's line and stays +Y.
+        let mut s = sketch();
+        let ab = push_ab(&mut s);
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        input
+            .set_direction_one(Some(SketchLine::new(
+                Point3::new(5.0, 0.0, 0.0),
+                Point3::ORIGIN,
+            )))
+            .unwrap();
+        input
+            .set_direction_two(Some(SketchLine::new(
+                Point3::ORIGIN,
+                Point3::new(0.0, 3.0, 0.0),
+            )))
+            .unwrap();
+        input.set_quantity_one(ValueInput::Real(2.0)).unwrap();
+        input.set_distance_one(ValueInput::Real(1.0));
+        let c = s.add_rectangular_pattern(&input).unwrap();
+        assert_eq!(starts(&s, &c), vec![Point3::new(2.0, 1.0, 0.0)]);
+        // Parallel directions: direction two becomes the perpendicular of direction one.
+        let (d1, d2) = pattern_axes(
+            Some(&direction_x()),
+            Some(&SketchLine::new(
+                Point3::new(0.0, 2.0, 0.0),
+                Point3::new(3.0, 2.0, 0.0),
+            )),
+        )
+        .unwrap();
+        assert_eq!(d1, Vector3::X);
+        assert!((d2 - Vector3::Y).length() < 1e-12);
+        // A zero-length direction line cannot give an axis.
+        assert_eq!(
+            pattern_axes(Some(&SketchLine::new(Point3::ORIGIN, Point3::ORIGIN)), None)
+                .unwrap_err(),
+            SketchError::PatternInput("cannot_deduce_axes")
+        );
+    }
+
+    #[test]
+    fn extent_mode_spreads_the_distance() {
+        let run = |n: f64, symmetric: bool| {
+            let mut s = sketch();
+            let ab = push_ab(&mut s);
+            let mut input = input_of(&s, &[ab], PatternDistanceType::Extent);
+            input.set_direction_one(Some(direction_x())).unwrap();
+            input.set_quantity_one(ValueInput::Real(n)).unwrap();
+            input.set_distance_one(ValueInput::Real(1.4));
+            input.set_symmetric_one(symmetric);
+            let c = s.add_rectangular_pattern(&input).unwrap();
+            starts(&s, &c)
+        };
+        let p = run(3.0, false);
+        assert_near(p[0], Point3::new(1.7, 1.0, 0.0));
+        assert_near(p[1], Point3::new(2.4, 1.0, 0.0));
+        // Symmetric, odd count: step 2·1.4/2 = 1.4, copies at −1.4 and +1.4.
+        let p = run(3.0, true);
+        assert_near(p[0], Point3::new(-0.4, 1.0, 0.0));
+        assert_near(p[1], Point3::new(2.4, 1.0, 0.0));
+        // Symmetric, even count: step 2·1.4/4 = 0.7, offsets −0.7, +0.7, +1.4.
+        let p = run(4.0, true);
+        assert_near(p[0], Point3::new(0.3, 1.0, 0.0));
+        assert_near(p[1], Point3::new(1.7, 1.0, 0.0));
+        assert_near(p[2], Point3::new(2.4, 1.0, 0.0));
+    }
+
+    #[test]
+    fn small_distances_collapse_their_axis() {
+        let run = |q: f64, d: f64| {
+            let mut s = sketch();
+            let ab = push_ab(&mut s);
+            let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+            input.set_quantity_one(ValueInput::Real(q)).unwrap();
+            input.set_distance_one(ValueInput::Real(d));
+            let c = s.add_rectangular_pattern(&input).unwrap();
+            (c.quantity_one(), starts(&s, &c))
+        };
+        assert_eq!(run(3.0, 0.0), (1, vec![]));
+        assert_eq!(run(3.0, 5e-7), (1, vec![]));
+        let (q, p) = run(2.0, 1e-6);
+        assert_eq!(q, 2);
+        assert_near(p[0], Point3::new(1.0 + 1e-6, 1.0, 0.0));
+        // Direction two collapses the same way.
+        let mut s = sketch();
+        let ab = push_ab(&mut s);
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        input.set_direction_one(Some(direction_x())).unwrap();
+        input.set_quantity_one(ValueInput::Real(1.0)).unwrap();
+        input.set_quantity_two(ValueInput::Real(3.0)).unwrap();
+        input.set_distance_one(ValueInput::Real(0.0));
+        input.set_distance_two(ValueInput::Real(0.0));
+        let c = s.add_rectangular_pattern(&input).unwrap();
+        assert_eq!(c.quantity_two(), 1);
+        assert!(c.created_entities().is_empty());
+    }
+
+    #[test]
+    fn suppressed_cells_are_not_created() {
+        let mut s = sketch();
+        let (_, mut input) = grid_input(&mut s);
         input
             .set_suppressed(vec![false, true, false, false, true])
             .expect("5 entries for 3×2");
+        let before = s.entity_count();
         let constraint = s
             .add_rectangular_pattern(&input)
             .expect("suppressed pattern");
@@ -1210,45 +1440,17 @@ mod tests {
             constraint.suppressed(),
             vec![false, true, false, false, true]
         );
-        // Scan order (row-major, original skipped): (+0.7, 0), (+1.4, 0), (0, +0.2),
-        // (+0.7, +0.2), (+1.4, +0.2). Entries 1 and 4 are suppressed, so the visible copies
-        // are entries 0, 2 and 3, in that order.
-        let visible: Vec<Point3> = constraint
-            .created_entities()
-            .iter()
-            .map(|id| line_start(&s, *id))
-            .collect();
+        let visible = starts(&s, &constraint);
         assert_eq!(visible.len(), 3);
         assert_near(visible[0], Point3::new(1.7, 1.0, 0.0));
         assert_near(visible[1], Point3::new(1.0, 1.2, 0.0));
         assert_near(visible[2], Point3::new(1.7, 1.2, 0.0));
-        for id in constraint.created_entities() {
-            let Some(SketchEntity::Curve(c)) = s.entity_by_id(*id) else {
-                panic!("copy")
-            };
-            assert!(c.is_visible);
-        }
-        // The suppressed instances exist hidden at entries 1 and 4 (§12.1: a true entry
-        // hides its instance; item 25 pins whether Fusion keeps them at all).
-        let mut hidden: Vec<Point3> = s
-            .iter()
-            .filter_map(|e| match e {
-                SketchEntity::Curve(c) if c.id() != ab && !c.is_visible => match &c.curve {
-                    CurveGeometry::Line(l) => Some(l.start()),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        hidden.sort_by(|a, b| a.y.total_cmp(&b.y));
-        assert_eq!(hidden.len(), 2);
-        assert_near(hidden[0], Point3::new(2.4, 1.0, 0.0));
-        assert_near(hidden[1], Point3::new(2.4, 1.2, 0.0));
+        // Only the three live copies exist.
+        assert_eq!(s.entity_count(), before + 3);
     }
 
     #[test]
     fn unassigned_mask_is_materialized_on_the_constraint() {
-        // §22.4: a 3×2 pattern without an assigned mask records five false flags.
         let mut s = sketch();
         let (_, input) = grid_input(&mut s);
         let constraint = s.add_rectangular_pattern(&input).expect("pattern");
@@ -1258,9 +1460,8 @@ mod tests {
 
     #[test]
     fn collapsed_axis_keeps_the_mask_entries_of_the_surviving_instances() {
-        // A zero step on direction one collapses the 3×2 grid to 1×2; the one surviving
-        // copy is input entry 2 (the original column of the second row), so its flag is
-        // carried over and every other flag is dropped.
+        // A zero distance on direction one collapses the 3×2 grid to 1×2; the one surviving
+        // cell is input entry 2, so its flag is carried over.
         let mut s = sketch();
         let (ab, mut input) = grid_input(&mut s);
         input.set_distance_one(ValueInput::Real(0.0));
@@ -1273,16 +1474,10 @@ mod tests {
         assert_eq!(constraint.quantity_one(), 1);
         assert_eq!(constraint.suppressed(), vec![true]);
         assert!(constraint.created_entities().is_empty());
-        let hidden: Vec<&SketchCurve> = s
-            .iter()
-            .filter_map(|e| match e {
-                SketchEntity::Curve(c) if c.id() != ab => Some(c),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(hidden.len(), 1);
-        assert!(!hidden[0].is_visible);
-        // With entry 0 set instead, the surviving copy stays visible.
+        assert!(
+            !s.iter()
+                .any(|e| matches!(e, SketchEntity::Curve(c) if c.id() != ab))
+        );
         let mut s = sketch();
         let (_, mut input) = grid_input(&mut s);
         input.set_distance_one(ValueInput::Real(0.0));
@@ -1293,24 +1488,18 @@ mod tests {
             .add_rectangular_pattern(&input)
             .expect("collapsed pattern");
         assert_eq!(constraint.suppressed(), vec![false]);
-        assert_eq!(constraint.created_entities().len(), 1);
-        assert_near(
-            line_start(&s, constraint.created_entities()[0]),
-            Point3::new(1.0, 1.2, 0.0),
-        );
+        assert_eq!(starts(&s, &constraint), vec![Point3::new(1.0, 1.2, 0.0)]);
     }
 
     #[test]
     fn mask_assigned_for_other_quantities_is_rejected_untouched() {
-        // The mask matched a 3×2 grid; the quantity then changed to 4, so the mask no
-        // longer fits the grid and the pattern is refused with the sketch untouched.
         let mut s = sketch();
         let (_, mut input) = grid_input(&mut s);
         input.set_suppressed(vec![false; 5]).expect("5 entries");
-        input.set_quantity_one(ValueInput::Real(4.0));
+        input.set_quantity_one(ValueInput::Real(4.0)).unwrap();
         let before = s.entity_count();
         let err = s.add_rectangular_pattern(&input).expect_err("stale mask");
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(err, SketchError::PatternInput("suppression_length"));
         assert_eq!(s.entity_count(), before);
         assert!(s.pattern_constraints().is_empty());
     }
@@ -1325,13 +1514,13 @@ mod tests {
             assert_eq!(s.entity_count(), before);
             assert!(s.pattern_constraints().is_empty());
         };
-        // A finite but huge quantity: refused instead of saturating the count.
-        input.set_quantity_one(ValueInput::Real(f64::MAX));
-        let err = s.add_rectangular_pattern(&input).expect_err("f64::MAX");
-        assert_untouched(&s, err);
-        // Each axis within its bound, the grid beyond the copy limit.
-        input.set_quantity_one(ValueInput::Real(MAX_PATTERN_AXIS_COUNT as f64));
-        input.set_quantity_two(ValueInput::Real(MAX_PATTERN_AXIS_COUNT as f64));
+        assert!(input.set_quantity_one(ValueInput::Real(f64::MAX)).is_err());
+        input
+            .set_quantity_one(ValueInput::Real(MAX_PATTERN_AXIS_COUNT as f64))
+            .unwrap();
+        input
+            .set_quantity_two(ValueInput::Real(MAX_PATTERN_AXIS_COUNT as f64))
+            .unwrap();
         let err = s
             .add_rectangular_pattern(&input)
             .expect_err("grid too large");
@@ -1340,10 +1529,9 @@ mod tests {
             SketchError::InvalidGeometry("pattern_too_large")
         ));
         assert_untouched(&s, err);
-        assert!(input.set_suppressed(vec![]).is_err());
-        // Non-finite distances on either axis.
-        input.set_quantity_one(ValueInput::Real(3.0));
-        input.set_quantity_two(ValueInput::Real(2.0));
+        assert!(input.set_suppressed(vec![false]).is_err());
+        input.set_quantity_one(ValueInput::Real(3.0)).unwrap();
+        input.set_quantity_two(ValueInput::Real(2.0)).unwrap();
         input.set_distance_one(ValueInput::Real(f64::NAN));
         let err = s.add_rectangular_pattern(&input).expect_err("NaN distance");
         assert_untouched(&s, err);
@@ -1353,9 +1541,8 @@ mod tests {
             .add_rectangular_pattern(&input)
             .expect_err("infinite distance");
         assert_untouched(&s, err);
-        // A finite step whose copies leave the finite range.
         input.set_distance_two(ValueInput::Real(f64::MAX));
-        input.set_quantity_two(ValueInput::Real(3.0));
+        input.set_quantity_two(ValueInput::Real(3.0)).unwrap();
         let err = s
             .add_rectangular_pattern(&input)
             .expect_err("overflowing copies");
@@ -1370,7 +1557,6 @@ mod tests {
     fn a_deleted_source_is_rejected_and_copies_follow_live_geometry() {
         let mut s = sketch();
         let (ab, input) = grid_input(&mut s);
-        // Move AB after the input was built: the copies follow the live position.
         s.move_entities(
             &[crate::sketch::SketchEntityArg::Entity(ab)],
             &Matrix4::from_translation(Vector3::new(0.0, 3.0, 0.0)),
@@ -1382,31 +1568,22 @@ mod tests {
             Point3::new(1.7, 4.0, 0.0),
         );
         assert_eq!(constraint.entities(), &[ab]);
-        // Deleting a copy drops it from createdEntities; deleting the source retires the
-        // pattern.
         let first_copy = constraint.created_entities()[0];
         assert!(s.delete_entity(first_copy));
         assert_eq!(s.pattern_constraints()[0].created_entities().len(), 4);
-        assert!(
-            !s.pattern_constraints()[0]
-                .created_entities()
-                .contains(&first_copy)
-        );
         assert!(s.delete_entity(ab));
         assert!(s.pattern_constraints().is_empty());
-        // Applying the input again: its source no longer exists → code 3, untouched.
+        // The source no longer exists in this sketch.
         let before = s.entity_count();
         let err = s
             .add_rectangular_pattern(&input)
             .expect_err("deleted source");
-        assert!(matches!(err, SketchError::InvalidArgument("entities")));
+        assert_eq!(err, SketchError::PatternInput("entity_not_in_sketch"));
         assert_eq!(s.entity_count(), before);
     }
 
     #[test]
     fn a_conic_whose_copy_overflows_is_rejected_untouched() {
-        // A conic patterned by a finite but huge step: the rebuilt copy would leave the
-        // finite range, which is reported instead of a panic.
         let mut s = sketch();
         let conic = s
             .add_conic(
@@ -1416,11 +1593,8 @@ mod tests {
                 0.5,
             )
             .expect("conic");
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(conic).expect("conic").clone()],
-            PatternDistanceType::Spacing,
-        );
-        input.set_quantity_one(ValueInput::Real(3.0));
+        let mut input = input_of(&s, &[conic], PatternDistanceType::Spacing);
+        input.set_quantity_one(ValueInput::Real(3.0)).unwrap();
         input.set_distance_one(ValueInput::Real(f64::MAX));
         let before = s.entity_count();
         let err = s.add_rectangular_pattern(&input).expect_err("overflow");
@@ -1429,261 +1603,106 @@ mod tests {
     }
 
     #[test]
-    fn quantity_rejections_match_22_4() {
+    fn signed_steps_place_copies() {
         let mut s = sketch();
         let ab = push_ab(&mut s);
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Spacing,
-        );
-        input.set_direction_one(Some(direction_x()));
-        // §22.4: quantities 0 and −1 raise code 3.
-        input.set_quantity_one(ValueInput::Real(0.0));
-        input.set_distance_one(ValueInput::Real(0.7));
-        let err = s.add_rectangular_pattern(&input).expect_err("quantity 0");
-        assert!(matches!(err, SketchError::InvalidArgument("quantityOne")));
-        input.set_quantity_one(ValueInput::Real(-1.0));
-        assert!(s.add_rectangular_pattern(&input).is_err());
-        // The sketch is untouched by the failures.
-        assert_eq!(s.entity_count(), 2); // origin + AB
-    }
-
-    #[test]
-    fn zero_step_collapses_quantity_22_5() {
-        let mut s = sketch();
-        let ab = push_ab(&mut s);
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Spacing,
-        );
-        input.set_direction_one(Some(direction_x()));
-        input.set_quantity_one(ValueInput::Real(3.0));
-        input.set_distance_one(ValueInput::Real(0.0));
-        let before = s.entity_count();
-        let constraint = s
-            .add_rectangular_pattern(&input)
-            .expect("zero-step pattern");
-        // §22.5: the recorded quantity becomes 1 and no copies are made.
-        assert_eq!(constraint.quantity_one(), 1);
-        assert!(constraint.created_entities().is_empty());
-        assert_eq!(s.entity_count(), before);
-    }
-
-    #[test]
-    fn signed_steps_place_copies_22_5() {
-        let mut s = sketch();
-        let ab = push_ab(&mut s);
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Spacing,
-        );
-        input.set_direction_one(Some(direction_x()));
-        input.set_quantity_one(ValueInput::Real(3.0));
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        input.set_direction_one(Some(direction_x())).unwrap();
+        input.set_quantity_one(ValueInput::Real(3.0)).unwrap();
         input.set_distance_one(ValueInput::Real(-0.2));
         let constraint = s.add_rectangular_pattern(&input).expect("negative step");
-        // §22.5: step −2 (mm design) gives two copies at one and two signed steps.
+        let p = starts(&s, &constraint);
+        assert_near(p[0], Point3::new(0.8, 1.0, 0.0));
+        assert_near(p[1], Point3::new(0.6, 1.0, 0.0));
+    }
+
+    #[test]
+    fn copies_take_the_line_style_and_share_copied_points() {
+        // Lines AB and BC share B; a construction source gives construction copies, a
+        // fixed source an unfixed copy.
+        let mut s = sketch();
+        let raw = |x: f64, y: f64| PointArg::Raw(Point3::new(x, y, 0.0));
         let first = s
-            .entity_by_id(constraint.created_entities()[0])
-            .expect("copy");
-        let SketchEntity::Curve(c) = first else {
-            panic!("not a curve")
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(1.0, 0.0)))
+            .unwrap();
+        let b = match s.entity_by_id(first) {
+            Some(SketchEntity::Curve(c)) => c.point_refs[1],
+            _ => panic!("line"),
         };
-        let CurveGeometry::Line(l) = &c.curve else {
-            panic!("not a line")
-        };
-        assert_eq!(l.start(), Point3::new(0.8, 1.0, 0.0)); // 1 − 0.2
-        assert_eq!(l.end(), Point3::new(4.8, 1.0, 0.0));
-    }
-
-    // --- Pins (UNCERTAIN items 22-27). ---
-
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pattern_expression_quantities_are_unconfirmed() {
-        // Item 22: an unevaluable expression fails code 3 at apply time in this crate
-        // (no parameter table). Whether Fusion's expression quantities evaluate through
-        // the parameter table (and what a non-evaluable expression does) is unconfirmed;
-        // §22.3's record that a quantity of 2.5 is kept as given is ambiguous whether 2.5 is
-        // stored as an expression or a value.
-        let mut s = sketch();
-        let ab = push_ab(&mut s);
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Spacing,
-        );
-        input.set_direction_one(Some(direction_x()));
-        input.set_quantity_one(ValueInput::Expression("d1 + 1".into()));
-        input.set_distance_one(ValueInput::Real(0.7));
-        assert!(s.add_rectangular_pattern(&input).is_err());
-    }
-
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pattern_extent_step_is_inferred() {
-        // Item 23: extent-mode step = extent/(n−1) is the crate's inference (§12.1 only
-        // says the distance covers the whole run). A 3-instance extent of 1.4
-        // is assumed to give step 0.7 → copies at 0.7 and 1.4.
-        let mut s = sketch();
-        let ab = push_ab(&mut s);
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Extent,
-        );
-        input.set_direction_one(Some(direction_x()));
-        input.set_quantity_one(ValueInput::Real(3.0));
-        input.set_distance_one(ValueInput::Real(1.4));
-        let constraint = s.add_rectangular_pattern(&input).expect("extent pattern");
-        assert_eq!(constraint.created_entities().len(), 2);
-        let first = s
-            .entity_by_id(constraint.created_entities()[0])
-            .expect("copy");
-        let SketchEntity::Curve(c) = first else {
-            panic!("not a curve")
-        };
-        let CurveGeometry::Line(l) = &c.curve else {
-            panic!("not a line")
-        };
-        assert_eq!(l.start(), Point3::new(1.7, 1.0, 0.0));
-    }
-
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pattern_default_perp_and_small_symmetric_are_unconfirmed() {
-        // Item 24: direction two unset with quantity two ≥ 2 uses the in-plane CCW
-        // perpendicular (Z × axis one) — the sign is unverified. Symmetric offsets for
-        // n ≤ 2 follow the −floor((n−1)/2) rule extrapolated from n = 3/4 evidence.
-        let mut s = sketch();
-        let ab = push_ab(&mut s);
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Spacing,
-        );
-        input.set_direction_one(Some(direction_x()));
-        input.set_quantity_one(ValueInput::Real(1.0));
-        input.set_quantity_two(ValueInput::Real(2.0));
-        input.set_distance_one(ValueInput::Real(0.0));
-        input.set_distance_two(ValueInput::Real(0.2));
-        let constraint = s
-            .add_rectangular_pattern(&input)
-            .expect("default-perp pattern");
-        // One copy at +Y (the CCW perpendicular of +X); the CW convention would give −Y.
-        let copy = s
-            .entity_by_id(constraint.created_entities()[0])
-            .expect("copy");
-        let SketchEntity::Curve(c) = copy else {
-            panic!("not a curve")
-        };
-        let CurveGeometry::Line(l) = &c.curve else {
-            panic!("not a line")
-        };
-        assert_eq!(l.start(), Point3::new(1.0, 1.2, 0.0));
-        // Symmetric n = 2 extrapolation: offsets {0, +1} (the rule gives start = 0).
-        assert_eq!(axis_offsets(2, 0.7, true), vec![0.0, 0.7]);
-    }
-
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pattern_copy_flags_and_hidden_instances_are_unconfirmed() {
-        // Item 25: copies get fresh flags (the mirror precedent) and no point references;
-        // suppressed instances are created hidden and omitted from createdEntities
-        // (§22.6 pins the omission; whether Fusion keeps the hidden geometry in the
-        // sketch, and whether copies inherit the source's flags, is unconfirmed).
-        let mut s = sketch();
-        // A fixed source curve. If copies inherited flags, the copy would be fixed too.
-        let ab = push_ab(&mut s);
+        let second = s
+            .add_line_by_two_points(
+                Some(PointArg::Handle(SketchPointHandle::new(
+                    s.id(),
+                    b,
+                    Point3::new(1.0, 0.0, 0.0),
+                ))),
+                Some(raw(1.0, 1.0)),
+            )
+            .unwrap();
+        s.set_construction_state(&[first], SketchCurveConstructionState::Construction)
+            .unwrap();
         for e in &mut s.entities {
             if let SketchEntity::Curve(c) = e
-                && c.id() == ab
+                && c.id() == second
             {
                 c.is_fixed = true;
             }
         }
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Spacing,
-        );
-        input.set_direction_one(Some(direction_x()));
-        input.set_quantity_one(ValueInput::Real(2.0));
-        input.set_distance_one(ValueInput::Real(0.7));
-        let constraint = s.add_rectangular_pattern(&input).expect("pattern");
-        let copy = s
-            .entity_by_id(constraint.created_entities()[0])
-            .expect("copy");
-        let SketchEntity::Curve(c) = copy else {
-            panic!("not a curve")
+        let mut input = input_of(&s, &[first, second], PatternDistanceType::Spacing);
+        input.set_quantity_one(ValueInput::Real(2.0)).unwrap();
+        input.set_distance_one(ValueInput::Real(1.0));
+        let before = s.entity_count();
+        let c = s.add_rectangular_pattern(&input).unwrap();
+        // Two curves and three points (A', B', C').
+        assert_eq!(s.entity_count(), before + 5);
+        assert_eq!(c.created_entities().len(), 2);
+        let curve = |id: EntityId| match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => c.clone(),
+            _ => panic!("curve"),
         };
-        assert!(!c.is_fixed); // fresh flags, not inherited
-        assert!(c.point_refs.is_empty()); // instance copies only
+        let (c1, c2) = (curve(c.created_entities()[0]), curve(c.created_entities()[1]));
+        assert!(c1.is_construction());
+        assert!(!c2.is_construction());
+        assert!(!c2.is_fixed());
+        assert!(c2.is_visible());
+        assert_eq!(c1.point_refs[1], c2.point_refs[0]);
+        match s.entity_by_id(c1.point_refs[1]) {
+            Some(SketchEntity::Point(p)) => assert_near(p.point, Point3::new(2.0, 0.0, 0.0)),
+            _ => panic!("point"),
+        }
     }
 
     #[test]
     fn pattern_rejections_report_code_3_and_leave_the_sketch_untouched() {
-        // Item 26: every §12 rejection is a code-3 failure that changes nothing. Which
-        // member Fusion names in each rejection is unconfirmed, so only the code and the
-        // unchanged state are asserted here.
         let mut s = sketch();
         let ab = push_ab(&mut s);
         let before = s.entity_count();
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Spacing,
-        );
-        // Quantity one unset.
-        input.set_direction_one(Some(direction_x()));
+        let mut input = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        input.set_quantity_one(ValueInput::Real(2.0)).unwrap();
         input.set_distance_one(ValueInput::Real(0.7));
-        let err = s.add_rectangular_pattern(&input).expect_err("no quantity");
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        // Distance one unset.
-        let mut no_distance = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Spacing,
-        );
-        no_distance.set_quantity_one(ValueInput::Real(2.0));
-        let err = s
-            .add_rectangular_pattern(&no_distance)
-            .expect_err("no distance");
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        // An unevaluable quantity.
-        input.set_quantity_one(ValueInput::Expression("q + 1".into()));
-        let err = s.add_rectangular_pattern(&input).expect_err("expression");
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        // A zero-length direction line.
-        input.set_quantity_one(ValueInput::Real(2.0));
-        input.set_direction_one(Some(SketchLine::new(Point3::ORIGIN, Point3::ORIGIN)));
+        input
+            .set_direction_one(Some(SketchLine::new(Point3::ORIGIN, Point3::ORIGIN)))
+            .unwrap();
         let err = s
             .add_rectangular_pattern(&input)
             .expect_err("zero-length direction");
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        // A mask of the wrong length on the input setter keeps the old mask.
-        input.set_direction_one(Some(direction_x()));
-        input.set_quantity_two(ValueInput::Real(2.0));
-        let err = input.set_suppressed(vec![true]).expect_err("short mask");
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        assert_eq!(input.suppressed(), vec![false; 3]);
+        assert_eq!(err, SketchError::PatternInput("cannot_deduce_axes"));
+        // An entry naming a point where a curve was given.
+        let mut wrong = input_of(&s, &[ab], PatternDistanceType::Spacing);
+        wrong.entities[0] = SketchEntity::Point(SketchPoint {
+            id: ab,
+            name: None,
+            point: Point3::ORIGIN,
+            is_fixed: false,
+            is_reference: false,
+            is_visible: true,
+            is_projected: false,
+        });
+        assert_eq!(
+            s.add_rectangular_pattern(&wrong).unwrap_err(),
+            SketchError::PatternInput("invalid_entity")
+        );
         assert_eq!(s.entity_count(), before);
         assert!(s.pattern_constraints().is_empty());
-    }
-
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pattern_step_zero_direction_two_collapse_is_extrapolated() {
-        // Item 27: the zero-step collapse is verified for direction one only (§22.5);
-        // applying it to direction two is an extrapolation.
-        let mut s = sketch();
-        let ab = push_ab(&mut s);
-        let mut input = RectangularPatternConstraintInput::new(
-            vec![s.entity_by_id(ab).expect("seed").clone()],
-            PatternDistanceType::Spacing,
-        );
-        input.set_direction_one(Some(direction_x()));
-        input.set_quantity_one(ValueInput::Real(1.0));
-        input.set_quantity_two(ValueInput::Real(3.0));
-        input.set_distance_one(ValueInput::Real(0.0));
-        input.set_distance_two(ValueInput::Real(0.0));
-        let constraint = s
-            .add_rectangular_pattern(&input)
-            .expect("zero-step direction two");
-        assert_eq!(constraint.quantity_two(), 1);
-        assert!(constraint.created_entities().is_empty());
     }
 }
