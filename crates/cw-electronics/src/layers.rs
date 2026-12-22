@@ -870,8 +870,8 @@ impl Classes {
 pub struct Error {
     /// 0-based index.
     pub id: usize,
-    /// Rule code.
-    pub code: String,
+    /// Rule type number (DRC) or ERC code.
+    pub code: i32,
     /// Description.
     pub description: String,
     /// Layer (0 for ERC).
@@ -899,7 +899,7 @@ impl Default for Error {
     fn default() -> Self {
         Self {
             id: 0,
-            code: String::new(),
+            code: 0,
             description: String::new(),
             layer: 0,
             module_name: String::new(),
