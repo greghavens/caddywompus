@@ -1202,6 +1202,8 @@ impl Expression {
     }
 }
 
+/// The final check of a numeric result: not-a-number and the infinities are the non-finite
+/// compute error, never a successful value.
 #[inline]
 fn check(v: f64) -> Result<f64, ExprError> {
     if v.is_finite() {
