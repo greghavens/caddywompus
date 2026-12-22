@@ -30,8 +30,8 @@ pub fn order_corners_2d(a: Point2, b: Point2) -> (Point2, Point2) {
     )
 }
 
-/// Orders two 3D corners per axis into `(min, max)`; same unconfirmed rule as
-/// [`order_corners_2d`].
+/// Orders two 3D corners per axis into `(min, max)`; same confirmed rule as
+/// [`order_corners_2d`] (UNCERTAIN.md item 15).
 #[inline]
 #[must_use]
 pub fn order_corners_3d(a: Point3, b: Point3) -> (Point3, Point3) {

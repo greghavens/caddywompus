@@ -232,9 +232,8 @@ fn bounding_box_corner_order() {
 #[test]
 fn bounding_box_3d_boundaries() {
     // Confirmed-divergent: contains is boundary-inclusive but Fusion applies an outer tolerance
-    // (value not recoverable); cw-math's exact rule = tol 0. intersects is backed by an
-    // internal disjointness check (function-level identification in the review registry).
-    // Item 16.
+    // (value not recoverable); cw-math's exact rule = tol 0. The internal check behind the
+    // reference intersects is identified in the review registry. Item 16.
     let b = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
     assert!(b.contains(Point3::new(1.0, 1.0, 1.0)));
     assert!(!b.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));
@@ -251,9 +250,9 @@ fn bounding_box_3d_boundaries() {
 #[test]
 fn oriented_box_rules() {
     // Confirmed-divergent: all acceptance rules match the reference constructor, with two
-    // differences — the reference normalises both directions before storing them (cw-math also
-    // squares the width up, which can affect containment), and it accepts positive infinite
-    // dimensions while cw-math rejects every non-finite size. Item 17.
+    // differences — the reference stores both directions normalised (storage point in the
+    // review registry; cw-math also squares the width up, which can affect containment), and it
+    // accepts positive infinite dimensions while cw-math rejects every non-finite size. Item 17.
     let c = Point3::ORIGIN;
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, 0.0, 1.0, 1.0).is_ok());
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, -1.0, 1.0, 1.0).is_err());

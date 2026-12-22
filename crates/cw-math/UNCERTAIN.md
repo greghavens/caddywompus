@@ -63,9 +63,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 5. **`transform_by` order**: `self = M · self` ("apply self, then M"). Where:
    `Matrix4::transform_by`, `Matrix3::transform_by`. Test: `matrix_transform_by_order`.
-   CONFIRMED (airtight, assembly-verified). The reference transform computes the product
-   (argument, self) — pre-multiplication (the kernel product's layout and return-slot handling
-   are in the review registry).
+   CONFIRMED. The reference transform computes the product (argument, self) — pre-multiplication
+   (product layout and return-slot handling in the review registry).
 
 6. **Array layout**: row-major, column vectors, translation in the last column. Where:
    `as_array` / `from_array`. Test: `matrix_array_layout`.
@@ -74,8 +73,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 7. **`get_cell`/`set_cell` out of range** fail with an index error. Test:
    `matrix_cell_out_of_range`.
-   CONFIRMED-DIVERGENT. Fusion never range-checks a cell: the call chain as a whole performs
-   no bounds check (per-layer attribution and indexing mechanics in the review registry).
+   CONFIRMED-DIVERGENT. Fusion never range-checks a cell: no bounds check anywhere along the
+   call chain (per-layer attribution and indexing mechanics in the review registry).
    cw-math keeps `IndexOutOfRange` as the safe-Rust equivalent — it rejects
    out-of-range cell indices.
 
@@ -104,12 +103,12 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     CONFIRMED-DIVERGENT. The reference coordinate-system setter null-checks its arguments with
     no axis validation (validation sequencing in the review registry); the coordinate-system getters
     likewise do no validation; the align-coordinate-systems builder null-checks its arguments,
-    throws per axis on a zero-length axis, then builds `M = M_to · inverse(M_from)` — the same
-    formula as cw-math's `to * from.inverse()` (the builder's inverse choice is in the review
-    registry). Divergence: the
-    reference fails ONLY on zero-length axes; a coplanar-but-nonzero frame yields inf/NaN cells
-    from its general inverse, while cw-math's general inverse rejects linearly dependent frames
-    with `SingularMatrix`. Model kept.
+    throws per axis on a zero-length axis, and produces `M = M_to · inverse(M_from)` — the same
+    formula as cw-math's `to * from.inverse()` (the builder's inverse choice and construction
+    sequence are in the review registry). Divergence: the
+    reference fails ONLY on zero-length axes; a coplanar-but-nonzero frame yields inf/NaN cells,
+    while cw-math's general inverse rejects linearly dependent frames with `SingularMatrix`.
+    Model kept.
 
 11. **2D rotate-to sign**: the unsigned angle, negated when the turn is clockwise; zero
     vectors give the identity. Where: `rotate_to_angle_2d`. Test: `matrix2d_rotate_to_sign`.
@@ -152,15 +151,16 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     setters re-order too. Where: `order_corners_2d`, `order_corners_3d`. Test:
     `bounding_box_corner_order`.
     CONFIRMED. The reference bounding-box constructor swaps per axis so min <= max; the default
-    constructor is the empty sentinel (min = +DBL_MAX, max = -DBL_MAX); the kernel bound-block
-    setter applies the same per-axis ordering (order-independent).
+    constructor is the empty sentinel (min = +DBL_MAX, max = -DBL_MAX); the bound-block setter
+    applies the same per-axis ordering (order-independent; setter identity in the review
+    registry).
 
 16. **3D box `contains`** uses the same exact, boundary-inclusive test as 2D; `intersects` is
     true for touching boxes (both dimensions). Test: `bounding_box_3d_boundaries`.
     CONFIRMED-DIVERGENT (partially unrecoverable). The reference 3D box contains is
     boundary-inclusive but applies an outer tolerance whose value is NOT recoverable
-    (storage and dump-coverage notes in the review registry). The reference intersects is backed
-    by an internal disjointness check (function-level identification in the review registry).
+    (storage and dump-coverage notes in the review registry). The internal check behind the
+    reference intersects is identified in the review registry.
     cw-math's exact boundary-inclusive rule corresponds to tolerance 0; kept, with
     the unrecovered tolerance noted.
 
@@ -175,8 +175,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     normalised iff its length > 1e-12 — matches cw-math's thresholds exactly), rejects negative
     sizes, allows zero sizes; contains is the strict 3-plane test |signed distance| <= size/2;
     the orientation setter repeats the zero-length and perpendicularity validation. Two concrete
-    differences: (1) the reference NORMALISES both directions before storing them, while
-    cw-math additionally squares the accepted width up to the length direction — the squaring
+    differences: (1) the reference stores both directions normalised (storage point and
+    read-back in the review registry), while cw-math additionally squares the accepted width up
+    to the length direction — the squaring
     can affect containment as well as direction read-back (a raw near-perpendicular width
     overshoots the 3-plane width test at the corners by length·dot/2); (2) the reference accepts
     positive infinite dimensions at its size checks, while cw-math rejects every non-finite size.
