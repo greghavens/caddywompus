@@ -1071,3 +1071,61 @@ fn record_fields_are_read_with_the_restore_problem_choice() {
     let (kind, _) = parse_error_with(&bytes, STOPPING);
     assert!(matches!(kind, ErrorKind::Inconsistent(_)), "{kind:?}");
 }
+
+#[test]
+fn type_names_are_read_as_their_joined_text() {
+    // Each name is restored as a `face` when problems stop the restore: the kernel joins the
+    // parts with `-`, ends the text at the first zero byte, and takes the last segment.
+    for parts in [
+        &[&b"x-face"[..]][..],
+        &[&b"face\0zz"[..]],
+        &[&b"foo"[..], b"face"],
+        &[&b"foo"[..], b"bar", b"face"],
+        &[&b"face\0"[..], b"zz"],
+    ] {
+        let bytes = stream(Format::LE4, &[], |w| {
+            w.record(parts.iter().copied(), [Token::Pointer(-1)])
+                .unwrap();
+        });
+        let file = SabFile::parse(&bytes, STOPPING).unwrap();
+        let r = file.records().nth(1).unwrap();
+        assert_eq!(r.type_name().base(), b"face", "{parts:?}");
+        assert!(r.is_restored());
+    }
+    // A zero byte in a leading part ends the whole text there.
+    let bytes = stream(Format::LE4, &[], |w| {
+        w.record([&b"fa\0ce"[..], b"zz"], [Token::Pointer(-1)])
+            .unwrap();
+    });
+    assert_eq!(
+        parse_error_with(&bytes, STOPPING).0,
+        ErrorKind::UnknownEntityType
+    );
+    // A whole name in one token is a marker too.
+    let mut bytes = stream(Format::LE4, &[], |w| {
+        w.type_name([&b"End-of-ASM-data"[..]]).unwrap();
+    });
+    let file = SabFile::parse(&bytes, STOPPING).unwrap();
+    let end = file.end_marker_offset().unwrap();
+    assert_eq!(&bytes[end..end + 2], &[0x0D, 15]);
+    assert!(!file.ignored_tail().is_empty());
+    bytes.truncate(end + 17);
+    assert_eq!(
+        SabFile::parse(&bytes, STOPPING)
+            .unwrap()
+            .end_marker_offset(),
+        Some(end)
+    );
+}
+
+#[test]
+fn every_root_type_is_restored_by_its_name() {
+    for name in cw_sab::restore::ROOT_TYPES {
+        let bytes = stream(Format::LE4, &[], |w| {
+            w.record([name.as_bytes()], [Token::Pointer(-1), Token::Int(0)])
+                .unwrap();
+        });
+        let file = SabFile::parse(&bytes, STOPPING).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(file.records().nth(1).unwrap().type_name().is(name));
+    }
+}
