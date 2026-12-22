@@ -186,8 +186,7 @@ the volumetric feature map (section 12) where an item exists there.
     exception (code 1, UnexpectedError, by its API model) is runtime-only. The pin stands; the same mechanism applies to
     `setPlaneSampling`.
 13. **Output-node identity.** The built-in output nodes are instances of the hidden channel node
-    types (`ScalarChannel`/`VectorChannel`/`ColorChannel`, confirmed by the type assertions in
-    the volumetric layer's output-channel assertion strings, section 13); their names in `GraphNodes` and
+    types (`ScalarChannel`/`VectorChannel`/`ColorChannel`, section 13); their names in `GraphNodes` and
     the exact channel-descriptor mapping of each output type are not settled. The crate names
     output nodes `"output:<TypeName>"` and maps descriptors per section 10.3; test
     `uncertain_output_node_names`.
