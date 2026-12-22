@@ -45,6 +45,7 @@
 pub mod assembly;
 pub mod base_feature;
 pub mod boundary_fill;
+pub(crate) mod brep_build;
 pub mod chamfer;
 pub mod circular_pattern;
 pub mod clearance;
