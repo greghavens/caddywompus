@@ -36,7 +36,7 @@ use crate::entity::{
 use crate::error::SketchError;
 use crate::sketch::{Sketch, conic_nurbs};
 
-/// §12@450: how the pattern's spacing is given. The reference stores one of the two per
+/// §12.1: how the pattern's spacing is given. The reference stores one of the two per
 /// pattern (ExtentPatternDistanceType = 0, SpacingPatternDistanceType = 1); the crate
 /// stores the enum and the distance-type setter keeps the last write (§12.1 records the
 /// setter, not the storage).
@@ -73,7 +73,7 @@ impl ValueInput {
 }
 
 /// §12.1: the rectangular-pattern input, created by
-/// `createRectangularPatternInput(entities, distanceType)` (§11@1713).
+/// `createRectangularPatternInput(entities, distanceType)` (§11.2).
 #[derive(Clone, Debug)]
 pub struct RectangularPatternConstraintInput {
     /// The patterned entities (§12.1: sketch points and curves). Fusion's code-3 rejection of
@@ -86,7 +86,7 @@ pub struct RectangularPatternConstraintInput {
     /// before this is set to non-null, otherwise code 3.
     direction_two: Option<SketchLine>,
     /// §12.1: counts include the original. Stored unevaluated; the range check runs at
-    /// apply time (§12.1@1759: the quantity is evaluated on the constraint and must be at
+    /// apply time (§12.1: the quantity is evaluated on the constraint and must be at
     /// least 1).
     quantity_one: Option<ValueInput>,
     quantity_two: Option<ValueInput>,
@@ -104,7 +104,7 @@ pub struct RectangularPatternConstraintInput {
 
 impl RectangularPatternConstraintInput {
     /// `createRectangularPatternInput(entities, distanceType)` — the verified constructor
-    /// (§11@1713). §22.3: a fresh input starts with all four quantities/distances unset,
+    /// (§11.2). §22.3: a fresh input starts with all four quantities/distances unset,
     /// both symmetry flags false and the suppression array empty.
     #[must_use]
     pub fn new(entities: Vec<SketchEntity>, distance_type: PatternDistanceType) -> Self {
@@ -161,7 +161,7 @@ impl RectangularPatternConstraintInput {
         self.direction_two.as_ref()
     }
 
-    /// `setDirectionOne(line, quantityOne, distanceOne)` — the compound setter (§12.1@1759)
+    /// `setDirectionOne(line, quantityOne, distanceOne)` — the compound setter (§12.1)
     /// setting all three. The null direction property denotes the implicit axis on the
     /// individual setter, but the combined setter with null fails (§22.3: "a null first
     /// direction passed to setDirectionOne raises code 3"); a null quantity or distance
@@ -182,7 +182,7 @@ impl RectangularPatternConstraintInput {
     }
 
     /// `setDirectionTwo(line, quantityTwo, distanceTwo)` — the compound setter
-    /// (§12.1@1760), same rules as `set_direction_one_compound`.
+    /// (§12.1), same rules as `set_direction_one_compound`.
     pub fn set_direction_two_compound(
         &mut self,
         line: Option<SketchLine>,
@@ -276,7 +276,7 @@ impl RectangularPatternConstraintInput {
         self.distance_type
     }
 
-    /// `isSuppressed` setter (§12.1@1765): quantityOne or quantityTwo not yet set → code 3;
+    /// `isSuppressed` setter (§12.1): quantityOne or quantityTwo not yet set → code 3;
     /// length ≠ quantityOne × quantityTwo − 1 → code 3 **and the old array is kept**
     /// (U-67). The quantities are evaluated with the apply-time count rule (`ceil`, §22.4);
     /// an unevaluable expression fails code 3 (item 22). A null array is unrepresentable in
@@ -559,7 +559,7 @@ fn translate_entity(e: &SketchEntity, delta: Vector3) -> SketchEntity {
 }
 
 impl Sketch {
-    /// `addRectangularPattern(input)` (§11@1714): apply a rectangular-pattern input,
+    /// `addRectangularPattern(input)` (§11.2): apply a rectangular-pattern input,
     /// creating the instance copies and the constraint record. Every check runs before any
     /// mutation (the mirror precedent): a failure leaves the sketch untouched.
     ///
@@ -568,7 +568,7 @@ impl Sketch {
     ///    (`zero_length`); an unset direction one falls back to the sketch X axis (§12.1);
     ///    direction two (set) resolves the same way, unset falls back to the perpendicular
     ///    of direction one (§12.1; the sign is item 24).
-    /// 2. quantityOne/distanceOne must be set and evaluate (§12.1@1759: the quantity is
+    /// 2. quantityOne/distanceOne must be set and evaluate (§12.1: the quantity is
     ///    evaluated and must be ≥ 1; an unset or unevaluable input fails — the unset case
     ///    is extrapolated from §22.4's unused-direction-two rule, item 24).
     /// 3. direction two unset → quantity 1 and distance 0 parameters (§22.4: "unused
@@ -597,7 +597,7 @@ impl Sketch {
             None => Vector3::Z.cross(axis_one).normalized(),
         };
 
-        // --- 2. Quantity/distance evaluation (§12.1@1759: the quantity is evaluated and
+        // --- 2. Quantity/distance evaluation (§12.1: the quantity is evaluated and
         // must be ≥ 1; an unset input fails, an unevaluable expression fails — item 22). ---
         let quantity_one = match input.quantity_one.as_ref() {
             None => return Err(SketchError::InvalidParameter("quantityOne")),
@@ -845,12 +845,12 @@ mod tests {
             err,
             SketchError::InvalidParameter("directionOneEntity")
         ));
-        // A null quantity fails code 3 (§12.1@1759).
+        // A null quantity fails code 3 (§12.1).
         let err = input
             .set_direction_one_compound(Some(direction_x()), None, Some(ValueInput::Real(0.7)))
             .expect_err("null quantity");
         assert!(matches!(err, SketchError::InvalidParameter("quantityOne")));
-        // Direction two before direction one → code 3 (§12.1@1758).
+        // Direction two before direction one → code 3 (§12.1).
         let mut fresh = input_with(3.0, 0.7);
         fresh.set_direction_one(None);
         let err = fresh
@@ -872,7 +872,7 @@ mod tests {
             )))
             .expect("direction two after direction one");
         assert!(input.direction_two().is_some());
-        // §12.1@1757: clearing direction one also clears directionTwoEntity.
+        // §12.1: clearing direction one also clears directionTwoEntity.
         input.set_direction_one(None);
         assert!(input.direction_one().is_none());
         assert!(input.direction_two().is_none());
