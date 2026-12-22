@@ -45,31 +45,32 @@ use crate::value::{self, api};
 
 /// §1.10/§8: the null-edge message of the hem setters (shared message; attribution
 /// UNCERTAIN SM-29).
-const INVALID_EDGE_MSG: &str = "Invalid edge.";
+const INVALID_EDGE_MSG: &str = "a hem needs an edge";
 /// §1.10/§8.2: the bend-position message — every `set*Hem` refuses every value
 /// except StartEdge (3) and TangentToSide (4).
-const INVALID_BEND_POSITION_MSG: &str = "Invalid bendPositionType argument";
+const INVALID_BEND_POSITION_MSG: &str =
+    "a hem bends either at the edge or tangent to the side face";
 /// §8 add path: the bend-position re-check message.
-const UNSUPPORTED_BEND_LOCATION_MSG: &str = "Unsupported Bend Location Type";
+const UNSUPPORTED_BEND_LOCATION_MSG: &str = "the stored bend position is not one a hem can use";
 /// §8.1: an input whose type is still Undefined fails `add`; the exact
 /// add-path message is UNCERTAIN SM-28.
-const UNSUPPORTED_DEFINITION_MSG: &str = "Unsupported Hem Feature Definition Type";
+const UNSUPPORTED_DEFINITION_MSG: &str = "no hem type has been chosen";
 /// §8 add path null-value messages (shared with the setters,
 /// per-setter attribution UNCERTAIN SM-29).
-const INVALID_LENGTH_MSG: &str = "Invalid length distance";
-const INVALID_GAP_MSG: &str = "Invalid gap distance";
-const INVALID_RADIUS_MSG: &str = "Invalid radius distance";
-const INVALID_ANGLE_MSG: &str = "Invalid angle distance";
-const INVALID_SETBACK_MSG: &str = "Invalid setback distance";
+const INVALID_LENGTH_MSG: &str = "the hem needs a length";
+const INVALID_GAP_MSG: &str = "the hem needs a gap";
+const INVALID_RADIUS_MSG: &str = "the hem needs a radius";
+const INVALID_ANGLE_MSG: &str = "the hem needs an angle";
+const INVALID_SETBACK_MSG: &str = "the hem needs a setback";
 /// §8.5: the fixed flat-hem gap the compute writes (not a parameter).
 const FLAT_HEM_GAP_CM: f64 = 0.002;
 /// §8.4: the per-type definition member guards.
-const NOT_A_FLAT_MSG: &str = "This hem feature is not a flat hem";
-const NOT_A_OPEN_MSG: &str = "This hem feature is not an open hem";
-const NOT_A_ROLLED_MSG: &str = "This hem feature is not a rolled hem";
-const NOT_A_TEARDROP_MSG: &str = "This hem feature is not a teardrop hem";
-const NOT_A_ROPE_MSG: &str = "This hem feature is not a rope hem";
-const NOT_A_DOUBLE_MSG: &str = "This hem feature is not a double hem";
+const NOT_A_FLAT_MSG: &str = "only a flat hem has this member";
+const NOT_A_OPEN_MSG: &str = "only an open hem has this member";
+const NOT_A_ROLLED_MSG: &str = "only a rolled hem has this member";
+const NOT_A_TEARDROP_MSG: &str = "only a teardrop hem has this member";
+const NOT_A_ROPE_MSG: &str = "only a rope hem has this member";
+const NOT_A_DOUBLE_MSG: &str = "only a double hem has this member";
 /// §5.6: an active bend-radius override on a Rolled, Rope or Teardrop hem (those hems
 /// define their curl with their own radius; code 3).
 const BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG: &str =
@@ -390,7 +391,7 @@ impl HemFeatureInput {
 
     /// `setRolledHem(edge, radius, angle, isFlipped, bendPositionType)` (§8.2). The
     /// rolled setter also has a radius-argument message; the modeled null-radius
-    /// rejection uses the "Invalid … distance"
+    /// rejection uses the missing-value messages
     /// family instead (UNCERTAIN SM-29).
     pub fn set_rolled_hem(
         &mut self,
@@ -609,7 +610,7 @@ fn resolved(
 
 /// The resolved compute values of a hem definition (§8.5): lengths in cm, the angle in
 /// radians (a string with a bare number reads degrees). A value that does not evaluate
-/// fails with its "Invalid … distance" message (code 3).
+/// fails with its missing-value message (code 3).
 fn compute_values(parameters: &HemParameters) -> Result<HemComputeValues, SheetMetalError> {
     let length = |v: &ValueInput| resolved(v, value::LENGTH, INVALID_LENGTH_MSG);
     let gap = |v: &ValueInput| resolved(v, value::LENGTH, INVALID_GAP_MSG);
@@ -712,8 +713,8 @@ fn check_definition(
 /// failure, unrepresentable in the typed model (UNCERTAIN SM-30).
 ///
 /// The per-type members are read-only ModelParameters (§8.4); they are modeled as
-/// the typed getters below, which fail with "This hem feature is not a …
-/// hem" when the feature is of another type (UNCERTAIN SM-30).
+/// the typed getters below, which fail with the other-type message when the
+/// feature is of another type (UNCERTAIN SM-30).
 #[derive(Clone, Debug)]
 pub struct HemDefinition {
     record: Rc<RefCell<HemRecord>>,
@@ -1443,7 +1444,7 @@ impl HemFeatures {
 
     /// `add(input)` (§8.1): null on failure, including an input whose type is still
     /// Undefined (§8.1, expected). The rejections, in order: the Undefined type, a
-    /// missing edge, the bend-position re-check ("Unsupported Bend Location Type" —
+    /// missing edge, the bend-position re-check ([`UNSUPPORTED_BEND_LOCATION_MSG`] —
     /// unreachable through the setters, which restrict to StartEdge/TangentToSide), then the compute checks (§5.6, §8.5): an
     /// active bend-radius override on Rolled/Rope/Teardrop, a value that does not
     /// evaluate, and the toolkit value test against the rule's thickness (its failure
@@ -1580,7 +1581,7 @@ mod tests {
             .add(features.create_hem_feature_input())
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Unsupported Hem Feature Definition Type");
+        assert_eq!(err.message(), UNSUPPORTED_DEFINITION_MSG);
     }
 
     #[test]
@@ -1638,7 +1639,7 @@ mod tests {
                 .set_flat_hem(Some(edge()), Some(real(2.0)), false, bad)
                 .unwrap_err();
             assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-            assert_eq!(err.message(), "Invalid bendPositionType argument");
+            assert_eq!(err.message(), INVALID_BEND_POSITION_MSG);
 
             let mut input = HemFeatureInput::new();
             let err = input
@@ -1651,7 +1652,7 @@ mod tests {
                     bad,
                 )
                 .unwrap_err();
-            assert_eq!(err.message(), "Invalid bendPositionType argument");
+            assert_eq!(err.message(), INVALID_BEND_POSITION_MSG);
         }
         let mut input = HemFeatureInput::new();
         assert!(
@@ -1680,13 +1681,13 @@ mod tests {
     #[test]
     fn null_values_are_rejected_with_their_literals() {
         // §1.10: each set*Hem rejects null value arguments. The modeled literals are
-        // the "Invalid … distance" family (per-setter attribution UNCERTAIN SM-29).
+        // missing-value messages (per-setter attribution UNCERTAIN SM-29).
         let mut input = HemFeatureInput::new();
         let err = input
             .set_flat_hem(Some(edge()), None, false, BendPositionTypes::StartEdge)
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Invalid length distance");
+        assert_eq!(err.message(), INVALID_LENGTH_MSG);
 
         let err = input
             .set_open_hem(
@@ -1697,7 +1698,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
             )
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid gap distance");
+        assert_eq!(err.message(), INVALID_GAP_MSG);
 
         let err = input
             .set_rolled_hem(
@@ -1708,7 +1709,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
             )
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid radius distance");
+        assert_eq!(err.message(), INVALID_RADIUS_MSG);
 
         let err = input
             .set_rolled_hem(
@@ -1719,7 +1720,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
             )
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid angle distance");
+        assert_eq!(err.message(), INVALID_ANGLE_MSG);
 
         let err = input
             .set_double_hem(
@@ -1731,14 +1732,14 @@ mod tests {
                 BendPositionTypes::StartEdge,
             )
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid setback distance");
+        assert_eq!(err.message(), INVALID_SETBACK_MSG);
 
-        // A null edge is rejected too ("Invalid edge."; unrepresentable through the
+        // A null edge is rejected too ([`INVALID_EDGE_MSG`]; unrepresentable through the
         // typed setter path is modeled with Option, so it is reachable here).
         let err = input
             .set_flat_hem(None, Some(real(2.0)), false, BendPositionTypes::StartEdge)
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid edge.");
+        assert_eq!(err.message(), INVALID_EDGE_MSG);
     }
 
     #[test]
@@ -1749,25 +1750,19 @@ mod tests {
         {
             let definition = feature.definition();
             assert_eq!(definition.flat_length().unwrap(), real(2.0));
-            assert_eq!(
-                definition.open_gap().unwrap_err().message(),
-                "This hem feature is not an open hem"
-            );
+            assert_eq!(definition.open_gap().unwrap_err().message(), NOT_A_OPEN_MSG);
             assert_eq!(
                 definition.rolled_radius().unwrap_err().message(),
-                "This hem feature is not a rolled hem"
+                NOT_A_ROLLED_MSG
             );
             assert_eq!(
                 definition.teardrop_length().unwrap_err().message(),
-                "This hem feature is not a teardrop hem"
+                NOT_A_TEARDROP_MSG
             );
-            assert_eq!(
-                definition.rope_gap().unwrap_err().message(),
-                "This hem feature is not a rope hem"
-            );
+            assert_eq!(definition.rope_gap().unwrap_err().message(), NOT_A_ROPE_MSG);
             assert_eq!(
                 definition.double_setback().unwrap_err().message(),
-                "This hem feature is not a double hem"
+                NOT_A_DOUBLE_MSG
             );
         }
 
@@ -1792,7 +1787,7 @@ mod tests {
         assert_eq!(definition.double_setback().unwrap(), real(0.5));
         assert_eq!(
             definition.flat_length().unwrap_err().message(),
-            "This hem feature is not a flat hem"
+            NOT_A_FLAT_MSG
         );
         // The hemEdge survived the redefine (§8.3: no edge argument).
         assert_eq!(definition.hem_edge(), edge());
@@ -1855,7 +1850,7 @@ mod tests {
             .redefine_as_open_hem(None, Some(real(0.2)), false, BendPositionTypes::StartEdge)
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Invalid length distance");
+        assert_eq!(err.message(), INVALID_LENGTH_MSG);
         // Still flat after the failed redefine.
         assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Flat);
 
@@ -1867,7 +1862,7 @@ mod tests {
                 BendPositionTypes::Inside,
             )
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid bendPositionType argument");
+        assert_eq!(err.message(), INVALID_BEND_POSITION_MSG);
         assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Flat);
 
         // A successful redefine replaces type, parameters, flip and bend position,
