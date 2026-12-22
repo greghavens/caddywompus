@@ -4797,4 +4797,121 @@ mod tests {
         // non-curve entries cannot reach setConstructionState/setCenterlineState; the
         // crate's id-based collection skips them instead of failing.
     }
+
+    fn point_at(s: &Sketch, id: EntityId) -> Point3 {
+        match s.entity_by_id(id).expect("entity") {
+            SketchEntity::Point(p) => p.point,
+            _ => panic!("not a point"),
+        }
+    }
+
+    fn translation_by(x: f64, y: f64) -> Matrix4 {
+        Matrix4::from_translation(Vector3::new(x, y, 0.0))
+    }
+
+    /// Moving a standalone line by its curve id moves the SketchPoints at its ends too.
+    #[test]
+    fn moving_a_line_moves_its_endpoint_points() {
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+            .expect("line");
+        let refs = point_refs_of(&s, line);
+        s.move_entities(&[SketchEntityArg::Entity(line)], &translation_by(1.0, 3.0))
+            .expect("move");
+        let l = curve_line(&s, line);
+        assert_eq!(l.start(), Point3::new(1.0, 3.0, 0.0));
+        assert_eq!(l.end(), Point3::new(3.0, 3.0, 0.0));
+        assert_eq!(point_at(&s, refs[0]), l.start());
+        assert_eq!(point_at(&s, refs[1]), l.end());
+        // Scaling about the origin keeps them attached as well.
+        s.scale_entities(&[line], Some(Point3::ORIGIN), 2.0)
+            .expect("scale");
+        let l = curve_line(&s, line);
+        assert_eq!(l.start(), Point3::new(2.0, 6.0, 0.0));
+        assert_eq!(point_at(&s, refs[0]), l.start());
+        assert_eq!(point_at(&s, refs[1]), l.end());
+    }
+
+    /// Two lines sharing an endpoint: moving one stretches the other so the shared point,
+    /// both lines and the second line's far end stay consistent.
+    #[test]
+    fn moving_a_line_stretches_a_line_sharing_its_endpoint() {
+        let mut s = sketch();
+        let ab = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+            .expect("AB");
+        let b = point_refs_of(&s, ab)[1];
+        let b_handle = PointArg::Handle(SketchPointHandle::new(s.id(), b, point_at(&s, b)));
+        let bc = s
+            .add_line_by_two_points(Some(b_handle), Some(raw(2.0, 2.0)))
+            .expect("BC");
+        assert_eq!(point_refs_of(&s, bc)[0], b);
+        s.move_entities(&[SketchEntityArg::Entity(ab)], &translation_by(0.0, -1.0))
+            .expect("move AB");
+        let moved_b = Point3::new(2.0, -1.0, 0.0);
+        assert_eq!(point_at(&s, b), moved_b);
+        assert_eq!(curve_line(&s, ab).end(), moved_b);
+        assert_eq!(curve_line(&s, bc).start(), moved_b);
+        assert_eq!(curve_line(&s, bc).end(), Point3::new(2.0, 2.0, 0.0));
+    }
+
+    /// A move that would drag a fixed curve sharing the point is refused atomically.
+    #[test]
+    fn a_move_blocked_by_a_fixed_attached_curve_changes_nothing() {
+        let mut s = sketch();
+        let ab = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+            .expect("AB");
+        let b = point_refs_of(&s, ab)[1];
+        let b_handle = PointArg::Handle(SketchPointHandle::new(s.id(), b, point_at(&s, b)));
+        let bc = s
+            .add_line_by_two_points(Some(b_handle), Some(raw(2.0, 2.0)))
+            .expect("BC");
+        for e in &mut s.entities {
+            if let SketchEntity::Curve(c) = e
+                && c.id == bc
+            {
+                c.is_fixed = true;
+            }
+        }
+        let err = s
+            .move_entities(&[SketchEntityArg::Entity(ab)], &translation_by(0.0, -1.0))
+            .expect_err("blocked");
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        assert_eq!(curve_line(&s, ab).end(), Point3::new(2.0, 0.0, 0.0));
+        assert_eq!(point_at(&s, b), Point3::new(2.0, 0.0, 0.0));
+    }
+
+    /// A conic whose rho is inside (0, 1) but whose NURBS weight the kernel refuses is
+    /// reported, not a panic; so is a transform that sends a conic out of range.
+    #[test]
+    fn conic_construction_failures_are_errors() {
+        let mut s = sketch();
+        let before = s.entity_count();
+        let err = s
+            .add_conic(
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(2.0, 2.0, 0.0),
+                1e-310,
+            )
+            .expect_err("tiny rho");
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), before);
+        let conic = s
+            .add_conic(
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(2.0, 2.0, 0.0),
+                0.5,
+            )
+            .expect("conic");
+        let err = s
+            .scale_entities(&[conic], Some(Point3::new(-1.0, 0.0, 0.0)), f64::MAX)
+            .expect_err("overflow");
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        let refs = point_refs_of(&s, conic);
+        assert_eq!(point_at(&s, refs[0]), Point3::new(0.0, 0.0, 0.0));
+    }
 }
