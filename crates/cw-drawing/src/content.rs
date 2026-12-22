@@ -16,6 +16,9 @@ pub struct SheetContent {
     pub(crate) sketches: Vec<crate::sketch::DrawingSketch>,
     /// Placed sketch symbols.
     pub(crate) symbol_instances: Vec<crate::sketch::SketchSymbolInstance>,
+    /// Dimensions.
+    #[serde(default)]
+    pub(crate) dimensions: Vec<crate::dimension::Dimension>,
 }
 
 impl SheetContent {
@@ -29,6 +32,12 @@ impl SheetContent {
     #[must_use]
     pub fn texts(&self) -> &[crate::text::Text] {
         &self.texts
+    }
+
+    /// The dimensions.
+    #[must_use]
+    pub fn dimensions(&self) -> &[crate::dimension::Dimension] {
+        &self.dimensions
     }
 
     /// The center marks.
@@ -60,6 +69,10 @@ impl crate::drawing::Drawing {
         }
         for i in &mut sheet.content.symbol_instances {
             i.id = EntityId(self.next());
+        }
+        for d in &mut sheet.content.dimensions {
+            d.id = EntityId(self.next());
+            d.remap_view(&map_view);
         }
         for m in &mut sheet.content.center_marks {
             m.id = EntityId(self.next());
