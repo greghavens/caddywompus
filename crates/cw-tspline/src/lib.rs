@@ -31,6 +31,7 @@ pub mod manager;
 pub mod ops;
 pub mod relations;
 pub mod symmetry;
+pub mod texture;
 pub mod topology;
 pub mod tsm;
 pub mod tss;
@@ -54,6 +55,9 @@ pub use manager::{
 };
 pub use ops::{SnapKind, SnapTarget};
 pub use symmetry::Symmetry;
+pub use texture::{
+    ProjectedTextureMapType, TextureMapControl, TextureMapControlKind, TextureMapping, WoodMapping,
+};
 pub use topology::{
     TsplineEdge, TsplineEdges, TsplineFace, TsplineFaces, TsplineGrip, TsplineGrips, TsplineVertex,
     TsplineVertices,
