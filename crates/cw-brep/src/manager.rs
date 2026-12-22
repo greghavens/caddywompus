@@ -319,7 +319,9 @@ impl TemporaryBRepManager {
         if !point_two.x.is_finite() || !point_two.y.is_finite() || !point_two.z.is_finite() {
             return Err(BRepError::validation("pointTwo"));
         }
-        if !((point_two - point_one).length() >= KERNEL_POINT_TOL) {
+        if (point_two - point_one).length().is_nan()
+            || (point_two - point_one).length() < KERNEL_POINT_TOL
+        {
             return Err(BRepError::internal("the two end points coincide"));
         }
         if !(point_one_radius.is_finite() && point_one_radius >= KERNEL_POINT_TOL) {
