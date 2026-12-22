@@ -23,6 +23,8 @@
 //! - [`document`]: the CAM product tree, generation, validity and machining time.
 //! - [`template`]: CAM templates and their XML.
 //! - [`enums`]: the public CAM enumerations with their integer values.
+//! - [`extended_enums`]: the enumerations of the extended areas (Additive FEA, Automated CAM,
+//!   holes, pockets, nesting, nest DXF export, print settings).
 //!
 //! Units follow the CAM conventions: lengths in centimetres, angles in radians, except where a
 //! value type says otherwise (feed rates are mm/min, spindle speeds rpm; see
@@ -33,6 +35,7 @@ pub mod document;
 pub mod enums;
 pub mod error;
 pub mod expr;
+pub mod extended_enums;
 pub mod machine;
 pub mod model;
 pub mod nci;
