@@ -21,10 +21,19 @@ struct Raw {
 
 impl Raw {
     fn token(&self) -> Token<'_> {
-        let d = |i: usize| f64::from_bits(self.bits[i]);
+        let d = |i: usize| finite(self.bits[i]);
         match self.kind {
             0 => Token::Int(self.int),
-            1 => Token::Float(f32::from_bits(self.bits[0] as u32)),
+            1 => Token::Float({
+                // The kernel refuses non-finite values: clearing the top exponent bit of an
+                // all-ones exponent keeps the other bits.
+                let v = f32::from_bits(self.bits[0] as u32);
+                if v.is_finite() {
+                    v
+                } else {
+                    f32::from_bits(self.bits[0] as u32 & !(1 << 30))
+                }
+            }),
             2 => Token::Double(d(0)),
             3 => Token::Str(Str {
                 form: self.form,
@@ -47,6 +56,17 @@ impl Raw {
             18 => Token::Int64(self.bits[0] as i64),
             _ => Token::EndRecord,
         }
+    }
+}
+
+/// The double with bit pattern `bits`, or (the kernel refuses non-finite values) that pattern
+/// with the top exponent bit cleared when it is not finite.
+fn finite(bits: u64) -> f64 {
+    let v = f64::from_bits(bits);
+    if v.is_finite() {
+        v
+    } else {
+        f64::from_bits(bits & !(1 << 62))
     }
 }
 
@@ -114,10 +134,13 @@ fn stream() -> impl Strategy<Value = RawStream> {
     })
 }
 
-/// Make generated records valid where the reader checks structure: subtype blocks balance
-/// inside each record, and every pointer is negative (null) or below `entities`.
+/// Make generated records valid where the reader checks structure: every subtype opens with
+/// its name, subtype blocks balance inside each record (the kernel does not require it, but
+/// writing a record's fields keeps them), and every pointer is negative (null) or below
+/// `entities`.
 fn make_valid(records: &mut [RawRecord], entities: usize) {
     const POINTER: u8 = 5;
+    const IDENT: u8 = 6;
     const OPEN: u8 = 8;
     const CLOSE: u8 = 9;
     for r in records {
@@ -148,6 +171,21 @@ fn make_valid(records: &mut [RawRecord], entities: usize) {
             form: StrForm::Short,
         };
         r.fields.extend(std::iter::repeat_n(close, depth));
+        let mut named = Vec::with_capacity(r.fields.len());
+        for field in r.fields.drain(..) {
+            let open = field.kind == OPEN;
+            named.push(field);
+            if open {
+                named.push(Raw {
+                    kind: IDENT,
+                    int: 0,
+                    bits: [0; 3],
+                    bytes: b"subtype".to_vec(),
+                    form: StrForm::Short,
+                });
+            }
+        }
+        r.fields = named;
     }
 }
 
@@ -200,7 +238,7 @@ proptest! {
         let header = Header {
             magic: Magic::for_format(format),
             format,
-            units: f64::from_bits(units),
+            units: finite(units),
             ..Header::fusion("ASM 227.3.1.65535 NT", "", 1, history.is_some()).unwrap()
         };
         let word = header.marker_word();
