@@ -756,3 +756,63 @@ fn surface_normal_degeneracy() {
     let pole = s.normal_at_parameter(Point2::new(0.0, FRAC_PI_2)).unwrap();
     assert!(pole.is_equal_to_with(Vector3::Z, Tolerance::new(0.0, 1e-15)));
 }
+
+/// Parallel and perpendicular tests: only a genuinely zero-length vector (squared length at
+/// most 1e-24) is an error; NaN or infinite components never count as zero length, carry NaN
+/// into the final comparison and give `false`.
+#[test]
+fn parallel_and_perpendicular_with_non_finite_components() {
+    let nan = f64::NAN;
+    let inf = f64::INFINITY;
+    let x = Vector3::new(1.0, 0.0, 0.0);
+    let y = Vector3::new(0.0, 1.0, 0.0);
+    assert_eq!(Vector3::new(nan, 0.0, 0.0).is_parallel_to(x), Ok(false));
+    assert_eq!(x.is_parallel_to(Vector3::new(nan, 0.0, 0.0)), Ok(false));
+    assert_eq!(Vector3::new(inf, 0.0, 0.0).is_parallel_to(x), Ok(false));
+    assert_eq!(x.is_parallel_to(Vector3::new(-inf, 0.0, 0.0)), Ok(false));
+    assert_eq!(
+        Vector3::new(inf, inf, 0.0).is_parallel_to(Vector3::new(1.0, 1.0, 0.0)),
+        Ok(false)
+    );
+    assert_eq!(
+        Vector3::new(nan, 0.0, 0.0).is_perpendicular_to(y),
+        Ok(false)
+    );
+    assert_eq!(
+        y.is_perpendicular_to(Vector3::new(nan, 0.0, 0.0)),
+        Ok(false)
+    );
+    assert_eq!(
+        Vector3::new(inf, 0.0, 0.0).is_perpendicular_to(y),
+        Ok(false)
+    );
+    assert_eq!(
+        x.is_perpendicular_to(Vector3::new(0.0, inf, 0.0)),
+        Ok(false)
+    );
+    // A zero-length partner is still an error, whatever the other vector holds.
+    assert_eq!(
+        Vector3::new(nan, 0.0, 0.0).is_parallel_to(Vector3::ZERO),
+        Err(MathError::ZeroLengthParallelTest)
+    );
+    assert_eq!(
+        Vector3::ZERO.is_perpendicular_to(Vector3::new(nan, 0.0, 0.0)),
+        Err(MathError::ZeroLengthPerpendicularTest)
+    );
+    assert_eq!(
+        Vector3::new(1e-13, 0.0, 0.0).is_parallel_to(Vector3::new(nan, 0.0, 0.0)),
+        Err(MathError::ZeroLengthParallelTest)
+    );
+    // Finite sanity cases.
+    assert_eq!(x.is_parallel_to(Vector3::new(-2.0, 0.0, 0.0)), Ok(true));
+    assert_eq!(x.is_perpendicular_to(Vector3::new(0.0, 3.0, 0.0)), Ok(true));
+    assert_eq!(Vector3::new(1.0, 1e-13, 0.0).is_parallel_to(x), Ok(true));
+    // 2D follows the same rules.
+    let x2 = Vector2::new(1.0, 0.0);
+    assert_eq!(Vector2::new(nan, 0.0).is_parallel_to(x2), Ok(false));
+    assert_eq!(Vector2::new(nan, 0.0).is_perpendicular_to(x2), Ok(false));
+    assert_eq!(Vector2::new(inf, 0.0).is_parallel_to(x2), Ok(false));
+    assert_eq!(Vector2::new(inf, 0.0).is_perpendicular_to(x2), Ok(false));
+    assert_eq!(x2.is_parallel_to(Vector2::new(nan, 0.0)), Ok(false));
+    assert_eq!(x2.is_perpendicular_to(Vector2::new(nan, 0.0)), Ok(false));
+}
