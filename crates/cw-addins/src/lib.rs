@@ -16,6 +16,7 @@ pub mod enums;
 pub mod error;
 pub mod events;
 pub mod hosts;
+pub mod manager;
 pub mod manifest;
 pub mod paths;
 pub mod permissions;
