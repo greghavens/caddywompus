@@ -21,12 +21,12 @@
 //! matching offset **only when the offset is non-null** — and no slot is ever
 //! cleared across calls. Calling the setter twice with different kinds for one
 //! point therefore leaves both slots set, and `add` then raises
-//! "Ambiguous first point" / "Ambiguous second point".
+//! `AMBIGUOUS_FIRST_POINT_MSG` / `AMBIGUOUS_SECOND_POINT_MSG`.
 //!
 //! The `add` path dispatches on the stored type and re-checks the
 //! stored entities in this order: type unset → "Rip type has not been
-//! set."; face null → "Invalid face"; edge null → "Invalid edge"; gap null →
-//! "Invalid gap distance"; per between-points point, both slots null → "Invalid
+//! set."; face null → `INVALID_FACE_MSG`; edge null → `INVALID_EDGE_MSG`; gap null →
+//! `INVALID_GAP_DISTANCE_MSG`; per between-points point, both slots null → "Invalid
 //! first/second point" and both slots set → "Ambiguous first/second point".
 //! The path-resolution and body checks along the way (shared-face path empty →
 //! "The input points do not lie on same sheet metal top face." family, point
@@ -36,7 +36,7 @@
 //!
 //! The feature-side redefine methods (§9.3) run this gate order: the
 //! history-based gate ("This is currently supported just with history based
-//! model", code 3), the edit gate ("The feature cannot be edited", code 3), the
+//! model", code 3), the edit gate (`CANNOT_BE_EDITED_MSG`, code 3), the
 //! input retrieval (whose internal failure "InternalValidationError :
 //! ripFeatureInput", code 2, is unrepresentable — the standalone feature always
 //! carries its own input), then the nullable arguments are passed to the input
@@ -68,48 +68,50 @@ use crate::timeline::{BodySet, ComputeStep, Timeline, TimelineObject};
 use crate::value::{api, evaluate};
 
 /// §9.2: the null-face message of `setByFace`.
-const INVALID_FACE_ARG_MSG: &str = "Invalid face argument";
+const INVALID_FACE_ARG_MSG: &str = "a face rip needs a face";
 /// §9.2: the null-edge message of `setAlongEdge`.
-const INVALID_EDGE_ARG_MSG: &str = "Invalid edge argument";
+const INVALID_EDGE_ARG_MSG: &str = "an along-edge rip needs an edge";
 /// §9.2: the null-gap message of `setAlongEdge` and `setBetweenPoints`.
-const INVALID_GAP_ARG_MSG: &str = "Invalid gapDistance argument";
+const INVALID_GAP_ARG_MSG: &str = "a rip needs a gap";
 /// §9.2: the null-first-point message of `setBetweenPoints`.
-const INVALID_POINT_ONE_ARG_MSG: &str = "Invalid pointOneEntity argument";
+const INVALID_POINT_ONE_ARG_MSG: &str = "a between-points rip needs its first point";
 /// §9.2: the wrong-type messages of `setBetweenPoints`. The typed model cannot hold
 /// a wrong-typed entity, so only the null-second-point path reaches the second
 /// message (no dedicated null-second message is known — the second point is not
 /// null-checked before use; UNCERTAIN SM-33).
-const INVALID_POINT_TWO_TYPE_MSG: &str = "Invalid pointTwoEntity type";
+const INVALID_POINT_TWO_TYPE_MSG: &str =
+    "a between-points rip needs its second point, a vertex or an edge";
 /// §9 add path: the unset-type message.
-const RIP_TYPE_NOT_SET_MSG: &str = "Rip type has not been set.";
+const RIP_TYPE_NOT_SET_MSG: &str = "no rip type has been chosen";
 /// §9 add path null-entity messages (face, edge, gap).
-const INVALID_FACE_MSG: &str = "Invalid face";
-const INVALID_EDGE_MSG: &str = "Invalid edge";
-const INVALID_GAP_DISTANCE_MSG: &str = "Invalid gap distance";
+const INVALID_FACE_MSG: &str = "the face rip has no face";
+const INVALID_EDGE_MSG: &str = "the along-edge rip has no edge";
+const INVALID_GAP_DISTANCE_MSG: &str = "the rip has no gap";
 /// §9 add path per-point messages: both slots null, both slots set.
-const INVALID_FIRST_POINT_MSG: &str = "Invalid first point";
-const AMBIGUOUS_FIRST_POINT_MSG: &str = "Ambiguous first point";
-const INVALID_SECOND_POINT_MSG: &str = "Invalid second point";
-const AMBIGUOUS_SECOND_POINT_MSG: &str = "Ambiguous second point";
+const INVALID_FIRST_POINT_MSG: &str = "the first point is neither a vertex nor an edge";
+const AMBIGUOUS_FIRST_POINT_MSG: &str = "the first point was given both as a vertex and as an edge";
+const INVALID_SECOND_POINT_MSG: &str = "the second point is neither a vertex nor an edge";
+const AMBIGUOUS_SECOND_POINT_MSG: &str =
+    "the second point was given both as a vertex and as an edge";
 /// §9.2: an edge endpoint needs its offset (the distance from the edge's topological
 /// start); checked at `add` and on every redefinition (code 3).
 const POINT_ONE_OFFSET_REQUIRED_MSG: &str =
-    "pointOneOffset must be set when pointOneEntity is an edge";
+    "a first point on an edge needs its offset along the edge";
 const POINT_TWO_OFFSET_REQUIRED_MSG: &str =
-    "pointTwoOffset must be set when pointTwoEntity is an edge";
+    "a second point on an edge needs its offset along the edge";
 /// §9.3: the redefine gate messages (shared by all three methods: history, edit).
-const HISTORY_BASED_MSG: &str = "This is currently supported just with history based model";
-const CANNOT_BE_EDITED_MSG: &str = "The feature cannot be edited";
+const HISTORY_BASED_MSG: &str = "this member needs a design that keeps its history";
+const CANNOT_BE_EDITED_MSG: &str = "roll the timeline back to just before this rip to edit it";
 /// §9.4: the per-type definition member guards.
-const NOT_A_FACE_RIP_MSG: &str = "This rip feature is not a face rip";
-const NOT_AN_ALONG_EDGE_RIP_MSG: &str = "This rip feature is not an along edge rip";
-const NOT_A_BETWEEN_POINTS_RIP_MSG: &str = "This rip feature is not a between points rip";
+const NOT_A_FACE_RIP_MSG: &str = "only a face rip has this member";
+const NOT_AN_ALONG_EDGE_RIP_MSG: &str = "only an along-edge rip has this member";
+const NOT_A_BETWEEN_POINTS_RIP_MSG: &str = "only a between-points rip has this member";
 /// §9.2 resolver: the both-slots-empty internal failure (code 2).
-const RESOLVER_FALSE_COND: &str = "false";
+const RESOLVER_FALSE_COND: &str = "an endpoint is neither a vertex nor an edge";
 /// §9.1: the collection add's null-input message. The typed API passes the input
 /// by value, so the null path is unrepresentable.
 #[allow(dead_code)]
-const INVALID_ARGUMENT_INPUT_MSG: &str = "Invalid argument input.";
+const INVALID_ARGUMENT_INPUT_MSG: &str = "a rip needs an input";
 
 /// [`RipId`]: the feature identity of a created rip.
 ///
@@ -203,7 +205,7 @@ impl RipFeatureInput {
     /// `setByFace(face)` (§9.2): the face rip removes the whole sheet-metal
     /// face.
     ///
-    /// Order: a null face throws "Invalid face argument" (code 3); the
+    /// Order: a null face throws `INVALID_FACE_ARG_MSG` (code 3); the
     /// internal face/body resolutions throw code-2 internal-validation errors
     /// (unrepresentable here); a face that is not a sheet-metal top face throws
     /// "Input face is not a sheet metal top face." (code 3) — geometric, not
@@ -221,10 +223,10 @@ impl RipFeatureInput {
     /// `setAlongEdge(edge, gapDistance)` (§9.2): rips along the edge with the
     /// given gap width (a length).
     ///
-    /// Order: a null edge throws "Invalid edge argument" (code 3), a
-    /// null gap throws "Invalid gapDistance argument" (code 3); the edge must
+    /// Order: a null edge throws `INVALID_EDGE_ARG_MSG` (code 3), a
+    /// null gap throws `INVALID_GAP_ARG_MSG` (code 3); the edge must
     /// have exactly two faces and lie between two sheet-metal top faces
-    /// (geometric literals "Invalid edge" / "Input edge is not a between two
+    /// (geometric literals `INVALID_EDGE_MSG` / "Input edge is not a between two
     /// sheet metal top faces.", not evaluable standalone — UNCERTAIN SM-35). On
     /// success the edge and gap are stored and the type becomes AlongEdge.
     pub fn set_along_edge(
@@ -251,9 +253,9 @@ impl RipFeatureInput {
     /// clamped — UNCERTAIN SM-34).
     ///
     /// Order: a null point one throws "Invalid pointOneEntity
-    /// argument" (code 3), a null gap throws "Invalid gapDistance argument"
+    /// argument" (code 3), a null gap throws `INVALID_GAP_ARG_MSG`
     /// (code 3), then the entity-type checks ("Invalid pointOneEntity type" /
-    /// "Invalid pointTwoEntity type", code 3). Fusion has **no** dedicated null
+    /// `INVALID_POINT_TWO_TYPE_MSG`, code 3). Fusion has **no** dedicated null
     /// check for point two; the modeled
     /// rejection uses the second type message (UNCERTAIN SM-33).
     ///
@@ -378,7 +380,7 @@ impl RipData {
 
     /// The resolver reading of one endpoint: the edge slot wins when both slots
     /// are set (the resolver prefers the edge), the vertex slot
-    /// otherwise, and the code-2 "false" internal failure when both are empty
+    /// otherwise, and the code-2 `RESOLVER_FALSE_COND` internal failure when both are empty
     /// (unreachable on a successfully created feature).
     fn resolve_point(
         edge: Option<EdgeRef>,
@@ -406,7 +408,7 @@ struct RipRecord {
 
 impl RipRecord {
     /// The edit pattern of an existing rip: the history-based gate, the roll-back gate
-    /// (§9.3 "The feature cannot be edited"), then `edit` on a candidate copy, which must
+    /// (§9.3 `CANNOT_BE_EDITED_MSG`), then `edit` on a candidate copy, which must
     /// leave every edge endpoint with its offset (§9.2) before it is written.
     fn edit<R>(
         record: &RefCell<Self>,
@@ -729,7 +731,7 @@ impl RipDefinition {
 /// collection keeps, so `add`, `item`, `itemByName` and every clone see the same state.
 ///
 /// The redefine methods run this gate order: the history-based gate, the edit gate
-/// ("The feature cannot be edited", code 3 — the feature must be rolled back to:
+/// (`CANNOT_BE_EDITED_MSG`, code 3 — the feature must be rolled back to:
 /// [`RipFeature::timeline_object`] → `roll_to(true)`), the input retrieval, then the
 /// nullable arguments through the input setter's checks; the redefined rip must leave
 /// every edge endpoint with its offset (§9.2). A failed call changes nothing. The
@@ -795,7 +797,7 @@ impl RipFeature {
 
     /// `setByFace(face)` (§9.3): redefines this feature as a face rip — it is
     /// named `setByFace`, not `redefineToFace`. The nullable argument reaches
-    /// the input setter's checks (a null face throws "Invalid face argument").
+    /// the input setter's checks (a null face throws `INVALID_FACE_ARG_MSG`).
     ///
     /// # Errors
     /// The gates or the input setter's literal (code 3).
@@ -949,7 +951,7 @@ impl RipFeatures {
 
     /// `add(input)` (§9.1): creates the rip feature from the input.
     ///
-    /// The collection's own null-input check ("Invalid argument input.", code 3)
+    /// The collection's own null-input check (`INVALID_ARGUMENT_INPUT_MSG`, code 3)
     /// is unrepresentable — the typed API passes the input by value. The
     /// execute path runs first the unrepresentable context
     /// checks (target base feature, component/asset/asset-adapter resolution,
@@ -1145,7 +1147,7 @@ mod tests {
             .add(features.create_rip_feature_input())
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Rip type has not been set.");
+        assert_eq!(err.message(), RIP_TYPE_NOT_SET_MSG);
     }
 
     #[test]
@@ -1154,14 +1156,14 @@ mod tests {
         let mut input = RipFeatureInput::new();
         let err = input.set_by_face(None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Invalid face argument");
+        assert_eq!(err.message(), INVALID_FACE_ARG_MSG);
 
         let err = input.set_along_edge(None, Some(gap())).unwrap_err();
-        assert_eq!(err.message(), "Invalid edge argument");
+        assert_eq!(err.message(), INVALID_EDGE_ARG_MSG);
         let err = input
             .set_along_edge(Some(crate::testing::loose_edge(3)), None)
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid gapDistance argument");
+        assert_eq!(err.message(), INVALID_GAP_ARG_MSG);
 
         let err = input
             .set_between_points(
@@ -1172,7 +1174,7 @@ mod tests {
                 None,
             )
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid pointOneEntity argument");
+        assert_eq!(err.message(), INVALID_POINT_ONE_ARG_MSG);
         let err = input
             .set_between_points(
                 Some(RipPointEntity::Vertex(crate::testing::loose_vertex(1))),
@@ -1182,7 +1184,7 @@ mod tests {
                 None,
             )
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid gapDistance argument");
+        assert_eq!(err.message(), INVALID_GAP_ARG_MSG);
         // No dedicated null-point-two message is known; the modeled rejection
         // carries the second type message (UNCERTAIN SM-33).
         let err = input
@@ -1194,7 +1196,7 @@ mod tests {
                 None,
             )
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid pointTwoEntity type");
+        assert_eq!(err.message(), INVALID_POINT_TWO_TYPE_MSG);
     }
 
     #[test]
@@ -1440,7 +1442,7 @@ mod tests {
         let mut features = RipFeatures::new();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Ambiguous first point");
+        assert_eq!(err.message(), AMBIGUOUS_FIRST_POINT_MSG);
     }
 
     #[test]
