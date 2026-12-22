@@ -16,4 +16,5 @@ pub mod error;
 pub mod geometry2d;
 pub mod model;
 pub mod projection;
+pub mod settings;
 pub mod units;
