@@ -16,9 +16,7 @@ fn fail(e: cw_nurbs::NurbsError) -> TranslatorError {
 #[must_use]
 pub fn parts(c: &NurbsCurve3) -> (Vec<Point3>, Vec<f64>) {
     let p = c.control_points().to_vec();
-    let w = c
-        .weights()
-        .map_or_else(|| vec![1.0; p.len()], <[f64]>::to_vec);
+    let w = c.weights().unwrap_or_else(|| vec![1.0; p.len()]);
     (p, w)
 }
 
@@ -144,8 +142,8 @@ pub fn compatible(a: &NurbsCurve3, b: &NurbsCurve3) -> Result<(NurbsCurve3, Nurb
     let mut a = reparametrized(a, 0.0, 1.0)?;
     let mut b = reparametrized(b, 0.0, 1.0)?;
     let p = a.degree().max(b.degree());
-    a.elevate_degree(p - a.degree()).map_err(fail)?;
-    b.elevate_degree(p - b.degree()).map_err(fail)?;
+    a.elevate_degree(p - a.degree());
+    b.elevate_degree(p - b.degree());
     let interior = |c: &NurbsCurve3| -> Vec<(f64, usize)> {
         let k = c.knots();
         let mut out: Vec<(f64, usize)> = Vec::new();
