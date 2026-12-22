@@ -1233,15 +1233,12 @@ pub(crate) mod tests {
             ("box", m.create_box(&obb).unwrap()),
             (
                 "cylinder",
-                m.create_cylinder_or_cone(o, 1.0, z2, 1.0).unwrap().unwrap(),
+                m.create_cylinder_or_cone(o, 1.0, z2, 1.0).unwrap(),
             ),
-            (
-                "cone",
-                m.create_cylinder_or_cone(o, 1.0, z2, 0.0).unwrap().unwrap(),
-            ),
+            ("cone", m.create_cylinder_or_cone(o, 1.0, z2, 0.0).unwrap()),
             (
                 "frustum",
-                m.create_cylinder_or_cone(o, 1.0, z2, 0.5).unwrap().unwrap(),
+                m.create_cylinder_or_cone(o, 1.0, z2, 0.5).unwrap(),
             ),
             (
                 "sphere",
