@@ -116,18 +116,18 @@ fn mix_block(a: u32, b: u32, c: u32, w0: u32, w1: u32, w2: u32) -> (u32, u32, u3
     let sum1 = a.wrapping_add(w1).wrapping_add(b).wrapping_add(w2);
     let folded = b.wrapping_add(w2);
     // Successive `c` states: rotate-and-XOR against the running sums.
-    let mut c1 = folded.rotate_left(4) ^ (w0.wrapping_sub(folded).wrapping_add(c));
+    let c1 = folded.rotate_left(4) ^ (w0.wrapping_sub(folded).wrapping_add(c));
     let sum2 = c1.wrapping_add(sum1);
-    let mut c2 = c1.rotate_left(6) ^ (a.wrapping_add(w1).wrapping_sub(c1));
+    let c2 = c1.rotate_left(6) ^ (a.wrapping_add(w1).wrapping_sub(c1));
     let sum3 = c2.wrapping_add(sum2);
-    let mut c3 = c2.rotate_left(8) ^ (sum1.wrapping_sub(c2));
+    let c3 = c2.rotate_left(8) ^ (sum1.wrapping_sub(c2));
     let sum4 = c3.wrapping_add(sum3);
     // The final mixes: `a` from `c3`, then the closing `a`/`b`/`c` updates.
-    let mut a1 = c3.rotate_left(16) ^ (sum2.wrapping_sub(c3));
-    let mut c = a1.wrapping_add(sum4);
-    let mut b = a1.rotate_right(13) ^ (sum3.wrapping_sub(a1));
-    let mut a = b.wrapping_add(c);
-    let mut b = b.rotate_left(4) ^ (sum4.wrapping_sub(b));
+    let a1 = c3.rotate_left(16) ^ (sum2.wrapping_sub(c3));
+    let c = a1.wrapping_add(sum4);
+    let b = a1.rotate_right(13) ^ (sum3.wrapping_sub(a1));
+    let a = b.wrapping_add(c);
+    let b = b.rotate_left(4) ^ (sum4.wrapping_sub(b));
     (a, b, c)
 }
 
