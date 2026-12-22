@@ -32,8 +32,20 @@
 //! onto each mesh leaf's transform — so
 //! build-item translations are scaled with the unit. Scaling the composed
 //! coordinates here is the equivalent. Repeated instances of one resource
-//! each contribute their own body; the depth guard below against a cyclic
-//! component reference is a deliberate robustness divergence.
+//! each contribute their own body.
+//!
+//! A resource is a mesh object when it has a `<mesh>` element and a
+//! components object when it has `<components>`; the `type` attribute (whose
+//! 3MF default is `model`) does not decide the kind. Resources are kept in a
+//! map keyed by id, so a large id costs nothing. Malformed component graphs
+//! fail the whole import with code 2 before any body is built: a cycle on
+//! the active expansion path, nesting deeper than [`MAX_COMPONENT_DEPTH`], or
+//! an expansion past [`MAX_LEAF_INSTANCES`] mesh instances or
+//! [`MAX_EXPANDED_ELEMENTS`] vertices and triangles in total. The graph is
+//! checked and sized first (memoised per object, so a shared child is counted
+//! once however often it is referenced), then expanded.
+
+use std::collections::HashMap;
 
 use cw_zip::ZipArchive;
 use xml::attribute::OwnedAttribute;
@@ -54,14 +66,25 @@ const UNIT_MM: [f32; 6] = [0.1, 1.0, 10.0, 25.4, 304.8, 1000.0];
 /// 0.10000000149011612.
 const MM_TO_CM: f64 = 0.1f32 as f64;
 
+/// Deepest component nesting expanded before the import fails.
+pub(crate) const MAX_COMPONENT_DEPTH: usize = 256;
+
+/// Most mesh instances (bodies) one package may expand to before the import
+/// fails.
+pub(crate) const MAX_LEAF_INSTANCES: usize = 1 << 20;
+
+/// Most vertices plus triangles, summed over every expanded instance, before
+/// the import fails.
+pub(crate) const MAX_EXPANDED_ELEMENTS: usize = 1 << 28;
+
 /// The 3MF core namespace (elements are matched by local name; Fusion's
 /// reader does not namespace-check either).
 const MODEL_PART: &str = "3D/3dmodel.model";
 
 /// One parsed `<object>` resource.
-#[derive(Clone)]
 struct ObjectResource {
     id: u32,
+    /// True when the object holds `<components>` and no `<mesh>`.
     is_component: bool,
     name: Option<String>,
     /// Triangle connectivity for a mesh object (`(v1, v2, v3)`), or `None` for
@@ -104,7 +127,15 @@ pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
     // order (settled 2026-12-21).
     let unit_mm = f64::from(UNIT_MM[doc.unit]);
     let cm_per_unit = unit_mm * MM_TO_CM;
-    let mut bodies = Vec::new();
+    // Check the whole component graph and size the expansion before any
+    // body is built, so a malformed package fails without partial output.
+    let mut census = Census {
+        objects: &doc.objects,
+        memo: HashMap::new(),
+        path: Vec::new(),
+    };
+    let mut total = Expansion::default();
+    let mut roots = Vec::with_capacity(doc.build.len());
     for item in &doc.build {
         let Some(object) = doc.object(item.object_id) else {
             // Settled (2026-12-21): Fusion fails the whole import
@@ -114,19 +145,28 @@ pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
                 item.object_id
             )));
         };
+        total = total.plus(census.count(object)?);
+        roots.push(object);
+    }
+    if total.leaves > MAX_LEAF_INSTANCES as u64 {
+        return Err(MeshError::internal(format!(
+            "3mf: components expand to more than {MAX_LEAF_INSTANCES} mesh instances"
+        )));
+    }
+    if total.elements > MAX_EXPANDED_ELEMENTS as u64 {
+        return Err(MeshError::internal(format!(
+            "3mf: components expand to more than {MAX_EXPANDED_ELEMENTS} vertices and triangles"
+        )));
+    }
+
+    let mut bodies = Vec::with_capacity(total.leaves as usize);
+    for (item, object) in doc.build.iter().zip(roots) {
         let item_transform = item
             .transform
             .as_deref()
             .and_then(parse_transform)
             .unwrap_or_else(cw_math::Matrix4::default);
-        emit_leaves(
-            object,
-            &item_transform,
-            cm_per_unit,
-            &doc.objects,
-            &mut bodies,
-            0,
-        )?;
+        emit_leaves(object, &item_transform, cm_per_unit, &doc.objects, &mut bodies);
     }
     Ok(bodies)
 }
@@ -147,13 +187,13 @@ fn find_model_part<'a>(archive: &'a ZipArchive<'a>) -> Result<&'a cw_zip::Entry<
 /// The parsed model: unit ordinal, resources by id, build items.
 struct ParsedModel {
     unit: usize,
-    objects: Vec<Option<ObjectResource>>,
+    objects: HashMap<u32, ObjectResource>,
     build: Vec<BuildItem>,
 }
 
 impl ParsedModel {
     fn object(&self, id: u32) -> Option<&ObjectResource> {
-        self.objects.get(id as usize).and_then(|o| o.as_ref())
+        self.objects.get(&id)
     }
 }
 
@@ -161,10 +201,11 @@ impl ParsedModel {
 /// objects by id, `<build>` → items in document order.
 fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
     let mut unit = "millimeter".to_string(); // the 3MF spec default.
-    let mut objects: Vec<Option<ObjectResource>> = Vec::new();
+    let mut objects: HashMap<u32, ObjectResource> = HashMap::new();
     let mut build: Vec<BuildItem> = Vec::new();
 
     let mut current: Option<ObjectResource> = None;
+    let mut has_mesh = false;
     let mut in_mesh = false;
     let mut in_components = false;
     let mut mesh_vertices: Vec<[f64; 3]> = Vec::new();
@@ -189,17 +230,13 @@ fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
                         .iter()
                         .find(|a| a.name.local_name == "id")
                         .and_then(|a| a.value.parse::<u32>().ok());
-                    let obj_type = attributes
-                        .iter()
-                        .find(|a| a.name.local_name == "type")
-                        .map(|a| a.value.as_str());
                     let obj_name = attributes
                         .iter()
                         .find(|a| a.name.local_name == "name")
                         .map(|a| a.value.clone());
                     current = Some(ObjectResource {
                         id: id.unwrap_or(0),
-                        is_component: obj_type == Some("component") || obj_type.is_none(),
+                        is_component: false,
                         name: obj_name,
                         triangles: None,
                         vertices: Vec::new(),
@@ -208,10 +245,14 @@ fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
                     mesh_vertices.clear();
                     mesh_triangles.clear();
                     components.clear();
+                    has_mesh = false;
                     in_mesh = false;
                     in_components = false;
                 }
-                "mesh" if current.is_some() => in_mesh = true,
+                "mesh" if current.is_some() => {
+                    in_mesh = true;
+                    has_mesh = true;
+                }
                 "components" if current.is_some() => in_components = true,
                 "vertex" if in_mesh => {
                     let x = attr_f64(&attributes, "x");
@@ -261,17 +302,16 @@ fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
             Ok(XmlEvent::EndElement { name, .. }) => match name.local_name.as_str() {
                 "object" => {
                     if let Some(mut object) = current.take() {
+                        // The kind follows the content: a `<mesh>` makes a mesh
+                        // object; otherwise the (possibly empty) component list.
+                        object.is_component = !has_mesh;
                         if object.is_component {
                             object.components = std::mem::take(&mut components);
                         } else {
                             object.vertices = std::mem::take(&mut mesh_vertices);
                             object.triangles = Some(std::mem::take(&mut mesh_triangles));
                         }
-                        let id = object.id as usize;
-                        if objects.len() <= id {
-                            objects.resize(id + 1, None);
-                        }
-                        objects[id] = Some(object);
+                        objects.insert(object.id, object);
                     }
                 }
                 "mesh" => in_mesh = false,
@@ -344,47 +384,113 @@ fn compose(parent: &cw_math::Matrix4, local: &cw_math::Matrix4) -> cw_math::Matr
     out
 }
 
-/// Emits one body per mesh leaf reached from `object` under `accumulated`.
-///
-/// A mesh object with no triangles adds nothing. A components object is
-/// expanded through the recursive helper carrying the accumulated transform
-/// (the settled per-item routine); at each mesh leaf the same
-/// unit scale is applied. The `depth` guard breaks cyclic component references
-/// — a deliberate divergence: Fusion's cycle handling is
-/// not reproduced.
-fn emit_leaves(
-    object: &ObjectResource,
-    accumulated: &cw_math::Matrix4,
-    cm_per_unit: f64,
-    objects: &[Option<ObjectResource>],
-    bodies: &mut Vec<MeshBody>,
-    depth: usize,
-) -> Result<(), MeshError> {
-    if depth > 64 {
-        return Ok(()); // cyclic reference guard (deliberate divergence).
+/// How much one object expands to: mesh instances (bodies) and vertices plus
+/// triangles over all of them. Saturating, so a huge expansion is counted
+/// without overflow.
+#[derive(Clone, Copy, Default)]
+struct Expansion {
+    leaves: u64,
+    elements: u64,
+}
+
+impl Expansion {
+    fn plus(self, other: Expansion) -> Expansion {
+        Expansion {
+            leaves: self.leaves.saturating_add(other.leaves),
+            elements: self.elements.saturating_add(other.elements),
+        }
     }
-    if object.is_component {
-        for (child_id, transform) in &object.components {
-            let Some(child) = objects.get(*child_id as usize).and_then(|o| o.as_ref()) else {
+}
+
+/// Validates the component graph and sizes its expansion, memoised per object.
+struct Census<'a> {
+    objects: &'a HashMap<u32, ObjectResource>,
+    memo: HashMap<u32, Expansion>,
+    /// Ids of the components objects on the active expansion path.
+    path: Vec<u32>,
+}
+
+impl Census<'_> {
+    /// The expansion of `object`.
+    ///
+    /// # Errors
+    /// Code 2 for a missing child, a cycle on the active path, or nesting past
+    /// [`MAX_COMPONENT_DEPTH`].
+    fn count(&mut self, object: &ObjectResource) -> Result<Expansion, MeshError> {
+        if !object.is_component {
+            let triangles = object.triangles.as_deref().unwrap_or(&[]);
+            if triangles.is_empty() {
+                return Ok(Expansion::default());
+            }
+            return Ok(Expansion {
+                leaves: 1,
+                elements: (object.vertices.len() as u64).saturating_add(triangles.len() as u64),
+            });
+        }
+        if let Some(known) = self.memo.get(&object.id) {
+            return Ok(*known);
+        }
+        if self.path.contains(&object.id) {
+            return Err(MeshError::internal(format!(
+                "3mf: object {} contains itself through its components",
+                object.id
+            )));
+        }
+        if self.path.len() >= MAX_COMPONENT_DEPTH {
+            return Err(MeshError::internal(format!(
+                "3mf: components nest deeper than {MAX_COMPONENT_DEPTH} levels"
+            )));
+        }
+        self.path.push(object.id);
+        let mut total = Expansion::default();
+        for (child_id, _) in &object.components {
+            let Some(child) = self.objects.get(child_id) else {
                 // Settled (2026-12-21): a null component reference fails the
                 // walk — the import fails.
                 return Err(MeshError::internal(format!(
                     "3mf: component references missing object {child_id}"
                 )));
             };
+            total = total.plus(self.count(child)?);
+        }
+        self.path.pop();
+        self.memo.insert(object.id, total);
+        Ok(total)
+    }
+}
+
+/// Emits one body per mesh leaf reached from `object` under `accumulated`.
+///
+/// A mesh object with no triangles adds nothing. A components object is
+/// expanded recursively, carrying the accumulated transform; at each mesh
+/// leaf the same unit scale is applied. The graph has already passed
+/// [`Census::count`], so every reference resolves, there is no cycle and the
+/// expansion is within budget.
+fn emit_leaves(
+    object: &ObjectResource,
+    accumulated: &cw_math::Matrix4,
+    cm_per_unit: f64,
+    objects: &HashMap<u32, ObjectResource>,
+    bodies: &mut Vec<MeshBody>,
+) {
+    if object.is_component {
+        for (child_id, transform) in &object.components {
+            let Some(child) = objects.get(child_id) else {
+                continue; // unreachable after the census.
+            };
             let local = transform
                 .as_deref()
                 .and_then(parse_transform)
                 .unwrap_or_else(cw_math::Matrix4::default);
             let next = compose(accumulated, &local);
-            emit_leaves(child, &next, cm_per_unit, objects, bodies, depth + 1)?;
+            emit_leaves(child, &next, cm_per_unit, objects, bodies);
         }
-        return Ok(());
+        return;
     }
     // A mesh leaf: a mesh object with no triangles adds nothing.
     let triangles = object.triangles.as_deref().unwrap_or(&[]);
     if triangles.is_empty() {
-        return Ok(());
+        return;
     }
     let mut mesh = PolygonMesh::new();
     for vertex in &object.vertices {
@@ -407,7 +513,6 @@ fn emit_leaves(
     );
     *body.mesh_mut() = mesh;
     bodies.push(body);
-    Ok(())
 }
 
 /// Applies a Matrix4 to a point (column-vector convention).
