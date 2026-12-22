@@ -36,7 +36,7 @@ impl<A> fmt::Debug for EventHandler<A> {
 impl<A: 'static> EventHandler<A> {
     /// A handler that runs `notify` for each firing.
     pub fn new(notify: impl FnMut(&mut A) + 'static) -> Self {
-        let cell: Rc<RefCell<dyn FnMut(&mut A)>> = Rc::new(RefCell::new(notify));
+        let cell: Rc<Callback<A>> = Rc::new(RefCell::new(notify));
         Self { inner: cell }
     }
 }
