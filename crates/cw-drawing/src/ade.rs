@@ -7,14 +7,13 @@
 //! come along as child views.
 
 use cw_math::{Point2, Vector3};
-use cw_topology::EdgeId;
 
 use crate::drawing::Drawing;
 use crate::drawing::ViewId;
 use crate::enums::{ViewOrientationTypes, ViewTypes};
 use crate::error::DrawingResult;
 use crate::geometry2d::ViewGeometry;
-use crate::projection::EdgeCurve3;
+use crate::projection::{CurveOrigin, EdgeCurve3};
 
 /// The tolerance the engine compares sheet points with.
 pub const POINT_TOLERANCE: f64 = 1e-6;
@@ -76,10 +75,8 @@ pub enum CurveShape {
 /// One model edge as the engine sees it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewCurve {
-    /// Body index of the view's design.
-    pub body: usize,
-    /// The model edge.
-    pub edge: EdgeId,
+    /// The source: a model edge or the silhouette of a face.
+    pub origin: CurveOrigin,
     /// Its shape on the sheet.
     pub shape: CurveShape,
     /// The whole edge in 3D, placed on the sheet.
@@ -179,8 +176,8 @@ pub fn engine_view(drawing: &Drawing, view: ViewId) -> DrawingResult<Option<Engi
                     end: *end,
                 },
                 vec![
-                    point(*start, start_z, PointRole::Start, Some(e.start_vertex)),
-                    point(*end, end_z, PointRole::End, Some(e.end_vertex)),
+                    point(*start, start_z, PointRole::Start, e.start_vertex),
+                    point(*end, end_z, PointRole::End, e.end_vertex),
                 ],
                 None,
             ),
@@ -218,8 +215,8 @@ pub fn engine_view(drawing: &Drawing, view: ViewId) -> DrawingResult<Option<Engi
                         closed: false,
                     },
                     vec![
-                        point(s, start_z, PointRole::Start, Some(e.start_vertex)),
-                        point(en, end_z, PointRole::End, Some(e.end_vertex)),
+                        point(s, start_z, PointRole::Start, e.start_vertex),
+                        point(en, end_z, PointRole::End, e.end_vertex),
                     ],
                     Some(c),
                 )
@@ -227,8 +224,7 @@ pub fn engine_view(drawing: &Drawing, view: ViewId) -> DrawingResult<Option<Engi
             other => (CurveShape::General(other.clone()), Vec::new(), None),
         };
         out.curves.push(ViewCurve {
-            body: e.body,
-            edge: e.edge,
+            origin: e.origin,
             shape,
             model: e.curve.clone(),
             visible: e.visible,
