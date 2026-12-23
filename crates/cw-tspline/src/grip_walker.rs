@@ -191,6 +191,20 @@ impl<'s> Groups<'s> {
         self.groups.get(&vertex)
     }
 
+    /// Every grip of a vertex in the kernel's iteration order: the group's
+    /// grips block by block, then the position grip.
+    pub(crate) fn grips_of(&self, vertex: i32) -> Vec<i32> {
+        let mut out: Vec<i32> = self
+            .group(vertex)
+            .map(|g| g.cells.iter().copied().filter(|&c| c != -1).collect())
+            .unwrap_or_default();
+        let position = self.position_grip(vertex);
+        if position != -1 {
+            out.push(position);
+        }
+        out
+    }
+
     /// Whether a vertex has extra grips.
     pub(crate) fn has_group(&self, vertex: i32) -> bool {
         self.group(vertex).is_some_and(|g| g.n() != 0)
