@@ -383,7 +383,7 @@ mod tests {
     fn delete_by_name_removes_a_feature() {
         let mut design = design();
         design.add_feature(FeatureClass::Box, &[]).unwrap();
-        let value = run(&mut design, &json!({"featureNames": ["Box1"]}));
+        let value = run(&mut design, &json!({"featureNames": ["BoxPrimitive1"]}));
         assert_eq!(value["success"], true);
         assert_eq!(value["deletedCount"], 1);
         assert!(design.entries().is_empty());
@@ -395,15 +395,15 @@ mod tests {
         design.add_feature(FeatureClass::Box, &[]).unwrap();
         let value = run(
             &mut design,
-            &json!({"featureNames": ["Nope", "Box1", "AlsoNope"]}),
+            &json!({"featureNames": ["Nope", "BoxPrimitive1", "AlsoNope"]}),
         );
         assert_eq!(value["success"], true);
         assert_eq!(value["deletedCount"], 1);
         assert_eq!(value["notFound"], json!(["Nope", "AlsoNope"]));
         // Names are case-sensitive (§6).
-        let value = run(&mut design, &json!({"featureNames": ["box1"]}));
+        let value = run(&mut design, &json!({"featureNames": ["boxprimitive1"]}));
         assert_eq!(value["deletedCount"], 0);
-        assert_eq!(value["notFound"], json!(["box1"]));
+        assert_eq!(value["notFound"], json!(["boxprimitive1"]));
         // Nothing matched: `notFound` is present even when empty.
         let value = run(&mut design, &json!({"featureNames": []}));
         assert_eq!(value["notFound"], json!([]));
@@ -422,10 +422,10 @@ mod tests {
         design.add_feature(FeatureClass::Cylinder, &[]).unwrap();
         design.add_feature(FeatureClass::Sphere, &[]).unwrap();
         // Delete the two outer features by name; the middle one survives.
-        let value = run(&mut design, &json!({"featureNames": ["Box1", "Sphere1"]}));
+        let value = run(&mut design, &json!({"featureNames": ["BoxPrimitive1", "Sphere1"]}));
         assert_eq!(value["deletedCount"], 2);
         assert_eq!(design.entries().len(), 1);
-        assert_eq!(design.entry_name(design.entries()[0]).unwrap(), "Cylinder1");
+        assert_eq!(design.entry_name(design.entries()[0]).unwrap(), "CylinderPrimitive1");
     }
 
     #[test]
