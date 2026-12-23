@@ -53,6 +53,15 @@ pub(crate) struct Span {
     turning: Option<f64>,
     /// For a spline, the piece of the spline over the span, until the span is halved.
     pub piece: Option<Bs3>,
+    /// The span's hull, once made.
+    pub(crate) hull: Option<super::hull::Hull>,
+}
+
+impl Span {
+    /// The span's halves, if it has been halved.
+    pub(crate) fn halves_made(&self) -> Option<(usize, usize)> {
+        self.halves
+    }
 }
 
 /// The spans of one curve and the curve points they share.
@@ -88,6 +97,7 @@ impl<'a> SpanTree<'a> {
             cone: SpanCone::default(),
             turning: None,
             piece: None,
+            hull: None,
         });
         if let KernelCurve::Spline { curve: c, .. } = curve {
             let lo = (tree.points[1].p(), tree.points[1].tangent());
@@ -202,6 +212,7 @@ impl<'a> SpanTree<'a> {
             cone: SpanCone::default(),
             turning: None,
             piece: None,
+            hull: None,
         });
         self.spans.len() - 1
     }
