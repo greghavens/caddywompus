@@ -163,6 +163,12 @@ impl Transf {
         out
     }
 
+    /// The kernel's `rotate_transf` about an axis through the origin: a rotation by `angle`
+    /// about `axis`, flagged as rotating when the angle is not zero.
+    pub fn rotation(angle: f64, axis: [f64; 3]) -> Self {
+        Self::new(rotation(angle, axis), [0.0; 3], 1.0, angle != 0.0, false, false)
+    }
+
     /// A position moved by the transform.
     pub fn position(&self, p: [f64; 3]) -> [f64; 3] {
         if self.identity {
@@ -186,6 +192,29 @@ impl Transf {
         let s = self.scale;
         [q[0] * s, q[1] * s, s * q[2]]
     }
+}
+
+/// The kernel's rotation matrix (`ASM::rotation`) by `angle` about `axis`, made a unit vector
+/// first, each entry worked out as the kernel does.
+pub fn rotation(angle: f64, axis: [f64; 3]) -> Matrix {
+    let [x, y, z] = unit(axis);
+    let s = angle.sin();
+    let c = angle.cos();
+    let k = 1.0 - c;
+    let kx = k * x;
+    let ky = k * y;
+    let kz = k * z;
+    [
+        kx * x + c,
+        kx * y + s * z,
+        kx * z - s * y,
+        ky * x - s * z,
+        ky * y + c,
+        ky * z + s * x,
+        kz * x + s * y,
+        kz * y - s * x,
+        kz * z + c,
+    ]
 }
 
 /// The kernel's unit vector: the vector divided by its length, or zero when its square length
