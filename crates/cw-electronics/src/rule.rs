@@ -243,8 +243,6 @@ pub struct Sizing {
     pub match_outer: Option<bool>,
     /// Non-functional pads: whether they are removed.
     pub remove_nf_pads: Option<bool>,
-    /// The layers on which the library pad diameter is honoured, as a bit set.
-    pub use_diameter: Option<i32>,
 }
 
 /// The built-in identity of the teardrop rule whose ratios are the trace pair.
@@ -587,7 +585,10 @@ impl RuleSet {
     /// The built-in rule with an identity.
     #[must_use]
     pub fn builtin(&self, id: u8) -> Option<&Rule> {
-        self.lists.values().flatten().find(|r| r.builtin == Some(id))
+        self.lists
+            .values()
+            .flatten()
+            .find(|r| r.builtin == Some(id))
     }
 
     /// Appends a rule to its kind's list.
