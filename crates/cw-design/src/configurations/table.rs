@@ -188,15 +188,9 @@ impl FeatureAspect {
         match self {
             Self::ThreadSize => &[Self::ThreadType],
             Self::ThreadDesignation => &[Self::ThreadType, Self::ThreadSize],
-            Self::ThreadClass => &[
-                Self::ThreadType,
-                Self::ThreadSize,
-                Self::ThreadDesignation,
-            ],
+            Self::ThreadClass => &[Self::ThreadType, Self::ThreadSize, Self::ThreadDesignation],
             Self::ClearanceHoleType => &[Self::ClearanceHoleStandard],
-            Self::ClearanceHoleSize => {
-                &[Self::ClearanceHoleStandard, Self::ClearanceHoleType]
-            }
+            Self::ClearanceHoleSize => &[Self::ClearanceHoleStandard, Self::ClearanceHoleType],
             _ => &[],
         }
     }
