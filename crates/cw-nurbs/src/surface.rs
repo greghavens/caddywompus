@@ -689,7 +689,7 @@ impl NurbsSurface {
     /// True when the boundary row of `dir` at the start or end collapses to a point: its
     /// consecutive control points lie within a squared distance of `1e-12` (weights
     /// ignored).
-    pub(crate) fn row_collapsed(&self, dir: Direction, at_end: bool) -> bool {
+    pub fn row_collapsed(&self, dir: Direction, at_end: bool) -> bool {
         let (axis, other) = match dir {
             Direction::U => (&self.u, &self.v),
             Direction::V => (&self.v, &self.u),
