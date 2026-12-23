@@ -313,7 +313,7 @@ impl Canvas {
     }
 
     /// `opacity` (set): no range check; an unchanged value does nothing; otherwise the
-    /// value / 100 is stored as a 32-bit float (`UNCERTAIN.md` U-IMG-1 note on range).
+    /// value / 100 is stored as a 32-bit float.
     pub fn set_opacity(&mut self, v: i32) -> bool {
         if v != self.opacity() {
             self.opacity = (f64::from(v) / 100.0) as f32;
@@ -340,7 +340,7 @@ impl Canvas {
     }
 
     /// `imageFilename` (set): replaces and re-embeds the image; on failure the old image
-    /// and name stay (`UNCERTAIN.md` U-IMG-7).
+    /// and name stay.
     ///
     /// # Errors
     /// Code 3 for an unusable image.
