@@ -2129,6 +2129,12 @@ impl Default for GenericTagAttribDef {
 }
 
 impl GenericTagAttribDef {
+    /// Whether the tag is copied when the kernel copies its owner; the installed copy
+    /// callback decides, and without one it is.
+    pub fn copyable(&self) -> bool {
+        crate::copy_callback::naming_tag_copyable()
+    }
+
     /// Moves each of `ids` to the end of every entry's operation ids, negated first when
     /// `negate` is set. `false` when `ids` is empty.
     pub fn prepend_operation_ids(&mut self, ids: &[i32], negate: bool) -> bool {
