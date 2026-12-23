@@ -78,7 +78,9 @@ impl<T: Clone> Default for RTree<T> {
 }
 
 /// Splits `entries` (17 of them) into two groups, returning `(group1, box1, group2, box2)`.
-fn redistribute<E: Clone>(entries: &[(RBox, E)]) -> (Vec<(RBox, E)>, RBox, Vec<(RBox, E)>, RBox) {
+type Split<E> = (Vec<(RBox, E)>, RBox, Vec<(RBox, E)>, RBox);
+
+fn redistribute<E: Clone>(entries: &[(RBox, E)]) -> Split<E> {
     let n = entries.len();
     let (mut seed1, mut seed2) = (0usize, 1usize);
     let mut greatest = 0.0f64;
