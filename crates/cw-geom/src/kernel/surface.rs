@@ -244,15 +244,15 @@ impl<'a> KernelSurface<'a> {
             Self::Plane { reverse_v, .. } => *reverse_v,
             Self::Cone {
                 cosine, reverse_u, ..
-            } => (*cosine <= 0.0 && *cosine != 0.0) == *reverse_u,
+            } => (*cosine < 0.0) == *reverse_u,
             Self::Sphere {
                 radius, reverse_v, ..
-            } => (*radius <= 0.0 && *radius != 0.0) == *reverse_v,
+            } => (*radius < 0.0) == *reverse_v,
             Self::Torus {
                 minor_radius,
                 reverse_v,
                 ..
-            } => (*minor_radius <= 0.0 && *minor_radius != 0.0) == *reverse_v,
+            } => (*minor_radius < 0.0) == *reverse_v,
             Self::Spline { .. } => false,
         }
     }
@@ -409,7 +409,7 @@ impl<'a> KernelSurface<'a> {
                     return false;
                 }
                 let mut apex = -len(*major) / (scale * sine);
-                if *reverse_u != (*cosine <= 0.0 && *cosine != 0.0) {
+                if *reverse_u != (*cosine < 0.0) {
                     apex = -apex;
                 }
                 (t - apex).abs() < APEX_TOLERANCE
@@ -615,7 +615,7 @@ impl<'a> KernelSurface<'a> {
                 let h = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
                 d = [d[0] - n[0] * h, d[1] - n[1] * h, d[2] - h * n[2]];
                 if sine.abs() < RESNOR {
-                    if *cosine <= 0.0 && *cosine != 0.0 {
+                    if *cosine < 0.0 {
                         d = neg(d);
                     }
                     return normalise(d);
@@ -633,7 +633,7 @@ impl<'a> KernelSurface<'a> {
             }
             Self::Sphere { centre, radius, .. } => {
                 let n = normalise([pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]]);
-                if *radius <= 0.0 && *radius != 0.0 {
+                if *radius < 0.0 {
                     neg(n)
                 } else {
                     n
@@ -656,7 +656,7 @@ impl<'a> KernelSurface<'a> {
                 let k = major_radius / l;
                 q = [k * q[0], k * q[1], k * q[2]];
                 let nn = normalise([d[0] - q[0], d[1] - q[1], d[2] - q[2]]);
-                if *minor_radius <= 0.0 && *minor_radius != 0.0 {
+                if *minor_radius < 0.0 {
                     neg(nn)
                 } else {
                     nn
