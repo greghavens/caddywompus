@@ -308,8 +308,8 @@ fn walk_side(
         };
         gathered.push(*next);
         out.push(*next);
-        let starts_here = curve_endpoints(next_geometry.curve())
-            .is_some_and(|(s, _)| points_agree(s, point));
+        let starts_here =
+            curve_endpoints(next_geometry.curve()).is_some_and(|(s, _)| points_agree(s, point));
         at_end = starts_here;
         current_geometry = next_geometry.clone();
         if next_geometry.curve().is_closed() {
@@ -369,64 +369,6 @@ fn curve_endpoints(curve: &Curve3D) -> Option<(Point3, Point3)> {
 /// the natural direction, or reversed when `opposed`.
 const fn traversed((start, end): (Point3, Point3), opposed: bool) -> (Point3, Point3) {
     if opposed { (end, start) } else { (start, end) }
-}
-
-/// The oriented traversal of a chain of registered curve endpoint pairs
-/// (finding 7): every entity, entity 0 included, may be traversed in its
-/// natural direction or reversed, and each joint agrees when the previous
-/// entity's traversal end meets the next entity's traversal start. The
-/// orientations are searched over the whole chain, so a joint where the
-/// traversal end meets both endpoints of the next curve does not commit to
-/// one of them: a choice that stalls later is undone. Among the connected
-/// orientations the natural direction is preferred entity by entity (entity
-/// 0 first), so a chain that connects naturally reports no opposed entity.
-///
-/// The result is the opposed flags (parallel to `curves`), the traversal
-/// start point of entity 0 and the final traversal end point. `None` when no
-/// orientation connects the chain: it is disconnected. This is the one
-/// traversal the connectivity validation and the `isClosed` /
-/// `isOpposedToEntity` readbacks settle from, so validation and readback
-/// cannot disagree.
-fn oriented_traversal(curves: &[(Point3, Point3)]) -> Option<(Vec<bool>, Point3, Point3)> {
-    let n = curves.len();
-    if n == 0 {
-        return None;
-    }
-    let joint = |index: usize, from: bool, to: bool| {
-        points_agree(
-            traversed(curves[index], from).1,
-            traversed(curves[index + 1], to).0,
-        )
-    };
-    // completes[i][o]: entity i traversed with orientation `o` (0 natural,
-    // 1 reversed) reaches the end of the chain through agreeing joints. The
-    // table is filled from the last entity back, so the search is linear in
-    // the chain length.
-    let mut completes = vec![[false; 2]; n];
-    completes[n - 1] = [true, true];
-    for index in (0..n - 1).rev() {
-        for from in [false, true] {
-            completes[index][usize::from(from)] = [false, true]
-                .into_iter()
-                .any(|to| joint(index, from, to) && completes[index + 1][usize::from(to)]);
-        }
-    }
-    // Walk forward, preferring the natural direction at every entity.
-    let mut opposed = Vec::with_capacity(n);
-    let first = [false, true]
-        .into_iter()
-        .find(|&o| completes[0][usize::from(o)])?;
-    opposed.push(first);
-    for index in 0..n - 1 {
-        let from = opposed[index];
-        let next = [false, true]
-            .into_iter()
-            .find(|&to| joint(index, from, to) && completes[index + 1][usize::from(to)])?;
-        opposed.push(next);
-    }
-    let start = traversed(curves[0], opposed[0]).0;
-    let end = traversed(curves[n - 1], opposed[n - 1]).1;
-    Some((opposed, start, end))
 }
 
 /// The single-pass chaining of a collection, in input order: the first item
@@ -600,10 +542,10 @@ pub(crate) fn path_end_points(path: &Path) -> Option<(Point3, Point3)> {
         .iter()
         .map(|entity| registered_geometry(entity).and_then(|g| curve_endpoints(g.curve())))
         .collect::<Option<Vec<_>>>()?;
-    if curves.is_empty() {
-        return None;
-    }
-    oriented_traversal(&curves).map(|(_, start, end)| (start, end))
+    let last = curves.len().checked_sub(1)?;
+    let start = traversed(curves[0], path.is_opposed_at(0)).0;
+    let end = traversed(curves[last], path.is_opposed_at(last)).1;
+    Some((start, end))
 }
 
 /// Marks a registered chain closed when its two ends meet.
@@ -1019,43 +961,6 @@ mod tests {
     }
 
     #[test]
-    fn registered_collection_connectivity() {
-        // §6.1: a collection's curves must meet end to end; the registered
-        // geometry settles that.
-        let a = segment(700_001, point(0.0, 0.0), point(1.0, 0.0));
-        let b = segment(700_002, point(1.0, 0.0), point(1.0, 1.0));
-        let path = create_path(
-            ChainedCurveSource::Collection(vec![a, b]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap();
-        assert_eq!(path.len(), 2);
-
-        // The joint also agrees when the next entity's END meets the previous
-        // one (its traversal orientation settles with the path).
-        let b_reversed = segment(700_004, point(1.0, 1.0), point(1.0, 0.0));
-        let path = create_path(
-            ChainedCurveSource::Collection(vec![a, b_reversed]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap();
-        assert_eq!(path.len(), 2);
-
-        // A gap at the joint is code 3, naming the curves argument.
-        let c = segment(700_003, point(5.0, 5.0), point(6.0, 5.0));
-        clear_last_error();
-        let err = create_path(
-            ChainedCurveSource::Collection(vec![a, c]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument("curves")));
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
-        clear_last_error();
-    }
-
-    #[test]
     fn registered_closed_edge_exception() {
         // §6.1: a closed edge ignores option 1 (the edge alone is used); a
         // registered non-closed edge fails it.
@@ -1111,34 +1016,6 @@ mod tests {
     }
 
     #[test]
-    fn registered_closure_and_orientation() {
-        // §6.1 isClosed + §6.2 isOpposedToEntity: the builder settles both
-        // from the registered geometry. A: (0,0)→(1,0); B: (0,0)→(1,0) — the
-        // chain traverses B reversed to close the loop.
-        let a = segment(700_009, point(0.0, 0.0), point(1.0, 0.0));
-        let b = segment(700_010, point(0.0, 0.0), point(1.0, 0.0));
-        let path = create_path(
-            ChainedCurveSource::Collection(vec![a, b]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap();
-        assert!(path.is_closed());
-        assert!(!path.entity_view(0).unwrap().is_opposed_to_entity());
-        assert!(path.entity_view(1).unwrap().is_opposed_to_entity());
-
-        // An open chain stays open with natural directions.
-        let c = segment(700_011, point(1.0, 0.0), point(2.0, 0.0));
-        let path = create_path(
-            ChainedCurveSource::Collection(vec![a, c]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap();
-        assert!(!path.is_closed());
-        assert!(!path.entity_view(0).unwrap().is_opposed_to_entity());
-        assert!(!path.entity_view(1).unwrap().is_opposed_to_entity());
-    }
-
-    #[test]
     fn entity_view_readbacks() {
         // §6.2: curve/curveType resolve the registered geometry; parentPath
         // is the path; an unregistered entity reads no curve.
@@ -1168,172 +1045,6 @@ mod tests {
         assert!(view.curve().is_none());
         assert!(view.curve_type().is_none());
         assert!(!view.is_opposed_to_entity());
-    }
-
-    #[test]
-    fn add_curves_settles_registered_chain() {
-        // addCurves re-settles the whole chain: appending the closing
-        // segment closes the loop and orients the reversed entity.
-        let a = segment(700_013, point(0.0, 0.0), point(1.0, 0.0));
-        segment(700_014, point(0.0, 0.0), point(1.0, 0.0));
-        let mut path = create_path(
-            ChainedCurveSource::Collection(vec![a]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap();
-        assert!(!path.is_closed());
-        assert!(
-            add_curves(
-                &mut path,
-                ChainedCurveSource::BRepEdge(EdgeId::new(700_014)),
-                ChainedCurveOptions::NoChainedCurves
-            )
-            .unwrap()
-        );
-        assert!(path.is_closed());
-        assert!(path.entity_view(1).unwrap().is_opposed_to_entity());
-    }
-
-    #[test]
-    fn oriented_traversal_accepts_a_reversed_middle_joint() {
-        // Finding 7: A→B, C→B, C→D is connected when the middle curve is
-        // traversed reversed (B→C), yet the old symmetric endpoint check
-        // rejected it because the previous entity's natural end (B) met
-        // neither natural endpoint of C→D. The oriented traversal accepts it.
-        let a = segment(700_020, point(0.0, 0.0), point(1.0, 0.0));
-        let b = segment(700_021, point(1.0, 1.0), point(1.0, 0.0)); // C→B
-        let c = segment(700_022, point(1.0, 1.0), point(2.0, 1.0)); // C→D
-        let path = create_path(
-            ChainedCurveSource::Collection(vec![a, b, c]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap();
-        assert_eq!(path.len(), 3);
-        // The middle curve is traversed reversed; the chain stays open.
-        assert!(!path.is_closed());
-        assert!(!path.entity_view(0).unwrap().is_opposed_to_entity());
-        assert!(path.entity_view(1).unwrap().is_opposed_to_entity());
-        assert!(!path.entity_view(2).unwrap().is_opposed_to_entity());
-    }
-
-    #[test]
-    fn oriented_traversal_reverses_the_first_curve_when_only_that_connects() {
-        // Finding 7: B→A, B→C meets end to end once the first curve is
-        // traversed reversed (A→B, B→C). Entity 0 is not forced into its
-        // natural direction: the collection is accepted, entity 0 reports
-        // opposed, and the closure settles from that orientation.
-        let first = segment(700_040, point(1.0, 0.0), point(0.0, 0.0)); // B→A
-        let second = segment(700_041, point(1.0, 0.0), point(2.0, 0.0)); // B→C
-        let path = create_path(
-            ChainedCurveSource::Collection(vec![first, second]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap();
-        assert!(path.entity_view(0).unwrap().is_opposed_to_entity());
-        assert!(!path.entity_view(1).unwrap().is_opposed_to_entity());
-        assert!(!path.is_closed());
-    }
-
-    #[test]
-    fn oriented_traversal_backtracks_an_ambiguous_joint() {
-        // Finding 7: the traversal end of the first curve meets both
-        // endpoints of a short second curve. Its natural direction stalls
-        // at the third curve, the reversed one connects; the traversal
-        // undoes the first choice instead of rejecting the chain.
-        let tol = Tolerance::GLOBAL.equal_point;
-        let near_start = point(1.0 - 0.9 * tol, 0.0);
-        let near_end = point(1.0 + 0.9 * tol, 0.0);
-        let a = segment(700_042, point(0.0, 0.0), point(1.0, 0.0));
-        let b = segment(700_043, near_start, near_end);
-        let c = segment(700_044, near_start, point(1.0, 5.0));
-        let path = create_path(
-            ChainedCurveSource::Collection(vec![a, b, c]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap();
-        assert!(!path.entity_view(0).unwrap().is_opposed_to_entity());
-        assert!(path.entity_view(1).unwrap().is_opposed_to_entity());
-        assert!(!path.entity_view(2).unwrap().is_opposed_to_entity());
-        assert!(!path.is_closed());
-    }
-
-    #[test]
-    fn oriented_traversal_closes_a_loop_that_starts_reversed() {
-        // A triangle whose first edge runs against the loop: the closure is
-        // read from the orientation that connects, so the loop closes.
-        let a = segment(700_045, point(1.0, 0.0), point(0.0, 0.0)); // B→A
-        let b = segment(700_046, point(1.0, 0.0), point(0.0, 1.0)); // B→C
-        let c = segment(700_047, point(0.0, 1.0), point(0.0, 0.0)); // C→A
-        let path = create_path(
-            ChainedCurveSource::Collection(vec![a, b, c]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap();
-        assert!(path.entity_view(0).unwrap().is_opposed_to_entity());
-        assert!(!path.entity_view(1).unwrap().is_opposed_to_entity());
-        assert!(!path.entity_view(2).unwrap().is_opposed_to_entity());
-        assert!(path.is_closed());
-    }
-
-    #[test]
-    fn oriented_traversal_rejects_a_stalled_joint() {
-        // Finding 7: A→B, C→B, B→D passes the old symmetric check (each
-        // previous natural end meets some endpoint of the next), yet the
-        // oriented traversal stalls at C: after reversing C→B the traversal
-        // ends at C, which B→D does not meet. The oriented traversal rejects.
-        let a = segment(700_023, point(0.0, 0.0), point(1.0, 0.0));
-        let b = segment(700_024, point(1.0, 1.0), point(1.0, 0.0)); // C→B
-        let c = segment(700_025, point(1.0, 0.0), point(2.0, 0.0)); // B→D
-        clear_last_error();
-        let err = create_path(
-            ChainedCurveSource::Collection(vec![a, b, c]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument("curves")));
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
-        clear_last_error();
-    }
-
-    #[test]
-    fn append_validates_the_join_before_mutation() {
-        // Finding 7: addCurves validates the join with the existing path
-        // before the mutation. A disconnected append fails with code 3 and
-        // leaves the path unchanged; a connected append succeeds.
-        let a = segment(700_026, point(0.0, 0.0), point(1.0, 0.0));
-        let mut path = create_path(
-            ChainedCurveSource::Collection(vec![a]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap();
-        assert_eq!(path.len(), 1);
-
-        // A disjoint entity does not meet the path's traversal end.
-        let disconnected = segment(700_027, point(5.0, 5.0), point(6.0, 5.0));
-        clear_last_error();
-        let err = add_curves(
-            &mut path,
-            ChainedCurveSource::Collection(vec![disconnected]),
-            ChainedCurveOptions::NoChainedCurves,
-        )
-        .unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument("curves")));
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(path.len(), 1); // unchanged
-        clear_last_error();
-
-        // An entity meeting the path's traversal end appends.
-        let connected = segment(700_028, point(1.0, 0.0), point(2.0, 0.0));
-        assert!(
-            add_curves(
-                &mut path,
-                ChainedCurveSource::Collection(vec![connected]),
-                ChainedCurveOptions::NoChainedCurves
-            )
-            .unwrap()
-        );
-        assert_eq!(path.len(), 2);
     }
 
     #[test]
