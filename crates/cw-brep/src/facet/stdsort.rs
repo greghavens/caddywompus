@@ -105,8 +105,7 @@ fn partition<T: Copy>(
     guess_median(v, first, mid, last - 1, less);
     let mut pfirst = mid;
     let mut plast = pfirst + 1;
-    while first < pfirst && !less(&v[pfirst - 1], &v[pfirst]) && !less(&v[pfirst], &v[pfirst - 1])
-    {
+    while first < pfirst && !less(&v[pfirst - 1], &v[pfirst]) && !less(&v[pfirst], &v[pfirst - 1]) {
         pfirst -= 1;
     }
     while plast < last && !less(&v[plast], &v[pfirst]) && !less(&v[pfirst], &v[plast]) {
@@ -204,7 +203,7 @@ fn pop_heap_hole_by_index<T: Copy>(
         v[first + hole] = v[first + idx];
         hole = idx;
     }
-    if bottom > 0 && idx == max_non_leaf && bottom % 2 == 0 {
+    if bottom > 0 && idx == max_non_leaf && bottom.is_multiple_of(2) {
         v[first + hole] = v[first + bottom - 1];
         hole = bottom - 1;
     }
