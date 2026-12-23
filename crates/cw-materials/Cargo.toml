@@ -14,6 +14,8 @@ flate2 = { version = "1.1.9", default-features = false, features = ["zlib"] }
 cw-zip = { path = "../cw-zip" }
 # Matrices and vectors of the texture map controls.
 cw-math = { path = "../cw-math" }
+# Unit names of the stored unit codes.
+cw-units = { path = "../cw-units" }
 # Stock zlib, built from source and linked statically (same pin as cw-zip): the system
 # zlib on some distros is zlib-ng, whose deflate output diverges from stock zlib. Its
 # level-6 output reproduces prism_library.spdc byte for byte.
