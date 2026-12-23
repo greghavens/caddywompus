@@ -608,6 +608,19 @@ mod builtin {
         );
         d.set_config_cell_asset(&cell, None).unwrap();
         assert_eq!(d.appearance(&owner).unwrap(), None);
+
+        // A built-in theme table takes other kinds of column too, and the column found
+        // there answers a later add to the top table.
+        let p = d
+            .add_user_parameter("thick", &expr("2 mm"), "mm", "")
+            .unwrap();
+        let pc = d.add_config_parameter_column(&at, p).unwrap();
+        assert_eq!(d.config_columns(&at).unwrap().len(), 3);
+        let again = d.add_config_parameter_column(&top, p).unwrap();
+        assert_eq!(
+            d.config_column_id(&again).unwrap(),
+            d.config_column_id(&pc).unwrap()
+        );
     }
 
     #[test]
