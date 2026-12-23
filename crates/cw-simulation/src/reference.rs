@@ -364,6 +364,15 @@ impl EntityRegistry {
             .filter(|f| self.contains(f))
     }
 
+    /// The alive edges that bound the face, in edge order.
+    pub fn edges_of_face(&self, face: EntityRef) -> impl Iterator<Item = EntityRef> + '_ {
+        self.edge_faces
+            .iter()
+            .filter(move |(_, faces)| faces.contains(&(face.body, face.entity)))
+            .map(|(&(b, e), _)| EntityRef::entity(b, e, EntityKind::Edge))
+            .filter(|e| self.contains(e))
+    }
+
     /// Records the engagement range of a threaded cylindrical face (§10.4): the
     /// range `(start, end)` measured along the bolt axis from the head plane.
     /// The face must be alive; returns false otherwise.
