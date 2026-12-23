@@ -2103,6 +2103,18 @@ impl Constraint2D {
                 line2,
             } => {
                 let p = pt(geom.body_a.unwrap(), *point);
+                let (dx, dy) = (line2.x - line1.x, line2.y - line1.y);
+                let local_len = dx.hypot(dy);
+                if equations && local_len > 0.0 {
+                    // The equation row is the line's normal form in its body's frame:
+                    // `(R n)·(p − t) − n·l1`, n the local unit normal. It equals the
+                    // distance below for a unit rotation.
+                    let (nx, ny) = (dy / local_len, -dx / local_len);
+                    let lp = ctx.pose(geom.body_b.unwrap());
+                    let n = V2::new(lp.a00 * nx + lp.a01 * ny, lp.a10 * nx + lp.a11 * ny);
+                    out[0] = n.dot(p.minus(lp.origin())) - R::c(nx * line1.x + ny * line1.y);
+                    return;
+                }
                 let l1 = pt(geom.body_b.unwrap(), *line1);
                 let l2 = pt(geom.body_b.unwrap(), *line2);
                 let d = l2.minus(l1);

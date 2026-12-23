@@ -81,6 +81,14 @@ impl SketchVcsInterface {
         self.system.set_grounded(body, true)
     }
 
+    /// Removes `body`'s rotation freedom: it only translates in every solve.
+    ///
+    /// # Errors
+    /// [`SolverError::InvalidHandle`] for an unknown body.
+    pub fn remove_rotation_freedom(&mut self, body: usize) -> Result<(), SolverError> {
+        self.system.lock_rotation(body, None)
+    }
+
     /// A circle body centred at `center` with a variable radius starting at `radius`.
     ///
     /// # Errors

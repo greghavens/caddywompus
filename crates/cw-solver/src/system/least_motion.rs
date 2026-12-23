@@ -1143,16 +1143,39 @@ impl ConstraintSystem {
     /// Grounded and externally driven bodies never move. On failure every body is back at
     /// its pose from before the call.
     ///
+    /// When the new constraint is a signed point-line or line-line distance, or a
+    /// point-point distance above the linear tolerance that no dimension variable drives,
+    /// every numeric solve of the call starts with the least-motion descent (see
+    /// [`least_motion_descent`](super::least_motion_descent)).
+    ///
     /// # Errors
     /// [`SolverError::InvalidHandle`] for an unknown handle; numerical failures of the
     /// solve.
     pub fn min_movement_solve(&mut self, new: usize) -> Result<ConstraintStatus, SolverError> {
+        let lin = self.tol.linear_tolerance();
+        let descent = match self.constraint(new) {
+            Some(Constraint2D::SignedPointLineDistance { .. })
+            | Some(Constraint2D::SignedLineLineDistance { .. }) => true,
+            Some(Constraint2D::PointPointDistance { value, .. }) => {
+                value.abs() > lin && self.dimension_variable(new).is_none()
+            }
+            _ => false,
+        };
+        let prior = std::mem::replace(&mut self.descent, descent);
+        let result = self.min_movement_trials(new);
+        self.descent = prior;
+        result
+    }
+
+    /// The trials of [`Self::min_movement_solve`].
+    fn min_movement_trials(&mut self, new: usize) -> Result<ConstraintStatus, SolverError> {
         let bodies = self
             .constraint(new)
             .ok_or(SolverError::InvalidHandle)?
             .bodies();
         self.validate_poses(None)?;
         let start = self.poses();
+        self.prepare();
         let cons = self.active_solve_list();
         let first = bodies.iter().copied().min();
         let second = bodies.iter().copied().max();

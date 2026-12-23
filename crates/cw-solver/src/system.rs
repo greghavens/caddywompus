@@ -445,6 +445,9 @@ pub struct ConstraintSystem {
     globalized: bool,
     solve_count: u64,
     solve_mode: u32,
+    /// A least-motion solve is running whose new constraint asks for the descent
+    /// ([`least_motion_descent`]) before every numeric solve.
+    descent: bool,
     /// Bodies placed by the current solve (cleared when a full solve starts).
     positioned: Vec<bool>,
     /// Bodies placed by a one-body solve (stays set).
@@ -535,6 +538,7 @@ impl ConstraintSystem {
             globalized: false,
             solve_count: 0,
             solve_mode: 0,
+            descent: false,
             positioned: Vec::new(),
             solved_externally: Vec::new(),
             quick_solve_armed: false,
@@ -2453,7 +2457,12 @@ impl ConstraintSystem {
             problem.column_pivoting =
                 rows > 0 && linsolve::near_singular(&jac, rows, layout.unknowns.len());
         }
-        let outcome = solve_attempts(&mut problem, &x0, single, linear_tol)?;
+        let start_x = if problem.system.descent {
+            least_motion_descent(&mut problem, &x0, single)?
+        } else {
+            x0
+        };
+        let outcome = solve_attempts(&mut problem, &start_x, single, linear_tol)?;
         match outcome {
             AttemptsOutcome::Accepted {
                 x,
@@ -4161,6 +4170,13 @@ trait AttemptProblem {
     /// The correction step at `x` (the minimum-norm solution of the independent rows of
     /// `J dx = -r`); `None` when the linear solve fails, which ends the attempt.
     fn step_at(&mut self, x: &[f64]) -> Result<Option<Vec<f64>>, SolverError>;
+    /// The steepest-descent direction of the squared equation norm at `x`, `−2 Jᵀ r`;
+    /// `None` when the problem offers none (the least-motion descent is then skipped).
+    fn descent_at(&mut self, _x: &[f64]) -> Option<Vec<f64>> {
+        None
+    }
+    /// Rescales every body's rotation unknowns in `x` to unit length.
+    fn normalize(&self, _x: &mut [f64]) {}
     /// Whether every constraint passes the strict met test at `x`.
     fn accepted_at(&mut self, x: &[f64]) -> bool;
     /// Resets the unknowns the row build overwrites before a step (the square-root
@@ -4651,6 +4667,35 @@ impl AttemptProblem for SystemProblem<'_> {
         }
     }
 
+    fn descent_at(&mut self, x: &[f64]) -> Option<Vec<f64>> {
+        let st = self.state_at(x);
+        let r = self.equation_values(&st);
+        let (jac, rows) = self.jacobian(&st);
+        let n = self.layout.unknowns.len();
+        let mut g = vec![0.0; n];
+        for (row, &ri) in r.iter().enumerate().take(rows) {
+            for (j, gj) in g.iter_mut().enumerate() {
+                *gj -= 2.0 * jac[row * n + j] * ri;
+            }
+        }
+        Some(g)
+    }
+
+    fn normalize(&self, x: &mut [f64]) {
+        let unknowns = &self.layout.unknowns;
+        for (i, &u) in unknowns.iter().enumerate() {
+            let Unknown::P0(b) = u else { continue };
+            let Some(j) = unknowns.iter().position(|&v| v == Unknown::P1(b)) else {
+                continue;
+            };
+            let len = x[i].hypot(x[j]);
+            if len > 0.0 {
+                x[i] /= len;
+                x[j] /= len;
+            }
+        }
+    }
+
     fn refresh(&mut self, x: &mut [f64]) {
         let mut st = self.state_at(x);
         ConstraintSystem::refresh_square_roots(&mut st, self.cons);
@@ -4705,6 +4750,92 @@ struct AttemptOutcome {
     /// The attempt reached its threshold (step or residual norm), or settled at a
     /// residual of at most [`SETTLED_NORM`].
     converged: bool,
+}
+
+/// Steps the least-motion descent may take; the step after the last one is computed and
+/// dropped.
+const DESCENT_STEPS: usize = 20;
+
+/// The weight of the pull back toward the starting point in the descent direction.
+const DESCENT_ANCHOR: f64 = 0.01;
+
+/// Step halvings per descent step.
+const DESCENT_HALVINGS: usize = 10;
+
+/// The least-motion descent that runs before the solve attempts when a least-motion solve
+/// changes a distance (see [`ConstraintSystem::min_movement_solve`]). From `x0` it follows
+/// `g + 0.01 (x − x0)`, `g = −2 Jᵀ r` the steepest descent of the squared equation rows, with
+/// a step of `norm · min(1, 1/|g|)` (`1/|g|` only above `1e-9`) halved up to ten times until
+/// the norm falls by `1e-9`. It stops when `|g|` or the norm reaches the threshold (`1e-12`,
+/// `1e-9` with `single_attempt`), when no step lowers the norm, when the norm exceeds
+/// [`DIVERGENCE_NORM`], or after [`DESCENT_STEPS`] steps, and returns the last point it
+/// accepted with every body's rotation rescaled to unit length; the solve attempts start
+/// there.
+fn least_motion_descent<P: AttemptProblem>(
+    p: &mut P,
+    x0: &[f64],
+    single_attempt: bool,
+) -> Result<Vec<f64>, SolverError> {
+    let threshold = if single_attempt {
+        ATTEMPT_THRESHOLDS[1]
+    } else {
+        ATTEMPT_THRESHOLDS[0]
+    };
+    let mut x = x0.to_vec();
+    let mut norm = p.norm_at(&x)?;
+    if !norm.is_finite() || norm <= threshold {
+        return Ok(x);
+    }
+    p.refresh(&mut x);
+    let Some(mut g) = p.descent_at(&x) else {
+        return Ok(x);
+    };
+    let mut steps = 0;
+    loop {
+        let dir: Vec<f64> = g
+            .iter()
+            .zip(x.iter().zip(x0))
+            .map(|(gi, (xi, oi))| gi + DESCENT_ANCHOR * (xi - oi))
+            .collect();
+        let g_norm = l2_norm(&g);
+        if g_norm <= threshold || norm <= threshold {
+            break;
+        }
+        let scale = if g_norm > 1e-9 { 1.0 / g_norm } else { 1.0 };
+        let mut t = if scale * norm <= norm {
+            scale * norm
+        } else {
+            norm
+        };
+        let mut accepted = None;
+        let mut last = norm;
+        for _ in 0..DESCENT_HALVINGS {
+            let trial: Vec<f64> = x.iter().zip(&dir).map(|(xi, di)| xi + t * di).collect();
+            last = p.norm_at(&trial)?;
+            if last <= norm - 1e-9 {
+                accepted = Some(trial);
+                break;
+            }
+            t *= 0.5;
+        }
+        if norm < last && norm <= SETTLED_NORM {
+            break;
+        }
+        let Some(next) = accepted else { break };
+        if last > DIVERGENCE_NORM || steps >= DESCENT_STEPS {
+            break;
+        }
+        steps += 1;
+        x = next;
+        norm = last;
+        p.refresh(&mut x);
+        let Some(next_g) = p.descent_at(&x) else {
+            break;
+        };
+        g = next_g;
+    }
+    p.normalize(&mut x);
+    Ok(x)
 }
 
 /// One solve attempt from `x0` against `threshold`. The first attempt (`first`) halves
