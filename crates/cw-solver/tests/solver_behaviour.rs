@@ -2697,3 +2697,29 @@ fn a_host_line_tangent_to_an_ellipse_rests_on_it() {
     // along it is zero.
     assert!(line_off_ellipse(&s) < 1e-7, "{:?}", pose(&s, 1));
 }
+
+#[test]
+fn a_line_tangent_to_a_host_curve_runs_along_its_tangent() {
+    // The line of body 1 runs leftward above the ring, the way the ring's tangent runs at
+    // its top: it ends on the ring point the build took, along the tangent there.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.3, 2.6, std::f64::consts::PI));
+    let h = s
+        .add_constraint(Constraint2D::TangentLineCurve {
+            geom: pair(1, 0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            curve: Box::new(HostRing),
+            param: 0,
+            bias: Local::pt(0.0, 2.0),
+            fixed: None,
+            value: 0.0,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    let (x, y, a) = pose(&s, 1);
+    let off = (a.cos() * -y - a.sin() * -x).abs();
+    assert!((off - 2.0).abs() < 1e-7, "({x}, {y}, {a})");
+}
