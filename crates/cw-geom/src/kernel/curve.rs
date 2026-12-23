@@ -16,8 +16,10 @@
 use cw_math::{Point3, Vector3};
 use cw_nurbs::NurbsCurve;
 
-use super::cvec::{RESNOR, normalise};
+use super::bbox::Bbox;
+use super::cvec::{RESABS, RESMCH, RESNOR, is_zero, len_sq, normalise};
 use super::interval::{Bounds, Interval};
+use super::periodic::{MapSetting, map_into_range};
 use super::spline_curve::evaluate_sided;
 
 /// A curve as the kernel holds it. `subset` is the part of the parameter line the curve is
@@ -41,6 +43,26 @@ pub(crate) enum KernelCurve {
         curve: NurbsCurve<Point3>,
         subset: Interval,
     },
+}
+
+/// Takes an angle by whole turns into the turn centred on the middle of `subset` (on 0 when
+/// `subset` is not bounded), the turn open at its upper end and both ends lowered by `1e-10`.
+fn map_angle_into(t: f64, subset: &Interval) -> Option<f64> {
+    let (mut lo, mut hi) = (-std::f64::consts::PI, std::f64::consts::PI);
+    if subset.bounds == Bounds::Both {
+        let m = subset.mid_pt();
+        lo = m - std::f64::consts::PI;
+        hi = m + std::f64::consts::PI;
+    }
+    let mut t = t;
+    map_into_range(
+        lo - RESNOR,
+        hi - RESNOR,
+        &mut t,
+        std::f64::consts::TAU,
+        MapSetting::OutsideHiOpen,
+    )?;
+    Some(t)
 }
 
 /// A cone of directions: a unit axis and a half-angle.
@@ -252,6 +274,140 @@ impl KernelCurve {
         })
     }
 
+    /// The parameters where an ellipse goes furthest along and against the unit direction
+    /// `u`, in increasing order, each with `1` or `2` for which of the two it is; only those
+    /// within the absolute resolution of the subset. Empty for a straight or spline, or when
+    /// `u` is along the ellipse's normal. An ellipse with no extent gives the middle of its
+    /// range with `0`. `None` where the kernel reports an error.
+    // The negated comparison keeps the kernel's outcome for NaN.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    pub(crate) fn find_extrema(&self, u: [f64; 3]) -> Option<Vec<(f64, u8)>> {
+        let Self::Ellipse {
+            normal: n,
+            major: m,
+            ratio,
+            subset,
+            ..
+        } = self
+        else {
+            return Some(Vec::new());
+        };
+        let w = [
+            n.z * u[1] - u[2] * n.y,
+            u[2] * n.x - n.z * u[0],
+            u[0] * n.y - n.x * u[1],
+        ];
+        if is_zero(w, RESNOR) {
+            let mm = [m.x, m.y, m.z];
+            if !(RESMCH * RESMCH <= len_sq(mm) * 4.0 * len_sq(w)) {
+                return Some(Vec::new());
+            }
+        }
+        let q = [
+            m.z * n.y - n.z * m.y,
+            n.z * m.x - m.z * n.x,
+            n.x * m.y - m.x * n.y,
+        ];
+        if is_zero(q, RESNOR) {
+            return Some(vec![(self.param_range().mid_pt(), 0)]);
+        }
+        let ys = -((w[1] * m.y + w[0] * m.x) + w[2] * m.z) * ratio;
+        let xs = (q[1] * w[1] + q[0] * w[0]) + q[2] * w[2];
+        let len = (xs * xs + ys * ys).sqrt();
+        if ys == 0.0 && xs == 0.0 {
+            return None;
+        }
+        let t0 = map_angle_into(ys.atan2(xs), subset)?;
+        let ys = (ys * ratio) / len;
+        let xs = xs / len;
+        let mut v = [
+            xs * m.x + ys * q[0],
+            ys * q[1] + xs * m.y,
+            ys * q[2] + xs * m.z,
+        ];
+        let t1 = map_angle_into(t0 + std::f64::consts::PI, subset)?;
+        let (high, low) = if t1 < t0 {
+            v = [-v[0], -v[1], -v[2]];
+            (t0, t1)
+        } else {
+            (t1, t0)
+        };
+        let dot = (v[1] * u[1] + v[0] * u[0]) + v[2] * u[2];
+        let mut out = Vec::with_capacity(2);
+        if subset.contains(low, RESABS) {
+            out.push((low, u8::from(0.0 <= dot) + 1));
+        }
+        if subset.contains(high, RESABS) {
+            out.push((high, u8::from(dot < 0.0) + 1));
+        }
+        Some(out)
+    }
+
+    /// The box round the curve over its subset, narrowed to `within` when given; empty where
+    /// that range is empty or, for a straight, not bounded. An ellipse's box holds its end
+    /// points and its points furthest along x, y and z inside the range (a periodic one taking
+    /// each such parameter into the range first). `None` for a spline, or where the kernel
+    /// reports an error.
+    // The negated comparisons keep the kernel's outcome for NaN.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    pub(crate) fn bound(&self, within: Option<&Interval>) -> Option<Bbox> {
+        let mut range = *self.subset();
+        if let Some(w) = within {
+            range.intersect(w);
+        }
+        match self {
+            Self::Straight { .. } => {
+                if range.bounds != Bounds::Both {
+                    return Some(Bbox::empty_box());
+                }
+                let hi = self.eval(range.hi)?.0;
+                let lo = self.eval(range.lo)?.0;
+                Some(Bbox::from_points(lo, hi))
+            }
+            Self::Ellipse { .. } => {
+                if range.empty() {
+                    return Some(Bbox::empty_box());
+                }
+                let mut b = Bbox::empty_box();
+                let bounded = range.bounds == Bounds::Both;
+                if bounded {
+                    b.include_point(self.eval(range.lo)?.0);
+                    b.include_point(self.eval(range.hi)?.0);
+                }
+                let lists = [
+                    self.find_extrema([1.0, 0.0, 0.0])?,
+                    self.find_extrema([0.0, 1.0, 0.0])?,
+                    self.find_extrema([0.0, 0.0, 1.0])?,
+                ];
+                let period = self.param_period();
+                for list in lists {
+                    for (t0, _) in list {
+                        let mut t = t0;
+                        if bounded {
+                            if self.periodic() {
+                                map_into_range(
+                                    range.lo,
+                                    range.hi,
+                                    &mut t,
+                                    period,
+                                    MapSetting::DownClosed,
+                                )?;
+                            } else if !(range.lo < t) {
+                                continue;
+                            }
+                            if !(t < range.hi) {
+                                continue;
+                            }
+                        }
+                        b.include_point(self.eval(t)?.0);
+                    }
+                }
+                Some(b)
+            }
+            Self::Spline { .. } => None,
+        }
+    }
+
     /// The point and its first `nd` derivatives at `t`, looking from `side` (`1` above, `-1`
     /// below, `0` the curve's default). `None` when the curve cannot be evaluated there.
     pub(crate) fn evaluate(&self, t: f64, nd: usize, side: i8) -> Option<CurveDerivs> {
@@ -377,6 +533,30 @@ mod tests {
             subset: Interval::unbounded(),
         };
         assert_eq!(full.tangent_cone(None).unwrap().angle, std::f64::consts::PI);
+    }
+
+    #[test]
+    fn ellipse_boxes() {
+        let circle = |subset| KernelCurve::Ellipse {
+            centre: Point3::new(1.0, 0.0, 0.0),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            major: Vector3::new(2.0, 0.0, 0.0),
+            ratio: 1.0,
+            subset,
+        };
+        let b = circle(Interval::unbounded()).bound(None).unwrap();
+        assert!(close(b.lo, [-1.0, -2.0, 0.0]) && close(b.hi, [3.0, 2.0, 0.0]));
+        let q = circle(Interval::new(0.0, std::f64::consts::FRAC_PI_2))
+            .bound(None)
+            .unwrap();
+        assert!(close(q.lo, [1.0, 0.0, 0.0]) && close(q.hi, [3.0, 2.0, 0.0]));
+        let l = KernelCurve::Straight {
+            root: Point3::new(0.0, 0.0, 0.0),
+            direction: Vector3::new(1.0, 0.0, 0.0),
+            scale: 1.0,
+            subset: Interval::unbounded(),
+        };
+        assert!(l.bound(None).unwrap().empty());
     }
 
     #[test]
