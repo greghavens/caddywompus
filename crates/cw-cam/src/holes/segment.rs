@@ -8,9 +8,9 @@
 //!
 //! Lengths are millimetres and angles radians, as in the signature XML.
 
-use std::collections::BTreeSet;
 
 use super::dimension::{DimensionConstraint as Dc, DimensionType, NumberError};
+use super::pmi::PmiDimension;
 use crate::xml::Element;
 
 /// The tolerance of the segment comparisons (`EPS_MM`).
@@ -435,7 +435,7 @@ impl ConeDefinitionType {
         })
     }
 
-    /// Whether the definition gives the bottom radius (types 0 and 3).
+    /// Whether the definition gives the bottom radius (types 0, 2 and 3).
     #[must_use]
     pub fn has_bottom_radius(self) -> bool {
         (self as u32) & !3 == 0 && self as u32 != 1
@@ -642,7 +642,7 @@ impl TopBottom {
 
     /// The radius errors: TopRadius when the top fails the length check, BottomRadius when the
     /// bottom fails the non-negative check.
-    fn errors(&self, out: &mut Vec<SegmentError>) {
+    pub(crate) fn errors(&self, out: &mut Vec<SegmentError>) {
         if !self.top.is_valid() || !passes_length_check(&self.top) {
             out.push(SegmentError::TopRadius);
         }
@@ -651,7 +651,7 @@ impl TopBottom {
         }
     }
 
-    fn read_xml(&mut self, e: &Element, version: i32) -> Result<(), TemplateError> {
+    pub(crate) fn read_xml(&mut self, e: &Element, version: i32) -> Result<(), TemplateError> {
         if version < 2 {
             return Ok(());
         }
@@ -676,7 +676,7 @@ impl TopBottom {
         Ok(())
     }
 
-    fn write_xml(&self, mut e: Element, version: i32) -> Element {
+    pub(crate) fn write_xml(&self, mut e: Element, version: i32) -> Element {
         if version < 11 {
             if let Some(s) = self.radial_change.legacy_str() {
                 e.set_attr("isExpanding", s);
@@ -749,6 +749,8 @@ pub struct ConeData {
     /// Whether the PMI cone angle takes part.
     pub has_angle: bool,
     pub pmi_cone_angle: Dc,
+    /// The PMI top diameter, compared when the cone matches by PMI.
+    pub pmi_top_diameter: PmiDimension,
 }
 
 impl Default for ConeData {
@@ -761,6 +763,7 @@ impl Default for ConeData {
             matching: DimensionMatchingType::Geometry,
             has_angle: false,
             pmi_cone_angle: Dc::undefined(),
+            pmi_top_diameter: PmiDimension::default(),
         }
     }
 }
