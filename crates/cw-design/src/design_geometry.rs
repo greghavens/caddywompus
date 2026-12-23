@@ -59,6 +59,48 @@ impl Design {
         })
     }
 
+    /// `SketchLines.addTwoPointRectangle` with two opposite sketch-space corners: the four
+    /// lines, bottom, right, top and left from the first corner, as one undo step (the
+    /// product draws a rectangle as one sketch request). The creation index of the first
+    /// line.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle, a sketch without a plane or corners that make no area.
+    pub fn add_sketch_two_point_rectangle(
+        &mut self,
+        sketch: EntryKey,
+        a: [f64; 2],
+        b: [f64; 2],
+    ) -> DesignResult<usize> {
+        api(|| {
+            let index = self.entry_index(sketch)?;
+            let first = self
+                .state
+                .sketches
+                .sketches
+                .get(&index)
+                .ok_or_else(|| DesignError::bad_call("the sketch has no plane"))?
+                .curves
+                .len();
+            if !exceeds((b[0] - a[0]).abs(), 1e-9) || !exceeds((b[1] - a[1]).abs(), 1e-9) {
+                return Err(DesignError::bad_call("the rectangle has no area"));
+            }
+            let c = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]];
+            let ops = (0..4)
+                .map(|i| {
+                    let (s, e) = (c[i], c[(i + 1) % 4]);
+                    Op::Sketch(SketchOp::Line {
+                        sketch: index,
+                        start: [s[0], s[1], 0.0],
+                        end: [e[0], e[1], 0.0],
+                    })
+                })
+                .collect();
+            self.commit("create rectangle", true, ops)?;
+            Ok(first)
+        })
+    }
+
     /// The plane, curve shapes and profile shapes of a placed sketch, in sketch space.
     ///
     /// # Errors

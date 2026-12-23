@@ -1000,6 +1000,7 @@ impl Shell {
         self.step_transition(ui);
         let theme = self.theme(ui.ctx());
         let env = theme::environment(&self.chrome.environment, theme);
+        let sketch_preview_color = env.sketch_preview;
         let response = ui.interact(
             canvas,
             ui.scope_id().with(("canvas", slot)),
@@ -1071,7 +1072,7 @@ impl Shell {
             let hover = response
                 .hover_pos()
                 .map(|p| [f64::from(p.x - origin.x), f64::from(p.y - origin.y)]);
-            self.sketch_preview(&painter, origin, rect, hover);
+            self.sketch_preview(&painter, origin, rect, hover, sketch_preview_color);
         }
         let meshes = self.body_meshes();
         let pivot = self.orbit_center;
@@ -1314,6 +1315,8 @@ impl Shell {
                 .flatten();
             let base = match (&prim.source, &prim.shape, origin_item) {
                 (Source::Grid, _, _) => env.grid,
+                (Source::Sketch(_), _, _) => env.sketch_line,
+                (Source::Profile(..), _, _) => env.sketch_profile,
                 (_, _, Some(OriginItem::XAxis)) => highlight::AXIS_X,
                 (_, _, Some(OriginItem::YAxis)) => highlight::AXIS_Y,
                 (_, _, Some(OriginItem::ZAxis)) => highlight::AXIS_Z,
@@ -1358,6 +1361,8 @@ impl Shell {
                             highlight::selected_fill()
                         } else if is_hover {
                             highlight::hover_fill()
+                        } else if matches!(prim.source, Source::Profile(..)) {
+                            env.sketch_profile
                         } else {
                             env.work_plane
                         };

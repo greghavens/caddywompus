@@ -521,3 +521,39 @@ page Default Units/Manufacture
 choice UnitGeneralUnitsId 0 Default units
 item 0 mm
 item 1 in
+
+# Electronics: the electronics engine's own settings, tab by tab (Colors, Misc, Grid).
+# Lengths are shown in mil, the engine's default unit.
+page General/Electronics
+heading Colors
+int HighlightIntensity 128 1 255 Highlight (Darker – Brighter)
+int HighlightHue -175 -200 200 Hue:
+bool Option.HighContrast 0 High Contrast
+heading PCB Constraints and Routing
+bool UsePendingRouteFillStyle 1 Use different fill style for unfinished routes
+> int PendingRouteFillStyle 0 0 15 Fill style of unfinished routes
+int DrcFillStyle 3 0 15 Fill style of error polygons
+heading Misc
+bool Option.Beep 1 Beep
+bool CheckConnects 1 Check connects
+bool Option.Optimizing 1 Optimizing
+bool Option.PolygonRatsnest 0 Ratsnest processes polygons
+bool Option.MultithreadedCopperPouring 0 Multi-threaded copper pouring
+bool Option.PadNames 1 Display pad names
+bool Option.SignalNamesOnPads 1 Display signal names on pads
+bool Option.SignalNamesOnTraces 1 Display signal names on traces
+bool Option.ViaLength 1 Display via lengths
+bool Option.DisplayMode 1 Display drills
+bool Option.AutoEndNet 1 Auto end net and bus
+bool Option.AutoJunction 1 Auto set junction
+bool Option.GroupDefault 1 Group command default on
+bool Option.EnableGPURendering 1 Enable GPU rendering
+int Option.MinTextSize 3 0 100 Min. visible text size (pixel)
+int Option.MinGridSize 5 0 100 Min. visible grid size (pixel)
+double Option.CatchFactor 5 0 100 1 Catch factor (%)
+double Option.SelectFactor 2 0 100 1 Select factor (%)
+double Option.SnapLength 20 0 1000 1 Snap length (mil)
+text Option.XrefLabelFormat %F%N/%S.%C%R Xref label format
+text Option.XrefPartFormat /%S.%C%R Xref part format
+heading Grid
+bool Sch.ResetDefaultGrid 1 When opening Schematic documents
