@@ -279,21 +279,18 @@ fn texture() -> SurfaceTexture {
 #[test]
 fn imported_pmi_and_queries() {
     let mut all = PmiAnnotations::default();
-    let folder = all
-        .insert(
-            PmiAnnotation::imported(
-                "Import",
-                PmiType::Folder,
-                ImportedPmi::Folder {
-                    children: vec![],
-                    is_hole_note: false,
-                    hole_faces: vec![],
-                },
-                vec![],
-            ),
-            None,
-        )
-        .unwrap();
+    let mut import = PmiAnnotation::imported(
+        "Import",
+        PmiType::Folder,
+        ImportedPmi::Folder {
+            children: vec![],
+            is_hole_note: false,
+            hole_faces: vec![],
+        },
+        vec![],
+    );
+    import.is_geometry_group = true;
+    let folder = all.insert(import, None).unwrap();
     let st = all
         .insert(
             PmiAnnotation::imported(
@@ -656,58 +653,64 @@ fn plain_text_symbols_and_line_break() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pin_queries_count_order_and_suppression() {
-    // U-PMI-1: suppressing imported PMI is ignored. U-PMI-2: insertion order. U-PMI-3:
-    // `count` includes folder contents. U-PMI-4: the processing allowance reads back as
-    // stored (cm).
-    let mut all = PmiAnnotations::default();
-    let folder = all
-        .insert(
-            PmiAnnotation::imported(
-                "F",
-                PmiType::Folder,
-                ImportedPmi::Folder {
-                    children: vec![],
-                    is_hole_note: false,
-                    hole_faces: vec![],
-                },
-                vec![],
-            ),
-            None,
+fn queries_listing_tree_order_and_suppression() {
+    let folder_of = |name: &str| {
+        PmiAnnotation::imported(
+            name,
+            PmiType::Folder,
+            ImportedPmi::Folder {
+                children: vec![],
+                is_hole_note: false,
+                hole_faces: vec![],
+            },
+            vec![],
         )
-        .unwrap();
+    };
+    let tex_of = |name: &str, t: SurfaceTexture| {
+        PmiAnnotation::imported(
+            name,
+            PmiType::SurfaceTexture,
+            ImportedPmi::SurfaceTexture(Box::new(t)),
+            vec![EntityRef::Face(4)],
+        )
+    };
+    let mut all = PmiAnnotations::default();
+    let folder = all.insert(folder_of("F"), None).unwrap();
+    let b = all.insert(tex_of("B", texture()), None).unwrap();
     let mut tex = texture();
     tex.has_processing_allowance = true;
-    let a = all
-        .insert(
-            PmiAnnotation::imported(
-                "A",
-                PmiType::SurfaceTexture,
-                ImportedPmi::SurfaceTexture(Box::new(tex)),
-                vec![EntityRef::Face(4)],
-            ),
-            Some(folder),
-        )
-        .unwrap();
-    let b = all
-        .insert(
-            PmiAnnotation::imported(
-                "B",
-                PmiType::SurfaceTexture,
-                ImportedPmi::SurfaceTexture(Box::new(texture())),
-                vec![EntityRef::Face(4)],
-            ),
-            None,
-        )
-        .unwrap();
-    assert_eq!(all.count(), 3);
+    let a = all.insert(tex_of("A", tex), Some(folder)).unwrap();
+    // A plain folder's contents stay out of the listing.
+    assert_eq!(all.count(), 2);
+    assert_eq!(snapshot(&all), vec![(folder, "F".into()), (b, "B".into())]);
+    assert!(all.item_by_name(None, "A").is_err());
+    assert_eq!(all.view_count(Some(PmiClass::ImportedSurfaceTextures)), 1);
+    // The tree queries walk every folder, depth first.
     assert_eq!(
         all.items_by_entities(None, &[EntityRef::Face(4)], &[])
             .unwrap(),
         vec![a, b]
     );
+    assert_eq!(
+        all.items_by_types(None, &[PmiType::SurfaceTexture.value()])
+            .unwrap(),
+        vec![a, b]
+    );
+    // A folder that groups by geometry keeps its contents listed, right after it.
+    let mut grouped = PmiAnnotations::default();
+    let mut g = folder_of("G");
+    g.is_geometry_group = true;
+    let g = grouped.insert(g, None).unwrap();
+    let y = grouped.insert(tex_of("Y", texture()), None).unwrap();
+    let x = grouped.insert(tex_of("X", texture()), Some(g)).unwrap();
+    assert_eq!(grouped.count(), 3);
+    assert_eq!(
+        snapshot(&grouped),
+        vec![(g, "G".into()), (x, "X".into()), (y, "Y".into())]
+    );
+    // Imported PMI has no feature: suppressing it changes nothing and returns false.
     assert!(!all.get_mut(a).unwrap().set_suppressed(true));
+    assert!(!all.get(a).unwrap().is_suppressed());
     let PmiKind::Imported(ImportedPmi::SurfaceTexture(t)) = &all.get(a).unwrap().kind else {
         panic!()
     };
