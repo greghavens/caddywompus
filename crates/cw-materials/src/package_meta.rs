@@ -17,6 +17,9 @@
 //! link is named by the file name without its extension.
 //!
 //! Times are local time written as `YYYY-MM-DDThh:mm:ssZ`.
+//!
+//! Names and values are escaped by replacing `&`, `<`, `>` and `"` (in that order) with
+//! their entity references; nothing else is escaped.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -96,7 +99,6 @@ fn escape(s: &str, out: &mut String) {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
             c => out.push(c),
         }
     }
