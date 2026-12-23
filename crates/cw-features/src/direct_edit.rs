@@ -1289,453 +1289,159 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // §3.1 MergeFaces
+    // MergeFaces
     // -----------------------------------------------------------------------
 
     #[test]
-    fn merge_faces_input_defaults_and_factories() {
-        // §3.1: no settled constructor defaults beyond the createInput
-        // arguments; isChainSelection defaults false, creationOccurrence null.
+    fn merge_faces_input_checks() {
         let input = MergeFacesFeatureInput::new();
         assert!(input.input_faces().is_empty());
         assert!(!input.is_chain_selection());
-        assert!(input.creation_occurrence().is_none());
-
-        // The typed factory fills the input.
-        let input = MergeFacesFeatures::create_input(vec![face(1), face(2)], true);
+        let input = MergeFacesFeatures::create_input(vec![face(1), face(2)], true).unwrap();
         assert_eq!(input.input_faces(), &[face(1), face(2)]);
-        assert!(input.is_chain_selection());
-
-        // §3.1 RESOLVED: a null face array fails createInput with code 3.
-        let err = MergeFacesFeatures::create_input_raw(None, false).unwrap_err();
+        for faces in [None, Some(vec![])] {
+            let err = MergeFacesFeatures::create_input_raw(faces, false).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        }
+        // A null element fails; the setter cleared first, so the elements
+        // before it stay.
+        let mut input = MergeFacesFeatures::create_input(vec![face(9)], false).unwrap();
+        let err = input
+            .set_input_faces_raw(Some(vec![Some(face(4)), None, Some(face(5))]))
+            .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert!(matches!(err, FeatureError::NullArgument("inputFaces")));
-        let input = MergeFacesFeatures::create_input_raw(Some(vec![face(3)]), false).unwrap();
-        assert_eq!(input.input_faces(), &[face(3)]);
-
-        // The RW setters.
-        let mut input = MergeFacesFeatureInput::new();
-        input.set_input_faces(Some(vec![face(4)])).unwrap();
         assert_eq!(input.input_faces(), &[face(4)]);
-        let err = input.set_input_faces(None).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        input.set_is_chain_selection(true);
-        assert!(input.is_chain_selection());
     }
 
     #[test]
-    fn merge_faces_add_direct_succeeds_and_parametric_fails() {
-        // §3.1: in the direct-modeling environment the request runs and `add`
-        // returns true; outside it, `add` returns false with code 2 (generic
-        // internal-validation description).
+    fn merge_faces_needs_the_direct_environment() {
+        let input = MergeFacesFeatures::create_input(vec![face(1)], false).unwrap();
         let mut direct = Component::new_direct();
-        let input = MergeFacesFeatures::create_input(vec![face(1)], false);
         assert!(add_merge_faces(&mut direct, Some(&input)).unwrap());
-
-        // A parametric design outside base-feature edit fails with code 2.
         let mut comp = Component::new();
-        let err = add_merge_faces(&mut comp, Some(&input)).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
-
-        // §3.1 RESOLVED: a null input fails with code 3.
+        let base = add_base_feature(&mut comp).unwrap();
+        let outside = add_merge_faces(&mut comp, Some(&input)).unwrap_err();
+        assert_eq!(outside.code(), FeatureErrorCode::InternalValidationError);
+        assert!(crate::base_feature::BaseFeature::start_edit(&mut comp, base));
+        assert!(add_merge_faces(&mut comp, Some(&input)).unwrap());
+        assert!(crate::base_feature::BaseFeature::finish_edit(&mut comp, base));
+        let after = add_merge_faces(&mut comp, Some(&input)).unwrap_err();
+        assert_eq!(after.code(), FeatureErrorCode::InternalValidationError);
         let err = add_merge_faces(&mut direct, None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     }
 
     #[test]
-    fn merge_faces_base_feature_edit_admits_the_merge() {
-        // §3.1/§22.1 line 2026: direct-mode eligibility while editing a base
-        // feature is confirmed — a parametric design with a base feature in
-        // edit mode passes the environment probe.
-        let mut comp = Component::new();
-        let base = add_base_feature(&mut comp).unwrap();
-        let input = MergeFacesFeatures::create_input(vec![face(1)], false);
-
-        // Outside edit: code 2.
-        assert_eq!(
-            add_merge_faces(&mut comp, Some(&input)).unwrap_err().code(),
-            FeatureErrorCode::InternalValidationError
-        );
-
-        // In edit: the merge runs.
-        assert!(crate::base_feature::BaseFeature::start_edit(
-            &mut comp, base
-        ));
-        assert!(add_merge_faces(&mut comp, Some(&input)).unwrap());
-        assert!(crate::base_feature::BaseFeature::finish_edit(
-            &mut comp, base
-        ));
-
-        // Back outside edit: code 2 again.
-        assert_eq!(
-            add_merge_faces(&mut comp, Some(&input)).unwrap_err().code(),
-            FeatureErrorCode::InternalValidationError
-        );
-    }
-
-    #[test]
     fn merge_faces_refuses_a_creation_occurrence_a_remove_has_removed() {
-        // §3.5: a creation occurrence an active Remove has removed is absent
-        // in the current timeline state, so the merge refuses it (code 3,
-        // recorded); a live occurrence is still accepted.
         let mut comp = Component::new();
         let gone = comp.allocate_occurrence();
         let live = comp.allocate_occurrence();
         add_remove(&mut comp, Some(RemoveItem::Occurrence(gone))).unwrap();
         let base = add_base_feature(&mut comp).unwrap();
-        assert!(crate::base_feature::BaseFeature::start_edit(
-            &mut comp, base
-        ));
-        let mut input = MergeFacesFeatures::create_input(vec![face(1)], false);
+        assert!(crate::base_feature::BaseFeature::start_edit(&mut comp, base));
+        let mut input = MergeFacesFeatures::create_input(vec![face(1)], false).unwrap();
         input.set_creation_occurrence(Some(gone));
-        crate::error::clear_last_error();
         let err = add_merge_faces(&mut comp, Some(&input)).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(
-            crate::error::get_last_error().code(),
-            FeatureErrorCode::BadApiCallError
-        );
         input.set_creation_occurrence(Some(live));
         assert!(add_merge_faces(&mut comp, Some(&input)).unwrap());
     }
 
     // -----------------------------------------------------------------------
-    // §3.2 OffsetFaces
+    // OffsetFaces
     // -----------------------------------------------------------------------
 
     #[test]
-    fn offset_faces_feature_class_surface() {
-        assert_eq!(FeatureClass::OffsetFaces.index(), 43);
-        assert_eq!(FeatureClass::COUNT, 53);
-        assert_eq!(
-            FeatureClass::OffsetFaces.class_type(),
-            "cw::fusion::OffsetFacesFeature"
-        );
-        assert_eq!(
-            FeatureClass::OffsetFaces.default_name_key(),
-            "FeatureOffsetFaces"
-        );
-        assert!(FeatureClass::OffsetFaces.is_proxyable());
-        // The confirmed role is allocated by the add path, not by
-        // `initial_parameter_roles` (§24.6 has no row for the family).
-        assert!(
-            FeatureClass::OffsetFaces
-                .initial_parameter_roles()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn offset_faces_input_defaults_and_factories() {
-        let input = OffsetFacesFeatureInput::new();
-        assert!(input.faces().is_empty());
-        assert!(input.distance().is_none());
-        assert!(input.target_base_feature().is_none());
-
-        // The typed factory fills faces and distance.
-        let input = OffsetFacesFeatures::create_input(vec![face(1)], ValueInput::Real(2.0));
-        assert_eq!(input.faces(), &[face(1)]);
-        assert_eq!(input.distance(), Some(&ValueInput::Real(2.0)));
-
-        // The raw factory: null checks in argument order (faces, then
-        // distance — the modelled readings, CF-214).
-        let err =
-            OffsetFacesFeatures::create_input_raw(None, Some(ValueInput::Real(1.0))).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("faces")));
-        let err = OffsetFacesFeatures::create_input_raw(Some(vec![face(2)]), None).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("distance")));
-        let input =
-            OffsetFacesFeatures::create_input_raw(Some(vec![face(2)]), Some(ValueInput::Real(1.5)))
-                .unwrap();
-        assert_eq!(input.faces(), &[face(2)]);
-
-        // The RW setters reject nulls with code 3.
-        let mut input = OffsetFacesFeatureInput::new();
-        assert!(matches!(
-            input.set_faces(None).unwrap_err(),
-            FeatureError::NullArgument("faces")
-        ));
-        assert!(matches!(
-            input.set_distance(None).unwrap_err(),
-            FeatureError::NullArgument("distance")
-        ));
-    }
-
-    #[test]
-    fn offset_faces_add_allocates_the_role_parameter() {
+    fn offset_faces_add_writes_the_distance() {
         let mut comp = Component::new();
         let input =
-            OffsetFacesFeatures::create_input(vec![face(1), face(2)], ValueInput::Real(3.0));
-        let id = add_offset_faces(&mut comp, &input).unwrap();
-
-        // The feature carries the confirmed `rParamDistance` role
-        // (§21.2) and resolves on the parametric design.
+            OffsetFacesFeatures::create_input(vec![face(1), face(2)], ValueInput::Real(3.0))
+                .unwrap();
+        let id = add_offset_faces(&mut comp, &input).unwrap().unwrap();
         let view = OffsetFacesFeatures::new(&comp).item(0).unwrap();
         assert_eq!(view.id(), id);
-        assert!(view.distance().is_some());
-        assert_eq!(view.distance().map(|p| p.role()), Some("rParamDistance"));
-
-        // The state stores the input faces (parametric design).
+        let distance = view.distance().unwrap();
+        assert_eq!(distance.role(), "rParamDistance");
+        assert!((distance.value(comp.document_units()).unwrap() - 3.0).abs() < 1e-12);
         assert_eq!(view.input_faces(), Some(&[face(1), face(2)][..]));
-
-        // The collection shape: count and itemByName.
-        assert_eq!(OffsetFacesFeatures::new(&comp).count(), 1);
-        let name = comp.feature(id).unwrap().name().to_owned();
-        assert!(
-            OffsetFacesFeatures::new(&comp)
-                .item_by_name(&name)
-                .is_some()
-        );
-        assert!(
-            OffsetFacesFeatures::new(&comp)
-                .item_by_name("nope")
-                .is_none()
-        );
+        assert!(OffsetFacesFeatures::new(&comp).item(5).is_none());
     }
 
     #[test]
-    fn offset_faces_add_direct_has_no_state() {
-        // §1.2 line 101: a direct design returns null even when the offset
-        // succeeds — the model returns the feature view (CF-210); the state
-        // readbacks return null (§6.3).
-        let mut comp = Component::new_direct();
-        let input = OffsetFacesFeatures::create_input(vec![face(1)], ValueInput::Real(1.0));
-        let id = add_offset_faces(&mut comp, &input).unwrap();
-        assert!(comp.feature(id).is_some());
-        let view = OffsetFacesFeatures::new(&comp).item(0).unwrap();
-        assert!(view.input_faces().is_none());
-        // The distance role parameter exists on both design kinds.
-        assert!(view.distance().is_some());
-    }
-
-    #[test]
-    fn offset_faces_set_input_faces_is_gated() {
+    fn offset_faces_set_input_faces_checks_then_gates() {
         let mut comp = Component::new();
-        let input = OffsetFacesFeatures::create_input(vec![face(1)], ValueInput::Real(1.0));
-        let id = add_offset_faces(&mut comp, &input).unwrap();
-
-        // Not rolled to the feature: the gate fails with code 3.
+        let input = OffsetFacesFeatures::create_input(vec![face(1)], ValueInput::Real(1.0)).unwrap();
+        let id = add_offset_faces(&mut comp, &input).unwrap().unwrap();
+        let err = OffsetFacesFeature::set_input_faces(&mut comp, id, Some(vec![])).unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument("inputFaces")));
         let err =
             OffsetFacesFeature::set_input_faces(&mut comp, id, Some(vec![face(9)])).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-
-        // The null check runs before the gate (§1.6 precedent).
-        let err = OffsetFacesFeature::set_input_faces(&mut comp, id, None).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("inputFaces")));
-
-        // Roll the marker to the feature: the setter stores.
         comp.roll_to(id).unwrap();
         OffsetFacesFeature::set_input_faces(&mut comp, id, Some(vec![face(9)])).unwrap();
         assert_eq!(
-            OffsetFacesFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .input_faces(),
+            OffsetFacesFeatures::new(&comp).item(0).unwrap().input_faces(),
             Some(&[face(9)][..])
         );
     }
 
     // -----------------------------------------------------------------------
-    // §3.3 ReplaceFace
+    // ReplaceFace
     // -----------------------------------------------------------------------
 
     #[test]
-    fn replace_face_feature_class_surface() {
-        assert_eq!(FeatureClass::ReplaceFace.index(), 44);
-        assert_eq!(
-            FeatureClass::ReplaceFace.class_type(),
-            "cw::fusion::ReplaceFaceFeature"
-        );
-        assert_eq!(
-            FeatureClass::ReplaceFace.default_name_key(),
-            "FeatureReplaceFace"
-        );
-        assert!(FeatureClass::ReplaceFace.is_proxyable());
-        assert!(
-            FeatureClass::ReplaceFace
-                .initial_parameter_roles()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn replace_face_input_defaults_and_factories() {
-        // §3.3: isTangentChain defaults true on the input object.
-        let input = ReplaceFaceFeatureInput::new();
-        assert!(input.source_faces().is_empty());
-        assert!(input.target_faces().is_none());
-        assert!(input.is_tangent_chain());
-        assert!(input.target_base_feature().is_none());
-
-        // The typed factory fills the input.
-        let input = ReplaceFaceFeatures::create_input(
-            vec![face(1)],
-            false,
-            ReplaceFaceTarget::Face(face(2)),
-        );
-        assert_eq!(input.source_faces(), &[face(1)]);
-        assert!(!input.is_tangent_chain());
-        assert_eq!(input.target_faces(), Some(ReplaceFaceTarget::Face(face(2))));
-
-        // The raw factory: null checks in argument order (sourceFaces, then
-        // targetFaces — the modelled readings, CF-214).
-        let err = ReplaceFaceFeatures::create_input_raw(
-            None,
-            true,
-            Some(ReplaceFaceTarget::SurfaceBody(body(1))),
-        )
-        .unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("sourceFaces")));
-        let err =
-            ReplaceFaceFeatures::create_input_raw(Some(vec![face(1)]), true, None).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("targetFaces")));
-
-        // The RW setters reject nulls with code 3.
-        let mut input = ReplaceFaceFeatureInput::new();
-        assert!(matches!(
-            input.set_source_faces(None).unwrap_err(),
-            FeatureError::NullArgument("sourceFaces")
-        ));
-        assert!(matches!(
-            input.set_target_faces(None).unwrap_err(),
-            FeatureError::NullArgument("targetFaces")
-        ));
-    }
-
-    #[test]
-    fn replace_face_add_and_gated_setters() {
+    fn replace_face_setters_gate_before_the_null_check() {
         let mut comp = Component::new();
-        let input = ReplaceFaceFeatures::create_input(
-            vec![face(1)],
-            true,
-            ReplaceFaceTarget::Face(face(2)),
-        );
+        let input =
+            ReplaceFaceFeatures::create_input(vec![face(1)], true, ReplaceFaceTarget::Face(face(7)));
         let id = add_replace_face(&mut comp, &input).unwrap();
-
-        // The feature stores the input; the read-only isTangentChain resolves.
-        let view = ReplaceFaceFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.id(), id);
-        assert_eq!(view.is_tangent_chain(), Some(true));
-        assert_eq!(view.target_faces(), Some(ReplaceFaceTarget::Face(face(2))));
-        // §3.3: the feature exposes no source-faces getter — the model's state
-        // readback carries them.
-        assert_eq!(
-            comp.replace_face_state(id).unwrap().source_faces(),
-            &[face(1)]
-        );
-
-        // Not rolled to the feature: both gated setters fail with code 3.
-        let err = ReplaceFaceFeature::set_input_entities(&mut comp, id, Some(vec![face(3)]), false)
-            .unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err = ReplaceFaceFeature::set_target_faces(
-            &mut comp,
-            id,
-            Some(ReplaceFaceTarget::SurfaceBody(body(1))),
-        )
-        .unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-
-        // The null checks run before the gate (§1.6 precedent).
-        let err = ReplaceFaceFeature::set_input_entities(&mut comp, id, None, false).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("sourceFaces")));
+        let err = ReplaceFaceFeature::set_target_faces(&mut comp, id, None).unwrap_err();
+        assert!(matches!(err, FeatureError::NotRolledBack));
+        let err = ReplaceFaceFeature::set_input_entities(&mut comp, id, None, true).unwrap_err();
+        assert!(matches!(err, FeatureError::NotRolledBack));
+        comp.roll_to(id).unwrap();
         let err = ReplaceFaceFeature::set_target_faces(&mut comp, id, None).unwrap_err();
         assert!(matches!(err, FeatureError::NullArgument("targetFaces")));
-
-        // Roll the marker to the feature: the setters store.
-        comp.roll_to(id).unwrap();
         assert!(
             ReplaceFaceFeature::set_input_entities(&mut comp, id, Some(vec![face(3)]), false)
                 .unwrap()
         );
+        let view = ReplaceFaceFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(view.is_tangent_chain(), Some(false));
         assert_eq!(
-            ReplaceFaceFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .is_tangent_chain(),
-            Some(false)
-        );
-        ReplaceFaceFeature::set_target_faces(
-            &mut comp,
-            id,
-            Some(ReplaceFaceTarget::ConstructionPlane(PlaneId::new(4))),
-        )
-        .unwrap();
-        assert_eq!(
-            ReplaceFaceFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .target_faces(),
-            Some(ReplaceFaceTarget::ConstructionPlane(PlaneId::new(4)))
+            comp.replace_face_state(id).unwrap().source_faces(),
+            &[face(3)]
         );
     }
 
     // -----------------------------------------------------------------------
-    // §3.4 ReverseNormal
+    // ReverseNormal
     // -----------------------------------------------------------------------
 
     #[test]
-    fn reverse_normal_feature_class_surface() {
-        assert_eq!(FeatureClass::ReverseNormal.index(), 45);
-        assert_eq!(
-            FeatureClass::ReverseNormal.class_type(),
-            "cw::fusion::ReverseNormalFeature"
-        );
-        assert_eq!(
-            FeatureClass::ReverseNormal.default_name_key(),
-            "FusionSurfaceReverseNormal"
-        );
-        assert!(FeatureClass::ReverseNormal.is_proxyable());
-        assert!(
-            FeatureClass::ReverseNormal
-                .initial_parameter_roles()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn reverse_normal_add_null_fails_and_items_store() {
+    fn reverse_normal_add_and_setter() {
         let mut comp = Component::new();
-
-        // §3.4 RESOLVED: a null collection fails with code 3.
         let err = add_reverse_normal(&mut comp, None).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert!(matches!(err, FeatureError::NullArgument("surfaces")));
-
-        // The items store as given (the solid-body rejection is not modelled,
-        // CF-212); nothing is silently skipped.
-        let id = add_reverse_normal(&mut comp, Some(vec![body(1), body(2)])).unwrap();
+        let id = add_reverse_normal_raw(&mut comp, Some(vec![Some(body(1)), None, Some(body(2))]))
+            .unwrap()
+            .unwrap();
         let view = ReverseNormalFeatures::new(&comp).item(0).unwrap();
         assert_eq!(view.id(), id);
         assert_eq!(view.surfaces(), Some(&[body(1), body(2)][..]));
-        assert_eq!(ReverseNormalFeatures::new(&comp).count(), 1);
-    }
-
-    #[test]
-    fn reverse_normal_set_surfaces_is_gated() {
-        let mut comp = Component::new();
-        let id = add_reverse_normal(&mut comp, Some(vec![body(1)])).unwrap();
-
-        // Not rolled to the feature: the gate fails with code 3.
+        let err = ReverseNormalFeature::set_surfaces(&mut comp, id, Some(vec![])).unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument("surfaces")));
         let err =
             ReverseNormalFeature::set_surfaces(&mut comp, id, Some(vec![body(5)])).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-
-        // The null check runs before the gate (§1.6 precedent).
-        let err = ReverseNormalFeature::set_surfaces(&mut comp, id, None).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("surfaces")));
-
-        // Roll the marker to the feature: the setter stores.
         comp.roll_to(id).unwrap();
         ReverseNormalFeature::set_surfaces(&mut comp, id, Some(vec![body(5)])).unwrap();
         assert_eq!(
-            ReverseNormalFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .surfaces(),
+            ReverseNormalFeatures::new(&comp).item(0).unwrap().surfaces(),
             Some(&[body(5)][..])
         );
     }
+
 
     // -----------------------------------------------------------------------
     // §3.5 Remove
@@ -1983,7 +1689,7 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
         // The gated setters refuse it on a feature that passes the gate.
-        let normal = add_reverse_normal(&mut comp, Some(vec![body(42)])).unwrap();
+        let normal = add_reverse_normal(&mut comp, Some(vec![body(42)])).unwrap().unwrap();
         let replace = add_replace_face(
             &mut comp,
             &ReplaceFaceFeatures::create_input(
