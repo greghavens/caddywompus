@@ -1,64 +1,24 @@
-//! The M-Z §3 direct-edit face operations: the five families of
-//! `MergeFacesFeatures`, `OffsetFacesFeatures`, `ReplaceFaceFeatures`,
-//! `ReverseNormalFeatures` and `RemoveFeatures`.
+//! The direct-edit face operations: `MergeFacesFeatures`,
+//! `OffsetFacesFeatures`, `ReplaceFaceFeatures`, `ReverseNormalFeatures` and
+//! `RemoveFeatures`.
 //!
-//! Settled behavior modelled here (M-Z §3, §1.2, §1.4, §21.1c, §21.1d, §21.2,
-//! §23.3, §25):
-//!
-//! - §3.1 `MergeFacesFeatures` is a collection with no feature object:
-//!   `createInput(inputFaces, isChainSelection = false)` and
-//!   `add(input) -> bool`. The creation helper runs the base
-//!   feature check (§1.4) and then the direct-modeling-environment probe:
-//!   outside that environment
-//!   the helper does nothing and `add` returns false with code
-//!   2 and a generic internal-validation description; inside it, a
-//!   face-merge request is built and executed. The environment probe
-//!   is modelled as "a direct design, or a base feature being edited" (the
-//!   base-feature-edit eligibility is confirmed, §22.1 line 2026; the
-//!   body-ownership probe behind it is not modelled, CF-211). Nothing is
-//!   persisted beyond the modified B-Rep (§3.1), so the family has no state
-//!   and no feature class.
-//! - §3.2 `OffsetFacesFeatures` has the full collection shape and an input
-//!   object (`faces`, `distance` ValueInput, `targetBaseFeature`). The
-//!   feature carries one parameter role: `rParamDistance` (§21.2
-//!   offset-faces row — confirmed, not provisional), and
-//!   `add` returns the feature. In a direct design the API returns null even
-//!   when the offset succeeds (§1.2 line 101); the model returns the feature
-//!   view (CF-210).
-//! - §3.3 `ReplaceFaceFeatures` has the full collection shape; the input
-//!   carries `sourceFaces`, `targetFaces` (a surface face, surface body or
-//!   construction plane), `isTangentChain` (default true) and
-//!   `targetBaseFeature`. The feature exposes `setInputEntities` and
-//!   `targetFaces` (both roll-back gated, §21.1d) and a read-only
-//!   `isTangentChain`; it has **no** source-faces getter (§3.3). No parameter
-//!   roles (§21.2: the persisted fields are data references and the
-//!   tangent-propagation flag).
-//! - §3.4 `ReverseNormalFeatures.add(surfaces)` takes no input object. A null
-//!   collection fails with code 3, and any item that is not a BRepBody or is
-//!   a solid body fails `add` with code 3 ("only surface bodies are allowed")
-//!   before anything is created (§3.4 RESOLVED). The solid-body
-//!   rejection is not modelled at this layer — bodies carry no geometry here
-//!   (CF-212). No parameter roles (§21.2: the persisted reverse-normal feature has none
-//!   of its own).
-//! - §3.5 `RemoveFeatures.add(itemToRemove)` takes no input object: exactly
-//!   one solid or surface body or one component occurrence. A null item fails
-//!   with code 3, and in a direct-modeling design `add` **always** fails with
-//!   code 3 (Remove is not supported there) (§3.5 RESOLVED).
-//!   The type filter for non-body, non-occurrence items runs below the API
-//!   layer (oracle test, CF-213). The feature's
-//!   `itemToRemove` is read-only and runs no API-layer roll-back check
-//!   (§21.1d lists no member of this class, whatever §3.5's header says).
-//!   No parameter roles (§21.2: the persisted delete-body and delete-instance
-//!   fields are data references and deletion records).
-//! - §6.3 state pattern: the state readbacks return null for a direct feature;
-//!   the OffsetFaces distance role parameter resolves on both design kinds
-//!   (the shared add body allocates it).
-//! - §23.3 has no rows for these families, so the four new default-name keys
-//!   are provisional (Revolve precedent, CF-209).
-//! - §24.6 is silent on these families; §24.7 has no rows for them either.
-//!   The undocumented null rejections are modelled readings (CF-214); the
-//!   documented ones (§3.1 null face array, §3.4 null collection, §3.5 null
-//!   item) are settled.
+//! - MergeFaces has no feature object: `add` returns a success flag. It runs
+//!   only in a direct design or while a base feature is being edited (code 2
+//!   otherwise). The merged faces are those of the first face's body, with
+//!   faces of other bodies dropped; chain selection adds the faces
+//!   tangent-connected to them.
+//! - OffsetFaces creates one `rParamDistance` parameter. In a direct design
+//!   the offset is applied and no feature is created: `add` returns null.
+//! - ReplaceFace checks its sources (all on one body) and target (not on a
+//!   solid). In a direct design the change is applied and `add` fails with
+//!   code 2.
+//! - ReverseNormal takes surface bodies only; a direct design creates no
+//!   feature.
+//! - Remove fails in a direct design before anything else. Its name follows
+//!   the item: `RemoveBody` for a body, `RemoveInstance` for an occurrence,
+//!   each with its own running number.
+//! - Where body geometry is registered, faces and bodies resolve through it;
+//!   a component that has registered no geometry keeps the plain handles.
 
 use cw_topology::{BodyId, FaceId};
 
@@ -69,29 +29,85 @@ use crate::extent::{PlaneId, ValueInput};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::{ModelParameter, ParamId};
 
+fn recorded<T>(result: Result<T, FeatureError>) -> Result<T, FeatureError> {
+    if let Err(err) = &result {
+        record_feature_error(err);
+    }
+    result
+}
+
+/// Whether any body geometry is registered: faces then resolve through it.
+fn geometry_known(comp: &Component) -> bool {
+    !comp.resolved_body_geometries().is_empty()
+}
+
+/// Whether a registered body is a solid (`None` without geometry).
+fn body_is_solid(comp: &Component, body: BodyId) -> Option<bool> {
+    comp.body_geometry(body)
+        .map(|g| crate::topology_query::is_solid(g.topology()))
+}
+
+/// Whether a body handle names nothing: the topology layer knows its bodies
+/// and this one is not among them.
+fn body_unresolvable(comp: &Component, body: BodyId) -> bool {
+    comp.knows_bodies() && !comp.owns_body(body) && !comp.is_body_removed(body)
+}
+
+/// Replaces `target` with the elements of `items` up to the first null; a
+/// null element or an empty list fails with code 3.
+fn fill_elements<T: Copy>(
+    target: &mut Vec<T>,
+    items: Option<Vec<Option<T>>>,
+    name: &'static str,
+) -> Result<(), FeatureError> {
+    let Some(items) = items else {
+        return Err(FeatureError::NullArgument(name));
+    };
+    if items.is_empty() {
+        return Err(FeatureError::InvalidArgument(name));
+    }
+    target.clear();
+    for item in items {
+        let Some(item) = item else {
+            return Err(FeatureError::InvalidArgument(name));
+        };
+        target.push(item);
+    }
+    Ok(())
+}
+
+/// Whether a value input is exactly zero: a real 0, or a text that is a
+/// zero number with at most a unit after it.
+fn is_exact_zero(value: &ValueInput) -> bool {
+    match value {
+        ValueInput::Real(v) => *v == 0.0,
+        ValueInput::Expression(text) => {
+            let text = text.trim();
+            let number_end = text
+                .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '+' || c == '-'))
+                .unwrap_or(text.len());
+            let (number, rest) = text.split_at(number_end);
+            number.parse::<f64>().is_ok_and(|v| v == 0.0)
+                && rest.trim().chars().all(char::is_alphabetic)
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
-// §3.1 MergeFaces (collection, no feature object)
+// MergeFaces (collection, no feature object)
 // ---------------------------------------------------------------------------
 
-/// The `MergeFacesFeatureInput` (§3.1): the faces to merge, the chain flag and
-/// the creation occurrence. All three properties are RW (§25).
+/// The `MergeFacesFeatureInput`: the faces to merge, the chain flag and the
+/// creation occurrence.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MergeFacesFeatureInput {
-    /// `inputFaces`: the faces to merge. They must touch each other and all
-    /// come from the same solid or surface body (§3.1) — a kernel property,
-    /// not checked at this layer.
     input_faces: Vec<FaceId>,
-    /// `isChainSelection` (§3.1): default false. True expands across
-    /// tangent-connected faces of the same body (§22.1) — the expansion is a
-    /// kernel property.
     is_chain_selection: bool,
-    /// `creationOccurrence` (§3.1): default null. Must be set when the faces
-    /// are in another component and the target is not the root component.
     creation_occurrence: Option<OccurrenceId>,
 }
 
 impl MergeFacesFeatureInput {
-    /// A fresh input: no faces, chaining off, no creation occurrence (§3.1).
+    /// A fresh input: no faces, chaining off, no creation occurrence.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -101,43 +117,50 @@ impl MergeFacesFeatureInput {
         }
     }
 
-    /// `inputFaces` (get, §3.1): the stored faces.
+    /// `inputFaces` (get).
     #[must_use]
     pub fn input_faces(&self) -> &[FaceId] {
         &self.input_faces
     }
 
-    /// `inputFaces` (set, §3.1): a null list fails with code 3 (§24.7 general
-    /// rule — the modelled reading, CF-214).
+    /// `inputFaces` (set).
     ///
     /// # Errors
-    /// Code 3 for a null face list.
+    /// Code 3 for a null or empty face list.
     pub fn set_input_faces(&mut self, faces: Option<Vec<FaceId>>) -> Result<(), FeatureError> {
-        let Some(faces) = faces else {
-            return Err(FeatureError::NullArgument("inputFaces"));
-        };
-        self.input_faces = faces;
-        Ok(())
+        self.set_input_faces_raw(faces.map(|f| f.into_iter().map(Some).collect()))
     }
 
-    /// `isChainSelection` (get, §3.1).
+    /// `inputFaces` (set) from the raw API: the list is cleared first, so a
+    /// null element leaves the elements before it.
+    ///
+    /// # Errors
+    /// Code 3 for a null or empty list or a null element.
+    pub fn set_input_faces_raw(
+        &mut self,
+        faces: Option<Vec<Option<FaceId>>>,
+    ) -> Result<(), FeatureError> {
+        fill_elements(&mut self.input_faces, faces, "inputFaces")
+    }
+
+    /// `isChainSelection` (get).
     #[must_use]
     pub const fn is_chain_selection(&self) -> bool {
         self.is_chain_selection
     }
 
-    /// `isChainSelection` (set, §3.1).
+    /// `isChainSelection` (set).
     pub const fn set_is_chain_selection(&mut self, chain: bool) {
         self.is_chain_selection = chain;
     }
 
-    /// `creationOccurrence` (get, §3.1): null when unset.
+    /// `creationOccurrence` (get).
     #[must_use]
     pub const fn creation_occurrence(&self) -> Option<OccurrenceId> {
         self.creation_occurrence
     }
 
-    /// `creationOccurrence` (set, §3.1).
+    /// `creationOccurrence` (set).
     pub const fn set_creation_occurrence(&mut self, occurrence: Option<OccurrenceId>) {
         self.creation_occurrence = occurrence;
     }
@@ -149,14 +172,9 @@ impl Default for MergeFacesFeatureInput {
     }
 }
 
-/// The `MergeFacesFeatures` collection view (§3.1). The collection has no
-/// `item`/`count`/`itemByName` (§3.1: no feature object exists) — only the
-/// two factories.
+/// The `MergeFacesFeatures` collection view: only the two factories exist.
 #[derive(Clone, Copy, Debug)]
 pub struct MergeFacesFeatures<'a> {
-    /// The standard view field of the `XFeatures::new(comp)` shape. §3.1 has
-    /// no readback methods (no feature object exists), so nothing reads it.
-    #[allow(dead_code)]
     comp: &'a Component,
 }
 
@@ -167,45 +185,61 @@ impl<'a> MergeFacesFeatures<'a> {
         Self { comp }
     }
 
-    /// §3.1 `createInput(inputFaces, isChainSelection = false)`: the two
-    /// arguments fill the input. The face-list validation (connected faces on
-    /// one body, §3.1) is a kernel property, not checked here.
-    #[must_use]
+    /// `createInput(inputFaces, isChainSelection = false)`.
+    ///
+    /// # Errors
+    /// Code 3 for an empty face list.
     pub fn create_input(
         input_faces: Vec<FaceId>,
         is_chain_selection: bool,
-    ) -> MergeFacesFeatureInput {
-        let mut input = MergeFacesFeatureInput::new();
-        input.input_faces = input_faces;
-        input.is_chain_selection = is_chain_selection;
-        input
+    ) -> Result<MergeFacesFeatureInput, FeatureError> {
+        Self::create_input_raw(Some(input_faces), is_chain_selection)
     }
 
-    /// §3.1 `createInput` from the raw API: a null face array fails with code
-    /// 3 (§3.1 RESOLVED). The chain flag is a bool and cannot be null.
+    /// `createInput` from the raw API.
     ///
     /// # Errors
-    /// Code 3 for a null face array.
+    /// Code 3 for a null or empty face list.
     pub fn create_input_raw(
         input_faces: Option<Vec<FaceId>>,
         is_chain_selection: bool,
     ) -> Result<MergeFacesFeatureInput, FeatureError> {
-        let Some(input_faces) = input_faces else {
-            return Err(FeatureError::NullArgument("inputFaces"));
-        };
-        Ok(MergeFacesFeatures::create_input(
-            input_faces,
-            is_chain_selection,
-        ))
+        let mut input = MergeFacesFeatureInput::new();
+        recorded(input.set_input_faces(input_faces))?;
+        input.is_chain_selection = is_chain_selection;
+        Ok(input)
+    }
+
+    /// The faces a merge works on: those on the first face's body (faces of
+    /// other bodies are dropped), with the tangent-connected faces added when
+    /// chain selection is on, each once.
+    #[must_use]
+    pub fn merge_set(&self, input: &MergeFacesFeatureInput) -> Vec<FaceId> {
+        merge_face_set(self.comp, input)
     }
 }
 
-/// Whether the design is in the direct-modeling environment the §3.1 creation
-/// helper probes: a direct design, or a parametric design with a base feature
-/// in edit mode (§3.1: "or on a body owned by a base feature (in
-/// `startEdit`/`finishEdit`)"; §22.1 line 2026 confirms the edit-mode
-/// eligibility). The body-ownership probe behind the edit-mode branch is not
-/// modelled (CF-211): any editing base feature admits the merge.
+fn merge_face_set(comp: &Component, input: &MergeFacesFeatureInput) -> Vec<FaceId> {
+    let Some(first) = input.input_faces.first() else {
+        return Vec::new();
+    };
+    let Some((body, geometry)) = comp.face_owner(*first) else {
+        return input.input_faces.clone();
+    };
+    let mut faces: Vec<FaceId> = Vec::new();
+    for face in &input.input_faces {
+        if comp.face_owner(*face).is_some_and(|(b, _)| b == body) && !faces.contains(face) {
+            faces.push(*face);
+        }
+    }
+    if input.is_chain_selection {
+        faces = crate::topology_query::tangent_chain(geometry.topology(), &faces);
+    }
+    faces
+}
+
+/// Whether the design is in the direct-modelling environment a merge needs:
+/// a direct design, or a live base feature being edited.
 fn in_direct_edit_environment(comp: &Component) -> bool {
     if !comp.is_parametric_component() {
         return true;
@@ -218,90 +252,51 @@ fn in_direct_edit_environment(comp: &Component) -> bool {
         })
 }
 
-/// §3.1 `add(input)`: the failed calls are recorded into the last-error sink
-/// (§24) before they are returned. Returns the success flag — the family
-/// creates no feature object (§3.1).
+/// `MergeFacesFeatures.add(input)`: returns the success flag.
 ///
 /// # Errors
-/// Code 3 for a null input (§3.1 RESOLVED); code 2 (generic
-/// internal-validation description) when the design is outside the
-/// direct-modeling environment (§3.1).
+/// Code 3 for a null input; code 2 outside the direct-modelling environment.
 pub fn add_merge_faces(
     comp: &mut Component,
     input: Option<&MergeFacesFeatureInput>,
 ) -> Result<bool, FeatureError> {
-    match create_merge_faces(comp, input) {
-        Ok(flag) => Ok(flag),
-        Err(err) => {
-            record_feature_error(&err);
-            Err(err)
-        }
-    }
+    recorded(create_merge_faces(comp, input))
 }
 
-/// The merge creation (§3.1): the creation helper runs the base
-/// feature check (§1.4 — the input carries no `targetBaseFeature` property,
-/// §25, so the check is trivially satisfied and, per the CF-20 precedent, is
-/// not modelled at add) and then the environment probe. Outside the
-/// environment the helper does nothing and reports failure: `add` returns
-/// false with code 2 and a generic internal-validation description. Inside it,
-/// a creation occurrence an active Remove has removed fails with code 3
-/// (§3.5); otherwise a face-merge request is built and executed — the
-/// geometry change is
-/// the compute layer's (§3.1: the result exists only as modified B-Rep;
-/// nothing is stored as a parameter).
 fn create_merge_faces(
     comp: &mut Component,
     input: Option<&MergeFacesFeatureInput>,
 ) -> Result<bool, FeatureError> {
-    // §3.1 RESOLVED: `add` with a null input fails with code 3.
     let Some(input) = input else {
         return Err(FeatureError::NullArgument("input"));
     };
     if !in_direct_edit_environment(comp) {
-        // The helper does nothing and reports failure (§3.1): code 2 with the
-        // generic internal-validation description (modelled text).
         return Err(FeatureError::InternalValidation(
-            "the design is not in the direct-modeling environment",
+            "faces can be merged only in a direct design or while a base feature is edited",
         ));
     }
-    // §3.5: a creation occurrence an active Remove has removed is absent
-    // (code 3).
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
-    // The request executes (compute layer — not modelled at this layer).
     Ok(true)
 }
 
 // ---------------------------------------------------------------------------
-// §3.2 OffsetFaces
+// OffsetFaces
 // ---------------------------------------------------------------------------
 
-/// The single parameter role of the OffsetFaces family: `rParamDistance`, the
-/// confirmed role of the persisted offset-faces feature (§21.2 row).
-/// Unlike the web/volumetric roles this one is settled by the map (no
-/// provisional pin); §24.6 itself has no row for the family.
-const OFFSET_FACES_ROLES: &[&str] = &["rParamDistance"];
+/// The distance parameter role of an offset-faces feature.
+const OFFSET_FACES_DISTANCE_ROLE: &str = "rParamDistance";
 
-/// The `OffsetFacesFeatureInput` (§3.2): the faces, the distance and the
-/// target base feature. All three are RW (§25).
+/// The `OffsetFacesFeatureInput`: the faces, the distance and the target
+/// base feature.
 #[derive(Clone, Debug)]
 pub struct OffsetFacesFeatureInput {
-    /// `faces` (§3.2): may span several bodies and components; faces in an
-    /// externally referenced component are not allowed (not checked here).
     faces: Vec<FaceId>,
-    /// `distance` (§3.2): a length ValueInput — a real in cm, a string the
-    /// expression of the created parameter. Positive moves along the face
-    /// normal, negative against it (semantics; compute layer).
     distance: Option<ValueInput>,
-    /// `targetBaseFeature` (§3.2, §1.4): default null. Plain stored field
-    /// (the CF-20 precedent: the target-base-feature in-edit check is not
-    /// modelled at add).
     target_base_feature: Option<FeatureId>,
 }
 
 impl OffsetFacesFeatureInput {
-    /// A fresh input: no faces, no distance, no target base feature. (§3.2
-    /// lists no constructor defaults — the `createInput` arguments fill them.)
+    /// A fresh input: no faces, no distance, no target base feature.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -311,52 +306,59 @@ impl OffsetFacesFeatureInput {
         }
     }
 
-    /// `faces` (get, §3.2).
+    /// `faces` (get).
     #[must_use]
     pub fn faces(&self) -> &[FaceId] {
         &self.faces
     }
 
-    /// `faces` (set, §3.2): a null list fails with code 3 (§24.7 general rule
-    /// — the modelled reading, CF-214).
+    /// `faces` (set): the list is checked before it replaces the stored one.
     ///
     /// # Errors
-    /// Code 3 for a null face list.
+    /// Code 3 for a null or empty list.
     pub fn set_faces(&mut self, faces: Option<Vec<FaceId>>) -> Result<(), FeatureError> {
-        let Some(faces) = faces else {
-            return Err(FeatureError::NullArgument("faces"));
-        };
-        self.faces = faces;
+        self.set_faces_raw(faces.map(|f| f.into_iter().map(Some).collect()))
+    }
+
+    /// `faces` (set) from the raw API.
+    ///
+    /// # Errors
+    /// Code 3 for a null or empty list or a null element.
+    pub fn set_faces_raw(&mut self, faces: Option<Vec<Option<FaceId>>>) -> Result<(), FeatureError> {
+        let mut checked = Vec::new();
+        fill_elements(&mut checked, faces, "faces")?;
+        self.faces = checked;
         Ok(())
     }
 
-    /// `distance` (get, §3.2): null when unset.
+    /// `distance` (get): null when unset.
     #[must_use]
     pub const fn distance(&self) -> Option<&ValueInput> {
         self.distance.as_ref()
     }
 
-    /// `distance` (set, §3.2): a null value fails with code 3 (§24.7 general
-    /// rule — the modelled reading, CF-214). No value filter: §3.2 settles
-    /// the sign semantics only, and zero is not rejected there.
+    /// `distance` (set).
     ///
     /// # Errors
-    /// Code 3 for a null distance.
+    /// Code 3 for a null distance or a distance of exactly 0.
     pub fn set_distance(&mut self, distance: Option<ValueInput>) -> Result<(), FeatureError> {
         let Some(distance) = distance else {
             return Err(FeatureError::NullArgument("distance"));
         };
+        if is_exact_zero(&distance) {
+            return Err(FeatureError::InvalidArgument("distance"));
+        }
         self.distance = Some(distance);
         Ok(())
     }
 
-    /// `targetBaseFeature` (get, §3.2): null when unset.
+    /// `targetBaseFeature` (get).
     #[must_use]
     pub const fn target_base_feature(&self) -> Option<FeatureId> {
         self.target_base_feature
     }
 
-    /// `targetBaseFeature` (set, §3.2).
+    /// `targetBaseFeature` (set).
     pub const fn set_target_base_feature(&mut self, target: Option<FeatureId>) {
         self.target_base_feature = target;
     }
@@ -368,55 +370,44 @@ impl Default for OffsetFacesFeatureInput {
     }
 }
 
-/// The stored OffsetFaces state (§6.3 state pattern): the input faces and the
-/// role parameter ids.
+/// The stored offset-faces state: the input faces and the parameter ids.
 #[derive(Clone, Debug)]
 pub struct OffsetFacesState {
-    /// The input faces as given (§3.2).
     input_faces: Vec<FaceId>,
-    /// The role parameter ids allocated at `add` (the §24.6 source order).
     param_ids: Vec<ParamId>,
 }
 
 impl OffsetFacesState {
-    pub(crate) fn new(input: &OffsetFacesFeatureInput) -> Self {
-        Self {
-            input_faces: input.faces.clone(),
-            param_ids: Vec::new(),
-        }
-    }
-
-    /// `inputFaces` (get, §3.2): the stored faces as given.
+    /// `inputFaces` (get): the stored faces.
     #[must_use]
     pub fn input_faces(&self) -> &[FaceId] {
         &self.input_faces
     }
 
-    /// The role parameter ids allocated at `add`.
+    /// The parameter ids allocated at `add`.
     #[must_use]
     pub fn param_ids(&self) -> &[ParamId] {
         &self.param_ids
     }
-
-    /// Stores the role parameter ids (the `add` path fills them from the fresh
-    /// feature).
-    pub(crate) fn set_param_ids(&mut self, param_ids: Vec<ParamId>) {
-        self.param_ids = param_ids;
-    }
-
-    pub(crate) fn set_input_faces(&mut self, faces: Vec<FaceId>) {
-        self.input_faces = faces;
-    }
 }
 
-// ---------------------------------------------------------------------------
-// The collection view (§3.2)
-// ---------------------------------------------------------------------------
-
-/// The `OffsetFacesFeatures` collection view (§3.2).
+/// The `OffsetFacesFeatures` collection view.
 #[derive(Clone, Copy, Debug)]
 pub struct OffsetFacesFeatures<'a> {
     comp: &'a Component,
+}
+
+fn live_of(comp: &Component, class: FeatureClass) -> Vec<FeatureId> {
+    comp.iter_creation_order()
+        .filter(|f| f.class() == class)
+        .map(Feature::id)
+        .collect()
+}
+
+fn find_named(comp: &Component, class: FeatureClass, name: &str) -> Option<FeatureId> {
+    live_of(comp, class)
+        .into_iter()
+        .find(|id| comp.feature(*id).is_some_and(|f| f.name() == name))
 }
 
 impl<'a> OffsetFacesFeatures<'a> {
@@ -426,139 +417,106 @@ impl<'a> OffsetFacesFeatures<'a> {
         Self { comp }
     }
 
-    /// The OffsetFaces features in creation order (§3.2).
-    fn live_ids(&self) -> Vec<FeatureId> {
-        self.comp
-            .iter_creation_order()
-            .filter(|f| f.class() == FeatureClass::OffsetFaces)
-            .map(Feature::id)
-            .collect()
+    /// `item(index)`: null without an error when out of range (a direct
+    /// design's collection is always empty).
+    #[must_use]
+    pub fn item(&self, index: usize) -> Option<OffsetFacesFeature<'a>> {
+        live_of(self.comp, FeatureClass::OffsetFaces)
+            .get(index)
+            .map(|id| OffsetFacesFeature::new(self.comp, *id))
     }
 
-    /// `item(index)` (§3.2): index out of range → code 3 (§1.2).
-    ///
-    /// # Errors
-    /// Code 3 for an out-of-range index; code 2 for an empty slot.
-    pub fn item(&self, index: usize) -> Result<OffsetFacesFeature<'a>, FeatureError> {
-        let Some(&id) = self.live_ids().get(index) else {
-            return Err(FeatureError::BadIndex);
-        };
-        if self.comp.feature(id).is_none() {
-            return Err(FeatureError::EmptySlot);
-        }
-        Ok(OffsetFacesFeature::new(self.comp, id))
-    }
-
-    /// `count` (§3.2): the live OffsetFaces features.
+    /// `count`.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.live_ids().len()
+        live_of(self.comp, FeatureClass::OffsetFaces).len()
     }
 
-    /// `itemByName(name)` (§3.2): the first exact case-sensitive match in
-    /// creation order; an unknown name is `None` without an error (§24.7).
+    /// `itemByName(name)`: the exact name; null when absent.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<OffsetFacesFeature<'a>> {
-        let id = self
-            .live_ids()
-            .into_iter()
-            .find(|id| self.comp.feature(*id).is_some_and(|f| f.name() == name))?;
-        Some(OffsetFacesFeature::new(self.comp, id))
+        find_named(self.comp, FeatureClass::OffsetFaces, name)
+            .map(|id| OffsetFacesFeature::new(self.comp, id))
     }
 
-    /// §3.2 `createInput(faces, distance)`: the two arguments fill the input.
-    #[must_use]
-    pub fn create_input(faces: Vec<FaceId>, distance: ValueInput) -> OffsetFacesFeatureInput {
-        let mut input = OffsetFacesFeatureInput::new();
-        input.faces = faces;
-        input.distance = Some(distance);
-        input
-    }
-
-    /// §3.2 `createInput` from the raw API: the null checks run in argument
-    /// order — faces, then distance (code 3 each, §24.7 general rule; the
-    /// modelled readings, CF-214).
+    /// `createInput(faces, distance)`: the faces setter runs, then the
+    /// distance setter.
     ///
     /// # Errors
-    /// Code 3 for a null face list, then for a null distance.
+    /// Code 3 for an empty face list or a zero distance.
+    pub fn create_input(
+        faces: Vec<FaceId>,
+        distance: ValueInput,
+    ) -> Result<OffsetFacesFeatureInput, FeatureError> {
+        Self::create_input_raw(Some(faces), Some(distance))
+    }
+
+    /// `createInput` from the raw API.
+    ///
+    /// # Errors
+    /// Code 3 for a null or empty face list, then a null or zero distance.
     pub fn create_input_raw(
         faces: Option<Vec<FaceId>>,
         distance: Option<ValueInput>,
     ) -> Result<OffsetFacesFeatureInput, FeatureError> {
-        let Some(faces) = faces else {
-            return Err(FeatureError::NullArgument("faces"));
-        };
-        let Some(distance) = distance else {
-            return Err(FeatureError::NullArgument("distance"));
-        };
-        Ok(OffsetFacesFeatures::create_input(faces, distance))
+        let mut input = OffsetFacesFeatureInput::new();
+        recorded(
+            input
+                .set_faces(faces)
+                .and_then(|()| input.set_distance(distance)),
+        )?;
+        Ok(input)
     }
 }
 
-/// §3.2 `add(input)`: the failed calls are recorded into the last-error sink
-/// (§24) before they are returned.
+/// `OffsetFacesFeatures.add(input)`: the feature in a parametric design; in
+/// a direct design the offset is applied and no feature is created (null,
+/// with no error).
 ///
 /// # Errors
-/// The creation error, recorded in the last-error sink. §3.2 documents no
-/// `add` failure at this layer; the §1.4 target-base-feature check of the
-/// creation helper is not modelled at add (the CF-20 precedent).
+/// The creation error, recorded in the last-error sink.
 pub fn add_offset_faces(
     comp: &mut Component,
     input: &OffsetFacesFeatureInput,
-) -> Result<FeatureId, FeatureError> {
-    match create_offset_faces(comp, input) {
-        Ok(id) => Ok(id),
-        Err(err) => {
-            record_feature_error(&err);
-            Err(err)
-        }
-    }
+) -> Result<Option<FeatureId>, FeatureError> {
+    recorded(create_offset_faces(comp, input))
 }
 
-/// The feature creation (§3.2): no argument checks — the `createInput` path
-/// enforces the explicit arguments, and the input itself carries whatever the
-/// caller set. The feature is created with the confirmed `rParamDistance`
-/// role (§21.2), and the state is stored on parametric designs only.
 fn create_offset_faces(
     comp: &mut Component,
     input: &OffsetFacesFeatureInput,
-) -> Result<FeatureId, FeatureError> {
-    // The request executes: the role parameter is allocated in the fixed
-    // source order. A direct design gets no timeline node (§3.1); the API
-    // returns null there even when the offset succeeds (§1.2 line 101 — the
-    // model returns the feature view, CF-210).
-    let id = if comp.is_parametric_component() {
-        comp.add_feature_with_roles(FeatureClass::OffsetFaces, OFFSET_FACES_ROLES)
-    } else {
-        comp.add_feature_without_timeline(FeatureClass::OffsetFaces, OFFSET_FACES_ROLES)
-    };
-
-    // The state is stored on parametric designs only (the §6.3 state
-    // pattern): a direct feature has no timeline object, so its state readbacks
-    // return null. The distance role parameter exists on both design kinds
-    // (the shared add body allocates it).
-    if comp.is_parametric_component() {
-        let param_ids: Vec<ParamId> = match comp.feature(id) {
-            Some(f) => f.parameters().to_vec(),
-            None => {
-                return Err(FeatureError::InternalValidation(
-                    "the fresh offset-faces feature is not live",
-                ));
-            }
-        };
-        let mut state = OffsetFacesState::new(input);
-        state.set_param_ids(param_ids);
-        comp.set_offset_faces_state(id, state);
+) -> Result<Option<FeatureId>, FeatureError> {
+    if let Some(target) = input.target_base_feature {
+        comp.check_target_base_feature(target)?;
     }
-
-    Ok(id)
+    if input.faces.is_empty() {
+        return Err(FeatureError::InvalidArgument("faces"));
+    }
+    let Some(distance) = input.distance.clone() else {
+        return Err(FeatureError::NullArgument("distance"));
+    };
+    if !comp.is_parametric_component() {
+        return Ok(None);
+    }
+    let id = comp.add_feature_with_roles(FeatureClass::OffsetFaces, &[OFFSET_FACES_DISTANCE_ROLE]);
+    let param_ids: Vec<ParamId> = comp
+        .feature(id)
+        .map(|f| f.parameters().to_vec())
+        .unwrap_or_default();
+    if let Some(pid) = param_ids.first() {
+        comp.write_value(*pid, &distance);
+    }
+    comp.set_offset_faces_state(
+        id,
+        OffsetFacesState {
+            input_faces: input.faces.clone(),
+            param_ids,
+        },
+    );
+    Ok(Some(id))
 }
 
-// ---------------------------------------------------------------------------
-// The feature view (§3.2)
-// ---------------------------------------------------------------------------
-
-/// The `OffsetFacesFeature` readback surface (§3.2).
+/// The `OffsetFacesFeature` readback surface.
 #[derive(Clone, Copy, Debug)]
 pub struct OffsetFacesFeature<'a> {
     comp: &'a Component,
@@ -586,48 +544,28 @@ impl<'a> OffsetFacesFeature<'a> {
         self.comp.offset_faces_state(self.feature)
     }
 
-    /// The feature parameter with `role`, when the feature carries it. The
-    /// distance parameter resolves on **both design kinds** (the shared add
-    /// body allocates it; ModelParameter edits are not gated, §24.6).
-    fn param_by_role(&self, role: &'static str) -> Option<&'a ModelParameter> {
-        let feature = self.comp.feature(self.feature)?;
-        let pid = feature
-            .parameters()
-            .iter()
-            .copied()
-            .find(|pid| self.comp.param(*pid).is_some_and(|p| p.role() == role))?;
-        self.comp.param(pid)
-    }
-
-    /// `distance` (§3.2): the feature's distance `ModelParameter` (the
-    /// confirmed `rParamDistance` role, §21.2). Read-only (§25 property
-    /// table); editing through it needs no roll-back (§24.6). Resolves on
-    /// **both design kinds** (the shared add body allocates the role).
+    /// `distance`: the distance parameter.
     #[must_use]
     pub fn distance(&self) -> Option<&'a ModelParameter> {
-        self.param_by_role("rParamDistance")
+        let feature = self.comp.feature(self.feature)?;
+        feature
+            .parameters()
+            .iter()
+            .filter_map(|pid| self.comp.param(*pid))
+            .find(|p| p.role() == OFFSET_FACES_DISTANCE_ROLE)
     }
 
-    /// `inputFaces` (get, §3.2): the stored faces; null for a direct feature
-    /// (§6.3). The getter runs no roll-back check (§21.1d lists only the
-    /// setter).
+    /// `inputFaces` (get).
     #[must_use]
     pub fn input_faces(&self) -> Option<&'a [FaceId]> {
         self.state().map(OffsetFacesState::input_faces)
     }
 
-    // -----------------------------------------------------------------------
-    // The gated setter (§21.1d): `inputFaces`. The argument check
-    // runs before the gate (§1.6 precedent).
-    // -----------------------------------------------------------------------
-
-    /// `inputFaces` (set [RB], §3.2): a null list fails with code 3 first
-    /// (§24.7 general rule — the modelled reading, CF-214), then the roll-back
-    /// gate (code 3 when not editable), then the store.
+    /// `inputFaces` (set): the list is checked, then the roll-back gate.
     ///
     /// # Errors
-    /// Code 3 for a null face list, then for a feature that cannot be edited
-    /// (§1.6).
+    /// Code 3 for a null or empty list, then for a feature that cannot be
+    /// edited.
     pub fn set_input_faces(
         comp: &mut Component,
         feature: FeatureId,
@@ -636,20 +574,23 @@ impl<'a> OffsetFacesFeature<'a> {
         let Some(faces) = faces else {
             return Err(FeatureError::NullArgument("inputFaces"));
         };
+        if faces.is_empty() {
+            return Err(FeatureError::InvalidArgument("inputFaces"));
+        }
         comp.rollback_state(feature).check()?;
         if let Some(s) = comp.offset_faces_state_mut(feature) {
-            s.set_input_faces(faces);
+            s.input_faces = faces;
         }
         Ok(())
     }
 }
 
 // ---------------------------------------------------------------------------
-// §3.3 ReplaceFace
+// ReplaceFace
 // ---------------------------------------------------------------------------
 
-/// One `targetFaces` value of a ReplaceFace (§3.3): surface faces, surface
-/// bodies, or construction planes.
+/// One `targetFaces` value of a ReplaceFace: surface faces, surface bodies or
+/// construction planes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReplaceFaceTarget {
     /// A surface face.
@@ -660,28 +601,18 @@ pub enum ReplaceFaceTarget {
     ConstructionPlane(PlaneId),
 }
 
-/// The `ReplaceFaceFeatureInput` (§3.3): the source faces, the target, the
-/// tangent-chain flag and the target base feature. All four are RW (§25).
+/// The `ReplaceFaceFeatureInput`: the source faces, the target, the
+/// tangent-chain flag (true by default) and the target base feature.
 #[derive(Clone, Debug)]
 pub struct ReplaceFaceFeatureInput {
-    /// `sourceFaces` (§3.3): the faces to replace; may be solid faces or
-    /// feature faces, but all must be on the same body (a kernel property,
-    /// not checked here).
     source_faces: Vec<FaceId>,
-    /// `targetFaces` (§3.3): a surface face, surface body or construction
-    /// plane; the new faces must fully intersect the part (kernel property).
     target_faces: Option<ReplaceFaceTarget>,
-    /// `isTangentChain` (§3.3): default **true** (input object);
-    /// `createInput` sets it explicitly. Adds faces tangent to the sources.
     is_tangent_chain: bool,
-    /// `targetBaseFeature` (§3.3, §1.4): default null. Plain stored field
-    /// (the CF-20 precedent).
     target_base_feature: Option<FeatureId>,
 }
 
 impl ReplaceFaceFeatureInput {
-    /// A fresh input: no sources, no target, tangent chain **on** (§3.3
-    /// default), no target base feature.
+    /// A fresh input: no sources, no target, tangent chain on.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -692,17 +623,16 @@ impl ReplaceFaceFeatureInput {
         }
     }
 
-    /// `sourceFaces` (get, §3.3).
+    /// `sourceFaces` (get).
     #[must_use]
     pub fn source_faces(&self) -> &[FaceId] {
         &self.source_faces
     }
 
-    /// `sourceFaces` (set, §3.3): a null list fails with code 3 (§24.7 general
-    /// rule — the modelled reading, CF-214).
+    /// `sourceFaces` (set).
     ///
     /// # Errors
-    /// Code 3 for a null source list.
+    /// Code 3 for a null list.
     pub fn set_source_faces(&mut self, faces: Option<Vec<FaceId>>) -> Result<(), FeatureError> {
         let Some(faces) = faces else {
             return Err(FeatureError::NullArgument("sourceFaces"));
@@ -711,14 +641,13 @@ impl ReplaceFaceFeatureInput {
         Ok(())
     }
 
-    /// `targetFaces` (get, §3.3): null when unset.
+    /// `targetFaces` (get).
     #[must_use]
     pub const fn target_faces(&self) -> Option<ReplaceFaceTarget> {
         self.target_faces
     }
 
-    /// `targetFaces` (set, §3.3): a null target fails with code 3 (§24.7
-    /// general rule — the modelled reading, CF-214).
+    /// `targetFaces` (set).
     ///
     /// # Errors
     /// Code 3 for a null target.
@@ -733,24 +662,24 @@ impl ReplaceFaceFeatureInput {
         Ok(())
     }
 
-    /// `isTangentChain` (get, §3.3).
+    /// `isTangentChain` (get).
     #[must_use]
     pub const fn is_tangent_chain(&self) -> bool {
         self.is_tangent_chain
     }
 
-    /// `isTangentChain` (set, §3.3).
+    /// `isTangentChain` (set).
     pub const fn set_is_tangent_chain(&mut self, chain: bool) {
         self.is_tangent_chain = chain;
     }
 
-    /// `targetBaseFeature` (get, §3.3): null when unset.
+    /// `targetBaseFeature` (get).
     #[must_use]
     pub const fn target_base_feature(&self) -> Option<FeatureId> {
         self.target_base_feature
     }
 
-    /// `targetBaseFeature` (set, §3.3).
+    /// `targetBaseFeature` (set).
     pub const fn set_target_base_feature(&mut self, target: Option<FeatureId>) {
         self.target_base_feature = target;
     }
@@ -762,67 +691,35 @@ impl Default for ReplaceFaceFeatureInput {
     }
 }
 
-/// The stored ReplaceFace state (§6.3 state pattern): the source faces, the
-/// target and the tangent-chain flag. No parameter roles (§21.2: the persisted
-/// fields are the bound-faces data references and the tangent-propagation
-/// flag).
+/// The stored ReplaceFace state.
 #[derive(Clone, Debug)]
 pub struct ReplaceFaceState {
-    /// The source faces as given (§3.3).
     source_faces: Vec<FaceId>,
-    /// The target as given (§3.3).
     target_faces: Option<ReplaceFaceTarget>,
-    /// The persisted tangent-propagation flag (§21.2): the `isTangentChain`
-    /// flag.
     is_tangent_chain: bool,
 }
 
 impl ReplaceFaceState {
-    pub(crate) fn new(input: &ReplaceFaceFeatureInput) -> Self {
-        Self {
-            source_faces: input.source_faces.clone(),
-            target_faces: input.target_faces,
-            is_tangent_chain: input.is_tangent_chain,
-        }
-    }
-
-    /// The stored source faces (§3.3). The feature exposes no getter for
-    /// them (§3.3: they can only be set) — the state readback is the model's.
+    /// The stored source faces.
     #[must_use]
     pub fn source_faces(&self) -> &[FaceId] {
         &self.source_faces
     }
 
-    /// The stored target (§3.3).
+    /// The stored target.
     #[must_use]
     pub const fn target_faces(&self) -> Option<ReplaceFaceTarget> {
         self.target_faces
     }
 
-    /// The stored tangent-chain flag (§3.3).
+    /// The stored tangent-chain flag.
     #[must_use]
     pub const fn is_tangent_chain(&self) -> bool {
         self.is_tangent_chain
     }
-
-    pub(crate) fn set_source_faces(&mut self, faces: Vec<FaceId>) {
-        self.source_faces = faces;
-    }
-
-    pub(crate) fn set_target_faces(&mut self, target: ReplaceFaceTarget) {
-        self.target_faces = Some(target);
-    }
-
-    pub(crate) fn set_is_tangent_chain(&mut self, chain: bool) {
-        self.is_tangent_chain = chain;
-    }
 }
 
-// ---------------------------------------------------------------------------
-// The collection view (§3.3)
-// ---------------------------------------------------------------------------
-
-/// The `ReplaceFaceFeatures` collection view (§3.3).
+/// The `ReplaceFaceFeatures` collection view.
 #[derive(Clone, Copy, Debug)]
 pub struct ReplaceFaceFeatures<'a> {
     comp: &'a Component,
@@ -835,48 +732,31 @@ impl<'a> ReplaceFaceFeatures<'a> {
         Self { comp }
     }
 
-    /// The ReplaceFace features in creation order (§3.3).
-    fn live_ids(&self) -> Vec<FeatureId> {
-        self.comp
-            .iter_creation_order()
-            .filter(|f| f.class() == FeatureClass::ReplaceFace)
-            .map(Feature::id)
-            .collect()
-    }
-
-    /// `item(index)` (§3.3): index out of range → code 3 (§1.2).
+    /// `item(index)`.
     ///
     /// # Errors
-    /// Code 3 for an out-of-range index; code 2 for an empty slot.
+    /// Code 3 for an out-of-range index.
     pub fn item(&self, index: usize) -> Result<ReplaceFaceFeature<'a>, FeatureError> {
-        let Some(&id) = self.live_ids().get(index) else {
-            return Err(FeatureError::BadIndex);
-        };
-        if self.comp.feature(id).is_none() {
-            return Err(FeatureError::EmptySlot);
-        }
-        Ok(ReplaceFaceFeature::new(self.comp, id))
+        live_of(self.comp, FeatureClass::ReplaceFace)
+            .get(index)
+            .map(|id| ReplaceFaceFeature::new(self.comp, *id))
+            .ok_or(FeatureError::BadIndex)
     }
 
-    /// `count` (§3.3): the live ReplaceFace features.
+    /// `count`.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.live_ids().len()
+        live_of(self.comp, FeatureClass::ReplaceFace).len()
     }
 
-    /// `itemByName(name)` (§3.3): the first exact case-sensitive match in
-    /// creation order; an unknown name is `None` without an error (§24.7).
+    /// `itemByName(name)`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<ReplaceFaceFeature<'a>> {
-        let id = self
-            .live_ids()
-            .into_iter()
-            .find(|id| self.comp.feature(*id).is_some_and(|f| f.name() == name))?;
-        Some(ReplaceFaceFeature::new(self.comp, id))
+        find_named(self.comp, FeatureClass::ReplaceFace, name)
+            .map(|id| ReplaceFaceFeature::new(self.comp, id))
     }
 
-    /// §3.3 `createInput(sourceFaces, isTangentChain, targetFaces)`: the three
-    /// arguments fill the input.
+    /// `createInput(sourceFaces, isTangentChain, targetFaces)`.
     #[must_use]
     pub fn create_input(
         source_faces: Vec<FaceId>,
@@ -890,10 +770,7 @@ impl<'a> ReplaceFaceFeatures<'a> {
         input
     }
 
-    /// §3.3 `createInput` from the raw API: the null checks run in argument
-    /// order — sourceFaces, then targetFaces (code 3 each, §24.7 general rule;
-    /// the modelled readings, CF-214). The chain flag is a bool and cannot be
-    /// null.
+    /// `createInput` from the raw API.
     ///
     /// # Errors
     /// Code 3 for a null source list, then for a null target.
@@ -903,79 +780,105 @@ impl<'a> ReplaceFaceFeatures<'a> {
         target_faces: Option<ReplaceFaceTarget>,
     ) -> Result<ReplaceFaceFeatureInput, FeatureError> {
         let Some(source_faces) = source_faces else {
-            return Err(FeatureError::NullArgument("sourceFaces"));
+            return recorded(Err(FeatureError::NullArgument("sourceFaces")));
         };
         let Some(target_faces) = target_faces else {
-            return Err(FeatureError::NullArgument("targetFaces"));
+            return recorded(Err(FeatureError::NullArgument("targetFaces")));
         };
-        Ok(ReplaceFaceFeatures::create_input(
-            source_faces,
-            is_tangent_chain,
-            target_faces,
-        ))
+        Ok(Self::create_input(source_faces, is_tangent_chain, target_faces))
     }
 }
 
-/// §3.3 `add(input)`: the failed calls are recorded into the last-error sink
-/// (§24) before they are returned.
+/// The source and target checks of a replace-face request.
+fn check_replace_entities(
+    comp: &Component,
+    sources: &[FaceId],
+    target: Option<ReplaceFaceTarget>,
+) -> Result<(), FeatureError> {
+    if let Some(ReplaceFaceTarget::SurfaceBody(body)) = target {
+        comp.check_body_inputs([&body])?;
+    }
+    if !geometry_known(comp) {
+        return Ok(());
+    }
+    let mut source_body = None;
+    for face in sources {
+        let Some((body, _)) = comp.face_owner(*face) else {
+            return Err(FeatureError::InternalValidation("a source face does not resolve"));
+        };
+        match source_body {
+            None => source_body = Some(body),
+            Some(b) if b != body => {
+                return Err(FeatureError::RequestFailed(
+                    "the source faces lie on more than one body",
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    match target {
+        Some(ReplaceFaceTarget::Face(face)) => {
+            let Some((body, _)) = comp.face_owner(face) else {
+                return Err(FeatureError::InternalValidation("the target face does not resolve"));
+            };
+            if body_is_solid(comp, body) == Some(true) {
+                return Err(FeatureError::RequestFailed(
+                    "the target face lies on a solid body",
+                ));
+            }
+        }
+        Some(ReplaceFaceTarget::SurfaceBody(body)) => match body_is_solid(comp, body) {
+            None => {
+                return Err(FeatureError::InternalValidation("the target body does not resolve"));
+            }
+            Some(true) => {
+                return Err(FeatureError::RequestFailed("the target body is a solid"));
+            }
+            Some(false) => {}
+        },
+        Some(ReplaceFaceTarget::ConstructionPlane(_)) | None => {}
+    }
+    Ok(())
+}
+
+/// `ReplaceFaceFeatures.add(input)`: in a direct design the change is
+/// applied and `add` fails with code 2, as no feature is created.
 ///
 /// # Errors
-/// The creation error, recorded in the last-error sink. §3.3 documents no
-/// `add` failure at this layer; the §1.4 target-base-feature check of the
-/// creation helper is not modelled at add (the CF-20 precedent).
+/// The creation error, recorded in the last-error sink.
 pub fn add_replace_face(
     comp: &mut Component,
     input: &ReplaceFaceFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    match create_replace_face(comp, input) {
-        Ok(id) => Ok(id),
-        Err(err) => {
-            record_feature_error(&err);
-            Err(err)
-        }
-    }
+    recorded(create_replace_face(comp, input))
 }
 
-/// The feature creation (§3.3): no argument checks — the `createInput` path
-/// enforces the explicit arguments, and the input itself carries whatever the
-/// caller set. The family allocates **no** role parameters (§21.2: the
-/// persisted replace-face fields are the bound-faces data references and
-/// the tangent-propagation flag), and the state is stored on parametric designs
-/// only.
 fn create_replace_face(
     comp: &mut Component,
     input: &ReplaceFaceFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // §3.5: a surface-body target an active Remove has removed is absent
-    // in the current timeline state (code 3).
-    if let Some(ReplaceFaceTarget::SurfaceBody(body)) = input.target_faces() {
-        comp.check_body_inputs([&body])?;
+    if let Some(target) = input.target_base_feature {
+        comp.check_target_base_feature(target)?;
     }
-    // The request executes. A direct design gets no timeline node (§3.1).
-    let id = if comp.is_parametric_component() {
-        comp.add_feature_with_roles(FeatureClass::ReplaceFace, &[])
-    } else {
-        comp.add_feature_without_timeline(FeatureClass::ReplaceFace, &[])
-    };
-
-    // The state is stored on parametric designs only (the §6.3 state
-    // pattern): a direct feature has no timeline object, so its state readbacks
-    // return null.
-    if comp.is_parametric_component() {
-        let state = ReplaceFaceState::new(input);
-        comp.set_replace_face_state(id, state);
+    check_replace_entities(comp, &input.source_faces, input.target_faces)?;
+    if !comp.is_parametric_component() {
+        return Err(FeatureError::InternalValidation(
+            "a direct design keeps no replace-face feature",
+        ));
     }
-
+    let id = comp.add_feature_with_roles(FeatureClass::ReplaceFace, &[]);
+    comp.set_replace_face_state(
+        id,
+        ReplaceFaceState {
+            source_faces: input.source_faces.clone(),
+            target_faces: input.target_faces,
+            is_tangent_chain: input.is_tangent_chain,
+        },
+    );
     Ok(id)
 }
 
-// ---------------------------------------------------------------------------
-// The feature view (§3.3)
-// ---------------------------------------------------------------------------
-
-/// The `ReplaceFaceFeature` readback surface (§3.3). The feature exposes **no**
-/// getter for the source faces (§3.3: they can only be set) — the state
-/// readback [`ReplaceFaceState::source_faces`] is the model's.
+/// The `ReplaceFaceFeature` readback surface; it has no source-faces getter.
 #[derive(Clone, Copy, Debug)]
 pub struct ReplaceFaceFeature<'a> {
     comp: &'a Component,
@@ -1003,173 +906,139 @@ impl<'a> ReplaceFaceFeature<'a> {
         self.comp.replace_face_state(self.feature)
     }
 
-    /// `targetFaces` (get, §3.3): the stored target; null for a direct feature
-    /// (§6.3) or when unset. The getter runs no roll-back check (§21.1d lists
-    /// only the setter).
+    /// `targetFaces` (get).
     #[must_use]
     pub fn target_faces(&self) -> Option<ReplaceFaceTarget> {
         self.state().and_then(ReplaceFaceState::target_faces)
     }
 
-    /// `isTangentChain` (get, §3.3): read-only (§25); the stored flag; null
-    /// for a direct feature (§6.3).
+    /// `isTangentChain` (get).
     #[must_use]
     pub fn is_tangent_chain(&self) -> Option<bool> {
         self.state().map(ReplaceFaceState::is_tangent_chain)
     }
 
-    // -----------------------------------------------------------------------
-    // The gated setters (§21.1d): `setInputEntities`, `targetFaces`.
-    // The argument checks run before the gate (§1.6 precedent).
-    // -----------------------------------------------------------------------
-
-    /// `setInputEntities(sourceFaces, isTangentChain)` (set [RB], §3.3): a
-    /// null source list fails with code 3 first (§24.7 general rule — the
-    /// modelled reading, CF-214), then the roll-back gate (code 3 when not
-    /// editable), then the store. Returns true (§3.3).
+    /// `setInputEntities(sourceFaces, isTangentChain)`: the roll-back gate
+    /// runs first, then the null check.
     ///
     /// # Errors
-    /// Code 3 for a null source list, then for a feature that cannot be edited
-    /// (§1.6).
+    /// Code 3 for a feature that cannot be edited, then for a null list.
     pub fn set_input_entities(
         comp: &mut Component,
         feature: FeatureId,
         source_faces: Option<Vec<FaceId>>,
         is_tangent_chain: bool,
     ) -> Result<bool, FeatureError> {
+        comp.rollback_state(feature).check()?;
         let Some(source_faces) = source_faces else {
             return Err(FeatureError::NullArgument("sourceFaces"));
         };
-        comp.rollback_state(feature).check()?;
+        let target = comp.replace_face_state(feature).and_then(ReplaceFaceState::target_faces);
+        check_replace_entities(comp, &source_faces, target)?;
         if let Some(s) = comp.replace_face_state_mut(feature) {
-            s.set_source_faces(source_faces);
-            s.set_is_tangent_chain(is_tangent_chain);
+            s.source_faces = source_faces;
+            s.is_tangent_chain = is_tangent_chain;
         }
         Ok(true)
     }
 
-    /// `targetFaces` (set [RB], §3.3): a null target fails with code 3 first
-    /// (§24.7 general rule — the modelled reading, CF-214), then the roll-back
-    /// gate (code 3 when not editable), then the store.
+    /// `targetFaces` (set): the roll-back gate runs first, then the null
+    /// check.
     ///
     /// # Errors
-    /// Code 3 for a null target, then for a feature that cannot be edited
-    /// (§1.6).
+    /// Code 3 for a feature that cannot be edited, then for a null target.
     pub fn set_target_faces(
         comp: &mut Component,
         feature: FeatureId,
         target: Option<ReplaceFaceTarget>,
     ) -> Result<(), FeatureError> {
+        comp.rollback_state(feature).check()?;
         let Some(target) = target else {
             return Err(FeatureError::NullArgument("targetFaces"));
         };
-        comp.rollback_state(feature).check()?;
-        if let ReplaceFaceTarget::SurfaceBody(body) = target {
-            comp.check_body_inputs([&body])?;
-        }
+        check_replace_entities(comp, &[], Some(target))?;
         if let Some(s) = comp.replace_face_state_mut(feature) {
-            s.set_target_faces(target);
+            s.target_faces = Some(target);
         }
         Ok(())
     }
 }
 
 // ---------------------------------------------------------------------------
-// §3.4 ReverseNormal
+// ReverseNormal
 // ---------------------------------------------------------------------------
 
-/// The stored ReverseNormal state (§6.3 state pattern): the surface bodies.
-/// No parameter roles (§21.2: the persisted reverse-normal feature has none of
-/// its own).
+/// The stored ReverseNormal state: the surface bodies.
 #[derive(Clone, Debug)]
 pub struct ReverseNormalState {
-    /// The surface bodies as given (§3.4): every face on each listed surface
-    /// body is flipped (compute layer).
     surfaces: Vec<BodyId>,
 }
 
 impl ReverseNormalState {
-    pub(crate) fn new(surfaces: &[BodyId]) -> Self {
-        Self {
-            surfaces: surfaces.to_vec(),
-        }
-    }
-
-    /// `surfaces` (get, §3.4): the stored surface bodies.
+    /// `surfaces` (get).
     #[must_use]
     pub fn surfaces(&self) -> &[BodyId] {
         &self.surfaces
     }
-
-    pub(crate) fn set_surfaces(&mut self, surfaces: Vec<BodyId>) {
-        self.surfaces = surfaces;
-    }
 }
 
-/// §3.4 `add(surfaces)`: the failed calls are recorded into the last-error
-/// sink (§24) before they are returned. There is no input object (§3.4).
+/// Checks the bodies of a reverse-normal request in order, stopping at the
+/// first bad one.
+fn check_surfaces(comp: &Component, surfaces: &[BodyId]) -> Result<(), FeatureError> {
+    comp.check_body_inputs(surfaces)?;
+    for body in surfaces {
+        if body_unresolvable(comp, *body) {
+            return Err(FeatureError::InternalValidation("a surface body does not resolve"));
+        }
+        if body_is_solid(comp, *body) == Some(true) {
+            return Err(FeatureError::RequestFailed("only surface bodies are allowed"));
+        }
+    }
+    Ok(())
+}
+
+/// `ReverseNormalFeatures.add(surfaces)`.
 ///
 /// # Errors
-/// Code 3 for a null collection (§3.4 RESOLVED). The per-item
-/// checks — any item that is not a BRepBody or is a solid body fails `add`
-/// with code 3 ("only surface bodies are allowed") before anything is created,
-/// and nothing is silently skipped — run before creation in the original; the
-/// body-kind part is enforced by the item type, and the solid-body rejection
-/// is not modelled at this layer (CF-212).
+/// Code 3 for a null collection or a solid body.
 pub fn add_reverse_normal(
     comp: &mut Component,
     surfaces: Option<Vec<BodyId>>,
-) -> Result<FeatureId, FeatureError> {
-    match create_reverse_normal(comp, surfaces.as_deref()) {
-        Ok(id) => Ok(id),
-        Err(err) => {
-            record_feature_error(&err);
-            Err(err)
-        }
-    }
+) -> Result<Option<FeatureId>, FeatureError> {
+    add_reverse_normal_raw(comp, surfaces.map(|s| s.into_iter().map(Some).collect()))
 }
 
-/// The feature creation (§3.4): the null collection fails with code 3 before
-/// anything is created (§3.4 RESOLVED). The family allocates **no** role
-/// parameters (§21.2), and the state is stored on parametric designs only.
+/// `ReverseNormalFeatures.add(surfaces)` from the raw API: null entries are
+/// skipped; in a direct design no feature is created (null, with no error).
+///
+/// # Errors
+/// Code 3 for a null collection or a solid body; code 2 for a body that does
+/// not resolve.
+pub fn add_reverse_normal_raw(
+    comp: &mut Component,
+    surfaces: Option<Vec<Option<BodyId>>>,
+) -> Result<Option<FeatureId>, FeatureError> {
+    recorded(create_reverse_normal(comp, surfaces))
+}
+
 fn create_reverse_normal(
     comp: &mut Component,
-    surfaces: Option<&[BodyId]>,
-) -> Result<FeatureId, FeatureError> {
-    // §3.4 RESOLVED: a null collection fails with code 3.
+    surfaces: Option<Vec<Option<BodyId>>>,
+) -> Result<Option<FeatureId>, FeatureError> {
     let Some(surfaces) = surfaces else {
         return Err(FeatureError::NullArgument("surfaces"));
     };
-    // §3.5: a surface an active Remove has removed is absent (code 3).
-    comp.check_body_inputs(surfaces)?;
-
-    // The request executes (the parametric or direct reverse-normal
-    // request — compute layer). A direct design gets
-    // no timeline node (§3.1). Unlike Move/Scale/OffsetFaces (§1.2 line 101),
-    // the collection returns the feature on both design kinds.
-    let id = if comp.is_parametric_component() {
-        comp.add_feature_with_roles(FeatureClass::ReverseNormal, &[])
-    } else {
-        comp.add_feature_without_timeline(FeatureClass::ReverseNormal, &[])
-    };
-
-    // The state is stored on parametric designs only (the §6.3 state
-    // pattern): a direct feature has no timeline object, so its state readbacks
-    // return null.
-    if comp.is_parametric_component() {
-        let state = ReverseNormalState::new(surfaces);
-        comp.set_reverse_normal_state(id, state);
+    let surfaces: Vec<BodyId> = surfaces.into_iter().flatten().collect();
+    check_surfaces(comp, &surfaces)?;
+    if !comp.is_parametric_component() {
+        return Ok(None);
     }
-
-    Ok(id)
+    let id = comp.add_feature_with_roles(FeatureClass::ReverseNormal, &[]);
+    comp.set_reverse_normal_state(id, ReverseNormalState { surfaces });
+    Ok(Some(id))
 }
 
-// ---------------------------------------------------------------------------
-// The collection view (§3.4)
-// ---------------------------------------------------------------------------
-
-/// The `ReverseNormalFeatures` collection view (§3.4). There is no
-/// `createInput` (§3.4: no input object).
+/// The `ReverseNormalFeatures` collection view; there is no `createInput`.
 #[derive(Clone, Copy, Debug)]
 pub struct ReverseNormalFeatures<'a> {
     comp: &'a Component,
@@ -1182,52 +1051,29 @@ impl<'a> ReverseNormalFeatures<'a> {
         Self { comp }
     }
 
-    /// The ReverseNormal features in creation order (§3.4).
-    fn live_ids(&self) -> Vec<FeatureId> {
-        self.comp
-            .iter_creation_order()
-            .filter(|f| f.class() == FeatureClass::ReverseNormal)
-            .map(Feature::id)
-            .collect()
+    /// `item(index)`: null without an error when out of range.
+    #[must_use]
+    pub fn item(&self, index: usize) -> Option<ReverseNormalFeature<'a>> {
+        live_of(self.comp, FeatureClass::ReverseNormal)
+            .get(index)
+            .map(|id| ReverseNormalFeature::new(self.comp, *id))
     }
 
-    /// `item(index)` (§3.4): index out of range → code 3 (§1.2).
-    ///
-    /// # Errors
-    /// Code 3 for an out-of-range index; code 2 for an empty slot.
-    pub fn item(&self, index: usize) -> Result<ReverseNormalFeature<'a>, FeatureError> {
-        let Some(&id) = self.live_ids().get(index) else {
-            return Err(FeatureError::BadIndex);
-        };
-        if self.comp.feature(id).is_none() {
-            return Err(FeatureError::EmptySlot);
-        }
-        Ok(ReverseNormalFeature::new(self.comp, id))
-    }
-
-    /// `count` (§3.4): the live ReverseNormal features.
+    /// `count`.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.live_ids().len()
+        live_of(self.comp, FeatureClass::ReverseNormal).len()
     }
 
-    /// `itemByName(name)` (§3.4): the first exact case-sensitive match in
-    /// creation order; an unknown name is `None` without an error (§24.7).
+    /// `itemByName(name)`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<ReverseNormalFeature<'a>> {
-        let id = self
-            .live_ids()
-            .into_iter()
-            .find(|id| self.comp.feature(*id).is_some_and(|f| f.name() == name))?;
-        Some(ReverseNormalFeature::new(self.comp, id))
+        find_named(self.comp, FeatureClass::ReverseNormal, name)
+            .map(|id| ReverseNormalFeature::new(self.comp, id))
     }
 }
 
-// ---------------------------------------------------------------------------
-// The feature view (§3.4)
-// ---------------------------------------------------------------------------
-
-/// The `ReverseNormalFeature` readback surface (§3.4).
+/// The `ReverseNormalFeature` readback surface.
 #[derive(Clone, Copy, Debug)]
 pub struct ReverseNormalFeature<'a> {
     comp: &'a Component,
@@ -1251,30 +1097,20 @@ impl<'a> ReverseNormalFeature<'a> {
         self.feature
     }
 
-    fn state(&self) -> Option<&'a ReverseNormalState> {
-        self.comp.reverse_normal_state(self.feature)
-    }
-
-    /// `surfaces` (get, §3.4): the stored surface bodies; null for a direct
-    /// feature (§6.3). The getter runs no roll-back check (§21.1d lists only
-    /// the setter).
+    /// `surfaces` (get).
     #[must_use]
     pub fn surfaces(&self) -> Option<&'a [BodyId]> {
-        self.state().map(ReverseNormalState::surfaces)
+        self.comp
+            .reverse_normal_state(self.feature)
+            .map(ReverseNormalState::surfaces)
     }
 
-    // -----------------------------------------------------------------------
-    // The gated setter (§21.1d): `surfaces`. The argument check
-    // runs before the gate (§1.6 precedent).
-    // -----------------------------------------------------------------------
-
-    /// `surfaces` (set [RB], §3.4): a null collection fails with code 3 first
-    /// (§24.7 general rule — the modelled reading, CF-214), then the roll-back
-    /// gate (code 3 when not editable), then the store.
+    /// `surfaces` (set): null and empty fail, then the roll-back gate, then
+    /// the body checks.
     ///
     /// # Errors
-    /// Code 3 for a null collection, then for a feature that cannot be edited
-    /// (§1.6).
+    /// Code 3 for a null or empty collection, a feature that cannot be edited
+    /// or a solid body.
     pub fn set_surfaces(
         comp: &mut Component,
         feature: FeatureId,
@@ -1283,21 +1119,23 @@ impl<'a> ReverseNormalFeature<'a> {
         let Some(surfaces) = surfaces else {
             return Err(FeatureError::NullArgument("surfaces"));
         };
+        if surfaces.is_empty() {
+            return Err(FeatureError::InvalidArgument("surfaces"));
+        }
         comp.rollback_state(feature).check()?;
-        comp.check_body_inputs(&surfaces)?;
+        check_surfaces(comp, &surfaces)?;
         if let Some(s) = comp.reverse_normal_state_mut(feature) {
-            s.set_surfaces(surfaces);
+            s.surfaces = surfaces;
         }
         Ok(())
     }
 }
 
 // ---------------------------------------------------------------------------
-// §3.5 Remove
+// Remove
 // ---------------------------------------------------------------------------
 
-/// One `itemToRemove` value of a Remove (§3.5): exactly one solid or surface
-/// body, or one component occurrence.
+/// One `itemToRemove` value of a Remove: a body or a component occurrence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RemoveItem {
     /// A solid or surface body.
@@ -1306,95 +1144,68 @@ pub enum RemoveItem {
     Occurrence(OccurrenceId),
 }
 
-/// The stored Remove state (§6.3 state pattern): the removed item. No
-/// parameter roles (§21.2: the persisted delete-body and delete-instance
-/// fields are data references and deletion records).
+/// The stored Remove state: the removed item.
 #[derive(Clone, Debug)]
 pub struct RemoveState {
-    /// The item to remove (§3.5).
     item: RemoveItem,
 }
 
 impl RemoveState {
-    pub(crate) fn new(item: RemoveItem) -> Self {
-        Self { item }
-    }
-
-    /// `itemToRemove` (get, §3.5): the stored item.
+    /// `itemToRemove` (get).
     #[must_use]
     pub const fn item(&self) -> &RemoveItem {
         &self.item
     }
 }
 
-/// §3.5 `add(itemToRemove)`: the failed calls are recorded into the
-/// last-error sink (§24) before they are returned. There is no input object
-/// (§3.5).
+/// `RemoveFeatures.add(itemToRemove)`.
 ///
 /// # Errors
-/// Code 3 for a null item (§3.5 RESOLVED); code 3 always in a
-/// direct-modeling design (Remove is not supported there, §3.5). The type
-/// filter for non-body, non-occurrence items runs below the API layer (oracle
-/// test, CF-213); the item type enforces the two
-/// allowed kinds here.
+/// Code 3 in a direct design, then for a null item; code 2 for a body or an
+/// occurrence that does not resolve; code 3 for an item already removed.
 pub fn add_remove(
     comp: &mut Component,
     item: Option<RemoveItem>,
 ) -> Result<FeatureId, FeatureError> {
-    match create_remove(comp, item) {
-        Ok(id) => Ok(id),
-        Err(err) => {
-            record_feature_error(&err);
-            Err(err)
-        }
-    }
+    recorded(create_remove(comp, item))
 }
 
-/// The feature creation (§3.5): the null item fails with code 3, and a
-/// direct-modeling design **always** fails with code 3 (Remove is not
-/// supported there) — both before anything is created (§3.5 RESOLVED). The
-/// family allocates **no** role parameters (§21.2), and the state is stored
-/// (Remove never reaches a direct design, so the §6.3 direct-feature branch
-/// is unreachable here).
 fn create_remove(
     comp: &mut Component,
     item: Option<RemoveItem>,
 ) -> Result<FeatureId, FeatureError> {
-    // §3.5 RESOLVED: a null item fails with code 3.
+    if !comp.is_parametric_component() {
+        return Err(FeatureError::RequestFailed(
+            "remove is not available in a direct design",
+        ));
+    }
     let Some(item) = item else {
         return Err(FeatureError::NullArgument("itemToRemove"));
     };
-    // §3.5 RESOLVED: in a direct-modeling design `add` always fails with code 3.
-    if !comp.is_parametric_component() {
-        return Err(FeatureError::RequestFailed(
-            "remove is not supported in a direct-modeling design (§3.5)",
-        ));
+    match item {
+        RemoveItem::Body(body) if body_unresolvable(comp, body) => {
+            return Err(FeatureError::InternalValidation("the body does not resolve"));
+        }
+        RemoveItem::Occurrence(occurrence)
+            if comp.resolve_occurrence(occurrence).is_none() && !comp.is_occurrence_removed(occurrence) =>
+        {
+            return Err(FeatureError::InternalValidation("the occurrence does not resolve"));
+        }
+        _ => {}
     }
-    // §3.5: an item an active Remove has already removed is absent in the
-    // current timeline state, so it cannot be removed again (code 3).
     if comp.is_item_removed(item) {
         return Err(FeatureError::InvalidArgument("itemToRemove"));
     }
-
-    // The request executes (the soft-delete request — compute layer). The
-    // direct branch above is unreachable, so the feature is always parametric.
-    // The settled §3.5 timeline effect is modelled on the component: the
-    // removed body or occurrence is absent from the end of this node onward
-    // and rolls back with it (`Component::is_item_removed`).
-    let id = comp.add_feature_with_roles(FeatureClass::Remove, &[]);
-
-    let state = RemoveState::new(item);
-    comp.set_remove_state(id, state);
-
+    let label = match item {
+        RemoveItem::Body(_) => "RemoveBody",
+        RemoveItem::Occurrence(_) => "RemoveInstance",
+    };
+    let id = comp.add_feature_with_counted_label(FeatureClass::Remove, &[], true, label);
+    comp.set_remove_state(id, RemoveState { item });
     Ok(id)
 }
 
-// ---------------------------------------------------------------------------
-// The collection view (§3.5)
-// ---------------------------------------------------------------------------
-
-/// The `RemoveFeatures` collection view (§3.5). There is no `createInput`
-/// (§3.5: no input object).
+/// The `RemoveFeatures` collection view; there is no `createInput`.
 #[derive(Clone, Copy, Debug)]
 pub struct RemoveFeatures<'a> {
     comp: &'a Component,
@@ -1407,52 +1218,32 @@ impl<'a> RemoveFeatures<'a> {
         Self { comp }
     }
 
-    /// The Remove features in creation order (§3.5).
-    fn live_ids(&self) -> Vec<FeatureId> {
-        self.comp
-            .iter_creation_order()
-            .filter(|f| f.class() == FeatureClass::Remove)
-            .map(Feature::id)
-            .collect()
-    }
-
-    /// `item(index)` (§3.5): index out of range → code 3 (§1.2).
+    /// `item(index)`.
     ///
     /// # Errors
-    /// Code 3 for an out-of-range index; code 2 for an empty slot.
+    /// Code 3 for an out-of-range index.
     pub fn item(&self, index: usize) -> Result<RemoveFeature<'a>, FeatureError> {
-        let Some(&id) = self.live_ids().get(index) else {
-            return Err(FeatureError::BadIndex);
-        };
-        if self.comp.feature(id).is_none() {
-            return Err(FeatureError::EmptySlot);
-        }
-        Ok(RemoveFeature::new(self.comp, id))
+        live_of(self.comp, FeatureClass::Remove)
+            .get(index)
+            .map(|id| RemoveFeature::new(self.comp, *id))
+            .ok_or(FeatureError::BadIndex)
     }
 
-    /// `count` (§3.5): the live Remove features.
+    /// `count`.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.live_ids().len()
+        live_of(self.comp, FeatureClass::Remove).len()
     }
 
-    /// `itemByName(name)` (§3.5): the first exact case-sensitive match in
-    /// creation order; an unknown name is `None` without an error (§24.7).
+    /// `itemByName(name)`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<RemoveFeature<'a>> {
-        let id = self
-            .live_ids()
-            .into_iter()
-            .find(|id| self.comp.feature(*id).is_some_and(|f| f.name() == name))?;
-        Some(RemoveFeature::new(self.comp, id))
+        find_named(self.comp, FeatureClass::Remove, name)
+            .map(|id| RemoveFeature::new(self.comp, id))
     }
 }
 
-// ---------------------------------------------------------------------------
-// The feature view (§3.5)
-// ---------------------------------------------------------------------------
-
-/// The `RemoveFeature` readback surface (§3.5).
+/// The `RemoveFeature` readback surface.
 #[derive(Clone, Copy, Debug)]
 pub struct RemoveFeature<'a> {
     comp: &'a Component,
@@ -1476,12 +1267,7 @@ impl<'a> RemoveFeature<'a> {
         self.feature
     }
 
-    /// `itemToRemove` (get, §3.5): read-only (§25). §3.5's header says it
-    /// needs rollTo to read, but §21.1d lists no member of this class, so no
-    /// API-layer roll-back check runs (§21.1d rule: a member that is not
-    /// listed runs no roll-back check at the API layer, whatever its header
-    /// says). Remove never reaches a direct design, so the readback is null
-    /// only for a deleted feature.
+    /// `itemToRemove` (get): read without a roll-back check.
     #[must_use]
     pub fn item_to_remove(&self) -> Option<&'a RemoveItem> {
         self.comp.remove_state(self.feature).map(RemoveState::item)
