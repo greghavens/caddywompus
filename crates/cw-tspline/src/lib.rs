@@ -28,6 +28,7 @@ pub mod error;
 #[allow(dead_code)]
 pub(crate) mod face_frame;
 pub mod fbx;
+pub(crate) mod grip_rows;
 #[allow(dead_code)]
 pub(crate) mod grip_walker;
 #[allow(dead_code)]
