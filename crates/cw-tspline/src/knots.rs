@@ -29,8 +29,10 @@
 //!   spans are 0 when that vertex has extra grips and [`NO_KNOT`] when it
 //!   has none. A face that is not four-sided cannot be crossed: the
 //!   remaining spans are [`NO_KNOT`].
-//! * The vertex's own extra grip rows come first: each row along a
-//!   direction is a zero span in it.
+//! * A vertex's grips share its knot: each extra grip row along a line is
+//!   a repeated knot there. A walk passes the repeated knots of its start
+//!   vertex ahead of its grip first, and those of every regular vertex it
+//!   arrives at, as zero spans.
 //!
 //! A knot is marked when an edge crossing the walk there is creased: at a
 //! vertex the edges either side of the heading, inside an edge that edge.
@@ -46,6 +48,10 @@ pub(crate) const NO_KNOT: f64 = -1.0;
 /// The tolerance within which a crossing lands on a vertex rather than
 /// inside an edge.
 const ON_VERTEX: f64 = 1e-9;
+
+/// The index in [`GRIP_DIRECTIONS`] of each parameter direction (north,
+/// east, south, west).
+const GRIP_OF: [usize; 4] = [0, 3, 2, 1];
 
 /// The knot vectors of one control point.
 #[derive(Clone, Debug, PartialEq)]
@@ -225,49 +231,79 @@ impl<'a> Mesh<'a> {
             .position(|s| *s == Slot::Link(link))
     }
 
+    /// The parameter direction (0 north, 1 east, 2 south, 3 west) of ring
+    /// position `position` at a regular vertex.
+    fn direction_at(&self, vertex: usize, position: usize) -> usize {
+        (0..4)
+            .find(|&d| self.position_of(vertex, d) == position)
+            .expect("four positions")
+    }
+
+    /// A vertex's extra grip rows along each of [`GRIP_DIRECTIONS`].
+    fn rows(&self, vertex: usize) -> [usize; 4] {
+        let mut out = [0; 4];
+        if let Some(rows) = self.extra_rows.get(&(vertex as i32)) {
+            for (o, &r) in out.iter_mut().zip(rows) {
+                *o = r as usize;
+            }
+        }
+        out
+    }
+
+    /// The repeated knots a walk passes at a regular vertex it arrives at,
+    /// heading out through `heading`: the vertex's extra rows behind and
+    /// ahead along the walk.
+    fn repeated_at(&self, vertex: usize, heading: usize) -> usize {
+        let rows = self.rows(vertex);
+        let ahead = GRIP_OF[self.direction_at(vertex, heading)];
+        rows[ahead] + rows[(ahead + 2) % 4]
+    }
+
     /// The knot vectors of a vertex's position grip; `None` for a vertex
     /// that is not regular.
     pub(crate) fn knot_vectors(&self, vertex: usize) -> Option<KnotVectors> {
+        self.grip_knot_vectors(vertex, [0; 4])
+    }
+
+    /// The knot vectors of a grip of a regular vertex that sits `offsets[k]`
+    /// extra rows out along `GRIP_DIRECTIONS[k]` (all zero for the position
+    /// grip). Along each line the vertex's grips share its knot: walking
+    /// towards direction `k` passes `rows[k] − offsets[k] + offsets[k + 2]`
+    /// repeated knots first, then walks on from the vertex.
+    pub(crate) fn grip_knot_vectors(
+        &self,
+        vertex: usize,
+        offsets: [usize; 4],
+    ) -> Option<KnotVectors> {
         if !self.is_regular(vertex) {
             return None;
         }
+        let rows = self.rows(vertex);
         let mut spans = [[NO_KNOT; 2]; 4];
         let mut marks = [[false; 2]; 4];
         for d in 0..4 {
-            let heading = self.position_of(vertex, d);
-            let rows = self
-                .extra_rows
-                .get(&(vertex as i32))
-                .and_then(|rows| {
-                    let dir = [
-                        VertexDirection::North,
-                        VertexDirection::East,
-                        VertexDirection::South,
-                        VertexDirection::West,
-                    ][d];
-                    GRIP_DIRECTIONS
-                        .iter()
-                        .position(|g| *g == dir)
-                        .and_then(|k| rows.get(k).copied())
-                })
-                .unwrap_or(0) as usize;
-            let mut at = Some(At::Vertex { vertex, heading });
+            let g = GRIP_OF[d];
+            let mut zeros = (rows[g] + offsets[(g + 2) % 4]).saturating_sub(offsets[g]);
+            let mut at = At::Vertex {
+                vertex,
+                heading: self.position_of(vertex, d),
+            };
             for i in 0..2 {
-                if i < rows {
+                marks[d][i] = self.mark(at);
+                if zeros > 0 {
+                    zeros -= 1;
                     spans[d][i] = 0.0;
-                    if let Some(a) = at {
-                        marks[d][i] = self.mark(a);
-                    }
                     continue;
                 }
-                let Some(here) = at else {
-                    break;
-                };
-                marks[d][i] = self.mark(here);
-                match self.step(here) {
+                match self.step(at) {
                     Step::Span(span, next) => {
                         spans[d][i] = span;
-                        at = Some(next);
+                        if let At::Vertex { vertex: u, heading } = next {
+                            if u != vertex || !matches!(at, At::Vertex { .. }) {
+                                zeros = self.repeated_at(u, heading);
+                            }
+                        }
+                        at = next;
                     }
                     Step::Stop(value) => {
                         for s in spans[d].iter_mut().skip(i) {
@@ -279,6 +315,39 @@ impl<'a> Mesh<'a> {
             }
         }
         Some(KnotVectors { spans, marks })
+    }
+
+    /// The knot vectors of a grip record: its owning vertex's position
+    /// grip, or an extra grip placed by the vertex's layout. Extra grips
+    /// are listed sector by sector; sector `k` (between `GRIP_DIRECTIONS[k]`
+    /// and `[k + 1]`) holds the grips `a` rows out along `k` (1 to `c[k]`)
+    /// and `b` along `k + 1` (0 to `c[k + 1]`), `b` by `b`, `a` by `a`.
+    pub(crate) fn grip_record_knot_vectors(&self, grip: usize) -> Option<KnotVectors> {
+        let map = self.surface.grip_map.as_ref()?;
+        let (owner, is_position) = (*map.owners.get(grip)?)?;
+        let vertex = usize::try_from(owner).ok()?;
+        if is_position {
+            return self.knot_vectors(vertex);
+        }
+        let (rows, extra) = map.layouts.get(&owner)?;
+        let at = extra.iter().position(|&g| g == grip as i32)?;
+        let mut index = 0;
+        for k in 0..4 {
+            let along = *rows.get(k)? as usize;
+            let next = *rows.get((k + 1) % 4)? as usize;
+            for b in 0..=next {
+                for a in 1..=along {
+                    if index == at {
+                        let mut offsets = [0; 4];
+                        offsets[k] = a;
+                        offsets[(k + 1) % 4] = b;
+                        return self.grip_knot_vectors(vertex, offsets);
+                    }
+                    index += 1;
+                }
+            }
+        }
+        None
     }
 
     /// Whether the knot where the walk stands is marked.
@@ -515,6 +584,33 @@ mod tests {
                 .flatten()
                 .all(|m| !m)
         );
+    }
+
+    /// The extra grips of a clamped corner sit on the corner's knot lines:
+    /// each has the knots of its row and column of the clamped cubic.
+    #[test]
+    fn extra_grips_share_their_vertex_knots() {
+        let s = plane(3);
+        let mesh = Mesh::new(&s);
+        let map = s.grip_map.as_ref().expect("a clamped plane has a grip map");
+        let mut found: Vec<[[f64; 2]; 4]> = map
+            .owners
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| matches!(o, Some((0, false))))
+            .map(|(g, _)| mesh.grip_record_knot_vectors(g).expect("regular").spans)
+            .collect();
+        found.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut expected = vec![
+            // The row inwards along +v.
+            [[T, T], [0.0, T], [0.0, 0.0], [0.0, 0.0]],
+            // The column inwards along +u.
+            [[0.0, T], [T, T], [0.0, 0.0], [0.0, 0.0]],
+            // The diagonal grip.
+            [[T, T], [T, T], [0.0, 0.0], [0.0, 0.0]],
+        ];
+        expected.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(found, expected);
     }
 
     /// Star points have no knot vectors, and a walk that reaches one stops
