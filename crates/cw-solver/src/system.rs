@@ -1139,6 +1139,28 @@ impl ConstraintSystem {
             });
             self.aux.push(t);
         }
+        if let Constraint2D::PointOnBSpline {
+            curve,
+            param,
+            bias,
+            fixed,
+            ..
+        } = &mut c
+        {
+            // A pinned parameter sits at its fraction of the range; a free one starts at
+            // the curve point closest to the bias point.
+            *param = self.aux.len();
+            let (lo, hi) = curve.range();
+            let t = match fixed {
+                Some(f) => (1.0 - *f) * lo + hi * *f,
+                None => curve.closest_param(
+                    crate::geom::V2::new(bias.x, bias.y),
+                    0.0,
+                    self.tol.linear_tolerance(),
+                ),
+            };
+            self.aux.push(t);
+        }
         if let Constraint2D::LineLineDistance { value, .. } = &c
             && value.abs() < self.tol.linear_tolerance()
         {
@@ -2048,6 +2070,15 @@ impl ConstraintSystem {
             {
                 unknowns.push(Unknown::Aux(*param));
             }
+            // A point on a B-spline brings its curve parameter unless it is pinned.
+            if let Constraint2D::PointOnBSpline {
+                param, fixed: None, ..
+            } = &cons[i]
+                && *param < self.aux.len()
+                && !unknowns.contains(&Unknown::Aux(*param))
+            {
+                unknowns.push(Unknown::Aux(*param));
+            }
             // A point on an ellipse off its vertex brings its curve parameter.
             if let Constraint2D::PointOnEllipse {
                 param,
@@ -2724,7 +2755,9 @@ impl ConstraintSystem {
             // A point on an ellipse is met at the tolerance itself.
             let inclusive = matches!(
                 c,
-                Constraint2D::PointOnEllipse { .. } | Constraint2D::PointOnPolyline { .. }
+                Constraint2D::PointOnEllipse { .. }
+                    | Constraint2D::PointOnPolyline { .. }
+                    | Constraint2D::PointOnBSpline { .. }
             );
             rows[row].is_finite() && (rows[row].abs() < tol || inclusive && rows[row].abs() <= tol)
         })
@@ -3213,6 +3246,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::SymmetricLines { geom, .. }
         | Constraint2D::PointOnEllipse { geom, .. }
         | Constraint2D::PointOnPolyline { geom, .. }
+        | Constraint2D::PointOnBSpline { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
         | Constraint2D::PointLineVarDistance { geom, .. }
         | Constraint2D::SignedPointLineVarDistance { geom, .. }
@@ -3460,6 +3494,30 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
                 args.push(JournalArg::Number(v.y));
             }
             args.push(JournalArg::Flag(polyline.closed));
+        }
+        Constraint2D::PointOnBSpline {
+            geom,
+            curve,
+            bias,
+            fixed,
+            ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(curve.degree as f64));
+            for k in &curve.knots {
+                args.push(JournalArg::Number(*k));
+            }
+            for v in &curve.points {
+                args.push(JournalArg::Number(v.x));
+                args.push(JournalArg::Number(v.y));
+            }
+            for w in &curve.weights {
+                args.push(JournalArg::Number(*w));
+            }
+            args.push(JournalArg::Number(bias.x));
+            args.push(JournalArg::Number(bias.y));
+            args.push(JournalArg::Flag(fixed.is_some()));
+            args.push(JournalArg::Number(fixed.unwrap_or(0.0)));
         }
         Constraint2D::PointOnEllipse {
             geom,
