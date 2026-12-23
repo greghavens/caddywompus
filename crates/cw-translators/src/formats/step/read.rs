@@ -1336,37 +1336,40 @@ const VALIDATION_SURFACES: [&str; 5] = [
     "CLOSED_SHELL",
 ];
 
-/// The single representation item a shape aspect stands for: the item of a specific
-/// usage naming the aspect with exactly one item, else the only item of a shape
-/// representation defined on the aspect.
+/// The single representation item a shape aspect stands for: the item of the first
+/// specific usage (in file order) naming the aspect with exactly one item, else the
+/// only item of the first representation tied to a property definition of the aspect
+/// whose representation holds exactly one item.
 fn aspect_item(ex: &Exchange, aspect: u64) -> Option<u64> {
-    for kind in [
-        "GEOMETRIC_ITEM_SPECIFIC_USAGE",
-        "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
-    ] {
-        for u in ex.all(kind) {
-            let Some(r) = ex.record(u, kind) else {
-                continue;
-            };
-            if r.params.get(2).and_then(Param::as_ref) != Some(aspect) {
-                continue;
-            }
-            match r.params.get(4) {
-                Some(Param::Ref(i)) => return Some(*i),
-                Some(Param::List(l)) if l.len() == 1 => return l[0].as_ref(),
-                _ => {}
-            }
+    for u in ex.all("GEOMETRIC_ITEM_SPECIFIC_USAGE") {
+        let Some(r) = ex.record(u, "GEOMETRIC_ITEM_SPECIFIC_USAGE") else {
+            continue;
+        };
+        if r.params.get(2).and_then(Param::as_ref) != Some(aspect) {
+            continue;
+        }
+        match r.params.get(4) {
+            Some(Param::Ref(i)) => return Some(*i),
+            Some(Param::List(l)) if l.len() == 1 => return l[0].as_ref(),
+            _ => {}
         }
     }
-    for sdr in ex.all("SHAPE_DEFINITION_REPRESENTATION") {
-        let Some(r) = ex.record(sdr, "SHAPE_DEFINITION_REPRESENTATION") else {
+    // Property definition representations and their shape subtype, in file order.
+    for &pdr in &ex.order {
+        let Some(r) = ex
+            .record(pdr, "PROPERTY_DEFINITION_REPRESENTATION")
+            .or_else(|| ex.record(pdr, "SHAPE_DEFINITION_REPRESENTATION"))
+        else {
             continue;
         };
         let on_aspect = r
             .params
             .first()
             .and_then(Param::as_ref)
-            .and_then(|d| ex.record(d, "PROPERTY_DEFINITION"))
+            .and_then(|d| {
+                ex.record(d, "PROPERTY_DEFINITION")
+                    .or_else(|| ex.record(d, "PRODUCT_DEFINITION_SHAPE"))
+            })
             .and_then(|d| d.params.get(2))
             .and_then(Param::as_ref)
             == Some(aspect);
@@ -1454,7 +1457,13 @@ fn attach_validation(u: &mut Universe, rd: &Reader<'_>, links: &Links<'_>) {
         let Some(d) = ex.record(def, "PROPERTY_DEFINITION") else {
             continue;
         };
-        let assembly = match d.params.first().and_then(Param::as_str) {
+        // Definition names compare without regard to case.
+        let name = d
+            .params
+            .first()
+            .and_then(Param::as_str)
+            .map(str::to_lowercase);
+        let assembly = match name.as_deref() {
             Some("geometric validation property") => false,
             Some("assembly validation property") => true,
             _ => continue,
@@ -1462,7 +1471,10 @@ fn attach_validation(u: &mut Universe, rd: &Reader<'_>, links: &Links<'_>) {
         let Some(t) = d.params.get(2).and_then(Param::as_ref) else {
             continue;
         };
-        let target = if ex.is(t, "PRODUCT_DEFINITION_SHAPE") {
+        // An assembly usage is no target: its properties are left out.
+        let target = if ex.is(t, "PRODUCT_DEFINITION") {
+            Some(t)
+        } else if ex.is(t, "PRODUCT_DEFINITION_SHAPE") {
             shape_product(ex, t)
         } else if !assembly && ex.is(t, "SHAPE_ASPECT") {
             aspect_item(ex, t)
@@ -3167,15 +3179,9 @@ END-ISO-10303-21;
         assert!(layer.1.contains(&mesh));
     }
 
-    #[test]
-    fn validation_properties_and_user_attributes() {
-        use crate::atf::extension::ExtensionData;
-        use crate::atf::model::{Property, PropertyValue};
-        use crate::ext::step::{
-            Bounded, VALIDATION_PROPERTIES_TYPE_ID, ValidationPropertiesExtensionData,
-            ValidationProperty,
-        };
-        let text = br"ISO-10303-21;
+    /// A part with a surface model under an assembly, with validation properties and
+    /// user-defined attributes on the part, its shape, the shape aspect and the usage.
+    const VALIDATION_FIXTURE: &[u8] = br"ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION(('x'),'2;1');
 FILE_NAME('f','',(''),(''),'','','');
@@ -3294,6 +3300,96 @@ DATA;
 ENDSEC;
 END-ISO-10303-21;
 ";
+
+    /// Validation targets: a shape aspect stands for the item of a specific usage only
+    /// (a plain identified usage does not count), else of the first one-item
+    /// representation on the aspect in file order; definition names compare without
+    /// case; a property on an assembly usage is left out.
+    #[test]
+    fn validation_targets_and_names() {
+        use crate::atf::extension::ExtensionData;
+        use crate::ext::step::{
+            VALIDATION_PROPERTIES_TYPE_ID, ValidationPropertiesExtensionData, ValidationProperty,
+        };
+        let options = ReadOptions {
+            validation_properties: true,
+            user_defined_attributes: false,
+            semantic_pmi: false,
+        };
+        let base = std::str::from_utf8(VALIDATION_FIXTURE).unwrap();
+        let read_text = |t: &str| {
+            let mut ev = EventManager::default();
+            read_with_options(t.as_bytes(), "f", &options, &mut ev).unwrap()
+        };
+        let body_props = |u: &Universe| {
+            u.nodes()
+                .iter()
+                .find(|n| matches!(n.data, AtfData::Brep { .. }))
+                .unwrap()
+                .extension(VALIDATION_PROPERTIES_TYPE_ID)
+                .map(|e| {
+                    ValidationPropertiesExtensionData::from_bytes(&e.data)
+                        .unwrap()
+                        .properties
+                })
+        };
+        let iiru = base.replace(
+            "#231=GEOMETRIC_ITEM_SPECIFIC_USAGE(",
+            "#231=ITEM_IDENTIFIED_REPRESENTATION_USAGE(",
+        );
+        assert_eq!(body_props(&read_text(&iiru)), None);
+        // The representations on the aspect count in file order, the validation
+        // property's own one-item representation among them: placed after it, the
+        // shape representation would lose to the area measure.
+        let route = "#236=PROPERTY_DEFINITION('','',#230);\n#237=SHAPE_REPRESENTATION('',(#42),#3);\n#238=SHAPE_DEFINITION_REPRESENTATION(#236,#237);\n";
+        let late = iiru.replace("ENDSEC;\nEND-ISO", &format!("{route}ENDSEC;\nEND-ISO"));
+        assert_eq!(body_props(&read_text(&late)), None);
+        let via_rep = iiru.replace("#232=", &format!("{route}#232="));
+        let props = body_props(&read_text(&via_rep)).unwrap();
+        assert!(matches!(props[0], ValidationProperty::Surface { .. }));
+        // Mixed case names; a usage target gives the instance nothing.
+        let mixed = base
+            .replace(
+                "'geometric validation property','volume of P'",
+                "'Geometric Validation Property','volume of P'",
+            )
+            .replace(
+                "ENDSEC;\nEND-ISO",
+                "#250=PROPERTY_DEFINITION('geometric validation property','inst',#120);\n#251=PROPERTY_DEFINITION_REPRESENTATION(#250,#202);\nENDSEC;\nEND-ISO",
+            );
+        let u = read_text(&mixed);
+        let part = u
+            .nodes()
+            .iter()
+            .find(|n| n.name == "part" && matches!(n.data, AtfData::Part { .. }))
+            .unwrap();
+        let ValidationProperty::Solid { volume, .. } =
+            ValidationPropertiesExtensionData::from_bytes(
+                &part.extension(VALIDATION_PROPERTIES_TYPE_ID).unwrap().data,
+            )
+            .unwrap()
+            .properties[0]
+        else {
+            panic!()
+        };
+        assert!((volume.unwrap() - 1.0).abs() < 1e-9);
+        let inst = u
+            .nodes()
+            .iter()
+            .find(|n| matches!(n.data, AtfData::Instance { .. }))
+            .unwrap();
+        assert!(inst.extension(VALIDATION_PROPERTIES_TYPE_ID).is_none());
+    }
+
+    #[test]
+    fn validation_properties_and_user_attributes() {
+        use crate::atf::extension::ExtensionData;
+        use crate::atf::model::{Property, PropertyValue};
+        use crate::ext::step::{
+            Bounded, VALIDATION_PROPERTIES_TYPE_ID, ValidationPropertiesExtensionData,
+            ValidationProperty,
+        };
+        let text = VALIDATION_FIXTURE;
         let mut ev = EventManager::default();
         // Off by default.
         let plain = read(text, "f", &mut ev).unwrap();
