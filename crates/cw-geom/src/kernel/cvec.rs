@@ -59,6 +59,19 @@ enum Exit {
     Restart,
 }
 
+/// Whether the unit vectors `a` and `b` lie along one line, either way, within `tol`: their
+/// dot product squared at least `0.999` and `|a × b|² ≤ tol²`.
+pub(crate) fn biparallel(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+    let d = b[0] * a[0] + b[1] * a[1] + b[2] * a[2];
+    if d * d < 0.999 {
+        return false;
+    }
+    let x = b[2] * a[1] - a[2] * b[1];
+    let y = a[2] * b[0] - b[2] * a[0];
+    let z = a[0] * b[1] - b[0] * a[1];
+    x * x + y * y + z * z <= tol * tol
+}
+
 /// `x² + y² + z²` in that order.
 pub fn len_sq(a: [f64; 3]) -> f64 {
     a[0] * a[0] + a[1] * a[1] + a[2] * a[2]

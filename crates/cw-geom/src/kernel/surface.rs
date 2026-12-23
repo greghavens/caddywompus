@@ -1,0 +1,2079 @@
+//! The kernel's surfaces and their evaluation.
+//!
+//! The kernel's surface point cache ([`svec`](super::svec)) evaluates a surface through one
+//! interface: a parameter pair, the number of derivatives wanted and the quadrant the point is
+//! looked at from. Each surface type evaluates in its own arithmetic, followed here operation for
+//! operation so the results agree with the kernel's to the last bit:
+//!
+//! - **Plane:** `P = u·U + R + v·V` per component, with `U` the stored u direction and
+//!   `V = N × U` (negated on a plane whose v direction is reversed).
+//! - **Cone** (also the cylinder and the elliptical types): with the base ellipse's centre `C`,
+//!   unit normal `N`, major vector `M` and radius ratio `r`, the minor vector is
+//!   `m = (N × M)·r`. With `s = sin v`, `c = cos v`, the radial vector is `R = m·s + M·c` and its
+//!   tangent `T = M·(−s) + m·c`. With `k = scale / |M|` and the sine and cosine of the
+//!   half-angle made to have a non-negative cosine (then both negated, with the scale, on a
+//!   reflected cone), `f = u·sin·k + 1` and `P = R·f + C + (u·scale·cos)·N`.
+//! - **Sphere:** with the radius `ρ`, `w = Z × X` (negated when reversed), `E = X·cos v + w·sin v`
+//!   and `P = E·(ρ cos u) + (ρ sin u)·Z + C`.
+//! - **Torus:** with the major radius `A` and minor radius `ρ`, `w = N × X` (negated when
+//!   reversed), `E = w·sin v + X·cos v`, `Q = (ρ sin u)·N + E·(ρ cos u)` and `P = E·A + C + Q`.
+//! - **Spline:** the kernel's power-form evaluation of
+//!   [`spline_surface`](super::spline_surface).
+//!
+//! Derivatives are stored as the kernel stores them: order by order, and within an order from
+//! the pure u derivative to the pure v derivative.
+
+use cw_nurbs::NurbsSurface;
+
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_8, PI, TAU};
+
+use super::cvec::{NULL_VALUE, RESABS, RESNOR, len_sq, normalise};
+use super::function::{Finder, RootFunction, find_roots};
+use super::fval::Fval;
+use super::interval::{Bounds, Interval};
+use super::periodic::{MapSetting, map_into_range};
+use crate::surface::Surface;
+
+/// The kernel's tolerance for an angle at the end of its range.
+const ANGLE_END_TOLERANCE: f64 = 1e-11;
+/// The kernel's tolerance for a parameter at a cone's apex.
+const APEX_TOLERANCE: f64 = 2e-11;
+
+/// The kernel's interval mapping: `x` moved by whole periods `p` into `[lo, hi]` when outside
+/// it. Moved up past `hi` by more than it was below `lo` (or down likewise), it goes back one
+/// period (to where it was, after a single period) and the mapping reports `false`.
+pub(crate) fn map_into_interval(lo: f64, hi: f64, x: &mut f64, p: f64) -> bool {
+    let x0 = *x;
+    if lo <= x0 && x0 <= hi {
+        return true;
+    }
+    // Below `lo` it moves up, above `hi` down.
+    let moved = map_into_range(lo, hi, x, p, MapSetting::Outside).unwrap_or(0.0);
+    if moved == 0.0 {
+        *x = x0;
+    }
+    if moved > 0.0 {
+        let x1 = *x;
+        if x1 - hi <= (lo - x1) + p {
+            return x1 <= hi;
+        }
+        *x = if moved != 1.0 { x1 - p } else { x0 };
+        return false;
+    }
+    if moved >= 0.0 {
+        return true;
+    }
+    let x1 = *x;
+    if lo - x1 <= (x1 + p) - hi {
+        return lo <= x1;
+    }
+    *x = if moved != -1.0 { x1 + p } else { x0 };
+    false
+}
+
+/// `atan2(y, x)`, 0 when both are zero (the kernel reports that as an error and goes on with 0).
+fn atan2_or_zero(y: f64, x: f64) -> f64 {
+    if y == 0.0 && x == 0.0 {
+        0.0
+    } else {
+        y.atan2(x)
+    }
+}
+
+/// Whether every component of `a` is within `tol` of zero and `|a|² ≤ tol²`.
+fn is_zero(a: V, tol: f64) -> bool {
+    super::cvec::is_zero(a, tol)
+}
+
+/// `|a|` from the squares summed `x, y, z`.
+fn len(a: V) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+/// An interval bounded on one side at `t`: below when `below`, else above.
+fn half_line(t: f64, below: bool) -> Interval {
+    Interval {
+        lo: t,
+        hi: t,
+        bounds: if below { Bounds::Below } else { Bounds::Above },
+    }
+}
+
+/// A vector of three components.
+type V = [f64; 3];
+
+/// A surface as the kernel holds it.
+#[derive(Clone, Debug)]
+pub(crate) enum KernelSurface<'a> {
+    Plane {
+        root: V,
+        normal: V,
+        u_deriv: V,
+        reverse_v: bool,
+    },
+    Cone {
+        centre: V,
+        normal: V,
+        major: V,
+        ratio: f64,
+        sine: f64,
+        cosine: f64,
+        scale: f64,
+        reverse_u: bool,
+    },
+    Sphere {
+        centre: V,
+        radius: f64,
+        uv_oridir: V,
+        pole_dir: V,
+        reverse_v: bool,
+    },
+    Torus {
+        centre: V,
+        normal: V,
+        major_radius: f64,
+        minor_radius: f64,
+        uv_oridir: V,
+        reverse_v: bool,
+    },
+    Spline {
+        surface: &'a NurbsSurface,
+    },
+}
+
+/// A point and its derivatives: `derivs[n - 1]` holds the `n + 1` derivatives of order `n`,
+/// from `∂ⁿ/∂uⁿ` to `∂ⁿ/∂vⁿ`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SurfaceDerivs {
+    pub point: V,
+    pub derivs: Vec<Vec<V>>,
+}
+
+fn v3(p: cw_math::Point3) -> V {
+    [p.x, p.y, p.z]
+}
+
+fn w3(p: cw_math::Vector3) -> V {
+    [p.x, p.y, p.z]
+}
+
+fn neg(a: V) -> V {
+    [-a[0], -a[1], -a[2]]
+}
+
+/// `a · s` component by component.
+fn scale(a: V, s: f64) -> V {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+impl<'a> KernelSurface<'a> {
+    /// The kernel's form of `surface`.
+    pub(crate) fn from_surface(surface: &'a Surface) -> Self {
+        match surface {
+            Surface::Plane(p) => {
+                let (u, v) = p.param_axes();
+                let n = p.unit_normal();
+                let nu = n.cross(u);
+                Self::Plane {
+                    root: v3(p.origin()),
+                    normal: w3(n),
+                    u_deriv: w3(u),
+                    reverse_v: nu.dot(v) < 0.0,
+                }
+            }
+            Surface::Cylinder(s) => Self::cone_form(s.core()),
+            Surface::Cone(s) => Self::cone_form(s.core()),
+            Surface::EllipticalCylinder(s) => Self::cone_form(s.core()),
+            Surface::EllipticalCone(s) => Self::cone_form(s.core()),
+            Surface::Sphere(s) => {
+                let f = s.frame();
+                Self::Sphere {
+                    centre: v3(f.origin),
+                    radius: s.radius(),
+                    uv_oridir: w3(f.x),
+                    pole_dir: w3(f.z),
+                    reverse_v: f.handedness() < 0.0,
+                }
+            }
+            Surface::Torus(t) => {
+                let f = t.frame();
+                Self::Torus {
+                    centre: v3(f.origin),
+                    normal: w3(f.z),
+                    major_radius: t.major_radius(),
+                    minor_radius: t.minor_radius(),
+                    uv_oridir: w3(f.x),
+                    reverse_v: f.handedness() < 0.0,
+                }
+            }
+            Surface::Nurbs(s) => Self::Spline { surface: s },
+        }
+    }
+
+    fn cone_form(core: &crate::surface::ruled::RuledCore) -> Self {
+        let k = core.kernel_form();
+        Self::Cone {
+            centre: v3(k.centre),
+            normal: w3(k.normal),
+            major: w3(k.major),
+            ratio: k.ratio,
+            sine: k.sin,
+            cosine: k.cos,
+            scale: k.scale,
+            reverse_u: k.reflected,
+        }
+    }
+
+    /// The kernel's type number: 1 plane, 2 cone, 3 sphere, 4 torus, 5 spline.
+    pub(crate) fn type_id(&self) -> i32 {
+        match self {
+            Self::Plane { .. } => 1,
+            Self::Cone { .. } => 2,
+            Self::Sphere { .. } => 3,
+            Self::Torus { .. } => 4,
+            Self::Spline { .. } => 5,
+        }
+    }
+
+    /// Whether the surface is parametric (only the spline); analytic surfaces are implicit.
+    pub(crate) fn parametric(&self) -> bool {
+        matches!(self, Self::Spline { .. })
+    }
+
+    /// Whether the surface's u and v directions form a left-handed pair with its normal.
+    pub(crate) fn left_handed_uv(&self) -> bool {
+        match self {
+            Self::Plane { reverse_v, .. } => *reverse_v,
+            Self::Cone {
+                cosine, reverse_u, ..
+            } => (*cosine < 0.0) == *reverse_u,
+            Self::Sphere {
+                radius, reverse_v, ..
+            } => (*radius < 0.0) == *reverse_v,
+            Self::Torus {
+                minor_radius,
+                reverse_v,
+                ..
+            } => (*minor_radius < 0.0) == *reverse_v,
+            Self::Spline { .. } => false,
+        }
+    }
+
+    /// The distance from a lemon or apple torus's axis to its apexes; 0 on a doughnut or
+    /// vortex torus.
+    fn torus_apex_dist(major: f64, minor: f64) -> f64 {
+        if minor.abs() - RESABS < major {
+            return 0.0;
+        }
+        let d2 = minor * minor - major * major;
+        if d2 >= 1e-11 { d2.sqrt() } else { 0.0 }
+    }
+
+    /// Whether the torus is closed around its tube with no subset (doughnut and vortex).
+    fn torus_closed_u_unsubsetted(major: f64, minor: f64) -> bool {
+        !(major < RESABS + minor.abs() && (major - minor.abs()).abs() >= RESABS)
+    }
+
+    /// Whether `u` is periodic.
+    pub(crate) fn periodic_u(&self) -> bool {
+        match self {
+            Self::Torus {
+                major_radius,
+                minor_radius,
+                ..
+            } => RESABS + minor_radius.abs() <= *major_radius,
+            Self::Spline { surface } => surface.is_periodic_u(),
+            _ => false,
+        }
+    }
+
+    /// Whether `v` is periodic.
+    pub(crate) fn periodic_v(&self) -> bool {
+        match self {
+            Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => true,
+            Self::Spline { surface } => surface.is_periodic_v(),
+            Self::Plane { .. } => false,
+        }
+    }
+
+    /// The period in `u`, 0 when not periodic.
+    pub(crate) fn param_period_u(&self) -> f64 {
+        match self {
+            Self::Torus { .. } => {
+                if self.periodic_u() {
+                    TAU
+                } else {
+                    0.0
+                }
+            }
+            Self::Spline { surface } => surface.period_u().unwrap_or(0.0),
+            _ => 0.0,
+        }
+    }
+
+    /// The period in `v`, 0 when not periodic.
+    pub(crate) fn param_period_v(&self) -> f64 {
+        match self {
+            Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => TAU,
+            Self::Spline { surface } => surface.period_v().unwrap_or(0.0),
+            Self::Plane { .. } => 0.0,
+        }
+    }
+
+    /// Whether `u` is closed.
+    pub(crate) fn closed_u(&self) -> bool {
+        match self {
+            Self::Torus {
+                major_radius,
+                minor_radius,
+                ..
+            } => Self::torus_closed_u_unsubsetted(*major_radius, *minor_radius),
+            Self::Spline { surface } => surface.is_closed_u(),
+            _ => false,
+        }
+    }
+
+    /// Whether `v` is closed.
+    pub(crate) fn closed_v(&self) -> bool {
+        match self {
+            Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => true,
+            Self::Spline { surface } => surface.is_closed_v(),
+            Self::Plane { .. } => false,
+        }
+    }
+
+    /// The `u` range (with no bounding box).
+    pub(crate) fn param_range_u(&self) -> Interval {
+        match self {
+            Self::Plane { .. } => Interval::unbounded(),
+            Self::Cone {
+                major,
+                sine,
+                cosine,
+                scale,
+                reverse_u,
+                ..
+            } => {
+                if sine.abs() < RESNOR {
+                    return Interval::unbounded();
+                }
+                let sp = if *cosine < 0.0 { -sine } else { *sine };
+                let mut apex = -len(*major) / (sp * scale);
+                if *reverse_u {
+                    apex = -apex;
+                }
+                let above = ((0.0 <= *cosine) != (*sine < 0.0)) == *reverse_u;
+                half_line(apex, !above)
+            }
+            Self::Sphere { .. } => Interval::new(-FRAC_PI_2, FRAC_PI_2),
+            Self::Torus {
+                major_radius,
+                minor_radius,
+                ..
+            } => {
+                let a = atan2_or_zero(
+                    Self::torus_apex_dist(*major_radius, *minor_radius),
+                    -major_radius,
+                );
+                Interval::new(-a, a)
+            }
+            Self::Spline { surface } => {
+                let r = surface.u_range();
+                Interval::new(r.start, r.end)
+            }
+        }
+    }
+
+    /// The `v` range (with no bounding box).
+    pub(crate) fn param_range_v(&self) -> Interval {
+        match self {
+            Self::Plane { .. } => Interval::unbounded(),
+            Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => Interval::new(-PI, PI),
+            Self::Spline { surface } => {
+                let r = surface.v_range();
+                Interval::new(r.start, r.end)
+            }
+        }
+    }
+
+    /// Whether the surface degenerates to a point along the whole `u = t` line.
+    pub(crate) fn singular_u(&self, t: f64) -> bool {
+        match self {
+            Self::Cone {
+                major,
+                sine,
+                cosine,
+                scale,
+                reverse_u,
+                ..
+            } => {
+                if sine.abs() < RESNOR {
+                    return false;
+                }
+                let mut apex = -len(*major) / (scale * sine);
+                if *reverse_u != (*cosine < 0.0) {
+                    apex = -apex;
+                }
+                (t - apex).abs() < APEX_TOLERANCE
+            }
+            Self::Sphere { .. } => {
+                (t - FRAC_PI_2).abs() < ANGLE_END_TOLERANCE
+                    || (t + FRAC_PI_2).abs() < ANGLE_END_TOLERANCE
+            }
+            Self::Torus {
+                major_radius,
+                minor_radius,
+                ..
+            } => {
+                let (big, r) = (*major_radius, *minor_radius);
+                if RESABS + r.abs() <= big {
+                    return false;
+                }
+                let d = if (big - r.abs()).abs() >= RESABS {
+                    let a = atan2_or_zero(Self::torus_apex_dist(big, r), -big);
+                    a.abs() - t.abs()
+                } else {
+                    PI - t.abs()
+                };
+                d.abs() < ANGLE_END_TOLERANCE
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the surface degenerates along the whole `v = t` line.
+    pub(crate) fn singular_v(&self, _t: f64) -> bool {
+        false
+    }
+
+    /// The parameters of `pos` (a point on or near the surface), near `guess` when given.
+    pub(crate) fn param(&self, pos: V, guess: Option<[f64; 2]>) -> [f64; 2] {
+        match self {
+            Self::Plane {
+                root,
+                normal: n,
+                u_deriv: u,
+                reverse_v,
+            } => {
+                let mut v = [
+                    n[1] * u[2] - n[2] * u[1],
+                    n[2] * u[0] - n[0] * u[2],
+                    n[0] * u[1] - n[1] * u[0],
+                ];
+                if *reverse_v {
+                    v = neg(v);
+                }
+                let d = [pos[0] - root[0], pos[1] - root[1], pos[2] - root[2]];
+                let l2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+                [
+                    (d[1] * u[1] + d[0] * u[0] + d[2] * u[2]) / l2,
+                    (d[1] * v[1] + d[0] * v[0] + d[2] * v[2]) / l2,
+                ]
+            }
+            Self::Cone {
+                centre,
+                normal: n,
+                major,
+                ratio,
+                sine,
+                cosine,
+                scale,
+                reverse_u,
+            } => {
+                let mh = normalise(*major);
+                let dy = pos[1] - centre[1];
+                let dx = pos[0] - centre[0];
+                let dz = pos[2] - centre[2];
+                let x = dy * mh[1] + dx * mh[0] + dz * mh[2];
+                let y = ((n[2] * mh[0] - n[0] * mh[2]) * dy
+                    + (n[1] * mh[2] - n[2] * mh[1]) * dx
+                    + (n[0] * mh[1] - n[1] * mh[0]) * dz)
+                    / ratio;
+                let rho = (y * y + x * x).sqrt();
+                let mut v = if RESABS <= rho {
+                    atan2_or_zero(y, x)
+                } else if let Some(g) = guess {
+                    g[1]
+                } else if rho < RESNOR {
+                    -PI
+                } else {
+                    atan2_or_zero(y, x)
+                };
+                if let Some(g) = guess {
+                    map_into_interval(g[1] - PI, g[1] + PI, &mut v, TAU);
+                } else if (v - PI).abs() < ANGLE_END_TOLERANCE {
+                    v = -PI;
+                }
+                let mut u =
+                    cosine * (dx * n[0] + dy * n[1] + dz * n[2]) - (len(*major) - rho) * sine;
+                if (*cosine < 0.0) != *reverse_u {
+                    u = -u;
+                }
+                [u / scale, v]
+            }
+            Self::Sphere {
+                centre,
+                uv_oridir: o,
+                pole_dir: p,
+                reverse_v,
+                ..
+            } => {
+                let mut d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+                if is_zero(d, RESABS) {
+                    return guess.unwrap_or([0.0, 0.0]);
+                }
+                let h = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
+                d = [d[0] - p[0] * h, d[1] - p[1] * h, d[2] - h * p[2]];
+                let l = len(d);
+                let u = atan2_or_zero(h, l);
+                let mut v = if RESABS <= l {
+                    let x = o[0] * d[0] + o[1] * d[1] + o[2] * d[2];
+                    let mut y = (p[2] * o[0] - p[0] * o[2]) * d[1]
+                        + (p[1] * o[2] - p[2] * o[1]) * d[0]
+                        + (p[0] * o[1] - p[1] * o[0]) * d[2];
+                    if *reverse_v {
+                        y = -y;
+                    }
+                    atan2_or_zero(y, x)
+                } else if let Some(g) = guess {
+                    g[1]
+                } else {
+                    -PI
+                };
+                if let Some(g) = guess {
+                    let _ = map_into_range(g[1] - PI, g[1] + PI, &mut v, TAU, MapSetting::Closed);
+                } else if (v - PI).abs() < ANGLE_END_TOLERANCE {
+                    v = -PI;
+                }
+                [u, v]
+            }
+            Self::Torus {
+                centre,
+                normal: n,
+                major_radius,
+                minor_radius,
+                uv_oridir,
+                reverse_v,
+            } => {
+                let mut d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+                let h = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+                let f = [n[0] * h, n[1] * h, n[2] * h];
+                d = [d[0] - f[0], d[1] - f[1], d[2] - f[2]];
+                let r = len(d) - major_radius;
+                let o = normalise(*uv_oridir);
+                let x = o[1] * d[1] + o[0] * d[0] + o[2] * d[2];
+                let mut y = (o[0] * n[2] - o[2] * n[0]) * d[1]
+                    + (o[2] * n[1] - o[1] * n[2]) * d[0]
+                    + (o[1] * n[0] - o[0] * n[1]) * d[2];
+                if *reverse_v {
+                    y = -y;
+                }
+                let tol2 = RESABS * RESABS;
+                let mut u = if tol2 <= r * r + h * h {
+                    atan2_or_zero(h, r)
+                } else if let Some(g) = guess {
+                    g[0]
+                } else {
+                    -PI
+                };
+                let mut v = if tol2 <= y * y + x * x || guess.is_none() {
+                    if y == 0.0 && x == 0.0 {
+                        -PI
+                    } else {
+                        y.atan2(x)
+                    }
+                } else {
+                    guess.map_or(0.0, |g| g[1])
+                };
+                let cu = Self::torus_closed_u_unsubsetted(*major_radius, *minor_radius);
+                if let Some(g) = guess {
+                    if cu {
+                        let _ =
+                            map_into_range(g[0] - PI, g[0] + PI, &mut u, TAU, MapSetting::Closed);
+                    }
+                    let _ = map_into_range(g[1] - PI, g[1] + PI, &mut v, TAU, MapSetting::Closed);
+                } else {
+                    if cu && (u - PI).abs() < ANGLE_END_TOLERANCE {
+                        u = -PI;
+                    }
+                    if (v - PI).abs() < ANGLE_END_TOLERANCE {
+                        v = -PI;
+                    }
+                }
+                [u, v]
+            }
+            Self::Spline { .. } => guess.unwrap_or([0.0, 0.0]),
+        }
+    }
+
+    /// The unit normal at `pos`, a point on the surface; zero where it is not defined.
+    pub(crate) fn point_normal(&self, pos: V) -> V {
+        match self {
+            Self::Plane { normal, .. } => *normal,
+            Self::Cone {
+                centre,
+                normal: n,
+                ratio,
+                sine,
+                cosine,
+                ..
+            } if *ratio == 1.0 => {
+                let mut d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+                let h = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+                d = [d[0] - n[0] * h, d[1] - n[1] * h, d[2] - h * n[2]];
+                if sine.abs() < RESNOR {
+                    if *cosine < 0.0 {
+                        d = neg(d);
+                    }
+                    return normalise(d);
+                }
+                let l = len(d);
+                if l < RESABS {
+                    return [0.0; 3];
+                }
+                d = [d[0] / l, d[1] / l, d[2] / l];
+                normalise([
+                    cosine * d[0] - sine * n[0],
+                    cosine * d[1] - sine * n[1],
+                    cosine * d[2] - sine * n[2],
+                ])
+            }
+            Self::Sphere { centre, radius, .. } => {
+                let n = normalise([pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]]);
+                if *radius < 0.0 { neg(n) } else { n }
+            }
+            Self::Torus {
+                centre,
+                normal: n,
+                major_radius,
+                minor_radius,
+                ..
+            } => {
+                let d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+                let h = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+                let mut q = [d[0] - h * n[0], d[1] - h * n[1], d[2] - h * n[2]];
+                let l = len(q);
+                if l < RESABS {
+                    return [0.0; 3];
+                }
+                let k = major_radius / l;
+                q = [k * q[0], k * q[1], k * q[2]];
+                let nn = normalise([d[0] - q[0], d[1] - q[1], d[2] - q[2]]);
+                if *minor_radius < 0.0 { neg(nn) } else { nn }
+            }
+            Self::Cone {
+                centre: c,
+                normal: n,
+                major: m,
+                ratio,
+                sine,
+                cosine,
+                ..
+            } => {
+                let t = ellipse_direction(*c, *n, *m, *ratio, pos);
+                let k = sine / len(*m);
+                let a = [
+                    (c[0] - pos[0]) * k - cosine * n[0],
+                    (c[1] - pos[1]) * k - cosine * n[1],
+                    (c[2] - pos[2]) * k - cosine * n[2],
+                ];
+                let x = [
+                    t[2] * a[1] - t[1] * a[2],
+                    t[0] * a[2] - t[2] * a[0],
+                    t[1] * a[0] - t[0] * a[1],
+                ];
+                if is_zero(x, RESABS) {
+                    return [0.0; 3];
+                }
+                normalise(x)
+            }
+            // The spline takes its normal from the derivatives.
+            Self::Spline { .. } => [0.0; 3],
+        }
+    }
+
+    /// The unit outward direction at `pos`, a point on the surface: the normal, except where
+    /// the normal is exactly zero. `None` for a spline, whose direction goes through the
+    /// surface point record.
+    ///
+    /// - **Cone:** where the normal is zero (the apex), the axis, reversed unless the sine of
+    ///   the half-angle is negative.
+    /// - **Torus:** where the normal is zero, the unit `P − C`; where that is zero within
+    ///   resabs, the axis. Either is reversed when the minor radius is negative.
+    pub(crate) fn point_outdir(&self, pos: V) -> Option<V> {
+        let n = self.point_normal(pos);
+        let exactly_zero = n == [0.0; 3];
+        match self {
+            Self::Spline { .. } => None,
+            Self::Cone { normal, sine, .. } if exactly_zero => {
+                // A NaN sine reverses, as the kernel's `0 > sine` test fails for it.
+                let keep = 0.0 > *sine;
+                Some(if keep { *normal } else { neg(*normal) })
+            }
+            Self::Torus {
+                centre,
+                normal,
+                minor_radius,
+                ..
+            } if exactly_zero => {
+                let mut d = normalise([pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]]);
+                if is_zero(d, RESABS) {
+                    d = *normal;
+                }
+                Some(if 0.0 > *minor_radius { neg(d) } else { d })
+            }
+            _ => Some(n),
+        }
+    }
+
+    /// The foot of the perpendicular from `pos` to the surface and the unit normal there,
+    /// choosing among several feet the one near `guess` when given. `None` for the surfaces
+    /// whose feet are found through the point cache instead.
+    pub(crate) fn point_perp(&self, pos: V, guess: Option<[f64; 2]>) -> Option<(V, V)> {
+        match self {
+            Self::Plane {
+                root, normal: n, ..
+            } => {
+                let s = (root[1] - pos[1]) * n[1]
+                    + (root[0] - pos[0]) * n[0]
+                    + (root[2] - pos[2]) * n[2];
+                Some((
+                    [s * n[0] + pos[0], s * n[1] + pos[1], s * n[2] + pos[2]],
+                    *n,
+                ))
+            }
+            Self::Sphere { centre, radius, .. } => {
+                let mut d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+                if is_zero(d, RESABS) {
+                    d = match guess {
+                        Some(g) => {
+                            let (e, _) = self.evaluate(g, 0)?;
+                            let q = e.point;
+                            [q[0] - centre[0], q[1] - centre[1], q[2] - centre[2]]
+                        }
+                        None => [1.0, 0.0, 0.0],
+                    };
+                }
+                let mut n = normalise(d);
+                if *radius < 0.0 {
+                    n = neg(n);
+                }
+                if let Some(g) = guess {
+                    let gn = self.eval_normal(g)?;
+                    if n[1] * gn[1] + n[0] * gn[0] + n[2] * gn[2] < 0.0 {
+                        n = neg(n);
+                    }
+                }
+                let r = *radius;
+                Some((
+                    [
+                        r * n[0] + centre[0],
+                        r * n[1] + centre[1],
+                        r * n[2] + centre[2],
+                    ],
+                    n,
+                ))
+            }
+            Self::Torus {
+                centre,
+                normal: nn,
+                major_radius,
+                minor_radius,
+                uv_oridir,
+                reverse_v,
+            } => Some(torus_point_perp(
+                *centre,
+                *nn,
+                *major_radius,
+                *minor_radius,
+                *uv_oridir,
+                *reverse_v,
+                pos,
+                guess,
+            )),
+            Self::Cone {
+                centre,
+                normal,
+                major,
+                ratio,
+                sine,
+                cosine,
+                ..
+            } if *ratio == 1.0 => {
+                let foot = cone_foot(*centre, *normal, *major, 1.0, *sine, *cosine, pos, guess)?;
+                Some((foot, self.point_normal(foot)))
+            }
+            Self::Cone {
+                centre,
+                normal,
+                major,
+                ratio,
+                sine,
+                cosine,
+                ..
+            } => {
+                let foot = if sine.abs() < RESNOR {
+                    cone_foot(*centre, *normal, *major, *ratio, *sine, *cosine, pos, None)?
+                } else {
+                    let g = match guess {
+                        Some(g) => self.evaluate(g, 0)?.0.point,
+                        None => pos,
+                    };
+                    let p = elliptic_cone_relax(
+                        *centre, *normal, *major, *ratio, *sine, *cosine, pos, g,
+                    );
+                    let l = len(*major);
+                    let a = (l * cosine) / sine;
+                    let n = normal;
+                    let apex = [
+                        centre[0] - n[0] * a,
+                        centre[1] - n[1] * a,
+                        centre[2] - n[2] * a,
+                    ];
+                    let d =
+                        (apex[1] - p[1]) * n[1] + (apex[0] - p[0]) * n[0] + (apex[2] - p[2]) * n[2];
+                    let before = if (0.0 <= *sine) == (0.0 <= *cosine) {
+                        d < 0.0
+                    } else {
+                        0.0 < d
+                    };
+                    if before { p } else { apex }
+                };
+                Some((foot, self.point_normal(foot)))
+            }
+            Self::Spline { .. } => None,
+        }
+    }
+
+    /// A cone's apex: `C − N·(|M|·cos/sin)`; the origin for a cylinder (sine under `1e-10`).
+    /// `None` for the other surfaces.
+    pub(crate) fn apex(&self) -> Option<V> {
+        let Self::Cone {
+            centre: c,
+            normal: n,
+            major: m,
+            sine,
+            cosine,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if sine.abs() < RESNOR {
+            return Some([0.0, 0.0, 0.0]);
+        }
+        let k = (len(*m) * cosine) / sine;
+        Some([c[0] - n[0] * k, c[1] - n[1] * k, c[2] - k * n[2]])
+    }
+
+    /// Whether `pos` lies on the surface within `tol` (the absolute resolution when `tol` is
+    /// not positive), each test strict:
+    ///
+    /// - **Plane:** the distance along the normal.
+    /// - **Circular cylinder** (sine under `1e-10`, ratio 1): the distance from the axis against
+    ///   the radius.
+    /// - **Other cones:** a point more than `tol` behind the apex plane is off. Otherwise the
+    ///   distance from the axis in the major-minor frame times the cosine against the radius
+    ///   at its height; past `tol`, a circular cone is off, and an elliptical one is off when
+    ///   the gap times the ratio reaches `tol`, else it is measured to the foot of the
+    ///   perpendicular.
+    /// - **Sphere:** the distance from the centre against the radius.
+    /// - **Torus:** the distance to the foot of the perpendicular, each component within `tol`
+    ///   and the square at most `tol²` (not strict).
+    ///
+    /// `None` for a spline, which this does not take.
+    pub(crate) fn test_point_tol(&self, pos: V, tol: f64) -> Option<bool> {
+        let tol = if tol <= 0.0 { RESABS } else { tol };
+        match self {
+            Self::Plane {
+                root, normal: n, ..
+            } => {
+                let d = ((pos[1] - root[1]) * n[1]
+                    + (pos[0] - root[0]) * n[0]
+                    + (pos[2] - root[2]) * n[2])
+                    .abs();
+                Some(d < tol)
+            }
+            Self::Cone {
+                centre: c,
+                normal: n,
+                major: m,
+                ratio,
+                sine,
+                cosine,
+                ..
+            } => {
+                let d = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+                if sine.abs() < RESNOR && *ratio == 1.0 {
+                    let h = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+                    let r = [d[0] - h * n[0], d[1] - h * n[1], d[2] - h * n[2]];
+                    return Some((len(r) - len(*m)).abs() < tol);
+                }
+                let lm = len(*m);
+                let s = cosine * lm + (d[1] * n[1] + d[0] * n[0] + d[2] * n[2]) * sine;
+                let signed = if *cosine < 0.0 { -s } else { s };
+                if signed < -tol {
+                    return Some(false);
+                }
+                let mh = [m[0] / lm, m[1] / lm, m[2] / lm];
+                let x = d[1] * mh[1] + d[0] * mh[0] + d[2] * mh[2];
+                let y = ((n[0] * mh[1] - n[1] * mh[0]) * d[2]
+                    + (n[2] * mh[0] - n[0] * mh[2]) * d[1]
+                    + (n[1] * mh[2] - n[2] * mh[1]) * d[0])
+                    / ratio;
+                let rho = (y * y + x * x).sqrt();
+                let e = (rho * cosine - s).abs();
+                if e < tol {
+                    return Some(true);
+                }
+                if *ratio == 1.0 || tol <= ratio * e {
+                    return Some(false);
+                }
+                let f = elliptic_cone_relax(*c, *n, *m, *ratio, *sine, *cosine, pos, pos);
+                Some(len([f[0] - pos[0], f[1] - pos[1], f[2] - pos[2]]) < tol)
+            }
+            Self::Sphere { centre, radius, .. } => {
+                let d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+                Some((len(d) - radius.abs()).abs() < tol)
+            }
+            Self::Torus { .. } => {
+                let (f, _) = self.point_perp(pos, None)?;
+                let d = [pos[0] - f[0], pos[1] - f[1], pos[2] - f[2]];
+                Some(
+                    d.iter().all(|v| -tol <= *v && *v <= tol)
+                        && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= tol * tol,
+                )
+            }
+            Self::Spline { .. } => None,
+        }
+    }
+
+    /// The kernel's unit normal at the parameters `uv`. The plane gives its normal, the sphere
+    /// its radial direction and the torus the normal at its point. The other surfaces take the
+    /// cross product of the first derivatives (of the unit first derivatives where that
+    /// vanishes), reversed on a left-handed surface.
+    pub(crate) fn eval_normal(&self, uv: [f64; 2]) -> Option<V> {
+        match self {
+            Self::Plane { normal, .. } => Some(*normal),
+            Self::Sphere {
+                radius,
+                uv_oridir: o,
+                pole_dir: z,
+                reverse_v,
+                ..
+            } => {
+                let mut w = [
+                    o[2] * z[1] - o[1] * z[2],
+                    o[0] * z[2] - z[0] * o[2],
+                    z[0] * o[1] - o[0] * z[1],
+                ];
+                if *reverse_v {
+                    w = neg(w);
+                }
+                let (mut su, mut cu) = (uv[0].sin(), uv[0].cos());
+                if *radius < 0.0 {
+                    su = -su;
+                    cu = -cu;
+                }
+                let (sv, cv) = (uv[1].sin(), uv[1].cos());
+                Some(normalise([
+                    (sv * w[0] + cv * o[0]) * cu + z[0] * su,
+                    (sv * w[1] + cv * o[1]) * cu + z[1] * su,
+                    (sv * w[2] + cv * o[2]) * cu + z[2] * su,
+                ]))
+            }
+            Self::Torus { .. } => {
+                let (d, _) = self.evaluate(uv, 0)?;
+                Some(self.point_normal(d.point))
+            }
+            Self::Cone { .. } | Self::Spline { .. } => {
+                let (d, _) = self.evaluate(uv, 1)?;
+                let (pu, pv) = (d.derivs[0][0], d.derivs[0][1]);
+                let mut c = normalise([
+                    pu[1] * pv[2] - pu[2] * pv[1],
+                    pu[2] * pv[0] - pu[0] * pv[2],
+                    pu[0] * pv[1] - pu[1] * pv[0],
+                ]);
+                if c == [0.0; 3] {
+                    let a = normalise(pv);
+                    let b = normalise(pu);
+                    c = normalise([
+                        a[2] * b[1] - b[2] * a[1],
+                        b[2] * a[0] - a[2] * b[0],
+                        b[0] * a[1] - a[0] * b[1],
+                    ]);
+                }
+                Some(if self.left_handed_uv() { neg(c) } else { c })
+            }
+        }
+    }
+
+    /// The point and its first `nd` orders of derivatives at `(u, v)`; returns the number of
+    /// orders evaluated, `None` when the surface cannot be evaluated.
+    pub(crate) fn evaluate(&self, uv: [f64; 2], nd: usize) -> Option<(SurfaceDerivs, usize)> {
+        match self {
+            Self::Plane {
+                root,
+                normal,
+                u_deriv,
+                reverse_v,
+            } => Some(plane_eval(*root, *normal, *u_deriv, *reverse_v, uv, nd)),
+            Self::Cone {
+                centre,
+                normal,
+                major,
+                ratio,
+                sine,
+                cosine,
+                scale,
+                reverse_u,
+            } => Some(cone_eval(
+                *centre, *normal, *major, *ratio, *sine, *cosine, *scale, *reverse_u, uv, nd,
+            )),
+            Self::Sphere {
+                centre,
+                radius,
+                uv_oridir,
+                pole_dir,
+                reverse_v,
+            } => Some(sphere_eval(
+                *centre, *radius, *uv_oridir, *pole_dir, *reverse_v, uv, nd,
+            )),
+            Self::Torus {
+                centre,
+                normal,
+                major_radius,
+                minor_radius,
+                uv_oridir,
+                reverse_v,
+            } => Some(torus_eval(
+                *centre,
+                *normal,
+                *major_radius,
+                *minor_radius,
+                *uv_oridir,
+                *reverse_v,
+                uv,
+                nd,
+            )),
+            Self::Spline { surface } => {
+                let nd = nd.min(2);
+                let d = super::spline_surface::evaluate(surface, uv[0], uv[1], nd)?;
+                let mut derivs = Vec::new();
+                if nd >= 1 {
+                    derivs.push(vec![d.du, d.dv]);
+                }
+                if nd >= 2 {
+                    derivs.push(vec![d.duu, d.duv, d.dvv]);
+                }
+                Some((
+                    SurfaceDerivs {
+                        point: d.point,
+                        derivs,
+                    },
+                    nd,
+                ))
+            }
+        }
+    }
+}
+
+/// The torus's foot of the perpendicular from `pos` and the unit normal there.
+///
+/// The foot lies on the tube circle through the nearest point of the core circle (the one
+/// facing the guess when the guess is given). On a lemon or apple torus the tube angle is kept
+/// within the surface's range, moved to its nearer end when it falls outside.
+#[allow(clippy::too_many_arguments)]
+/// The point of the base ellipse (centre `c`, unit normal `n`, major vector `m`, radius ratio
+/// `ratio`) at the angle `t`: `M·cos t + C + (N × M)·ratio·sin t` per component.
+fn ellipse_point(c: V, n: V, m: V, ratio: f64, t: f64) -> V {
+    let w = [
+        (m[2] * n[1] - m[1] * n[2]) * ratio,
+        (m[0] * n[2] - n[0] * m[2]) * ratio,
+        (n[0] * m[1] - m[0] * n[1]) * ratio,
+    ];
+    let (st, ct) = (t.sin(), t.cos());
+    [
+        m[0] * ct + c[0] + w[0] * st,
+        m[1] * ct + c[1] + w[1] * st,
+        m[2] * ct + c[2] + w[2] * st,
+    ]
+}
+
+/// Three quarters of a turn, as the kernel stores it.
+const THREE_HALF_PI: f64 = f64::from_bits(0x4012_d97c_7f33_21d2);
+
+/// The kernel's trigonometric equation `a·sin t·cos t − (b·sin t − c·cos t) = 0`, whose roots
+/// are the angles at which a point's perpendicular meets an elliptical cone's ruling.
+struct TrigSolver {
+    a: f64,
+    b: f64,
+    c: f64,
+    epsilon: f64,
+    state: Finder,
+}
+
+impl TrigSolver {
+    fn new(a: f64, b: f64, c: f64) -> Self {
+        let mut m = a.abs();
+        if m < b.abs() {
+            m = b.abs();
+        }
+        if m < c.abs() {
+            m = c.abs();
+        }
+        let e = RESABS * m;
+        Self {
+            a,
+            b,
+            c,
+            epsilon: if RESNOR <= e { e } else { RESNOR },
+            state: Finder::default(),
+        }
+    }
+
+    /// The quadrant `(x, y)` lies in: 0 for `x > 0, y > 0`, counting anticlockwise.
+    fn quadrant(x: f64, y: f64) -> u8 {
+        if y <= 0.0 {
+            u8::from(0.0 < x) + 2
+        } else {
+            u8::from(x <= 0.0)
+        }
+    }
+
+    /// Finds the roots in the quarter turn of the quadrant of `(x, y)`, then in that of
+    /// `(b, c)` when it differs.
+    fn solve(&mut self, x: f64, y: f64) {
+        let (a, b, c) = (self.a, self.b, self.c);
+        let q = Self::quadrant(x, y);
+        let at0 = Fval::new(0.0, c, a - b, -c, 0);
+        let at1 = Fval::new(FRAC_PI_2, -b, -a - c, b, 0);
+        let at2 = Fval::new(PI, -c, a + b, c, 0);
+        let at3 = Fval::new(THREE_HALF_PI, b, c - a, -b, 0);
+        let at4 = Fval::new(TAU, c, a - b, -c, 0);
+        let (lo, hi) = match q {
+            0 => (at0, at1),
+            1 => (at1, at2),
+            2 => (at2, at3),
+            _ => (at3, at4),
+        };
+        find_roots(self, &lo, &hi);
+        if q != Self::quadrant(b, c) {
+            self.solve(b, c);
+        }
+    }
+}
+
+impl RootFunction for TrigSolver {
+    fn state(&mut self) -> &mut Finder {
+        &mut self.state
+    }
+    fn epsilon(&self) -> f64 {
+        self.epsilon
+    }
+    fn fval(&mut self, t: f64, _side: i32) -> Option<Fval> {
+        let (s, c) = (t.sin(), t.cos());
+        let asc = self.a * s * c;
+        let bc = self.b * s - self.c * c;
+        Some(Fval::new(
+            t,
+            asc - bc,
+            ((c * c - s * s) * self.a - self.b * c) - self.c * s,
+            bc - asc * 4.0,
+            0,
+        ))
+    }
+    fn flat(&self, v: &Fval) -> bool {
+        v.f[1] == 0.0
+    }
+    fn fvals_equal(&self, a: &Fval, b: &Fval) -> bool {
+        b.t - a.t < RESNOR
+    }
+}
+
+/// The kernel's foot of the perpendicular from `pos` to an elliptical cone (base centre `c`,
+/// unit axis `n`, major vector `m`, radius ratio `ratio`, half-angle sine and cosine), solved
+/// as a trigonometric equation in the angle. With several roots the foot nearest `g` is kept;
+/// with none the origin is returned, as in the kernel.
+#[allow(clippy::too_many_arguments)]
+fn elliptic_cone_relax(c: V, n: V, m: V, ratio: f64, sine: f64, cosine: f64, pos: V, g: V) -> V {
+    let w = [
+        (n[1] * m[2] - n[2] * m[1]) * ratio,
+        (n[2] * m[0] - n[0] * m[2]) * ratio,
+        (n[0] * m[1] - n[1] * m[0]) * ratio,
+    ];
+    let l = len(m);
+    let lm = l * ratio;
+    let q = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+    let x = q[0] * m[0] + q[1] * m[1] + m[2] * q[2];
+    let y = q[0] * w[0] + q[1] * w[1] + q[2] * w[2];
+    let (l2, lm2) = (l * l, lm * lm);
+    let h = (l * cosine) / sine;
+    let h2 = h * h;
+    let k0 = (n[1] * q[1] + n[0] * q[0] + n[2] * q[2]) * h + h2;
+    let mut f = TrigSolver::new((l2 - lm2) * k0, (h2 + lm2) * x, (h2 + l2) * y);
+    let gx = (g[0] - c[0]) * m[0] + m[1] * (g[1] - c[1]) + m[2] * (g[2] - c[2]);
+    let gy = w[1] * (g[1] - c[1]) + (g[0] - c[0]) * w[0] + w[2] * (g[2] - c[2]);
+    f.solve(gx, gy);
+    let roots = &f.state.roots;
+    let mut out = [0.0; 3];
+    let mut best = NULL_VALUE;
+    for r in roots {
+        let (s, co) = (r.at.t.sin(), r.at.t.cos());
+        let k = (co * x + s * y + k0) / (co * l2 * co + s * lm2 * s + h2);
+        let hh = (k - 1.0) * h;
+        let p = [
+            (m[0] * co + w[0] * s) * k + c[0] + n[0] * hh,
+            (m[1] * co + w[1] * s) * k + c[1] + n[1] * hh,
+            (m[2] * co + w[2] * s) * k + c[2] + n[2] * hh,
+        ];
+        if roots.len() == 1 {
+            return p;
+        }
+        let d2 = (p[0] - g[0]) * (p[0] - g[0])
+            + (p[1] - g[1]) * (p[1] - g[1])
+            + (p[2] - g[2]) * (p[2] - g[2]);
+        if best == NULL_VALUE || d2 < best {
+            out = p;
+            best = d2;
+        }
+    }
+    out
+}
+
+/// The point, first and second derivatives of an ellipse at the angle `t`, in the kernel's
+/// arithmetic.
+fn ellipse_eval(c: V, n: V, m: V, ratio: f64, t: f64) -> [V; 3] {
+    let w = [
+        (m[2] * n[1] - m[1] * n[2]) * ratio,
+        (m[0] * n[2] - n[0] * m[2]) * ratio,
+        (n[0] * m[1] - m[0] * n[1]) * ratio,
+    ];
+    let (st, ct) = (t.sin(), t.cos());
+    let ws = [w[0] * st, w[1] * st, w[2] * st];
+    [
+        [
+            m[0] * ct + c[0] + ws[0],
+            m[1] * ct + c[1] + ws[1],
+            m[2] * ct + c[2] + ws[2],
+        ],
+        [
+            w[0] * ct - st * m[0],
+            w[1] * ct - st * m[1],
+            w[2] * ct - st * m[2],
+        ],
+        [-ct * m[0] - ws[0], -ct * m[1] - ws[1], -ct * m[2] - ws[2]],
+    ]
+}
+
+/// `(p − P)·D` with the terms summed `y, x, z`.
+fn foot_residual(p: V, e: &[V; 3]) -> f64 {
+    (p[1] - e[0][1]) * e[1][1] + (p[0] - e[0][0]) * e[1][0] + (p[2] - e[0][2]) * e[1][2]
+}
+
+/// The kernel's foot of the perpendicular from `pos` to an unbounded ellipse (centre `c`, unit
+/// normal `n`, major vector `m`, radius ratio `ratio`), taken without a guess. `None` where the
+/// kernel reports an error.
+///
+/// A point on the axis falls on the quarter point. On a circle the point moves radially onto
+/// it. On an ellipse the start angle blends the point's central angle with its angle across
+/// the major axis (when that is defined), weighted by the squared ratio; Newton steps on the
+/// tangent residual follow, with steps of 0.1 where the step would be too large. Three rounds
+/// are made, the later two starting from a bracket of the residual's sign change and the last
+/// without the curvature term; the foot is the last point evaluated when none converges.
+fn ellipse_foot(c: V, n: V, m: V, ratio: f64, pos: V) -> Option<V> {
+    let mut d = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+    let k = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+    d = [d[0] - n[0] * k, d[1] - n[1] * k, d[2] - n[2] * k];
+    if is_zero(d, RESABS) {
+        let mut t = FRAC_PI_2;
+        map_into_range(
+            -PI - RESNOR,
+            PI - RESNOR,
+            &mut t,
+            TAU,
+            MapSetting::OutsideHiOpen,
+        );
+        return Some(ellipse_eval(c, n, m, ratio, t)[0]);
+    }
+    if ratio == 1.0 {
+        let f = (len_sq(m) / (d[1] * d[1] + d[0] * d[0] + d[2] * d[2])).sqrt();
+        let d = [d[0] * f, d[1] * f, d[2] * f];
+        return Some([d[0] + c[0], d[1] + c[1], d[2] + c[2]]);
+    }
+    let tol = RESABS * 0.001;
+    let mut foot = [0.0; 3];
+    for round in [1, 3, 5] {
+        // The start angle.
+        let x1 = d[0] * m[0] + d[1] * m[1] + d[2] * m[2];
+        let y1 = ((n[2] * m[0] - n[0] * m[2]) * d[1]
+            + (n[1] * m[2] - n[2] * m[1]) * d[0]
+            + (n[0] * m[1] - n[1] * m[0]) * d[2])
+            / ratio;
+        if y1 == 0.0 && x1 == 0.0 {
+            return None;
+        }
+        let t1 = y1.atan2(x1);
+        let q = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+        let x2 =
+            (m[1] * q[1] + m[0] * q[0] + m[2] * q[2]) / (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+        let r2 = ratio * ratio;
+        let mut t = if x2.abs() < 1.0 - r2 {
+            let mut y2 = (1.0 - x2 * x2).sqrt();
+            if (n[2] * m[0] - n[0] * m[2]) * q[1]
+                + (n[1] * m[2] - n[2] * m[1]) * q[0]
+                + (n[0] * m[1] - n[1] * m[0]) * q[2]
+                < 0.0
+            {
+                y2 = -y2;
+            }
+            if y2 == 0.0 && x2 == 0.0 {
+                return None;
+            }
+            (1.0 - r2) * y2.atan2(x2) + t1 * r2
+        } else {
+            t1
+        };
+        map_into_range(
+            -PI - RESNOR,
+            PI - RESNOR,
+            &mut t,
+            TAU,
+            MapSetting::OutsideHiOpen,
+        );
+        // A bracket of the residual's sign change about the start.
+        if round > 1 {
+            let f0 = foot_residual(pos, &ellipse_eval(c, n, m, ratio, t));
+            let (mut a, mut b, mut h) = (t, t, 0.1);
+            for _ in 0..200 {
+                b += h;
+                let eb = ellipse_eval(c, n, m, ratio, b);
+                a -= h;
+                let fb = (pos[1] - eb[0][1]) * eb[1][1]
+                    + (pos[0] - eb[0][0]) * eb[1][0]
+                    + (pos[2] - eb[0][2]) * eb[1][2];
+                let fa = foot_residual(pos, &ellipse_eval(c, n, m, ratio, a)) * f0;
+                if 0.0 < fb * f0 {
+                    if fa <= 0.0 {
+                        t = h * 0.5 + a;
+                        break;
+                    }
+                } else {
+                    if 0.0 < fa {
+                        t = b - h * 0.5;
+                        break;
+                    }
+                    if h < 0.0001 {
+                        t = h * 0.5 + a;
+                        break;
+                    }
+                    b -= h;
+                    a += h;
+                    h *= 0.1;
+                }
+            }
+        }
+        // Newton steps.
+        let mut small = false;
+        for _ in 0..200 {
+            let e = ellipse_eval(c, n, m, ratio, t);
+            foot = e[0];
+            let dv = [pos[0] - e[0][0], pos[1] - e[0][1], pos[2] - e[0][2]];
+            let tu = normalise(e[1]);
+            let r = tu[0] * dv[0] + tu[1] * dv[1] + tu[2] * dv[2];
+            if small || r.abs() < tol {
+                return Some(foot);
+            }
+            let p1 = e[1];
+            let mut den = p1[1] * p1[1] + p1[0] * p1[0] + p1[2] * p1[2];
+            if round < 4 {
+                let p2 = e[2];
+                den -= p2[1] * dv[1] + p2[0] * dv[0] + p2[2] * dv[2];
+            }
+            let g = p1[1] * dv[1] + p1[0] * dv[0] + p1[2] * dv[2];
+            if den.abs() * FRAC_PI_8 <= g.abs() {
+                t += if (g < 0.0) == (den < 0.0) { 0.1 } else { -0.1 };
+            } else {
+                let delta = g / den;
+                t += delta;
+                small = delta.abs() <= RESNOR;
+            }
+        }
+    }
+    Some(foot)
+}
+
+/// The kernel's unit tangent of an ellipse (centre `c`, unit normal `n`, major vector `m`,
+/// radius ratio `ratio`) at the angle of `pos`; zero for a point within the smaller of the
+/// absolute tolerance and a tenth of the major radius of the axis.
+fn ellipse_direction(c: V, n: V, m: V, ratio: f64, pos: V) -> V {
+    let mh = normalise(m);
+    let w = [
+        n[1] * mh[2] - n[2] * mh[1],
+        n[2] * mh[0] - n[0] * mh[2],
+        n[0] * mh[1] - n[1] * mh[0],
+    ];
+    let d = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+    let x = d[1] * mh[1] + d[0] * mh[0] + d[2] * mh[2];
+    let y = w[1] * d[1] + w[0] * d[0] + w[2] * d[2];
+    let lim = len_sq(m) * 0.01;
+    let tol = if RESABS * RESABS <= lim {
+        RESABS * RESABS
+    } else {
+        lim
+    };
+    if tol <= y * y + x * x {
+        let y = y / ratio;
+        let x = ratio * x;
+        normalise([
+            x * w[0] - y * mh[0],
+            x * w[1] - y * mh[1],
+            x * w[2] - y * mh[2],
+        ])
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// The kernel's central angle of `pos` about an unbounded ellipse, near the angle `guess`
+/// when given. `None` where the kernel reports an error: the point on the axis with the
+/// major and minor directions both perpendicular to it.
+fn ellipse_param_central(c: V, n: V, m: V, ratio: f64, pos: V, guess: Option<f64>) -> Option<f64> {
+    let mut d = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+    let h = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+    d = [d[0] - n[0] * h, d[1] - n[1] * h, d[2] - n[2] * h];
+    if is_zero(d, ANGLE_END_TOLERANCE) {
+        d = match guess {
+            None => [
+                m[2] * n[1] - m[1] * n[2],
+                m[0] * n[2] - n[0] * m[2],
+                n[0] * m[1] - m[0] * n[1],
+            ],
+            Some(g) => {
+                let q = ellipse_point(c, n, m, ratio, g);
+                [q[0] - c[0], q[1] - c[1], q[2] - c[2]]
+            }
+        };
+    }
+    let x = m[1] * d[1] + m[0] * d[0] + m[2] * d[2];
+    let y = ((n[1] * m[2] - n[2] * m[1]) * d[0]
+        + (n[2] * m[0] - n[0] * m[2]) * d[1]
+        + (n[0] * m[1] - n[1] * m[0]) * d[2])
+        / ratio;
+    if y == 0.0 && x == 0.0 {
+        return None;
+    }
+    let mut t = y.atan2(x);
+    match guess {
+        None => {
+            map_into_range(
+                -PI - RESNOR,
+                PI - RESNOR,
+                &mut t,
+                TAU,
+                MapSetting::OutsideHiOpen,
+            );
+        }
+        Some(g) => {
+            map_into_interval(g - PI, g + PI, &mut t, TAU);
+        }
+    }
+    Some(t)
+}
+
+/// The kernel's foot of the perpendicular from `pos` to a circular cone or cylinder (base
+/// centre `c`, unit axis `n`, major vector `m`, half-angle sine and cosine).
+///
+/// On a cylinder the point is moved radially onto the circle through its own height (onto
+/// the circle's quarter point when it lies on the axis). On a cone the foot lies on the ruling
+/// at the point's angle, near the guessed angle when given (turned half a turn when the angle
+/// found is more than a quarter turn from it); a foot past the apex is tried again without the
+/// guess and otherwise falls on the apex.
+#[allow(clippy::too_many_arguments)]
+fn cone_foot(
+    c: V,
+    n: V,
+    m: V,
+    ratio: f64,
+    sine: f64,
+    cosine: f64,
+    pos: V,
+    guess: Option<[f64; 2]>,
+) -> Option<V> {
+    if sine.abs() < RESNOR {
+        let h = (pos[1] - c[1]) * n[1] + (pos[0] - c[0]) * n[0] + (pos[2] - c[2]) * n[2];
+        let cc = [h * n[0] + c[0], h * n[1] + c[1], h * n[2] + c[2]];
+        return ellipse_foot(cc, n, m, ratio, pos);
+    }
+    let l = len(m);
+    let a = (l * cosine) / sine;
+    let apex = [c[0] - n[0] * a, c[1] - n[1] * a, c[2] - n[2] * a];
+    let ruling_foot = |g: Option<[f64; 2]>| -> Option<Option<V>> {
+        let mut t = ellipse_param_central(c, n, m, 1.0, pos, g.map(|g| g[1]))?;
+        if let Some(g) = g {
+            let gv = g[1];
+            map_into_interval(gv, gv + TAU, &mut t, TAU);
+            if gv + FRAC_PI_2 < t && t < gv + 3.0 * FRAC_PI_2 {
+                t += PI;
+            }
+        }
+        let e = ellipse_point(c, n, m, 1.0, t);
+        let g = normalise([
+            l * n[0] * cosine + (e[0] - c[0]) * sine,
+            (e[1] - c[1]) * sine + l * n[1] * cosine,
+            (e[2] - c[2]) * sine + l * n[2] * cosine,
+        ]);
+        let s = (pos[1] - e[1]) * g[1] + (pos[0] - e[0]) * g[0] + (pos[2] - e[2]) * g[2];
+        let at = (apex[1] - e[1]) * g[1] + (apex[0] - e[0]) * g[0] + (apex[2] - e[2]) * g[2];
+        if (at < 0.0 && s < at) || (0.0 < at && at < s) {
+            return Some(None);
+        }
+        Some(Some([g[0] * s + e[0], g[1] * s + e[1], g[2] * s + e[2]]))
+    };
+    if let Some(f) = ruling_foot(guess)? {
+        return Some(f);
+    }
+    if guess.is_some()
+        && let Some(f) = ruling_foot(None)?
+    {
+        return Some(f);
+    }
+    Some(apex)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn torus_point_perp(
+    c: V,
+    n: V,
+    major: f64,
+    minor: f64,
+    ori: V,
+    reverse_v: bool,
+    pos: V,
+    guess: Option<[f64; 2]>,
+) -> (V, V) {
+    let (dx, dy, dz) = (pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]);
+    let h = n[1] * dy + n[0] * dx + n[2] * dz;
+    let mut ring = [dx - n[0] * h, dy - n[1] * h, dz - n[2] * h];
+    let ring_len_sq = ring[0] * ring[0] + ring[1] * ring[1] + ring[2] * ring[2];
+    let guess_v = |g: [f64; 2]| if reverse_v { -g[1] } else { g[1] };
+    if RESABS * RESABS <= ring_len_sq {
+        if let Some(g) = guess {
+            let o = normalise(ori);
+            let w = normalise([
+                n[1] * o[2] - n[2] * o[1],
+                n[2] * o[0] - n[0] * o[2],
+                n[0] * o[1] - n[1] * o[0],
+            ]);
+            let v = atan2_or_zero(
+                w[1] * ring[1] + w[0] * ring[0] + w[2] * ring[2],
+                o[1] * ring[1] + o[0] * ring[0] + o[2] * ring[2],
+            );
+            let mut gv = guess_v(g);
+            map_into_interval(v, v + TAU, &mut gv, TAU);
+            if v + FRAC_PI_2 < gv && gv < v + 3.0 * FRAC_PI_2 {
+                ring = neg(ring);
+            }
+        }
+    } else if let Some(g) = guess {
+        let o = normalise(ori);
+        let w = normalise([
+            o[2] * n[1] - n[2] * o[1],
+            n[2] * o[0] - n[0] * o[2],
+            n[0] * o[1] - o[0] * n[1],
+        ]);
+        let gv = guess_v(g);
+        let (s, cs) = (gv.sin(), gv.cos());
+        ring = [
+            o[0] * cs + w[0] * s,
+            o[1] * cs + w[1] * s,
+            o[2] * cs + w[2] * s,
+        ];
+    } else {
+        ring = normalise(ori);
+    }
+    let k = major / len(ring);
+    ring = [ring[0] * k, ring[1] * k, ring[2] * k];
+    let mut dd = [dx - ring[0], dy - ring[1], dz - ring[2]];
+    let mut rh = normalise(ring);
+    if minor < 0.0 {
+        rh = neg(rh);
+    }
+    let mut recompute;
+    let mut a;
+    if is_zero(dd, RESABS) {
+        recompute = guess.is_some();
+        match guess {
+            Some(g) => a = g[0],
+            None => {
+                dd = ring;
+                a = 0.0;
+            }
+        }
+    } else {
+        recompute = false;
+        a = atan2_or_zero(
+            n[1] * dd[1] + n[0] * dd[0] + n[2] * dd[2],
+            rh[1] * dd[1] + rh[0] * dd[0] + rh[2] * dd[2],
+        );
+        if let (true, Some(g)) = (0.0 < major, guess) {
+            let mut gu = g[0];
+            map_into_interval(a, a + TAU, &mut gu, TAU);
+            if a + FRAC_PI_2 < gu && gu < a + 3.0 * FRAC_PI_2 {
+                a += PI;
+                recompute = true;
+            }
+        }
+    }
+    if minor.abs() + RESABS > major {
+        let mut lim = atan2_or_zero(KernelSurface::torus_apex_dist(major, minor), -major);
+        if (major - minor.abs()).abs() < RESABS {
+            lim = PI;
+        }
+        map_into_interval(-lim, lim, &mut a, TAU);
+        let tol = RESABS / minor.abs().max(RESABS);
+        if !Interval::new(-lim, lim).contains(a, tol) {
+            let apple = 0.0 < major && major <= minor.abs() - RESABS;
+            if apple || !map_into_interval(-lim, lim, &mut a, PI) {
+                let up = 0.0 <= dd[1] * n[1] + dd[0] * n[0] + dd[2] * n[2];
+                a = if up { lim } else { -lim };
+            }
+            recompute = true;
+        }
+    }
+    if recompute {
+        let (s, cs) = (a.sin(), a.cos());
+        dd = [
+            rh[0] * cs + s * n[0],
+            s * n[1] + rh[1] * cs,
+            s * n[2] + rh[2] * cs,
+        ];
+    }
+    let mut nrm = normalise(dd);
+    if minor < 0.0 {
+        nrm = neg(nrm);
+    }
+    (
+        [
+            minor * nrm[0] + ring[0] + c[0],
+            ring[1] + c[1] + minor * nrm[1],
+            ring[2] + c[2] + minor * nrm[2],
+        ],
+        nrm,
+    )
+}
+
+fn plane_eval(
+    root: V,
+    normal: V,
+    pu: V,
+    reverse_v: bool,
+    uv: [f64; 2],
+    nd: usize,
+) -> (SurfaceDerivs, usize) {
+    let (n, u) = (normal, pu);
+    let mut pv = [
+        n[1] * u[2] - n[2] * u[1],
+        n[2] * u[0] - n[0] * u[2],
+        n[0] * u[1] - n[1] * u[0],
+    ];
+    if reverse_v {
+        pv = neg(pv);
+    }
+    let point = [
+        uv[0] * pu[0] + root[0] + uv[1] * pv[0],
+        uv[0] * pu[1] + root[1] + uv[1] * pv[1],
+        uv[0] * pu[2] + root[2] + uv[1] * pv[2],
+    ];
+    let mut derivs = Vec::new();
+    for order in 1..=nd {
+        if order == 1 {
+            derivs.push(vec![pu, pv]);
+        } else {
+            derivs.push(vec![[0.0; 3]; order + 1]);
+        }
+    }
+    (SurfaceDerivs { point, derivs }, nd)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cone_eval(
+    centre: V,
+    n: V,
+    m: V,
+    ratio: f64,
+    sine: f64,
+    cosine: f64,
+    scale_u: f64,
+    reverse_u: bool,
+    uv: [f64; 2],
+    nd: usize,
+) -> (SurfaceDerivs, usize) {
+    let (sv, cv) = (uv[1].sin(), uv[1].cos());
+    let minor = [
+        (n[1] * m[2] - n[2] * m[1]) * ratio,
+        (n[2] * m[0] - n[0] * m[2]) * ratio,
+        (n[0] * m[1] - n[1] * m[0]) * ratio,
+    ];
+    let k = scale_u / (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt();
+    let (mut sp, mut cp, mut sc) = (sine, cosine, scale_u);
+    if cp < 0.0 {
+        sp = -sp;
+        cp = -cp;
+    }
+    if reverse_u {
+        sc = -sc;
+        sp = -sp;
+    }
+    let r = [
+        minor[0] * sv + m[0] * cv,
+        minor[1] * sv + m[1] * cv,
+        minor[2] * sv + m[2] * cv,
+    ];
+    let t = [
+        m[0] * -sv + minor[0] * cv,
+        m[1] * -sv + minor[1] * cv,
+        m[2] * -sv + minor[2] * cv,
+    ];
+    let f = uv[0] * sp * k + 1.0;
+    let along = uv[0] * sc * cp;
+    let point = [
+        r[0] * f + centre[0] + along * n[0],
+        r[1] * f + centre[1] + along * n[1],
+        r[2] * f + centre[2] + along * n[2],
+    ];
+    let mut derivs = Vec::new();
+    if nd >= 1 {
+        let axial = cp * sc;
+        let rate = sp * k;
+        derivs.push(vec![
+            [
+                axial * n[0] + r[0] * rate,
+                axial * n[1] + r[1] * rate,
+                r[2] * rate + axial * n[2],
+            ],
+            [t[0] * f, t[1] * f, t[2] * f],
+        ]);
+        // Orders from the second: only the entries with at most one u derivative are
+        // non-zero; they take the radial vector and its tangent in turn, the sign changing
+        // every second step.
+        let vecs = [r, t];
+        let mut which = 1usize;
+        let mut sign = 1.0f64;
+        for order in 2..=nd {
+            let mut row = vec![[0.0; 3]; order + 1];
+            let c = sign * sp * k;
+            row[order - 1] = scale(vecs[which], c);
+            which = 1 - which;
+            if which == 0 {
+                sign = -sign;
+            }
+            let c = sign * f;
+            row[order] = scale(vecs[which], c);
+            derivs.push(row);
+        }
+    }
+    (SurfaceDerivs { point, derivs }, nd)
+}
+
+/// The coefficient of an entry with `a` u derivatives on a sphere or torus: `ρ cos u` for an
+/// even `a`, `−ρ sin u` for an odd one, the major radius added on the torus when `a = 0`, and
+/// negated when `a / 2` is odd.
+fn revolved_coef(a: usize, cu: f64, su: f64, major: Option<f64>) -> f64 {
+    let mut c = if a & 1 == 0 { cu } else { -su };
+    if a == 0 {
+        if let Some(big) = major {
+            c += big;
+        }
+    } else if (a / 2) & 1 == 1 {
+        c = -c;
+    }
+    c
+}
+
+/// The derivatives of a sphere or torus from the order-0 and order-1 u vectors (`q`, `pu`), the
+/// circle vectors `E`, `E′` and the coefficients.
+#[allow(clippy::too_many_arguments)]
+fn revolved_derivs(
+    q: V,
+    pu: V,
+    e: V,
+    ep: V,
+    cu: f64,
+    su: f64,
+    major: Option<f64>,
+    nd: usize,
+) -> Vec<Vec<V>> {
+    let mut derivs = Vec::new();
+    for n in 1..=nd {
+        let mut row = Vec::with_capacity(n + 1);
+        let first = if n & 1 == 1 { pu } else { q };
+        row.push(if (n >> 1) & 1 == 1 { neg(first) } else { first });
+        for j in 1..=n {
+            let a = n - j;
+            let coef = revolved_coef(a, cu, su, major);
+            let mut vec = if j & 1 == 1 { ep } else { e };
+            if (j / 2) & 1 == 1 {
+                vec = neg(vec);
+            }
+            row.push(scale(vec, coef));
+        }
+        derivs.push(row);
+    }
+    derivs
+}
+
+fn sphere_eval(
+    centre: V,
+    radius: f64,
+    ori: V,
+    pole: V,
+    reverse_v: bool,
+    uv: [f64; 2],
+    nd: usize,
+) -> (SurfaceDerivs, usize) {
+    let mut w = [
+        ori[2] * pole[1] - ori[1] * pole[2],
+        ori[0] * pole[2] - ori[2] * pole[0],
+        ori[1] * pole[0] - ori[0] * pole[1],
+    ];
+    if reverse_v {
+        w = neg(w);
+    }
+    let (sv, cv) = (uv[1].sin(), uv[1].cos());
+    let su = uv[0].sin() * radius.abs();
+    let cu = uv[0].cos() * radius.abs();
+    let e = [
+        cv * ori[0] + w[0] * sv,
+        cv * ori[1] + w[1] * sv,
+        cv * ori[2] + w[2] * sv,
+    ];
+    let q = [
+        e[0] * cu + su * pole[0],
+        e[1] * cu + su * pole[1],
+        e[2] * cu + su * pole[2],
+    ];
+    let point = [q[0] + centre[0], q[1] + centre[1], q[2] + centre[2]];
+    let mut derivs = Vec::new();
+    if nd >= 1 {
+        let ep = [
+            w[0] * cv + -sv * ori[0],
+            w[1] * cv + -sv * ori[1],
+            -sv * ori[2] + w[2] * cv,
+        ];
+        let pu = [
+            -su * e[0] + cu * pole[0],
+            e[1] * -su + cu * pole[1],
+            cu * pole[2] + e[2] * -su,
+        ];
+        derivs = revolved_derivs(q, pu, e, ep, cu, su, None, nd);
+    }
+    (SurfaceDerivs { point, derivs }, nd)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn torus_eval(
+    centre: V,
+    n: V,
+    major: f64,
+    minor: f64,
+    ori: V,
+    reverse_v: bool,
+    uv: [f64; 2],
+    nd: usize,
+) -> (SurfaceDerivs, usize) {
+    let (sv, cv) = (uv[1].sin(), uv[1].cos());
+    let ori = super::cvec::normalise(ori);
+    let mut w = [
+        ori[2] * n[1] - ori[1] * n[2],
+        ori[0] * n[2] - ori[2] * n[0],
+        ori[1] * n[0] - ori[0] * n[1],
+    ];
+    if reverse_v {
+        w = neg(w);
+    }
+    let su = uv[0].sin() * minor.abs();
+    let cu = uv[0].cos() * minor.abs();
+    let e = [
+        w[0] * sv + ori[0] * cv,
+        w[1] * sv + ori[1] * cv,
+        w[2] * sv + ori[2] * cv,
+    ];
+    let q = [
+        su * n[0] + e[0] * cu,
+        su * n[1] + e[1] * cu,
+        su * n[2] + e[2] * cu,
+    ];
+    let point = [
+        e[0] * major + centre[0] + q[0],
+        e[1] * major + centre[1] + q[1],
+        e[2] * major + centre[2] + q[2],
+    ];
+    let mut derivs = Vec::new();
+    if nd >= 1 {
+        let pu = [
+            cu * n[0] + -su * e[0],
+            -su * e[1] + cu * n[1],
+            cu * n[2] + e[2] * -su,
+        ];
+        let msv = -sv;
+        let ep = [
+            w[0] * cv + ori[0] * msv,
+            w[1] * cv + ori[1] * msv,
+            w[2] * cv + ori[2] * msv,
+        ];
+        derivs = revolved_derivs(q, pu, e, ep, cu, su, Some(major), nd);
+    }
+    (SurfaceDerivs { point, derivs }, nd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surface::{Cone, Cylinder, Sphere, Torus};
+    use cw_math::eval::SurfaceEvaluator;
+    use cw_math::{Point2, Point3, Vector3};
+
+    fn close(a: V, b: cw_math::Vector3) -> bool {
+        (a[0] - b.x).abs() < 1e-12 && (a[1] - b.y).abs() < 1e-12 && (a[2] - b.z).abs() < 1e-12
+    }
+
+    fn check(s: &Surface) {
+        let k = KernelSurface::from_surface(s);
+        for &(u, v) in &[(0.3, 0.7), (-0.4, 2.5), (0.9, -1.2)] {
+            let (d, _) = k.evaluate([u, v], 2).unwrap();
+            let g = s.evaluate(Point2::new(u, v), 2).unwrap();
+            let p = g.point;
+            assert!(close(d.point, Vector3::new(p.x, p.y, p.z)), "{s:?} point");
+            assert!(close(d.derivs[0][0], g.du), "{s:?} du");
+            assert!(close(d.derivs[0][1], g.dv), "{s:?} dv");
+            assert!(close(d.derivs[1][0], g.duu), "{s:?} duu");
+            assert!(close(d.derivs[1][1], g.duv), "{s:?} duv");
+            assert!(close(d.derivs[1][2], g.dvv), "{s:?} dvv");
+        }
+    }
+
+    #[test]
+    fn param_inverts_evaluation() {
+        let o = Point3::new(1.0, -2.0, 0.5);
+        let ax = Vector3::new(0.0, 0.6, 0.8);
+        let surfaces = [
+            Surface::Cylinder(Cylinder::create(o, ax, 2.0).unwrap()),
+            Surface::Cone(Cone::create(o, ax, 2.0, 0.4).unwrap()),
+            Surface::Sphere(Sphere::create(o, 3.0).unwrap()),
+            Surface::Torus(Torus::create(o, ax, 5.0, 1.5).unwrap()),
+            Surface::Plane(crate::surface::Plane::create(o, Vector3::new(0.0, 1.0, 1.0)).unwrap()),
+        ];
+        for s in &surfaces {
+            let k = KernelSurface::from_surface(s);
+            for &uv in &[[0.3, 0.7], [-0.4, 2.5], [0.9, -1.2]] {
+                let (d, _) = k.evaluate(uv, 0).unwrap();
+                let back = k.param(d.point, None);
+                assert!(
+                    (back[0] - uv[0]).abs() < 1e-12 && (back[1] - uv[1]).abs() < 1e-12,
+                    "{s:?}: {uv:?} -> {back:?}"
+                );
+                let n = k.point_normal(d.point);
+                let (d1, _) = k.evaluate(uv, 1).unwrap();
+                let (pu, pv) = (d1.derivs[0][0], d1.derivs[0][1]);
+                let c = [
+                    pu[1] * pv[2] - pu[2] * pv[1],
+                    pu[2] * pv[0] - pu[0] * pv[2],
+                    pu[0] * pv[1] - pu[1] * pv[0],
+                ];
+                let mut c = normalise(c);
+                if k.left_handed_uv() {
+                    c = neg(c);
+                }
+                assert!(
+                    (n[0] - c[0]).abs() < 1e-12
+                        && (n[1] - c[1]).abs() < 1e-12
+                        && (n[2] - c[2]).abs() < 1e-12,
+                    "{s:?}: normal {n:?} vs {c:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn perpendicular_feet_lie_on_the_surface_along_the_normal() {
+        let o = Point3::new(1.0, -2.0, 0.5);
+        let ax = Vector3::new(0.0, 0.6, 0.8);
+        let surfaces = [
+            Surface::Sphere(Sphere::create(o, 3.0).unwrap()),
+            Surface::Torus(Torus::create(o, ax, 5.0, 1.5).unwrap()),
+            Surface::Plane(crate::surface::Plane::create(o, Vector3::new(0.0, 1.0, 1.0)).unwrap()),
+        ];
+        for s in &surfaces {
+            let k = KernelSurface::from_surface(s);
+            for &uv in &[[0.3, 0.7], [-0.4, 2.5], [0.9, -1.2]] {
+                let (d, _) = k.evaluate(uv, 0).unwrap();
+                let nrm = k.point_normal(d.point);
+                let off = [
+                    d.point[0] + 0.25 * nrm[0],
+                    d.point[1] + 0.25 * nrm[1],
+                    d.point[2] + 0.25 * nrm[2],
+                ];
+                for g in [None, Some(uv)] {
+                    let (foot, n) = k.point_perp(off, g).unwrap();
+                    assert!(
+                        (0..3).all(|i| (foot[i] - d.point[i]).abs() < 1e-12),
+                        "{s:?} {uv:?} {g:?}: {foot:?} vs {:?}",
+                        d.point
+                    );
+                    assert!((0..3).all(|i| (n[i] - nrm[i]).abs() < 1e-12));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn perpendicular_feet_on_cones_and_cylinders() {
+        use crate::surface::{EllipticalCone, EllipticalCylinder};
+        let o = Point3::new(1.0, -2.0, 0.5);
+        let ax = Vector3::new(0.0, 0.6, 0.8);
+        let maj = Vector3::new(1.0, 0.0, 0.0);
+        let surfaces = [
+            Surface::Cylinder(Cylinder::create(o, ax, 2.0).unwrap()),
+            Surface::Cone(Cone::create(o, ax, 2.0, 0.4).unwrap()),
+            Surface::EllipticalCylinder(EllipticalCylinder::create(o, ax, maj, 3.0, 2.0).unwrap()),
+            Surface::EllipticalCone(EllipticalCone::create(o, ax, maj, 3.0, 2.0, 0.3).unwrap()),
+        ];
+        for s in &surfaces {
+            let k = KernelSurface::from_surface(s);
+            for &uv in &[[0.3, 0.7], [-0.4, 2.5], [0.9, -1.2]] {
+                let (d, _) = k.evaluate(uv, 0).unwrap();
+                let nrm = k.point_normal(d.point);
+                let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
+                assert!((len - 1.0).abs() < 1e-12, "{s:?}: normal {nrm:?}");
+                let off = [
+                    d.point[0] + 0.1 * nrm[0],
+                    d.point[1] + 0.1 * nrm[1],
+                    d.point[2] + 0.1 * nrm[2],
+                ];
+                for g in [None, Some(uv)] {
+                    let (foot, n) = k.point_perp(off, g).unwrap();
+                    assert!(
+                        (0..3).all(|i| (foot[i] - d.point[i]).abs() < 1e-8),
+                        "{s:?} {uv:?} {g:?}: {foot:?} vs {:?}",
+                        d.point
+                    );
+                    assert!((0..3).all(|i| (n[i] - nrm[i]).abs() < 1e-8));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn analytic_forms_evaluate_as_the_geometry() {
+        let o = Point3::new(1.0, -2.0, 0.5);
+        let ax = Vector3::new(0.0, 0.6, 0.8);
+        check(&Surface::Cylinder(Cylinder::create(o, ax, 2.0).unwrap()));
+        check(&Surface::Cone(Cone::create(o, ax, 2.0, 0.4).unwrap()));
+        check(&Surface::Sphere(Sphere::create(o, 3.0).unwrap()));
+        check(&Surface::Torus(Torus::create(o, ax, 5.0, 1.5).unwrap()));
+        check(&Surface::Plane(
+            crate::surface::Plane::create(o, Vector3::new(0.0, 1.0, 1.0)).unwrap(),
+        ));
+    }
+}

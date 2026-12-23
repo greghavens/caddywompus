@@ -574,6 +574,163 @@ impl KernelCurve {
             Self::Evaluated { curve, .. } => curve.evaluate(t, nd, side),
         }
     }
+
+    /// The curvature vector at `t`: the second derivative's part across the tangent, divided
+    /// by the squared speed.
+    ///
+    /// - **Straight:** zero.
+    /// - **Ellipse:** with `a = P′` and `b = P″` (`P″ = −c·M − s·m`),
+    ///   `((a × b) × a) / |a|⁴`, each component divided on its own.
+    /// - **Spline:** with `X = |P′|²` and the unit tangent `t̂`, `k = (t̂ × P″) × t̂`. `X = 0`,
+    ///   a component of `k` outside `±X/D`, or `|k/X|² > 1/D²` (`D = 1/√(3·10²⁰)`) gives
+    ///   `(10¹⁰, 10¹⁰, 10¹⁰)`; otherwise `k/X`. A spline that cannot give two derivatives
+    ///   gives zero. A curve evaluated outside the crate is taken as a spline.
+    pub(crate) fn eval_curvature(&self, t: f64) -> [f64; 3] {
+        match self {
+            Self::Straight { .. } => [0.0; 3],
+            Self::Ellipse {
+                normal,
+                major,
+                ratio,
+                ..
+            } => {
+                let Some((_, a)) = self.eval(t) else {
+                    return [0.0; 3];
+                };
+                let (n, m) = (normal, major);
+                let mi = [
+                    (m.z * n.y - m.y * n.z) * ratio,
+                    (m.x * n.z - n.x * m.z) * ratio,
+                    (n.x * m.y - m.x * n.y) * ratio,
+                ];
+                let (s, c) = (t.sin(), t.cos());
+                let b = [
+                    -c * m.x - mi[0] * s,
+                    -c * m.y - mi[1] * s,
+                    -c * m.z - mi[2] * s,
+                ];
+                let l = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+                let x = b[2] * a[1] - b[1] * a[2];
+                let y = b[0] * a[2] - b[2] * a[0];
+                let z = b[1] * a[0] - b[0] * a[1];
+                let l2 = l * l;
+                let kx = y * a[2] - z * a[1];
+                let kz = x * a[1] - y * a[0];
+                let ky = z * a[0] - x * a[2];
+                [kx / l2, ky / l2, kz / l2]
+            }
+            Self::Spline { .. } | Self::Evaluated { .. } => {
+                const BIG: f64 = 1e10;
+                let Some(d) = self.evaluate(t, 2, 0) else {
+                    return [0.0; 3];
+                };
+                if d.derivs.len() < 2 {
+                    return [0.0; 3];
+                }
+                let (p1, p2) = (d.derivs[0], d.derivs[1]);
+                let x2 = p1[0] * p1[0] + p1[1] * p1[1] + p1[2] * p1[2];
+                if x2 == 0.0 {
+                    return [BIG; 3];
+                }
+                let l = x2.sqrt();
+                let u = [p1[0] / l, p1[1] / l, p1[2] / l];
+                let cx = u[1] * p2[2] - u[2] * p2[1];
+                let cy = u[2] * p2[0] - u[0] * p2[2];
+                let cz = u[0] * p2[1] - u[1] * p2[0];
+                let k = [
+                    cy * u[2] - cz * u[1],
+                    cz * u[0] - cx * u[2],
+                    cx * u[1] - cy * u[0],
+                ];
+                let d_lim = 1.0 / 3e20_f64.sqrt();
+                let lim = x2 / d_lim;
+                if k.iter().all(|&c| -lim <= c && c <= lim) {
+                    let q = [k[0] / x2, k[1] / x2, k[2] / x2];
+                    if len_sq(q) <= 1.0 / (d_lim * d_lim) {
+                        return q;
+                    }
+                }
+                [BIG; 3]
+            }
+        }
+    }
+
+    /// The unit direction of the curve at `pos`, a point on it, near the parameter `guess`;
+    /// zero where it is not defined. `None` when it cannot be evaluated, for a curve evaluated
+    /// outside the crate, and for a spline
+    /// without a guess.
+    ///
+    /// - **Straight:** its unit direction.
+    /// - **Ellipse:** with the unit major axis `l`, `m = N × l`, `a = (P − C)·l` and
+    ///   `b = (P − C)·m`: zero when `a² + b² < min(resabs², |M|²/100)`, else the unit
+    ///   `(r·a)·m − (b/r)·l`.
+    /// - **Spline:** the unit first derivative at the parameter of the foot of the
+    ///   perpendicular from `pos`, searched from `guess`. On a closed spline limited to part of
+    ///   its range, a parameter outside the part but within resabs of one end of the range
+    ///   moves to the other end when that lies in the part.
+    pub(crate) fn point_direction(&self, pos: [f64; 3], guess: Option<f64>) -> Option<[f64; 3]> {
+        match self {
+            Self::Straight { direction, .. } => Some(v(*direction)),
+            Self::Ellipse {
+                centre,
+                normal,
+                major,
+                ratio,
+                ..
+            } => {
+                let d = [pos[0] - centre.x, pos[1] - centre.y, pos[2] - centre.z];
+                let l = normalise(v(*major));
+                let n = v(*normal);
+                let m = [
+                    n[1] * l[2] - n[2] * l[1],
+                    n[2] * l[0] - n[0] * l[2],
+                    n[0] * l[1] - n[1] * l[0],
+                ];
+                let a = d[1] * l[1] + d[0] * l[0] + d[2] * l[2];
+                let b = m[1] * d[1] + m[0] * d[0] + m[2] * d[2];
+                let major_sq = len_sq(v(*major)) * 0.01;
+                let tol = if RESABS * RESABS <= major_sq {
+                    RESABS * RESABS
+                } else {
+                    major_sq
+                };
+                let r2 = b * b + a * a;
+                if tol <= r2 {
+                    let b = b / ratio;
+                    let a = ratio * a;
+                    Some(normalise([
+                        a * m[0] - b * l[0],
+                        a * m[1] - b * l[1],
+                        a * m[2] - b * l[2],
+                    ]))
+                } else {
+                    Some([0.0; 3])
+                }
+            }
+            Self::Evaluated { .. } => None,
+            Self::Spline { curve: c, subset } => {
+                let mut t = super::spline_curve::perp_param(c, pos, guess?)?;
+                if subset.bounds != Bounds::Neither && c.is_closed() && !c.is_periodic() {
+                    let k = c.knots();
+                    let p = c.degree();
+                    let (lo, hi) = (k[p], k[k.len() - p - 1]);
+                    if !subset.contains(t, RESABS) {
+                        if (t - lo).abs() < RESABS && subset.contains(hi, RESABS) {
+                            t = hi;
+                        } else if (t - hi).abs() < RESABS && subset.contains(lo, RESABS) {
+                            t = lo;
+                        }
+                    }
+                }
+                let e = evaluate_sided(c, t, 1, 0)?;
+                Some(if e.len() < 2 {
+                    [0.0; 3]
+                } else {
+                    normalise(e[1])
+                })
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -687,5 +844,27 @@ mod tests {
         .evaluate(0.3, 1, 0)
         .unwrap();
         assert!(close(d.point, g[0]) && close(d.derivs[0], g[1]));
+    }
+
+    #[test]
+    fn a_spline_direction_is_its_unit_tangent_at_the_foot() {
+        let pts = [
+            (0.0, 0.0, 0.0),
+            (1.0, 2.0, 0.5),
+            (2.5, -1.0, 1.0),
+            (3.0, 0.3, -0.7),
+        ]
+        .map(|(x, y, z)| Point3::new(x, y, z));
+        let k = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let c = NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap();
+        let s = KernelCurve::Spline {
+            curve: c,
+            subset: Interval::unbounded(),
+        };
+        let e = s.evaluate(0.6, 1, 0).unwrap();
+        let want = normalise(e.derivs[0]);
+        let got = s.point_direction(e.point, Some(0.55)).unwrap();
+        assert!(close(got, want));
+        assert_eq!(s.point_direction(e.point, None), None);
     }
 }

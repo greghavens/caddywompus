@@ -7,7 +7,11 @@ pub mod bbox;
 #[allow(dead_code)]
 pub(crate) mod bounded;
 #[allow(dead_code)]
+pub(crate) mod bs;
+#[allow(dead_code)]
 pub(crate) mod chord;
+#[allow(dead_code)]
+pub(crate) mod coedge_angle;
 #[allow(dead_code)]
 pub(crate) mod cubic;
 #[allow(dead_code)]
@@ -27,12 +31,22 @@ pub(crate) mod hull;
 #[allow(dead_code)]
 pub mod interval;
 #[allow(dead_code)]
+pub(crate) mod nmin;
+#[allow(dead_code)]
 pub(crate) mod para_span;
 #[allow(dead_code)]
+pub(crate) mod pcurve;
+#[allow(dead_code)]
 pub mod periodic;
+#[allow(dead_code)]
+pub mod polygon;
 #[allow(dead_code)]
 pub(crate) mod span;
 #[allow(dead_code)]
 pub mod spline_curve;
 #[allow(dead_code)]
 pub(crate) mod spline_surface;
+#[allow(dead_code)]
+pub(crate) mod surface;
+#[allow(dead_code)]
+pub(crate) mod svec;

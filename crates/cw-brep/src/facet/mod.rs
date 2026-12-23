@@ -1,10 +1,17 @@
 //! Faceting: turning a body's faces into triangles the way the kernel's faceter does.
 
+pub mod boundary;
 pub mod calculator;
+pub mod closure;
 pub mod discontinuity;
 pub mod edge;
 pub mod grid;
+pub mod mesh;
 pub mod refinement;
+pub mod seam;
+pub mod spline_grid;
+pub mod split;
+pub use cw_geom::stdsort;
 pub mod subdivide;
 
 pub use calculator::{FaceterSettings, TriangleMeshCalculator};

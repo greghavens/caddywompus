@@ -35,15 +35,15 @@ use crate::types::SurfaceType;
 use crate::util::similarity4;
 
 /// A ruled surface in the reference kernel's stored form (see `RuledCore::kernel_form`).
-struct KernelCone {
-    centre: Point3,
-    normal: Vector3,
-    major: Vector3,
-    ratio: f64,
-    sin: f64,
-    cos: f64,
-    scale: f64,
-    reflected: bool,
+pub(crate) struct KernelCone {
+    pub(crate) centre: Point3,
+    pub(crate) normal: Vector3,
+    pub(crate) major: Vector3,
+    pub(crate) ratio: f64,
+    pub(crate) sin: f64,
+    pub(crate) cos: f64,
+    pub(crate) scale: f64,
+    pub(crate) reflected: bool,
 }
 
 /// The shared shape of the four surfaces.
@@ -160,7 +160,7 @@ impl RuledCore {
     /// radius ratio, the sine and cosine of the half-angle, the length scale of `u` (the major
     /// radius) and a reflection flag. A mirror maps the ellipse, then negates `n` and the sine
     /// and sets the flag; a second mirror clears it. The flag also reverses the normal.
-    fn kernel_form(&self) -> KernelCone {
+    pub(crate) fn kernel_form(&self) -> KernelCone {
         let f = &self.frame;
         let reflected = f.handedness() < 0.0;
         KernelCone {
