@@ -38,3 +38,5 @@ pub mod tag_info;
 pub mod tagging;
 pub mod tags;
 pub mod topology;
+pub mod tracking;
+pub mod uv_data;
