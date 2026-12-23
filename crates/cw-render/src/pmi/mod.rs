@@ -21,7 +21,8 @@ pub use notes::{
 };
 pub use segments::{PmiSegment, plain_text};
 pub use values::{
-    DisplaySettings, GeometricValue, GeometricValueTolerance, PmiSettings, UnitDisplayPreferences,
+    DisplaySettings, GeometricValue, GeometricValueTolerance, PmiPreferences, PmiSettings,
+    UnitDisplayPreferences, automatic_annotation_size,
 };
 
 #[cfg(test)]
