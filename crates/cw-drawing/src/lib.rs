@@ -10,6 +10,7 @@
 //! millimetres internally (paper space).
 pub mod ade;
 pub mod ade_loops;
+pub mod ade_sections;
 pub mod auto_dimension;
 pub mod cellmap;
 pub mod cellmap_debug;
