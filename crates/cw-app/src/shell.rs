@@ -649,6 +649,9 @@ impl Shell {
 
     /// Deletes what is selected: construction entities and timeline items.
     fn delete_selected(&mut self) {
+        if self.delete_selected_curves() {
+            return;
+        }
         let Some(doc) = self.app.documents.active_mut() else {
             return;
         };
