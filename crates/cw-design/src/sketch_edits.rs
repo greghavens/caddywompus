@@ -122,14 +122,15 @@ pub enum SketchEdit {
         /// Curvature (G2) continuity, otherwise tangent (G1).
         curvature: bool,
     },
-    /// `Sketch.offset`: copies of curves at a distance, on the side of a point.
+    /// `GeometricConstraints.addOffset`: copies of curves at a signed distance, the sign
+    /// choosing the side.
     Offset {
         /// The curves.
         curves: Vec<usize>,
-        /// The distance.
+        /// The signed distance.
         distance: f64,
-        /// A point on the side the copies go to.
-        side: [f64; 3],
+        /// A point on one of the curves.
+        base: [f64; 3],
     },
     /// `SketchCurve.trim`: removes the segment of a curve at a point.
     Trim {
@@ -308,7 +309,7 @@ impl SketchGeometry {
             SketchEdit::Offset {
                 curves,
                 distance,
-                side,
+                base,
             } => {
                 let mut list = Vec::with_capacity(curves.len());
                 for c in curves {
@@ -321,7 +322,7 @@ impl SketchGeometry {
                     .add_offset(
                         &list,
                         &cw_sketch::patterns::ValueInput::Real(*distance),
-                        p3(*side),
+                        p3(*base),
                     )
                     .map(drop)
             }
