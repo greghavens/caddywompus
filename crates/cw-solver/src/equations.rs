@@ -172,6 +172,8 @@ struct Variable {
     name: String,
     value: f64,
     constant: bool,
+    /// A constraint was given this variable as its value.
+    drives: bool,
 }
 
 /// A value with its derivatives with respect to every variable (`grad` empty for a
@@ -222,6 +224,7 @@ impl EquationSystem {
             name: name.to_string(),
             value,
             constant: false,
+            drives: false,
         });
         self.invalidate();
         (self.vars.len() - 1, true)
@@ -244,6 +247,18 @@ impl EquationSystem {
     pub fn set_constant(&mut self, var: VarId, constant: bool) {
         if let Some(v) = self.vars.get_mut(var) {
             v.constant = constant;
+        }
+    }
+
+    /// Whether a constraint was ever given the variable as its value (the mark stays).
+    #[must_use]
+    pub fn drives(&self, var: VarId) -> bool {
+        self.vars.get(var).is_some_and(|v| v.drives)
+    }
+
+    pub(crate) fn mark_drives(&mut self, var: VarId) {
+        if let Some(v) = self.vars.get_mut(var) {
+            v.drives = true;
         }
     }
 
