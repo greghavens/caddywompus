@@ -220,7 +220,24 @@ pub fn pick_face(
 
 impl Shell {
     /// The meshes of the active design's solid bodies, rebuilt only when the bodies change.
+    /// The meshes of the active design's bodies placed in the design: each body at each
+    /// occurrence of its component (moved by the storyboard in the Animation workspace).
     pub(crate) fn body_meshes(&mut self) -> Rc<BodyMeshes> {
+        let raw = self.raw_body_meshes();
+        let placements = self.body_placements(&raw);
+        if let Some((cached, key, meshes)) = &self.placed_meshes
+            && Rc::ptr_eq(cached, &raw)
+            && *key == placements
+        {
+            return meshes.clone();
+        }
+        let meshes = Rc::new(raw.placed(&placements));
+        self.placed_meshes = Some((raw, placements, meshes.clone()));
+        meshes
+    }
+
+    /// The meshes of the active design's bodies in their own coordinates.
+    pub(crate) fn raw_body_meshes(&mut self) -> Rc<BodyMeshes> {
         let Some(doc) = self.app.documents.active() else {
             return Rc::new(BodyMeshes::default());
         };
@@ -827,6 +844,9 @@ fn near(a: [f64; 2], b: [f64; 2], camera: &crate::camera::Camera, rect: ViewRect
 
 /// The type of the cached meshes: the bodies they were built from and the meshes.
 pub type MeshCache = Option<(Rc<Vec<BRepBody>>, Rc<BodyMeshes>)>;
+
+/// The placed meshes last built: from which raw meshes, with which placements.
+pub type PlacedMeshCache = Option<(Rc<BodyMeshes>, Vec<Vec<[f64; 16]>>, Rc<BodyMeshes>)>;
 
 /// Paints the body faces, far to near and shaded by how squarely they face the viewer,
 /// with the selected and hovered faces highlighted, then the body edges.
