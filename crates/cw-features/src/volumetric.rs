@@ -2339,15 +2339,15 @@ mod tests {
     fn class_types_and_name_keys() {
         assert_eq!(
             FeatureClass::VolumetricModel.class_type(),
-            "cw::features::VolumetricModelFeature"
+            "cw::fusion::VolumetricModelFeature"
         );
         assert_eq!(
             FeatureClass::VolumetricCustom.class_type(),
-            "cw::features::VolumetricCustomFeature"
+            "cw::fusion::VolumetricCustomFeature"
         );
         assert_eq!(
             FeatureClass::VolumetricModelToMesh.class_type(),
-            "cw::features::VolumetricModelToMeshFeature"
+            "cw::fusion::VolumetricModelToMeshFeature"
         );
         // The name keys are provisional (§23.3 silent, CF-201); the classes
         // carry nativeObject, so they are proxyable like every modelled class
