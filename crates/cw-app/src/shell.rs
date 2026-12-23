@@ -968,7 +968,7 @@ mod tests {
         s.run_command("CycleWorkspacesBackwardCommand", "", &mut NoAnswers);
         assert_eq!(
             s.app.layout.active_workspace(),
-            Some(NATIVE_WORKSPACES[3].0)
+            Some(NATIVE_WORKSPACES[5].0)
         );
         s.run_command("CloseCommand", "", &mut NoAnswers);
         assert_eq!(s.app.documents.count(), 1);
