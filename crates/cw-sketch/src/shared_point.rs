@@ -253,7 +253,7 @@ mod tests {
         let centre_id = s.add_raw_point(centre);
         let arc = |r: f64| {
             CurveGeometry::Arc(
-                Arc3D::create_by_center(
+                Arc3D::create_proper(
                     centre,
                     cw_math::Vector3::Z,
                     cw_math::Vector3::X,
