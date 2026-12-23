@@ -312,6 +312,66 @@ impl Design {
         })
     }
 
+    /// Adds a combine of bodies by their indexes in [`Self::solid_bodies`] (all of one
+    /// component): `operation` the API value (join 0, cut 1, intersect 2); one undo
+    /// step.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design, for no tools, a body that does not exist, bodies of
+    /// different components, or a tool that is the target.
+    pub fn add_combine(
+        &mut self,
+        target: usize,
+        tools: &[usize],
+        operation: i32,
+        keep_tools: bool,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if tools.is_empty() {
+                return Err(DesignError::bad_call("a combine needs tool bodies"));
+            }
+            let (_, owners) = self.built_bodies();
+            let owner = |i: usize| {
+                owners
+                    .get(i)
+                    .copied()
+                    .ok_or_else(|| DesignError::bad_call("the body does not exist"))
+            };
+            let component = owner(target)?;
+            // Indexes within the component's own bodies.
+            let local = |i: usize| owners[..i].iter().filter(|c| **c == component).count();
+            let mut locals = Vec::with_capacity(tools.len());
+            for t in tools {
+                if *t == target {
+                    return Err(DesignError::bad_call("a tool body is the target"));
+                }
+                if owner(*t)? != component {
+                    return Err(DesignError::bad_call(
+                        "the bodies belong to different components",
+                    ));
+                }
+                locals.push(local(*t));
+            }
+            let operation = match operation {
+                1 => BodyOperation::Cut,
+                2 => BodyOperation::Intersect,
+                _ => BodyOperation::Join,
+            };
+            self.add_feature_with_geometry(
+                FeatureClass::Combine,
+                &[],
+                &[],
+                FeatureGeometry::Combine {
+                    target: local(target),
+                    tools: locals,
+                    operation,
+                    keep_tools,
+                },
+            )
+        })
+    }
+
     /// Adds a rectangular pattern of feature entries along one or two directions (a zero
     /// second direction: one row): one undo step.
     ///
