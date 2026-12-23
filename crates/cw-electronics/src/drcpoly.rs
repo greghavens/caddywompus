@@ -177,6 +177,27 @@ pub fn circle(
     out
 }
 
+/// The marker polygons of an object's outline pieces, in order: a contour is its
+/// vertices; an exact disc is stored as its centre (with its radius beside it),
+/// so it marks and signs by its centre alone; an exact round-ended line likewise
+/// by its two ends (its width beside them). The design-rule check asks for
+/// outlines without exact records, so its markers are contours.
+#[must_use]
+pub fn marker_polygons(pieces: &[crate::outline::Piece]) -> Vec<Vec<(i32, i32)>> {
+    pieces
+        .iter()
+        .map(|p| match p {
+            crate::outline::Piece::Contour(c) => c.points.clone(),
+            crate::outline::Piece::Disc { centre, .. } => vec![*centre],
+            crate::outline::Piece::Stadium { start, end, .. } => vec![*start, *end],
+        })
+        .collect()
+}
+
+/// The outline flags the design-rule check asks for: contours (no exact discs) at
+/// the finest tolerance.
+pub const DRC_OUTLINE_FLAGS: u32 = 2;
+
 /// The signature key of a finding's polygons and sub-index.
 #[must_use]
 pub fn signature_key(polygons: &[Vec<(i32, i32)>], sub: i16) -> u64 {
@@ -286,5 +307,25 @@ mod tests {
         let polys = vec![vec![(0, 0), (10, 0), (10, 4)], vec![(-2, 8)]];
         assert_eq!(bounds(&polys), Some((-2, 0, 10, 8)));
         assert_eq!(centre(&polys), (4, 4));
+    }
+
+    #[test]
+    fn markers_are_contour_vertices_and_disc_centres() {
+        use crate::outline::{Contour, Piece};
+        let pieces = vec![
+            Piece::Contour(Contour::close(vec![(0, 0), (10, 0), (10, 10)])),
+            Piece::Disc {
+                centre: (5, 6),
+                radius: 3,
+            },
+        ];
+        let m = marker_polygons(&pieces);
+        assert_eq!(m, vec![vec![(0, 0), (10, 0), (10, 10)], vec![(5, 6)]]);
+        // The disc folds its centre into the key after the triangle.
+        let tri = signature_key(&m[..1], 0);
+        let mut h = tri;
+        h = 6 ^ h.rotate_left(8);
+        h = 5 ^ h.rotate_left(8);
+        assert_eq!(signature_key(&m, 0), h);
     }
 }
