@@ -541,6 +541,7 @@ fn remove_freedoms(
         }
         // Radius relations take no body freedom.
         Constraint2D::EqualRadii { .. }
+        | Constraint2D::EqualEllipses { .. }
         | Constraint2D::CircleDistance { .. }
         | Constraint2D::SignedCircleDistance { .. }
         | Constraint2D::CircleVarDistance { .. } => {}
