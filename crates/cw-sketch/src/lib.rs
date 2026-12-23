@@ -47,8 +47,8 @@ pub use entity::{
 };
 pub use error::{SketchError, SketchErrorCode};
 pub use lists::{
-    GeometricConstraintList, ObjectList, SketchDimensionList, SketchEntityList, SketchLineList,
-    SketchPointList,
+    GeometricConstraintList, ListMember, ObjectList, SketchDimensionList, SketchEntityList,
+    SketchLineList, SketchPointList,
 };
 pub use offsets::{OffsetConstraint, OffsetConstraintInput};
 pub use patterns::{
