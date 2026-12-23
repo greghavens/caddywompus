@@ -6,6 +6,7 @@ use cw_geom::{Curve3D, Surface};
 use cw_math::eval::SurfaceEvaluator;
 use cw_math::{Point2, Point3};
 
+use super::closure::{closure, same_point, singular_positions};
 use super::edge::EdgePoint;
 use super::grid::{SurfaceKind, UvBox, kind_of};
 use super::mesh::{AT_VERTEX, Link, ON_BOX, SEAM_SIDE, SINGULAR, UseId, UseSet};
@@ -473,8 +474,33 @@ fn finish(wf: &mut WorkingFace<'_>, loops: &mut Vec<UseId>, all_first_seam: bool
             b.v1 = if b.v1 < v1 { v1 } else { b.v1 };
         }
     }
-    let closed_u = wf.surface.is_closed_in_u();
-    let closed_v = wf.surface.is_closed_in_v();
+    let cl = closure(wf.surface);
+    let mut closed_u = cl.closed_u;
+    let mut closed_v = cl.closed_v;
+    if cl.closed_u && cl.closed_v {
+        let mut poles_v = false;
+        if cl.periodic_u && !cl.periodic_v {
+            let (v0, v1) = seam::pole_box_ends(&wf.uv_box, false);
+            if wf.singular_v(v0) && wf.singular_v(v1) {
+                poles_v = true;
+                closed_v = false;
+            }
+        }
+        if cl.periodic_v && !cl.periodic_u && {
+            let (a, b) = wf.singular_u_ends();
+            a && b
+        } {
+            closed_u = false;
+            seam::pole_pair(wf, loops);
+        } else if poles_v {
+            seam::pole_pair(wf, loops);
+        } else {
+            let sp = singular_positions(wf.surface);
+            if sp.len() == 2 && same_point(sp[0], sp[1], RESABS) {
+                seam::pole_pair(wf, loops);
+            }
+        }
+    }
     seam::fit_single_loop(wf, loops);
     if loops.is_empty() || wf.mesh.all_on_box(loops) {
         if closed_v {
