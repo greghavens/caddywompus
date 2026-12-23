@@ -9,8 +9,8 @@
 //!   parameter's middle.
 //! - **Area:** the shoelace sum over the ring, summed four terms at a time, halved.
 
-use super::interval::Interval;
 use super::cvec::{is_zero, len_sq, normalise};
+use super::interval::Interval;
 use super::surface::map_into_interval;
 
 /// The absolute resolution, the tolerance a polygon is built to.
@@ -276,7 +276,6 @@ pub(crate) fn area_of_polygon(frame: &PsFrame, ring: &mut [PsLoc], restore: bool
     a
 }
 
-
 /// A crossing of the ring with an iso-parameter line: where it crosses, the step of the
 /// ring's edge there, and how: 0 inside the edge, 1 at its end, 2 at its start, 3 an end of
 /// an edge lying along the line.
@@ -457,7 +456,9 @@ pub(crate) fn find_interior_point_on_ray(
         }
     }
     let mut order: Vec<(f64, usize)> = groups.iter().enumerate().map(|(i, g)| (g.0, i)).collect();
-    crate::stdsort::sort_by(&mut order, &|a: &(f64, usize), b: &(f64, usize)| a.0 < b.0 - 1e-11);
+    crate::stdsort::sort_by(&mut order, &|a: &(f64, usize), b: &(f64, usize)| {
+        a.0 < b.0 - 1e-11
+    });
     let step = |x: &PsIntersect| x.d[k];
     let mut inside = false;
     let mut pending = false;
@@ -626,7 +627,14 @@ pub(crate) fn find_root_point(
         } else {
             let mut dist2 = 0.0;
             let mut p2 = [0.0; 2];
-            if find_root_point(frame, ring, self_intersecting, false, &mut p2, Some(&mut dist2)) {
+            if find_root_point(
+                frame,
+                ring,
+                self_intersecting,
+                false,
+                &mut p2,
+                Some(&mut dist2),
+            ) {
                 result = if ok && dist2 <= dist { p } else { p2 };
             } else if ok {
                 result = p;
@@ -649,6 +657,14 @@ pub(crate) struct PsState {
     pub winding: f64,
     pub sample_tol: f64,
     pub self_intersecting: bool,
+    /// The loop type once found (0 until then).
+    pub loop_type: i32,
+    /// The crossings of the v and u seam lines found with it.
+    pub crossings: [i32; 2],
+    /// The loop has no real edge.
+    pub degenerate: bool,
+    /// How many singular points the loop runs through.
+    pub sing_count: i32,
 }
 
 fn uv_vec(a: [f64; 2], b: [f64; 2]) -> [f64; 3] {
@@ -658,7 +674,12 @@ fn uv_vec(a: [f64; 2], b: [f64; 2]) -> [f64; 3] {
 /// The total turn of the direction from a root point inside the ring to each point in turn,
 /// the ring made continuous meanwhile. False when the ring has under two points, no root
 /// point is found, or the turn passes 3π.
-pub(crate) fn winding_angle(frame: &PsFrame, state: &PsState, ring: &mut [PsLoc], w: &mut f64) -> bool {
+pub(crate) fn winding_angle(
+    frame: &PsFrame,
+    state: &PsState,
+    ring: &mut [PsLoc],
+    w: &mut f64,
+) -> bool {
     *w = 0.0;
     let n = ring.len();
     if n < 2 {
@@ -825,6 +846,145 @@ pub(crate) fn seam_intersect(frame: &PsFrame, ring: &mut [PsLoc], k: usize) -> V
     let c = r.length() * 0.27 + r.lo;
     iso_intersect(frame, ring, k, c, false, true)
 }
+
+/// Whether a loop that goes round two singular points is always taken to bound the face
+/// from outside (the kernel's option, on unless changed).
+pub(crate) const TWO_SING_LOOP_ALWAYS_PERIPHERY: bool = true;
+
+/// How many times the ring crosses the seam line of parameter `k`: crossings inside an
+/// edge and at either end, except an edge end followed by the next edge's start going the
+/// same way, which counts once.
+fn seam_crossings(frame: &PsFrame, ring: &mut [PsLoc], k: usize) -> i32 {
+    let xs = seam_intersect(frame, ring, k);
+    let n = xs.len();
+    let mut count = 0;
+    for i in 0..n {
+        let x = &xs[i];
+        let nx = &xs[(i + 1) % n];
+        let counted = match x.kind {
+            1 => {
+                if nx.kind == 2 {
+                    let t = frame.tol;
+                    (x.d[k] <= t || nx.d[k] <= t) && (-t <= x.d[k] || -t <= nx.d[k])
+                } else {
+                    true
+                }
+            }
+            0 | 2 => true,
+            _ => false,
+        };
+        if counted {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// The loop's type: 1 bounds the face from outside, 2 a hole, 4, 5 and 6 go round the
+/// surface across the v seam line, the u seam line and both (crossing counts kept), 0
+/// unknown. Kept once found. A loop without real edges is 0, or on a torus 4 when it sits
+/// on a singularity (`torus_singular`) and 2 otherwise. A loop crossing a seam line an odd
+/// number of times goes round the surface; otherwise the winding number decides, a
+/// self-intersecting ring's area having to agree. `by_area` first (or, for `area_if_open`,
+/// when the winding number does not decide) takes the sign of the ring's area. A loop
+/// through two singular points of a periodic surface bounds the face from outside.
+pub(crate) fn get_type(
+    frame: &PsFrame,
+    state: &mut PsState,
+    ring: &mut [PsLoc],
+    torus_singular: Option<bool>,
+    area_if_open: bool,
+    by_area: bool,
+) -> (i32, [i32; 2]) {
+    if state.loop_type != 0 {
+        return (state.loop_type, state.crossings);
+    }
+    if state.degenerate {
+        return (
+            match torus_singular {
+                Some(true) => 4,
+                Some(false) => 2,
+                None => 0,
+            },
+            state.crossings,
+        );
+    }
+    let periodic = frame.periodic_u || frame.periodic_v;
+    if frame.closed_u || frame.closed_v {
+        let nv = if frame.closed_v {
+            seam_crossings(frame, ring, 1)
+        } else {
+            0
+        };
+        let nu = if frame.closed_u {
+            seam_crossings(frame, ring, 0)
+        } else {
+            0
+        };
+        let sep = match (nu % 2 == 1, nv % 2 == 1) {
+            (true, true) => 3,
+            (true, false) => 2,
+            (false, true) => 1,
+            (false, false) => 0,
+        };
+        if sep != 0 {
+            if state.sing_count == 2 && (TWO_SING_LOOP_ALWAYS_PERIPHERY || periodic) {
+                state.loop_type = 1;
+                return (1, state.crossings);
+            }
+            match sep {
+                1 => {
+                    state.crossings[0] = nv;
+                    state.loop_type = 4;
+                }
+                2 => {
+                    state.crossings[1] = nu;
+                    state.loop_type = 5;
+                }
+                _ => {
+                    state.crossings = [nv, nu];
+                    state.loop_type = 6;
+                }
+            }
+            return (state.loop_type, state.crossings);
+        }
+    }
+    if by_area {
+        let a = area_of_polygon(frame, ring, true);
+        if 1e-11 <= a.abs() {
+            state.loop_type = if 0.0 <= a { 1 } else { 2 };
+            return (state.loop_type, state.crossings);
+        }
+        state.loop_type = 0;
+    }
+    let w = winding_number(frame, state, ring, None, None);
+    if std::f64::consts::PI <= w.abs() {
+        state.loop_type = if w < 0.0 { 2 } else { 1 };
+        if state.self_intersecting {
+            let a = area_of_polygon(frame, ring, true);
+            if (state.loop_type == 1 && a < 1e-11) || (state.loop_type == 2 && 1e-11 < a) {
+                state.loop_type = 0;
+            }
+        }
+    } else {
+        state.loop_type = 0;
+        if area_if_open {
+            let a = area_of_polygon(frame, ring, true);
+            if 1e-11 <= a.abs() {
+                state.loop_type = if !state.self_intersecting || RESFIT * RESFIT <= a.abs() {
+                    if 0.0 <= a { 1 } else { 2 }
+                } else {
+                    0
+                };
+            }
+        }
+    }
+    if state.sing_count == 2 && state.loop_type != 1 && (TWO_SING_LOOP_ALWAYS_PERIPHERY || periodic)
+    {
+        state.loop_type = 1;
+    }
+    (state.loop_type, state.crossings)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -885,7 +1045,10 @@ mod tests {
         assert_eq!((x[0].uv, x[0].kind), ([0.5, 0.0], 0));
         assert_eq!((x[1].uv, x[1].kind), ([0.5, 1.0], 0));
         let y = iso_intersect(&f, &mut ring, 0, 1.0, true, false);
-        assert_eq!(y.iter().map(|i| i.kind).collect::<Vec<_>>(), vec![1, 3, 3, 2]);
+        assert_eq!(
+            y.iter().map(|i| i.kind).collect::<Vec<_>>(),
+            vec![1, 3, 3, 2]
+        );
     }
 
     #[test]
@@ -899,9 +1062,13 @@ mod tests {
             loc(0.0, 0.0),
         ];
         let (mut p, mut d) = ([0.0; 2], 0.0);
-        assert!(find_interior_point_on_ray(&f, &mut ring, false, 0.25, &mut p, &mut d));
+        assert!(find_interior_point_on_ray(
+            &f, &mut ring, false, 0.25, &mut p, &mut d
+        ));
         assert_eq!((p, d), ([0.5, 0.25], 1.0));
-        assert!(!find_interior_point_on_ray(&f, &mut ring, true, 0.5, &mut p, &mut d));
+        assert!(!find_interior_point_on_ray(
+            &f, &mut ring, true, 0.5, &mut p, &mut d
+        ));
     }
 
     #[test]
@@ -915,7 +1082,14 @@ mod tests {
             loc(0.0, 0.0),
         ];
         let (mut r, mut d) = ([0.0; 2], 0.0);
-        assert!(find_root_point(&f, &mut ring, false, true, &mut r, Some(&mut d)));
+        assert!(find_root_point(
+            &f,
+            &mut ring,
+            false,
+            true,
+            &mut r,
+            Some(&mut d)
+        ));
         assert_eq!((r, d), ([0.25, 0.5], 1.0));
     }
 
@@ -939,5 +1113,34 @@ mod tests {
         let mut s = PsState::default();
         let w = winding_number(&f, &mut s, &mut ring, Some(0), Some(0));
         assert!((w + std::f64::consts::TAU).abs() < 1e-6, "{w}");
+    }
+
+    #[test]
+    fn loop_types_from_seam_crossings_and_winding() {
+        let f = frame();
+        let mut round = vec![
+            loc(0.2, -3.0),
+            loc(0.2, -1.0),
+            loc(0.2, 1.0),
+            loc(0.2, 3.0),
+            loc(0.2, -3.0),
+        ];
+        let mut s = PsState::default();
+        assert_eq!(
+            get_type(&f, &mut s, &mut round, None, false, false),
+            (4, [1, 0])
+        );
+        let mut square = vec![
+            loc(0.25, 0.0),
+            loc(0.75, 0.0),
+            loc(0.75, 0.5),
+            loc(0.25, 0.5),
+            loc(0.25, 0.0),
+        ];
+        let mut s = PsState::default();
+        assert_eq!(get_type(&f, &mut s, &mut square, None, false, false).0, 1);
+        square.reverse();
+        let mut s = PsState::default();
+        assert_eq!(get_type(&f, &mut s, &mut square, None, false, false).0, 2);
     }
 }
