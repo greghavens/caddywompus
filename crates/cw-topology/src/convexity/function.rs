@@ -980,3 +980,539 @@ pub fn get_root<F: Function + ?Sized>(
         }
     }
 }
+
+/// The real roots of `x^3 + a x^2 + b x + c`: one, or three (some may be
+/// repeated).
+#[must_use]
+pub fn solve_cubic(a: f64, b: f64, c: f64) -> Vec<f64> {
+    let a3 = a / 3.0;
+    let q = (a * a - b * 3.0) / 9.0;
+    let q3 = q * q * q;
+    let r = (((a + a) * a * a - a * 9.0 * b) + c * 27.0) / 54.0;
+    let r2 = r * r;
+    let d = r2 - q3;
+    let tiny = (RESNOR * r2).abs();
+    if d.abs().is_nan() || tiny.is_nan() || d.abs() <= tiny || r2 <= q3 {
+        let sq = q.sqrt();
+        let theta = if tiny < d.abs() {
+            let ratio = r / (sq * q);
+            let angle = if ratio <= 1.0 {
+                if -1.0 <= ratio { ratio.acos() } else { std::f64::consts::PI }
+            } else {
+                0.0
+            };
+            angle / 3.0
+        } else if r <= 0.0 {
+            std::f64::consts::PI
+        } else {
+            0.0
+        };
+        let (s, c_) = theta.sin_cos();
+        let m = sq * -2.0;
+        let x0 = m * c_ - a3;
+        let (x1, x2);
+        if 1e-6 < s.abs() || x0 == 0.0 {
+            x1 = (s * 0.866_025_403_784_438_6 + c_ * -0.5) * m - a3;
+            x2 = (c_ * -0.5 - s * 0.866_025_403_784_438_6) * m - a3;
+            return vec![x0, x2, x1];
+        }
+        let p = x0 + a;
+        let disc = p * p - (-c / x0) * 4.0;
+        let root = if 0.0 < disc { disc.sqrt() } else { 0.0 };
+        x1 = if p <= 0.0 { (root - p) * 0.5 } else { (root + p) * -0.5 };
+        x2 = if x1 != 0.0 { (-c / x0) / x1 } else { 0.0 };
+        return vec![x0, x1, x2];
+    }
+    let s = d.sqrt();
+    let mut m = ((s + r.abs()).ln() / 3.0).exp();
+    if 0.0 < r {
+        m = -m;
+    }
+    let n = if m != 0.0 { q / m } else { 0.0 };
+    vec![(n + m) - a3]
+}
+
+/// The slope at an end that a monotonic piece must keep: the larger of the
+/// two ends' slopes, or the other end's where one end is an extreme.
+fn reference_slope<D>(a: &Fval<D>, b: &Fval<D>) -> f64 {
+    if a.is_extreme() {
+        b.df
+    } else if b.is_extreme() {
+        a.df
+    } else if b.df.abs() <= a.df.abs() {
+        a.df
+    } else {
+        b.df
+    }
+}
+
+/// The fraction of the way from `a` to `b` where the quintic through the
+/// two values (with their first two derivatives) has its extreme, or
+/// `NULL` where there is none.
+fn quintic_extreme<D>(a: &Fval<D>, b: &Fval<D>) -> f64 {
+    let res = RESNOR;
+    let dt = b.t - a.t;
+    let df = b.f - a.f;
+    let sb = dt * b.df;
+    let sa = dt * a.df;
+    let cb = dt * dt * b.d2f;
+    let ca = dt * dt * a.d2f;
+    let d1 = sb - sa;
+    let s1 = sb + sa;
+    let d2 = cb - ca;
+    let s2 = cb + ca;
+    let scale = [1.0, a.f.abs(), b.f.abs(), sa.abs(), sb.abs(), ca.abs(), cb.abs()]
+        .into_iter()
+        .fold(f64::MIN, f64::max);
+    let quadratic = |p1: f64, p2: f64, p3: f64, p4: f64, p5: f64| -> f64 {
+        if p1.abs() <= res {
+            if p2.abs() <= res { NULL } else { (p3 * -0.5) / p2 }
+        } else {
+            let disc = p2 * p2 - p1 * p3;
+            if 0.0 < disc {
+                let mut s = disc.sqrt();
+                if 0.0 <= p2 {
+                    s = -s;
+                }
+                let s = s - p2;
+                let r1 = s / p1;
+                let r2 = if s.abs() <= res { 2.0 } else { p3 / s };
+                if (0.0..=1.0).contains(&r1) {
+                    if (0.0..=1.0).contains(&r2) {
+                        if p4 * p5 < 0.0 {
+                            return r1.min(r2);
+                        }
+                        return r1.max(r2);
+                    }
+                    return r1;
+                }
+                r2
+            } else {
+                NULL
+            }
+        }
+    };
+    if ca.abs() <= res {
+        if cb.abs() <= res {
+            let den = df * 20.0 - s1 * 10.0;
+            return if res < den.abs() { d1 / den + 0.5 } else { NULL };
+        }
+        return quadratic(
+            df * 120.0 - s1 * 60.0 + d2 * 10.0,
+            s1 * 45.0 - df * 90.0 - d1 * 3.0 - d2 * 7.5 + s2 * 1.5,
+            df * 60.0 - s1 * 30.0 + d1 * 6.0 + d2 * 6.0 - s2 * 3.0,
+            s1,
+            cb,
+        );
+    }
+    if b.d2f.abs() <= (scale * res).abs() {
+        return quadratic(
+            df * 120.0 - s1 * 60.0 - ca * 10.0,
+            s1 * 15.0 - df * 30.0 - d1 * 3.0 + ca * 4.0,
+            -ca,
+            s1,
+            ca,
+        );
+    }
+    let c3 = df * 120.0 - s1 * 60.0 + d2 * 10.0;
+    let c2 = s1 * 90.0 - df * 180.0 - d1 * 6.0 - d2 * 15.0 + s2 * 3.0;
+    let c1 = df * 60.0 - s1 * 30.0 + d1 * 6.0 + d2 * 6.0 - s2 * 3.0;
+    let mut roots: Vec<f64> = Vec::new();
+    if (1.0f64.max(c2.abs()) * res).abs() < c3.abs() {
+        roots = solve_cubic(c2 / c3, c1 / c3, ca / c3);
+    } else if (1.0f64.max(c1.abs()) * res).abs() < c2.abs() {
+        let disc = c1 * c1 - c2 * 4.0 * ca;
+        if -res < disc {
+            let s = if 0.0 < disc { disc.sqrt() } else { 0.0 };
+            let q = if 0.0 < c1 { (s + c1) * -0.5 } else { (s - c1) * 0.5 };
+            let r0 = q / c2;
+            let r1 = if 1e-11 < r0.abs() { ca / (r0 * c2) } else { ca / (c2 * 1e-11) };
+            roots = vec![r0, r1];
+        }
+    } else if (1.0f64.max(ca.abs()) * res).abs() < c1.abs() {
+        roots = vec![-ca / c1];
+    }
+    let mut kept = 0;
+    for r in &mut roots {
+        if *r < res || 1.0 - res < *r {
+            *r = NULL;
+        } else {
+            kept += 1;
+        }
+    }
+    if kept == 1 {
+        return roots.into_iter().find(|r| *r != NULL).unwrap_or(NULL);
+    }
+    let dref = reference_slope(a, b);
+    let mut result = NULL;
+    for r in roots {
+        if r == NULL {
+            continue;
+        }
+        let t2 = r * r;
+        let t3 = t2 * r;
+        let t4 = t2 * t2;
+        let g = (((1.0 - t2 * 18.0) + t3 * 32.0) - t4 * 15.0) * sa
+            + ((t2 * 30.0 - t3 * 60.0) + t4 * 30.0) * df
+            + ((t3 * 28.0 - t2 * 12.0) - t4 * 15.0) * sb
+            + ((((r + r) - t2 * 9.0) + t3 * 12.0) - t4 * 5.0) * 0.5 * ca
+            + ((t2 * 3.0 - t3 * 8.0) + t4 * 5.0) * 0.5 * cb;
+        if (0.0 < dref) != (0.0 < g) {
+            if res < g.abs() {
+                return r;
+            }
+            result = r;
+        }
+    }
+    result
+}
+
+/// `|a - b|` is within the absolute resolution.
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= RESABS
+}
+
+/// A value inside `(a, b)` where the function's slope turns against the
+/// slope it must keep for the piece to be monotonic, splitting the piece;
+/// `None` where the piece is monotonic. `budget` limits the subdivision
+/// (5 by default); `flat_depth` limits the search between flat ends.
+pub fn monotonic<F: Function + ?Sized>(
+    f: &mut F,
+    a: &mut Fval<F::Data>,
+    b: &mut Fval<F::Data>,
+    budget: Option<i32>,
+    flat_depth: i32,
+) -> Option<Fval<F::Data>> {
+    let res = RESNOR;
+    if a.df == NULL
+        || b.df == NULL
+        || ((0.0 < a.df) != (0.0 < b.df)
+            && ((a.is_extreme() && 0.01 < a.df.abs()) || (b.is_extreme() && 0.01 < b.df.abs())))
+    {
+        return None;
+    }
+    if f.flat(a) && f.flat(b) {
+        let rise = b.f - a.f;
+        return monotonic_flat(f, a, b, rise, flat_depth);
+    }
+    let frac = if a.d2f == NULL || b.d2f == NULL {
+        let sa = (b.t - a.t) * a.df;
+        let sb = (b.t - a.t) * b.df;
+        let den = (sb + sa) * 6.0 + (a.f - b.f) * 12.0;
+        let scale = a.f.abs().max(b.f.abs()).max(1.0);
+        if (res * scale).abs() < den.abs() { (sa - sb) / den + 0.5 } else { NULL }
+    } else {
+        quintic_extreme(a, b)
+    };
+    if frac == NULL || frac < res || 1.0 - res < frac {
+        return None;
+    }
+    let ok = f.fval((b.t - a.t) * frac + a.t, Side::Unknown);
+    if f.state().status != 0 {
+        f.state_mut().status = 0;
+        return None;
+    }
+    if !ok || f.state().work.df == NULL {
+        return None;
+    }
+    let m = f.state().work.clone();
+    let dref = reference_slope(a, b);
+    let keeps = if 0.0 <= m.df { 0.0 < dref } else { dref < 0.0 };
+    if !keeps && dref != 0.0 {
+        if (!a.is_extreme() || !f.fvals_equal(a, &m)) && (!b.is_extreme() || !f.fvals_equal(&m, b)) {
+            return Some(m);
+        }
+        return None;
+    }
+    if f.fvals_equal(a, &m) || f.fvals_equal(&m, b) {
+        return None;
+    }
+    let mut near_end = false;
+    let mut step_dir = dref;
+    if m.f <= a.f + res || m.f <= res + b.f {
+        if a.f - res <= m.f || b.f - res <= m.f {
+            let mut d2 = m.d2f;
+            if d2 == NULL {
+                let ua = m.t - a.t;
+                let ub = m.t - b.t;
+                let w = ub - ua;
+                let w2 = w * w;
+                let ua2 = ua * ua;
+                let ub2 = ub * ub;
+                let v = (((w * 3.0 - (ua + ua)) * ub2) / (w2 * w * ua2)) * a.f
+                    + (ub2 / (w2 * ua)) * a.df
+                    + ((ua * -10.0 * ub - w2 * 3.0) / (ub2 * ua2)) * m.f
+                    + ((ub + ua + ub + ua) / (ub * ua)) * m.df
+                    + (((ub + ub + w * 3.0) * ua2) / (w2 * w * ub2)) * b.f
+                    + (ua2 / (w2 * ub)) * b.df;
+                d2 = v + v;
+            }
+            if d2.abs() <= res {
+                return None;
+            }
+            step_dir = -m.df / d2;
+            let (lim, inside) = if 0.0 <= step_dir {
+                let lim = b.t - m.t;
+                (lim, step_dir < lim)
+            } else {
+                let lim = a.t - m.t;
+                (lim, lim < step_dir)
+            };
+            if !inside && lim != step_dir {
+                return None;
+            }
+        } else {
+            step_dir = -dref;
+            near_end = true;
+        }
+    } else {
+        near_end = true;
+    }
+    let budget_v = budget.unwrap_or(5);
+    let mut edge = f64::from(6 - budget_v) * 0.1;
+    let mut c;
+    if frac <= edge || 1.0 - edge <= frac {
+        if 0.5 < frac {
+            edge = 1.0 - edge;
+        }
+        let ok = f.fval((b.t - a.t) * edge + a.t, Side::Unknown);
+        if ok {
+            let m2 = f.state().work.clone();
+            let keeps = if 0.0 <= m2.df { 0.0 < dref } else { dref < 0.0 };
+            if !keeps && dref != 0.0 {
+                return Some(m2);
+            }
+            c = m2;
+        } else {
+            c = f.state().work.clone();
+        }
+        let d2 = if c.d2f == 0.0 { 1.0 } else { c.d2f };
+        step_dir = -c.df / d2;
+    } else {
+        c = m;
+    }
+    if budget_v < 0 {
+        return None;
+    }
+    let budget_next = Some(budget_v - 1);
+    if 0.0 <= step_dir {
+        if !near_end && f.flat(b) && b.d2f != NULL && b.d2f * dref < 0.0 {
+            let h = (b.t - a.t) * 0.5;
+            let v = h * 0.5 * h * b.d2f + b.f;
+            let beyond = if 0.0 <= dref { a.f < v } else { v < a.f };
+            if beyond || v == a.f {
+                return None;
+            }
+        }
+        return monotonic(f, &mut c, b, budget_next, flat_depth);
+    }
+    if near_end || !f.flat(a) || a.d2f == NULL || a.d2f * dref <= 0.0 {
+        return monotonic(f, a, &mut c, budget_next, flat_depth);
+    }
+    let h = (b.t - a.t) * 0.5;
+    let v = h * 0.5 * h * a.d2f + a.f;
+    let beyond = if dref <= 0.0 { b.f < v } else { v < b.f };
+    if !beyond && v != b.f {
+        return monotonic(f, a, &mut c, budget_next, flat_depth);
+    }
+    None
+}
+
+/// [`monotonic`] between two ends where the function is flat; `rise` is
+/// `b.f - a.f`, the direction the function must keep.
+fn monotonic_flat<F: Function + ?Sized>(
+    f: &mut F,
+    a: &mut Fval<F::Data>,
+    b: &mut Fval<F::Data>,
+    rise: f64,
+    depth: i32,
+) -> Option<Fval<F::Data>> {
+    let depth = depth + 1;
+    if !(depth < 9 && RESABS < (a.t - b.t).abs()) {
+        return None;
+    }
+    let tol = f.state().tol;
+    if RESABS < rise.abs() {
+        if a.d2f == NULL && b.d2f == NULL {
+            let ok = f.fval((b.t + a.t) * 0.5, Side::Unknown);
+            if ok && f.state().status == 0 {
+                let m = f.state().work.clone();
+                if rise * m.df < 0.0 {
+                    return Some(m);
+                }
+                let below = !(a.f - tol <= m.f || b.f - tol <= m.f);
+                let above = !(m.f <= a.f + tol || m.f <= tol + b.f);
+                if below || above {
+                    let mut c = m;
+                    return if (rise < 0.0) == below {
+                        monotonic(f, &mut c, b, None, depth)
+                    } else {
+                        monotonic(f, a, &mut c, None, depth)
+                    };
+                }
+            }
+            return None;
+        }
+        let (fa, fb) = (a.f, b.f);
+        let dt = b.t - a.t;
+        let ca = if a.d2f == NULL { 0.0 } else { a.d2f * dt * dt };
+        let cb = if b.d2f == NULL { 0.0 } else { b.d2f * dt * dt };
+        let c3 = (ca - cb) * 2.5 - (fb - fa) * 30.0;
+        let c2 = ((fb - fa) * 15.0 + cb * 0.75) - ca * 1.75;
+        let big = |x: f64, y: f64| (RESNOR * y).abs() < x.abs();
+        let (r0, r1);
+        if big(c3, ca.abs().max(c2.abs())) {
+            let disc = c2 * c2 - c3 * ca;
+            if disc < -RESNOR {
+                return None;
+            }
+            let mut s = if disc <= 0.0 { 0.0 } else { disc.sqrt() };
+            if 0.0 < c2 {
+                s = -s;
+            }
+            r0 = (s - c2) / c3;
+            r1 = if r0 == 0.0 { 2.0 } else { ca / (r0 * c3) };
+        } else if big(c2, ca) {
+            r0 = (ca * -0.5) / c2;
+            r1 = 2.0;
+        } else {
+            return None;
+        }
+        let (hi, lo) = (fa.max(fb), fa.min(fb));
+        let mut saved: Option<Fval<F::Data>> = None;
+        let mut it = 0;
+        loop {
+            let r = if it == 0 { r0 } else { r1 };
+            if !(RESNOR < r && r < 1.0 - RESNOR) {
+                it += 1;
+                if 1 < it {
+                    return None;
+                }
+                if it == 1 && !(RESNOR < r1 && r1 < 1.0 - RESNOR) {
+                    return None;
+                }
+                if saved.is_none() || it == 1 {
+                    continue;
+                }
+            }
+            if !f.fval(r * dt + a.t, Side::Unknown) {
+                return None;
+            }
+            let v = f.state().work.clone();
+            if v.df != NULL && v.df * rise < 0.0 && !f.flat(&v) {
+                return Some(v);
+            }
+            let fv = v.f;
+            let wa = !(a.d2f == NULL || ca.abs() <= 1e-11 || ((1e-11 < ca) == (0.0 < rise)));
+            let mut wb = !(b.d2f == NULL || cb.abs() <= 1e-11 || ((cb < 1e-11) == (0.0 < rise)));
+            if hi < fv || fv < lo || wa || wb {
+                let mut v = v;
+                if f.flat(&v) {
+                    let e = if (rise < 0.0) != (v.f < fa) { a.t } else { b.t };
+                    if !f.fval((e + v.t) * 0.5, Side::Unknown) {
+                        return None;
+                    }
+                    v = f.state().work.clone();
+                    if v.df != NULL && rise * v.df < 0.0 {
+                        return Some(v);
+                    }
+                }
+                let mut c = v;
+                if hi < fv {
+                    wb = 0.0 < rise;
+                } else if fv < lo {
+                    wb = rise < 0.0;
+                }
+                return if wb {
+                    monotonic(f, &mut c, b, None, depth)
+                } else {
+                    monotonic(f, a, &mut c, None, depth)
+                };
+            }
+            if it != 0 {
+                let Some(mut s) = saved.take() else {
+                    return None;
+                };
+                if ((s.f - v.f < 0.0) != (v.t <= s.t)) == (0.0 < rise) {
+                    let ok = f.fval((s.t + v.t) * 0.5, Side::Unknown);
+                    let w = &f.state().work;
+                    if ok && f.state().status == 0 && w.df != NULL && (0.0 < w.df) != (0.0 < rise) {
+                        return Some(w.clone());
+                    }
+                } else {
+                    let mut c = v;
+                    let w = if !f.flat(&c) || !f.flat(&s) {
+                        if c.t <= s.t {
+                            monotonic(f, &mut c, &mut s, None, depth)
+                        } else {
+                            monotonic(f, &mut s, &mut c, None, depth)
+                        }
+                    } else {
+                        eval(f, (c.t + s.t) * 0.5, Side::Unknown)
+                    };
+                    if let Some(w) = w {
+                        if f.state().status == 0 && w.df != NULL {
+                            return Some(w);
+                        }
+                    }
+                }
+                return None;
+            }
+            saved = Some(v);
+            it = 1;
+        }
+    }
+    let ok = f.fval(b.t * 0.55 + a.t * 0.45, Side::Unknown);
+    if !ok || f.state().status != 0 {
+        return None;
+    }
+    let mut m = f.state().work.clone();
+    if m.df != NULL && !f.flat(&m) {
+        let dm = m.df;
+        if dm * rise <= 0.0 || (dm * a.df <= 0.0 && dm * b.df <= 0.0) {
+            return Some(m);
+        }
+        if !near(a.f, m.f) || !near(m.f, b.f) {
+            let mut c = m.clone();
+            return if (m.f < a.f) == (0.0 < rise) {
+                monotonic(f, a, &mut c, None, depth)
+            } else {
+                monotonic(f, &mut c, b, None, depth)
+            };
+        }
+        let mut step = (m.f.abs() + tol) / m.df.abs();
+        if (b.t - a.t) * 0.5 < step {
+            return None;
+        }
+        if (0.0 < m.f) != (0.0 < m.df) {
+            step = -step;
+        }
+        if !f.fval(step + m.t, Side::Unknown) {
+            return None;
+        }
+        m = f.state().work.clone();
+        if near(a.f, m.f) && near(m.f, b.f) {
+            return None;
+        }
+    }
+    if (!near(a.f, m.f) || !near(m.f, b.f)) && depth < 8 {
+        let h = (b.t - a.t) * 0.1;
+        let mut t = a.t + h;
+        if t < b.t {
+            for _ in 1..11 {
+                if !f.fval(t, Side::Unknown) || f.state().status != 0 {
+                    break;
+                }
+                let w = &f.state().work;
+                if w.df != NULL && !f.flat(w) {
+                    return Some(w.clone());
+                }
+                t += h;
+                if b.t <= t {
+                    break;
+                }
+            }
+        }
+    }
+    None
+}
