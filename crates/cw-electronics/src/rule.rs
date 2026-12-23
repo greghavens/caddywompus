@@ -243,6 +243,55 @@ pub struct Sizing {
     pub match_outer: Option<bool>,
     /// Non-functional pads: whether they are removed.
     pub remove_nf_pads: Option<bool>,
+    /// Annular rings: which pads or vias the rule sizes.
+    pub variant: Option<RingVariant>,
+}
+
+/// The pads or vias an annular ring rule sizes, numbered as the engine numbers
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RingVariant {
+    /// Plated pads on the top layer.
+    TopPthPad = 0,
+    /// Plated pads on the bottom layer.
+    BottomPthPad = 1,
+    /// Plated pads on inner layers.
+    InnerPthPad = 2,
+    /// Non-functional pads.
+    NonFunctionalPad = 3,
+    /// Vias on the outer layers.
+    OuterVia = 4,
+    /// Vias on inner layers.
+    InnerVia = 5,
+    /// Micro vias on the outer layers.
+    OuterMicroVia = 6,
+    /// Micro vias on inner layers.
+    InnerMicroVia = 7,
+}
+
+impl RingVariant {
+    /// The variant a rule file keyword names.
+    #[must_use]
+    pub fn from_keyword(text: &str) -> Option<Self> {
+        Some(match text {
+            "top_pth_pad" => Self::TopPthPad,
+            "bottom_pth_pad" => Self::BottomPthPad,
+            "inner_pth_pad" => Self::InnerPthPad,
+            "non_functional_pad" => Self::NonFunctionalPad,
+            "outer_via" => Self::OuterVia,
+            "inner_via" => Self::InnerVia,
+            "outer_micro_via" => Self::OuterMicroVia,
+            "inner_micro_via" => Self::InnerMicroVia,
+            _ => return None,
+        })
+    }
+
+    /// Whether the variant sizes inner-layer rings, the ones that ignore the pad's
+    /// own diameter unless they match the outer ring.
+    #[must_use]
+    pub fn is_inner(self) -> bool {
+        matches!(self, Self::InnerPthPad | Self::InnerVia | Self::InnerMicroVia)
+    }
 }
 
 /// The built-in identity of the teardrop rule whose ratios are the trace pair.
