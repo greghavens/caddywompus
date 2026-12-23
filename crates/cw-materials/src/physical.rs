@@ -374,7 +374,7 @@ pub fn change_key_number(value: f64) -> String {
 /// A minimal JSON reader and writer for the extension-data document: objects, arrays,
 /// strings (with `\uXXXX` escapes and surrogate pairs), numbers, booleans and null. Objects
 /// keep their members in document order.
-pub(crate) mod json {
+pub mod json {
     use super::{Result, json_err};
 
     /// The JSON reader rejects values nested deeper than this; real extension documents are flat.
