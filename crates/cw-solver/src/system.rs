@@ -1103,6 +1103,22 @@ impl ConstraintSystem {
                 self.aux.push(r.abs().sqrt());
             }
         }
+        if let Constraint2D::PointOnEllipse {
+            geom,
+            point,
+            ellipse,
+            param,
+            ..
+        } = &mut c
+            && let (Some(a), Some(b)) = (geom.body_a, geom.body_b)
+        {
+            // The parameter starts at the point closest to the point, searching from zero.
+            let st = self.state();
+            let q = st.ctx().pose(a).point(*point);
+            let local = st.ctx().pose(b).inverse_point(q);
+            *param = self.aux.len();
+            self.aux.push(ellipse.closest_param(local, 0.0));
+        }
         if let Constraint2D::LineLineDistance { value, .. } = &c
             && value.abs() < self.tol.linear_tolerance()
         {
@@ -2005,6 +2021,17 @@ impl ConstraintSystem {
                     }
                 }
             }
+            // A point on an ellipse off its vertex brings its curve parameter.
+            if let Constraint2D::PointOnEllipse {
+                param,
+                at_vertex: false,
+                ..
+            } = &cons[i]
+                && *param < self.aux.len()
+                && !unknowns.contains(&Unknown::Aux(*param))
+            {
+                unknowns.push(Unknown::Aux(*param));
+            }
             // A variable-radius circle of a signed circle distance brings its square-root
             // variable.
             if let Constraint2D::SignedCircleDistance { geom, sqrt, .. } = &cons[i] {
@@ -2667,7 +2694,9 @@ impl ConstraintSystem {
             } else {
                 self.tol.linear_tolerance()
             };
-            rows[row].is_finite() && rows[row].abs() < tol
+            // A point on an ellipse is met at the tolerance itself.
+            let inclusive = matches!(c, Constraint2D::PointOnEllipse { .. });
+            rows[row].is_finite() && (rows[row].abs() < tol || inclusive && rows[row].abs() <= tol)
         })
     }
 
@@ -3152,6 +3181,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::SymmetricCircles { geom, .. }
         | Constraint2D::SymmetricDirections { geom, .. }
         | Constraint2D::SymmetricLines { geom, .. }
+        | Constraint2D::PointOnEllipse { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
         | Constraint2D::PointLineVarDistance { geom, .. }
         | Constraint2D::SignedPointLineVarDistance { geom, .. }
@@ -3383,6 +3413,25 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
         } => {
             push_geom(*geom);
             args.push(JournalArg::Body(*line_body));
+        }
+        Constraint2D::PointOnEllipse {
+            geom,
+            ellipse,
+            at_vertex,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [
+                ellipse.center.x,
+                ellipse.center.y,
+                ellipse.major.x,
+                ellipse.major.y,
+                ellipse.a,
+                ellipse.b,
+            ] {
+                args.push(JournalArg::Number(v));
+            }
+            args.push(JournalArg::Flag(*at_vertex));
         }
         Constraint2D::CircleDistance { geom, value, swap }
         | Constraint2D::OffsetCircles { geom, value, swap } => {
