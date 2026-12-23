@@ -81,7 +81,20 @@ pub struct StaticCase {
     pub forces: Vec<(usize, [f64; 3])>,
     /// A body acceleration (gravity), applied through each element's mass.
     pub acceleration: Option<[f64; 3]>,
+    /// Homogeneous linear constraints `Σ c·u[dof] = 0`, each a list of
+    /// `(dof, c)` with `dof = 3·node + axis`. They carry the supports that
+    /// are not along a global axis (a frictionless face holds only its
+    /// normal) and the ties that bond two meshes. Each is enforced by a
+    /// penalty stiffness [`PENALTY_SCALE`] times the largest diagonal term,
+    /// after normalising its coefficients to unit length.
+    pub constraints: Vec<Vec<(usize, f64)>>,
 }
+
+/// The penalty of a linear constraint, relative to the largest diagonal
+/// stiffness term: large enough that the constraint residual is about
+/// `1 / PENALTY_SCALE` of the free motion, small enough that the
+/// preconditioned iteration still converges.
+pub const PENALTY_SCALE: f64 = 1.0e6;
 
 /// The results of one static analysis.
 #[derive(Debug, Clone, PartialEq)]
@@ -311,11 +324,15 @@ pub fn von_mises(s: &[f64; 6]) -> f64 {
 /// The rigid-body test: a static case restrains the model when the fixed
 /// components pin at least three non-collinear nodes in a way that removes
 /// all six rigid motions. The check here is the conservative necessary
-/// condition: at least six fixed components on at least three nodes, or
-/// the stiffness solve fails with [`FemError::Unrestrained`].
+/// condition: at least six fixed components or linear constraints touching
+/// at least three nodes, or the stiffness solve fails with
+/// [`FemError::Unrestrained`].
 fn obviously_unrestrained(case: &StaticCase) -> bool {
-    let nodes: std::collections::BTreeSet<usize> = case.fixed.keys().map(|k| k.0).collect();
-    case.fixed.len() < 6 || nodes.len() < 3
+    let mut nodes: std::collections::BTreeSet<usize> = case.fixed.keys().map(|k| k.0).collect();
+    for c in &case.constraints {
+        nodes.extend(c.iter().map(|(dof, _)| dof / 3));
+    }
+    case.fixed.len() + case.constraints.len() < 6 || nodes.len() < 3
 }
 
 /// Solve one linear static case.
@@ -379,6 +396,24 @@ pub fn solve_static(
     }
     // Keep the unconstrained rows for the reactions.
     let full = Csr::from_rows(rows.clone());
+    // The penalty constraints.
+    let max_diag = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| r.get(&i).copied())
+        .fold(0.0_f64, f64::max);
+    let penalty = PENALTY_SCALE * max_diag;
+    for c in &case.constraints {
+        let norm = c.iter().map(|(_, v)| v * v).sum::<f64>().sqrt();
+        if norm == 0.0 || !norm.is_finite() || c.iter().any(|&(d, _)| d >= ndof) {
+            continue;
+        }
+        for &(i, ci) in c {
+            for &(j, cj) in c {
+                *rows[i].entry(j).or_insert(0.0) += penalty * ci * cj / (norm * norm);
+            }
+        }
+    }
     // Eliminate the prescribed components.
     let mut prescribed = vec![None; ndof];
     for (&(n, a), &val) in &case.fixed {
@@ -642,6 +677,67 @@ mod tests {
         // The reactions balance the load.
         let rx: f64 = r.reactions.iter().map(|(_, f)| f[0]).sum();
         assert!((rx + force).abs() < 1e-6 * force);
+    }
+
+    #[test]
+    fn penalty_constraints_act_as_supports() {
+        // The tension bar again, but the x = 0 face holds u_x through linear
+        // constraints instead of fixed components; one corner node also holds
+        // y and z through constraints. Only the rigid rotation about x is
+        // removed by two fixed components.
+        let mesh = box_mesh([1.0, 0.1, 0.1], [10, 1, 1]);
+        let force = 1.0e5;
+        let mut case = tension_case(&mesh, 1.0, force);
+        case.fixed.clear();
+        let origin = mesh.nodes.iter().position(|p| *p == [0.0, 0.0, 0.0]).unwrap();
+        let other = mesh.nodes.iter().position(|p| *p == [0.0, 0.1, 0.0]).unwrap();
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            if p[0] == 0.0 {
+                case.constraints.push(vec![(3 * n, 2.0)]);
+            }
+        }
+        case.constraints.push(vec![(3 * origin + 1, 1.0)]);
+        case.constraints.push(vec![(3 * origin + 2, -3.0)]);
+        case.fixed.insert((other, 2), 0.0);
+        let r = solve_static(&mesh, &[STEEL], &case).unwrap();
+        let sigma = force / 0.01;
+        let tip = mesh.nodes.iter().position(|p| *p == [1.0, 0.1, 0.1]).unwrap();
+        let ux = r.displacement[tip][0];
+        let exact = sigma / STEEL.youngs_modulus;
+        assert!((ux - exact).abs() < 1e-4 * exact, "{ux} {exact}");
+        // The constrained components stay at zero to the penalty accuracy.
+        assert!(r.displacement[origin][0].abs() < 1e-4 * exact);
+        assert!(r.displacement[origin][1].abs() < 1e-4 * exact);
+        for s in &r.stress {
+            assert!((s[0] - sigma).abs() < 1e-3 * sigma, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn skewed_constraint_holds_its_direction_only() {
+        // A single cube pulled along x with the x = 0 face held along the
+        // skewed direction (1, 1, 0)/√2 plus enough fixed components to stop
+        // the rigid motions: the held combination u_x + u_y stays zero.
+        let mesh = box_mesh([1.0, 1.0, 1.0], [2, 2, 2]);
+        let mut case = tension_case(&mesh, 1.0, 1.0e5);
+        let face: Vec<usize> = (0..mesh.nodes.len())
+            .filter(|&n| mesh.nodes[n][0] == 0.0)
+            .collect();
+        case.fixed.retain(|(n, a), _| *a != 0 || !face.contains(n));
+        for &n in &face {
+            case.constraints.push(vec![(3 * n, 1.0), (3 * n + 1, 1.0)]);
+        }
+        let r = solve_static(&mesh, &[STEEL], &case).unwrap();
+        let scale = r
+            .displacement
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(scale > 0.0);
+        for &n in &face {
+            let u = r.displacement[n];
+            assert!((u[0] + u[1]).abs() < 1e-4 * scale, "{u:?}");
+        }
     }
 
     #[test]
