@@ -901,19 +901,9 @@ impl Drawing {
                         }
                     }
                 }
-                SymbolKind::Edge {
-                    upper,
-                    lower,
-                    all_around,
-                    label,
-                    majority,
-                    ..
-                } => {
-                    let look = crate::edge_symbol::EdgeLook {
-                        upper,
-                        lower,
-                        all_around: *all_around,
-                        label: *label,
+                SymbolKind::Edge { majority, .. } => {
+                    let Some(look) = edge_look(&sym.kind) else {
+                        continue;
                     };
                     let exceptions = if *majority {
                         self.edge_exceptions(sheet, sym.id)
@@ -924,9 +914,16 @@ impl Drawing {
                         == crate::enums::MajorityListTypes::Full;
                     let to_right =
                         crate::edge_symbol::extends_right(sym.leader.first().copied(), at);
+                    let revision =
+                        if self.settings.drawing_standards_settings.edge() == "ISO 13715:2017(E)" {
+                            crate::edge_symbol::EdgeRevision::Iso13715_2017
+                        } else {
+                            crate::edge_symbol::EdgeRevision::Iso13715
+                        };
                     crate::edge_symbol::draw(
                         &mut out,
                         at,
+                        revision,
                         &look,
                         *majority,
                         to_right,
@@ -1179,24 +1176,47 @@ impl Drawing {
             }
             i += 1;
         }
-        ids.into_iter()
-            .filter_map(|k| match k {
-                SymbolKind::Edge {
-                    upper,
-                    lower,
-                    all_around,
-                    label,
-                    ..
-                } => Some(crate::edge_symbol::EdgeLook {
-                    upper,
-                    lower,
-                    all_around: *all_around,
-                    label: *label,
-                }),
-                _ => None,
-            })
-            .collect()
+        ids.into_iter().filter_map(edge_look).collect()
     }
+}
+
+/// What an edge symbol shows, as its creation set it up: a vertical direction keeps only the
+/// upper limit and a horizontal one only the lower limit; an undefined size shows the edge
+/// type, `+` where a burr or passing is permitted and `-` where an undercut is required.
+fn edge_look(kind: &SymbolKind) -> Option<crate::edge_symbol::EdgeLook<'_>> {
+    let SymbolKind::Edge {
+        direction,
+        all_around,
+        label,
+        upper,
+        lower,
+        undefined_size,
+        undefined_type,
+        ..
+    } = kind
+    else {
+        return None;
+    };
+    Some(crate::edge_symbol::EdgeLook {
+        upper: if *direction == EdgeSymbolDirectionTypes::Horizontal {
+            ""
+        } else {
+            upper
+        },
+        lower: if *direction == EdgeSymbolDirectionTypes::Vertical {
+            ""
+        } else {
+            lower
+        },
+        all_around: *all_around,
+        label: *label,
+        undefined_size: *undefined_size,
+        edge_type: match undefined_type {
+            UndefinedEdgeSymbolTypes::None => "",
+            UndefinedEdgeSymbolTypes::BurrOrPassingPermitted => "+",
+            UndefinedEdgeSymbolTypes::UndercutRequired => "-",
+        },
+    })
 }
 
 /// The printed glyph of a geometric characteristic.
@@ -1439,15 +1459,15 @@ mod tests {
         let count = |t: &[String], x: &str| t.iter().filter(|y| y.as_str() == x).count();
         let full = texts(&d);
         // Each symbol's own limit, plus one listed copy of each distinct one.
-        assert_eq!(count(&full, "0.3"), 3);
-        assert_eq!(count(&full, "0.5"), 2);
+        assert_eq!(count(&full, "+0.3"), 3);
+        assert_eq!(count(&full, "+0.5"), 2);
         d.settings
             .symbol_settings
             .set_edge_sym_std_majority_type(MajorityListTypes::Simplified)
             .unwrap();
         let simple = texts(&d);
-        assert_eq!(count(&simple, "0.3"), 2);
-        assert_eq!(count(&simple, "0.5"), 1);
+        assert_eq!(count(&simple, "+0.3"), 2);
+        assert_eq!(count(&simple, "+0.5"), 1);
         // The setting changes no symbol's flag.
         assert_eq!(d.symbol(first).unwrap().edge_definition(), Some(0));
         assert_eq!(d.symbol(id).unwrap().edge_definition(), Some(3));
