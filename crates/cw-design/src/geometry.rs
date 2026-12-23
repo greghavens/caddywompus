@@ -372,6 +372,16 @@ pub enum FeatureGeometry {
         /// Whether the tool bodies stay.
         keep_tools: bool,
     },
+    /// A split of a body by a plane into the parts on either side, by its index in the
+    /// component's bodies at that point.
+    SplitBody {
+        /// The body.
+        body: usize,
+        /// A point on the splitting plane (cm).
+        origin: [f64; 3],
+        /// The splitting plane's normal.
+        normal: [f64; 3],
+    },
     /// A mirror of feature entries across a plane.
     Mirror {
         /// The mirrored feature entry indexes.
@@ -727,6 +737,64 @@ pub(crate) fn build_bodies<'a>(
                     apply_tool(&mut bodies, &tool);
                     tools.push((f.index, tool));
                 }
+            }
+            FeatureGeometry::SplitBody {
+                body,
+                origin,
+                normal,
+            } => {
+                let Some(target) = bodies.get(*body).cloned() else {
+                    continue;
+                };
+                let Some(plane) = SketchPlane::from_normal(*origin, *normal) else {
+                    continue;
+                };
+                // A slab on the plane's positive side, wider and deeper than the body.
+                let bb = target.bounding_box();
+                let reach = 2.0
+                    * ((bb.max.x - bb.min.x).powi(2)
+                        + (bb.max.y - bb.min.y).powi(2)
+                        + (bb.max.z - bb.min.z).powi(2))
+                    .sqrt()
+                    + 1.0;
+                let centre = vec3([
+                    (bb.min.x + bb.max.x) / 2.0,
+                    (bb.min.y + bb.max.y) / 2.0,
+                    (bb.min.z + bb.max.z) / 2.0,
+                ]);
+                let n = vec3(plane.normal());
+                let (x, y) = (vec3(plane.x_axis), vec3(plane.y_axis));
+                let o = vec3(plane.origin);
+                // The plane point nearest the body's centre.
+                let foot = centre - n * (centre - o).dot(n);
+                let corners = [
+                    foot - x * reach - y * reach,
+                    foot + x * reach - y * reach,
+                    foot + x * reach + y * reach,
+                    foot - x * reach + y * reach,
+                ];
+                let Some(slab) = prism(&corners, n, 0.0, reach) else {
+                    continue;
+                };
+                let manager = TemporaryBRepManager::get();
+                let (mut above, mut below) = (target.clone(), target);
+                if manager
+                    .boolean_operation(Some(&mut above), Some(&slab), BooleanType::Intersection.to_raw())
+                    .is_err()
+                    || manager
+                        .boolean_operation(Some(&mut below), Some(&slab), BooleanType::Difference.to_raw())
+                        .is_err()
+                {
+                    continue;
+                }
+                let parts: Vec<BRepBody> = [below, above]
+                    .into_iter()
+                    .filter(|b| !b.faces().is_empty())
+                    .collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                bodies.splice(*body..=*body, parts);
             }
             FeatureGeometry::Mirror {
                 features: inputs,
