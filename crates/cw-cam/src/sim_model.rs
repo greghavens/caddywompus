@@ -20,16 +20,16 @@ use crate::error::{CamError, CamResult};
 pub const ASSET_TYPE_ID: &str = "SimModelAssetType";
 /// Asset type label (also the rename text of the component).
 pub const ASSET_TYPE_LABEL: &str = "Simulation Model";
-/// Base asset type.
-pub const BASE_ASSET_TYPE_ID: &str = "Neutron3DAssetType";
-/// Add-in identifier owning the asset type.
-pub const ADDIN_ID: &str = "SimIdealizations";
 /// Name of the simulation-model component.
 pub const COMPONENT_NAME: &str = "CAM Component";
 /// Current format version of the component's member set.
 pub const CURRENT_VERSION: u32 = 12;
-/// Migrator run after loading a document older than [`CURRENT_VERSION`].
-pub const BROWSER_SEGMENT_MIGRATOR: &str = "SimRemoveBrowserSegmentAssetMigrator";
+/// An asset migration run after loading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssetMigrator {
+    /// Removes the obsolete browser segments of a document older than [`CURRENT_VERSION`].
+    RemoveBrowserSegments,
+}
 
 /// Kind of a persisted member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,7 +172,7 @@ impl Default for SimIdealizationModel {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostMigration {
     /// The asset migrator to run, if any.
-    pub asset_migrator: Option<&'static str>,
+    pub asset_migrator: Option<AssetMigrator>,
     /// Whether the migration helper is released.
     pub release_helper: bool,
 }
@@ -223,7 +223,7 @@ impl SimIdealizationModel {
         }
         self.migrating_version = CURRENT_VERSION;
         PostMigration {
-            asset_migrator: Some(BROWSER_SEGMENT_MIGRATOR),
+            asset_migrator: Some(AssetMigrator::RemoveBrowserSegments),
             release_helper: true,
         }
     }
@@ -519,7 +519,7 @@ mod tests {
         };
         assert_eq!(
             c.post_migrate().asset_migrator,
-            Some(BROWSER_SEGMENT_MIGRATOR)
+            Some(AssetMigrator::RemoveBrowserSegments)
         );
         assert_eq!(c.migrating_version, CURRENT_VERSION);
         assert_eq!(c.post_migrate().asset_migrator, None);
