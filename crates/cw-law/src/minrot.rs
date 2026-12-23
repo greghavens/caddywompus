@@ -113,7 +113,7 @@ pub(crate) fn frames(
     let curve = subs
         .first()
         .and_then(Option::as_ref)
-        .ok_or(missing.clone())?;
+        .ok_or(missing)?;
     let start = subs.get(1).and_then(Option::as_ref).ok_or(missing)?;
     let v0 = three(&eval_p(p, start, &[0.0], None)?)?;
     let (t0, t1) = ends(p, subs)?;
