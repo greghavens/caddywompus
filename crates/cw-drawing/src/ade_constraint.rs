@@ -91,6 +91,33 @@ impl CircularDimension {
     }
 }
 
+/// A note on every circle of one hole or thread feature in a view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoleAndThreadNote {
+    /// The view entry.
+    pub view: usize,
+    /// The feature's circles and arcs (indices into the view's curves), in curve order.
+    pub curves: Vec<usize>,
+    /// The feature.
+    pub feature: crate::ade::CurveFeature,
+}
+
+impl HoleAndThreadNote {
+    /// The centre of the note's first curve.
+    fn centre(&self, views: &[EngineViewData]) -> Option<[f64; 3]> {
+        let c = *self.curves.first()?;
+        views[self.view].view.curves[c].center.map(|p| p.position)
+    }
+
+    /// Notes are ordered by the centre of their first curve.
+    fn is_less_than(&self, views: &[EngineViewData], other: &HoleAndThreadNote) -> bool {
+        match (self.centre(views), other.centre(views)) {
+            (Some(a), Some(b)) => point_order(&a, &b, POINT_TOLERANCE) == Ordering::Less,
+            _ => false,
+        }
+    }
+}
+
 /// The kinds of constraint.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConstraintKind {
@@ -98,6 +125,8 @@ pub enum ConstraintKind {
     Linear(LinearDimension),
     /// A radius or diameter dimension.
     Circular(CircularDimension),
+    /// A hole or thread note.
+    HoleNote(HoleAndThreadNote),
 }
 
 impl ConstraintKind {
@@ -107,6 +136,7 @@ impl ConstraintKind {
         match self {
             ConstraintKind::Linear(_) => 0,
             ConstraintKind::Circular(_) => 1,
+            ConstraintKind::HoleNote(_) => 2,
         }
     }
 }
@@ -217,6 +247,7 @@ impl FungibleConstraint {
         match &self.kind {
             ConstraintKind::Linear(l) => l.start.view,
             ConstraintKind::Circular(c) => c.view,
+            ConstraintKind::HoleNote(n) => n.view,
         }
     }
 }
@@ -524,6 +555,7 @@ impl DimensionRecipe {
         match &c.kind {
             ConstraintKind::Linear(l) => l.is_valid(views),
             ConstraintKind::Circular(_) => true,
+            ConstraintKind::HoleNote(n) => !n.curves.is_empty(),
         }
     }
 
@@ -536,6 +568,7 @@ impl DimensionRecipe {
             (ConstraintKind::Circular(x), ConstraintKind::Circular(y)) => {
                 x.view == y.view && x.curve == y.curve
             }
+            (ConstraintKind::HoleNote(x), ConstraintKind::HoleNote(y)) => x.feature == y.feature,
             _ => false,
         }
     }
@@ -648,6 +681,7 @@ impl DimensionRecipe {
                 p.is_less_than(views, self, q)
             }
             (ConstraintKind::Circular(p), ConstraintKind::Circular(q)) => p.is_less_than(views, q),
+            (ConstraintKind::HoleNote(p), ConstraintKind::HoleNote(q)) => p.is_less_than(views, q),
             _ => false,
         }
     }
