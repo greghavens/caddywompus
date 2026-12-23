@@ -3345,8 +3345,8 @@ fn classes_section(p: &Plan, objects: &[Rec]) -> Vec<u8> {
         st.d.bit(false);
         st.d.bs(if c.entity { 0x1f2 } else { 0x1f3 });
         st.d.blu(objects.iter().filter(|o| o.type_code == code).count());
-        st.d.bl(0);
-        st.d.bl(0);
+        st.d.blu(c.dwg_version as usize);
+        st.d.blu(c.maint_version as usize);
         st.d.bl(0);
         st.d.bl(0);
     }
