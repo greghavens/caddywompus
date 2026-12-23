@@ -1102,12 +1102,14 @@ impl Sketch {
         if !value.is_finite() || value <= 0.0 {
             return Err(SketchError::InvalidArgument("dimensionValue"));
         }
-        match self.clone().solve_dimension_value(id, value) {
+        let mut solved = self.clone();
+        match solved.solve_dimension_value(id, value) {
+            Some(Ok(())) => *self = solved,
             // A value the sketch cannot reach is still taken: the geometry stays where it
             // is, unsolved.
             Some(Err(SketchError::InvalidGeometry("failed_to_solve"))) => {}
             Some(Err(e)) => return Err(e),
-            _ => self.drive_dimension(id, &kind, value)?,
+            None => self.drive_dimension(id, &kind, value)?,
         }
         if let Some(d) = self.dimensions.iter_mut().find(|d| d.id == id) {
             d.value = value;
@@ -1671,7 +1673,7 @@ mod tests {
     }
 
     #[test]
-    fn a_driven_value_that_breaks_another_dimension_fails_and_changes_nothing() {
+    fn a_driven_value_solves_with_the_other_dimensions_of_the_sketch() {
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
         let b = push_point(&mut s, Point3::new(3.0, 4.0, 0.0));
@@ -1681,14 +1683,18 @@ mod tests {
         let horizontal = s
             .add_distance_dimension(a, b, DimensionOrientations::Horizontal, ORIGIN, true)
             .expect("horizontal");
-        let err = s
-            .set_dimension_value(horizontal.id(), 4.0)
-            .expect_err("conflict");
-        assert_eq!(err, SketchError::InvalidGeometry("dimension_conflict"));
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        assert_eq!(point_at(&s, b), Point3::new(3.0, 4.0, 0.0));
-        assert_eq!(dimension_of(&s, horizontal.id()).value(), 3.0);
+        // The aligned 5 and a horizontal 4 meet at (4, 3): only the second point moves.
+        s.set_dimension_value(horizontal.id(), 4.0)
+            .expect("solvable with the aligned distance");
+        let moved = point_at(&s, b);
+        assert!(
+            moved.distance_to(Point3::new(4.0, 3.0, 0.0)) <= 1e-9,
+            "b at {moved:?}"
+        );
+        assert_eq!(point_at(&s, a), ORIGIN);
+        assert_eq!(dimension_of(&s, horizontal.id()).value(), 4.0);
         assert_eq!(dimension_of(&s, aligned.id()).value(), 5.0);
+        let b_now = point_at(&s, b);
         // Values that are not finite and positive are rejected before anything moves.
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(
@@ -1696,7 +1702,7 @@ mod tests {
                 Err(SketchError::InvalidArgument("dimensionValue"))
             );
         }
-        assert_eq!(point_at(&s, b), Point3::new(3.0, 4.0, 0.0));
+        assert_eq!(point_at(&s, b), b_now);
     }
 
     #[test]
