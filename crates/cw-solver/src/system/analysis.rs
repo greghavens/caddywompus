@@ -497,10 +497,14 @@ fn remove_freedoms(
         Constraint2D::TangentCircles { .. }
         | Constraint2D::PointOnCircle { .. }
         | Constraint2D::RadiusDistance { .. } => slide(rot, trans),
-        // A one-sided bound takes no freedom.
+        // A one-sided bound takes no freedom; nor does a distance a free dimension
+        // variable drives.
         Constraint2D::SignedPointLineLimit { .. }
         | Constraint2D::PointPointLimit { .. }
-        | Constraint2D::PointLineLimit { .. } => {}
+        | Constraint2D::PointLineLimit { .. }
+        | Constraint2D::PointPointVarDistance { .. }
+        | Constraint2D::PointLineVarDistance { .. }
+        | Constraint2D::SignedPointLineVarDistance { .. } => {}
         // The centre keeps its distance from the line: one translation.
         Constraint2D::TangentLineCircle { .. } | Constraint2D::SignedPointLineRadius { .. } => {
             if *trans > 0 {
