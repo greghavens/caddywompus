@@ -20,7 +20,7 @@ use crate::shell::Shell;
 use crate::viewport::{self, Primitive, Shape, Source, ViewRect};
 
 /// The commands this module runs.
-pub const IDS: [&str; 14] = [
+pub const IDS: [&str; 15] = [
     "SketchCreate",
     "SketchStop",
     "DrawPolyline",
@@ -35,6 +35,7 @@ pub const IDS: [&str; 14] = [
     "PrimitiveCylinder",
     "PrimitiveSphere",
     "PrimitiveTorus",
+    "PatternRectangular",
 ];
 
 /// Segments drawn for a full circle.
@@ -110,6 +111,13 @@ pub enum FeatureDialog {
         values: Vec<String>,
         /// The Operation.
         operation: BodyOperation,
+    },
+    /// Rectangular Pattern.
+    RectangularPattern {
+        /// The Quantity fields of the two directions.
+        quantity: [String; 2],
+        /// The Distance fields of the two directions.
+        distance: [String; 2],
     },
     /// Circular Pattern.
     CircularPattern {
@@ -444,6 +452,12 @@ impl Shell {
                     distance: "0".to_owned(),
                 });
             }
+            "PatternRectangular" => {
+                self.feature_dialog = Some(FeatureDialog::RectangularPattern {
+                    quantity: ["2".to_owned(), "1".to_owned()],
+                    distance: ["0".to_owned(), "0".to_owned()],
+                });
+            }
             _ => {
                 self.feature_dialog = Some(FeatureDialog::CircularPattern {
                     quantity: "3".to_owned(),
@@ -677,21 +691,46 @@ impl Shell {
 
     /// The selected construction axis: (origin, direction).
     fn selected_axis(&self) -> Option<([f64; 3], [f64; 3])> {
-        let doc = self.app.documents.active()?;
+        self.selected_lines().into_iter().next()
+    }
+
+    /// The selected construction axes and straight body edges, in selection order:
+    /// (a point on the line, its direction).
+    fn selected_lines(&self) -> Vec<([f64; 3], [f64; 3])> {
+        let Some(doc) = self.app.documents.active() else {
+            return Vec::new();
+        };
         let prims = viewport::construction_scene(doc.design());
-        doc.selection.iter().find_map(|s| {
-            let p = prims
-                .iter()
-                .find(|p| p.entity.as_ref().is_some_and(|e| e.id() == s.entity.id()))?;
-            match &p.source {
-                Source::Construction(k) => doc
-                    .design()
-                    .construction_axis_geometry(k)
-                    .ok()
-                    .map(|a| (a.origin, a.direction)),
-                _ => None,
-            }
-        })
+        let bodies = doc.design().solid_bodies();
+        doc.selection
+            .iter()
+            .filter_map(|s| {
+                let id = s.entity.id();
+                if let Some(p) = prims
+                    .iter()
+                    .find(|p| p.entity.as_ref().is_some_and(|e| e.id() == id))
+                {
+                    return match &p.source {
+                        Source::Construction(k) => doc
+                            .design()
+                            .construction_axis_geometry(k)
+                            .ok()
+                            .map(|a| (a.origin, a.direction)),
+                        _ => None,
+                    };
+                }
+                match crate::construction_cmds::body_entity(&bodies, id)? {
+                    cw_design::construction::ConstructionEntity::Edge(e) => match e.curve {
+                        cw_design::construction::CurveGeometry::Line { start, end } => Some((
+                            start,
+                            [end[0] - start[0], end[1] - start[1], end[2] - start[2]],
+                        )),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            })
+            .collect()
     }
 
     /// Starts editing a new sketch on `plane`, looking at it.
@@ -766,6 +805,7 @@ impl Shell {
         }
         let features = self.selected_features();
         let axis = self.selected_axis();
+        let lines = self.selected_lines();
         let edges: Vec<String> = self
             .app
             .documents
@@ -798,6 +838,7 @@ impl Shell {
             FeatureDialog::Hole { .. } => "FusionHoleCommand",
             FeatureDialog::Fillet { .. } => "FusionFilletEdgesCommand",
             FeatureDialog::Chamfer { .. } => "FusionChamferCommand",
+            FeatureDialog::RectangularPattern { .. } => "PatternRectangular",
             FeatureDialog::Primitive { shape, .. } => match shape {
                 PrimitiveShape::Box => "PrimitiveBox",
                 PrimitiveShape::Cylinder => "PrimitiveCylinder",
@@ -862,6 +903,25 @@ impl Shell {
                                 ui.label(&unit);
                             });
                             ui.end_row();
+                        }
+                        FeatureDialog::RectangularPattern { quantity, distance } => {
+                            ui.label("Objects");
+                            ui.label(selection_text(features.len()));
+                            ui.end_row();
+                            for k in 0..2 {
+                                ui.label(format!("Direction {}", k + 1));
+                                ui.label(selection_text(usize::from(lines.len() > k)));
+                                ui.end_row();
+                                ui.label("Quantity");
+                                ui.text_edit_singleline(&mut quantity[k]);
+                                ui.end_row();
+                                ui.label("Distance");
+                                ui.horizontal(|ui| {
+                                    ui.text_edit_singleline(&mut distance[k]);
+                                    ui.label(&unit);
+                                });
+                                ui.end_row();
+                            }
                         }
                         FeatureDialog::CircularPattern { quantity, angle } => {
                             ui.label("Objects");
@@ -1026,6 +1086,23 @@ impl Shell {
                     })
                 }
             }
+            FeatureDialog::RectangularPattern { quantity, distance } => match lines.first() {
+                None => Err("Select a direction".to_owned()),
+                Some((_, one)) => {
+                    let two = lines.get(1).map_or([0.0; 3], |(_, d)| *d);
+                    design
+                        .add_rectangular_pattern(
+                            &features,
+                            [*one, two],
+                            quantity[0].trim(),
+                            &with_unit(&distance[0]),
+                            quantity[1].trim(),
+                            &with_unit(&distance[1]),
+                        )
+                        .map(|_| ())
+                        .map_err(|e| e.message().to_owned())
+                }
+            },
             FeatureDialog::CircularPattern { quantity, angle } => match axis {
                 None => Err("Select an axis".to_owned()),
                 Some((origin, direction)) => design
