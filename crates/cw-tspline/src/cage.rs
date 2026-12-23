@@ -1069,6 +1069,79 @@ impl Cage {
         Ok(CageGripId::new(self.uid, index))
     }
 
+    /// Grows a vertex's grip group by one row along ring position `k`. Every
+    /// existing grip keeps its cell. The new cells are filled sector by
+    /// sector, row by row and then across, each with a new extra grip
+    /// standing on the nearest existing grip of its sector. A new cell of a
+    /// sector marked in `empty` would stay without a grip, which a cage
+    /// cannot hold, so that is refused. Returns the new grips in creation
+    /// order.
+    pub(crate) fn grow_grip_row(
+        &mut self,
+        vertex: u32,
+        k: usize,
+        empty: [bool; 4],
+    ) -> Result<Vec<u32>, TsplineError> {
+        let (old_rows, old_grips) = {
+            let v = self.raw_vertex(vertex).expect("live vertex");
+            (v.grip_rows, v.grips.clone())
+        };
+        let old = |s: usize, a: u32, b: u32| -> u32 {
+            if a == 0 && b == 0 {
+                return old_grips[0];
+            }
+            let (s, a0, b) = if a == 0 {
+                ((s + 1) % 4, b - 1, 0)
+            } else {
+                (s, a - 1, b)
+            };
+            let start: u32 = (0..s)
+                .map(|t| old_rows[t] * (old_rows[(t + 1) % 4] + 1))
+                .sum();
+            old_grips[1 + (start + b * old_rows[s] + a0) as usize]
+        };
+        let mut rows = old_rows;
+        rows[k] += 1;
+        let mut cells: Vec<u32> = Vec::new();
+        let mut created = Vec::new();
+        for s in 0..4 {
+            let next = (s + 1) % 4;
+            let a_end = old_rows[s].max(rows[s]) + 1;
+            let b_end = old_rows[next].max(rows[next]) + 1;
+            let mut block = vec![u32::MAX; (rows[s] * (rows[next] + 1)) as usize];
+            for a in 1..a_end {
+                for b in 0..b_end {
+                    if a > rows[s] || b > rows[next] {
+                        continue;
+                    }
+                    let at = (b * rows[s] + a - 1) as usize;
+                    if a <= old_rows[s] && b <= old_rows[next] {
+                        block[at] = old(s, a, b);
+                        continue;
+                    }
+                    if empty[s] {
+                        return Err(invalid("a grip row would leave a cell without a grip"));
+                    }
+                    let source = old(s, a.min(old_rows[s]), b.min(old_rows[next]));
+                    let (position, weight) = {
+                        let g = self.raw_grip(source).expect("live grip");
+                        (g.position, g.weight)
+                    };
+                    let grip = self.push_grip(vertex, position, true);
+                    self.grip_mut(grip).weight = weight;
+                    block[at] = grip;
+                    created.push(grip);
+                }
+            }
+            cells.extend(block);
+        }
+        let v = self.vertex_mut(vertex);
+        v.grip_rows = rows;
+        v.grips.truncate(1);
+        v.grips.extend(cells);
+        Ok(created)
+    }
+
     /// The loop checks of [`Cage::add_face`] on raw indices.
     pub(crate) fn check_face_loop(&self, raw: &[u32]) -> Result<(), TsplineError> {
         if raw.len() < 3 {
