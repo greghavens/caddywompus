@@ -2575,3 +2575,241 @@ impl PatchMesh {
         }
     }
 }
+
+impl PatchMesh {
+    /// The home ring turned to spoke `j` (it stays where it is when there
+    /// is no such spoke).
+    fn home_ring_at(&self, j: i32) -> NodeRing {
+        let mut ring = NodeRing::new(self, self.home);
+        let start = ring.idx;
+        loop {
+            if ring.idx == j {
+                break;
+            }
+            ring.back(self);
+            if ring.idx == start {
+                break;
+            }
+        }
+        ring
+    }
+
+    /// Span `i` of home spoke `j`, encoded: a patch edge (pair id, `>= 0`)
+    /// where the span is an edge of the patch, `-1` for none, otherwise
+    /// the complement of the knot interval index, with `0x8000` for a
+    /// marked knot.
+    pub(crate) fn get_span(&self, j: i32, i: i32) -> i32 {
+        let total = NodeRing::new(self, self.home).total();
+        if j >= total {
+            return !0x7fff;
+        }
+        let mut ring = self.home_ring_at(j);
+        let mut rem = -1;
+        if ring.sub == 0 && ring.cur != NONE {
+            if i < 1 {
+                return ring.cur >> 1;
+            }
+            let mut real = true;
+            let mut t = 0;
+            while t < i {
+                if rem != -1 {
+                    break;
+                }
+                let (far, end) = ring.across_full(self);
+                t += 1;
+                if far.cur == NONE || far.sub != 0 {
+                    rem = i - t;
+                    real = false;
+                } else if end {
+                    if t == i {
+                        let z = self.zero_ring(NodeRing { sub: 0, ..far });
+                        if z != -1.0 {
+                            if let Some(k) = self.knots.iter().position(|&v| v == 0.0) {
+                                return !(k as i32);
+                            }
+                            return if ring.sub == 0 && ring.cur != NONE {
+                                ring.cur >> 1
+                            } else {
+                                NONE
+                            };
+                        }
+                    }
+                    real = false;
+                }
+                ring = far;
+            }
+            if real {
+                return if ring.sub == 0 && ring.cur != NONE {
+                    ring.cur >> 1
+                } else {
+                    NONE
+                };
+            }
+            if rem < 0 {
+                return !0x7fff;
+            }
+        } else {
+            rem = i;
+        }
+        if ring.pad == 2 {
+            if ring.sub == 1 {
+                ring.sub = 0;
+            } else if self.face_of(ring.cur) == NONE && ring.sub < 2 {
+                ring.sub += 1;
+            } else {
+                let p = self.prev(ring.cur);
+                ring.cur = if p == NONE { NONE } else { PatchMesh::twin(p) };
+                ring.sub = 0;
+            }
+        } else if self.face_of(ring.cur) == NONE && ring.sub < ring.pad {
+            ring.sub += 1;
+        } else {
+            let p = self.prev(ring.cur);
+            ring.cur = if p == NONE { NONE } else { PatchMesh::twin(p) };
+            ring.sub = 0;
+        }
+        let p = if ring.sub == 0 && ring.cur != NONE {
+            ring.cur >> 1
+        } else {
+            NONE
+        };
+        let flags = self.pair_flags(p).unwrap_or(0x7fff_7fff);
+        let (index, mark) = if rem < 1 {
+            (flags & 0x7fff, flags & EDGE_CREASED != 0)
+        } else {
+            ((flags >> 16) & 0x7fff, flags >> 31 != 0)
+        };
+        !((index | if mark { 0x8000 } else { 0 }) as i32)
+    }
+
+    /// Sets span `i` of home spoke `j` (index `2j + i`) to the encoded
+    /// knot interval `enc` (see [`PatchMesh::get_span`]): on the border
+    /// edges beside the span where it is an edge of the patch, otherwise
+    /// as the knot interval beyond the border.
+    pub(crate) fn set_span(&mut self, index: i32, enc: i32) {
+        let (j, i) = (index / 2, index % 2);
+        let total = NodeRing::new(self, self.home).total();
+        if j >= total {
+            return;
+        }
+        let mut ring = self.home_ring_at(j);
+        let mut t = 0;
+        while ring.sub == 0 && ring.cur != NONE {
+            if t >= i {
+                let idx = if enc < 0 {
+                    (!enc & 0x7fff) as u16
+                } else {
+                    NO_INTERVAL
+                };
+                let a = self.next(PatchMesh::twin(ring.cur));
+                let sa = if self.face_of(a) == NONE { ring.pad } else { 0 };
+                let skip_b = self.face_of(ring.cur) == NONE && ring.pad > 0;
+                let border = |m: &PatchMesh, h: i32| {
+                    let e = &m.edges[(h >> 1) as usize];
+                    e.face[0] == NONE || e.face[1] == NONE
+                };
+                if sa == 0 && a != NONE && border(self, a) {
+                    self.set_run(a, idx, None, 0);
+                }
+                if skip_b {
+                    return;
+                }
+                let p = self.prev(ring.cur);
+                let b = if p == NONE { NONE } else { PatchMesh::twin(p) };
+                if b != NONE && border(self, b) {
+                    self.set_run(b, idx, None, 0);
+                }
+                return;
+            }
+            let (far, end) = ring.across_full(self);
+            t += 1;
+            if end {
+                return;
+            }
+            ring = far;
+        }
+        let rem = i - t;
+        if rem >= 2 || enc >= 0 {
+            return;
+        }
+        let idx = (!enc & 0x7fff) as u16;
+        let mark = if rem > 0 {
+            Some((!enc >> 15) & 1 != 0)
+        } else {
+            None
+        };
+        let which = rem as u8;
+        if ring.pad == 2 {
+            let chosen = if ring.sub == 1 {
+                ring.cur
+            } else if self.face_of(ring.cur) == NONE && ring.sub < 2 {
+                NONE
+            } else {
+                let p = self.prev(ring.cur);
+                if p == NONE { NONE } else { PatchMesh::twin(p) }
+            };
+            self.set_run(chosen, idx, mark, which);
+            return;
+        }
+        let (y, w2) = if self.face_of(ring.cur) == NONE && ring.sub < ring.pad {
+            (ring.cur, ring.sub + 1)
+        } else {
+            let p = self.prev(ring.cur);
+            (if p == NONE { NONE } else { PatchMesh::twin(p) }, 0)
+        };
+        let (x, w1) = if ring.sub < 1 {
+            let x = self.next(PatchMesh::twin(ring.cur));
+            (
+                x,
+                if self.face_of(x) == NONE {
+                    ring.pad
+                } else {
+                    ring.sub
+                },
+            )
+        } else {
+            (ring.cur, ring.sub - 1)
+        };
+        self.set_run(if w2 == 0 { y } else { NONE }, idx, mark, which);
+        self.set_run(if w1 == 0 { x } else { NONE }, idx, mark, which);
+    }
+
+    /// Appends a knot interval and encodes it (see
+    /// [`PatchMesh::get_span`]); a negative one is no interval.
+    fn encode_new(&mut self, value: f64, mark: bool) -> i32 {
+        let m = if mark { 0x8000 } else { 0 };
+        if value < 0.0 {
+            return !(0x7fff + m);
+        }
+        self.knots.push(value);
+        !(((self.knots.len() - 1) as i32 & 0xffff) | m)
+    }
+
+    /// Sets span `i` of home spoke `j` to knot interval `value`, marked
+    /// per `mark` (`-1` keeps an existing mark): a span with no interval
+    /// yet or an unmarked one gets a new entry; a marked one keeps its
+    /// interval when it is the same.
+    pub(crate) fn set_span_value(&mut self, j: i32, i: i32, value: f64, mark: i32) {
+        let e = self.get_span(j, i);
+        let enc = if e < 0 && (e as u32 & 0x8000_0000 != 0) && {
+            let u = e as u32;
+            u < 0x8000_0000 || (!u & 0x7fff) == 0x7fff
+        } {
+            self.encode_new(value, mark == 1)
+        } else if (e as u32) >= 0x8000_0000 && (!(e as u32) & 0x7fff) != 0x7fff {
+            let old = !(e as u32);
+            let keep = if mark != -1 {
+                mark != 0
+            } else {
+                (old >> 15) & 1 != 0
+            };
+            if self.knots.get((old & 0x7fff) as usize) == Some(&value) {
+                return;
+            }
+            self.encode_new(value, keep)
+        } else {
+            !(self.knot_index(value) as i32)
+        };
+        self.set_span(2 * j + i, enc);
+    }
+}
