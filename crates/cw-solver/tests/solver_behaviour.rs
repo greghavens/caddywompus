@@ -2181,3 +2181,65 @@ fn a_point_on_a_polyline_keeps_its_parameter_within_the_tolerance() {
     s.solve().unwrap();
     assert!(close(pose(&s, 1), (4.0, 2.0, 0.0)), "{:?}", pose(&s, 1));
 }
+
+fn arch() -> cw_solver::geom::BSpline {
+    use cw_solver::geom::V2;
+    cw_solver::geom::BSpline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        points: vec![V2::new(0.0, 0.0), V2::new(2.0, 2.0), V2::new(4.0, 0.0)],
+        weights: vec![],
+        periodic: false,
+    }
+}
+
+#[test]
+fn the_closest_b_spline_parameter_refines_the_best_sample() {
+    // Above the apex of a symmetric arch the closest point is the apex, at t = 0.5.
+    let t = arch().closest_param(cw_solver::geom::V2::new(2.0, 3.0), 0.0, 1e-8);
+    assert!((t - 0.5).abs() < 1e-9, "{t}");
+    // Off to the side, the Newton steps move off the sampled parameter onto the foot.
+    let q = cw_solver::geom::V2::new(1.0, 1.5);
+    let t = arch().closest_param(q, 0.0, 1e-8);
+    let [c, d1, _] = arch().eval(t, 1e-8);
+    assert!(c.minus(q).dot(d1).abs() < 1e-7, "{t}");
+}
+
+#[test]
+fn a_point_on_a_b_spline_ends_on_the_curve() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 2.0, 3.0, 0.0));
+    let h = s
+        .add_constraint(Constraint2D::PointOnBSpline {
+            geom: pair(1, 0),
+            point: Local::pt(0.0, 0.0),
+            curve: arch(),
+            param: 0,
+            bias: Local::pt(2.0, 3.0),
+            fixed: None,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The parameter starts at the apex and the point moves straight down onto it.
+    assert!(close(pose(&s, 1), (2.0, 1.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn a_pinned_point_on_a_b_spline_goes_to_its_fraction_of_the_range() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 1.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnBSpline {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        curve: arch(),
+        param: 0,
+        bias: Local::pt(0.0, 0.0),
+        fixed: Some(1.0),
+    })
+    .unwrap();
+    s.solve().unwrap();
+    assert!(close(pose(&s, 1), (4.0, 0.0, 0.0)), "{:?}", pose(&s, 1));
+}
