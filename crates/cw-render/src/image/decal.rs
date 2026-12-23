@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use cw_math::{Matrix4, Point3, Vector3};
 
 use super::file::{EmbeddedImage, ImageCodec};
-use super::{FaceFrame, ImageGeometryHost, default_feature_name};
+use super::{FaceFrame, ImageGeometryHost, image_base_name};
 use crate::error::{ApiError, ApiResult};
 use crate::host::{EntityRef, OccurrencePath};
 
@@ -459,7 +459,7 @@ impl Decals {
         let id = DecalId(self.next);
         self.items.push(Decal {
             id,
-            name: default_feature_name(&input.image),
+            name: image_base_name(&input.image),
             faces: input.faces.clone(),
             opacity: input.opacity as f32,
             chain: input.is_chain_faces,
