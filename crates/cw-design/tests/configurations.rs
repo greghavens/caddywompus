@@ -4,6 +4,7 @@
 mod common;
 
 use common::feature;
+use cw_design::configurations::api::ColumnKind;
 use cw_design::configurations::table::{PropertyKind, TableKind};
 use cw_design::types::{Entity, ValueInput};
 use cw_design::{Design, DesignResult};
@@ -867,12 +868,21 @@ fn columns_find_their_cells_and_customize_only_theme_and_parameter_columns() {
     );
     assert_eq!(code(d.config_column_cell_by_row_name(&col, "")), 3);
 
-    assert!(!d.config_column_is_customized(&col).unwrap());
-    assert!(d.set_config_column_is_customized(&col, true).unwrap());
-    assert!(d.config_column_is_customized(&col).unwrap());
-    assert!(d.undo().unwrap());
-    assert!(!d.config_column_is_customized(&col).unwrap());
-    // The part-number property column cannot be customized.
+    // Only theme columns can be customized: custom parameters are off.
+    assert_eq!(code(d.set_config_column_is_customized(&col, true)), 3);
     let part = d.config_column_item(&top, 0).unwrap();
     assert_eq!(code(d.set_config_column_is_customized(&part, true)), 3);
+    d.add_custom_theme_table(std::slice::from_ref(&col))
+        .unwrap();
+    let theme = d
+        .config_columns(&top)
+        .unwrap()
+        .into_iter()
+        .find(|c| d.config_column_kind(c).unwrap() == ColumnKind::Theme)
+        .unwrap();
+    assert!(!d.config_column_is_customized(&theme).unwrap());
+    assert!(d.set_config_column_is_customized(&theme, true).unwrap());
+    assert!(d.config_column_is_customized(&theme).unwrap());
+    assert!(d.undo().unwrap());
+    assert!(!d.config_column_is_customized(&theme).unwrap());
 }
