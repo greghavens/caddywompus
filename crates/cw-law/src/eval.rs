@@ -116,6 +116,10 @@ pub(crate) fn eval_p(
             None => Err(LawError::Crash("a missing law is evaluated")),
         },
         Kind::Binary { class, left, right } => binary(p, law, *class, left, right, x, side),
+        Kind::Multiple {
+            class: Class::Derivative,
+            subs,
+        } => derivative(p, law, subs.as_deref(), x, side),
         Kind::Multiple { class, subs } => multiple(p, *class, subs.as_deref(), x, side),
         Kind::UnaryData { .. } | Kind::MultipleData { .. } => {
             Err(LawError::Unported("evaluating a law over geometry"))
@@ -838,4 +842,47 @@ fn transform_law(
             }
         }
     }
+}
+
+/// `D(f, X<w>, k)`: the `k`-th numeric derivative of `f` by input `w`. By the first input it
+/// steps to the side asked for, or, with none, away from whichever end of `f`'s range the
+/// centred samples would pass; by any other input it centres its samples unless a side is
+/// asked for.
+fn derivative(
+    p: &mut dyn Problems,
+    law: &Law,
+    subs: Option<&[Option<Law>]>,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
+    let order = truncate(eval1(p, nth(subs, 2)?, 1.0)?);
+    let which = nth(subs, 1)?.take_dim()?.wrapping_sub(1);
+    let f = nth(subs, 0)?;
+    if which != 0 {
+        return match side {
+            Some(s) if s != 0 => crate::ndiff::sided(p, f, x, which, i32::from(s != -1) + 1, order),
+            _ => crate::ndiff::centred(p, f, x, which, order),
+        };
+    }
+    let to = match side {
+        Some(-1) => 1,
+        Some(1) => 2,
+        _ => {
+            let (low, high) = match *law.state() {
+                crate::law::State::Range(low, high) => (low, high),
+                _ => return Err(LawError::Crash("a D by its first input kept no range")),
+            };
+            let x0 = *x.first().ok_or(NO_LAW)?;
+            let reach = f64::from(order) * 0.00015;
+            let mut to = 0;
+            if x0 - reach < low {
+                to = 2;
+            }
+            if high < x0 + reach {
+                to = 1;
+            }
+            to
+        }
+    };
+    crate::ndiff::sided(p, f, x, 0, to, order)
 }
