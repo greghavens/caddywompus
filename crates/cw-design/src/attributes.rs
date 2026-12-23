@@ -7,6 +7,11 @@
 //! and the attributes are saved with the design. An attribute keeps its record while its
 //! owner is gone (deleted or rolled back); its parent then reads as none.
 //!
+//! A B-Rep face or edge is named by a product-data naming tag (one naming entry for the
+//! body, the entity's id within it and whether it is a face or an edge), and its
+//! attributes are kept under that name: they follow the name the modelling layer gives
+//! the entity, and read as parentless while the body is gone.
+//!
 //! [`Design::find_attributes`] searches the attributes of the objects inside the design
 //! (not those on the design itself). Each pattern is either an exact, case-sensitive
 //! match of the whole name, or, after a `re:` prefix, a regular expression that must
