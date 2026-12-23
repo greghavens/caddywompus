@@ -110,17 +110,8 @@ fn leg_distance(p0: [f64; 3], p1: [f64; 3], q0: [f64; 3], q1: [f64; 3], tol: f64
         let d = m - r;
         return if 0.0 > d { 0.0 } else { d };
     }
-    let clamp = |x: f64| {
-        if 0.0 > x {
-            0.0
-        } else if x > 1.0 {
-            1.0
-        } else {
-            x
-        }
-    };
-    let s = clamp((uw * uv - vw * uu) / den);
-    let t = clamp((uw * vv - vw * uv) / den);
+    let s = ((uw * uv - vw * uu) / den).clamp(0.0, 1.0);
+    let t = ((uw * vv - vw * uv) / den).clamp(0.0, 1.0);
     let dx = (v[0] * s + p0[0]) - (u[0] * t + q0[0]);
     let dy = (v[1] * s + p0[1]) - (u[1] * t + q0[1]);
     let dz = (v[2] * s + p0[2]) - (u[2] * t + q0[2]);
@@ -128,11 +119,7 @@ fn leg_distance(p0: [f64; 3], p1: [f64; 3], q0: [f64; 3], q1: [f64; 3], tol: f64
         return APART;
     }
     let x = s - (vv / den).sqrt() * tol;
-    if 0.0 > x {
-        0.0
-    } else {
-        x
-    }
+    if 0.0 > x { 0.0 } else { x }
 }
 
 /// The kernel's hull test of `spline` to `tol`, with no clash list asked for: false when a leg
@@ -213,7 +200,12 @@ mod tests {
 
     #[test]
     fn repeated_points_are_dropped_first() {
-        let mut p = vec![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let mut p = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ];
         assert_eq!(drop_repeats(&mut p, 1e-6), 2);
         assert_eq!(p[1], [1.0, 0.0, 0.0]);
     }
