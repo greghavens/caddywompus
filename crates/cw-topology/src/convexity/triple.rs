@@ -30,6 +30,9 @@ pub struct FunctionValue {
     pub d2f: f64,
     /// The length of the curve's first derivative there.
     pub speed: f64,
+    /// The curve point and its first two derivatives along the edge (zero
+    /// where the curve could not be evaluated).
+    pub curve: [Vector3; 3],
     /// The convexity information at the point.
     pub point: PointCvty,
 }
@@ -132,13 +135,14 @@ impl TripleProduct {
             df: NULL,
             d2f: NULL,
             speed: 0.0,
+            curve: [Vector3::ZERO; 3],
             point: PointCvty::marker(false),
         };
         let Some([p, c1, c2, c3]) = self.curve_at(s) else {
             return unset;
         };
         let speed = c1.length();
-        let unset = FunctionValue { speed, ..unset };
+        let unset = FunctionValue { speed, curve: [p, c1, c2], ..unset };
         let Some(t) = unit_derivatives(c1, c2, c3) else {
             return unset;
         };
@@ -171,6 +175,7 @@ impl TripleProduct {
             df,
             d2f,
             speed,
+            curve: [p, c1, c2],
             point: pt,
         }
     }
