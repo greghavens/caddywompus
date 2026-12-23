@@ -7476,36 +7476,32 @@ fn derive_set_source_entities_bool() {
     );
 }
 
-/// CF-173: the base feature's owned construction/sketch/mesh items are stored
-/// as opaque u64 handles (the DeriveEntity opaque-payload precedent); this
-/// layer models no typed owned-item handles.
+/// The owned-item readers are not gated, and the mesh bodies always read
+/// empty.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn base_owned_items_opaque_handles() {
     use cw_features::{BaseFeatureFeatures, add_base_feature};
 
     let mut comp = Component::new();
     let id = add_base_feature(&mut comp).unwrap();
+    let check = |comp: &Component| {
+        let feature = BaseFeatureFeatures::new(comp).item(0).unwrap();
+        assert!(feature.construction_planes().unwrap().is_empty());
+        assert!(feature.construction_axes().unwrap().is_empty());
+        assert!(feature.construction_points().unwrap().is_empty());
+        assert!(feature.sketches().unwrap().is_empty());
+        assert!(feature.mesh_bodies().unwrap().is_empty());
+    };
+    check(&comp);
     comp.roll_to(id).unwrap();
-
-    let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
-    // The getters hand back opaque handles, not typed entities.
-    assert!(feature.construction_planes().unwrap().is_empty());
-    assert!(feature.construction_axes().unwrap().is_empty());
-    assert!(feature.construction_points().unwrap().is_empty());
-    assert!(feature.sketches().unwrap().is_empty());
-    assert!(feature.mesh_bodies().unwrap().is_empty());
-    let state = comp.base_feature_state(id).unwrap();
-    let _: &[u64] = state.construction_planes();
+    check(&comp);
 }
 
-/// CF-174: the finishEdit source→result body copy and the updateBody geometry
-/// copy are compute-layer operations; the state layer stores the source-body
-/// list and the edit mode only, and updateBody validates membership.
+/// `finishEdit` keeps the sources; `updateBody` accepts a source body and
+/// refuses any other with code 3, in or out of edit.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn base_body_copies_compute_layer() {
-    use cw_features::{BaseFeature, BaseFeatureFeatures, add_base_feature};
+    use cw_features::{BaseFeature, BaseFeatureFeatures, FeatureErrorCode, add_base_feature};
     use cw_topology::BodyId;
 
     let mut comp = Component::new();
@@ -7513,69 +7509,70 @@ fn base_body_copies_compute_layer() {
     let mut state = cw_features::BaseFeatureState::new();
     state.set_source_bodies(vec![BodyId::new(0)]);
     comp.set_base_feature_state(id, state);
-
-    // finishEdit always returns true (finding A) — before the view borrows comp.
-    assert!(BaseFeature::finish_edit(&mut comp, id));
-
-    let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
-    // The source-body list survives the edit toggle.
-    assert_eq!(feature.source_bodies().unwrap(), &[BodyId::new(0)][..]);
-    // The membership check passes for a stored source body; the geometry copy
-    // itself is the compute layer.
-    assert!(feature.update_body(BodyId::new(0), BodyId::new(1)));
-    // Unknown handles fail.
-    assert!(!feature.update_body(BodyId::new(7), BodyId::new(1)));
+    for editing in [true, false] {
+        if editing {
+            BaseFeature::start_edit(&mut comp, id);
+        } else {
+            assert!(BaseFeature::finish_edit(&mut comp, id));
+        }
+        let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(feature.source_bodies().unwrap(), &[BodyId::new(0)][..]);
+        assert_eq!(
+            feature.update_body(BodyId::new(0), BodyId::new(1)),
+            Ok(true)
+        );
+        let err = feature
+            .update_body(BodyId::new(7), BodyId::new(1))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
 }
 
-/// CF-175: §17's `tSplineBodies` (TSplineBodies collection) and PREVIEW
-/// `tSplineManager` are the T-Spline map's scope (tspline-mesh-volume.md;
-/// cw-tspline models the collection with `BodiesOwner::FormFeature`). The
-/// state layer stores the form edit mode only; the bridge is a later
-/// integration step.
+/// A form toggles edit mode and is named from its class.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn form_tspline_members_unmodelled() {
     use cw_features::{Component, FormFeature, FormFeatures, add_form};
 
     let mut comp = Component::new();
     let id = add_form(&mut comp).unwrap();
-    comp.roll_to(id).unwrap();
-
-    // The state layer stores the edit mode only — no T-Spline bodies and no
-    // manipulation manager (the persisted T-Spline feature carries
-    // subDSurfaces/rTSplineToolBody; the kernel is tspline-mesh-volume.md).
-    let state = comp.form_state(id).unwrap();
-    assert!(!state.is_editing());
+    assert!(!comp.form_state(id).unwrap().is_editing());
     FormFeature::start_edit(&mut comp, id);
     assert!(comp.form_state(id).unwrap().is_editing());
     let feature = FormFeatures::new(&comp).item(0).unwrap();
     assert_eq!(feature.feature().unwrap().name(), "Form1");
 }
 
-/// CF-176: §17 finding B settles the finishEdit behaviour (code 3 outside
-/// edit mode) but not the status text; the model reports
-/// RequestFailed("no form in edit mode").
+/// `finishEdit` on a form that is not the active edit fails with code 3,
+/// with or without a roll-back; after `startEdit` it succeeds once.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn form_finish_edit_outside_edit_mode() {
-    use cw_features::error::FeatureError;
+    use cw_features::error::{FeatureError, FeatureErrorCode};
     use cw_features::{Component, FormFeature, add_form};
 
     let mut comp = Component::new();
     let id = add_form(&mut comp).unwrap();
+    let other = add_form(&mut comp).unwrap();
+    for _ in 0..2 {
+        let err = FormFeature::finish_edit(&mut comp, id).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(!matches!(err, FeatureError::NotRolledBack));
+    }
     comp.roll_to(id).unwrap();
-
-    // Both attempts on the new form fail with code 3 (finding B).
-    let err = FormFeature::finish_edit(&mut comp, id).unwrap_err();
     assert_eq!(
-        err.code(),
-        cw_features::error::FeatureErrorCode::BadApiCallError
+        FormFeature::finish_edit(&mut comp, id).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
     );
-    assert!(matches!(err, FeatureError::RequestFailed(_)));
-    let err = FormFeature::finish_edit(&mut comp, id).unwrap_err();
+    FormFeature::start_edit(&mut comp, id);
+    FormFeature::start_edit(&mut comp, other);
     assert_eq!(
-        err.code(),
-        cw_features::error::FeatureErrorCode::BadApiCallError
+        FormFeature::finish_edit(&mut comp, id).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    FormFeature::start_edit(&mut comp, id);
+    assert_eq!(FormFeature::finish_edit(&mut comp, id), Ok(true));
+    assert_eq!(
+        FormFeature::finish_edit(&mut comp, id).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
     );
 }
 
