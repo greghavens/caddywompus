@@ -1204,6 +1204,7 @@ fn a_line_circle_tangency_puts_the_centre_a_radius_from_the_line() {
             geom: pair(0, 1),
             line1: Local::pt(0.0, 0.0),
             line2: Local::pt(1.0, 0.0),
+            gap: 0.0,
         })
         .unwrap();
         s.solve().unwrap();
@@ -1889,4 +1890,23 @@ fn a_circle_tangency_gap_sets_the_centre_distance() {
     s.solve().unwrap();
     let (x, y, _) = pose(&s, 1);
     assert!((x.hypot(y) - 2.5).abs() < 1e-9, "({x}, {y})");
+}
+
+#[test]
+fn a_line_circle_tangency_gap_keeps_the_circle_off_the_line() {
+    // Radius 2 below the x axis of grounded body 0: gap 0.5 ends with the centre 1.5 below.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 1.0, -4.0, 0.0));
+    s.set_radius(1, 2.0).unwrap();
+    s.add_constraint(Constraint2D::TangentLineCircle {
+        geom: pair(0, 1),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        gap: 0.5,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let (_, y, _) = pose(&s, 1);
+    assert!((y + 1.5).abs() < 1e-9, "{y}");
 }
