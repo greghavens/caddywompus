@@ -1257,7 +1257,7 @@ fn check_direction_geometry(
         SplitFaceDirection::BRepEdge(edge) => comp
             .edge_owner(*edge)
             .and_then(|(_, body)| body.edge(*edge))
-            .is_none_or(|e| straight(&e.curve)),
+            .is_none_or(|e| e.curve.as_ref().is_some_and(straight)),
         SplitFaceDirection::BRepFace(face) => comp
             .face_owner(*face)
             .and_then(|(_, body)| body.face(*face))
