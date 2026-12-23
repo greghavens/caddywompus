@@ -1,87 +1,38 @@
-//! Report generation templates and the template engine (GEN §23).
+//! Report templates and the template engine (§23).
 //!
-//! §23: the report templates live in `Simulation/Server/Common/Resources/
-//! ReportTemplates/` — 26 classic templates at the top level and 17
-//! "Dora" templates in `DoraReportTemplates/` (the modern results UI,
-//! used when the `new-sim-results-ui` feature of §22.2 is active). The
-//! Report command (`SimCreateReportCmd` / `SimDoraCreateReportCmd`,
-//! GEN §21) uses them to assemble a single self-contained HTML report.
+//! The report command assembles a single self-contained HTML report from
+//! templates: a classic set and a set for the newer results view.
 //!
-//! §23.1 (template language): `$$Name$` is replaced by a string
-//! (817 occurrences, 302 distinct names across the 43 files); names
+//! Template language (§23.1): `$$Name$` is replaced by a string; names
 //! starting `ns`/`nm`/`nlc` are localized labels, `Img*` and
 //! `*ImagePath` are image references relative to the report folder,
 //! `Group*` variables expand a child template once per child object
-//! (e.g. `GroupLoad` expands `Load.htm` once per load) and the rest
-//! are data values. Conditional blocks are
+//! (e.g. `GroupLoad` expands the load template once per load) and the
+//! rest are data values. Conditional blocks are
 //! `<!--iif(FLAG) ...content... iif-->`; blocks nest. `JAVA` turns on
-//! the expand/collapse caret images (each caret carries a click
-//! handler calling the report script function `aa`), `OPPOSITE` emits a
-//! second image (`OppositeImagePath`) when an opposite-side view
-//! exists, and the `*PARAMS` / `*VIEW` flags turn on the parameter
-//! table and the selected-entities view of each setup object.
+//! the expand/collapse caret images, `OPPOSITE` emits a second image
+//! when an opposite-side view exists, and the `*PARAMS` / `*VIEW` flags
+//! turn on the parameter table and the selected-entities view of each
+//! setup object.
 //!
-//! §23.5 (generic engine, the common module): the condition pass finds
-//! blocks by `<!--iif(` and `iif-->`, tracks nesting with a stack and
-//! resolves the innermost block first. The text between `(` and the
-//! next `)` is a comma-separated flag list; an item may start with
-//! `not ` (matched without regard to case) which inverts it; the
-//! block is kept (markers removed) when any item is true (OR), and
-//! removed whole when none is. A flag the helper cannot solve counts
-//! as false. An opening marker with no later closing marker is a
-//! failure; a closing marker without an opening marker is not an
-//! error. Flag names are trimmed before exact matching. The shipped
-//! templates use 343 conditions (49 Dora, 294 classic) with 137
-//! distinct flag names, all naming one flag; no shipped template uses
-//! `not ` or commas.
+//! Condition pass (§23.5): blocks are found by `<!--iif(` and `iif-->`,
+//! nesting is tracked with a stack and the innermost block resolves
+//! first. The text between `(` and the next `)` is a comma-separated
+//! flag list; an item may start with `not ` (matched without regard to
+//! case) which inverts it; the block is kept (markers removed) when any
+//! item is true (OR), and removed whole when none is. A flag that cannot
+//! be solved counts as false. An opening marker with no later closing
+//! marker is a failure; a closing marker without an opening marker is
+//! not an error. Flag names are trimmed before exact matching.
 //!
-//! Producer split (§23.5): the generic engine (the report-template
-//! engine class and the base simulation/load-case classes) lives in the
-//! common module; the FEACS fillers (the FEACS specializations of the
-//! two base classes) live in the FEACS objects module. The
-//! study-level `onSolveCondition` asks the base class first;
-//! otherwise the normalized flag name is matched against the
-//! case-type and XML-attribute tables below; any other name goes to
-//! the generic solve condition, and when that cannot solve it either
-//! the flag is cleared and the call reports failure. The load-case
-//! class adds nothing and forwards.
-//!
-//! Open (U-27): the exact test behind each generic flag listed as
-//! "not written up" (the contact-table, mesh, local-mesh, element-
-//! deletion and damping flags of the study template; the preserved-
-//! boundaries, symmetry, TO, guided-results, reaction-data,
-//! center-of-mass and has-data flags of the load-case template), the
-//! rules of `replaceHTMLText` / `replaceMessages` / `loadTemplate`,
-//! the string tables filling the `ns*`/`nm*`/`nlc*` labels (lookup
-//! rule of §22.5) and the exact row text of each FEACS filler. Byte-
-//! level report parity needs those reads or captured reports.
-
-/// The template directory (§23).
-pub const TEMPLATE_DIR: &str = "Simulation/Server/Common/Resources/ReportTemplates/";
-
-/// The Dora sub-folder (§23.3).
-pub const DORA_TEMPLATE_DIR: &str = "DoraReportTemplates/";
-
-/// Template counts (§23): 26 classic templates at the top level and 17
-/// Dora templates.
-pub const CLASSIC_TEMPLATE_COUNT: usize = 26;
-pub const DORA_TEMPLATE_COUNT: usize = 17;
-
-/// The report commands (§21, §23).
-pub const REPORT_COMMANDS: [&str; 2] = ["SimCreateReportCmd", "SimDoraCreateReportCmd"];
+//! Flag resolution (§23.5): the study level first asks the generic
+//! rules; otherwise the flag name is matched against the case-type and
+//! attribute tables below; any other name is unsolved. The load-case
+//! level adds nothing and forwards.
 
 // ---------------------------------------------------------------------------
 // §23.1 variable substitution
 // ---------------------------------------------------------------------------
-
-/// The variable pattern of §23.1: two dollars, a name of letters,
-/// digits and underscores, one dollar.
-pub const VARIABLE_PATTERN: &str = "\\$\\$[A-Za-z0-9_]+\\$";
-
-/// Variable counts across the 43 template files (§23.1).
-pub const VARIABLE_OCCURRENCES: usize = 817;
-pub const VARIABLE_DISTINCT_NAMES: usize = 302;
-pub const VARIABLE_FILES: usize = 43;
 
 /// What a variable name means (§23.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,15 +243,6 @@ fn strip_not_ci(t: &str, n: usize) -> Option<&str> {
     }
 }
 
-/// The shipped-template condition statistics (§23.5).
-pub const SHIPPED_CONDITIONS: usize = 343;
-pub const SHIPPED_CONDITIONS_DORA: usize = 49;
-pub const SHIPPED_CONDITIONS_CLASSIC: usize = 294;
-pub const SHIPPED_CONDITION_DISTINCT_FLAGS: usize = 137;
-/// No shipped template uses `not ` or commas; every condition names one
-/// flag.
-pub const SHIPPED_ALL_SINGLE_FLAG: bool = true;
-
 // ---------------------------------------------------------------------------
 // §23.2 classic template tree
 // ---------------------------------------------------------------------------
@@ -372,14 +314,15 @@ pub const GENERIC_CONTAINERS: [&str; 4] =
     ["Group.htm", "Group1.htm", "GroupWithTable.htm", "Table.htm"];
 
 // ---------------------------------------------------------------------------
-// §23.3 Dora template tree
+// §23.3 results-view template tree
 // ---------------------------------------------------------------------------
 
-/// The Dora `Study.htm` flags (§23.3).
-pub const DORA_STUDY_FLAGS: [&str; 5] = ["SETTINGS", "MESH", "MESHPARAMS", "MATERIALS", "CONTACTS"];
+/// The results-view `Study.htm` flags (§23.3).
+pub const RESULTS_VIEW_STUDY_FLAGS: [&str; 5] =
+    ["SETTINGS", "MESH", "MESHPARAMS", "MATERIALS", "CONTACTS"];
 
-/// The Dora `LoadCase.htm` flags (§23.3).
-pub const DORA_LOAD_CASE_FLAGS: [&str; 12] = [
+/// The results-view `LoadCase.htm` flags (§23.3).
+pub const RESULTS_VIEW_LOAD_CASE_FLAGS: [&str; 12] = [
     "CONSTRAINTS",
     "LOADS",
     "GUIDEDRESULTS",
@@ -405,77 +348,6 @@ pub const CONTACT_TABLE_GATES: [&str; 7] = [
     "RBE3",
     "FREECONTACT",
     "ROUGH",
-];
-
-/// One contact routing row (§23.3): the server key string, the API
-/// `ContactTypes` value and name it maps to, and the report table slot
-/// the filler emits the row into.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ContactRoute {
-    /// The server key string every contact carries.
-    pub server_key: &'static str,
-    /// The API `ContactTypes` value (0 = unknown).
-    pub api_value: u8,
-    /// The API value name; `None` for the value the API cannot name.
-    pub api_name: Option<&'static str>,
-    /// The report table slot, or `None` when the row goes nowhere.
-    pub table_slot: Option<&'static str>,
-}
-
-/// The contact routing table (§23.3, U-28 resolved from code): the API
-/// (`Contact.type`) and the report filler read the same server key. A
-/// Separation contact is reported in the general-contact table; the
-/// `RBE3` table holds contacts of a kind the API cannot create or
-/// name, which report `UnknownContactType`.
-pub const CONTACT_ROUTES: [ContactRoute; 8] = [
-    ContactRoute {
-        server_key: "SimBonded",
-        api_value: 1,
-        api_name: Some("Bonded"),
-        table_slot: Some("Bonded"),
-    },
-    ContactRoute {
-        server_key: "SimOffsetBonded",
-        api_value: 2,
-        api_name: Some("OffsetBonded"),
-        table_slot: Some("OffsetBonded"),
-    },
-    ContactRoute {
-        server_key: "SimGeneral",
-        api_value: 3,
-        api_name: Some("Separation"),
-        table_slot: Some("GeneralContact"),
-    },
-    ContactRoute {
-        server_key: "SimSliding",
-        api_value: 4,
-        api_name: Some("Sliding"),
-        table_slot: Some("Sliding"),
-    },
-    ContactRoute {
-        server_key: "SimRough",
-        api_value: 5,
-        api_name: Some("Rough"),
-        table_slot: Some("Rough"),
-    },
-    ContactRoute {
-        server_key: "SimFreeContact",
-        api_value: 6,
-        api_name: Some("Free"),
-        table_slot: Some("FreeContact"),
-    },
-    ContactRoute {
-        server_key: "SimRBE3",
-        api_value: 0,
-        api_name: None,
-        table_slot: Some("RBE3"),
-    },
-    ContactRoute {
-        server_key: "", // any other key
-        api_value: 0,
-        api_name: Some("Unknown"),
-        table_slot: None,
-    },
 ];
 
 /// The report table slot a server key routes to (§23.3); `None` for any
@@ -510,11 +382,11 @@ pub const PENETRATION_TYPE_KEYS: [&str; 2] = [
     "SimUnsymmetricPenetrationType",
 ];
 
-/// The Dora content-pane element id of a result inside a load case
+/// The results-view content-pane element id of a result inside a load case
 /// (§23.3): the ids are built from `ModelID`, `StudyId`, `LoadCaseId`
 /// and `ResultId`, e.g. `<ResultId>_<LoadCaseId>_CONTENT`.
 #[must_use]
-pub fn dora_content_id(result_id: &str, load_case_id: &str) -> String {
+pub fn results_view_content_id(result_id: &str, load_case_id: &str) -> String {
     format!("{result_id}_{load_case_id}_CONTENT")
 }
 
@@ -522,11 +394,7 @@ pub fn dora_content_id(result_id: &str, load_case_id: &str) -> String {
 // §23.4 injection-molding report
 // ---------------------------------------------------------------------------
 
-/// The `FIMStudy.htm` facts (§23.4): a single template file of 37,177
-/// bytes with 83 distinct flags used in 132 `iif` occurrences.
-pub const FIM_TEMPLATE_BYTES: usize = 37_177;
 pub const FIM_FLAG_COUNT: usize = 83;
-pub const FIM_IIF_OCCURRENCES: usize = 132;
 
 /// The 83 flags of `FIMStudy.htm` in first-occurrence order (§23.4).
 pub const FIM_FLAGS: [&str; FIM_FLAG_COUNT] = [
@@ -640,67 +508,6 @@ pub const FIM_ENERGY_TCODE: u32 = 1931;
 // §23.5 producer split and flag logic
 // ---------------------------------------------------------------------------
 
-/// The producer split (§23.5).
-pub const GENERIC_ENGINE_MODULE: &str = "the common simulation layer";
-pub const FEACS_MODULE: &str = "the solver setup objects";
-pub const TEMPLATE_ENGINE_CLASS: &str = "`SimReportUtils::HTMLTemplate`";
-pub const BASE_SIMULATION_CLASS: &str = "HTMLTemplateSimulation";
-pub const BASE_LOAD_CASE_CLASS: &str = "HTMLTemplateSimLoadCase";
-pub const FEACS_SIMULATION_CLASS: &str = "HTMLTemplateFEACSSimulation";
-pub const FEACS_LOAD_CASE_CLASS: &str = "HTMLTemplateFEACSSimLoadCase";
-
-/// The study-level fillers of the FEACS simulation class (§23.5).
-pub const STUDY_FILLERS: [&str; 17] = [
-    "fillTemplate",
-    "fillSettings",
-    "fillMesh",
-    "fillMaterials",
-    "fillContacts",
-    "fillConnectors",
-    "fillPointMasses",
-    "fillLoadCases",
-    "fillLoadCasesSelectableResults",
-    "fillElementDeletionCriteria",
-    "fillFatigueCase",
-    "fillFatigueCases",
-    "fillFtgMaterials",
-    "fillRTSS",
-    "fillShapeOptimization",
-    "fillCurveTableContent",
-    "onGetLocalizedMsg",
-];
-
-/// The load-case fillers of the FEACS load-case class (§23.5).
-pub const LOAD_CASE_FILLERS: [&str; 27] = [
-    "fillTemplate",
-    "fillLoads",
-    "fillConstraints",
-    "fillResults",
-    "fillStaticResults",
-    "fillDynamicResults",
-    "fillTransientResults",
-    "fillStaticResultSummary",
-    "fillDynamicResultSummary",
-    "fillStaticTOResultSummary",
-    "fillGuidedResults",
-    "fillReactionForces",
-    "fillReactionForcesData",
-    "fillCenterOfMassData",
-    "fillModesAndFreqRange",
-    "fillPreservedBoundaries",
-    "fillSymmetryPlanes",
-    "fillTOCriteria",
-    "fillTOGoals",
-    "fillTOTemplate",
-    "fillTOWarningMessage",
-    "fillWarningMessage",
-    "fill2DChartResults",
-    "createBCImage",
-    "createStaticResultImage",
-    "createDynamicResultImage",
-    "onGetLocalizedMsg",
-];
-
 /// The study case-type flag table (§23.5): flag name and the case-type
 /// key it is set when.
 pub const STUDY_CASE_TYPE_FLAGS: [(&str, &str); 7] = [
@@ -788,8 +595,7 @@ pub const STUDY_ATTRIBUTE_FLAGS: [(&str, &str); 8] = [
 ];
 
 /// The study-template flags the same function also answers, for which
-/// the data each one tests was not written up item by item (§23.5,
-/// U-27).
+/// the data each one tests was not written up item by item (§23.5).
 pub const STUDY_ALSO_ANSWERED_FLAGS: [&str; 16] = [
     "BONDED",
     "SLIDING",
@@ -831,8 +637,7 @@ pub const CASE_TYPE_DEPENDENT_LOAD_CASE_FLAGS: [(&str, &str); 2] = [
     ("BUCKLINGRESULTSUMMARY", "SimCaseStructuralBuckling"),
 ];
 
-/// The load-case flags whose exact tests were not written up (§23.5,
-/// U-27).
+/// The load-case flags whose exact tests were not written up (§23.5).
 pub const LOAD_CASE_ALSO_ANSWERED_FLAGS: [&str; 11] = [
     "PRESERVEDBOUNDARIES",
     "SYMMETRYPLANES",
@@ -958,16 +763,6 @@ mod tests {
     }
 
     #[test]
-    fn shipped_condition_statistics() {
-        assert_eq!(
-            SHIPPED_CONDITIONS_DORA + SHIPPED_CONDITIONS_CLASSIC,
-            SHIPPED_CONDITIONS
-        );
-        assert_eq!(SHIPPED_CONDITIONS, 343);
-        const { assert!(SHIPPED_ALL_SINGLE_FLAG) };
-    }
-
-    #[test]
     fn classic_template_flag_sets() {
         assert_eq!(MAIN_CLASSIC_FLAGS.len(), 5);
         assert!(MAIN_CLASSIC_FLAGS.contains(&"JAVA"));
@@ -984,55 +779,37 @@ mod tests {
     }
 
     #[test]
-    fn dora_flag_sets_and_ids() {
-        assert_eq!(DORA_STUDY_FLAGS.len(), 5);
-        assert_eq!(DORA_LOAD_CASE_FLAGS.len(), 12);
-        assert!(DORA_LOAD_CASE_FLAGS.contains(&"CENTEROFMASS"));
-        assert!(DORA_LOAD_CASE_FLAGS.contains(&"GUIDEDRESULTS"));
+    fn results_view_flag_sets_and_ids() {
+        assert_eq!(RESULTS_VIEW_STUDY_FLAGS.len(), 5);
+        assert_eq!(RESULTS_VIEW_LOAD_CASE_FLAGS.len(), 12);
+        assert!(RESULTS_VIEW_LOAD_CASE_FLAGS.contains(&"CENTEROFMASS"));
+        assert!(RESULTS_VIEW_LOAD_CASE_FLAGS.contains(&"GUIDEDRESULTS"));
         assert_eq!(CONTACT_TABLE_GATES.len(), 7);
         // Element ids are built from the four id variables.
-        assert_eq!(dora_content_id("R1", "LC2"), "R1_LC2_CONTENT");
-        assert_eq!(dora_content_id("res_7", "case_3"), "res_7_case_3_CONTENT");
+        assert_eq!(results_view_content_id("R1", "LC2"), "R1_LC2_CONTENT");
+        assert_eq!(
+            results_view_content_id("res_7", "case_3"),
+            "res_7_case_3_CONTENT"
+        );
     }
 
     #[test]
     fn contact_routing_table() {
-        assert_eq!(CONTACT_ROUTES.len(), 8);
-        for row in &CONTACT_ROUTES {
-            if row.server_key.is_empty() {
-                continue; // the "any other key" row
-            }
-            assert_eq!(route_table_slot(row.server_key), row.table_slot);
-            assert_eq!(row.api_value, route_api_value(row.server_key));
+        for (key, slot) in [
+            ("SimBonded", "Bonded"),
+            ("SimOffsetBonded", "OffsetBonded"),
+            ("SimSliding", "Sliding"),
+            ("SimRough", "Rough"),
+            ("SimFreeContact", "FreeContact"),
+        ] {
+            assert_eq!(route_table_slot(key), Some(slot));
         }
         // A Separation contact is reported in the general-contact table.
         assert_eq!(route_table_slot("SimGeneral"), Some("GeneralContact"));
         // The RBE3 table holds contacts the API cannot name.
-        let rbe3 = CONTACT_ROUTES
-            .iter()
-            .find(|r| r.server_key == "SimRBE3")
-            .unwrap();
-        assert_eq!(rbe3.api_value, 0);
-        assert_eq!(rbe3.api_name, None);
-        assert_eq!(rbe3.table_slot, Some("RBE3"));
+        assert_eq!(route_table_slot("SimRBE3"), Some("RBE3"));
         // Any other key: unknown, no row.
         assert_eq!(route_table_slot("SimUnknownKey"), None);
-    }
-
-    /// The API `ContactTypes` value of a server key (§23.3), cross-checked
-    /// against the crate enum.
-    fn route_api_value(server_key: &str) -> u8 {
-        match server_key {
-            "SimBonded" => crate::enums::ContactTypes::BondedContactType.api_value() as u8,
-            "SimOffsetBonded" => {
-                crate::enums::ContactTypes::OffsetBondedContactType.api_value() as u8
-            }
-            "SimGeneral" => crate::enums::ContactTypes::SeparationContactType.api_value() as u8,
-            "SimSliding" => crate::enums::ContactTypes::SlidingContactType.api_value() as u8,
-            "SimRough" => crate::enums::ContactTypes::RoughContactType.api_value() as u8,
-            "SimFreeContact" => crate::enums::ContactTypes::FreeContactType.api_value() as u8,
-            _ => crate::enums::ContactTypes::UnknownContactType.api_value() as u8,
-        }
     }
 
     #[test]
@@ -1062,8 +839,6 @@ mod tests {
         assert!(FIM_FLAGS.contains(&"WARPAGE_TEXT"));
         assert!(!FIM_FLAGS.contains(&"FILL_CONFIDENCE_IMAGE"));
         assert!(!FIM_FLAGS.contains(&"WARPAGE_TOLERANCE_IMAGE"));
-        assert_eq!(FIM_TEMPLATE_BYTES, 37_177);
-        assert_eq!(FIM_IIF_OCCURRENCES, 132);
         assert_eq!(FIM_RECYCLE_TCODE, 1930);
         assert_eq!(FIM_ENERGY_TCODE, 1931);
         assert_eq!(FIM_FLATNESS_FALLBACK_KEY, "nsFlatnessNotAvailable");
@@ -1142,30 +917,5 @@ mod tests {
         assert_eq!(CASE_TYPE_DEPENDENT_LOAD_CASE_FLAGS.len(), 2);
         assert_eq!(LOAD_CASE_ALSO_ANSWERED_FLAGS.len(), 11);
         assert!(LOAD_CASE_ALSO_ANSWERED_FLAGS.contains(&"HAS_CONTACTS_DATA"));
-    }
-
-    #[test]
-    fn producer_split_inventory() {
-        assert_eq!(STUDY_FILLERS.len(), 17);
-        assert!(STUDY_FILLERS.contains(&"fillContacts"));
-        assert!(STUDY_FILLERS.contains(&"fillShapeOptimization"));
-        assert_eq!(LOAD_CASE_FILLERS.len(), 27);
-        assert!(LOAD_CASE_FILLERS.contains(&"fillGuidedResults"));
-        assert!(LOAD_CASE_FILLERS.contains(&"fillCenterOfMassData"));
-        assert!(LOAD_CASE_FILLERS.contains(&"createDynamicResultImage"));
-    }
-
-    #[test]
-    fn template_directory_and_counts() {
-        assert_eq!(
-            TEMPLATE_DIR,
-            "Simulation/Server/Common/Resources/ReportTemplates/"
-        );
-        assert_eq!(DORA_TEMPLATE_DIR, "DoraReportTemplates/");
-        assert_eq!(CLASSIC_TEMPLATE_COUNT + DORA_TEMPLATE_COUNT, 43);
-        assert_eq!(
-            REPORT_COMMANDS,
-            ["SimCreateReportCmd", "SimDoraCreateReportCmd"]
-        );
     }
 }
