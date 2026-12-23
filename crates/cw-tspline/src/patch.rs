@@ -135,6 +135,8 @@ pub(crate) const NODE_IRREGULAR: u32 = 0x8000_0000;
 pub(crate) const NODE_NEAR_POLYGON: u32 = 0x2000_0000;
 /// The edge flag of a patch edge on a creased surface edge.
 pub(crate) const EDGE_CREASED: u32 = 0x8000;
+/// The low node flag bits: the number of half-edges leaving the node.
+pub(crate) const VALENCE: u32 = 0x1fff_ffff;
 
 /// One edge of the patch mesh, as a pair of half-edges: half-edge `h` is
 /// side `h & 1` of pair `h >> 1`, and its twin is `h ^ 1`.
@@ -144,7 +146,7 @@ pub(crate) struct PatchEdge {
     pub face: [i32; 2],
     pub next: [i32; 2],
     pub node: [i32; 2],
-    pub extra: [i32; 2],
+    pub prev: [i32; 2],
     pub flags: u32,
 }
 
@@ -155,7 +157,7 @@ impl PatchEdge {
             face: [NONE; 2],
             next: [NONE; 2],
             node: [NONE; 2],
-            extra: [NONE; 2],
+            prev: [NONE; 2],
             flags: 0x7fff_7fff,
         }
     }
@@ -238,10 +240,71 @@ impl PatchMesh {
         self.side(h).map_or(NONE, |(p, s)| self.edges[p].face[s])
     }
 
-    fn set_next(&mut self, h: i32, to: i32) {
-        if let Some((p, s)) = self.side(h) {
-            self.edges[p].next[s] = to;
+    pub(crate) fn prev(&self, h: i32) -> i32 {
+        self.side(h).map_or(NONE, |(p, s)| self.edges[p].prev[s])
+    }
+
+    /// The half-edges leaving a node, kept in its low flag bits.
+    pub(crate) fn valence(&self, node: i32) -> u32 {
+        usize::try_from(node)
+            .ok()
+            .and_then(|n| self.nodes.get(n))
+            .map_or(0, |n| n.flags & VALENCE)
+    }
+
+    fn count(&mut self, node: i32, up: bool) {
+        if let Some(n) = usize::try_from(node)
+            .ok()
+            .and_then(|n| self.nodes.get_mut(n))
+        {
+            let c = n.flags & VALENCE;
+            let c = if up {
+                c.wrapping_add(1)
+            } else {
+                c.wrapping_sub(1)
+            } & VALENCE;
+            n.flags = (n.flags & !VALENCE) | c;
         }
+    }
+
+    /// Runs a change to half-edge `h` with the node's valence and its
+    /// successor's back link kept in step.
+    fn hooked(&mut self, h: i32, change: impl FnOnce(&mut Self)) {
+        let node = self.node_of(h);
+        self.count(node, false);
+        let after = self.next(h);
+        if after != NONE && self.prev(after) == h {
+            self.set_prev(after, NONE);
+        }
+        change(self);
+        let node = self.node_of(h);
+        self.count(node, true);
+        let after = self.next(h);
+        if after != NONE {
+            self.set_prev(after, h);
+        }
+    }
+
+    fn set_prev(&mut self, h: i32, to: i32) {
+        if let Some((p, s)) = self.side(h) {
+            self.edges[p].prev[s] = to;
+        }
+    }
+
+    fn set_next(&mut self, h: i32, to: i32) {
+        self.hooked(h, |m| {
+            if let Some((p, s)) = m.side(h) {
+                m.edges[p].next[s] = to;
+            }
+        });
+    }
+
+    fn set_node(&mut self, h: i32, node: i32) {
+        self.hooked(h, |m| {
+            if let Some((p, s)) = m.side(h) {
+                m.edges[p].node[s] = node;
+            }
+        });
     }
 
     /// Adds a node for a control point, `home` when it is the patch's own.
@@ -519,7 +582,7 @@ fn add_cells(mesh: &mut PatchMesh, maps: &mut PatchMaps, groups: &Groups<'_>, v:
                     let grip = groups.grip_at(v, k, row, col);
                     let node = maps.nodes.get(&grip).copied().unwrap_or(NONE);
                     let (p, s) = ((h >> 1) as usize, (h & 1) as usize);
-                    mesh.edges[p].node[s] = node;
+                    mesh.set_node(h, node);
                     if let Some(n) = usize::try_from(node)
                         .ok()
                         .and_then(|n| mesh.nodes.get_mut(n))
@@ -788,7 +851,7 @@ pub(crate) fn add_strips(
                 let c = [2usize, 1, 0, 3][j];
                 let node = nodes[c];
                 let (p, s) = ((h >> 1) as usize, (h & 1) as usize);
-                mesh.edges[p].node[s] = node;
+                mesh.set_node(h, node);
                 mesh.nodes[node as usize].half_edge = h;
                 mesh.edges[p].face[s] = face;
                 if j == 0 || j == 2 {
@@ -1117,7 +1180,7 @@ pub(crate) fn add_faces(
                 return;
             };
             let (p, side) = ((h >> 1) as usize, (h & 1) as usize);
-            mesh.edges[p].node[side] = node;
+            mesh.set_node(h, node);
             mesh.nodes[node as usize].half_edge = h;
             mesh.edges[p].face[side] = pf;
             if prev == NONE {
@@ -1169,8 +1232,7 @@ impl PatchMesh {
                 continue;
             }
             let v = self.node_of(after);
-            let (p, s) = ((h >> 1) as usize, (h & 1) as usize);
-            self.edges[p].node[s] = v;
+            self.set_node(h, v);
             if seen.contains(&(v + 1)) {
                 repeated.push(v);
             }
