@@ -3010,3 +3010,19 @@ pub(crate) fn non_tensor_record(q: &PatchMesh) -> Option<NonTensorRecord> {
     record.patch = Some(sub.mesh);
     Some(record)
 }
+
+impl PatchMesh {
+    /// The length of span `i` of home spoke `j`: the patch edge's length,
+    /// or the knot interval beyond the border, `-1` for none.
+    pub(crate) fn span_value(&self, j: i32, i: i32) -> f64 {
+        let e = self.get_span(j, i);
+        if e >= 0 {
+            return self.pair_length(e);
+        }
+        let idx = (!e) & 0x7fff;
+        if idx == 0x7fff {
+            return -1.0;
+        }
+        self.knots.get(idx as usize).copied().unwrap_or(-1.0)
+    }
+}
