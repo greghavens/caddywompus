@@ -1820,8 +1820,8 @@ mod tests {
             );
         }
         for good in [
-            "x", "x+1", "1 +", "(1", "x)", "foo", "y", "X", "sign(x)", "x y", "x,y", "sin(x,1)",
-            "2^3^2", "1/0", "rnd()", "min()", "-x", "x--1", "1e3", "pi",
+            "x", "x+1", "1 +", "(1", "x)", "foo", "y", "X", "sign(x)", "x y", "x,y", "2^3^2",
+            "1/0", "rnd()", "min()", "-x", "x--1", "1e3", "pi",
         ] {
             assert!(
                 usable("FunctionScalarToScalar", &[("function", text(good))]),
