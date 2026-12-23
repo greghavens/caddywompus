@@ -115,6 +115,7 @@ fn rows_copy_the_active_row_and_activation_drives_the_model() {
     assert_eq!(code(d.set_config_cell_expression(&c2, "")), 3);
     assert_eq!(code(d.set_config_cell_expression(&c2, "3 kg")), 3);
     assert_eq!(code(d.set_config_cell_text_value(&c2, "x")), 3);
+    assert_eq!(code(d.config_cell_text_value(&c2)), 2);
     assert_eq!(code(d.config_cell_is_suppressed(&c2)), 3);
 }
 
