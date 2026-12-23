@@ -82,8 +82,12 @@ impl<'s> Links<'s> {
         self.surface
     }
 
+    /// A link's record; every cell `-1` for a link that does not exist.
     pub(crate) fn cells(&self, link: i32) -> [i32; 7] {
-        self.surface.links[link as usize].expect("live link")
+        usize::try_from(link)
+            .ok()
+            .and_then(|l| self.surface.links.get(l).copied().flatten())
+            .unwrap_or([-1; 7])
     }
 
     pub(crate) fn prev(&self, link: i32) -> i32 {
