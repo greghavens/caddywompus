@@ -212,6 +212,25 @@ fn unary_data(
                 .point
                 .to_vec())
         }
+        Class::GaussianCurvature
+        | Class::MeanCurvature
+        | Class::MaxCurvature
+        | Class::MinCurvature
+            if item.kind() == DataKind::Surface =>
+        {
+            use g::SurfaceCurvature as S;
+            let which = match class {
+                Class::GaussianCurvature => S::Gaussian,
+                Class::MeanCurvature => S::Mean,
+                Class::MaxCurvature => S::Max,
+                _ => S::Min,
+            };
+            Ok(vec![g::surface_curvature(
+                item,
+                [input(x, 0)?, input(x, 1)?],
+                which,
+            )?])
+        }
         Class::Bs3Surface if item.kind() == DataKind::Surface => {
             Ok(g::surface_spline_position(item, [input(x, 0)?, input(x, 1)?])?.to_vec())
         }

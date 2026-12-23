@@ -9,6 +9,9 @@
 //!   a parameter curve has none (error 96060).
 //! - **Surface item:** the point and the first and second derivatives by the kernel's shorter
 //!   surface evaluator.
+//! - **Curvatures of a surface item:** from the principal curvatures `k₁`, `k₂` at the point:
+//!   Gaussian `k₁·k₂`, mean `(k₁ + k₂)·0.5`, greatest `k₁` when `k₁ > k₂` else `k₂`, least
+//!   `k₁` when `k₁ < k₂` else `k₂`.
 //! - **Spline position of a surface item:** only a spline surface has one (else error 95049).
 
 use cw_geom::kernel::curve::KernelCurve;
@@ -81,6 +84,45 @@ pub(crate) fn path_curvature(item: &LawData, t: f64) -> Result<f64> {
 /// The point and the first and second derivatives of a surface item at `uv`.
 pub(crate) fn surface_eval(item: &LawData, uv: [f64; 2]) -> Result<SurfaceDerivs> {
     surface_of(item)?.eval(uv, 2).ok_or(SURFACE_NOT_EVALUATED)
+}
+
+/// Which curvature of a surface a law asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SurfaceCurvature {
+    Gaussian,
+    Mean,
+    Max,
+    Min,
+}
+
+/// A curvature of a surface item at `uv`.
+pub(crate) fn surface_curvature(
+    item: &LawData,
+    uv: [f64; 2],
+    which: SurfaceCurvature,
+) -> Result<f64> {
+    let p = surface_of(item)?
+        .eval_prin_curv(uv)
+        .ok_or(SURFACE_NOT_EVALUATED)?;
+    let (k1, k2) = (p.cur1, p.cur2);
+    Ok(match which {
+        SurfaceCurvature::Gaussian => k1 * k2,
+        SurfaceCurvature::Mean => (k1 + k2) * 0.5,
+        SurfaceCurvature::Max => {
+            if k1 > k2 {
+                k1
+            } else {
+                k2
+            }
+        }
+        SurfaceCurvature::Min => {
+            if k1 < k2 {
+                k1
+            } else {
+                k2
+            }
+        }
+    })
 }
 
 /// The point of a surface item at `uv` from its spline (error 95049 for a surface that is not

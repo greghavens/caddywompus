@@ -121,3 +121,26 @@ fn a_torus_item_takes_the_shorter_evaluator() {
     let rho = (p[0] * p[0] + p[1] * p[1]).sqrt();
     assert!((rho - r).abs() < 1e-14 && (p[2] - u.sin()).abs() < 1e-15);
 }
+
+#[test]
+fn the_curvatures_of_a_surface_item() {
+    let full = cw_law::interval::Interval::new(-10.0, 10.0);
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let cyl = || {
+        let c = cw_geom::Cylinder::create(o, Vector3::new(0.0, 0.0, 1.0), 2.0).unwrap();
+        LawData::with_surface(Surface::Cylinder(c), full, full)
+    };
+    let at =
+        |text: &str, item: LawData| evaluate(&law_over(text, item), &[0.3, 0.7], None).unwrap();
+    let (max, min) = (at("MAXCUR(SURF1)", cyl())[0], at("MINCUR(SURF1)", cyl())[0]);
+    assert!(max >= min);
+    assert!((max.abs().max(min.abs()) - 0.5).abs() < 1e-15 && max.abs().min(min.abs()) == 0.0);
+    assert_eq!(at("GAUSCUR(SURF1)", cyl())[0], max * min);
+    assert_eq!(at("MEANCUR(SURF1)", cyl())[0], (max + min) * 0.5);
+    let sphere = || {
+        let s = cw_geom::Sphere::create(o, 4.0).unwrap();
+        LawData::with_surface(Surface::Sphere(s), full, full)
+    };
+    assert_eq!(at("GAUSCUR(SURF1)", sphere())[0], 0.25 * 0.25);
+    assert_eq!(at("MEANCUR(SURF1)", sphere())[0], 0.25);
+}
