@@ -86,9 +86,7 @@ pub fn dev_run(stage: &str, blocks: &mut [Vec<u8>]) {
             };
             let mut fan_blk = mem::Block::from_raw(&blocks[6], blocks[6].len());
             let text = mem::Block::from_raw(&blocks[10], blocks[10].len());
-            let mut step_boxes: Vec<f32> = (0..60)
-                .map(|n| f4(&blocks[9], 120 + n * 4))
-                .collect();
+            let mut step_boxes: Vec<f32> = (0..60).map(|n| f4(&blocks[9], 120 + n * 4)).collect();
             let pos = usize::try_from(i4(&blocks[13], 0) - 1).unwrap();
             let drop_small = i4(&blocks[11], 1_042_548) != 0;
             let small_area = f4(&blocks[11], 1_042_552);
@@ -115,13 +113,15 @@ pub fn dev_run(stage: &str, blocks: &mut [Vec<u8>]) {
             for (n, v) in step_boxes.iter().enumerate() {
                 blocks[9][120 + n * 4..124 + n * 4].copy_from_slice(&v.to_le_bytes());
             }
-            let put = |b: &mut Vec<u8>, o: usize, v: f32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            let put =
+                |b: &mut Vec<u8>, o: usize, v: f32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
             put(&mut blocks[8], pos * 4, sums.area);
             put(&mut blocks[8], 340 + pos * 4, sums.perim);
             put(&mut blocks[8], 680 + pos * 4, sums.extra_len);
             put(&mut blocks[8], 1020 + pos * 4, sums.cx);
             put(&mut blocks[8], 1360 + pos * 4, sums.cy);
-            blocks[8][1700 + pos * 2..1702 + pos * 2].copy_from_slice(&sums.extra_count.to_le_bytes());
+            blocks[8][1700 + pos * 2..1702 + pos * 2]
+                .copy_from_slice(&sums.extra_count.to_le_bytes());
             let (lx, ly, li) = st.last;
             blocks[12][0..4].copy_from_slice(&ly.to_le_bytes());
             blocks[12][4..8].copy_from_slice(&lx.to_le_bytes());

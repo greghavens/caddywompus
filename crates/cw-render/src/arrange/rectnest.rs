@@ -551,8 +551,8 @@ impl Nester {
 
     /// After a layout's strip pair is chosen: keep it and put the leftover back.
     fn after_pick(&mut self, slot: i32, area: f32, mut larea: f32, small: f32) {
-        self.trial_area = area + self.trial_area;
-        self.trial_count = self.trial_count + self.strip_total();
+        self.trial_area += area;
+        self.trial_count += self.strip_total();
         self.save_strips(slot);
         let (ul, uw) = (self.used_l, self.used_w);
         let f9 = self.region_len - ul;
@@ -569,7 +569,7 @@ impl Nester {
                     self.trial_rem_l = f9;
                 }
             } else {
-                larea = f9 * (self.region_wid - uw) + larea;
+                larea += f9 * (self.region_wid - uw);
                 self.used_l = self.region_len;
                 self.used_w = self.region_wid;
             }
@@ -601,13 +601,11 @@ impl Nester {
         let (mut bw, mut bl) = (false, false);
         for i in 1..=ix(top) {
             let (f1, f2) = (self.free_l[i], self.free_w[i]);
-            if l * w < f1 * f2 && self.min_rem_l <= f1 {
-                if !(f2 < self.min_rem_w) {
-                    w = f2;
-                    l = f1;
-                    bw = true;
-                    bl = true;
-                }
+            if l * w < f1 * f2 && self.min_rem_l <= f1 && !(f2 < self.min_rem_w) {
+                w = f2;
+                l = f1;
+                bw = true;
+                bl = true;
             }
         }
         if bw {
@@ -1361,7 +1359,7 @@ impl Nester {
         for i in 1..=ix(self.n_along.max(0)) {
             let (b0, mut b4) = pick_sizes(&self.part_l, &self.part_w, self.along_ids[i]);
             if self.along_counts[i] > 1 {
-                b4 = (self.along_counts[i] as f32) * b4;
+                b4 *= self.along_counts[i] as f32;
             }
             if ac < b4 {
                 ac = b4;
@@ -1377,7 +1375,7 @@ impl Nester {
         for i in 1..=ix(self.n_across.max(0)) {
             let (mut b0, b4) = pick_sizes(&self.part_l, &self.part_w, self.across_ids[i]);
             if self.across_counts[i] > 1 {
-                b0 = (self.across_counts[i] as f32) * b0;
+                b0 *= self.across_counts[i] as f32;
             }
             if bc < b0 {
                 bc = b0;
@@ -1764,7 +1762,6 @@ impl Nester {
                 }
             }
         }
-        let mut iv8 = iv8;
         if f13 == self.vf(l12 - 1) {
             iv8 -= 1;
         } else {
@@ -1854,7 +1851,7 @@ impl Nester {
         let i3 = *m;
         let l8 = i3;
         let mut i9 = i64::from(self.vi(4999 + l8));
-        if i2 <= i6 - 1 {
+        if i2 < i6 {
             let f1 = yend;
             let mut l5 = i6 - 1;
             let mut q = 2 * i6;

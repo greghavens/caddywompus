@@ -30,7 +30,11 @@ pub(crate) fn rect_overlap(
     if a_hi_x < b_lo_x {
         false
     } else if a_lo_x <= b_hi_x {
-        if a_hi_y < b_lo_y { false } else { a_lo_y <= b_hi_y }
+        if a_hi_y < b_lo_y {
+            false
+        } else {
+            a_lo_y <= b_hi_y
+        }
     } else {
         false
     }
@@ -54,15 +58,19 @@ pub(crate) fn seg_box(k: &Consts, x0: f32, y0: f32, x1: f32, y1: f32) -> [f32; 4
 pub(crate) fn dist_to_line(a: (f32, f32), b: (f32, f32), c: (f32, f32), tol: f32) -> f32 {
     let vx = f64::from(b.0 - a.0);
     let vy = f64::from(b.1 - a.1);
-    let vz = f64::from(0.0_f32 - 0.0_f32);
+    let vz = 0.0_f64;
     let wx = f64::from(c.0 - a.0);
     let wy = f64::from(c.1 - a.1);
-    let wz = f64::from(0.0_f32 - 0.0_f32);
+    let wz = 0.0_f64;
     let ww = wx * wx + wy * wy + wz * wz;
     if f64::from(tol * tol) <= ww {
         let vw = wx * vx + wy * vy + wz * vz;
         let num = (vx * vx + vy * vy + vz * vz) * ww - vw * vw;
-        if 0.0 < num { (num / ww).sqrt() as f32 } else { 0.0 }
+        if 0.0 < num {
+            (num / ww).sqrt() as f32
+        } else {
+            0.0
+        }
     } else {
         (vx * vx + vy * vy + vz * vz).sqrt() as f32
     }
@@ -84,7 +92,14 @@ pub(crate) fn angle_at(k: &Consts, a: (f32, f32), b: (f32, f32), o: (f32, f32), 
 
 /// Moves endpoint `which` (0 or 1) of `out` onto the matching end of segment `(sx, sy)` when
 /// it lies within the segment's slack box. Returns whether it was inside.
-fn fix_end(k: &Consts, out_x: &mut [f32; 2], out_y: &mut [f32; 2], sx: [f32; 2], sy: [f32; 2], which: usize) -> bool {
+fn fix_end(
+    k: &Consts,
+    out_x: &mut [f32; 2],
+    out_y: &mut [f32; 2],
+    sx: [f32; 2],
+    sy: [f32; 2],
+    which: usize,
+) -> bool {
     let t = k.tol + k.tol;
     if between_tol(out_x[which], sx[0], sx[1], t) && between_tol(out_y[which], sy[0], sy[1], t) {
         return true;
@@ -98,11 +113,16 @@ fn fix_end(k: &Consts, out_x: &mut [f32; 2], out_y: &mut [f32; 2], sx: [f32; 2],
             let d0y = sy[0] - fy;
             let d1x = sx[1] - fx;
             let d1y = sy[1] - fy;
-            pick = if d1x * d1x + d1y * d1y <= d0x * d0x + d0y * d0y { 1 } else { 0 };
+            pick = if d1x * d1x + d1y * d1y <= d0x * d0x + d0y * d0y {
+                1
+            } else {
+                0
+            };
         } else {
             pick = 0;
         }
-    } else if between_tol(sx[1], out_x[0], out_x[1], t) && between_tol(sy[1], out_y[0], out_y[1], t) {
+    } else if between_tol(sx[1], out_x[0], out_x[1], t) && between_tol(sy[1], out_y[0], out_y[1], t)
+    {
         pick = 1;
     } else {
         return false;

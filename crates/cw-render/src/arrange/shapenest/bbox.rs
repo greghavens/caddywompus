@@ -27,7 +27,12 @@ pub(crate) struct Angles {
 pub(crate) fn step_init(x: f32, y: f32, boxes: &mut [f32], count: i32, st: Step) {
     let mut px = f64::from(x);
     let mut py = f64::from(y);
-    for b in boxes.chunks_exact_mut(4).take(usize::try_from(count.max(0)).unwrap_or(0)) {
+    for b in boxes
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .take(usize::try_from(count.max(0)).unwrap_or(0))
+    {
         b[0] = px as f32;
         b[1] = py as f32;
         b[2] = px as f32;
@@ -42,7 +47,12 @@ pub(crate) fn step_init(x: f32, y: f32, boxes: &mut [f32], count: i32, st: Step)
 pub(crate) fn step_point(x: f32, y: f32, boxes: &mut [f32], count: i32, st: Step) {
     let mut px = f64::from(x);
     let mut py = f64::from(y);
-    for b in boxes.chunks_exact_mut(4).take(usize::try_from(count.max(0)).unwrap_or(0)) {
+    for b in boxes
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .take(usize::try_from(count.max(0)).unwrap_or(0))
+    {
         if px <= f64::from(b[0]) {
             if px < f64::from(b[2]) {
                 b[2] = px as f32;
@@ -117,7 +127,12 @@ pub(crate) fn step_arc(
     let mut south = a.half_pi + a.pi;
     let cxd = f64::from(cx);
     let cyd = f64::from(cy);
-    for b in boxes.chunks_exact_mut(4).take(usize::try_from(count.max(0)).unwrap_or(0)) {
+    for b in boxes
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .take(usize::try_from(count.max(0)).unwrap_or(0))
+    {
         if f64::from(b[0]) < cxd + r && arc_covers(hi, lo, &mut east, a.pi) {
             b[0] = (cxd + r) as f32;
         }
@@ -207,7 +222,15 @@ impl Fan<'_> {
 
     /// Grows every pose's box by a point (`dir` 0) or by the arc from `(x[0], y[0])` to
     /// `(x[1], y[1])` about `(cx, cy)`.
-    pub(crate) fn expand(&mut self, x: [f32; 2], y: [f32; 2], cx: f32, cy: f32, dir: i32, a: Angles) {
+    pub(crate) fn expand(
+        &mut self,
+        x: [f32; 2],
+        y: [f32; 2],
+        cx: f32,
+        cy: f32,
+        dir: i32,
+        a: Angles,
+    ) {
         for pose in self.poses() {
             let (s, c) = self.turn(pose, a.pi);
             let rot = |px: f32, py: f32| {

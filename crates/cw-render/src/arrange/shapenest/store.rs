@@ -153,7 +153,15 @@ impl Store {
 
     /// Appends a point; `first` marks the first point of a shape, which has no incoming
     /// direction.
-    fn add_point(&mut self, k: &Consts, x: f32, y: f32, kind: i32, slot: &mut i32, first: &mut bool) {
+    fn add_point(
+        &mut self,
+        k: &Consts,
+        x: f32,
+        y: f32,
+        kind: i32,
+        slot: &mut i32,
+        first: &mut bool,
+    ) {
         if !*first {
             let (lx, ly, li) = self.last;
             let mut turn = -li;
@@ -183,8 +191,7 @@ impl Store {
         self.points.set_i(PT_DIRTY, 1);
         self.points.set_f(at(PT_X, *slot, 4), x);
         self.points.set_f(at(PT_Y, *slot, 4), y);
-        self.points
-            .set_h(at(PT_KIND, *slot, 2), kind as i16);
+        self.points.set_h(at(PT_KIND, *slot, 2), kind as i16);
         self.last = (x, y, kind);
         *first = false;
     }
@@ -199,7 +206,13 @@ impl Store {
 impl Geo {
     /// Adds the loaded part's shapes to the store and totals them into `sums`. `first_shape`
     /// is set while no shape of the part has been stored yet.
-    pub(crate) fn add_shapes(&self, st: &mut Store, cx: &mut AddCtx<'_>, sums: &mut PartSums, first_shape: &mut bool) {
+    pub(crate) fn add_shapes(
+        &self,
+        st: &mut Store,
+        cx: &mut AddCtx<'_>,
+        sums: &mut PartSums,
+        first_shape: &mut bool,
+    ) {
         let k = cx.k;
         *sums = PartSums::default();
         let (mut sh_slot, mut pt_slot) = st.sync();
@@ -238,7 +251,7 @@ impl Geo {
                 continue;
             }
             if is_label(cf) || is_label(cl) {
-                sums.extra_len = self.perim(j) * 3.0 + sums.extra_len;
+                sums.extra_len += self.perim(j) * 3.0;
                 sums.extra_count = sums.extra_count.wrapping_add(24);
                 continue;
             }
@@ -247,7 +260,7 @@ impl Geo {
                     if self.area(n).abs() <= self.area(j).abs() {
                         sums.extra_len += self.perim(j);
                     } else {
-                        sums.area = self.area(j) + sums.area;
+                        sums.area += self.area(j);
                         sums.perim += self.perim(j);
                     }
                 } else {
@@ -262,7 +275,7 @@ impl Geo {
                 || (cx.small_area <= a.abs() && k.tol <= cx.small_area);
             if !keep {
                 sums.extra_count = sums.extra_count.wrapping_add(1);
-                sums.area = a + sums.area;
+                sums.area += a;
                 sums.perim += self.perim(j);
                 continue;
             }
@@ -332,7 +345,17 @@ impl Geo {
                         if cx.boxes {
                             let xs = [x0, self.px(2 * t)];
                             let ys = [y0, self.py(2 * t)];
-                            step_arc(xs, ys, ax, ay, kind, cx.step_boxes, cx.steps, cx.step, cx.ang);
+                            step_arc(
+                                xs,
+                                ys,
+                                ax,
+                                ay,
+                                kind,
+                                cx.step_boxes,
+                                cx.steps,
+                                cx.step,
+                                cx.ang,
+                            );
                             cx.fan.expand(xs, ys, ax, ay, kind, cx.ang);
                         }
                     }
@@ -352,7 +375,17 @@ impl Geo {
                                     } else {
                                         (self.cp_x(i + 1), self.cp_y(i + 1))
                                     };
-                                    step_arc([sx, nx], [sy, ny], px, py, ck, cx.step_boxes, cx.steps, cx.step, cx.ang);
+                                    step_arc(
+                                        [sx, nx],
+                                        [sy, ny],
+                                        px,
+                                        py,
+                                        ck,
+                                        cx.step_boxes,
+                                        cx.steps,
+                                        cx.step,
+                                        cx.ang,
+                                    );
                                     cx.fan.expand([sx, nx], [sy, ny], px, py, ck, cx.ang);
                                 }
                             } else {

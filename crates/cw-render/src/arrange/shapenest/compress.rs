@@ -53,7 +53,7 @@ impl Run<'_> {
     /// Whether any point strictly between `from` and `to` lies farther than `limit` from the
     /// chord `from`–`to`; `dmax` is the deviation already known for the chord.
     fn deviates(&self, from: i32, to: i32, limit: f32, mut dmax: f32, n: i32) -> bool {
-        if !(dmax < limit || dmax == limit) {
+        if !(dmax <= limit) {
             return true;
         }
         let mut i = from + 1;
@@ -155,7 +155,12 @@ impl Run<'_> {
                                     let dev = match hits {
                                         2 => dist_to_line(self.p(a), self.p(cur), self.p(p), k.tol),
                                         0 => limit * 10.0,
-                                        _ => dist_to_line(self.p(cur), (ix[0], iy[0]), self.p(p), k.tol),
+                                        _ => dist_to_line(
+                                            self.p(cur),
+                                            (ix[0], iy[0]),
+                                            self.p(p),
+                                            k.tol,
+                                        ),
                                     };
                                     if limit < dev
                                         || !between_tol(ix[0], xmax, xmin, k.tol)
@@ -261,7 +266,8 @@ impl Geo {
             }
             let first = i32::from(self.code(i32::from(self.hb(0, shape))));
             let last = i32::from(self.code(i32::from(self.hb(0, shape + 1)) - 1));
-            let marked = is_nesting(first) || is_contour(first) || is_nesting(last) || is_contour(last);
+            let marked =
+                is_nesting(first) || is_contour(first) || is_nesting(last) || is_contour(last);
             if marked && 0 < count {
                 let h = self.sbox(shape, 1) - self.sbox(shape, 3);
                 let w = self.sbox(shape, 0) - self.sbox(shape, 2);
