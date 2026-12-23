@@ -51,6 +51,19 @@ pub(crate) enum State {
         frames: Vec<[f64; 3]>,
         corrected: bool,
     },
+    /// A MULTI_CUR: each segment's range, where each segment ends in the joined parameter,
+    /// the joined length, whether the ends meet smoothly, and the segment last found (which
+    /// work at versions before 216 starts its search from).
+    MultipleCurve {
+        starts: Vec<f64>,
+        ends: Vec<f64>,
+        joins: Vec<f64>,
+        total: f64,
+        periodic: bool,
+        last: Cell<i32>,
+    },
+    /// A MULTI_CURPERP: each segment's range.
+    MultipleCurveperp { starts: Vec<f64>, ends: Vec<f64> },
 }
 
 /// A law's simplified form: the law itself or another.
