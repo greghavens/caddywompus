@@ -20,7 +20,7 @@ use crate::shell::Shell;
 use crate::viewport::{self, Primitive, Shape, Source, ViewRect};
 
 /// The commands this module runs.
-pub const IDS: [&str; 24] = [
+pub const IDS: [&str; 29] = [
     "SketchCreate",
     "SketchStop",
     "DrawPolyline",
@@ -45,6 +45,11 @@ pub const IDS: [&str; 24] = [
     "ShapePolygonEdge",
     "CircleTwoPoint",
     "CircleThreePoint",
+    "ConstraintHorizontalVertical",
+    "ConstraintParallel",
+    "ConstraintPerpendicular",
+    "ConstraintConcentric",
+    "SketchDimension",
 ];
 
 /// Segments drawn for a full circle.
@@ -267,6 +272,12 @@ pub enum FeatureDialog {
         operation: BodyOperation,
         /// Keep Tools.
         keep_tools: bool,
+    },
+    /// Sketch Dimension of the selected circle (its diameter) or two parallel lines
+    /// (their distance).
+    SketchDimension {
+        /// The value as typed.
+        value: String,
     },
     /// Rectangular Pattern.
     RectangularPattern {
@@ -534,6 +545,15 @@ impl Shell {
         match id {
             "SketchCreate" => self.feature_dialog = Some(FeatureDialog::CreateSketch),
             "SketchStop" => self.sketch = None,
+            "ConstraintHorizontalVertical"
+            | "ConstraintParallel"
+            | "ConstraintPerpendicular"
+            | "ConstraintConcentric" => self.run_constraint(id),
+            "SketchDimension" => {
+                self.feature_dialog = Some(FeatureDialog::SketchDimension {
+                    value: String::new(),
+                });
+            }
             other if SketchTool::of(other).is_some() => {
                 let Some(tool) = SketchTool::of(other) else {
                     return true;
@@ -866,6 +886,106 @@ impl Shell {
         self.selected_lines().into_iter().next()
     }
 
+    /// The selected curves of the sketch being edited, by creation index, in selection
+    /// order.
+    pub(crate) fn selected_curves(&self) -> Vec<usize> {
+        let (Some(session), Some(doc)) = (&self.sketch, self.app.documents.active()) else {
+            return Vec::new();
+        };
+        let prefix = format!("curve:{:?}:", session.sketch);
+        doc.selection
+            .iter()
+            .filter_map(|s| s.entity.id().strip_prefix(prefix.as_str())?.parse().ok())
+            .collect()
+    }
+
+    /// The shapes of curves of the sketch being edited.
+    fn curve_shapes(&self, curves: &[usize]) -> Vec<(usize, SketchCurve)> {
+        let (Some(session), Some(doc)) = (&self.sketch, self.app.documents.active()) else {
+            return Vec::new();
+        };
+        let Ok(shapes) = doc.design().sketch_shapes(session.sketch) else {
+            return Vec::new();
+        };
+        curves
+            .iter()
+            .filter_map(|i| shapes.curves.get(*i).map(|c| (*i, c.clone())))
+            .collect()
+    }
+
+    /// Applies a geometric constraint to the selected curves of the sketch being edited.
+    fn run_constraint(&mut self, id: &str) {
+        use cw_design::sketch_geometry::SketchConstraint as C;
+        let curves = self.selected_curves();
+        let shapes = self.curve_shapes(&curves);
+        let Some(key) = self.sketch.as_ref().map(|s| s.sketch) else {
+            self.status = format!("{}: edit a sketch first", crate::labels::label(id));
+            return;
+        };
+        let constraint = match (id, shapes.as_slice()) {
+            ("ConstraintHorizontalVertical", [(i, SketchCurve::Line { start, end })]) => {
+                if (end[0] - start[0]).abs() >= (end[1] - start[1]).abs() {
+                    Some(C::Horizontal(*i))
+                } else {
+                    Some(C::Vertical(*i))
+                }
+            }
+            ("ConstraintParallel", [(i, SketchCurve::Line { .. }), (j, SketchCurve::Line { .. })]) => {
+                Some(C::Parallel(*i, *j))
+            }
+            (
+                "ConstraintPerpendicular",
+                [(i, SketchCurve::Line { .. }), (j, SketchCurve::Line { .. })],
+            ) => Some(C::Perpendicular(*i, *j)),
+            (
+                "ConstraintConcentric",
+                [(i, SketchCurve::Circle { .. }), (j, SketchCurve::Circle { .. })],
+            ) => Some(C::Concentric(*i, *j)),
+            _ => None,
+        };
+        let Some(constraint) = constraint else {
+            self.status = format!(
+                "{}: select {}",
+                crate::labels::label(id),
+                match id {
+                    "ConstraintHorizontalVertical" => "a line",
+                    "ConstraintConcentric" => "two circles",
+                    _ => "two lines",
+                }
+            );
+            return;
+        };
+        if let Some(doc) = self.app.documents.active_mut() {
+            match doc.design_mut().add_sketch_constraint(key, constraint) {
+                Ok(()) => {
+                    doc.selection.clear();
+                }
+                Err(e) => self.status = format!("{}: {}", crate::labels::label(id), e.message()),
+            }
+        }
+    }
+
+    /// Removes the selected curves of the sketch being edited; returns whether any curve
+    /// was selected.
+    pub(crate) fn delete_selected_curves(&mut self) -> bool {
+        let curves = self.selected_curves();
+        let Some(key) = self.sketch.as_ref().map(|s| s.sketch) else {
+            return false;
+        };
+        if curves.is_empty() {
+            return false;
+        }
+        if let Some(doc) = self.app.documents.active_mut() {
+            match doc.design_mut().delete_sketch_curves(key, &curves) {
+                Ok(()) => {
+                    doc.selection.clear();
+                }
+                Err(e) => self.status = format!("Delete: {}", e.message()),
+            }
+        }
+        true
+    }
+
     /// The bodies of the selected faces, edges and vertices, in selection order, each
     /// once.
     pub(crate) fn selected_bodies(&self) -> Vec<usize> {
@@ -997,6 +1117,9 @@ impl Shell {
         let axis = self.selected_axis();
         let lines = self.selected_lines();
         let picked_bodies = self.selected_bodies();
+        let curves = self.selected_curves();
+        let sketch_key = self.sketch.as_ref().map(|s| s.sketch);
+        let curve_shapes = self.curve_shapes(&curves);
         let edges: Vec<String> = self
             .app
             .documents
@@ -1031,6 +1154,7 @@ impl Shell {
             FeatureDialog::Chamfer { .. } => "FusionChamferCommand",
             FeatureDialog::RectangularPattern { .. } => "PatternRectangular",
             FeatureDialog::Combine { .. } => "FusionCombineCommand",
+            FeatureDialog::SketchDimension { .. } => "SketchDimension",
             FeatureDialog::Primitive { shape, .. } => match shape {
                 PrimitiveShape::Box => "PrimitiveBox",
                 PrimitiveShape::Cylinder => "PrimitiveCylinder",
@@ -1092,6 +1216,17 @@ impl Shell {
                             ui.label("Diameter");
                             ui.horizontal(|ui| {
                                 ui.text_edit_singleline(diameter);
+                                ui.label(&unit);
+                            });
+                            ui.end_row();
+                        }
+                        FeatureDialog::SketchDimension { value } => {
+                            ui.label("Curves");
+                            ui.label(selection_text(curves.len()));
+                            ui.end_row();
+                            ui.label("Value");
+                            ui.horizontal(|ui| {
+                                ui.text_edit_singleline(value);
                                 ui.label(&unit);
                             });
                             ui.end_row();
@@ -1305,6 +1440,38 @@ impl Shell {
                     })
                 }
             }
+            FeatureDialog::SketchDimension { value } => match (&curve_shapes[..], sketch_key) {
+                ([(i, SketchCurve::Circle { center, .. })], Some(key)) => design
+                    .add_sketch_dimension_between(
+                        key,
+                        cw_design::sketch_geometry::SketchDimensionInput::Diameter {
+                            curve: *i,
+                            text: [center[0], center[1], 0.0],
+                        },
+                        &with_unit(value),
+                    )
+                    .map(|_| ())
+                    .map_err(|e| e.message().to_owned()),
+                (
+                    [
+                        (i, SketchCurve::Line { start, .. }),
+                        (j, SketchCurve::Line { .. }),
+                    ],
+                    Some(key),
+                ) => design
+                    .add_sketch_dimension_between(
+                        key,
+                        cw_design::sketch_geometry::SketchDimensionInput::Offset {
+                            line: *i,
+                            other: *j,
+                            text: [start[0], start[1], 0.0],
+                        },
+                        &with_unit(value),
+                    )
+                    .map(|_| ())
+                    .map_err(|e| e.message().to_owned()),
+                _ => Err("Select a circle or two parallel lines".to_owned()),
+            },
             FeatureDialog::Combine {
                 operation,
                 keep_tools,
