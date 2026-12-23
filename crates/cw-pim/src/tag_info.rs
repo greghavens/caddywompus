@@ -12,7 +12,7 @@ use crate::asm_interface::TextIn;
 use crate::asm_operation_context::ASMOperationContext;
 use crate::enums::OperationType;
 use crate::restore_context::RestoreContext;
-use crate::tags::{IRecipeStream, TagData, TagError};
+use crate::tags::{IRecipeStream, TagData, TagError, TagReader, TagWriter};
 
 /// Match level bit: equal primary ids and approach ids.
 pub const MATCH_PRIMARY: u32 = 1;
@@ -431,6 +431,13 @@ impl TagInfo {
         out
     }
 
+    /// Appends each entry's one-line description.
+    pub fn debug_output(&self, out: &mut String) {
+        for t in &self.tag_data {
+            t.debug_output(out);
+        }
+    }
+
     /// Appends the text form: a space and the entry count, then for each entry a space
     /// and its text form.
     pub fn save_to_string(&self, out: &mut Vec<u8>) -> bool {
@@ -484,6 +491,30 @@ impl TagInfo {
             t.restore_recipe(stream);
             self.tag_data.push(t);
         }
+    }
+
+    /// Writes the entry count, then each entry, in the body-file form.
+    pub fn save(&self, writer: &mut TagWriter) -> Result<(), TagError> {
+        writer.write_int(self.tag_data.len() as i32);
+        for t in &self.tag_data {
+            t.save(writer)?;
+        }
+        Ok(())
+    }
+
+    /// Replaces the entries with an entry count and that many entries read in the
+    /// body-file form; a negative count fails the load.
+    pub fn restore(
+        &mut self,
+        reader: &mut TagReader<'_>,
+        outer_version: i32,
+    ) -> Result<(), TagError> {
+        self.tag_data.clear();
+        let count = usize::try_from(reader.read_int()?).map_err(|_| TagError::NegativeCount)?;
+        for _ in 0..count {
+            self.tag_data.push(TagData::restore(reader, outer_version)?);
+        }
+        Ok(())
     }
 }
 
@@ -672,5 +703,40 @@ mod tests {
         n = -1;
         assert!(!to_int_id(b"-1", &mut n) && n == -1);
         assert!(!to_int_id(b"12345678901234567890", &mut n));
+    }
+
+    #[test]
+    fn the_body_form_replaces_the_entries_and_refuses_a_negative_count() {
+        let info = TagInfo::from(vec![
+            TagData::new(b"7", 1, vec![4, -2], 0),
+            TagData::new(b"8", 0, vec![], 3),
+        ]);
+        let mut w = TagWriter::new();
+        info.save(&mut w).unwrap();
+        let bytes = w.into_bytes();
+        let mut back = TagInfo::from(vec![TagData::new(b"old", 0, vec![], 0)]);
+        back.restore(&mut TagReader::new(&bytes), 3).unwrap();
+        assert_eq!(back, info);
+        let mut w = TagWriter::new();
+        w.write_int(-1);
+        let neg = w.into_bytes();
+        assert_eq!(
+            back.restore(&mut TagReader::new(&neg), 3),
+            Err(TagError::NegativeCount)
+        );
+    }
+
+    #[test]
+    fn the_compact_description_lists_each_entry_on_its_own_line() {
+        let info = TagInfo::from(vec![
+            TagData::new(b"7", 1, vec![4, -2], 0),
+            TagData::new(b"8", 0, vec![], 3),
+        ]);
+        let mut out = String::new();
+        info.debug_output(&mut out);
+        assert_eq!(
+            out,
+            "primary=7 secondary=1 approach=0 ops=[4,-2,]\nprimary=8 secondary=0 approach=3 ops=[]\n"
+        );
     }
 }
