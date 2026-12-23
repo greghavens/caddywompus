@@ -2795,3 +2795,33 @@ fn a_line_tangent_at_a_b_spline_end_runs_through_the_end_control_points() {
     assert!((dir.0 - dir.1).abs() < 1e-7, "{:?}", pose(&s, 1));
     assert!((x * dir.1 - y * dir.0).abs() < 1e-7, "{:?}", pose(&s, 1));
 }
+
+#[test]
+fn equal_ellipses_with_fixed_radii_are_met_only_by_their_sizes() {
+    use cw_solver::geom::{Ellipse, V2};
+    let e = |a: f64, b: f64| Ellipse::new(V2::new(0.0, 0.0), V2::new(1.0, 0.0), a, b);
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 1.0, 0.4));
+    let h = s
+        .add_constraint(Constraint2D::EqualEllipses {
+            geom: pair(0, 1),
+            ellipse1: e(2.0, 1.0),
+            ellipse2: e(2.0, 1.0),
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // Nothing moves: the constraint has no equation rows.
+    assert!(close(pose(&s, 1), (3.0, 1.0, 0.4)), "{:?}", pose(&s, 1));
+    let mut f = ConstraintSystem::new();
+    f.add_body(grounded(0, 0.0, 0.0));
+    f.add_body(RigidBody::new(1, 3.0, 1.0, 0.4));
+    f.add_constraint(Constraint2D::EqualEllipses {
+        geom: pair(0, 1),
+        ellipse1: e(2.0, 1.0),
+        ellipse2: e(2.5, 1.0),
+    })
+    .unwrap();
+    assert!(f.solve().is_err());
+}
