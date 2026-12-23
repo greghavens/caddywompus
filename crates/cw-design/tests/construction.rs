@@ -584,3 +584,42 @@ fn a_saved_design_reopens_with_its_construction_entities() {
         .unwrap();
     assert!(!r.construction_light_bulb(&xz).unwrap());
 }
+
+#[test]
+fn redefining_a_sketch_moves_it_onto_the_new_plane_with_its_content() {
+    let mut d = Design::new_parametric();
+    let xy_key = d
+        .origin_construction(root(&d), OriginItem::XyPlane)
+        .unwrap();
+    let xy = origin(&d, OriginItem::XyPlane);
+    let sketch = d.add_sketch_on_plane(None, &xy_key).unwrap();
+    d.add_sketch_line(sketch, [1.0, 2.0, 0.0], [3.0, 2.0, 0.0])
+        .unwrap();
+    assert_eq!(
+        d.sketch_reference_plane(sketch).unwrap(),
+        Some(xy_key.clone())
+    );
+    let p = offset_plane(&mut d, &xy, "2 cm");
+    assert!(d.redefine_sketch(sketch, &p).unwrap());
+    assert_eq!(d.sketch_reference_plane(sketch).unwrap(), Some(p.clone()));
+    // The content keeps its sketch coordinates and moves with the sketch.
+    assert!(near(
+        d.sketch_to_model(sketch, [1.0, 2.0, 0.0]).unwrap(),
+        [1.0, 2.0, 2.0]
+    ));
+    // Back onto the XZ origin plane: the axes a new sketch there gets.
+    let xz_key = d
+        .origin_construction(root(&d), OriginItem::XzPlane)
+        .unwrap();
+    assert!(d.set_sketch_reference_plane(sketch, &xz_key).unwrap());
+    assert!(near(
+        d.sketch_to_model(sketch, [1.0, 2.0, 0.0]).unwrap(),
+        [1.0, 0.0, -2.0]
+    ));
+    // A key that is not a plane is refused.
+    let x_axis = d.origin_construction(root(&d), OriginItem::XAxis).unwrap();
+    assert_eq!(code(d.redefine_sketch(sketch, &x_axis)), 3);
+    // Undo restores the previous plane.
+    d.undo().unwrap();
+    assert_eq!(d.sketch_reference_plane(sketch).unwrap(), Some(p));
+}

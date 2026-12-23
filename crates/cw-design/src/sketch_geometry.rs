@@ -16,6 +16,7 @@ use cw_sketch::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::construction::entity::Target;
 use crate::construction::{
     ConstructionEntity, ConstructionKey, CurveGeometry, PlaneFrame, SketchCurveRef,
 };
@@ -97,6 +98,22 @@ pub enum SketchOp {
         /// The construction plane entry index, `None` for an origin plane.
         plane_entry: Option<u64>,
         /// The plane frame.
+        frame: PlaneFrame,
+        /// The construction plane the sketch is on (`None` for a sketch placed on a bare
+        /// frame).
+        #[serde(default)]
+        target: Option<Target>,
+    },
+    /// `Sketch.redefine` / `Sketch.referencePlane`: the sketch moves onto another
+    /// construction plane. Its content keeps its sketch-space coordinates.
+    Redefine {
+        /// The sketch entry index.
+        sketch: u64,
+        /// The new construction plane entry index, `None` for an origin plane.
+        plane_entry: Option<u64>,
+        /// The new plane.
+        target: Target,
+        /// The new plane frame.
         frame: PlaneFrame,
     },
     /// `SketchLines.addByTwoPoints(Point3D, Point3D)`, in sketch space.
@@ -181,6 +198,10 @@ pub enum SketchOp {
 pub(crate) struct SketchGeometry {
     /// The plane frame.
     pub(crate) frame: PlaneFrame,
+    /// The construction plane the sketch is on, when it is on one.
+    pub(crate) target: Option<Target>,
+    /// The user construction plane entry the sketch depends on, when it is on one.
+    pub(crate) plane_entry: Option<u64>,
     /// The sketch content.
     pub(crate) sketch: Sketch,
     /// The curves, in creation order.
@@ -287,8 +308,9 @@ impl State {
         match op {
             SketchOp::Place {
                 sketch,
-                plane_entry: _,
+                plane_entry,
                 frame,
+                target,
             } => {
                 let name = match self.entry(*sketch).map(|e| &e.data) {
                     Some(EntryData::Sketch { name, .. }) => name.clone(),
@@ -298,11 +320,35 @@ impl State {
                     *sketch,
                     SketchGeometry {
                         frame: *frame,
+                        target: *target,
+                        plane_entry: *plane_entry,
                         sketch: Sketch::new(name, placement(frame)),
                         curves: Vec::new(),
                         dimensions: Vec::new(),
                     },
                 );
+            }
+            SketchOp::Redefine {
+                sketch,
+                plane_entry,
+                target,
+                frame,
+            } => {
+                let g = self.sketch_geometry_mut(*sketch)?;
+                g.sketch
+                    .set_placement(placement(frame))
+                    .map_err(|e| sketch_failure(&e))?;
+                let old = g.plane_entry;
+                g.frame = *frame;
+                g.target = Some(*target);
+                g.plane_entry = *plane_entry;
+                // The sketch no longer consumes the plane it left.
+                if let Some(old) = old {
+                    self.deps.retain(|d| {
+                        !(d.consumer == *sketch && d.supplier == old && d.bits == DEP_INPUT)
+                    });
+                }
+                self.edited.insert(crate::state::Node::Entry(*sketch));
             }
             SketchOp::Line { sketch, start, end } => {
                 let g = self.sketch_geometry_mut(*sketch)?;
@@ -461,6 +507,31 @@ impl State {
     }
 }
 
+/// The point of a frame's plane nearest the origin: the origin projected along the plane
+/// normal.
+fn nearest_to_origin(frame: &PlaneFrame) -> [f64; 3] {
+    let u = Vector3::new(
+        frame.u_direction[0],
+        frame.u_direction[1],
+        frame.u_direction[2],
+    );
+    let v = Vector3::new(
+        frame.v_direction[0],
+        frame.v_direction[1],
+        frame.v_direction[2],
+    );
+    let n = u.cross(v);
+    let len = n.length();
+    if len == 0.0 {
+        return frame.origin;
+    }
+    let n = n * (1.0 / len);
+    // The plane's signed distance from the origin, measured along the normal.
+    let o = p3(frame.origin);
+    let d = (o.x * n.x + o.y * n.y) + o.z * n.z;
+    [n.x * d, n.y * d, n.z * d]
+}
+
 /// The sketch axes on a plane. A sketch on the XZ origin plane has its X along model X
 /// and its Y along model −Z (normal +Y); one on the YZ origin plane has its X along model
 /// −Z and its Y along model Y (normal +X). Both are given relative to the plane's frame,
@@ -553,6 +624,7 @@ impl Design {
                     sketch,
                     plane_entry,
                     frame,
+                    target: Some(plane.target),
                 }),
             ];
             if let Some(supplier) = plane_entry {
@@ -595,6 +667,86 @@ impl Design {
     /// Code 3 for a stale handle or a sketch without a plane.
     pub fn sketch_plane_frame(&self, sketch: EntryKey) -> DesignResult<PlaneFrame> {
         api(|| Ok(self.placed_sketch(sketch)?.1.frame))
+    }
+
+    /// `Sketch.referencePlane`: the construction plane the sketch is on, `None` for a
+    /// sketch placed on a bare frame.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or a sketch without a plane.
+    pub fn sketch_reference_plane(
+        &self,
+        sketch: EntryKey,
+    ) -> DesignResult<Option<ConstructionKey>> {
+        api(|| {
+            let (_, g) = self.placed_sketch(sketch)?;
+            Ok(g.target
+                .map(|t| self.construction_key(crate::construction::ConstructionKind::Plane, t)))
+        })
+    }
+
+    /// `Sketch.redefine(planarEntity)`: moves the sketch onto another construction plane.
+    /// The sketch content keeps its sketch-space coordinates, so it moves with the sketch.
+    ///
+    /// The new sketch axes are the ones a new sketch on that plane gets. Except on a plane
+    /// placed along a path, the sketch origin then moves to the point of the plane nearest
+    /// the component origin. The sketch stops consuming the plane it left and consumes the
+    /// new one.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design (redefinition needs the timeline), for a key that is not a
+    /// plane of this design, or for a stale sketch handle.
+    pub fn redefine_sketch(
+        &mut self,
+        sketch: EntryKey,
+        plane: &ConstructionKey,
+    ) -> DesignResult<bool> {
+        api(|| {
+            let (index, _) = self.placed_sketch(sketch)?;
+            if !self.state.parametric() {
+                return Err(DesignError::bad_call(
+                    "the sketch cannot be redefined in this environment",
+                ));
+            }
+            let geometry = self
+                .construction_plane_geometry(plane)
+                .map_err(|_| DesignError::bad_call("the planar entity is not valid"))?;
+            let mut frame = sketch_frame_of(geometry, &plane.target);
+            if !self.plane_along_path(plane)? {
+                frame.origin = nearest_to_origin(&frame);
+            }
+            let plane_entry = match &plane.target {
+                crate::construction::entity::Target::User(i) => Some(*i),
+                crate::construction::entity::Target::Origin(..) => None,
+            };
+            let mut ops = vec![Op::Sketch(SketchOp::Redefine {
+                sketch: index,
+                plane_entry,
+                target: plane.target,
+                frame,
+            })];
+            if let Some(supplier) = plane_entry {
+                ops.push(Op::AddDependency {
+                    supplier,
+                    consumer: index,
+                    bits: DEP_INPUT,
+                });
+            }
+            self.commit("Redefine sketch", true, ops)?;
+            Ok(true)
+        })
+    }
+
+    /// `Sketch.referencePlane` setter: the same move as [`Design::redefine_sketch`].
+    ///
+    /// # Errors
+    /// As [`Design::redefine_sketch`].
+    pub fn set_sketch_reference_plane(
+        &mut self,
+        sketch: EntryKey,
+        plane: &ConstructionKey,
+    ) -> DesignResult<bool> {
+        self.redefine_sketch(sketch, plane)
     }
 
     /// `SketchLines.addByTwoPoints` with two sketch-space points: the curve's creation
