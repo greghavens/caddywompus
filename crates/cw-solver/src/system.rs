@@ -20,6 +20,7 @@ mod analysis;
 pub mod body_tree;
 mod compound;
 mod dimensions;
+mod groups;
 mod least_motion;
 pub(crate) mod linsolve;
 
@@ -465,6 +466,8 @@ pub struct ConstraintSystem {
     solve_order: Vec<usize>,
     /// Internal helper bodies of compound constraints, after the user bodies in the solve.
     helpers: Vec<compound::Helper>,
+    /// The group constraints (circular point patterns), by group id.
+    patterns: Vec<groups::CircularPattern>,
     /// What the preparation pass built for each constraint, by handle id.
     prepared: HashMap<usize, compound::Prepared>,
     /// The attach order of each user constraint, by handle id.
@@ -545,6 +548,7 @@ impl ConstraintSystem {
             created_at: None,
             solve_order: Vec::new(),
             helpers: Vec::new(),
+            patterns: Vec::new(),
             prepared: HashMap::new(),
             seqs: HashMap::new(),
             next_seq: 0,
@@ -2478,9 +2482,11 @@ impl ConstraintSystem {
     }
 
     /// What a solve works on for the active constraints: each compound's pieces or the
-    /// constraint itself, with its attach order.
+    /// constraint itself, with its attach order, then the children of every group.
     fn active_solve_list(&self) -> Vec<(u64, Constraint2D)> {
-        self.expand(self.active_iter(&[]).map(|(h, c)| (h.id, c)))
+        let mut list = self.expand(self.active_iter(&[]).map(|(h, c)| (h.id, c)));
+        list.extend(self.group_children());
+        list
     }
 
     /// The solve list of the constraints behind `ids` (unknown ids are skipped).
