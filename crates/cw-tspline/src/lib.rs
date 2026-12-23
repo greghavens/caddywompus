@@ -25,6 +25,8 @@ pub mod creation;
 pub mod design;
 pub mod enums;
 pub mod error;
+#[allow(dead_code)]
+pub(crate) mod face_frame;
 pub mod fbx;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod knots;
