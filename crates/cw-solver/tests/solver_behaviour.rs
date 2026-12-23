@@ -1849,7 +1849,7 @@ fn a_point_on_an_ellipse_lands_on_it() {
         point: Local::pt(0.0, 0.0),
         ellipse: ellipse_2_1(),
         param: 0,
-        at_vertex: false,
+        fixed: false,
     })
     .unwrap();
     s.solve().unwrap();
@@ -1858,7 +1858,9 @@ fn a_point_on_an_ellipse_lands_on_it() {
 }
 
 #[test]
-fn a_point_at_the_ellipse_vertex_lands_on_the_major_vertex() {
+fn a_point_on_an_ellipse_at_a_fixed_parameter_lands_where_it_started_closest() {
+    // The parameter is taken once, at the ellipse point closest to the point, and then
+    // held: body 1 moves onto that ellipse point even after the point is moved elsewhere.
     let mut s = ConstraintSystem::new();
     s.add_body(grounded(0, 0.0, 0.0));
     s.add_body(RigidBody::new(1, 3.0, 2.0, 0.0));
@@ -1867,12 +1869,20 @@ fn a_point_at_the_ellipse_vertex_lands_on_the_major_vertex() {
         point: Local::pt(0.0, 0.0),
         ellipse: ellipse_2_1(),
         param: 0,
-        at_vertex: true,
+        fixed: true,
     })
     .unwrap();
+    let t = ellipse_2_1().closest_param(cw_solver::geom::V2::new(3.0, 2.0), 0.0);
+    let e = ellipse_2_1().point(t);
+    let b = s.body_mut(1).unwrap();
+    b.x = -3.0;
+    b.y = -2.0;
     s.solve().unwrap();
     let (x, y, _) = pose(&s, 1);
-    assert!((x - 2.0).abs() < 1e-9 && y.abs() < 1e-9, "({x}, {y})");
+    assert!(
+        (x - e.x).abs() < 1e-9 && (y - e.y).abs() < 1e-9,
+        "({x}, {y}) vs {e:?}"
+    );
 }
 
 #[test]
@@ -2484,7 +2494,7 @@ fn a_tangency_through_a_point_on_the_ellipse_shares_its_parameter() {
         point: Local::pt(0.0, 0.0),
         ellipse: oval(),
         param: 0,
-        at_vertex: false,
+        fixed: false,
     })
     .unwrap();
     let h = s.add_constraint(tangent_line_ellipse()).unwrap();
