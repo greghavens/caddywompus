@@ -51,6 +51,18 @@ fn item(text: &str, command: &str, argument: &str, checked: Option<bool>) -> Men
     }
 }
 
+/// The colours Display Component Colors gives components in turn (linear values).
+const COMPONENT_COLORS: [[f32; 3]; 8] = [
+    [0.80, 0.25, 0.20],
+    [0.20, 0.50, 0.80],
+    [0.25, 0.65, 0.30],
+    [0.85, 0.60, 0.15],
+    [0.55, 0.30, 0.70],
+    [0.15, 0.65, 0.65],
+    [0.75, 0.35, 0.55],
+    [0.50, 0.50, 0.20],
+];
+
 /// The visual styles in menu order with their text.
 pub const VISUAL_STYLE_TEXT: [&str; 6] = [
     "Shaded",
@@ -1389,6 +1401,7 @@ impl Shell {
         } else {
             Color32::BLACK
         };
+        let component_colors = self.component_colors;
         // Bodies show the root component's appearance, or its material's.
         let body_color = self.app.documents.active().and_then(|d| {
             let design = d.design();
@@ -1410,7 +1423,21 @@ impl Shell {
             &selected,
             hovered.as_deref(),
             model_edge,
-            body_color,
+            &|b| {
+                if component_colors {
+                    let owners = self
+                        .app
+                        .documents
+                        .active()
+                        .map(|d| d.design().solid_body_components())
+                        .unwrap_or_default();
+                    let owner = owners.get(b)?;
+                    let n = owners.iter().position(|o| o == owner).unwrap_or(0);
+                    Some(COMPONENT_COLORS[n % COMPONENT_COLORS.len()])
+                } else {
+                    body_color
+                }
+            },
         );
         for (i, prim) in prims.iter().enumerate() {
             let id = prim.entity.as_ref().map(|e| e.id().to_owned());
