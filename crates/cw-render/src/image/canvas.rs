@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use cw_math::{Matrix3, Point2, Vector2};
 
 use super::file::EmbeddedImage;
-use super::{DEFAULT_CM_PER_PIXEL, ImageGeometryHost, PlaneFrame, default_feature_name};
+use super::{ImageGeometryHost, PlaneFrame, default_feature_name};
 use crate::error::{ApiError, ApiResult};
 use crate::host::{EntityRef, OccurrencePath};
 
@@ -18,8 +18,12 @@ pub enum PlanarHost {
     Plane(PlaneFrame),
 }
 
-/// Relative tolerance of the perpendicular-axes rule of image transforms.
-pub const AXIS_PERPENDICULAR_TOLERANCE: f64 = 1e-9;
+/// The vector tolerance of the perpendicular-axes rule: `|cos|` of the angle between the
+/// axes.
+pub const AXIS_PERPENDICULAR_TOLERANCE: f64 = 1e-12;
+
+/// The length above which a vector is normalised; shorter ones are left as they are.
+const NORMALISE_THRESHOLD: f64 = 1e-12;
 
 fn resolve_plane(
     host: &dyn ImageGeometryHost,
@@ -42,37 +46,56 @@ fn resolve_plane(
     }
 }
 
-/// Checks a canvas transform: finite cells, non-zero X and Y columns that are
-/// perpendicular.
+fn normalise2(v: Vector2) -> Vector2 {
+    let len = (v.x * v.x + v.y * v.y).sqrt();
+    if NORMALISE_THRESHOLD < len {
+        let k = 1.0 / len;
+        Vector2::new(v.x * k, v.y * k)
+    } else {
+        v
+    }
+}
+
+/// Checks a canvas transform: its X and Y columns, each normalised, must have `|x · y|` at
+/// most [`AXIS_PERPENDICULAR_TOLERANCE`]. A zero axis passes; a non-finite one fails.
 ///
 /// # Errors
 /// Code 3 otherwise.
 pub fn validate_canvas_transform(m: &Matrix3) -> ApiResult<()> {
-    if m.m.iter().flatten().any(|v| !v.is_finite()) {
-        return Err(ApiError::bad_call("invalid transform"));
+    let x = normalise2(Vector2::new(m.m[0][0], m.m[1][0]));
+    let y = normalise2(Vector2::new(m.m[0][1], m.m[1][1]));
+    if (y.y * x.y + y.x * x.x).abs() <= AXIS_PERPENDICULAR_TOLERANCE {
+        Ok(())
+    } else {
+        Err(ApiError::bad_call("the X and Y axes must be perpendicular"))
     }
-    let x = Vector2::new(m.m[0][0], m.m[1][0]);
-    let y = Vector2::new(m.m[0][1], m.m[1][1]);
-    let (lx, ly) = (x.length(), y.length());
-    if lx == 0.0 || ly == 0.0 || (x.dot(y)).abs() > AXIS_PERPENDICULAR_TOLERANCE * lx * ly {
-        return Err(ApiError::bad_call("the image axes must be perpendicular"));
-    }
-    Ok(())
 }
 
+/// Mirrors a placement along one axis column while keeping the image where it is: the
+/// position moves by that axis, then the axis is negated.
 fn flip_column(m: &mut Matrix3, col: usize) {
-    m.m[0][col] = -m.m[0][col];
-    m.m[1][col] = -m.m[1][col];
+    m.m[0][2] += m.m[0][col];
+    m.m[1][2] += m.m[1][col];
+    m.m[0][col] *= -1.0;
+    m.m[1][col] *= -1.0;
 }
 
-/// The default canvas transform: unit axes scaled to [`DEFAULT_CM_PER_PIXEL`], image centre
-/// at the plane origin (`UNCERTAIN.md` U-IMG-1).
+/// The default canvas transform for an image of the given displayed size: it maps the unit
+/// image square onto a frame centred on the plane origin whose longer side is 1 cm. With
+/// `a` = height / width in f32, the frame is `s` × `s·a` with `s` = min(1 / a, 1); the
+/// position is the frame's lower-left corner.
 #[must_use]
-pub fn default_canvas_transform() -> Matrix3 {
+pub fn default_canvas_transform((width, height): (u32, u32)) -> Matrix3 {
+    #[allow(clippy::cast_precision_loss)]
+    let a = height as f32 / width as f32;
+    let fh = 1.0_f32 * a;
+    let r = 1.0_f32 / fh;
+    let s = if r <= 1.0 { r } else { 1.0 };
+    let (w, h) = (f64::from(s * 1.0), f64::from(s * fh));
     Matrix3::from_coordinate_system(
-        Point2::new(0.0, 0.0),
-        Vector2::new(DEFAULT_CM_PER_PIXEL, 0.0),
-        Vector2::new(0.0, DEFAULT_CM_PER_PIXEL),
+        Point2::new(w * -0.5, h * -0.5),
+        Vector2::new(w, 0.0),
+        Vector2::new(0.0, h),
     )
 }
 
@@ -89,7 +112,10 @@ pub struct CanvasInput {
     /// `isRenderable`.
     pub is_renderable: bool,
     image: EmbeddedImage,
-    transform: Matrix3,
+    /// The frame made from the image when the input was created.
+    frame: Matrix3,
+    /// The transform set on the input, if any.
+    explicit: Option<Matrix3>,
     /// `targetBaseFeature`: the id of the base feature to create in.
     pub target_base_feature: Option<u64>,
     creation_occurrence: Option<OccurrencePath>,
@@ -108,6 +134,7 @@ impl CanvasInput {
         let image = EmbeddedImage::load(image_filename)?;
         let planar = planar.ok_or_else(|| ApiError::bad_call("the planar entity is missing"))?;
         let plane = resolve_plane(host, &planar, false)?;
+        let frame = default_canvas_transform(image.display_size());
         Ok(Self {
             planar,
             plane,
@@ -116,7 +143,8 @@ impl CanvasInput {
             is_selectable: false,
             is_renderable: false,
             image,
-            transform: default_canvas_transform(),
+            frame,
+            explicit: None,
             target_base_feature: None,
             creation_occurrence: None,
         })
@@ -189,31 +217,29 @@ impl CanvasInput {
         self.plane
     }
 
-    /// `transform`: axes in columns 0 and 1, position in column 2 (plane parameter space).
+    /// `transform`: the transform set on the input, else the frame made from the image when
+    /// the input was created. It maps the unit image square into plane parameter space:
+    /// axes in columns 0 and 1, the lower-left corner in column 2.
     #[must_use]
-    pub const fn transform(&self) -> Matrix3 {
-        self.transform
+    pub fn transform(&self) -> Matrix3 {
+        self.explicit.unwrap_or(self.frame)
     }
 
-    /// `transform` (set).
-    ///
-    /// # Errors
-    /// Code 3 for a transform whose axes are zero or not perpendicular.
-    pub fn set_transform(&mut self, m: Matrix3) -> ApiResult<bool> {
-        validate_canvas_transform(&m)?;
-        self.transform = m;
-        Ok(true)
-    }
-
-    /// `flipHorizontal()`: negates the X column.
-    pub fn flip_horizontal(&mut self) -> bool {
-        flip_column(&mut self.transform, 0);
+    /// `transform` (set): any matrix is kept.
+    pub fn set_transform(&mut self, m: Matrix3) -> bool {
+        self.explicit = Some(m);
         true
     }
 
-    /// `flipVertical()`: negates the Y column.
+    /// `flipHorizontal()`: mirrors the set transform, or else the frame, along X.
+    pub fn flip_horizontal(&mut self) -> bool {
+        flip_column(self.explicit.as_mut().unwrap_or(&mut self.frame), 0);
+        true
+    }
+
+    /// `flipVertical()`: mirrors the set transform, or else the frame, along Y.
     pub fn flip_vertical(&mut self) -> bool {
-        flip_column(&mut self.transform, 1);
+        flip_column(self.explicit.as_mut().unwrap_or(&mut self.frame), 1);
         true
     }
 
@@ -364,42 +390,45 @@ impl Canvas {
         self.plane
     }
 
-    /// `transform`: kept in the same plane coordinates as the input's
-    /// (`UNCERTAIN.md` U-IMG-2).
+    /// `transform`: maps the unit image square into the plane's parameter space, as the
+    /// input's does.
     #[must_use]
     pub const fn transform(&self) -> Matrix3 {
         self.transform
     }
 
-    /// `transform` (set).
+    /// `transform` (set): the same matrix again changes nothing; otherwise the axes must be
+    /// perpendicular ([`validate_canvas_transform`]).
     ///
     /// # Errors
-    /// Code 3 for a transform whose axes are zero or not perpendicular.
+    /// Code 3 for axes that are not perpendicular.
     pub fn set_transform(&mut self, m: Matrix3) -> ApiResult<bool> {
+        if m == self.transform {
+            return Ok(true);
+        }
         validate_canvas_transform(&m)?;
         self.transform = m;
         Ok(true)
     }
 
-    /// `flipHorizontal()`.
+    /// `flipHorizontal()`: mirrors the image along X in place.
     pub fn flip_horizontal(&mut self) -> bool {
         flip_column(&mut self.transform, 0);
         true
     }
 
-    /// `flipVertical()`.
+    /// `flipVertical()`: mirrors the image along Y in place.
     pub fn flip_vertical(&mut self) -> bool {
         flip_column(&mut self.transform, 1);
         true
     }
 
     /// The model-space corners of the image (lower left, lower right, upper right, upper
-    /// left): the transform's axes scale image pixels and its position is the image centre.
+    /// left): the images of the unit square's corners under the transform, on the plane.
     #[must_use]
     pub fn corners(&self) -> [cw_math::Point3; 4] {
-        let (w, h) = (f64::from(self.image.width), f64::from(self.image.height));
-        [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|(u, v)| {
-            let p = self.transform.transform_point(Point2::new(u * w, v * h));
+        [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| {
+            let p = self.transform.transform_point(Point2::new(u, v));
             self.plane.origin + self.plane.x_axis * p.x + self.plane.y_axis * p.y
         })
     }
@@ -460,7 +489,9 @@ impl Canvases {
             is_selectable: input.is_selectable,
             is_renderable: input.is_renderable,
             image: input.image.clone(),
-            transform: input.transform,
+            transform: input
+                .explicit
+                .unwrap_or_else(|| default_canvas_transform(input.image.display_size())),
             is_light_bulb_on: true,
             is_derived: false,
             base_feature: input.target_base_feature,
