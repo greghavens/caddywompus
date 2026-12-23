@@ -431,6 +431,16 @@ pub enum Constraint2D {
         line2: Local,
         line2_body: usize,
     },
+    /// Symmetry of two circles (centres at their bodies' origins) about line
+    /// `line1 → line2` on `line_body`: built as the symmetry of the centres; the radii are
+    /// not tied. One row, the met test while both radii count as fixed: the distance from
+    /// the first centre's mirror image to the second centre plus `|r1 − r2|`.
+    SymmetricCircles {
+        geom: BodyPair,
+        line1: Local,
+        line2: Local,
+        line_body: usize,
+    },
     /// Point-point distance driven by dimension variable `var`: one row `d − |v|`, none
     /// while `d²` is below `1e-18`. Its derivative along the variable is taken as `−1`
     /// whatever the variable's sign.
@@ -526,6 +536,7 @@ impl Constraint2D {
             | Self::PointOnLine { geom, .. }
             | Self::AngleLimit { geom, .. }
             | Self::MirroredPoints { geom, .. }
+            | Self::SymmetricCircles { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
             | Self::PointLineVarDistance { geom, .. }
             | Self::SignedPointLineVarDistance { geom, .. }
@@ -660,6 +671,7 @@ impl Constraint2D {
                 | Self::OffsetCircles { .. }
                 | Self::CircleVarDistance { .. }
                 | Self::OffsetCirclesVar { .. }
+                | Self::SymmetricCircles { .. }
         )
     }
 
@@ -716,7 +728,10 @@ impl Constraint2D {
                 let k = (value / pi).round();
                 if (value - k * pi).abs() < 1e-12 { 0 } else { 2 }
             }
-            Self::Perpendicular { .. } | Self::MirroredPoints { .. } | Self::AngleLimit { .. } => 2,
+            Self::Perpendicular { .. }
+            | Self::MirroredPoints { .. }
+            | Self::SymmetricCircles { .. }
+            | Self::AngleLimit { .. } => 2,
             Self::CoincidentPoints { .. }
             | Self::PointPointDistance { .. }
             | Self::PointLineDistance { .. }
@@ -772,6 +787,7 @@ impl Constraint2D {
             Self::PointLineLimit { .. } => "PointLineLimit",
             Self::PointOnLine { .. } => "PointOnLine",
             Self::MirroredPoints { .. } => "MirroredPoints",
+            Self::SymmetricCircles { .. } => "SymmetricCircles",
             Self::AngleLimit { .. } => "AngleLimit",
             Self::PointPointVarDistance { .. } => "PointPointVarDistance",
             Self::PointLineVarDistance { .. } => "PointLineVarDistance",
@@ -825,6 +841,13 @@ impl Constraint2D {
             } => {
                 out.extend([*point1_body, *line1_body, *point2_body, *line2_body]);
             }
+            Self::SymmetricCircles {
+                geom, line_body, ..
+            } => {
+                out.extend(geom.body_a);
+                out.extend(geom.body_b);
+                out.push(*line_body);
+            }
             other => {
                 let g = other.geom();
                 out.extend(g.body_a);
@@ -861,6 +884,7 @@ impl Constraint2D {
             | Self::PointLineLimit { geom, .. }
             | Self::PointOnLine { geom, .. }
             | Self::AngleLimit { geom, .. }
+            | Self::SymmetricCircles { geom, .. }
             | Self::MirroredPoints { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
             | Self::PointLineVarDistance { geom, .. }
@@ -914,6 +938,7 @@ impl Constraint2D {
                 *line1_body = f(*line1_body);
                 *line2_body = f(*line2_body);
             }
+            Self::SymmetricCircles { line_body, .. } => *line_body = f(*line_body),
             _ => {}
         }
     }
@@ -1465,6 +1490,23 @@ impl Constraint2D {
                 } else {
                     p.minus(l1).len()
                 };
+            }
+            Self::SymmetricCircles {
+                geom,
+                line1,
+                line2,
+                line_body,
+            } => {
+                let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let c1 = ctx.pose(a).origin();
+                let c2 = ctx.pose(b).origin();
+                let l1 = pt(*line_body, *line1);
+                let d = pt(*line_body, *line2).minus(l1);
+                let u = d.scale(R::c(1.0) / d.len());
+                let n = V2::new(-u.y, u.x);
+                let sd = u.cross(c1.minus(l1));
+                let image = c1.minus(n.scale(sd + sd));
+                out[0] = image.minus(c2).len() + (ctx.radius(a) - ctx.radius(b)).abs();
             }
             Self::MirroredPoints {
                 geom,
