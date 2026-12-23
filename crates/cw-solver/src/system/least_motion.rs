@@ -335,6 +335,7 @@ impl ConstraintSystem {
             if let Constraint2D::PointPointDistance { value: v, .. }
             | Constraint2D::PointLineDistance { value: v, .. }
             | Constraint2D::LineLineDistance { value: v, .. }
+            | Constraint2D::SignedPointLineDistance { value: v, .. }
             | Constraint2D::DirectionAngle { value: v, .. } = c
             {
                 *v = value;
