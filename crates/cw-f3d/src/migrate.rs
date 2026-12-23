@@ -184,38 +184,69 @@ pub fn migrate_part(
 ///
 /// As [`migrate_part`].
 pub fn migrate_object(object: &Object, versions: &dyn Fn(&str) -> Option<u32>) -> Result<Object> {
+    let type_id = object.type_id;
     let values: Vec<Value> = object.members.iter().map(|(_, v)| v.clone()).collect();
-    let m = migrate_part(object.type_id, object.version, &values, versions)?;
-    object_from(
-        object.type_id,
-        m.version,
-        m.values,
-        object.base.as_deref(),
-        versions,
-    )
-}
-
-fn object_from(
-    type_id: &'static str,
-    version: u32,
-    values: Vec<Value>,
-    base: Option<&Object>,
-    versions: &dyn Fn(&str) -> Option<u32>,
-) -> Result<Object> {
+    let m = migrate_part(type_id, object.version, &values, versions)?;
     let s = schema(type_id.as_bytes())
         .ok_or_else(|| invalid(format!("type {type_id} has no schema")))?;
-    let layout = s.layout(version).unwrap_or(&[]);
-    let members = layout.iter().map(|m| m.name).zip(values).collect();
-    let base = match base {
-        Some(b) => Some(Box::new(migrate_object(b, versions)?)),
-        None => None,
+    let layout = s.layout(m.version).unwrap_or(&[]);
+    let members = layout.iter().map(|m| m.name).zip(m.values).collect();
+    let base = match (object.base.as_deref(), s.base) {
+        (Some(b), _) => Some(Box::new(migrate_object(b, versions)?)),
+        (None, Some(b)) => Some(Box::new(gained_base(object, b)?)),
+        (None, None) => None,
     };
     Ok(Object {
         type_id,
-        version,
+        version: m.version,
         members,
         base,
     })
+}
+
+/// A value type that gained its base type: the type, the first version stored with the base
+/// part, and the fields it stored itself until then that the base type now holds, as (stored
+/// slot, base slot).
+type MovedToBase = (&'static str, u32, &'static [(u16, u16)]);
+
+/// The value types that gained their base type ([`MovedToBase`]).
+const MOVED_TO_BASE: &[MovedToBase] = &[
+    // a sheet metal rule's flag, id and name
+    (
+        "7F771E57-6399-481E-BF51-D27B05D12788",
+        3,
+        &[(2, 0), (11, 1), (14, 2)],
+    ),
+    // a joint occurrence's state: its occurrence
+    ("C3244640-3DD5-42BD-9F7E-139C09CF1EA3", 1, &[(0, 0)]),
+    // a joint occurrence state: whether it is suppressed
+    ("E9577D96-F5AA-4B6A-B7DE-AB4B6FA509D1", 2, &[(7, 0)]),
+];
+
+/// The base part of type `base` for `object`, a value stored before its type had one: a new
+/// base part holding the fields the object stored itself ([`MOVED_TO_BASE`]).
+fn gained_base(object: &Object, base: &str) -> Result<Object> {
+    let mut part = fresh(base)?;
+    let Some((_, _, moves)) = MOVED_TO_BASE
+        .iter()
+        .find(|(t, below, _)| *t == object.type_id && object.version < *below)
+    else {
+        return Ok(part);
+    };
+    let s = schema(object.type_id.as_bytes())
+        .ok_or_else(|| invalid(format!("type {} has no schema", object.type_id)))?;
+    let bs =
+        schema(base.as_bytes()).ok_or_else(|| invalid(format!("type {base} has no schema")))?;
+    for &(from, to) in *moves {
+        let j = (0..object.members.len())
+            .find(|&j| s.slot_at(object.version, j) == Some(from))
+            .ok_or_else(|| invalid(format!("{} has no stored slot {from}", object.type_id)))?;
+        let k = (0..part.members.len())
+            .find(|&k| bs.slot_at(part.version, k) == Some(to))
+            .ok_or_else(|| invalid(format!("{base} has no slot {to}")))?;
+        part.members[k].1 = object.members[j].1.clone();
+    }
+    Ok(part)
 }
 
 fn carry(
@@ -491,6 +522,35 @@ fn invalid(message: String) -> F3dError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A value stored before its type had a base type gains the base part, holding the field
+    /// it stored itself.
+    #[test]
+    fn a_value_that_gained_a_base_moves_its_field_into_it() {
+        let id = "E9577D96-F5AA-4B6A-B7DE-AB4B6FA509D1";
+        let s = schema(id.as_bytes()).unwrap();
+        let layout = s.layout(1).unwrap();
+        let members = (0..layout.len())
+            .map(|k| {
+                let v = if s.slot_at(1, k) == Some(7) {
+                    Value::Bool(1)
+                } else {
+                    zero(&layout[k].encoding).unwrap()
+                };
+                (layout[k].name, v)
+            })
+            .collect();
+        let stored = Object {
+            type_id: s.id,
+            version: 1,
+            members,
+            base: None,
+        };
+        let m = migrate_object(&stored, &|_| None).unwrap();
+        let base = m.base.expect("a base part");
+        assert_eq!(base.type_id, "fb5325c6-2345-49f4-b584-f63b50a85390");
+        assert_eq!(base.members[0].1, Value::Bool(1));
+    }
 
     /// Every constructor default names a member of its type at the registered version, among
     /// fixed layouts too.

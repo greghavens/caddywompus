@@ -32,6 +32,9 @@ pub struct Rule {
     pub action: Action,
 }
 
+/// The nil id, as a narrow string.
+const NIL_ID: Initial = Initial::Narrow(b"00000000-0000-0000-0000-000000000000");
+
 /// The rules, sorted by type id (byte-wise).
 pub static RULES: &[Rule] = &[
     // visual analyses stored at an older version have not yet created the analyses that
@@ -133,6 +136,33 @@ pub static RULES: &[Rule] = &[
         id: "76E0BCA2-2B9B-46D4-8A3B-C618C262EB8F",
         versions: (0, 1),
         action: Action::Copy(Field::Slot(1), Field::Slot(9)),
+    },
+    // a sheet metal rule stored before it had its three library ids has the nil id in each
+    Rule {
+        id: "7F771E57-6399-481E-BF51-D27B05D12788",
+        versions: (0, 4),
+        action: Action::Set(Field::Slot(19), NIL_ID),
+    },
+    Rule {
+        id: "7F771E57-6399-481E-BF51-D27B05D12788",
+        versions: (0, 4),
+        action: Action::Set(Field::Slot(20), NIL_ID),
+    },
+    Rule {
+        id: "7F771E57-6399-481E-BF51-D27B05D12788",
+        versions: (0, 4),
+        action: Action::Set(Field::Slot(21), NIL_ID),
+    },
+    // and stored before it had two more, the nil id in those
+    Rule {
+        id: "7F771E57-6399-481E-BF51-D27B05D12788",
+        versions: (0, 6),
+        action: Action::Set(Field::Slot(23), NIL_ID),
+    },
+    Rule {
+        id: "7F771E57-6399-481E-BF51-D27B05D12788",
+        versions: (0, 6),
+        action: Action::Set(Field::Slot(24), NIL_ID),
     },
     // a revolve stored before its axis could be projected projects it
     Rule {
