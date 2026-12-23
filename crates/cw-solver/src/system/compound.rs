@@ -830,7 +830,42 @@ impl ConstraintSystem {
             // the unit normal `e` towards the centre (the line's left normal when the centre
             // is on the line). With a fixed radius: `Q` on the line, the stick's point
             // `Q + r·e` on the centre, and the stick kept parallel to the line.
-            Constraint2D::TangentLineCircle { geom, line1, line2 } => {
+            // A line-circle tangency with a gap and a fixed radius: the centre's signed
+            // distance from the line, turned so the centre is on its left, is the radius
+            // less the gap.
+            Constraint2D::TangentLineCircle {
+                geom,
+                line1,
+                line2,
+                gap,
+            } if gap.abs() > lin && self.radii_fixed(c) => {
+                let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let r = self.radius(cb).unwrap_or(0.0);
+                let o = self.world_point(lb, *line1);
+                let d = self.world_point(lb, *line2).minus(o);
+                let centre = self.world_point(cb, Local::pt(0.0, 0.0));
+                let (a, b) = if d.unit().cross(centre.minus(o)) < 0.0 {
+                    (
+                        *line1,
+                        Local::pt(2.0 * line1.x - line2.x, 2.0 * line1.y - line2.y),
+                    )
+                } else {
+                    (*line1, *line2)
+                };
+                let piece = Constraint2D::SignedPointLineDistance {
+                    geom: pair(cb, lb),
+                    point: Local::pt(0.0, 0.0),
+                    line1: a,
+                    line2: b,
+                    value: r - gap,
+                };
+                (Shape::Single, vec![(self.next_seq(), piece)])
+            }
+            Constraint2D::TangentLineCircle {
+                geom, line1, line2, ..
+            } => {
                 let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
                     return (Shape::Direct, Vec::new());
                 };
