@@ -1240,6 +1240,27 @@ impl ConstraintSystem {
             self.aux
                 .push(ellipse.closest_param(crate::geom::V2::new(bias.x, bias.y), 0.0));
         }
+        if let Constraint2D::TangentEllipses {
+            ellipse1,
+            ellipse2,
+            bias1,
+            bias2,
+            aux,
+            ..
+        } = &mut c
+        {
+            // Each parameter starts at its ellipse's point closest to its bias point,
+            // then both go to the ellipses' nearest points; the factor starts at zero.
+            let t1 = ellipse1.closest_param(crate::geom::V2::new(bias1.x, bias1.y), 0.0);
+            let t2 = ellipse2.closest_param(crate::geom::V2::new(bias2.x, bias2.y), 0.0);
+            for (slot, v) in aux.iter_mut().zip([t1, t2, 0.0]) {
+                *slot = self.aux.len();
+                self.aux.push(v);
+            }
+        }
+        if let Constraint2D::TangentEllipses { .. } = &c {
+            self.tangent_ellipses_start(&c);
+        }
         if let Constraint2D::LineLineDistance { value, .. } = &c
             && value.abs() < self.tol.linear_tolerance()
         {
@@ -2172,9 +2193,19 @@ impl ConstraintSystem {
                     }
                 }
             }
-            // A circle tangent to an ellipse brings its parameter.
-            if let Constraint2D::TangentCircleEllipse { aux, .. } = &cons[i] {
-                for &id in aux {
+            // A circle tangent to an ellipse brings its parameter; two tangent ellipses
+            // their parameters and the tangents' factor.
+            if let Constraint2D::TangentCircleEllipse { aux: [id], .. }
+            | Constraint2D::TangentEllipses {
+                aux: [id, _, _], ..
+            } = &cons[i]
+                && *id < self.aux.len()
+                && !unknowns.contains(&Unknown::Aux(*id))
+            {
+                unknowns.push(Unknown::Aux(*id));
+            }
+            if let Constraint2D::TangentEllipses { aux: [_, a, b], .. } = &cons[i] {
+                for &id in [a, b] {
                     if id < self.aux.len() && !unknowns.contains(&Unknown::Aux(id)) {
                         unknowns.push(Unknown::Aux(id));
                     }
@@ -2863,6 +2894,7 @@ impl ConstraintSystem {
                     | Constraint2D::PerpendicularLineEllipse { .. }
                     | Constraint2D::TangentLineEllipse { .. }
                     | Constraint2D::TangentCircleEllipse { .. }
+                    | Constraint2D::TangentEllipses { .. }
                     | Constraint2D::PerpendicularLineBSpline { .. }
             );
             rows[row].is_finite() && (rows[row].abs() < tol || inclusive && rows[row].abs() <= tol)
@@ -3357,6 +3389,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PerpendicularLineEllipse { geom, .. }
         | Constraint2D::TangentLineEllipse { geom, .. }
         | Constraint2D::TangentCircleEllipse { geom, .. }
+        | Constraint2D::TangentEllipses { geom, .. }
         | Constraint2D::PerpendicularLineBSpline { geom, .. }
         | Constraint2D::PerpendicularLineCurve { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
@@ -3661,6 +3694,25 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
                 args.push(JournalArg::Number(v));
             }
             args.push(JournalArg::Flag(*use_bias));
+        }
+        Constraint2D::TangentEllipses {
+            geom,
+            ellipse1,
+            ellipse2,
+            bias1,
+            bias2,
+            angle,
+            ..
+        } => {
+            push_geom(*geom);
+            for e in [ellipse1, ellipse2] {
+                for v in [e.center.x, e.center.y, e.major.x, e.major.y, e.a, e.b] {
+                    args.push(JournalArg::Number(v));
+                }
+            }
+            for v in [*angle, bias1.x, bias1.y, bias2.x, bias2.y] {
+                args.push(JournalArg::Number(v));
+            }
         }
         Constraint2D::TangentCircleEllipse {
             geom,
