@@ -8,6 +8,7 @@
 mod base;
 mod build;
 mod cyclide;
+mod deriv;
 pub mod data;
 mod domain;
 mod eval;
@@ -20,6 +21,7 @@ pub mod problem;
 mod props;
 pub mod registry;
 mod roots;
+mod simplify;
 pub mod transf;
 
 pub use data::{DataKind, LawData};
