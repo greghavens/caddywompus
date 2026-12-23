@@ -22,6 +22,7 @@ pub mod error;
 pub mod facet;
 pub mod manager;
 
+mod contact;
 mod extent;
 mod face_area;
 mod face_eval;
