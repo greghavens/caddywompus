@@ -31,7 +31,7 @@
 //!   on the line).
 
 use super::{ConstraintSystem, Snapshot};
-use crate::constraints::{BodyPair, Constraint2D, Ctx, Local};
+use crate::constraints::{BodyPair, Constraint2D, Ctx, DistanceMode, Local};
 use crate::geom::V2;
 use crate::rigid::RigidBody;
 
@@ -172,6 +172,18 @@ impl ConstraintSystem {
     /// re-project every constraint.
     pub(super) fn prepare(&mut self) {
         let lin = self.tol.linear_tolerance();
+        // An at-most distance whose value is zero is an equal distance from now on.
+        let zeroed: Vec<usize> = self
+            .modes
+            .iter()
+            .filter(|(id, (mode, _))| {
+                *mode == DistanceMode::AtMost && self.value(**id) == Some(0.0)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in zeroed {
+            self.modes.remove(&id);
+        }
         let items: Vec<(usize, Constraint2D, bool)> = self
             .constraints
             .iter()
@@ -179,7 +191,7 @@ impl ConstraintSystem {
             .collect();
         for (id, c, sense) in items {
             let fixed = self.radii_fixed(&c);
-            let c = self.effective(&c);
+            let c = self.moded(id, self.effective(&c));
             let value = c.value().unwrap_or(0.0);
             let kind = c.kind_name();
             // A constraint never built compares against the sentinel value.
@@ -224,6 +236,51 @@ impl ConstraintSystem {
         };
         self.solve_mode & crate::system::solve_mode::RADII_AS_FIXED != 0
             || !(c.uses_radius() && circles.iter().any(|&b| self.is_radius_variable(b)))
+    }
+
+    /// The one-sided bound an at-most or at-least distance is solved as (the constraint
+    /// itself otherwise): its operands with the value the mode was set at.
+    fn moded(&self, id: usize, c: Constraint2D) -> Constraint2D {
+        let Some(&(mode, value)) = self.modes.get(&id) else {
+            return c;
+        };
+        let at_most = mode == DistanceMode::AtMost;
+        match c {
+            Constraint2D::PointPointDistance {
+                geom,
+                local1,
+                local2,
+                signed: false,
+                ..
+            } => Constraint2D::PointPointLimit {
+                geom,
+                local1,
+                local2,
+                value,
+                at_most,
+            },
+            Constraint2D::PointLineDistance {
+                geom,
+                point,
+                point_body,
+                line1,
+                line1_body,
+                line2,
+                line2_body,
+                ..
+            } => Constraint2D::PointLineLimit {
+                geom,
+                point,
+                point_body,
+                line1,
+                line1_body,
+                line2,
+                line2_body,
+                value,
+                at_most,
+            },
+            other => other,
+        }
     }
 
     /// The constraint a compound is built as. A tangency of two circles with fixed radii
@@ -273,6 +330,11 @@ impl ConstraintSystem {
         let ang = self.tol.angular_tolerance();
         let helper = |k: usize| HELPER_BASE + k;
         match c {
+            // A one-sided bound stands in for its distance under the distance's own
+            // attach order.
+            Constraint2D::PointPointLimit { .. } | Constraint2D::PointLineLimit { .. } => {
+                (Shape::Single, vec![(self.seq_of(id), c.clone())])
+            }
             Constraint2D::PointPointDistance {
                 geom,
                 local1,
