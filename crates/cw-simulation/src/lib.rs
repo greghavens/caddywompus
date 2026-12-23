@@ -57,6 +57,7 @@ pub mod study;
 pub mod units;
 pub mod values;
 pub mod variations;
+pub mod voxeliser;
 pub mod vtkio;
 
 pub use connectors::{
