@@ -214,6 +214,37 @@ pub struct Rule {
     /// length and width for a trace. The built-in teardrop rule of identity 24 keeps its
     /// ratios in the trace pair; every other teardrop rule in the first pair.
     pub teardrop: [Option<f64>; 4],
+    /// The sizing of the annular ring, solder mask and stencil kinds.
+    pub sizing: Option<Sizing>,
+}
+
+/// How an annular ring, solder mask or stencil rule sizes its result: either an
+/// absolute length, or a fraction of the reference size clamped to a minimum and
+/// maximum.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sizing {
+    /// Calculated (fraction, clamped) rather than absolute.
+    pub calculated: bool,
+    /// The absolute length.
+    pub absolute: i32,
+    /// The fraction of the reference size.
+    pub percentage: f64,
+    /// The smallest calculated length.
+    pub minimum: i32,
+    /// The largest calculated length.
+    pub maximum: i32,
+    /// Whether sizes are adjusted automatically.
+    pub auto_resize: bool,
+    /// Solder mask: whether vias are tented automatically.
+    pub auto_tent: bool,
+    /// Solder mask: vias with a drill up to this length are tented.
+    pub tent_vias: Option<i32>,
+    /// Inner annular rings: whether the inner ring follows the outer one.
+    pub match_outer: Option<bool>,
+    /// Non-functional pads: whether they are removed.
+    pub remove_nf_pads: Option<bool>,
+    /// The layers on which the library pad diameter is honoured, as a bit set.
+    pub use_diameter: Option<i32>,
 }
 
 /// The built-in identity of the teardrop rule whose ratios are the trace pair.
@@ -268,6 +299,7 @@ impl Rule {
             preferred: None,
             gap_factor: None,
             teardrop: [None; 4],
+            sizing: None,
         }
     }
 
