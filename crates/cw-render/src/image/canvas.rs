@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use cw_math::{Matrix3, Point2, Vector2};
 
 use super::file::EmbeddedImage;
-use super::{ImageGeometryHost, PlaneFrame, default_feature_name};
+use super::{ImageGeometryHost, PlaneFrame, image_base_name, unique_name};
 use crate::error::{ApiError, ApiResult};
 use crate::host::{EntityRef, OccurrencePath};
 
@@ -475,13 +475,18 @@ impl Canvases {
             .ok_or_else(|| ApiError::deleted("the canvas no longer exists"))
     }
 
-    /// `add(input)`: makes the canvas; the caller inserts its timeline item at the marker.
+    /// `add(input)`: makes the canvas, named after its image file ([`image_base_name`], or
+    /// `Canvas` when that is empty) made unique among the other canvases; the caller inserts
+    /// its timeline item at the marker.
     pub fn add(&mut self, input: &CanvasInput) -> CanvasId {
+        let base = image_base_name(&input.image);
+        let base = if base.is_empty() { "Canvas".to_owned() } else { base };
+        let name = unique_name(&base, self.items.iter().map(|c| c.name.as_str()));
         self.next += 1;
         let id = CanvasId(self.next);
         self.items.push(Canvas {
             id,
-            name: default_feature_name(&input.image),
+            name,
             planar: input.planar.clone(),
             plane: input.plane,
             opacity: (f64::from(input.opacity) / 100.0) as f32,
