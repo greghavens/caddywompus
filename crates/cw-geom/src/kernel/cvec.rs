@@ -18,15 +18,15 @@ use super::interval::{Bounds, Interval};
 /// The smallest squared length a vector can be scaled to unit length from.
 const UNIT_LENGTH_SQ_MIN: f64 = 1e-20;
 /// The kernel's machine resolution.
-pub(crate) const RESMCH: f64 = 1e-11;
+pub const RESMCH: f64 = 1e-11;
 /// The most derivatives a curve point evaluates.
 const MAX_DERIVS: usize = 5;
 /// The kernel's angular resolution.
-pub(crate) const RESNOR: f64 = 1e-10;
+pub const RESNOR: f64 = 1e-10;
 /// The kernel's absolute resolution; the application reports this same value at run time.
-pub(crate) const RESABS: f64 = 1e-6;
+pub const RESABS: f64 = 1e-6;
 /// The kernel's "no value" marker.
-pub(crate) const NULL_VALUE: f64 = 1e37;
+pub const NULL_VALUE: f64 = 1e37;
 /// The kernel's large value, `√1e37`.
 const LARGE_VALUE: f64 = f64::from_bits(0x43C5_F155_6383_BEAE);
 /// The range length point inversion assumes on a curve without a bounded range.
@@ -39,7 +39,7 @@ const TANGENT_SEARCH_STEPS: i32 = 100;
 const DAMPING_TRIES: i32 = 10;
 
 /// Whether every component of `v` lies within `tol` of zero and `|v|² ≤ tol²`.
-pub(crate) fn is_zero(v: [f64; 3], tol: f64) -> bool {
+pub fn is_zero(v: [f64; 3], tol: f64) -> bool {
     -tol <= v[0]
         && -tol <= v[1]
         && -tol <= v[2]
@@ -60,12 +60,12 @@ enum Exit {
 }
 
 /// `x² + y² + z²` in that order.
-pub(crate) fn len_sq(a: [f64; 3]) -> f64 {
+pub fn len_sq(a: [f64; 3]) -> f64 {
     a[0] * a[0] + a[1] * a[1] + a[2] * a[2]
 }
 
 /// The kernel's unit vector of `a`.
-pub(crate) fn normalise(a: [f64; 3]) -> [f64; 3] {
+pub fn normalise(a: [f64; 3]) -> [f64; 3] {
     let l2 = len_sq(a);
     if l2 >= UNIT_LENGTH_SQ_MIN {
         let l = l2.sqrt();
@@ -77,7 +77,8 @@ pub(crate) fn normalise(a: [f64; 3]) -> [f64; 3] {
 
 /// A point on a kernel curve.
 #[derive(Clone, Debug)]
-pub(crate) struct Cvec<'a> {
+pub struct Cvec<'a> {
+    /// The curve.
     pub curve: &'a KernelCurve,
     /// The parameter.
     pub t: f64,
@@ -89,7 +90,8 @@ pub(crate) struct Cvec<'a> {
 }
 
 impl<'a> Cvec<'a> {
-    pub(crate) fn new(curve: &'a KernelCurve, t: f64, side: i8) -> Self {
+    /// The point at `t` on `curve`, looked at from `side`, evaluated on demand.
+    pub fn new(curve: &'a KernelCurve, t: f64, side: i8) -> Self {
         Self {
             curve,
             t,
@@ -100,20 +102,20 @@ impl<'a> Cvec<'a> {
     }
 
     /// Moves the point to `t` on the same side, dropping what was evaluated.
-    pub(crate) fn overwrite(&mut self, t: f64, side: i8) {
+    pub fn overwrite(&mut self, t: f64, side: i8) {
         self.t = t;
         self.side = side;
         self.data = None;
     }
 
     /// The number of derivatives evaluated so far, `None` before the first evaluation.
-    pub(crate) fn evaluated(&self) -> Option<usize> {
+    pub fn evaluated(&self) -> Option<usize> {
         self.data.as_ref().map(|d| d.derivs.len())
     }
 
     /// Makes sure at least `n` derivatives (at most five) have been evaluated; returns how
     /// many there are, `None` when the curve cannot be evaluated.
-    pub(crate) fn prepare(&mut self, n: usize) -> Option<usize> {
+    pub fn prepare(&mut self, n: usize) -> Option<usize> {
         let n = n.min(MAX_DERIVS);
         if self.evaluated().is_none_or(|have| have < n) {
             self.data = Some(self.curve.evaluate(self.t, n, self.side)?);
@@ -122,13 +124,13 @@ impl<'a> Cvec<'a> {
     }
 
     /// The position.
-    pub(crate) fn p(&mut self) -> [f64; 3] {
+    pub fn p(&mut self) -> [f64; 3] {
         self.prepare(0);
         self.data.as_ref().map_or([0.0; 3], |d| d.point)
     }
 
     /// The `k`-th derivative (`k ≥ 1`), zero when it cannot be evaluated.
-    pub(crate) fn d(&mut self, k: usize) -> [f64; 3] {
+    pub fn d(&mut self, k: usize) -> [f64; 3] {
         self.prepare(k);
         self.data
             .as_ref()
@@ -137,7 +139,7 @@ impl<'a> Cvec<'a> {
     }
 
     /// The unit tangent.
-    pub(crate) fn tangent(&mut self) -> [f64; 3] {
+    pub fn tangent(&mut self) -> [f64; 3] {
         let t1 = normalise(self.d(1));
         if t1 != [0.0; 3] {
             return t1;
@@ -157,7 +159,7 @@ impl<'a> Cvec<'a> {
     }
 
     /// The curvature vector.
-    pub(crate) fn curvature(&mut self) -> [f64; 3] {
+    pub fn curvature(&mut self) -> [f64; 3] {
         if self.prepare(2).is_none_or(|n| n < 2) {
             return [0.0; 3];
         }
@@ -227,7 +229,7 @@ impl<'a> Cvec<'a> {
     /// - With `|P′| > 1e-10`: `(P″ − k·P′) / |P′|`, where `k = (P″·P′) / |P′|²`.
     /// - Otherwise from the higher derivatives (see [`Self::tangents`]), zero when they give
     ///   none.
-    pub(crate) fn tangent_rate(&mut self) -> [f64; 3] {
+    pub fn tangent_rate(&mut self) -> [f64; 3] {
         self.ensure(2);
         let p1 = self.held_d(1);
         let s2 = (p1[0] * p1[0] + p1[1] * p1[1]) + p1[2] * p1[2];
@@ -335,7 +337,7 @@ impl<'a> Cvec<'a> {
     ///   resolution.
     // The negated comparisons keep the kernel's outcome for NaN.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    pub(crate) fn relax(&mut self, x: [f64; 3]) -> bool {
+    pub fn relax(&mut self, x: [f64; 3]) -> bool {
         if let KernelCurve::Straight {
             root,
             direction,
