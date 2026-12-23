@@ -1629,9 +1629,7 @@ impl Design {
             let ids = vec![col.id.clone()];
             match &col.target {
                 Target::Property(..) => {
-                    return Err(DesignError::internal(
-                        "a property column cannot be deleted",
-                    ));
+                    return Err(DesignError::internal("a property column cannot be deleted"));
                 }
                 Target::Appearance(super::table::AssetTarget::Root)
                 | Target::Material(super::table::AssetTarget::Root)
