@@ -19,6 +19,13 @@ use crate::types::EntryKey;
 /// A sketch curve from one of the sketch layer's creators, in sketch space (cm).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SketchCurveInput {
+    /// `SketchLines.addByTwoPoints`.
+    Line {
+        /// The start point.
+        start: [f64; 3],
+        /// The end point.
+        end: [f64; 3],
+    },
     /// `SketchArcs.addByCenterStartEnd`.
     ArcCenterStartEnd {
         /// The centre.
@@ -182,6 +189,12 @@ impl SketchGeometry {
     pub(crate) fn apply_curve_input(&mut self, input: &SketchCurveInput) -> DesignResult<()> {
         let s = &mut self.sketch;
         match input {
+            SketchCurveInput::Line { start, end } => s
+                .add_line_by_two_points(
+                    Some(PointArg::Raw(p3(*start))),
+                    Some(PointArg::Raw(p3(*end))),
+                )
+                .map(drop),
             SketchCurveInput::ArcCenterStartEnd { center, start, end } => s
                 .add_arc_by_center_start_end(
                     Some(PointArg::Raw(p3(*center))),
