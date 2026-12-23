@@ -35,7 +35,7 @@ use cw_math::Matrix4;
 use crate::feature::FeatureId;
 
 /// One element of a pattern or mirror (`PatternElement`, M-Z §4.6).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PatternElement {
     /// The id within the pattern: the values used in `suppressedElementsIds`.
     /// Fresh patterns enumerate zero-based ids along the first direction first
@@ -53,6 +53,9 @@ pub struct PatternElement {
     /// identity (M-Z §4.6). The matrix value itself is a capture item
     /// (`UNCERTAIN.md`); the identity flag is the settled observable.
     is_identity_transform: bool,
+    /// The element's placement relative to the parent objects, when the
+    /// owning pattern supplies one.
+    placement: Option<Matrix4>,
 }
 
 impl PatternElement {
@@ -65,7 +68,15 @@ impl PatternElement {
             name,
             // The first element (id 0) always carries the identity transform.
             is_identity_transform: id == 0,
+            placement: None,
         }
+    }
+
+    /// The element with its placement matrix.
+    #[must_use]
+    pub(crate) const fn with_placement(mut self, placement: Matrix4) -> Self {
+        self.placement = Some(placement);
+        self
     }
 
     /// The id within the pattern (the `suppressedElementsIds` value space).
@@ -120,7 +131,10 @@ impl PatternElement {
     /// `UNCERTAIN.md`).
     #[must_use]
     pub fn transform(&self) -> Option<Matrix4> {
-        self.is_identity_transform.then_some(Matrix4::IDENTITY)
+        if self.is_identity_transform {
+            return Some(Matrix4::IDENTITY);
+        }
+        self.placement
     }
 }
 
@@ -147,9 +161,111 @@ enum ElementsRepr {
         count: u64,
         suppressed: Vec<u64>,
     },
+    /// A rectangular grid with its quantity history.
+    Grid(GridElements),
+}
+
+/// The elements of a rectangular grid. Each grid cell (i, j) keeps its place
+/// in the list for as long as every later grid still holds it; a quantity
+/// edit drops the cells outside the new grid and appends the new cells in
+/// increasing id order. The id of cell (i, j) is `i + j × quantityOne` with
+/// the current quantity, and its name suffix depends on (i, j) only.
+#[derive(Clone, Debug)]
+pub(crate) struct GridElements {
+    pub(crate) parent: FeatureId,
+    /// The (quantityOne, quantityTwo) grids, oldest first; the last is current.
+    pub(crate) history: Vec<(u64, u64)>,
+    pub(crate) suppressed: Vec<u64>,
+    /// The per-step translations along direction one and direction two.
+    pub(crate) steps: Option<([f64; 3], [f64; 3])>,
+}
+
+impl GridElements {
+    /// The current grid.
+    fn current(&self) -> (u64, u64) {
+        self.history.last().copied().unwrap_or((0, 0))
+    }
+
+    /// The cells held by every grid from `k` on.
+    fn kept_from(&self, k: usize) -> (u64, u64) {
+        self.history[k..]
+            .iter()
+            .fold((u64::MAX, u64::MAX), |(a, b), &(x, y)| (a.min(x), b.min(y)))
+    }
+
+    fn count(&self) -> u64 {
+        let (a, b) = self.current();
+        a.saturating_mul(b)
+    }
+
+    /// The grid cell at list position `index`.
+    fn cell(&self, mut index: u64) -> Option<(u64, u64)> {
+        let mut before = (0u64, 0u64);
+        for k in 0..self.history.len() {
+            let (a1, a2) = self.kept_from(k);
+            let (b1, b2) = before;
+            let narrow = a1 - b1;
+            let first = b2.saturating_mul(narrow);
+            let added = a1.saturating_mul(a2).saturating_sub(b1.saturating_mul(b2));
+            if index < added {
+                return Some(if index < first {
+                    (b1 + index % narrow, index / narrow)
+                } else {
+                    let rest = index - first;
+                    (rest % a1, b2 + rest / a1)
+                });
+            }
+            index -= added;
+            before = (a1, a2);
+        }
+        None
+    }
+
+    fn element(&self, (i, j): (u64, u64)) -> PatternElement {
+        let (q1, _) = self.current();
+        let id = i.saturating_add(j.saturating_mul(q1));
+        let n = u128::from(i) + u128::from(j);
+        let suffix = n * (n + 1) / 2 + u128::from(i) + 2;
+        let mut element = PatternElement::new(id, self.parent, format!("Occurrence{suffix}"));
+        element.is_identity_transform = i == 0 && j == 0;
+        element.is_suppressed = self.suppressed.contains(&id);
+        if let Some((s1, s2)) = self.steps {
+            let (fi, fj) = (i as f64, j as f64);
+            let t = [
+                fi * s1[0] + fj * s2[0],
+                fi * s1[1] + fj * s2[1],
+                fi * s1[2] + fj * s2[2],
+            ];
+            element = element.with_placement(Matrix4::from_translation(cw_math::Vector3::new(
+                t[0], t[1], t[2],
+            )));
+        }
+        element
+    }
+
+    fn item(&self, index: u64) -> Option<PatternElement> {
+        self.cell(index).map(|c| self.element(c))
+    }
+
+    fn by_id(&self, id: u64) -> Option<PatternElement> {
+        let (q1, q2) = self.current();
+        if q1 == 0 {
+            return None;
+        }
+        let (i, j) = (id % q1, id / q1);
+        (j < q2).then(|| self.element((i, j)))
+    }
 }
 
 impl PatternElements {
+    /// A rectangular grid's elements.
+    #[must_use]
+    pub(crate) const fn grid(grid: GridElements) -> Self {
+        Self {
+            repr: ElementsRepr::Grid(grid),
+        }
+    }
+
     /// A list over `elements`, in list order.
     #[must_use]
     pub const fn new(elements: Vec<PatternElement>) -> Self {
@@ -188,6 +304,7 @@ impl PatternElements {
                     Some(span_element(*parent, index as u64, suppressed))
                 }
             }
+            ElementsRepr::Grid(grid) => grid.item(index as u64),
         }
     }
 
@@ -197,6 +314,7 @@ impl PatternElements {
         match &self.repr {
             ElementsRepr::List(elements) => elements.len(),
             ElementsRepr::Span { count, .. } => span_count(*count),
+            ElementsRepr::Grid(grid) => span_count(grid.count()),
         }
     }
 
@@ -218,6 +336,13 @@ impl PatternElements {
                     end: *count,
                 },
             },
+            ElementsRepr::Grid(grid) => PatternElementsIter {
+                kind: IterKind::Grid {
+                    grid,
+                    next: 0,
+                    end: grid.count(),
+                },
+            },
         }
     }
 
@@ -237,6 +362,7 @@ impl PatternElements {
                     None
                 }
             }
+            ElementsRepr::Grid(grid) => grid.by_id(id),
         }
     }
 }
@@ -269,6 +395,11 @@ enum IterKind<'a> {
         next: u64,
         end: u64,
     },
+    Grid {
+        grid: &'a GridElements,
+        next: u64,
+        end: u64,
+    },
 }
 
 impl Iterator for PatternElementsIter<'_> {
@@ -290,6 +421,14 @@ impl Iterator for PatternElementsIter<'_> {
                     *next += 1;
                     Some(span_element(*parent, id, suppressed))
                 }
+            }
+            IterKind::Grid { grid, next, end } => {
+                if *next >= *end {
+                    return None;
+                }
+                let index = *next;
+                *next += 1;
+                grid.item(index)
             }
         }
     }
