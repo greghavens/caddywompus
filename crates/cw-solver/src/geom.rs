@@ -148,6 +148,75 @@ impl Ellipse {
             2.0 * pi - q1(x, -y, 0.0)
         }
     }
+
+    /// The tangent `dE/dt = −a·sin t·U + b·cos t·V`.
+    #[must_use]
+    pub fn tangent<R: Real>(&self, t: R) -> V2<R> {
+        let (c, s) = (t.cos(), t.sin());
+        V2::new(
+            s * (-self.a * self.major.x) + c * (self.b * self.minor.x),
+            s * (-self.a * self.major.y) + c * (self.b * self.minor.y),
+        )
+    }
+
+    /// The outward normal `b·cos t·U + a·sin t·V` (not unit).
+    #[must_use]
+    pub fn normal<R: Real>(&self, t: R) -> V2<R> {
+        let (c, s) = (t.cos(), t.sin());
+        V2::new(
+            c * (self.b * self.major.x) + s * (self.a * self.minor.x),
+            c * (self.b * self.major.y) + s * (self.a * self.minor.y),
+        )
+    }
+
+    /// The parameter of the ellipse point whose tangent is parallel to the line through
+    /// `p` along `d` (same frame as the ellipse) and that lies nearer the line, of the two
+    /// such points. In the ellipse's own frame, with `d = (dx, dy)`: both components at
+    /// least 1e-9 in size give the points `±(−a²·dy/(b²·dx)·y, y)` with
+    /// `y = b²·√(dx²/(dy²a² + dx²b²))`, each parameter found by the closest-point search
+    /// from zero; a horizontal line picks `π/2` or `3π/2`, a vertical one `0` or `π`. A tie
+    /// keeps the first.
+    #[must_use]
+    pub fn closest_param_to_line(&self, p: V2<f64>, d: V2<f64>) -> f64 {
+        let (a, b) = (self.a, self.b);
+        let rel = p.minus(self.center);
+        let lp = V2::new(rel.dot(self.major), rel.dot(self.minor));
+        let (dx, dy) = (d.dot(self.major), d.dot(self.minor));
+        // Distance of an ellipse-frame point from the line.
+        let dist = |x: f64, y: f64| {
+            let len = dx.hypot(dy);
+            ((x - lp.x) * dy - (y - lp.y) * dx).abs() / len
+        };
+        let pi = std::f64::consts::PI;
+        if dx.abs() < 1e-9 {
+            return if dist(-a, 0.0) < dist(a, 0.0) {
+                pi
+            } else {
+                0.0
+            };
+        }
+        if dy.abs() < 1e-9 {
+            return if dist(0.0, -b) < dist(0.0, b) {
+                4.712_388_980_384_69
+            } else {
+                std::f64::consts::FRAC_PI_2
+            };
+        }
+        let y = b * b * (dx * dx / (dy * dy * a * a + dx * dx * b * b)).sqrt();
+        let x = -(a * a) * dy / (b * b * dx) * y;
+        let at = |x: f64, y: f64| {
+            let q = self
+                .center
+                .plus(self.major.scale(x))
+                .plus(self.minor.scale(y));
+            self.closest_param(q, 0.0)
+        };
+        if dist(-x, -y) < dist(x, y) {
+            at(-x, -y)
+        } else {
+            at(x, y)
+        }
+    }
 }
 
 /// The closest-point parameter on the first quadrant of the axis-aligned ellipse with
