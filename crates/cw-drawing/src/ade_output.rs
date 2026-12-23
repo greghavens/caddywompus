@@ -300,8 +300,29 @@ fn linear(
 ) -> Option<CreatedDimension> {
     let dir = l.direction(views);
     let horizontal = Vector3::new(dir[0], dir[1], dir[2]).is_parallel_to_with(Vector3::X, GLOBAL);
-    let start = attachment_of(drawing, views, representative(views, l.start))?;
-    let end = attachment_of(drawing, views, representative(views, l.end))?;
+    // Each end starts from the nearest end of a center mark on it when it has one (the start
+    // nearest the end's point, the end nearest wherever the start went), else from its point.
+    let dim_of = |p: PointRef| dimension_point_of(views, p).map(|d| &views[p.view].dims[d]);
+    let at = |p: PointRef| dim_of(p).map_or_else(|| position(views, p), |d| d.position);
+    let mark = |e: crate::ade_center_mark::CenterMarkPoint| Attachment {
+        curve: e.curve,
+        role: AttachRole::CenterMarkEnd(e.end),
+    };
+    let (start, start_at) = match dim_of(l.start)
+        .and_then(|d| crate::ade_center_mark::nearest_end(d, horizontal, at(l.end)))
+    {
+        Some(e) => (mark(e), e.position),
+        None => (
+            attachment_of(drawing, views, representative(views, l.start))?,
+            at(l.start),
+        ),
+    };
+    let end = match dim_of(l.end)
+        .and_then(|d| crate::ade_center_mark::nearest_end(d, horizontal, start_at))
+    {
+        Some(e) => mark(e),
+        None => attachment_of(drawing, views, representative(views, l.end))?,
+    };
     let view = views[l.start.view].view.view;
     let (lo, hi) = drawing.view(view).ok()?.extent_mm()?;
     let (h, v) = anchors(lo, hi, ctx.datum, ctx.spacing);
