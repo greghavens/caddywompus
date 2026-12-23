@@ -195,7 +195,11 @@ fn w_asset(out: &mut String, a: &ApiAsset) {
         let _ = write!(out, ",\"{k}\":");
         w_str(out, v);
     }
-    for (k, list) in [("keywords", &a.keywords), ("categories", &a.categories)] {
+    for (k, list) in [
+        ("keywords", &a.keywords),
+        ("categories", &a.categories),
+        ("thumbnail_paths", &a.thumbnail_paths),
+    ] {
         let _ = write!(out, ",\"{k}\":");
         w_list(out, list, |o, s| w_str(o, s));
     }
@@ -207,8 +211,8 @@ fn w_asset(out: &mut String, a: &ApiAsset) {
     });
     let _ = write!(
         out,
-        ",\"version\":{},\"revision\":{}",
-        a.version, a.revision
+        ",\"version\":{},\"revision\":{},\"hidden\":{}",
+        a.version, a.revision, a.hidden
     );
     out.push_str(",\"thumbnail\":");
     match &a.thumbnail {
@@ -608,6 +612,8 @@ fn r_asset(j: &Json) -> Result<ApiAsset> {
         revision: r_u32(j, "revision")?,
         library_id: r_str(j, "library_id")?,
         thumbnail,
+        thumbnail_paths: r_strs(j, "thumbnail_paths")?,
+        hidden: matches!(get(j, "hidden")?, Json::Bool(true)),
         properties: arr(j, "properties")?
             .iter()
             .map(r_property)
