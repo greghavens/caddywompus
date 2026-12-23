@@ -328,6 +328,40 @@ struct Reference {
     period: Option<f64>,
 }
 
+/// `+1` when the face's outward normal lies along `∂inner × ∂outer`, so that its loops
+/// run counter-clockwise in the `(inner, outer)` plane; `−1` otherwise. Taken at the
+/// first regular point of the face's boundary, or of the parameter box for a face
+/// without loops.
+fn loop_orientation(
+    param: &Param<'_>,
+    evaluator: &crate::face_eval::FaceEvaluator<'_>,
+    topo: &Topology,
+    slot: FaceId,
+) -> Result<f64, EvalError> {
+    let mut candidates = Vec::new();
+    for tr in face_traversals(topo, slot) {
+        for k in 1..TRACE_SAMPLES {
+            let s = tr.lo + (tr.hi - tr.lo) * k as f64 / TRACE_SAMPLES as f64;
+            candidates.push(param.params(tr.at(s)?.0)?);
+        }
+    }
+    let (ilo, ihi) = param.inner_range();
+    let (olo, ohi) = param.outer_range();
+    candidates.push((finite_mid(ilo, ihi), finite_mid(olo, ohi)));
+    for (i, o) in candidates {
+        let (_, si, so) = param.eval(i, o)?;
+        let cross = si.cross(so);
+        let Ok(normal) = evaluator.normal_at_parameter(param.uv(i, o)) else {
+            continue;
+        };
+        let along = cross.dot(normal);
+        if along.abs() > 1e-9 * cross.length().max(f64::MIN_POSITIVE) && cross.length() > 1e-12 {
+            return Ok(along.signum());
+        }
+    }
+    Err(EvalError::NoSolution)
+}
+
 /// The contribution of one face: its moments about the projection origin and the
 /// volume error estimate.
 fn face_moments(
@@ -338,12 +372,13 @@ fn face_moments(
     tol: f64,
 ) -> Result<(Moments, f64), EvalError> {
     let surface = &topo.face(slot).ok_or(EvalError::NoSolution)?.surface;
-    let reversed = body.slot_is_param_reversed(slot);
+    let handle = body.handle_of(slot).ok_or(EvalError::NoSolution)?;
+    let evaluator = body.face_evaluator(handle).ok_or(EvalError::NoSolution)?;
     let sing_u = !surface.singularities_u().as_slice().is_empty();
     let sing_v = !surface.singularities_v().as_slice().is_empty();
     let swap = (surface.period_v().is_some() || sing_u) && !sing_v;
     let param = Param { surface, swap };
-    let orientation = (if reversed { -1.0 } else { 1.0 }) * (if swap { -1.0 } else { 1.0 });
+    let orientation = loop_orientation(&param, &evaluator, topo, slot)?;
     let fi = FaceIntegral {
         param,
         projection,
@@ -458,7 +493,7 @@ fn face_moments(
     }
 
     if let Some(per) = reference.period {
-        let (seam_m, seam_err) = seam_term(body, slot, &fi, &reference, per, &mut seam_marks)?;
+        let (seam_m, seam_err) = seam_term(&evaluator, &fi, &reference, per, &mut seam_marks)?;
         add_into(&mut total, &seam_m, fi.orientation);
         error += seam_err;
     }
@@ -469,15 +504,12 @@ fn face_moments(
 /// period along it. A stretch is inside when the face covers the point just short of
 /// the seam's far side at its middle.
 fn seam_term(
-    body: &BRepBody,
-    slot: FaceId,
+    evaluator: &crate::face_eval::FaceEvaluator<'_>,
     fi: &FaceIntegral<'_>,
     reference: &Reference,
     per: f64,
     marks: &mut Vec<f64>,
 ) -> Result<(Moments, f64), EvalError> {
-    let handle = body.handle_of(slot).ok_or(EvalError::NoSolution)?;
-    let evaluator = body.face_evaluator(handle).ok_or(EvalError::NoSolution)?;
     let probe_inner = reference.start + per * (1.0 - 1e-7);
     let inside = |outer: f64| evaluator.is_parameter_on_face(fi.param.uv(probe_inner, outer));
     let (olo, ohi) = fi.param.outer_range();
