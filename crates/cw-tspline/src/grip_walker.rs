@@ -667,7 +667,7 @@ impl GripWalker {
         self.inner.valid && self.inner.param == AT_VERTEX
     }
 
-    fn inner_vertex(&self, groups: &Groups<'_>) -> i32 {
+    pub(crate) fn inner_vertex(&self, groups: &Groups<'_>) -> i32 {
         if self.at_vertex() {
             groups.links.vertex(self.inner.link)
         } else {
@@ -859,7 +859,7 @@ impl GripWalker {
     }
 
     /// The grip at the walker's offsets, `-1` once it has left the group.
-    fn grip_here(&self, groups: &Groups<'_>) -> i32 {
+    pub(crate) fn grip_here(&self, groups: &Groups<'_>) -> i32 {
         if !self.grouped {
             return -1;
         }
