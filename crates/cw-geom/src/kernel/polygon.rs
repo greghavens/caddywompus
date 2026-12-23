@@ -411,6 +411,163 @@ pub(crate) fn iso_intersect(
     }
     out
 }
+
+/// The normal resolution: how far a crossing's step must be from 0 to count as one way.
+const RESNOR: f64 = 1e-10;
+
+/// The longest stretch inside the ring along the iso line where the parameter `along_u`
+/// picks (u when true) is `c`, kept in `point` (its middle) and `dist` (its length) when
+/// longer than `dist` by more than `1e-11`; true if it was.
+///
+/// Crossings within `1e-11` of each other along the line are taken together and the groups
+/// walked in order. A lone crossing inside an edge, or a pair at the end of one edge and the
+/// start of the next going the same way, enters or leaves the inside; a pair that turns back
+/// closes a stretch and starts another when inside. An edge along the line remembers the way
+/// the edge before it went and enters the inside after it if the edge after it goes the same
+/// way, or if it was inside before. Two edges along the line meeting inside, a step too small
+/// to tell the way, or anything else stops the walk.
+pub(crate) fn find_interior_point_on_ray(
+    frame: &PsFrame,
+    ring: &mut [PsLoc],
+    along_u: bool,
+    c: f64,
+    point: &mut [f64; 2],
+    dist: &mut f64,
+) -> bool {
+    let k = if along_u { 0 } else { 1 };
+    let o = 1 - k;
+    let xs = iso_intersect(frame, ring, k, c, true, false);
+    let mut found = false;
+    if xs.is_empty() {
+        return found;
+    }
+    let mut groups: Vec<(f64, Vec<PsIntersect>)> = Vec::new();
+    for x in &xs {
+        let at = x.uv[o];
+        let mut joined = false;
+        for g in groups.iter_mut() {
+            if (at - g.0).abs() < 1e-11 {
+                joined = true;
+                g.1.push(*x);
+            }
+        }
+        if !joined {
+            groups.push((at, vec![*x]));
+        }
+    }
+    let mut order: Vec<(f64, usize)> = groups.iter().enumerate().map(|(i, g)| (g.0, i)).collect();
+    crate::stdsort::sort_by(&mut order, &|a: &(f64, usize), b: &(f64, usize)| a.0 < b.0 - 1e-11);
+    let step = |x: &PsIntersect| x.d[k];
+    let mut inside = false;
+    let mut pending = false;
+    let mut pend_inside = false;
+    let mut pend_d = 0.0f64;
+    let mut start = -f64::MAX;
+    let mut degenerate = false;
+    for &(_, gi) in &order {
+        let (at, g) = (&groups[gi].0, &groups[gi].1);
+        let was = inside;
+        let mut close = false;
+        let mut open = false;
+        match g.len() {
+            1 => {
+                if g[0].kind != 0 {
+                    break;
+                }
+                close = was;
+                open = !was;
+                inside = !was;
+            }
+            2 => {
+                let (a, b) = (&g[0], &g[1]);
+                let (ka, kb) = (a.kind, b.kind);
+                let end = |kd: i32| kd == 1 || kd == 2;
+                let along = (ka == 3 && end(kb)) || (end(ka) && kb == 3);
+                let pair = (ka == 2 && kb == 1) || (ka == 1 && kb == 2);
+                if ka == 3 && kb == 3 {
+                    if was {
+                        break;
+                    }
+                    continue;
+                } else if along {
+                    if !pending {
+                        if end(ka) {
+                            pend_d = step(a);
+                        }
+                        if end(kb) {
+                            pend_d = step(b);
+                        }
+                        inside = false;
+                        pend_inside = was;
+                        pending = true;
+                        close = pend_inside;
+                    } else {
+                        let d = if end(ka) {
+                            step(a)
+                        } else if end(kb) {
+                            step(b)
+                        } else {
+                            0.0
+                        };
+                        if (pend_d - 0.0).abs() < 1e-11 || (d - 0.0).abs() < 1e-11 {
+                            degenerate = true;
+                        } else if (pend_d > 1e-11 && d > 1e-11) || (-1e-11 > pend_d && -1e-11 > d) {
+                            if !pend_inside {
+                                inside = true;
+                                open = true;
+                            }
+                        } else {
+                            if pend_inside {
+                                inside = true;
+                            }
+                            open = pend_inside;
+                        }
+                        pending = false;
+                        if degenerate {
+                            break;
+                        }
+                    }
+                } else if pair {
+                    let (da, db) = (step(a), step(b));
+                    if (da - 0.0).abs() < 1e-11 || (db - 0.0).abs() < 1e-11 {
+                        degenerate = true;
+                    }
+                    if (da > RESNOR && db > RESNOR) || (-RESNOR > da && -RESNOR > db) {
+                        close = was;
+                        open = !was;
+                        inside = !was;
+                    } else if was {
+                        close = true;
+                        open = true;
+                    }
+                    if degenerate {
+                        break;
+                    }
+                } else if ka == 0 && kb == 0 {
+                    close = was;
+                    open = was;
+                } else {
+                    break;
+                }
+            }
+            n if n > 2 => break,
+            _ => continue,
+        }
+        if close {
+            let span = at - start;
+            if *dist + 1e-11 < span {
+                found = true;
+                *dist = span;
+                let mid = (at + start) * 0.5;
+                *point = if along_u { [c, mid] } else { [mid, c] };
+            }
+        }
+        if open {
+            start = *at;
+        }
+    }
+    found
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,5 +629,21 @@ mod tests {
         assert_eq!((x[1].uv, x[1].kind), ([0.5, 1.0], 0));
         let y = iso_intersect(&f, &mut ring, 0, 1.0, true, false);
         assert_eq!(y.iter().map(|i| i.kind).collect::<Vec<_>>(), vec![1, 3, 3, 2]);
+    }
+
+    #[test]
+    fn interior_point_is_the_middle_of_the_longest_inside_stretch() {
+        let f = frame();
+        let mut ring = vec![
+            loc(0.0, 0.0),
+            loc(1.0, 0.0),
+            loc(1.0, 1.0),
+            loc(0.0, 1.0),
+            loc(0.0, 0.0),
+        ];
+        let (mut p, mut d) = ([0.0; 2], 0.0);
+        assert!(find_interior_point_on_ray(&f, &mut ring, false, 0.25, &mut p, &mut d));
+        assert_eq!((p, d), ([0.5, 0.25], 1.0));
+        assert!(!find_interior_point_on_ray(&f, &mut ring, true, 0.5, &mut p, &mut d));
     }
 }
