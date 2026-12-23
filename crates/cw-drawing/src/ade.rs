@@ -510,6 +510,31 @@ pub struct EngineView {
     pub direction: Vector3,
     /// What each hole or thread feature its edges belong to records, by feature id.
     pub features: std::collections::BTreeMap<u32, FeatureData>,
+    /// The view's axes in the model.
+    pub frame: crate::projection::ViewFrame,
+    /// How the view's coordinates sit on the sheet.
+    pub placement: crate::geometry2d::Placement,
+}
+
+impl EngineView {
+    /// A sheet point (with its depth, in paper units) in model coordinates.
+    #[must_use]
+    pub fn sheet_to_model(&self, p: [f64; 3]) -> [f64; 3] {
+        let q = self.placement.unmap(Point2::new(p[0], p[1]));
+        let z = p[2] / self.placement.k;
+        let f = &self.frame;
+        let m = f.x * q.x + f.y * q.y + f.z * z;
+        [m.x, m.y, m.z]
+    }
+
+    /// A model point on the sheet (with its depth, in paper units).
+    #[must_use]
+    pub fn model_to_sheet(&self, m: [f64; 3]) -> [f64; 3] {
+        let v = Vector3::new(m[0], m[1], m[2]);
+        let f = &self.frame;
+        let q = self.placement.map(Point2::new(v.dot(f.x), v.dot(f.y)));
+        [q.x, q.y, v.dot(f.z) * self.placement.k]
+    }
 }
 
 /// Whether a view is left out of the engine: an isometric view, or a view projected from
@@ -558,6 +583,12 @@ pub fn engine_view(drawing: &Drawing, view: ViewId) -> DrawingResult<Option<Engi
         points: Vec::new(),
         direction: -v.frame().z,
         features: std::collections::BTreeMap::new(),
+        frame: v.frame(),
+        placement: crate::geometry2d::Placement {
+            anchor: v.anchor,
+            origin: v.center,
+            k: 10.0 * v.effective_scale(),
+        },
     };
     for e in &v.edges {
         // Tangent edges carry no dimension.
@@ -817,9 +848,29 @@ mod tests {
             ],
             direction: Vector3::new(0.0, 0.0, -1.0),
             features: std::collections::BTreeMap::new(),
+            frame: crate::ade::identity_frame().0,
+            placement: crate::ade::identity_frame().1,
         };
         let dp = dimension_points(&ev);
         let groups: Vec<Vec<usize>> = dp.iter().map(|p| p.points.clone()).collect();
         assert_eq!(groups, vec![vec![1], vec![3], vec![0, 2]]);
     }
+}
+
+/// The front view frame on an unscaled placement at the origin, for building engine views by
+/// hand in tests.
+#[cfg(test)]
+pub(crate) fn identity_frame() -> (crate::projection::ViewFrame, crate::geometry2d::Placement) {
+    (
+        crate::projection::ViewFrame {
+            x: Vector3::new(1.0, 0.0, 0.0),
+            y: Vector3::new(0.0, 1.0, 0.0),
+            z: Vector3::new(0.0, 0.0, 1.0),
+        },
+        crate::geometry2d::Placement {
+            anchor: Point2::ORIGIN,
+            origin: Point2::ORIGIN,
+            k: 1.0,
+        },
+    )
 }
