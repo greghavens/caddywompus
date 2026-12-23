@@ -58,6 +58,9 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::TangentLineEllipse { .. } => "TangentLineEllipse",
         Constraint2D::TangentCircleEllipse { .. } => "TangentCircleEllipse",
         Constraint2D::TangentEllipses { .. } => "TangentEllipses",
+        Constraint2D::TangentCurves { .. } => "TangentCurves",
+        Constraint2D::TangentCircleCurve { .. } => "TangentCircleCurve",
+        Constraint2D::TangentEllipseCurve { .. } => "TangentEllipseCurve",
         Constraint2D::PerpendicularLineBSpline { .. } => "PerpendicularLineBSpline",
         Constraint2D::PerpendicularLineCurve { .. } => "PerpendicularLineCurve",
     }
@@ -425,6 +428,41 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         (
+            "TangentCurves",
+            Constraint2D::TangentCurves {
+                geom: geom(),
+                curve1: Box::new(Segment),
+                curve2: Box::new(Segment),
+                bias1: Local::pt(0.0, 0.0),
+                bias2: Local::pt(0.0, 0.0),
+                aux: [0, 0, 0],
+            },
+        ),
+        (
+            "TangentCircleCurve",
+            Constraint2D::TangentCircleCurve {
+                geom: geom(),
+                curve: Box::new(Segment),
+                bias: Local::pt(0.0, 0.0),
+                aux: [0],
+            },
+        ),
+        (
+            "TangentEllipseCurve",
+            Constraint2D::TangentEllipseCurve {
+                geom: geom(),
+                ellipse: cw_solver::geom::Ellipse::new(
+                    cw_solver::geom::V2::new(0.0, 0.0),
+                    cw_solver::geom::V2::new(1.0, 0.0),
+                    3.0,
+                    2.0,
+                ),
+                curve: Box::new(Segment),
+                bias: Local::pt(0.0, 0.0),
+                aux: [0, 0, 0],
+            },
+        ),
+        (
             "TangentEllipses",
             Constraint2D::TangentEllipses {
                 geom: geom(),
@@ -609,10 +647,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 43);
+    assert_eq!(names.len(), 46);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 43);
+    assert_eq!(names.len(), 46);
 }
 
 #[test]
