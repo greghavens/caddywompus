@@ -122,3 +122,35 @@ fn texture_templates_come_from_the_appearance_store() {
     assert!(bitmap.property("unifiedbitmap_Bitmap").is_some());
     assert!(bump.property("bumpmap_Type").is_some());
 }
+
+#[test]
+fn package_assets_convert_back_to_their_stored_records() {
+    use cw_materials::api::native::package_content;
+    use cw_materials::api::package_out::package_assets;
+    let catalog = cw_materials::native::native_catalog().unwrap();
+    for name in ["Additive", "Nonlinear Material Library"] {
+        let pkg = catalog.package(name).unwrap();
+        let lib = &pkg.library;
+        let content = package_content(pkg, name);
+        let mut seen = 0;
+        for a in content.assets.iter().filter(|a| !a.id.contains(':')) {
+            for out in package_assets(a, &a.id, &lib.schemas).unwrap() {
+                let orig = lib
+                    .assets
+                    .iter()
+                    .find(|o| o.entry.id == out.entry.id)
+                    .unwrap_or_else(|| panic!("{name}: no stored asset {}", out.entry.id));
+                assert_eq!(
+                    (&out.entry.kind, &out.entry.schema),
+                    (&orig.entry.kind, &orig.entry.schema),
+                    "{name} {}",
+                    out.entry.id
+                );
+                assert_eq!(out.definition, orig.definition, "{name} {}", out.entry.id);
+                assert_eq!(out.instance, orig.instance, "{name} {}", out.entry.id);
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
+    }
+}
