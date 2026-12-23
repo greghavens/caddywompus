@@ -347,6 +347,48 @@ impl Design {
         })
     }
 
+    /// Adds a mirror of feature entries across a plane: one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for no features, a stale or non-feature entry, or a zero normal.
+    pub fn add_mirror(
+        &mut self,
+        features: &[EntryKey],
+        origin: [f64; 3],
+        normal: [f64; 3],
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if features.is_empty() {
+                return Err(DesignError::bad_call("a mirror needs features"));
+            }
+            if !exceeds(normal.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
+                return Err(DesignError::bad_call("the mirror plane has no normal"));
+            }
+            let mut indexes = Vec::with_capacity(features.len());
+            for key in features {
+                let index = self.entry_index(*key)?;
+                if !matches!(
+                    self.state.entry(index).map(|e| &e.data),
+                    Some(EntryData::Feature { .. })
+                ) {
+                    return Err(DesignError::bad_call("the entry is not a feature"));
+                }
+                indexes.push(index);
+            }
+            self.add_feature_with_geometry(
+                FeatureClass::Mirror,
+                &[],
+                &[],
+                FeatureGeometry::Mirror {
+                    features: indexes,
+                    origin,
+                    normal,
+                },
+            )
+        })
+    }
+
     /// Adds a combine of bodies by their indexes in [`Self::solid_bodies`] (all of one
     /// component): `operation` the API value (join 0, cut 1, intersect 2); one undo
     /// step.
