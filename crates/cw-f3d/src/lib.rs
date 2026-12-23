@@ -93,6 +93,7 @@ pub mod asset_migrate;
 pub mod blob;
 pub mod c3d;
 pub mod codec;
+pub mod creation;
 pub mod design;
 pub mod document;
 pub mod error;
