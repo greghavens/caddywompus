@@ -7910,159 +7910,209 @@ fn trim_cancel_leaves_a_usable_input() {
     assert_eq!(comp.feature(id).unwrap().name(), "SurfaceTrim1");
 }
 
-/// CF-188: the chain expansion is plain adjacency — a kernel property; the
-/// model stores the faces as given and the flag reads back.
+/// Chain selection expands a face to every face of its body; without it the
+/// face is used as given. The feature-side read needs the roll-back.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn unstitch_chain_expansion_plain_adjacency() {
+fn unstitch_chain_selection_takes_the_whole_body() {
+    use cw_features::unstitch::{UnstitchEntity, UnstitchFeatures, add_unstitch};
+
     let mut comp = Component::new();
-    let faces = vec![
-        cw_features::unstitch::UnstitchEntity::Face(cw_topology::FaceId::new(1)),
-        cw_features::unstitch::UnstitchEntity::Face(cw_topology::FaceId::new(2)),
-    ];
-    let id = cw_features::unstitch::add_unstitch(&mut comp, faces.clone(), true).unwrap();
-    let feature = cw_features::unstitch::UnstitchFeatures::new(&comp)
-        .item(0)
-        .unwrap();
-    assert_eq!(feature.id(), id);
-    // The faces stay as given — the expansion is the compute layer's.
-    assert_eq!(feature.input_faces(), Some(&faces[..]));
+    let body = cw_topology::BodyId::new(1);
+    comp.register_body_geometry(body, z_box(0.0, 2.0));
+    let face = UnstitchEntity::Face(cw_topology::FaceId::new(0));
+
+    let chained = add_unstitch(&mut comp, vec![face, face], true).unwrap();
+    let single = add_unstitch(&mut comp, vec![face], false).unwrap();
+
+    let feature = UnstitchFeatures::new(&comp).item(0).unwrap();
+    let err = feature.input_faces().unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    comp.roll_to(chained).unwrap();
+    let feature = UnstitchFeatures::new(&comp).item(0).unwrap();
+    let faces = feature.input_faces().unwrap().unwrap();
+    assert_eq!(faces.len(), 6);
     assert_eq!(feature.is_chain_selection(), Some(true));
+
+    comp.roll_to(single).unwrap();
+    let feature = UnstitchFeatures::new(&comp).item(1).unwrap();
+    assert_eq!(feature.input_faces().unwrap(), Some(&[face][..]));
 }
 
-/// CF-189: the provisional default-name key (`FeatureUntrim` / "Untrim",
-/// Revolve precedent) — the instantiated name is "Untrim1".
+/// An untrim feature is named `SurfaceUntrim` plus the running number.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn untrim_default_name_key_provisional() {
+fn untrim_default_name() {
+    use cw_features::untrim::{UntrimFeatures, UntrimLoopTypes, add_untrim};
+
     let mut comp = Component::new();
-    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+    let input = UntrimFeatures::create_input_from_faces(
+        &comp,
         vec![cw_topology::FaceId::new(1)],
-        cw_features::untrim::UntrimLoopTypes::AllLoops,
+        UntrimLoopTypes::AllLoops,
         None,
-    );
-    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
-    assert_eq!(comp.feature(id).unwrap().name(), "Untrim1");
-    assert!(
-        cw_features::untrim::UntrimFeatures::new(&comp)
-            .item_by_name("Untrim1")
-            .is_some()
-    );
+    )
+    .unwrap();
+    let id = add_untrim(&mut comp, &input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "SurfaceUntrim1");
+    let untrims = UntrimFeatures::new(&comp);
+    assert!(untrims.item_by_name("SurfaceUntrim1").is_some());
+    assert!(untrims.item_by_name("Untrim1").is_none());
 }
 
-/// CF-190: the feature-side `extensionDistance` ModelParameter is unmodelled
-/// (§24.6 silent); the state stores the value the input carried at creation,
-/// and the factory default is null.
+/// Every parametric untrim owns one `Extension Distance` length parameter:
+/// the input's distance, or 0 without one, whatever the loop type.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn untrim_extension_distance_model_parameter_unmodelled() {
+fn untrim_extension_distance_parameter() {
+    use cw_features::untrim::{UntrimFeatures, UntrimLoopTypes, add_untrim};
+
     let mut comp = Component::new();
-    // The factory default is null.
-    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+    let mut readback = Vec::new();
+    for (loop_type, distance) in [
+        (UntrimLoopTypes::AllLoops, None),
+        (UntrimLoopTypes::ExternalLoops, Some(ValueInput::Real(0.25))),
+        (UntrimLoopTypes::InternalLoops, None),
+    ] {
+        let input = UntrimFeatures::create_input_from_faces(
+            &comp,
+            vec![cw_topology::FaceId::new(1)],
+            loop_type,
+            distance,
+        )
+        .unwrap();
+        let id = add_untrim(&mut comp, &input).unwrap();
+        let param = UntrimFeatures::new(&comp)
+            .item_by_name(comp.feature(id).unwrap().name())
+            .unwrap()
+            .extension_distance()
+            .unwrap();
+        let param = comp.param(param).unwrap();
+        assert_eq!(param.role(), "Extension Distance");
+        assert_eq!(param.units(), "cm");
+        readback.push(param.value(comp.document_units()).unwrap());
+    }
+    assert_eq!(readback, vec![0.0, 0.25, 0.0]);
+
+    let mut input = UntrimFeatures::create_input_from_faces(
+        &comp,
         vec![cw_topology::FaceId::new(1)],
-        cw_features::untrim::UntrimLoopTypes::AllLoops,
+        UntrimLoopTypes::AllLoops,
         None,
-    );
-    assert_eq!(input.extension_distance(), None);
-    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
-    assert_eq!(comp.untrim_state(id).unwrap().extension_distance(), None);
-    // The value the input carries lands in the state for the compute layer;
-    // no ModelParameter is allocated for the family (no §24.6 role).
-    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
-        vec![cw_topology::FaceId::new(2)],
-        cw_features::untrim::UntrimLoopTypes::ExternalLoops,
-        Some(ValueInput::Real(0.25)),
-    );
-    let id2 = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
-    assert_eq!(
-        comp.untrim_state(id2).unwrap().extension_distance(),
-        Some(&ValueInput::Real(0.25))
-    );
+    )
+    .unwrap();
+    let err = input.set_extension_distance(None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-191: the untrim target-base-feature check is not modelled
-/// at `add` — an untrim with no target and no BaseFeature in the component
-/// is created without a check.
+/// The untrim input has no target base feature, so the check at `add`
+/// always passes.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn untrim_target_base_feature_member_gap() {
+fn untrim_runs_the_target_base_feature_check_on_no_target() {
+    use cw_features::untrim::{UntrimFeatures, UntrimLoopTypes, add_untrim};
+
     let mut comp = Component::new();
-    // No BaseFeature exists and no target is set: add still succeeds.
-    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+    let input = UntrimFeatures::create_input_from_faces(
+        &comp,
         vec![cw_topology::FaceId::new(1)],
-        cw_features::untrim::UntrimLoopTypes::AllLoops,
+        UntrimLoopTypes::AllLoops,
         None,
-    );
-    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
+    )
+    .unwrap();
+    let id = add_untrim(&mut comp, &input).unwrap();
     assert_eq!(comp.feature(id).unwrap().class(), FeatureClass::Untrim);
 }
 
-/// CF-192: the surface constraints (surface bodies, free-boundary loops,
-/// extension-application rules) are kernel properties — the model accepts
-/// the inputs as given, including an empty face list.
+/// The untrim inputs refuse the manual type on the face factory, faces and
+/// loops of solid bodies, loops with an edge shared by two faces and faces
+/// outside the component; an empty add creates nothing (code 2).
 #[test]
-#[ignore = "needs differential confirmation"]
-fn untrim_surface_constraints_kernel() {
+fn untrim_input_checks() {
+    use cw_features::untrim::{UntrimFeatures, UntrimLoopTypes, add_untrim};
+
     let mut comp = Component::new();
-    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
-        vec![],
-        cw_features::untrim::UntrimLoopTypes::AllLoops,
+    let solid = z_box(0.0, 2.0);
+    let solid_loop = solid.topology().face_loops(cw_topology::FaceId::new(0))[0];
+    comp.register_body_geometry(cw_topology::BodyId::new(1), solid);
+    let err =
+        UntrimFeatures::create_input_from_faces_raw(&comp, Some(vec![]), 3, None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = UntrimFeatures::create_input_from_faces(
+        &comp,
+        vec![cw_topology::FaceId::new(0)],
+        UntrimLoopTypes::AllLoops,
         None,
-    );
-    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
-    assert_eq!(
-        cw_features::untrim::UntrimFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .faces_to_untrim(),
-        Some(&[][..])
-    );
-    assert!(comp.untrim_state(id).is_some());
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = UntrimFeatures::create_input_from_loops(&comp, vec![solid_loop], None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = UntrimFeatures::create_input_from_faces(
+        &comp,
+        vec![cw_topology::FaceId::new(40)],
+        UntrimLoopTypes::AllLoops,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let mut sheets = Component::new();
+    let open = box_split_at_top().0;
+    let shared_loop = open.topology().face_loops(cw_topology::FaceId::new(0))[0];
+    sheets.register_body_geometry(cw_topology::BodyId::new(2), open);
+    let err =
+        UntrimFeatures::create_input_from_loops(&sheets, vec![shared_loop], None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let mut flat = Component::new();
+    let sheet = square_sheet();
+    let free_loop = sheet.topology().face_loops(cw_topology::FaceId::new(0))[0];
+    flat.register_body_geometry(cw_topology::BodyId::new(3), sheet);
+    let input = UntrimFeatures::create_input_from_loops(&flat, vec![free_loop], None).unwrap();
+    assert!(add_untrim(&mut flat, &input).is_ok());
+
+    let empty =
+        UntrimFeatures::create_input_from_faces(&flat, vec![], UntrimLoopTypes::AllLoops, None)
+            .unwrap();
+    let err = add_untrim(&mut flat, &empty).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(UntrimFeatures::new(&flat).count(), 1);
 }
 
-/// CF-193: the faces-to-loop-edges reduction (§21.2, "reduced ... at
-/// creation") is left to the compute layer — the state keeps the faces as
-/// given and `loopsToUntrim` stays null for a face-based definition.
+/// A face-based untrim keeps the faces as given, no loops and its loop type.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn untrim_faces_to_loops_reduction_at_creation() {
+fn untrim_face_definition_is_kept_as_given() {
+    use cw_features::untrim::{UntrimFeatures, UntrimLoopTypes, add_untrim};
+
     let mut comp = Component::new();
     let faces = vec![cw_topology::FaceId::new(1), cw_topology::FaceId::new(2)];
-    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+    let input = UntrimFeatures::create_input_from_faces(
+        &comp,
         faces.clone(),
-        cw_features::untrim::UntrimLoopTypes::ExternalLoops,
+        UntrimLoopTypes::ExternalLoops,
         None,
-    );
-    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
+    )
+    .unwrap();
+    let id = add_untrim(&mut comp, &input).unwrap();
+    assert_eq!(UntrimFeatures::new(&comp).count(), 1);
     let state = comp.untrim_state(id).unwrap();
     assert_eq!(state.faces(), Some(&faces[..]));
     assert_eq!(state.loops(), None);
-    assert_eq!(
-        state.untrim_loop_type(),
-        cw_features::untrim::UntrimLoopTypes::ExternalLoops
-    );
+    assert_eq!(state.untrim_loop_type(), UntrimLoopTypes::ExternalLoops);
 }
 
-/// CF-194: the provisional default-name key (`FeatureUnstitch` / "Unstitch",
-/// Revolve precedent) — the instantiated name is "Unstitch1".
+/// An unstitch feature is named `UnStitch` plus the running number.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn unstitch_default_name_key_provisional() {
+fn unstitch_default_name() {
+    use cw_features::unstitch::{UnstitchEntity, UnstitchFeatures, add_unstitch};
+
     let mut comp = Component::new();
-    let id = cw_features::unstitch::add_unstitch(
-        &mut comp,
-        vec![cw_features::unstitch::UnstitchEntity::Face(
-            cw_topology::FaceId::new(1),
-        )],
-        false,
-    )
-    .unwrap();
-    assert_eq!(comp.feature(id).unwrap().name(), "Unstitch1");
-    assert!(
-        cw_features::unstitch::UnstitchFeatures::new(&comp)
-            .item_by_name("Unstitch1")
-            .is_some()
-    );
+    let face = UnstitchEntity::Face(cw_topology::FaceId::new(1));
+    let id = add_unstitch(&mut comp, vec![face], false).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "UnStitch1");
+    let unstitches = UnstitchFeatures::new(&comp);
+    assert!(unstitches.item_by_name("UnStitch1").is_some());
+    assert!(unstitches.item_by_name("Unstitch1").is_none());
+    let err = UnstitchFeatures::add_raw(&mut comp, None, true).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
 /// CF-195: the provisional default-name key (Revolve precedent) — the
@@ -9145,10 +9195,12 @@ fn unstitch_untrim_have_no_compute() {
     let unstitch_id =
         add_unstitch(&mut comp, vec![UnstitchEntity::Face(FaceId::new(1))], false).unwrap();
     let untrim = UntrimFeatures::create_input_from_faces(
+        &comp,
         vec![FaceId::new(1)],
         UntrimLoopTypes::AllLoops,
         None,
-    );
+    )
+    .unwrap();
     let untrim_id = add_untrim(&mut comp, &untrim).unwrap();
 
     for id in [unstitch_id, untrim_id] {
