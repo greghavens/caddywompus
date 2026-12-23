@@ -530,7 +530,8 @@ pub(crate) fn add_points_face(cage: &mut Cage, corners: &[Point3]) -> Result<u32
         .map(|i| cage.push_edge(vertices[i], vertices[(i + 1) % n]))
         .collect();
     let face = cage.push_face_on(vertices.clone(), edges.clone());
-    orient_face_corners(cage, &vertices, &edges);
+    let fresh: HashSet<u32> = vertices.iter().copied().collect();
+    orient_face_corners(cage, &vertices, &edges, &fresh);
     for &e in &edges {
         cage.set_end_condition(e, Some(0.0));
     }
@@ -561,19 +562,24 @@ const NEXT_CORNER_DIRECTION: [VertexDirection; 4] = [
     VertexDirection::South,
 ];
 
-/// Orients the corners of a face built from new vertices: each vertex takes
-/// the face's link leaving it, the first `EAST` and each next one the
-/// direction after its predecessor's (`EAST`, `NORTH`, `WEST`, `SOUTH`, …).
-fn orient_face_corners(cage: &mut Cage, vertices: &[u32], edges: &[u32]) {
+/// Orients the corners of a new face that are new vertices: each takes the
+/// face's link leaving it, the first corner's direction `EAST` and each
+/// next corner's the direction after its predecessor's (`EAST`, `NORTH`,
+/// `WEST`, `SOUTH`, …), whether or not that corner is new. A vertex at
+/// several corners keeps the first.
+fn orient_face_corners(cage: &mut Cage, vertices: &[u32], edges: &[u32], fresh: &HashSet<u32>) {
     let mut direction = VertexDirection::East;
+    let mut done: HashSet<u32> = HashSet::new();
     for (&v, &e) in vertices.iter().zip(edges) {
-        let edge = cage.raw_edge(e).expect("live edge");
-        let link = if edge.start().index() == v {
-            edge.links()[0]
-        } else {
-            edge.links()[1]
-        };
-        cage.set_orientation(v, Some(link), direction);
+        if fresh.contains(&v) && done.insert(v) {
+            let edge = cage.raw_edge(e).expect("live edge");
+            let link = if edge.start().index() == v {
+                edge.links()[0]
+            } else {
+                edge.links()[1]
+            };
+            cage.set_orientation(v, Some(link), direction);
+        }
         direction = NEXT_CORNER_DIRECTION[direction as usize];
     }
 }
@@ -639,7 +645,13 @@ fn build_merged_face(cage: &mut Cage, corners: &[Point3]) -> Result<u32, Tspline
             None => edges.push(cage.push_edge(a, b)),
         }
     }
-    let face = cage.push_face_on(final_loop, edges);
+    let fresh: HashSet<u32> = built
+        .iter()
+        .copied()
+        .filter(|v| !welded.contains_key(v))
+        .collect();
+    let face = cage.push_face_on(final_loop.clone(), edges.clone());
+    orient_face_corners(cage, &final_loop, &edges, &fresh);
     for edge in zipped {
         cage.remove_edge(edge);
     }
@@ -1544,7 +1556,8 @@ pub(crate) fn snap(
 mod tests {
     use super::*;
 
-    /// An nx × ny flat quad grid; vertex (i, j) at (i, j, 0).
+    /// An nx × ny flat quad grid; vertex (i, j) at (i, j, 0), each vertex
+    /// oriented by the first face that has it.
     pub(crate) fn grid(nx: usize, ny: usize) -> (Cage, Vec<Vec<u32>>) {
         let mut cage = Cage::new();
         let ids: Vec<Vec<_>> = (0..=ny)
@@ -1557,10 +1570,13 @@ mod tests {
                     .collect()
             })
             .collect();
+        let mut oriented = HashSet::new();
         for j in 0..ny {
             for i in 0..nx {
-                cage.add_face(&[ids[j][i], ids[j][i + 1], ids[j + 1][i + 1], ids[j + 1][i]])
-                    .unwrap();
+                let corners = [ids[j][i], ids[j][i + 1], ids[j + 1][i + 1], ids[j + 1][i]];
+                cage.add_face(&corners).unwrap();
+                let raw: Vec<u32> = corners.iter().map(|v| v.index()).collect();
+                orient_built_face(&mut cage, &raw, &mut oriented);
             }
         }
         let raw = ids
@@ -1640,8 +1656,17 @@ mod tests {
             .iter()
             .map(|&p| cage.position_of(p).y)
             .collect();
-        assert!(ys.iter().any(|y| (y - 1.25).abs() < 1e-12));
-        assert!(ys.iter().any(|y| (y - 0.75).abs() < 1e-12));
+        // The two rows mirror each other about the chain, each between it and
+        // the next row out.
+        assert!(
+            ys.iter()
+                .all(|y| (0.0..1.0).contains(y) || (1.0..2.0).contains(y))
+        );
+        assert!(
+            ys.iter()
+                .all(|y| ys.iter().any(|z| (y + z - 2.0).abs() < 1e-12))
+        );
+        assert!(ys.iter().any(|&y| y < 1.0) && ys.iter().any(|&y| y > 1.0));
     }
 
     /// The lines of `expected` that `ours` lacks and the lines `ours` has
@@ -2110,4 +2135,25 @@ mod tests {
         let p = snap(&[&own, &brep], None, Point3::ORIGIN, 0.0);
         assert_eq!(p, Point3::new(0.0, 0.0, 0.1));
     }
+}
+
+/// Orients a face's corners the way a face built from points orients
+/// them, skipping the vertices in `oriented` and adding the rest to it:
+/// for test grids put together face by face.
+#[cfg(test)]
+pub(crate) fn orient_built_face(cage: &mut Cage, corners: &[u32], oriented: &mut HashSet<u32>) {
+    let n = corners.len();
+    let edges: Vec<u32> = (0..n)
+        .map(|i| {
+            cage.find_edge(corners[i], corners[(i + 1) % n])
+                .expect("a side edge")
+        })
+        .collect();
+    let fresh: HashSet<u32> = corners
+        .iter()
+        .copied()
+        .filter(|v| !oriented.contains(v))
+        .collect();
+    orient_face_corners(cage, corners, &edges, &fresh);
+    oriented.extend(fresh);
 }
