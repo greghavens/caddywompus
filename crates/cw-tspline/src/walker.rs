@@ -27,6 +27,17 @@ pub(crate) const NO_TURN: u8 = 4;
 /// to the vertex's own direction `(d − own) mod 4`.
 const TURN_OF_OFFSET: [u8; 4] = [0, 3, 2, 1];
 
+/// The ring position of a vertex's orienting link, by vertex direction.
+const RING_BASE: [i32; 6] = [0, 3, 2, 1, 0, 176];
+
+/// A turn one position on.
+const TURN_NEXT: [u8; 6] = [1, 2, 3, 0, 0, 1];
+/// A turn one position back.
+const TURN_PREV: [u8; 6] = [3, 0, 1, 2, 120, 147];
+
+/// [`REVERSED_TURN`] widened to every turn value.
+const REVERSED_TURN_WIDE: [u8; 6] = [2, 3, 0, 1, 5, 4];
+
 /// The turn an edge walker keeps when it is headed by turn 2 or 3: it
 /// reverses onto the opposite link.
 const REVERSED_TURN: [u8; 4] = [2, 3, 0, 1];
@@ -142,6 +153,82 @@ impl<'s> Links<'s> {
         self.positions(vertex) == 4 && self.vertex_record(vertex).1 != VertexDirection::Invalid
     }
 
+    /// The link of an edge that leaves `vertex`, `-1` for none.
+    pub(crate) fn edge_leaving(&self, edge: i32, vertex: i32) -> i32 {
+        let Some((first, _)) = usize::try_from(edge)
+            .ok()
+            .and_then(|e| self.surface.edges.get(e).copied().flatten())
+        else {
+            return -1;
+        };
+        if first < 0 {
+            return -1;
+        }
+        let mut link = first;
+        loop {
+            if self.vertex(link) == vertex {
+                return link;
+            }
+            link = self.opp(link);
+            if link == first {
+                return -1;
+            }
+        }
+    }
+
+    /// The other end of an edge from `vertex`.
+    pub(crate) fn edge_other_end(&self, edge: i32, vertex: i32) -> i32 {
+        let link = self.edge_leaving(edge, vertex);
+        if link == -1 {
+            -1
+        } else {
+            self.vertex(self.opp(link))
+        }
+    }
+
+    /// The ring position of a link round its origin, counted
+    /// counter-clockwise from the vertex's orienting link, which sits at
+    /// the position of the vertex's direction; `-1` for a vertex without a
+    /// direction.
+    pub(crate) fn ring_position(&self, link: i32) -> i32 {
+        let vertex = self.vertex(link);
+        let (orienting, direction) = self.vertex_record(vertex);
+        if direction == VertexDirection::Invalid {
+            return -1;
+        }
+        let mut p = RING_BASE[direction as usize];
+        let mut x = link;
+        while x != orienting {
+            x = self.next(self.opp(x));
+            p += 1 + self.turn_flags(x);
+        }
+        let n = self.positions(vertex);
+        if n == 0 { 0 } else { p.rem_euclid(n) }
+    }
+
+    /// The real links of a vertex's ring with their positions, from the
+    /// orienting link counter-clockwise.
+    pub(crate) fn ring(&self, vertex: i32) -> Vec<(i32, i32)> {
+        let (first, direction) = self.vertex_record(vertex);
+        let n = self.positions(vertex);
+        if first < 0 || direction == VertexDirection::Invalid || n == 0 {
+            return Vec::new();
+        }
+        let mut p = RING_BASE[direction as usize];
+        if p >= n {
+            p -= n;
+        }
+        let mut out = Vec::new();
+        let mut link = first;
+        loop {
+            out.push((link, p));
+            p = (p + 1 + self.turn_flags(link)) % n;
+            link = self.opp(self.prev(link));
+            if link == first || out.len() > self.surface.links.len() {
+                return out;
+            }
+        }
+    }
     /// The link of `link`'s edge that leaves `vertex`, `-1` for none.
     pub(crate) fn edge_link_from(&self, link: i32, vertex: i32) -> i32 {
         if self.vertex(link) == vertex {
@@ -540,6 +627,242 @@ impl Walker {
         }
     }
 
+    /// The ring position the heading points to, turned `r` positions.
+    pub(crate) fn heading_position(&self, links: &Links<'_>, r: u8) -> i32 {
+        let mut p = links.ring_position(self.link);
+        if !self.valid || !self.more {
+            match self.turn {
+                1 => p -= 1,
+                3 => p += 1,
+                _ => {}
+            }
+            match r {
+                1 => p += 1,
+                3 => p -= 1,
+                0 => {
+                    p += if self.turn != 3 && self.mode != 1 {
+                        2
+                    } else {
+                        -2
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            match self.turn {
+                1 => p += 1,
+                3 => p -= 1,
+                _ => {}
+            }
+            match r {
+                1 => p -= 1,
+                3 => p += 1,
+                2 => {
+                    p += if self.turn != 1 && self.mode != 2 {
+                        2
+                    } else {
+                        -2
+                    }
+                }
+                _ => {}
+            }
+        }
+        let n = links.positions(links.vertex(self.link));
+        if n == 0 { 0 } else { p.rem_euclid(n) }
+    }
+
+    /// Heads the walker at its vertex towards ring position `p` with turn
+    /// `turn`, landing beside the nearest real link when `p` is virtual.
+    pub(crate) fn head_at_position(&mut self, links: &Links<'_>, p: i32, turn: u8) {
+        let vertex = links.vertex(self.link);
+        let ring = links.ring(vertex);
+        let n = links.positions(vertex);
+        if ring.is_empty() || n == 0 {
+            return;
+        }
+        let p = p.rem_euclid(n);
+        let k = ring
+            .iter()
+            .position(|&(link, q)| {
+                let f = links.turn_flags(link);
+                q == p || (f >= 1 && (q + 1) % n == p) || (f >= 2 && (q + 2) % n == p)
+            })
+            .unwrap_or(0);
+        let (a, pa) = ring[k];
+        if pa == p {
+            self.set_heading(links, a, turn);
+            self.normalized = false;
+            return;
+        }
+        let (b, pb) = ring[(k + 1) % ring.len()];
+        let da = (p - pa).rem_euclid(n);
+        let db = (pb - p).rem_euclid(n);
+        match self.mode {
+            0 => match turn {
+                0 => {
+                    if da == 1 {
+                        self.set_heading(links, a, 1)
+                    } else {
+                        self.set_heading(links, b, 3)
+                    }
+                }
+                1 => {
+                    if db == 1 {
+                        self.set_heading(links, b, 0)
+                    } else {
+                        self.set_heading(links, b, 3)
+                    }
+                }
+                2 => {
+                    if n != 4 {
+                        if da == 1 {
+                            self.set_heading(links, a, 1)
+                        } else {
+                            self.set_heading(links, b, 3)
+                        }
+                        self.more = false;
+                        self.turn = REVERSED_TURN_WIDE[usize::from(self.turn)];
+                    } else if da == 1 {
+                        self.set_heading(links, a, 3)
+                    } else {
+                        self.set_heading(links, b, 1)
+                    }
+                }
+                3 => {
+                    if da == 1 {
+                        self.set_heading(links, a, 0)
+                    } else {
+                        self.set_heading(links, a, 1)
+                    }
+                }
+                _ => {
+                    self.invalidate();
+                }
+            },
+            mode => {
+                let (link, d) = if mode == 1 { (b, db) } else { (a, da) };
+                let turn = rotate_turn(turn, d, mode == 1);
+                self.set_heading(links, link, turn);
+            }
+        }
+        self.normalized = false;
+    }
+
+    /// Heads along `edge` from the walker's vertex with `turn`; does
+    /// nothing inside an edge.
+    pub(crate) fn head_along_edge(&mut self, links: &Links<'_>, edge: i32, turn: u8) {
+        let vertex = if self.valid && self.param == AT_VERTEX {
+            links.vertex(self.link)
+        } else {
+            -1
+        };
+        let link = links.edge_leaving(edge, vertex);
+        self.set_heading(links, link, turn);
+    }
+
+    /// Heads from `vertex` along the walker's edge, with the turn reversed.
+    pub(crate) fn head_from_vertex(&mut self, links: &Links<'_>, vertex: i32, turn: u8) {
+        self.normalized = false;
+        let link = links.edge_leaving(links.edge(self.link), vertex);
+        self.set_heading(links, link, REVERSED_TURN_WIDE[usize::from(turn)]);
+    }
+
+    /// The vertex `k` positions round: inside an edge its end ahead or
+    /// behind, at a vertex the far end of the side link; `-1` for none.
+    pub(crate) fn vertex_toward(&mut self, links: &Links<'_>, k: u8) -> i32 {
+        self.normalize(links);
+        if !self.valid || self.param != AT_VERTEX {
+            if self.turn == k {
+                return links.vertex(links.next(self.link));
+            }
+            if self.turn == REVERSED_TURN_WIDE[usize::from(k)] {
+                return links.vertex(self.link);
+            }
+            return -1;
+        }
+        let edge = self.side_edge(links, usize::from(k));
+        if edge == -1 {
+            return -1;
+        }
+        links.edge_other_end(edge, links.vertex(self.link))
+    }
+
+    /// The walker turned `r` positions round (1 left, 2 back, 3 right), with
+    /// its value cleared.
+    pub(crate) fn rotated(&self, links: &Links<'_>, r: u8) -> Walker {
+        let mut probe = *self;
+        let mut out = *self;
+        out.value = 0.0;
+        if r == 0 {
+            return out;
+        }
+        if !self.valid || self.param != AT_VERTEX {
+            let a = probe.vertex_toward(links, 0);
+            let b = probe.vertex_toward(links, 1);
+            let (v, t) = if a == -1 {
+                (b, [0, 0, 3, 2][usize::from(r & 3)])
+            } else {
+                (a, [0, 3, 2, 1][usize::from(r & 3)])
+            };
+            if r <= 3 {
+                out.head_from_vertex(links, v, t);
+            }
+            return out;
+        }
+        let s = probe.side_edge(links, usize::from(r & 3));
+        if s != -1 {
+            out.head_along_edge(links, s, 0);
+            return out;
+        }
+        let pos = self.heading_position(links, r);
+        let vertex = links.vertex(self.link);
+        let n = links.positions(vertex);
+        let ring = links.ring(vertex);
+        let at = |q: i32| (pos + q).rem_euclid(n.max(1));
+        match self.mode {
+            1 => {
+                for &(link, q) in &ring {
+                    if q == at(1) {
+                        out.head_along_edge(links, links.edge(link), 3);
+                        return out;
+                    }
+                    if q == at(2) {
+                        out.head_along_edge(links, links.edge(link), 2);
+                        return out;
+                    }
+                }
+            }
+            2 => {
+                for &(link, q) in &ring {
+                    if q == at(-1) {
+                        out.head_along_edge(links, links.edge(link), 1);
+                        return out;
+                    }
+                    if q == at(-2) {
+                        out.head_along_edge(links, links.edge(link), 2);
+                        return out;
+                    }
+                }
+            }
+            _ if n == 4 || r != 2 || self.turn == 2 => {
+                for &(link, q) in &ring {
+                    if q == at(-1) {
+                        out.head_along_edge(links, links.edge(link), 1);
+                        return out;
+                    }
+                    if q == at(1) {
+                        out.head_along_edge(links, links.edge(link), 3);
+                        return out;
+                    }
+                }
+            }
+            _ => {
+                let p = self.heading_position(links, 0);
+                out.head_at_position(links, p, 2);
+            }
+        }
+        out
+    }
     /// The edge of the link `k` positions round, `-1` for none.
     pub(crate) fn side_edge(&mut self, links: &Links<'_>, k: usize) -> i32 {
         self.normalize(links);
@@ -563,6 +886,16 @@ impl Walker {
     }
 }
 
+/// A turn rotated `d` positions, the other way round when `flip`.
+fn rotate_turn(turn: u8, d: i32, flip: bool) -> u8 {
+    let t = usize::from(turn).min(5);
+    match (d.rem_euclid(4), flip) {
+        (1, false) | (3, true) => TURN_NEXT[t],
+        (2, _) => REVERSED_TURN_WIDE[t],
+        (3, false) | (1, true) => TURN_PREV[t],
+        _ => turn,
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,6 +971,36 @@ mod tests {
         let straight = links.opp(links.prev(links.opp(links.prev(w.link))));
         assert_eq!(w.sides[2], straight);
         assert!(w.faces.iter().all(|&f| f != -1));
+    }
+
+    /// Rotating an interior walker visits its four links; two turns head
+    /// straight on.
+    #[test]
+    fn rotations_at_an_interior_vertex() {
+        let s = plane(3);
+        let links = Links::new(&s);
+        let v = (0..s.vertices.len() as i32)
+            .find(|&v| {
+                let (first, _) = links.vertex_record(v);
+                let mut l = first;
+                let mut ok = true;
+                for _ in 0..4 {
+                    ok &= links.face(l) != -1 && links.turn_flags(l) == 0;
+                    l = links.opp(links.prev(l));
+                }
+                ok && l == first
+            })
+            .expect("an interior vertex");
+        let w = Walker::at_vertex(&links, v, 0, 0);
+        let mut probe = w;
+        probe.normalize(&links);
+        let turned: Vec<_> = (0..4).map(|r| w.rotated(&links, r)).collect();
+        assert_eq!(turned[2].link, probe.sides[2]);
+        let mut ids: Vec<_> = turned.iter().map(|t| t.link).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 4);
+        assert!(turned.iter().all(|t| t.turn == 0 && t.value == 0.0));
     }
     /// At a border vertex one direction heads into the outside.
     #[test]
