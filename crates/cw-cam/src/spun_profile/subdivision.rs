@@ -979,6 +979,196 @@ pub fn intersect_arc_arc_simple(s1: V2, e1: V2, c1: V2, s2: V2, e2: V2, c2: V2) 
     }
 }
 
+/// Intersection of the arc `s1 e1` about `c1` with the arc `s2 e2` about `c2`.
+///
+/// Returns the point and whether the arcs lie on one circle and overlap; with `prefer_far`
+/// a candidate within the minimum distance of `s2` gives way to another one.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_arc_arc(
+    s1: V2,
+    e1: V2,
+    c1: V2,
+    s2: V2,
+    e2: V2,
+    c2: V2,
+    prefer_far: bool,
+) -> Option<(V2, bool)> {
+    let ms = MIN_DIST_SQ;
+    let md = MIN_DIST;
+    let r1sq = d2(s1, c1);
+    let r1 = r1sq.sqrt();
+    let r2sq = d2(s2, c2);
+    let r2 = r2sq.sqrt();
+    let v = [c1[0] - c2[0], c1[1] - c2[1]];
+    let reach = r2 + r1 + md;
+    let dsq = v[1] * v[1] + v[0] * v[0];
+    if reach * reach < dsq {
+        return None;
+    }
+    let arc1 = |p: V2, tol: f64, strict: bool| arc_contains_point(s1, e1, c1, p, tol, strict);
+    let arc2 = |p: V2, tol: f64, strict: bool| arc_contains_point(s2, e2, c2, p, tol, strict);
+    let on_c1 = |q: V2| {
+        let n = normalized2([q[0] - c1[0], q[1] - c1[1]]);
+        [r1 * n[0] + c1[0], r1 * n[1] + c1[1]]
+    };
+    if md <= (r2 - r1).abs() || ms <= dsq {
+        let d = dsq.sqrt();
+        if r1 + d < r2 - md || r2 + d < r1 - md {
+            return None;
+        }
+        let n = normalized2(v);
+        let ext = (d - (r2 + r1)).abs();
+        let mut out = [0.0, 0.0];
+        if ext < md {
+            out = [r2 * n[0] + c2[0], r2 * n[1] + c2[1]];
+        }
+        let inner = ((r2 + d) - r1).abs() < md;
+        if inner {
+            out = [c2[0] - r2 * n[0], c2[1] - r2 * n[1]];
+        }
+        if md <= ((r1 + d) - r2).abs() {
+            if !inner && md <= ext {
+                let k = ((r1sq - (dsq + r2sq)) / (d * -2.0 * r2)) * r2;
+                let fx = k * n[0] + c2[0];
+                let fy = k * n[1] + c2[1];
+                let h = (r2sq - k * k).sqrt();
+                let x1 = [n[1] * h + fx, -n[0] * h + fy];
+                let x2 = [fx - n[1] * h, fy - -n[0] * h];
+                let (mut a, mut b) = (x1, x2);
+                if d2(x2, s2) <= d2(x1, s2) {
+                    a = x2;
+                    b = x1;
+                }
+                for q in [&mut a, &mut b] {
+                    if ms <= d2(*q, e1) {
+                        if d2(*q, s1) < ms {
+                            *q = s1;
+                        }
+                    } else {
+                        *q = e1;
+                    }
+                }
+                let ok_a = arc1(a, 0.0, false) && arc2(a, ms, false);
+                let ok_b = arc1(b, 0.0, false) && arc2(b, ms, false);
+                if ok_a {
+                    if !ok_b {
+                        return Some((a, false));
+                    }
+                    if prefer_far && d2(a, s2) < ms {
+                        return Some((b, false));
+                    }
+                    return Some((a, false));
+                }
+                if ok_b {
+                    return Some((b, false));
+                }
+                let q = if arc1(s2, ms, true) {
+                    s2
+                } else if arc1(e2, ms, true) {
+                    e2
+                } else {
+                    return None;
+                };
+                let mut out = on_c1(q);
+                if ms <= d2(out, s1) {
+                    if d2(out, e1) < ms {
+                        out = e1;
+                    }
+                } else {
+                    out = s1;
+                }
+                return (arc1(out, 0.0, false) && arc2(out, ms * 4.0, true))
+                    .then_some((out, false));
+            }
+        } else {
+            out = [r2 * n[0] + c2[0], r2 * n[1] + c2[1]];
+        }
+        if ms <= d2(out, e1) {
+            if d2(out, s1) < ms {
+                out = s1;
+            }
+        } else {
+            out = e1;
+        }
+        if arc1(out, 0.0, false) && arc2(out, ms, false) {
+            return Some((out, false));
+        }
+        let b8 = arc2(s1, ms, true);
+        let b9 = arc2(e1, ms, true);
+        if !b8 {
+            if !b9 || (prefer_far && d2(s2, e1) <= ms) {
+                return None;
+            }
+            return Some((e1, false));
+        }
+        if !b9 {
+            if prefer_far && d2(s2, s1) <= ms {
+                return None;
+            }
+            return Some((s1, false));
+        }
+        let da = d2(s2, s1);
+        let db = d2(s2, e1);
+        if db <= da {
+            if prefer_far && db <= ms {
+                return Some((s1, false));
+            }
+            return Some((e1, false));
+        }
+        if prefer_far && da <= ms {
+            return Some((e1, false));
+        }
+        return Some((s1, false));
+    }
+    // One circle: the arcs overlap where either contains an end of the other.
+    let b8 = arc2(s1, ms, false);
+    let b9 = arc2(e1, ms, false);
+    let b10 = arc1(s2, ms, false);
+    let b11 = arc1(e2, ms, false);
+    let overlap =
+        b10 && (e1[1] - s2[1]) * (e2[1] - s2[1]) + (e1[0] - s2[0]) * (e2[0] - s2[0]) > 1e-9;
+    if b10 && !prefer_far {
+        let da = d2(s2, s1);
+        let db = d2(s2, e1);
+        if db <= da {
+            if db < ms {
+                return Some((e1, overlap));
+            }
+        } else if da < ms {
+            return Some((s1, overlap));
+        }
+        return Some((on_c1(s2), overlap));
+    }
+    if b8 {
+        if b9 {
+            let da = d2(s2, s1);
+            let db = d2(s2, e1);
+            let take_s1 = if db <= da {
+                prefer_far && db <= ms
+            } else {
+                !prefer_far || ms < da
+            };
+            return Some((if take_s1 { s1 } else { e1 }, overlap));
+        }
+        if !prefer_far || ms < d2(s1, s2) {
+            return Some((s1, overlap));
+        }
+    } else if b9 && (!prefer_far || ms < d2(e1, s2)) {
+        return Some((e1, overlap));
+    }
+    if !b11 {
+        return None;
+    }
+    if ms <= d2(s1, e2) {
+        if ms <= d2(e1, e2) {
+            return Some((on_c1(e2), overlap));
+        }
+        return Some((e1, overlap));
+    }
+    Some((s1, overlap))
+}
+
 /// An input curve: a straight segment or a counter-clockwise arc.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InputCurve {
