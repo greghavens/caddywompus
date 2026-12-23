@@ -1281,11 +1281,17 @@ pub fn encode_cage(cage: &Cage, meta: &TsmSurface) -> TsmSurface {
                 }
                 None => {
                     outer.push((link, slot, origin));
-                    let flags = if cage.raw_vertex_faces(origin).len() == 1 {
-                        2
-                    } else {
-                        1
-                    };
+                    // A corner turns twice past its border link; a vertex in the
+                    // middle of its one face's side (a T-junction) turns once there
+                    // and once past its face link.
+                    let faces = cage.raw_vertex_faces(origin);
+                    let corner = faces.len() == 1
+                        && !cage
+                            .raw_face(faces[0])
+                            .expect("live face")
+                            .raw_t_junctions()
+                            .contains(&origin);
+                    let flags = if corner { 2 } else { 1 };
                     [
                         -1,
                         -1,
