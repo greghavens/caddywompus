@@ -21,7 +21,8 @@ use crate::error::{
 };
 use crate::geometry2d::{Placement, ViewGeometry, extent_of};
 use crate::projection::{
-    CurveOrigin, HlrOptions, ProjectedCurve, Projector, ViewFrame, bodies_extent, project_bodies,
+    CurveOrigin, HlrOptions, ProjectedCurve, ProjectedEdge, Projector, ViewFrame, bodies_extent,
+    project_bodies_with_edges,
 };
 use crate::settings::{CenterLineOptions, CenterMarkOptions};
 
@@ -544,6 +545,9 @@ pub struct View {
     pub(crate) center_lines: CenterLineOptions,
     pub(crate) lens: PerspectiveLensLengthTypes,
     pub(crate) curves: Vec<ViewCurveRecord>,
+    /// Every model edge the view shows, whole, placed on the sheet (paper millimetres).
+    #[serde(default)]
+    pub(crate) edges: Vec<ProjectedEdge>,
     /// Model-space anchor of the placement (centre of the view's 2D model extent).
     #[serde(with = "crate::serde_util::p2")]
     pub(crate) anchor: Point2,
@@ -1032,6 +1036,7 @@ impl Drawing {
             center_lines: p.center_line_options,
             lens: PerspectiveLensLengthTypes::Lens90mm,
             curves: Vec::new(),
+            edges: Vec::new(),
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
@@ -1072,6 +1077,7 @@ impl Drawing {
             center_lines: CenterLineOptions::default(),
             lens: p.lens_length,
             curves: Vec::new(),
+            edges: Vec::new(),
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
@@ -1183,6 +1189,7 @@ impl Drawing {
             center_lines: parent.center_lines,
             lens: PerspectiveLensLengthTypes::Lens90mm,
             curves: Vec::new(),
+            edges: Vec::new(),
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
@@ -1255,6 +1262,7 @@ impl Drawing {
             center_lines: p.center_line_options,
             lens: PerspectiveLensLengthTypes::Lens90mm,
             curves: Vec::new(),
+            edges: Vec::new(),
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
@@ -1297,6 +1305,7 @@ impl Drawing {
             center_lines: prefs.center_line_options,
             lens: PerspectiveLensLengthTypes::Lens90mm,
             curves: Vec::new(),
+            edges: Vec::new(),
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
@@ -1538,7 +1547,7 @@ impl Drawing {
             },
             _ => Projector::Orthographic(frame),
         };
-        let projected = project_bodies(&bodies, &projector, &options);
+        let (projected, projected_edges) = project_bodies_with_edges(&bodies, &projector, &options);
         let model_pts: Vec<Point2> = projected
             .iter()
             .filter_map(|c| c.geometry.extent())
@@ -1548,6 +1557,7 @@ impl Drawing {
             let v = self.view_mut(id)?;
             v.frame = frame;
             v.curves.clear();
+            v.edges.clear();
             v.axis_lines.clear();
             return Ok(());
         };
@@ -1608,6 +1618,14 @@ impl Drawing {
                 round,
             });
         }
+        let edges: Vec<ProjectedEdge> = projected_edges
+            .into_iter()
+            .map(|e| ProjectedEdge {
+                geometry: e.geometry.placed(&placement),
+                curve: e.curve.placed(&placement),
+                ..e
+            })
+            .collect();
         let axis_lines = if view.center_lines.any() {
             axis_lines(
                 &bodies,
@@ -1625,6 +1643,7 @@ impl Drawing {
             v.anchor = anchor;
             v.effective_scale = effective;
             v.curves = curves;
+            v.edges = edges;
             v.axis_lines = axis_lines;
         }
         self.refresh_automatic_center_marks(id)?;
