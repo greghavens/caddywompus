@@ -960,7 +960,7 @@ fn polygon_duplicate_constraint_error() {
         )
     };
     let first = s.add_polygon(scribed()).unwrap();
-    assert_eq!(first.len(), 4);
+    assert_eq!(first.count(), 4);
     let entities_after_first = s.entity_count();
     let constraints_after_first = s.constraints().len();
 
