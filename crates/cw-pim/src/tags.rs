@@ -2504,7 +2504,7 @@ impl CustomAttribute {
                 reader.read_int()?;
                 Self::Material(MaterialAttribDef::restore(reader)?)
             }
-            GENERIC_TAG_ATTRIB_DEF => {
+            _ if GenericTagAttribDefSavres::is_registered(&name) => {
                 let outer = reader.read_int()?;
                 Self::GenericTag(GenericTagAttribDef::restore(reader, outer)?)
             }
@@ -2530,6 +2530,60 @@ impl CustomAttribute {
     /// Reads one custom part from bytes in the Fusion format.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, TagError> {
         Self::read(&mut TagReader::new(bytes))
+    }
+}
+
+/// The names the naming-tag reader is registered under, beyond its own type name, which
+/// the interface registers at start-up.
+static SAVRES_NAMES: std::sync::Mutex<BTreeSet<Vec<u8>>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// The reader and writer of naming tags in body files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GenericTagAttribDefSavres;
+
+impl GenericTagAttribDefSavres {
+    /// Registers the naming-tag reader under `name`; earlier names stay registered.
+    pub fn set_savres_def(name: &[u8]) {
+        SAVRES_NAMES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_vec());
+    }
+
+    /// Whether the naming-tag reader is registered under `name`.
+    pub fn is_registered(name: &[u8]) -> bool {
+        name == GENERIC_TAG_ATTRIB_DEF.as_bytes()
+            || SAVRES_NAMES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(name)
+    }
+
+    /// Restores a naming tag for the attribute on `owner` and reports it as added. Without
+    /// an owning attribute nothing is read and the answer is `None`.
+    pub fn restore(
+        reader: &mut TagReader<'_>,
+        outer_version: i32,
+        owner: Option<crate::topology::EntityId>,
+        notify: &mut dyn crate::topology::TagNotifications,
+    ) -> Result<Option<GenericTagAttribDef>, TagError> {
+        let Some(owner) = owner else {
+            return Ok(None);
+        };
+        let def = GenericTagAttribDef::restore(reader, outer_version)?;
+        notify.naming_added(owner, Some(&def));
+        Ok(Some(def))
+    }
+
+    /// Saves `attribute` when it is a naming tag; `false`, writing nothing, otherwise.
+    pub fn save(attribute: &CustomAttribute, writer: &mut TagWriter) -> Result<bool, TagError> {
+        match attribute {
+            CustomAttribute::GenericTag(def) => {
+                def.save(writer)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 }
 
@@ -3666,5 +3720,78 @@ mod tests {
         assert!(!d.prepend_operation_id(0, false));
         assert!(d.prepend_operation_id(5, true));
         assert_eq!(d.get_tag_info()[1].operation_ids, vec![-5]);
+    }
+
+    #[test]
+    fn the_naming_reader_serves_every_registered_name_and_reports_restores() {
+        let def = GenericTagAttribDef {
+            tag_info: TagInfo::from(vec![TagData::new(b"5", 1, vec![2], 0)]),
+            shared_string: Some(GENERIC_TAG_SHARED_STRING.as_bytes().to_vec()),
+            ..GenericTagAttribDef::default()
+        };
+        let bytes = CustomAttribute::GenericTag(def.clone()).to_bytes().unwrap();
+        let mut own_name = TagWriter::new();
+        own_name
+            .write_str(GENERIC_TAG_ATTRIB_DEF.as_bytes())
+            .unwrap();
+        let body = &bytes[own_name.into_bytes().len()..];
+        let alias = b"naming_alias_for_test";
+        let mut aliased = TagWriter::new();
+        aliased.write_str(alias).unwrap();
+        let mut aliased = aliased.into_bytes();
+        aliased.extend_from_slice(body);
+        assert!(matches!(
+            CustomAttribute::from_bytes(&aliased).unwrap(),
+            CustomAttribute::Unregistered { .. }
+        ));
+        GenericTagAttribDefSavres::set_savres_def(alias);
+        assert!(GenericTagAttribDefSavres::is_registered(alias));
+        assert_eq!(
+            CustomAttribute::from_bytes(&aliased).unwrap(),
+            CustomAttribute::GenericTag(def.clone())
+        );
+
+        #[derive(Default)]
+        struct Seen(Vec<(u64, bool)>);
+        impl crate::topology::TagNotifications for Seen {
+            fn naming_added(&mut self, entity: u64, tag: Option<&GenericTagAttribDef>) {
+                self.0.push((entity, tag.is_some()));
+            }
+        }
+        let mut seen = Seen::default();
+        let mut payload = TagWriter::new();
+        def.save(&mut payload).unwrap();
+        let payload = payload.into_bytes();
+        let mut r = TagReader::new(&payload);
+        assert_eq!(
+            GenericTagAttribDefSavres::restore(
+                &mut r,
+                GENERIC_TAG_ATTRIB_DEF_VERSION,
+                None,
+                &mut seen
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(r.remaining(), payload.len());
+        let mut r = TagReader::new(&payload);
+        let back = GenericTagAttribDefSavres::restore(
+            &mut r,
+            GENERIC_TAG_ATTRIB_DEF_VERSION,
+            Some(9),
+            &mut seen,
+        )
+        .unwrap();
+        assert_eq!(back, Some(def.clone()));
+        assert_eq!(seen.0, vec![(9, true)]);
+
+        let mut w = TagWriter::new();
+        let material = CustomAttribute::Material(MaterialAttribDef::new(b"G"));
+        assert!(!GenericTagAttribDefSavres::save(&material, &mut w).unwrap());
+        assert!(w.as_slice().is_empty());
+        assert!(
+            GenericTagAttribDefSavres::save(&CustomAttribute::GenericTag(def), &mut w).unwrap()
+        );
+        assert_eq!(w.into_bytes(), payload);
     }
 }
