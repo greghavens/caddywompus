@@ -9,6 +9,7 @@
 //! API boundary follow the drawing's document dimension unit; sheet geometry is held in
 //! millimetres internally (paper space).
 pub mod ade;
+pub mod ade_loops;
 pub mod auto_dimension;
 pub mod cellmap;
 pub mod cellmap_debug;
