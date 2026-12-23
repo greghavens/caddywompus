@@ -107,6 +107,12 @@ pub trait Ctx<R: Real> {
     fn aux(&self, _id: usize) -> R {
         R::c(0.0)
     }
+    /// The value of dimension variable `id` of the equation system, whose derivative
+    /// with respect to that variable reads `slope` (a context without dimension variables
+    /// reads zero).
+    fn dim(&self, _id: usize, _slope: f64) -> R {
+        R::c(0.0)
+    }
     /// Whether the radius of the circle carried by `body` is a solve variable.
     fn radius_variable(&self, _body: usize) -> bool {
         false
@@ -415,6 +421,37 @@ pub enum Constraint2D {
         line2: Local,
         line2_body: usize,
     },
+    /// Point-point distance driven by dimension variable `var`: one row `d − |v|`, none
+    /// while `d²` is below `1e-18`.
+    PointPointVarDistance {
+        geom: BodyPair,
+        local1: Local,
+        local2: Local,
+        var: usize,
+    },
+    /// Point-line distance driven by dimension variable `var`: one row `d − v` (the
+    /// variable's sign kept), none while `d²` is below `1e-9`.
+    PointLineVarDistance {
+        geom: BodyPair,
+        point: Local,
+        point_body: usize,
+        line1: Local,
+        line1_body: usize,
+        line2: Local,
+        line2_body: usize,
+        var: usize,
+    },
+    /// Signed point-line distance driven by dimension variable `var`: the row of
+    /// [`Self::SignedPointLineDistance`] against the unshifted line with the variable in
+    /// place of the value, `(p − l1) × d̂ + v`. Its derivative along the variable is taken
+    /// as `−1`.
+    SignedPointLineVarDistance {
+        geom: BodyPair,
+        point: Local,
+        line1: Local,
+        line2: Local,
+        var: usize,
+    },
 }
 
 impl Constraint2D {
@@ -445,7 +482,10 @@ impl Constraint2D {
             | Self::PointLineLimit { geom, .. }
             | Self::PointOnLine { geom, .. }
             | Self::AngleLimit { geom, .. }
-            | Self::MirroredPoints { geom, .. } => *geom,
+            | Self::MirroredPoints { geom, .. }
+            | Self::PointPointVarDistance { geom, .. }
+            | Self::PointLineVarDistance { geom, .. }
+            | Self::SignedPointLineVarDistance { geom, .. } => *geom,
         }
     }
 
@@ -455,7 +495,9 @@ impl Constraint2D {
     #[must_use]
     pub fn pair_operands_present(&self) -> bool {
         match self {
-            Self::PointLineDistance { .. } | Self::PointLineLimit { .. } => true,
+            Self::PointLineDistance { .. }
+            | Self::PointLineLimit { .. }
+            | Self::PointLineVarDistance { .. } => true,
             other => {
                 let g = other.geom();
                 g.body_a.is_some() && g.body_b.is_some()
@@ -571,6 +613,17 @@ impl Constraint2D {
         )
     }
 
+    /// The dimension variable the equations read.
+    #[must_use]
+    pub fn dim_var(&self) -> Option<usize> {
+        match self {
+            Self::PointPointVarDistance { var, .. }
+            | Self::PointLineVarDistance { var, .. }
+            | Self::SignedPointLineVarDistance { var, .. } => Some(*var),
+            _ => None,
+        }
+    }
+
     /// The auxiliary solve variables the equations read.
     #[must_use]
     pub fn aux_ids(&self) -> &[usize] {
@@ -625,7 +678,10 @@ impl Constraint2D {
             | Self::SignedPointLineRadius { .. }
             | Self::SignedPointLineLimit { .. }
             | Self::PointPointLimit { .. }
-            | Self::PointLineLimit { .. } => 3,
+            | Self::PointLineLimit { .. }
+            | Self::PointPointVarDistance { .. }
+            | Self::PointLineVarDistance { .. }
+            | Self::SignedPointLineVarDistance { .. } => 3,
             Self::PointOnLine { .. } => 6,
             Self::EqualRadii { .. }
             | Self::CircleDistance { .. }
@@ -663,6 +719,9 @@ impl Constraint2D {
             Self::PointOnLine { .. } => "PointOnLine",
             Self::MirroredPoints { .. } => "MirroredPoints",
             Self::AngleLimit { .. } => "AngleLimit",
+            Self::PointPointVarDistance { .. } => "PointPointVarDistance",
+            Self::PointLineVarDistance { .. } => "PointLineVarDistance",
+            Self::SignedPointLineVarDistance { .. } => "SignedPointLineVarDistance",
         }
     }
 
@@ -674,6 +733,12 @@ impl Constraint2D {
         let mut out = Vec::new();
         match self {
             Self::PointLineDistance {
+                point_body,
+                line1_body,
+                line2_body,
+                ..
+            }
+            | Self::PointLineVarDistance {
                 point_body,
                 line1_body,
                 line2_body,
@@ -730,7 +795,10 @@ impl Constraint2D {
             | Self::PointLineLimit { geom, .. }
             | Self::PointOnLine { geom, .. }
             | Self::AngleLimit { geom, .. }
-            | Self::MirroredPoints { geom, .. } => geom,
+            | Self::MirroredPoints { geom, .. }
+            | Self::PointPointVarDistance { geom, .. }
+            | Self::PointLineVarDistance { geom, .. }
+            | Self::SignedPointLineVarDistance { geom, .. } => geom,
         };
         g.body_a = g.body_a.map(&f);
         g.body_b = g.body_b.map(&f);
@@ -742,6 +810,12 @@ impl Constraint2D {
                 ..
             }
             | Self::PointLineLimit {
+                point_body,
+                line1_body,
+                line2_body,
+                ..
+            }
+            | Self::PointLineVarDistance {
                 point_body,
                 line1_body,
                 line2_body,
@@ -1189,6 +1263,62 @@ impl Constraint2D {
                     p.minus(l1).len()
                 };
                 out[0] = one_sided(d, 1e-9, *value, *at_most, abs_if);
+            }
+            Self::PointPointVarDistance {
+                geom,
+                local1,
+                local2,
+                var,
+            } => {
+                let p1 = pt(geom.body_a.unwrap(), *local1);
+                let p2 = pt(geom.body_b.unwrap(), *local2);
+                let dv = p2.minus(p1);
+                let d2 = dv.x * dv.x + dv.y * dv.y;
+                out[0] = if d2.v() < 1e-18 {
+                    R::c(0.0)
+                } else {
+                    abs_if(d2.sqrt() - ctx.dim(*var, 1.0).abs())
+                };
+            }
+            Self::PointLineVarDistance {
+                point_body,
+                point,
+                line1_body,
+                line1,
+                line2_body,
+                line2,
+                var,
+                ..
+            } => {
+                let p = pt(*point_body, *point);
+                let l1 = pt(*line1_body, *line1);
+                let u = pt(*line2_body, *line2).minus(l1).unit();
+                let w = p.minus(l1);
+                let along = w.dot(u);
+                let d2 = w.dot(w) - along * along;
+                out[0] = if d2.v() < 1e-9 {
+                    R::c(0.0)
+                } else {
+                    abs_if(d2.sqrt() - ctx.dim(*var, 1.0))
+                };
+            }
+            Self::SignedPointLineVarDistance {
+                geom,
+                point,
+                line1,
+                line2,
+                var,
+            } => {
+                let p = pt(geom.body_a.unwrap(), *point);
+                let l1 = pt(geom.body_b.unwrap(), *line1);
+                let d = pt(geom.body_b.unwrap(), *line2).minus(l1);
+                let len = d.len();
+                let e = if len.v() > 0.0 {
+                    p.minus(l1).cross(d) / len + ctx.dim(*var, -1.0)
+                } else {
+                    p.minus(l1).len()
+                };
+                out[0] = abs_if(e);
             }
             Self::PointOnLine {
                 geom,
