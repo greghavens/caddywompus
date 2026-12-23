@@ -18,7 +18,7 @@
 
 use super::ConstraintSystem;
 use super::compound::HELPER_BASE;
-use crate::constraints::{BodyPair, Constraint2D, Ctx, DistanceMode, Local};
+use crate::constraints::{BodyPair, Constraint2D, Ctx, DimVar, DistanceMode, Local};
 use crate::geom::V2;
 
 /// The owner ids of group helpers start here (above nested compound ids).
@@ -49,6 +49,8 @@ pub(super) struct CircularPattern {
     pub helper: Option<usize>,
     /// The children with their attach order.
     pub children: Vec<(u64, Constraint2D)>,
+    /// The dimension variable driving the turn between neighbouring slots, if any.
+    pub var: Option<DimVar>,
 }
 
 impl ConstraintSystem {
@@ -104,6 +106,7 @@ impl ConstraintSystem {
             radius: -1.0,
             helper: None,
             children: Vec::new(),
+            var: None,
         });
         let gi = self.patterns.len() - 1;
         if member_at_centre {
@@ -146,6 +149,42 @@ impl ConstraintSystem {
         gm.children = children;
         gm.allow_scale = false;
         gm.built = true;
+    }
+
+    /// Adds a circular pattern as [`Self::add_circular_point_pattern`] does, with the
+    /// turn between neighbouring slots driven by dimension variable `var` (`angle` is
+    /// still checked, then unused).
+    ///
+    /// Returns the group id, or `None` as [`Self::add_circular_point_pattern`] does or
+    /// for an unknown variable.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_driven_circular_point_pattern(
+        &mut self,
+        members: &[(usize, Local)],
+        centre_body: usize,
+        centre: Local,
+        angle: f64,
+        order: Option<&[u32]>,
+        allow_scale: bool,
+        var: DimVar,
+    ) -> Option<usize> {
+        let (eqs, v) = match var {
+            DimVar::Host(v) => (&self.equations, v),
+            DimVar::Own(v) => (&self.own_equations, v),
+        };
+        if v >= eqs.variable_count() {
+            return None;
+        }
+        let gi = self.add_circular_point_pattern(
+            members,
+            centre_body,
+            centre,
+            angle,
+            order,
+            allow_scale,
+        )?;
+        self.patterns[gi].var = Some(var);
+        Some(gi)
     }
 
     /// Whether a body counts as fixed for a pattern: grounded or driven from outside.
@@ -229,6 +268,9 @@ impl ConstraintSystem {
         if !g.built {
             return true;
         }
+        if g.var.is_some() {
+            return false;
+        }
         let pinned = self.radius_pinned(&g);
         let helper = g
             .helper
@@ -268,8 +310,81 @@ impl ConstraintSystem {
             if self.patterns[gi].member_at_centre || !self.pattern_needs_build(gi) {
                 continue;
             }
-            self.build_pattern(gi);
+            if self.patterns[gi].var.is_some() {
+                self.build_driven_pattern(gi);
+            } else {
+                self.build_pattern(gi);
+            }
         }
+    }
+
+    /// (Re)builds driven pattern `gi`: a helper at the centre carrying a circle through
+    /// the first member, each member at its slot of that circle (turned by
+    /// `(order[k] − order[first])·v` from the helper's x axis, the slot difference taken
+    /// as an unsigned 32-bit number), the centre coincident with the helper's centre.
+    ///
+    /// Not modelled: a radius left to the solve when the pattern may scale (the circle
+    /// keeps the radius it was built with).
+    fn build_driven_pattern(&mut self, gi: usize) {
+        let owner = GROUP_BASE + gi;
+        self.helpers.retain(|h| h.owner != owner);
+        let g = self.patterns[gi].clone();
+        let Some(var) = g.var else {
+            return;
+        };
+        let c = self.world_point(g.centre.0, g.centre.1);
+        let (fb, fl) = g.members[g.first];
+        let p = self.world_point(fb, fl);
+        let d = {
+            let e = c.minus(p);
+            (e.y * e.y + e.x * e.x).sqrt()
+        };
+        let key = self.new_helper_at(owner, false, c);
+        if let Some(h) = self.helpers.iter_mut().find(|h| h.key == key) {
+            h.group = true;
+        }
+        let hb = HELPER_BASE + key;
+        let k0 = g.order[g.first];
+        let mut children = Vec::new();
+        for (&(mb, ml), &k) in g.members.iter().zip(&g.order) {
+            self.next_seq += 1;
+            children.push((
+                self.next_seq,
+                Constraint2D::PatternSlot {
+                    geom: BodyPair {
+                        body_a: Some(mb),
+                        body_b: Some(hb),
+                    },
+                    point: ml,
+                    centre: Local::pt(0.0, 0.0),
+                    k: f64::from(k.wrapping_sub(k0)),
+                    radius: d,
+                    var,
+                },
+            ));
+        }
+        self.next_seq += 1;
+        children.push((
+            self.next_seq,
+            Constraint2D::CoincidentPoints {
+                geom: BodyPair {
+                    body_a: Some(g.centre.0),
+                    body_b: Some(hb),
+                },
+                local1: g.centre.1,
+                local2: Local::pt(0.0, 0.0),
+            },
+        ));
+        let gm = &mut self.patterns[gi];
+        gm.built = true;
+        gm.radius = d;
+        gm.helper = Some(key);
+        gm.children = children;
+    }
+
+    /// The dimension variables of the driven patterns.
+    pub(super) fn pattern_vars(&self) -> Vec<DimVar> {
+        self.patterns.iter().filter_map(|g| g.var).collect()
     }
 
     /// (Re)builds pattern `gi`: a helper at the centre, each member coincident with its
@@ -464,6 +579,7 @@ mod tests {
             radius: -1.0,
             helper: None,
             children: Vec::new(),
+            var: None,
         };
         assert!(s.radius_pinned(&g));
         let free = CircularPattern {
@@ -488,5 +604,46 @@ mod tests {
         s.solve().unwrap();
         assert_eq!(world(&s, 2), (-1.2, 1.5));
         assert_eq!(world(&s, 3), (-0.8, -1.9));
+    }
+
+    #[test]
+    fn a_driven_pattern_turns_its_slots_by_the_variable() {
+        let mut s = three_points();
+        let (v, _) = s.equations_mut().create_variable("a", 1.0);
+        s.equations_mut().add_equation("a = 1.5").unwrap();
+        let g = s.add_driven_circular_point_pattern(
+            &members(),
+            0,
+            Local::pt(0.0, 0.0),
+            1.0,
+            None,
+            false,
+            DimVar::Host(v),
+        );
+        assert_eq!(g, Some(0));
+        s.solve().unwrap();
+        let p1 = world(&s, 1);
+        let r = p1.0.hypot(p1.1);
+        assert!((r - 2.0).abs() < 1e-6);
+        for (b, k) in [(2, 1.0), (3, 2.0)] {
+            let a = k * 1.5 + p1.1.atan2(p1.0);
+            let (x, y) = world(&s, b);
+            assert!((x - r * a.cos()).abs() < 1e-6 && (y - r * a.sin()).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_driven_pattern_needs_a_known_variable() {
+        let mut s = three_points();
+        let g = s.add_driven_circular_point_pattern(
+            &members(),
+            0,
+            Local::pt(0.0, 0.0),
+            1.0,
+            None,
+            false,
+            DimVar::Host(3),
+        );
+        assert_eq!(g, None);
     }
 }
