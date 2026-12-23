@@ -171,15 +171,30 @@ impl SketchVcsInterface {
         dir: Xy,
         value: f64,
     ) -> Result<usize, SolverError> {
-        let c = Constraint2D::PointLineDistance {
-            geom: Self::pair(point_body, line_body),
-            point: self.local_point(point_body, p)?,
-            point_body,
-            line1: self.local_point(line_body, on)?,
-            line1_body: line_body,
-            line2: self.local_point(line_body, (on.0 + dir.0, on.1 + dir.1))?,
-            line2_body: line_body,
-            value,
+        let point = self.local_point(point_body, p)?;
+        let line1 = self.local_point(line_body, on)?;
+        let line2 = self.local_point(line_body, (on.0 + dir.0, on.1 + dir.1))?;
+        let geom = Self::pair(point_body, line_body);
+        // A zero distance holds the point on the line: the row is the signed distance,
+        // smooth through zero.
+        let c = if value == 0.0 {
+            Constraint2D::PointOnLine {
+                geom,
+                point,
+                line1,
+                line2,
+            }
+        } else {
+            Constraint2D::PointLineDistance {
+                geom,
+                point,
+                point_body,
+                line1,
+                line1_body: line_body,
+                line2,
+                line2_body: line_body,
+                value,
+            }
         };
         self.add(c)
     }
