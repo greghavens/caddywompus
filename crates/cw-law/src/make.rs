@@ -6,7 +6,8 @@
 //! carrying-on caller has met a problem ([`Problems::checks_skipped`]).
 
 use crate::data::LawData;
-use crate::eval::{self, START};
+use crate::eval;
+use crate::interval::{Bound, Interval};
 use crate::law::{Kind, Law};
 use crate::problem::{LawError, Problems, Result, safe_int, truncate};
 use crate::registry::Class;
@@ -246,7 +247,7 @@ fn postrans_check(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()> {
 
 /// The constructor checks of the cyclides: at least `need` arguments, the first `need`
 /// constants, and the first two giving a real square root.
-fn cyclide_ctor(laws: &[Option<Law>], need: usize) -> Result<()> {
+pub(crate) fn cyclide_ctor(p: &mut dyn Problems, laws: &[Option<Law>], need: usize) -> Result<()> {
     if laws.len() < need {
         return Err(LawError::Hard(0x17716));
     }
@@ -255,10 +256,10 @@ fn cyclide_ctor(laws: &[Option<Law>], need: usize) -> Result<()> {
             return Err(LawError::Hard(0x17711));
         }
     }
-    let a = eval::eval1(at(laws, 0).ok_or(NO_LAW)?, 0.0)?;
-    let b = eval::eval1(at(laws, 1).ok_or(NO_LAW)?, 0.0)?;
+    let a = eval::eval1(p, at(laws, 0).ok_or(NO_LAW)?, 0.0)?;
+    let b = eval::eval1(p, at(laws, 1).ok_or(NO_LAW)?, 0.0)?;
     for i in 2..need {
-        eval::eval1(at(laws, i).ok_or(NO_LAW)?, 0.0)?;
+        eval::eval1(p, at(laws, i).ok_or(NO_LAW)?, 0.0)?;
     }
     if a * a - b * b < 0.0 {
         return Err(LawError::Hard(0x1772c));
@@ -323,7 +324,7 @@ pub(crate) fn multiple(
             Ok(multiple_node(class, laws))
         }
         C::Cyclide | C::CyclidePerp => {
-            cyclide_ctor(&laws, 3)?;
+            cyclide_ctor(p, &laws, 3)?;
             Ok(multiple_node(class, laws))
         }
         C::Dcyclide => {
@@ -340,7 +341,7 @@ pub(crate) fn multiple(
                     break;
                 }
             }
-            cyclide_ctor(&laws, 5)?;
+            cyclide_ctor(p, &laws, 5)?;
             Ok(multiple_node(class, laws))
         }
         C::Derivative => derivative(p, laws),
@@ -529,7 +530,8 @@ fn derivative(p: &mut dyn Problems, laws: Vec<Option<Law>>) -> Result<Option<Law
                 if order.take_dim()? > 1 {
                     toxic(p)?;
                 }
-                let k = safe_int(p, eval::eval1(order, 1.0)?)?;
+                let v = eval::eval1(p, order, 1.0)?;
+                let k = safe_int(p, v)?;
                 ok = (0..=1000).contains(&k);
             }
         }
@@ -540,13 +542,14 @@ fn derivative(p: &mut dyn Problems, laws: Vec<Option<Law>>) -> Result<Option<Law
     match n {
         2 | 3 => {
             if n == 3 {
-                safe_int(p, eval::eval1(read(&laws, 2)?.ok_or(NO_LAW)?, 1.0)?)?;
+                let v = eval::eval1(p, read(&laws, 2)?.ok_or(NO_LAW)?, 1.0)?;
+                safe_int(p, v)?;
             }
             let index = read(&laws, 1)?.ok_or(NO_LAW)?.take_dim()?.wrapping_sub(1);
             if index == 0
                 && let Some(f) = &laws[0]
             {
-                eval::term_domain(f, 0, START)?;
+                domain_of(p, f)?;
             }
             unported("the derivative a D works out")
         }
@@ -565,8 +568,8 @@ fn min_rotation_check(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()> 
             if !crd(p, at(laws, 0), 3)? {
                 return Ok(());
             }
-            let (_, d) = eval::term_domain(at(laws, 0).ok_or(NO_LAW)?, 0, START)?;
-            if d.kind == 1 {
+            let d = domain_of(p, at(laws, 0).ok_or(NO_LAW)?)?;
+            if d.bound == Bound::Finite {
                 return Ok(());
             }
             return toxic(p);
@@ -599,8 +602,8 @@ fn multiple_curve_check(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()
         match l {
             None => toxic(p)?,
             Some(l) => {
-                let (_, d) = eval::term_domain(l, 0, START)?;
-                if d.kind != 1 || l.return_dim()? > 3 {
+                let d = domain_of(p, l)?;
+                if d.bound != Bound::Finite || l.return_dim()? > 3 {
                     toxic(p)?;
                 }
             }
@@ -609,9 +612,9 @@ fn multiple_curve_check(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()
     match &laws[n - 1] {
         None => toxic(p)?,
         Some(last) => {
-            let (_, d) = eval::term_domain(last, 0, START)?;
+            let d = domain_of(p, last)?;
             let r = last.return_dim()?;
-            if (d.kind != 1 && r != 1) || last.return_dim()? > 3 {
+            if (d.bound != Bound::Finite && r != 1) || last.return_dim()? > 3 {
                 toxic(p)?;
             }
             if last.return_dim()? == 1 && last.take_dim()? > 1 {
@@ -638,8 +641,8 @@ fn step(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()> {
                 toxic(p)?;
             }
             if i > 1 {
-                let before = eval::eval1(at(laws, i - 2).ok_or(NO_LAW)?, 0.0)?;
-                let this = eval::eval1(l, 0.0)?;
+                let before = eval::eval1(p, at(laws, i - 2).ok_or(NO_LAW)?, 0.0)?;
+                let this = eval::eval1(p, l, 0.0)?;
                 if this < before {
                     toxic(p)?;
                 }
@@ -656,8 +659,8 @@ fn step(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()> {
             return Err(LawError::Hard(0x17714));
         }
         if i > 1 {
-            let this = eval::eval1(at(laws, i).ok_or(NO_LAW)?, 0.0)?;
-            let before = eval::eval1(at(laws, i - 2).ok_or(NO_LAW)?, 0.0)?;
+            let this = eval::eval1(p, at(laws, i).ok_or(NO_LAW)?, 0.0)?;
+            let before = eval::eval1(p, at(laws, i - 2).ok_or(NO_LAW)?, 0.0)?;
             if this < before {
                 return Err(LawError::Hard(0x17715));
             }
@@ -675,7 +678,8 @@ fn term(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()> {
         let ok = if !check_type(p, at(laws, 1), 0x17)? || p.checks_skipped() {
             true
         } else {
-            let k = safe_int(p, eval::eval1(at(laws, 1).ok_or(NO_LAW)?, 1.0)?)?;
+            let v = eval::eval1(p, at(laws, 1).ok_or(NO_LAW)?, 1.0)?;
+            let k = safe_int(p, v)?;
             k > 0 && k <= of.return_dim()?
         };
         if !ok {
@@ -692,8 +696,8 @@ fn term(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()> {
         return Err(LawError::Hard(0x1770d));
     }
     let index = index.ok_or(NO_LAW)?;
-    let a = eval::eval1(index, 1.1)?;
-    let b = eval::eval1(index, 1.2)?;
+    let a = eval::eval1(p, index, 1.1)?;
+    let b = eval::eval1(p, index, 1.2)?;
     if f64::from(truncate(a)) != b {
         return Err(LawError::Hard(0x1770d));
     }
@@ -825,4 +829,11 @@ pub(crate) fn multiple_data(
         _ => unreachable!("not a multiple data class"),
     }
     Ok(Some(Law::new(Kind::MultipleData { class, data })))
+}
+
+/// A law's domain in its first input, from the empty interval the kernel's callers start with.
+fn domain_of(p: &mut dyn Problems, law: &Law) -> Result<Interval> {
+    let mut d = Interval::EMPTY;
+    crate::domain::term_domain(p, law, 0, &mut d)?;
+    Ok(d)
 }
