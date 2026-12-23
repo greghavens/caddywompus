@@ -76,6 +76,13 @@ impl BodyBuilder {
             .map_err(|_| failed("a built edge failed"))
     }
 
+    /// A degenerate edge (no curve) with `v` at both ends, as at a cone apex.
+    pub(crate) fn degenerate_edge(&mut self, v: VertexId) -> Result<EdgeId, FeatureError> {
+        self.topo
+            .add_degenerate_edge(v)
+            .map_err(|_| failed("a built edge failed"))
+    }
+
     /// A straight edge between two points.
     pub(crate) fn line(&mut self, a: Point3, b: Point3) -> Result<EdgeId, FeatureError> {
         let curve = line_curve(a, b)?;
