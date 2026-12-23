@@ -1748,6 +1748,32 @@ pub fn add_revolve(
     create_revolve(comp, input).inspect_err(record_feature_error)
 }
 
+/// The revolve an input describes, computed without adding a feature: the input's
+/// checks and the compute `add` runs before it creates anything.
+///
+/// # Errors
+/// As [`add_revolve`], for the checks and the compute.
+pub fn compute_revolve_input(
+    comp: &Component,
+    input: &RevolveFeatureInput,
+) -> Result<RevolveComputed, FeatureError> {
+    let profile = input
+        .profile
+        .clone()
+        .ok_or(FeatureError::InternalValidation(
+            "the revolve profile is unset",
+        ))?;
+    if !input.is_solid && !surface_allows(input.operation) {
+        return Err(FeatureError::InvalidArgument("operation"));
+    }
+    let regions = resolve_regions(comp, &profile, input.is_solid)?;
+    check_to_entities(comp, &input.extent)?;
+    let axis = input.axis.ok_or(FeatureError::InvalidArgument("axis"))?;
+    let line = resolve_line(comp, axis, input.is_project_axis, &regions[0])?;
+    let resolved = resolve_input_extent(comp, &input.extent)?;
+    compute_from(comp, &regions, &line, resolved, input.is_solid).map_err(request_failed)
+}
+
 fn request_failed(err: FeatureError) -> FeatureError {
     match err {
         FeatureError::Expression(_) | FeatureError::InvalidArgument(_) => err,
