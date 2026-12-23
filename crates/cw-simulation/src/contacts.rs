@@ -798,13 +798,10 @@ fn check_activation_distance(v: Option<f64>) -> Result<(), SimError> {
     Ok(())
 }
 
-/// The pre-creation pair check of §9.1 (`checkDefaultPrimarySecondary`): it
-/// resolves the body of each object path and returns false when either is
-/// missing; the traced body-type/client-type condition — body-type pair
-/// (2, 4), (4, 2) or (4, 4) with leaf client types 0x80 and 0x40 — is not
-/// representable in this registry (it carries no body or client type), so the
-/// condition never fires and no swap happens. Whether true means "swap" or
-/// "keep" was never traced either, so both readings agree on this result.
+/// The pre-creation pair check of §9.1: whether a generated pair is swapped so the
+/// face side becomes primary. It swaps only when both bodies resolve, at least one
+/// of them is a sheet body (solid/sheet, sheet/solid or sheet/sheet), and the first
+/// entity is an edge while the second is a face; every other pair keeps its order.
 fn check_default_primary_secondary(
     primary: EntityRef,
     secondary: EntityRef,
@@ -813,7 +810,8 @@ fn check_default_primary_secondary(
     if registry.model_of(primary.body).is_none() || registry.model_of(secondary.body).is_none() {
         return false;
     }
-    false
+    let any_sheet = registry.is_sheet_body(primary.body) || registry.is_sheet_body(secondary.body);
+    any_sheet && primary.kind == EntityKind::Edge && secondary.kind == EntityKind::Face
 }
 
 /// One study's contact collection (§9.1).
@@ -2284,5 +2282,22 @@ mod tests {
         assert!(state.is_empty());
         assert!(contact.unisolate(&mut state).unwrap());
         assert!(state.is_empty());
+    }
+
+    /// A generated edge-to-face pair involving a sheet body is stored face first;
+    /// solid-only pairs keep the reported order.
+    #[test]
+    fn auto_pair_order() {
+        let mut reg = EntityRegistry::new();
+        let solid = reg.add_body_in_model(0);
+        let sheet = reg.add_body_in_model(0);
+        reg.mark_body_sheet(sheet);
+        let edge = reg.add_entity(sheet, EntityKind::Edge).unwrap();
+        let face = reg.add_entity(solid, EntityKind::Face).unwrap();
+        assert!(check_default_primary_secondary(edge, face, &reg));
+        assert!(!check_default_primary_secondary(face, edge, &reg));
+        let solid2 = reg.add_body_in_model(0);
+        let solid_edge = reg.add_entity(solid2, EntityKind::Edge).unwrap();
+        assert!(!check_default_primary_secondary(solid_edge, face, &reg));
     }
 }
