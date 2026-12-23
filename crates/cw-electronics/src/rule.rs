@@ -290,7 +290,10 @@ impl RingVariant {
     /// own diameter unless they match the outer ring.
     #[must_use]
     pub fn is_inner(self) -> bool {
-        matches!(self, Self::InnerPthPad | Self::InnerVia | Self::InnerMicroVia)
+        matches!(
+            self,
+            Self::InnerPthPad | Self::InnerVia | Self::InnerMicroVia
+        )
     }
 }
 
