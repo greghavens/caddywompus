@@ -98,6 +98,8 @@ mod tests {
             points: Vec::new(),
             direction: Vector3::new(0.0, 0.0, -1.0),
             features: std::collections::BTreeMap::new(),
+            frame: crate::ade::identity_frame().0,
+            placement: crate::ade::identity_frame().1,
         };
         let views = vec![EngineViewData {
             view: ev,
@@ -165,6 +167,8 @@ mod tests {
             points: Vec::new(),
             direction: Vector3::new(0.0, 0.0, -1.0),
             features,
+            frame: crate::ade::identity_frame().0,
+            placement: crate::ade::identity_frame().1,
         };
         let views = vec![EngineViewData {
             view: ev,
