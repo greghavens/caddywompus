@@ -7,6 +7,7 @@
 
 mod base;
 mod build;
+mod copy;
 mod cyclide;
 pub mod data;
 mod deriv;
