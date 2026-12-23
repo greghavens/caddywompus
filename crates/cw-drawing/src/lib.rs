@@ -35,6 +35,7 @@ pub mod render;
 pub mod serde_util;
 pub mod settings;
 pub mod sketch;
+pub mod structuring_element;
 pub mod symbol;
 pub mod table;
 #[cfg(test)]
