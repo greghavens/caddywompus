@@ -839,3 +839,31 @@ fn rules_correct_configurations_and_report_statuses() {
     assert!(!d.delete_config_rule(&id).unwrap());
     assert!(d.config_rule_statuses().unwrap().statuses.is_empty());
 }
+
+#[test]
+fn columns_find_their_cells_and_customize_only_theme_and_parameter_columns() {
+    let mut d = Design::new_parametric();
+    let p = d
+        .add_user_parameter("len", &expr("10 mm"), "mm", "")
+        .unwrap();
+    let top = d.create_configured_design().unwrap();
+    let col = d.add_config_parameter_column(&top, p).unwrap();
+    let r2 = d.add_config_row(&top, "Long").unwrap();
+    let cell = d.config_column_cell(&col, 1).unwrap();
+    assert_eq!(d.config_cell_row(&cell).unwrap(), r2);
+    assert_eq!(code(d.config_column_cell(&col, 2)), 3);
+    let id = d.config_row_id(&r2).unwrap();
+    assert_eq!(d.config_column_cell_by_row_id(&col, &id).unwrap(), Some(cell.clone()));
+    assert_eq!(d.config_column_cell_by_row_name(&col, "Long").unwrap(), Some(cell));
+    assert_eq!(d.config_column_cell_by_row_name(&col, "Short").unwrap(), None);
+    assert_eq!(code(d.config_column_cell_by_row_name(&col, "")), 3);
+
+    assert!(!d.config_column_is_customized(&col).unwrap());
+    assert!(d.set_config_column_is_customized(&col, true).unwrap());
+    assert!(d.config_column_is_customized(&col).unwrap());
+    assert!(d.undo().unwrap());
+    assert!(!d.config_column_is_customized(&col).unwrap());
+    // The part-number property column cannot be customized.
+    let part = d.config_column_item(&top, 0).unwrap();
+    assert_eq!(code(d.set_config_column_is_customized(&part, true)), 3);
+}
