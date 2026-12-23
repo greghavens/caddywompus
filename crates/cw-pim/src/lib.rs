@@ -22,6 +22,7 @@
 
 pub mod asm_interface;
 pub mod asm_operation_context;
+pub mod attrib_edit;
 pub mod cjson;
 pub mod configuration;
 pub mod duplicate_tags;
