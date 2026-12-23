@@ -5,6 +5,7 @@ pub(crate) mod arcs;
 pub(crate) mod geo;
 pub(crate) mod math;
 pub(crate) mod mem;
+pub(crate) mod prims;
 
 /// Development tap: runs one stage on raw working blocks (comparison tooling only).
 #[doc(hidden)]
