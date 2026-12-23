@@ -289,7 +289,7 @@ fn fillet_arc(
     } else {
         (a2, ccw(a2, a1))
     };
-    Arc3D::create_by_center(centre, Vector3::Z, Vector3::X, r, start, start + sweep)
+    Arc3D::create_proper(centre, Vector3::Z, Vector3::X, r, start, start + sweep)
         .map_err(|_| failed())
 }
 
@@ -377,7 +377,7 @@ fn moved_geometry(input: &Input, end: End, to: Point3) -> Result<CurveGeometry, 
             if sweep.is_nan() || sweep <= 0.0 {
                 return Err(failed());
             }
-            Arc3D::create_by_center(
+            Arc3D::create_proper(
                 a.center(),
                 a.normal(),
                 a.reference_vector(),
@@ -939,7 +939,7 @@ fn partner_corner(spline: &Shape, partner: &CurveGeometry, h2: Point3) -> Option
             ))
         }
         CurveGeometry::Arc(a) => Shape::Circle(
-            cw_geom::Circle3D::create_by_center(a.center(), a.normal(), a.radius()).ok()?,
+            cw_geom::Circle3D::create_proper(a.center(), a.normal(), a.radius()).ok()?,
         ),
         _ => return None,
     };
@@ -1335,7 +1335,7 @@ mod tests {
             .add_line_by_two_points(Some(raw(1.0, 1.0)), Some(raw(5.0, 1.0)))
             .expect("AB");
         let b = curve(s, ab).point_refs[1];
-        let a = Arc3D::create_by_center(
+        let a = Arc3D::create_proper(
             p(3.0, 1.0),
             Vector3::Z,
             Vector3::X,
@@ -1431,7 +1431,7 @@ mod tests {
     /// Arc one about the origin from (2,0) to (0,2) and arc two about (2,2) from (2,4) to
     /// (0,2), sharing (0,2); `span` is arc one's sweep in degrees.
     fn two_arcs(s: &mut Sketch, span: f64) -> (EntityId, EntityId, EntityId) {
-        let a1 = Arc3D::create_by_center(
+        let a1 = Arc3D::create_proper(
             Point3::ORIGIN,
             Vector3::Z,
             Vector3::X,
@@ -1440,7 +1440,7 @@ mod tests {
             span.to_radians(),
         )
         .expect("arc one");
-        let a2 = Arc3D::create_by_center(
+        let a2 = Arc3D::create_proper(
             p(2.0, 2.0),
             Vector3::Z,
             Vector3::X,
@@ -1746,7 +1746,7 @@ mod tests {
             .expect("spline");
         let original = Shape::of(&curve(&s, sp).curve).expect("shape");
         // The arc about (5,0) of radius 2 from (3,0) up to (5,2), crossing the spline.
-        let a = Arc3D::create_by_center(
+        let a = Arc3D::create_proper(
             p(5.0, 0.0),
             Vector3::Z,
             Vector3::X,
