@@ -134,6 +134,13 @@ const EDGE_BOX_SAMPLES: usize = 64;
 pub(crate) fn check_vertices_on_edges(topo: &Topology) -> Vec<TopologyError> {
     let vertices = edge_vertices(topo);
     let mut found: Vec<Option<u32>> = vec![None; vertices.len()];
+    // The finite vertices sorted along x: each edge looks only at those
+    // inside its box's x-range.
+    let mut by_x: Vec<usize> = (0..vertices.len())
+        .filter(|&slot| finite(vertices[slot].1))
+        .collect();
+    by_x.sort_by(|&a, &b| vertices[a].1.x.total_cmp(&vertices[b].1.x));
+    let xs: Vec<f64> = by_x.iter().map(|&slot| vertices[slot].1.x).collect();
     for (edge_index, edge) in topo.parts().edges.iter().enumerate() {
         let (Some(curve), Some(range)) = (edge.curve.as_ref(), edge.parameter_range()) else {
             continue;
@@ -166,15 +173,15 @@ pub(crate) fn check_vertices_on_edges(topo: &Topology) -> Vec<TopologyError> {
             .iter()
             .filter_map(|&v| topo.vertex(v).map(|x| x.point))
             .collect();
-        for (slot, &(id, p)) in vertices.iter().enumerate() {
+        let first = xs.partition_point(|&x| x < lo.x - margin);
+        let last = xs.partition_point(|&x| x <= hi.x + margin);
+        for &slot in &by_x[first..last] {
+            let (id, p) = vertices[slot];
             if found[slot].is_some() || id == edge.start || id == edge.end {
                 continue;
             }
-            if !finite(p)
-                || p.x < lo.x - margin
-                || p.y < lo.y - margin
+            if p.y < lo.y - margin
                 || p.z < lo.z - margin
-                || p.x > hi.x + margin
                 || p.y > hi.y + margin
                 || p.z > hi.z + margin
             {
