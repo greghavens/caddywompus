@@ -120,7 +120,7 @@ fn migrated_records_match_the_reference_resave() {
         let orev = osa.manifest().unwrap().format_constant;
         let srev = ssa.manifest().unwrap().format_constant;
         let (odz, sdz) = (osa.design().unwrap(), ssa.design().unwrap());
-        let migrated = match migrate_design(&odz, orev) {
+        let migrated = match migrate_design(odz, orev) {
             Ok(m) => m,
             Err(e) => {
                 failures.push(format!("{}: {e}", original.display()));
