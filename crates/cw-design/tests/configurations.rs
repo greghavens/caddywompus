@@ -255,7 +255,7 @@ fn property_columns_and_titles() {
     let occ = d
         .add_new_component(root, cw_design::types::translation(0.0, 0.0, 0.0))
         .unwrap();
-    let comp = d.occurrence_component(occ.into()).unwrap();
+    let comp = d.occurrence_component(cw_design::types::OccurrencePath::from(occ)).unwrap();
     let desc = d
         .add_config_property_column(&top, comp, PropertyKind::Description)
         .unwrap();
