@@ -499,110 +499,140 @@ mod tests {
     const GEO: Geo = Geo { parametric: true };
 
     #[test]
-    fn input_rules() {
+    fn input_rules_in_order() {
         let (dir, img) = image_file("decal-input");
         let on = Point3::new(1.0, 2.0, 5.0);
+        let face1 = [EntityRef::Face(1)];
+        assert!(DecalInput::new(&GEO, None, Some(&face1), on).is_err());
         assert!(DecalInput::new(&GEO, Some(&img), Some(&[]), on).is_err());
+        assert!(DecalInput::new(&GEO, Some(&img), None, on).is_err());
         assert!(DecalInput::new(&GEO, Some(&img), Some(&[EntityRef::Edge(1)]), on).is_err());
-        assert!(
-            DecalInput::new(
-                &GEO,
-                Some(&img),
-                Some(&[EntityRef::Face(1)]),
-                Point3::ORIGIN
-            )
-            .is_err()
-        );
-        let mut i = DecalInput::new(&GEO, Some(&img), Some(&[EntityRef::Face(1)]), on).unwrap();
+        assert!(DecalInput::new(&GEO, Some(&img), Some(&face1), Point3::ORIGIN).is_err());
+        let near = Point3::new(1.0, 2.0, 5.0 + 5e-7);
+        assert!(DecalInput::new(&GEO, Some(&img), Some(&face1), near).is_ok());
+        let mixed = [EntityRef::Face(1), EntityRef::Edge(4)];
+        assert!(DecalInput::new(&GEO, Some(&img), Some(&mixed), on).is_err());
+        let mut i = DecalInput::new(&GEO, Some(&img), Some(&face1), on).unwrap();
         assert_eq!(i.opacity(), 1.0);
         assert!(i.is_chain_faces);
-        i.set_opacity(3.0).unwrap();
+        assert!(i.set_opacity(3.0));
         assert_eq!(i.opacity(), 1.0);
-        i.set_opacity(-3.0).unwrap();
+        assert!(i.set_opacity(-3.0));
         assert_eq!(i.opacity(), 0.0);
+        assert!(i.set_opacity(f64::NAN));
+        assert_eq!(i.opacity(), 1.0);
+        let skew =
+            Matrix4::from_coordinate_system(on, Vector3::X, Vector3::new(1.0, 1.0, 0.0), Vector3::Z);
+        assert!(i.set_transform(skew));
+        assert_eq!(i.transform(), skew);
+        assert!(i.set_faces(&GEO, None).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn default_placement_follows_the_surface_box_and_aspect() {
+        // A 200 × 100 image: r = 0.5, so X gets √2 and Y √2 / 2.
+        let (dir, img) = image_file("decal-default");
+        let on = Point3::new(1.0, 2.0, 5.0);
+        let i = DecalInput::new(&GEO, Some(&img), Some(&[EntityRef::Face(1)]), on).unwrap();
         let (o, x, y, z) = i.transform().get_as_coordinate_system();
         assert_eq!(o, on);
         assert_eq!(z, Vector3::Z);
-        assert!((x - Vector3::X * DEFAULT_CM_PER_PIXEL).length() < 1e-15);
-        assert!((y - Vector3::Y * DEFAULT_CM_PER_PIXEL).length() < 1e-15);
-        let skew = Matrix4::from_coordinate_system(
-            on,
-            Vector3::X,
-            Vector3::new(1.0, 1.0, 0.0),
-            Vector3::Z,
-        );
-        assert!(i.set_transform(skew).is_err());
-        assert!(i.set_faces(&GEO, None).is_err());
+        // Face 1: box diagonal 8, so a quarter is 2.
+        assert_eq!(x, Vector3::new(2.0 * SQRT_2, 0.0, 0.0));
+        assert_eq!(y, Vector3::new(0.0, 2.0 * (0.5 * SQRT_2), 0.0));
+        // Face 2: no surface direction, so the plane axes of the normal −X; no box.
+        let p = Point3::new(0.0, 3.0, 1.0);
+        let i = DecalInput::new(&GEO, Some(&img), Some(&[EntityRef::Face(2)]), p).unwrap();
+        let (_, x, y, z) = i.transform().get_as_coordinate_system();
+        assert_eq!(z, -Vector3::X);
+        assert_eq!(x, Vector3::new(0.0, -SQRT_2, 0.0));
+        assert_eq!(y, Vector3::new(0.0, 0.0, 0.5 * SQRT_2));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn aspect_and_plane_axes() {
+        let frame = FaceFrame { normal: Vector3::Z, u_direction: Vector3::X };
+        let tall = default_decal_transform(Point3::ORIGIN, frame, None, (100, 400));
+        let (_, x, y, _) = tall.get_as_coordinate_system();
+        assert_eq!(x, Vector3::new((1.0 / 4.0) * SQRT_2, 0.0, 0.0));
+        assert_eq!(y, Vector3::new(0.0, SQRT_2, 0.0));
+        assert_eq!(ortho_vector(Vector3::new(0.01, 0.01, 1.0)), Vector3::new(1.0, 0.0, -0.01));
+        assert_eq!(ortho_vector(Vector3::new(0.0, 0.02, 1.0)), Vector3::new(-0.02, 0.0, 0.0));
+        assert_eq!(ortho_vector(Vector3::ZERO), Vector3::new(-0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn axis_rules() {
+        let on = Point3::new(1.0, 2.0, 5.0);
+        let ok = Matrix4::from_coordinate_system(on, Vector3::X, Vector3::Y, Vector3::Z);
+        assert!(validate_decal_axes(&ok).is_ok());
+        let zero = Matrix4::from_coordinate_system(on, Vector3::ZERO, Vector3::Y, Vector3::Z);
+        assert!(validate_decal_axes(&zero).is_ok());
+        let tilted = Matrix4::from_coordinate_system(on, Vector3::X, Vector3::Z, -Vector3::Y);
+        assert!(validate_decal_axes(&tilted).is_ok());
+        let skew =
+            Matrix4::from_coordinate_system(on, Vector3::X, Vector3::new(1.0, 1e-11, 0.0), Vector3::Z);
+        assert!(validate_decal_axes(&skew).is_err());
+        let nan = Matrix4::from_coordinate_system(on, Vector3::new(f64::NAN, 0.0, 0.0), Vector3::Y, Vector3::Z);
+        assert!(validate_decal_axes(&nan).is_err());
+        assert!(is_perpendicular(Vector3::X, Vector3::new(1e-13, 1.0, 0.0)));
+        assert!(!is_perpendicular(Vector3::X, Vector3::new(1e-11, 1.0, 0.0)));
     }
 
     #[test]
     fn add_and_redefine() {
         let (dir, img) = image_file("decal-add");
         let on = Point3::new(1.0, 2.0, 5.0);
-        let mut input = DecalInput::new(
-            &GEO,
-            Some(&img),
-            Some(&[EntityRef::Face(1), EntityRef::Face(99)]),
-            on,
-        )
-        .unwrap();
+        let faces = [EntityRef::Face(1), EntityRef::Face(99)];
+        let mut input = DecalInput::new(&GEO, Some(&img), Some(&faces), on).unwrap();
         let mut ds = Decals::default();
-        input.is_chain_faces = false;
-        assert!(ds.add(&GEO, &input).is_err());
-        input.is_chain_faces = true;
-        let id = ds.add(&GEO, &input).unwrap();
-        let d = ds.get_mut(id).unwrap();
-        assert_eq!(d.faces(), &[EntityRef::Face(1)]);
-        assert_eq!(d.name, "logo");
+        input.set_transform(Matrix4::from_coordinate_system(
+            on,
+            Vector3::X,
+            Vector3::new(1.0, 1.0, 0.0),
+            Vector3::Z,
+        ));
+        assert!(ds.add(&input).is_err());
+        // Neither the face normal nor connectivity is checked.
         let tilted = Matrix4::from_coordinate_system(on, Vector3::X, Vector3::Z, -Vector3::Y);
-        assert!(
-            d.redefine(&GEO, true, tilted, Some(&[EntityRef::Face(1)]), true)
-                .is_err()
-        );
+        input.set_transform(tilted);
+        input.is_chain_faces = false;
+        input.set_opacity(0.3);
+        let id = ds.add(&input).unwrap();
+        let d = ds.get_mut(id).unwrap();
+        assert_eq!(d.faces(), &faces);
+        assert_eq!(d.name, "logo");
+        assert_eq!(d.opacity(), f64::from(0.3_f32));
         let moved = Matrix4::from_coordinate_system(
             Point3::new(3.0, 3.0, 5.0),
             Vector3::Y,
             -Vector3::X,
             Vector3::Z,
         );
-        assert!(
-            d.redefine(&GEO, false, moved, Some(&[EntityRef::Face(1)]), true)
-                .is_err()
-        );
+        let face1 = [EntityRef::Face(1)];
+        assert!(d.redefine(&GEO, true, moved, None, true).is_err());
+        assert!(d.redefine(&GEO, false, moved, Some(&face1), true).is_err());
+        let skew =
+            Matrix4::from_coordinate_system(on, Vector3::X, Vector3::new(1.0, 1.0, 0.0), Vector3::Z);
+        assert!(d.redefine(&GEO, true, skew, Some(&face1), true).is_err());
+        assert!(d.redefine(&GEO, true, moved, Some(&[EntityRef::Edge(1)]), true).is_err());
         let off =
             Matrix4::from_coordinate_system(Point3::ORIGIN, Vector3::Y, -Vector3::X, Vector3::Z);
-        assert!(
-            d.redefine(&GEO, true, off, Some(&[EntityRef::Face(1)]), true)
-                .is_err()
-        );
-        d.redefine(
-            &GEO,
-            true,
-            moved,
-            Some(&[EntityRef::Face(1), EntityRef::Face(2)]),
-            false,
-        )
-        .unwrap();
+        assert!(d.redefine(&GEO, true, off, Some(&face1), true).is_err());
+        let two = [EntityRef::Face(1), EntityRef::Face(2)];
+        assert!(d.redefine(&GEO, true, tilted, Some(&two), false).unwrap());
         assert_eq!(d.faces().len(), 2);
         assert!(!d.is_chain_faces());
-        assert_eq!(d.transform(), moved);
-        assert!(d.set_opacity(f64::NAN).is_err());
+        assert_eq!(d.transform(), tilted);
+        let direct = Geo { parametric: false };
+        assert!(d.redefine(&direct, false, moved, Some(&face1), true).unwrap());
+        assert_eq!(d.faces(), &face1);
+        assert!(d.set_opacity(f64::NAN));
+        assert_eq!(d.opacity(), 1.0);
         ds.delete(id).unwrap();
         assert_eq!(ds.count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn default_axes_and_tolerances() {
-        // U-IMG-3, U-IMG-4, U-RND-IMG-NAN: default axis length, the axis tolerance, NaN refused.
-        let m = default_decal_transform(Point3::ORIGIN, Vector3::X);
-        let (_, x, y, z) = m.get_as_coordinate_system();
-        assert_eq!(z, Vector3::X);
-        assert!((x.length() - DEFAULT_CM_PER_PIXEL).abs() < 1e-15);
-        assert!((y.length() - DEFAULT_CM_PER_PIXEL).abs() < 1e-15);
-        assert_eq!(DECAL_AXIS_TOLERANCE, 1e-6);
-        assert!(clamp_opacity(f64::NAN).is_err());
     }
 }
