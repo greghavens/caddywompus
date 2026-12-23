@@ -258,6 +258,42 @@ impl GeometricValueTolerance {
         }
     }
 
+    /// Whether the type is one of the limits-and-fits types.
+    #[must_use]
+    pub fn is_limits_fits(&self) -> bool {
+        (6..=9).contains(&self.tolerance_type)
+    }
+
+    /// The shaft tolerance a limits-and-fits value passes on: this tolerance's type and
+    /// shaft class, with the limits of that class at `size_cm`. `None` when the class has no
+    /// limits at that size.
+    #[must_use]
+    pub fn shaft_fit_at(&self, size_cm: f64) -> Option<Self> {
+        let mut t = Self {
+            has_type: self.has_type,
+            tolerance_type: self.tolerance_type,
+            ..Self::default()
+        };
+        if self.shaft_class.is_set() {
+            t.has_shaft_class = true;
+            t.shaft_class = self.shaft_class.clone();
+            let mut probe = Self {
+                shaft_class: self.shaft_class.clone(),
+                has_shaft_class: true,
+                ..Self::default()
+            };
+            if !probe.update_from_tolerance_class(size_cm) {
+                return None;
+            }
+            t.has_upper = probe.has_upper;
+            t.upper = probe.upper;
+            t.has_lower = probe.has_lower;
+            t.lower = probe.lower;
+            t.has_tolerances = true;
+        }
+        Some(t)
+    }
+
     /// Resolves the class strings at `size` (cm): shaft first, then hole (a hole result
     /// overwrites the shaft's); `N/A` skips a side; results stored in cm.
     fn update_from_tolerance_class(&mut self, size_cm: f64) -> bool {
