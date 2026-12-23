@@ -151,9 +151,11 @@ impl Design {
             let curves = g
                 .curves
                 .iter()
-                .filter_map(|id| match g.sketch.entity_by_id(*id) {
-                    Some(cw_sketch::SketchEntity::Curve(c)) => Some(curve_shape(c.geometry())),
-                    _ => None,
+                // A removed curve keeps its place as an empty polyline, so indexes stay
+                // creation indexes.
+                .map(|id| match g.sketch.entity_by_id(*id) {
+                    Some(cw_sketch::SketchEntity::Curve(c)) => curve_shape(c.geometry()),
+                    _ => crate::geometry::SketchCurve::Polyline(Vec::new()),
                 })
                 .collect();
             Ok(SketchShapes {
