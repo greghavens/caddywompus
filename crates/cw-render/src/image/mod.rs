@@ -18,10 +18,6 @@ use cw_math::{Point3, Vector3};
 
 use crate::host::{EntityRef, OccurrencePath};
 
-/// Default length of an image axis, in cm per image pixel, for both canvases and decals
-/// (`UNCERTAIN.md` U-IMG-1, U-IMG-3).
-pub const DEFAULT_CM_PER_PIXEL: f64 = 0.01;
-
 /// A plane with its in-plane axes (unit vectors) in model space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlaneFrame {
