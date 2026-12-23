@@ -402,8 +402,19 @@ impl<'a> SpanTree<'a> {
     }
 
     /// A first guess at the parameter of the curve point nearest `x` within a span. `None`
-    /// where the kernel reports an error, and for a spline.
-    pub(crate) fn estimate_parm(&self, s: usize, x: [f64; 3]) -> Option<f64> {
+    /// where the kernel reports an error.
+    ///
+    /// A span working from a spline (the kernel's `PARA_SPAN::estimate_parm`): with a piece,
+    /// the piece's own estimate ([`Bs3::estimate_param`]); with neither piece nor halves, the
+    /// middle of its range. A halved span asks the half whose box holds `x` to the absolute
+    /// resolution. When both boxes hold it, the lower half answers if its hull is kept and
+    /// meets `x`, unless the upper half's hull is kept and meets `x` too; when neither box
+    /// holds it, or when both do and that test does not decide, both halves answer and the
+    /// one whose curve point is nearer `x` wins (the lower one on a tie).
+    pub(crate) fn estimate_parm(&mut self, s: usize, x: [f64; 3]) -> Option<f64> {
+        if self.para {
+            return self.estimate_parm_para(s, x);
+        }
         match self.curve {
             KernelCurve::Straight {
                 root,
@@ -446,6 +457,49 @@ impl<'a> SpanTree<'a> {
             KernelCurve::Spline { .. } | KernelCurve::Evaluated { .. } => None,
         }
     }
+
+    fn estimate_parm_para(&mut self, s: usize, x: [f64; 3]) -> Option<f64> {
+        if let Some(piece) = &self.spans[s].piece {
+            return Some(piece.estimate_param(x));
+        }
+        let Some((a, b)) = self.spans[s].halves else {
+            return Some(self.range(s).mid_pt());
+        };
+        let in_a = box_holds(&self.bx(a)?, x, RESABS);
+        let in_b = box_holds(&self.bx(b)?, x, RESABS);
+        let lower_alone = match (in_a, in_b) {
+            (false, false) => None,
+            (false, true) => return self.estimate_parm_para(b, x),
+            (true, false) => return self.estimate_parm_para(a, x),
+            (true, true) => {
+                let b_meets = self.spans[b].hull.is_some()
+                    && super::hull::Hull::span_clash_point(self, b, x, RESABS);
+                (!b_meets
+                    && self.spans[a].hull.is_some()
+                    && super::hull::Hull::span_clash_point(self, a, x, RESABS))
+                .then_some(())
+            }
+        };
+        if lower_alone.is_some() {
+            return self.estimate_parm_para(a, x);
+        }
+        let ea = self.estimate_parm_para(a, x)?;
+        let eb = self.estimate_parm_para(b, x)?;
+        let da = distance(x, self.curve.evaluate(ea, 0, 0)?.point);
+        let db = distance(x, self.curve.evaluate(eb, 0, 0)?.point);
+        Some(if da > db { eb } else { ea })
+    }
+}
+
+/// Whether `x` lies in the box widened by `tol` on every side (NaN coordinates pass).
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+fn box_holds(b: &Bbox, x: [f64; 3], tol: f64) -> bool {
+    (0..3).all(|i| !(b.lo[i] > x[i] + tol)) && (0..3).all(|i| !(x[i] - tol > b.hi[i]))
+}
+
+/// `|x − p|` as the kernel's `vector::len` sums it.
+fn distance(x: [f64; 3], p: [f64; 3]) -> f64 {
+    super::curve_function::vlen([x[0] - p[0], x[1] - p[1], x[2] - p[2]])
 }
 
 /// The kernel's union of two cones (`BOUNDING_CONE::operator|`).
@@ -709,6 +763,40 @@ mod tests {
         assert_eq!(u.upper, None);
         let w = normalise([(half - 0.2).sin(), 0.0, (half - 0.1).sin()]);
         assert_eq!(u.axis, w);
+    }
+
+    #[test]
+    fn spline_span_estimates_come_from_pieces_or_the_nearer_half() {
+        let c = cubic();
+        let r = Interval::new(0.0, 2.0);
+        let mut t = SpanTree::new(&c, &r);
+        let x = [3.0, 0.9, -0.3];
+        let piece = t.spans[0].piece.clone().unwrap();
+        assert_eq!(t.estimate_parm(0, x), Some(piece.estimate_param(x)));
+        let (a, b) = t.halves(0).unwrap();
+        let pb = t.spans[b].piece.clone().unwrap();
+        // The point lies in the upper half's box only.
+        assert!(box_holds(&t.bx(b).unwrap(), x, RESABS));
+        assert!(!box_holds(&t.bx(a).unwrap(), x, RESABS));
+        assert_eq!(t.estimate_parm(0, x), Some(pb.estimate_param(x)));
+        // Far outside both boxes both halves answer and the nearer curve point wins.
+        let far = [20.0, 20.0, 20.0];
+        let (ea, eb) = (
+            t.estimate_parm(a, far).unwrap(),
+            t.estimate_parm(b, far).unwrap(),
+        );
+        let d = |e: f64| distance(far, c.evaluate(e, 0, 0).unwrap().point);
+        let want = if d(ea) > d(eb) { eb } else { ea };
+        assert_eq!(t.estimate_parm(0, far), Some(want));
+    }
+
+    #[test]
+    fn boxes_hold_points_within_the_tolerance() {
+        let b = Bbox::from_points([0.0; 3], [1.0; 3]);
+        assert!(box_holds(&b, [1.0 + 1e-7, 0.5, 0.5], 1e-6));
+        assert!(!box_holds(&b, [1.0 + 2e-6, 0.5, 0.5], 1e-6));
+        assert!(!box_holds(&b, [0.5, -2e-6, 0.5], 1e-6));
+        assert!(box_holds(&b, [0.5, f64::NAN, 0.5], 1e-6));
     }
 
     #[test]
