@@ -257,6 +257,7 @@ impl<'a> SpanTree<'a> {
     ///   unless that cosine is positive), unless a tangent vanishes.
     /// - **Halved:** the union of its halves' cones for the same use ([`union_cones`]).
     /// - **Neither:** the X axis, lower half-angle π/2.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
     fn make_spline_cone(&mut self, s: usize, lower: bool) {
         let pi = std::f64::consts::PI;
         let set = |cone: &mut SpanCone, axis, angle| {
