@@ -3372,6 +3372,34 @@ impl Component {
         Ok(true)
     }
 
+    /// Gives a feature a creation-time name without an undo entry: a taken
+    /// name becomes the unique name.
+    pub(crate) fn set_created_name(&mut self, id: FeatureId, name: &str) {
+        let Some(old) = self.feature(id).map(|f| f.name().to_owned()) else {
+            return;
+        };
+        self.taken_names.remove(&old);
+        let mut new = name.to_owned();
+        if self.taken_names.contains(&new) {
+            new = crate::feature::unique_name(&new, &self.taken_names);
+        }
+        self.taken_names.insert(new.clone());
+        if let Some(f) = self.feature_mut(id) {
+            f.name = new;
+        }
+    }
+
+    /// The raw timeline marker.
+    pub(crate) const fn marker_raw(&self) -> Option<usize> {
+        self.marker
+    }
+
+    /// Places the raw timeline marker (no timeline evaluation).
+    pub(crate) fn set_marker_raw(&mut self, marker: Option<usize>) {
+        self.marker = marker;
+        self.refresh_rolled_back();
+    }
+
     /// `Feature.name` getter (§3.1): the parametric name, or the direct feature's own
     /// name.
     #[must_use]
