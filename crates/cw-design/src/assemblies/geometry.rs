@@ -282,8 +282,9 @@ impl JointGeometry {
                 return Err(bad("the face is not planar"));
             }
             let mut g = Self::new(JointGeometryType::PlanarBRepFace, kp, face.clone());
+            // The edge is kept as given; with Center it is not even looked at.
+            g.entity_two = edge.cloned();
             if kp == KeyPoint::Center {
-                // The edge is not even looked at.
                 return Ok(g);
             }
             null(edge, "edge")?;
@@ -296,7 +297,6 @@ impl JointGeometry {
             if is_closed_conic(&e.curve) {
                 return Err(bad("a closed edge needs the center key point"));
             }
-            g.entity_two = edge.cloned();
             Ok(g)
         })
     }
@@ -359,12 +359,21 @@ impl JointGeometry {
                 kp,
                 ConstructionEntity::Profile(p.clone()),
             );
+            // The curve is kept as given; a curve that is not a sketch curve is an
+            // internal failure whatever the key point.
+            g.entity_two = curve.cloned();
+            if curve.is_some_and(|c| !is_sketch_curve(c)) {
+                return Err(DesignError::internal(
+                    "InternalValidationError : the curve is not a sketch curve",
+                ));
+            }
             if kp == KeyPoint::Center {
                 return Ok(g);
             }
-            null(curve, "sketchCurve")?;
             let Some(c) = curve.and_then(curve_of) else {
-                return Err(bad("the argument is not a sketch curve"));
+                return Err(bad(
+                    "the center key point is needed when there is no sketch curve",
+                ));
             };
             if !p.curves.iter().any(|b| &b.curve == c) {
                 return Err(bad("the curve is not a curve of the profile"));
@@ -372,7 +381,6 @@ impl JointGeometry {
             if c.is_closed() {
                 return Err(bad("a closed curve needs the center key point"));
             }
-            g.entity_two = curve.cloned();
             Ok(g)
         })
     }
