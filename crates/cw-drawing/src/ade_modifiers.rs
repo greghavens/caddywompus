@@ -699,6 +699,240 @@ pub fn run_small_dimension_priority(views: &[EngineViewData], recipe: &mut Dimen
     }
 }
 
+/// The symmetry fungibility step's footprint bit.
+pub const SYMMETRY_FUNGIBILITY_FOOTPRINT: u64 = 0x1_0000;
+
+/// The groups a step started with, followed through merges: entry `i` names the group that
+/// was at index `i` when the step began, and is removed once that group is merged away.
+struct GroupIds {
+    ids: Vec<usize>,
+}
+
+impl GroupIds {
+    fn new(recipe: &DimensionRecipe) -> GroupIds {
+        GroupIds {
+            ids: (0..recipe.groups.len()).collect(),
+        }
+    }
+
+    fn id(&self, index: usize) -> usize {
+        self.ids[index]
+    }
+
+    fn index(&self, id: usize) -> Option<usize> {
+        self.ids.iter().position(|&x| x == id)
+    }
+
+    /// Merge group `from` into group `into` (both by id).
+    fn merge(&mut self, recipe: &mut DimensionRecipe, into: usize, from: usize) -> bool {
+        let (Some(a), Some(b)) = (self.index(into), self.index(from)) else {
+            return false;
+        };
+        if recipe.merge(a, b) {
+            self.ids.remove(b);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// The position of the dimension point a sheet point belongs to (the point's own when none).
+fn merged_position(views: &[EngineViewData], p: crate::ade_constraint::PointRef) -> [f64; 3] {
+    dimension_point_of(views, p).map_or_else(
+        || crate::ade_constraint::position(views, p),
+        |d| views[p.view].dims[d].position,
+    )
+}
+
+/// `a <= b` within 1e-6.
+fn at_most(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-6 || a < b
+}
+
+/// The symmetry fungibility step for one loop and one axis of symmetry (`across_x` for an
+/// axis running along y, measured by horizontal dimensions). The dimensions of the given
+/// groups that measure across the axis are split into those lying wholly on the low side
+/// (or, for a baseline dimension, ending there) and the rest. A low-side dimension matching
+/// an earlier one joins its group; then each remaining low-side dimension takes into its
+/// group every other dimension whose ends lie as far from the axis as its own.
+fn symmetric_mirror_merge(
+    views: &[EngineViewData],
+    recipe: &mut DimensionRecipe,
+    ids: &mut GroupIds,
+    view: usize,
+    bounds: ([f64; 3], [f64; 3]),
+    groups: &[usize],
+    across_x: bool,
+) {
+    let (lo, hi) = bounds;
+    let axis = usize::from(!across_x);
+    let low = lo[axis];
+    let mid = (hi[axis] + lo[axis]) * 0.5;
+    let baseline = |recipe: &DimensionRecipe, m: usize| {
+        recipe.constraints[m].has_footprint_of(&[HORIZONTAL_BASELINE.footprint, 0, 0, 0])
+    };
+    let ends = |l: &LinearDimension| {
+        (
+            merged_position(views, l.start),
+            merged_position(views, l.end),
+        )
+    };
+    let mut low_side: Vec<usize> = Vec::new();
+    let mut rest: Vec<usize> = Vec::new();
+    let mut sets: Vec<Vec<usize>> = Vec::new();
+    for &gid in groups {
+        let Some(g) = ids.index(gid) else {
+            continue;
+        };
+        for m in recipe.groups[g].members.clone() {
+            let Some(l) = linear_of(recipe, m) else {
+                continue;
+            };
+            if l.start.view != view {
+                continue;
+            }
+            let d = v3(l.direction(views));
+            let along_x = d.is_parallel_to_with(Vector3::X, GLOBAL);
+            let along_y = d.is_parallel_to_with(Vector3::Y, GLOBAL);
+            if !((along_x && across_x) || (along_y && !across_x)) {
+                continue;
+            }
+            let (s, e) = ends(&l);
+            let (s, e) = (s[axis], e[axis]);
+            let both_low = at_most(low, s) && at_most(s, mid) && at_most(low, e) && at_most(e, mid);
+            let end_low = baseline(recipe, m) && at_most(low, e) && at_most(e, mid);
+            if !(both_low || end_low) {
+                rest.push(m);
+                continue;
+            }
+            let k = usize::from(!(along_x && across_x));
+            let (ms, me) = ends(&l);
+            let twin = low_side.iter().copied().find(|&o| {
+                let Some(ol) = linear_of(recipe, o) else {
+                    return false;
+                };
+                let (os, oe) = ends(&ol);
+                (os[k] - ms[k]).abs() <= 1e-6 && (oe[k] - me[k]).abs() <= 1e-6
+            });
+            let Some(twin) = twin else {
+                low_side.push(m);
+                continue;
+            };
+            let (Some(gm), Some(gt)) =
+                (recipe.constraints[m].group, recipe.constraints[twin].group)
+            else {
+                continue;
+            };
+            for c in [m, twin] {
+                recipe.constraints[c].set_footprint(&[SYMMETRY_FUNGIBILITY_FOOTPRINT, 0, 0, 0]);
+            }
+            let pair = [ids.id(gm), ids.id(gt)];
+            let mut joined = pair.to_vec();
+            sets.retain(|set| {
+                if set.iter().any(|x| pair.contains(x)) {
+                    joined.extend_from_slice(set);
+                    false
+                } else {
+                    true
+                }
+            });
+            sets.push(joined);
+        }
+    }
+    for set in &sets {
+        for &x in &set[1..] {
+            ids.merge(recipe, set[0], x);
+        }
+    }
+    let from_axis = |recipe: &DimensionRecipe, m: usize| {
+        let l = linear_of(recipe, m).expect("linear");
+        let (s, e) = ends(&l);
+        ((s[axis] - mid).abs(), (e[axis] - mid).abs())
+    };
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-6;
+    for &l in &low_side {
+        let (ls, le) = from_axis(recipe, l);
+        let lb = baseline(recipe, l);
+        let mut k = 0;
+        while k < rest.len() {
+            let u = rest[k];
+            let (us, ue) = from_axis(recipe, u);
+            let same = ((close(le, ue) || close(le, us)) && (close(ls, ue) || close(ls, us)))
+                || (lb && baseline(recipe, u) && close(ls, us));
+            let (Some(gl), Some(gu)) = (recipe.constraints[l].group, recipe.constraints[u].group)
+            else {
+                k += 1;
+                continue;
+            };
+            if !same {
+                k += 1;
+                continue;
+            }
+            for c in [l, u] {
+                recipe.constraints[c].set_footprint(&[SYMMETRY_FUNGIBILITY_FOOTPRINT, 0, 0, 0]);
+            }
+            let (a, b) = (ids.id(gl), ids.id(gu));
+            ids.merge(recipe, a, b);
+            rest.remove(k);
+        }
+    }
+}
+
+/// The symmetry fungibility step: on every other loop of each view (the first, third, …) that
+/// is symmetric, dimensions mirrored across its axis of symmetry become one group.
+pub fn run_symmetry_fungibility(views: &[EngineViewData], recipe: &mut DimensionRecipe) {
+    let mut ids = GroupIds::new(recipe);
+    for (view, data) in views.iter().enumerate() {
+        let Some(loops) = &data.loops else {
+            continue;
+        };
+        if loops.loops.is_empty() || loops.loops.len() != loops.symmetry.len() {
+            continue;
+        }
+        for i in (0..loops.loops.len()).step_by(2) {
+            let mut lo = [f64::MAX; 3];
+            let mut hi = [f64::MIN_POSITIVE; 3];
+            for &d in &loops.loops[i].points {
+                let p = data.dims[d].position;
+                for k in 0..3 {
+                    if p[k] <= lo[k] {
+                        lo[k] = p[k];
+                    }
+                    if hi[k] <= p[k] {
+                        hi[k] = p[k];
+                    }
+                }
+            }
+            let inside =
+                |p: [f64; 3]| lo[0] <= p[0] && p[0] <= hi[0] && lo[1] <= p[1] && p[1] <= hi[1];
+            let mut groups = Vec::new();
+            for g in 0..recipe.groups.len() {
+                let qualifies = recipe.groups[g].members.iter().any(|&m| {
+                    recipe.constraints[m].view() == view
+                        && linear_of(recipe, m).is_some_and(|l| {
+                            inside(merged_position(views, l.start))
+                                && inside(merged_position(views, l.end))
+                        })
+                });
+                if qualifies {
+                    groups.push(ids.id(g));
+                }
+            }
+            if groups.len() < 2 {
+                continue;
+            }
+            let bits = loops.symmetry[i];
+            if bits & 1 != 0 {
+                symmetric_mirror_merge(views, recipe, &mut ids, view, (lo, hi), &groups, false);
+            }
+            if bits & 2 != 0 {
+                symmetric_mirror_merge(views, recipe, &mut ids, view, (lo, hi), &groups, true);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1014,5 +1248,30 @@ pub(crate) mod tests {
         run_small_dimension_priority(&views, &mut r);
         assert_eq!(r.constraints[outer].zone, ZONE_GREEN);
         assert_eq!(r.constraints[inner].zone, ZONE_GREEN | ZONE_YELLOW);
+    }
+
+    #[test]
+    fn mirrored_dimensions_across_a_vertical_axis_become_one_group() {
+        let mut views = vec![lines_view(&[
+            ((1.0, 0.0), (2.0, 0.0), [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+            ((8.0, 0.0), (9.0, 0.0), [8.0, 0.0, 0.0], [9.0, 0.0, 0.0]),
+            ((1.0, 4.0), (2.0, 4.0), [1.0, 4.0, 0.0], [2.0, 4.0, 0.0]),
+            ((0.0, 2.0), (10.0, 2.0), [0.0, 2.0, 0.0], [10.0, 2.0, 0.0]),
+        ])];
+        one_loop(&mut views[0], 2);
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let a = along_x(&views, &mut r, 0, 1);
+        let b = along_x(&views, &mut r, 2, 3);
+        let c = along_x(&views, &mut r, 4, 5);
+        run_symmetry_fungibility(&views, &mut r);
+        assert_eq!(r.groups.len(), 1);
+        assert_eq!(r.groups[0].members, vec![c, a, b]);
+        for m in [a, b, c] {
+            assert_eq!(r.constraints[m].group, Some(0));
+            assert_eq!(
+                r.constraints[m].footprint[0],
+                SYMMETRY_FUNGIBILITY_FOOTPRINT
+            );
+        }
     }
 }
