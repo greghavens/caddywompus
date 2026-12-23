@@ -472,8 +472,7 @@ fn check_torus_apex(
         apexes.push(second);
     }
     for apex in apexes {
-        let Ok(uv) = cw_math::eval::SurfaceEvaluator::parameter_at_point(&face.surface, apex)
-        else {
+        let Some(uv) = crate::loops::project_uv(&face.surface, apex) else {
             continue;
         };
         if uv_loops.iter().all(|l| l.side_of(uv) == Some(true)) {
@@ -1228,7 +1227,7 @@ fn loop_holds_point_of(
         Some(p) => p.point_at(p.parameter_range().start).ok(),
         None => coedge_start(topo, chosen.unwrap_or(CoEdgeId::new(0)))
             .and_then(|v| topo.vertex(v))
-            .and_then(|v| surface.parameter_at_point(v.point).ok()),
+            .and_then(|v| crate::loops::project_uv(surface, v.point)),
     };
     if let Some(answer) = start_uv.and_then(|uv| a_uv.classify_point(uv)) {
         return answer;
@@ -1245,7 +1244,7 @@ fn loop_holds_point_of(
             curve
                 .point_at(0.5 * (t0 + t1))
                 .ok()
-                .and_then(|q| surface.parameter_at_point(q).ok())
+                .and_then(|q| crate::loops::project_uv(surface, q))
         }),
     };
     mid_uv
