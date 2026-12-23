@@ -743,6 +743,8 @@ pub struct DimensionPoint {
     pub position: [f64; 3],
     /// The coinciding points (indices into [`EngineView::points`]), in list order.
     pub points: Vec<usize>,
+    /// The ends of the center marks centred on it, once the center-mark data step has run.
+    pub center_marks: Vec<crate::ade_center_mark::CenterMarkPoint>,
 }
 
 /// The first engine step: the dimension points of a view, one per set of coinciding sheet
@@ -758,6 +760,7 @@ pub fn dimension_points(view: &EngineView) -> Vec<DimensionPoint> {
                 DimensionPoint {
                     position: p.position,
                     points: vec![i],
+                    center_marks: Vec::new(),
                 },
             ),
         }
