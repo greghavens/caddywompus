@@ -237,11 +237,55 @@ impl BlockStreamWriter {
         &self.free
     }
 
-    /// The stream bytes. The header's free-list words stay at -1: how the product writes
-    /// them back on close is not part of this writer yet.
+    /// The stream bytes as they stand: the header's free-list words are only brought up to
+    /// date by [`Self::finish`].
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.data
+    }
+
+    /// Close the stream: chain every free block in ascending order (each free block's header
+    /// becomes the next free block, or -1 for the last, with 0 bytes used and no start flag;
+    /// its payload is left as it was) and write the header (block size, first free block,
+    /// last free block, 0; both -1 when nothing is free).
+    #[must_use]
+    pub fn finish(mut self) -> Vec<u8> {
+        let blocks: Vec<u32> = self.free.iter().flat_map(|&(s, e)| s..e).collect();
+        for (k, &b) in blocks.iter().enumerate() {
+            let next = blocks.get(k + 1).copied().unwrap_or(u32::MAX);
+            let o = 16 + b as usize * BLOCK_SIZE as usize;
+            self.data[o..o + 4].copy_from_slice(&next.to_le_bytes());
+            self.data[o + 4..o + 8].fill(0);
+        }
+        let head = blocks.first().copied().unwrap_or(u32::MAX);
+        let tail = blocks.last().copied().unwrap_or(u32::MAX);
+        self.data[4..8].copy_from_slice(&head.to_le_bytes());
+        self.data[8..12].copy_from_slice(&tail.to_le_bytes());
+        self.data
+    }
+
+    /// Open an existing stream for writing: its free chain (from the header's first free
+    /// block) becomes the free runs.
+    ///
+    /// # Errors
+    /// The header is wrong, or the free chain runs out of the stream or repeats a block.
+    pub fn open(data: Vec<u8>) -> Result<Self> {
+        stream_records(&data)?;
+        let mut w = Self {
+            data,
+            free: Vec::new(),
+        };
+        let word = |d: &[u8], o: usize| u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+        let mut at = word(&w.data, 4);
+        let mut seen = std::collections::BTreeSet::new();
+        while at != u32::MAX {
+            if at >= w.blocks() || !seen.insert(at) {
+                return Err(bad("free chain is broken"));
+            }
+            w.release(at, at + 1);
+            at = word(&w.data, 16 + at as usize * BLOCK_SIZE as usize);
+        }
+        Ok(w)
     }
 }
 
@@ -508,6 +552,27 @@ mod tests {
         assert_eq!(w.write(b"x"), 0);
         assert_eq!(w.free_runs(), &[(1, 4)]);
         assert_eq!(w.write(&[1u8; 400]), 5);
+    }
+
+    #[test]
+    fn closing_chains_the_free_blocks_and_opening_reads_them_back() {
+        let mut w = BlockStreamWriter::new();
+        let a = w.write(&[1u8; 200]);
+        w.write(b"keep");
+        let c = w.write(b"c");
+        w.free(a).unwrap();
+        w.free(c).unwrap();
+        let d = w.finish();
+        let word = |o: usize| u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+        assert_eq!((word(4), word(8)), (0, 3));
+        let h = |b: usize| &d[16 + b * 0x88..16 + b * 0x88 + 8];
+        assert_eq!(h(0), &[1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(h(1), &[3, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(h(3), &[0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0]);
+        assert_eq!(stream_records(&d).unwrap().len(), 1);
+        let w = BlockStreamWriter::open(d).unwrap();
+        assert_eq!(w.free_runs(), &[(0, 2), (3, 4)]);
+        assert_eq!(BlockStreamWriter::new().finish()[4..12], [0xff; 8]);
     }
 
     #[test]
