@@ -394,6 +394,10 @@ fn a_box_and_a_cylinder_interfere_by_the_kernel_intersection() {
     let results = d.analyze_interference(&input).unwrap();
     assert_eq!(results.len(), 1);
     let quarter = std::f64::consts::FRAC_PI_4;
-    assert!((results[0].volume - quarter).abs() < 1e-4, "{}", results[0].volume);
+    assert!(
+        (results[0].volume - quarter).abs() < 1e-4,
+        "{}",
+        results[0].volume
+    );
     assert!(results[0].kernel_body.is_some());
 }
