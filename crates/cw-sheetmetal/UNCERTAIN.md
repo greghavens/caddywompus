@@ -276,18 +276,17 @@ without evaluating.
 and the stored-value read).
 
 ### SM-17 — corner-undefined override message literal (§5.6, U-23)
-The corner-relief override accessors of a `CornerClosureFeature` whose `closureType` is
-Undefined (0) fail with code 3 before retrieving any override; the exact literal is not
-captured.
-**Modeled:** `"corner relief override is not available when the corner closure type is
-undefined"` (code 3).
-**Checked (2026-12-21, decompiled):** the modeled literal is absent from every string table;
-the dumped corner-closure region carries the gate literals `"Not a two-bend corner closure"` and `"Not a three-bend corner closure"`, but no dumped body maps
-which
-accessor throws which, and the Undefined-type case is not answered by any dumped body. The pin
-stands on the modeled literal.
-**Needs:** oracle capture of the Undefined-type getter failure.
-**Pin:** `corner_undefined_message`.
+**Refuted (2026-12-22, decompiled):** the override getters gate on the closure kind before
+retrieving any override — `twoBendCornerOverride` compares the kind to 1 and
+`threeBendCornerOverride` to 2 (input `0x13b`/`0x14b`, feature `0x1dd`/`0x1f1`), so the
+Undefined (0) kind throws the same verified kind-gate literals as any wrong kind:
+`"Not a two-bend corner closure"` / `"Not a three-bend corner closure"` (code 3). The
+feature-side getters additionally carry the history-based gate first (`"This is currently
+supported just with history based model"`, code 3, `0x1dc`/`0x1f0`); the modeled
+`"corner relief override is not available when the corner closure type is undefined"`
+literal is absent from every string table.
+**Needs:** nothing further.
+**Pin:** `corner_undefined_message` (active; asserts both verified literals).
 
 ### SM-18 — `*Value` setter on an inactive override
 Whether setting `bendRadiusValue` / `widthValue` / `depthValue` / `remnantValue` /
