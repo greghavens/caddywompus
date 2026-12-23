@@ -38,3 +38,5 @@ pub(crate) mod spline_curve;
 pub(crate) mod spline_surface;
 #[allow(dead_code)]
 pub(crate) mod surface;
+#[allow(dead_code)]
+pub(crate) mod svec;
