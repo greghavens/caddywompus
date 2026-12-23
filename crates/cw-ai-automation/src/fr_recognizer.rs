@@ -12,7 +12,8 @@ use crate::feature_hole_finder::FeatureHoleFinder;
 use crate::feature_revolve_finder::FeatureRevolveFinder;
 use crate::found_feature::FoundFeature;
 use crate::fr_feature::types;
-use crate::fr_feature_manager::{FrFeatureManager, put_feature_attributes};
+use crate::fr_feature_manager::{FrFeatureManager, put_feature_attributes, set_selective_fr};
+use crate::kernel_fillet_finder::{FilletsByKernel, KernelFilletFinder};
 use crate::recognition::flags;
 use crate::recognition_geometry::Kernel;
 use crate::recognition_graph::FaceGraph;
@@ -32,6 +33,16 @@ pub trait RecognitionBody {
     fn is_body_shell_change(&self, shells: &[usize]) -> bool;
     /// The persistent tag of `face`.
     fn face_tag(&self, face: usize) -> usize;
+    /// The geometry of the source body the copy was made from.
+    fn source_kernel(&self) -> &dyn Kernel;
+    /// The shells of the copy, in the body's order.
+    fn shells(&self) -> Vec<usize>;
+    /// Whether `shell` is an inner shell, a void inside the body.
+    fn is_inner_shell(&self, shell: usize) -> bool;
+    /// Whether the copy is non-manifold.
+    fn is_non_manifold(&self) -> bool;
+    /// Drops the copy once recognition is done with it.
+    fn delete_body(&mut self);
 }
 
 /// How a recognition run ended.
@@ -459,6 +470,93 @@ pub fn process_existing_features(body: &mut dyn RecognitionBody, m: &mut FrFeatu
     }
 }
 
+/// `getShellsFromInnerToOuter`: the copy's inner shells, then its other shells,
+/// each in the body's order.
+#[must_use]
+pub fn get_shells_from_inner_to_outer(body: &dyn RecognitionBody) -> Vec<usize> {
+    let shells = body.shells();
+    let (inner, outer): (Vec<usize>, Vec<usize>) =
+        shells.into_iter().partition(|&s| body.is_inner_shell(s));
+    inner.into_iter().chain(outer).collect()
+}
+
+/// `doRecognition`: recognises the targeted features on the working copy. The
+/// features recorded on the body are re-recognised first; fillets are found by
+/// the kernel's fillet finder, only fillets being chained apart when they are
+/// the only target. Then shell by shell, inner shells first, the targeted kinds
+/// (holes, extrudes, revolves, chamfers) are searched in that order, again
+/// while a pass finds more. A run that consumes a one-shell body ends the search
+/// and one that changes the shells starts again from the first shell; otherwise
+/// a finished shell is deleted when the body has more than one shell and is
+/// manifold. Last, patterns are searched, features combined, and the list
+/// reversed.
+pub fn do_recognition(
+    body: &mut dyn RecognitionBody,
+    m: &mut FrFeatureManager,
+    fillets: &mut dyn KernelFilletFinder,
+) -> bool {
+    const FILLET: i32 = flags::FILLET as i32;
+    const CHAMFER: i32 = flags::CHAMFER as i32;
+    set_selective_fr(false);
+    process_existing_features(body, m);
+    if USE_KERNEL_FILLET_FINDER && m.is_in_target_features_map(FILLET) {
+        let mode = if m.target_feature_types.len() == 1 {
+            2
+        } else {
+            0
+        };
+        let mut found = FilletsByKernel::new();
+        found.run(fillets, body, m, mode);
+        m.features
+            .extend(found.features.into_iter().map(FoundFeature::Fillet));
+    }
+    m.shells = get_shells_from_inner_to_outer(body);
+    'shells: while let Some(&shell) = m.shells.first() {
+        let mut count = m.features.len();
+        loop {
+            let mut result = RecognitionResult::Done;
+            let order = [FILLET, types::HOLE, types::EXTRUDE, types::REVOLVE, CHAMFER];
+            for t in order {
+                if t == FILLET && USE_KERNEL_FILLET_FINDER {
+                    continue;
+                }
+                if m.is_in_target_features_map(t) {
+                    result = recognize_feature(body, m, shell, t);
+                    if result != RecognitionResult::Done {
+                        break;
+                    }
+                }
+            }
+            match result {
+                RecognitionResult::BodyConsumed => break 'shells,
+                RecognitionResult::ShellChanged => {
+                    m.shells = get_shells_from_inner_to_outer(body);
+                    continue 'shells;
+                }
+                RecognitionResult::Done => {}
+            }
+            let now = m.features.len();
+            if count < now {
+                count = now;
+            } else {
+                break;
+            }
+        }
+        if m.shells.len() < 2 || body.is_non_manifold() {
+            break;
+        }
+        let faces = body.shell_faces(shell);
+        body.delete_faces(&faces);
+        m.shells = get_shells_from_inner_to_outer(body);
+    }
+    body.delete_body();
+    let targets: Vec<i32> = m.target_feature_types.iter().copied().collect();
+    crate::feature_pattern_finder::search_patterns(body.source_kernel(), &targets, &mut m.features);
+    combine_features(body.source_kernel(), m);
+    m.features.reverse();
+    true
+}
+
 /// `areFeaturesIntersecting`: whether the features' faces share a vertex.
 #[must_use]
 pub fn are_features_intersecting(
@@ -619,6 +717,23 @@ mod tests {
         fn face_tag(&self, face: usize) -> usize {
             face
         }
+        fn source_kernel(&self) -> &dyn Kernel {
+            &self.k
+        }
+        fn shells(&self) -> Vec<usize> {
+            if self.body_faces().is_empty() {
+                Vec::new()
+            } else {
+                vec![0]
+            }
+        }
+        fn is_inner_shell(&self, _shell: usize) -> bool {
+            false
+        }
+        fn is_non_manifold(&self) -> bool {
+            false
+        }
+        fn delete_body(&mut self) {}
     }
 
     fn setup(shells_change: bool) -> (Body, FrFeatureManager) {
@@ -760,5 +875,100 @@ mod tests {
         m.add_filter_feature(7);
         process_existing_features(&mut body, &mut m);
         assert!(body.deleted.is_empty());
+    }
+
+    /// A kernel fillet finder reporting `data` once, then nothing.
+    struct Fillets {
+        data: Vec<crate::kernel_fillet_finder::FilletFeatureData>,
+        protect: Vec<usize>,
+        convexity: Vec<(usize, i32)>,
+    }
+
+    impl KernelFilletFinder for Fillets {
+        fn find_features(
+            &mut self,
+            _faces: &[usize],
+            non_removed: &mut Vec<usize>,
+            out: &mut Vec<crate::kernel_fillet_finder::FilletFeatureData>,
+        ) {
+            non_removed.append(&mut self.protect);
+            out.append(&mut self.data);
+        }
+        fn find_features_remove_for_chained_network(
+            &mut self,
+            _remove: bool,
+            faces: &[usize],
+            non_removed: &mut Vec<usize>,
+            out: &mut Vec<crate::kernel_fillet_finder::FilletFeatureData>,
+        ) {
+            self.find_features(faces, non_removed, out);
+        }
+        fn reblend_face_convexity(&self, face: usize) -> i32 {
+            self.convexity
+                .iter()
+                .find(|(f, _)| *f == face)
+                .map_or(0, |c| c.1)
+        }
+    }
+
+    fn kernel_fillet(
+        faces: Vec<usize>,
+        support: Vec<usize>,
+    ) -> crate::kernel_fillet_finder::FilletFeatureData {
+        crate::kernel_fillet_finder::FilletFeatureData {
+            faces,
+            support_faces: support,
+            is_constant: true,
+            radius: 0.5,
+        }
+    }
+
+    #[test]
+    fn kernel_fillets_take_support_faces_of_their_convexity_once_in_mode_two() {
+        let (body, mut m) = setup(false);
+        let mut finder = Fillets {
+            data: vec![
+                kernel_fillet(vec![2], vec![3, 4]),
+                kernel_fillet(vec![5], vec![3]),
+            ],
+            protect: vec![9],
+            convexity: vec![(2, 1), (3, 1), (4, 2), (5, 1)],
+        };
+        let mut found = FilletsByKernel::new();
+        found.run(&mut finder, &body, &mut m, 2);
+        assert_eq!(found.features.len(), 2);
+        assert_eq!(found.features[0].base.faces, vec![2, 3]);
+        assert_eq!(found.features[0].get_radius_vec(), vec![0.5]);
+        assert_eq!(found.features[1].base.faces, vec![5]);
+        assert_eq!(m.non_removed_faces, vec![9]);
+
+        let mut finder = Fillets {
+            data: vec![
+                kernel_fillet(vec![2], vec![3]),
+                kernel_fillet(vec![5], vec![3]),
+            ],
+            protect: Vec::new(),
+            convexity: vec![(2, 1), (3, 1), (5, 1)],
+        };
+        let mut found = FilletsByKernel::new();
+        found.run(&mut finder, &body, &mut m, 0);
+        assert_eq!(found.features[1].base.faces, vec![3, 5]);
+    }
+
+    #[test]
+    fn a_recognition_run_finds_kernel_fillets_and_the_pocket_and_lists_them_last_first() {
+        let (mut body, mut m) = setup(false);
+        let faces = body.faces.clone();
+        m.initialize(&faces, crate::feature_tags::FeatureTags::default());
+        let mut finder = Fillets {
+            data: vec![kernel_fillet(vec![0], Vec::new())],
+            protect: vec![0],
+            convexity: Vec::new(),
+        };
+        assert!(do_recognition(&mut body, &mut m, &mut finder));
+        assert_eq!(m.features.len(), 2);
+        assert!(matches!(m.features[0], FoundFeature::Extrude(_)));
+        assert_eq!(m.features[0].base().faces, vec![1, 2, 3, 4, 5]);
+        assert!(matches!(m.features[1], FoundFeature::Fillet(_)));
     }
 }
