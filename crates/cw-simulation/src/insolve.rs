@@ -89,6 +89,7 @@ use crate::materials::Material;
 use crate::reference::{BodyTessellation, EntityKind, EntityRef, EntityRegistry};
 use crate::study::{SolveDetailsMessage, Study};
 use crate::tetmesh::{self, BodyMesh};
+use crate::{eigen, heat};
 
 /// The steel a bolt gets when it has no custom material: E in kg/(cm·s²)
 /// (200 GPa) and Poisson's ratio.
@@ -100,7 +101,14 @@ const MAX_CONTACT_PASSES: usize = 25;
 /// The study types the in-process solver runs.
 #[must_use]
 pub const fn solves_in_process(study_type: StudyTypes) -> bool {
-    matches!(study_type, StudyTypes::LinearStaticStressStudyType)
+    matches!(
+        study_type,
+        StudyTypes::LinearStaticStressStudyType
+            | StudyTypes::ModalFrequenciesStudyType
+            | StudyTypes::ThermalStudyType
+            | StudyTypes::ThermalStressStudyType
+            | StudyTypes::StructuralBucklingStudyType
+    )
 }
 
 /// The outcome of an in-process run: the solve-details messages, and
@@ -164,31 +172,366 @@ fn run_inner(
         model.mesh.tets.len(),
         model.parts.len()
     )));
-    let mut solved = Vec::new();
-    if !mesh_only {
-        let study = sims.study_at(pos);
-        let registry = sims.registry();
-        let cases: Vec<&LoadCase> = study
-            .load_cases()
-            .items()
-            .iter()
-            .filter(|lc| lc.is_valid() && !lc.is_suppressed())
-            .collect();
-        if cases.is_empty() {
-            return Err("the study has no load case to solve".to_string());
-        }
-        for lc in cases {
-            let result = solve_case(study, registry, &model, lc, messages)
-                .map_err(|e| format!("load case {}: {e}", lc.name()))?;
-            messages.push(log(format!(
-                "Load case {}: solved in {} iterations",
-                lc.name(),
-                result.iterations
-            )));
-            solved.push((lc.name().to_string(), result));
+    if mesh_only {
+        return attach(sims, pos, &model, None);
+    }
+    let study = sims.study_at(pos);
+    let registry = sims.registry();
+    let study_type = study.study_type();
+    if !solves_in_process(study_type) {
+        return Err("the in-process solver does not run this study type".to_string());
+    }
+    let cases: Vec<&LoadCase> = study
+        .load_cases()
+        .items()
+        .iter()
+        .filter(|lc| lc.is_valid() && !lc.is_suppressed())
+        .collect();
+    if cases.is_empty() {
+        return Err("the study has no load case to solve".to_string());
+    }
+    let mut fields = Vec::new();
+    for lc in cases {
+        let name = lc.name().to_string();
+        let run = match study_type {
+            StudyTypes::LinearStaticStressStudyType => {
+                static_case(study, registry, &model, lc, messages)
+            }
+            StudyTypes::ThermalStudyType => {
+                thermal_only_case(study, registry, &model, lc, messages)
+            }
+            StudyTypes::ThermalStressStudyType => {
+                thermal_stress_case(study, registry, &model, lc, messages)
+            }
+            StudyTypes::ModalFrequenciesStudyType => {
+                modal_case(study, registry, &model, lc, messages)
+            }
+            StudyTypes::StructuralBucklingStudyType => {
+                buckling_case(study, registry, &model, lc, messages)
+            }
+            _ => Err("the in-process solver does not run this study type".to_string()),
+        };
+        fields.extend(run.map_err(|e| format!("load case {name}: {e}"))?);
+    }
+    attach(sims, pos, &model, Some(fields))
+}
+
+/// The number of modes a modal or buckling study asks for: the mode-count
+/// setting while its option is on, else 8.
+fn mode_count(study: &Study) -> usize {
+    let settings = study.settings();
+    let adaptive = &settings.adaptive;
+    if adaptive.mode_count_option_enabled {
+        usize::try_from(adaptive.mode_count.max(1)).unwrap_or(8)
+    } else {
+        8
+    }
+}
+
+fn static_case(
+    study: &Study,
+    registry: &EntityRegistry,
+    model: &Model,
+    lc: &LoadCase,
+    messages: &mut Vec<SolveDetailsMessage>,
+) -> Result<Vec<Field>, String> {
+    let b = structural_builder(study, registry, model, lc, true)?;
+    let (r, _, _) = solve_structural(study, &b, lc, Vec::new(), messages)?;
+    messages.push(log(format!(
+        "Load case {}: solved in {} iterations",
+        lc.name(),
+        r.iterations
+    )));
+    Ok(structural_fields(lc.name(), &r))
+}
+
+/// The steady thermal solution of load case `lc`.
+fn solve_heat(
+    study: &Study,
+    registry: &EntityRegistry,
+    model: &Model,
+    lc: &LoadCase,
+) -> Result<heat::ThermalResult, String> {
+    let case = thermal_case(study, registry, model, lc)?;
+    heat::solve_thermal(&model.mesh, &model.conductivity, &case).map_err(|e| e.to_string())
+}
+
+fn thermal_fields(case: &str, r: &heat::ThermalResult) -> Vec<Field> {
+    vec![
+        Field::Scalar(format!("{case}: Temperature"), r.temperature.clone()),
+        Field::Vector(format!("{case}: Heat Flux"), r.flux.clone()),
+        Field::Vector(format!("{case}: Thermal Gradient"), r.gradient.clone()),
+    ]
+}
+
+fn thermal_only_case(
+    study: &Study,
+    registry: &EntityRegistry,
+    model: &Model,
+    lc: &LoadCase,
+    messages: &mut Vec<SolveDetailsMessage>,
+) -> Result<Vec<Field>, String> {
+    let r = solve_heat(study, registry, model, lc)?;
+    messages.push(log(format!(
+        "Load case {}: thermal solve in {} iterations",
+        lc.name(),
+        r.iterations
+    )));
+    Ok(thermal_fields(lc.name(), &r))
+}
+
+fn thermal_stress_case(
+    study: &Study,
+    registry: &EntityRegistry,
+    model: &Model,
+    lc: &LoadCase,
+    messages: &mut Vec<SolveDetailsMessage>,
+) -> Result<Vec<Field>, String> {
+    let t = solve_heat(study, registry, model, lc)?;
+    let strain: Vec<[f64; 6]> = model
+        .mesh
+        .tets
+        .iter()
+        .enumerate()
+        .map(|(e, tet)| {
+            let mean = tet.iter().map(|&n| t.temperature[n]).sum::<f64>() / 4.0;
+            let eps = model.expansion[model.mesh.material[e]] * (mean - REFERENCE_TEMPERATURE);
+            [eps, eps, eps, 0.0, 0.0, 0.0]
+        })
+        .collect();
+    let b = structural_builder(study, registry, model, lc, true)?;
+    let (r, _, _) = solve_structural(study, &b, lc, strain, messages)?;
+    messages.push(log(format!(
+        "Load case {}: thermal solve in {} iterations, stress solve in {}",
+        lc.name(),
+        t.iterations,
+        r.iterations
+    )));
+    let mut fields = thermal_fields(lc.name(), &t);
+    fields.extend(structural_fields(lc.name(), &r));
+    Ok(fields)
+}
+
+fn modal_case(
+    study: &Study,
+    registry: &EntityRegistry,
+    model: &Model,
+    lc: &LoadCase,
+    messages: &mut Vec<SolveDetailsMessage>,
+) -> Result<Vec<Field>, String> {
+    let b = structural_builder(study, registry, model, lc, false)?;
+    let (mesh, mut case) = b.finish();
+    // A modal analysis is linear: every contact tie holds.
+    for pair in &b.pairs {
+        case.constraints.extend(pair.rows.iter().cloned());
+    }
+    let wanted = mode_count(study);
+    // The modal study type does not support removing rigid-body modes
+    // (§6.2), so a free body reports its six rigid modes near 0 Hz.
+    let r =
+        eigen::solve_modes(&mesh, &model.materials, &case, wanted).map_err(|e| e.to_string())?;
+    let modes: Vec<(f64, &Vec<[f64; 3]>)> = r.frequencies.iter().copied().zip(&r.shapes).collect();
+    let name = lc.name();
+    let mut fields = Vec::new();
+    for (k, (f, shape)) in modes.iter().enumerate() {
+        messages.push(log(format!("Load case {name}: mode {} at {f} Hz", k + 1)));
+        fields.push(Field::Displacement(
+            format!("{name}: Mode {}", k + 1),
+            shape[..model.node_count].to_vec(),
+        ));
+    }
+    fields.push(Field::Scalar(
+        format!("{name}: Frequencies"),
+        modes.iter().map(|m| m.0).collect(),
+    ));
+    Ok(fields)
+}
+
+fn buckling_case(
+    study: &Study,
+    registry: &EntityRegistry,
+    model: &Model,
+    lc: &LoadCase,
+    messages: &mut Vec<SolveDetailsMessage>,
+) -> Result<Vec<Field>, String> {
+    let b = structural_builder(study, registry, model, lc, true)?;
+    let (r, mesh, case) = solve_structural(study, &b, lc, Vec::new(), messages)?;
+    let buckling =
+        eigen::solve_buckling(&mesh, &model.materials, &case, &r.stress, mode_count(study))
+            .map_err(|e| e.to_string())?;
+    let name = lc.name();
+    if buckling.load_factors.is_empty() {
+        messages.push(warning(format!(
+            "Load case {name}: the loads give no positive buckling load factor"
+        )));
+    }
+    let mut fields = structural_fields(name, &r);
+    for (k, (f, shape)) in buckling
+        .load_factors
+        .iter()
+        .zip(&buckling.shapes)
+        .enumerate()
+    {
+        messages.push(log(format!(
+            "Load case {name}: buckling mode {} at load factor {f}",
+            k + 1
+        )));
+        fields.push(Field::Displacement(
+            format!("{name}: Buckling Mode {}", k + 1),
+            shape[..model.node_count].to_vec(),
+        ));
+    }
+    fields.push(Field::Scalar(
+        format!("{name}: Load Factors"),
+        buckling.load_factors.clone(),
+    ));
+    Ok(fields)
+}
+
+/// The stress-free temperature of a thermal stress solve, K (20 °C).
+const REFERENCE_TEMPERATURE: f64 = 293.15;
+
+/// The heat flow problem of load case `lc`: applied temperatures,
+/// convection, radiation, internal and surface heat, and the contacts as
+/// conductance links (perfect unless the contact gives a thermal
+/// conductance per area).
+fn thermal_case(
+    study: &Study,
+    registry: &EntityRegistry,
+    model: &Model,
+    lc: &LoadCase,
+) -> Result<heat::ThermalCase, String> {
+    let mut case = heat::ThermalCase::default();
+    for l in live_loads(lc, registry) {
+        let name = l.name();
+        let need = |v: Option<f64>, what: &str| {
+            v.ok_or_else(|| format!("load {name}: the {what} is not set"))
+        };
+        match l.kind() {
+            LoadTypes::AppliedTemperatureLoadType => {
+                let t = need(l.temperature, "temperature")?;
+                for tg in targets_of(model, &l.entities)? {
+                    case.fixed.insert(tg.node, t);
+                }
+            }
+            LoadTypes::ThermalConvectionLoadType => {
+                let h = need(l.convection_coefficient, "convection coefficient")?;
+                let t = need(l.ambient_temperature, "ambient temperature")?;
+                for tri in side_triangles(model, &l.entities)? {
+                    case.convection.push((tri, h, t));
+                }
+            }
+            LoadTypes::RadiationLoadType => {
+                let e = need(l.emissivity, "emissivity")?;
+                let t = need(l.ambient_temperature, "ambient temperature")?;
+                for tri in side_triangles(model, &l.entities)? {
+                    case.radiation.push((tri, e, t));
+                }
+            }
+            LoadTypes::ThermalInternalHeatLoadType => {
+                let q = need(l.heat_power, "heat power")?;
+                let bodies: BTreeSet<u32> = l.entities.iter().map(|e| e.body).collect();
+                let refs: Vec<EntityRef> = bodies.into_iter().map(EntityRef::body).collect();
+                spread_heat(
+                    &mut case,
+                    &targets_of(model, &refs)?,
+                    q,
+                    l.is_per_unit_volume,
+                );
+            }
+            LoadTypes::ThermalSurfaceHeatLoadType => {
+                let q = need(l.heat_power, "heat power")?;
+                spread_heat(
+                    &mut case,
+                    &targets_of(model, &l.entities)?,
+                    q,
+                    l.is_per_unit_area,
+                );
+            }
+            _ => {}
         }
     }
-    attach(sims, pos, &model, &solved)
+    let tolerance = contact_tolerance(study, model);
+    let k_max = model.conductivity.iter().fold(0.0_f64, |m, k| m.max(*k));
+    let perfect = 1.0e3 * k_max * model.size;
+    for contact in study.contacts().items() {
+        if contact.deleted
+            || contact.is_suppressed()
+            || matches!(
+                contact.kind,
+                ContactTypes::FreeContactType | ContactTypes::UnknownContactType
+            )
+        {
+            continue;
+        }
+        let primary = side_triangles(model, &contact.primary)?;
+        let secondary = side_triangles(model, &contact.secondary)?;
+        let mut area = BTreeMap::new();
+        for tri in &secondary {
+            let a = tetmesh::triangle_area(tri.map(|n| model.mesh.nodes[n]));
+            for &n in tri {
+                *area.entry(n).or_insert(0.0) += a / 3.0;
+            }
+        }
+        let tol = contact.max_activation_distance.unwrap_or(tolerance);
+        for (&s, &a) in &area {
+            let Some((tri, w)) = closest_point(&model.mesh.nodes, s, &primary, tol) else {
+                continue;
+            };
+            let g = contact.thermal_conductance.map_or(perfect, |c| c * a);
+            let mut row = vec![(s, 1.0)];
+            for (i, &m) in tri.iter().enumerate() {
+                row.push((m, -w[i]));
+            }
+            case.links.push((row, g));
+        }
+    }
+    Ok(case)
+}
+
+/// Spreads a heat input over targets: `q` per unit of target weight (area
+/// or volume) when `per_unit`, else `q` in total split by weight.
+fn spread_heat(case: &mut heat::ThermalCase, targets: &[Target], q: f64, per_unit: bool) {
+    let total: f64 = targets.iter().map(|t| t.weight).sum();
+    for t in targets {
+        let share = if per_unit {
+            q * t.weight
+        } else if total > 0.0 {
+            q * t.weight / total
+        } else {
+            q / targets.len() as f64
+        };
+        case.heat.push((t.node, share));
+    }
+}
+
+/// The closest point to node `s` on the triangles `tris` within `tol`: the
+/// triangle and the point's barycentric weights.
+fn closest_point(
+    nodes: &[[f64; 3]],
+    s: usize,
+    tris: &[[usize; 3]],
+    tol: f64,
+) -> Option<([usize; 3], [f64; 3])> {
+    let p = nodes[s];
+    let mut best: Option<(f64, [usize; 3], [f64; 3])> = None;
+    for tri in tris {
+        if tri.contains(&s) {
+            continue;
+        }
+        let [a, b, c] = tri.map(|n| nodes[n]);
+        let q = tetmesh::closest_on_triangle(p, a, b, c);
+        let d = dist2(p, q);
+        if best.is_none_or(|(bd, _, _)| d < bd) {
+            best = Some((d, *tri, q));
+        }
+    }
+    let (d2, tri, q) = best?;
+    if d2.sqrt() > tol {
+        return None;
+    }
+    let [a, b, c] = tri.map(|n| nodes[n]);
+    Some((tri, barycentric(q, a, b, c)))
 }
 
 // -- the model ---------------------------------------------------------------------------
@@ -213,6 +556,10 @@ struct Model {
     node_count: usize,
     parts: Vec<Part>,
     materials: Vec<Elastic>,
+    /// Each material's thermal conductivity.
+    conductivity: Vec<f64>,
+    /// Each material's thermal expansion coefficient.
+    expansion: Vec<f64>,
     /// The global element size.
     size: f64,
 }
@@ -301,6 +648,8 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
     let mut mesh = TetMesh::default();
     let mut parts = Vec::new();
     let mut materials = Vec::new();
+    let mut conductivity = Vec::new();
+    let mut expansion = Vec::new();
     for (&body, tess) in bodies.iter().zip(tessellations) {
         let material = body_material(study, registry, body)
             .ok_or_else(|| format!("body {body} has no material"))?;
@@ -330,6 +679,8 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
             .map_err(|e| format!("body {body} could not be meshed: {e}"))?;
         let offset = mesh.nodes.len();
         let index = materials.len();
+        conductivity.push(material.thermal_conductivity());
+        expansion.push(material.thermal_expansion());
         materials.push(Elastic {
             youngs_modulus: material.youngs_modulus(),
             poisson_ratio: material.poisson_ratio(),
@@ -356,6 +707,8 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
         node_count,
         parts,
         materials,
+        conductivity,
+        expansion,
         size,
     })
 }
@@ -1121,9 +1474,6 @@ fn apply_point_masses(
     let Some(masses) = study.point_masses() else {
         return Ok(());
     };
-    if acceleration.iter().all(|c| *c == 0.0) {
-        return Ok(());
-    }
     for pm in masses.items() {
         if pm.deleted || pm.suppressed || !pm.is_valid() || pm.mass <= 0.0 {
             continue;
@@ -1147,6 +1497,7 @@ fn apply_point_masses(
         };
         let at = add(base, vec3(pm.offset));
         let (m, _) = b.couple(&targets, at, false);
+        b.case.masses.push((m, pm.mass));
         b.force(m, scale(acceleration, pm.mass));
     }
     Ok(())
@@ -1196,27 +1547,10 @@ fn apply_contact(b: &mut Builder, contact: &Contact, tolerance: f64) -> Result<(
     let secondary = side_triangles(b.model, &contact.secondary)?;
     let tol = contact.max_activation_distance.unwrap_or(tolerance);
     for s in side_nodes(&secondary) {
-        let p = b.nodes[s];
-        let mut best: Option<(f64, [usize; 3], [f64; 3])> = None;
-        for tri in &primary {
-            if tri.contains(&s) {
-                continue;
-            }
-            let [a, bb, c] = tri.map(|n| b.nodes[n]);
-            let q = tetmesh::closest_on_triangle(p, a, bb, c);
-            let d = dist2(p, q);
-            if best.is_none_or(|(bd, _, _)| d < bd) {
-                best = Some((d, *tri, q));
-            }
-        }
-        let Some((d2, tri, q)) = best else {
+        let Some((tri, w)) = closest_point(&b.nodes, s, &primary, tol) else {
             continue;
         };
-        if d2.sqrt() > tol {
-            continue;
-        }
         let [a, bb, c] = tri.map(|n| b.nodes[n]);
-        let w = barycentric(q, a, bb, c);
         let Some(n) = unit(cross(sub(bb, a), sub(c, a))) else {
             continue;
         };
@@ -1547,34 +1881,48 @@ struct CaseResult {
     iterations: usize,
 }
 
-fn solve_case(
+/// The contact search tolerance of the study: the contact detection
+/// tolerance when set (at least a thousandth of an element), else half an
+/// element.
+fn contact_tolerance(study: &Study, model: &Model) -> f64 {
+    let settings = study.settings();
+    let t = settings.general.contact_detection_tolerance();
+    if t > 0.0 {
+        t.max(model.size * 1e-3)
+    } else {
+        model.size / 2.0
+    }
+}
+
+/// The structural case of load case `lc`: its supports, then (with
+/// `with_loads`) its loads, body accelerations and point-mass weights, then
+/// the study's contacts and connectors. Point masses are always coupled and
+/// carried as nodal masses.
+fn structural_builder<'a>(
     study: &Study,
     registry: &EntityRegistry,
-    model: &Model,
+    model: &'a Model,
     lc: &LoadCase,
-    messages: &mut Vec<SolveDetailsMessage>,
-) -> Result<CaseResult, String> {
+    with_loads: bool,
+) -> Result<Builder<'a>, String> {
     let mut b = Builder::new(model);
     for c in live_constraints(lc, registry) {
         apply_constraint(&mut b, c, registry)
             .map_err(|e| format!("constraint {}: {e}", c.name()))?;
     }
-    let loads = live_loads(lc, registry);
-    for l in &loads {
-        apply_load(&mut b, l, registry).map_err(|e| format!("load {}: {e}", l.name()))?;
-    }
-    let acceleration = body_acceleration(&loads);
-    if acceleration.iter().any(|c| *c != 0.0) {
-        b.case.acceleration = Some(acceleration);
+    let mut acceleration = [0.0; 3];
+    if with_loads {
+        let loads = live_loads(lc, registry);
+        for l in &loads {
+            apply_load(&mut b, l, registry).map_err(|e| format!("load {}: {e}", l.name()))?;
+        }
+        acceleration = body_acceleration(&loads);
+        if acceleration.iter().any(|c| *c != 0.0) {
+            b.case.acceleration = Some(acceleration);
+        }
     }
     apply_point_masses(&mut b, study, registry, acceleration)?;
-    let settings = study.settings();
-    let general = &settings.general;
-    let tolerance = if general.contact_detection_tolerance() > 0.0 {
-        general.contact_detection_tolerance().max(model.size * 1e-3)
-    } else {
-        model.size / 2.0
-    };
+    let tolerance = contact_tolerance(study, model);
     for contact in study.contacts().items() {
         if contact.deleted || contact.is_suppressed() {
             continue;
@@ -1590,18 +1938,30 @@ fn solve_case(
             apply_connector(&mut b, c)?;
         }
     }
-    // Every bilateral contact row is a constraint; the unilateral ones start
-    // active.
+    Ok(b)
+}
+
+/// Solves a structural case with an optional initial strain per element:
+/// the rigid-body-mode supports (when the study asks for them), the contact
+/// active set and the bolt preloads. Returns the result over the mesh nodes,
+/// and the finished mesh and case (with the settled contact ties), which the
+/// buckling analysis reuses.
+fn solve_structural(
+    study: &Study,
+    b: &Builder,
+    lc: &LoadCase,
+    initial_strain: Vec<[f64; 6]>,
+    messages: &mut Vec<SolveDetailsMessage>,
+) -> Result<(CaseResult, TetMesh, StaticCase), String> {
+    let model = b.model;
     let mut active: Vec<bool> = vec![true; b.pairs.len()];
-    let (mesh, base) = b.finish();
+    let (mesh, mut base) = b.finish();
+    base.initial_strain = initial_strain;
     let mut rigid_parts = Vec::new();
-    let mut base = base;
-    if general.remove_rigid_body_modes {
+    if study.settings().general.remove_rigid_body_modes {
         let mut probe = base.clone();
-        for (p, pair) in b.pairs.iter().enumerate() {
-            if active[p] {
-                probe.constraints.extend(pair.rows.iter().cloned());
-            }
+        for pair in &b.pairs {
+            probe.constraints.extend(pair.rows.iter().cloned());
         }
         rigid_parts = free_parts(&mesh, &probe, &b.supported);
         for part in &rigid_parts {
@@ -1609,7 +1969,7 @@ fn solve_case(
         }
     }
     let mut pass = 0;
-    let result = loop {
+    let (result, final_case) = loop {
         pass += 1;
         let mut case = base.clone();
         let mut first_row = vec![usize::MAX; b.pairs.len()];
@@ -1659,14 +2019,14 @@ fn solve_case(
             }
         }
         if !changed {
-            break result;
+            break (result, case);
         }
         if pass >= MAX_CONTACT_PASSES {
             messages.push(warning(format!(
                 "Load case {}: the contact state did not settle in {MAX_CONTACT_PASSES} passes",
                 lc.name()
             )));
-            break result;
+            break (result, case);
         }
     };
     let n = model.node_count;
@@ -1678,14 +2038,18 @@ fn solve_case(
             reactions[*node] = *f;
         }
     }
-    Ok(CaseResult {
-        displacement,
-        stress: result.stress,
-        von_mises: result.nodal_von_mises[..n].to_vec(),
-        safety_factor: result.safety_factor,
-        reactions,
-        iterations: result.iterations,
-    })
+    Ok((
+        CaseResult {
+            displacement,
+            stress: result.stress,
+            von_mises: result.nodal_von_mises[..n].to_vec(),
+            safety_factor: result.safety_factor,
+            reactions,
+            iterations: result.iterations,
+        },
+        mesh,
+        final_case,
+    ))
 }
 
 /// Solves the case with every bolt preload met: one base solve plus one
@@ -1821,34 +2185,58 @@ fn mesh_vtu(model: &Model) -> Vec<u8> {
     s.into_bytes()
 }
 
+/// One result field of a run.
+enum Field {
+    Scalar(String, Vec<f64>),
+    Vector(String, Vec<[f64; 3]>),
+    Tensor(String, Vec<[f64; 6]>),
+    Displacement(String, Vec<[f64; 3]>),
+}
+
+/// The fields of a solved structural case, named after the case.
+fn structural_fields(case: &str, r: &CaseResult) -> Vec<Field> {
+    vec![
+        Field::Displacement(format!("{case}: Displacement"), r.displacement.clone()),
+        Field::Tensor(format!("{case}: Stress"), r.stress.clone()),
+        Field::Scalar(format!("{case}: Von Mises"), r.von_mises.clone()),
+        Field::Scalar(format!("{case}: Safety Factor"), r.safety_factor.clone()),
+        Field::Vector(format!("{case}: Reaction Force"), r.reactions.clone()),
+    ]
+}
+
+/// Stores the mesh as a fragment blob and, after a solve, replaces the
+/// result fields with `fields`.
 fn attach(
     sims: &mut Simulations,
     pos: usize,
     model: &Model,
-    solved: &[(String, CaseResult)],
+    fields: Option<Vec<Field>>,
 ) -> Result<(), String> {
     let vtu = mesh_vtu(model);
     let db = sims.study_at_mut(pos).mesh_db_mut();
     let fragment = db.make_mesh_fragment();
     db.write_mesh_fragment_blob(fragment.id, &vtu)
         .map_err(|e| e.message().to_string())?;
-    if solved.is_empty() {
+    let Some(fields) = fields else {
         return Ok(());
-    }
+    };
     db.reset_fields();
     let v = |p: &[f64; 3]| Vector3::new(p[0], p[1], p[2]);
-    for (case, r) in solved {
-        db.make_displacement_field(
-            &format!("{case}: Displacement"),
-            r.displacement.iter().map(v).collect(),
-        );
-        db.make_tensor2_field(&format!("{case}: Stress"), r.stress.clone());
-        db.make_scalar_field(&format!("{case}: Von Mises"), r.von_mises.clone());
-        db.make_scalar_field(&format!("{case}: Safety Factor"), r.safety_factor.clone());
-        db.make_vector_field(
-            &format!("{case}: Reaction Force"),
-            r.reactions.iter().map(v).collect(),
-        );
+    for field in fields {
+        match field {
+            Field::Scalar(name, values) => {
+                db.make_scalar_field(&name, values);
+            }
+            Field::Vector(name, values) => {
+                db.make_vector_field(&name, values.iter().map(v).collect());
+            }
+            Field::Tensor(name, values) => {
+                db.make_tensor2_field(&name, values);
+            }
+            Field::Displacement(name, values) => {
+                db.make_displacement_field(&name, values.iter().map(v).collect());
+            }
+        }
     }
     Ok(())
 }
@@ -2450,6 +2838,192 @@ mod tests {
             (squeeze - exact).abs() < 0.05 * exact.abs(),
             "{squeeze} {exact}"
         );
+    }
+
+    /// A study of `study_type` with its default case's loads suppressed.
+    fn study_of(sims: &mut Simulations, study_type: StudyTypes) -> usize {
+        Studies::model(0)
+            .add(study_type, "", sims)
+            .expect("add study");
+        let pos = sims.studies.len() - 1;
+        for l in &mut sims.study_at_mut(pos).load_cases_mut().items_mut()[0]
+            .loads_mut()
+            .items
+        {
+            l.suppressed = true;
+        }
+        pos
+    }
+
+    fn add_load(
+        sims: &mut Simulations,
+        pos: usize,
+        make: impl Fn(&crate::loads::Loads) -> Option<crate::loads::LoadInput>,
+    ) {
+        let reg = sims.registry().clone();
+        let loads = sims.study_at_mut(pos).load_cases_mut().items_mut()[0].loads_mut();
+        let input = make(loads).expect("input");
+        loads.add(Some(&input), &reg).expect("load");
+    }
+
+    fn case_name(sims: &Simulations, pos: usize) -> String {
+        sims.study_at(pos).load_cases().items()[0]
+            .name()
+            .to_string()
+    }
+
+    /// Two end temperatures give a linear temperature along a bar.
+    #[test]
+    fn thermal_bar_between_two_temperatures() {
+        let mut sims = Simulations::new();
+        let (_, f) = add_box(&mut sims, [0.0; 3], [10.0, 1.0, 1.0]);
+        let pos = study_of(&mut sims, StudyTypes::ThermalStudyType);
+        set_absolute_size(&mut sims, pos, 0.5);
+        add_load(&mut sims, pos, |l| {
+            l.create_applied_temperature_load_input(vec![f[0]], 400.0)
+        });
+        add_load(&mut sims, pos, |l| {
+            l.create_applied_temperature_load_input(vec![f[1]], 300.0)
+        });
+        run_ok(&mut sims, pos);
+        let model = model_of(&sims, pos);
+        let t = scalar(
+            &sims,
+            pos,
+            &format!("{}: Temperature", case_name(&sims, pos)),
+        );
+        for n in 0..model.node_count {
+            let exact = 400.0 - 10.0 * model.mesh.nodes[n][0];
+            assert!((t[n] - exact).abs() < 1e-6, "{n}: {} {exact}", t[n]);
+        }
+    }
+
+    /// Internal heat leaving by convection on every face: the convected heat
+    /// equals the heat put in.
+    #[test]
+    fn thermal_internal_heat_balances_convection() {
+        let mut sims = Simulations::new();
+        let (body, f) = add_box(&mut sims, [0.0; 3], [4.0, 2.0, 1.0]);
+        let pos = study_of(&mut sims, StudyTypes::ThermalStudyType);
+        set_absolute_size(&mut sims, pos, 0.5);
+        let q = 1.0e4;
+        add_load(&mut sims, pos, |l| {
+            l.create_thermal_internal_heat_load_input(vec![EntityRef::body(body)], q, false)
+        });
+        let (h, ambient) = (100.0, 300.0);
+        add_load(&mut sims, pos, |l| {
+            l.create_thermal_convection_load_input(f.to_vec(), h, ambient)
+        });
+        run_ok(&mut sims, pos);
+        let model = model_of(&sims, pos);
+        let t = scalar(
+            &sims,
+            pos,
+            &format!("{}: Temperature", case_name(&sims, pos)),
+        );
+        let tris = side_triangles(&model, &[EntityRef::body(body)]).unwrap();
+        let out: f64 = tris
+            .iter()
+            .map(|tri| {
+                let a = tetmesh::triangle_area(tri.map(|n| model.mesh.nodes[n]));
+                let mean = tri.iter().map(|&n| t[n]).sum::<f64>() / 3.0;
+                h * a * (mean - ambient)
+            })
+            .sum();
+        assert!((out - q).abs() < 1e-6 * q, "{out} {q}");
+        assert!(t.iter().all(|v| *v > ambient));
+    }
+
+    /// A bar heated uniformly by 100 K on symmetry supports expands freely
+    /// by α·ΔT·L without stress.
+    #[test]
+    fn thermal_stress_free_expansion() {
+        let mut sims = Simulations::new();
+        let (body, f) = add_box(&mut sims, [0.0; 3], [10.0, 1.0, 1.0]);
+        let pos = study_of(&mut sims, StudyTypes::ThermalStressStudyType);
+        set_absolute_size(&mut sims, pos, 0.5);
+        frictionless(&mut sims, pos, vec![f[0], f[2], f[4]]);
+        add_load(&mut sims, pos, |l| {
+            l.create_applied_temperature_load_input(
+                vec![EntityRef::body(body)],
+                REFERENCE_TEMPERATURE + 100.0,
+            )
+        });
+        run_ok(&mut sims, pos);
+        let model = model_of(&sims, pos);
+        let case = case_name(&sims, pos);
+        let u = vectors(&sims, pos, &format!("{case}: Displacement"));
+        let alpha = crate::materials::DEFAULT_THERMAL_EXPANSION;
+        let tip = mean_ux_at(&model, &u, 10.0);
+        let exact = alpha * 100.0 * 10.0;
+        assert!((tip - exact).abs() < 1e-3 * exact, "{tip} {exact}");
+        let vm = scalar(&sims, pos, &format!("{case}: Von Mises"));
+        let restrained = 2.0e9 * alpha * 100.0;
+        assert!(
+            vm.iter().all(|v| *v < 1e-3 * restrained),
+            "{:?}",
+            vm.iter().fold(0.0_f64, |m, v| m.max(*v))
+        );
+        let t = scalar(&sims, pos, &format!("{case}: Temperature"));
+        assert!(
+            t.iter()
+                .all(|v| (v - REFERENCE_TEMPERATURE - 100.0).abs() < 1e-9)
+        );
+    }
+
+    /// A modal study gives the mode-count number of ascending frequencies;
+    /// a free body's first six are rigid (near 0 Hz), and fixing one end
+    /// gives a first frequency that is positive and below the free body's
+    /// first elastic one.
+    #[test]
+    fn modal_frequencies_and_rigid_modes() {
+        let frequencies = |fixed: bool| {
+            let mut sims = Simulations::new();
+            let (_, f) = add_box(&mut sims, [0.0; 3], [6.0, 1.0, 1.0]);
+            let pos = study_of(&mut sims, StudyTypes::ModalFrequenciesStudyType);
+            set_absolute_size(&mut sims, pos, 0.5);
+            if fixed {
+                fix(&mut sims, pos, vec![f[0]]);
+            }
+            run_ok(&mut sims, pos);
+            let case = case_name(&sims, pos);
+            assert!(!vectors(&sims, pos, &format!("{case}: Mode 1")).is_empty());
+            scalar(&sims, pos, &format!("{case}: Frequencies"))
+        };
+        let free = frequencies(false);
+        assert_eq!(free.len(), 8);
+        assert!(free.windows(2).all(|w| w[0] <= w[1]));
+        let elastic = free[6];
+        assert!(elastic > 0.0);
+        assert!(free[..6].iter().all(|f| *f < 1e-3 * elastic), "{free:?}");
+        let held = frequencies(true);
+        assert!(held[0] > 0.0 && held[0] < elastic, "{held:?}");
+    }
+
+    /// A column fixed at its base and pressed at its top buckles at a
+    /// positive load factor that halves when the load doubles.
+    #[test]
+    fn buckling_factor_is_inverse_to_the_load() {
+        let factor = |p: f64| {
+            let mut sims = Simulations::new();
+            let (_, f) = add_box(&mut sims, [0.0; 3], [10.0, 1.0, 1.0]);
+            let pos = study_of(&mut sims, StudyTypes::StructuralBucklingStudyType);
+            set_absolute_size(&mut sims, pos, 0.5);
+            fix(&mut sims, pos, vec![f[0]]);
+            pressure(&mut sims, pos, f[1], p);
+            run_ok(&mut sims, pos);
+            let case = case_name(&sims, pos);
+            assert!(!vectors(&sims, pos, &format!("{case}: Buckling Mode 1")).is_empty());
+            scalar(&sims, pos, &format!("{case}: Load Factors"))
+        };
+        let one = factor(1000.0);
+        let two = factor(2000.0);
+        assert!(!one.is_empty() && one[0] > 0.0, "{one:?}");
+        assert!(
+            (two[0] - one[0] / 2.0).abs() < 1e-6 * one[0],
+            "{one:?} {two:?}"
+        );
+        assert!(one.windows(2).all(|w| w[0] <= w[1]));
     }
 
     /// The solve and mesh entry points run in process end to end.
