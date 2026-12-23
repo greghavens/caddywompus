@@ -485,6 +485,10 @@ pub struct ConstraintSystem {
     dims_in_solve: dimensions::PerSystem<bool>,
     /// The variables' values and constant flags from before the current solve.
     dims_saved: Option<dimensions::PerSystem<dimensions::Saved>>,
+    /// The variable bounds of the current solve.
+    dim_limits: Vec<dimensions::Limit>,
+    /// The dimension variables in the order they first drove a constraint.
+    dim_order: Vec<DimVar>,
     /// The reference distances of the current solve (see [`dimensions`]), by handle id.
     dim_reference: std::collections::BTreeSet<usize>,
 }
@@ -549,6 +553,8 @@ impl ConstraintSystem {
             ),
             dim_vars: std::collections::BTreeMap::new(),
             dims_in_solve: dimensions::PerSystem::default(),
+            dim_limits: Vec::new(),
+            dim_order: Vec::new(),
             dims_saved: None,
             dim_reference: std::collections::BTreeSet::new(),
         }
@@ -2019,6 +2025,12 @@ impl ConstraintSystem {
                 unknowns.push(Unknown::Dim(DimVar::Own(v)));
             }
         }
+        // The bound of a free variable that is an unknown here is one row more.
+        for (k, l) in self.dim_limits.iter().enumerate() {
+            if !l.check_only && unknowns.contains(&Unknown::Dim(l.var)) {
+                rows.push(RowItem::Limit(k));
+            }
+        }
         Layout { unknowns, rows }
     }
 
@@ -3473,6 +3485,8 @@ enum RowItem {
     Con(usize),
     /// One row per equation of the equation system.
     Equations,
+    /// The row of the variable bound at this index: `x − bound` while broken, else zero.
+    Limit(usize),
 }
 
 /// The unknowns and row order of one Newton solve.
@@ -3720,6 +3734,7 @@ impl SystemProblem<'_> {
                     out.push(l2_norm(&rows[..c.rows()]));
                 }
                 RowItem::Equations => out.push(self.equation_residual(st)),
+                RowItem::Limit(k) => out.push(self.limit_value(k, st).abs()),
             }
         }
         out
@@ -3736,6 +3751,7 @@ impl SystemProblem<'_> {
                 RowItem::Norm(_) => 1,
                 RowItem::Con(i) => self.cons[i].eq_rows(),
                 RowItem::Equations => self.eqs.borrow().equation_count(),
+                RowItem::Limit(_) => 1,
             })
             .sum();
         let n = self.layout.unknowns.len();
@@ -3786,6 +3802,13 @@ impl SystemProblem<'_> {
                         }
                         off += eq_rows.len();
                     }
+                    RowItem::Limit(k) => {
+                        let l = &self.system.dim_limits[k];
+                        if u == Unknown::Dim(l.var) && self.limit_value(k, st) != 0.0 {
+                            jac[off * n + j] = 1.0;
+                        }
+                        off += 1;
+                    }
                 }
             }
         }
@@ -3809,9 +3832,16 @@ impl SystemProblem<'_> {
                 RowItem::Equations => {
                     out.extend(self.equation_rows(st).into_iter().map(|(v, _)| v));
                 }
+                RowItem::Limit(k) => out.push(self.limit_value(k, st)),
             }
         }
         out
+    }
+
+    /// The row of variable bound `k` at `st`.
+    fn limit_value(&self, k: usize, st: &State) -> f64 {
+        let l = &self.system.dim_limits[k];
+        l.error(st.dims.read(l.var))
     }
 }
 
@@ -3885,6 +3915,7 @@ impl AttemptProblem for SystemProblem<'_> {
             r < lin && -lin < r
         };
         equations_met
+            && self.system.limits_met(&st.dims)
             && self.cons.iter().all(|c| {
                 c.residuals(0, ctx, &mut rows);
                 self.system.rows_satisfied(c, &rows)
