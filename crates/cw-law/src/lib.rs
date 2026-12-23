@@ -19,6 +19,7 @@ mod inverse;
 pub mod law;
 mod make;
 mod minrot;
+mod multicur;
 mod ndiff;
 pub mod parse;
 mod poly;
