@@ -11,6 +11,7 @@
 pub mod ade;
 pub mod auto_dimension;
 pub mod cellmap;
+pub mod cellmap_debug;
 pub mod cellmap_utils;
 pub mod center_mark;
 pub mod content;
