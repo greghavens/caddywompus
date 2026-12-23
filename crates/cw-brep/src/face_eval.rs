@@ -24,8 +24,7 @@ use cw_topology::{EdgeId, FaceId, Topology};
 
 use crate::body::BRepBody;
 use crate::conventions::KERNEL_POINT_TOL;
-use crate::extent::{FaceRegion, finite_mid, unwrap_near};
-use crate::face_area;
+use crate::extent::{FaceRegion, ParamLoop, finite_mid, unwrap_near};
 
 /// Eight-point Gauss–Legendre nodes on `[-1, 1]`.
 const GL8_NODES: [f64; 8] = [
@@ -179,6 +178,19 @@ fn polygon_area(points: &[Point2]) -> f64 {
     0.5 * twice
 }
 
+/// The boundary integral's form: which parameter the area element is integrated along
+/// first.
+#[derive(Clone, Copy)]
+enum Form {
+    /// `F(u, v) = ∫ J du` from `base`; the area is `∮ F dv`.
+    AlongU { base: f64 },
+    /// `G(u, v) = ∫ J dv` from `base + slope·u`; the area is `−∮ G du`. The sloped base
+    /// follows loops that wrap both periodic directions (a band winding around a torus
+    /// both ways): `G` then repeats with the loops' period, so the region between them
+    /// integrates like a strip.
+    AlongV { base: f64, slope: f64 },
+}
+
 impl<'a> FaceEvaluator<'a> {
     /// The face's area as the boundary integral gives it, before the negative floor:
     /// see [`SurfaceEvaluator::area`].
@@ -264,13 +276,13 @@ impl<'a> FaceEvaluator<'a> {
                         return true;
                     }
                 }
-                if edge.is_degenerate() {
+                let Some(curve) = edge.curve.as_ref() else {
                     continue;
-                }
-                let range = edge.curve.parameter_range();
-                if let Ok(t) = edge.curve.parameter_at_point(p) {
+                };
+                let range = curve.parameter_range();
+                if let Ok(t) = curve.parameter_at_point(p) {
                     let t = t.clamp(range.start.min(range.end), range.start.max(range.end));
-                    if let Ok(d) = edge.curve.evaluate(t, 0)
+                    if let Ok(d) = curve.evaluate(t, 0)
                         && d.point.distance_to(p) <= KERNEL_POINT_TOL
                     {
                         return true;
@@ -402,6 +414,99 @@ impl<'a> FaceEvaluator<'a> {
         nearest_singular(&singular, on, toward_high).unwrap_or(mid)
     }
 
+    /// The boundary integral of the area over every loop of the face (Green's theorem in
+    /// the parameter plane), signed by the face orientation.
+    fn boundary_integral(&self, region: &FaceRegion<'_>, form: Form) -> Result<f64, EvalError> {
+        let (pu, pv) = (self.surface.period_u(), self.surface.period_v());
+        let surface = self.surface;
+        let potential = |q: Point2| -> Result<f64, EvalError> {
+            let (from, to, along_u) = match form {
+                Form::AlongU { base } => (base, q.x, true),
+                Form::AlongV { base, slope } => (base + slope * q.x, q.y, false),
+            };
+            if from == to {
+                return Ok(0.0);
+            }
+            let panels = ((to - from).abs() / (PI / 8.0)).ceil().max(8.0) as usize;
+            integrate(from, to, panels, &mut |s| {
+                let uv = if along_u {
+                    Point2::new(s, q.y)
+                } else {
+                    Point2::new(q.x, s)
+                };
+                area_element(surface, uv)
+            })
+        };
+        let mut total = 0.0;
+        for coedges in self.loop_coedges() {
+            let mut prev: Option<Point2> = None;
+            for (edge_id, forward) in coedges {
+                let Some(edge) = self.topo.edge(edge_id) else {
+                    continue;
+                };
+                let Some(curve) = edge.curve.as_ref() else {
+                    continue;
+                };
+                let range = curve.parameter_range();
+                let (t0, t1) = (range.start, range.end);
+                let dt_ds = if forward { t1 - t0 } else { t0 - t1 };
+                let step = 1.0 / EDGE_PANELS as f64;
+                for panel in 0..EDGE_PANELS {
+                    let half = 0.5 * step;
+                    let mid = step * panel as f64 + half;
+                    for (x, w) in GL8_NODES.iter().zip(GL8_WEIGHTS) {
+                        let s = mid + half * x;
+                        let t = if forward {
+                            t0 + (t1 - t0) * s
+                        } else {
+                            t1 - (t1 - t0) * s
+                        };
+                        let c = curve.evaluate(t, 1)?;
+                        let mut q = self.surface.parameter_at_point(c.point)?;
+                        if let Some(p) = prev {
+                            q = Point2::new(unwrap_near(q.x, p.x, pu), unwrap_near(q.y, p.y, pv));
+                        }
+                        prev = Some(q);
+                        let d = self.surface.evaluate(q, 2)?;
+                        let tangent = c.d1 * dt_ds;
+                        // The rates of the closest-point parameters of the edge point: the
+                        // first fundamental form less the offset from the surface times the
+                        // second (exact for an edge off the surface, the first form alone on
+                        // it).
+                        let n = self.surface.normal_at_parameter(q)?;
+                        let off = (c.point - d.point).dot(n);
+                        let e = d.du.dot(d.du) - off * n.dot(d.duu);
+                        let f = d.du.dot(d.dv) - off * n.dot(d.duv);
+                        let g = d.dv.dot(d.dv) - off * n.dot(d.dvv);
+                        let det = e * g - f * f;
+                        if det <= f64::EPSILON * (e * g).max(f64::MIN_POSITIVE) {
+                            // A singular point of the parameterisation adds nothing.
+                            continue;
+                        }
+                        let (a, b) = (d.du.dot(tangent), d.dv.dot(tangent));
+                        let du_ds = (g * a - f * b) / det;
+                        let dv_ds = (e * b - f * a) / det;
+                        let integrand = match form {
+                            Form::AlongU { .. } => potential(q)? * dv_ds,
+                            Form::AlongV { .. } => -potential(q)? * du_ds,
+                        };
+                        total += w * half * integrand;
+                    }
+                }
+            }
+        }
+        Ok(total * region.orientation)
+    }
+
+    /// True when the surface closes on itself (periodic both ways, or periodic one way
+    /// and pinched at both ends of the other).
+    fn surface_is_closed(&self) -> bool {
+        let s = self.surface;
+        (s.period_u().is_some()
+            && (s.period_v().is_some() || s.singularities_v().as_slice().len() >= 2))
+            || (s.period_v().is_some() && s.singularities_u().as_slice().len() >= 2)
+    }
+
     /// True when every loop of the region is a hole closed in the parameter plane: the
     /// material is everything outside them.
     fn only_holes(region: &FaceRegion<'_>, pu: Option<f64>, pv: Option<f64>) -> bool {
@@ -412,26 +517,18 @@ impl<'a> FaceEvaluator<'a> {
         })
     }
 
-    /// The area of a torus or sphere face with loops, whichever way they wrap and whether
-    /// or not they bound a valid face: the boundary integral of θ·dF(φ) with the angle θ
-    /// about the axis taken in [0, 2π) at every point, where F(φ) is the area between
-    /// φ = 0 and φ per unit of θ (r·(R·φ + r·sin φ) on a torus with φ the tube angle,
-    /// R²·sin φ on a sphere with φ the latitude), plus a seam term for the
+    /// The area of a torus face with loops, whichever way they wrap and whether or not
+    /// they bound a valid face: the boundary integral of θ·dF(φ) with the major angle θ
+    /// taken in [0, 2π) at every point, where F(φ) = r·(R·φ + r·sin φ) is the area
+    /// between minor angles 0 and φ per unit of major angle, plus a seam term for the
     /// meridian at θ = 0 where θ jumps. A boundary edge lying on that meridian counts at
     /// θ = 2π when the face runs towards increasing φ along it and at θ = 0 otherwise.
     /// Each crossing of the seam is classed from the face side of the crossing co-edge
-    /// alone; every stretch of the seam over φ in [`lower`, `upper`] inside the face
+    /// alone; every stretch of the seam over φ in (−π, π] that lies inside the face
     /// adds 2π·(F(upper) − F(lower)). With no crossing, the seam is inside the face when
-    /// the point at φ = 0 and θ = 0 is, adding the whole surface. Nothing is
+    /// the outer-equator point at θ = 0 is, adding the whole torus 4π²Rr. Nothing is
     /// reduced or made positive here: loops that bound no face give whatever the sum is.
-    fn seam_area(
-        &self,
-        region: &FaceRegion<'_>,
-        f: &dyn Fn(f64) -> f64,
-        df: &dyn Fn(f64) -> f64,
-        lower: f64,
-        upper: f64,
-    ) -> Result<f64, EvalError> {
+    fn torus_area(&self, region: &FaceRegion<'_>, big: f64, r: f64) -> Result<f64, EvalError> {
         /// Samples per co-edge when tracing the loops across the seam.
         const SAMPLES: usize = 64;
         /// Angular distance from the seam within which a point lies on it.
@@ -439,6 +536,8 @@ impl<'a> FaceEvaluator<'a> {
         // The region's orientation is that of the (u, v) = (φ, θ) parameter plane; the
         // integral below runs in the (θ, φ) plane, whose orientation is the opposite.
         let orientation = -region.orientation;
+        let f = |phi: f64| r * (big * phi + r * phi.sin());
+        let df = |phi: f64| r * (big + r * phi.cos());
         let seam_distance = |theta: f64| {
             let w = theta.rem_euclid(TAU);
             w.min(TAU - w)
@@ -463,24 +562,24 @@ impl<'a> FaceEvaluator<'a> {
                 let Some(edge) = self.topo.edge(edge_id) else {
                     continue;
                 };
-                if edge.is_degenerate() {
+                let Some(curve) = edge.curve.as_ref() else {
                     continue;
-                }
-                let range = edge.curve.parameter_range();
+                };
+                let range = curve.parameter_range();
                 let (t0, t1) = if forward {
                     (range.start, range.end)
                 } else {
                     (range.end, range.start)
                 };
-                edges.push((edge, t0, t1));
+                edges.push((curve, t0, t1));
             }
             // Samples along each edge, ends included: (edge, t, raw angles).
             let mut samples: Vec<(usize, f64, Point2)> = Vec::new();
             let mut on_seam = vec![true; edges.len()];
-            for (i, (edge, t0, t1)) in edges.iter().enumerate() {
+            for (i, (curve, t0, t1)) in edges.iter().enumerate() {
                 for k in 0..=SAMPLES {
                     let t = t0 + (t1 - t0) * k as f64 / SAMPLES as f64;
-                    let q = angles(edge.curve.evaluate(t, 0)?.point)?;
+                    let q = angles(curve.evaluate(t, 0)?.point)?;
                     if seam_distance(q.y) > SEAM_EPS {
                         on_seam[i] = false;
                     }
@@ -538,12 +637,12 @@ impl<'a> FaceEvaluator<'a> {
                     // samples on different edges are the same vertex).
                     let (edge_ix, ta, _) = samples[i_prev];
                     let (_, tb, _) = samples[j];
-                    let edge = edges[edge_ix].0;
+                    let curve = edges[edge_ix].0;
                     let (mut lo, mut hi) = (ta, tb);
                     let mut lo_theta = prev;
                     for _ in 0..80 {
                         let mid = 0.5 * (lo + hi);
-                        let q = angles(edge.curve.evaluate(mid, 0)?.point)?;
+                        let q = angles(curve.evaluate(mid, 0)?.point)?;
                         let m = unwrap_near(q.y, lo_theta, Some(TAU));
                         if (m > boundary) == up {
                             hi = mid;
@@ -553,7 +652,7 @@ impl<'a> FaceEvaluator<'a> {
                         }
                     }
                     let t_cross = 0.5 * (lo + hi);
-                    let q = angles(edge.curve.evaluate(t_cross, 0)?.point)?;
+                    let q = angles(curve.evaluate(t_cross, 0)?.point)?;
                     let mut phi = q.x.rem_euclid(TAU);
                     if phi > PI {
                         phi -= TAU;
@@ -567,7 +666,7 @@ impl<'a> FaceEvaluator<'a> {
             }
 
             // ∫ θ dF over the edges off the seam, θ in [0, 2π), split at the crossings.
-            for (i, (edge, t0, t1)) in edges.iter().enumerate() {
+            for (i, (curve, t0, t1)) in edges.iter().enumerate() {
                 if on_seam[i] {
                     continue;
                 }
@@ -589,11 +688,11 @@ impl<'a> FaceEvaluator<'a> {
                     }
                     // The wrapped θ is continuous inside a piece: lift every node near
                     // the piece's middle.
-                    let mid_q = angles(edge.curve.evaluate(0.5 * (a + b), 0)?.point)?;
+                    let mid_q = angles(curve.evaluate(0.5 * (a + b), 0)?.point)?;
                     let mid_theta = mid_q.y.rem_euclid(TAU);
                     total += orientation
                         * integrate(a, b, EDGE_PANELS, &mut |t| {
-                            let c = edge.curve.evaluate(t, 1)?;
+                            let c = curve.evaluate(t, 1)?;
                             let q = surface.parameter_at_point(c.point)?;
                             let theta = unwrap_near(q.y + PI, mid_theta, Some(TAU));
                             let d = surface.evaluate(q, 1)?;
@@ -620,7 +719,7 @@ impl<'a> FaceEvaluator<'a> {
                 .evaluate(seam_point, 0)
                 .is_ok_and(|d| self.on_boundary(d.point));
             if !on_edge && self.strictly_inside(seam_point) {
-                total += TAU * (f(upper) - f(lower));
+                total += TAU * (f(PI) - f(-PI));
             }
             return Ok(total);
         }
@@ -628,7 +727,7 @@ impl<'a> FaceEvaluator<'a> {
         let stretch = |lo: f64, hi: f64| TAU * (f(hi) - f(lo));
         let (first, last) = (crossings[0], crossings[crossings.len() - 1]);
         if !first.1 {
-            total += stretch(lower, first.0);
+            total += stretch(-PI, first.0);
         }
         for w in crossings.windows(2) {
             if w[0].1 {
@@ -636,29 +735,81 @@ impl<'a> FaceEvaluator<'a> {
             }
         }
         if last.1 {
-            total += stretch(last.0, upper);
+            total += stretch(last.0, PI);
         }
         Ok(total)
     }
 
     /// The trimmed area of a face with loops.
     fn trimmed_area(&self, region: &FaceRegion<'_>) -> Result<f64, EvalError> {
-        if let Surface::Sphere(s) = self.surface {
-            let r = s.radius();
-            let f = |lat: f64| r * r * lat.sin();
-            let df = |lat: f64| r * r * lat.cos();
-            return self.seam_area(region, &f, &df, -FRAC_PI_2, FRAC_PI_2);
-        }
         if let Surface::Torus(t) = self.surface {
             let (big, r) = (t.major_radius(), t.minor_radius());
-            // Tori this lopsided or large are areas of their spline form.
+            // Tori this lopsided or large are areas of their spline form: the general path.
             if big / r <= 150.0 && big <= 1000.0 && r <= 1000.0 && big * r <= 1000.0 {
-                let f = |phi: f64| r * (big * phi + r * phi.sin());
-                let df = |phi: f64| r * (big + r * phi.cos());
-                return self.seam_area(region, &f, &df, -PI, PI);
+                return self.torus_area(region, big, r);
             }
         }
-        face_area::spline_area(self.topo, self.slot, self.surface, self.reversed)
+        let (pu, pv) = (self.surface.period_u(), self.surface.period_v());
+        let wraps_u = region.loops.iter().any(|l| wraps(l.wrap_u, pu));
+        let wraps_v = region.loops.iter().any(|l| wraps(l.wrap_v, pv));
+        let slope = if wraps_u && wraps_v {
+            // Loops winding both ways bound a band only when every wrapping loop winds
+            // along the same direction of the period lattice; loops wrapping different
+            // directions cross each other and bound no face.
+            let winding = |l: &&ParamLoop| wraps(l.wrap_u, pu) || wraps(l.wrap_v, pv);
+            let mut ratio: Option<f64> = None;
+            for l in region.loops.iter().filter(winding) {
+                if !(wraps(l.wrap_u, pu) && wraps(l.wrap_v, pv)) {
+                    return Err(EvalError::NotSupported);
+                }
+                let r = l.wrap_v / l.wrap_u;
+                match ratio {
+                    None => ratio = Some(r),
+                    Some(first) if (first - r).abs() <= 1e-6 * first.abs().max(1.0) => {}
+                    Some(_) => return Err(EvalError::NotSupported),
+                }
+            }
+            ratio.unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let form = if wraps_u {
+            Form::AlongV {
+                base: self.base(region, false),
+                slope,
+            }
+        } else {
+            Form::AlongU {
+                base: self.base(region, true),
+            }
+        };
+        let mut inside = self.boundary_integral(region, form)?;
+        let integrated_direction_periodic = match form {
+            Form::AlongU { .. } => pu.is_some(),
+            Form::AlongV { .. } => pv.is_some(),
+        };
+        if integrated_direction_periodic && (wraps_u || wraps_v) {
+            // Each wrapping loop's parameters are unwrapped on their own, so a loop may sit
+            // a whole period away from the others along the integrated direction; every
+            // such shift changes the integral by one whole surface area. The band the
+            // loops bound is the representative in (0, whole].
+            let whole = self.whole_area()?;
+            let tol = 1e-9 * whole;
+            if inside <= tol || inside > whole + tol {
+                inside = inside.rem_euclid(whole);
+                if inside <= tol {
+                    inside += whole;
+                }
+            }
+        }
+        if Self::only_holes(region, pu, pv) {
+            // Everything outside the holes: the whole surface less the holes.
+            if !self.surface_is_closed() {
+                return Err(EvalError::Unbounded);
+            }
+            return Ok(self.whole_area()? + inside);
+        }
+        Ok(inside)
     }
 
     /// The parameters along one co-edge at `n + 1` evenly spaced points, continuous with
@@ -683,12 +834,15 @@ impl<'a> FaceEvaluator<'a> {
             }
             return out;
         }
-        let range = edge.curve.parameter_range();
+        let Some(curve) = edge.curve.as_ref() else {
+            return out;
+        };
+        let range = curve.parameter_range();
         for k in 0..=n {
             let f = k as f64 / n as f64;
             let f = if forward { f } else { 1.0 - f };
             let t = range.start + (range.end - range.start) * f;
-            let Ok(d) = edge.curve.evaluate(t, 0) else {
+            let Ok(d) = curve.evaluate(t, 0) else {
                 continue;
             };
             let Ok(mut q) = self.surface.parameter_at_point(d.point) else {
@@ -706,7 +860,7 @@ impl<'a> FaceEvaluator<'a> {
     /// The parameter of `edge`'s point at curve parameter `t`, unwrapped near `near`.
     fn uv_at(&self, edge_id: EdgeId, t: f64, near: Point2) -> Option<Point2> {
         let edge = self.topo.edge(edge_id)?;
-        let p = edge.curve.evaluate(t, 0).ok()?.point;
+        let p = edge.curve.as_ref()?.evaluate(t, 0).ok()?.point;
         let q = self.surface.parameter_at_point(p).ok()?;
         Some(Point2::new(
             unwrap_near(q.x, near.x, self.surface.period_u()),
@@ -1047,20 +1201,24 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
         Ok(())
     }
 
-    /// The face's area in cm², computed the way the kernel's area routine does: a
-    /// boundary integral over the model-space curves of the face's co-edges, one
-    /// integrand per surface family (see the face area module), on the native face (an
-    /// occurrence transform does not apply). Holes subtract because their loops run the
-    /// other way; nothing is made positive, so loops that bound no valid face give the
-    /// integral as it is, possibly above the whole surface. A face without loops adds
-    /// nothing on a plane, cylinder, cone or spline surface, and is the whole sphere or
-    /// torus. A computed area just below zero (above −1e-12 cm²) is zero.
+    /// The face's area in cm²: holes subtracted, a face without loops the whole surface,
+    /// positive whichever way the face runs, a double-sided face counted once. The area is
+    /// the native face's (an occurrence transform does not apply). A computed area just
+    /// below zero (above −1e-12 cm²) is zero. A torus face gets the torus boundary
+    /// integral whatever its loops are, so loops that bound no valid face (crossing each
+    /// other, or running the wrong way) give that sum as it is, possibly above the whole
+    /// torus, or negative and so a failure.
     ///
     /// # Errors
-    /// An evaluation failure along the boundary, or a computed area at or below
-    /// −1e-12 cm². Each is an internal failure (code 2) at the API.
+    /// An unbounded face (an infinite surface with no boundary, or only holes in an open
+    /// surface), loops that wrap different directions of a doubly periodic surface other
+    /// than a torus, an evaluation failure along the boundary, or a computed area at or
+    /// below −1e-12 cm². Each is an internal failure (code 2) at the API.
     fn area(&self) -> Result<f64, EvalError> {
-        let raw = self.raw_area()?;
+        let raw = match &self.region {
+            None => self.whole_area()?,
+            Some(region) => self.trimmed_area(region)?,
+        };
         if raw <= NEGATIVE_AREA_FLOOR {
             return Err(EvalError::NoSolution);
         }
