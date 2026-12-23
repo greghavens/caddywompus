@@ -92,13 +92,14 @@ fn check_created(
     c: &Creation,
     sdz: &Design<'_>,
     srev: u32,
+    ids: &BTreeMap<u64, u64>,
     failures: &mut Vec<String>,
     original: &std::path::Path,
 ) {
     const TRIGGER: &str = "130A0711-4E92-4FCD-AADE-B9C82238BB27";
     let name = original.display();
     for o in &c.created {
-        let Some(sr) = sdz.record_by_id(o.id) else {
+        let Some(sr) = sdz.record_by_id(ids.get(&o.id).copied().unwrap_or(o.id)) else {
             failures.push(format!(
                 "{name}: created object {} is not in the re-save",
                 o.id
@@ -121,11 +122,14 @@ fn check_created(
                 )
             })
             .collect();
-        let ours: Vec<(String, &Vec<_>)> = o
+        let ours: Vec<(String, Vec<_>)> = o
             .record
             .parts
             .iter()
-            .map(|p| (p.type_id.clone(), &p.values))
+            .map(|p| {
+                let v = p.values.iter().map(|v| renumbered(v, ids)).collect();
+                (p.type_id.clone(), v)
+            })
             .collect();
         if ours.iter().map(|p| &p.0).ne(theirs.iter().map(|p| &p.0)) {
             failures.push(format!("{name}: object {} has other type parts", o.id));
@@ -135,7 +139,7 @@ fn check_created(
             if t == TRIGGER {
                 continue;
             }
-            if a != b {
+            if a != *b {
                 failures.push(format!("{name}: object {} part {t}: {a:?} != {b:?}", o.id));
             }
         }
@@ -175,6 +179,95 @@ fn without_session_name(mut parts: Parts) -> Parts {
         }
     }
     parts
+}
+
+/// The managed entity type, whose part names an object's owner.
+const MANAGED_ENTITY: &str = "CB844AB6-240D-4fc9-9C9F-3679DC896D6F";
+
+/// The ids the reference gave the objects created for components, by ours: 2707 creates a
+/// component's custom groups and collections in an order that varies between its runs (after the
+/// root component's, every order of a design's four components was seen in four runs), so they
+/// are matched by their type and owner.
+fn component_objects(c: &Creation, sdz: &Design<'_>, srev: u32) -> BTreeMap<u64, u64> {
+    // the owner reference, as text: values are not ordered
+    let key = |parts: &[(String, &Vec<Value>)]| -> Option<(String, String)> {
+        let owner = parts.iter().find(|(t, _)| t == MANAGED_ENTITY)?.1.first()?;
+        Some((parts.first()?.0.clone(), format!("{owner:?}")))
+    };
+    let created: BTreeSet<u64> = c.created.iter().map(|o| o.id).collect();
+    let theirs: BTreeMap<(String, String), u64> = created
+        .iter()
+        .filter_map(|&id| {
+            let (_, parts) = parts_of(sdz, srev, id)?;
+            let parts: Vec<_> = parts.iter().map(|(t, v)| (t.clone(), v)).collect();
+            Some((key(&parts)?, id))
+        })
+        .collect();
+    c.created
+        .iter()
+        .filter_map(|o| {
+            let parts: Vec<_> = o
+                .record
+                .parts
+                .iter()
+                .map(|p| (p.type_id.clone(), &p.values))
+                .collect();
+            let k = key(&parts)?;
+            Some((o.id, *theirs.get(&k)?))
+        })
+        .filter(|(a, b)| a != b)
+        .collect()
+}
+
+/// `v` with each same-segment reference to an object of `ids` made one to the id it maps to.
+fn renumbered(v: &Value, ids: &BTreeMap<u64, u64>) -> Value {
+    let r = |v: &Value| renumbered(v, ids);
+    let reference = |x: &Reference| match x {
+        Reference::Object {
+            id,
+            type_id,
+            place: Place::SameSegment,
+        } if ids.contains_key(id) => Reference::Object {
+            id: ids[id],
+            type_id: type_id.clone(),
+            place: Place::SameSegment,
+        },
+        other => other.clone(),
+    };
+    match v {
+        Value::Strong(x) => Value::Strong(reference(x)),
+        Value::Passive(x) => Value::Passive(reference(x)),
+        Value::Object(o) => {
+            let mut o = o.clone();
+            for (_, m) in &mut o.members {
+                *m = r(m);
+            }
+            if let Some(b) = &o.base
+                && let Value::Object(b) = r(&Value::Object((**b).clone()))
+            {
+                o.base = Some(Box::new(b));
+            }
+            Value::Object(o)
+        }
+        Value::Seq(items) => Value::Seq(items.iter().map(r).collect()),
+        Value::Record(items) => Value::Record(items.iter().map(r).collect()),
+        Value::List(n, items) => Value::List(*n, items.iter().map(r).collect()),
+        Value::Array {
+            capacity,
+            grow,
+            items,
+        } => Value::Array {
+            capacity: *capacity,
+            grow: *grow,
+            items: items.iter().map(r).collect(),
+        },
+        Value::Pairs(items) => Value::Pairs(items.iter().map(|(a, b)| (r(a), r(b))).collect()),
+        Value::Pair(a, b) => Value::Pair(Box::new(r(a)), Box::new(r(b))),
+        Value::Optional(x) => Value::Optional(x.as_ref().map(|x| Box::new(r(x)))),
+        Value::Flagged(f, x) => Value::Flagged(*f, x.as_ref().map(|x| Box::new(r(x)))),
+        Value::Entity(n, x) => Value::Entity(*n, Box::new(r(x))),
+        other => other.clone(),
+    }
 }
 
 /// The change data's type, whose objects 2707 numbers in an order that varies between its runs.
@@ -426,14 +519,15 @@ fn migrated_records_match_the_reference_resave() {
                 continue;
             }
         };
-        let creation = match create_after_load(odz, &mut migrated, &OPTIONS) {
+        let creation = match create_after_load(odz, orev, &mut migrated, &OPTIONS) {
             Ok(c) => c,
             Err(e) => {
                 failures.push(format!("{}: {e}", original.display()));
                 continue;
             }
         };
-        check_created(&creation, sdz, srev, &mut failures, original);
+        let ids = component_objects(&creation, sdz, srev);
+        check_created(&creation, sdz, srev, &ids, &mut failures, original);
         let manifest = osa.manifest().unwrap();
         let tracking = match create_assembly_tracking(
             odz,
@@ -485,7 +579,8 @@ fn migrated_records_match_the_reference_resave() {
                 assert!(schema(id.as_bytes()).is_some());
                 for (i, (ours, theirs)) in m.values.iter().zip(&sp.values).enumerate() {
                     let e = stats.entry((id.clone(), i)).or_default();
-                    if ours == theirs || *ours == without(theirs, &reserved) {
+                    let ours = renumbered(ours, &ids);
+                    if ours == *theirs || ours == without(theirs, &reserved) {
                         e.0 += 1;
                     } else {
                         e.1 += 1;

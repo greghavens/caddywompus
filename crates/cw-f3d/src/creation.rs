@@ -11,18 +11,22 @@
 //!    custom groups, and a design component stored before its current version each of its
 //!    collections that is missing. (A component stored before version 10, whose migration
 //!    creates more, and collections other than the annotations are reported as unsupported.)
-//! 2. The migrations that run once the whole asset has loaded: a thread feature stored before
+//! 2. The segment's migrators, once its objects have: in a segment whose sheet metal rules are
+//!    stored before version 8, which held their K-factor, each rule gets a linear unfold method
+//!    with that K-factor, listed by the segment's sheet metal data root (which is created after
+//!    the first method when missing).
+//! 3. The migrations that run once the whole asset has loaded: a thread feature stored before
 //!    version 3 without its length and offset parameters gets them, each with its double
 //!    parameter and update data (one that already holds them keeps them). They need the design
 //!    model, so their ids are reserved ([`Reservation`]) for the design crate to fill.
-//! 3. The segment's special serializers, each when the segment has no root of its name: the
+//! 4. The segment's special serializers, each when the segment has no root of its name: the
 //!    scene serializer, the component post office, and for a design asset of the default
 //!    subtype the design configuration table and rule serializer triggers.
-//! 4. The segment's set-up: the annotation settings and named lights of the document settings
+//! 5. The segment's set-up: the annotation settings and named lights of the document settings
 //!    when missing, and the root component's arrangements container when missing. (Missing
 //!    named views, render setting or visual analyses, which it would also create, are reported
 //!    as unsupported.)
-//! 5. The design configuration manager's table container and rules data. Their contents go to
+//! 6. The design configuration manager's table container and rules data. Their contents go to
 //!    the triggers' blob parts, not to the bulk stream ([`Unsaved`]).
 
 use std::collections::BTreeMap;
@@ -30,7 +34,7 @@ use std::collections::BTreeMap;
 use crate::asset_migrate::{MigratedPart, MigratedRecord, MigratedRecords};
 use crate::design::Design;
 use crate::error::{F3dError, Result};
-use crate::members::{Value, schema};
+use crate::members::{Object, Value, schema};
 use crate::meta::NEXT_ID_REVISION;
 use crate::migrate::{Field, fresh_part};
 use crate::prefix::{Place, Reference};
@@ -160,6 +164,22 @@ const RULE_TRIGGER: &str = "3185B924-6C84-4804-BE77-9105B09209DA";
 const TABLE_CONTAINER: &str = "41499235-0535-489a-a07a-3b5859cf7d0e";
 const RULES_DATA: &str = "8BDA44B4-9199-4F35-BC15-8E147C50095D";
 
+/// A sheet metal rule, a value type: stored before [`RULE_UNFOLD_METHOD_VERSION`] it holds its
+/// K-factor, from that version the unfold method it uses.
+const SHEET_METAL_RULE: &str = "7F771E57-6399-481E-BF51-D27B05D12788";
+const RULE_UNFOLD_METHOD_VERSION: u32 = 8;
+const RULE_K_FACTOR: Field = Field::Slot(12);
+const RULE_UNFOLD_METHOD: Field = Field::Slot(26);
+/// A linear unfold method: its K-factor, and in its unfold method part its name.
+const LINEAR_UNFOLD_METHOD: &str = "B4439D38-AFFE-464E-A4CB-CD6620BEBB78";
+const LINEAR_K_FACTOR: Field = Field::Slot(0);
+const UNFOLD_METHOD: &str = "F2BB02FC-681F-48F3-88F5-8AEDC6E9807B";
+const UNFOLD_METHOD_NAME: Field = Field::Slot(6);
+/// The sheet metal data root, a root object: its unfold methods.
+const SHEET_METAL_DATA_ROOT: &str = "4B904883-0C56-4CB6-B7E1-5F1551D3D154";
+const SHEET_METAL_DATA_ROOT_NAME: &str = "SheetMetalDataRoot";
+const DATA_ROOT_UNFOLD_METHODS: Field = Field::Slot(1);
+
 /// The component's members: its sketch and construction-geometry custom groups, its sketches
 /// and its construction geometries.
 const COMPONENT_SKETCH_GROUPS: Field = Field::Slot(25);
@@ -210,14 +230,17 @@ const DESIGN_COMPONENT_COLLECTIONS: &[(Field, &str)] = &[
     (Field::Slot(21), "7E84430B-74C7-4B67-92D0-4131A0B79109"),
 ];
 
-/// Run the creations on the migrated records of `design`, which the creations update.
+/// Run the creations on the migrated records of `design`, in a sub-asset whose manifest records
+/// `manifest_revision`, which the creations update.
 ///
 /// # Errors
 ///
 /// [`F3dError::Invalid`] when a type the creation needs has no layout, a migrated record lacks a
-/// member it updates, or a creation this crate cannot carry out is needed.
+/// member it updates, or a creation this crate cannot carry out is needed; as
+/// [`Design::decode_record`] for the stored records the segment's migrators read.
 pub fn create_after_load(
     design: &Design<'_>,
+    manifest_revision: u32,
     records: &mut MigratedRecords,
     options: &Options,
 ) -> Result<Creation> {
@@ -312,7 +335,17 @@ pub fn create_after_load(
         }
     }
 
-    // 2. the migrations run once the asset has loaded
+    // 2. the segment migrators
+    unfold_methods(
+        design,
+        manifest_revision,
+        records,
+        &mut roots,
+        &mut take,
+        &mut out,
+    )?;
+
+    // 3. the migrations run once the asset has loaded
     let ids: Vec<u64> = records.keys().copied().collect();
     for id in ids {
         if records[&id].part(THREAD).is_some_and(|p| p.from < 3) {
@@ -340,7 +373,7 @@ pub fn create_after_load(
         }
     }
 
-    // 3. the special serializers
+    // 4. the special serializers
     let mut root =
         |name: &'static str, type_id: &'static str, out: &mut Creation| -> Result<Option<u64>> {
             if roots.contains_key(name.as_bytes()) {
@@ -391,7 +424,7 @@ pub fn create_after_load(
     }
     drop(root);
 
-    // 4. the set-up
+    // 5. the set-up
     let settings = records
         .iter()
         .find(|(_, r)| r.part(SETTINGS).is_some())
@@ -470,7 +503,7 @@ pub fn create_after_load(
         }
     }
 
-    // 5. the design configuration manager
+    // 6. the design configuration manager
     if options.design_configurations {
         for type_id in [TABLE_CONTAINER, RULES_DATA] {
             out.unsaved.push(Unsaved {
@@ -481,6 +514,272 @@ pub fn create_after_load(
     }
     out.next_object_id = next;
     Ok(out)
+}
+
+/// The sheet metal rule migrator: in a segment whose rules are stored before
+/// [`RULE_UNFOLD_METHOD_VERSION`], each rule gets a new linear unfold method with the K-factor it
+/// stored, named for it, which the segment's sheet metal data root (created after the first
+/// method when the segment has none) lists. 2707 visits the rules in the order of their
+/// addresses in memory, which varies between its runs; they are taken here in id order, one of
+/// the orders it was seen to give.
+fn unfold_methods(
+    design: &Design<'_>,
+    manifest_revision: u32,
+    records: &mut MigratedRecords,
+    roots: &mut BTreeMap<Vec<u8>, u64>,
+    take: &mut dyn FnMut() -> u64,
+    out: &mut Creation,
+) -> Result<()> {
+    let stored = design
+        .types()
+        .iter()
+        .find(|t| t.id.as_bytes() == SHEET_METAL_RULE.as_bytes())
+        .map(|t| t.version);
+    if !stored.is_some_and(|v| v < RULE_UNFOLD_METHOD_VERSION) {
+        return Ok(());
+    }
+    for r in design.records() {
+        let t = design.decode_record(&r, manifest_revision)?;
+        let mut rules = Vec::new();
+        let section = t.section.iter().flat_map(|(_, _, p)| p.iter());
+        for p in t.parts.iter().chain(section) {
+            for v in &p.values {
+                rules_in(v, &mut rules);
+            }
+        }
+        if rules.is_empty() {
+            continue;
+        }
+        let mut methods = Vec::new();
+        for rule in rules {
+            let k = match position(SHEET_METAL_RULE, rule.version, RULE_K_FACTOR)
+                .and_then(|i| rule.members.get(i))
+            {
+                Some((_, Value::F64(bits))) => f64::from_bits(*bits),
+                _ => return Err(invalid_rule(t.id)),
+            };
+            let m = take();
+            out.created.push(CreatedObject {
+                id: m,
+                root_name: None,
+                record: linear_unfold_method(k)?,
+            });
+            let root = if let Some(&root) = roots.get(SHEET_METAL_DATA_ROOT_NAME.as_bytes()) {
+                root
+            } else {
+                let root = take();
+                roots.insert(SHEET_METAL_DATA_ROOT_NAME.as_bytes().to_vec(), root);
+                out.created.push(CreatedObject {
+                    id: root,
+                    root_name: Some(SHEET_METAL_DATA_ROOT_NAME),
+                    record: fresh_record(SHEET_METAL_DATA_ROOT)?,
+                });
+                root
+            };
+            add_unfold_method(records, out, root, m)?;
+            methods.push(m);
+        }
+        let record = records
+            .get_mut(&t.id)
+            .ok_or_else(|| F3dError::invalid("creation", None, format!("no object {}", t.id)))?;
+        let mut migrated = Vec::new();
+        for p in &mut record.parts {
+            for v in &mut p.values {
+                rules_in_mut(v, &mut migrated);
+            }
+        }
+        if migrated.len() != methods.len() {
+            return Err(invalid_rule(t.id));
+        }
+        for (rule, m) in migrated.into_iter().zip(methods) {
+            let k = position(SHEET_METAL_RULE, rule.version, RULE_UNFOLD_METHOD)
+                .filter(|&k| k < rule.members.len())
+                .ok_or_else(|| invalid_rule(t.id))?;
+            rule.members[k].1 = strong_to(m);
+        }
+    }
+    Ok(())
+}
+
+fn invalid_rule(id: u64) -> F3dError {
+    F3dError::invalid(
+        "creation",
+        None,
+        format!("object {id}: its sheet metal rules do not migrate as their stored ones"),
+    )
+}
+
+/// The sheet metal rule values in `v`, depth first.
+fn rules_in<'a>(v: &'a Value, out: &mut Vec<&'a Object>) {
+    match v {
+        Value::Object(o) => rules_in_object(o, out),
+        Value::Seq(items)
+        | Value::Record(items)
+        | Value::List(_, items)
+        | Value::Array { items, .. } => items.iter().for_each(|x| rules_in(x, out)),
+        Value::Pairs(items) => items.iter().for_each(|(a, b)| {
+            rules_in(a, out);
+            rules_in(b, out);
+        }),
+        Value::Pair(a, b) => {
+            rules_in(a, out);
+            rules_in(b, out);
+        }
+        Value::Optional(Some(x)) | Value::Flagged(_, Some(x)) | Value::Entity(_, x) => {
+            rules_in(x, out);
+        }
+        _ => {}
+    }
+}
+
+fn rules_in_object<'a>(o: &'a Object, out: &mut Vec<&'a Object>) {
+    if o.type_id == SHEET_METAL_RULE {
+        out.push(o);
+        return;
+    }
+    o.members.iter().for_each(|(_, v)| rules_in(v, out));
+    if let Some(b) = &o.base {
+        rules_in_object(b, out);
+    }
+}
+
+/// [`rules_in`], for changing them.
+fn rules_in_mut<'a>(v: &'a mut Value, out: &mut Vec<&'a mut Object>) {
+    match v {
+        Value::Object(o) => rules_in_object_mut(o, out),
+        Value::Seq(items)
+        | Value::Record(items)
+        | Value::List(_, items)
+        | Value::Array { items, .. } => items.iter_mut().for_each(|x| rules_in_mut(x, out)),
+        Value::Pairs(items) => items.iter_mut().for_each(|(a, b)| {
+            rules_in_mut(a, out);
+            rules_in_mut(b, out);
+        }),
+        Value::Pair(a, b) => {
+            rules_in_mut(a, out);
+            rules_in_mut(b, out);
+        }
+        Value::Optional(Some(x)) | Value::Flagged(_, Some(x)) | Value::Entity(_, x) => {
+            rules_in_mut(x, out);
+        }
+        _ => {}
+    }
+}
+
+fn rules_in_object_mut<'a>(o: &'a mut Object, out: &mut Vec<&'a mut Object>) {
+    if o.type_id == SHEET_METAL_RULE {
+        out.push(o);
+        return;
+    }
+    o.members.iter_mut().for_each(|(_, v)| rules_in_mut(v, out));
+    if let Some(b) = &mut o.base {
+        rules_in_object_mut(b, out);
+    }
+}
+
+/// A new linear unfold method with K-factor `k`, under its default name.
+fn linear_unfold_method(k: f64) -> Result<MigratedRecord> {
+    let mut r = fresh_record(LINEAR_UNFOLD_METHOD)?;
+    set_part(
+        &mut r,
+        LINEAR_UNFOLD_METHOD,
+        LINEAR_K_FACTOR,
+        Value::F64(k.to_bits()),
+    )?;
+    let name = format!("Linear (k={})", format_g(k));
+    set_part(
+        &mut r,
+        UNFOLD_METHOD,
+        UNFOLD_METHOD_NAME,
+        Value::Wide(name.as_str().into()),
+    )?;
+    Ok(r)
+}
+
+/// Appends unfold method `method` to the list of sheet metal data root `root`, a loaded object
+/// or one just created.
+fn add_unfold_method(
+    records: &mut MigratedRecords,
+    out: &mut Creation,
+    root: u64,
+    method: u64,
+) -> Result<()> {
+    let record = match records.get_mut(&root) {
+        Some(r) => r,
+        None => {
+            &mut out
+                .created
+                .iter_mut()
+                .find(|o| o.id == root)
+                .ok_or_else(|| F3dError::invalid("creation", None, format!("no object {root}")))?
+                .record
+        }
+    };
+    let part = record
+        .parts
+        .iter()
+        .find(|p| p.type_id == SHEET_METAL_DATA_ROOT)
+        .ok_or_else(|| {
+            F3dError::invalid(
+                "creation",
+                None,
+                format!("root {root} is not a sheet metal data root"),
+            )
+        })?;
+    let mut list = match part.get(DATA_ROOT_UNFOLD_METHODS) {
+        Some(Value::Seq(items)) => items.clone(),
+        _ => {
+            return Err(F3dError::invalid(
+                "creation",
+                None,
+                format!("sheet metal data root {root} without its unfold methods"),
+            ));
+        }
+    };
+    list.push(strong_to(method));
+    set_part(
+        record,
+        SHEET_METAL_DATA_ROOT,
+        DATA_ROOT_UNFOLD_METHODS,
+        Value::Seq(list),
+    )
+}
+
+/// `v` as C's `printf("%g")` writes it (six significant digits) in the C locale, with the
+/// exponent of at least two digits and the not-a-number spellings of 2707's runtime.
+fn format_g(v: f64) -> String {
+    const PRECISION: i32 = 6;
+    if v.is_nan() {
+        return if v.is_sign_negative() {
+            "-nan(ind)"
+        } else {
+            "nan"
+        }
+        .to_owned();
+    }
+    if v.is_infinite() {
+        return if v < 0.0 { "-inf" } else { "inf" }.to_owned();
+    }
+    // the decimal exponent after rounding to the precision
+    let sci = format!("{:.*e}", (PRECISION - 1) as usize, v);
+    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let x: i32 = exp.parse().unwrap_or(0);
+    if !(-4..PRECISION).contains(&x) {
+        let sign = if x < 0 { '-' } else { '+' };
+        format!("{}e{sign}{:02}", trim_zeros(mantissa), x.unsigned_abs())
+    } else {
+        let decimals = usize::try_from(PRECISION - 1 - x).unwrap_or(0);
+        trim_zeros(&format!("{v:.decimals$}")).to_owned()
+    }
+}
+
+/// `s` without the trailing zeros of its fraction, nor a point left without one.
+fn trim_zeros(s: &str) -> &str {
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        s
+    }
 }
 
 fn unsupported(what: String) -> F3dError {
@@ -638,4 +937,36 @@ fn passive_to(id: u64) -> Value {
         type_id: None,
         place: Place::SameSegment,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unfold_method_names_write_the_k_factor_as_printf_g() {
+        for (k, text) in [
+            (0.44, "0.44"),
+            (0.5, "0.5"),
+            (0.0, "0"),
+            (1.0, "1"),
+            (0.123_456_789, "0.123457"),
+            (0.000_012_5, "1.25e-05"),
+            (123_456.0, "123456"),
+            (1_234_567.0, "1.23457e+06"),
+            (-0.3, "-0.3"),
+            (f64::NAN, "nan"),
+        ] {
+            assert_eq!(format_g(k), text, "{k}");
+        }
+    }
+
+    #[test]
+    fn a_linear_unfold_method_holds_its_k_factor_under_its_default_name() {
+        let r = linear_unfold_method(0.38).unwrap();
+        let k = r.part(LINEAR_UNFOLD_METHOD).unwrap().get(LINEAR_K_FACTOR);
+        assert_eq!(k, Some(&Value::F64(0.38_f64.to_bits())));
+        let name = r.part(UNFOLD_METHOD).unwrap().get(UNFOLD_METHOD_NAME);
+        assert_eq!(name, Some(&Value::Wide("Linear (k=0.38)".into())));
+    }
 }
