@@ -436,14 +436,12 @@ impl FeatureComputer for DefaultComputer {
                         [0.0; 3],
                         [x.abs(), y.abs(), z.abs()],
                     ));
-                    out.breps.push(
-                        crate::properties::brep::solid_body(
-                            &crate::properties::solid::BodySolid::cuboid(
-                                [0.0; 3],
-                                [x.abs(), y.abs(), z.abs()],
-                            ),
+                    out.breps.push(crate::properties::brep::solid_body(
+                        &crate::properties::solid::BodySolid::cuboid(
+                            [0.0; 3],
+                            [x.abs(), y.abs(), z.abs()],
                         ),
-                    );
+                    ));
                 }
             }
             EntryKind::Feature(FeatureClass::Cylinder) => {
