@@ -343,6 +343,182 @@ impl ObjProducer {
     }
 }
 
+/// One OBJ file read for the producer: the vertex positions, every face in file order
+/// (vertex indices from 0), and the groups and objects with the faces each holds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjFile {
+    /// Vertex positions as written.
+    pub positions: Vec<cw_math::Point3>,
+    /// Faces as vertex index lists.
+    pub faces: Vec<Vec<u32>>,
+    /// Groups (`g`): name and face indices.
+    pub groups: Vec<(String, Vec<usize>)>,
+    /// Objects (`o`): name, its own face indices, and the groups started while it was
+    /// current.
+    pub objects: Vec<(String, Vec<usize>, Vec<usize>)>,
+}
+
+/// Reads the OBJ text under a hierarchy mode (`RespectHierarchy`): 0 ignores `g` and
+/// `o`, 1 reads groups only, 2 reads groups and objects; other values read neither.
+///
+/// A `g` names its group with the rest of the line, words joined by single spaces; a
+/// name already used makes that group current again. In mode 2 a group started while an
+/// object is current belongs to the object. An `o` without a name is called `Object: `
+/// and the number of objects before it. A face belongs to the global list, to the
+/// current group and to the current object. Indices count from 1; negative ones count
+/// back from the last vertex.
+///
+/// # Errors
+/// Text that is not UTF-8, or a face index out of range.
+pub fn read_obj(bytes: &[u8], mode: i32) -> Result<ObjFile> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| TranslatorError::parse(format!("OBJ: not UTF-8: {e}")))?;
+    let groups_on = mode == 1 || mode == 2;
+    let objects_on = mode == 2;
+    let mut f = ObjFile::default();
+    let mut group: Option<usize> = None;
+    let mut object: Option<usize> = None;
+    for line in text.lines() {
+        let mut words = line.split_ascii_whitespace();
+        let Some(key) = words.next() else { continue };
+        match key {
+            "v" => {
+                let v: Vec<f64> = words.take(3).filter_map(|t| t.parse().ok()).collect();
+                if v.len() == 3 {
+                    f.positions.push(cw_math::Point3::new(v[0], v[1], v[2]));
+                }
+            }
+            "f" => {
+                let count = f.positions.len() as i64;
+                let mut face = Vec::new();
+                for w in words {
+                    let first = w.split('/').next().unwrap_or("");
+                    let Ok(i) = first.parse::<i64>() else {
+                        continue;
+                    };
+                    let k = if i < 0 { count + i } else { i - 1 };
+                    if k < 0 || k >= count {
+                        return Err(TranslatorError::parse(format!(
+                            "OBJ: face vertex {i} out of range"
+                        )));
+                    }
+                    face.push(u32::try_from(k).unwrap_or(u32::MAX));
+                }
+                if face.len() >= 3 {
+                    let id = f.faces.len();
+                    f.faces.push(face);
+                    if let Some(g) = group {
+                        f.groups[g].1.push(id);
+                    }
+                    if let Some(o) = object {
+                        f.objects[o].1.push(id);
+                    }
+                }
+            }
+            "g" if groups_on => {
+                let name = words.collect::<Vec<_>>().join(" ");
+                if let Some(k) = f.groups.iter().position(|g| g.0 == name) {
+                    group = Some(k);
+                    continue;
+                }
+                f.groups.push((name, Vec::new()));
+                let k = f.groups.len() - 1;
+                group = Some(k);
+                if objects_on && let Some(o) = object {
+                    f.objects[o].2.push(k);
+                }
+            }
+            "o" if objects_on => {
+                let name = words.collect::<Vec<_>>().join(" ");
+                let name = if name.is_empty() {
+                    format!("Object: {}", f.objects.len())
+                } else {
+                    name
+                };
+                f.objects.push((name, Vec::new(), Vec::new()));
+                object = Some(f.objects.len() - 1);
+            }
+            _ => {}
+        }
+    }
+    Ok(f)
+}
+
+impl ObjFile {
+    /// The meshes the producer makes under a hierarchy mode, as (name, faces): mode 1 one
+    /// per group that has faces, mode 2 one per object that has faces (its groups' faces,
+    /// or its own when it started no group; with no object, every group's faces as one
+    /// mesh named `file`), and otherwise (or with neither groups nor objects) every face
+    /// as one mesh named `file`.
+    #[must_use]
+    pub fn meshes(&self, mode: i32, file: &str) -> Vec<(String, Vec<usize>)> {
+        let whole = || vec![(file.to_string(), (0..self.faces.len()).collect())];
+        if mode == 0 || (self.groups.is_empty() && self.objects.is_empty()) {
+            return whole();
+        }
+        match mode {
+            1 => self
+                .groups
+                .iter()
+                .filter(|g| !g.1.is_empty())
+                .map(|g| (g.0.clone(), g.1.clone()))
+                .collect(),
+            2 if self.objects.is_empty() => {
+                let all: Vec<usize> = self.groups.iter().flat_map(|g| g.1.clone()).collect();
+                if all.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![(file.to_string(), all)]
+                }
+            }
+            2 => self
+                .objects
+                .iter()
+                .filter_map(|(name, own, groups)| {
+                    let faces: Vec<usize> = if groups.is_empty() {
+                        own.clone()
+                    } else {
+                        groups
+                            .iter()
+                            .flat_map(|&g| self.groups[g].1.clone())
+                            .collect()
+                    };
+                    (!faces.is_empty()).then(|| (name.clone(), faces))
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The mesh of a face list, with only the vertices it uses (in first-use order),
+    /// coordinates multiplied by `scale`.
+    #[must_use]
+    pub fn mesh(&self, faces: &[usize], scale: f64) -> AtfMesh {
+        let mut remap: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        let mut positions = Vec::new();
+        let mut polygons = Vec::with_capacity(faces.len());
+        for &k in faces {
+            let poly: Vec<u32> = self.faces[k]
+                .iter()
+                .map(|&i| {
+                    *remap.entry(i).or_insert_with(|| {
+                        let p = self.positions[i as usize];
+                        positions.push(cw_math::Point3::new(p.x * scale, p.y * scale, p.z * scale));
+                        u32::try_from(positions.len() - 1).unwrap_or(u32::MAX)
+                    })
+                })
+                .collect();
+            polygons.push(poly);
+        }
+        let mut mesh = AtfMesh {
+            positions,
+            ..AtfMesh::default()
+        };
+        mesh.set_polygons(&polygons);
+        mesh
+    }
+}
+
 impl Producer for ObjProducer {
     fn load_universe(&mut self, _e: &mut EventManager) -> Result<Universe> {
         let scale = if self.unit.is_length() {
@@ -350,35 +526,14 @@ impl Producer for ObjProducer {
         } else {
             1.0
         };
-        let bodies = cw_mesh::readers::obj::read(&self.bytes, scale)
-            .map_err(|e| TranslatorError::parse(e.to_string()))?;
+        let mode = self.options.respect_hierarchy;
+        let file = read_obj(&self.bytes, mode)?;
         let mut u = Universe::new(self.name.clone(), Some(self.unit), false);
-        for b in &bodies {
-            let pm = b.mesh();
-            let mut mesh = AtfMesh {
-                positions: pm.node_coordinates(),
-                ..AtfMesh::default()
-            };
-            // Every face in file order: triangles, quads and larger polygons alike.
-            let polygons: Vec<Vec<u32>> = pm
-                .faces()
-                .iter()
-                .map(|f| {
-                    f.indices()
-                        .iter()
-                        .map(|&i| u32::try_from(i).unwrap_or(0))
-                        .collect()
-                })
-                .collect();
-            mesh.set_polygons(&polygons);
+        for (name, faces) in file.meshes(mode, &self.name) {
+            let mut mesh = file.mesh(&faces, scale);
             if self.options.polygon_mode != 2 {
                 mesh.polygon_sizes.clear();
             }
-            let name = if b.name().is_empty() {
-                self.name.clone()
-            } else {
-                b.name().to_string()
-            };
             let mut node = AtfNode::new(name, AtfData::PolygonMesh(mesh));
             node.attributes
                 .push((IMPORTED_MESH_ATTRIBUTE.to_string(), "true".to_string()));
@@ -482,6 +637,39 @@ mod tests {
         };
         assert_eq!(m.triangles.len(), 1);
         assert!((m.positions[1].x - 0.1).abs() < 1e-6);
+    }
+
+    /// The hierarchy modes: 0 one mesh for the file, 1 one per group, 2 one per object
+    /// (made of its groups, or its own faces when it started none).
+    #[test]
+    fn hierarchy_modes_split_by_group_or_object() {
+        let obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n\
+                   f 1 2 3\n\
+                   o A\ng red\nf 1 2 3\ng blue  dot\nf 2 4 3\n\
+                   o\nf 1 2 4\n\
+                   g red\nf -4 -3 -2\n";
+        let names = |mode: i32| -> Vec<(String, usize)> {
+            let f = read_obj(obj.as_bytes(), mode).unwrap();
+            f.meshes(mode, "file")
+                .into_iter()
+                .map(|(n, faces)| (n, faces.len()))
+                .collect()
+        };
+        assert_eq!(names(0), [("file".to_string(), 5)]);
+        // Groups: the face before any group is in none, an ignored `o` leaves the group
+        // current, and "red" is current again later.
+        assert_eq!(
+            names(1),
+            [("red".to_string(), 2), ("blue dot".to_string(), 2)]
+        );
+        // Objects: A holds its two groups (with the faces added to them later); the
+        // unnamed object started no group and holds its own two faces.
+        assert_eq!(
+            names(2),
+            [("A".to_string(), 4), ("Object: 1".to_string(), 2)]
+        );
+        // Another mode reads neither and makes nothing beyond the whole file.
+        assert_eq!(names(5), [("file".to_string(), 5)]);
     }
 
     #[test]
