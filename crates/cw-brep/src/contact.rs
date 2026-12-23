@@ -269,24 +269,34 @@ fn overlap(
     let a_pieces = face_pieces(one, fa);
     let b_pieces = face_pieces(two, fb);
     let mut kept: Vec<Piece> = Vec::new();
+    // Pieces are cut where they leave the other face (its boundary counts as on it),
+    // so the cuts of both faces land at the same points. A part that runs along the
+    // other face's boundary is kept from the first face when its material lies on the
+    // other face there, and never from the second face.
+    let along = |e: &FaceEvaluator<'_>, part: &Piece| {
+        part.mid().is_some_and(|q| e.locate(q) == FaceLocation::Boundary)
+    };
     for p in &a_pieces {
-        // A point inside the other face keeps the piece there; a point on its boundary
-        // keeps it when the first face's material next to it lies on the other face.
-        let keep = |t: f64| match p.at(t).map(|q| eb.locate(q)) {
-            Some(FaceLocation::Inside) => true,
-            Some(FaceLocation::Boundary) => {
-                step_inside(ea, p, t).is_some_and(|q| eb.locate(q) != FaceLocation::Outside)
+        let keep = |t: f64| p.at(t).is_some_and(|q| eb.locate(q) != FaceLocation::Outside);
+        for part in kept_parts(p, &keep) {
+            if along(eb, &part) {
+                let t = 0.5 * (part.t0 + part.t1);
+                let material = step_inside(ea, &part, t)
+                    .is_some_and(|q| eb.locate(q) != FaceLocation::Outside);
+                if !material {
+                    continue;
+                }
             }
-            _ => false,
-        };
-        kept.extend(kept_parts(p, &keep));
+            kept.push(part);
+        }
     }
     for p in &b_pieces {
-        let keep = |t: f64| {
-            p.at(t)
-                .is_some_and(|q| ea.locate(q) == FaceLocation::Inside)
-        };
-        kept.extend(kept_parts(p, &keep).into_iter().map(|k| k.reversed()));
+        let keep = |t: f64| p.at(t).is_some_and(|q| ea.locate(q) != FaceLocation::Outside);
+        for part in kept_parts(p, &keep) {
+            if !along(ea, &part) {
+                kept.push(part.reversed());
+            }
+        }
     }
     if kept.is_empty() {
         // No boundary inside the other face: the region is all of a face that lies
