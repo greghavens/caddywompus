@@ -1638,7 +1638,7 @@ done";
                 "#!/bin/sh\n\
                  printf '%s\\n' \"$@\" > \"{dir}/argv.txt\"\n\
                  {loop}\n\
-                 printf '\\002\\000\\000\\000\\010\\000\\000\\000\\002\\000\\000\\000\\110\\000\\151\\000'\n\
+                 printf '\\016\\000\\000\\000\\014\\000\\000\\000\\002\\000\\000\\000\\110\\000\\151\\000\\000\\000\\000\\000'\n\
                  printf 'mesh-bytes' > \"$folder/0.msh\"\n\
                  printf 'result-bytes' > \"$folder/0.res\"\n\
                  printf '<solver-summary/>' > \"$folder/summary.xml\"\n\
@@ -1664,7 +1664,7 @@ done";
         assert_eq!(study.mesh_state(), initial_mesh, "solve does not mesh");
         let details = study.solve_details().expect("solve details");
         let texts: Vec<&str> = details.messages().iter().map(|m| m.message()).collect();
-        assert_eq!(texts, ["Hi"], "the wide-string frame is the message");
+        assert_eq!(texts, ["Hi"], "the log frame is the message");
         assert_eq!(
             details.messages()[0].severity(),
             SolveDetailsMessageSeverities::LogSolveDetailsMessageSeverity
@@ -1812,7 +1812,7 @@ done";
                  printf '%s\\n' '<Errors>' \
                    '  <error code=\"5026\" description=\"a warning only\" warning=\"1\"/>' \
                    '</Errors>' > \"$folder/feacsErrors.xml\"\n\
-                 printf '\\002\\000\\000\\000\\010\\000\\000\\000\\002\\000\\000\\000\\110\\000\\151\\000'\n\
+                 printf '\\016\\000\\000\\000\\014\\000\\000\\000\\002\\000\\000\\000\\110\\000\\151\\000\\000\\000\\000\\000'\n\
                  exit 0\n",
                 dir = dir.display(),
                 loop = FIND_FOLDER
@@ -1824,7 +1824,11 @@ done";
         let future = Studies::model(0)
             .solve(&mut sims, 0)
             .expect("solver configured");
-        assert!(future.is_succeeded());
+        assert!(
+            future.is_succeeded(),
+            "{:?}",
+            sims.study_at(pos).solve_details()
+        );
         let study = sims.study_at(pos);
         assert_eq!(study.result_state(), StudyResultStates::UpToDateResultState);
         assert!(study.last_solve_time() > 0);
