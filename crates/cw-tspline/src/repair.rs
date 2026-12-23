@@ -188,7 +188,7 @@ pub(crate) fn prepare(cage: &mut Cage, meta: &TsmSurface) -> Result<(), TsplineE
 }
 
 /// Whether an edge carries the crease mark.
-fn is_creased(surface: &TsmSurface, edge: i32) -> bool {
+pub(crate) fn is_creased(surface: &TsmSurface, edge: i32) -> bool {
     surface
         .creases
         .as_ref()
@@ -196,7 +196,7 @@ fn is_creased(surface: &TsmSurface, edge: i32) -> bool {
 }
 
 /// Whether a vertex carries the crease mark.
-fn is_sharp(surface: &TsmSurface, vertex: i32) -> bool {
+pub(crate) fn is_sharp(surface: &TsmSurface, vertex: i32) -> bool {
     surface
         .creases
         .as_ref()
@@ -244,7 +244,7 @@ fn is_four_way(links: &Links<'_>, vertex: i32) -> bool {
 /// Whether a vertex's border is fully clamped: it has extra grips, no
 /// edge of its ring ends other than clamped, and every position that
 /// looks onto a face has a row of extra grips.
-fn is_fully_clamped(groups: &Groups<'_>, vertex: i32) -> bool {
+pub(crate) fn is_fully_clamped(groups: &Groups<'_>, vertex: i32) -> bool {
     let links = groups.links();
     if links.vertex_record(vertex).1 == crate::tsm::VertexDirection::Invalid
         || !groups.has_group(vertex)
@@ -359,9 +359,14 @@ fn skips_clamping(groups: &Groups<'_>, vertex: i32) -> bool {
 /// or with more than two creased or multiple-knot edges round it.
 fn is_clamp_corner(groups: &Groups<'_>, vertex: i32) -> bool {
     let links = groups.links();
-    if is_fully_clamped(groups, vertex) || is_sharp(links.surface(), vertex) {
-        return true;
-    }
+    is_fully_clamped(groups, vertex)
+        || is_sharp(links.surface(), vertex)
+        || has_many_knot_edges(groups, vertex)
+}
+
+/// Whether more than two creased or multiple-knot edges meet at a vertex.
+pub(crate) fn has_many_knot_edges(groups: &Groups<'_>, vertex: i32) -> bool {
+    let links = groups.links();
     links
         .ring(vertex)
         .iter()
