@@ -558,15 +558,20 @@ impl ConstraintSystem {
             }
             // The offset of two circles: their radius difference, then their centres (the
             // body origins) at distance zero, which is a coincidence.
-            Constraint2D::OffsetCircles { geom, value, swap } => {
+            Constraint2D::OffsetCircles { geom, .. }
+            | Constraint2D::OffsetCirclesVar { geom, .. } => {
                 let (Some(a), Some(b)) = (geom.body_a, geom.body_b) else {
                     return (Shape::Direct, Vec::new());
                 };
                 let origin = Local::pt(0.0, 0.0);
-                let radii = Constraint2D::CircleDistance {
-                    geom: *geom,
-                    value: *value,
-                    swap: *swap,
+                let radii = match *c {
+                    Constraint2D::OffsetCirclesVar { geom, swap, var } => {
+                        Constraint2D::CircleVarDistance { geom, swap, var }
+                    }
+                    Constraint2D::OffsetCircles { geom, value, swap } => {
+                        Constraint2D::CircleDistance { geom, value, swap }
+                    }
+                    _ => unreachable!(),
                 };
                 let pieces = vec![
                     (self.next_seq(), radii),
