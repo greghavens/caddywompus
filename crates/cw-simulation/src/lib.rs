@@ -4,7 +4,7 @@
 //! settled by the reference specification: the study model (studies, load cases, futures,
 //! pre-check, solve details, safety-factor thresholds), the full settled setup objects
 //! (settings, constraints, loads, contacts, connectors, point masses, local mesh controls,
-//! material assignments, units), the enumerations, the local FEACS solve pipeline
+//! material assignments, units), the enumerations, the local solve pipeline
 //! (command line, solve folder, error file, progress pipe, job XML), result
 //! post-processing, the Krypton mouldability engine, the Scalaris data model,
 //! Design Variations and the persistence contract of the Simulations
