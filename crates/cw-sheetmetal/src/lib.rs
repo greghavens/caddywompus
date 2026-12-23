@@ -17,6 +17,7 @@
 //! - [`lofted`]: the lofted flange (§7);
 //! - [`hem`]: the six hem types (§8) and the SMTK toolkit value tests (§8.5);
 //! - [`rip`]: face, along-edge and between-points rips (§9);
+//! - [`cosmetic_bend`]: the cosmetic bend (§14);
 //! - [`corner`]: corner closure (§10) with the collect-all validation of §10.4;
 //! - [`join`]: join by bend (§11);
 //! - [`fold`]: the fold feature (§12) with the compute-time input validation of §12.6;
@@ -40,6 +41,7 @@ pub use cw_brep::BRepBody;
 pub use cw_features::{FeatureClass, FeatureId, ValueInput};
 
 pub mod corner;
+pub mod cosmetic_bend;
 pub mod enums;
 pub mod error;
 pub mod flanges;

@@ -1027,12 +1027,15 @@ impl CornerClosureFeatures {
         // The §10.4 validation.
         data.validate()?;
         self.count += 1;
-        // Naming by the flange/hem convention (first plain, nth "Corner{n}")
-        // — unmeasured for corner closures (UNCERTAIN SM-36).
+        // Base name "Corner Closure" verified: the `DcCornerFeature::make` factory
+        // resolves the string-table key "CornerFeature" with the built-in fallback
+        // "Corner Closure" and writes it to the feature's name member; the
+        // inherited `featureBaseName(true)` composes it with the per-metatype
+        // counter (first plain, nth "Corner Closure{n}").
         let name = if self.count <= 1 {
-            "Corner".to_owned()
+            "Corner Closure".to_owned()
         } else {
-            format!("Corner{}", self.count)
+            format!("Corner Closure{}", self.count)
         };
         let feature = CornerClosureFeature {
             id: CornerClosureId::new(self.features.len() as u32),
@@ -1354,15 +1357,16 @@ mod tests {
     }
 
     #[test]
-    fn naming_is_modeled_by_convention() {
-        // UNCERTAIN SM-36: first plain, nth "Corner{n}" (unmeasured).
+    fn default_naming() {
+        // Base name "Corner Closure" verified (the make-factory fallback for the
+        // "CornerFeature" key); first plain, nth "Corner Closure{n}".
         let mut features = CornerClosureFeatures::new();
         let first = features.add(two_bend_input()).unwrap();
-        assert_eq!(first.name(), "Corner");
+        assert_eq!(first.name(), "Corner Closure");
         let second = features.add(two_bend_input()).unwrap();
-        assert_eq!(second.name(), "Corner2");
+        assert_eq!(second.name(), "Corner Closure2");
         assert_eq!(features.count(), 2);
-        assert!(features.item_by_name("Corner2").is_some());
+        assert!(features.item_by_name("Corner Closure2").is_some());
     }
 
     #[test]

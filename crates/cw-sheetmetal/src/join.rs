@@ -215,10 +215,12 @@ pub const fn join_toolkit_relief_check(kind: i32, width: f64, depth: f64, remnan
     }
 }
 
-/// The Fusion shape → toolkit kind mapping. The decompiled call passes the mapping
-/// in a register it does not show, so the mapping is UNCERTAIN (SM-40): the Tear
-/// depth substitution suggests kind 1 is Tear; Straight → 0 and Round → 2 are
-/// modeled by the internal enum order (Straight = 0, Tear = 1, Round = 2).
+/// The Fusion shape → toolkit kind mapping (settled, SM-40): the shape value passes
+/// through as the relief kind. The internal and API enums both order Straight = 0,
+/// Tear = 1, Round = 2, and the decompiled join compute (`1810f78a0`) replaces the
+/// relief depth for shape value 1 (Tear) with 0.001 — matching the toolkit check's
+/// kind-1 "depth ≠ 0" requirement — while no shape → kind conversion appears in the
+/// compute, so the shape is handed to `set_bend_relief` unchanged.
 #[must_use]
 pub const fn join_shape_toolkit_kind(shape: BendReliefShapes) -> i32 {
     match shape {
@@ -313,7 +315,8 @@ impl JoinBendFeature {
         self.id
     }
 
-    /// The timeline name (modeled by convention — UNCERTAIN SM-41).
+    /// The timeline name (base name "Join by bend" verified; first plain, nth
+    /// "Join by bend{n}" per the per-metatype counter).
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -462,12 +465,15 @@ impl JoinByBendFeatures {
             );
         }
         self.count += 1;
-        // Naming by the flange/hem convention (first plain, nth "JoinByBend{n}")
-        // — unmeasured for joins (UNCERTAIN SM-41).
+        // Base name "Join by bend" verified: the `DcJoinByBendFeature::make`
+        // factory resolves the string-table key "JoinByBendFeature" with the
+        // built-in fallback "Join by bend" and writes it to the feature's name
+        // member; the inherited `featureBaseName(true)` composes it with the
+        // per-metatype counter (first plain, nth "Join by bend{n}").
         let name = if self.count <= 1 {
-            "JoinByBend".to_owned()
+            "Join by bend".to_owned()
         } else {
-            format!("JoinByBend{}", self.count)
+            format!("Join by bend{}", self.count)
         };
         let feature = JoinBendFeature {
             id: JoinBendId::new(self.features.len() as u32),
@@ -518,18 +524,16 @@ mod tests {
         assert!(!input.bend_radius_override().is_overridden());
         assert!(input.bend_relief_override().is_temporary());
         assert!(!input.bend_relief_override().is_overridden());
-        // The never-activated shape is the placeholder (the first enum value —
-        // overrides.rs, pinned in UNCERTAIN.md).
-        assert_eq!(
-            input.bend_relief_override().shape(),
-            BendReliefShapes::Straight
-        );
+        // The never-activated shape is the placeholder (the constructor default —
+        // overrides.rs, pinned in UNCERTAIN.md SM-19).
+        assert_eq!(input.bend_relief_override().shape(), BendReliefShapes::Tear);
     }
 
     #[test]
     fn add_copies_edges_and_naming() {
-        // §11: the feature carries the input's edges; naming by convention
-        // (UNCERTAIN SM-41).
+        // §11: the feature carries the input's edges; base name "Join by bend"
+        // verified (the make-factory fallback for the "JoinByBendFeature" key),
+        // first plain, nth "Join by bend{n}".
         let mut features = JoinByBendFeatures::new();
         let input = features
             .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
@@ -537,15 +541,15 @@ mod tests {
         let first = features.add(input).unwrap();
         assert_eq!(first.edge_one(), EdgeId::new(1));
         assert_eq!(first.edge_two(), EdgeId::new(2));
-        assert_eq!(first.name(), "JoinByBend");
+        assert_eq!(first.name(), "Join by bend");
         assert_eq!(first.id(), JoinBendId::new(0));
         let input = features
             .create_join_by_bend_feature_input(Some(EdgeId::new(3)), Some(EdgeId::new(4)))
             .unwrap();
         let second = features.add(input).unwrap();
-        assert_eq!(second.name(), "JoinByBend2");
+        assert_eq!(second.name(), "Join by bend2");
         assert_eq!(features.count(), 2);
-        assert!(features.item_by_name("JoinByBend2").is_some());
+        assert!(features.item_by_name("Join by bend2").is_some());
         // The edge setters apply immediately (the roll-back is Fusion-side).
         let mut feature = features
             .add(

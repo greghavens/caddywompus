@@ -211,15 +211,21 @@ thickness 0.0015 cm) is asserted by the active pin.
 §22.1: an empty rename fails with code 3 and preserves the name; the message is not in the
 dumped string table (the null-name literal `"Invalid sheetmetalrule name"` is a different
 throw site).
-**Modeled:** the null-check literal `"Invalid name"` (code 3).
-**Checked (2026-12-21, decompiled):** no empty-name validation exists anywhere in the dumped
-rename chain — the raw name path throws only on a NULL name (`"Invalid name"`,
-code 3, line 0x40) and on duplicates; the by-name lookup returns null for `""`; the Na-side
-`ruleName` setter copies unconditionally. §22.1's "empty rename fails code 3" is
-not reproducible from the dumped bodies; the working hypothesis is that an empty string
-arrives as NULL through the JSON bridge. The pin stands on the modeled null-check literal.
-**Needs:** oracle capture of the empty-rename message.
-**Pin:** `empty_rename_message`.
+**Settled (2026-12-22, decompiled): the empty rename SUCCEEDS.** The rename setter
+(`Xl::Fusion::SheetMetalRule::name_raw`) rejects a name only on a NULL pointer
+(`"Invalid name"`, code 3, line 0x40) and on duplicates (`"Invalid name, rule already
+exists"`, code 3, line 0x41). An empty string is a valid non-NULL pointer on every bridge:
+the C++ wrapper passes `value.c_str()`, the JS binding (`name__set`) extracts into an SSO
+buffer, and the JSON/RPC string extraction (`Ns::JSONRef::asHString`) fills a `std::string`
+— all yield a valid empty pointer, never NULL. The by-name lookup (`itemByName`, vtable
+slot 0xd0) compares lengths and finds no empty-named rule, so the duplicate check passes and
+the rename commits, leaving the rule named `""`. The Na-side `ruleName` setter copies
+unconditionally and the Na layers carry no `"Invalid name"` literal. §22.1's "empty rename
+fails code 3" is not reproducible from the dumped bodies; the JSON-bridge NULL hypothesis is
+refuted. The model accepts an empty rename; the NULL gate is unreachable from the `&str`
+API.
+**Needs:** nothing further.
+**Pin:** `empty_rename_succeeds` (active regression test, no longer ignored).
 
 ### SM-13 — rename does not move the default preference
 §4.2 residue: whether renaming the rule that holds the library's active-rule preference moves
@@ -289,38 +295,42 @@ literal is absent from every string table.
 **Pin:** `corner_undefined_message` (active; asserts both verified literals).
 
 ### SM-18 — `*Value` setter on an inactive override
-Whether setting `bendRadiusValue` / `widthValue` / `depthValue` / `remnantValue` /
-`sizeValue` / `radiusValue` on an **inactive** input override also turns the override on is
-unsettled.
-**Modeled:** the setter only stores; activation still requires `setOverride` (the getter
-reads null until then).
-**Checked (2026-12-21, decompiled):** the TypeScript bridge delegates unconditionally — the
-setter calls the C++ object's vtable slot 0x1c8 and the getter calls
-slot 0x1d0, with no `isOverridden` gating at the bridge; the gating C++ bodies are not dumped.
-The XLayer string table carries `"bendRadiusValue can only be set on temporary (input)
-overrides"` and `"Invalid bendRadiusValue argument"`, confirming the
-input-only settability the model assumes; the reads-null-while-inactive behaviour is not
-answered by any dumped body.
-**Needs:** oracle: set an `*Value` on an inactive input override, read `isOverridden` and the
-value accessor.
-**Pin:** `value_setter_does_not_activate`.
+**Settled (2026-12-22, decompiled):** the behaviour splits by override type. The
+`bendRadiusValue` setter (`BendRadiusOverride::vfunction58`) requires the input context,
+stores the value, then writes the overridden flag (`field_0x40 = 1`), and
+`isOverridden_raw` (`vfunction26`) returns exactly that flag in the input context — so
+setting `bendRadiusValue` **turns the override on** and the value accessor reads it back;
+the modeled "stores without activating" is refuted. The null-argument rejection
+(`"Invalid bendRadiusValue argument"`, `0x9b`) is unrepresentable (the signature carries a
+value, not an option).
+The shape-gated overrides are the other way: `widthValue` / `depthValue` / `remnantValue`
+(`BendReliefOverride::vfunction60`), `sizeValue` (`TwoBendCornerOverride::vfunction62`) and
+`radiusValue` (`ThreeBendCornerOverride::vfunction60`) store the value but do **not** write
+the flag, so they remain "stores without activating" as modelled. The bend-radius setter is
+the only activating case — it has no shape to gate on.
+**Needs:** nothing further.
+**Pin:** `value_setter_activates` (active; the bend-radius activating case).
 
 ### SM-19 — never-activated override placeholders and the ineffective placement set
-The shape/placement values a never-activated override reads before its first `setOverride`
-are unsettled, and the exact return of `TwoBendCornerOverride.setPlacement` when the override
-is off or the shape is not Round/Square is unsettled.
-**Modeled:** the first enum value of each kind (BendReliefShapes Straight, TwoBendReliefShapes
-Round, TwoBendCornerOverridePlacements Tangent, ThreeBendReliefShapes NoReplacement);
-`setPlacement` returns true and changes nothing in the ineffective states.
-**Checked (2026-12-21, decompiled):** the Python API docstrings confirm the no-effect reading:
-the two-bend placement setter "has no effect unless isOverridden is true and the current shape
-is Round or Square", and both corner shape setters have "no effect" when no
-override is active. The placeholder values a never-activated override
-reads before its first `setOverride`, and the `setPlacement` return value, are not answered by
-any dumped body.
-**Needs:** oracle: read the accessors before the first `setOverride`; call `setPlacement` in
-both ineffective states.
-**Pin:** `override_placeholders_and_placement_return`.
+**Settled (2026-12-22, decompiled).** The placeholders are the constructor defaults, *not*
+the first enum value: `BendReliefOverride` initialises its shape field to 1 (`Tear`),
+`TwoBendCornerOverride` to shape 2 (`Tear`) and placement 1 (`Intersection`),
+`ThreeBendCornerOverride` to shape 0 (`NoReplacement`). The shape/placement getters read the
+stored field raw in the input context (`offset_0x48`/`offset_0x4c`; the feature-context
+default is the same number), and the field stores API enum values (`setOverride` stores the
+raw argument; the feature-context conversion `FUN_180756a10` is the identity for 0–6, and the
+header enum orderings match the internal ones). So a never-activated input override reads
+`Tear` / `Tear`+`Intersection` / `NoReplacement`. The modelled "first enum value" reading
+(Straight, Round, Tangent) is refuted for BendRelief and TwoBend; ThreeBend's NoReplacement
+happens to coincide.
+`setPlacement` (and `shape`) follow the same three-way body in every override class: the
+input context stores the value unconditionally and returns true; the feature context does
+nothing when `isOverridden` is false and otherwise stores and propagates. There is **no
+shape gate** — the "has no effect unless ... the current shape is Round or Square" docstring
+describes the visible geometry, not the stored value; the placement is stored even for Tear.
+The modelled shape/override gate on `setPlacement` is refuted.
+**Needs:** nothing further.
+**Pin:** `override_placeholders_and_placement_return` (active).
 ### SM-20 — to-object extent: negative offset, wrong kinds, rejection timing (map U-68)
 What a negative `toEntityOffset` does (shorter flange or rejection), what an entity of the
 wrong kind does at set time versus add time, and whether `setToObjectExtent` or `add`
@@ -365,16 +375,18 @@ The verified throw-site fragment is `" call setTwoSidesDirection() first"` (lead
 the message prefix is unsettled). The TwoSides-mode null rejection (code 3) has no verified
 input-side message; the modeled text is the verified definition-side literal
 `"distanceTwo must not be null"`.
-**Modeled:** the fragment verbatim for the wrong-mode error; the definition-side literal for
-the null rejection.
-**Checked (2026-12-21, decompiled):** all three literals are confirmed in the dumped string
-table — the wrong-mode fragment `" call setTwoSidesDirection() first"`, the
-definition-side `"distanceOne must not be null"` and `"distanceTwo must not be
-null"` — plus the internal-validation pair `"InternalValidationError :
-distanceTwoValue"` and its call-site literal. No dumped body maps the
-input-side throw site, so the message prefix stays unsettled.
-**Needs:** oracle capture of both messages from `ContourFlangeInput::distanceTwo_raw`.
-**Pin:** `contour_distance_two_messages`.
+**Settled (2026-12-22, decompiled + binary): both messages verified verbatim.** The
+input-side setter (`ContourFlangeInput::vfunction67`, the `distanceTwo(value)` body) has
+two code-3 throws. The wrong-mode throw (`mode != TwoSides`, line 0xc8) points at
+`&DAT_180af01a0`; reading the bytes there from the installed PE (VA = fileoff + 180000000
++ 0xe00 in this region, cross-checked against two anchor strings) gives the full message
+`"distanceTwo only applies to a two-sided direction — call setTwoSidesDirection() first"`
+(em dash U+2014). The dumped fragment is the contiguous tail of the same string; the
+string-dump tool split on the non-ASCII em dash, which is why only the tail appeared in the
+table. The null throw (line 0xcb) carries the inline literal `"distanceTwo must not be
+null"` — the input body's own string, not borrowed from the definition side.
+**Needs:** nothing further.
+**Pin:** `contour_distance_two_messages` (active regression test, no longer ignored).
 
 ### SM-23 — edge-definition geometry, body and context checks
 The §6.9 requirement checks (linear edge, outside of a sheet-metal body, `... exceeds edge
@@ -469,17 +481,21 @@ DieForm facet-setter outcome on a live feature, and the expression-value paramet
 literal was not captured; the modeled candidate "Unsupported Hem Feature Definition
 Type" sits in the HemFeature string region. Hem naming is modeled by
 flange analogy (first plain `Hem`, nth `Hem{n}`); no hem-name measurement exists.
-**Modeled:** `add` fails with code 3 and the candidate literal; naming by flange analogy.
-**Checked (2026-12-21, decompiled):** the candidate literal `"Unsupported Hem Feature
-Definition Type"` is confirmed in the dumped string table, and the neighboring
-add-path literals `"Failed to create Hem: "`, `"InternalValidationError :
-dcHemFeature"` and `"InternalValidationError : createdHemFeature"`
-are present too — but no dumped body maps which path throws the candidate, so its
-attribution to the Undefined-type add stays a candidate. No hem naming string exists
-anywhere in the dumped tables.
-**Needs:** oracle capture of the Undefined-input add-path message and of a second
-hem's timeline name.
-**Pin:** `hem_undefined_type_literal_and_naming`.
+**Settled (2026-12-22, decompiled): both halves verified.** The literal: the
+input-side type dispatch (`XLayerHemFeatureInput.cpp`, source line 0x2ee) throws
+`"Unsupported Hem Feature Definition Type"` with code 3 for any definition type
+outside 1..6 — Undefined (0) included. The naming: the flange-type name resolver
+(`DcSMBaseFaceFeature::setBaseFeatureNameBasedOnFlangeType`) returns `"Hem"` for
+the hem-flagged edge type (compiler immediate, string-table key
+`"FeatureSMHemFlange"`, stored in the same name member as the flange names), and
+`DcFeature::featureBaseName` composes the stored base name with a per-metatype
+counter via format `"%1%%2%"` — the counter is assigned per feature metatype in
+the design fragment (1-based), so the second hem is `Hem2`. The first-instance
+plain form matches the measured flange convention (`EdgeFlange` first, counter
+beyond); exact counter semantics remain SM-21. (Rip's base name is likewise
+verified as `"Rip"`, immediate in the `DcRipFeature` constructor.)
+**Needs:** nothing further.
+**Pin:** `hem_undefined_type_literal_and_naming` (active regression test, no longer ignored).
 
 ### SM-29 — hem null-value literal attribution
 The verified `set*Hem`-path literals are the flat bend-position check ("Invalid
@@ -487,17 +503,25 @@ bendPositionType argument") and the rolled radius check ("Invalid radius
 argument"); the open/teardrop/rope/double setters expose no literal. The
 add path carries the "Invalid length/gap/radius/angle/setback distance" family, and "Invalid edge." has ambiguous
 attribution.
-**Modeled:** every setter rejects null values with the "Invalid … distance" family —
-including the rolled null radius, where the verified setter literal says "Invalid radius
-argument" — and the add path re-checks with the same family.
-**Checked (2026-12-21, decompiled):** every literal named here is confirmed in the dumped
-string table — `"Invalid bendPositionType argument"`, `"Invalid radius
-argument"`, `"Invalid edge."` and the family `"Invalid length
-distance"` / `"Invalid gap distance"` / `"Invalid radius distance"` / `"Invalid angle
-distance"` / `"Invalid setback distance"` — but no dumped body maps a
-throw site for any of them, so the per-setter attribution stays unsettled.
-**Needs:** oracle capture of each setter's null-value and null-edge literals.
-**Pin:** `hem_null_value_literal_attribution`.
+**Settled (2026-12-22, decompiled): all six setters throw the "Invalid …
+argument" family, and `redefineAs*Hem` delegates to the setters.** Every
+`set*Hem` vfunction checks edge→each value→bend position with the literals
+`"Invalid edge argument"`, `"Invalid length argument"`, `"Invalid gap
+argument"`, `"Invalid radius argument"` and `"Invalid angle argument"` (code
+3 each; e.g. setFlatHem edge at source line 0x1b2, setDoubleHem edge/gap/length
+at 0x261–0x263). The double-hem setback slot reuses `"Invalid length
+argument"` (0x264) — no `"Invalid setback argument"` literal exists.
+setTeardropHem is checked edge→length→gap→radius (0x217–0x21a), not the
+argument order. `HemFeature::redefineAs*Hem` (XLayerHemFeature.cpp) calls the
+input's `set*Hem` vfunctions, so the redefine path throws the same family.
+The `"Invalid … distance"` family belongs to the input→definition conversion
+path (same source file, source lines 0x2c4–0x2e9), which the model collapses
+into the setters (all input fields private; values resolve at set time), so
+the model carries only the argument family. The open setter's raw edge
+resolution failure ("InternalValidationError : brepEdge->edge()", code 2)
+needs a raw pointer the typed model cannot represent.
+**Needs:** nothing further.
+**Pin:** `hem_null_value_literal_attribution` (active regression test, no longer ignored).
 
 ### SM-30 — hem definition members are ModelParameters
 The per-type definition members (§8.4) are read-only ModelParameters (named `d<N>`,
@@ -534,14 +558,16 @@ unsettled.
 ### SM-32 — rip naming convention
 No rip-name measurement exists (the §22.1 runs measure `BaseFlange2`/`EdgeFlange2`, not
 rips). The rip naming is flange/hem analogy.
-**Modeled:** the first rip is `Rip`, the nth `Rip{n}` (the add counter semantics mirror
-the hem collection: the counter increments per successful `add`).
-**Checked (2026-12-21, decompiled):** no rip naming string exists in any dumped string table
-— the only `"Rip"`-bearing strings are class names (`"Xl::Fusion::RipFeature"`,
-`"Na::DesignCapture::DcRipFeature"`); the counter semantics are not answerable
-from the dumped bodies.
-**Needs:** oracle naming of two rip features in one design.
-**Pin:** `rip_default_naming`.
+**Settled (2026-12-22, decompiled): the rip base name is "Rip".** The
+`DcRipFeature` constructor resolves it from the string-table key
+`"FeatureSheetMetalRip"` (the name itself is a compiler immediate, which is why
+no standalone string exists) and stores it in the same `+0x240` name member the
+flange names use. `DcFeature::featureBaseName` composes the stored base name
+with the per-metatype counter (`DcRipFeature` has its own metatype, so the
+counter is per-rip), giving `Rip2`, … for later instances; the first-instance
+plain form matches the flange/hem convention.
+**Needs:** nothing further.
+**Pin:** `rip_default_naming` (active regression test, no longer ignored).
 
 ### SM-33 — null point two in `setBetweenPoints`
 The raw setter (`XLayerRipFeatureInput.cpp`) null-checks point one
@@ -549,17 +575,20 @@ The raw setter (`XLayerRipFeatureInput.cpp`) null-checks point one
 `0xf2`) but has **no** null check for point two — it dereferences the pointer directly,
 and no "Invalid pointTwoEntity argument" string exists in the binary. A null point two
 would crash the raw host; the typed model must reject it somehow.
-**Modeled:** a null point two is rejected with the verified second type literal
-("Invalid pointTwoEntity type", `0x115`).
-**Checked (2026-12-21, decompiled):** the string-table asymmetry is confirmed —
-`"Invalid pointOneEntity argument"` and `"Invalid gapDistance argument"` exist, `"Invalid pointTwoEntity type"` exists, but
-no
-`"Invalid pointTwoEntity argument"` string exists anywhere in the dumped tables; the
-definition-side redefine call sites pass point one/two entities by
-direct dereference. Whether a scripted null point two fails at the binding or crashes the
-raw host stays unsettled.
-**Needs:** oracle behavior of a scripted null point two (binding-level null vs crash).
-**Pin:** `rip_null_point_two_rejection`.
+**Settled (2026-12-22, decompiled): a scripted null point two fails at the binding, it
+does not crash.** The TypeScript binding (`RipFeatureInput::setBetweenPoints`) extracts
+each entity through its unwrap helper, which runs `v8::Value::ToObject` on the argument;
+for null or undefined that returns an empty handle, the unwrap yields null, and the
+binding throws `std::runtime_error("could not get Object Argument.")` before the raw
+vtable function is ever called (a missing argument uses the isolate's undefined
+sentinel — same path). The raw-host null dereference is therefore only reachable from a
+direct C++ call passing a null pointer.
+**Modeled (kept):** a null point two is rejected with the verified second type literal
+("Invalid pointTwoEntity type", `0x115`) — what the raw type check would throw for a
+pointer that is neither a vertex nor an edge. This matches the crate's convention of
+using the raw-surface literal for null arguments (point one, gap, edge, face).
+**Needs:** nothing further.
+**Pin:** `rip_null_point_two_rejection` (active regression test, no longer ignored).
 
 ### SM-34 — between-points offset lifecycle across endpoint switches (map U-38)
 The §9.4 header does not say whether switching an endpoint from vertex to edge creates
@@ -598,16 +627,19 @@ real geometry and stay unmodeled.
 **Pin:** `rip_geometry_checks_unmodeled`.
 
 ### SM-36 — corner closure default naming
-Corner closure naming was not measured: the timeline name of a created corner closure (and
-of the second one) has no captured string. The model applies the flange/hem convention
-(first plain `Corner`, nth `Corner{n}`).
-**Modeled:** `Corner` first, `Corner{n}` from the second on.
-**Checked (2026-12-21, decompiled):** no corner-closure naming string exists in any dumped
-string table — the Python binding carries only the `name` get/set symbols
-(`CornerClosureFeature__get_name`/`__set_name`); the default-name
-convention is not answerable from the dumped bodies.
-**Needs:** oracle capture of a created corner closure's timeline name.
-**Pin:** `corner_default_naming`.
+**Settled (2026-12-22, decompiled): base name `Corner Closure` verified.** The name is
+not set by the `DcCornerFeature` constructors (they only call `DcBodyFeature::DcBodyFeature`
+and zero members) but by the static `make` factory: after construction it resolves the
+string-table key `CornerFeature` through `StringTable::getLocalizedString` with the built-in
+fallback `Corner Closure` (a compiler immediate, so no standalone string-table entry exists),
+then assigns the result into the feature's `+0x240` name member. The class does not override
+`featureBaseName`, so the inherited `DcFeature::featureBaseName(true)` composes the base name
+with the per-metatype counter from `DcDesignFragment::nextFeatureIndex` as `L"%1%%2%"`. The
+timeline name is therefore `Corner Closure` first and `Corner Closure2` from the second on —
+the same first-plain/nth composition the rip layer uses (the counter beyond the first stays
+SM-21's domain).
+**Modeled:** `Corner Closure` first, `Corner Closure{n}` from the second on.
+**Pin:** `corner_default_naming` (active).
 
 ### SM-37 — corner geometry checks and kind recompute unmodeled
 The edge-path resolution at `add` (the two edges must meet, the closure kind is derived
@@ -677,49 +709,49 @@ readback) and persistent-token resolution through recompute (§23 items 5, 18).
 **Pin:** `join_geometry_checks_unmodeled`.
 
 ### SM-40 — join shape → toolkit relief kind mapping
-The decompiled `Na::JoinByBendComputeUtil::compute` call passes the
-Fusion-shape → toolkit-kind mapping in a register the decompiled call does not
-show; only the Tear depth substitution (fixed 0.001 cm) suggests kind 1 is Tear.
-The toolkit relief check (`SMTK`, code 99) itself is settled
-(negative width/depth/remnant and kinds outside 0..3 fail; kind 0 needs width ≠ 0
-and depth ≥ width/2; kind 1 needs width ≠ 0 and depth ≠ 0).
-**Modeled:** the check takes the kind explicitly; the mapping function models
-Tear → 1 (the suggestion) with Straight → 0 and Round → 2 by the internal enum
-order.
-**Checked (2026-12-21, decompiled):** the compute body is dumped and confirms
-the depth-substitution branch: the relief shape is read via `getReliefShapeOverride` (with
-a rule width/depth/remnant fallback), and when the shape equals 1 the depth is replaced
-with 0.001 before `set_bend_relief` — matching the kind-1 check's "depth ≠ 0" requirement.
-The ReliefType argument itself passes through a stack slot the decompilation does not track,
-so the full shape → kind mapping stays invisible.
-**Needs:** oracle capture of the mapping register or measured relief geometry for
-each shape.
-**Pin:** `join_toolkit_kind_mapping`.
+**Settled (2026-12-22, decompiled): the mapping is the identity — the shape value
+passes through as the relief kind.** The decompiled join compute
+(`Na::JoinByBendComputeUtil::compute`, `1810f78a0`) reads the relief shape via
+`getReliefShapeOverride` into a `BendReliefShape` and, when that shape equals 1,
+replaces the depth with a fixed 0.001 before `set_bend_relief`. Shape value 1 is
+Tear, and the fixed depth is exactly what the toolkit check's kind-1 "depth ≠ 0"
+requirement needs — so Tear → kind 1. The API `BendReliefShapes` enum and the
+internal orderings both place Straight = 0, Tear = 1, Round = 2, and no
+shape → kind conversion appears anywhere in the compute, so the shape is handed
+to `set_bend_relief` unchanged (Straight → 0, Round → 2). The `ReliefType`
+argument reaches the call through the SMRESULT sret stack slot the decompilation
+mislabels, which is why the register itself is invisible — but the identity
+mapping is forced by the enum order plus the confirmed Tear → 1 substitution.
+The toolkit relief check (`SMTK`, code 99) is unchanged: negative
+width/depth/remnant and kinds outside 0..3 fail; kind 0 needs width ≠ 0 and
+depth ≥ width/2; kind 1 needs width ≠ 0 and depth ≠ 0.
+**Needs:** nothing further.
+**Pin:** `join_toolkit_kind_mapping` (active).
 
 ### SM-41 — join default naming
-Join naming was not measured: the timeline name of a created join has no captured
-string. The model applies the flange/hem convention (first plain `JoinByBend`, nth
-`JoinByBend{n}`).
-**Modeled:** `JoinByBend` first, `JoinByBend{n}` from the second on.
-**Checked (2026-12-21, decompiled):** no timeline-naming string exists for joins — the
-NaFusion table carries only DesignCapture metadata (`"Join by bend"` and
-`"JoinByBendFeature"`, next to the `DcJoinByBendFeature` class name), the same
-metadata-cluster reading as the unfold/refold strings; the counter semantics are not
-answerable from the dumped bodies.
-**Needs:** oracle capture of a created join's timeline name.
-**Pin:** `join_default_naming`.
+**Settled (2026-12-22, decompiled): base name `Join by bend` verified.** As with corner
+closure, the `DcJoinByBendFeature` constructors carry no name write; the static `make`
+factory resolves the string-table key `JoinByBendFeature` (a heap string filled with
+`strncpy`) through `StringTable::getLocalizedString` with the built-in fallback `Join by
+bend` (compiler immediates), then assigns the result into the feature's `+0x240` name
+member. The class inherits `DcFeature::featureBaseName`, so the base name composes with
+the per-metatype counter as `L"%1%%2%"`; the timeline name is `Join by bend` first and
+`Join by bend2` from the second on (the counter beyond the first stays SM-21's domain).
+**Modeled:** `Join by bend` first, `Join by bend{n}` from the second on.
+**Pin:** `join_default_naming` (active).
 
 ### SM-42 — fold default naming
-Fold naming was not measured: the timeline name of a created fold has no captured
-string. The model applies the flange/hem convention (first plain `Fold`, nth
-`Fold{n}`).
+**Settled (2026-12-22, decompiled): base name `Fold` verified.** The
+`DcSheetMetalFoldFeature` constructors carry no name write; the static `make` factory
+resolves the string-table key `FeatureSheetmetalSheetMetalFold` (a heap string filled with
+`strncpy`) through `StringTable::getLocalizedString` with the built-in fallback `Fold` (a
+compiler immediate — the bare word exists only as an immediate, not a string-table entry),
+then assigns the result into the feature's `+0x240` name member. The class inherits
+`DcFeature::featureBaseName`, so the base name composes with the per-metatype counter as
+`L"%1%%2%"`; the timeline name is `Fold` first and `Fold2` from the second on (the counter
+beyond the first stays SM-21's domain).
 **Modeled:** `Fold` first, `Fold{n}` from the second on.
-**Checked (2026-12-21, decompiled):** no timeline-naming string exists for folds — the
-NaFusion table carries only `"Fold/16x16"` (an icon path) and the fold
-config name `"SMFoldFeatAngleConfig"`; no bare `"Fold"` name string exists,
-so the modeled plain first name is analogy only.
-**Needs:** oracle capture of a created fold's timeline name.
-**Pin:** `fold_default_naming`.
+**Pin:** `fold_default_naming` (active).
 
 ### SM-43 — fold geometry checks and compute failures unmodeled
 The fold's geometric half is unmodeled: the stationary-face setter's body-type and
