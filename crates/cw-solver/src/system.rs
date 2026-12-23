@@ -1822,6 +1822,10 @@ impl ConstraintSystem {
         let cons = &plain[..];
         self.rewire_equal_radii(cons);
         if cons.is_empty() {
+            // The final check still reads every active constraint.
+            if self.has_never_met() {
+                return Err(SolverError::Inconsistent { iterations: 0 });
+            }
             return Ok(SolveReport {
                 iterations: 0,
                 converged: true,
@@ -3928,7 +3932,9 @@ impl AttemptProblem for SystemProblem<'_> {
             let r = self.equation_residual(&st);
             r < lin && -lin < r
         };
+        // The final check reads every active constraint: one built as never met fails it.
         equations_met
+            && !self.system.has_never_met()
             && self.system.limits_met(&st.dims)
             && self.cons.iter().all(|c| {
                 c.residuals(0, ctx, &mut rows);
