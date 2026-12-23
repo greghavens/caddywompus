@@ -205,7 +205,7 @@ impl<'a> SpanTree<'a> {
                 KernelCurve::Ellipse { .. } => {
                     Some((self.points[sp.lo].t - self.points[sp.hi].t).abs())
                 }
-                KernelCurve::Spline { .. } => None,
+                KernelCurve::Spline { .. } | KernelCurve::Evaluated { .. } => None,
             };
         }
         self.spans[s].turning
@@ -253,7 +253,7 @@ impl<'a> SpanTree<'a> {
                 )?;
                 Some(t)
             }
-            KernelCurve::Spline { .. } => None,
+            KernelCurve::Spline { .. } | KernelCurve::Evaluated { .. } => None,
         }
     }
 }
