@@ -345,8 +345,9 @@ pub enum Constraint2D {
     /// Tangency of two circles, external (centres `r1 + r2` apart) or internal (`|r1 − r2|`
     /// apart). With fixed radii it is solved through the pieces of that centre distance;
     /// with a variable radius its one row is the centre distance minus the target. A
-    /// `gap` beyond the linear tolerance moves the circles that far apart (inward for a
-    /// negative gap) at their tangent points.
+    /// `gap` beyond the linear tolerance moves each centre half the gap toward the other
+    /// (away for a negative gap) from the midpoint of the tangent points: an external
+    /// tangency's centres end `r1 + r2 − gap` apart.
     TangentCircles {
         geom: BodyPair,
         internal: bool,
@@ -355,11 +356,13 @@ pub enum Constraint2D {
     /// Tangency of the line `line1 line2` on body a and the circle carried by body b (centred
     /// on its origin). With a fixed radius it is solved through pieces on a helper stick
     /// (see the compound build); with a variable radius its one row is the distance from
-    /// the centre to the line minus the radius.
+    /// the centre to the line minus the radius. A `gap` beyond the linear tolerance brings
+    /// the centre that much closer to the line than the radius (a negative gap farther).
     TangentLineCircle {
         geom: BodyPair,
         line1: Local,
         line2: Local,
+        gap: f64,
     },
     /// A point of body a lies on the circle carried by body b (centred on its origin). With
     /// a fixed radius it is solved through the pieces of the point-centre distance `r`;
@@ -704,6 +707,7 @@ impl Constraint2D {
             | Self::CircleDistance { value, .. }
             | Self::SignedCircleDistance { value, .. }
             | Self::OffsetCircles { value, .. }
+            | Self::TangentLineCircle { gap: value, .. }
             | Self::TangentCircles { gap: value, .. }
             | Self::DirectionAngle { value, .. } => Some(*value),
             _ => None,
@@ -720,6 +724,7 @@ impl Constraint2D {
             | Self::SignedPointLineDistance { value, .. }
             | Self::CircleDistance { value, .. }
             | Self::SignedCircleDistance { value, .. }
+            | Self::TangentLineCircle { gap: value, .. }
             | Self::TangentCircles { gap: value, .. }
             | Self::OffsetCircles { value, .. }
             | Self::DirectionAngle { value, .. } => Some(value),
@@ -782,6 +787,7 @@ impl Constraint2D {
                 | Self::SignedPointLineDistance { .. }
                 | Self::CircleDistance { .. }
                 | Self::SignedCircleDistance { .. }
+                | Self::TangentLineCircle { .. }
                 | Self::TangentCircles { .. }
                 | Self::OffsetCircles { .. }
                 | Self::DirectionAngle { .. }
@@ -1419,7 +1425,9 @@ impl Constraint2D {
                 let target = if *internal { (r1 - r2).abs() } else { r1 + r2 };
                 out[0] = dist - target;
             }
-            Self::TangentLineCircle { geom, line1, line2 } => {
+            Self::TangentLineCircle {
+                geom, line1, line2, ..
+            } => {
                 let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
                 let l1 = pt(a, *line1);
                 let d = pt(a, *line2).minus(l1);
