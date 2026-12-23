@@ -243,8 +243,12 @@ impl RipFeatureInput {
     /// argument" (code 3), a null gap throws "Invalid gapDistance argument"
     /// (code 3), then the entity-type checks ("Invalid pointOneEntity type" /
     /// "Invalid pointTwoEntity type", code 3). The raw code has **no** null
-    /// check for point two — it dereferences the pointer directly; the modeled
-    /// rejection uses the second type literal (UNCERTAIN SM-33).
+    /// check for point two — it dereferences the pointer directly, so a null
+    /// point two crashes the raw host. The scripted binding's entity unwrap
+    /// throws "could not get Object Argument." for a null or undefined
+    /// argument first, so the script path never reaches the crash. The modeled
+    /// rejection uses the second type literal — what the raw type check would
+    /// throw for a pointer that is neither a vertex nor an edge.
     ///
     /// Storage residue: the vertex branch stores the vertex slot only; the edge
     /// branch stores the edge slot and the matching offset only when the offset
