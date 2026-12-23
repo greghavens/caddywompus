@@ -103,6 +103,8 @@ pub enum EdgeCurve {
     Linear,
     /// A circular edge.
     Circular,
+    /// A planar edge that is neither linear nor circular.
+    Planar,
     /// Any other edge; unclassified edges are refused where the rules accept
     /// only linear or only circular edges.
     Other,
@@ -153,6 +155,8 @@ pub struct EntityRegistry {
     /// assembly model resets `isCreatingCurvedMeshElements` to false at
     /// creation).
     pub(crate) assembly_models: BTreeSet<u32>,
+    /// Bodies that are sheet (surface) bodies rather than solids.
+    pub(crate) sheet_bodies: BTreeSet<u32>,
 }
 
 impl EntityRegistry {
@@ -190,6 +194,17 @@ impl EntityRegistry {
     /// Marks a simulation model as an assembly (§6.3: a study created on an
     /// assembly model resets `isCreatingCurvedMeshElements` to false at
     /// creation).
+    /// Marks a body as a sheet (non-solid) body.
+    pub fn mark_body_sheet(&mut self, body: u32) {
+        self.sheet_bodies.insert(body);
+    }
+
+    /// Whether a body is a sheet (non-solid) body; unknown bodies are solids.
+    #[must_use]
+    pub fn is_sheet_body(&self, body: u32) -> bool {
+        self.sheet_bodies.contains(&body)
+    }
+
     pub fn mark_model_assembly(&mut self, model: u32) {
         self.assembly_models.insert(model);
     }
@@ -224,6 +239,7 @@ impl EntityRegistry {
             self.deleted_bodies.insert(body);
         }
         self.models.remove(&body);
+        self.sheet_bodies.remove(&body);
         self.entities.retain(|(b, _), _| *b != body);
         self.unsupported.retain(|(b, _)| *b != body);
         self.surfaces.retain(|&(b, _), _| b != body);
