@@ -518,6 +518,8 @@ mod joints {
         let r2 = d.add_config_row(&top, "").unwrap();
         let cell2 = d.config_row_cell(&r2, 2).unwrap();
         d.set_config_cell_snap(&cell2, &new).unwrap();
+        // Setting the snap the cell already holds succeeds at once.
+        assert!(d.set_config_cell_snap(&cell2, &new).unwrap());
         // Side one is now the raised point: a sits 2 cm lower.
         assert!((x_of(&d, &a) - 10.0).abs() < 1e-6);
         assert!((z_of(&d, &a) + 2.0).abs() < 1e-6, "{}", z_of(&d, &a));
