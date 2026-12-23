@@ -2129,6 +2129,68 @@ impl Default for GenericTagAttribDef {
 }
 
 impl GenericTagAttribDef {
+    /// The definition's type name.
+    pub fn name() -> &'static str {
+        GENERIC_TAG_ATTRIB_DEF
+    }
+
+    /// The version a new or restored definition carries.
+    pub fn get_latest_version() -> i32 {
+        GENERIC_TAG_ATTRIB_DEF_VERSION
+    }
+
+    /// The check sum: the version plus the base tag id.
+    pub fn check_sum(&self) -> i32 {
+        self.version.wrapping_add(self.base_tag_id)
+    }
+
+    /// The naming information.
+    pub fn get_tag_info(&self) -> &TagInfo {
+        &self.tag_info
+    }
+
+    /// Replaces the naming information.
+    pub fn set_tag_info(&mut self, info: TagInfo) {
+        self.tag_info = info;
+    }
+
+    /// The first entry's primary id; empty without entries.
+    pub fn get_first_primary_id(&self) -> Vec<u8> {
+        self.tag_info
+            .first()
+            .map(|e| e.primary_id.clone())
+            .unwrap_or_default()
+    }
+
+    /// The first entry's primary id, secondary id, approach id and operation ids. Without
+    /// entries only the secondary id is set, to −1; the others keep what they held.
+    pub fn get_first_ids(
+        &self,
+        primary_id: &mut Vec<u8>,
+        secondary_id: &mut i32,
+        approach_id: &mut i32,
+        operation_ids: &mut Vec<i32>,
+    ) {
+        *secondary_id = -1;
+        if let Some(e) = self.tag_info.first() {
+            primary_id.clone_from(&e.primary_id);
+            *secondary_id = e.secondary_id;
+            *approach_id = e.approach_id;
+            operation_ids.clone_from(&e.operation_ids);
+        }
+    }
+
+    /// Adds `id` (negated with `negate`) at the end of every entry's operation ids;
+    /// `false`, changing nothing, unless `id` is positive.
+    pub fn prepend_operation_id(&mut self, id: i32, negate: bool) -> bool {
+        if id < 1 {
+            return false;
+        }
+        self.tag_info
+            .prepend_operation_id(if negate { -id } else { id });
+        true
+    }
+
     /// Whether the tag is copied when the kernel copies its owner; the installed copy
     /// callback decides, and without one it is.
     pub fn copyable(&self) -> bool {
@@ -3568,5 +3630,41 @@ mod tests {
         fn write_raw_ints(&mut self, values: &[i32]) {
             values.iter().for_each(|v| self.write_int(*v));
         }
+    }
+
+    #[test]
+    fn naming_definition_accessors_follow_the_first_entry() {
+        assert_eq!(GenericTagAttribDef::name(), "generic_tag_attrib_def");
+        assert_eq!(
+            GenericTagAttribDef::get_latest_version(),
+            GENERIC_TAG_ATTRIB_DEF_VERSION
+        );
+        let mut d = GenericTagAttribDef::default();
+        assert_eq!(d.check_sum(), GENERIC_TAG_ATTRIB_DEF_VERSION - 1);
+        d.base_tag_id = i32::MAX;
+        assert_eq!(
+            d.check_sum(),
+            i32::MAX.wrapping_add(GENERIC_TAG_ATTRIB_DEF_VERSION)
+        );
+        assert!(d.get_first_primary_id().is_empty());
+        let (mut p, mut s, mut a, mut o) = (b"keep".to_vec(), 5, 6, vec![7]);
+        d.get_first_ids(&mut p, &mut s, &mut a, &mut o);
+        assert_eq!(
+            (p.as_slice(), s, a, o.as_slice()),
+            (&b"keep"[..], -1, 6, &[7][..])
+        );
+        d.set_tag_info(TagInfo::from(vec![
+            TagData::new(b"12", 3, vec![1, 2], 4),
+            TagData::new(b"13", 9, vec![], 0),
+        ]));
+        assert_eq!(d.get_first_primary_id(), b"12");
+        d.get_first_ids(&mut p, &mut s, &mut a, &mut o);
+        assert_eq!(
+            (p.as_slice(), s, a, o.as_slice()),
+            (&b"12"[..], 3, 4, &[1, 2][..])
+        );
+        assert!(!d.prepend_operation_id(0, false));
+        assert!(d.prepend_operation_id(5, true));
+        assert_eq!(d.get_tag_info()[1].operation_ids, vec![-5]);
     }
 }
