@@ -360,15 +360,13 @@ pub enum EdgeCurve3 {
 /// visible and hidden pieces.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectedEdge {
-    /// Body index into the input.
-    pub body: usize,
-    /// Edge id.
-    #[serde(with = "crate::serde_util::edge_id")]
-    pub edge: EdgeId,
-    /// Raw index of the vertex at the low end of the parameter range.
-    pub start_vertex: u32,
-    /// Raw index of the vertex at the high end.
-    pub end_vertex: u32,
+    /// The source: a model edge or the silhouette of a face.
+    pub origin: CurveOrigin,
+    /// Raw index of the model vertex at the low end of the parameter range (none for a
+    /// silhouette).
+    pub start_vertex: Option<u32>,
+    /// Raw index of the model vertex at the high end.
+    pub end_vertex: Option<u32>,
     /// A tangent (smooth) edge.
     pub tangent: bool,
     /// At least one piece of the edge is visible.
@@ -1710,10 +1708,12 @@ pub fn project_bodies_with_edges(
                     (geometry, EdgeCurve3::of(curve, t0, t1, frame, closed))
                 {
                     edges.push(ProjectedEdge {
-                        body: bi,
-                        edge: *eid,
-                        start_vertex: e.start.index(),
-                        end_vertex: e.end.index(),
+                        origin: CurveOrigin::Edge {
+                            body: bi,
+                            edge: *eid,
+                        },
+                        start_vertex: Some(e.start.index()),
+                        end_vertex: Some(e.end.index()),
                         tangent,
                         visible: any_visible,
                         geometry,
@@ -1780,6 +1780,42 @@ pub fn project_bodies_with_edges(
                 );
                 if !options.hidden && !pieces.iter().any(|p| p.2) {
                     continue;
+                }
+                if let Projector::Orthographic(frame) = projector {
+                    let mut pts: Vec<Point2> = piece.iter().map(|q| frame.project(*q)).collect();
+                    pts.dedup_by(|x, y| x.distance_to(*y) <= tol);
+                    if let (true, Some(geometry), Some(s), Some(e)) = (
+                        pts.len() >= 2,
+                        fit_chain(&pts, 1e-6 * scene.diag),
+                        eval(0.0),
+                        eval(last),
+                    ) {
+                        let v =
+                            |p: Point3| [frame.project(p).x, frame.project(p).y, frame.depth(p)];
+                        let curve = if matches!(geometry, ViewGeometry::Line { .. }) {
+                            EdgeCurve3::Line {
+                                start: v(s),
+                                end: v(e),
+                            }
+                        } else {
+                            EdgeCurve3::Other {
+                                start: v(s),
+                                end: v(e),
+                            }
+                        };
+                        edges.push(ProjectedEdge {
+                            origin: CurveOrigin::Silhouette {
+                                body: face.body,
+                                face: face.id,
+                            },
+                            start_vertex: None,
+                            end_vertex: None,
+                            tangent: false,
+                            visible: pieces.iter().any(|p| p.2),
+                            geometry,
+                            curve,
+                        });
+                    }
                 }
                 for (a, b, visible) in pieces {
                     let mut pts: Vec<Point2> = Vec::new();
