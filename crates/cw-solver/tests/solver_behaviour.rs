@@ -1164,3 +1164,40 @@ fn a_line_circle_tangency_puts_the_centre_a_radius_from_the_line() {
         }
     }
 }
+
+#[test]
+fn a_point_on_a_circle_lies_a_radius_from_the_centre() {
+    // Body 1's origin onto the circle of radius 2 carried by grounded body 0.
+    for variable in [false, true] {
+        let mut s = anchored_pair();
+        s.set_radius(0, 2.0).unwrap();
+        s.set_radius_variable(0, variable).unwrap();
+        s.add_constraint(Constraint2D::PointOnCircle {
+            geom: pair(1, 0),
+            point: Local::pt(0.0, 0.0),
+        })
+        .unwrap();
+        s.solve().unwrap();
+        let (x, y, _) = pose(&s, 1);
+        let r = s.radius(0).unwrap();
+        assert!((x.hypot(y) - r).abs() < 1e-9, "variable {variable}");
+        if !variable {
+            assert!((r - 2.0).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn two_variable_circles_become_tangent() {
+    let mut s = circle_pair(1.0, 1.0);
+    s.set_radius_variable(0, true).unwrap();
+    s.add_constraint(Constraint2D::TangentCircles {
+        geom: pair(0, 1),
+        internal: false,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    let (r0, r1) = (s.radius(0).unwrap(), s.radius(1).unwrap());
+    assert!((x.hypot(y) - (r0 + r1)).abs() < 1e-9, "{x} {y} {r0} {r1}");
+}
