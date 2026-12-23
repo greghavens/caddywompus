@@ -32,8 +32,27 @@ struct FaceUvCache<E> {
     by_u: Vec<(f64, E)>,
     /// The vertices sorted by v, the same way.
     by_v: Vec<(f64, E)>,
+    /// The vertices sorted by u with keys closer than [`UV_TOLERANCE`] counted equal.
+    /// These lists are added to on every tolerant computation.
+    by_u_tolerant: Vec<(f64, E)>,
+    /// The vertices sorted by v the tolerant way.
+    by_v_tolerant: Vec<(f64, E)>,
     /// The order record of each vertex.
     data: BTreeMap<E, UvOrderData>,
+}
+
+/// How close two parameters must be for the tolerant computation to count them equal.
+pub const UV_TOLERANCE: f64 = 1e-12;
+
+/// The exact order of parameters.
+fn exact_less(a: f64, b: f64) -> bool {
+    a < b
+}
+
+/// The tolerant order: `a` comes before `b` when it is smaller by at least
+/// [`UV_TOLERANCE`].
+fn tolerant_less(a: f64, b: f64) -> bool {
+    (a - b).abs() >= UV_TOLERANCE && a < b
 }
 
 impl<E: Copy + Ord> FaceUvCache<E> {
@@ -46,6 +65,8 @@ impl<E: Copy + Ord> FaceUvCache<E> {
             vertices,
             by_u: Vec::new(),
             by_v: Vec::new(),
+            by_u_tolerant: Vec::new(),
+            by_v_tolerant: Vec::new(),
             data,
         }
     }
@@ -60,24 +81,33 @@ impl<E: Copy + Ord> FaceUvCache<E> {
     }
 }
 
-/// Inserts `(key, e)` after every entry whose key is not greater than `key`.
-fn multimap_insert<E>(list: &mut Vec<(f64, E)>, key: f64, e: E) {
+/// Inserts `(key, e)` after every entry that `key` does not come before.
+fn multimap_insert<E>(list: &mut Vec<(f64, E)>, key: f64, e: E, less: fn(f64, f64) -> bool) {
     let at = list
         .iter()
-        .position(|(k, _)| *k > key)
+        .position(|(k, _)| less(key, *k))
         .unwrap_or(list.len());
     list.insert(at, (key, e));
 }
 
-/// The rank and the bounding ranks of each entry of a sorted list. The right rank is the
-/// entry's own rank and the left rank is that minus the run length plus one, because the
-/// run search compares each entry with itself.
-fn ranks<E: Copy>(list: &[(f64, E)]) -> Vec<(E, i32, i32, i32)> {
+/// The rank and the bounding ranks of each entry of a sorted list. The run of an entry is
+/// the entries neither before nor after its key. The run search compares each entry with
+/// itself, so the left rank is the rank minus the run length plus one and the right rank
+/// is the rank itself.
+fn ranks<E: Copy>(list: &[(f64, E)], less: fn(f64, f64) -> bool) -> Vec<(E, i32, i32, i32)> {
     let mut out = Vec::with_capacity(list.len());
     for (i, &(key, e)) in list.iter().enumerate() {
         let rank = i as i32 + 1;
-        let run = list.iter().filter(|(k, _)| *k == key).count() as i32;
-        let at = run - 1;
+        let lower = list
+            .iter()
+            .position(|(k, _)| !less(*k, key))
+            .unwrap_or(list.len());
+        let upper = list
+            .iter()
+            .position(|(k, _)| less(key, *k))
+            .unwrap_or(list.len());
+        let run = upper.saturating_sub(lower) as i32;
+        let at = (run - 1).max(0);
         let left = rank - at;
         out.push((e, rank, left, left - 1 + run));
     }
@@ -110,7 +140,8 @@ impl<E: Copy + Ord + std::fmt::Debug> FaceUvDataComputer<E> {
             .or_insert_with(|| FaceUvCache::new(kernel.face_vertices(face)))
     }
 
-    /// Works out the orders of every vertex of `face` unless they are worked out already.
+    /// Works out the exact orders of every vertex of `face` unless they are worked out
+    /// already. Each record gets the face's vertex count as its order.
     fn compute_face<K: UvKernel<Entity = E>>(&mut self, kernel: &K, face: E) {
         let cache = self.cache(kernel, face);
         if !cache.needs_orders() {
@@ -120,8 +151,8 @@ impl<E: Copy + Ord + std::fmt::Debug> FaceUvDataComputer<E> {
         for i in 0..cache.vertices.len() {
             let v = cache.vertices[i];
             let (pu, pv) = kernel.vertex_param_on_face(v, face).unwrap_or((0.0, 0.0));
-            multimap_insert(&mut cache.by_u, pu, v);
-            multimap_insert(&mut cache.by_v, pv, v);
+            multimap_insert(&mut cache.by_u, pu, v, exact_less);
+            multimap_insert(&mut cache.by_v, pv, v, exact_less);
             cache.data.insert(
                 v,
                 UvOrderData {
@@ -130,33 +161,72 @@ impl<E: Copy + Ord + std::fmt::Debug> FaceUvDataComputer<E> {
                 },
             );
         }
-        for (v, rank, left, right) in ranks(&cache.by_u) {
-            let d = cache.data.entry(v).or_default();
+        let (u, v) = (
+            ranks(&cache.by_u, exact_less),
+            ranks(&cache.by_v, exact_less),
+        );
+        Self::store(cache, u, v);
+    }
+
+    /// Works out the tolerant orders of every vertex of `face` unless they are worked out
+    /// already. A record already present keeps its order field, so records made with the
+    /// face keep order 0 and the next tolerant computation runs again, adding the
+    /// vertices to the tolerant lists once more.
+    fn compute_face_tolerant<K: UvKernel<Entity = E>>(&mut self, kernel: &K, face: E) {
+        let cache = self.cache(kernel, face);
+        if !cache.needs_orders() {
+            return;
+        }
+        let n = cache.vertices.len() as i32;
+        for i in 0..cache.vertices.len() {
+            let v = cache.vertices[i];
+            let (pu, pv) = kernel.vertex_param_on_face(v, face).unwrap_or((0.0, 0.0));
+            multimap_insert(&mut cache.by_u_tolerant, pu, v, tolerant_less);
+            multimap_insert(&mut cache.by_v_tolerant, pv, v, tolerant_less);
+            cache.data.entry(v).or_insert(UvOrderData {
+                order: n,
+                ..UvOrderData::default()
+            });
+        }
+        let u = ranks(&cache.by_u_tolerant, tolerant_less);
+        let v = ranks(&cache.by_v_tolerant, tolerant_less);
+        Self::store(cache, u, v);
+    }
+
+    fn store(cache: &mut FaceUvCache<E>, u: Vec<(E, i32, i32, i32)>, v: Vec<(E, i32, i32, i32)>) {
+        for (e, rank, left, right) in u {
+            let d = cache.data.entry(e).or_default();
             d.u = rank;
             d.u_left = left;
             d.u_right = right;
         }
-        for (v, rank, left, right) in ranks(&cache.by_v) {
-            let d = cache.data.entry(v).or_default();
+        for (e, rank, left, right) in v {
+            let d = cache.data.entry(e).or_default();
             d.v = rank;
             d.v_left = left;
             d.v_right = right;
         }
     }
 
-    /// Fills `out` with how `face`'s parameter directions run at `vertex`. A vertex that is
-    /// not one of the face's vertices leaves `out` as it is.
+    /// Fills `out` with how `face`'s parameter directions run at `vertex`, the tolerant
+    /// way when `tolerant` is set. A vertex that is not one of the face's vertices leaves
+    /// `out` as it is.
     pub fn compute_uv_data_for_vertex<K: UvKernel<Entity = E>>(
         &mut self,
         kernel: &K,
         vertex: E,
         face: E,
         out: &mut UvOrderData,
+        tolerant: bool,
     ) {
         if !self.cache(kernel, face).data.contains_key(&vertex) {
             return;
         }
-        self.compute_face(kernel, face);
+        if tolerant {
+            self.compute_face_tolerant(kernel, face);
+        } else {
+            self.compute_face(kernel, face);
+        }
         if let Some(d) = self.faces.get(&face).and_then(|c| c.data.get(&vertex)) {
             *out = *d;
         }
@@ -197,7 +267,7 @@ mod tests {
         let k = square();
         let mut c = FaceUvDataComputer::new();
         let mut out = UvOrderData::default();
-        c.compute_uv_data_for_vertex(&k, 3, 100, &mut out);
+        c.compute_uv_data_for_vertex(&k, 3, 100, &mut out, false);
         // u list: 1(0),4(0),2(1),3(1); vertex 3 is rank 4 in a run of two.
         // v list: 1(0),2(0),3(1),4(1); vertex 3 is rank 3 in a run of two.
         assert_eq!(
@@ -222,7 +292,7 @@ mod tests {
             order: 9,
             ..UvOrderData::default()
         };
-        c.compute_uv_data_for_vertex(&k, 77, 100, &mut out);
+        c.compute_uv_data_for_vertex(&k, 77, 100, &mut out, false);
         assert_eq!(out.order, 9);
         assert_eq!(out.u, 0);
     }
@@ -245,11 +315,38 @@ mod tests {
         let k = Gap(k);
         let mut c = FaceUvDataComputer::new();
         let mut out = UvOrderData::default();
-        c.compute_uv_data_for_vertex(&k, 2, 1, &mut out);
+        c.compute_uv_data_for_vertex(&k, 2, 1, &mut out, false);
         // u list: 1(0),2(0),4(0),3(1): vertex 2 is rank 2 in a run of three.
         assert_eq!((out.order, out.u, out.u_left, out.u_right), (4, 2, 0, 2));
         // v list: 1(0),2(0),3(1),4(1): rank 2 in a run of two.
         assert_eq!((out.v, out.v_left, out.v_right), (2, 1, 2));
+    }
+
+    #[test]
+    fn tolerant_orders_count_near_keys_equal_and_keep_order_zero() {
+        let mut k = square();
+        k.params.insert(2, (1e-13, 0.0));
+        let mut c = FaceUvDataComputer::new();
+        let mut out = UvOrderData::default();
+        c.compute_uv_data_for_vertex(&k, 2, 1, &mut out, true);
+        // u list: 1(0), 2(1e-13), 4(0) count equal, then 3(1): vertex 2 is rank 2 of a
+        // run of three. The record made with the face keeps order 0.
+        assert_eq!((out.order, out.u, out.u_left, out.u_right), (0, 2, 0, 2));
+        // The exact way, 1e-13 sorts after both zeros and vertex 2 is a run of its own.
+        let mut exact = FaceUvDataComputer::new();
+        exact.compute_uv_data_for_vertex(&k, 2, 1, &mut out, false);
+        assert_eq!((out.order, out.u, out.u_left, out.u_right), (4, 3, 3, 3));
+    }
+
+    #[test]
+    fn tolerant_lists_grow_on_every_call() {
+        let k = square();
+        let mut c = FaceUvDataComputer::new();
+        let mut out = UvOrderData::default();
+        c.compute_uv_data_for_vertex(&k, 1, 1, &mut out, true);
+        c.compute_uv_data_for_vertex(&k, 1, 1, &mut out, true);
+        assert_eq!(c.faces[&1].by_u_tolerant.len(), 8);
+        assert!(c.faces[&1].by_u.is_empty());
     }
 
     #[test]
@@ -258,8 +355,8 @@ mod tests {
         let mut c = FaceUvDataComputer::new();
         let mut a = UvOrderData::default();
         let mut b = UvOrderData::default();
-        c.compute_uv_data_for_vertex(&k, 1, 1, &mut a);
-        c.compute_uv_data_for_vertex(&k, 1, 1, &mut b);
+        c.compute_uv_data_for_vertex(&k, 1, 1, &mut a, false);
+        c.compute_uv_data_for_vertex(&k, 1, 1, &mut b, false);
         assert_eq!(a, b);
         assert_eq!(c.faces[&1].by_u.len(), 4);
     }
