@@ -5,12 +5,17 @@
 pub mod analyzer;
 mod cvty;
 mod discontinuities;
+mod edge;
 pub mod function;
 mod point;
 mod triple;
 
 pub use analyzer::{CvtySegment, calc_cvty_segments};
 pub use cvty::{Cvty, EdgeConvexity};
+pub use edge::{
+    EdgeConvexityType, const_type, edge_convexity, edge_convexity_type, find_connected_faces,
+    tangent_faces,
+};
 pub use point::{CURVATURE_TOL, PointCvty, USE_DEFAULT};
 pub use triple::{FunctionValue, NULL, TripleProduct};
 
