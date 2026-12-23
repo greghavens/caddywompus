@@ -2614,3 +2614,86 @@ fn two_tangent_ellipses_touch() {
         "({x}, {y}, {a})"
     );
 }
+
+/// The x axis of its body as a host curve, `t ∈ [−10, 10]`.
+#[derive(Clone, Debug, PartialEq)]
+struct HostAxis;
+
+impl cw_solver::geom::HostCurve for HostAxis {
+    fn eval(&self, t: f64) -> [cw_solver::geom::V2<f64>; 3] {
+        use cw_solver::geom::V2;
+        [V2::new(t, 0.0), V2::new(1.0, 0.0), V2::new(0.0, 0.0)]
+    }
+    fn range(&self) -> (f64, f64) {
+        (-10.0, 10.0)
+    }
+    fn box_clone(&self) -> Box<dyn cw_solver::geom::HostCurve> {
+        Box::new(self.clone())
+    }
+}
+
+#[test]
+fn a_circle_tangent_to_a_host_curve_touches_it() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.5, 0.4, 0.0));
+    s.set_radius(1, 1.0).unwrap();
+    let h = s
+        .add_constraint(Constraint2D::TangentCircleCurve {
+            geom: pair(1, 0),
+            curve: Box::new(HostRing),
+            bias: Local::pt(2.0, 0.0),
+            aux: [0],
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    let (x, y, _) = pose(&s, 1);
+    assert!((x.hypot(y) - 3.0).abs() < 1e-7, "({x}, {y})");
+}
+
+#[test]
+fn a_host_line_tangent_to_a_host_ring_runs_along_it() {
+    // The axis of body 1 runs leftward at height 2.5, the way the ring's tangent at its
+    // top runs: the tangency brings the axis onto the ring.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.3, 2.5, std::f64::consts::PI));
+    let h = s
+        .add_constraint(Constraint2D::TangentCurves {
+            geom: pair(1, 0),
+            curve1: Box::new(HostAxis),
+            curve2: Box::new(HostRing),
+            bias1: Local::pt(0.3, 0.0),
+            bias2: Local::pt(0.0, 2.0),
+            aux: [0, 0, 0],
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The axis ends 2 from the ring's centre.
+    let (x, y, a) = pose(&s, 1);
+    let off = (a.cos() * -y - a.sin() * -x).abs();
+    assert!((off - 2.0).abs() < 1e-7, "({x}, {y}, {a})");
+}
+
+#[test]
+fn a_host_line_tangent_to_an_ellipse_rests_on_it() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.2, 2.6, 0.05));
+    let h = s
+        .add_constraint(Constraint2D::TangentEllipseCurve {
+            geom: pair(0, 1),
+            ellipse: oval(),
+            curve: Box::new(HostAxis),
+            bias: Local::pt(0.0, 2.0),
+            aux: [0, 0, 0],
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The axis is tangent: its distance from the ellipse point where the tangent runs
+    // along it is zero.
+    assert!(line_off_ellipse(&s) < 1e-7, "{:?}", pose(&s, 1));
+}
