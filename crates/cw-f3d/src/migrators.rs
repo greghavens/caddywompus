@@ -428,7 +428,7 @@ fn body_uuid_output(m: &mut Members<'_>) -> Result<()> {
 }
 
 /// A random (version 4) UUID, 36 lowercase characters, dashed.
-fn random_uuid() -> String {
+pub(crate) fn random_uuid() -> String {
     use std::hash::{BuildHasher, Hasher};
     // each `RandomState` is seeded from the system's random source
     let draw = || {
