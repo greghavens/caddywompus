@@ -50,7 +50,7 @@ use crate::errfile::ErrorEntry;
 pub use crate::errfile::ERROR_FILE;
 use crate::error::{ErrorCode, SimError};
 use crate::jobxml;
-use crate::progress::{self, Frame, PayloadShape};
+use crate::progress::{self, Frame};
 use crate::study::{SolveDetails, SolveDetailsMessage, StudyFuture};
 
 /// The error file name (ext §6.3/§6.4).
@@ -347,21 +347,32 @@ fn parse_frames(raw: &[u8]) -> Vec<Frame> {
     frames
 }
 
-/// The solver's messages (ext §6.5): the wide-string frames at log
-/// severity; a payload that does not decode is skipped.
+/// The solver's messages (ext §6.5): the frames applied through the in-app
+/// [`progress::Receiver`]; its error, warning and log events become solve-details
+/// messages of the matching severity, in arrival order.
 fn progress_messages(frames: &[Frame]) -> Vec<SolveDetailsMessage> {
-    let mut messages = Vec::new();
+    let mut receiver = progress::Receiver::new(progress::ReceiverKind::InApp);
     for frame in frames {
-        if progress::shape_of(frame.id) == Some(PayloadShape::WideStr)
-            && let Ok(text) = progress::read_wide_str(&frame.payload)
-        {
-            messages.push(SolveDetailsMessage::new(
-                SolveDetailsMessageSeverities::LogSolveDetailsMessageSeverity,
-                text,
-            ));
-        }
+        receiver.receive(frame);
     }
-    messages
+    receiver
+        .events()
+        .iter()
+        .map(|event| match event {
+            progress::Event::Error(_, text) => SolveDetailsMessage::new(
+                SolveDetailsMessageSeverities::ErrorSolveDetailsMessageSeverity,
+                text.clone(),
+            ),
+            progress::Event::Warning(_, text) => SolveDetailsMessage::new(
+                SolveDetailsMessageSeverities::WarningSolveDetailsMessageSeverity,
+                text.clone(),
+            ),
+            progress::Event::Log(text) => SolveDetailsMessage::new(
+                SolveDetailsMessageSeverities::LogSolveDetailsMessageSeverity,
+                text.clone(),
+            ),
+        })
+        .collect()
 }
 
 /// Attaches the solver's result files to the study's mesh database
