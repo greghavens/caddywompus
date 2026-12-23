@@ -317,6 +317,9 @@ pub enum MapValue {
     /// [`VECTOR_TYPE`]: the element identifier and the elements, each of that identifier's
     /// variant (vectors of `bool`, of opaque values and of vectors do not exist).
     Vector(NarrowString, Vec<MapValue>),
+    /// A value type, identified by its type id: its members at the version the segment's type
+    /// table records for it.
+    Object(crate::members::Object),
 }
 
 /// The identifiers of the scalar map values, in [`MapValue`] order.
@@ -372,6 +375,7 @@ impl MapValue {
             Self::Strong(_) => 15,
             Self::Passive(_) => 16,
             Self::Vector(..) => return VECTOR_TYPE,
+            Self::Object(o) => return o.type_id,
         };
         SCALAR_TYPES[i]
     }
@@ -423,6 +427,7 @@ impl MapValue {
             Self::Narrow(s) => put_narrow(out, s, BULK)?,
             Self::Wide(s) | Self::Uuid(s) => put_wide(out, s, BULK)?,
             Self::Strong(r) | Self::Passive(r) => r.write(out, g)?,
+            Self::Object(o) => crate::members::encode(out, o, g)?,
             Self::Vector(element, items) => {
                 if !is_vector_element(element.as_bytes()) {
                     return Err(F3dError::invalid(
@@ -481,6 +486,26 @@ impl RecordPrefix {
     /// for a map or vector count above its limit, an unknown value type, a vector of a type
     /// that cannot be an element, or an over-long string.
     pub fn parse(body: &[u8], g: Grammar) -> Result<Self> {
+        Self::parse_in(body, g, &|_| None)
+    }
+
+    /// [`RecordPrefix::parse`] for a body whose segment's type table gives `versions`: the
+    /// version recorded for a type id, by which a value type in the map is read (a type the
+    /// table does not list is read at its registered version).
+    ///
+    /// # Errors
+    ///
+    /// As [`RecordPrefix::parse`], and [`F3dError::Invalid`] for a value type whose layout at
+    /// its version is not known.
+    pub fn parse_in(
+        body: &[u8],
+        g: Grammar,
+        versions: &dyn Fn(&[u8]) -> Option<u32>,
+    ) -> Result<Self> {
+        let cx = crate::members::Context {
+            grammar: g,
+            versions,
+        };
         let mut r = Reader::new(body, BULK);
         let subjects = if r.u8()? == 1 {
             let n = r.count(1)?;
@@ -545,6 +570,8 @@ impl RecordPrefix {
                         )?);
                     }
                     MapValue::Vector(element, items)
+                } else if crate::members::schema(id).is_some() {
+                    MapValue::Object(crate::members::decode(&mut r, id, cx)?)
                 } else {
                     MapValue::read_scalar(&mut r, id, g, at)?
                 };
