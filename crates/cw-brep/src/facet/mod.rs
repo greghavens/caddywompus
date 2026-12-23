@@ -11,7 +11,7 @@ pub mod refinement;
 pub mod seam;
 pub mod spline_grid;
 pub mod split;
-pub mod stdsort;
+pub use cw_geom::stdsort;
 pub mod subdivide;
 
 pub use calculator::{FaceterSettings, TriangleMeshCalculator};
