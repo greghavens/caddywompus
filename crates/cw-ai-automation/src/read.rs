@@ -421,8 +421,8 @@ pub fn run(
         "materialLibraries" => error(
             "material library queries are unavailable: the design layer has no material system",
         ),
-        "selectionSets" => selection_sets(),
-        "selectionSet" => selection_set(args),
+        "selectionSets" => crate::selection_sets::list(design, geometry),
+        "selectionSet" => crate::selection_sets::get(design, args, tokens, geometry),
         "userParameters" => user_parameters(design, args),
         "circularPattern" => pattern_query(design, args, "circular", tokens),
         "feature" => feature_query(design, args, tokens),
@@ -769,22 +769,6 @@ fn edges_by_type(
         })
         .collect();
     maybe_compress("edgesByType", "edges", items, buffers)
-}
-
-// =================================================================== §3.3 selection sets
-
-fn selection_sets() -> Value {
-    // The design holds no named selection sets: discovery returns the empty list.
-    json!({"selectionSets": []})
-}
-
-fn selection_set(args: &Value) -> Value {
-    let Some(name) = arg_str(args, "setName") else {
-        return error("missing required parameter setName");
-    };
-    // The design holds no named selection sets, so every name is unknown: an error
-    // naming the set.
-    error(format!("unknown selection set {name}"))
 }
 
 // =================================================================== §3.6 parameters
