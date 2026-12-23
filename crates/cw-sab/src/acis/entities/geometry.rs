@@ -38,6 +38,12 @@ pub fn trim_curve(curve: &Curve3D, p0: Point3, p1: Point3, closed: bool) -> Resu
         let y = normal.cross(refv);
         d.dot(y).atan2(d.dot(refv)).rem_euclid(2.0 * PI)
     };
+    // The vertices of a stored body sit on their curves only to the file's tolerance
+    // (a vertex a little above a circle's plane is common), while the kernel wants an
+    // edge's curve to end on its vertices. A circle is therefore rebuilt through them: a
+    // closed one moved along its axis to the vertex's height with the vertex's distance
+    // from the axis as radius, an open one through both vertices and the stored circle's
+    // point halfway between them.
     let circle = |center: Point3, normal: Vector3, radius: f64| -> Result<Curve3D> {
         let d = p0 - center;
         let refv = d - normal * d.dot(normal);
@@ -45,16 +51,34 @@ pub fn trim_curve(curve: &Curve3D, p0: Point3, p1: Point3, closed: bool) -> Resu
             return Err(invalid("edge vertex on the circle axis"));
         }
         let refv = refv.normalized();
-        let end = if closed {
-            2.0 * PI
-        } else {
-            angle(center, normal, refv, p1)
-        };
+        if closed {
+            let center = center + normal * d.dot(normal);
+            let radius = center.distance_to(p0);
+            return Ok(Curve3D::Arc(
+                cw_geom::Arc3D::create_by_center(center, normal, refv, radius, 0.0, 2.0 * PI)
+                    .map_err(geom)?,
+            ));
+        }
+        let end = angle(center, normal, refv, p1);
         let end = if end <= 1e-12 { 2.0 * PI } else { end };
-        Ok(Curve3D::Arc(
-            cw_geom::Arc3D::create_by_center(center, normal, refv, radius, 0.0, end)
-                .map_err(geom)?,
-        ))
+        let y = normal.cross(refv);
+        let half = end / 2.0;
+        let mid = center + (refv * half.cos() + y * half.sin()) * radius;
+        let arc = cw_geom::Arc3D::create_by_three_points(p0, mid, p1).map_err(geom)?;
+        // Three points too close to a line for a circumcircle keep the stored circle.
+        let r = arc.parameter_range();
+        let hits = |t: f64, p: Point3| {
+            arc.evaluate(t, 0)
+                .is_ok_and(|e| e.point.distance_to(p) <= 1e-12 * radius.max(1.0))
+        };
+        if arc.radius().is_finite() && hits(r.start, p0) && hits(r.end, p1) {
+            Ok(Curve3D::Arc(arc))
+        } else {
+            Ok(Curve3D::Arc(
+                cw_geom::Arc3D::create_by_center(center, normal, refv, radius, 0.0, end)
+                    .map_err(geom)?,
+            ))
+        }
     };
     match curve {
         Curve3D::Line(_) | Curve3D::InfiniteLine(_) => {
@@ -68,7 +92,7 @@ pub fn trim_curve(curve: &Curve3D, p0: Point3, p1: Point3, closed: bool) -> Resu
         Curve3D::Circle(c) => {
             if closed
                 && c.evaluate(c.parameter_range().start, 0)
-                    .is_ok_and(|d| d.point.distance_to(p0) < 1e-9)
+                    .is_ok_and(|d| d.point.distance_to(p0) <= 1e-12)
             {
                 return Ok(curve.clone());
             }
@@ -92,6 +116,35 @@ pub fn trim_curve(curve: &Curve3D, p0: Point3, p1: Point3, closed: bool) -> Resu
             };
             let major = major.normalized();
             let y = normal.cross(major);
+            // As for circles, the ellipse is fitted to its vertices: moved along its
+            // normal to their height, and its radii set so that both lie on it (one
+            // vertex: both radii scaled alike).
+            let h0 = (p0 - center).dot(normal);
+            let h1 = (p1 - center).dot(normal);
+            let center = center + normal * ((h0 + h1) / 2.0);
+            let uv = |p: Point3| {
+                let d = p - center;
+                (d.dot(major), d.dot(y))
+            };
+            let ((u0, v0), (u1, v1)) = (uv(p0), uv(p1));
+            let scaled = || {
+                let k = ((u0 / a).powi(2) + (v0 / b).powi(2)).sqrt();
+                (a * k, b * k)
+            };
+            let (a, b) = if closed {
+                scaled()
+            } else {
+                // u²/a² + v²/b² = 1 at both vertices, linear in 1/a² and 1/b².
+                let det = u0 * u0 * v1 * v1 - u1 * u1 * v0 * v0;
+                let ia = (v1 * v1 - v0 * v0) / det;
+                let ib = (u0 * u0 - u1 * u1) / det;
+                let near = |r: f64, old: f64| r.is_finite() && (r - old).abs() <= 1e-6 * old;
+                if ia > 0.0 && ib > 0.0 && near(1.0 / ia.sqrt(), a) && near(1.0 / ib.sqrt(), b) {
+                    (1.0 / ia.sqrt(), 1.0 / ib.sqrt())
+                } else {
+                    scaled()
+                }
+            };
             let t = |p: Point3| {
                 let d = p - center;
                 (d.dot(y) / b).atan2(d.dot(major) / a)
