@@ -372,6 +372,15 @@ pub enum FeatureGeometry {
         /// Whether the tool bodies stay.
         keep_tools: bool,
     },
+    /// A mirror of feature entries across a plane.
+    Mirror {
+        /// The mirrored feature entry indexes.
+        features: Vec<u64>,
+        /// A point on the mirror plane (cm).
+        origin: [f64; 3],
+        /// The mirror plane's normal.
+        normal: [f64; 3],
+    },
     /// A circular pattern of feature entries around an axis.
     CircularPattern {
         /// The patterned feature entry indexes.
@@ -425,10 +434,164 @@ pub struct BlendEdge {
     pub inside: [[f64; 3]; 2],
 }
 
+/// What a tool body was built from, so a mirror can build its mirror image anew (a
+/// reflected body comes out inside out).
+#[derive(Clone, Debug)]
+enum ToolSource {
+    /// A profile swept along its plane's normal.
+    Extrude {
+        plane: SketchPlane,
+        profile: SketchProfile,
+        distance: f64,
+    },
+    /// A simple hole.
+    Hole {
+        point: [f64; 3],
+        direction: [f64; 3],
+        diameter: f64,
+        depth: f64,
+    },
+    /// A primitive.
+    Primitive {
+        shape: PrimitiveShape,
+        plane: SketchPlane,
+        values: Vec<f64>,
+    },
+    /// A blend's cut.
+    Blend {
+        edge: BlendEdge,
+        size: f64,
+        chamfer: bool,
+    },
+}
+
+impl ToolSource {
+    /// The tool body, and the padded body of an extrude.
+    fn build(&self) -> Option<(BRepBody, Option<BRepBody>)> {
+        match self {
+            Self::Extrude {
+                plane,
+                profile,
+                distance,
+            } => {
+                let body = extrude_body(plane, profile, *distance, 0.0)?;
+                let pad = distance.abs() * 1e-4 + 1e-5;
+                Some((body, extrude_body(plane, profile, *distance, pad)))
+            }
+            Self::Hole {
+                point,
+                direction,
+                diameter,
+                depth,
+            } => Some((hole_body(*point, *direction, *diameter, *depth)?, None)),
+            Self::Primitive {
+                shape,
+                plane,
+                values,
+            } => Some((primitive_body(*shape, plane, values)?, None)),
+            Self::Blend {
+                edge,
+                size,
+                chamfer,
+            } => Some((blend_tool(edge, *size, *chamfer)?, None)),
+        }
+    }
+
+    /// The source moved by `point` and `vector` maps; `improper` for a reflection, where
+    /// a plane's axes swap (and the sketch coordinates with them) to keep it right-handed.
+    fn mapped(
+        &self,
+        point: &dyn Fn([f64; 3]) -> [f64; 3],
+        vector: &dyn Fn([f64; 3]) -> [f64; 3],
+        improper: bool,
+    ) -> Self {
+        let plane_map = |p: &SketchPlane| {
+            if improper {
+                SketchPlane {
+                    origin: point(p.origin),
+                    x_axis: vector(p.y_axis),
+                    y_axis: vector(p.x_axis),
+                }
+            } else {
+                SketchPlane {
+                    origin: point(p.origin),
+                    x_axis: vector(p.x_axis),
+                    y_axis: vector(p.y_axis),
+                }
+            }
+        };
+        let swap = |q: [f64; 2]| if improper { [q[1], q[0]] } else { q };
+        let loop_map = |l: &ProfileLoop| match l {
+            ProfileLoop::Polygon(ps) => ProfileLoop::Polygon(ps.iter().map(|q| swap(*q)).collect()),
+            ProfileLoop::Circle { center, radius } => ProfileLoop::Circle {
+                center: swap(*center),
+                radius: *radius,
+            },
+        };
+        match self {
+            Self::Extrude {
+                plane,
+                profile,
+                distance,
+            } => Self::Extrude {
+                plane: plane_map(plane),
+                profile: SketchProfile {
+                    outer: loop_map(&profile.outer),
+                    voids: profile.voids.iter().map(loop_map).collect(),
+                },
+                distance: *distance,
+            },
+            Self::Hole {
+                point: p,
+                direction,
+                diameter,
+                depth,
+            } => Self::Hole {
+                point: point(*p),
+                direction: vector(*direction),
+                diameter: *diameter,
+                depth: *depth,
+            },
+            Self::Primitive {
+                shape,
+                plane,
+                values,
+            } => {
+                let mut values = values.clone();
+                // The box's length and width follow its swapped axes.
+                if improper && *shape == PrimitiveShape::Box && values.len() >= 2 {
+                    values.swap(0, 1);
+                }
+                Self::Primitive {
+                    shape: *shape,
+                    plane: plane_map(plane),
+                    values,
+                }
+            }
+            Self::Blend {
+                edge,
+                size,
+                chamfer,
+            } => Self::Blend {
+                edge: BlendEdge {
+                    start: point(edge.start),
+                    end: point(edge.end),
+                    normals: edge.normals.map(|n| vector(n)),
+                    inside: edge.inside.map(|q| point(q)),
+                },
+                size: *size,
+                chamfer: *chamfer,
+            },
+        }
+    }
+}
+
 /// A tool body and how it combines.
 #[derive(Clone, Debug)]
 struct Tool {
     body: BRepBody,
+    /// What it was built from.
+    source: Option<ToolSource>,
     /// The same tool reaching a little past its ends, for faces the kernel cannot
     /// resolve where they coincide with a target's.
     padded: Option<BRepBody>,
@@ -476,6 +639,11 @@ pub(crate) fn build_bodies<'a>(
                     body,
                     padded: extrude_body(&plane, &profile, distance, pad),
                     operation: *operation,
+                    source: Some(ToolSource::Extrude {
+                        plane,
+                        profile,
+                        distance,
+                    }),
                 };
                 apply_tool(&mut bodies, &tool);
                 tools.push((f.index, tool));
@@ -494,6 +662,12 @@ pub(crate) fn build_bodies<'a>(
                     body,
                     padded: None,
                     operation: BodyOperation::Cut,
+                    source: Some(ToolSource::Hole {
+                        point: *point,
+                        direction: *direction,
+                        diameter,
+                        depth,
+                    }),
                 };
                 apply_tool(&mut bodies, &tool);
                 tools.push((f.index, tool));
@@ -518,6 +692,11 @@ pub(crate) fn build_bodies<'a>(
                     body,
                     padded: None,
                     operation: *operation,
+                    source: Some(ToolSource::Primitive {
+                        shape: *shape,
+                        plane: *plane,
+                        values,
+                    }),
                 };
                 apply_tool(&mut bodies, &tool);
                 tools.push((f.index, tool));
@@ -539,8 +718,59 @@ pub(crate) fn build_bodies<'a>(
                         body,
                         padded: None,
                         operation: BodyOperation::Cut,
+                        source: Some(ToolSource::Blend {
+                            edge: *edge,
+                            size: value,
+                            chamfer: *chamfer,
+                        }),
                     };
                     apply_tool(&mut bodies, &tool);
+                    tools.push((f.index, tool));
+                }
+            }
+            FeatureGeometry::Mirror {
+                features: inputs,
+                origin,
+                normal,
+            } => {
+                let n = vec3(*normal);
+                let l = n.length();
+                if !exceeds(l, 1e-12) {
+                    continue;
+                }
+                let n = n * (1.0 / l);
+                let d = vec3(*origin).dot(n);
+                let sources: Vec<Tool> = inputs
+                    .iter()
+                    .flat_map(|i| tools.iter().filter(move |(k, _)| k == i).map(|(_, t)| t.clone()))
+                    .collect();
+                let mut added = Vec::new();
+                for source in &sources {
+                    let Some(from) = &source.source else {
+                        continue;
+                    };
+                    let point = |p: [f64; 3]| {
+                        let k = vec3(p).dot(n) - d;
+                        [p[0] - 2.0 * k * n.x, p[1] - 2.0 * k * n.y, p[2] - 2.0 * k * n.z]
+                    };
+                    let vector = |v: [f64; 3]| {
+                        let k = vec3(v).dot(n);
+                        [v[0] - 2.0 * k * n.x, v[1] - 2.0 * k * n.y, v[2] - 2.0 * k * n.z]
+                    };
+                    let image = from.mapped(&point, &vector, true);
+                    let Some((body, padded)) = image.build() else {
+                        continue;
+                    };
+                    let tool = Tool {
+                        body,
+                        padded,
+                        operation: source.operation,
+                        source: Some(image),
+                    };
+                    apply_tool(&mut bodies, &tool);
+                    added.push(tool);
+                }
+                for tool in added {
                     tools.push((f.index, tool));
                 }
             }
@@ -639,6 +869,15 @@ pub(crate) fn build_bodies<'a>(
                                 body,
                                 padded: source.padded.as_ref().and_then(shift),
                                 operation: source.operation,
+                                source: source.source.as_ref().map(|s| {
+                                    s.mapped(
+                                        &|p| {
+                                            [p[0] + offset.x, p[1] + offset.y, p[2] + offset.z]
+                                        },
+                                        &|v| v,
+                                        false,
+                                    )
+                                }),
                             };
                             apply_tool(&mut bodies, &tool);
                             added.push(tool);
@@ -699,6 +938,17 @@ pub(crate) fn build_bodies<'a>(
                             body,
                             padded: source.padded.as_ref().and_then(turn),
                             operation: source.operation,
+                            source: source.source.as_ref().map(|s| {
+                                let pt = |p: [f64; 3]| {
+                                    let q = point3(p).transformed(&matrix);
+                                    [q.x, q.y, q.z]
+                                };
+                                let vc = |v: [f64; 3]| {
+                                    let w = matrix.transform_vector(vec3(v));
+                                    [w.x, w.y, w.z]
+                                };
+                                s.mapped(&pt, &vc, false)
+                            }),
                         };
                         apply_tool(&mut bodies, &tool);
                         added.push(tool);
