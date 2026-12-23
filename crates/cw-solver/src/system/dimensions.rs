@@ -132,8 +132,8 @@ impl ConstraintSystem {
     }
 
     /// Lets variable `var` of the equation system drive the value of distance `id` (an
-    /// unsigned point-point distance, a point-line distance or a signed point-line
-    /// distance), or detaches it (`None`).
+    /// unsigned point-point distance, a point-line distance, a signed point-line distance
+    /// or the gap of a line-circle tangency), or detaches it (`None`).
     ///
     /// # Errors
     /// [`SolverError::InvalidHandle`] for another constraint or an unknown variable.
@@ -146,7 +146,8 @@ impl ConstraintSystem {
             Some(
                 Constraint2D::PointPointDistance { signed: false, .. }
                 | Constraint2D::PointLineDistance { .. }
-                | Constraint2D::SignedPointLineDistance { .. },
+                | Constraint2D::SignedPointLineDistance { .. }
+                | Constraint2D::TangentLineCircle { .. },
             ) => {}
             _ => return Err(SolverError::InvalidHandle),
         }
@@ -234,7 +235,7 @@ impl ConstraintSystem {
         e.set_value(v, x);
     }
 
-    fn dim_constant(&self, d: DimVar) -> bool {
+    pub(super) fn dim_constant(&self, d: DimVar) -> bool {
         let (e, v) = self.system(d);
         e.is_constant(v)
     }
@@ -456,6 +457,19 @@ impl ConstraintSystem {
                 Some(u.cross(p.minus(l1)))
             }
             Constraint2D::OffsetCircles { .. } => Some(0.0),
+            // A tangency measures the signed distance from the line of the circle's point
+            // nearest it.
+            Constraint2D::TangentLineCircle {
+                geom, line1, line2, ..
+            } => {
+                let (lb, cb) = (geom.body_a?, geom.body_b?);
+                let l1 = pt(lb, *line1);
+                let u = pt(lb, *line2).minus(l1).unit();
+                let c = pt(cb, crate::constraints::Local::pt(0.0, 0.0));
+                let foot = l1.plus(u.scale(c.minus(l1).dot(u)));
+                let near = c.plus(foot.minus(c).unit().scale(self.radius(cb).unwrap_or(0.0)));
+                Some(u.cross(near.minus(l1)))
+            }
             _ => None,
         }
     }
@@ -738,6 +752,13 @@ impl ConstraintSystem {
                 line2,
                 var,
             },
+            // A tangency keeps its form: its build reads the variable; the gap is the
+            // variable's value.
+            c @ Constraint2D::TangentLineCircle { .. } => {
+                let mut c = c;
+                *c.value_mut()? = self.dim_value(var);
+                c
+            }
             Constraint2D::OffsetCircles { geom, swap, .. } => {
                 Constraint2D::OffsetCirclesVar { geom, swap, var }
             }
