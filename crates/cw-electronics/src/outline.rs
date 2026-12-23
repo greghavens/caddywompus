@@ -1,0 +1,244 @@
+//! Object outlines as the design-rule check and copper pours build them.
+//!
+//! Round shapes are approximated by polygons whose vertex count follows a fixed
+//! tolerance table, and every outline is built from contours with a known
+//! orientation. Coordinates are internal units (320000 per millimetre).
+
+use std::f64::consts::{PI, TAU};
+
+/// The polygon tolerance in internal units for a tolerance code: a code of 0 or
+/// more stands for itself; -4 is 1600, -3 and -2 are 16000, any other negative
+/// code is 320.
+fn tolerance(code: i32) -> f64 {
+    match code {
+        -4 => 1600.0,
+        -3 | -2 => 16000.0,
+        c if c < 0 => 320.0,
+        _ => 1.0,
+    }
+}
+
+/// `1 / cos(pi / n) - 1` for `n` in 8..=256: the relative gap a regular `n`-gon
+/// circumscribing a circle leaves at its corners.
+fn gap(n: i32) -> f64 {
+    1.0 / (PI / f64::from(n)).cos() - 1.0
+}
+
+/// The number of vertices a full circle of `radius` gets: the fewest from 8 to
+/// 256 whose corner gap stays within the tolerance.
+///
+/// A tolerance code of 0 or more replaces the radius by twice the code with a
+/// tolerance of 1; a negative code keeps the radius with the tolerance of
+/// [`tolerance`]. A radius of 0 or less, or a tolerance coarser than an octagon
+/// needs, gives 8. With a sweep angle (radians) the result is instead the number
+/// of points an arc of that sweep gets: `floor(n * sweep / 2pi) + 1`.
+#[must_use]
+pub fn segment_count(radius: f64, code: i32, sweep: Option<f64>) -> i32 {
+    let (tol, r) = if code < 0 {
+        (tolerance(code), radius)
+    } else {
+        (1.0, f64::from(code) + f64::from(code))
+    };
+    let n = if r <= 0.0 || gap(8) < tol / r {
+        8
+    } else {
+        let (mut lo, mut hi) = (8, 256);
+        while hi - lo > 1 {
+            let mid = (hi + lo) / 2;
+            if gap(mid) <= tol / r {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        hi
+    };
+    match sweep {
+        None => n,
+        // The original truncates `n * sweep / -2pi` toward zero.
+        #[allow(clippy::cast_possible_truncation)]
+        Some(a) => 1 - ((f64::from(n) * a) / -TAU) as i32,
+    }
+}
+
+/// Rounds half away from zero to a whole internal unit.
+#[must_use]
+pub fn round(v: f64) -> i32 {
+    let r = if v >= 0.0 {
+        (v + 0.5).floor()
+    } else {
+        (v - 0.5).ceil()
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        r as i32
+    }
+}
+
+/// A closed contour: its vertices (the first not repeated at the end) and whether
+/// it runs clockwise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contour {
+    /// The vertices.
+    pub points: Vec<(i32, i32)>,
+    /// Whether the contour runs clockwise.
+    pub clockwise: bool,
+}
+
+fn cross_sign(a: (i32, i32), b: (i32, i32), c: (i32, i32)) -> i32 {
+    // The differences are taken in 32 bits, as the original does.
+    let v = i64::from(c.1.wrapping_sub(b.1)) * i64::from(b.0.wrapping_sub(a.0))
+        - i64::from(b.1.wrapping_sub(a.1)) * i64::from(c.0.wrapping_sub(b.0));
+    v.signum() as i32
+}
+
+impl Contour {
+    /// Closes a run of vertices into a contour and finds its orientation.
+    ///
+    /// The turn at the first vertex of smallest x decides (the first vertex stands
+    /// in for itself at the end, so it has a predecessor). Where that turn is
+    /// straight, the turning angles along the run are summed instead and a
+    /// negative sum means clockwise.
+    #[must_use]
+    pub fn close(points: Vec<(i32, i32)>) -> Self {
+        let n = points.len();
+        if n == 0 {
+            return Self {
+                points,
+                clockwise: false,
+            };
+        }
+        let mut ring = points.clone();
+        ring.push(points[0]);
+        let mut at = 0;
+        let mut min = i32::MAX;
+        for (i, p) in points.iter().enumerate() {
+            if p.0 < min {
+                min = p.0;
+                at = i;
+            }
+        }
+        let at = if at == 0 { n } else { at };
+        let s = cross_sign(ring[at - 1], ring[at], ring[(at + 1) % n]);
+        let clockwise = if s == 0 {
+            let mut sum = 0.0;
+            let mut prev_angle = 0.0;
+            for w in ring.windows(2) {
+                let a = (f64::from(w[1].1) - f64::from(w[0].1))
+                    .atan2(f64::from(w[1].0) - f64::from(w[0].0));
+                let mut d = (a - prev_angle) - PI;
+                while d < 0.0 {
+                    d += TAU;
+                }
+                if d != 0.0 {
+                    sum += d - PI;
+                    prev_angle = a;
+                }
+            }
+            sum < 0.0
+        } else {
+            s == -1
+        };
+        Self { points, clockwise }
+    }
+}
+
+/// A circle of `diameter` (at least 4) around `(cx, cy)` as a polygon
+/// circumscribing it.
+///
+/// The vertex count is [`segment_count`] for half the diameter, rounded up to a
+/// multiple of `multiple` when that is not 0 and then up to a multiple of 8. The
+/// vertex past `start` (radians) by half a step is the last one, the vertices run
+/// clockwise, and each quarter is mirrored from the first so the polygon is
+/// symmetric.
+#[must_use]
+pub fn circle(cx: i32, cy: i32, diameter: i32, code: i32, start: f64, multiple: i32) -> Contour {
+    let d = diameter.max(4);
+    let mut n = segment_count(f64::from(d / 2), code, None);
+    if multiple != 0 {
+        n = (n - 1) - (n - 1) % multiple + multiple;
+    }
+    let q = ((n - 1) / 8) * 2 + 2;
+    let total = q * 4;
+    let step = TAU / f64::from(total);
+    let mut a = start + step * 0.5;
+    let r = (f64::from(d) * 0.5) / (step * 0.5).cos();
+    #[allow(clippy::cast_sign_loss)]
+    let mut pts = vec![(0, 0); total as usize];
+    #[allow(clippy::cast_sign_loss)]
+    let put = |pts: &mut Vec<(i32, i32)>, i: i32, p: (i32, i32)| pts[(i - 1) as usize] = p;
+    for k in 0..q {
+        let c = round(a.cos() * r);
+        let s = round(a.sin() * r);
+        a += step;
+        put(&mut pts, total - k, (c + cx, s + cy));
+        put(&mut pts, total - k - q, (cx - s, c + cy));
+        put(&mut pts, total - k - 2 * q, (cx - c, cy - s));
+        put(&mut pts, q - k, (s + cx, cy - c));
+    }
+    Contour::close(pts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_counts_follow_the_gap_table() {
+        // No radius, or a radius so small an octagon is within tolerance: 8.
+        assert_eq!(segment_count(0.0, -1, None), 8);
+        assert_eq!(segment_count(100.0, -1, None), 8);
+        // A 1 mm radius at the 1 um tolerance: the fewest n with gap(n) <= 1/1000.
+        let n = segment_count(320_000.0, -1, None);
+        assert!(gap(n) <= 320.0 / 320_000.0 && gap(n - 1) > 320.0 / 320_000.0);
+        // A huge radius stops at 256.
+        assert_eq!(segment_count(1e12, -1, None), 256);
+        // Coarser tolerance codes need fewer vertices.
+        assert!(segment_count(320_000.0, -2, None) < segment_count(320_000.0, -4, None));
+        // A non-negative code stands for twice itself as the radius, at tolerance 1.
+        let n = segment_count(5.0, 1000, None);
+        assert!(gap(n) <= 1.0 / 2000.0 && gap(n - 1) > 1.0 / 2000.0);
+        // An arc: floor(n * sweep / 2pi) + 1 points.
+        assert_eq!(segment_count(1e12, -1, Some(PI)), 129);
+        assert_eq!(segment_count(1e12, -1, Some(PI / 3.0)), 43);
+    }
+
+    #[test]
+    fn circles_are_symmetric_and_clockwise() {
+        let c = circle(0, 0, 640_000, -1, 0.0, 0);
+        let n = c.points.len();
+        assert_eq!(n % 8, 0);
+        // The vertices run clockwise: the last is the first one past the start.
+        assert!(c.clockwise);
+        // Every vertex lies on (or just outside) the circle, by the circumscribed radius.
+        let step = TAU / n as f64;
+        let r = 320_000.0 / (step / 2.0).cos();
+        for p in &c.points {
+            let d = (f64::from(p.0).powi(2) + f64::from(p.1).powi(2)).sqrt();
+            assert!((d - r).abs() < 1.0, "{p:?}");
+        }
+        // Quarter turns map the polygon onto itself.
+        for p in &c.points {
+            assert!(c.points.contains(&(-p.1, p.0)));
+        }
+        let last = c.points[n - 1];
+        assert!(last.0 > 0 && last.1 > 0);
+        // A tiny diameter is raised to 4 and gets 8 vertices.
+        assert_eq!(circle(10, 10, 1, -1, 0.0, 0).points.len(), 8);
+        // A multiple rounds the vertex count up first.
+        let m = circle(0, 0, 640_000, -1, 0.0, 12);
+        assert_eq!(m.points.len() % 8, 0);
+        assert!(m.points.len() >= n);
+    }
+
+    #[test]
+    fn orientation_uses_the_leftmost_turn_or_the_angle_sum() {
+        let ccw = Contour::close(vec![(0, 0), (10, 0), (10, 10), (0, 10)]);
+        assert!(!ccw.clockwise);
+        let cw = Contour::close(vec![(0, 0), (0, 10), (10, 10), (10, 0)]);
+        assert!(cw.clockwise);
+        // The leftmost vertex is on a straight run: the angle sum decides.
+        let straight = Contour::close(vec![(0, 5), (0, 10), (10, 10), (10, 0), (0, 0)]);
+        assert!(straight.clockwise);
+    }
+}
