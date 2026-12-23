@@ -6,6 +6,7 @@
 //! restore carries on; nothing is recovered when carrying on, the value read is kept.
 
 use crate::error::Result;
+use crate::plane::{NO_U_AXIS_CODE, UAxis, restored_u_axis};
 use crate::subtype::{Base, Curve, Def, Family, Obj, Sub, Surf};
 
 /// Approximation levels of curve and surface data.
@@ -140,10 +141,16 @@ impl Sub<'_, '_> {
         let surf = match kind {
             b"plane" => {
                 self.pos()?;
-                self.uvec()?;
-                if self.v >= 10300 {
-                    self.vec()?;
+                let normal = self.uvec()?;
+                let stored = if self.v >= 10300 {
+                    let u = self.vec()?;
                     self.log("forward_v", "reverse_v")?;
+                    Some(u)
+                } else {
+                    None
+                };
+                if restored_u_axis(normal, stored) == UAxis::Fails {
+                    return Err(self.hard(NO_U_AXIS_CODE, "plane without a U axis", at));
                 }
                 Surf::Plane
             }
