@@ -33,6 +33,19 @@ pub struct Pose<R> {
     pub ty: R,
 }
 
+impl Pose<f64> {
+    /// A global point in the body's local frame (the inverse of [`Self::point`]).
+    #[must_use]
+    pub fn inverse_point(&self, w: V2<f64>) -> V2<f64> {
+        let det = self.a00 * self.a11 - self.a01 * self.a10;
+        let (dx, dy) = (w.x - self.tx, w.y - self.ty);
+        V2::new(
+            (self.a11 * dx - self.a01 * dy) / det,
+            (self.a00 * dy - self.a10 * dx) / det,
+        )
+    }
+}
+
 impl<R: Real> Pose<R> {
     /// The pose of rotation unknowns `(p0, p1)` (`p0 = cos θ`, `p1 = −sin θ` for a unit
     /// rotation by θ) and translation `(tx, ty)`.
@@ -62,6 +75,15 @@ impl<R: Real> Pose<R> {
     /// A body-local point in global coordinates.
     #[must_use]
     pub fn point(&self, l: Local) -> V2<R> {
+        V2::new(
+            self.a00 * l.x + self.a01 * l.y + self.tx,
+            self.a10 * l.x + self.a11 * l.y + self.ty,
+        )
+    }
+
+    /// A body-local point given over the scalar type in global coordinates.
+    #[must_use]
+    pub fn point_r(&self, l: V2<R>) -> V2<R> {
         V2::new(
             self.a00 * l.x + self.a01 * l.y + self.tx,
             self.a10 * l.x + self.a11 * l.y + self.ty,
@@ -467,6 +489,18 @@ pub enum Constraint2D {
         axis2: Local,
         axis_body: usize,
     },
+    /// Point `point` on body A on ellipse `ellipse` (in body B's frame), at the curve
+    /// parameter held by auxiliary variable `param`. Two equation rows, the point minus the
+    /// ellipse point at the parameter; the met row is their distance, met at or below the
+    /// linear tolerance. With `at_vertex` the point is the ellipse's major vertex (the
+    /// point at parameter zero): it is solved as a coincidence with that vertex.
+    PointOnEllipse {
+        geom: BodyPair,
+        point: Local,
+        ellipse: crate::geom::Ellipse,
+        param: usize,
+        at_vertex: bool,
+    },
     /// Point-point distance driven by dimension variable `var`: one row `d − |v|`, none
     /// while `d²` is below `1e-18`. Its derivative along the variable is taken as `−1`
     /// whatever the variable's sign.
@@ -565,6 +599,7 @@ impl Constraint2D {
             | Self::SymmetricCircles { geom, .. }
             | Self::SymmetricDirections { geom, .. }
             | Self::SymmetricLines { geom, .. }
+            | Self::PointOnEllipse { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
             | Self::PointLineVarDistance { geom, .. }
             | Self::SignedPointLineVarDistance { geom, .. }
@@ -636,6 +671,7 @@ impl Constraint2D {
             | Self::OffsetCircles { .. }
             | Self::OffsetCirclesVar { .. } => 2,
             Self::SignedCircleDistance { .. } => 3,
+            Self::PointOnEllipse { .. } => 2,
             _ => 1,
         }
     }
@@ -721,6 +757,7 @@ impl Constraint2D {
     pub fn aux_ids(&self) -> &[usize] {
         match self {
             Self::SignedCircleDistance { sqrt, .. } => sqrt,
+            Self::PointOnEllipse { param, .. } => std::slice::from_ref(param),
             _ => &[],
         }
     }
@@ -783,7 +820,8 @@ impl Constraint2D {
             Self::EqualRadii { .. }
             | Self::CircleDistance { .. }
             | Self::SignedCircleDistance { .. }
-            | Self::CircleVarDistance { .. } => 14,
+            | Self::CircleVarDistance { .. }
+            | Self::PointOnEllipse { .. } => 14,
             Self::OffsetCircles { .. } | Self::OffsetCirclesVar { .. } => 3,
             Self::EqualPointLineDistances { .. } => 13,
         }
@@ -820,6 +858,7 @@ impl Constraint2D {
             Self::SymmetricCircles { .. } => "SymmetricCircles",
             Self::SymmetricDirections { .. } => "SymmetricDirections",
             Self::SymmetricLines { .. } => "SymmetricLines",
+            Self::PointOnEllipse { .. } => "PointOnEllipse",
             Self::AngleLimit { .. } => "AngleLimit",
             Self::PointPointVarDistance { .. } => "PointPointVarDistance",
             Self::PointLineVarDistance { .. } => "PointLineVarDistance",
@@ -924,6 +963,7 @@ impl Constraint2D {
             | Self::PointLineLimit { geom, .. }
             | Self::PointOnLine { geom, .. }
             | Self::AngleLimit { geom, .. }
+            | Self::PointOnEllipse { geom, .. }
             | Self::SymmetricLines { geom, .. }
             | Self::SymmetricDirections { geom, .. }
             | Self::SymmetricCircles { geom, .. }
@@ -1536,6 +1576,25 @@ impl Constraint2D {
                 };
             }
             Self::SymmetricDirections { .. } | Self::SymmetricLines { .. } => out[0] = R::c(0.0),
+            Self::PointOnEllipse {
+                geom,
+                point,
+                ellipse,
+                param,
+                ..
+            } => {
+                let p = pt(geom.body_a.unwrap(), *point);
+                let e = ctx
+                    .pose(geom.body_b.unwrap())
+                    .point_r(ellipse.point(ctx.aux(*param)));
+                let d = p.minus(e);
+                if equations {
+                    out[0] = d.x;
+                    out[1] = d.y;
+                } else {
+                    out[0] = d.len();
+                }
+            }
             Self::SymmetricCircles {
                 geom,
                 line1,
