@@ -3150,6 +3150,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::AngleLimit { geom, .. }
         | Constraint2D::MirroredPoints { geom, .. }
         | Constraint2D::SymmetricCircles { geom, .. }
+        | Constraint2D::SymmetricDirections { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
         | Constraint2D::PointLineVarDistance { geom, .. }
         | Constraint2D::SignedPointLineVarDistance { geom, .. }
@@ -3201,7 +3202,8 @@ fn remap_body_indices(c: &mut Constraint2D, removed: usize, f: impl Fn(usize) ->
             *line1_body = f(*line1_body);
             *line2_body = f(*line2_body);
         }
-        Constraint2D::SymmetricCircles { line_body, .. } => *line_body = f(*line_body),
+        Constraint2D::SymmetricCircles { line_body, .. }
+        | Constraint2D::SymmetricDirections { line_body, .. } => *line_body = f(*line_body),
         _ => {}
     }
 }
@@ -3367,6 +3369,9 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Body(*line2_body));
         }
         Constraint2D::SymmetricCircles {
+            geom, line_body, ..
+        }
+        | Constraint2D::SymmetricDirections {
             geom, line_body, ..
         } => {
             push_geom(*geom);
