@@ -384,6 +384,9 @@ pub struct PmiAnnotation {
     /// `referencedEntities`.
     pub referenced_entities: Vec<EntityRef>,
     parent: Option<PmiId>,
+    /// Whether an imported folder groups annotations by their geometry; the contents of
+    /// such a folder stay in the collection's listing.
+    pub is_geometry_group: bool,
     /// The kind-specific data.
     pub kind: PmiKind,
 }
@@ -410,6 +413,7 @@ impl PmiAnnotation {
             is_out_of_date: false,
             referenced_entities: referenced,
             parent: None,
+            is_geometry_group: false,
             kind: PmiKind::Imported(data),
         }
     }
@@ -428,6 +432,7 @@ impl PmiAnnotation {
             is_out_of_date: false,
             referenced_entities: referenced,
             parent: None,
+            is_geometry_group: false,
             kind,
         }
     }
@@ -615,10 +620,11 @@ impl PmiAnnotations {
         Ok(id)
     }
 
-    /// `count`: every annotation, nested folder contents included.
+    /// `count`: every annotation of the listing; a folder's contents are listed only when
+    /// it groups by geometry.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.items.len()
+        self.view(None).count()
     }
 
     /// One annotation.
@@ -643,9 +649,44 @@ impl PmiAnnotations {
             .ok_or_else(|| ApiError::deleted("the annotation no longer exists"))
     }
 
+    /// The annotations depth first, each followed by its contents; with `skip_hidden`, the
+    /// contents of a folder that does not group by geometry are left out.
+    fn walk(&self, skip_hidden: bool) -> Vec<&PmiAnnotation> {
+        fn visit<'a>(
+            all: &'a PmiAnnotations,
+            a: &'a PmiAnnotation,
+            skip_hidden: bool,
+            out: &mut Vec<&'a PmiAnnotation>,
+        ) {
+            out.push(a);
+            if let PmiKind::Imported(ImportedPmi::Folder { children, .. }) = &a.kind
+                && (!skip_hidden || a.is_geometry_group)
+            {
+                for c in children {
+                    if let Ok(c) = all.get(*c) {
+                        visit(all, c, skip_hidden, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(self.items.len());
+        for a in self.items.iter().filter(|a| a.parent.is_none()) {
+            visit(self, a, skip_hidden, &mut out);
+        }
+        out
+    }
+
+    /// The listing behind `count`, `item` and `itemByName` of a view.
     fn view(&self, class: Option<PmiClass>) -> impl Iterator<Item = &PmiAnnotation> {
-        self.items
-            .iter()
+        self.walk(true)
+            .into_iter()
+            .filter(move |a| class.is_none_or(|c| c.holds(&a.kind)))
+    }
+
+    /// The whole tree of a view, behind `itemsByTypes` and `itemsByEntities`.
+    fn tree(&self, class: Option<PmiClass>) -> impl Iterator<Item = &PmiAnnotation> {
+        self.walk(false)
+            .into_iter()
             .filter(move |a| class.is_none_or(|c| c.holds(&a.kind)))
     }
 
@@ -688,7 +729,7 @@ impl PmiAnnotations {
     pub fn items_by_types(&self, class: Option<PmiClass>, types: &[i32]) -> ApiResult<Vec<PmiId>> {
         let types = type_list(types)?;
         Ok(self
-            .view(class)
+            .tree(class)
             .filter(|a| types.contains(&a.pmi_type))
             .map(PmiAnnotation::id)
             .collect())
@@ -721,7 +762,7 @@ impl PmiAnnotations {
             type_list(types)?
         };
         Ok(self
-            .view(class)
+            .tree(class)
             .filter(|a| types.is_empty() || types.contains(&a.pmi_type))
             .filter(|a| a.referenced_entities.iter().any(|r| entities.contains(r)))
             .map(PmiAnnotation::id)
