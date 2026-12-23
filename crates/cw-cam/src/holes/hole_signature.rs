@@ -3,6 +3,7 @@
 
 use super::dimension::DimensionConstraint as Dc;
 use super::segment::{HoleFaceType, RadialChange, TemplateError};
+use super::operation::{GeometryType, HoleGeometryIndex, HoleOperationData, HoleOperationType, ToolSelectionMethod, ToolSelectionOptions};
 use super::pmi::BadOptionalAccess;
 use super::segment::{extract_double_attribute, stoi, DimensionMatchingType, FilletType};
 use super::segment_signature::{SegmentKind, SegmentMatchingOptions, SegmentSignature};
@@ -1537,6 +1538,72 @@ impl HoleSignature {
         Self::matches_view(this, reversed.as_view(), opts)
     }
 
+
+    // ----- simple drilling -----
+
+    /// `decomposeIntoSimpleDrillOperationGroups`: the segments, top down, cut into runs of
+    /// cylinder then cone, cylinder then flat, cylinder alone or cone alone (the first
+    /// pattern that fits wins). A run ending in a cylinder or cone is a drill choosing its
+    /// tool by a diameter ratio of 1 (tolerance 0.05); one ending in a flat is a flat end
+    /// mill with a tool of 0.501 to 0.85 of the diameter. Nothing comes back when the
+    /// signature is not valid, has errors, holds a segment that cannot be simply drilled or
+    /// does not cut into the patterns.
+    #[must_use]
+    pub fn decompose_into_simple_drill_operation_groups_view(this: &dyn HoleSignatureView) -> Vec<HoleOperationData> {
+        use HoleFaceType::{Cone, Cylinder, Flat};
+        const PATTERNS: [&[HoleFaceType]; 4] = [&[Cylinder, Cone], &[Cylinder, Flat], &[Cylinder], &[Cone]];
+        let s = this.signature();
+        if !s.valid_flag || s.segments.is_empty() || this.has_errors() {
+            return Vec::new();
+        }
+        if !s.segments.iter().all(SegmentSignature::can_simple_drill) {
+            return Vec::new();
+        }
+        let faces: Vec<HoleFaceType> = s.segments.iter().map(|g| g.base.face_type).collect();
+        let mut out = Vec::new();
+        let mut idx = 0;
+        while idx < faces.len() {
+            let Some(p) = PATTERNS
+                .iter()
+                .find(|p| p.len() <= faces.len() - idx && faces[idx..idx + p.len()] == ***p)
+            else {
+                return Vec::new();
+            };
+            let mut op = HoleOperationData::default();
+            let pointed = matches!(p[p.len() - 1], Cylinder | Cone);
+            op.operation_type = if pointed { HoleOperationType::Drill } else { HoleOperationType::FlatEndMill };
+            for k in 0..p.len() {
+                let i = i32::try_from(idx + k).expect("segment index fits");
+                op.mapping.insert(HoleGeometryIndex::new(i, i, GeometryType::CircularFace));
+            }
+            op.tool_selection = if pointed {
+                let mut t = ToolSelectionOptions::new(ToolSelectionMethod::DiameterRatio);
+                t.tool_diameter_ratio = Some(1.0);
+                t.search_tolerance = Some(0.05);
+                t
+            } else {
+                let mut t = ToolSelectionOptions::new(ToolSelectionMethod::MinMaxDiameterRatio);
+                t.minimum_diameter_ratio = Some(0.501);
+                t.maximum_diameter_ratio = Some(0.85);
+                t
+            };
+            out.push(op);
+            idx += p.len();
+        }
+        out
+    }
+
+    /// The decomposition of this plain signature.
+    #[must_use]
+    pub fn decompose_into_simple_drill_operation_groups(&self) -> Vec<HoleOperationData> {
+        Self::decompose_into_simple_drill_operation_groups_view(self)
+    }
+
+    /// `canSimpleDrill`: the decomposition is not empty.
+    #[must_use]
+    pub fn can_simple_drill(&self) -> bool {
+        !self.decompose_into_simple_drill_operation_groups().is_empty()
+    }
     // ----- validation -----
 
     /// `validate`: the first problem found is written to `message` and the signature stays
@@ -1888,6 +1955,28 @@ mod tests {
         }
         assert!(s.update_filleted_segment_height(0));
         assert!(s.segments[0].height().is_equal(&Dc::exact(12.0), EPS));
+    }
+
+    #[test]
+    fn a_counterbore_decomposes_into_a_drill_and_an_end_mill() {
+        let mut s = HoleSignature::new();
+        cylinder(&mut s, 5.0, 3.0);
+        cylinder(&mut s, 3.0, 10.0);
+        let f = SegmentSignature::flat_between(9, &s.segments[0], &s.segments[1], RadialChange::Decreasing);
+        s.segments.insert(1, f);
+        s.valid_flag = true;
+        let faces: Vec<_> = s.segments.iter().map(|g| g.base.face_type).collect();
+        assert_eq!(faces, vec![HoleFaceType::Cylinder, HoleFaceType::Flat, HoleFaceType::Cylinder]);
+        let ops = s.decompose_into_simple_drill_operation_groups();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0].operation_type, HoleOperationType::FlatEndMill);
+        assert_eq!(ops[0].mapping.len(), 2);
+        assert_eq!(ops[1].operation_type, HoleOperationType::Drill);
+        assert_eq!(ops[1].tool_selection.tool_diameter_ratio, Some(1.0));
+        assert!(ops[1].mapping.contains(&HoleGeometryIndex::new(2, 2, GeometryType::CircularFace)));
+        assert!(s.can_simple_drill());
+        s.valid_flag = false;
+        assert!(!s.can_simple_drill());
     }
 
     #[test]
