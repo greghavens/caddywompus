@@ -464,7 +464,7 @@ mod tests {
         assert!(messages.is_empty(), "unexpected: {messages:?}");
     }
 
-    /// A non-positive heat power fires SimInternalHeatAttributeNegative; an
+    /// A non-positive heat power fires the heat-power rule; an
     /// unset power does not (the factory always sets one, so the rule is
     /// exercised through the stored value).
     #[test]
