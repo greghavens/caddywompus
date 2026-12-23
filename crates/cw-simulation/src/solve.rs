@@ -52,18 +52,10 @@
 
 use core::task::Waker;
 
-use std::collections::BTreeMap;
-
-use crate::constraints::Constraint;
 use crate::document::{Simulations, Studies};
-use crate::enums::{
-    ConstraintTypes, LoadTypes, PrecheckMessageSeverities, PrecheckStates, StudyMeshStates,
-    StudyResultStates, StudyTypes,
-};
+use crate::enums::{PrecheckStates, StudyMeshStates, StudyResultStates, StudyTypes};
 use crate::error::{ErrorCode, SimError};
-use crate::loads::Load;
-use crate::reference::EntityRef;
-use crate::study::{PrecheckMessage, Study, StudyFuture, supports_meshing, supports_point_masses};
+use crate::study::{Study, StudyFuture, supports_meshing};
 
 /// The §5.4 job futures: meshing and solving both hand out the study's job
 /// future (`core::Future` with `Output = ()`, implemented on [`StudyFuture`]).
@@ -145,7 +137,8 @@ impl Studies {
         // §5.2 step 3: the pre-check is re-evaluated and committed; a not-ready
         // status is rejected and the result state stays unchanged. Warnings do
         // not block (test StudySolvePrecheckWarnings).
-        let (state, messages) = run_study_precheck(sims.study_at(pos));
+        let (state, messages) =
+            crate::precheck::run_study_precheck(sims.study_at(pos), sims.registry());
         sims.study_at_mut(pos).run_precheck(state, messages);
         if sims.study_at(pos).precheck_state() == PrecheckStates::NotReadyToSolvePrecheckState {
             let error = bad_api("the study is not ready to solve");
@@ -229,286 +222,6 @@ impl Studies {
             .set_mesh_state(StudyMeshStates::MeshingMeshState);
         Ok(Some(crate::localsolve::run_local_pipeline(sims, pos, true)))
     }
-}
-
-// -- the pre-check evaluation (§22.5) ------------------------------------------------
-
-/// Evaluates the study's pre-check and returns the state and the messages
-/// (§5.5). A message is keyed by the string id §22.5 lists for the rule; the
-/// severity follows the §22.5 table: a rule the table marks as warning-only
-/// emits a warning, every other listed rule is an error. The state is
-/// `NotReadyToSolvePrecheckState` when any error message fired,
-/// `ReadyToSolveWithWarningsPrecheckState` when only warnings fired, and
-/// `ReadyToSolvePrecheckState` otherwise.
-///
-/// The item filter is uniform: every per-item rule counts only items that are
-/// live (`is_valid()`) and unsuppressed (`!is_suppressed()`). Study-wide rules
-/// walk all load cases including suppressed ones but skip deleted ones;
-/// load-case-scoped rules check the active load case only (none → skipped).
-fn run_study_precheck(study: &Study) -> (PrecheckStates, Vec<PrecheckMessage>) {
-    let mut messages: Vec<PrecheckMessage> = Vec::new();
-    match study.study_type() {
-        StudyTypes::LinearStaticStressStudyType
-        | StudyTypes::ModalFrequenciesStudyType
-        | StudyTypes::ThermalStressStudyType
-        | StudyTypes::StructuralBucklingStudyType => run_structural_precheck(study, &mut messages),
-        StudyTypes::ThermalStudyType => run_thermal_precheck(study, &mut messages),
-        StudyTypes::ElectronicsCoolingStudyType => run_ec_precheck(study, &mut messages),
-        // The Injection Molding rules are not evaluable on the port's data
-        // (§22.5: melt temperature, viscosity, runner system — none of it is
-        // modelled); Unknown and Generative studies have no solvable setup
-        // rules.
-        StudyTypes::InjectionMoldingStudyType
-        | StudyTypes::UnknownStudyType
-        | StudyTypes::GenerativeStudyType => {}
-    }
-    let state = if messages
-        .iter()
-        .any(|m| m.severity() == PrecheckMessageSeverities::ErrorPrecheckMessageSeverity)
-    {
-        PrecheckStates::NotReadyToSolvePrecheckState
-    } else if messages
-        .iter()
-        .any(|m| m.severity() == PrecheckMessageSeverities::WarningPrecheckMessageSeverity)
-    {
-        PrecheckStates::ReadyToSolveWithWarningsPrecheckState
-    } else {
-        PrecheckStates::ReadyToSolvePrecheckState
-    };
-    (state, messages)
-}
-
-/// The structural-type rules (§22.5): a study must define constraints, the
-/// active load case must define constraints, every constraint must constrain
-/// at least one direction, no load may act entirely on fully-fixed entities,
-/// and a point-mass study must keep a gravity load equivalent.
-fn run_structural_precheck(study: &Study, messages: &mut Vec<PrecheckMessage>) {
-    let active_id = study
-        .load_cases()
-        .active_load_case()
-        .ok()
-        .flatten()
-        .map(|lc| lc.id());
-    // The study-wide walk: every load case that is not deleted, suppressed
-    // load cases included; the per-item filter keeps live, unsuppressed items.
-    let mut study_constraints: Vec<&Constraint> = Vec::new();
-    let mut active_constraints: Vec<&Constraint> = Vec::new();
-    let mut active_loads: Vec<&Load> = Vec::new();
-    for lc in study.load_cases().items() {
-        if !lc.is_valid() {
-            continue;
-        }
-        let is_active = active_id == Some(lc.id());
-        for c in lc.constraints().items() {
-            if c.is_valid() && !c.is_suppressed() {
-                study_constraints.push(c);
-                if is_active {
-                    active_constraints.push(c);
-                }
-            }
-        }
-        if is_active {
-            for l in lc.loads().items() {
-                if l.is_valid() && !l.is_suppressed() {
-                    active_loads.push(l);
-                }
-            }
-        }
-    }
-
-    // SimNoStructuralConstraintDefined: no live, unsuppressed constraint in
-    // any load case.
-    if study_constraints.is_empty() {
-        messages.push(error_message("SimNoStructuralConstraintDefined"));
-    }
-    // SimNoStructuralConstraintInLoadCaseError: no live, unsuppressed
-    // constraint in the active load case (skipped while none is active).
-    if active_id.is_some() && active_constraints.is_empty() {
-        messages.push(error_message("SimNoStructuralConstraintInLoadCaseError"));
-    }
-    // SimConstraintNoDirectionConstrained: a constraint that constrains no
-    // direction. Applied uniformly through the stored masks, so a frictionless
-    // constraint (both masks empty) always fires — no exclusion applies.
-    for c in &study_constraints {
-        if !c.constrained_translations().any() && !c.constrained_rotations().any() {
-            messages.push(error_message("SimConstraintNoDirectionConstrained"));
-        }
-    }
-    // SimLoadsOnFixedContraints: a live, unsuppressed load of the active load
-    // case acts entirely on fully-fixed entities. The fully-fixed set is
-    // built from the active load case's live, unsuppressed constraints: a
-    // fixed constraint fully fixes when any translation is constrained; a
-    // remote constraint when translations and rotations are all constrained;
-    // pin, prescribed-displacement and frictionless never fully fix. The rule
-    // fires once per study however many loads qualify.
-    let mut fully_fixed: std::collections::BTreeSet<EntityRef> = std::collections::BTreeSet::new();
-    for c in &active_constraints {
-        let full = match c.kind() {
-            ConstraintTypes::FixedConstraintType => c.constrained_translations().any(),
-            ConstraintTypes::RemoteConstraintType => {
-                c.constrained_translations().any() && c.constrained_rotations().any()
-            }
-            _ => false,
-        };
-        if full {
-            fully_fixed.extend(c.entities().iter().copied());
-        }
-    }
-    if active_loads
-        .iter()
-        .any(|l| !l.entities().is_empty() && l.entities().iter().all(|e| fully_fixed.contains(e)))
-    {
-        messages.push(error_message("SimLoadsOnFixedContraints"));
-    }
-    // SimNoLoadEquivalent: a point-mass study with live, unsuppressed point
-    // masses and no unsuppressed, live gravity load in the active load case.
-    if supports_point_masses(study.study_type()) {
-        let has_point_mass = study.point_masses().is_some_and(|pms| {
-            pms.items()
-                .iter()
-                .any(|p| p.is_valid() && !p.is_suppressed())
-        });
-        let has_gravity = active_loads
-            .iter()
-            .any(|l| l.kind() == LoadTypes::GravityLoadType);
-        if has_point_mass && !has_gravity {
-            messages.push(error_message("SimNoLoadEquivalent"));
-        }
-    }
-}
-
-/// The thermal rule (§22.5): a thermal study needs at least one live,
-/// unsuppressed thermal-kind load study-wide.
-fn run_thermal_precheck(study: &Study, messages: &mut Vec<PrecheckMessage>) {
-    let mut has_thermal_load = false;
-    for lc in study.load_cases().items() {
-        if !lc.is_valid() {
-            continue;
-        }
-        for l in lc.loads().items() {
-            if !l.is_valid() || l.is_suppressed() {
-                continue;
-            }
-            if matches!(
-                l.kind(),
-                LoadTypes::AppliedTemperatureLoadType
-                    | LoadTypes::ThermalConvectionLoadType
-                    | LoadTypes::RadiationLoadType
-                    | LoadTypes::ThermalInternalHeatLoadType
-                    | LoadTypes::ThermalSurfaceHeatLoadType
-            ) {
-                has_thermal_load = true;
-            }
-        }
-    }
-    if !has_thermal_load {
-        messages.push(error_message("SimNoThermalLoad"));
-    }
-}
-
-/// The electronics-cooling rules (§22.5). The study has exactly one load
-/// case; every rule is study-wide. A "heat load" is an internal-heat load
-/// only; a fan is a fan-attribute load; a sink is a heat-sink load. Loads are
-/// grouped by body id — a multi-body load counts once toward each body its
-/// entities reference.
-fn run_ec_precheck(study: &Study, messages: &mut Vec<PrecheckMessage>) {
-    let mut heat_counts: BTreeMap<u32, usize> = BTreeMap::new();
-    let mut fan_counts: BTreeMap<u32, usize> = BTreeMap::new();
-    let mut sink_counts: BTreeMap<u32, usize> = BTreeMap::new();
-    let mut heat_load_count = 0usize;
-    for lc in study.load_cases().items() {
-        if !lc.is_valid() {
-            continue;
-        }
-        for l in lc.loads().items() {
-            if !l.is_valid() || l.is_suppressed() {
-                continue;
-            }
-            match l.kind() {
-                LoadTypes::ThermalInternalHeatLoadType => {
-                    // SimInternalHeatAttributeNegative: a heat power that is
-                    // set and not positive; an unset power does not fire.
-                    if l.heat_power().is_some_and(|p| p <= 0.0) {
-                        messages.push(error_message("SimInternalHeatAttributeNegative"));
-                    }
-                    heat_load_count += 1;
-                    for body in distinct_bodies(l) {
-                        *heat_counts.entry(body).or_insert(0) += 1;
-                    }
-                }
-                LoadTypes::FanAttributeLoadType => {
-                    for body in distinct_bodies(l) {
-                        *fan_counts.entry(body).or_insert(0) += 1;
-                    }
-                }
-                LoadTypes::HeatSinkLoadType => {
-                    for body in distinct_bodies(l) {
-                        *sink_counts.entry(body).or_insert(0) += 1;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    // SimNoFDInternalHeatAttribute: the study has no internal-heat load.
-    if heat_load_count == 0 {
-        messages.push(error_message("SimNoFDInternalHeatAttribute"));
-    }
-    // The per-body rules, in body-id order; each fires once per offending body.
-    for body in heat_counts.keys() {
-        let has_fan = fan_counts.get(body).copied().unwrap_or(0) >= 1;
-        let has_sink = sink_counts.get(body).copied().unwrap_or(0) >= 1;
-        if has_fan || has_sink {
-            messages.push(error_message("SimFDHeatLoadAssignedToSamePart"));
-        }
-    }
-    for &count in fan_counts.values() {
-        if count >= 2 {
-            messages.push(error_message("SimFDMultipleFansAssignedToSamePart"));
-        }
-    }
-    for &count in sink_counts.values() {
-        if count >= 2 {
-            messages.push(error_message("SimFDMultipleHeatSinksAssignedToSamePart"));
-        }
-    }
-    // The only warning the §22.5 table marks: more than one heat load on one
-    // body (the overlapping temperature loads keep one and warn family).
-    for &count in heat_counts.values() {
-        if count >= 2 {
-            messages.push(warning_message("SimFDMultipleAttributesAssignedToSamePart"));
-        }
-    }
-}
-
-/// The distinct body ids a load's entities reference, in first-reference
-/// order; a multi-body load counts once toward each of them.
-fn distinct_bodies(load: &Load) -> Vec<u32> {
-    let mut bodies: Vec<u32> = Vec::new();
-    for e in load.entities() {
-        if !bodies.contains(&e.body) {
-            bodies.push(e.body);
-        }
-    }
-    bodies
-}
-
-/// An error message keyed by the rule's string id (§22.5).
-fn error_message(key: &str) -> PrecheckMessage {
-    PrecheckMessage::new(
-        PrecheckMessageSeverities::ErrorPrecheckMessageSeverity,
-        key,
-        Vec::new(),
-    )
-}
-
-/// A warning message keyed by the rule's string id (§22.5).
-fn warning_message(key: &str) -> PrecheckMessage {
-    PrecheckMessage::new(
-        PrecheckMessageSeverities::WarningPrecheckMessageSeverity,
-        key,
-        Vec::new(),
-    )
 }
 
 // -- the cost future (§5.4) -----------------------------------------------------------
@@ -634,12 +347,14 @@ impl Study {
 mod tests {
     use super::*;
     use crate::constraints::OwnerId;
+    use crate::enums::PrecheckMessageSeverities;
     use crate::enums::SolveDetailsMessageSeverities;
     use crate::loads::VectorDefinition;
     use crate::localsolve::LocalSolver;
-    use crate::pointmass::PointMasses;
+    use crate::precheck::rules;
+    use crate::reference::EntityRef;
     use crate::reference::{EntityKind, EntityRegistry, FaceSurface};
-    use crate::values::AxisMaskDefinition;
+    use crate::study::PrecheckMessage;
     use std::path::{Path, PathBuf};
 
     fn owner() -> OwnerId {
@@ -673,268 +388,13 @@ mod tests {
         Study::new(1, study_type, None, 1, owner(), 0, registry).expect("study creation")
     }
 
-    fn lss(registry: &EntityRegistry) -> Study {
-        study_of_type(StudyTypes::LinearStaticStressStudyType, registry)
-    }
-
-    /// Adds a fixed constraint on `face` to the study's default load case.
-    fn add_fixed(study: &mut Study, registry: &EntityRegistry, face: EntityRef) {
-        let cs = study.load_cases_mut().items_mut()[0].constraints_mut();
-        let input = cs.create_fixed_constraint_input(vec![face], None);
-        cs.add(Some(&input), registry).expect("fixed constraint");
-    }
-
-    /// The keys the pre-check produced, in order.
+    /// The rule ids the pre-check produced, in order.
     fn keys(messages: &[PrecheckMessage]) -> Vec<&str> {
-        messages.iter().map(|m| m.message()).collect()
+        messages.iter().map(PrecheckMessage::rule).collect()
     }
 
     fn severities(messages: &[PrecheckMessage]) -> Vec<PrecheckMessageSeverities> {
         messages.iter().map(|m| m.severity()).collect()
-    }
-
-    // -- the structural pre-check rules ----------------------------------------------
-
-    /// A fresh static-stress study has no constraints: the study-wide rule and
-    /// the active-load-case rule both fire, and the state is not ready (§22.5).
-    #[test]
-    fn precheck_fresh_lss_has_no_constraints() {
-        let (r, _face, _cyl, _vertex) = registry_with_face();
-        let study = lss(&r);
-        let (state, messages) = run_study_precheck(&study);
-        assert_eq!(state, PrecheckStates::NotReadyToSolvePrecheckState);
-        assert_eq!(
-            keys(&messages),
-            [
-                "SimNoStructuralConstraintDefined",
-                "SimNoStructuralConstraintInLoadCaseError"
-            ]
-        );
-        assert_eq!(
-            severities(&messages),
-            [
-                PrecheckMessageSeverities::ErrorPrecheckMessageSeverity,
-                PrecheckMessageSeverities::ErrorPrecheckMessageSeverity
-            ]
-        );
-    }
-
-    /// One live, unsuppressed fixed constraint in the active load case clears
-    /// both constraint rules; the default gravity load has no entities, so no
-    /// load rule fires either.
-    #[test]
-    fn precheck_fixed_constraint_clears_structural_rules() {
-        let (r, face, _cyl, _vertex) = registry_with_face();
-        let mut study = lss(&r);
-        add_fixed(&mut study, &r, face);
-        let (state, messages) = run_study_precheck(&study);
-        assert_eq!(state, PrecheckStates::ReadyToSolvePrecheckState);
-        assert!(messages.is_empty(), "unexpected: {messages:?}");
-    }
-
-    /// A suppressed or deleted constraint does not count toward the rules.
-    #[test]
-    fn precheck_suppressed_constraint_does_not_count() {
-        let (r, face, _cyl, _vertex) = registry_with_face();
-        let mut study = lss(&r);
-        add_fixed(&mut study, &r, face);
-        let cs = study.load_cases_mut().items_mut()[0].constraints_mut();
-        let index = cs.count();
-        cs.items_mut()[0].set_suppressed(true).unwrap();
-        assert_eq!(cs.count(), index);
-        let (state, messages) = run_study_precheck(&study);
-        assert_eq!(state, PrecheckStates::NotReadyToSolvePrecheckState);
-        assert_eq!(
-            keys(&messages),
-            [
-                "SimNoStructuralConstraintDefined",
-                "SimNoStructuralConstraintInLoadCaseError"
-            ]
-        );
-    }
-
-    /// Study-wide rules walk suppressed load cases too, but the load-case rule
-    /// checks the active load case only: a constraint only in a suppressed load
-    /// case clears the study-wide rule and not the load-case rule.
-    #[test]
-    fn precheck_suppressed_load_case_still_walked() {
-        let (mut r, _face, _cyl, _vertex) = registry_with_face();
-        let face2 = add_second_body(&mut r);
-        let mut study = study_of_type(StudyTypes::LinearStaticStressStudyType, &r);
-        // A second load case, suppressed, holding the only constraint.
-        study.load_cases_mut().add("Second", &r).expect("add lc");
-        let cs = study.load_cases_mut().items_mut()[1].constraints_mut();
-        let input = cs.create_fixed_constraint_input(vec![face2], None);
-        cs.add(Some(&input), &r).expect("constraint in second lc");
-        assert!(study.load_cases_mut().set_suppressed(1, true).unwrap());
-        let (state, messages) = run_study_precheck(&study);
-        assert_eq!(state, PrecheckStates::NotReadyToSolvePrecheckState);
-        assert_eq!(
-            keys(&messages),
-            ["SimNoStructuralConstraintInLoadCaseError"]
-        );
-    }
-
-    /// The no-direction rule fires per constraint whose stored masks are both
-    /// empty: a frictionless constraint (both masks empty) always fires, and a
-    /// fixed constraint with an explicit all-empty mask fires too; two
-    /// frictionless constraints give two messages.
-    #[test]
-    fn precheck_no_direction_constrained() {
-        let (r, face, cyl, _vertex) = registry_with_face();
-        let mut study = lss(&r);
-        // A frictionless constraint on the cylindrical face: both masks empty.
-        {
-            let cs = study.load_cases_mut().items_mut()[0].constraints_mut();
-            let input = cs.create_frictionless_constraint_input(vec![cyl]);
-            cs.add(Some(&input), &r).expect("frictionless");
-        }
-        let (state, messages) = run_study_precheck(&study);
-        assert_eq!(state, PrecheckStates::NotReadyToSolvePrecheckState);
-        assert_eq!(keys(&messages), ["SimConstraintNoDirectionConstrained"]);
-        // A second frictionless constraint: one more message (per constraint).
-        {
-            let cs = study.load_cases_mut().items_mut()[0].constraints_mut();
-            let input = cs.create_frictionless_constraint_input(vec![cyl]);
-            cs.add(Some(&input), &r).expect("second frictionless");
-        }
-        let (_state, messages) = run_study_precheck(&study);
-        assert_eq!(
-            keys(&messages),
-            [
-                "SimConstraintNoDirectionConstrained",
-                "SimConstraintNoDirectionConstrained"
-            ]
-        );
-        // A fixed constraint with an explicit all-empty translation mask also
-        // fires; the default (null → all axes) does not.
-        let mut study2 = lss(&r);
-        add_fixed(&mut study2, &r, face);
-        let (_s, m) = run_study_precheck(&study2);
-        assert!(m.is_empty(), "default fixed mask does not fire: {m:?}");
-        let mut study3 = lss(&r);
-        let cs = study3.load_cases_mut().items_mut()[0].constraints_mut();
-        let empty = AxisMaskDefinition::create(false, false, false);
-        let input = cs.create_fixed_constraint_input(vec![face], Some(empty));
-        cs.add(Some(&input), &r).expect("fixed with empty mask");
-        let (_s, m) = run_study_precheck(&study3);
-        assert_eq!(keys(&m), ["SimConstraintNoDirectionConstrained"]);
-    }
-
-    /// A load acting entirely on fully-fixed entities fires the
-    /// loads-on-fixed-constraints rule once per study however many loads
-    /// qualify; a load with one unfixed entity does not fire; a suppressed
-    /// constraint removes its entities from the fully-fixed set.
-    #[test]
-    fn precheck_loads_on_fully_fixed_entities() {
-        let (r, face, _cyl, _vertex) = registry_with_face();
-        let mut study = lss(&r);
-        add_fixed(&mut study, &r, face);
-        // Two pressure loads on the fully-fixed face: one message only.
-        let loads = study.load_cases_mut().items_mut()[0].loads_mut();
-        let p1 = loads
-            .create_pressure_load_input(vec![face], 1.0)
-            .expect("pressure input");
-        loads.add(Some(&p1), &r).expect("pressure 1");
-        let p2 = loads
-            .create_pressure_load_input(vec![face], 2.0)
-            .expect("pressure input");
-        loads.add(Some(&p2), &r).expect("pressure 2");
-        let (_state, messages) = run_study_precheck(&study);
-        assert_eq!(
-            keys(&messages),
-            ["SimLoadsOnFixedContraints"],
-            "one message per study, not per load"
-        );
-        // Suppressing the constraint empties the fully-fixed set: the loads
-        // rule stops firing, but the suppressed constraint no longer counts
-        // toward the constraint rules either, so the two no-constraint rules
-        // take its place.
-        study.load_cases_mut().items_mut()[0]
-            .constraints_mut()
-            .items_mut()[0]
-            .set_suppressed(true)
-            .unwrap();
-        let (_state, messages) = run_study_precheck(&study);
-        assert_eq!(
-            keys(&messages),
-            [
-                "SimNoStructuralConstraintDefined",
-                "SimNoStructuralConstraintInLoadCaseError"
-            ],
-            "the suppressed constraint no longer counts"
-        );
-    }
-
-    /// A load with one entity outside the fully-fixed set does not fire; the
-    /// gravity load (no entities) never fires.
-    #[test]
-    fn precheck_load_not_entirely_fixed() {
-        let (mut r, face, _cyl, _vertex) = registry_with_face();
-        let face2 = add_second_body(&mut r);
-        let mut study = lss(&r);
-        add_fixed(&mut study, &r, face);
-        let loads = study.load_cases_mut().items_mut()[0].loads_mut();
-        // A load on the fixed face and a free face: not entirely fixed.
-        let mixed = loads
-            .create_pressure_load_input(vec![face, face2], 1.0)
-            .expect("mixed input");
-        loads.add(Some(&mixed), &r).expect("mixed load");
-        let (_state, messages) = run_study_precheck(&study);
-        assert!(
-            messages.is_empty(),
-            "mixed entities do not fire: {messages:?}"
-        );
-    }
-
-    /// A remote constraint fully fixes only when translations and rotations
-    /// are both constrained; a point-mass study without a gravity load fires
-    /// the no-load-equivalent rule.
-    #[test]
-    fn precheck_remote_fully_fixed_and_no_load_equivalent() {
-        let (r, face, _cyl, _vertex) = registry_with_face();
-        let mut study = lss(&r);
-        // Remote with explicit translations and rotations: fully fixed.
-        let cs = study.load_cases_mut().items_mut()[0].constraints_mut();
-        let all = AxisMaskDefinition::create(true, true, true);
-        let none = AxisMaskDefinition::create(false, false, false);
-        let input = cs.create_remote_constraint_input(vec![face], Some(all), Some(none), None);
-        cs.add(Some(&input), &r).expect("remote");
-        // The remote fixes translations only → not fully fixed → the loads rule
-        // does not fire for a load on it... (rotations empty here, so the
-        // constraint's rotations mask is empty → the direction rule does not
-        // fire either because translations are constrained.)
-        let loads = study.load_cases_mut().items_mut()[0].loads_mut();
-        let p = loads
-            .create_pressure_load_input(vec![face], 1.0)
-            .expect("pressure input");
-        loads.add(Some(&p), &r).expect("pressure");
-        let (_state, messages) = run_study_precheck(&study);
-        assert!(
-            messages.is_empty(),
-            "remote without full rotations does not fully fix: {messages:?}"
-        );
-        // Now the no-load-equivalent rule: a point mass with the gravity load
-        // suppressed. The point mass is added first — adding one unsuppresses
-        // the active gravity load (§11.1 side effect).
-        let pm = PointMasses::new(owner(), 0, StudyTypes::LinearStaticStressStudyType);
-        let input = pm
-            .create_manual_point_mass_input(vec![face], 1.0)
-            .expect("manual input");
-        study.add_point_mass(&input, &r).expect("point mass");
-        let (_state, messages) = run_study_precheck(&study);
-        assert!(messages.is_empty(), "gravity still active: {messages:?}");
-        // Suppress the gravity load; the rule fires.
-        let gravity = study.load_cases_mut().items_mut()[0]
-            .loads_mut()
-            .items_mut()
-            .iter_mut()
-            .find(|l| l.kind() == LoadTypes::GravityLoadType)
-            .expect("default gravity load");
-        gravity.set_suppressed(true).unwrap();
-        let (state, messages) = run_study_precheck(&study);
-        assert_eq!(state, PrecheckStates::NotReadyToSolvePrecheckState);
-        assert_eq!(keys(&messages), ["SimNoLoadEquivalent"]);
     }
 
     // -- the thermal pre-check rule ---------------------------------------------------
@@ -945,16 +405,16 @@ mod tests {
     fn precheck_thermal_needs_a_thermal_load() {
         let (r, face, _cyl, _vertex) = registry_with_face();
         let mut study = study_of_type(StudyTypes::ThermalStudyType, &r);
-        let (state, messages) = run_study_precheck(&study);
+        let (state, messages) = crate::precheck::run_study_precheck(&study, &r);
         assert_eq!(state, PrecheckStates::NotReadyToSolvePrecheckState);
-        assert_eq!(keys(&messages), ["SimNoThermalLoad"]);
+        assert_eq!(keys(&messages), [rules::NO_THERMAL_LOAD]);
         // An applied temperature load on the face clears it.
         let loads = study.load_cases_mut().items_mut()[0].loads_mut();
         let input = loads
             .create_applied_temperature_load_input(vec![face], 300.0)
             .expect("temperature input");
         loads.add(Some(&input), &r).expect("applied temperature");
-        let (state, messages) = run_study_precheck(&study);
+        let (state, messages) = crate::precheck::run_study_precheck(&study, &r);
         assert_eq!(state, PrecheckStates::ReadyToSolvePrecheckState);
         assert!(messages.is_empty(), "unexpected: {messages:?}");
         // Suppressing the thermal load brings the rule back.
@@ -963,7 +423,7 @@ mod tests {
             .items_mut()[0]
             .set_suppressed(true)
             .unwrap();
-        let (state, _messages) = run_study_precheck(&study);
+        let (state, _messages) = crate::precheck::run_study_precheck(&study, &r);
         assert_eq!(state, PrecheckStates::NotReadyToSolvePrecheckState);
     }
 
@@ -974,9 +434,9 @@ mod tests {
     fn precheck_ec_needs_internal_heat() {
         let (r, _face, _cyl, _vertex) = registry_with_face();
         let study = study_of_type(StudyTypes::ElectronicsCoolingStudyType, &r);
-        let (state, messages) = run_study_precheck(&study);
+        let (state, messages) = crate::precheck::run_study_precheck(&study, &r);
         assert_eq!(state, PrecheckStates::NotReadyToSolvePrecheckState);
-        assert_eq!(keys(&messages), ["SimNoFDInternalHeatAttribute"]);
+        assert_eq!(keys(&messages), [rules::NO_HEAT_SOURCE]);
     }
 
     /// One positive-power internal-heat load clears the EC rules.
@@ -989,7 +449,7 @@ mod tests {
             .create_thermal_internal_heat_load_input(vec![face], 100.0, false)
             .expect("internal heat input");
         loads.add(Some(&input), &r).expect("internal heat");
-        let (state, messages) = run_study_precheck(&study);
+        let (state, messages) = crate::precheck::run_study_precheck(&study, &r);
         assert_eq!(state, PrecheckStates::ReadyToSolvePrecheckState);
         assert!(messages.is_empty(), "unexpected: {messages:?}");
     }
@@ -1006,9 +466,9 @@ mod tests {
             .create_thermal_internal_heat_load_input(vec![face], -5.0, false)
             .expect("internal heat input");
         loads.add(Some(&input), &r).expect("internal heat");
-        let (state, messages) = run_study_precheck(&study);
+        let (state, messages) = crate::precheck::run_study_precheck(&study, &r);
         assert_eq!(state, PrecheckStates::NotReadyToSolvePrecheckState);
-        assert_eq!(keys(&messages), ["SimInternalHeatAttributeNegative"]);
+        assert_eq!(keys(&messages), [rules::HEAT_POWER_NOT_POSITIVE]);
     }
 
     /// Two fans on one body fire the multiple-fans rule; with a heat load on a
@@ -1032,9 +492,9 @@ mod tests {
                 .expect("fan input");
             loads.add(Some(&fan), &r).expect("fan");
         }
-        let (state, messages) = run_study_precheck(&study);
+        let (state, messages) = crate::precheck::run_study_precheck(&study, &r);
         assert_eq!(state, PrecheckStates::NotReadyToSolvePrecheckState);
-        assert_eq!(keys(&messages), ["SimFDMultipleFansAssignedToSamePart"]);
+        assert_eq!(keys(&messages), [rules::SEVERAL_FANS]);
     }
 
     /// A body with a heat load and a fan (or a sink) fires the
@@ -1068,14 +528,14 @@ mod tests {
                 .expect("sink input");
             loads.add(Some(&sink), &r).expect("sink");
         }
-        let (state, messages) = run_study_precheck(&study);
+        let (state, messages) = crate::precheck::run_study_precheck(&study, &r);
         assert_eq!(state, PrecheckStates::NotReadyToSolvePrecheckState);
         assert_eq!(
             keys(&messages),
             [
-                "SimFDHeatLoadAssignedToSamePart",
-                "SimFDHeatLoadAssignedToSamePart",
-                "SimFDMultipleHeatSinksAssignedToSamePart"
+                rules::HEAT_WITH_FAN_OR_SINK,
+                rules::HEAT_WITH_FAN_OR_SINK,
+                rules::SEVERAL_SINKS
             ],
             "one heat-load-on-same-part message per offending body"
         );
@@ -1096,12 +556,9 @@ mod tests {
                 .expect("internal heat input");
             loads.add(Some(&input), &r).expect("internal heat");
         }
-        let (state, messages) = run_study_precheck(&study);
+        let (state, messages) = crate::precheck::run_study_precheck(&study, &r);
         assert_eq!(state, PrecheckStates::ReadyToSolveWithWarningsPrecheckState);
-        assert_eq!(
-            keys(&messages),
-            ["SimFDMultipleAttributesAssignedToSamePart"]
-        );
+        assert_eq!(keys(&messages), [rules::SEVERAL_HEAT_LOADS]);
         assert_eq!(
             severities(&messages),
             [PrecheckMessageSeverities::WarningPrecheckMessageSeverity]
@@ -1121,7 +578,7 @@ mod tests {
             .create_thermal_internal_heat_load_input(vec![face, face2], 100.0, false)
             .expect("internal heat input");
         loads.add(Some(&input), &r).expect("internal heat");
-        let (state, messages) = run_study_precheck(&study);
+        let (state, messages) = crate::precheck::run_study_precheck(&study, &r);
         assert_eq!(state, PrecheckStates::ReadyToSolvePrecheckState);
         assert!(messages.is_empty(), "unexpected: {messages:?}");
     }
@@ -1277,10 +734,7 @@ mod tests {
         );
         assert_eq!(
             keys(study.precheck_messages()),
-            [
-                "SimNoStructuralConstraintDefined",
-                "SimNoStructuralConstraintInLoadCaseError"
-            ]
+            [rules::NO_CONSTRAINT, rules::RIGID_BODY_MODES_HINT]
         );
     }
 
