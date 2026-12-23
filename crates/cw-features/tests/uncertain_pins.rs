@@ -5392,9 +5392,7 @@ fn move_default_name_key() {
 /// Each move type creates its own parameters, in order and with units.
 #[test]
 fn move_roles_provisional() {
-    use cw_features::{
-        MoveEntity, MoveFeature, MoveFeatures, MoveLinearEntity, MovePointEntity, add_move,
-    };
+    use cw_features::{MoveEntity, MoveFeatures, MoveLinearEntity, MovePointEntity, add_move};
     let body = vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))];
     let mut comp = Component::new();
     let roles = |comp: &Component, id| -> Vec<(String, &'static str)> {
@@ -5821,127 +5819,107 @@ fn move_create_input2_empty() {
     ));
 }
 
-/// CF-131: Offset is not in the §23.3 name-key table; the model follows the
-/// Revolve precedent (provisional key and display name).
+/// A surface offset is named from `FeatureSurfaceOffset`.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn offset_default_name_key() {
-    use cw_topology::FaceId;
-
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, FeatureClass, OffsetFeatures, ValueInput, add_offset};
-
-    assert_eq!(FeatureClass::Offset.default_name_key(), "FeatureOffset");
+    use cw_features::{FeatureClass, OffsetFeatures, add_offset};
+    assert_eq!(
+        FeatureClass::Offset.default_name_key(),
+        "FeatureSurfaceOffset"
+    );
     let mut comp = Component::new();
     let input = OffsetFeatures::create_input(
-        vec![FaceId::new(0)],
+        vec![cw_topology::FaceId::new(0)],
         ValueInput::Real(0.25),
         FeatureOperations::NewBodyFeatureOperation,
         true,
     );
     let id = add_offset(&mut comp, &input).unwrap();
-    assert_eq!(comp.feature(id).unwrap().name(), "Offset1");
+    assert_eq!(comp.feature(id).unwrap().name(), "SurfaceOffset1");
 }
 
-/// CF-132: §24.6 does not mention the offset family; the model allocates the
-/// single distance parameter with the provisional role "OffsetDistance".
+/// A parametric offset has one `offset` length parameter; a direct one has
+/// none.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn offset_parameter_roles_provisional() {
-    use cw_topology::FaceId;
-
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, OffsetFeatures, ValueInput, add_offset};
-
-    let mut comp = Component::new();
+    use cw_features::{OffsetFeatures, add_offset};
     let input = OffsetFeatures::create_input(
-        vec![FaceId::new(0)],
+        vec![cw_topology::FaceId::new(0)],
         ValueInput::Real(0.25),
         FeatureOperations::NewBodyFeatureOperation,
         true,
     );
-    add_offset(&mut comp, &input).unwrap();
-    // The role resolves on both design kinds (the shared add body allocates it).
+    let mut comp = Component::new();
+    let id = add_offset(&mut comp, &input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().parameters().len(), 1);
     let param = OffsetFeatures::new(&comp)
         .item(0)
         .unwrap()
         .distance()
-        .expect("distance parameter");
-    assert_eq!(param.role(), "OffsetDistance");
-    assert_eq!(param.units(), "cm");
-    let mut comp = Component::new_direct();
-    let input = OffsetFeatures::create_input(
-        vec![FaceId::new(0)],
-        ValueInput::Real(0.25),
-        FeatureOperations::NewBodyFeatureOperation,
-        true,
-    );
-    add_offset(&mut comp, &input).unwrap();
+        .unwrap();
+    assert_eq!((param.role(), param.units()), ("offset", "cm"));
+    let mut direct = Component::new_direct();
+    let id = add_offset(&mut direct, &input).unwrap();
+    assert!(direct.feature(id).unwrap().parameters().is_empty());
     assert!(
-        OffsetFeatures::new(&comp)
+        OffsetFeatures::new(&direct)
             .item(0)
             .unwrap()
             .distance()
-            .is_some()
+            .is_none()
     );
 }
 
-/// CF-133: §5.1 states no empty-entity rule for the offset family; the model
-/// accepts an empty entity list at `createInput` and at `add`.
+/// An empty entity list passes `createInput` and fails `add` with code 3,
+/// ahead of the operation check.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn offset_add_empty_entities() {
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, FeatureError, OffsetFeatures, ValueInput, add_offset};
-
+    use cw_features::{FeatureError, OffsetFeatures, add_offset};
     let mut comp = Component::new();
-    let input = OffsetFeatures::create_input(
+    let mut input = OffsetFeatures::create_input(
         Vec::new(),
         ValueInput::Real(0.25),
         FeatureOperations::NewBodyFeatureOperation,
         true,
     );
-    // The empty list passes createInput and add in the model.
-    add_offset(&mut comp, &input).unwrap();
-    assert_eq!(
-        OffsetFeatures::new(&comp).item(0).unwrap().entities(),
-        Some(&[][..])
-    );
-    let _ = FeatureError::NullArgument("entities");
+    let err = add_offset(&mut comp, &input).unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument("entities")));
+    input.set_operation_raw(0);
+    let err = add_offset(&mut comp, &input).unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument("entities")));
+    assert_eq!(OffsetFeatures::new(&comp).count(), 0);
 }
 
-/// CF-134: §5.1 settles that the creation helper rejects NewComponent (4) in
-/// edit mode but not which value the §1.6 rebuild passes; the model passes the
-/// stored operation, so a NewComponent feature fails its own gated setters.
+/// A NewComponent offset stores NewBody, so its gated setters succeed after
+/// the roll.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn offset_edit_mode_operation_rebuild() {
-    use cw_topology::FaceId;
-
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{
-        Component, FeatureError, OffsetFeature, OffsetFeatures, ValueInput, add_offset,
-    };
-
+    use cw_features::{FeatureErrorCode, OffsetFeature, OffsetFeatures, OffsetTypes, add_offset};
     let mut comp = Component::new();
     let input = OffsetFeatures::create_input(
-        vec![FaceId::new(0)],
+        vec![cw_topology::FaceId::new(0)],
         ValueInput::Real(0.25),
         FeatureOperations::NewComponentFeatureOperation,
         true,
     );
     let id = add_offset(&mut comp, &input).unwrap();
-    comp.roll_to(id).unwrap();
-    // The rebuild carries the stored NewComponent value, which edit mode
-    // rejects: the gated setter fails even after the roll.
-    let err =
-        OffsetFeature::set_offset_type(&mut comp, id, cw_features::OffsetTypes::RoundedOffsetType)
-            .unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument("operation")));
+    let other = add_offset(&mut comp, &input).unwrap();
     assert_eq!(
-        err.code(),
-        cw_features::error::FeatureErrorCode::BadApiCallError
+        OffsetFeatures::new(&comp).item(0).unwrap().operation(),
+        Some(3)
     );
+    comp.roll_to(id).unwrap();
+    assert_eq!(
+        OffsetFeature::set_offset_type(&mut comp, id, OffsetTypes::RoundedOffsetType),
+        Ok(true)
+    );
+    let err = OffsetFeature::set_offset_type(&mut comp, other, OffsetTypes::RoundedOffsetType)
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
 /// CF-135: the Patch default-name key is provisional ("FeaturePatch",
