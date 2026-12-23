@@ -356,6 +356,113 @@ fn bend_helper(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<Law> {
     Ok(build::plus(input, moved))
 }
 
+/// Argument `i` of a list read by a routine that does not check the list's length.
+fn arg_of(laws: &[Option<Law>], i: usize) -> Result<Law> {
+    match laws.get(i) {
+        Some(Some(l)) => Ok(l.clone()),
+        Some(None) => Err(LawError::Crash("a missing law is used")),
+        None => Err(LawError::Crash("an argument past the ones given is read")),
+    }
+}
+
+fn input_point() -> Law {
+    build::vector(vec![build::x(0), build::x(1), build::x(2)])
+}
+
+/// The law an `UNBEND(A0, A1, A2, A3[, A4])` builds for itself, simplified: the input point
+/// `V` is projected onto the axis through `A0` along `A1` (`Q = A0 + ((V - A0) . A1) A1`), moved
+/// back along `A2` by its distance from the axis, and along `A1 x A2` by `A3` times the angle
+/// `2 PI A4 + acos((-A2) . E / |E|)` (`E = V - Q`), forward or back by the side of the plane
+/// of `A1` and `A2` it is on. `A4` is `0` when not given.
+fn unbend_helper(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<Law> {
+    use Class as C;
+    let (a0, a1, a2, a3) = (
+        arg_of(laws, 0)?,
+        arg_of(laws, 1)?,
+        arg_of(laws, 2)?,
+        arg_of(laws, 3)?,
+    );
+    let a4 = if laws.len() > 4 {
+        arg_of(laws, 4)?
+    } else {
+        build::konst(0.0)
+    };
+    let v = input_point();
+    let d = build::minus(v.clone(), a0.clone());
+    let along = build::times(two(C::Dot, Some(d.clone()), Some(a1.clone())), a1.clone());
+    let q = build::plus(a0, along);
+    let e = build::minus(v.clone(), q.clone());
+    let e_len = unary(p, C::Size, Some(e.clone()))?.ok_or(NO_LAW)?;
+    let back = two(C::Dot, Some(build::neg(a2.clone())), Some(e));
+    let angle = build::un(C::Arccos, build::bin(C::Division, back, e_len));
+    let turns = build::times(build::times(build::konst(2.0), constant_class(C::Pi)), a4);
+    let swept = build::times(build::plus(turns, angle), a3);
+    let e2 = build::minus(v, q.clone());
+    let e2_len = unary(p, C::Size, Some(e2))?.ok_or(NO_LAW)?;
+    let base = build::minus(q, build::times(a2.clone(), e2_len));
+    let normal = two(C::Cross, Some(a1), Some(a2));
+    let side = two(C::Dot, Some(normal.clone()), Some(d));
+    let offset = build::times(swept, normal);
+    let pieces = vec![
+        build::bin(C::GreaterThan, side, build::konst(0.0)),
+        build::plus(base.clone(), offset.clone()),
+        build::minus(base, offset),
+    ];
+    let piecewise = Law::new(Kind::Multiple {
+        class: C::Piecewise,
+        subs: Some(pieces.into_iter().map(Some).collect()),
+    });
+    crate::simplify::simplify(p, &piecewise, 1)
+}
+
+/// The derivative an `UNBEND` sets on its law for input `i` (0, 1 or 2), as the kernel writes it.
+fn unbend_derivative(laws: &[Option<Law>], i: i32) -> Result<Law> {
+    use Class as C;
+    let (a0, a1, a2, a3) = (
+        arg_of(laws, 0)?,
+        arg_of(laws, 1)?,
+        arg_of(laws, 2)?,
+        arg_of(laws, 3)?,
+    );
+    let d = build::minus(input_point(), a0);
+    let c = two(C::Cross, Some(a1.clone()), Some(a2.clone()));
+    let d_a2 = two(C::Dot, Some(d.clone()), Some(a2.clone()));
+    let d_c = two(C::Dot, Some(d), Some(c.clone()));
+    let n = build::plus(
+        build::times(d_a2.clone(), a2.clone()),
+        build::times(d_c.clone(), c.clone()),
+    );
+    let size = Law::with_helper(
+        Kind::Unary {
+            class: C::Size,
+            sub: Some(n.clone()),
+        },
+        Some(build::un(C::Sqrt, two(C::Dot, Some(n.clone()), Some(n)))),
+    );
+    let k = i + 1;
+    let t1 = build::term(a1.clone(), k);
+    let t2 = build::term(a2.clone(), k);
+    let tc = build::term(c.clone(), k);
+    let first = build::times(a1, t1);
+    let q_a2 = build::bin(C::Division, d_a2, size.clone());
+    let q_c = build::bin(C::Division, d_c, size.clone());
+    let into_a2 = build::times(build::neg(q_a2.clone()), a2.clone());
+    let into_c = build::times(
+        build::times(
+            build::bin(C::Division, q_c.clone(), size.clone()),
+            a3.clone(),
+        ),
+        c.clone(),
+    );
+    let second = build::times(build::plus(into_a2, into_c), t2);
+    let back = build::plus(
+        build::times(q_c, a2),
+        build::times(build::bin(C::Division, build::times(q_a2, a3), size), c),
+    );
+    let third = build::neg(build::times(back, tc));
+    Ok(build::plus(build::plus(first, second), third))
+}
+
 fn multiple_node(class: Class, laws: Vec<Option<Law>>) -> Option<Law> {
     Some(Law::new(Kind::Multiple {
         class,
@@ -674,7 +781,25 @@ pub(crate) fn multiple(
                     crd(p, at(&laws, 4), 1)?;
                 }
             }
-            unported("the laws an UNBEND builds for itself")
+            if n == 0 {
+                return Ok(Some(Law::new(Kind::Multiple {
+                    class,
+                    subs: Some(laws),
+                })));
+            }
+            let helper = unbend_helper(p, &laws)?;
+            for i in 0..3 {
+                let d = unbend_derivative(&laws, i)?;
+                let d = crate::copy::deep_copy(p, &d)?;
+                helper.set_derivative(i, d);
+            }
+            Ok(Some(Law::with_helper(
+                Kind::Multiple {
+                    class,
+                    subs: Some(laws),
+                },
+                Some(helper),
+            )))
         }
         C::Draft => {
             if n != 9 {
