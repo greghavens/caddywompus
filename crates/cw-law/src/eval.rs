@@ -133,6 +133,30 @@ pub(crate) fn eval_p(
             subs,
         } => crate::multicur::evaluate_perp(p, law, subs.as_deref().ok_or(NO_LAW)?, x, side),
         Kind::Multiple { class, subs } => multiple(p, *class, subs.as_deref(), x, side),
+        Kind::MultipleData {
+            class: class @ (Class::Rotate | Class::Transform),
+            data,
+        } => {
+            let inner = data
+                .first()
+                .and_then(crate::data::LawData::held_law)
+                .ok_or(NO_LAW)?;
+            let v = eval_p(p, inner, x, side)?;
+            let first = *v
+                .first()
+                .ok_or(LawError::Crash("a result that was never written is read"))?;
+            let v = [
+                first,
+                v.get(1).copied().unwrap_or(0.0),
+                v.get(2).copied().unwrap_or(0.0),
+            ];
+            let t = data.get(1).and_then(crate::data::LawData::transf);
+            Ok(match (t, *class == Class::Rotate) {
+                (None, _) => v.to_vec(),
+                (Some(t), true) => t.vector(v).to_vec(),
+                (Some(t), false) => t.position(v).to_vec(),
+            })
+        }
         Kind::UnaryData { .. } | Kind::MultipleData { .. } => {
             Err(LawError::Unported("evaluating a law over geometry"))
         }
