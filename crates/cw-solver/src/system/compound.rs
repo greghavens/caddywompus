@@ -347,6 +347,7 @@ impl ConstraintSystem {
         self.resnap_param(&c);
         self.resnap_circle_ellipse(id, &c);
         self.resnap_tangent_ellipses(&c);
+        self.resnap_host_tangency(&c);
         let subs: Vec<(usize, Constraint2D)> = self
             .prepared
             .get(&id)
@@ -653,6 +654,281 @@ impl ConstraintSystem {
         let k = l1 / l2;
         let dot = d2.x / l2 * (d1.x / l1) + d2.y / l2 * (d1.y / l1);
         self.aux[aux[2]] = if dot < 0.0 { -k } else { k };
+    }
+
+    /// A body-frame vector in world coordinates.
+    fn world_dir(&self, body: usize, d: V2<f64>) -> V2<f64> {
+        self.world_point(body, Local::pt(d.x, d.y))
+            .minus(self.world_point(body, Local::pt(0.0, 0.0)))
+    }
+
+    /// A host curve's point and two derivatives at `t`, in world coordinates of `body`.
+    fn world_host(&self, body: usize, curve: &dyn crate::geom::HostCurve, t: f64) -> [V2<f64>; 3] {
+        let [p, d1, d2] = curve.eval(t);
+        [
+            self.world_point(body, Local::pt(p.x, p.y)),
+            self.world_dir(body, d1),
+            self.world_dir(body, d2),
+        ]
+    }
+
+    /// The two-parameter refinement of two tangent host curves from points `q1`, `q2`
+    /// (curve frames): each curve's parameter first goes to its point closest to its
+    /// point (from the current parameters `e1`, `e2`), then up to fifteen steps solve the
+    /// 2 × 2 system of the gradient of `½·|P₂ − P₁|²` as the product writes it (dense
+    /// solve, tolerances 1e-8 and 1e-5), each halved up to ten times until the gradient's
+    /// length drops; it ends when that length falls below 1e-9, the solve fails, or the
+    /// step or a halved step is shorter than 1e-9. Returns the last accepted points and
+    /// the parameters the curves were last evaluated at.
+    #[allow(clippy::too_many_arguments)]
+    fn refine_tangent_curves(
+        &self,
+        a: usize,
+        c1: &dyn crate::geom::HostCurve,
+        b: usize,
+        c2: &dyn crate::geom::HostCurve,
+        mut q1: V2<f64>,
+        mut q2: V2<f64>,
+        e1: f64,
+        e2: f64,
+    ) -> (V2<f64>, V2<f64>, f64, f64) {
+        let mut e1 = c1.closest_param(q1, e1);
+        let mut e2 = c2.closest_param(q2, e2);
+        let system = |u1: f64, u2: f64| {
+            let [p1, d1, dd1] = self.world_host(a, c1, u1);
+            let [p2, d2, dd2] = self.world_host(b, c2, u2);
+            let (dx, dy) = (p2.x - p1.x, p2.y - p1.y);
+            let g1 = dy * d1.y + dx * d1.x;
+            let g2 = dy * d2.y + dx * d2.x;
+            let m = [
+                dy * dd1.y + dx * dd1.x + (-d1.x * d1.x - d1.y * d1.y),
+                d2.y * d1.y + d2.x * d1.x,
+                -d1.x * d2.x - d2.y * d1.y,
+                dy * dd2.y + dx * dd2.x + (d2.y * d2.y + d2.x * d2.x),
+            ];
+            (m, [g1, g2], (g2 * g2 + g1 * g1).sqrt())
+        };
+        let (mut m, mut g, mut norm) = system(e1, e2);
+        let mut iter = 0;
+        while norm >= 1e-9 {
+            let Ok(step) = super::linsolve::solve_with(&m, &g, 2, 2, 1e-8, 1e-5) else {
+                break;
+            };
+            let (b1, b2) = (e1, e2);
+            if (step[0] * step[0] + step[1] * step[1]).sqrt() < 1e-9 {
+                break;
+            }
+            let mut k = 1.0;
+            let mut tries = 0;
+            loop {
+                e1 = k * step[0] + b1;
+                e2 = k * step[1] + b2;
+                let (nm, ng, nn) = system(e1, e2);
+                if nn < norm {
+                    (m, g, norm) = (nm, ng, nn);
+                    break;
+                }
+                k *= 0.5;
+                tries += 1;
+                if (k * step[1]).abs() + (k * step[0]).abs() < 1e-9 || tries > 9 {
+                    return (q1, q2, e1, e2);
+                }
+            }
+            q1 = c1.eval(e1)[0];
+            q2 = c2.eval(e2)[0];
+            iter += 1;
+            if iter > 14 {
+                break;
+            }
+        }
+        (q1, q2, e1, e2)
+    }
+
+    /// The point of host curve `curve` (body `kb`) from which the parameter of a circle
+    /// tangency is re-snapped, and the parameter the curve was last evaluated at: twenty
+    /// samples over the range (both ends at most the unbounded value) pick the point whose
+    /// distance from the centre `c` is nearest the radius (the last of equals), then up to
+    /// twenty Newton steps on the foot condition `(P − C)·C' = 0`, each halved up to ten
+    /// times until the condition's size drops; they end when its derivative or the step
+    /// falls below 1e-9.
+    fn refine_circle_curve(
+        &self,
+        kb: usize,
+        curve: &dyn crate::geom::HostCurve,
+        c: V2<f64>,
+        r: f64,
+        t: f64,
+    ) -> (V2<f64>, f64) {
+        let mut q = curve.eval(t)[0];
+        let mut e = t;
+        let (lo, hi) = curve.range();
+        let big = crate::geom::UNBOUNDED;
+        if !(lo <= big && hi <= big) {
+            return (q, e);
+        }
+        let mut best = big;
+        let mut tb = lo;
+        for i in 0..20 {
+            let s = f64::from(i) * ((hi - lo) / 19.0) + lo;
+            let local = curve.eval(s)[0];
+            let p = self.world_point(kb, Local::pt(local.x, local.y));
+            let d = (p.minus(c).len() - r).abs();
+            if d <= best {
+                q = local;
+                best = d;
+                tb = s;
+            }
+        }
+        e = tb;
+        let [p, mut d1, mut dd1] = self.world_host(kb, curve, tb);
+        let (mut dx, mut dy) = (p.x - c.x, p.y - c.y);
+        let mut g = dy * d1.y + dx * d1.x;
+        let mut iter = 0;
+        loop {
+            let h = dy * dd1.y + dx * dd1.x + d1.y * d1.y + d1.x * d1.x;
+            if h.abs() < 1e-9 {
+                break;
+            }
+            let dt = -g / h;
+            if dt.abs() < 1e-9 {
+                break;
+            }
+            let mut k = 1.0;
+            let mut step = dt;
+            let mut tries = 0;
+            let tn = loop {
+                let tn = step + tb;
+                e = tn;
+                let [pn, n1, n2] = self.world_host(kb, curve, tn);
+                let (nx, ny) = (pn.x - c.x, pn.y - c.y);
+                let gn = ny * n1.y + nx * n1.x;
+                if gn.abs() < g.abs() {
+                    (dx, dy, d1, dd1, g) = (nx, ny, n1, n2, gn);
+                    break tn;
+                }
+                k *= 0.5;
+                step = k * dt;
+                if step.abs() < 1e-9 {
+                    return (q, e);
+                }
+                tries += 1;
+                if tries > 9 {
+                    return (q, e);
+                }
+            };
+            tb = tn;
+            q = curve.eval(tn)[0];
+            iter += 1;
+            if iter > 19 {
+                break;
+            }
+        }
+        (q, e)
+    }
+
+    /// The re-snap of the host-curve tangencies before each solve (see the variants).
+    fn resnap_host_tangency(&mut self, c: &Constraint2D) {
+        let lin = self.tol.linear_tolerance();
+        match c {
+            Constraint2D::TangentCurves {
+                geom,
+                curve1,
+                curve2,
+                aux,
+                ..
+            } => {
+                let (Some(a), Some(b)) = (geom.body_a, geom.body_b) else {
+                    return;
+                };
+                if aux.iter().any(|&k| k >= self.aux.len()) {
+                    return;
+                }
+                let (c1, c2) = (curve1.as_ref(), curve2.as_ref());
+                let (t1, t2) = (self.aux[aux[0]], self.aux[aux[1]]);
+                let p1 = self.world_host(a, c1, t1)[0];
+                let p2 = self.world_host(b, c2, t2)[0];
+                if p1.minus(p2).len() >= lin {
+                    let (mut q1, mut q2) = (c1.eval(t1)[0], c2.eval(t2)[0]);
+                    let (mut e1, mut e2) = (t1, t2);
+                    let ((lo1, hi1), (lo2, hi2)) = (c1.range(), c2.range());
+                    let big = crate::geom::UNBOUNDED;
+                    if lo1 <= big && hi1 <= big && lo2 <= big && hi2 <= big {
+                        let mut best = big;
+                        for i in 0..10 {
+                            let s = f64::from(i) * ((hi1 - lo1) / 9.0) + lo1;
+                            let l1 = c1.eval(s)[0];
+                            let w1 = self.world_point(a, Local::pt(l1.x, l1.y));
+                            for j in 0..10 {
+                                let u = f64::from(j) * ((hi2 - lo2) / 9.0) + lo2;
+                                let l2 = c2.eval(u)[0];
+                                let w2 = self.world_point(b, Local::pt(l2.x, l2.y));
+                                let d = w1.minus(w2).len();
+                                if d <= best {
+                                    best = d;
+                                    q1 = l1;
+                                    q2 = l2;
+                                }
+                            }
+                        }
+                        (q1, q2, e1, e2) = self.refine_tangent_curves(a, c1, b, c2, q1, q2, e1, e2);
+                    }
+                    self.aux[aux[0]] = c1.closest_param(q1, e1);
+                    self.aux[aux[1]] = c2.closest_param(q2, e2);
+                }
+                let d1 = self.world_host(a, c1, self.aux[aux[0]])[1];
+                let d2 = self.world_host(b, c2, self.aux[aux[1]])[1];
+                let l2 = d2.len();
+                self.aux[aux[2]] = if l2 > 1e-9 { d1.len() / l2 } else { 1.0 };
+            }
+            Constraint2D::TangentCircleCurve {
+                geom, curve, aux, ..
+            } => {
+                let (Some(cb), Some(kb)) = (geom.body_a, geom.body_b) else {
+                    return;
+                };
+                if aux[0] >= self.aux.len() {
+                    return;
+                }
+                let centre = self.world_point(cb, Local::pt(0.0, 0.0));
+                let r = self.radius(cb).unwrap_or(0.0);
+                let t = self.aux[aux[0]];
+                let p = self.world_host(kb, curve.as_ref(), t)[0];
+                if (p.minus(centre).len() - r).abs() >= lin {
+                    let (q, e) = self.refine_circle_curve(kb, curve.as_ref(), centre, r, t);
+                    self.aux[aux[0]] = curve.closest_param(q, e);
+                }
+            }
+            Constraint2D::TangentEllipseCurve {
+                geom,
+                ellipse,
+                curve,
+                aux,
+                ..
+            } => {
+                let (Some(eb), Some(kb)) = (geom.body_a, geom.body_b) else {
+                    return;
+                };
+                if aux.iter().any(|&k| k >= self.aux.len()) {
+                    return;
+                }
+                let [p, d1, _] = self.world_host(kb, curve.as_ref(), self.aux[aux[1]]);
+                let l1 = d1.len();
+                let u1 = if l1 > 1e-9 { d1.scale(1.0 / l1) } else { d1 };
+                let q = to_local(self.pose_of(eb), p);
+                let te = ellipse.closest_param(V2::new(q.x, q.y), 0.0);
+                self.aux[aux[0]] = te;
+                let tan = self.world_dir(eb, ellipse.tangent(te));
+                let l2 = tan.len();
+                let u2 = if l2 > 1e-9 { tan.scale(1.0 / l2) } else { tan };
+                let k = if l2 > 1e-9 { l1 / l2 } else { 1.0 };
+                self.aux[aux[2]] = if u2.y * u1.y + u2.x * u1.x < 0.0 {
+                    -k
+                } else {
+                    k
+                };
+            }
+            _ => {}
+        }
     }
 
     /// The met error of `c` (its first met row) at the current state.
