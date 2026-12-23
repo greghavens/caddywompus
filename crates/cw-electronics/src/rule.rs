@@ -18,7 +18,7 @@
 //! object tested must also pass the rule's net-class scope when the rule is a
 //! two-object rule that has one. An absent object passes its scopes.
 
-use crate::scope::{ScopeContext, ScopeObject, Term, scope_holds};
+use crate::scope::{ScopeContext, ScopeObject, Term, class_scope, scope_holds};
 
 /// A rule kind as the rule command names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -271,6 +271,8 @@ pub struct RuleChange {
     pub scope1: Option<Vec<Term>>,
     /// A new second scope; used only by two-object kinds.
     pub scope2: Option<Vec<Term>>,
+    /// Options to add; options are only ever added, never cleared, by a change.
+    pub options: Option<u32>,
 }
 
 /// The next rule identity.
@@ -320,7 +322,10 @@ impl Rule {
     /// Applies a change-rule command's fields in the original's order: name; main
     /// value (teardrop length ratio for the teardrop kind); preferred value, gap
     /// factor or teardrop width ratio; enabled flag; first scope; second scope;
-    /// then the preferred value is kept from falling below the main value.
+    /// then the net-class scope option is derived from the scopes, the given options
+    /// are added (never cleared), and the preferred value is kept from falling
+    /// below the main value. A change never touches the priority: only the
+    /// legacy-parameter path clears it.
     pub fn apply_change(&mut self, c: &RuleChange) {
         let k = self.kind.0;
         if let Some(n) = &c.name {
@@ -367,7 +372,40 @@ impl Rule {
         {
             self.scope2 = Some(s.clone());
         }
+        self.derive_class_options();
+        if let Some(o) = c.options {
+            self.options |= o;
+        }
         self.clamp_preferred();
+    }
+
+    /// Sets or clears the net-class scope option from the scopes, as every add and
+    /// change does once the scopes are in place.
+    ///
+    /// A one-object rule takes [`RuleOption::NET_CLASS_SCOPE`] (or
+    /// [`RuleOption::NET_CLASSES_SCOPE`] when its first scope names more than one
+    /// class) exactly when its first scope is a class scope. A two-object rule takes
+    /// it exactly when both scopes are class scopes, the plural option when either
+    /// names more than one class. Only the chosen option is set or cleared.
+    ///
+    /// [`RuleOption::NET_CLASS_SCOPE`]: crate::rules::RuleOption::NET_CLASS_SCOPE
+    /// [`RuleOption::NET_CLASSES_SCOPE`]: crate::rules::RuleOption::NET_CLASSES_SCOPE
+    pub fn derive_class_options(&mut self) {
+        let one = self.scope1.as_deref().and_then(class_scope);
+        let multi1 = one.as_ref().is_some_and(|v| v.len() > 1);
+        let (on, multi) = if self.unary {
+            (one.is_some(), multi1)
+        } else {
+            let two = self.scope2.as_deref().and_then(class_scope);
+            let multi2 = two.as_ref().is_some_and(|v| v.len() > 1);
+            (one.is_some() && two.is_some(), multi1 || multi2)
+        };
+        let bit = if multi { 0x40 } else { 0x20 };
+        if on {
+            self.options |= bit;
+        } else {
+            self.options &= !bit;
+        }
     }
 
     /// Whether every term of the scopes the rule uses names something the design
@@ -601,6 +639,9 @@ impl RuleSet {
     /// its kind and its priority plus one (`copper-clearance-3`). The list is then
     /// renumbered.
     pub fn add(&mut self, mut rule: Rule, placement: Placement, name: Option<&str>) {
+        let given = rule.options;
+        rule.derive_class_options();
+        rule.options |= given;
         let list = self.lists.entry(rule.kind.0).or_default();
         let after_last = list.last().map_or(0, |r| r.priority + 1);
         let index = match placement {
@@ -1181,6 +1222,47 @@ mod tests {
             one.select_one(RuleKind(7), &pad, &ctx).unwrap().name,
             "pads"
         );
+    }
+
+    #[test]
+    fn class_scope_options_follow_the_scopes() {
+        let mut u = Rule::new(RuleKind(6), true);
+        u.scope1 = parse_scope("class=2");
+        u.derive_class_options();
+        assert_eq!(u.options & 0x60, 0x20);
+        u.scope1 = parse_scope("classes=1,2");
+        u.derive_class_options();
+        // Only the chosen (plural) option is touched; the singular one stays.
+        assert_eq!(u.options & 0x60, 0x60);
+        u.scope1 = parse_scope("class=2 && is_via");
+        u.derive_class_options();
+        assert_eq!(u.options & 0x60, 0x40);
+        let mut b = Rule::new(RuleKind(0), false);
+        b.scope1 = parse_scope("class=1");
+        b.derive_class_options();
+        assert_eq!(b.options & 0x60, 0);
+        b.scope2 = parse_scope("classes=3,4");
+        b.derive_class_options();
+        assert_eq!(b.options & 0x60, 0x40);
+    }
+
+    #[test]
+    fn a_change_keeps_the_priority_and_only_adds_options() {
+        let mut r = Rule::new(RuleKind(0), false);
+        r.priority = 4;
+        r.options = 0x11;
+        r.apply_change(&RuleChange {
+            value: Some(10),
+            options: Some(0x200),
+            ..RuleChange::default()
+        });
+        assert_eq!((r.priority, r.value, r.options), (4, Some(10), 0x211));
+        r.apply_change(&RuleChange {
+            scope1: parse_scope("class=1"),
+            scope2: parse_scope("class=2"),
+            ..RuleChange::default()
+        });
+        assert_eq!(r.options & 0x20, 0x20);
     }
 
     #[test]
