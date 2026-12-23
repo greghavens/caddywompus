@@ -3,10 +3,14 @@
 //! Member names are this crate's own; the order is the wire order.
 
 use crate::members::geometry as g;
-use crate::members::{Encoding as E, Member, TypeSchema, VersionLayout};
+use crate::members::{Encoding as E, Member, TypeSchema, VersionLayout, NAMED};
 
 const fn m(name: &'static str, encoding: E) -> Member {
-    Member { name, encoding }
+    Member {
+        name,
+        slot: NAMED,
+        encoding,
+    }
 }
 
 const fn v(version: u32, members: &'static [Member]) -> VersionLayout {
