@@ -43,6 +43,33 @@ pub(crate) enum KernelCurve {
         curve: NurbsCurve<Point3>,
         subset: Interval,
     },
+    /// A curve evaluated outside this crate, such as a curve defined by a law.
+    Evaluated {
+        curve: std::sync::Arc<dyn CurveEvaluator>,
+        subset: Interval,
+    },
+}
+
+/// A curve the kernel's root finder works on but does not evaluate itself: the evaluation
+/// and the queries the root finder makes of a curve, answered as the kernel's own curve of
+/// that kind answers them.
+pub trait CurveEvaluator: std::fmt::Debug + Send + Sync {
+    /// The point and its first `nd` derivatives at `t`, looking from `side` (`1` above, `-1`
+    /// below, `0` the curve's own choice); `None` where the kernel reports an error.
+    fn evaluate(&self, t: f64, nd: usize, side: i8) -> Option<CurveDerivs>;
+    /// The curve's whole parameter range.
+    fn param_range(&self) -> Interval;
+    /// Whether the curve is periodic.
+    fn periodic(&self) -> bool;
+    /// The period, or `0` for a curve that is not periodic.
+    fn param_period(&self) -> f64;
+    /// Whether the curve is closed.
+    fn closed(&self) -> bool;
+    /// How far the curve's direction turns over `range`.
+    fn turning_angle(&self, range: &Interval) -> f64;
+    /// The knots the marching search pulls its steps back to and whether it checks each
+    /// step against a cubic, or `None` when it does neither.
+    fn seek_knots(&self) -> Option<(Vec<f64>, bool)>;
 }
 
 /// Takes an angle by whole turns into the turn centred on the middle of `subset` (on 0 when
@@ -90,7 +117,8 @@ impl KernelCurve {
         match self {
             Self::Straight { subset, .. }
             | Self::Ellipse { subset, .. }
-            | Self::Spline { subset, .. } => subset,
+            | Self::Spline { subset, .. }
+            | Self::Evaluated { subset, .. } => subset,
         }
     }
 
@@ -112,6 +140,13 @@ impl KernelCurve {
                 } else {
                     let r = curve.parameter_range();
                     Interval::new(r.start, r.end)
+                }
+            }
+            Self::Evaluated { curve, subset } => {
+                if subset.bounds != Bounds::Neither {
+                    *subset
+                } else {
+                    curve.param_range()
                 }
             }
         }
@@ -173,6 +208,7 @@ impl KernelCurve {
             Self::Ellipse { subset, .. } => {
                 subset.bounds != Bounds::Both || subset.length() > std::f64::consts::TAU - RESNOR
             }
+            Self::Evaluated { curve, .. } => curve.closed(),
             _ => false,
         }
     }
@@ -230,7 +266,7 @@ impl KernelCurve {
                     ],
                 ))
             }
-            Self::Spline { .. } => None,
+            Self::Spline { .. } | Self::Evaluated { .. } => None,
         }
     }
 
@@ -255,7 +291,7 @@ impl KernelCurve {
                 });
             }
             Self::Ellipse { normal, subset, .. } => (normal, subset),
-            Self::Spline { .. } => return None,
+            Self::Spline { .. } | Self::Evaluated { .. } => return None,
         };
         let mut range = *subset;
         if let Some(w) = within {
@@ -439,7 +475,7 @@ impl KernelCurve {
                 }
                 Some(b)
             }
-            Self::Spline { .. } => None,
+            Self::Spline { .. } | Self::Evaluated { .. } => None,
         }
     }
 
@@ -516,6 +552,7 @@ impl KernelCurve {
                     derivs: e[1..].to_vec(),
                 })
             }
+            Self::Evaluated { curve, .. } => curve.evaluate(t, nd, side),
         }
     }
 }
