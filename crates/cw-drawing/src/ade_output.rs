@@ -85,7 +85,8 @@ pub fn anchors(lo: Point2, hi: Point2, datum: i32, spacing: f64) -> (Point2, Poi
     )
 }
 
-/// The drawing curve and role a view point stands for.
+/// The drawing curve and role a view point stands for: a drawn piece of its edge that ends
+/// there, else the whole edge (which a hidden or partly hidden edge needs).
 fn attachment_of(drawing: &Drawing, views: &[EngineViewData], p: PointRef) -> Option<Attachment> {
     let ev = &views[p.view].view;
     let vp = ev.points.get(p.point)?;
@@ -93,32 +94,35 @@ fn attachment_of(drawing: &Drawing, views: &[EngineViewData], p: PointRef) -> Op
     let view = drawing.view(ev.view).ok()?;
     let at = Point2::new(vp.position[0], vp.position[1]);
     let near = |q: Point2| q.distance_to(at) <= 1e-6;
+    let role_on = |g: &ViewGeometry| match vp.role {
+        PointRole::Center => match g {
+            ViewGeometry::Circle { .. } | ViewGeometry::Arc { .. } => Some(AttachRole::Center),
+            _ => None,
+        },
+        _ if g.start_point().is_some_and(near) => Some(AttachRole::Start),
+        _ if g.end_point().is_some_and(near) => Some(AttachRole::End),
+        _ => None,
+    };
+    let attach = |handle: u64, role: AttachRole| Attachment {
+        curve: CurveRef {
+            view: ev.view,
+            handle,
+        },
+        role,
+    };
     view.curves()
         .iter()
         .filter(|c| c.origin == origin)
-        .find_map(|c| {
-            let role = match vp.role {
-                PointRole::Center => match c.geometry {
-                    ViewGeometry::Circle { .. } | ViewGeometry::Arc { .. } => {
-                        Some(AttachRole::Center)
-                    }
-                    _ => None,
-                },
-                _ if c.geometry.start_point().is_some_and(near) => Some(AttachRole::Start),
-                _ if c.geometry.end_point().is_some_and(near) => Some(AttachRole::End),
-                _ => None,
-            }?;
-            Some(Attachment {
-                curve: CurveRef {
-                    view: ev.view,
-                    handle: c.handle(),
-                },
-                role,
-            })
+        .find_map(|c| role_on(&c.geometry).map(|r| attach(c.handle(), r)))
+        .or_else(|| {
+            view.edges
+                .iter()
+                .filter(|e| e.origin == origin)
+                .find_map(|e| role_on(&e.geometry).map(|r| attach(e.handle, r)))
         })
 }
 
-/// The drawing curve showing an engine curve (its first piece).
+/// The drawing curve showing an engine curve: its first drawn piece, else the whole edge.
 fn curve_of(
     drawing: &Drawing,
     views: &[EngineViewData],
@@ -131,9 +135,16 @@ fn curve_of(
     v.curves()
         .iter()
         .find(|c| c.origin == origin)
-        .map(|c| CurveRef {
+        .map(|c| c.handle())
+        .or_else(|| {
+            v.edges
+                .iter()
+                .find(|e| e.origin == origin)
+                .map(|e| e.handle)
+        })
+        .map(|handle| CurveRef {
             view: ev.view,
-            handle: c.handle(),
+            handle,
         })
 }
 
