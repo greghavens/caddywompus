@@ -290,7 +290,8 @@ fn overlap(
     // other face's boundary is kept from the first face when its material lies on the
     // other face there, and never from the second face.
     let along = |e: &FaceEvaluator<'_>, part: &Piece| {
-        part.mid().is_some_and(|q| e.locate(q) == FaceLocation::Boundary)
+        part.mid()
+            .is_some_and(|q| e.locate(q) == FaceLocation::Boundary)
     };
     for p in &a_pieces {
         let locate = |t: f64| p.at(t).map_or(FaceLocation::Outside, |q| eb.locate(q));
@@ -318,15 +319,16 @@ fn overlap(
         // No boundary inside the other face: the region is all of a face that lies
         // inside the other, or nothing.
         let inside_b = a_pieces.is_empty()
-            || a_pieces
-                .iter()
-                .any(|p| p.mid().is_some_and(|q| eb.locate(q) != FaceLocation::Outside));
+            || a_pieces.iter().any(|p| {
+                p.mid()
+                    .is_some_and(|q| eb.locate(q) != FaceLocation::Outside)
+            });
         let inside_a = b_pieces.is_empty()
-            || b_pieces
-                .iter()
-                .any(|p| p.mid().is_some_and(|q| ea.locate(q) != FaceLocation::Outside));
-        return (inside_a && inside_b && a_pieces.is_empty() && b_pieces.is_empty())
-            .then(Vec::new);
+            || b_pieces.iter().any(|p| {
+                p.mid()
+                    .is_some_and(|q| ea.locate(q) != FaceLocation::Outside)
+            });
+        return (inside_a && inside_b && a_pieces.is_empty() && b_pieces.is_empty()).then(Vec::new);
     }
     Some(chain(kept))
 }
@@ -344,10 +346,7 @@ fn chain(mut pieces: Vec<Piece>) -> Vec<Vec<Piece>> {
             continue;
         };
         let mut lp = vec![first];
-        loop {
-            let Some(tail) = lp.last().and_then(Piece::end) else {
-                break;
-            };
+        while let Some(tail) = lp.last().and_then(Piece::end) {
             if tail.distance_to(origin) <= tol && lp.len() > 1 {
                 break;
             }
@@ -414,7 +413,11 @@ fn piece_curve(p: &Piece) -> Result<(Curve3D, bool), BRepError> {
             n.extract(lo, hi)
                 .map_err(|_| BRepError::internal("contact: a spline edge does not split"))?,
         ),
-        _ => return Err(BRepError::internal("contact: an edge curve kind is not known")),
+        _ => {
+            return Err(BRepError::internal(
+                "contact: an edge curve kind is not known",
+            ));
+        }
     };
     Ok((curve, forward))
 }
@@ -445,8 +448,10 @@ fn share_piece(a: &SheetFace, b: &SheetFace) -> bool {
         f.loops.iter().flatten().filter_map(Piece::mid).collect()
     };
     let (ma, mb) = (mids(a), mids(b));
-    ma.iter()
-        .any(|p| mb.iter().any(|q| p.distance_to(*q) <= 1e3 * KERNEL_POINT_TOL))
+    ma.iter().any(|p| {
+        mb.iter()
+            .any(|q| p.distance_to(*q) <= 1e3 * KERNEL_POINT_TOL)
+    })
 }
 
 /// Assembles the sheet: faces sharing a piece in one lump, each lump one open shell.
@@ -567,15 +572,22 @@ mod tests {
     fn a_shaft_in_its_bore_touches_over_its_side() {
         let manager = TemporaryBRepManager::get();
         let shaft = manager
-            .create_cylinder_or_cone(Point3::new(0.0, 0.0, -2.0), 1.0, Point3::new(0.0, 0.0, 2.0), 1.0)
+            .create_cylinder_or_cone(
+                Point3::new(0.0, 0.0, -2.0),
+                1.0,
+                Point3::new(0.0, 0.0, 2.0),
+                1.0,
+            )
             .expect("shaft");
         let obb =
             OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 4.0, 4.0, 4.0)
                 .expect("box");
         let mut block = manager.create_box(&obb).expect("block");
-        assert!(manager
-            .boolean_operation(Some(&mut block), Some(&shaft), 0)
-            .expect("bore"));
+        assert!(
+            manager
+                .boolean_operation(Some(&mut block), Some(&shaft), 0)
+                .expect("bore")
+        );
         for (one, two) in [(&shaft, &block), (&block, &shaft)] {
             let outcome = super::contact(one, two).expect("contact");
             let mut sheet = crate::kernel::copy_body(one);
