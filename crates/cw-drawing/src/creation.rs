@@ -563,7 +563,6 @@ pub enum TemplateSheetType {
     SheetMetalDetail,
 }
 
-
 fn view_parameters(
     d: &Drawing,
     prefs: &DrawingViewPreferences,
