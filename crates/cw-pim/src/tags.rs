@@ -1932,6 +1932,19 @@ impl TagData {
         Ok(tag)
     }
 
+    /// A diagnostic description: the primary id, secondary id, approach id and operation
+    /// ids, one per line.
+    pub fn debug(&self) -> String {
+        let ops: Vec<String> = self.operation_ids.iter().map(i32::to_string).collect();
+        format!(
+            "\tprimary id: {}\n\tsecondary id: {}\n\tapproach id: {}\n\toperations: [ {} ]\n",
+            String::from_utf8_lossy(&self.primary_id),
+            self.secondary_id,
+            self.approach_id,
+            ops.join(" ")
+        )
+    }
+
     /// Appends the text form: the name length, each name byte as it is, the secondary id,
     /// the operation-id count, each operation id, then the approach id, every value led
     /// by a space. Always succeeds.
