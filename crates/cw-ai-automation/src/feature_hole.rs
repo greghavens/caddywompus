@@ -6,8 +6,8 @@ use crate::fr_feature::{FrFeature, types};
 use std::cmp::Ordering;
 
 use crate::recognition_geometry::{
-    EQUAL_POINT, EQUAL_VECTOR, Kernel, V3, add, distance, dot, is_codirectional_to, points_equal,
-    scale, sub,
+    EQUAL_POINT, EQUAL_VECTOR, Kernel, V3, add, distance, dot, is_codirectional_to, is_parallel_to,
+    points_equal, scale, sub,
 };
 use crate::recognition_geometry::{
     cone_base_point_and_axis, cone_half_angle, cylinder_radius, extreme_points_project_to_axis,
@@ -134,6 +134,21 @@ impl FeatureHole {
             let role = self.base.face_roles.get(f).copied().unwrap_or(0);
             role != roles::HOLE_FLAT_BOTTOM && role != roles::HOLE_CONE_TIP
         })
+    }
+
+    /// `isMirrorToFeature`: whether `other` is a hole of the same kind along a
+    /// parallel axis with the same diameter, depth, tip angle and head size.
+    #[must_use]
+    pub fn is_mirror_to_feature(&self, other: &Self) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-6;
+        self.base.feature_type == other.base.feature_type
+            && self.hole_type == other.hole_type
+            && is_parallel_to(self.direction, other.direction, EQUAL_VECTOR)
+            && near(self.diameter, other.diameter)
+            && near(self.depth, other.depth)
+            && near(self.tip_angle, other.tip_angle)
+            && near(self.head_diameter, other.head_diameter)
+            && near(self.head_depth, other.head_depth)
     }
 
     /// `compare`: by type code, hole type and tap type; then, when the holes sit at
