@@ -89,6 +89,7 @@
 
 #![warn(missing_docs)]
 
+pub mod assembly_tracking;
 pub mod asset_migrate;
 pub mod blob;
 pub mod c3d;
