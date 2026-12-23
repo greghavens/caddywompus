@@ -39,7 +39,7 @@ const TANGENT_SEARCH_STEPS: i32 = 100;
 const DAMPING_TRIES: i32 = 10;
 
 /// Whether every component of `v` lies within `tol` of zero and `|v|² ≤ tol²`.
-fn is_zero(v: [f64; 3], tol: f64) -> bool {
+pub(crate) fn is_zero(v: [f64; 3], tol: f64) -> bool {
     -tol <= v[0]
         && -tol <= v[1]
         && -tol <= v[2]
