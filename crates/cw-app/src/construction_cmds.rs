@@ -11,8 +11,8 @@
 
 use cw_brep::BRepBody;
 use cw_design::construction::{
-    ConstructionEntity, CurveGeometry, EdgeRef, FaceRef, PathDistanceType,
-    PlaneFrame, SurfaceGeometry, VertexRef,
+    ConstructionEntity, CurveGeometry, EdgeRef, FaceRef, PathDistanceType, PlaneFrame,
+    SurfaceGeometry, VertexRef,
 };
 use cw_design::{DesignError, ErrorCode, ValueInput};
 use cw_geom::{Curve3D, Surface};
@@ -310,7 +310,13 @@ impl Shell {
                         input.set_by_tangent(design, p(0), &angle, None)?;
                     }
                     "ConstructionPlanePerpendicularToPlaneCommand" => {
-                        input.set_by_perpendicular_to_plane(design, p(0), None, Some(p(1)), false)?;
+                        input.set_by_perpendicular_to_plane(
+                            design,
+                            p(0),
+                            None,
+                            Some(p(1)),
+                            false,
+                        )?;
                     }
                     "ConstructionPlaneFromTwoEdgesCommand" => {
                         input.set_by_two_edges(design, p(0), p(1))?;
