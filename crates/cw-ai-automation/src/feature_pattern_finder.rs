@@ -1,17 +1,18 @@
 //! The pattern finders of the recogniser (§11.3): they group the recognised
 //! features that compare equal, look for grids and circles of their profile
-//! centres, and replace each grid's or circle's features with one pattern of them.
+//! centres and for pairs either side of a plane, and replace each found set's
+//! features with one pattern of them.
 
 use std::cmp::Ordering;
 
 use crate::feature_hole::hole_types;
 use crate::feature_pattern::{
-    FeatureCircularPattern, FeatureRectangularPattern, PatternOccurrence,
+    FeatureCircularPattern, FeatureMirrorPattern, FeatureRectangularPattern, PatternOccurrence,
 };
 use crate::found_feature::FoundFeature;
 use crate::fr_data::{ProfileData, compare_data_list};
 use crate::recognition_geometry::{
-    Affine, EQUAL_POINT, Kernel, V3, add, antiparallel, biparallel, cross, dot,
+    Affine, EQUAL_POINT, EQUAL_VECTOR, Kernel, V3, add, antiparallel, biparallel, cross, dot,
     equivalent_double_values, length, normalize, points_equal, scale, sub,
 };
 
@@ -813,6 +814,173 @@ pub fn order_occurrences(k: &dyn Kernel, pat: &mut FeatureCircularPattern) {
     pat.pattern.occurrences = rest;
 }
 
+/// The mirror pattern finder.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MirrorPatternFinder;
+
+impl MirrorPatternFinder {
+    /// A finder.
+    #[must_use]
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// The group of `f` among `groups`: an equal key for features other than
+    /// extrudes and holes, else the first key `f` mirrors.
+    fn lookup(
+        features: &[FoundFeature],
+        groups: &[(FeatureKey, Vec<FeatureKey>)],
+        f: &FoundFeature,
+    ) -> Option<usize> {
+        let find = |key: FeatureKey| features.iter().find(|x| key_of(x) == key);
+        if !matches!(f, FoundFeature::Extrude(_) | FoundFeature::Hole(_)) {
+            let pos = groups
+                .iter()
+                .position(|(g, _)| find(*g).is_some_and(|g| g.compare(f) != Ordering::Less));
+            if let Some(i) = pos
+                && find(groups[i].0).is_some_and(|g| f.compare(g) != Ordering::Less)
+            {
+                return Some(i);
+            }
+        }
+        groups.iter().position(|(g, _)| match (find(*g), f) {
+            (Some(FoundFeature::Extrude(a)), FoundFeature::Extrude(b)) => a.is_mirror_to_feature(b),
+            (Some(FoundFeature::Hole(a)), FoundFeature::Hole(b)) => a.is_mirror_to_feature(b),
+            _ => false,
+        })
+    }
+
+    /// Groups `features` for the mirror search, the groups ordered as their first
+    /// features compare. A feature that starts a group whose first feature compares
+    /// equal to an existing group's is left out.
+    fn group(features: &[FoundFeature]) -> Vec<(FeatureKey, Vec<FeatureKey>)> {
+        let mut groups: Vec<(FeatureKey, Vec<FeatureKey>)> = Vec::new();
+        for f in features {
+            if let Some(i) = Self::lookup(features, &groups, f) {
+                groups[i].1.push(key_of(f));
+                continue;
+            }
+            let find = |key: FeatureKey| features.iter().find(|x| key_of(x) == key);
+            let pos = groups
+                .iter()
+                .position(|(g, _)| find(*g).is_some_and(|g| g.compare(f) != Ordering::Less))
+                .unwrap_or(groups.len());
+            let equal = pos < groups.len()
+                && find(groups[pos].0).is_some_and(|g| f.compare(g) != Ordering::Less);
+            if !equal {
+                groups.insert(pos, (key_of(f), vec![key_of(f)]));
+            }
+        }
+        groups
+    }
+
+    /// Makes a mirror pattern of `a` and `b` when they sit either side of a plane
+    /// square to an axis: holes always, extrudes when their profiles mirror onto
+    /// each other. The plane passes half way between the features' mid points.
+    fn pair(
+        k: &dyn Kernel,
+        features: &mut Vec<FoundFeature>,
+        a: FeatureKey,
+        b: FeatureKey,
+    ) -> bool {
+        let (Some(fa), Some(fb)) = (
+            features.iter().find(|x| key_of(x) == a).cloned(),
+            features.iter().find(|x| key_of(x) == b).cloned(),
+        ) else {
+            return false;
+        };
+        let (pa, pb) = (fa.base().profile_center, fb.base().profile_center);
+        let d = sub(pa, pb);
+        if length(d) <= EQUAL_VECTOR {
+            return false;
+        }
+        let mut point = add(pb, scale(d, 0.5));
+        let axis_aligned = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+            .iter()
+            .any(|axis| biparallel(d, *axis, 1e-6));
+        if !axis_aligned {
+            return false;
+        }
+        let normal = normalize(d);
+        let mid = |p: V3, dir: V3, len: f64| add(p, scale(normalize(dir), len * 0.5));
+        match (&fa, &fb) {
+            (FoundFeature::Hole(ha), FoundFeature::Hole(hb)) => {
+                point = add(
+                    mid(pb, hb.direction, hb.depth),
+                    mid(pa, ha.direction, ha.depth),
+                );
+            }
+            (FoundFeature::Extrude(ea), FoundFeature::Extrude(eb)) => {
+                let m = Affine::mirroring(point, d);
+                if !compare_data_list(&ea.profile, &eb.profile, &m) {
+                    return false;
+                }
+                point = add(
+                    mid(pb, eb.direction, eb.distance),
+                    mid(pa, ea.direction, ea.distance),
+                );
+            }
+            _ => return false,
+        }
+        point = scale(point, 0.5);
+        let mut pat = FeatureMirrorPattern::new();
+        pat.set_mirror_plane(point, normal);
+        for f in [fa, fb] {
+            let mut occ = PatternOccurrence::new(f.base().id);
+            occ.add_feature(f);
+            pat.pattern.add_occurrence(occ);
+        }
+        if !pat.calculate_face_association(k) {
+            return false;
+        }
+        let at = features
+            .iter()
+            .position(|x| key_of(x) == b)
+            .unwrap_or(features.len());
+        features.insert(at, FoundFeature::MirrorPattern(Box::new(pat)));
+        features.retain(|x| key_of(x) != a && key_of(x) != b);
+        true
+    }
+
+    /// Pairs the features of each group into mirror patterns: each first feature
+    /// with the first later one it mirrors, or else is dropped from the search.
+    pub fn run(&self, k: &dyn Kernel, features: &mut Vec<FoundFeature>) -> bool {
+        for (_, mut list) in Self::group(features) {
+            while list.len() > 1 {
+                let a = list[0];
+                let partner = list[1..]
+                    .iter()
+                    .copied()
+                    .find(|b| Self::pair(k, features, a, *b));
+                list.retain(|x| *x != a && Some(*x) != partner);
+            }
+        }
+        true
+    }
+}
+
+/// `searchPatterns`: the rectangular, circular and mirror searches the target
+/// types ask for, with a second rectangular pass for two-by-two grids.
+pub fn search_patterns(k: &dyn Kernel, targets: &[i32], features: &mut Vec<FoundFeature>) {
+    use crate::fr_feature::types;
+    let mut rectangular = targets
+        .contains(&types::RECTANGULAR_PATTERN)
+        .then(RectangularPatternFinder::new);
+    if let Some(r) = rectangular.as_mut() {
+        r.run(k, features);
+    }
+    if targets.contains(&types::CIRCULAR_PATTERN) {
+        CircularPatternFinder::new().run(k, features);
+    }
+    if let Some(r) = rectangular.as_mut() {
+        r.two_by_two = true;
+        r.run(k, features);
+    }
+    if targets.contains(&types::MIRROR_PATTERN) {
+        MirrorPatternFinder::new().run(k, features);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -965,5 +1133,66 @@ mod tests {
             .collect();
         CircularPatternFinder::new().run(&k, &mut features);
         assert_eq!(features.len(), 3);
+    }
+
+    #[test]
+    fn two_equal_holes_either_side_of_a_plane_become_a_mirror_pattern() {
+        let mut k = TableKernel::default();
+        let mut features = vec![
+            hole(&mut k, [-3.0, 1.0, 0.0], 0.5),
+            hole(&mut k, [3.0, 1.0, 0.0], 0.5),
+        ];
+        assert!(MirrorPatternFinder::new().run(&k, &mut features));
+        assert_eq!(features.len(), 1);
+        let FoundFeature::MirrorPattern(p) = &features[0] else {
+            panic!("expected a mirror pattern");
+        };
+        assert!(points_equal(p.plane_point, [0.0, 1.0, 0.0], 1e-9));
+        assert!(biparallel(p.plane_normal, [1.0, 0.0, 0.0], 1e-9));
+        assert_eq!(p.pattern.occurrences.len(), 2);
+    }
+
+    #[test]
+    fn holes_offset_off_every_axis_are_not_mirrored() {
+        let mut k = TableKernel::default();
+        let mut features = vec![
+            hole(&mut k, [-3.0, 0.0, 0.0], 0.5),
+            hole(&mut k, [3.0, 2.0, 0.0], 0.5),
+        ];
+        MirrorPatternFinder::new().run(&k, &mut features);
+        assert_eq!(features.len(), 2);
+    }
+
+    #[test]
+    fn the_pattern_search_runs_only_the_targeted_finders() {
+        let mut k = TableKernel::default();
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 3.0, 0.0],
+            [2.0, 3.0, 0.0],
+        ];
+        let mut features: Vec<FoundFeature> =
+            corners.iter().map(|c| hole(&mut k, *c, 0.5)).collect();
+        search_patterns(
+            &k,
+            &[crate::fr_feature::types::MIRROR_PATTERN],
+            &mut features,
+        );
+        assert_eq!(features.len(), 2);
+        assert!(
+            features
+                .iter()
+                .all(|f| matches!(f, FoundFeature::MirrorPattern(_)))
+        );
+        let mut features: Vec<FoundFeature> =
+            corners.iter().map(|c| hole(&mut k, *c, 0.5)).collect();
+        search_patterns(
+            &k,
+            &[crate::fr_feature::types::RECTANGULAR_PATTERN],
+            &mut features,
+        );
+        assert_eq!(features.len(), 1);
+        assert!(matches!(features[0], FoundFeature::RectangularPattern(_)));
     }
 }
