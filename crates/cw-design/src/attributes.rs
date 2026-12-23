@@ -311,7 +311,10 @@ fn same_entry(a: &cw_pim::tags::TagData, b: &cw_pim::tags::TagData) -> bool {
 /// the other, so both hold the same number of entries and all of them match. The pieces
 /// of a split entity carry copies of its tag and match it; a merged entity's tag holds
 /// the entries of both and matches neither.
-fn same_naming(a: &cw_pim::tags::GenericTagAttribDef, b: &cw_pim::tags::GenericTagAttribDef) -> bool {
+fn same_naming(
+    a: &cw_pim::tags::GenericTagAttribDef,
+    b: &cw_pim::tags::GenericTagAttribDef,
+) -> bool {
     if a.tag_info.len() != b.tag_info.len() {
         return false;
     }
@@ -475,7 +478,9 @@ impl Design {
                     set: *set,
                     id: *id,
                 })),
-            StoredOwner::Tracked { edge, tag } => self.tracked_holders(*edge, tag).into_iter().next(),
+            StoredOwner::Tracked { edge, tag } => {
+                self.tracked_holders(*edge, tag).into_iter().next()
+            }
         }
     }
 
@@ -765,9 +770,11 @@ impl Design {
     pub fn attribute_other_parents(&self, k: AttributeKey) -> DesignResult<Vec<AttributeTarget>> {
         api(|| {
             Ok(match &self.attribute_record(k)?.owner {
-                StoredOwner::Tracked { edge, tag } => {
-                    self.tracked_holders(*edge, tag).into_iter().skip(1).collect()
-                }
+                StoredOwner::Tracked { edge, tag } => self
+                    .tracked_holders(*edge, tag)
+                    .into_iter()
+                    .skip(1)
+                    .collect(),
                 _ => Vec::new(),
             })
         })
