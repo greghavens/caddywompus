@@ -97,6 +97,10 @@ pub struct StaticCase {
     /// as the thermal strain α·ΔT on the normal components; the stress is
     /// D·(ε − ε₀). Elements past the end of the list have none.
     pub initial_strain: Vec<[f64; 6]>,
+    /// Extra translational masses at nodes (point masses carried by a
+    /// coupling node). The natural-frequency analysis adds them to the
+    /// lumped mass; the static solve ignores them (their weight is a load).
+    pub masses: Vec<(usize, f64)>,
 }
 
 /// The penalty of a linear constraint, relative to the largest diagonal
