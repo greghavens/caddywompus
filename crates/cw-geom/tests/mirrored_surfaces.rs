@@ -428,9 +428,7 @@ fn mirrors_keep_points_and_normals_and_reverse_the_reported_axis() {
             [0.0, 0.0, r[2], 0.0],
             [0.0, 0.0, 0.0, 1.0],
         ]);
-        if mn != "before" {
-            s.transform_by(&m).unwrap();
-        }
+        s.transform_by(&m).unwrap();
         for (i, (u, v)) in uvs.iter().enumerate() {
             let uv = Point2::new(*u, *v);
             let q = s.point_at(uv).unwrap();

@@ -358,8 +358,14 @@ impl RuledCore {
         }
     }
 
-    /// The core moved by a similarity transform; any other matrix leaves it unchanged.
+    /// The core moved by a similarity transform; the identity and any non-similarity leave
+    /// it unchanged.
     fn transformed(&self, m: &Matrix4) -> Self {
+        // The identity is skipped: the reference leaves the surface bit for bit as it was
+        // (mapping the frame would turn its negative zero components positive).
+        if *m == Matrix4::IDENTITY {
+            return *self;
+        }
         match similarity4(m) {
             Some(s) => Self {
                 frame: self.frame.transformed(m, s),
