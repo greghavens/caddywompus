@@ -2563,8 +2563,9 @@ fn rebuild_topology(kept: &[ResultFace]) -> Result<Topology, BRepError> {
         }
     }
 
-    // A shell is closed when every edge incident to its faces is used by
-    // exactly two faces (here: two face uses).
+    // A shell is closed when every edge incident to its faces is used by an
+    // even number of face uses, at least two: two at a manifold edge, four
+    // where two pieces of the solid meet along the edge.
     let mut closed: Vec<bool> = Vec::with_capacity(comp_faces.len());
     for members in &comp_faces {
         let mut ok = true;
@@ -2574,7 +2575,7 @@ fn rebuild_topology(kept: &[ResultFace]) -> Result<Topology, BRepError> {
                 for &(edge, _) in segs {
                     if seen.insert(edge) {
                         let users = edge_users.get(&edge).map_or(0, Vec::len);
-                        if users != 2 {
+                        if users < 2 || !users.is_multiple_of(2) {
                             ok = false;
                         }
                     }
