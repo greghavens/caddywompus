@@ -520,43 +520,74 @@ const STOPPING: Restore = Restore {
 };
 
 #[test]
-fn subtype_tokens_need_not_balance() {
-    let ok = stream(
-        Format::LE4,
-        &[&[
-            Token::SubtypeOpen,
-            Token::Ident(b"lawintcur"),
-            Token::SubtypeOpen,
-            Token::Ident(b"null_law"),
-            Token::SubtypeClose,
-            Token::SubtypeClose,
-        ]],
-        |_| {},
-    );
-    SabFile::parse(&ok, Restore::FUSION_HISTORY).unwrap();
-
-    // The kernel does not check that subtype tokens balance: a close without an open is
-    // read like any other token.
-    let unmatched = stream(Format::LE4, &[&[Token::SubtypeClose]], |_| {});
+fn subtypes_in_records_are_read_as_the_kernels_tagged_list() {
+    use Token::{Ident, Int, SubtypeClose, SubtypeOpen};
+    // A close before any subtype has opened in the record is data like any other token.
+    let unmatched = stream(Format::LE4, &[&[SubtypeClose]], |_| {});
     let file = SabFile::parse(&unmatched, Restore::FUSION_HISTORY).unwrap();
     assert_eq!(file.to_vec().unwrap(), unmatched);
 
     // A subtype opens with its name, read like a record's name: anything else is the
     // integer mismatch.
-    let bad = stream(Format::LE4, &[&[Token::SubtypeOpen, Token::Int(1)]], |_| {});
+    let bad = stream(Format::LE4, &[&[SubtypeOpen, Int(1)]], |_| {});
     let (kind, offset) = parse_error(&bad);
     assert_eq!(kind, ErrorKind::MissingTypeName);
     assert_eq!(kind.restore_code(), Some(75005));
     assert_eq!(bad[offset], 0x04);
-    // A record may end inside a subtype block, and a record may close more than it opened.
-    let open = stream(
+
+    // A name starting with `null` stands for no subtype; the byte after it closes it,
+    // whatever it is.
+    let null = stream(
         Format::LE4,
-        &[&[Token::SubtypeOpen, Token::Ident(b"exactcur"), Token::Int(1)]],
+        &[&[SubtypeOpen, Ident(b"nullbs"), Token::Bool(true), Int(3)]],
         |_| {},
     );
-    SabFile::parse(&open, Restore::FUSION_HISTORY).unwrap();
+    let file = SabFile::parse(&null, Restore::FUSION_HISTORY).unwrap();
+    assert_eq!(file.entity_record_count(), 2);
+
+    // `ref` names a subtype read before in the restore; none has been here.
+    let dangling = stream(
+        Format::LE4,
+        &[&[SubtypeOpen, Ident(b"ref"), Int(0), SubtypeClose]],
+        |_| {},
+    );
+    let kind = parse_error(&dangling).0;
+    assert_eq!(kind, ErrorKind::UnknownSubtype(0));
+    assert_eq!(kind.restore_code(), Some(65011));
+
+    // An unknown subtype's data is a tagged list of its own, in which its close is data:
+    // it runs to the end of the record, and the record's list then reads on into the next
+    // record. The unknown subtype takes slot 0, which a later `ref` may name.
+    let unknown = stream(
+        Format::LE4,
+        &[
+            &[SubtypeOpen, Ident(b"my_data"), Int(1), SubtypeClose],
+            &[Int(2)],
+            &[SubtypeOpen, Ident(b"ref"), Int(0), SubtypeClose],
+        ],
+        |_| {},
+    );
+    let file = SabFile::parse(&unknown, Restore::FUSION_HISTORY).unwrap();
+    assert_eq!(file.entity_record_count(), 3);
+    assert_eq!(file.to_vec().unwrap(), unknown);
+
+    // After a subtype the record's list ends at the next close, not at its end token: what
+    // follows is read as the next record's name.
+    let early = stream(
+        Format::LE4,
+        &[&[
+            SubtypeOpen,
+            Ident(b"null_law"),
+            SubtypeClose,
+            SubtypeClose,
+            Int(4),
+        ]],
+        |_| {},
+    );
+    assert_eq!(parse_error(&early).0, ErrorKind::MissingTypeName);
+
     // A byte that is no token tag ends a record, like the end-of-record token.
-    let mut odd = stream(Format::LE4, &[&[Token::Int(7)]], |_| {});
+    let mut odd = stream(Format::LE4, &[&[Int(7)]], |_| {});
     let end = odd
         .windows(6)
         .position(|w| w == [0x04, 7, 0, 0, 0, 0x11])
