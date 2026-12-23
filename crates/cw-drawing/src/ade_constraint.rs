@@ -324,6 +324,10 @@ pub struct DimensionRecipe {
     pub groups: Vec<NonFungibleConstraint>,
     /// The fixed point of each view entry that has one (a dimension point).
     pub fixed_points: Vec<(usize, usize)>,
+    /// Whether the recipe gives baseline dimensions.
+    pub is_baseline: bool,
+    /// Whether the recipe gives ordinate dimensions.
+    pub is_ordinate: bool,
 }
 
 /// The position of a sheet point.
@@ -543,6 +547,8 @@ impl DimensionRecipe {
             constraints: Vec::new(),
             groups: Vec::new(),
             fixed_points: Vec::new(),
+            is_baseline: false,
+            is_ordinate: false,
         }
     }
 
