@@ -69,14 +69,18 @@ fn centre(s: &Sketch, id: EntityId) -> Point3 {
     }
 }
 
-/// The point of the sketch at `at`.
+/// The newest point of the sketch at `at` (the sketch origin point, made first, is only
+/// chosen when nothing else is there).
 fn point_id(s: &Sketch, at: Point3) -> EntityId {
-    s.iter()
-        .find_map(|e| match e {
-            SketchEntity::Point(q) if near(q.geometry(), at) => Some(q.id()),
-            _ => None,
-        })
-        .expect("a point there")
+    let mut found = None;
+    for e in s.iter() {
+        if let SketchEntity::Point(q) = e
+            && near(q.geometry(), at)
+        {
+            found = Some(q.id());
+        }
+    }
+    found.expect("a point there")
 }
 
 /// The line of the sketch from `a` to `b` (either way round).
