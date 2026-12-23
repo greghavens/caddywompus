@@ -16,7 +16,7 @@
 
 use cw_math::{BoundingBox3, Matrix4};
 use cw_topology::{
-    BodyId, CoEdgeId, CoEdgeOwner, EdgeId, FaceId, LoopId, LumpId, ShellId, Topology,
+    BodyId, CoEdgeId, CoEdgeOwner, EdgeId, FaceId, FaceSides, LoopId, LumpId, ShellId, Topology,
     TopologyError, VertexId,
 };
 
@@ -112,6 +112,8 @@ impl BRepBody {
         if !self.double_sided.contains(&slot) {
             self.double_sided.push(slot);
         }
+        // The topology's checker reads the face's sides: a free sheet face.
+        let _ = self.topo.set_face_sides(slot, FaceSides::Sheet);
     }
 
     /// Marks the face in topology slot `slot` as running opposite its surface's normal.
@@ -119,6 +121,8 @@ impl BRepBody {
         if !self.param_reversed.contains(&slot) {
             self.param_reversed.push(slot);
         }
+        // The topology's checker reads the face's own sense.
+        let _ = self.topo.set_face_reversed(slot, true);
     }
 
     /// True when the face in topology slot `slot` runs opposite its surface's normal.
