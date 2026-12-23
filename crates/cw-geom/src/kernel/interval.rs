@@ -82,6 +82,27 @@ impl Interval {
         (self.hi + self.lo) * 0.5
     }
 
+    /// Whether `t` lies within `tol` of the interval: never in an empty one, always in an
+    /// unbounded one, otherwise no more than `tol` past a bounded end.
+    // The negated comparison keeps the kernel's outcome for NaN.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    pub(crate) fn contains(&self, t: f64, tol: f64) -> bool {
+        match self.bounds {
+            Bounds::Both if self.empty() => return false,
+            Bounds::Neither => return true,
+            _ => {}
+        }
+        if self.bounds != Bounds::Above {
+            if t < self.lo - tol {
+                return false;
+            }
+            if self.bounds == Bounds::Below {
+                return true;
+            }
+        }
+        !(tol + self.hi < t)
+    }
+
     /// Narrows the interval to its overlap with `o`. Bounded ends that cross by no more than
     /// the absolute resolution meet at their midpoint; crossing by more leaves it empty.
     pub(crate) fn intersect(&mut self, o: &Interval) {
