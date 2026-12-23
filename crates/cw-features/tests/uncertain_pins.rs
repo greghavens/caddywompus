@@ -8774,220 +8774,260 @@ fn a_foreign_body_with_a_local_index_is_refused() {
     assert!(add_volumetric_model(&mut comp_a, &own).is_ok());
 }
 
-/// CF-209: the four direct-edit default-name keys are provisional (Revolve
-/// precedent); §23.3 has no rows for them.
+/// The direct-edit families' default names; a Remove is named after the
+/// kind of item it removes, with its own running number per kind.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn direct_edit_default_name_keys_provisional() {
-    assert_eq!(FeatureClass::OffsetFaces.index(), 43);
-    assert_eq!(FeatureClass::ReplaceFace.index(), 44);
-    assert_eq!(FeatureClass::ReverseNormal.index(), 45);
-    assert_eq!(FeatureClass::Remove.index(), 46);
-    assert_eq!(FeatureClass::COUNT, 53);
+fn direct_edit_default_names() {
+    use cw_features::direct_edit::{
+        OffsetFacesFeatures, RemoveItem, ReplaceFaceFeatures, ReplaceFaceTarget,
+        add_offset_faces, add_remove, add_replace_face, add_reverse_normal,
+    };
+    let face = cw_topology::FaceId::new;
+    let mut comp = Component::new();
+    let offset = add_offset_faces(
+        &mut comp,
+        &OffsetFacesFeatures::create_input(vec![face(1)], ValueInput::Real(1.0)).unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    let replace = add_replace_face(
+        &mut comp,
+        &ReplaceFaceFeatures::create_input(vec![face(1)], true, ReplaceFaceTarget::Face(face(2))),
+    )
+    .unwrap();
+    let reverse = add_reverse_normal(&mut comp, Some(vec![cw_topology::BodyId::new(3)]))
+        .unwrap()
+        .unwrap();
+    let occurrence = comp.allocate_occurrence();
+    let instance = add_remove(&mut comp, Some(RemoveItem::Occurrence(occurrence))).unwrap();
+    let body = add_remove(&mut comp, Some(RemoveItem::Body(cw_topology::BodyId::new(4)))).unwrap();
+    let names: Vec<&str> = [offset, replace, reverse, instance, body]
+        .iter()
+        .map(|id| comp.feature(*id).unwrap().name())
+        .collect();
     assert_eq!(
-        FeatureClass::OffsetFaces.default_name_key(),
-        "FeatureOffsetFaces"
-    );
-    assert_eq!(
-        FeatureClass::ReplaceFace.default_name_key(),
-        "FeatureReplaceFace"
+        names,
+        [
+            "OffsetFaces1",
+            "ReplaceFace1",
+            "Reverse Normal1",
+            "RemoveInstance1",
+            "RemoveBody1"
+        ]
     );
     assert_eq!(
         FeatureClass::ReverseNormal.default_name_key(),
-        "FeatureReverseNormal"
+        "FusionSurfaceReverseNormal"
     );
-    assert_eq!(FeatureClass::Remove.default_name_key(), "FeatureRemove");
-    assert_eq!(FeatureClass::OffsetFaces.default_name(), "Offset Faces");
-    assert_eq!(FeatureClass::ReplaceFace.default_name(), "Replace Face");
-    assert_eq!(FeatureClass::ReverseNormal.default_name(), "Reverse Normal");
-    assert_eq!(FeatureClass::Remove.default_name(), "Remove");
 }
 
-/// CF-210: in a direct design OffsetFaces `add` returns **null** even when the
-/// offset succeeds (§1.2 line 101). The model hands back a view; the API
-/// discards it (null). The direct feature has no state; the distance role
-/// parameter exists on both design kinds.
+/// In a direct design, offset faces and reverse normal create no feature and
+/// return null with no error; replace face fails with code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn offset_faces_add_null_direct() {
+fn direct_design_direct_edit_results() {
+    use cw_features::direct_edit::{
+        OffsetFacesFeatures, ReplaceFaceFeatures, ReplaceFaceTarget, ReverseNormalFeatures,
+        add_offset_faces, add_replace_face, add_reverse_normal,
+    };
+    let face = cw_topology::FaceId::new;
     let mut comp = Component::new_direct();
-    let input = cw_features::direct_edit::OffsetFacesFeatures::create_input(
-        vec![cw_topology::FaceId::new(1)],
-        ValueInput::Real(1.0),
+    clear_last_error();
+    let input = OffsetFacesFeatures::create_input(vec![face(1)], ValueInput::Real(1.0)).unwrap();
+    assert_eq!(add_offset_faces(&mut comp, &input).unwrap(), None);
+    assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+    let offsets = OffsetFacesFeatures::new(&comp);
+    assert_eq!(offsets.count(), 0);
+    assert!(offsets.item(0).is_none());
+    assert!(offsets.item_by_name("OffsetFaces1").is_none());
+    assert_eq!(comp.params().len(), 0);
+
+    assert_eq!(
+        add_reverse_normal(&mut comp, Some(vec![cw_topology::BodyId::new(1)])).unwrap(),
+        None
     );
-    let id = cw_features::direct_edit::add_offset_faces(&mut comp, &input).unwrap();
-    // The model hands back a view; the API discards it (null).
-    assert!(comp.feature(id).is_some());
-    let view = cw_features::direct_edit::OffsetFacesFeatures::new(&comp)
-        .item(0)
-        .unwrap();
-    // §6.3: a direct feature has no state.
-    assert!(view.input_faces().is_none());
-    // The distance role parameter exists on both design kinds.
-    assert!(view.distance().is_some());
+    assert_eq!(ReverseNormalFeatures::new(&comp).count(), 0);
+
+    let input =
+        ReplaceFaceFeatures::create_input(vec![face(1)], true, ReplaceFaceTarget::Face(face(2)));
+    let err = add_replace_face(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 }
 
-/// CF-211: the body-ownership probe behind the MergeFaces base-feature-edit
-/// branch is not modelled — any editing base feature admits the merge.
+/// Merge faces runs in a direct design or while a base feature is edited,
+/// and works on the faces of the first face's body.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn merge_faces_base_feature_body_ownership_unmodelled() {
+fn merge_faces_environment_and_face_set() {
+    use cw_features::direct_edit::{MergeFacesFeatures, add_merge_faces};
+    let face = cw_topology::FaceId::new;
     let mut comp = Component::new();
     let base = cw_features::add_base_feature(&mut comp).unwrap();
-    let input = cw_features::direct_edit::MergeFacesFeatures::create_input(
-        vec![cw_topology::FaceId::new(1)],
-        false,
-    );
-    // Outside edit: code 2.
+    let input = MergeFacesFeatures::create_input(vec![face(1)], false).unwrap();
+    let code = |r: Result<bool, FeatureError>| r.unwrap_err().code();
     assert_eq!(
-        cw_features::direct_edit::add_merge_faces(&mut comp, Some(&input))
-            .unwrap_err()
-            .code(),
+        code(add_merge_faces(&mut comp, Some(&input))),
         FeatureErrorCode::InternalValidationError
     );
-    // In edit: the merge runs — regardless of which body the faces belong to
-    // (the ownership probe is not modelled).
-    assert!(cw_features::base_feature::BaseFeature::start_edit(
-        &mut comp, base
-    ));
-    assert!(cw_features::direct_edit::add_merge_faces(&mut comp, Some(&input)).unwrap());
-}
-
-/// CF-212: the ReverseNormal solid-body rejection is not modelled at this
-/// layer — bodies carry no geometry here, so every listed body is admitted.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn reverse_normal_solid_body_rejection_unmodelled() {
-    let mut comp = Component::new();
-    // The item-type half is settled (the collection carries body ids only);
-    // the body-kind half is not: a solid body would fail with code 3
-    // ("only surface bodies are allowed") in the original.
-    let id = cw_features::direct_edit::add_reverse_normal(
-        &mut comp,
-        Some(vec![
-            cw_topology::BodyId::new(1),
-            cw_topology::BodyId::new(2),
-        ]),
-    )
-    .unwrap();
-    let view = cw_features::direct_edit::ReverseNormalFeatures::new(&comp)
-        .item(0)
-        .unwrap();
-    assert_eq!(view.id(), id);
-    assert_eq!(view.surfaces().map(<[cw_topology::BodyId]>::len), Some(2));
-}
-
-/// CF-213: the Remove type filter for non-body, non-occurrence items runs
-/// below the API layer; the model enforces the two
-/// allowed kinds with the item type and leaves the filter an oracle test.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn remove_type_filter_oracle() {
-    let mut comp = Component::new();
-    // Both allowed kinds add.
-    let id = cw_features::direct_edit::add_remove(
-        &mut comp,
-        Some(cw_features::direct_edit::RemoveItem::Body(
-            cw_topology::BodyId::new(1),
-        )),
-    )
-    .unwrap();
-    assert!(comp.feature(id).is_some());
-    let occ = comp.allocate_occurrence();
-    let id2 = cw_features::direct_edit::add_remove(
-        &mut comp,
-        Some(cw_features::direct_edit::RemoveItem::Occurrence(occ)),
-    )
-    .unwrap();
-    assert!(comp.feature(id2).is_some());
-    // The settled failures: a null item (code 3) and a direct-modeling design
-    // (always code 3).
-    assert!(matches!(
-        cw_features::direct_edit::add_remove(&mut comp, None),
-        Err(FeatureError::NullArgument("itemToRemove"))
-    ));
-    let mut direct = Component::new_direct();
+    assert!(cw_features::BaseFeature::start_edit(&mut comp, base));
+    assert!(add_merge_faces(&mut comp, Some(&input)).unwrap());
+    assert!(cw_features::BaseFeature::finish_edit(&mut comp, base));
     assert_eq!(
-        cw_features::direct_edit::add_remove(
-            &mut direct,
-            Some(cw_features::direct_edit::RemoveItem::Body(
-                cw_topology::BodyId::new(1)
-            ))
-        )
-        .unwrap_err()
-        .code(),
-        FeatureErrorCode::BadApiCallError
+        code(add_merge_faces(&mut comp, Some(&input))),
+        FeatureErrorCode::InternalValidationError
+    );
+    let mut direct = Component::new_direct();
+    assert!(add_merge_faces(&mut direct, Some(&input)).unwrap());
+
+    // On a registered prism: faces that do not belong to the first face's
+    // body are dropped, repeats are kept once.
+    let body = cw_topology::BodyId::new(1);
+    direct.register_body_geometry(body, z_box(0.0, 2.0));
+    let input = MergeFacesFeatures::create_input(vec![face(2), face(99), face(3), face(2)], true)
+        .unwrap();
+    assert_eq!(
+        MergeFacesFeatures::new(&direct).merge_set(&input),
+        vec![face(2), face(3)]
     );
 }
 
-/// CF-214: the undocumented direct-edit null rejections are modelled readings
-/// — code 3 for the null lists and values, in argument order for the raw
-/// factories; the MergeFaces environment failure is code 2.
+/// Reverse normal: null entries are skipped, a solid body is refused with
+/// code 3 before anything is created, an unknown body is code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn direct_edit_null_rejection_codes() {
-    // The settled ones first (§3.1/§3.4/§3.5 RESOLVED): null face array,
-    // null collection, null item — code 3 each.
+fn reverse_normal_takes_surface_bodies_only() {
+    use cw_features::direct_edit::{ReverseNormalFeatures, add_reverse_normal_raw};
+    let mut comp = Component::new();
+    let solid = cw_topology::BodyId::new(1);
+    let sheet = cw_topology::BodyId::new(2);
+    comp.register_body_geometry(solid, z_box(0.0, 2.0));
+    comp.register_body_geometry(sheet, square_sheet());
+    let err = add_reverse_normal_raw(&mut comp, Some(vec![Some(sheet), Some(solid)])).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(ReverseNormalFeatures::new(&comp).count(), 0);
+    let err = add_reverse_normal_raw(&mut comp, Some(vec![Some(cw_topology::BodyId::new(9))]))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let id = add_reverse_normal_raw(&mut comp, Some(vec![None, Some(sheet), None]))
+        .unwrap()
+        .unwrap();
+    let view = ReverseNormalFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.id(), id);
+    assert_eq!(view.surfaces(), Some(&[sheet][..]));
+    assert!(add_reverse_normal_raw(&mut comp, Some(vec![])).unwrap().is_some());
+}
+
+/// Remove refuses a direct design before the null check; a body or an
+/// occurrence that does not resolve is code 2.
+#[test]
+fn remove_check_order() {
+    use cw_features::direct_edit::{RemoveItem, add_remove};
+    let mut direct = Component::new_direct();
+    let err = add_remove(&mut direct, None).unwrap_err();
+    assert!(matches!(err, FeatureError::RequestFailed(_)));
+    let mut comp = Component::new();
     assert!(matches!(
-        cw_features::direct_edit::MergeFacesFeatures::create_input_raw(None, false),
-        Err(FeatureError::NullArgument("inputFaces"))
+        add_remove(&mut comp, None),
+        Err(FeatureError::NullArgument("itemToRemove"))
     ));
+    comp.register_body(cw_topology::BodyId::new(1));
+    let err = add_remove(&mut comp, Some(RemoveItem::Body(cw_topology::BodyId::new(7)))).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let mut other = Component::new();
+    let foreign = other.allocate_occurrence();
+    let err = add_remove(&mut comp, Some(RemoveItem::Occurrence(foreign))).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert!(add_remove(&mut comp, Some(RemoveItem::Body(cw_topology::BodyId::new(1)))).is_ok());
+}
+
+/// The direct-edit input checks: null, empty and null-element lists, a
+/// zero offset distance, and the replace-face setters that gate first.
+#[test]
+fn direct_edit_input_checks() {
+    use cw_features::direct_edit::{
+        MergeFacesFeatures, OffsetFacesFeature, OffsetFacesFeatures, ReplaceFaceFeatures,
+        add_offset_faces,
+    };
+    let face = cw_topology::FaceId::new;
+    let bad = FeatureErrorCode::BadApiCallError;
+    for faces in [None, Some(vec![])] {
+        assert_eq!(
+            MergeFacesFeatures::create_input_raw(faces, false).unwrap_err().code(),
+            bad
+        );
+    }
+    let mut merge = MergeFacesFeatures::create_input(vec![face(8)], false).unwrap();
+    let err = merge
+        .set_input_faces_raw(Some(vec![Some(face(1)), None]))
+        .unwrap_err();
+    assert_eq!(err.code(), bad);
+    assert_eq!(merge.input_faces(), &[face(1)]);
+
+    for (faces, distance) in [
+        (None, Some(ValueInput::Real(1.0))),
+        (Some(vec![]), Some(ValueInput::Real(1.0))),
+        (Some(vec![face(1)]), None),
+        (Some(vec![face(1)]), Some(ValueInput::Real(0.0))),
+        (Some(vec![face(1)]), Some(ValueInput::Expression("0 mm".into()))),
+    ] {
+        assert_eq!(
+            OffsetFacesFeatures::create_input_raw(faces, distance).unwrap_err().code(),
+            bad
+        );
+    }
+    let mut offset = OffsetFacesFeatures::create_input(vec![face(2)], ValueInput::Real(1.0)).unwrap();
+    let err = offset.set_faces_raw(Some(vec![Some(face(3)), None])).unwrap_err();
+    assert_eq!(err.code(), bad);
+    assert_eq!(offset.faces(), &[face(2)], "the faces are checked before they replace the list");
+
+    let mut comp = Component::new();
+    let id = add_offset_faces(&mut comp, &offset).unwrap().unwrap();
     assert!(matches!(
-        cw_features::direct_edit::add_merge_faces(&mut Component::new(), None),
-        Err(FeatureError::NullArgument("input"))
+        OffsetFacesFeature::set_input_faces(&mut comp, id, Some(vec![])),
+        Err(FeatureError::InvalidArgument("inputFaces"))
     ));
+
     assert!(matches!(
-        cw_features::direct_edit::add_reverse_normal(&mut Component::new(), None),
-        Err(FeatureError::NullArgument("surfaces"))
-    ));
-    // The modelled readings: the OffsetFaces and ReplaceFace raw factories
-    // reject nulls with code 3 in argument order.
-    assert!(matches!(
-        cw_features::direct_edit::OffsetFacesFeatures::create_input_raw(
-            None,
-            Some(ValueInput::Real(1.0))
-        ),
-        Err(FeatureError::NullArgument("faces"))
-    ));
-    assert!(matches!(
-        cw_features::direct_edit::OffsetFacesFeatures::create_input_raw(
-            Some(vec![cw_topology::FaceId::new(1)]),
-            None
-        ),
-        Err(FeatureError::NullArgument("distance"))
-    ));
-    assert!(matches!(
-        cw_features::direct_edit::ReplaceFaceFeatures::create_input_raw(
-            None,
-            true,
-            Some(cw_features::direct_edit::ReplaceFaceTarget::Face(
-                cw_topology::FaceId::new(1)
-            ))
-        ),
+        ReplaceFaceFeatures::create_input_raw(None, true, None),
         Err(FeatureError::NullArgument("sourceFaces"))
     ));
     assert!(matches!(
-        cw_features::direct_edit::ReplaceFaceFeatures::create_input_raw(
-            Some(vec![cw_topology::FaceId::new(1)]),
-            true,
-            None
-        ),
+        ReplaceFaceFeatures::create_input_raw(Some(vec![face(1)]), true, None),
         Err(FeatureError::NullArgument("targetFaces"))
     ));
-    // The MergeFaces environment failure: code 2 outside the direct-modeling
-    // environment (§3.1).
+}
+
+/// Replace face resolves its faces through registered geometry: a source
+/// that resolves nowhere is code 2, a target face or body on a solid is
+/// code 3, an unknown target body is code 2.
+#[test]
+fn replace_face_entity_checks() {
+    use cw_features::direct_edit::{ReplaceFaceFeatures, ReplaceFaceTarget, add_replace_face};
+    let face = cw_topology::FaceId::new;
+    let mut comp = Component::new();
+    let solid = cw_topology::BodyId::new(1);
+    let sheet = cw_topology::BodyId::new(2);
+    comp.register_body_geometry(solid, z_box(0.0, 2.0));
+    comp.register_body_geometry(sheet, square_sheet());
+    let add = |comp: &mut Component, sources: Vec<cw_topology::FaceId>, target| {
+        add_replace_face(comp, &ReplaceFaceFeatures::create_input(sources, true, target))
+            .map_err(|e| e.code())
+    };
     assert_eq!(
-        cw_features::direct_edit::add_merge_faces(
-            &mut Component::new(),
-            Some(&cw_features::direct_edit::MergeFacesFeatures::create_input(
-                vec![cw_topology::FaceId::new(1)],
-                false
-            ))
-        )
-        .unwrap_err()
-        .code(),
+        add(&mut comp, vec![face(99)], ReplaceFaceTarget::SurfaceBody(sheet)).unwrap_err(),
         FeatureErrorCode::InternalValidationError
     );
+    assert_eq!(
+        add(&mut comp, vec![face(2)], ReplaceFaceTarget::Face(face(3))).unwrap_err(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        add(&mut comp, vec![face(2)], ReplaceFaceTarget::SurfaceBody(solid)).unwrap_err(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        add(&mut comp, vec![face(2)], ReplaceFaceTarget::SurfaceBody(cw_topology::BodyId::new(5)))
+            .unwrap_err(),
+        FeatureErrorCode::InternalValidationError
+    );
+    assert!(add(&mut comp, vec![face(2), face(3)], ReplaceFaceTarget::SurfaceBody(sheet)).is_ok());
 }
 
 /// A square profile of half-width `half` centred at the origin (the plain-prism
@@ -9355,15 +9395,17 @@ fn direct_edit_families_have_no_compute() {
 
     let mut comp = Component::new();
     let offset_faces =
-        OffsetFacesFeatures::create_input(vec![FaceId::new(1)], ValueInput::Real(2.0));
-    let offset_id = add_offset_faces(&mut comp, &offset_faces).unwrap();
+        OffsetFacesFeatures::create_input(vec![FaceId::new(1)], ValueInput::Real(2.0)).unwrap();
+    let offset_id = add_offset_faces(&mut comp, &offset_faces).unwrap().unwrap();
     let replace_face = ReplaceFaceFeatures::create_input(
         vec![FaceId::new(1)],
         true,
         ReplaceFaceTarget::Face(FaceId::new(2)),
     );
     let replace_id = add_replace_face(&mut comp, &replace_face).unwrap();
-    let reverse_id = add_reverse_normal(&mut comp, Some(vec![BodyId::new(0)])).unwrap();
+    let reverse_id = add_reverse_normal(&mut comp, Some(vec![BodyId::new(0)]))
+        .unwrap()
+        .unwrap();
     let remove_id = add_remove(&mut comp, Some(RemoveItem::Body(BodyId::new(1)))).unwrap();
 
     for id in [offset_id, replace_id, reverse_id, remove_id] {
