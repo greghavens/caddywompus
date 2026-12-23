@@ -347,6 +347,40 @@ impl Design {
         })
     }
 
+    /// Adds a split of a body (by its index in [`Self::solid_bodies`]) by a plane: one
+    /// undo step.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design, for a body that does not exist or a zero normal.
+    pub fn add_split_body(
+        &mut self,
+        body: usize,
+        origin: [f64; 3],
+        normal: [f64; 3],
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if !exceeds(normal.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
+                return Err(DesignError::bad_call("the splitting plane has no normal"));
+            }
+            let (_, owners) = self.built_bodies();
+            let component = *owners
+                .get(body)
+                .ok_or_else(|| DesignError::bad_call("the body does not exist"))?;
+            let local = owners[..body].iter().filter(|c| **c == component).count();
+            self.add_feature_with_geometry(
+                FeatureClass::SplitBody,
+                &[],
+                &[],
+                FeatureGeometry::SplitBody {
+                    body: local,
+                    origin,
+                    normal,
+                },
+            )
+        })
+    }
+
     /// Adds a mirror of feature entries across a plane: one undo step.
     ///
     /// # Errors
