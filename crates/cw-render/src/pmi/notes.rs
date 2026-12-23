@@ -1,7 +1,7 @@
 //! Created PMI: hole/thread notes and leader line notes, their creation inputs, and what
 //! they need from the design ([`PmiGeometryHost`]).
 
-use cw_math::Point3;
+use cw_math::{Point3, Vector3};
 
 use super::hole_text::{HoleNoteTextParameters, UserText, generate_hole_note};
 use super::segments::PmiSegment;
@@ -95,8 +95,8 @@ pub enum LeaderGeometryKind {
     CylinderOrConeFace,
     /// Any other face.
     OtherFace,
-    /// A straight edge.
-    LinearEdge,
+    /// A straight edge running in this direction (start to end).
+    LinearEdge(Vector3),
     /// A circular edge.
     CircularEdge,
     /// An elliptical edge.
@@ -138,6 +138,14 @@ pub trait PmiGeometryHost {
     fn is_planar_face(&self, face: &EntityRef) -> bool;
     /// The planar faces adjacent to the geometry.
     fn adjacent_planar_faces(&self, entity: &EntityRef) -> Vec<EntityRef>;
+    /// The normal of a candidate annotation plane of a plane type on the geometry (with its
+    /// face for the face-based types); `None` when the plane has no fixed normal.
+    fn candidate_plane_normal(
+        &self,
+        kind: LeaderLineNotePlaneType,
+        geometry: &EntityRef,
+        face: Option<&EntityRef>,
+    ) -> Option<Vector3>;
     /// The annotation plane of a plane type through a target point.
     fn annotation_plane(
         &self,
@@ -842,13 +850,96 @@ pub struct LeaderNoteData {
     pub layout: AnnotationLayout,
 }
 
-/// The default plane type of a geometry kind.
+/// One candidate annotation plane: its type and, for a face-based type, its face.
+pub type CandidatePlane = (LeaderLineNotePlaneType, Option<EntityRef>);
+
+/// The equal-vector tolerance of the parallel tests.
+const PARALLEL_TOLERANCE: f64 = 1e-12;
+
+fn unit_or_self(v: Vector3) -> Vector3 {
+    let l = v.length();
+    if l > 1e-12 { v * (1.0 / l) } else { v }
+}
+
+/// Whether two vectors are parallel or anti-parallel within the vector tolerance.
+fn is_parallel(a: Vector3, b: Vector3) -> bool {
+    let a = unit_or_self(a);
+    let mut b = unit_or_self(b);
+    if a.dot(b) < 0.0 {
+        b = -b;
+    }
+    (a - b).length() <= PARALLEL_TOLERANCE
+}
+
+/// The candidate annotation planes of a leader line note's geometry, in order, without a
+/// plane parallel to an earlier one; `None` when the geometry has none.
+///
+/// A planar face offers its own plane, a cylinder or cone its axis plane, and every face the
+/// three principal planes. A circular or elliptical edge offers only the plane normal to it.
+/// A straight edge offers its adjacent planar faces, then each principal plane whose normal
+/// is not along the edge. A vertex offers its adjacent planar faces, then the principal
+/// planes. Other edges offer none.
 #[must_use]
-pub const fn default_plane_type(kind: LeaderGeometryKind) -> LeaderLineNotePlaneType {
-    match kind {
-        LeaderGeometryKind::CircularEdge => LeaderLineNotePlaneType::NormalToCircularEdge,
-        LeaderGeometryKind::CylinderOrConeFace => LeaderLineNotePlaneType::AxisCylinderAndCone,
-        _ => LeaderLineNotePlaneType::PrincipalXY,
+pub fn leader_candidate_planes(
+    host: &dyn PmiGeometryHost,
+    kind: LeaderGeometryKind,
+    geometry: &EntityRef,
+) -> Option<Vec<CandidatePlane>> {
+    use LeaderLineNotePlaneType as T;
+    const PRINCIPAL: [(LeaderLineNotePlaneType, Vector3); 3] = [
+        (T::PrincipalXY, Vector3::Z),
+        (T::PrincipalYZ, Vector3::X),
+        (T::PrincipalZX, Vector3::Y),
+    ];
+    let adjacent = || {
+        host.adjacent_planar_faces(geometry)
+            .into_iter()
+            .map(|f| (T::NormalToFace, Some(f)))
+            .collect::<Vec<_>>()
+    };
+    let principal = || PRINCIPAL.iter().map(|(t, _)| (*t, None));
+    let raw: Vec<CandidatePlane> = match kind {
+        LeaderGeometryKind::PlanarFace => std::iter::once((T::NormalToFace, Some(geometry.clone())))
+            .chain(principal())
+            .collect(),
+        LeaderGeometryKind::CylinderOrConeFace => std::iter::once((T::AxisCylinderAndCone, None))
+            .chain(principal())
+            .collect(),
+        LeaderGeometryKind::OtherFace => principal().collect(),
+        LeaderGeometryKind::CircularEdge | LeaderGeometryKind::EllipticalEdge => {
+            vec![(T::NormalToCircularEdge, None)]
+        }
+        LeaderGeometryKind::LinearEdge(dir) => {
+            let mut v = adjacent();
+            v.extend(
+                PRINCIPAL
+                    .iter()
+                    .filter(|(_, n)| !is_parallel(dir, *n))
+                    .map(|(t, _)| (*t, None)),
+            );
+            v
+        }
+        LeaderGeometryKind::Vertex(_) => {
+            let mut v = adjacent();
+            v.extend(principal());
+            v
+        }
+    };
+    let mut kept: Vec<(CandidatePlane, Option<Vector3>)> = Vec::with_capacity(raw.len());
+    for c in raw {
+        let n = host.candidate_plane_normal(c.0, geometry, c.1.as_ref());
+        let duplicate = n.is_some_and(|n| {
+            kept.iter()
+                .any(|(_, k)| k.is_some_and(|k| is_parallel(k, n)))
+        });
+        if !duplicate {
+            kept.push((c, n));
+        }
+    }
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.into_iter().map(|(c, _)| c).collect())
     }
 }
 
@@ -882,11 +973,13 @@ impl LeaderNoteData {
         self.geometries.first()
     }
 
-    /// `geometries` (set) / `setGeometries`: every element must be an accepted face, edge or
-    /// vertex; the first recomputes the default plane and target point.
+    /// `geometries` (set) / `setGeometries`: the geometries are stored, then the first one
+    /// sets the default target point and, unless the plane is normal to a custom face, the
+    /// plane: the first candidate plane of the geometry.
     ///
     /// # Errors
-    /// Code 3 for an empty array or an unaccepted element.
+    /// Code 3 for an empty array. Code 2 when the first geometry is not a face, edge or
+    /// vertex, or has no candidate plane; the new geometries stay stored.
     pub fn set_geometries(
         &mut self,
         host: &dyn PmiGeometryHost,
@@ -895,32 +988,30 @@ impl LeaderNoteData {
         if g.is_empty() {
             return Err(ApiError::bad_call("no geometry was given"));
         }
-        let mut kinds = Vec::with_capacity(g.len());
-        for e in g {
-            if !matches!(
-                e,
-                EntityRef::Face(_) | EntityRef::Edge(_) | EntityRef::Vertex(_)
-            ) {
-                return Err(ApiError::bad_call(
-                    "the geometry must be a face, edge or vertex",
-                ));
-            }
-            kinds.push(
-                host.leader_geometry(e)
-                    .ok_or_else(|| ApiError::bad_call("this geometry is not accepted"))?,
-            );
-        }
-        let first = g[0].clone();
-        let kind = kinds[0];
-        let target = host.default_target_point(&first);
-        let plane_type = default_plane_type(kind);
-        let plane = host.annotation_plane(plane_type, &first, None, target);
         self.geometries = g.to_vec();
-        self.kind = kind;
+        let first = g[0].clone();
+        if !matches!(
+            first,
+            EntityRef::Face(_) | EntityRef::Edge(_) | EntityRef::Vertex(_)
+        ) {
+            return Err(ApiError::internal("the geometry is not a face, edge or vertex"));
+        }
+        let target = host.default_target_point(&first);
         self.target = Some(target);
-        self.plane_type = plane_type;
-        self.plane_face = None;
-        self.layout.plane = plane;
+        let kind = host.leader_geometry(&first);
+        if let Some(k) = kind {
+            self.kind = k;
+        }
+        if self.plane_type != LeaderLineNotePlaneType::NormalToCustomFace {
+            let (plane_type, face) = kind
+                .and_then(|k| leader_candidate_planes(host, k, &first))
+                .and_then(|c| c.into_iter().next())
+                .ok_or_else(|| ApiError::internal("the geometry has no annotation plane"))?;
+            self.plane_type = plane_type;
+            self.plane_face = face;
+        }
+        self.layout.plane =
+            host.annotation_plane(self.plane_type, &first, self.plane_face.as_ref(), target);
         Ok(true)
     }
 
@@ -958,10 +1049,11 @@ impl LeaderNoteData {
         Ok(true)
     }
 
-    /// `supportedAnnotationPlaneTypes`, in enumeration order.
+    /// `supportedAnnotationPlaneTypes`: the types of the geometry's candidate planes and
+    /// the custom-face type, in enumeration order.
     ///
     /// # Errors
-    /// Code 3 when no geometry is set.
+    /// Code 3 when no geometry is set; code 2 when it has no candidate plane.
     pub fn supported_annotation_plane_types(
         &self,
         host: &dyn PmiGeometryHost,
@@ -970,22 +1062,17 @@ impl LeaderNoteData {
             .geometries
             .first()
             .ok_or_else(|| ApiError::bad_call("no geometry is set"))?;
-        let mut v = Vec::new();
-        if !host.adjacent_planar_faces(g).is_empty() {
-            v.push(LeaderLineNotePlaneType::NormalToFace);
-        }
-        v.push(LeaderLineNotePlaneType::NormalToCustomFace);
-        if self.kind == LeaderGeometryKind::CircularEdge {
-            v.push(LeaderLineNotePlaneType::NormalToCircularEdge);
-        }
-        if self.kind == LeaderGeometryKind::CylinderOrConeFace {
-            v.push(LeaderLineNotePlaneType::AxisCylinderAndCone);
-        }
-        v.extend([
-            LeaderLineNotePlaneType::PrincipalXY,
-            LeaderLineNotePlaneType::PrincipalYZ,
-            LeaderLineNotePlaneType::PrincipalZX,
-        ]);
+        let candidates = host
+            .leader_geometry(g)
+            .and_then(|k| leader_candidate_planes(host, k, g))
+            .ok_or_else(|| ApiError::internal("the geometry has no annotation plane"))?;
+        let mut v: Vec<LeaderLineNotePlaneType> = candidates
+            .into_iter()
+            .map(|(t, _)| t)
+            .chain(std::iter::once(LeaderLineNotePlaneType::NormalToCustomFace))
+            .collect();
+        v.sort_by_key(|t| t.value());
+        v.dedup();
         Ok(v)
     }
 
