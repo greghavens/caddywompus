@@ -1,0 +1,753 @@
+//! Entity-tracking references to B-Rep geometry (§24) and the health re-resolution
+//! rules of §1.2.
+//!
+//! The Simulations product is not on the timeline: no setup object creates a timeline
+//! feature, and their geometric inputs are entity-tracking references to B-Rep, which is
+//! why the simulation modules need entity tracking. When the referenced geometry
+//! changes, the references re-resolve against the document's geometry registry; when
+//! they cannot, the owning object's health status changes:
+//!
+//! * all references lost (e.g. after the only body is deleted) → `InvalidHealthStatus`;
+//! * some references lost (e.g. a load spanning two bodies of which one is deleted) →
+//!   `LostReferenceHealthStatus`;
+//! * a suppressed object reports `ExcludedHealthStatus`.
+//!
+//! The reference type is the port's own entity-tracking reference: the design crate is
+//! not part of this workspace, so bodies and their entities are tracked here by
+//! `(body, entity)` identity and liveness.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cw_math::Vector3;
+
+use crate::enums::HealthStatuses;
+
+/// The kind of a tracked geometry entity (§7, §8, §9, §11, §12).
+///
+/// Constraints accept faces, edges and vertices but never whole bodies; point masses
+/// accept bodies/components and faces/edges/vertices; contacts and mesh controls use
+/// faces and bodies. The kind is kept on the reference so every collection can validate
+/// what it accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EntityKind {
+    /// A face of a body.
+    Face,
+    /// An edge of a body.
+    Edge,
+    /// A vertex of a body.
+    Vertex,
+    /// A whole body (§11 point masses; constraints never accept it).
+    Body,
+}
+
+/// An entity-tracking reference to a B-Rep entity (§24).
+///
+/// Identity is the pair `(body, entity)`: the entity id is unique within its body, and
+/// deleting a body deletes all of its entities, which is what makes a load on the
+/// deleted body report `InvalidHealthStatus` (§24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EntityRef {
+    /// The tracked body the entity belongs to (itself for [`EntityKind::Body`]).
+    pub body: u32,
+    /// The entity id within the body (0 for [`EntityKind::Body`]).
+    pub entity: u64,
+    /// The entity kind.
+    pub kind: EntityKind,
+}
+
+impl EntityRef {
+    /// A reference to a whole body.
+    #[must_use]
+    pub const fn body(body: u32) -> Self {
+        Self {
+            body,
+            entity: 0,
+            kind: EntityKind::Body,
+        }
+    }
+
+    /// A reference to an entity of a body.
+    #[must_use]
+    pub const fn entity(body: u32, entity: u64, kind: EntityKind) -> Self {
+        Self { body, entity, kind }
+    }
+}
+
+/// The surface kind of a face, as the constraint rules of §7.1 classify it
+/// (frictionless accepts planar, cylindrical and spherical faces; pin requires
+/// cylindrical faces) and as the bolt-head shape rule of §10.1 classifies it
+/// (a conical face counts as the non-planar side of the head location).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FaceSurface {
+    /// A planar face.
+    Planar,
+    /// A cylindrical face.
+    Cylindrical,
+    /// A spherical face.
+    Spherical,
+    /// A conical face; §10.1 accepts it beside cylindrical ones for the
+    /// non-planar side of a bolt head, and §7.1 refuses it for the
+    /// surface-restricted constraint kinds.
+    Conical,
+    /// Any other face; unclassified faces are refused by the surface-restricted
+    /// constraint kinds.
+    Other,
+}
+
+/// The curve kind of an edge, as the load reference rules of §8.3 classify it
+/// (forces and moments accept linear edges but not circular ones; angular global
+/// loads accept both; a circular edge fails for linear global loads).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EdgeCurve {
+    /// A linear edge.
+    Linear,
+    /// A circular edge.
+    Circular,
+    /// A planar edge that is neither linear nor circular.
+    Planar,
+    /// Any other edge; unclassified edges are refused where the rules accept
+    /// only linear or only circular edges.
+    Other,
+}
+
+/// The document's geometry registry: which tracked bodies and entities exist (§24).
+///
+/// Deleting a body removes the body and every entity of it, which is the geometry
+/// change the references re-resolve against. An entity can also be marked
+/// unsupported (geometry the mesher cannot use). Bodies record the simulation model
+/// they belong to (§7.1: every entity of a constraint must belong to this
+/// simulation model) and faces record their surface kind (§7.1).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EntityRegistry {
+    /// The alive bodies.
+    pub(crate) bodies: BTreeSet<u32>,
+    /// The bodies that were alive and have been deleted (§12: a reference to a
+    /// deleted entity fails with code 4, distinct from a reference that never
+    /// existed, which fails with code 3).
+    pub(crate) deleted_bodies: BTreeSet<u32>,
+    /// The simulation model each body belongs to.
+    pub(crate) models: BTreeMap<u32, u32>,
+    /// The alive entities, by `(body, entity)`, with the kind each was added
+    /// as; the job writer's `bodyInfo` counts read it (the local solve
+    /// pipeline's model-attributes file).
+    pub(crate) entities: BTreeMap<(u32, u64), EntityKind>,
+    /// The unsupported entities, by `(body, entity)`.
+    pub(crate) unsupported: BTreeSet<(u32, u64)>,
+    /// The surface kind of each face, by `(body, entity)`.
+    pub(crate) surfaces: BTreeMap<(u32, u64), FaceSurface>,
+    /// The curve kind of each edge, by `(body, entity)`.
+    pub(crate) curves: BTreeMap<(u32, u64), EdgeCurve>,
+    /// The axis of each cylindrical face — a point on the axis and the direction,
+    /// by `(body, entity)` — the bearing coaxiality rule of §8.1 compares them.
+    pub(crate) axes: BTreeMap<(u32, u64), (Vector3, Vector3)>,
+    /// The faces each edge is shared by (§10.1: the bolt-head location is a
+    /// closed circular edge shared by a planar face and a cylindrical or
+    /// conical face), by edge `(body, entity)`.
+    pub(crate) edge_faces: BTreeMap<(u32, u64), Vec<(u32, u64)>>,
+    /// The engagement range of each threaded cylindrical face (§10.4: the
+    /// inference runs against the selected thread location), by
+    /// `(body, entity)`; the range is `(start, end)` measured along the bolt
+    /// axis from the head plane.
+    pub(crate) thread_ranges: BTreeMap<(u32, u64), (f64, f64)>,
+    /// The next entity id handed out per body.
+    pub(crate) next_entity: BTreeMap<u32, u64>,
+    /// The simulation models marked as assemblies (§6.3: a study created on an
+    /// assembly model resets `isCreatingCurvedMeshElements` to false at
+    /// creation).
+    pub(crate) assembly_models: BTreeSet<u32>,
+    /// Bodies that are sheet (surface) bodies rather than solids.
+    pub(crate) sheet_bodies: BTreeSet<u32>,
+}
+
+impl EntityRegistry {
+    /// An empty registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a body to model 0 and returns its id; body ids are handed out in
+    /// increasing order.
+    pub fn add_body(&mut self) -> u32 {
+        self.add_body_in_model(0)
+    }
+
+    /// Adds a body to the given simulation model and returns its id.
+    pub fn add_body_in_model(&mut self, model: u32) -> u32 {
+        let id = self.bodies.iter().last().map_or(0, |b| b + 1);
+        self.bodies.insert(id);
+        // A reused id is alive again: it is no longer a deleted body (the
+        // references to the old body resolve to the new one, the same
+        // ambiguity a reused id carries in the document itself).
+        self.deleted_bodies.remove(&id);
+        self.models.insert(id, model);
+        self.next_entity.entry(id).or_insert(1);
+        id
+    }
+
+    /// The simulation model a body belongs to; `None` when the body does not exist.
+    #[must_use]
+    pub fn model_of(&self, body: u32) -> Option<u32> {
+        self.models.get(&body).copied()
+    }
+
+    /// Marks a simulation model as an assembly (§6.3: a study created on an
+    /// assembly model resets `isCreatingCurvedMeshElements` to false at
+    /// creation).
+    /// Marks a body as a sheet (non-solid) body.
+    pub fn mark_body_sheet(&mut self, body: u32) {
+        self.sheet_bodies.insert(body);
+    }
+
+    /// Whether a body is a sheet (non-solid) body; unknown bodies are solids.
+    #[must_use]
+    pub fn is_sheet_body(&self, body: u32) -> bool {
+        self.sheet_bodies.contains(&body)
+    }
+
+    pub fn mark_model_assembly(&mut self, model: u32) {
+        self.assembly_models.insert(model);
+    }
+
+    /// Whether the simulation model is marked as an assembly.
+    #[must_use]
+    pub fn is_assembly_model(&self, model: u32) -> bool {
+        self.assembly_models.contains(&model)
+    }
+
+    /// Every alive body id, in increasing order (§9.3: isolate hides every
+    /// body a contact does not reference).
+    pub fn bodies(&self) -> impl Iterator<Item = u32> + '_ {
+        self.bodies.iter().copied()
+    }
+
+    /// Every distinct simulation model that has at least one alive body, in
+    /// increasing order (§4.3: `SimulationModels::count` is the number of
+    /// distinct models of living bodies).
+    pub fn models(&self) -> impl Iterator<Item = u32> {
+        self.models
+            .values()
+            .copied()
+            .collect::<BTreeSet<u32>>()
+            .into_iter()
+    }
+
+    /// Deletes a body and every entity of it (§24: deleting the only body makes the
+    /// constraints, loads and the load case report `InvalidHealthStatus`).
+    pub fn remove_body(&mut self, body: u32) {
+        if self.bodies.remove(&body) {
+            self.deleted_bodies.insert(body);
+        }
+        self.models.remove(&body);
+        self.sheet_bodies.remove(&body);
+        self.entities.retain(|(b, _), _| *b != body);
+        self.unsupported.retain(|(b, _)| *b != body);
+        self.surfaces.retain(|&(b, _), _| b != body);
+        self.curves.retain(|&(b, _), _| b != body);
+        self.axes.retain(|&(b, _), _| b != body);
+        self.edge_faces.retain(|&(b, _), _| b != body);
+        self.thread_ranges.retain(|&(b, _), _| b != body);
+        self.next_entity.remove(&body);
+    }
+
+    /// Whether a body is alive.
+    #[must_use]
+    pub fn has_body(&self, body: u32) -> bool {
+        self.bodies.contains(&body)
+    }
+
+    /// Whether a body was alive and has been deleted (§12: references to it
+    /// fail with code 4 instead of the code 3 of a reference that never
+    /// resolved). A body id reused by [`EntityRegistry::add_body_in_model`]
+    /// stops being a deleted body.
+    #[must_use]
+    pub fn was_deleted_body(&self, body: u32) -> bool {
+        self.deleted_bodies.contains(&body)
+    }
+
+    /// Adds an entity of a body and returns its reference; the entity id is unique
+    /// within the body. Fails with `None` when the body does not exist.
+    pub fn add_entity(&mut self, body: u32, kind: EntityKind) -> Option<EntityRef> {
+        if !self.bodies.contains(&body) {
+            return None;
+        }
+        let id = *self.next_entity.get(&body)?;
+        self.next_entity.insert(body, id + 1);
+        self.entities.insert((body, id), kind);
+        Some(EntityRef::entity(body, id, kind))
+    }
+
+    /// Adds a face with a known surface kind (§7.1 classification); the reference
+    /// resolves like [`EntityRegistry::add_entity`]'s.
+    pub fn add_face_with_surface(&mut self, body: u32, surface: FaceSurface) -> Option<EntityRef> {
+        let r = self.add_entity(body, EntityKind::Face)?;
+        self.surfaces.insert((r.body, r.entity), surface);
+        Some(r)
+    }
+
+    /// The surface kind of a face reference; `None` for anything that is not an
+    /// alive face with a recorded surface.
+    #[must_use]
+    pub fn surface_of(&self, r: &EntityRef) -> Option<FaceSurface> {
+        if r.kind != EntityKind::Face || !self.contains(r) {
+            return None;
+        }
+        self.surfaces.get(&(r.body, r.entity)).copied()
+    }
+
+    /// Adds an edge with a known curve kind (§8.3 classification); the reference
+    /// resolves like [`EntityRegistry::add_entity`]'s.
+    pub fn add_edge_with_curve(&mut self, body: u32, curve: EdgeCurve) -> Option<EntityRef> {
+        let r = self.add_entity(body, EntityKind::Edge)?;
+        self.curves.insert((r.body, r.entity), curve);
+        Some(r)
+    }
+
+    /// The curve kind of an edge reference; `None` for anything that is not an
+    /// alive edge with a recorded curve.
+    #[must_use]
+    pub fn curve_of(&self, r: &EntityRef) -> Option<EdgeCurve> {
+        if r.kind != EntityKind::Edge || !self.contains(r) {
+            return None;
+        }
+        self.curves.get(&(r.body, r.entity)).copied()
+    }
+
+    /// Adds a cylindrical face with a recorded axis (point on the axis, direction),
+    /// the geometry the bearing coaxiality rule of §8.1 compares.
+    pub fn add_cylindrical_face_with_axis(
+        &mut self,
+        body: u32,
+        point: Vector3,
+        direction: Vector3,
+    ) -> Option<EntityRef> {
+        let r = self.add_face_with_surface(body, FaceSurface::Cylindrical)?;
+        self.axes.insert((r.body, r.entity), (point, direction));
+        Some(r)
+    }
+
+    /// The recorded axis of a cylindrical face reference; `None` when the face is
+    /// not an alive cylindrical face with a recorded axis.
+    #[must_use]
+    pub fn axis_of(&self, r: &EntityRef) -> Option<(Vector3, Vector3)> {
+        if self.surface_of(r) != Some(FaceSurface::Cylindrical) || !self.contains(r) {
+            return None;
+        }
+        self.axes.get(&(r.body, r.entity)).copied()
+    }
+
+    /// Records that an edge is shared by a face (§10.1: the bolt-head location is
+    /// a closed circular edge shared by a planar face and a cylindrical or
+    /// conical face). Both must be alive entities of the same body; returns
+    /// false otherwise.
+    pub fn link_edge_face(&mut self, edge: EntityRef, face: EntityRef) -> bool {
+        if edge.kind != EntityKind::Edge || face.kind != EntityKind::Face {
+            return false;
+        }
+        if edge.body != face.body || !self.contains(&edge) || !self.contains(&face) {
+            return false;
+        }
+        self.edge_faces
+            .entry((edge.body, edge.entity))
+            .or_default()
+            .push((face.body, face.entity));
+        true
+    }
+
+    /// The alive faces the edge is shared by (§10.1), in insertion order.
+    pub fn faces_of_edge(&self, edge: EntityRef) -> impl Iterator<Item = EntityRef> + '_ {
+        self.edge_faces
+            .get(&(edge.body, edge.entity))
+            .into_iter()
+            .flatten()
+            .map(|&(b, e)| EntityRef::entity(b, e, EntityKind::Face))
+            .filter(|f| self.contains(f))
+    }
+
+    /// The alive edges that bound the face, in edge order.
+    pub fn edges_of_face(&self, face: EntityRef) -> impl Iterator<Item = EntityRef> + '_ {
+        self.edge_faces
+            .iter()
+            .filter(move |(_, faces)| faces.contains(&(face.body, face.entity)))
+            .map(|(&(b, e), _)| EntityRef::entity(b, e, EntityKind::Edge))
+            .filter(|e| self.contains(e))
+    }
+
+    /// Records the engagement range of a threaded cylindrical face (§10.4): the
+    /// range `(start, end)` measured along the bolt axis from the head plane.
+    /// The face must be alive; returns false otherwise.
+    pub fn set_thread_engagement(&mut self, face: EntityRef, start: f64, end: f64) -> bool {
+        if face.kind != EntityKind::Face || !self.contains(&face) {
+            return false;
+        }
+        self.thread_ranges
+            .insert((face.body, face.entity), (start, end));
+        true
+    }
+
+    /// The recorded engagement range of a face (§10.4); `None` when the face is
+    /// not alive or has no recorded range.
+    #[must_use]
+    pub fn thread_engagement(&self, face: EntityRef) -> Option<(f64, f64)> {
+        if !self.contains(&face) {
+            return None;
+        }
+        self.thread_ranges.get(&(face.body, face.entity)).copied()
+    }
+
+    /// Whether a body has at least one planar face — the normal-mode direction
+    /// reference rule of §8.2 accepts a body with one or more planar faces.
+    #[must_use]
+    pub fn has_planar_face(&self, body: u32) -> bool {
+        self.bodies.contains(&body)
+            && self
+                .surfaces
+                .iter()
+                .any(|(&(b, _), s)| b == body && *s == FaceSurface::Planar)
+    }
+
+    /// Whether a reference resolves: its body and entity are alive.
+    #[must_use]
+    pub fn contains(&self, r: &EntityRef) -> bool {
+        match r.kind {
+            EntityKind::Body => self.bodies.contains(&r.body),
+            _ => self.entities.contains_key(&(r.body, r.entity)),
+        }
+    }
+
+    /// The alive-entity counts of a body per [`EntityKind`], in declaration
+    /// order (Face, Edge, Vertex, Body); the job writer's `bodyInfo` counts
+    /// read them (the local solve pipeline's model-attributes file).
+    #[must_use]
+    pub fn kind_counts(&self, body: u32) -> [usize; 4] {
+        let mut counts = [0; 4];
+        for ((b, _), kind) in &self.entities {
+            if *b == body {
+                counts[*kind as usize] += 1;
+            }
+        }
+        counts
+    }
+
+    /// Marks an alive entity unsupported (geometry the mesher cannot use).
+    pub fn mark_unsupported(&mut self, r: &EntityRef) {
+        if self.contains(r) {
+            self.unsupported.insert((r.body, r.entity));
+        }
+    }
+
+    /// Whether a reference resolves but its entity is unsupported.
+    #[must_use]
+    pub fn is_unsupported(&self, r: &EntityRef) -> bool {
+        self.unsupported.contains(&(r.body, r.entity))
+    }
+}
+
+/// The health a reference list re-resolves to (§24, §1.2).
+///
+/// * no references: `UpToDateHealthStatus` (the object owns no geometry);
+/// * all references lost: `InvalidHealthStatus`;
+/// * some references lost: `LostReferenceHealthStatus`;
+/// * all resolve but any entity is unsupported: `UnsupportedGeometryHealthStatus`;
+/// * all resolve: `UpToDateHealthStatus`.
+#[must_use]
+pub fn resolve_health(refs: &[EntityRef], registry: &EntityRegistry) -> HealthStatuses {
+    if refs.is_empty() {
+        return HealthStatuses::UpToDateHealthStatus;
+    }
+    let alive = refs.iter().filter(|r| registry.contains(r)).count();
+    if alive == 0 {
+        return HealthStatuses::InvalidHealthStatus;
+    }
+    if alive < refs.len() {
+        return HealthStatuses::LostReferenceHealthStatus;
+    }
+    if refs.iter().any(|r| registry.is_unsupported(r)) {
+        return HealthStatuses::UnsupportedGeometryHealthStatus;
+    }
+    HealthStatuses::UpToDateHealthStatus
+}
+
+/// The health of an object that may be suppressed: a suppressed object reports
+/// `ExcludedHealthStatus` (§1.2); otherwise the re-resolution rule of
+/// [`resolve_health`].
+#[must_use]
+pub fn object_health(
+    refs: &[EntityRef],
+    registry: &EntityRegistry,
+    suppressed: bool,
+) -> HealthStatuses {
+    if suppressed {
+        HealthStatuses::ExcludedHealthStatus
+    } else {
+        resolve_health(refs, registry)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Deleting the only body makes every reference on it lost: the object reports
+    /// `InvalidHealthStatus` (§24 test).
+    #[test]
+    fn all_lost_is_invalid() {
+        let mut reg = EntityRegistry::new();
+        let body = reg.add_body();
+        let face = reg.add_entity(body, EntityKind::Face).unwrap();
+        assert_eq!(
+            resolve_health(&[face], &reg),
+            HealthStatuses::UpToDateHealthStatus
+        );
+        reg.remove_body(body);
+        assert_eq!(
+            resolve_health(&[face], &reg),
+            HealthStatuses::InvalidHealthStatus
+        );
+        // The reference no longer resolves and the body is gone.
+        assert!(!reg.contains(&face));
+        assert!(!reg.has_body(body));
+    }
+
+    /// §12: a deleted body is remembered as deleted (the code-4 path for a
+    /// reference to a deleted entity), an unknown body never is, and a reused
+    /// body id stops being deleted.
+    #[test]
+    fn deleted_body_tombstones() {
+        let mut reg = EntityRegistry::new();
+        let b0 = reg.add_body();
+        assert!(!reg.was_deleted_body(b0));
+        reg.remove_body(b0);
+        assert!(!reg.has_body(b0));
+        assert!(reg.was_deleted_body(b0));
+        // Removing an unknown body records nothing.
+        reg.remove_body(77);
+        assert!(!reg.was_deleted_body(77));
+        // A reused id is alive again.
+        let b1 = reg.add_body();
+        assert_eq!(b1, b0);
+        assert!(reg.has_body(b1));
+        assert!(!reg.was_deleted_body(b1));
+    }
+
+    /// A load spanning two bodies of which one is deleted reports
+    /// `LostReferenceHealthStatus`; the load on the deleted body alone reports
+    /// `InvalidHealthStatus` (§24 test).
+    #[test]
+    fn some_lost_is_lost_reference() {
+        let mut reg = EntityRegistry::new();
+        let b1 = reg.add_body();
+        let b2 = reg.add_body();
+        let f1 = reg.add_entity(b1, EntityKind::Face).unwrap();
+        let f2 = reg.add_entity(b2, EntityKind::Face).unwrap();
+        assert_eq!(
+            resolve_health(&[f1, f2], &reg),
+            HealthStatuses::UpToDateHealthStatus
+        );
+        reg.remove_body(b2);
+        assert_eq!(
+            resolve_health(&[f1, f2], &reg),
+            HealthStatuses::LostReferenceHealthStatus
+        );
+        // A load only on the deleted body: all lost.
+        let body_ref = EntityRef::body(b2);
+        assert_eq!(
+            resolve_health(&[body_ref], &reg),
+            HealthStatuses::InvalidHealthStatus
+        );
+        // The surviving body's reference still resolves.
+        assert_eq!(
+            resolve_health(&[f1], &reg),
+            HealthStatuses::UpToDateHealthStatus
+        );
+    }
+
+    /// A suppressed object reports `ExcludedHealthStatus` (§1.2), even when its
+    /// references are all lost.
+    #[test]
+    fn suppressed_reports_excluded() {
+        let mut reg = EntityRegistry::new();
+        let body = reg.add_body();
+        let face = reg.add_entity(body, EntityKind::Face).unwrap();
+        assert_eq!(
+            object_health(&[face], &reg, true),
+            HealthStatuses::ExcludedHealthStatus
+        );
+        reg.remove_body(body);
+        assert_eq!(
+            object_health(&[face], &reg, true),
+            HealthStatuses::ExcludedHealthStatus
+        );
+        assert_eq!(
+            object_health(&[face], &reg, false),
+            HealthStatuses::InvalidHealthStatus
+        );
+    }
+
+    /// Deleting a body deletes all of its entities; entity ids are unique within the
+    /// body and handed out in increasing order.
+    #[test]
+    fn entity_identity_and_deletion() {
+        let mut reg = EntityRegistry::new();
+        let b1 = reg.add_body();
+        let b2 = reg.add_body();
+        assert_eq!(b1, 0);
+        assert_eq!(b2, 1);
+        let e1 = reg.add_entity(b1, EntityKind::Face).unwrap();
+        let e2 = reg.add_entity(b1, EntityKind::Edge).unwrap();
+        let other_b2 = reg.add_entity(b2, EntityKind::Face).unwrap();
+        assert_ne!(e1, e2, "distinct entities of the same body");
+        assert!(reg.contains(&e1) && reg.contains(&e2) && reg.contains(&other_b2));
+        // Deleting body 1 removes its entities but not body 2's.
+        reg.remove_body(b1);
+        assert!(!reg.contains(&e1));
+        assert!(!reg.contains(&e2));
+        assert!(reg.contains(&other_b2));
+        // Adding an entity to a deleted body fails.
+        assert!(reg.add_entity(b1, EntityKind::Face).is_none());
+    }
+
+    /// An unsupported but alive entity reports `UnsupportedGeometryHealthStatus`.
+    #[test]
+    fn unsupported_geometry() {
+        let mut reg = EntityRegistry::new();
+        let body = reg.add_body();
+        let face = reg.add_entity(body, EntityKind::Face).unwrap();
+        reg.mark_unsupported(&face);
+        assert!(reg.is_unsupported(&face));
+        assert_eq!(
+            resolve_health(&[face], &reg),
+            HealthStatuses::UnsupportedGeometryHealthStatus
+        );
+        // Unsupported marking is ignored for a reference that does not resolve.
+        let gone = EntityRef::entity(body, 999, EntityKind::Face);
+        reg.mark_unsupported(&gone);
+        assert!(!reg.is_unsupported(&gone));
+        assert_eq!(
+            resolve_health(&[gone], &reg),
+            HealthStatuses::InvalidHealthStatus
+        );
+    }
+
+    /// An object with no geometry references reports `UpToDateHealthStatus`.
+    #[test]
+    fn no_references_is_up_to_date() {
+        let reg = EntityRegistry::new();
+        assert_eq!(
+            resolve_health(&[], &reg),
+            HealthStatuses::UpToDateHealthStatus
+        );
+        assert_eq!(
+            object_health(&[], &reg, false),
+            HealthStatuses::UpToDateHealthStatus
+        );
+    }
+
+    /// The entity kinds carry their settled identity: body references never collide
+    /// with entity references of the same number.
+    #[test]
+    fn body_and_entity_refs_are_distinct() {
+        let body_ref = EntityRef::body(0);
+        let face_ref = EntityRef::entity(0, 0, EntityKind::Face);
+        assert_ne!(body_ref, face_ref);
+        assert_eq!(body_ref.kind, EntityKind::Body);
+        assert_eq!(face_ref.kind, EntityKind::Face);
+    }
+
+    /// Bodies record their simulation model (§7.1) and faces record their surface
+    /// kind; deleting a body clears both.
+    #[test]
+    fn model_ownership_and_face_surfaces() {
+        let mut reg = EntityRegistry::new();
+        let b1 = reg.add_body_in_model(7);
+        let b2 = reg.add_body_in_model(8);
+        assert_eq!(reg.model_of(b1), Some(7));
+        assert_eq!(reg.model_of(b2), Some(8));
+        assert_eq!(reg.model_of(99), None);
+        // add_body is model 0.
+        let b3 = reg.add_body();
+        assert_eq!(reg.model_of(b3), Some(0));
+        // Faces carry their surface; a plain add_entity face has none recorded.
+        let cyl = reg
+            .add_face_with_surface(b1, FaceSurface::Cylindrical)
+            .unwrap();
+        let plain = reg.add_entity(b1, EntityKind::Face).unwrap();
+        assert_eq!(reg.surface_of(&cyl), Some(FaceSurface::Cylindrical));
+        assert_eq!(reg.surface_of(&plain), None);
+        // Non-face references have no surface.
+        let edge = reg.add_entity(b1, EntityKind::Edge).unwrap();
+        assert_eq!(reg.surface_of(&edge), None);
+        // Deleting the body clears its surfaces and model.
+        reg.remove_body(b1);
+        assert_eq!(reg.model_of(b1), None);
+        assert_eq!(reg.surface_of(&cyl), None);
+        assert!(reg.has_body(b2));
+    }
+
+    /// Edge-face adjacency (§10.1): a linked edge reports its alive faces;
+    /// wrong kinds, dead entities and other bodies are refused; deleting the
+    /// body clears the links.
+    #[test]
+    fn edge_face_adjacency() {
+        let mut reg = EntityRegistry::new();
+        let body = reg.add_body();
+        let edge = reg.add_edge_with_curve(body, EdgeCurve::Circular).unwrap();
+        let planar = reg
+            .add_face_with_surface(body, FaceSurface::Planar)
+            .unwrap();
+        let conical = reg
+            .add_face_with_surface(body, FaceSurface::Conical)
+            .unwrap();
+
+        assert!(reg.link_edge_face(edge, planar));
+        assert!(reg.link_edge_face(edge, conical));
+        let faces: Vec<EntityRef> = reg.faces_of_edge(edge).collect();
+        assert_eq!(faces.len(), 2);
+        assert!(faces.contains(&planar));
+        assert!(faces.contains(&conical));
+
+        // A face not linked to the edge is not reported; an unlinked edge has none.
+        let other = reg
+            .add_face_with_surface(body, FaceSurface::Planar)
+            .unwrap();
+        assert!(!reg.faces_of_edge(edge).any(|f| f == other));
+        let other_edge = reg.add_edge_with_curve(body, EdgeCurve::Linear).unwrap();
+        assert!(!reg.faces_of_edge(other_edge).next().is_some());
+
+        // Wrong kinds and dead entities are refused.
+        assert!(!reg.link_edge_face(planar, edge), "face as edge");
+        assert!(
+            !reg.link_edge_face(edge, EntityRef::body(planar.body)),
+            "body as face"
+        );
+        let dead = reg.add_entity(body, EntityKind::Edge).unwrap();
+        assert!(reg.link_edge_face(dead, other));
+        reg.remove_body(body);
+        assert!(
+            !reg.faces_of_edge(dead).next().is_some(),
+            "links cleared with the body"
+        );
+    }
+
+    /// Thread engagement ranges (§10.4): recorded per face, read back, cleared
+    /// with the body; dead faces carry none.
+    #[test]
+    fn thread_engagement_ranges() {
+        let mut reg = EntityRegistry::new();
+        let body = reg.add_body();
+        let face = reg
+            .add_face_with_surface(body, FaceSurface::Cylindrical)
+            .unwrap();
+        assert_eq!(reg.thread_engagement(face), None);
+        assert!(reg.set_thread_engagement(face, 1.0, 3.0));
+        assert_eq!(reg.thread_engagement(face), Some((1.0, 3.0)));
+        // Overwriting replaces the range.
+        assert!(reg.set_thread_engagement(face, 0.5, 2.5));
+        assert_eq!(reg.thread_engagement(face), Some((0.5, 2.5)));
+        // Dead faces carry none; a non-face is refused.
+        let edge = reg.add_edge_with_curve(body, EdgeCurve::Linear).unwrap();
+        assert!(!reg.set_thread_engagement(edge, 0.0, 1.0));
+        reg.remove_body(body);
+        assert_eq!(reg.thread_engagement(face), None);
+    }
+}
