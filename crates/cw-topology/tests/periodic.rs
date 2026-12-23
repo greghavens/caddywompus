@@ -560,12 +560,8 @@ fn cone_face_enclosing_its_apex_needs_an_apex_edge() {
 fn curve_less_edge_with_two_vertices_is_rejected() {
     let topo = Topology::from_parts(TopologyParts {
         vertices: vec![
-            cw_topology::Vertex {
-                point: p3(0.0, 0.0, 0.0),
-            },
-            cw_topology::Vertex {
-                point: p3(1.0, 0.0, 0.0),
-            },
+            cw_topology::Vertex::new(p3(0.0, 0.0, 0.0)),
+            cw_topology::Vertex::new(p3(1.0, 0.0, 0.0)),
         ],
         edges: vec![Edge {
             curve: None,
@@ -573,6 +569,7 @@ fn curve_less_edge_with_two_vertices_is_rejected() {
             end: VertexId::new(1),
             reversed: false,
             range: None,
+            coedge: None,
         }],
         ..TopologyParts::default()
     });
