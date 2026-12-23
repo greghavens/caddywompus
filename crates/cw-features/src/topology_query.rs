@@ -98,3 +98,50 @@ pub(crate) fn faces_connected(topo: &Topology, faces: &[FaceId]) -> bool {
 pub(crate) fn is_free_edge(topo: &Topology, edge: EdgeId) -> bool {
     topo.edge_coedges(edge).len() == 1
 }
+
+/// The free edges joined end to end with a free edge, walking out from both
+/// of its ends through vertices shared by exactly two free edges, ordered
+/// from the far end on the start side to the far end on the end side. A
+/// closed edge (one vertex) is returned alone.
+pub(crate) fn free_edge_chain(topo: &Topology, edge: EdgeId) -> Vec<EdgeId> {
+    let Some(e) = topo.edge(edge) else {
+        return vec![edge];
+    };
+    if e.start == e.end {
+        return vec![edge];
+    }
+    let free: Vec<EdgeId> = (0..topo.parts().edges.len())
+        .filter_map(|i| u32::try_from(i).ok().map(EdgeId::new))
+        .filter(|&id| topo.edge(id).is_some() && is_free_edge(topo, id))
+        .collect();
+    let at = |vertex, skip: &[EdgeId]| -> Option<EdgeId> {
+        let users: Vec<EdgeId> = free
+            .iter()
+            .copied()
+            .filter(|&id| {
+                topo.edge(id)
+                    .is_some_and(|x| x.start == vertex || x.end == vertex)
+            })
+            .collect();
+        if users.len() != 2 {
+            return None;
+        }
+        users.into_iter().find(|id| !skip.contains(id))
+    };
+    let mut chain = vec![edge];
+    let walk = |from_vertex, chain: &mut Vec<EdgeId>, front: bool| {
+        let mut vertex = from_vertex;
+        while let Some(next) = at(vertex, chain) {
+            let Some(n) = topo.edge(next) else { break };
+            vertex = if n.start == vertex { n.end } else { n.start };
+            if front {
+                chain.insert(0, next);
+            } else {
+                chain.push(next);
+            }
+        }
+    };
+    walk(e.start, &mut chain, true);
+    walk(e.end, &mut chain, false);
+    chain
+}
