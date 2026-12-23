@@ -14,6 +14,7 @@ pub mod error;
 pub mod library;
 pub mod native;
 pub mod options;
+pub mod package_out;
 pub mod pantone;
 pub mod persist;
 pub mod properties;
