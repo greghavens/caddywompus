@@ -97,6 +97,7 @@ mod tests {
             curves,
             points: Vec::new(),
             direction: Vector3::new(0.0, 0.0, -1.0),
+            features: std::collections::BTreeMap::new(),
         };
         let views = vec![EngineViewData {
             view: ev,
@@ -121,5 +122,62 @@ mod tests {
             })
             .collect();
         assert_eq!(notes, vec![vec![1], vec![0, 2]]);
+    }
+
+    fn hole(diameter: f64) -> crate::ade::FeatureData {
+        crate::ade::FeatureData::Hole(crate::ade::HoleFeatureData {
+            hole_type: crate::ade::HoleType::Simple,
+            diameter,
+            depth: 5.0,
+            counterbore_diameter: 0.0,
+            counterbore_depth: 0.0,
+            countersink_diameter: 0.0,
+            countersink_angle: 0.0,
+            through: false,
+            separate_thread_feature: false,
+            threaded: false,
+            thread: crate::ade::ThreadSpec {
+                id: 0,
+                designation: String::new(),
+                class: String::new(),
+                direction: String::new(),
+                depth: 0.0,
+                full_length: false,
+                modeled: false,
+            },
+        })
+    }
+
+    #[test]
+    fn notes_on_alike_holes_of_one_radius_become_one_group() {
+        let curves = vec![
+            circle(0.0, Some(CurveFeature::Hole(1))),
+            circle(5.0, Some(CurveFeature::Hole(2))),
+            circle(10.0, Some(CurveFeature::Hole(3))),
+        ];
+        let features = [(1, hole(2.0)), (2, hole(2.0)), (3, hole(2.5))]
+            .into_iter()
+            .collect();
+        let ev = EngineView {
+            view: crate::drawing::ViewId(1),
+            children: Vec::new(),
+            curves,
+            points: Vec::new(),
+            direction: Vector3::new(0.0, 0.0, -1.0),
+            features,
+        };
+        let views = vec![EngineViewData {
+            view: ev,
+            parent: None,
+            dims: Vec::new(),
+            loops: None,
+            sections: Vec::new(),
+        }];
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        run_hole_note_step(&views, &mut r, HOLE_NOTE_PRIORITY);
+        assert_eq!(r.groups.len(), 3);
+        crate::ade_modifiers::run_similar_holes(&views, &mut r);
+        let members: Vec<usize> = r.groups.iter().map(|g| g.members.len()).collect();
+        assert_eq!(members, vec![2, 1]);
     }
 }
