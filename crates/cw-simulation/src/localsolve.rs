@@ -17,7 +17,7 @@
 //!
 //! * The solve folder is created under [`std::env::temp_dir`], named by
 //!   the process id and a per-process sequence (the spec fixes no location);
-//!   it is kept after the run.
+//!   it is removed once the run has copied its results into the study.
 //! * `/ind:` carries the pipe's two file descriptors as the parent sees
 //!   them, the write side second (ext §6.2 leaves which side writes open —
 //!   U-15); the writer end is wired to the child's stdout, so the pipe
@@ -310,8 +310,30 @@ fn run_pipeline(
             return failure(format!("the solve folder could not be created: {e}"));
         }
     };
+    let outcome = run_in_folder(sims, pos, mesh_only, executable, &folder);
+    // The results were copied into the study's mesh database, so the solve
+    // folder is not needed afterwards; it is removed so solves leave nothing
+    // behind in the temp dir.
+    let _ = std::fs::remove_dir_all(&folder);
+    outcome
+}
+
+/// Steps 2 to 7 of [`run_pipeline`] in an existing solve folder.
+fn run_in_folder(
+    sims: &mut Simulations,
+    pos: usize,
+    mesh_only: bool,
+    executable: &Path,
+    folder: &Path,
+) -> PipelineOutcome {
+    let failure = |message: String| {
+        PipelineOutcome::Failure(vec![SolveDetailsMessage::new(
+            SolveDetailsMessageSeverities::ErrorSolveDetailsMessageSeverity,
+            message,
+        )])
+    };
     // 2. The job XML (§6.1/§6.6).
-    if let Err(message) = write_job_files(sims, pos, &folder) {
+    if let Err(message) = write_job_files(sims, pos, folder) {
         return failure(message);
     }
     // 3. The progress pipe and the command line (ext §6.2).
@@ -322,7 +344,7 @@ fn run_pipeline(
         }
     };
     let ind = (reader.as_fd().as_raw_fd(), writer.as_fd().as_raw_fd());
-    let args = solver_args(&folder, ind, mesh_only);
+    let args = solver_args(folder, ind, mesh_only);
     // A start that fails with "text file busy" (the executable was just
     // written and another process still holds it open for writing during a
     // fork) is retried a bounded number of times before it is reported.
@@ -372,7 +394,7 @@ fn run_pipeline(
     // do not block); the study's results are attached on success (§7.2).
     let has_errors = entries.iter().any(|entry| !entry.warning);
     if status.success() && !has_errors {
-        match attach_results(sims, pos, &folder) {
+        match attach_results(sims, pos, folder) {
             Ok(()) => return PipelineOutcome::Success(progress_messages(&frames)),
             Err(e) => return failure(e.message().to_string()),
         }
