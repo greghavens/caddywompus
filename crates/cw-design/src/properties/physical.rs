@@ -7,9 +7,10 @@
 //! placement; a body contributes itself (under its context's placement when it is seen
 //! through an occurrence). A body whose solid is unknown is skipped silently.
 //!
-//! Per body the solid gives the volume, the centroid and the volume second moments about
-//! the body's origin. The tensor is multiplied by the body's density, moved into the
-//! assembly context when the placement is not the identity, and added. Volume and area
+//! Per body the solid becomes a B-Rep body, and the kernel gives its volume, centroid
+//! and volume second moments about the body's origin to the query's accuracy (the area
+//! is the sum of its face areas). The tensor is multiplied by the body's density, moved
+//! into the assembly context when the placement is not the identity, and added. Volume and area
 //! are summed, mass adds density × volume, and the centre of mass is the running
 //! mass-weighted mean (dividing by 1 instead of the total mass when the total is not
 //! positive).
@@ -319,8 +320,14 @@ impl Design {
         let Some(solid) = source.body_solid(self, body) else {
             return;
         };
+        // The kernel computes the body's moments on its B-Rep, to the query's accuracy.
+        let Some(moments) =
+            crate::properties::brep::solid_moments(&solid, out.accuracy.relative_tolerance())
+        else {
+            return;
+        };
         let density = source.body_density(self, body);
-        out.accumulate(&solid.moments(), density, placement);
+        out.accumulate(&moments, density, placement);
     }
 
     /// `Design.physicalProperties(inputs, accuracy)` with the design's computed solids.
