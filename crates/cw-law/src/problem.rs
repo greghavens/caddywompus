@@ -65,13 +65,30 @@ pub trait Problems {
     /// Whether the checks made while a law is built are skipped: true once a problem has been
     /// carried on from (the kernel stops checking after the first one it lets through).
     fn checks_skipped(&self) -> bool;
+
+    /// The kernel version the work runs at, as major × 10000 + minor × 100 (232.0 is
+    /// 2,320,000): the caller can run older work at the version it was made with, and a few
+    /// rules change below some version.
+    fn version(&self) -> i32 {
+        LATEST_VERSION
+    }
 }
 
+/// The version of the kernel this crate follows.
+pub const LATEST_VERSION: i32 = 2_320_000;
+
 /// A [`Problems`] that either stops on the first problem or records problems and carries on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Session {
     carry_on: bool,
     found: bool,
+    version: i32,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::STOP
+    }
 }
 
 impl Session {
@@ -79,17 +96,28 @@ impl Session {
     pub const STOP: Self = Self {
         carry_on: false,
         found: false,
+        version: LATEST_VERSION,
     };
 
     /// A session that records problems and carries on.
     pub const CARRY_ON: Self = Self {
         carry_on: true,
         found: false,
+        version: LATEST_VERSION,
     };
 
     /// A session carrying on (`carry_on`) or not, that has already met a problem or not.
     pub const fn new(carry_on: bool, found: bool) -> Self {
-        Self { carry_on, found }
+        Self {
+            carry_on,
+            found,
+            version: LATEST_VERSION,
+        }
+    }
+
+    /// The same session running at kernel version `version` (see [`Problems::version`]).
+    pub const fn at_version(self, version: i32) -> Self {
+        Self { version, ..self }
     }
 
     /// Whether a problem has been met.
@@ -110,6 +138,10 @@ impl Problems for Session {
 
     fn checks_skipped(&self) -> bool {
         self.carry_on && self.found
+    }
+
+    fn version(&self) -> i32 {
+        self.version
     }
 }
 
