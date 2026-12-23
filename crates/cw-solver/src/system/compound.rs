@@ -863,6 +863,33 @@ impl ConstraintSystem {
                 };
                 (Shape::Single, vec![(self.next_seq(), piece)])
             }
+            // With a variable radius: the centre's signed distance from the line, turned so
+            // the centre is on its left and moved the gap to its right, is the radius.
+            Constraint2D::TangentLineCircle {
+                geom,
+                line1,
+                line2,
+                gap,
+            } if gap.abs() > lin => {
+                let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let o = self.world_point(lb, *line1);
+                let mut u = self.world_point(lb, *line2).minus(o).unit();
+                let centre = self.world_point(cb, Local::pt(0.0, 0.0));
+                if u.cross(centre.minus(o)) < 0.0 {
+                    u = u.scale(-1.0);
+                }
+                let shifted = o.minus(V2::new(-u.y, u.x).scale(*gap));
+                let pose = self.pose_of(lb);
+                let piece = Constraint2D::SignedPointLineRadius {
+                    geom: pair(cb, lb),
+                    point: Local::pt(0.0, 0.0),
+                    line1: to_local(pose, shifted),
+                    line2: to_local(pose, shifted.plus(u)),
+                };
+                (Shape::Single, vec![(self.next_seq(), piece)])
+            }
             Constraint2D::TangentLineCircle {
                 geom, line1, line2, ..
             } => {
