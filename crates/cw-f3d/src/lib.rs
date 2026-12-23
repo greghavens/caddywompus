@@ -104,6 +104,7 @@ pub mod members;
 pub mod meta;
 pub mod migrate;
 pub mod migrators;
+pub mod migrators_generated;
 pub mod prefix;
 pub mod preview;
 pub mod properties;
