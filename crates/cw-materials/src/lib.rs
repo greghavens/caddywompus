@@ -19,6 +19,7 @@
 
 pub mod api;
 pub mod atom;
+pub mod catalog;
 pub mod checksum;
 pub mod content;
 pub mod document;
