@@ -3,7 +3,9 @@
 
 use std::f64::consts::PI;
 
-use cw_brep::{MassProperties, OrientedBoundingBox3D, TemporaryBRepManager};
+use cw_brep::{
+    MassProperties, OrientedBoundingBox3D, TemporaryBRepManager, principal_moments_of_inertia,
+};
 use cw_math::{Point3, Vector3};
 
 const ACCURACY: f64 = 0.01;
@@ -150,4 +152,49 @@ fn open_body_fails() {
     assert!(manager.delete_faces(&mut body, &[first]).expect("delete"));
     let err = body.mass_properties(ACCURACY).expect_err("open body");
     assert_eq!(err.code() as i32, 2);
+}
+
+/// The off-origin box's principal moments are its central moments along X, Y and Z, in
+/// the diagonal's order.
+#[test]
+fn principal_moments_of_an_axis_aligned_box() {
+    let m = box_at(Point3::new(1.0, 2.0, 3.0));
+    let p = principal_moments_of_inertia(m.volume, m.centroid, m.moments, m.products)
+        .expect("principal");
+    for (k, want) in [50.0, 40.0, 26.0].into_iter().enumerate() {
+        close(p.moments[k], want, "principal moment");
+    }
+    for (axis, want) in p.axes.iter().zip([Vector3::X, Vector3::Y, Vector3::Z]) {
+        assert!(axis.dot(want) > 1.0 - 1e-12, "axis {axis:?}");
+    }
+}
+
+/// A box turned 30° about z keeps its central moments; the axes turn with it.
+#[test]
+fn principal_moments_of_a_turned_box() {
+    let (s, c) = (30.0_f64.to_radians().sin(), 30.0_f64.to_radians().cos());
+    let length = Vector3::new(c, s, 0.0);
+    let width = Vector3::new(-s, c, 0.0);
+    let obb = OrientedBoundingBox3D::create(Point3::new(1.0, 2.0, 3.0), length, width, 2.0, 3.0, 4.0)
+        .expect("box");
+    let m = TemporaryBRepManager::get()
+        .create_box(&obb)
+        .expect("box body")
+        .mass_properties(ACCURACY)
+        .expect("mass");
+    let p = principal_moments_of_inertia(m.volume, m.centroid, m.moments, m.products)
+        .expect("principal");
+    let mut got = p.moments;
+    got.sort_by(f64::total_cmp);
+    for (g, want) in got.into_iter().zip([26.0, 40.0, 50.0]) {
+        close(g, want, "principal moment");
+    }
+    for (k, axis) in p.axes.iter().enumerate() {
+        let want = match p.moments[k] {
+            v if (v - 50.0).abs() < 1e-6 => length,
+            v if (v - 40.0).abs() < 1e-6 => width,
+            _ => Vector3::Z,
+        };
+        assert!(axis.dot(want).abs() > 1.0 - 1e-9, "axis {k}: {axis:?}");
+    }
 }
