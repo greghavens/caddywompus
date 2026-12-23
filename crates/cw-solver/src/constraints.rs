@@ -360,12 +360,19 @@ pub enum Constraint2D {
     /// the centre that much closer to the line than the radius (a negative gap farther).
     /// A `tangent_point` (a point on another body) is where the circle touches the line
     /// (without a gap).
+    ///
+    /// `con_type` picks the construction: 0 the plain tangency; 1 the circle the gap
+    /// clear of the line (centre `r + gap` from it); 2 the centre `gap − r` from it;
+    /// 4 the plain tangency with the stick always along the line's normal. `mode` makes
+    /// the centre's (or stick's) signed distance a bound: 0 equal, 1 at most, 2 at least.
     TangentLineCircle {
         geom: BodyPair,
         line1: Local,
         line2: Local,
         gap: f64,
         tangent_point: Option<(usize, Local)>,
+        con_type: u8,
+        mode: u8,
     },
     /// A point of body a lies on the circle carried by body b (centred on its origin). With
     /// a fixed radius it is solved through the pieces of the point-centre distance `r`;
