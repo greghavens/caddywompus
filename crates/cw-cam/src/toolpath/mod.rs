@@ -8,7 +8,9 @@
 //! distances and times, validity) follow from them.
 
 pub mod cycle;
+pub mod face;
 pub mod generate;
+pub mod slicer;
 pub mod time;
 
 use cw_math::{BoundingBox3, Point3};
