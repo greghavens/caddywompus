@@ -15,6 +15,8 @@ use super::group_signature::HoleGroupSignature;
 use super::hole_signature::{HoleMatchingOptions, HoleSignature, HoleSignatureView};
 use super::pmi::BadOptionalAccess;
 use super::recognition::{self, SegmentKind as RecognisedKind};
+use super::operation::HoleGeometryIndex;
+use super::thread_data::{thread_data_library, ThreadData, ThreadDataLibrary};
 use crate::template::CamTemplate;
 
 /// The tolerance of hole positions (`HoleGroupSignature::EPS_MM`).
@@ -75,6 +77,18 @@ impl HoleTemplate {
         let e = template.hole_signature.as_ref()?;
         let signature = HoleSignature::from_xml(e).ok()?;
         Some(Self { template, signature })
+    }
+
+    /// `getThreadIndices`: the geometry of the first operation that taps or mills a thread,
+    /// none when no operation does.
+    #[must_use]
+    pub fn thread_indices(&self) -> BTreeSet<HoleGeometryIndex> {
+        self.template
+            .operations
+            .iter()
+            .find(|o| o.hole_data.is_tap() || o.hole_data.is_thread())
+            .map(|o| o.hole_data.mapping.clone())
+            .unwrap_or_default()
     }
 
     /// `hasTapOrThread`: an operation taps or mills a thread.
@@ -208,8 +222,11 @@ pub struct HoleGroup {
     pub templates: Option<Arc<Vec<Arc<HoleTemplate>>>>,
     /// The templates that fit every hole, ordered.
     pub matching_templates: Vec<Arc<HoleTemplate>>,
-    /// The thread designations the selected template allows.
-    pub matching_threads: Vec<String>,
+    /// The threads the selected template allows (an entry is none when a template's own
+    /// thread is not in the library).
+    pub matching_threads: Vec<Option<ThreadData>>,
+    /// How far the thread diameter may lie outside a thread's diameters.
+    pub thread_diameter_tolerance: f64,
     /// The chosen thread, or -1.
     pub thread_index: i32,
     /// Holes of the group to machine (all when empty).
@@ -238,6 +255,7 @@ impl HoleGroup {
             templates: None,
             matching_templates: Vec::new(),
             matching_threads: Vec::new(),
+            thread_diameter_tolerance: 0.0,
             thread_index: -1,
             holes_to_machine: BTreeSet::new(),
             template_version_mismatch: false,
@@ -571,11 +589,131 @@ impl HoleGroup {
         self.match_threads();
     }
 
-    /// `matchThreads`: the selected template's thread designations for the group (none when
-    /// no template is selected).
+    /// `matchThreads` with the shared thread library.
     pub fn match_threads(&mut self) {
+        self.match_threads_in(&thread_data_library());
+    }
+
+    /// `matchThreads`: the threads the selected template allows the group, and the one
+    /// chosen. A template whose thread is set names that thread alone. Otherwise the threads
+    /// whose diameters take in the hole's thread diameter (within the tolerance) are listed,
+    /// with the hole's PMI thread added in library designation order when it is missing. The
+    /// earlier choice is kept when it is still listed (else the first); with no earlier
+    /// choice the PMI thread is chosen, else the modelled thread when listed, else the tap
+    /// recommended for the thread diameter when listed, else the first.
+    pub fn match_threads_in(&mut self, library: &ThreadDataLibrary) {
+        let previous = usize::try_from(self.thread_index)
+            .ok()
+            .and_then(|i| self.matching_threads.get(i))
+            .cloned()
+            .flatten();
         self.matching_threads.clear();
         self.thread_index = -1;
+        if self.action != HoleGroupAction::HoleTemplate || self.holes.is_empty() {
+            return;
+        }
+        let Some(template) = usize::try_from(self.template_index)
+            .ok()
+            .and_then(|i| self.matching_templates.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        let indices = template.thread_indices();
+        if indices.is_empty() {
+            return;
+        }
+        let own = template.signature.thread_signature();
+        if own.is_threaded && own.has_valid_designation() {
+            self.matching_threads =
+                vec![library.thread_data(&own.category, &own.designation, &own.thread_class).cloned()];
+            self.thread_index = 0;
+            return;
+        }
+        let front = &self.holes[0].signature;
+        let diameter = front.thread_diameter(&indices);
+        if let Some(d) = diameter {
+            self.matching_threads =
+                library.all_matching(d, self.thread_diameter_tolerance).into_iter().cloned().map(Some).collect();
+        }
+        let pmi = front.pmi_thread_data(library).cloned();
+        let listed = |list: &[Option<ThreadData>], designation: &str| {
+            list.iter().position(|t| t.as_ref().is_some_and(|t| t.designation == designation))
+        };
+        if let Some(p) = &pmi {
+            if listed(&self.matching_threads, &p.designation).is_none() {
+                let all = library.all_designations();
+                if let Some(mut k) = all.iter().position(|d| *d == p.designation) {
+                    let mut at = 0;
+                    while k > 0 {
+                        if let Some(i) = listed(&self.matching_threads, &all[k]) {
+                            at = i + 1;
+                            break;
+                        }
+                        k -= 1;
+                    }
+                    self.matching_threads.insert(at, Some(p.clone()));
+                }
+            }
+        }
+        if self.matching_threads.is_empty() {
+            return;
+        }
+        let len = i32::try_from(self.matching_threads.len()).unwrap_or(i32::MAX);
+        let index_of = |i: usize| i32::try_from(i).unwrap_or(i32::MAX);
+        if let Some(prev) = previous {
+            self.thread_index = self
+                .matching_threads
+                .iter()
+                .position(|t| t.as_ref().is_some_and(|t| prev.equals(t)))
+                .map_or(0, index_of);
+            return;
+        }
+        self.thread_index = 0;
+        if let Some(p) = &pmi {
+            self.thread_index = listed(&self.matching_threads, &p.designation).map_or(len, index_of);
+            return;
+        }
+        if let Some(i) = front.thread_data().and_then(|t| listed(&self.matching_threads, &t.designation)) {
+            self.thread_index = index_of(i);
+            return;
+        }
+        let d = diameter.expect("threads are listed only for a thread diameter or a PMI thread");
+        let recommended = library.find_recommended_thread(d);
+        if let Some(i) = self.matching_threads.iter().position(|t| t.as_ref() == recommended) {
+            self.thread_index = index_of(i);
+        }
+    }
+
+    /// `setThreadDiameter`: every hole's thread diameter (the threads are not matched again).
+    pub fn set_thread_diameter(&mut self, diameter: f64) {
+        for h in &mut self.holes {
+            h.signature.set_thread_diameter(diameter);
+        }
+    }
+
+    /// `setThreadDiameterTolerance`, then the threads are matched again.
+    pub fn set_thread_diameter_tolerance(&mut self, tolerance: f64) {
+        self.thread_diameter_tolerance = tolerance;
+        self.match_threads();
+    }
+
+    /// `setThread`: the chosen thread, -1 when `index` is out of range.
+    pub fn set_thread(&mut self, index: i32) {
+        let n = self.matching_threads.len();
+        self.thread_index = if usize::try_from(index).is_ok_and(|i| i < n) { index } else { -1 };
+    }
+
+    /// `getSelectedThread`.
+    #[must_use]
+    pub fn selected_thread(&self) -> Option<&ThreadData> {
+        usize::try_from(self.thread_index).ok().and_then(|i| self.matching_threads.get(i))?.as_ref()
+    }
+
+    /// `getSelectedThreadName`: the chosen thread's designation, empty when none.
+    #[must_use]
+    pub fn selected_thread_name(&self) -> String {
+        self.selected_thread().map(|t| t.designation.clone()).unwrap_or_default()
     }
 
     /// `splitGroup`: the listed holes go to a group named `<name>.2`, the rest to one named
@@ -727,4 +865,100 @@ pub fn order_hole_groups(groups: &mut [HoleGroup], wcs: &[Vector3; 3]) {
     let orient = |g: &HoleGroup| hole_orientation(g.front().normal, wcs[0], wcs[1], wcs[2]);
     groups.sort_by(|a, b| eps_order(orient(a).1, orient(b).1, EPS_RAD));
     groups.sort_by(|a, b| eps_order(orient(a).0, orient(b).0, EPS_RAD));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::group_signature::NoDesign;
+    use super::super::operation::{GeometryType, HoleOperationType};
+    use super::super::recognition::{Hole, RadialChange, Segment};
+    use crate::template::TemplateOperation;
+
+    /// A 6 mm through bore 10 deep.
+    fn bore() -> GroupHole {
+        let s = Segment {
+            kind: RecognisedKind::Cylinder,
+            faces: vec![1],
+            top_radius: 3.0,
+            bottom_radius: 3.0,
+            top_point: [0.0, 0.0, 0.0],
+            bottom_point: [0.0, 0.0, -10.0],
+            flat_normal: [0.0, 0.0, 1.0],
+            torus: None,
+            radial_change: RadialChange::Constant,
+            id: 0,
+            codes: Vec::new(),
+            split: false,
+            boss: false,
+            ends: (1, 1),
+        };
+        let h = Hole {
+            body: 0,
+            segments: vec![s],
+            top: [0.0, 0.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            hole_type: 1,
+            codes: Vec::new(),
+            partial: false,
+        };
+        GroupHole { signature: HoleGroupSignature::from_recognised(&h, &NoDesign, None), id: 1 }
+    }
+
+    fn tapping_template(signature: HoleSignature) -> Arc<HoleTemplate> {
+        let mut op = TemplateOperation::new("drill").unwrap();
+        op.hole_data.valid = true;
+        op.hole_data.operation_type = HoleOperationType::RightTap;
+        op.hole_data.mapping.insert(HoleGeometryIndex::new(0, 0, GeometryType::CircularFace));
+        let template = CamTemplate { name: "Tap".into(), operations: vec![op], ..CamTemplate::default() };
+        Arc::new(HoleTemplate { template, signature })
+    }
+
+    fn library() -> ThreadDataLibrary {
+        let dir = std::env::temp_dir().join(format!("cw-match-threads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("m.csv"),
+            "Units,mm\nCategory,Metric\nh\nM6x1,6H,4.917,5.153,6,1\nM7x1,6H,5.917,6.153,7,1\nM8x1.25,6H,6.647,6.912,8,1.25\n",
+        )
+        .unwrap();
+        let lib = ThreadDataLibrary::load_folder(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        lib
+    }
+
+    #[test]
+    fn threads_fit_the_tapped_diameter_and_keep_the_earlier_choice() {
+        let lib = library();
+        let hole = bore();
+        let mut g = HoleGroup::new(hole.clone(), "1");
+        g.matching_templates = vec![tapping_template(hole.signature.signature.clone())];
+        g.action = HoleGroupAction::HoleTemplate;
+        g.template_index = 0;
+        g.match_threads_in(&lib);
+        let names: Vec<_> = g.matching_threads.iter().map(|t| t.as_ref().unwrap().designation.clone()).collect();
+        assert_eq!(names, vec!["M6x1".to_string(), "M7x1".to_string()]);
+        // No PMI or modelled thread, and no recommendation from a category the design tables
+        // do not know: the first is chosen.
+        assert_eq!(g.selected_thread_name(), "M6x1");
+        g.set_thread(1);
+        g.match_threads_in(&lib);
+        assert_eq!(g.selected_thread_name(), "M7x1");
+        g.set_thread(5);
+        assert_eq!((g.thread_index, g.selected_thread_name()), (-1, String::new()));
+        // A wider tolerance takes in M8x1.25 too (its minor diameter is 0.647 above 6).
+        g.thread_diameter_tolerance = 0.7;
+        g.match_threads_in(&lib);
+        assert_eq!(g.matching_threads.len(), 3);
+        // A thread diameter set by hand replaces the measured one.
+        g.set_thread_diameter(7.5);
+        g.thread_diameter_tolerance = 0.0;
+        g.match_threads_in(&lib);
+        let names: Vec<_> = g.matching_threads.iter().map(|t| t.as_ref().unwrap().designation.clone()).collect();
+        assert_eq!(names, vec!["M8x1.25".to_string()]);
+        // Without a template action there are no threads.
+        g.action = HoleGroupAction::Ignore;
+        g.match_threads_in(&lib);
+        assert!(g.matching_threads.is_empty() && g.thread_index == -1);
+    }
 }
