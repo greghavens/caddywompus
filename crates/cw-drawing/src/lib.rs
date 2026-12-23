@@ -19,6 +19,7 @@ pub mod ade_hole_note;
 pub mod ade_interloop;
 pub mod ade_linear;
 pub mod ade_loops;
+pub mod ade_modifiers;
 pub mod ade_ordinate;
 pub mod ade_overall;
 pub mod ade_sections;
