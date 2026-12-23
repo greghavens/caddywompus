@@ -149,13 +149,27 @@ pub enum ChainedCurveSource {
 pub struct PathEntityGeometry {
     curve: Curve3D,
     free_edge: bool,
+    owner: Option<u64>,
 }
 
 impl PathEntityGeometry {
     /// The geometry with its curve and free-edge flag.
     #[must_use]
     pub fn new(curve: Curve3D, free_edge: bool) -> Self {
-        Self { curve, free_edge }
+        Self {
+            curve,
+            free_edge,
+            owner: None,
+        }
+    }
+
+    /// The geometry placed in an owner: the sketch a sketch curve lies in, or
+    /// the body an edge belongs to. Chaining gathers neighbours only within
+    /// the same owner; an entity with no owner has no neighbours.
+    #[must_use]
+    pub fn with_owner(mut self, owner: u64) -> Self {
+        self.owner = Some(owner);
+        self
     }
 
     /// The settled Curve3D geometry (§6.2 `curve`).
@@ -201,6 +215,133 @@ pub fn record_path_entity_geometry(entity: PathEntity, geometry: PathEntityGeome
 /// The registered geometry of `entity`, when the registry knows it.
 fn registered_geometry(entity: &PathEntity) -> Option<PathEntityGeometry> {
     path_geometry_lock().get(entity).cloned()
+}
+
+/// The registered entities sharing `owner`, other than `entity`, of the same
+/// kind (sketch curves with sketch curves, edges with edges).
+fn owner_neighbours(entity: &PathEntity, owner: u64) -> Vec<(PathEntity, PathEntityGeometry)> {
+    let same_kind = |other: &PathEntity| {
+        matches!(
+            (entity, other),
+            (PathEntity::SketchCurve(_), PathEntity::SketchCurve(_))
+                | (PathEntity::BRepEdge(_), PathEntity::BRepEdge(_))
+        )
+    };
+    let mut found: Vec<(PathEntity, PathEntityGeometry)> = path_geometry_lock()
+        .iter()
+        .filter(|(other, geometry)| {
+            *other != entity && same_kind(other) && geometry.owner == Some(owner)
+        })
+        .map(|(other, geometry)| (*other, geometry.clone()))
+        .collect();
+    found.sort_by_key(|(other, _)| format!("{other:?}"));
+    found
+}
+
+/// The unit tangent of a curve at its start (`at_end` false) or end, in its
+/// natural direction.
+fn end_tangent(curve: &Curve3D, at_end: bool) -> Option<cw_math::Vector3> {
+    let (t0, t1) = curve.parameter_extents()?;
+    curve.tangent(if at_end { t1 } else { t0 }).ok()
+}
+
+/// How the chain walk treats a shared point.
+#[derive(Clone, Copy)]
+struct WalkRule {
+    /// The next curve must be tangent at the shared point.
+    tangent: bool,
+    /// Only free edges take part.
+    free_only: bool,
+    /// The walk stops at a point used by more than two curves (the sketch
+    /// rule).
+    branch_stop: bool,
+}
+
+/// Walks out from one end of `seed` through registered neighbours: returns
+/// the gathered entities in walk order, nearest first.
+fn walk_side(
+    seed: (PathEntity, &PathEntityGeometry),
+    start_at_end: bool,
+    pool: &[(PathEntity, PathEntityGeometry)],
+    rule: WalkRule,
+    gathered: &mut Vec<PathEntity>,
+) -> Vec<PathEntity> {
+    let mut out = Vec::new();
+    let mut current_geometry = seed.1.clone();
+    let mut at_end = start_at_end;
+    while let Some(ends) = curve_endpoints(current_geometry.curve()) {
+        let point = if at_end { ends.1 } else { ends.0 };
+        // The outgoing tangent at the shared point, leaving the current curve.
+        let Some(out_tangent) = end_tangent(current_geometry.curve(), at_end) else {
+            break;
+        };
+        let leaving = if at_end { out_tangent } else { -out_tangent };
+        let users: Vec<&(PathEntity, PathEntityGeometry)> = pool
+            .iter()
+            .filter(|(_, g)| {
+                curve_endpoints(g.curve())
+                    .is_some_and(|(s, e)| points_agree(s, point) || points_agree(e, point))
+            })
+            .collect();
+        if rule.branch_stop && users.len() + 1 > 2 {
+            break;
+        }
+        let next = users.into_iter().find(|(other, g)| {
+            if gathered.contains(other) || (rule.free_only && !g.is_free_edge()) {
+                return false;
+            }
+            if !rule.tangent {
+                return true;
+            }
+            let Some((s, _)) = curve_endpoints(g.curve()) else {
+                return false;
+            };
+            let enters_at_start = points_agree(s, point);
+            let Some(t) = end_tangent(g.curve(), !enters_at_start) else {
+                return false;
+            };
+            let entering = if enters_at_start { t } else { -t };
+            leaving.cross(entering).length() <= 1e-6 && leaving.dot(entering) > 0.0
+        });
+        let Some((next, next_geometry)) = next else {
+            break;
+        };
+        gathered.push(*next);
+        out.push(*next);
+        let starts_here = curve_endpoints(next_geometry.curve())
+            .is_some_and(|(s, _)| points_agree(s, point));
+        at_end = starts_here;
+        current_geometry = next_geometry.clone();
+        if next_geometry.curve().is_closed() {
+            break;
+        }
+    }
+    out
+}
+
+/// The chain a single entity gathers under `rule`: from the far end on the
+/// start side, through the entity, to the far end on the end side. A closed
+/// curve, or an entity with no registered owner, is returned alone.
+fn gather_neighbours(entity: PathEntity, rule: WalkRule) -> Vec<PathEntity> {
+    let Some(geometry) = registered_geometry(&entity) else {
+        return vec![entity];
+    };
+    let Some(owner) = geometry.owner else {
+        return vec![entity];
+    };
+    if geometry.curve().is_closed() {
+        return vec![entity];
+    }
+    let pool = owner_neighbours(&entity, owner);
+    let mut gathered = vec![entity];
+    let before = walk_side((entity, &geometry), false, &pool, rule, &mut gathered);
+    let after = walk_side((entity, &geometry), true, &pool, rule, &mut gathered);
+    before
+        .into_iter()
+        .rev()
+        .chain(std::iter::once(entity))
+        .chain(after)
+        .collect()
 }
 
 /// The registered curve of `entity`, when the registry knows it.
@@ -334,10 +475,21 @@ fn chain_items(entities: &[PathEntity]) -> (Vec<PathEntity>, Vec<bool>) {
 /// ignores the option.
 fn build_chain(source: &ChainedCurveSource, options: i32) -> Result<Vec<PathEntity>, FeatureError> {
     match source {
-        ChainedCurveSource::SketchCurve(curve) => match options {
-            0..=2 => Ok(vec![PathEntity::SketchCurve(*curve)]),
-            _ => Err(FeatureError::InvalidArgument("chainOptions")),
-        },
+        ChainedCurveSource::SketchCurve(curve) => {
+            let entity = PathEntity::SketchCurve(*curve);
+            match options {
+                0 => Ok(vec![entity]),
+                1 | 2 => Ok(gather_neighbours(
+                    entity,
+                    WalkRule {
+                        tangent: options == 2,
+                        free_only: false,
+                        branch_stop: true,
+                    },
+                )),
+                _ => Err(FeatureError::InvalidArgument("chainOptions")),
+            }
+        }
         ChainedCurveSource::BRepEdge(edge) => {
             let entity = PathEntity::BRepEdge(*edge);
             let geometry = registered_geometry(&entity);
@@ -345,11 +497,25 @@ fn build_chain(source: &ChainedCurveSource, options: i32) -> Result<Vec<PathEnti
                 return Ok(vec![entity]);
             }
             match options {
-                2 => Ok(vec![entity]),
+                2 => Ok(gather_neighbours(
+                    entity,
+                    WalkRule {
+                        tangent: true,
+                        free_only: false,
+                        branch_stop: false,
+                    },
+                )),
                 3 | 4 if geometry.as_ref().is_some_and(|g| !g.is_free_edge()) => {
                     Err(FeatureError::InvalidArgument("chainOptions"))
                 }
-                3 | 4 => Ok(vec![entity]),
+                3 | 4 => Ok(gather_neighbours(
+                    entity,
+                    WalkRule {
+                        tangent: options == 4,
+                        free_only: true,
+                        branch_stop: false,
+                    },
+                )),
                 _ => Err(FeatureError::InvalidArgument("chainOptions")),
             }
         }
