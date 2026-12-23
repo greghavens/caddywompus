@@ -162,6 +162,20 @@ pub struct CoEdge {
     /// parameter-space curve is stored; the loop classification then maps the
     /// edge's 3D curve onto the face surface.
     pub pcurve: Option<Curve2D>,
+    /// For a point co-edge at an isolated singularity (the centre of a
+    /// torus whose tube reaches its axis), the side of the singularity the
+    /// face lies on. `None` elsewhere.
+    pub singular_side: Option<SingularSide>,
+}
+
+/// The side of an isolated surface singularity a point co-edge's face lies
+/// on, along the direction around the surface's axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SingularSide {
+    /// Toward increasing parameter.
+    Increasing,
+    /// Toward decreasing parameter.
+    Decreasing,
 }
 
 impl CoEdge {
@@ -173,6 +187,7 @@ impl CoEdge {
             owner: CoEdgeOwner::Loop(in_loop),
             forward,
             pcurve: None,
+            singular_side: None,
         }
     }
 
@@ -184,6 +199,7 @@ impl CoEdge {
             owner: CoEdgeOwner::Wire(wire),
             forward,
             pcurve: None,
+            singular_side: None,
         }
     }
 
