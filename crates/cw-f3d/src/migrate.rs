@@ -160,7 +160,7 @@ pub fn migrate_part(
         out.push(v);
     }
     if from != to {
-        crate::migrators::apply(type_id, from, &mut out)?;
+        crate::migrators::apply(type_id, from, values, &mut out)?;
     }
     Ok(Migrated {
         values: out,
