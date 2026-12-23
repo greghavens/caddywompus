@@ -1,0 +1,12 @@
+[package]
+name = "cw-bundled-addins"
+description = "The add-ins that ship with caddywompus, implemented natively and run by the add-in host."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cw-addins = { path = "../cw-addins" }
+
+[lints]
+workspace = true

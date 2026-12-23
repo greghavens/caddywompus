@@ -2030,6 +2030,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-bundled-addins"
+version = "0.1.0"
+dependencies = [
+ "cw-addins",
+]
+
+[[package]]
 name = "cw-c3d"
 version = "0.1.0"
 dependencies = [
