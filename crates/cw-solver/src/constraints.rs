@@ -292,6 +292,15 @@ pub enum Constraint2D {
     /// apart). With fixed radii it is solved through the pieces of that centre distance;
     /// with a variable radius its one row is the centre distance minus the target.
     TangentCircles { geom: BodyPair, internal: bool },
+    /// Tangency of the line `line1 line2` on body a and the circle carried by body b (centred
+    /// on its origin). With a fixed radius it is solved through pieces on a helper stick
+    /// (see the compound build); with a variable radius its one row is the distance from
+    /// the centre to the line minus the radius.
+    TangentLineCircle {
+        geom: BodyPair,
+        line1: Local,
+        line2: Local,
+    },
     /// A point of body1 lies on the line through two points of body2.
     PointOnLine {
         geom: BodyPair,
@@ -349,6 +358,7 @@ impl Constraint2D {
             | Self::Perpendicular { geom, .. }
             | Self::Parallel { geom, .. }
             | Self::TangentCircles { geom, .. }
+            | Self::TangentLineCircle { geom, .. }
             | Self::PointOnLine { geom, .. }
             | Self::AngleLimit { geom, .. }
             | Self::MirroredPoints { geom, .. } => *geom,
@@ -467,6 +477,7 @@ impl Constraint2D {
             self,
             Self::EqualRadii { .. }
                 | Self::TangentCircles { .. }
+                | Self::TangentLineCircle { .. }
                 | Self::CircleDistance { .. }
                 | Self::SignedCircleDistance { .. }
                 | Self::OffsetCircles { .. }
@@ -520,7 +531,8 @@ impl Constraint2D {
             | Self::LineLineDistance { .. }
             | Self::SignedLineLineDistance { .. }
             | Self::SignedPointLineDistance { .. }
-            | Self::TangentCircles { .. } => 3,
+            | Self::TangentCircles { .. }
+            | Self::TangentLineCircle { .. } => 3,
             Self::PointOnLine { .. } => 6,
             Self::EqualRadii { .. }
             | Self::CircleDistance { .. }
@@ -548,6 +560,7 @@ impl Constraint2D {
             Self::Perpendicular { .. } => "Perpendicular",
             Self::Parallel { .. } => "Parallel",
             Self::TangentCircles { .. } => "TangentCircles",
+            Self::TangentLineCircle { .. } => "TangentLineCircle",
             Self::PointOnLine { .. } => "PointOnLine",
             Self::MirroredPoints { .. } => "MirroredPoints",
             Self::AngleLimit { .. } => "AngleLimit",
@@ -609,6 +622,7 @@ impl Constraint2D {
             | Self::Perpendicular { geom, .. }
             | Self::Parallel { geom, .. }
             | Self::TangentCircles { geom, .. }
+            | Self::TangentLineCircle { geom, .. }
             | Self::PointOnLine { geom, .. }
             | Self::AngleLimit { geom, .. }
             | Self::MirroredPoints { geom, .. } => geom,
@@ -976,6 +990,20 @@ impl Constraint2D {
                 let dist = c2.minus(c1).len();
                 let target = if *internal { (r1 - r2).abs() } else { r1 + r2 };
                 out[0] = dist - target;
+            }
+            Self::TangentLineCircle { geom, line1, line2 } => {
+                let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let l1 = pt(a, *line1);
+                let d = pt(a, *line2).minus(l1);
+                let c = ctx.pose(b).origin();
+                let r = ctx.radius(b);
+                let len = d.len();
+                let dist = if len.v() > 0.0 {
+                    c.minus(l1).cross(d) / len
+                } else {
+                    c.minus(l1).len()
+                };
+                out[0] = dist.abs() - r;
             }
             Self::PointOnLine {
                 geom,
