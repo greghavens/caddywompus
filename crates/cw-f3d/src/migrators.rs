@@ -385,9 +385,68 @@ pub static FUNCTIONS: &[(&str, Migration)] = &[
     ),
     (crate::member_sets::BASE_OCCURRENCE_PATH, occurrence_path),
     ("5988EB6C-011B-4012-B500-089A713F57BF", body_uuid_output),
+    ("65ACF720-54DD-436B-AA59-871779759BA4", snapshot),
     ("9FF71F46-205F-484B-A2B5-A245D0D8FE33", curve_3d),
     ("D26351F0-5940-4D23-AA20-2C35475A6D9E", captured_body),
 ];
+
+/// The kinds of change, by the bit each held in a stored mask (which is also its bit in the kinds
+/// of a change), in the order of their bits.
+const CHANGE_TYPES: &[(u32, &str)] = &[
+    (0x1, "Geometry"),
+    (0x2, "Transform"),
+    (0x4, "PhysicalMaterial"),
+    (0x8, "Appearance"),
+    (0x10, "Properties"),
+    (0x20, "StructureChange"),
+    (0x40, "ComponentRevisionGUID"),
+    (0x80, "TargetOfOverrideChange"),
+    (0x100, "DesignEnvironmentChange"),
+    (0x200, "PreviewTransform"),
+    (0x1_0000, "DoNotChangeRevisionGUID"),
+];
+
+/// The mask of every kind of change.
+const ALL_CHANGES: u32 = 0xffff;
+
+/// The ids of the kinds of change in stored mask `mask`: `All` for the mask of all of them,
+/// otherwise each kind whose bit is set, in the order of their bits (bits of no kind are
+/// dropped), and `None` when no kind is.
+fn change_type_ids(mask: u32) -> Vec<Value> {
+    let id = |t: &str| {
+        Value::Narrow(crate::codec::NarrowString::from_bytes(
+            t.as_bytes().to_vec(),
+        ))
+    };
+    if mask == ALL_CHANGES {
+        return vec![id("All")];
+    }
+    let ids: Vec<Value> = CHANGE_TYPES
+        .iter()
+        .filter(|(bit, _)| mask & bit != 0)
+        .map(|(_, t)| id(t))
+        .collect();
+    if ids.is_empty() {
+        vec![id("None")]
+    } else {
+        ids
+    }
+}
+
+/// A snapshot stored at version 0 kept the kinds of change it records as a mask; from version 1
+/// it keeps their ids ([`change_type_ids`]).
+fn snapshot(m: &mut Members<'_>) -> Result<()> {
+    if m.from == 0 {
+        let mask = match m.stored(Field::Slot(0))? {
+            // the mask is read as the unsigned number it holds
+            #[allow(clippy::cast_sign_loss)]
+            Value::I32(x) => *x as u32,
+            v => return Err(m.invalid(format!("Slot(0) is {v:?}, not a mask"))),
+        };
+        m.set(Field::Slot(2), Value::Seq(change_type_ids(mask)))?;
+    }
+    Ok(())
+}
 
 /// A joint occurrence stored before version 3 keeps only the first of its stored states.
 fn joint_occurrence(m: &mut Members<'_>) -> Result<()> {
@@ -818,5 +877,24 @@ mod tests {
             panic!("no passive path");
         };
         assert_eq!(path.members, vec![("instance_ids", ids)]);
+    }
+
+    #[test]
+    fn a_stored_change_mask_becomes_the_ids_of_its_kinds_in_bit_order() {
+        let ids = |mask| {
+            change_type_ids(mask)
+                .into_iter()
+                .map(|v| match v {
+                    Value::Narrow(t) => String::from_utf8(t.as_bytes().to_vec()).unwrap(),
+                    v => panic!("{v:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(0x1), ["Geometry"]);
+        assert_eq!(ids(0xffff), ["All"]);
+        assert_eq!(ids(0x0), ["None"]);
+        assert_eq!(ids(0x400), ["None"]);
+        assert_eq!(ids(0x14), ["PhysicalMaterial", "Properties"]);
+        assert_eq!(ids(0x1_0001), ["Geometry", "DoNotChangeRevisionGUID"]);
     }
 }
