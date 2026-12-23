@@ -2921,10 +2921,7 @@ impl PatchMesh {
                 let e = self.get_span(s, 0);
                 if e < 0 {
                     let idx = (!e) & 0x7fff;
-                    if idx == 0x7fff {
-                        let enc = self.encode_new(d0, false);
-                        self.set_span(2 * s, enc);
-                    } else if self.knots.get(idx as usize) != Some(&d0) {
+                    if idx == 0x7fff || self.knots.get(idx as usize) != Some(&d0) {
                         let enc = self.encode_new(d0, false);
                         self.set_span(2 * s, enc);
                     }
