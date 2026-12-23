@@ -48,6 +48,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::OffsetCirclesVar { .. } => "OffsetCirclesVar",
         Constraint2D::EqualPointLineDistances { .. } => "EqualPointLineDistances",
         Constraint2D::SymmetricCircles { .. } => "SymmetricCircles",
+        Constraint2D::SymmetricEllipses { .. } => "SymmetricEllipses",
         Constraint2D::SymmetricDirections { .. } => "SymmetricDirections",
         Constraint2D::SymmetricLines { .. } => "SymmetricLines",
         Constraint2D::PointOnEllipse { .. } => "PointOnEllipse",
@@ -398,6 +399,27 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         (
+            "SymmetricEllipses",
+            Constraint2D::SymmetricEllipses {
+                geom: geom(),
+                ellipse1: cw_solver::geom::Ellipse::new(
+                    cw_solver::geom::V2::new(0.0, 0.0),
+                    cw_solver::geom::V2::new(1.0, 0.0),
+                    2.0,
+                    1.0,
+                ),
+                ellipse2: cw_solver::geom::Ellipse::new(
+                    cw_solver::geom::V2::new(0.0, 0.0),
+                    cw_solver::geom::V2::new(1.0, 0.0),
+                    2.0,
+                    1.0,
+                ),
+                line1: Local::pt(0.0, 0.0),
+                line2: Local::pt(0.0, 1.0),
+                line_body: 0,
+            },
+        ),
+        (
             "EqualEllipses",
             Constraint2D::EqualEllipses {
                 geom: geom(),
@@ -703,10 +725,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 49);
+    assert_eq!(names.len(), 50);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 49);
+    assert_eq!(names.len(), 50);
 }
 
 #[test]
