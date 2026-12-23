@@ -189,9 +189,23 @@ impl<'b, 'a> Svec<'b, 'a> {
         }
     }
 
-    /// Moves the point to `uv` seen from the sides `su`, `sv` (99 for automatic), forgetting
-    /// what was known when the parameters or sides change.
+    /// Moves the point to `uv` seen from the sides `su`, `sv` (99 for automatic). What was
+    /// known is forgotten unless the parameters are the same and each side given is 0 or the
+    /// one already set (so an automatic side always forgets).
     pub(crate) fn overwrite(&mut self, uv: Option<[f64; 2]>, su: i32, sv: i32) {
+        let changed = match (self.uv, uv) {
+            (None, _) | (Some(_), None) => true,
+            (Some(a), Some(b)) => a[0] != b[0] || a[1] != b[1],
+        } || (su != 0 && su != self.side[0])
+            || (sv != 0 && sv != self.side[1]);
+        if changed {
+            self.uv = uv;
+            self.level = -1;
+            self.nlevel = -1;
+            self.status = 0;
+            self.d.clear();
+            self.n.clear();
+        }
         let su = if su == 99 {
             Self::auto_side(uv.map(|p| p[0]), self.bs.u.lo, self.bs.u.hi)
         } else {
@@ -202,18 +216,16 @@ impl<'b, 'a> Svec<'b, 'a> {
         } else {
             sv
         };
-        let changed =
-            uv != self.uv || (su != 0 && su != self.side[0]) || (sv != 0 && sv != self.side[1]);
-        if changed {
-            self.level = -1;
-            self.nlevel = -1;
-            self.status = 0;
-            self.d.clear();
-            self.n.clear();
-        }
-        self.uv = uv;
         self.side = [su, sv];
         self.quadrant = Self::quadrant_of(su, sv);
+    }
+
+    /// Moves the point to the position `pos` with its parameters unknown.
+    pub(crate) fn overwrite_pos(&mut self, pos: V, su: i32, sv: i32) {
+        self.overwrite(None, su, sv);
+        self.p = pos;
+        self.level = 0;
+        self.nlevel = -1;
     }
 
     /// Evaluates the derivatives up to order `n` (at most 6) that are not yet known; returns
