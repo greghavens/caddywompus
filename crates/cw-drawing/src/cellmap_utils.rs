@@ -334,13 +334,19 @@ pub fn merge_cellmaps(maps: &[Cellmap]) -> Option<Cellmap> {
     let mut max_y = min_y + first.y_length();
     for m in &maps[1..] {
         let x = m.d_min_x_loc();
-        if !(min_x <= x) {
+        if !matches!(
+            min_x.partial_cmp(&x),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        ) {
             min_x = x;
         }
         let mx = x + m.x_length();
         max_x = if mx <= max_x { max_x } else { mx };
         let y = m.d_min_y_loc();
-        if !(min_y <= y) {
+        if !matches!(
+            min_y.partial_cmp(&y),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        ) {
             min_y = y;
         }
         let my = y + m.y_length();
