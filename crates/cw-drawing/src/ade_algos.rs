@@ -18,11 +18,11 @@ use crate::ade_linear::{
     run_edge_step, run_tangency_step,
 };
 use crate::ade_modifiers::{
-    CHAMFER_DIM_PRIORITY, DIFFERENT_XY_PRIORITY, UNIQUE_SECTION_PRIORITY,
-    run_chamfer_dim_priority, run_different_xy, run_move_chamfers_to_yellow,
-    run_priority_by_strategy, run_projected_3d_length_check, run_relatively_small,
-    run_same_circular_fungibility, run_similar_holes, run_small_dimension_priority,
-    run_symmetry_fungibility, run_tangency_point_priority, run_unique_section_priority,
+    CHAMFER_DIM_PRIORITY, DIFFERENT_XY_PRIORITY, UNIQUE_SECTION_PRIORITY, run_chamfer_dim_priority,
+    run_different_xy, run_move_chamfers_to_yellow, run_priority_by_strategy,
+    run_projected_3d_length_check, run_relatively_small, run_same_circular_fungibility,
+    run_similar_holes, run_small_dimension_priority, run_symmetry_fungibility,
+    run_tangency_point_priority, run_unique_section_priority,
 };
 use crate::ade_ordinate::{
     ORDINATE_PRIORITY, SYMMETRIC_ORDINATE_PRIORITY, run_ordinate_step,
@@ -191,9 +191,7 @@ impl Algo {
             Algo::ChamferDimPriority => "ChamferDimPriorityAlgo",
             Algo::MoveChamferDimsToYellowZone => "MoveChamferDimsToYellowZoneAlgo",
             Algo::SimilarHoleIdentifier => "SimilarHoleIdentifierAlgo",
-            Algo::RelativelySmallDimWithDifferentXorY => {
-                "RelativelySmallDimWithDifferentXorYAlgo"
-            }
+            Algo::RelativelySmallDimWithDifferentXorY => "RelativelySmallDimWithDifferentXorYAlgo",
             Algo::InterViewDimensionFungible => "InterViewDimensionFungibleAlgorithm",
             Algo::AlignedDimDirAndLengthSamePriority => "AlignedDimDirAndLengthSamePriorityAlgo",
             Algo::AlignedDimSameLengthAndEndPointsWithSameXorYPriority => {
