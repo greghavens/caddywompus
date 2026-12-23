@@ -1,10 +1,9 @@
 //! The equation system: named variables tied by equations and inequalities written as text.
 //!
 //! An equation is `left = right`, `left > right` or `left < right` (the first `=` found
-//! decides, then the first `>`, then the first `<`). The character just before the
-//! relation is dropped from the left side, so `a = b`, `a >= b` and `a <= b` read as
-//! intended with a space or a second relation character; `a=b` reads `= b` against an
-//! empty left side. The equation is kept as the expression `left-(right)`, which an
+//! decides, then the first `>`, then the first `<`; so `a >= b` is an equation). The
+//! character just before the relation is dropped from the left side, so `a = b` and
+//! `a > b` read as written, while `a=b` has an empty left side. The equation is kept as the expression `left-(right)`, which an
 //! equation asks to be zero, a `>` inequality to be positive and a `<` inequality to be
 //! negative.
 //!
@@ -921,4 +920,132 @@ fn hex_float(h: &str) -> Option<f64> {
         v *= 2f64.powi(e.parse::<i32>().ok()?);
     }
     Some(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sys() -> EquationSystem {
+        EquationSystem::new(1e-8)
+    }
+
+    #[test]
+    fn linear_system_is_solved_directly() {
+        let mut s = sys();
+        let (a, _) = s.create_variable("a", 0.0);
+        let (b, _) = s.create_variable("b", 0.0);
+        s.add_equation("a + b = 10").unwrap();
+        s.add_equation("a - b = 2").unwrap();
+        assert!(s.solve());
+        assert!((s.value(a).unwrap() - 6.0).abs() < 1e-12);
+        assert!((s.value(b).unwrap() - 4.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn constants_keep_their_values() {
+        let mut s = sys();
+        let (a, _) = s.create_variable("a", 3.0);
+        let (b, _) = s.create_variable("b", 0.0);
+        s.set_constant(a, true);
+        s.add_equation("b = 2*a + 1").unwrap();
+        assert!(s.solve());
+        assert_eq!(s.value(a), Some(3.0));
+        assert!((s.value(b).unwrap() - 7.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn nonlinear_equation_is_solved_by_newton() {
+        let mut s = sys();
+        let (x, _) = s.create_variable("x", 1.0);
+        s.add_equation("x^2 = 2").unwrap();
+        assert!(s.solve());
+        assert!((s.value(x).unwrap() - 2f64.sqrt()).abs() < 1e-8);
+        let mut s = sys();
+        let (y, _) = s.create_variable("y", 0.5);
+        s.add_equation("sin(y) = 0.5").unwrap();
+        assert!(s.solve());
+        assert!((s.value(y).unwrap() - std::f64::consts::FRAC_PI_6).abs() < 1e-8);
+    }
+
+    #[test]
+    fn inequality_moves_only_when_broken() {
+        let mut s = sys();
+        let (x, _) = s.create_variable("x", 5.0);
+        s.add_equation("x > 3").unwrap();
+        assert!(s.solve());
+        assert_eq!(s.value(x), Some(5.0));
+        s.set_value(x, 1.0);
+        assert!(s.solve());
+        assert!((s.value(x).unwrap() - 3.0).abs() < 1e-8);
+    }
+
+    #[test]
+    fn failed_solve_restores_the_values() {
+        let mut s = sys();
+        let (x, _) = s.create_variable("x", 0.5);
+        s.add_equation("x*x = 0 - 1").unwrap();
+        assert!(!s.solve());
+        assert_eq!(s.value(x), Some(0.5));
+    }
+
+    #[test]
+    fn existing_name_returns_the_same_variable() {
+        let mut s = sys();
+        let (a, new_a) = s.create_variable("a", 1.0);
+        let (b, new_b) = s.create_variable("a", 9.0);
+        assert!(new_a && !new_b);
+        assert_eq!(a, b);
+        assert_eq!(s.value(a), Some(1.0));
+    }
+
+    #[test]
+    fn parse_errors_carry_the_codes() {
+        let mut s = sys();
+        s.create_variable("a", 0.0);
+        assert_eq!(s.add_equation("a + 1"), Err(EquationError::NoRelation));
+        assert_eq!(s.add_equation("a + q = 1"), Err(EquationError::UnknownWord));
+        assert_eq!(
+            s.add_equation("a # 2 = 1"),
+            Err(EquationError::BadCharacter)
+        );
+        assert_eq!(s.add_equation("(a = 1"), Err(EquationError::Parentheses));
+        assert_eq!(s.add_equation("1 = 2"), Err(EquationError::NoVariable));
+        assert_eq!(
+            s.add_equation("a + = 1"),
+            Err(EquationError::MissingOperand)
+        );
+    }
+
+    #[test]
+    fn relation_drops_the_character_before_it() {
+        let mut s = sys();
+        let (a, _) = s.create_variable("a", 0.0);
+        // `a=4` keeps an empty left side: the equation reads `-(4)`, with no variable.
+        assert_eq!(s.add_equation("a=4"), Err(EquationError::NoVariable));
+        s.add_equation("a =4").unwrap();
+        assert!(s.solve());
+        assert!((s.value(a).unwrap() - 4.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn unary_minus_and_precedence() {
+        let mut s = sys();
+        let (a, _) = s.create_variable("a", 0.0);
+        s.add_equation("a = -2 + 3*2^2 - (-1)").unwrap();
+        assert!(s.solve());
+        assert!((s.value(a).unwrap() - 11.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn floor_divides_by_the_extra_parameter() {
+        let mut s = sys();
+        let (a, _) = s.create_variable("a", 0.0);
+        let (b, _) = s.create_variable("b", 7.5);
+        s.set_constant(b, true);
+        s.set_ext_function_param(Some(2.0));
+        s.add_equation("a = floor(b)").unwrap();
+        assert!(s.solve());
+        assert!((s.value(a).unwrap() - 3.0).abs() < 1e-9);
+    }
 }
