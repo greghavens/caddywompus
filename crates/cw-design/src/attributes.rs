@@ -204,6 +204,11 @@ impl Pattern {
     }
 }
 
+/// The order of names in the attribute tables: by UTF-16 code units.
+fn utf16_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
 fn bad(message: &str) -> DesignError {
     DesignError::bad_call(message)
 }
@@ -411,7 +416,7 @@ impl Design {
         })
     }
 
-    /// `Attributes.groupNames`, each once, in the order the groups first appear.
+    /// `Attributes.groupNames`, each once, sorted (by UTF-16 code units).
     ///
     /// # Errors
     /// Code 3 for an owner that is no longer valid.
@@ -424,6 +429,7 @@ impl Design {
                     out.push(a.group.clone());
                 }
             }
+            out.sort_by(|a, b| utf16_cmp(a, b));
             Ok(out)
         })
     }
@@ -549,7 +555,8 @@ impl Design {
     }
 
     /// `Product.findAttributes(groupName, attributeName)`: the attributes of the objects
-    /// inside the design whose group and name match, ordered by group, then name.
+    /// inside the design whose group and name match, ordered by group, then name (each by
+    /// UTF-16 code units), then creation.
     ///
     /// # Errors
     /// Code 3 for an invalid regular expression.
@@ -562,7 +569,11 @@ impl Design {
                     found.push(a);
                 }
             }
-            found.sort_by(|a, b| (&a.group, &a.name, a.id).cmp(&(&b.group, &b.name, b.id)));
+            found.sort_by(|a, b| {
+                utf16_cmp(&a.group, &b.group)
+                    .then_with(|| utf16_cmp(&a.name, &b.name))
+                    .then(a.id.cmp(&b.id))
+            });
             Ok(found
                 .into_iter()
                 .map(|a| self.attribute_key(a.id))
