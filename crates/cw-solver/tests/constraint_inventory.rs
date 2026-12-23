@@ -49,6 +49,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::EqualPointLineDistances { .. } => "EqualPointLineDistances",
         Constraint2D::SymmetricCircles { .. } => "SymmetricCircles",
         Constraint2D::SymmetricDirections { .. } => "SymmetricDirections",
+        Constraint2D::SymmetricLines { .. } => "SymmetricLines",
     }
 }
 
@@ -327,6 +328,19 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
         ),
         ("EqualPointLineDistances", equal_point_line(false)),
         (
+            "SymmetricLines",
+            Constraint2D::SymmetricLines {
+                geom: geom(),
+                line1a: Local::pt(0.0, 0.0),
+                line1b: Local::pt(1.0, 0.0),
+                line2a: Local::pt(0.0, 0.0),
+                line2b: Local::pt(1.0, 0.0),
+                axis1: Local::pt(0.0, 0.0),
+                axis2: Local::pt(1.0, 0.0),
+                axis_body: 0,
+            },
+        ),
+        (
             "SymmetricDirections",
             Constraint2D::SymmetricDirections {
                 geom: geom(),
@@ -409,10 +423,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 32);
+    assert_eq!(names.len(), 33);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 32);
+    assert_eq!(names.len(), 33);
 }
 
 #[test]
