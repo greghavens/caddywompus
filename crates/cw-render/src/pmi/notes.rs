@@ -5,7 +5,9 @@ use cw_math::Point3;
 
 use super::hole_text::{HoleNoteTextParameters, UserText, generate_hole_note};
 use super::segments::PmiSegment;
-use super::values::{DisplaySettings, GeometricValue, GeometricValueTolerance, PmiSettings};
+use super::values::{
+    DisplaySettings, GeometricValue, GeometricValueTolerance, PmiSettings, UnitDisplayPreferences,
+};
 use crate::enums::{
     HoleType, HorizontalAlignment, LeaderLineNotePlaneType, PmiStandardType, PmiSymbolType,
     VerticalAlignment,
@@ -104,6 +106,10 @@ pub enum LeaderGeometryKind {
 
 /// What PMI needs from the design.
 pub trait PmiGeometryHost {
+    /// The application's unit-value display preferences; the standard ones by default.
+    fn unit_display_preferences(&self) -> UnitDisplayPreferences {
+        UnitDisplayPreferences::default()
+    }
     /// Analyses a face set for a hole/thread note.
     ///
     /// # Errors
@@ -331,7 +337,12 @@ fn problem_error(p: FaceSetProblem) -> ApiError {
 }
 
 impl HoleNoteData {
-    fn from_facts(faces: Vec<EntityRef>, facts: HoleFacts, settings: &PmiSettings) -> Self {
+    fn from_facts(
+        faces: Vec<EntityRef>,
+        facts: HoleFacts,
+        settings: &PmiSettings,
+        preferences: UnitDisplayPreferences,
+    ) -> Self {
         let mut layout = AnnotationLayout {
             plane: facts.plane,
             text_point: facts.text_point,
@@ -343,9 +354,9 @@ impl HoleNoteData {
             standard: settings.standard,
             faces,
             is_want_select_all_matching_holes: false,
-            primary_display_settings: DisplaySettings::create(settings),
+            primary_display_settings: DisplaySettings::create(preferences),
             has_secondary: false,
-            secondary: DisplaySettings::create(settings),
+            secondary: DisplaySettings::create(preferences),
             want_quantity: facts.quantity > 1,
             diameter: modeled(facts.diameter),
             shaft_tolerance: GeometricValueTolerance::create(),
@@ -779,7 +790,12 @@ impl HoleThreadNoteInput {
         }
         let facts = host.analyze_hole_faces(faces).map_err(problem_error)?;
         Ok(Self {
-            data: HoleNoteData::from_facts(faces.to_vec(), facts, settings),
+            data: HoleNoteData::from_facts(
+                faces.to_vec(),
+                facts,
+                settings,
+                host.unit_display_preferences(),
+            ),
         })
     }
 

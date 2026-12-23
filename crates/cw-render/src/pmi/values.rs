@@ -481,16 +481,36 @@ pub struct DisplaySettings {
     pub has_unit_abbreviation: bool,
 }
 
+/// The application's unit-value display preferences that display settings start from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitDisplayPreferences {
+    /// General precision (decimal places).
+    pub general_precision: i32,
+    /// Whether trailing zeros are hidden.
+    pub hide_trailing_zeros: bool,
+}
+
+impl Default for UnitDisplayPreferences {
+    /// The standard preferences: precision 3, trailing zeros hidden.
+    fn default() -> Self {
+        Self {
+            general_precision: 3,
+            hide_trailing_zeros: true,
+        }
+    }
+}
+
 impl DisplaySettings {
-    /// `create()`: document units, the document's precision and trailing-zero setting
-    /// copied now, leading zeros on, no unit abbreviation.
+    /// `create()`: document units, the application's general precision, trailing zeros
+    /// shown unless the application hides them, leading zeros on, no unit abbreviation.
+    /// The values are copied now; later preference changes do not reach it.
     #[must_use]
-    pub fn create(document: &PmiSettings) -> Self {
+    pub const fn create(preferences: UnitDisplayPreferences) -> Self {
         Self {
             unit_type: PmiUnitType::UseDocumentUnit,
-            precision: document.default_precision(),
+            precision: preferences.general_precision,
             has_leading_zeros: true,
-            has_trailing_zeros: document.is_trailing_zero_shown,
+            has_trailing_zeros: !preferences.hide_trailing_zeros,
             has_unit_abbreviation: false,
         }
     }
