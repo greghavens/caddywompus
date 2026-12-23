@@ -3040,7 +3040,10 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointLineLimit { geom, .. }
         | Constraint2D::PointOnLine { geom, .. }
         | Constraint2D::AngleLimit { geom, .. }
-        | Constraint2D::MirroredPoints { geom, .. } => *geom = g,
+        | Constraint2D::MirroredPoints { geom, .. }
+        | Constraint2D::PointPointVarDistance { geom, .. }
+        | Constraint2D::PointLineVarDistance { geom, .. }
+        | Constraint2D::SignedPointLineVarDistance { geom, .. } => *geom = g,
     }
 }
 
@@ -3154,6 +3157,12 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Number(*value));
         }
         Constraint2D::EqualRadii { geom } => push_geom(*geom),
+        Constraint2D::PointPointVarDistance { geom, var, .. }
+        | Constraint2D::PointLineVarDistance { geom, var, .. }
+        | Constraint2D::SignedPointLineVarDistance { geom, var, .. } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(*var as f64));
+        }
         Constraint2D::CoincidentPoints { geom, .. } => push_geom(*geom),
         Constraint2D::Perpendicular { geom, .. } => push_geom(*geom),
         Constraint2D::Parallel { geom, .. } => push_geom(*geom),
