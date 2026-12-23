@@ -19,6 +19,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
     match c {
         Constraint2D::PointPointDistance { .. } => "PointPointDistance",
         Constraint2D::PointLineDistance { .. } => "PointLineDistance",
+        Constraint2D::LineLineDistance { .. } => "LineLineDistance",
         Constraint2D::DirectionAngle { .. } => "DirectionAngle",
         Constraint2D::EqualRadii { .. } => "EqualRadii",
         Constraint2D::CoincidentPoints { .. } => "CoincidentPoints",
@@ -67,6 +68,17 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 line1_body: 1,
                 line2: Local::pt(1.0, 0.0),
                 line2_body: 1,
+                value: 1.0,
+            },
+        ),
+        (
+            "LineLineDistance",
+            Constraint2D::LineLineDistance {
+                geom: geom(),
+                a1: Local::pt(0.0, 0.0),
+                a2: Local::pt(1.0, 0.0),
+                b1: Local::pt(0.0, 0.0),
+                b2: Local::pt(1.0, 0.0),
                 value: 1.0,
             },
         ),
@@ -146,19 +158,19 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 11);
+    assert_eq!(names.len(), 12);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 11);
+    assert_eq!(names.len(), 12);
 }
 
 #[test]
 fn row_counts_and_bodies() {
-    // Mirrored points carry two rows; every other kind one (a coincidence is measured
-    // as one distance row).
+    // Mirrored points and line-line distances carry two rows; every other kind one (a
+    // coincidence is measured as one distance row).
     for (name, c) in modelled_reps() {
         let rows = match name {
-            "MirroredPoints" => 2,
+            "MirroredPoints" | "LineLineDistance" => 2,
             _ => 1,
         };
         assert_eq!(c.rows(), rows, "{name} row count");
