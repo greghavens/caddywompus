@@ -698,11 +698,12 @@ impl RulesWorkspace {
     ) -> Result<RulesResult, RulesFatal> {
         let mut issues = Vec::new();
         // 2. Deletes, in list order.
-        let mut deleted: BTreeSet<String> = BTreeSet::new();
+        // Every id requested for deletion, found or not: the reorder ignores those that
+        // no longer name a rule.
+        let requested_deletes: BTreeSet<&String> = input.delete_rule_ids.iter().collect();
         for (i, id) in input.delete_rule_ids.iter().enumerate() {
             if let Some(pos) = self.rules.iter().position(|r| &r.id == id) {
                 self.rules.remove(pos);
-                deleted.insert(id.clone());
             } else {
                 let mut issue = RulesIssue::new(
                     "RULE_NOT_FOUND",
@@ -720,10 +721,10 @@ impl RulesWorkspace {
             let mut order = Vec::new();
             let mut bad = false;
             for (i, id) in input.ordered_rule_ids.iter().enumerate() {
-                if deleted.contains(id) && self.rule(id).is_none() {
+                if requested_deletes.contains(id) && self.rule(id).is_none() {
                     continue;
                 }
-                if !seen.insert(id.clone()) {
+                if seen.contains(id) {
                     bad = true;
                     let mut issue = RulesIssue::new(
                         "REORDER_UNKNOWN_ID",
@@ -743,8 +744,10 @@ impl RulesWorkspace {
                     );
                     issue.rule_id.clone_from(id);
                     issues.push(issue);
+                    seen.insert(id.clone());
                     continue;
                 }
+                seen.insert(id.clone());
                 order.push(id.clone());
             }
             let missing: Vec<String> = self

@@ -55,13 +55,17 @@ pub enum InputDirection {
     Z,
     /// Along a custom entity.
     Custom(ConstructionEntity),
+    /// A value outside `JointDirections`: the input keeps it unchecked, and turning it
+    /// into a degree of freedom when the joint is made fails internally.
+    Other(i32),
 }
 
 impl InputDirection {
-    /// The direction of an API value with its optional custom entity.
+    /// The direction of an API value with its optional custom entity. The entity is
+    /// dropped unless the value is Custom; a value outside 0–3 is kept as given.
     ///
     /// # Errors
-    /// Code 3 for a value outside 0–3 and for Custom without an entity.
+    /// Code 3 for Custom without an entity.
     pub fn from_api(value: i32, custom: Option<&ConstructionEntity>) -> DesignResult<Self> {
         Ok(match value {
             0 => Self::X,
@@ -72,7 +76,7 @@ impl InputDirection {
                     .cloned()
                     .ok_or_else(|| bad("a custom direction needs its entity"))?,
             ),
-            _ => return Err(bad("invalid joint direction")),
+            v => Self::Other(v),
         })
     }
 
@@ -84,6 +88,7 @@ impl InputDirection {
             Self::Y => 1,
             Self::Z => 2,
             Self::Custom(_) => 3,
+            Self::Other(v) => *v,
         }
     }
 }
@@ -214,10 +219,19 @@ impl MotionSetters {
         custom_slide: Option<&ConstructionEntity>,
     ) -> DesignResult<bool> {
         api(|| {
-            self.motion = Some(InputMotion::PinSlot(
-                InputDirection::from_api(axis, custom_axis)?,
-                InputDirection::from_api(slide, custom_slide)?,
-            ));
+            let a = InputDirection::from_api(axis, custom_axis)?;
+            let s = InputDirection::from_api(slide, custom_slide)?;
+            // A custom slide needs its own entity; a standard slide must differ from the
+            // rotation axis value.
+            match (&a, &s) {
+                (InputDirection::Custom(x), InputDirection::Custom(y)) if x == y => {
+                    return Err(bad("invalid parameter customSlideDirectionEntity"));
+                }
+                (_, InputDirection::Custom(_)) => {}
+                _ if slide == axis => return Err(bad("invalid parameter slideDirection")),
+                _ => {}
+            }
+            self.motion = Some(InputMotion::PinSlot(a, s));
             Ok(true)
         })
     }
@@ -234,10 +248,14 @@ impl MotionSetters {
         custom_primary: Option<&ConstructionEntity>,
     ) -> DesignResult<bool> {
         api(|| {
-            self.motion = Some(InputMotion::Planar(
-                InputDirection::from_api(normal, custom_normal)?,
-                custom_primary.cloned(),
-            ));
+            let n = InputDirection::from_api(normal, custom_normal)?;
+            // The primary slide entity may not be the custom normal's entity.
+            if let (InputDirection::Custom(x), Some(p)) = (&n, custom_primary)
+                && x == p
+            {
+                return Err(bad("invalid parameter customPrimarySlideDirection"));
+            }
+            self.motion = Some(InputMotion::Planar(n, custom_primary.cloned()));
             Ok(true)
         })
     }
@@ -262,6 +280,11 @@ impl MotionSetters {
             }
             if !matches!(y, InputDirection::X | InputDirection::Custom(_)) {
                 return Err(bad("the yaw direction must be X or custom"));
+            }
+            if let (InputDirection::Custom(a), InputDirection::Custom(b)) = (&p, &y)
+                && a == b
+            {
+                return Err(bad("invalid parameter customYawDirection"));
             }
             self.motion = Some(InputMotion::Ball(p, y));
             Ok(true)

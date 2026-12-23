@@ -106,8 +106,33 @@ fn placed_brep(
     Some(body)
 }
 
-/// The volume overlap of two placed bodies through the kernel: the intersection of their
-/// B-Rep bodies (the exact one, else the one built from the solid) and its volume.
+/// The interference of two placed bodies through the kernel: the intersection of their
+/// B-Rep bodies (the exact one, else the one built from the solid) and its volume. Bodies
+/// that share no volume give, when coincident faces are included, the sheet where they
+/// touch with volume 0, as the non-regularized intersection keeps it.
+fn kernel_interference(
+    a: &Placed,
+    b: &Placed,
+    coincident: bool,
+) -> Option<(cw_brep::BRepBody, f64)> {
+    if let Some(found) = kernel_overlap(a, b) {
+        return Some(found);
+    }
+    if !coincident {
+        return None;
+    }
+    let operand = |p: &Placed| {
+        p.brep
+            .clone()
+            .or_else(|| crate::properties::brep::solid_body(&p.solid))
+    };
+    let sheet = cw_brep::TemporaryBRepManager::get()
+        .contact_sheet(&operand(a)?, &operand(b)?)
+        .ok()??;
+    Some((sheet, 0.0))
+}
+
+/// The volume overlap of two placed bodies through the kernel.
 fn kernel_overlap(a: &Placed, b: &Placed) -> Option<(cw_brep::BRepBody, f64)> {
     let operand = |p: &Placed| {
         p.brep
@@ -316,7 +341,9 @@ impl Design {
                     if pa.brep.is_some() && pa.solid.is_empty()
                         || pb.brep.is_some() && pb.solid.is_empty()
                     {
-                        if let Some((body, volume)) = kernel_overlap(pa, pb) {
+                        if let Some((body, volume)) =
+                            kernel_interference(pa, pb, input.coincident_faces)
+                        {
                             out.push(InterferenceResult {
                                 kernel_body: Some(body),
                                 ..result(BodySolid::default(), volume)
@@ -356,10 +383,15 @@ impl Design {
                     "interference bodies can only be created in a direct design",
                 ));
             }
-            let solids: Vec<BodySolid> = results
+            use crate::properties::brep::{DirectSolid, InlineBrep};
+            // A kernel overlap keeps its exact body; the others keep their pieces.
+            let solids: Vec<DirectSolid> = results
                 .iter()
                 .filter(|r| (all || r.is_create_body) && r.volume > 0.0)
-                .map(|r| r.body.clone())
+                .map(|r| match &r.kernel_body {
+                    Some(b) => DirectSolid::Exact(InlineBrep(b.clone())),
+                    None => DirectSolid::Pieces(r.body.clone()),
+                })
                 .collect();
             if solids.is_empty() {
                 return Ok(Vec::new());
@@ -395,7 +427,7 @@ impl Design {
                             &crate::components::NewComponentKind::Local,
                         ),
                     },
-                    crate::journal::Op::AddSolidBodies(component, solids),
+                    crate::journal::Op::AddDirectBodies(component, solids),
                 ],
             )?;
             Ok((first_body..first_body + count)

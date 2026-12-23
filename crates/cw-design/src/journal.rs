@@ -416,6 +416,9 @@ pub enum Op {
     /// Bodies without history added to a component of a direct design, each with its
     /// solid (the interference bodies `createBodies` makes).
     AddSolidBodies(u64, Vec<crate::properties::solid::BodySolid>),
+    /// Bodies without history added to a component of a direct design, each with its
+    /// convex pieces or its exact B-Rep body, in order.
+    AddDirectBodies(u64, Vec<crate::properties::brep::DirectSolid>),
     /// A sketch-geometry operation.
     Sketch(crate::sketch_geometry::SketchOp),
     /// A fillet or chamfer definition operation.

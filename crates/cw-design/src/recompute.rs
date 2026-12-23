@@ -362,6 +362,24 @@ pub struct ComputeOutput {
     /// The exact B-Rep body of each body, in the order of the bodies, when the compute
     /// has one; mass properties prefer it to the body's solid.
     pub breps: Vec<Option<cw_brep::BRepBody>>,
+    /// The naming tag of each face and edge of each body, in the order of the bodies, when
+    /// the compute tracks them. The modelling layer applies the tag rules of splitting
+    /// and merging (`cw_pim::topology::AttributeSet::split_owner` and `merge_owner_into`)
+    /// before it reports them: the pieces of a split face carry copies of its tag, and a
+    /// merged face carries the merged tag. Attributes on faces and edges follow these
+    /// tags; a body without them is named by its body and entity ids alone.
+    pub naming: Vec<Vec<EntityNaming>>,
+}
+
+/// The naming tag of one face or edge of a body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntityNaming {
+    /// True for an edge, false for a face.
+    pub edge: bool,
+    /// The entity's id in the body.
+    pub id: u32,
+    /// Its naming tag.
+    pub tag: cw_pim::tags::GenericTagAttribDef,
 }
 
 /// An axis-aligned box around a body (cm).
@@ -558,6 +576,7 @@ fn compute_edited(
             output.extents.clear();
             output.solids.clear();
             output.breps.clear();
+            output.naming.clear();
         }
         computer.post_compute(key, &output);
         let r = state.results.entry(index).or_default();
@@ -566,6 +585,7 @@ fn compute_edited(
         r.extents = output.extents;
         r.solids = output.solids;
         r.breps = output.breps;
+        r.naming = output.naming;
         r.values = parameters;
         r.computations += 1;
         r.compute_seconds = seconds;

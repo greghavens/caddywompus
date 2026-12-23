@@ -174,6 +174,27 @@ struct ReadHeader {
 /// extension outside the four fails naming `filename` before any file is created; a
 /// failed write fails naming `filename`. An existing file is overwritten.
 pub fn write_bodies(bodies: &[BRepBody], path: &Path) -> Result<(), BRepError> {
+    let format = Format::of(path);
+    let bytes = encode_file(bodies, format)?;
+    fs::write(path, bytes).map_err(|_| unreadable())
+}
+
+/// The bytes of a `.smb` file holding `bodies`, for callers that keep bodies inside
+/// their own documents rather than in a file of their own. The rules are those of
+/// [`write_bodies`]: an empty list fails naming `bodies`, and a body seen through an
+/// occurrence is stored with its transform applied.
+pub fn bodies_to_bytes(bodies: &[BRepBody]) -> Result<Vec<u8>, BRepError> {
+    encode_file(bodies, Some(Format::Smb))
+}
+
+/// The bodies held in bytes made by [`bodies_to_bytes`], in their stored order. Bytes
+/// that are not such a file fail as an unreadable file does.
+pub fn bodies_from_bytes(bytes: &[u8]) -> Result<Vec<BRepBody>, BRepError> {
+    decode_file(bytes, Format::Smb)
+}
+
+/// The bodies with each occurrence transform applied, after the empty-list check.
+fn bake(bodies: &[BRepBody]) -> Result<Vec<BRepBody>, BRepError> {
     if bodies.is_empty() {
         return Err(BRepError::validation("bodies"));
     }
@@ -190,7 +211,14 @@ pub fn write_bodies(bodies: &[BRepBody], path: &Path) -> Result<(), BRepError> {
             baked.push(copy);
         }
     }
-    let format = Format::of(path).ok_or_else(unreadable)?;
+    Ok(baked)
+}
+
+/// The file bytes for `bodies` in `format`; a missing format fails as an unreadable
+/// file name does, after the body checks.
+fn encode_file(bodies: &[BRepBody], format: Option<Format>) -> Result<Vec<u8>, BRepError> {
+    let baked = bake(bodies)?;
+    let format = format.ok_or_else(unreadable)?;
     let records = encode_bodies(&baked, format)?;
     let header = FileHeader {
         version: format.version(),
@@ -204,7 +232,7 @@ pub fn write_bodies(bodies: &[BRepBody], path: &Path) -> Result<(), BRepError> {
     } else {
         text_bytes(&header, &date, &records, format).into_bytes()
     };
-    fs::write(path, bytes).map_err(|_| unreadable())
+    Ok(bytes)
 }
 
 /// The save date: the local time in the 24-character weekday-month-day-time-year form.
@@ -695,10 +723,15 @@ fn binary_bytes(
 pub fn read_bodies(path: &Path) -> Result<Vec<BRepBody>, BRepError> {
     let format = Format::of(path).ok_or_else(unreadable)?;
     let bytes = fs::read(path).map_err(|_| unreadable())?;
+    decode_file(&bytes, format)
+}
+
+/// The bodies of file `bytes` in `format`.
+fn decode_file(bytes: &[u8], format: Format) -> Result<Vec<BRepBody>, BRepError> {
     let (header, records) = if format.is_binary() {
-        parse_binary(&bytes)?
+        parse_binary(bytes)?
     } else {
-        parse_text(&bytes)?
+        parse_text(bytes)?
     };
     let top = usize::try_from(header.top_level).map_err(|_| unreadable())?;
     if top > records.len() {

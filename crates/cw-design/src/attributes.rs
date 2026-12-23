@@ -7,10 +7,14 @@
 //! and the attributes are saved with the design. An attribute keeps its record while its
 //! owner is gone (deleted or rolled back); its parent then reads as none.
 //!
-//! A B-Rep face or edge is named by a product-data naming tag (one naming entry for the
-//! body, the entity's id within it and whether it is a face or an edge), and its
-//! attributes are kept under that name: they follow the name the modelling layer gives
-//! the entity, and read as parentless while the body is gone.
+//! A B-Rep face or edge is named by a product-data naming tag, and its attributes are kept
+//! under that name. When the compute tracks naming, the tag is the one it reports for the
+//! entity, and the attributes belong to every entity whose reported tag matches it (the
+//! same entries, one for one): the pieces of a split entity all carry them, the first
+//! being the parent and the rest the other parents, while a merged entity, whose tag
+//! holds the entries of both, carries neither's. Otherwise the tag is made from the body,
+//! the entity's id within it and whether it is a face or an edge. Attributes read as
+//! parentless while no entity carries their name.
 //!
 //! [`Design::find_attributes`] searches the attributes of the objects inside the design
 //! (not those on the design itself). Each pattern is either an exact, case-sensitive
@@ -96,6 +100,10 @@ pub enum StoredOwner {
     Constraint(u64, u64),
     /// A B-Rep face or edge: the saved naming tag that names it.
     Topology(Vec<u8>),
+    /// A B-Rep face or edge of a body whose compute tracks naming: whether it is an edge,
+    /// and the saved naming tag the compute reported for it. The attribute belongs to
+    /// every entity whose reported tag matches this one.
+    Tracked { edge: bool, tag: Vec<u8> },
 }
 
 /// One attribute.
@@ -244,7 +252,7 @@ fn naming_tag(body: BodyKey, id: u32, kind: i32) -> DesignResult<Vec<u8>> {
         ..cw_pim::tags::TagData::default()
     };
     let mut tag = cw_pim::tags::GenericTagAttribDef {
-        tag_info: vec![entry].into(),
+        tag_info: vec![entry],
         ..cw_pim::tags::GenericTagAttribDef::default()
     };
     tag.generate_shared_string();
@@ -273,6 +281,53 @@ fn named_entity(bytes: &[u8]) -> Option<(u64, u32, u32, i32)> {
         u32::try_from(entry.secondary_id).ok()?,
         entry.approach_id,
     ))
+}
+
+/// The saved bytes of a reported naming tag.
+fn saved_tag(tag: &cw_pim::tags::GenericTagAttribDef) -> DesignResult<Vec<u8>> {
+    let mut w = cw_pim::tags::TagWriter::new();
+    tag.save(&mut w)
+        .map_err(|_| DesignError::internal("the naming tag could not be written"))?;
+    Ok(w.into_bytes())
+}
+
+/// A saved naming tag read back.
+fn restored_tag(bytes: &[u8]) -> Option<cw_pim::tags::GenericTagAttribDef> {
+    let mut r = cw_pim::tags::TagReader::new(bytes);
+    cw_pim::tags::GenericTagAttribDef::restore(&mut r, cw_pim::tags::GENERIC_TAG_ATTRIB_DEF_VERSION)
+        .ok()
+}
+
+/// Two naming entries name the same thing: the same primary id, secondary id, approach
+/// and operation ids.
+fn same_entry(a: &cw_pim::tags::TagData, b: &cw_pim::tags::TagData) -> bool {
+    a.primary_id == b.primary_id
+        && a.secondary_id == b.secondary_id
+        && a.approach_id == b.approach_id
+        && a.operation_ids == b.operation_ids
+}
+
+/// Two naming tags name the same entity: every entry of each matches its own entry of
+/// the other, so both hold the same number of entries and all of them match. The pieces
+/// of a split entity carry copies of its tag and match it; a merged entity's tag holds
+/// the entries of both and matches neither.
+fn same_naming(
+    a: &cw_pim::tags::GenericTagAttribDef,
+    b: &cw_pim::tags::GenericTagAttribDef,
+) -> bool {
+    if a.tag_info.len() != b.tag_info.len() {
+        return false;
+    }
+    let mut used = vec![false; b.tag_info.len()];
+    a.tag_info.iter().all(|x| {
+        match (0..b.tag_info.len()).find(|&j| !used[j] && same_entry(x, &b.tag_info[j])) {
+            Some(j) => {
+                used[j] = true;
+                true
+            }
+            None => false,
+        }
+    })
 }
 
 /// The order of names in the attribute tables: by UTF-16 code units.
@@ -331,11 +386,23 @@ impl Design {
             }
             AttributeTarget::Face { body, id } => {
                 self.body_check(*body).map_err(invalid)?;
-                StoredOwner::Topology(naming_tag(*body, *id, FACE)?)
+                match self.reported_tag(*body, false, *id) {
+                    Some(tag) => StoredOwner::Tracked {
+                        edge: false,
+                        tag: saved_tag(tag)?,
+                    },
+                    None => StoredOwner::Topology(naming_tag(*body, *id, FACE)?),
+                }
             }
             AttributeTarget::Edge { body, id } => {
                 self.body_check(*body).map_err(invalid)?;
-                StoredOwner::Topology(naming_tag(*body, *id, EDGE)?)
+                match self.reported_tag(*body, true, *id) {
+                    Some(tag) => StoredOwner::Tracked {
+                        edge: true,
+                        tag: saved_tag(tag)?,
+                    },
+                    None => StoredOwner::Topology(naming_tag(*body, *id, EDGE)?),
+                }
             }
             AttributeTarget::Constraint(c) => {
                 let live = c.design == self.state().uid
@@ -411,7 +478,58 @@ impl Design {
                     set: *set,
                     id: *id,
                 })),
+            StoredOwner::Tracked { edge, tag } => {
+                self.tracked_holders(*edge, tag).into_iter().next()
+            }
         }
+    }
+
+    /// The naming tag the compute reported for a face or edge, when it tracks them.
+    fn reported_tag(
+        &self,
+        body: BodyKey,
+        edge: bool,
+        id: u32,
+    ) -> Option<&cw_pim::tags::GenericTagAttribDef> {
+        self.state()
+            .results
+            .get(&body.source)?
+            .naming
+            .get(body.ordinal as usize)?
+            .iter()
+            .find(|n| n.edge == edge && n.id == id)
+            .map(|n| &n.tag)
+    }
+
+    /// Every live face or edge whose reported naming tag matches a saved one, in body
+    /// order and then in the order the compute reported them: the pieces of a split
+    /// entity. The first is the parent; the rest are the other parents.
+    fn tracked_holders(&self, edge: bool, saved: &[u8]) -> Vec<AttributeTarget> {
+        let Some(wanted) = restored_tag(saved) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for b in self.state().bodies() {
+            let Some(list) = self
+                .state()
+                .results
+                .get(&b.source)
+                .and_then(|r| r.naming.get(b.ordinal as usize))
+            else {
+                continue;
+            };
+            let body = self.body_key(b.source, b.ordinal);
+            for n in list {
+                if n.edge == edge && same_naming(&n.tag, &wanted) {
+                    out.push(if edge {
+                        AttributeTarget::Edge { body, id: n.id }
+                    } else {
+                        AttributeTarget::Face { body, id: n.id }
+                    });
+                }
+            }
+        }
+        out
     }
 
     fn attribute_record(&self, k: AttributeKey) -> DesignResult<&AttributeRecord> {
@@ -432,7 +550,20 @@ impl Design {
             .attributes
             .items
             .iter()
-            .filter(move |a| a.owner == owner)
+            .filter(move |a| match (&a.owner, &owner) {
+                (
+                    StoredOwner::Tracked { edge: e1, tag: t1 },
+                    StoredOwner::Tracked { edge: e2, tag: t2 },
+                ) => {
+                    e1 == e2
+                        && (t1 == t2
+                            || matches!(
+                                (restored_tag(t1), restored_tag(t2)),
+                                (Some(x), Some(y)) if same_naming(&x, &y)
+                            ))
+                }
+                (a, b) => a == b,
+            })
     }
 
     /// `Attributes`: an object's attributes, in creation order (`count` and `item`).
@@ -631,15 +762,21 @@ impl Design {
         })
     }
 
-    /// `Attribute.otherParents`: the other pieces of a split owner. Design objects do not
-    /// split, so the list is empty.
+    /// `Attribute.otherParents`: the other pieces of a split face or edge, after the
+    /// parent. Other owners do not split, so their list is empty.
     ///
     /// # Errors
     /// Code 3 for a deleted attribute.
     pub fn attribute_other_parents(&self, k: AttributeKey) -> DesignResult<Vec<AttributeTarget>> {
         api(|| {
-            self.attribute_record(k)?;
-            Ok(Vec::new())
+            Ok(match &self.attribute_record(k)?.owner {
+                StoredOwner::Tracked { edge, tag } => self
+                    .tracked_holders(*edge, tag)
+                    .into_iter()
+                    .skip(1)
+                    .collect(),
+                _ => Vec::new(),
+            })
         })
     }
 

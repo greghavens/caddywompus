@@ -2,12 +2,12 @@
 
 mod common;
 
-use common::{close, feature};
+use common::{close, feature, scratch_dir};
 use cw_design::properties::interference::InterferenceEntity;
 use cw_design::properties::physical::{CalculationAccuracy, MassInput};
 use cw_design::properties::solid::BodySolid;
 use cw_design::recompute::{ComputeInput, ComputeOutput, FeatureComputer};
-use cw_design::{Design, EntryKind};
+use cw_design::{Design, DesignType, Document, EntryKind};
 use cw_features::FeatureClass;
 
 /// Reports the n-th box entry it sees as the n-th cuboid, one body each.
@@ -400,4 +400,86 @@ fn a_box_and_a_cylinder_interfere_by_the_kernel_intersection() {
         results[0].volume
     );
     assert!(results[0].kernel_body.is_some());
+}
+
+#[test]
+fn create_bodies_keeps_a_curved_overlap_through_save_and_reopen() {
+    let mut d = Design::new_parametric();
+    let b = feature(&mut d, FeatureClass::Box, &["1 cm", "1 cm", "1 cm"]);
+    let c = feature(&mut d, FeatureClass::Cylinder, &["1 cm", "2 cm"]);
+    let entity = |d: &Design, e| InterferenceEntity::Body {
+        body: d.feature_bodies(e).unwrap()[0],
+        context: None,
+    };
+    let input = d
+        .create_interference_input(vec![entity(&d, b), entity(&d, c)])
+        .unwrap();
+    let results = d.analyze_interference(&input).unwrap();
+    // Bodies are created only in a direct design.
+    d.set_design_type(DesignType::Direct).unwrap();
+    let created = d.create_interference_bodies(&results, true).unwrap();
+    assert_eq!(created.len(), 1);
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let volume = |d: &Design, body| {
+        d.physical_properties(
+            &[MassInput::Body {
+                body,
+                context: None,
+            }],
+            CalculationAccuracy::VeryHigh,
+        )
+        .unwrap()
+        .volume()
+    };
+    assert!((volume(&d, created[0]) - quarter).abs() < 1e-4);
+
+    let dir = scratch_dir("curved-overlap");
+    let path = dir.join("o.c3d");
+    let mut doc = Document::new(d);
+    doc.save_as(&path, "s").unwrap();
+    drop(doc);
+    let doc = Document::open(&path).unwrap();
+    let d = doc.design();
+    let made = d.all_components();
+    let held = made
+        .iter()
+        .find(|k| d.component_name(**k).unwrap() == "Intersections1")
+        .unwrap();
+    let body = d.component_bodies(*held).unwrap()[0];
+    assert!((volume(d, body) - quarter).abs() < 1e-4);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_box_resting_on_a_cylinder_touches_by_a_contact_sheet() {
+    let mut d = Design::new_parametric();
+    // A cylinder of radius 1 cm and height 1 cm on Z, and a 1 cm cube in an occurrence
+    // raised by 1 cm: the cube's base rests on a quarter of the cylinder's top.
+    let c = feature(&mut d, FeatureClass::Cylinder, &["1 cm", "2 cm"]);
+    use cw_math::SurfaceEvaluator as _;
+    let raised = cw_design::types::translation(0.0, 0.0, 1.0);
+    let occ = d.add_new_component(d.root_component_key(), raised).unwrap();
+    d.activate_occurrence(occ).unwrap();
+    let b = feature(&mut d, FeatureClass::Box, &["1 cm", "1 cm", "1 cm"]);
+    let cylinder = InterferenceEntity::Body {
+        body: d.feature_bodies(c).unwrap()[0],
+        context: None,
+    };
+    let cube = InterferenceEntity::Body {
+        body: d.feature_bodies(b).unwrap()[0],
+        context: Some(occ.into()),
+    };
+    let mut input = d.create_interference_input(vec![cylinder, cube]).unwrap();
+    assert!(d.analyze_interference(&input).unwrap().is_empty());
+    input.set_are_coincident_faces_included(true);
+    let results = d.analyze_interference(&input).unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].volume, 0.0);
+    let sheet = results[0].kernel_body.as_ref().unwrap();
+    let area: f64 = sheet
+        .faces()
+        .into_iter()
+        .map(|f| sheet.face_evaluator(f).unwrap().area().unwrap())
+        .sum();
+    assert!((area - std::f64::consts::FRAC_PI_4).abs() < 1e-6, "{area}");
 }

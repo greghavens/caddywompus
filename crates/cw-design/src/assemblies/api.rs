@@ -239,6 +239,11 @@ fn motion_spec(d: &Design, m: Option<&InputMotion>) -> DesignResult<MotionSpec> 
             InputDirection::Y => Direction::Y,
             InputDirection::Z => Direction::Z,
             InputDirection::Custom(e) => Direction::Custom(Box::new(d.ref_spec(e)?)),
+            InputDirection::Other(_) => {
+                return Err(DesignError::internal(
+                    "InternalValidationError : the joint direction is not a JointDirections value",
+                ));
+            }
         })
     };
     Ok(match m {
@@ -1003,13 +1008,22 @@ impl Design {
         })
     }
 
-    /// `deleteMe`.
+    /// `deleteMe`. An assembly constraint set whose timeline entry is rolled back first
+    /// rolls the timeline forward to the end (its own step), then is deleted.
     ///
     /// # Errors
     /// Code 4 for a deleted object.
     pub fn delete_assembly_object(&mut self, k: &AssemblyKey) -> DesignResult<bool> {
         api(|| {
             let i = self.assembly_index(k, &ALL)?;
+            if self.state.assemblies.kind(i) == Some(AssemblyKind::ConstraintSet)
+                && self.state.entry(i).is_some()
+                && self.state.is_rolled_back(i)
+            {
+                let end = self.state.entries.len();
+                self.commit(crate::design::ROLL_LABEL, true, vec![Op::SetMarker(end)])
+                    .map_err(|_| bad("the timeline could not be rolled forward"))?;
+            }
             self.delete_assembly(i)
         })
     }
@@ -1719,11 +1733,15 @@ impl Design {
     /// moves.
     ///
     /// # Errors
-    /// Code 3 for a non-rigid motion without a geometry, invalid occurrences or both
+    /// Code 3 in a direct-modelling design, for a non-rigid motion without a geometry,
+    /// invalid occurrences or both
     /// occurrences the same.
     pub fn add_as_built_joint(&mut self, input: &AsBuiltJointInput) -> DesignResult<AssemblyKey> {
         api(|| {
             let component = self.component_index(input.component)?;
+            if self.state.design_type == crate::types::DesignType::Direct {
+                return Err(bad("AsBuiltJointInput is only supported in parametric designs"));
+            }
             let p1 = self.path_indices(&input.occurrence_one)?;
             let p2 = self.path_indices(&input.occurrence_two)?;
             if p1 == p2 {

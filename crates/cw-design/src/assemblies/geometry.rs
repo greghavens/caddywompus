@@ -282,8 +282,9 @@ impl JointGeometry {
                 return Err(bad("the face is not planar"));
             }
             let mut g = Self::new(JointGeometryType::PlanarBRepFace, kp, face.clone());
+            // The edge is kept as given; with Center it is not even looked at.
+            g.entity_two = edge.cloned();
             if kp == KeyPoint::Center {
-                // The edge is not even looked at.
                 return Ok(g);
             }
             null(edge, "edge")?;
@@ -296,7 +297,6 @@ impl JointGeometry {
             if is_closed_conic(&e.curve) {
                 return Err(bad("a closed edge needs the center key point"));
             }
-            g.entity_two = edge.cloned();
             Ok(g)
         })
     }
@@ -359,12 +359,21 @@ impl JointGeometry {
                 kp,
                 ConstructionEntity::Profile(p.clone()),
             );
+            // The curve is kept as given; a curve that is not a sketch curve is an
+            // internal failure whatever the key point.
+            g.entity_two = curve.cloned();
+            if curve.is_some_and(|c| !is_sketch_curve(c)) {
+                return Err(DesignError::internal(
+                    "InternalValidationError : the curve is not a sketch curve",
+                ));
+            }
             if kp == KeyPoint::Center {
                 return Ok(g);
             }
-            null(curve, "sketchCurve")?;
             let Some(c) = curve.and_then(curve_of) else {
-                return Err(bad("the argument is not a sketch curve"));
+                return Err(bad(
+                    "the center key point is needed when there is no sketch curve",
+                ));
             };
             if !p.curves.iter().any(|b| &b.curve == c) {
                 return Err(bad("the curve is not a curve of the profile"));
@@ -372,7 +381,6 @@ impl JointGeometry {
             if c.is_closed() {
                 return Err(bad("a closed curve needs the center key point"));
             }
-            g.entity_two = curve.cloned();
             Ok(g)
         })
     }
@@ -431,10 +439,11 @@ impl JointGeometry {
     }
 
     /// `createByBetweenTwoPlanes(planeOne, planeTwo, entityOne, entityTwo, keyPointType)`.
-    /// The key point is not checked here.
+    /// The key point is range-checked but not checked against the entity, and the planes
+    /// are not checked here.
     ///
     /// # Errors
-    /// Code 3 for a missing plane or entity, a plane that is not planar, or an entity
+    /// Code 3 for a key point above 3, a missing plane or entity, or an entity
     /// combination that is not allowed; code 2 when the entity and planes are not in the
     /// same occurrence path.
     pub fn create_by_between_two_planes(
@@ -445,25 +454,17 @@ impl JointGeometry {
         key_point: i32,
     ) -> DesignResult<Self> {
         api(|| {
+            // The key point is read and range-checked first, as for every method; it is not
+            // checked against the entity.
+            let kp = KeyPoint::from_api(key_point)?;
             null(plane_one, "planeOne")?;
             null(plane_two, "planeTwo")?;
             null(entity_one, "entityOne")?;
-            let kp = KeyPoint::from_api(key_point).unwrap_or(KeyPoint::Center);
-            let is_plane = |e: &ConstructionEntity| {
-                e.is_construction(ConstructionKind::Plane)
-                    || face_kind(e) == Some(SurfaceKind::Plane)
-                    || matches!(e, ConstructionEntity::Plane(_))
-            };
             let (p1, p2, e1) = (
                 plane_one.unwrap_or(&ConstructionEntity::Point([0.0; 3])),
                 plane_two.unwrap_or(&ConstructionEntity::Point([0.0; 3])),
                 entity_one.unwrap_or(&ConstructionEntity::Point([0.0; 3])),
             );
-            if !is_plane(p1) || !is_plane(p2) {
-                return Err(bad(
-                    "the planes must be planar faces or construction planes",
-                ));
-            }
             let stored = match (e1, entity_two) {
                 (ConstructionEntity::Construction(k), None)
                     if k.kind() == ConstructionKind::Point =>
@@ -481,12 +482,9 @@ impl JointGeometry {
                     JointGeometryType::PlanarBRepFace
                 }
                 (ConstructionEntity::Face(_), None) => JointGeometryType::NonPlanarBRepFace,
-                (ConstructionEntity::Profile(_), two) => {
-                    if two.is_some_and(|t| !is_sketch_curve(t)) {
-                        return Err(bad("the second entity of a profile must be a sketch curve"));
-                    }
-                    JointGeometryType::Profile
-                }
+                // A profile takes no second entity: the check meant for its curve looks at
+                // the profile itself, so any second entity is refused.
+                (ConstructionEntity::Profile(_), None) => JointGeometryType::Profile,
                 _ => return Err(bad("the entity cannot define a joint between two planes")),
             };
             let ctx = |e: &ConstructionEntity| entity_context(e);
@@ -541,18 +539,23 @@ impl JointGeometry {
         })
     }
 
+    /// A tangent-face geometry: the face is checked first, then the two enum values
+    /// (`params`), in argument order.
     fn tangent(
         face: Option<&ConstructionEntity>,
         kinds: &[SurfaceKind],
         tangent: TangentFaceType,
-        one: f64,
-        two: f64,
+        params: impl FnOnce() -> DesignResult<(f64, f64)>,
     ) -> DesignResult<Self> {
         null(face, "face")?;
         let face = face.unwrap_or(&ConstructionEntity::Point([0.0; 3]));
+        if !matches!(face, ConstructionEntity::Face(_)) {
+            return Err(bad("the face must be a BRep face"));
+        }
         if !face_kind(face).is_some_and(|k| kinds.contains(&k)) {
             return Err(bad("the face is not of the required surface kind"));
         }
+        let (one, two) = params()?;
         let mut g = Self::new(
             JointGeometryType::TangentBRepFace,
             KeyPoint::Center,
@@ -567,21 +570,19 @@ impl JointGeometry {
     /// `createByCylinderOrConeFace(face, angle, height)`.
     ///
     /// # Errors
-    /// Code 3 for another face kind, a quadrant above 3 or a height above 2.
+    /// Code 3, in this order, for another face kind, a quadrant above 3 or a height above
+    /// 2.
     pub fn create_by_cylinder_or_cone_face(
         face: Option<&ConstructionEntity>,
         angle: i32,
         height: i32,
     ) -> DesignResult<Self> {
         api(|| {
-            let a = quadrant(angle, "angle")?;
-            let h = fraction(height, "height")?;
             Self::tangent(
                 face,
                 &[SurfaceKind::Cylinder, SurfaceKind::Cone],
                 TangentFaceType::CylinderOrCone,
-                a,
-                h,
+                || Ok((quadrant(angle, "angle")?, fraction(height, "height")?)),
             )
         })
     }
@@ -597,14 +598,21 @@ impl JointGeometry {
         polar: i32,
     ) -> DesignResult<Self> {
         api(|| {
-            let a = quadrant(azimuth, "azimuthAngle")?;
-            let p = match polar {
-                0 => std::f64::consts::FRAC_PI_2,
-                1 => 0.0,
-                2 => 3.0 * std::f64::consts::FRAC_PI_2,
-                _ => return Err(bad("invalid parameter polarAngle")),
-            };
-            Self::tangent(face, &[SurfaceKind::Sphere], TangentFaceType::Sphere, a, p)
+            Self::tangent(
+                face,
+                &[SurfaceKind::Sphere],
+                TangentFaceType::Sphere,
+                || {
+                    let a = quadrant(azimuth, "azimuthAngle")?;
+                    let p = match polar {
+                        0 => std::f64::consts::FRAC_PI_2,
+                        1 => 0.0,
+                        2 => 3.0 * std::f64::consts::FRAC_PI_2,
+                        _ => return Err(bad("invalid parameter polarAngle")),
+                    };
+                    Ok((a, p))
+                },
+            )
         })
     }
 
@@ -618,9 +626,12 @@ impl JointGeometry {
         section: i32,
     ) -> DesignResult<Self> {
         api(|| {
-            let a = quadrant(azimuth, "azimuthAngle")?;
-            let s = quadrant(section, "sectionAngle")?;
-            Self::tangent(face, &[SurfaceKind::Torus], TangentFaceType::Torus, a, s)
+            Self::tangent(face, &[SurfaceKind::Torus], TangentFaceType::Torus, || {
+                Ok((
+                    quadrant(azimuth, "azimuthAngle")?,
+                    quadrant(section, "sectionAngle")?,
+                ))
+            })
         })
     }
 
@@ -634,9 +645,9 @@ impl JointGeometry {
         v: i32,
     ) -> DesignResult<Self> {
         api(|| {
-            let u = fraction(u, "paramU")?;
-            let v = fraction(v, "paramV")?;
-            Self::tangent(face, &[SurfaceKind::Nurbs], TangentFaceType::Spline, u, v)
+            Self::tangent(face, &[SurfaceKind::Nurbs], TangentFaceType::Spline, || {
+                Ok((fraction(u, "paramU")?, fraction(v, "paramV")?))
+            })
         })
     }
 
@@ -654,13 +665,13 @@ impl JointGeometry {
     ) -> DesignResult<Self> {
         api(|| {
             null(face, "face")?;
-            null(edge, "edge")?;
             let Some(ConstructionEntity::Face(f)) = face else {
                 return Err(bad("the face is not a BRepFace"));
             };
             if f.surface.kind() == SurfaceKind::Plane {
                 return Err(bad("the face must be curved"));
             }
+            null(edge, "edge")?;
             let Some(ConstructionEntity::Edge(e)) = edge else {
                 return Err(bad("the edge is not a BRepEdge"));
             };
