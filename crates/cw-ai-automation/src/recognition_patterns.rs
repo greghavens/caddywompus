@@ -295,10 +295,10 @@ fn build_hole(g: &mut FaceGraph, head: Head, end: End) {
             }
         }
         End::ToNext => {
-            if let Some(m) = node_with_role(g, roles::HOLE_MAIN) {
-                if let Some(n) = g.nodes.get_mut(&m) {
-                    n.data.concave_count = -1;
-                }
+            if let Some(m) = node_with_role(g, roles::HOLE_MAIN)
+                && let Some(n) = g.nodes.get_mut(&m)
+            {
+                n.data.concave_count = -1;
             }
         }
     }
