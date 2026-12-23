@@ -4,12 +4,24 @@
 use cw_math::{Tolerance, Vector3};
 
 use crate::ade::{CurveShape, PointRole};
+use crate::ade_aligned::ALIGNED_FOOTPRINT;
+use crate::ade_angular::ANGULAR_FOOTPRINT;
+use crate::ade_chamfer::CHAMFER_FOOTPRINT;
+use crate::ade_circular::CIRCULAR_FOOTPRINT;
 use crate::ade_constraint::{
     ConstraintKind, DimensionRecipe, ZONE_LOCKED, ZONE_RED, ZONE_YELLOW, dimension_point_of,
 };
 use crate::ade_engine::EngineViewData;
+use crate::ade_hole_note::HOLE_NOTE_FOOTPRINT;
+use crate::ade_interloop::INTER_LOOP_FOOTPRINT;
+use crate::ade_linear::{
+    EDGE_FOOTPRINT, HORIZONTAL_BASELINE, HORIZONTAL_CHAIN, TANGENCY_HORIZONTAL, VERTICAL_BASELINE,
+    VERTICAL_CHAIN,
+};
 use crate::ade_linear::{curve_end_point, dimension_point_edges, tangency_point};
+use crate::ade_ordinate::{ORDINATE_FOOTPRINT, SYMMETRIC_ORDINATE_FOOTPRINT};
 use crate::ade_overall::OVERALL_FOOTPRINT;
+use crate::ade_symmetric::{SYMMETRIC_BASELINE_FOOTPRINT, SYMMETRIC_FOOTPRINT};
 use crate::projection::EdgeCurve3;
 
 /// The projected-and-3D length check's footprint bit.
@@ -268,6 +280,71 @@ pub fn run_same_circular_fungibility(
     }
 }
 
+/// The centre-mark dimension step's footprint bit.
+pub const CENTER_MARK_DIM_FOOTPRINT: u64 = 0x100_0000;
+
+/// The footprint bits of every dimension-proposing step.
+pub const GENERATOR_FOOTPRINTS: u64 = HORIZONTAL_CHAIN.footprint
+    | HORIZONTAL_BASELINE.footprint
+    | VERTICAL_CHAIN.footprint
+    | VERTICAL_BASELINE.footprint
+    | CIRCULAR_FOOTPRINT
+    | TANGENCY_HORIZONTAL.footprint
+    | EDGE_FOOTPRINT
+    | INTER_LOOP_FOOTPRINT
+    | SYMMETRIC_FOOTPRINT
+    | OVERALL_FOOTPRINT
+    | CENTER_MARK_DIM_FOOTPRINT
+    | CHAMFER_FOOTPRINT
+    | HOLE_NOTE_FOOTPRINT
+    | SYMMETRIC_BASELINE_FOOTPRINT
+    | ANGULAR_FOOTPRINT
+    | ALIGNED_FOOTPRINT
+    | ORDINATE_FOOTPRINT
+    | SYMMETRIC_ORDINATE_FOOTPRINT;
+
+/// The strategy priority step's footprint bit.
+pub const STRATEGY_PRIORITY_FOOTPRINT: u64 = 0x400;
+
+/// The priority-by-strategy step. A linear dimension proposed only by a chain step (the
+/// tangency step counting as one) or only by a baseline step is moved to the red zone when
+/// that kind does not suit the recipe: on a chain recipe a baseline one, on a baseline
+/// recipe a chain one, on any other recipe either. Every linear dimension takes the step's
+/// footprint.
+pub fn run_priority_by_strategy(recipe: &mut DimensionRecipe) {
+    let strategy = recipe.settings.flags & 0xffff;
+    let tangency = TANGENCY_HORIZONTAL.footprint;
+    let chains = [
+        HORIZONTAL_CHAIN.footprint,
+        VERTICAL_CHAIN.footprint,
+        tangency,
+        tangency | HORIZONTAL_CHAIN.footprint,
+        tangency | VERTICAL_CHAIN.footprint,
+    ];
+    let baselines = [HORIZONTAL_BASELINE.footprint, VERTICAL_BASELINE.footprint];
+    for g in 0..recipe.groups.len() {
+        for k in 0..recipe.groups[g].members.len() {
+            let m = recipe.groups[g].members[k];
+            let c = &mut recipe.constraints[m];
+            if !matches!(c.kind, ConstraintKind::Linear(_)) {
+                continue;
+            }
+            let by = c.footprint[0] & GENERATOR_FOOTPRINTS;
+            let chain = chains.contains(&by);
+            let baseline = baselines.contains(&by);
+            let demote = match strategy {
+                1 => !chain && baseline,
+                2 => !baseline && chain,
+                _ => chain || baseline,
+            };
+            if demote {
+                c.set_zone(ZONE_RED);
+            }
+            c.set_footprint(&[STRATEGY_PRIORITY_FOOTPRINT, 0, 0, 0]);
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -485,5 +562,35 @@ pub(crate) mod tests {
                 assert_eq!(r.constraints[m].group, Some(g));
             }
         }
+    }
+
+    #[test]
+    fn the_strategy_step_moves_the_kind_that_does_not_suit_the_recipe_to_red() {
+        let views = vec![lines_view(&[
+            ((0.0, 0.0), (10.0, 0.0), [0.0; 3], [10.0, 0.0, 0.0]),
+            ((0.0, 5.0), (20.0, 5.0), [0.0, 5.0, 0.0], [20.0, 5.0, 0.0]),
+            ((0.0, 9.0), (30.0, 9.0), [0.0, 9.0, 0.0], [30.0, 9.0, 0.0]),
+        ])];
+        let run = |flags: u32| {
+            let mut r = DimensionRecipe::new(RecipeSettings {
+                flags,
+                ..RecipeSettings::default()
+            });
+            let chain = along_x(&views, &mut r, 0, 1);
+            let baseline = along_x(&views, &mut r, 2, 3);
+            let both = along_x(&views, &mut r, 4, 5);
+            r.constraints[chain].footprint[0] = HORIZONTAL_CHAIN.footprint | LENGTH_CHECK_FOOTPRINT;
+            r.constraints[baseline].footprint[0] = HORIZONTAL_BASELINE.footprint;
+            r.constraints[both].footprint[0] =
+                HORIZONTAL_CHAIN.footprint | HORIZONTAL_BASELINE.footprint;
+            run_priority_by_strategy(&mut r);
+            for c in &r.constraints {
+                assert!(c.footprint[0] & STRATEGY_PRIORITY_FOOTPRINT != 0);
+            }
+            [chain, baseline, both].map(|c| r.constraints[c].is_in_zone(ZONE_RED))
+        };
+        assert_eq!(run(0x1_0001), [false, true, false]);
+        assert_eq!(run(0x2_0002), [true, false, false]);
+        assert_eq!(run(0x2_0003), [true, true, false]);
     }
 }
