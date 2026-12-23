@@ -416,6 +416,7 @@ impl ConstraintSystem {
             curve,
             aux,
             foot,
+            end_bias: None,
             ..
         } = c
             && let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b)
@@ -1475,6 +1476,49 @@ impl ConstraintSystem {
                         },
                     ),
                 ];
+                (Shape::Single, pieces)
+            }
+            // A line tangent to a B-spline at an end: two translation-only helpers, each
+            // coincident with one of the end's control points, then each on the line.
+            Constraint2D::TangentLineBSpline {
+                geom,
+                line1,
+                line2,
+                curve,
+                end_bias: Some(eb),
+                ..
+            } => {
+                let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let ends = curve.end_pair(V2::new(eb.x, eb.y));
+                let keys = ends.map(|_| {
+                    let k = self.new_helper(id, false);
+                    if let Some(h) = self.helpers.iter_mut().find(|h| h.key == k) {
+                        h.body.lock_rotation();
+                    }
+                    k
+                });
+                let cps = ends.map(|i| Local::pt(curve.points[i].x, curve.points[i].y));
+                let world = cps.map(|p| lp(self.world_point(cb, p)));
+                let mut pieces = Vec::new();
+                for k in 0..2 {
+                    pieces.push((
+                        self.next_seq(),
+                        coincidence(helper(keys[k]), world[k], cb, cps[k]),
+                    ));
+                }
+                for k in 0..2 {
+                    pieces.push((
+                        self.next_seq(),
+                        Constraint2D::PointOnLine {
+                            geom: pair(helper(keys[k]), lb),
+                            point: world[k],
+                            line1: *line1,
+                            line2: *line2,
+                        },
+                    ));
+                }
                 (Shape::Single, pieces)
             }
             // A one-sided bound, or a distance a free dimension variable drives, stands in
@@ -3063,6 +3107,23 @@ impl ConstraintSystem {
     /// symmetry whose radii count as fixed.
     pub(super) fn own_met_applies(&self, _id: usize, c: &Constraint2D) -> bool {
         matches!(c, Constraint2D::SymmetricCircles { .. }) && self.radii_fixed(c)
+            || matches!(
+                c,
+                Constraint2D::TangentLineBSpline {
+                    end_bias: Some(_),
+                    ..
+                }
+            )
+    }
+
+    /// Whether an own met row passes: below the linear tolerance, or at it for a line
+    /// tangent to a B-spline end.
+    fn own_row_passes(c: &Constraint2D, row: f64, lin: f64) -> bool {
+        if matches!(c, Constraint2D::TangentLineBSpline { .. }) {
+            row.abs() <= lin
+        } else {
+            row < lin && -lin < row
+        }
     }
 
     /// Whether every active constraint met by its own row is met at `ctx`: the row below
@@ -3073,7 +3134,7 @@ impl ConstraintSystem {
         self.constraints.iter().all(|(h, c)| {
             !h.active || !self.own_met_applies(h.id, c) || {
                 c.residuals(0, ctx, &mut rows);
-                rows[0] < lin && -lin < rows[0]
+                Self::own_row_passes(c, rows[0], lin)
             }
         })
     }
@@ -3095,7 +3156,7 @@ impl ConstraintSystem {
             let mut rows = Vec::new();
             resolved.residuals(0, self.state().ctx(), &mut rows);
             let lin = self.tol.linear_tolerance();
-            return rows[0] < lin && -lin < rows[0];
+            return Self::own_row_passes(&resolved, rows[0], lin);
         }
         match self.prepared.get(&id) {
             Some(p) if p.shape == Shape::Empty => false,
