@@ -2250,11 +2250,7 @@ impl GenericTagAttribDef {
         writer.write_int(self.version);
         writer.write_int(self.base_tag_id);
         writer.write_str(self.shared_string_for_save())?;
-        writer.write_int(self.tag_info.len() as i32);
-        for tag in &self.tag_info {
-            tag.save(writer)?;
-        }
-        Ok(())
+        self.tag_info.save(writer)
     }
 
     /// Reads the base part and the entries, keeping the shared string exactly as stored
@@ -2264,11 +2260,8 @@ impl GenericTagAttribDef {
         let _stored_version = reader.read_int()?;
         let base_tag_id = reader.read_int()?;
         let shared_string = Some(reader.read_str()?);
-        let count = usize::try_from(reader.read_int()?).map_err(|_| TagError::NegativeCount)?;
         let mut tag_info = TagInfo::new();
-        for _ in 0..count {
-            tag_info.push(TagData::restore(reader, outer_version)?);
-        }
+        tag_info.restore(reader, outer_version)?;
         Ok(Self {
             version: GENERIC_TAG_ATTRIB_DEF_VERSION,
             base_tag_id,
