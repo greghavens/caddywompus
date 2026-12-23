@@ -47,6 +47,13 @@ pub enum Initial {
     Wide(&'static str),
     /// A UUID, as its canonical text.
     Uuid(&'static str),
+    /// A value of the member's value type: the type's own defaults, with these members (of the
+    /// type, or of its base types for the members those name) set otherwise.
+    Object(&'static [(Field, Initial)]),
+    /// A fixed-size group of values ([`Encoding::Struct`]), one per element.
+    Record(&'static [Initial]),
+    /// A guarded value ([`Encoding::IfSet`], [`Encoding::IfClear`]) whose flag leaves it out.
+    Flag(u8),
     /// A value the application assigns when it creates the object; not a constructor default.
     Assigned,
 }
@@ -58,6 +65,8 @@ pub enum Field {
     Slot(u16),
     /// [`Member::name`] of a named member set.
     Name(&'static str),
+    /// The base type's part, whose default is an [`Initial::Object`] of its own members.
+    Base,
 }
 
 /// The defaults of one type that are not their encoding's zero value.
@@ -144,7 +153,7 @@ pub fn migrate_part(
                     assigned.push(out.len());
                     zero(&m.encoding)?
                 }
-                Some(i) => from_initial(i),
+                Some(i) => from_initial(i, &m.encoding)?,
                 None => zero(&m.encoding)?,
             },
         };
@@ -295,8 +304,9 @@ fn nested(v: &Value, versions: &dyn Fn(&str) -> Option<u32>) -> Result<Value> {
     })
 }
 
-fn from_initial(i: Initial) -> Value {
-    match i {
+/// The value of default `i` for a member of `encoding`.
+fn from_initial(i: Initial, encoding: &Encoding) -> Result<Value> {
+    Ok(match i {
         Initial::Bool(x) => Value::Bool(x),
         Initial::I8(x) => Value::I8(x),
         Initial::U8(x) => Value::U8(x),
@@ -311,8 +321,58 @@ fn from_initial(i: Initial) -> Value {
         Initial::Narrow(x) => Value::Narrow(NarrowString::from_bytes(x)),
         Initial::Wide(x) => Value::Wide(WideString::from(x)),
         Initial::Uuid(x) => Value::Uuid(WideString::from(x)),
-        Initial::Assigned => Value::Bytes(Vec::new()),
+        Initial::Flag(f) => Value::Flagged(f, None),
+        Initial::Record(items) => {
+            let Encoding::Struct(es) = encoding else {
+                return Err(invalid(format!("a record default for a {encoding:?} member")));
+            };
+            Value::Record(
+                es.iter()
+                    .zip(items)
+                    .map(|(e, i)| from_initial(*i, e))
+                    .collect::<Result<_>>()?,
+            )
+        }
+        Initial::Object(fields) => {
+            let Encoding::Value(t) = encoding else {
+                return Err(invalid(format!("a value default for a {encoding:?} member")));
+            };
+            let mut o = fresh(t)?;
+            set_fields(&mut o, fields)?;
+            Value::Object(o)
+        }
+        Initial::Assigned => zero(encoding)?,
+    })
+}
+
+/// Set the members `fields` name in `o`'s own part, and in its base part for [`Field::Base`].
+fn set_fields(o: &mut Object, fields: &[(Field, Initial)]) -> Result<()> {
+    for (f, i) in fields {
+        if *f == Field::Base {
+            let Initial::Object(inner) = i else {
+                return Err(invalid(format!("{}: a base default that is not a value", o.type_id)));
+            };
+            let base = o
+                .base
+                .as_deref_mut()
+                .ok_or_else(|| invalid(format!("{} has no base part", o.type_id)))?;
+            set_fields(base, inner)?;
+            continue;
+        }
+        let layout = schema(o.type_id.as_bytes())
+            .and_then(|s| s.layout(o.version))
+            .unwrap_or(&[]);
+        let k = layout
+            .iter()
+            .position(|m| match f {
+                Field::Slot(n) => m.slot == *n,
+                Field::Name(n) => m.slot == NAMED && m.name == *n,
+                Field::Base => false,
+            })
+            .ok_or_else(|| invalid(format!("{} has no member {f:?}", o.type_id)))?;
+        o.members[k].1 = from_initial(*i, &layout[k].encoding)?;
     }
+    Ok(())
 }
 
 /// The value a freshly constructed object holds in a member of `encoding` whose constructor
@@ -369,7 +429,7 @@ pub fn fresh(type_id: &str) -> Result<Object> {
     for m in layout {
         let v = match initial(s.id, m) {
             Some(Initial::Assigned) | None => zero(&m.encoding)?,
-            Some(i) => from_initial(i),
+            Some(i) => from_initial(i, &m.encoding)?,
         };
         members.push((m.name, v));
     }
