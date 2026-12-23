@@ -1610,9 +1610,10 @@ mod tests {
         s.set_dimension_value(driving.id(), 9.0)
             .expect("driving set");
         assert_eq!(dimension_of(&s, driving.id()).value(), 9.0);
-        // The second point moved to the new value; the first stayed.
-        assert_eq!(point_at(&s, a), ORIGIN);
-        assert_eq!(point_at(&s, b), Point3::new(9.0, 0.0, 0.0));
+        // The first point carries fewer constraints than the second point's axis
+        // helper, so it moved to the new value; the second stayed.
+        assert_eq!(point_at(&s, a), Point3::new(-8.0, 0.0, 0.0));
+        assert_eq!(point_at(&s, b), Point3::new(1.0, 0.0, 0.0));
         // Unknown id: code 4.
         assert_eq!(
             s.set_dimension_value(99, 1.0).expect_err("unknown").code(),
@@ -1683,15 +1684,17 @@ mod tests {
         let horizontal = s
             .add_distance_dimension(a, b, DimensionOrientations::Horizontal, ORIGIN, true)
             .expect("horizontal");
-        // The aligned 5 and a horizontal 4 meet at (4, 3): only the second point moves.
+        // The horizontal distance acts on the first point and the second point's
+        // axis helper; the point carries fewer constraints, so it is the one that
+        // moves, to where the aligned 5 and the horizontal 4 meet.
         s.set_dimension_value(horizontal.id(), 4.0)
             .expect("solvable with the aligned distance");
-        let moved = point_at(&s, b);
+        let moved = point_at(&s, a);
         assert!(
-            moved.distance_to(Point3::new(4.0, 3.0, 0.0)) <= 1e-9,
-            "b at {moved:?}"
+            moved.distance_to(Point3::new(-1.0, 1.0, 0.0)) <= 1e-9,
+            "a at {moved:?}"
         );
-        assert_eq!(point_at(&s, a), ORIGIN);
+        assert_eq!(point_at(&s, b), Point3::new(3.0, 4.0, 0.0));
         assert_eq!(dimension_of(&s, horizontal.id()).value(), 4.0);
         assert_eq!(dimension_of(&s, aligned.id()).value(), 5.0);
         let b_now = point_at(&s, b);
