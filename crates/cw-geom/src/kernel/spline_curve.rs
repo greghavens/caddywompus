@@ -440,6 +440,59 @@ impl Bs3 {
     ///   when `|P'(t)|` is not above the absolute resolution.
     #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
     pub(crate) fn kernel_split(self, t: f64) -> (Option<Self>, Option<Self>) {
+        self.kernel_split_meeting(t, None)
+    }
+
+    /// [`Bs3::kernel_split`] for a piece that must meet `end = (point, unit tangent)` at the
+    /// cut, as the span code asks for a single-span piece: each piece's control point at the
+    /// cut becomes `point`, and, above degree 1, the control point next to it moves onto the
+    /// tangent line at its old distance `d` from the replaced end — `point − d·T` below the
+    /// cut, `d·T + point` above it.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    pub(crate) fn kernel_split_meeting(
+        self,
+        t: f64,
+        end: Option<([f64; 3], [f64; 3])>,
+    ) -> (Option<Self>, Option<Self>) {
+        let (lo, hi) = self.kernel_split_free(t);
+        let Some((pos, tan)) = end else {
+            return (lo, hi);
+        };
+        let lo = lo.map(|mut c| {
+            let n = c.points.len();
+            let old = c.points[n - 1];
+            c.points[n - 1] = pos;
+            if c.degree > 1 && n > 1 {
+                let q = c.points[n - 2];
+                let d = vlen([q[0] - old[0], q[1] - old[1], q[2] - old[2]]);
+                c.points[n - 2] = [
+                    pos[0] - tan[0] * d,
+                    pos[1] - tan[1] * d,
+                    pos[2] - tan[2] * d,
+                ];
+            }
+            c
+        });
+        let hi = hi.map(|mut c| {
+            let old = c.points[0];
+            c.points[0] = pos;
+            if c.degree > 1 && c.points.len() > 1 {
+                let q = c.points[1];
+                let d = vlen([q[0] - old[0], q[1] - old[1], q[2] - old[2]]);
+                c.points[1] = [
+                    d * tan[0] + pos[0],
+                    d * tan[1] + pos[1],
+                    d * tan[2] + pos[2],
+                ];
+            }
+            c
+        });
+        (lo, hi)
+    }
+
+    /// The cut itself, before any end point is imposed.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    fn kernel_split_free(self, t: f64) -> (Option<Self>, Option<Self>) {
         let p = self.degree;
         let n = self.points.len();
         let (t0, t1) = (self.knots[p], self.knots[n]);
@@ -722,6 +775,25 @@ mod tests {
         assert_eq!(kl.unwrap().knots.last(), Some(&0.4));
         assert_eq!(kh.unwrap().knots[0], 0.4);
         assert!(b.clone().kernel_split(1.7 - 1e-9).1.is_none());
+        let pos = [1.0, 2.0, 3.0];
+        let tan = [0.0, 0.6, 0.8];
+        let (ml, mh) = b.clone().kernel_split_meeting(0.4, Some((pos, tan)));
+        let (fl, fh) = b.clone().kernel_split(0.4);
+        let (ml, mh, fl, fh) = (ml.unwrap(), mh.unwrap(), fl.unwrap(), fh.unwrap());
+        let n = ml.points.len();
+        assert_eq!(ml.points[n - 1], pos);
+        assert_eq!(mh.points[0], pos);
+        let d = vlen([
+            fl.points[n - 2][0] - fl.points[n - 1][0],
+            fl.points[n - 2][1] - fl.points[n - 1][1],
+            fl.points[n - 2][2] - fl.points[n - 1][2],
+        ]);
+        assert_eq!(
+            ml.points[n - 2],
+            [1.0 - 0.0 * d, 2.0 - 0.6 * d, 3.0 - 0.8 * d]
+        );
+        assert_eq!(ml.points[..n - 2], fl.points[..n - 2]);
+        assert_eq!(mh.points[2..], fh.points[2..]);
         assert!(b.clone().split(1e-11, 1e-10).0.is_none());
         assert!(b.split(1.7 - 1e-11, 1e-10).1.is_none());
     }
