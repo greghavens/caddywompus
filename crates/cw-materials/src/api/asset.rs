@@ -234,10 +234,10 @@ pub struct ApiAsset {
     pub name: Wide,
     /// The description in the reference language (US English); empty when none.
     pub description: String,
-    /// Keywords.
-    pub keywords: String,
-    /// Category.
-    pub category: String,
+    /// The keyword list, in stored order.
+    pub keywords: Vec<String>,
+    /// The category list, in stored order.
+    pub categories: Vec<String>,
     /// The per-copy version GUID.
     pub version_guid: String,
     /// Version number.
@@ -267,8 +267,8 @@ impl ApiAsset {
             id: id.to_string(),
             name: Wide::from(name),
             description: String::new(),
-            keywords: String::new(),
-            category: String::new(),
+            keywords: Vec::new(),
+            categories: Vec::new(),
             version_guid: String::new(),
             version: 1,
             revision: 1,
@@ -296,7 +296,7 @@ impl ApiAsset {
     ///
     /// - the properties, taken in id order, pair up one to one with the same id, value kind
     ///   and connection flag, and identical values (no tolerance); the name, description,
-    ///   keywords and category count as values;
+    ///   keyword and category lists count as values;
     /// - connected textures are compared as part of the value, by the same rule;
     /// - the material parts: the counts must match, and each part of `self` is compared with
     ///   the first part of `other` of the same schema (none of that schema counts as equal);
@@ -312,7 +312,7 @@ impl ApiAsset {
             || self.name != other.name
             || self.description != other.description
             || self.keywords != other.keywords
-            || self.category != other.category
+            || self.categories != other.categories
             || self.properties.len() != other.properties.len()
             || self.parts.len() != other.parts.len()
         {
