@@ -15,6 +15,7 @@ pub mod canvas;
 pub mod chrome;
 pub mod commands;
 pub mod data_panel;
+mod construction_cmds;
 mod design_cmds;
 pub mod documents;
 pub mod error;
