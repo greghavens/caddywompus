@@ -295,15 +295,113 @@ impl<'s> FaceFrame<'s> {
     /// Finds a link of the loop and rebases the indices on it: it becomes
     /// index 0 and home; the parameter point is kept.
     pub(crate) fn seek_link(&mut self, link: usize) {
+        self.seek_where(|_, current| current == link);
+    }
+
+    /// [`FaceFrame::seek_link`] for the link leaving `vertex`.
+    pub(crate) fn seek_vertex(&mut self, vertex: i32) {
+        self.seek_where(|cells, _| cells[3] == vertex);
+    }
+
+    /// [`FaceFrame::seek_link`] for the link on `edge`.
+    pub(crate) fn seek_edge(&mut self, edge: i32) {
+        self.seek_where(|cells, _| cells[5] == edge);
+    }
+
+    fn seek_where(&mut self, found: impl Fn(&[i32; 7], usize) -> bool) {
         for _ in 0..self.links {
             self.go_home();
-            if self.link == link {
-                self.origin_offset = (self.home + self.origin_offset) % self.links;
-                self.home = 0;
-                self.index = 0;
+            if found(&self.cells(self.link), self.link) {
+                self.rebase();
                 return;
             }
             self.home = (self.home + 1) % self.links;
+        }
+    }
+
+    /// Makes home index 0, keeping the parameter point.
+    pub(crate) fn rebase(&mut self) {
+        self.go_home();
+        self.origin_offset = (self.home + self.origin_offset) % self.links;
+        self.home = 0;
+        self.index = 0;
+    }
+
+    /// Makes the current index 0 and home, keeping the parameter point.
+    pub(crate) fn rebase_here(&mut self) {
+        self.origin_offset = (self.index + self.origin_offset) % self.links;
+        self.home = 0;
+        self.index = 0;
+    }
+
+    /// Moves home to the nearest link that starts a side, forwards or
+    /// backwards, and goes there.
+    pub(crate) fn corner(&mut self, forward: bool) {
+        for _ in 0..=self.links {
+            self.go_home();
+            if self.turn_flags(self.link) == 0 {
+                return;
+            }
+            self.step_home(if forward { 1 } else { -1 });
+        }
+    }
+
+    /// Moves home `k` links on, without going there.
+    pub(crate) fn step_home(&mut self, k: i64) {
+        self.home = (self.home as i64 + k).rem_euclid(self.links.max(1) as i64) as usize;
+    }
+
+    /// The parameter point `k` links on from home, the origin on an
+    /// irregular frame.
+    pub(crate) fn coords_at(&mut self, k: i64) -> (f64, f64) {
+        self.move_by(k);
+        if self.is_irregular() {
+            (0.0, 0.0)
+        } else {
+            (self.u, self.v)
+        }
+    }
+
+    /// The surface's tolerance.
+    pub(crate) fn tol(&self) -> f64 {
+        self.surface.tol
+    }
+
+    /// The point `p` along the home link measured from `vertex`, which is
+    /// one end of it.
+    pub(crate) fn point_from(&mut self, vertex: i32, p: f64) -> (f64, f64) {
+        self.go_home();
+        if self.is_irregular() {
+            return (0.0, 0.0);
+        }
+        let d = self.interval(self.link);
+        let from_origin = self.cells(self.link)[3] == vertex;
+        if self.is_cached() {
+            let here = (self.u, self.v);
+            self.next();
+            let there = (self.u, self.v);
+            let (a, b) = if from_origin {
+                (here, there)
+            } else {
+                (there, here)
+            };
+            return ((a.0 * (d - p) + b.0 * p) / d, (a.1 * (d - p) + b.1 * p) / d);
+        }
+        let tol = self.tol();
+        if self.sides != 4 {
+            if -tol <= p && p <= tol + d {
+                let p = if from_origin { p } else { d - p };
+                return (self.u + p, self.v);
+            }
+            return (0.0, 0.0);
+        }
+        let p = if from_origin { p } else { d - p };
+        match self.side {
+            0 => (self.u + p, self.v),
+            1 => (self.u, self.v + p),
+            2 => (self.u - p, self.v),
+            3 => (self.u, self.v - p),
+            _ => (self.u, self.v),
         }
     }
 

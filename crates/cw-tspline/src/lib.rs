@@ -28,12 +28,19 @@ pub mod error;
 #[allow(dead_code)]
 pub(crate) mod face_frame;
 pub mod fbx;
-#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod grip_rows;
+#[allow(dead_code)]
+pub(crate) mod grip_walker;
+#[allow(dead_code)]
 pub(crate) mod knots;
 pub mod limit;
 pub mod manager;
 pub mod ops;
+#[allow(dead_code)]
+pub(crate) mod refine;
+pub(crate) mod refiner;
 pub mod relations;
+pub(crate) mod repair;
 pub mod symmetry;
 pub mod texture;
 pub mod topology;
