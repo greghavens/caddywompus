@@ -2985,6 +2985,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::Perpendicular { geom, .. }
         | Constraint2D::Parallel { geom, .. }
         | Constraint2D::TangentCircles { geom, .. }
+        | Constraint2D::TangentLineCircle { geom, .. }
         | Constraint2D::PointOnLine { geom, .. }
         | Constraint2D::AngleLimit { geom, .. }
         | Constraint2D::MirroredPoints { geom, .. } => *geom = g,
@@ -3108,7 +3109,9 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             push_geom(*geom);
             args.push(JournalArg::Flag(*internal));
         }
-        Constraint2D::PointOnLine { geom, .. } => push_geom(*geom),
+        Constraint2D::PointOnLine { geom, .. } | Constraint2D::TangentLineCircle { geom, .. } => {
+            push_geom(*geom)
+        }
         Constraint2D::AngleLimit {
             geom,
             upper,
