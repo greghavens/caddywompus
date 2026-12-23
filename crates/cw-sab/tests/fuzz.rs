@@ -178,8 +178,9 @@ fn exercise(bytes: &[u8]) {
         let _ = r.type_name().to_string();
         let _ = r.type_name().base();
         for token in r.fields() {
-            // A checked stream has no token errors.
-            if let Token::Pointer(p) = token.unwrap() {
+            // A restore takes any byte as a subtype's open or close mark, so a kept
+            // record's fields need not read as tokens; an error is fine.
+            if let Ok(Token::Pointer(p)) = token {
                 let _ = (
                     index.entity(p),
                     index.history_stream(p),
