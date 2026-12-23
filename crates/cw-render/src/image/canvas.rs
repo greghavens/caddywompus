@@ -510,11 +510,30 @@ pub(crate) mod tests {
         fn is_face(&self, e: &EntityRef) -> bool {
             matches!(e, EntityRef::Face(_))
         }
-        fn face_normal_at(&self, face: &EntityRef, p: Point3) -> Option<Vector3> {
-            (matches!(face, EntityRef::Face(1)) && p.z == 5.0).then_some(Vector3::Z)
+        /// Face 1 is the plane z = 5; face 2 is the plane x = 0, reversed, whose surface
+        /// has no first-parameter direction; other faces hold no points.
+        fn is_point_on_face(&self, face: &EntityRef, p: Point3) -> bool {
+            match face {
+                EntityRef::Face(1) => (p.z - 5.0).abs() <= super::super::FACE_POINT_TOLERANCE,
+                EntityRef::Face(2) => p.x.abs() <= super::super::FACE_POINT_TOLERANCE,
+                _ => false,
+            }
         }
-        fn faces_connected(&self, faces: &[EntityRef]) -> bool {
-            !faces.contains(&EntityRef::Face(99))
+        fn face_frame_at(&self, face: &EntityRef, _p: Point3) -> Option<super::super::FaceFrame> {
+            match face {
+                EntityRef::Face(1) => Some(super::super::FaceFrame {
+                    normal: Vector3::Z,
+                    u_direction: Vector3::X,
+                }),
+                EntityRef::Face(2) => Some(super::super::FaceFrame {
+                    normal: -Vector3::X,
+                    u_direction: Vector3::ZERO,
+                }),
+                _ => None,
+            }
+        }
+        fn face_box_diagonal(&self, face: &EntityRef) -> Option<f64> {
+            matches!(face, EntityRef::Face(1)).then_some(8.0)
         }
         fn occurrence_valid(&self, p: &OccurrencePath) -> bool {
             p.0.len() < 3
