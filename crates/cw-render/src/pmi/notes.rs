@@ -6,7 +6,8 @@ use cw_math::Point3;
 use super::hole_text::{HoleNoteTextParameters, UserText, generate_hole_note};
 use super::segments::PmiSegment;
 use super::values::{
-    DisplaySettings, GeometricValue, GeometricValueTolerance, PmiSettings, UnitDisplayPreferences,
+    DisplaySettings, GeometricValue, GeometricValueTolerance, PmiPreferences, PmiSettings,
+    UnitDisplayPreferences,
 };
 use crate::enums::{
     HoleType, HorizontalAlignment, LeaderLineNotePlaneType, PmiStandardType, PmiSymbolType,
@@ -113,6 +114,14 @@ pub trait PmiGeometryHost {
     fn unit_display_preferences(&self) -> UnitDisplayPreferences {
         UnitDisplayPreferences::default()
     }
+    /// The application's PMI preferences; the standard ones by default.
+    fn pmi_preferences(&self) -> PmiPreferences {
+        PmiPreferences::default()
+    }
+    /// The diameter (cm) of the bounding box of the design's bodies; `None` without bodies.
+    fn bodies_box_diameter(&self) -> Option<f64>;
+    /// The length (cm) of one of the document's default length units.
+    fn document_length_unit_cm(&self) -> f64;
     /// Analyses a face set for a hole/thread note.
     ///
     /// # Errors
