@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(FeatureClass::COUNT, 53);
         assert_eq!(
             FeatureClass::DeleteFace.class_type(),
-            "cw::features::DeleteFaceFeature"
+            "cw::fusion::DeleteFaceFeature"
         );
         assert!(FeatureClass::DeleteFace.is_proxyable());
         // The name key is settled (U-NM1), unlike the M-Z surface utilities.
