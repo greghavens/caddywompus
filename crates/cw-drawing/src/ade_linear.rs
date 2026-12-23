@@ -820,6 +820,7 @@ pub(crate) mod tangency_tests {
             features: std::collections::BTreeMap::new(),
             frame: crate::ade::identity_frame().0,
             placement: crate::ade::identity_frame().1,
+            extent_cache: Default::default(),
         };
         let dims: Vec<DimensionPoint> = crate::ade::dimension_points(&ev);
         EngineViewData {
