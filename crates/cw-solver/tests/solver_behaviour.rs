@@ -1742,3 +1742,24 @@ fn symmetric_circles_with_fixed_unequal_radii_are_not_met() {
     s.add_constraint(symmetric_circles(1, 2)).unwrap();
     assert!(s.solve().is_err());
 }
+
+#[test]
+fn symmetric_directions_end_mirror_images() {
+    // Direction (1, 0) on body 1 turned 0.4 and on body 2 turned 0.1, about the x axis.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 1.0, 2.0, 0.4));
+    s.add_body(RigidBody::new(2, 1.5, -1.0, 0.1));
+    s.add_constraint(Constraint2D::SymmetricDirections {
+        geom: pair(1, 2),
+        dir1: Local::dir(1.0, 0.0),
+        dir2: Local::dir(1.0, 0.0),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        line_body: 0,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let (a1, a2) = (s.body(1).unwrap().angle, s.body(2).unwrap().angle);
+    assert!((a1 + a2).abs() < 1e-9, "{a1} {a2}");
+}
