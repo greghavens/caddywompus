@@ -705,9 +705,9 @@ mod tests {
             comp.untrim_state(id).unwrap().extension_distance(),
             Some(&ValueInput::Real(0.25))
         );
-        assert_eq!(comp.feature(id).unwrap().name(), "Untrim1");
-        assert!(features.item_by_name("Untrim1").is_some());
-        assert!(features.item_by_name("Untrim2").is_none());
+        assert_eq!(comp.feature(id).unwrap().name(), "SurfaceUntrim1");
+        assert!(features.item_by_name("SurfaceUntrim1").is_some());
+        assert!(features.item_by_name("SurfaceUntrim2").is_none());
     }
 
     /// §17.3/§21.1d: `redefineLoopsFromFaces` is gated — without the
