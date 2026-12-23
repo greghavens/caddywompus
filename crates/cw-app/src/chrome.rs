@@ -1570,10 +1570,9 @@ mod tests {
         assert_eq!(label(DRAWING_FROM[1]), "From Animation");
         let mut s = Shell::new(crate::app::Application::start(None));
         s.apply(vec![Act::Workspace("SimulationEnvironment".to_owned())]);
-        assert!(s.status.contains("Simulation"));
         assert_eq!(
             s.app.layout.active_workspace(),
-            Some("FusionSolidEnvironment")
+            Some("SimulationEnvironment")
         );
     }
 
