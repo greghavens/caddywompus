@@ -876,6 +876,14 @@ impl SegmentSignature {
         }
     }
 
+    /// The cone values of a cone or chamfer, for editing.
+    pub fn cone_values_mut(&mut self) -> Option<&mut ConeData> {
+        match &mut self.kind {
+            SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => Some(c),
+            _ => None,
+        }
+    }
+
     /// The top/bottom radii of a flat, cone or chamfer.
     #[must_use]
     pub fn top_bottom(&self) -> Option<&TopBottom> {
