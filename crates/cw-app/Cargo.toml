@@ -11,6 +11,7 @@ cw-expr = { path = "../cw-expr" }
 cw-features = { path = "../cw-features" }
 cw-brep = { path = "../cw-brep" }
 cw-geom = { path = "../cw-geom" }
+cw-materials = { path = "../cw-materials" }
 cw-math = { path = "../cw-math" }
 cw-topology = { path = "../cw-topology" }
 cw-units = { path = "../cw-units" }
