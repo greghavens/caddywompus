@@ -5,6 +5,7 @@ pub mod discontinuity;
 pub mod edge;
 pub mod grid;
 pub mod refinement;
+pub mod stdsort;
 pub mod subdivide;
 
 pub use calculator::{FaceterSettings, TriangleMeshCalculator};
