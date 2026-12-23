@@ -364,6 +364,10 @@ pub struct Shell {
     pub(crate) animations: crate::animation::Animations,
     /// The open Animation dialog.
     pub(crate) animation_dialog: Option<crate::animation::AnimationDialog>,
+    /// The open sketch edit dialog.
+    pub(crate) sketch_edit: Option<crate::sketch_tools::EditDialog>,
+    /// The click edit in use in the sketch (Trim or Break).
+    pub(crate) click_edit: Option<&'static str>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -461,6 +465,8 @@ impl Shell {
             placed_meshes: None,
             animations: std::collections::HashMap::new(),
             animation_dialog: None,
+            sketch_edit: None,
+            click_edit: None,
         }
     }
 
@@ -489,6 +495,7 @@ impl Shell {
             || crate::construction_cmds::IDS.contains(&id)
             || crate::inspect::IDS.contains(&id)
             || crate::select_tools::IDS.contains(&id)
+            || crate::sketch_tools::IDS.contains(&id)
             || id == crate::params_dialog::ID
             || id == "MaterialCommand"
             || id == "FusionViewColorCyclingToggleCmd"
@@ -636,6 +643,7 @@ impl Shell {
             "FusionDragCompControlsCmd" => {
                 self.chrome.component_drag = !self.chrome.component_drag;
             }
+            other if self.run_sketch_tool_command(other) => {}
             other if self.run_modeling_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
             other if self.run_menu_command(other) => {}
@@ -921,6 +929,7 @@ impl Shell {
         self.name_dialog_window(&ctx, canvas);
         self.params_dialog_window(&ctx);
         self.feature_dialog_window(&ctx, canvas);
+        self.sketch_edit_window(&ctx, canvas);
         self.material_dialog_window(&ctx, canvas);
         self.animation_dialog_window(&ctx, canvas);
         self.animation_tick(&ctx);
