@@ -503,7 +503,11 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
                 let f = data_law(data, 0)?;
                 let df = derivative(p, f, which)?;
                 let rest = data.get(1).ok_or(NO_DATA)?.clone();
-                build::multi_data(C::Rotate, vec![LawData::law(Some(df)), rest])
+                let items = make::transform_items(C::Rotate, vec![LawData::law(Some(df)), rest]);
+                Law::new(Kind::MultipleData {
+                    class: C::Rotate,
+                    data: items,
+                })
             }
             _ => return Ok(None),
         },
