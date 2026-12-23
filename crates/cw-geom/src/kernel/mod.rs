@@ -7,6 +7,8 @@ pub(crate) mod bbox;
 #[allow(dead_code)]
 pub(crate) mod bounded;
 #[allow(dead_code)]
+pub(crate) mod bs;
+#[allow(dead_code)]
 pub(crate) mod chord;
 #[allow(dead_code)]
 pub(crate) mod cubic;
