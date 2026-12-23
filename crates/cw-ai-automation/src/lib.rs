@@ -36,6 +36,7 @@ pub mod feature_pattern;
 pub mod feature_pattern_finder;
 pub mod feature_revolve;
 pub mod feature_revolve_finder;
+pub mod feature_tags;
 pub mod filter_options;
 pub mod found_feature;
 pub mod fr_data;
