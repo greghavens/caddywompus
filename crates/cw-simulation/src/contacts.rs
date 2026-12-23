@@ -2,7 +2,7 @@
 //!
 //! One [`Contact`] struct carrying the [`ContactTypes`] discriminator, like
 //! [`crate::constraints::Constraint`] and [`crate::loads::Load`]. The §9.1
-//! `autoGenerate` merge rule is modelled as it is traced: result pairs are
+//! `autoGenerate` merge rule is modelled as specified: result pairs are
 //! matched against the stored contacts (forward test first, either order),
 //! matched pairs are consumed, unmatched non-manual contacts are deleted,
 //! manual contacts survive and the remaining pairs become new contacts with
