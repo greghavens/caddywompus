@@ -374,6 +374,25 @@ impl Topology {
         Ok(())
     }
 
+    /// Sets the convexity class an edge stores
+    /// ([`EdgeConvexity::Unknown`](crate::convexity::EdgeConvexity::Unknown)
+    /// leaves it to be computed). Fails when the edge is missing.
+    pub fn set_edge_convexity(
+        &mut self,
+        edge: EdgeId,
+        class: crate::convexity::EdgeConvexity,
+    ) -> Result<(), TopologyError> {
+        let slot = usize::try_from(edge.index()).ok();
+        let e = slot.and_then(|i| self.parts.edges.get_mut(i)).ok_or(
+            TopologyError::MissingReference {
+                kind: EntityKind::Edge,
+                index: edge.index(),
+            },
+        )?;
+        e.convexity = class;
+        Ok(())
+    }
+
     /// The face, mutably, or `MissingReference`.
     fn face_mut(&mut self, face: FaceId) -> Result<&mut Face, TopologyError> {
         self.parts
