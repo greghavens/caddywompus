@@ -974,15 +974,14 @@ mod tests {
     }
 
     fn check_reversed(s: &Surface, n: &NurbsSurface, probe: Point3) {
-        let uv = s.parameter_at_point(probe).unwrap();
+        let uv = crate::tess::surface_param(s, probe).unwrap();
         let p = s.evaluate(uv, 0).unwrap().point;
         let nn = Surface::Nurbs(n.clone());
         let uv2 = nn.parameter_at_point(p).unwrap();
         let d = nn.evaluate(uv2, 1).unwrap();
         assert!(d.point.distance_to(p) < 1e-7, "{:?} {:?}", d.point, p);
-        let a = s.evaluate(uv, 1).unwrap();
-        let na = a.du.cross(a.dv);
-        let nb = d.du.cross(d.dv);
+        let na = s.normal_at_parameter(uv).unwrap();
+        let nb = nn.normal_at_parameter(uv2).unwrap();
         assert!(na.dot(nb) < 0.0);
     }
 
