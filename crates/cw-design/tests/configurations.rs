@@ -612,7 +612,7 @@ mod builtin {
         // A built-in theme table takes other kinds of column too, and the column found
         // there answers a later add to the top table.
         let p = d
-            .add_user_parameter("thick", &expr("2 mm"), "mm", "")
+            .add_user_parameter("thick", &super::expr("2 mm"), "mm", "")
             .unwrap();
         let pc = d.add_config_parameter_column(&at, p).unwrap();
         assert_eq!(d.config_columns(&at).unwrap().len(), 3);
