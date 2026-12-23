@@ -2515,6 +2515,10 @@ fn span_bbox(curve: &ProfileCurve) -> cw_math::BoundingBox3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ids(lines: crate::lists::SketchLineList) -> Vec<EntityId> {
+        lines.iter().map(crate::entity::SketchCurve::id).collect()
+    }
     use crate::entity::{CurveKind, SketchLine};
     use crate::error::SketchError;
     use crate::sketch::{Sketch, SketchCurveConstructionState, SketchLineCenterlineState};
@@ -2954,6 +2958,7 @@ mod tests {
         // A(1,1) to D(5,4): lines AB, BD, DE, EA.
         let r = s
             .add_two_point_rectangle(raw(1.0, 1.0), raw(5.0, 4.0))
+            .map(ids)
             .expect("rectangle");
         let (ab, bd, de, ea) = (r[0], r[1], r[2], r[3]);
         let profiles = s.profiles();
@@ -2963,6 +2968,7 @@ mod tests {
         let mut s = sketch();
         let r = s
             .add_two_point_rectangle(raw(5.0, 4.0), raw(1.0, 1.0))
+            .map(ids)
             .expect("rectangle");
         let (de, ea, ab, bd) = (r[0], r[1], r[2], r[3]);
         let profiles = s.profiles();
