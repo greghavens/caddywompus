@@ -25,6 +25,8 @@ pub mod creation;
 pub mod design;
 pub mod enums;
 pub mod error;
+#[allow(dead_code)]
+pub(crate) mod face_frame;
 pub mod fbx;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod knots;
@@ -37,6 +39,8 @@ pub mod texture;
 pub mod topology;
 pub mod tsm;
 pub mod tss;
+#[allow(dead_code)]
+pub(crate) mod walker;
 
 pub use body::{DerivedBRep, FormFeatureHandle, TsplineBody};
 pub use cage::{
