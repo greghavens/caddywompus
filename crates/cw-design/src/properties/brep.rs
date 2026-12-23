@@ -216,6 +216,7 @@ impl<'de> serde::Deserialize<'de> for InlineBrep {
 
 /// The geometry of one body added to a direct design without history.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum DirectSolid {
     /// A union of convex pieces.
     Pieces(BodySolid),
