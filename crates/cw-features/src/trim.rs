@@ -433,11 +433,15 @@ impl<'a> TrimFeature<'a> {
             return Err(FeatureError::EmptySlot);
         };
         if !state.session_open {
-            return Err(FeatureError::RequestFailed("there are no cell changes to apply"));
+            return Err(FeatureError::RequestFailed(
+                "there are no cell changes to apply",
+            ));
         }
         let cells = state.session_cells.take().unwrap_or_default();
         if cells.is_empty() {
-            return Err(FeatureError::InternalValidation("the cell-edit session has no cells"));
+            return Err(FeatureError::InternalValidation(
+                "the cell-edit session has no cells",
+            ));
         }
         if !cells.iter().any(BRepCell::is_selected) {
             state.session_cells = Some(cells);
