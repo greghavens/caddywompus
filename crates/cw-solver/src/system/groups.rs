@@ -18,7 +18,7 @@
 
 use super::ConstraintSystem;
 use super::compound::HELPER_BASE;
-use crate::constraints::{BodyPair, Constraint2D, DistanceMode, Local};
+use crate::constraints::{BodyPair, Constraint2D, Ctx, DistanceMode, Local};
 use crate::geom::V2;
 
 /// The owner ids of group helpers start here (above nested compound ids).
@@ -60,8 +60,11 @@ impl ConstraintSystem {
     /// Returns the group id, or `None` (nothing added) for fewer than two members or an
     /// angle within the linear tolerance of zero.
     ///
-    /// Not modelled yet: a pattern whose member sits on the centre, a pattern driven by a
-    /// dimension variable, and a helper that scales (it stays rigid).
+    /// A member on the centre's body sitting on the centre makes the pattern collapse
+    /// (see [`Self::build_centre_pattern`]).
+    ///
+    /// Not modelled yet: a pattern driven by a dimension variable, and a helper that
+    /// scales (it stays rigid).
     pub fn add_circular_point_pattern(
         &mut self,
         members: &[(usize, Local)],
@@ -102,7 +105,47 @@ impl ConstraintSystem {
             helper: None,
             children: Vec::new(),
         });
-        Some(self.patterns.len() - 1)
+        let gi = self.patterns.len() - 1;
+        if member_at_centre {
+            self.build_centre_pattern(gi);
+        }
+        Some(gi)
+    }
+
+    /// The build of a pattern with a member on the centre, made once when it is added
+    /// and never rebuilt: every member on another body than the centre's keeps its
+    /// point at the centre's position coincident with the centre; the pattern may no
+    /// longer scale.
+    ///
+    /// Not modelled: when two or more such member bodies are free, the product also joins
+    /// them into one rigid set.
+    fn build_centre_pattern(&mut self, gi: usize) {
+        let g = self.patterns[gi].clone();
+        let (cb, cl) = g.centre;
+        let c = self.world_point(cb, cl);
+        let mut children = Vec::new();
+        for &(mb, _) in &g.members {
+            if mb == cb {
+                continue;
+            }
+            let at = self.state().ctx().pose(mb).inverse_point(c);
+            self.next_seq += 1;
+            children.push((
+                self.next_seq,
+                Constraint2D::CoincidentPoints {
+                    geom: BodyPair {
+                        body_a: Some(cb),
+                        body_b: Some(mb),
+                    },
+                    local1: cl,
+                    local2: Local::pt(at.x, at.y),
+                },
+            ));
+        }
+        let gm = &mut self.patterns[gi];
+        gm.children = children;
+        gm.allow_scale = false;
+        gm.built = true;
     }
 
     /// Whether a body counts as fixed for a pattern: grounded or driven from outside.
@@ -428,5 +471,22 @@ mod tests {
             ..g
         };
         assert!(!s.radius_pinned(&free));
+    }
+
+    #[test]
+    fn a_member_on_the_centre_ties_the_other_members_to_the_centre() {
+        let mut s = three_points();
+        // Member 1 is on the centre's body, at the centre.
+        let mut ms = members();
+        ms[0] = (0, Local::pt(0.0, 0.0));
+        s.add_circular_point_pattern(&ms, 0, Local::pt(0.0, 0.0), 1.0, None, true)
+            .unwrap();
+        let g = &s.patterns[0];
+        assert!(g.built && !g.allow_scale && g.helper.is_none());
+        assert_eq!(g.children.len(), 2);
+        // Each other member body keeps its point under the centre on the centre.
+        s.solve().unwrap();
+        assert_eq!(world(&s, 2), (-1.2, 1.5));
+        assert_eq!(world(&s, 3), (-0.8, -1.9));
     }
 }
