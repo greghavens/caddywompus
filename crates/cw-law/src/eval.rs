@@ -132,6 +132,10 @@ pub(crate) fn eval_p(
             class: Class::MultipleCurveperp,
             subs,
         } => crate::multicur::evaluate_perp(p, law, subs.as_deref().ok_or(NO_LAW)?, x, side),
+        Kind::Multiple {
+            class: Class::Draft,
+            subs,
+        } => crate::draft::evaluate(p, law, subs.as_deref().ok_or(NO_LAW)?, x, side),
         Kind::Multiple { class, subs } => multiple(p, *class, subs.as_deref(), x, side),
         Kind::MultipleData {
             class: class @ (Class::Rotate | Class::Transform),
