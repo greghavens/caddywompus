@@ -67,11 +67,11 @@ impl SurfaceType {
 #[must_use]
 pub fn name_score(name: &Wide) -> i64 {
     let has = |word: &str| name.contains(&Wide::from(word));
-    if has("generic") {
+    if has("Generic") {
         1000
-    } else if has("base material") {
+    } else if has("Base Material") {
         800
-    } else if has("default") {
+    } else if has("Default") {
         500
     } else {
         0
@@ -212,10 +212,10 @@ mod tests {
 
     #[test]
     fn scores() {
-        assert_eq!(name_score(&Wide::from("a generic one")), 1000);
-        assert_eq!(name_score(&Wide::from("Generic")), 0);
-        assert_eq!(name_score(&Wide::from("my base material")), 800);
-        assert_eq!(name_score(&Wide::from("default x")), 500);
+        assert_eq!(name_score(&Wide::from("a Generic one")), 1000);
+        assert_eq!(name_score(&Wide::from("generic")), 0);
+        assert_eq!(name_score(&Wide::from("Base Material - Opaque")), 800);
+        assert_eq!(name_score(&Wide::from("Default x")), 500);
         assert_eq!(greyness_score([0.5, 0.5, 0.5]), 80);
         assert_eq!(greyness_score([1.0, 0.0, 0.0]), 0);
         // mean 0.5, spread 0.25 + 0 + 0.25 = 0.5 -> g = 0.5 -> 40.
