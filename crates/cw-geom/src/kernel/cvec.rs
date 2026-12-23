@@ -13,6 +13,7 @@
 //!   components as written below, and zero when `|P′|²` is below `1e-11`.
 
 use super::curve::{CurveDerivs, KernelCurve};
+use super::interval::{Bounds, Interval};
 
 /// The smallest squared length a vector can be scaled to unit length from.
 const UNIT_LENGTH_SQ_MIN: f64 = 1e-20;
@@ -83,17 +84,17 @@ pub(crate) struct Cvec<'a> {
     /// The side the curve is looked at from: `1` above, `-1` below, `0` neither.
     pub side: i8,
     /// The curve's parameter range, for choosing a side when there is none.
-    pub range: (f64, f64),
+    pub range: Interval,
     data: Option<CurveDerivs>,
 }
 
 impl<'a> Cvec<'a> {
-    pub(crate) fn new(curve: &'a KernelCurve, t: f64, side: i8, range: (f64, f64)) -> Self {
+    pub(crate) fn new(curve: &'a KernelCurve, t: f64, side: i8) -> Self {
         Self {
             curve,
             t,
             side,
-            range,
+            range: curve.param_range(),
             data: None,
         }
     }
@@ -143,7 +144,7 @@ impl<'a> Cvec<'a> {
         }
         let d2 = self.d(2);
         let side = if self.side == 0 {
-            let mid = 0.5 * (self.range.0 + self.range.1);
+            let mid = self.range.mid_pt();
             if mid < self.t { -1 } else { 1 }
         } else {
             self.side
@@ -214,9 +215,8 @@ impl<'a> Cvec<'a> {
     /// The length of the curve's range: `hi − lo` when bounded (`-1` when reversed), and 100
     /// when not bounded.
     fn range_length(&self) -> f64 {
-        let (lo, hi) = self.range;
-        if lo.is_finite() && hi.is_finite() {
-            if lo <= hi { hi - lo } else { -1.0 }
+        if self.range.bounds == Bounds::Both {
+            self.range.length()
         } else {
             UNBOUNDED_RANGE_LENGTH
         }
@@ -298,7 +298,7 @@ impl<'a> Cvec<'a> {
         let mut t = [p2[0] / l, p2[1] / l, p2[2] / l];
         // The kernel multiplies by -1 rather than negating, which differs for NaN.
         #[allow(clippy::neg_multiply)]
-        if (self.range.1 + self.range.0) * 0.5 < self.t {
+        if self.range.mid_pt() < self.t {
             t = [t[0] * -1.0, t[1] * -1.0, t[2] * -1.0];
         }
         out[0] = t;
@@ -340,6 +340,7 @@ impl<'a> Cvec<'a> {
             root,
             direction,
             scale,
+            ..
         } = self.curve
         {
             let t = (((x[1] - root.y) * direction.y + (x[0] - root.x) * direction.x)
@@ -527,6 +528,7 @@ impl<'a> Cvec<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernel::interval::Interval;
     use cw_math::{Point3, Vector3};
 
     fn circle() -> KernelCurve {
@@ -535,13 +537,14 @@ mod tests {
             normal: Vector3::new(0.0, 0.0, 1.0),
             major: Vector3::new(2.0, 0.0, 0.0),
             ratio: 1.0,
+            subset: Interval::unbounded(),
         }
     }
 
     #[test]
     fn circle_tangent_and_curvature() {
         let c = circle();
-        let mut v = Cvec::new(&c, 0.0, 0, (-std::f64::consts::PI, std::f64::consts::PI));
+        let mut v = Cvec::new(&c, 0.0, 0);
         assert_eq!(v.p(), [2.0, 0.0, 0.0]);
         assert_eq!(v.tangent(), [0.0, 1.0, 0.0]);
         let k = v.curvature();
@@ -555,8 +558,9 @@ mod tests {
             root: Point3::new(0.0, 0.0, 0.0),
             direction: Vector3::new(1.0, 0.0, 0.0),
             scale: 0.0,
+            subset: Interval::unbounded(),
         };
-        let mut v = Cvec::new(&l, 0.5, -1, (0.0, 1.0));
+        let mut v = Cvec::new(&l, 0.5, -1);
         assert_eq!(v.tangent(), [0.0; 3]);
         assert_eq!(v.curvature(), [0.0; 3]);
     }
@@ -565,7 +569,7 @@ mod tests {
     fn circle_tangent_rate_points_to_the_centre() {
         let c = circle();
         let t = 0.7f64;
-        let mut v = Cvec::new(&c, t, 0, (-std::f64::consts::PI, std::f64::consts::PI));
+        let mut v = Cvec::new(&c, t, 0);
         let r = v.tangent_rate();
         assert!((r[0] + t.cos()).abs() < 1e-15 && (r[1] + t.sin()).abs() < 1e-15);
         assert_eq!(r[2], 0.0);
@@ -575,10 +579,10 @@ mod tests {
     fn relax_finds_the_nearest_circle_point() {
         let c = circle();
         let x = [3.0 * 0.7f64.cos(), 3.0 * 0.7f64.sin(), 0.5];
-        let mut v = Cvec::new(&c, 0.3, 0, (-std::f64::consts::PI, std::f64::consts::PI));
+        let mut v = Cvec::new(&c, 0.3, 0);
         assert!(v.relax(x));
         assert!((v.t - 0.7).abs() < 1e-12);
-        let mut w = Cvec::new(&c, 0.3, 0, (-std::f64::consts::PI, std::f64::consts::PI));
+        let mut w = Cvec::new(&c, 0.3, 0);
         assert!(w.tangent_search(x));
         assert!((w.t - 0.7).abs() < 1e-9);
     }
@@ -589,8 +593,9 @@ mod tests {
             root: Point3::new(1.0, 0.0, 0.0),
             direction: Vector3::new(0.0, 1.0, 0.0),
             scale: 2.0,
+            subset: Interval::unbounded(),
         };
-        let mut v = Cvec::new(&l, 0.0, 1, (f64::NEG_INFINITY, f64::INFINITY));
+        let mut v = Cvec::new(&l, 0.0, 1);
         assert!(v.relax([5.0, 3.0, 1.0]));
         assert_eq!((v.t, v.side), (1.5, 0));
     }
@@ -601,8 +606,9 @@ mod tests {
             root: Point3::new(0.0, 0.0, 0.0),
             direction: Vector3::new(1.0, 0.0, 0.0),
             scale: 0.0,
+            subset: Interval::unbounded(),
         };
-        let mut v = Cvec::new(&l, 0.5, 0, (0.0, 1.0));
+        let mut v = Cvec::new(&l, 0.5, 0);
         assert_eq!(v.tangent_rate(), [0.0; 3]);
         assert_eq!(v.tangents().0, -1);
     }
