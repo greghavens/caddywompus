@@ -1118,4 +1118,19 @@ mod tests {
         let mut seeds = Vec::new();
         assert!(!FeatureRevolveFinder::new().seed(&k, &m, wall, &mut seeds));
     }
+
+    #[test]
+    fn a_feature_on_the_pin_wall_gives_way_to_the_pin_revolve() {
+        let (k, _, wall, top) = pin();
+        let m = FrFeatureManager::default();
+        let f = FeatureRevolveFinder::new()
+            .substitute(&k, &m, &[wall])
+            .expect("a revolve");
+        assert!(f.base.faces.contains(&wall) && f.base.faces.contains(&top));
+        assert!(
+            FeatureRevolveFinder::new()
+                .substitute(&k, &m, &[wall, top, 0])
+                .is_none()
+        );
+    }
 }
