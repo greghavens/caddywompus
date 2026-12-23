@@ -6,10 +6,12 @@ use cw_materials::api::native::{names, native_libraries};
 
 #[test]
 fn native_libraries_are_listed_in_name_order_with_their_ids() {
-    let libs = native_libraries("eng").unwrap();
+    let mut libs = native_libraries("eng").unwrap();
     assert_eq!(
         libs.list(),
+        // UTF-16 order: upper case before lower case.
         [
+            ids::PRIVATE_VISUAL,
             ids::ADDITIVE,
             ids::APPEARANCE,
             ids::MATERIAL,
@@ -21,6 +23,7 @@ fn native_libraries_are_listed_in_name_order_with_their_ids() {
         (ids::APPEARANCE, names::APPEARANCE),
         (ids::MATERIAL, names::MATERIAL),
         (ids::NONLINEAR, names::NONLINEAR),
+        (ids::PRIVATE_VISUAL, names::PRIVATE_VISUAL),
     ] {
         assert_eq!(libs.name(id).unwrap(), name);
         assert!(libs.is_native(id));
@@ -30,7 +33,10 @@ fn native_libraries_are_listed_in_name_order_with_their_ids() {
     // The base stores are open but never listed.
     assert!(libs.get(ids::BASE_PHYSICAL).is_some());
     assert!(libs.get(ids::BASE_APPEARANCE).is_some());
-    assert_eq!(libs.count(), 4);
+    assert_eq!(libs.count(), 5);
+    // A native library is not unloaded.
+    assert!(!libs.unload(ids::PRIVATE_VISUAL));
+    assert!(libs.get(ids::PRIVATE_VISUAL).is_some());
 }
 
 #[test]
