@@ -118,7 +118,11 @@ fn loop_parameters(
         let Some(edge) = topo.edge(coedge.edge) else {
             continue;
         };
-        let mut edge_points = curve_samples(&edge.curve);
+        // A degenerate edge (no curve) adds nothing to the outline.
+        let Some(curve) = &edge.curve else {
+            continue;
+        };
+        let mut edge_points = curve_samples(curve);
         if !coedge.forward {
             edge_points.reverse();
         }
