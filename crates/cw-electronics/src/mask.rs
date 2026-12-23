@@ -145,7 +145,9 @@ pub enum PadMask {
 
 /// The mask growth of a pad on one stop layer: `None` when the pad has no stop
 /// opening. `diameter` is its diameter on that side's copper layer (for an SMD
-/// the shorter of its sides).
+/// the shorter of its sides). `on_board` is whether the document's first open
+/// drawing is a board: only there does an own growth pass through the rule's
+/// limits; in a library or schematic it is used as it is.
 #[must_use]
 pub fn pad_stop(
     mask_rule: &Rule,
