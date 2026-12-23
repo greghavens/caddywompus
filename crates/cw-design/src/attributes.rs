@@ -7,10 +7,14 @@
 //! and the attributes are saved with the design. An attribute keeps its record while its
 //! owner is gone (deleted or rolled back); its parent then reads as none.
 //!
-//! A B-Rep face or edge is named by a product-data naming tag (one naming entry for the
-//! body, the entity's id within it and whether it is a face or an edge), and its
-//! attributes are kept under that name: they follow the name the modelling layer gives
-//! the entity, and read as parentless while the body is gone.
+//! A B-Rep face or edge is named by a product-data naming tag, and its attributes are kept
+//! under that name. When the compute tracks naming, the tag is the one it reports for the
+//! entity, and the attributes belong to every entity whose reported tag matches it (the
+//! same entries, one for one): the pieces of a split entity all carry them, the first
+//! being the parent and the rest the other parents, while a merged entity, whose tag
+//! holds the entries of both, carries neither's. Otherwise the tag is made from the body,
+//! the entity's id within it and whether it is a face or an edge. Attributes read as
+//! parentless while no entity carries their name.
 //!
 //! [`Design::find_attributes`] searches the attributes of the objects inside the design
 //! (not those on the design itself). Each pattern is either an exact, case-sensitive
