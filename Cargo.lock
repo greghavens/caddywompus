@@ -2303,6 +2303,7 @@ dependencies = [
  "cw-nurbs",
  "cw-sab",
  "cw-sheetmetal",
+ "cw-sketch",
  "cw-topology",
  "cw-units",
  "cw-zip",
