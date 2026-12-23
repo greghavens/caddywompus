@@ -72,7 +72,11 @@ pub trait ImageGeometryHost {
 /// cut at its last `.` (so `a.b.png` gives `a.b` and `.png` gives the empty name).
 #[must_use]
 pub fn image_base_name(image: &EmbeddedImage) -> String {
-    let name = image.filename.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = image
+        .filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
     match name.rfind('.') {
         Some(i) => name[..i].to_owned(),
         None => name.to_owned(),
