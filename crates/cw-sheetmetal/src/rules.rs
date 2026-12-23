@@ -175,6 +175,12 @@ struct RuleData {
     guid: Option<String>,
     /// The eight value expressions in [`RuleValueKind::index`] order.
     values: [String; 8],
+    /// The eight evaluated values in **cm**, stored together with their expressions: the set
+    /// routine evaluates through `RuleParameterizer::checkAndEvaluateExpression` and stores the
+    /// resulting `ParameterValue<double>`, the thickness refresh writes the re-evaluated
+    /// dependents back, and the read path returns the stored value without evaluating
+    /// (§4.3, UNCERTAIN.md SM-16). Filled at construction by `store_evaluated_numbers`.
+    numbers: [f64; 8],
     relief_shape: BendReliefShapes,
     two_bend_shape: TwoBendReliefShapes,
     /// The two-bend placement as stored internally (Intersection 0, Tangent 1, Vertex 2);
@@ -206,6 +212,9 @@ impl RuleData {
                 String::new(),
                 String::new(),
             ],
+            // Placeholder until the expressions are complete; the only constructor caller
+            // (`built_in_rule`) finishes the values and calls `store_evaluated_numbers`.
+            numbers: [0.0; 8],
             relief_shape: BendReliefShapes::Straight,
             two_bend_shape: TwoBendReliefShapes::TrimToBend,
             two_bend_placement: 0,
@@ -254,36 +263,29 @@ fn unit_context() -> UnitContext {
     UnitContext::for_system(UnitSystem::CentimeterGram)
 }
 
-/// Evaluates one value expression against an explicit thickness, in cm. The set-time checks
-/// and the thickness refresh keep every stored expression evaluatable, so a failure here is
-/// an internal inconsistency; the condition literal is unverified (see UNCERTAIN.md).
-fn eval_with(text: &str, units: &str, thickness: f64) -> Result<f64, SheetMetalError> {
-    let scope = RuleScope { thickness };
-    // `evaluate_expression` returns the value in internal units (cm); bare numbers read in
-    // `units` (the rule's `"mm"` / `"in"`), explicit units win.
-    evaluate_expression(text, units, &unit_context(), &scope)
-        .map_err(|_| SheetMetalError::InternalValidation("ruleValue"))
-}
-
-/// Evaluates a rule value expression against the rule's current thickness, in cm.
-fn evaluate(rule: &RuleData, kind: RuleValueKind) -> Result<f64, SheetMetalError> {
-    if kind == RuleValueKind::Thickness {
-        // The thickness expression never references `Thickness` (§4.3 pre-rejection), so the
-        // scope value is irrelevant here.
-        return eval_with(&rule.values[0], &rule.units, 0.0);
+/// Stores the evaluated value (cm) of every kind, evaluating each expression against the
+/// stored thickness — the product's set routine does this at every write and the thickness
+/// refresh at every thickness change, so a freshly built rule carries evaluated parameters
+/// from the start (§4.3, UNCERTAIN.md SM-16). The built-in expressions are fixed constants
+/// that always evaluate; a failure here is a crate bug, not a runtime condition.
+fn store_evaluated_numbers(data: &mut RuleData) {
+    let thickness = evaluate_expression(
+        &data.values[RuleValueKind::Thickness.index()],
+        &data.units,
+        &unit_context(),
+        // The thickness expression never references `Thickness` (the set-time pre-rejection
+        // rejects every text containing it), so the scope value is irrelevant here.
+        &RuleScope { thickness: 0.0 },
+    )
+    .expect("the built-in thickness expression evaluates");
+    for (index, text) in data.values.iter().enumerate() {
+        data.numbers[index] = if index == RuleValueKind::Thickness.index() {
+            thickness
+        } else {
+            evaluate_expression(text, &data.units, &unit_context(), &RuleScope { thickness })
+                .expect("the built-in value expressions evaluate")
+        };
     }
-    let thickness = evaluate(rule, RuleValueKind::Thickness)?;
-    eval_with(&rule.values[kind.index()], &rule.units, thickness)
-}
-
-/// Evaluates one value against an explicit thickness — the whole-rule Round check with a new
-/// thickness already in the rule copy (§4.3 step 4).
-fn evaluate_with(
-    rule: &RuleData,
-    kind: RuleValueKind,
-    thickness: f64,
-) -> Result<f64, SheetMetalError> {
-    eval_with(&rule.values[kind.index()], &rule.units, thickness)
 }
 
 /// The shared value-set routine `FUN_18075c480` (§4.3), used by the `expression` setter and
@@ -310,17 +312,18 @@ fn set_rule_value(
 
     let mut data = rule.data.borrow_mut();
 
-    // 2. Evaluate with the rule's units and the rule's current thickness.
-    let thickness = {
+    // 2. Evaluate with the rule's units and the rule's current thickness (the stored value —
+    //    the read path never evaluates, so no evaluation runs before this write).
+    let new_value = {
         let scope = RuleScope {
-            thickness: evaluate(&data, RuleValueKind::Thickness)?,
+            thickness: data.numbers[RuleValueKind::Thickness.index()],
         };
         evaluate_expression(text, &data.units, &unit_context(), &scope)
             .map_err(|_| SheetMetalError::BadApi("Invalid expression"))?
     };
 
     // 3. The per-kind lower bound on the evaluated value in cm.
-    check_bound(kind.bits(), thickness)?;
+    check_bound(kind.bits(), new_value)?;
 
     // 4. The thickness refresh (§4.3 thickness row): `updateSMRuleParametersForThicknessChangeWithChecks`
     //    re-evaluates every dependent expression against the new thickness and re-checks each
@@ -329,11 +332,20 @@ fn set_rule_value(
     //    with `"Thickness set failed: " + report`. The refresh bounds are strict (`value < min`
     //    fails), unlike the at-or-below set-time check, and the bend radius additionally
     //    rejects values within 1e-6 of its 0.001 bound. On success the re-evaluated values are
-    //    written back; that write-back is not observable here because the model evaluates
-    //    expressions on demand. A failure fails the call and changes nothing.
+    //    collected and written back with the commit below; a failure fails the call and changes
+    //    nothing.
+    let mut refreshed: Vec<(RuleValueKind, f64)> = Vec::new();
     if kind == RuleValueKind::Thickness {
+        let scope = RuleScope {
+            thickness: new_value,
+        };
         for &dependent in &REFRESH_CHECK_ORDER {
-            let Ok(value) = evaluate_with(&data, dependent, thickness) else {
+            let Ok(value) = evaluate_expression(
+                &data.values[dependent.index()],
+                &data.units,
+                &unit_context(),
+                &scope,
+            ) else {
                 return Err(SheetMetalError::ThicknessUpdateFailed(
                     THICKNESS_REFRESH_REPORT.to_owned(),
                 ));
@@ -351,30 +363,39 @@ fn set_rule_value(
                     fmt6(min)
                 )));
             }
+            refreshed.push((dependent, value));
         }
     }
 
     // 5. The whole-rule Round relief check (§4.3 step 5, validateRoundBendReliefInputs): the
     //    decompiled switch runs it for every kind after the kind-specific work — for a
     //    thickness set, after the refresh above. With the new value in the rule, a Round relief
-    //    needs depth >= 0.5 * width (equality allowed), whichever value is being set. For a
-    //    thickness set, the dependent values are evaluated against the **new** thickness (the
-    //    copy carries it).
+    //    needs depth >= 0.5 * width (equality allowed), whichever value is being set. The check
+    //    reads the stored parameters — the product reads the stored `ParameterValue<double>`s
+    //    here and runs no evaluation — so a thickness set uses the refreshed width/depth and
+    //    every other kind reads the values stored against the current thickness.
     if data.relief_shape == BendReliefShapes::Round {
-        let scope_thickness = if kind == RuleValueKind::Thickness {
-            thickness
-        } else {
-            evaluate(&data, RuleValueKind::Thickness)?
-        };
         let width = if kind == RuleValueKind::ReliefWidth {
-            thickness
+            new_value
+        } else if kind == RuleValueKind::Thickness {
+            refreshed
+                .iter()
+                .find(|&&(dep, _)| dep == RuleValueKind::ReliefWidth)
+                .map(|&(_, value)| value)
+                .expect("the refresh covers every dependent")
         } else {
-            evaluate_with(&data, RuleValueKind::ReliefWidth, scope_thickness)?
+            data.numbers[RuleValueKind::ReliefWidth.index()]
         };
         let depth = if kind == RuleValueKind::ReliefDepth {
-            thickness
+            new_value
+        } else if kind == RuleValueKind::Thickness {
+            refreshed
+                .iter()
+                .find(|&&(dep, _)| dep == RuleValueKind::ReliefDepth)
+                .map(|&(_, value)| value)
+                .expect("the refresh covers every dependent")
         } else {
-            evaluate_with(&data, RuleValueKind::ReliefDepth, scope_thickness)?
+            data.numbers[RuleValueKind::ReliefDepth.index()]
         };
         if depth < 0.5 * width {
             return Err(SheetMetalError::BadApi("Invalid bend relief inputs"));
@@ -382,7 +403,14 @@ fn set_rule_value(
     }
 
     // Commit: one rule-update request (§4.3 step 5); in this model the checked in-place write.
+    // The commit stores the expression and its evaluated value together (§4.3: the set routine
+    // stores the `ParameterValue<double>`), and a successful refresh writes the re-evaluated
+    // dependents back with it.
     data.values[kind.index()] = text.to_owned();
+    data.numbers[kind.index()] = new_value;
+    for (dependent, value) in refreshed {
+        data.numbers[dependent.index()] = value;
+    }
     data.change_version += 1;
     Ok(())
 }
@@ -1092,12 +1120,15 @@ impl SheetMetalRuleValue {
         set_rule_value(&self.rule, self.kind, text).inspect_err(log)
     }
 
-    /// `value` getter (§4.3): the evaluated value in **cm**. Stored expressions stay
-    /// evaluatable (set-time checks plus the thickness refresh), so this evaluates the
-    /// current text against the current thickness.
+    /// `value` getter (§4.3): the value in **cm**. The product's set routine evaluates the
+    /// expression and stores the `ParameterValue<double>` (value plus expression), and this
+    /// getter returns the stored evaluated value — the product's read path never evaluates
+    /// (UNCERTAIN.md SM-16, settled 2026-12-22). The read path's own failure literals —
+    /// `"InternalValidationError : rule_"` (value object without a rule) and
+    /// `"InternalValidationError : 0"` (unknown kind) — are unrepresentable in this model, so
+    /// the `Err` arm is never constructed.
     pub fn value(&self) -> Result<f64, SheetMetalError> {
-        let data = self.rule.data.borrow();
-        evaluate(&data, self.kind)
+        Ok(self.rule.data.borrow().numbers[self.kind.index()])
     }
 
     /// `value` setter (§4.3): replaces the expression with a constant **in cm** — the number
@@ -1165,6 +1196,8 @@ fn built_in_rule(index: usize) -> Rc<RefCell<RuleData>> {
     // Three-bend corner: Round with Radius, radius Thickness.
     data.three_bend_shape = ThreeBendReliefShapes::RoundWithRadius;
     data.values[RuleValueKind::ThreeBendRadius.index()] = "Thickness".to_owned();
+    // The rule carries evaluated parameters from the start (§4.3, UNCERTAIN.md SM-16).
+    store_evaluated_numbers(&mut data);
     // K factor 0.44 (linear unfold method).
     data.unfold_method = Some(UnfoldMethod {
         method_type: LINEAR_UNFOLD_METHOD,
