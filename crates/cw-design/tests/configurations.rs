@@ -783,6 +783,8 @@ fn insert_columns_switch_referenced_configurations() {
         .add_config_insert_standard_column(&top, &plain_occ)
         .unwrap();
     assert!(d.config_replace_designs(&scol).unwrap().is_empty());
+    assert_eq!(code(d.config_replace_design_by_id(&scol, "")), 3);
+    assert_eq!(d.config_replace_design_by_id(&scol, "x").unwrap(), None);
     let sidx = d
         .config_columns(&top)
         .unwrap()
