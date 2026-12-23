@@ -207,7 +207,7 @@ fn unit_derivatives(d1: Vector3, d2: Vector3, d3: Vector3) -> Option<[Vector3; 3
 /// normal follows them.
 fn side_normals(side: &Side, p: cw_math::Point3, c1: Vector3, c2: Vector3) -> Option<[Vector3; 3]> {
     let surface = &side.surface;
-    let uv = surface.parameter_at_point(p).ok()?;
+    let uv = crate::loops::project_uv(surface, p)?;
     let d = surface.evaluate(uv, 3).ok()?;
     let (su, sv) = (d.du, d.dv);
     let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
