@@ -1637,10 +1637,11 @@ impl Cage {
         if self.raw_vertex(end).expect("live vertex").orientation == Some(twin) {
             self.vertex_mut(end).orientation = Some(tail_twin);
         }
-        let direction = if faces.len() == 2 {
-            VertexDirection::North
-        } else {
+        // The new vertex faces north unless the edge was a loop.
+        let direction = if start == end {
             VertexDirection::Invalid
+        } else {
+            VertexDirection::North
         };
         self.set_orientation(middle, Some(tail_link), direction);
         for face in faces {
