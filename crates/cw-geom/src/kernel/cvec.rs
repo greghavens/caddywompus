@@ -26,7 +26,7 @@ pub(crate) const RESNOR: f64 = 1e-10;
 /// The kernel's absolute resolution; the application reports this same value at run time.
 pub(crate) const RESABS: f64 = 1e-6;
 /// The kernel's "no value" marker.
-const NULL_VALUE: f64 = 1e37;
+pub(crate) const NULL_VALUE: f64 = 1e37;
 /// The kernel's large value, `√1e37`.
 const LARGE_VALUE: f64 = f64::from_bits(0x43C5_F155_6383_BEAE);
 /// The range length point inversion assumes on a curve without a bounded range.
