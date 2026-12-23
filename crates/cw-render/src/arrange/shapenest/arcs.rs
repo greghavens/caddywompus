@@ -7,6 +7,8 @@ use super::mem::near;
 /// Run-time constants of the nester.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Consts {
+    /// π in single precision.
+    pub(crate) pi: f32,
     /// 2π in single precision.
     pub(crate) two_pi: f32,
     /// Coincident-point tolerance.
