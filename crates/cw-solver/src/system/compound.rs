@@ -70,9 +70,12 @@ pub(super) struct Prepared {
 pub(super) enum Shape {
     /// No pieces: the constraint is solved as itself.
     Direct,
-    /// No pieces and never met: it contributes no rows (a symmetry of two points on one
-    /// body).
+    /// No pieces and never met: it contributes no rows (a symmetry of two points on the
+    /// line's own body).
     Empty,
+    /// Pieces made when the constraint was created and kept by every later build (a
+    /// symmetry of two points on one body).
+    Kept,
     /// Pieces that are never re-snapped.
     Single,
     /// Point-point stick: `[A ~ stick, stick end ~ B]`.
@@ -1093,7 +1096,8 @@ impl ConstraintSystem {
     }
 
     /// The symmetry of point `l1` on `b1` and point `l2` on `b2` about line `a → b` on
-    /// body `lb` (its value is zero). Both points on one body: no pieces, never met. A
+    /// body `lb` (its value is zero). Both points on one body: the pieces made at creation
+    /// ([`Self::build_at_creation`]), or none and never met on the line's body. A
     /// point on the line's body: the other point coincides with its mirror image, fixed
     /// on that body. Otherwise a helper stick keeps both points on one line
     /// perpendicular to the symmetry line (parallel to its normal, through the points'
@@ -1113,7 +1117,10 @@ impl ConstraintSystem {
         b: Local,
     ) -> (Shape, Vec<(u64, Constraint2D)>) {
         if b1 == b2 {
-            return (Shape::Empty, Vec::new());
+            return match self.prepared.get(&id) {
+                Some(p) if p.shape == Shape::Kept => (Shape::Kept, p.pieces.clone()),
+                _ => (Shape::Empty, Vec::new()),
+            };
         }
         let (p1, p2) = (self.world_point(b1, l1), self.world_point(b2, l2));
         let la = self.world_point(lb, a);
@@ -1177,6 +1184,71 @@ impl ConstraintSystem {
             },
         ));
         (Shape::Single, pieces)
+    }
+
+    /// The pieces a constraint makes when it is created. A symmetry of two points on one
+    /// body (not the line's body) keeps the segment between them parallel to the line's
+    /// normal (the segment's direction, or the normal itself when the points are within the
+    /// linear tolerance of each other) and its midpoint on the line, from the geometry at
+    /// creation; no later build replaces them.
+    pub(super) fn build_at_creation(&mut self, id: usize, c: &Constraint2D) {
+        let Constraint2D::MirroredPoints {
+            geom,
+            local1,
+            local2,
+            line1,
+            line1_body,
+            line2,
+            line2_body,
+        } = c
+        else {
+            return;
+        };
+        let (Some(b1), Some(b2)) = (geom.body_a, geom.body_b) else {
+            return;
+        };
+        let lb = *line1_body;
+        if b1 != b2 || b1 == lb || *line2_body != lb {
+            return;
+        }
+        let lin = self.tol.linear_tolerance();
+        let (p1, p2) = (self.world_point(b1, *local1), self.world_point(b2, *local2));
+        let la = self.world_point(lb, *line1);
+        let dir = self.world_point(lb, *line2).minus(la).unit();
+        let n = V2::new(-dir.y, dir.x);
+        let seg = p2.minus(p1);
+        let u = if seg.len() >= lin { seg.unit() } else { n };
+        let mid = p1.plus(seg.scale(0.5));
+        let pieces = vec![
+            (
+                self.next_seq(),
+                Constraint2D::Parallel {
+                    geom: pair(b1, lb),
+                    dir1: dir_to_local(self.pose_of(b1), u),
+                    dir2: dir_to_local(self.pose_of(lb), n),
+                },
+            ),
+            (
+                self.next_seq(),
+                Constraint2D::PointOnLine {
+                    geom: pair(b1, lb),
+                    point: to_local(self.pose_of(b1), mid),
+                    line1: *line1,
+                    line2: *line2,
+                },
+            ),
+        ];
+        self.prepared.insert(
+            id,
+            Prepared {
+                value: c.value().unwrap_or(0.0),
+                sense: false,
+                kind: c.kind_name(),
+                fixed: self.radii_fixed(c),
+                pieces,
+                shape: Shape::Kept,
+            },
+        );
     }
 
     /// Whether each point already sits on a line perpendicular to direction `dir`: the
