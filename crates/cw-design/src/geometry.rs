@@ -357,6 +357,7 @@ struct Tool {
 
 /// The live feature inputs the body build reads, in timeline order: the geometry record
 /// and the parameter values by role.
+#[derive(Clone)]
 pub(crate) struct LiveFeature<'a> {
     pub index: u64,
     pub geometry: &'a FeatureGeometry,
