@@ -540,10 +540,12 @@ impl ConeSense {
     }
 
     /// The kernel cone's axis and signed half angle: the radius grows by
-    /// `tan(half)` per unit along the axis.
+    /// `tan(half)` per unit along the axis. A negative cosine turns the sine's
+    /// sign over while the axial step stays positive, so the slope is
+    /// `sine / cosine`.
     #[must_use]
     pub fn kernel_axis_and_half_angle(self, axis: Vector3) -> (Vector3, f64) {
-        (axis, (self.sine / self.cosine.abs()).atan())
+        (axis, (self.sine / self.cosine).atan())
     }
 
     /// The record's normal at `q`: away from the axis tilted back by the half angle,
