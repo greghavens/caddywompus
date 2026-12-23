@@ -1,0 +1,9 @@
+[package]
+name = "cw-law"
+description = "Law expressions: the parser, sizes, evaluator, symbolic derivative and simplifier used by sweeps, variable fillets and the binary body format."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
