@@ -1007,3 +1007,25 @@ fn group_frames_compose_through_nested_groups() {
     assert!(k.group(1).is_some());
     assert_eq!(k.group_bodies(1), Some(&[0usize][..]));
 }
+
+#[test]
+fn a_line_line_distance_solves_to_parallel_lines_at_the_distance() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.5, 2.0, 0.2));
+    let h = s
+        .add_constraint(Constraint2D::LineLineDistance {
+            geom: pair(0, 1),
+            a1: Local::pt(0.0, 0.0),
+            a2: Local::pt(1.0, 0.0),
+            b1: Local::pt(0.0, 0.0),
+            b2: Local::pt(1.0, 0.0),
+            value: 3.0,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    let (_, y, angle) = pose(&s, 1);
+    assert!(angle.sin().abs() < 1e-6, "angle {angle}");
+    assert!((y.abs() - 3.0).abs() < 1e-6, "y {y}");
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+}
