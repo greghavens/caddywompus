@@ -2496,3 +2496,52 @@ pub(crate) struct SubPatch {
     pub pairs: std::collections::BTreeMap<i32, i32>,
     pub nodes: std::collections::BTreeMap<i32, i32>,
 }
+
+impl PatchMesh {
+    /// Carries the crease records copied into a sub-patch over to its own
+    /// edges through `pairs` (larger patch pair to sub-patch pair): a
+    /// record with both creased edges in the sub-patch is renamed; with
+    /// one, it becomes that edge and the complement of the spoke opposite
+    /// it round the node; with none, it goes.
+    pub(crate) fn remap_creases(&mut self, pairs: &std::collections::BTreeMap<i32, i32>) {
+        for n in 0..self.nodes.len() as i32 {
+            let Some(&(lo, hi)) = self.creases.get(&n) else {
+                continue;
+            };
+            let lo_new = if lo >= 0 {
+                pairs.get(&lo).copied()
+            } else {
+                None
+            };
+            let hi_new = if hi >= 0 {
+                pairs.get(&hi).copied()
+            } else {
+                None
+            };
+            let one = match (lo_new, hi_new) {
+                (Some(a), Some(b)) => {
+                    self.creases.insert(n, (a, b));
+                    continue;
+                }
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => {
+                    self.creases.remove(&n);
+                    continue;
+                }
+            };
+            let mut ring = NodeRing::new(self, n);
+            let start = ring.idx;
+            loop {
+                if ring.cur != NONE && ring.cur >> 1 == one && ring.sub == 0 {
+                    break;
+                }
+                ring.back(self);
+                if ring.idx == start {
+                    break;
+                }
+            }
+            let target = (ring.idx + 2).rem_euclid(4);
+            self.creases.insert(n, (one, !target));
+        }
+    }
+}
