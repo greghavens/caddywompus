@@ -18,14 +18,20 @@
 //! no assignment back is needed. Setting Metric SI or Imperial immediately changes
 //! every default unit to match the system and discards any staged custom changes.
 //! `forceUnit` is staged in the copy and commits by assigning the object back; on
-//! commit the active unit system automatically becomes Custom unless the staged
-//! choice is identical to the force unit of the system that is already active.
+//! commit the active unit system first becomes Custom, unless the staged choice is
+//! identical to the active force unit, and then only the force unit changes.
+//!
+//! # Unit sets (§14.1)
+//!
+//! Each system has a default unit per [`UnitQuantity`]: Metric SI and Imperial use
+//! fixed sets, Custom activates the document's stored custom set, so committed
+//! custom values come back after a switch away and back.
 
 use cw_expr::{
     NoVariables, evaluate_expression, is_valid_expression, standardize_error_code,
     standardize_expression,
 };
-use cw_units::{UnitContext, UnitError, UnitSystem, convert, force_unit_string};
+use cw_units::{UnitContext, UnitError, UnitSystem, convert, force_unit_string, parse_unit};
 
 use crate::enums::{ForceUnits, SimulationUnitSystems};
 use crate::error::{ErrorCode, SimError, internal_validation_message};
@@ -55,25 +61,144 @@ pub fn internal_pressure_to_pa(value: f64) -> f64 {
     value * INTERNAL_PRESSURE_TO_PA
 }
 
-/// The document's units state: the active simulation unit system and its force unit.
+/// The quantities of a simulation unit set (§14.1), in table order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnitQuantity {
+    /// Length.
+    Length,
+    /// Mass.
+    Mass,
+    /// Time.
+    Time,
+    /// Force.
+    Force,
+    /// Pressure.
+    Pressure,
+    /// Temperature.
+    Temperature,
+    /// Energy.
+    Energy,
+    /// Power.
+    Power,
+    /// Acceleration.
+    Acceleration,
+    /// Flow rate.
+    FlowRate,
+    /// Angle.
+    Angle,
+    /// Velocity.
+    Velocity,
+    /// Viscosity.
+    Viscosity,
+    /// Voltage.
+    Voltage,
+    /// Electric current.
+    Current,
+    /// Electric resistance.
+    Resistance,
+}
+
+impl UnitQuantity {
+    /// Every quantity, in table order.
+    pub const ALL: [Self; 16] = [
+        Self::Length,
+        Self::Mass,
+        Self::Time,
+        Self::Force,
+        Self::Pressure,
+        Self::Temperature,
+        Self::Energy,
+        Self::Power,
+        Self::Acceleration,
+        Self::FlowRate,
+        Self::Angle,
+        Self::Velocity,
+        Self::Viscosity,
+        Self::Voltage,
+        Self::Current,
+        Self::Resistance,
+    ];
+
+    /// The position in a unit set.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The Metric SI default units (§14.1), per [`UnitQuantity`].
+pub const METRIC_SI_UNITS: [&str; 16] = [
+    "mm", "kg", "s", "N", "MPa", "K", "J", "W", "m/s^2", "CMH", "deg", "m/s", "N*s/m^2", "V", "A",
+    "ohm",
+];
+
+/// The Imperial default units (§14.1), per [`UnitQuantity`].
+pub const IMPERIAL_UNITS: [&str; 16] = [
+    "in",
+    "lbmass",
+    "s",
+    "lbforce",
+    "psi",
+    "F",
+    "Btu",
+    "Btu/s",
+    "ft/s^2",
+    "CFM",
+    "deg",
+    "ft/s",
+    "lbforce*s/ft^2",
+    "V",
+    "A",
+    "ohm",
+];
+
+/// The custom unit set a new document starts with, per [`UnitQuantity`].
+pub const INITIAL_CUSTOM_UNITS: [&str; 16] = [
+    "mm", "kg", "s", "N", "MPa", "degC", "J", "W", "m/s^2", "m^3/h", "deg", "m/s", "N*s/m^2", "V",
+    "A", "ohm",
+];
+
+/// The force unit a unit string names, if it is one of the [`ForceUnits`].
+#[must_use]
+pub fn force_unit_of(unit: &str) -> Option<ForceUnits> {
+    [
+        ForceUnits::NewtonForceUnit,
+        ForceUnits::DyneForceUnit,
+        ForceUnits::PoundForceUnit,
+        ForceUnits::OunceForceUnit,
+        ForceUnits::TonForceUnit,
+    ]
+    .into_iter()
+    .find(|f| force_unit_name(*f) == Some(unit))
+}
+
+/// The unit string of a concrete force unit; `None` for the default alias
+/// and the unknown value.
+#[must_use]
+pub fn force_unit_name(unit: ForceUnits) -> Option<&'static str> {
+    cw_units::ForceUnits::from_api(unit.api_value()).and_then(cw_units::ForceUnits::unit_string)
+}
+
+/// The document's units state: the active simulation unit system and the
+/// document's stored custom unit set.
 ///
-/// Metric SI resolves the force unit to the newton, Imperial to pound-force. A Custom
-/// system keeps whatever force unit was active when it was chosen; the values the
-/// defaults take on a switch to Custom are UNCERTAIN U-22 (registered in
-/// `UNCERTAIN.md`), so this port leaves them unchanged.
+/// Metric SI and Imperial use their fixed unit sets. Custom activates the
+/// stored custom set: each quantity keeps whatever unit it holds there, so
+/// committed custom values come back after a switch away and back. A new
+/// document's custom set is [`INITIAL_CUSTOM_UNITS`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimUnitsState {
     pub(crate) system: SimulationUnitSystems,
-    pub(crate) active_force_unit: Option<ForceUnits>,
+    pub(crate) custom: [String; 16],
 }
 
 impl SimUnitsState {
-    /// A fresh document: Metric SI with the newton as force unit.
+    /// A fresh document: Metric SI, with the initial custom set stored.
     #[must_use]
     pub fn new() -> Self {
         Self {
             system: SimulationUnitSystems::MetricSIUnitSystem,
-            active_force_unit: Some(ForceUnits::NewtonForceUnit),
+            custom: INITIAL_CUSTOM_UNITS.map(str::to_owned),
         }
     }
 
@@ -83,47 +208,50 @@ impl SimUnitsState {
         self.system
     }
 
-    /// Sets the unit system directly; an invalid value fails with code 3 (§14.1).
-    ///
-    /// Metric SI and Imperial immediately resolve the force unit (newton and
-    /// pound-force); Custom applies immediately and leaves the force unit unchanged
-    /// (U-22).
+    /// Sets the unit system directly; an invalid value fails with code 3
+    /// (§14.1). The stored custom set is untouched; Custom activates it.
     pub fn set_unit_system(&mut self, value: i32) -> Result<(), SimError> {
-        let system = SimulationUnitSystems::from_api(value)
+        self.system = SimulationUnitSystems::from_api(value)
             .ok_or_else(|| bad_api("the unit system value is not a valid SimulationUnitSystems"))?;
-        self.system = system;
-        self.active_force_unit = match system {
-            SimulationUnitSystems::MetricSIUnitSystem => Some(ForceUnits::NewtonForceUnit),
-            SimulationUnitSystems::ImperialUnitSystem => Some(ForceUnits::PoundForceUnit),
-            // Custom applies immediately; the force unit it takes is U-22.
-            SimulationUnitSystems::CustomUnitSystem => self.active_force_unit,
-        };
         Ok(())
     }
 
-    /// The document's active force unit; `None` when a Custom system has none (then
-    /// `getForceUnitString` fails with code 2, and `DefaultForceUnit` resolves to
-    /// nothing).
+    /// The active default unit of a quantity.
     #[must_use]
-    pub const fn active_force_unit(&self) -> Option<ForceUnits> {
-        self.active_force_unit
-    }
-
-    /// The document's default **length** unit, the units manager's default unit
-    /// parameter (§14.2): mm for Metric SI, in for Imperial, cm for Custom (the
-    /// internal length unit; U-22).
-    #[must_use]
-    pub const fn default_length_unit(&self) -> &'static str {
+    pub fn unit(&self, quantity: UnitQuantity) -> &str {
         match self.system {
-            SimulationUnitSystems::MetricSIUnitSystem => "mm",
-            SimulationUnitSystems::ImperialUnitSystem => "in",
-            SimulationUnitSystems::CustomUnitSystem => "cm",
+            SimulationUnitSystems::MetricSIUnitSystem => METRIC_SI_UNITS[quantity.index()],
+            SimulationUnitSystems::ImperialUnitSystem => IMPERIAL_UNITS[quantity.index()],
+            SimulationUnitSystems::CustomUnitSystem => &self.custom[quantity.index()],
         }
     }
 
-    /// The expression context of the active system: the design unit system whose
-    /// length and mass units match (Metric SI maps to metre-kilogram, Imperial to
-    /// foot-pound, Custom to the centimetre-gram base context).
+    /// The stored custom unit of a quantity (active only under Custom).
+    #[must_use]
+    pub fn custom_unit(&self, quantity: UnitQuantity) -> &str {
+        &self.custom[quantity.index()]
+    }
+
+    /// The document's active force unit; `None` when the active force unit
+    /// string names none of the [`ForceUnits`] (then `getForceUnitString`
+    /// fails with code 2).
+    #[must_use]
+    pub fn active_force_unit(&self) -> Option<ForceUnits> {
+        force_unit_of(self.unit(UnitQuantity::Force))
+    }
+
+    /// The document's default **length** unit, the units manager's default
+    /// unit parameter (§14.2): the active set's length unit.
+    #[must_use]
+    pub fn default_length_unit(&self) -> &str {
+        self.unit(UnitQuantity::Length)
+    }
+
+    /// The expression context of the active system: the design unit system
+    /// whose length and mass units match (Metric SI maps to metre-kilogram,
+    /// Imperial to foot-pound); Custom uses the custom set's length and mass
+    /// units, falling back to centimetre and gram for a unit the parser does
+    /// not know.
     #[must_use]
     pub fn unit_context(&self) -> UnitContext {
         match self.system {
@@ -133,18 +261,13 @@ impl SimUnitsState {
             SimulationUnitSystems::ImperialUnitSystem => {
                 UnitContext::for_system(UnitSystem::FootPound)
             }
-            SimulationUnitSystems::CustomUnitSystem => UnitContext::for_system(UnitSystem::Custom),
-        }
-    }
-
-    /// The force unit the given system resolves to, for the commit rule: Metric SI
-    /// newton, Imperial pound-force, Custom none.
-    #[must_use]
-    pub const fn system_force_unit(system: SimulationUnitSystems) -> Option<ForceUnits> {
-        match system {
-            SimulationUnitSystems::MetricSIUnitSystem => Some(ForceUnits::NewtonForceUnit),
-            SimulationUnitSystems::ImperialUnitSystem => Some(ForceUnits::PoundForceUnit),
-            SimulationUnitSystems::CustomUnitSystem => None,
+            SimulationUnitSystems::CustomUnitSystem => {
+                let base = UnitContext::for_system(UnitSystem::Custom);
+                UnitContext::custom(
+                    parse_unit(self.custom_unit(UnitQuantity::Length)).unwrap_or(base.length),
+                    parse_unit(self.custom_unit(UnitQuantity::Mass)).unwrap_or(base.mass),
+                )
+            }
         }
     }
 }
@@ -214,9 +337,8 @@ impl SimDefaultUnits {
     /// * an invalid value fails with code 3;
     /// * Metric SI or Imperial immediately change every default unit to match the
     ///   system and discard any staged custom changes in the copy;
-    /// * Custom applies immediately; the values the defaults take on that switch are
-    ///   UNCERTAIN U-22, so this port leaves the force unit unchanged and keeps the
-    ///   staged choice.
+    /// * Custom applies immediately and activates the document's stored custom
+    ///   set; unlike Metric SI and Imperial, staged edits in the copy are kept.
     pub fn set_unit_system(&mut self, value: i32) -> Result<(), SimError> {
         if self.closed_document {
             return Err(bad_api(
@@ -266,18 +388,22 @@ impl SimDefaultUnits {
 
     /// The commit rule of §14.1: assigns the staged force unit to the document state.
     ///
-    /// On commit the active unit system automatically becomes `CustomUnitSystem`,
-    /// unless the staged choice is identical to the force unit of the system that is
-    /// already active. With nothing staged the document state is unchanged.
+    /// Nothing changes when the staged choice is identical to the active force
+    /// unit. Otherwise the active unit system first becomes `CustomUnitSystem`
+    /// (activating the stored custom set), then only the force unit of that set
+    /// changes. With nothing staged the document state is unchanged.
     pub fn commit(&self, target: &mut SimUnitsState) {
         let Some(staged) = self.staged_force_unit else {
             return;
         };
-        let same_as_active = SimUnitsState::system_force_unit(target.unit_system()) == Some(staged);
-        target.active_force_unit = Some(staged);
-        if !same_as_active {
-            target.system = SimulationUnitSystems::CustomUnitSystem;
+        if target.active_force_unit() == Some(staged) {
+            return;
         }
+        let Some(name) = force_unit_name(staged) else {
+            return;
+        };
+        target.system = SimulationUnitSystems::CustomUnitSystem;
+        target.custom[UnitQuantity::Force.index()] = name.to_owned();
     }
 
     /// The document state the copy currently reflects (the state written directly by
@@ -475,7 +601,8 @@ mod tests {
         }
         // A Custom system with no force unit: Default fails with code 2 too.
         let mut custom = SimUnitsState::new();
-        custom.active_force_unit = None;
+        custom.system = SimulationUnitSystems::CustomUnitSystem;
+        custom.custom[UnitQuantity::Force.index()] = "kN".to_owned();
         let mgr2 = SimUnitsManager::new(&custom);
         assert_eq!(
             mgr2.get_force_unit_string(0).unwrap_err().code(),
@@ -613,9 +740,8 @@ mod tests {
         );
     }
 
-    /// Custom applies immediately and keeps the staged choice (U-22: the values the
-    /// defaults take on the switch are unsettled; this port leaves the force unit
-    /// unchanged).
+    /// Custom applies immediately, activates the stored custom set and keeps the
+    /// staged choice.
     #[test]
     fn custom_system_applies_immediately() {
         let state = SimUnitsState::new();
@@ -624,6 +750,67 @@ mod tests {
         copy.set_unit_system(2).unwrap();
         assert_eq!(copy.unit_system(), SimulationUnitSystems::CustomUnitSystem);
         assert_eq!(copy.force_unit(), ForceUnits::TonForceUnit, "staged kept");
+        let doc = copy.doc_state();
+        for q in UnitQuantity::ALL {
+            assert_eq!(doc.unit(q), INITIAL_CUSTOM_UNITS[q.index()]);
+        }
+        assert_eq!(doc.unit(UnitQuantity::Temperature), "degC");
+        assert_eq!(doc.unit(UnitQuantity::FlowRate), "m^3/h");
+        assert_eq!(doc.active_force_unit(), Some(ForceUnits::NewtonForceUnit));
+        assert_eq!(doc.default_length_unit(), "mm");
+    }
+
+    /// The fixed sets of Metric SI and Imperial, and the initial custom set.
+    #[test]
+    fn system_unit_sets() {
+        let mut state = SimUnitsState::new();
+        assert_eq!(state.unit(UnitQuantity::Pressure), "MPa");
+        assert_eq!(state.unit(UnitQuantity::Temperature), "K");
+        assert_eq!(state.unit(UnitQuantity::Resistance), "ohm");
+        state.set_unit_system(1).unwrap();
+        assert_eq!(state.unit(UnitQuantity::Length), "in");
+        assert_eq!(state.unit(UnitQuantity::Viscosity), "lbforce*s/ft^2");
+        assert_eq!(state.unit(UnitQuantity::FlowRate), "CFM");
+        assert_eq!(state.default_length_unit(), "in");
+        // The cw-units table agrees on the 13 shared quantities.
+        for (i, (_, metric, imperial)) in
+            cw_units::system::SIMULATION_SYSTEM_UNITS.iter().enumerate()
+        {
+            assert_eq!(METRIC_SI_UNITS[i], *metric, "{i}");
+            assert_eq!(IMPERIAL_UNITS[i], *imperial, "{i}");
+        }
+        // The custom context reads the custom length and mass units.
+        state.set_unit_system(2).unwrap();
+        let ctx = state.unit_context();
+        assert_eq!(ctx.length, parse_unit("mm").unwrap());
+        assert_eq!(ctx.mass, parse_unit("kg").unwrap());
+    }
+
+    /// Committing one changed unit switches to Custom first, then changes only
+    /// that unit; committed custom values come back after switching away.
+    #[test]
+    fn commit_switches_to_custom_and_keeps_custom_values() {
+        let mut doc = SimUnitsState::new();
+        doc.set_unit_system(1).unwrap();
+        let mut copy = SimDefaultUnits::read(Some(&doc)).unwrap();
+        copy.set_force_unit(ForceUnits::DyneForceUnit).unwrap();
+        copy.commit(&mut doc);
+        assert_eq!(doc.unit_system(), SimulationUnitSystems::CustomUnitSystem);
+        // Only the force unit changed: the other units are the custom set's, not
+        // the Imperial ones the document had before.
+        assert_eq!(doc.unit(UnitQuantity::Force), "dyne");
+        assert_eq!(doc.unit(UnitQuantity::Length), "mm");
+        assert_eq!(doc.unit(UnitQuantity::Temperature), "degC");
+        doc.set_unit_system(0).unwrap();
+        assert_eq!(doc.unit(UnitQuantity::Force), "N");
+        doc.set_unit_system(2).unwrap();
+        assert_eq!(doc.active_force_unit(), Some(ForceUnits::DyneForceUnit));
+        // Under Custom, staging the custom force unit again changes nothing.
+        let mut same = SimDefaultUnits::read(Some(&doc)).unwrap();
+        same.set_force_unit(ForceUnits::DyneForceUnit).unwrap();
+        let before = doc.clone();
+        same.commit(&mut doc);
+        assert_eq!(doc, before);
     }
 
     /// `evaluateExpression`: a bare number is read in the units parameter (default the
