@@ -1204,7 +1204,9 @@ impl ConstraintSystem {
                 .unwrap_or_else(|| curve.closest_param(crate::geom::V2::new(bias.x, bias.y), 0.0));
             self.aux.push(t);
         }
-        if let Constraint2D::PerpendicularLineEllipse { aux, .. } = &mut c {
+        if let Constraint2D::PerpendicularLineEllipse { aux, .. }
+        | Constraint2D::TangentLineEllipse { aux, .. } = &mut c
+        {
             // The parameter and the normal's factor; the re-snap before each solve sets
             // both.
             for slot in aux.iter_mut() {
@@ -1216,6 +1218,11 @@ impl ConstraintSystem {
             && let Some(t) = self.perpendicular_ellipse_param(&c)
         {
             // At creation only the parameter is placed.
+            self.aux[aux[0]] = t;
+        }
+        if let Constraint2D::TangentLineEllipse { aux, .. } = &c
+            && let Some(t) = self.tangent_ellipse_start(&c)
+        {
             self.aux[aux[0]] = t;
         }
         if let Constraint2D::LineLineDistance { value, .. } = &c
@@ -2141,7 +2148,9 @@ impl ConstraintSystem {
             }
             // A line perpendicular to an ellipse brings the parameter and the normal's
             // factor.
-            if let Constraint2D::PerpendicularLineEllipse { aux, .. } = &cons[i] {
+            if let Constraint2D::PerpendicularLineEllipse { aux, .. }
+            | Constraint2D::TangentLineEllipse { aux, .. } = &cons[i]
+            {
                 for &id in aux {
                     if id < self.aux.len() && !unknowns.contains(&Unknown::Aux(id)) {
                         unknowns.push(Unknown::Aux(id));
@@ -2829,6 +2838,7 @@ impl ConstraintSystem {
                     | Constraint2D::PointOnBSpline { .. }
                     | Constraint2D::PointOnCurve { .. }
                     | Constraint2D::PerpendicularLineEllipse { .. }
+                    | Constraint2D::TangentLineEllipse { .. }
                     | Constraint2D::PerpendicularLineBSpline { .. }
             );
             rows[row].is_finite() && (rows[row].abs() < tol || inclusive && rows[row].abs() <= tol)
@@ -3321,6 +3331,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointOnBSpline { geom, .. }
         | Constraint2D::PointOnCurve { geom, .. }
         | Constraint2D::PerpendicularLineEllipse { geom, .. }
+        | Constraint2D::TangentLineEllipse { geom, .. }
         | Constraint2D::PerpendicularLineBSpline { geom, .. }
         | Constraint2D::PerpendicularLineCurve { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
@@ -3601,6 +3612,30 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Number(bias.y));
             args.push(JournalArg::Flag(fixed.is_some()));
             args.push(JournalArg::Number(fixed.unwrap_or(0.0)));
+        }
+        Constraint2D::TangentLineEllipse {
+            geom,
+            ellipse,
+            use_bias,
+            bias,
+            angle,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [
+                ellipse.center.x,
+                ellipse.center.y,
+                ellipse.major.x,
+                ellipse.major.y,
+                ellipse.a,
+                ellipse.b,
+                *angle,
+                bias.x,
+                bias.y,
+            ] {
+                args.push(JournalArg::Number(v));
+            }
+            args.push(JournalArg::Flag(*use_bias));
         }
         Constraint2D::PerpendicularLineEllipse {
             geom,
