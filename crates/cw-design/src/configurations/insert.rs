@@ -768,6 +768,31 @@ impl Design {
         })
     }
 
+    /// `ConfigurationReplaceDesigns.itemById(id)`: `None` when no replace design of the
+    /// column has the id.
+    ///
+    /// # Errors
+    /// Code 3 for an empty id or another kind of column; code 4 for a deleted column.
+    pub fn config_replace_design_by_id(
+        &self,
+        k: &ConfigColumnKey,
+        id: &str,
+    ) -> DesignResult<Option<ReplaceDesignKey>> {
+        api(|| {
+            if id.is_empty() {
+                return Err(DesignError::bad_call("the id is empty"));
+            }
+            Ok(self
+                .replace_column(k)?
+                .into_iter()
+                .find(|r| r.id == id)
+                .map(|r| ReplaceDesignKey {
+                    column: k.clone(),
+                    id: r.id,
+                }))
+        })
+    }
+
     /// `ConfigurationReplaceDesigns.add(name, dataFile)`: a standard design file; an
     /// empty name takes the file's name.
     ///
