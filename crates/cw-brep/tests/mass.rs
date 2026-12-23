@@ -12,10 +12,19 @@ const ACCURACY: f64 = 0.01;
 
 fn close(got: f64, want: f64, what: &str) {
     let scale = want.abs().max(1.0);
-    assert!((got - want).abs() <= 1e-9 * scale, "{what}: got {got}, want {want}");
+    assert!(
+        (got - want).abs() <= 1e-9 * scale,
+        "{what}: got {got}, want {want}"
+    );
 }
 
-fn check(m: &MassProperties, volume: f64, centroid: [f64; 3], moments: [f64; 3], products: [f64; 3]) {
+fn check(
+    m: &MassProperties,
+    volume: f64,
+    centroid: [f64; 3],
+    moments: [f64; 3],
+    products: [f64; 3],
+) {
     close(m.volume, volume, "volume");
     close(m.centroid.x, centroid[0], "centroid x");
     close(m.centroid.y, centroid[1], "centroid y");
@@ -27,8 +36,8 @@ fn check(m: &MassProperties, volume: f64, centroid: [f64; 3], moments: [f64; 3],
 }
 
 fn box_at(centre: Point3) -> MassProperties {
-    let obb = OrientedBoundingBox3D::create(centre, Vector3::X, Vector3::Y, 2.0, 3.0, 4.0)
-        .expect("box");
+    let obb =
+        OrientedBoundingBox3D::create(centre, Vector3::X, Vector3::Y, 2.0, 3.0, 4.0).expect("box");
     TemporaryBRepManager::get()
         .create_box(&obb)
         .expect("box body")
@@ -83,9 +92,9 @@ fn frustum() {
     let v = PI * h / 3.0 * (r1 * r1 + r1 * r2 + r2 * r2);
     let zc = h * (r1 * r1 + 2.0 * r1 * r2 + 3.0 * r2 * r2) / (4.0 * (r1 * r1 + r1 * r2 + r2 * r2));
     // ∫(x² + y²) = π h (r1⁴ + r1³r2 + r1²r2² + r1r2³ + r2⁴)/10.
-    let izz = PI * h
-        * (r1.powi(4) + r1.powi(3) * r2 + r1 * r1 * r2 * r2 + r1 * r2.powi(3) + r2.powi(4))
-        / 10.0;
+    let izz =
+        PI * h * (r1.powi(4) + r1.powi(3) * r2 + r1 * r1 * r2 * r2 + r1 * r2.powi(3) + r2.powi(4))
+            / 10.0;
     // ∫z² over the slices r(z) = r1 + (r2 − r1) z/h.
     let k = r2 - r1;
     let z2 = PI * (r1 * r1 * h.powi(3) / 3.0 + r1 * k * h.powi(3) / 2.0 + k * k * h.powi(3) / 5.0);
@@ -129,9 +138,18 @@ fn box_with_a_hole() {
         .expect("box");
     let mut body = manager.create_box(&obb).expect("box body");
     let tool = manager
-        .create_cylinder_or_cone(Point3::new(0.0, 0.0, -3.0), 0.5, Point3::new(0.0, 0.0, 3.0), 0.5)
+        .create_cylinder_or_cone(
+            Point3::new(0.0, 0.0, -3.0),
+            0.5,
+            Point3::new(0.0, 0.0, 3.0),
+            0.5,
+        )
         .expect("cylinder");
-    assert!(manager.boolean_operation(Some(&mut body), Some(&tool), 0).expect("cut"));
+    assert!(
+        manager
+            .boolean_operation(Some(&mut body), Some(&tool), 0)
+            .expect("cut")
+    );
     let m = body.mass_properties(ACCURACY).expect("mass");
     let hole = PI * 0.25 * 4.0;
     // The hole's ∫(x² + y²) is V r²/2, its ∫z² is V h²/12, about the centred box.
@@ -175,8 +193,9 @@ fn principal_moments_of_a_turned_box() {
     let (s, c) = (30.0_f64.to_radians().sin(), 30.0_f64.to_radians().cos());
     let length = Vector3::new(c, s, 0.0);
     let width = Vector3::new(-s, c, 0.0);
-    let obb = OrientedBoundingBox3D::create(Point3::new(1.0, 2.0, 3.0), length, width, 2.0, 3.0, 4.0)
-        .expect("box");
+    let obb =
+        OrientedBoundingBox3D::create(Point3::new(1.0, 2.0, 3.0), length, width, 2.0, 3.0, 4.0)
+            .expect("box");
     let m = TemporaryBRepManager::get()
         .create_box(&obb)
         .expect("box body")
@@ -206,7 +225,11 @@ fn surface_areas() {
     let manager = TemporaryBRepManager::get();
     let obb = OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 2.0, 3.0, 4.0)
         .expect("box");
-    close(manager.create_box(&obb).expect("box").area().expect("area"), 52.0, "box");
+    close(
+        manager.create_box(&obb).expect("box").area().expect("area"),
+        52.0,
+        "box",
+    );
     let cylinder = manager
         .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 1.0)
         .expect("cylinder");
