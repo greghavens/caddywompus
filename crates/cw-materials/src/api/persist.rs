@@ -183,13 +183,15 @@ fn w_asset(out: &mut String, a: &ApiAsset) {
         ("schema", &a.schema),
         ("id", &a.id),
         ("description", &a.description),
-        ("keywords", &a.keywords),
-        ("category", &a.category),
         ("version_guid", &a.version_guid),
         ("library_id", &a.library_id),
     ] {
         let _ = write!(out, ",\"{k}\":");
         w_str(out, v);
+    }
+    for (k, list) in [("keywords", &a.keywords), ("categories", &a.categories)] {
+        let _ = write!(out, ",\"{k}\":");
+        w_list(out, list, |o, s| w_str(o, s));
     }
     // The display name is UTF-16 and may hold a lone surrogate, so it is stored as its code
     // units.
@@ -406,6 +408,16 @@ fn uint(j: &Json) -> Result<u64> {
     }
 }
 
+fn r_strs(j: &Json, k: &str) -> Result<Vec<String>> {
+    arr(j, k)?
+        .iter()
+        .map(|v| match v {
+            Json::Str(s) => Ok(s.clone()),
+            _ => Err(err(k)),
+        })
+        .collect()
+}
+
 fn arr<'a>(j: &'a Json, k: &str) -> Result<&'a [Json]> {
     match get(j, k)? {
         Json::Arr(v) => Ok(v),
@@ -563,8 +575,8 @@ fn r_asset(j: &Json) -> Result<ApiAsset> {
         id: r_str(j, "id")?,
         name: r_wide(j, "name")?,
         description: r_str(j, "description")?,
-        keywords: r_str(j, "keywords")?,
-        category: r_str(j, "category")?,
+        keywords: r_strs(j, "keywords")?,
+        categories: r_strs(j, "categories")?,
         version_guid: r_str(j, "version_guid")?,
         version: r_u32(j, "version")?,
         revision: r_u32(j, "revision")?,
