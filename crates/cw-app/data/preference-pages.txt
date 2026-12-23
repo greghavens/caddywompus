@@ -522,18 +522,64 @@ choice UnitGeneralUnitsId 0 Default units
 item 0 mm
 item 1 in
 
-# Electronics: the electronics engine's own settings, tab by tab (Colors, Misc, Grid).
-# Lengths are shown in mil, the engine's default unit.
+# Electronics: the electronics engine's own settings window, tab by tab (Colors, Misc,
+# Grid, Defaults, Drill Legend). Colours are AARRGGBB; lengths in the Defaults lists are in
+# mil, the default 2D PCB grid unit the engine shows them in.
 page General/Electronics
-heading Colors
+tab Colors
+heading Theme
+color Theme.Dark.Board FF414141 Dark: Board
+color Theme.Dark.GridDots 64666666 Dark: Grid Dots
+color Theme.Dark.GridLines 64666666 Dark: Grid Lines
+color Theme.Dark.Canvas FFD9D9D9 Dark: Canvas
+color Theme.Dark.Dimmed CCC8C8C8 Dark: Dimmed
+color Theme.Dark.Indicator B462D986 Dark: Indicator
+color Theme.Light.Board FFFFFFFF Light: Board
+color Theme.Light.GridDots CC282828 Light: Grid Dots
+color Theme.Light.GridLines 48C0C0C0 Light: Grid Lines
+color Theme.Light.Canvas B4B4B4B4 Light: Canvas
+color Theme.Light.Dimmed BB808080 Light: Dimmed
+color Theme.Light.Indicator B462D986 Light: Indicator
 int HighlightIntensity 128 1 255 Highlight (Darker – Brighter)
 int HighlightHue -175 -200 200 Hue:
 bool Option.HighContrast 0 High Contrast
 heading PCB Constraints and Routing
 bool UsePendingRouteFillStyle 1 Use different fill style for unfinished routes
-> int PendingRouteFillStyle 0 0 15 Fill style of unfinished routes
-int DrcFillStyle 3 0 15 Fill style of error polygons
-heading Misc
+> choice PendingRouteFillStyle 0 Fill style of unfinished routes
+item 0 Empty
+item 1 Solid
+item 2 Line
+item 3 LtSlash
+item 4 Slash
+item 5 BkSlash
+item 6 LtBkSlash
+item 7 Hatch
+item 8 XHatch
+item 9 Interleave
+item 10 WideDot
+item 11 CloseDot
+item 12 Stipple1
+item 13 Stipple2
+item 14 Stipple3
+item 15 Stipple4
+choice DrcFillStyle 3 Fill style of error polygons
+item 0 Empty
+item 1 Solid
+item 2 Line
+item 3 LtSlash
+item 4 Slash
+item 5 BkSlash
+item 6 LtBkSlash
+item 7 Hatch
+item 8 XHatch
+item 9 Interleave
+item 10 WideDot
+item 11 CloseDot
+item 12 Stipple1
+item 13 Stipple2
+item 14 Stipple3
+item 15 Stipple4
+tab Misc
 bool Option.Beep 1 Beep
 bool CheckConnects 1 Check connects
 bool Option.Optimizing 1 Optimizing
@@ -555,5 +601,325 @@ double Option.SelectFactor 2 0 100 1 Select factor (%)
 double Option.SnapLength 20 0 1000 1 Snap length (mil)
 text Option.XrefLabelFormat %F%N/%S.%C%R Xref label format
 text Option.XrefPartFormat /%S.%C%R Xref part format
-heading Grid
+tab Grid
+heading Schematic & Symbols
+bool Option.Defaults.SchematicGrid.Display 0 Display Grid for Schematic
+bool Option.Defaults.SymbolsGrid.Display 1 Display Grid for Symbols
+double Option.Defaults.SchGrid.Size 0.1 0 1000000 0.001 Size
+choice Option.Defaults.SchGrid.SizeUnit inch Size unit
+item mic mic
+item mm mm
+item mil mil
+item inch inch
+int Option.Defaults.SchGrid.Multiple 1 1 2147483647 Multiple
+double Option.Defaults.SchGrid.Alt 0.01 0 1000000 0.001 Alt
+choice Option.Defaults.SchGrid.AltUnit inch Alt unit
+item mic mic
+item mm mm
+item mil mil
+item inch inch
+heading 2D PCB & Footprints
+bool Option.Defaults.2D PCBGrid.Display 0 Display Grid for 2D PCB
+bool Option.Defaults.FootprintsGrid.Display 1 Display Grid for Footprints
+double Option.Defaults.BrdGrid.Size 50 0 1000000 0.001 Size
+choice Option.Defaults.BrdGrid.SizeUnit mil Size unit
+item mic mic
+item mm mm
+item mil mil
+item inch inch
+int Option.Defaults.BrdGrid.Multiple 1 1 2147483647 Multiple
+double Option.Defaults.BrdGrid.Alt 5 0 1000000 0.001 Alt
+choice Option.Defaults.BrdGrid.AltUnit mil Alt unit
+item mic mic
+item mm mm
+item mil mil
+item inch inch
 bool Sch.ResetDefaultGrid 1 When opening Schematic documents
+tab Defaults
+heading Design Layers
+bool Option.UILayerIds 1 Display layer IDs
+bool Option.Vias&PadsAsCopperColors 0 Display vias and pads in their respective routable layers
+heading Routing
+choice Defaults.traceroutewidth 6 Trace Width (mil)
+item 3 3
+item 4 4
+item 5 5
+item 5.90551 5.90551
+item 6 6
+item 7.87402 7.87402
+item 8 8
+item 10 10
+item 12 12
+item 16 16
+item 20 20
+item 24 24
+item 32 32
+item 40 40
+item 50 50
+item 100 100
+choice Defaults.routeviadrill 13.77953 Via Drill Sizes (mil)
+item 7.87402 7.87402
+item 9.84252 9.84252
+item 11.81102 11.81102
+item 13.77953 13.77953
+item 15.74803 15.74803
+item 17.71654 17.71654
+item 19.68504 19.68504
+item 21.65354 21.65354
+item 23.62205 23.62205
+item 25.59055 25.59055
+item 27.55906 27.55906
+item 29.52756 29.52756
+item 31.49606 31.49606
+item 33.46457 33.46457
+item 35.43307 35.43307
+item 39.37008 39.37008
+item 41.33858 41.33858
+heading Unrouted Vias
+choice Defaults.viadiameter auto Diameter (mil)
+item auto auto
+item 19.68504 19.68504
+item 21.65354 21.65354
+item 23.62205 23.62205
+item 25.59055 25.59055
+item 27.55906 27.55906
+item 29.52756 29.52756
+item 31.49606 31.49606
+item 33.46457 33.46457
+item 35.43307 35.43307
+item 37.40157 37.40157
+item 39.37008 39.37008
+item 41.33858 41.33858
+item 43.30709 43.30709
+item 45.27559 45.27559
+item 47.24409 47.24409
+item 51.1811 51.1811
+choice Defaults.viadrill 13.77953 Drill Sizes (mil)
+item 7.87402 7.87402
+item 9.84252 9.84252
+item 11.81102 11.81102
+item 13.77953 13.77953
+item 15.74803 15.74803
+item 17.71654 17.71654
+item 19.68504 19.68504
+item 21.65354 21.65354
+item 23.62205 23.62205
+item 25.59055 25.59055
+item 27.55906 27.55906
+item 29.52756 29.52756
+item 31.49606 31.49606
+item 33.46457 33.46457
+item 35.43307 35.43307
+item 39.37008 39.37008
+item 41.33858 41.33858
+heading Lines
+choice Defaults.wirewidth 6 Width (mil)
+item 3 3
+item 4 4
+item 5 5
+item 5.90551 5.90551
+item 6 6
+item 7.87402 7.87402
+item 8 8
+item 10 10
+item 12 12
+item 16 16
+item 20 20
+item 24 24
+item 32 32
+item 40 40
+item 50 50
+item 100 100
+heading Hole (NPTH)
+choice Defaults.holedrill 13.77953 Drill Sizes (mil)
+item 7.87402 7.87402
+item 9.84252 9.84252
+item 11.81102 11.81102
+item 13.77953 13.77953
+item 15.74803 15.74803
+item 17.71654 17.71654
+item 19.68504 19.68504
+item 21.65354 21.65354
+item 23.62205 23.62205
+item 25.59055 25.59055
+item 27.55906 27.55906
+item 29.52756 29.52756
+item 31.49606 31.49606
+item 33.46457 33.46457
+item 35.43307 35.43307
+item 39.37008 39.37008
+item 41.33858 41.33858
+heading PTH Pad
+choice Defaults.paddiameter auto Diameter (mil)
+item auto auto
+item 10 10
+item 12 12
+item 16 16
+item 24 24
+item 32 32
+item 40 40
+item 50 50
+item 56 56
+item 66 66
+item 70 70
+item 76 76
+item 86 86
+item 100 100
+item 150 150
+item 254 254
+choice Defaults.paddrill 23.62205 Drill Sizes (mil)
+item 7.87402 7.87402
+item 9.84252 9.84252
+item 11.81102 11.81102
+item 13.77953 13.77953
+item 15.74803 15.74803
+item 17.71654 17.71654
+item 19.68504 19.68504
+item 21.65354 21.65354
+item 23.62205 23.62205
+item 25.59055 25.59055
+item 27.55906 27.55906
+item 29.52756 29.52756
+item 31.49606 31.49606
+item 33.46457 33.46457
+item 35.43307 35.43307
+item 39.37008 39.37008
+item 41.33858 41.33858
+heading SMD Pad
+choice Defaults.smdsize 50_x_25 Size (mil)
+item 10_x_6 10 x 6
+item 12_x_6 12 x 6
+item 16_x_8 16 x 8
+item 24_x_12 24 x 12
+item 32_x_16 32 x 16
+item 40_x_20 40 x 20
+item 50_x_25 50 x 25
+item 50_x_26 50 x 26
+item 56_x_28 56 x 28
+item 66_x_32 66 x 32
+item 70_x_36 70 x 36
+item 76_x_38 76 x 38
+item 86_x_42 86 x 42
+item 100_x_50 100 x 50
+item 150_x_76 150 x 76
+item 200_x_100 200 x 100
+item 254_x_128 254 x 128
+int Defaults.smdroundness 0 0 100 Roundness (%)
+heading Polygons
+choice Defaults.polygonisolate 0 Isolate (mil)
+item 0 0
+item 10 10
+item 12 12
+item 16 16
+item 24 24
+item 32 32
+item 40 40
+item 50 50
+item 56 56
+item 66 66
+item 70 70
+item 76 76
+item 86 86
+item 100 100
+item 150 150
+item 254 254
+choice Defaults.polygonspacing 50 Spacing (mil)
+item 10 10
+item 12 12
+item 16 16
+item 24 24
+item 32 32
+item 40 40
+item 50 50
+item 56 56
+item 66 66
+item 70 70
+item 76 76
+item 86 86
+item 100 100
+item 150 150
+item 200 200
+item 254 254
+heading Miter
+choice Defaults.miterradius 0 Radius (mil)
+item 0 0
+item 10 10
+item 12.5 12.5
+item 25 25
+item 39.37008 39.37008
+item 50 50
+item 78.74016 78.74016
+item 98.4252 98.4252
+item 100 100
+item 196.85039 196.85039
+item 295.27559 295.27559
+item 393.70079 393.70079
+heading Text
+choice Defaults.textsize 70 Size (mil)
+item 10 10
+item 12 12
+item 16 16
+item 24 24
+item 32 32
+item 40 40
+item 50 50
+item 56 56
+item 66 66
+item 70 70
+item 76 76
+item 86 86
+item 100 100
+item 150 150
+item 200 200
+item 254 254
+heading Dimension
+choice Defaults.dimensionlinewidth 5.11811 Line Width (mil)
+item 0 0
+item 3.93701 3.93701
+item 5 5
+item 5.11811 5.11811
+item 10 10
+item 10.23622 10.23622
+choice Defaults.dimensionextensionlinewidth auto Extension Width (mil)
+item auto auto
+item 3.93701 3.93701
+item 5 5
+item 5.11811 5.11811
+item 10 10
+item 10.23622 10.23622
+choice Defaults.dimensionextensionlinelength auto Extension Length (mil)
+item auto auto
+item 39.37008 39.37008
+item 50 50
+item 78.74016 78.74016
+item 100 100
+item 118.11024 118.11024
+choice Defaults.dimensionextensionlineoffset auto Extension Offset (mil)
+item auto auto
+item 39.37008 39.37008
+item 50 50
+item 78.74016 78.74016
+item 100 100
+item 118.11024 118.11024
+tab Drill Legend
+heading Symbol Assignments
+label Option.Drill.Symbol.Nr.0 0.2_mm_(7.87402_mil) Symbol 1
+label Option.Drill.Symbol.Nr.1 0.25_mm_(9.84252_mil) Symbol 2
+label Option.Drill.Symbol.Nr.2 0.3_mm_(11.81102_mil) Symbol 3
+label Option.Drill.Symbol.Nr.3 0.35_mm_(13.77953_mil) Symbol 4
+label Option.Drill.Symbol.Nr.4 0.4_mm_(15.74803_mil) Symbol 5
+label Option.Drill.Symbol.Nr.5 0.45_mm_(17.71654_mil) Symbol 6
+label Option.Drill.Symbol.Nr.6 0.5_mm_(19.68504_mil) Symbol 7
+label Option.Drill.Symbol.Nr.7 0.55_mm_(21.65354_mil) Symbol 8
+label Option.Drill.Symbol.Nr.8 0.6_mm_(23.62205_mil) Symbol 9
+label Option.Drill.Symbol.Nr.9 0.65_mm_(25.59055_mil) Symbol 10
+label Option.Drill.Symbol.Nr.10 0.7_mm_(27.55906_mil) Symbol 11
+label Option.Drill.Symbol.Nr.11 0.75_mm_(29.52756_mil) Symbol 12
+label Option.Drill.Symbol.Nr.12 0.8_mm_(31.49606_mil) Symbol 13
+label Option.Drill.Symbol.Nr.13 0.85_mm_(33.46457_mil) Symbol 14
+label Option.Drill.Symbol.Nr.14 0.9_mm_(35.43307_mil) Symbol 15
+label Option.Drill.Symbol.Nr.15 1_mm_(39.37008_mil) Symbol 16
+label Option.Drill.Symbol.Nr.16 1.05_mm_(41.33858_mil) Symbol 17
+heading Symbol Appearance
+double Option.Drill.Symbol.Diameter 80 0 100000 1 Diameter (mil)
+double Option.Drill.Symbol.Width 1 0 100000 1 Width (mil)
