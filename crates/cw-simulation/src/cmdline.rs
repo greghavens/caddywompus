@@ -16,9 +16,9 @@
 
 use crate::error::SimError;
 
-/// The debug environment variables of the entry (§6.2): `_DEBUG_FEACSCOMMANDLINE`
+/// The debug environment variables of the entry (§6.2): `CW_SOLVER_DEBUG_COMMANDLINE`
 /// present with a value other than `0` shows a modal message box before
-/// anything else; `_DEBUG_FEACSCOMMANDLINE_ARGS` present appends the command
+/// anything else; `CW_SOLVER_DEBUG_COMMANDLINE_ARGS` present appends the command
 /// line followed by LF to `C:/temp/test2.log` when that file can be opened.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DebugEnvEffects {
@@ -94,7 +94,7 @@ pub fn stoi_prefix(raw: &str) -> i32 {
 }
 
 /// The registry-int reader (ext §6.2): the environment
-/// variable `FEACS_<name>` is read first and, if present, parsed as a signed
+/// variable `CW_SOLVER_<name>` is read first and, if present, parsed as a signed
 /// integer through a wide string stream; otherwise the DWORD value `<name>`
 /// under the product's registry key is used when it exists, otherwise the
 /// default. The environment branch never retries the registry, so a failed
@@ -105,7 +105,7 @@ pub fn registry_int(
     env: &dyn Fn(&str) -> Option<String>,
     registry: &dyn Fn(&str) -> Option<i32>,
 ) -> i32 {
-    let env_key = format!("FEACS_{name}");
+    let env_key = format!("CW_SOLVER_{name}");
     if let Some(raw) = env(&env_key) {
         return stoi_prefix(&raw);
     }
@@ -120,7 +120,7 @@ pub const SWITCH_DEFAULTS: [(&str, i32); 12] = [
     ("AutoMidSurfaceSolidContacts", 1),
     ("Standalone", 0),
     ("WriteOutVersion", 0),
-    ("InventorSim", 0),
+    ("HostSim", 0),
     ("DataCollectorEnabled", 0),
     ("GhostWorker", 0),
     ("DebugFullReturn", 0),
@@ -183,8 +183,8 @@ impl EnvWrite {
 /// `GhostWorker` (default 0) is recorded in the collector.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StartupState {
-    /// The environment writes, in order: `FEACS_CommandLine` when
-    /// `InventorSim` is 0, then `FEACS_VolMeshMode=4` when the `VolMeshMode`
+    /// The environment writes, in order: `CW_SOLVER_CommandLine` when
+    /// `HostSim` is 0, then `CW_SOLVER_VolMeshMode=4` when the `VolMeshMode`
     /// lookup is negative.
     pub env_writes: Vec<EnvWrite>,
     /// The `adp` collector (always on).
@@ -200,12 +200,12 @@ pub struct StartupState {
 /// defaults).
 pub fn startup_state(command_line: &str, lookup: &dyn Fn(&str, i32) -> i32) -> StartupState {
     let mut env_writes = Vec::new();
-    if lookup("InventorSim", 0) == 0 {
-        env_writes.push(EnvWrite::set("FEACS_CommandLine", command_line));
+    if lookup("HostSim", 0) == 0 {
+        env_writes.push(EnvWrite::set("CW_SOLVER_CommandLine", command_line));
     }
     let vol_mesh_mode = lookup("VolMeshMode", -1);
     if vol_mesh_mode < 0 {
-        env_writes.push(EnvWrite::set("FEACS_VolMeshMode", "4"));
+        env_writes.push(EnvWrite::set("CW_SOLVER_VolMeshMode", "4"));
     }
     StartupState {
         env_writes,
@@ -288,7 +288,7 @@ pub struct ParsedCommandLine {
     /// The `/fusion` session flag (set by the substring and re-set by the
     /// argv parser's exact argument).
     pub fusion_session: bool,
-    /// The `--version` flag: `FEACS_WriteOutVersion=1` was written (step 2 or
+    /// The `--version` flag: `CW_SOLVER_WriteOutVersion=1` was written (step 2 or
     /// the argv parser).
     pub write_out_version: bool,
     /// The root folder: the `/folder` remainder after the separator skip and
@@ -323,7 +323,7 @@ pub struct ParsedCommandLine {
     /// Regularisation on (step 7): `/noregularize` absent **and** (`/regularize`
     /// or `/breps` present).
     pub regularize: bool,
-    /// The `FEACS_Nastran` value (step 13): the single character after
+    /// The `CW_SOLVER_Nastran` value (step 13): the single character after
     /// `/nastran:` parsed as an unsigned base-10 number.
     pub nastran: Option<u32>,
     /// The `/conforming` flag (step 14).
@@ -366,7 +366,7 @@ pub struct ArgvOutcome {
     pub debug_flag: bool,
     /// The host-session flag (`/fusion`).
     pub fusion: bool,
-    /// The `--version` flag (`FEACS_WriteOutVersion=1`, as in step 2).
+    /// The `--version` flag (`CW_SOLVER_WriteOutVersion=1`, as in step 2).
     pub write_out_version: bool,
 }
 
@@ -522,7 +522,7 @@ pub fn parse(
         out.fusion_session |= argv_out.fusion;
         out.write_out_version |= argv_out.write_out_version;
         if argv_out.write_out_version {
-            env_writes.push(EnvWrite::set("FEACS_WriteOutVersion", "1"));
+            env_writes.push(EnvWrite::set("CW_SOLVER_WriteOutVersion", "1"));
         }
         out.scalaris_mode = argv_out.scalaris_folder.is_some();
         out.scalaris_folder = argv_out.scalaris_folder;
@@ -530,10 +530,10 @@ pub fn parse(
         out.debug_flag = argv_out.debug_flag;
     }
 
-    // Step 2: `--version` anywhere writes `FEACS_WriteOutVersion=1` and the
+    // Step 2: `--version` anywhere writes `CW_SOLVER_WriteOutVersion=1` and the
     // process does not exit here.
     if command_line.contains("--version") && !out.write_out_version {
-        env_writes.push(EnvWrite::set("FEACS_WriteOutVersion", "1"));
+        env_writes.push(EnvWrite::set("CW_SOLVER_WriteOutVersion", "1"));
     }
     out.write_out_version |= command_line.contains("--version");
 
@@ -584,9 +584,9 @@ pub fn parse(
     // "not `/noedges`", taken as non-zero.
     out.show_edge_results = lookup("ShowEdgeResults", i32::from(!stage.noedges)) != 0;
 
-    // Step 6: `/surfacemeshonly` additionally sets `FEACS_SurfaceMeshOnly=1`.
+    // Step 6: `/surfacemeshonly` additionally sets `CW_SOLVER_SurfaceMeshOnly=1`.
     if stage.surfacemeshonly {
-        env_writes.push(EnvWrite::set("FEACS_SurfaceMeshOnly", "1"));
+        env_writes.push(EnvWrite::set("CW_SOLVER_SurfaceMeshOnly", "1"));
     }
 
     // Step 7: regularisation is on iff `/noregularize` is absent **and**
@@ -627,21 +627,21 @@ pub fn parse(
     // CR or LF goes into the environment; when the token is absent the
     // process still removes any inherited value.
     match clientdataversion_text(command_line) {
-        Some(text) => env_writes.push(EnvWrite::set("FEACS_CLIENTDATAVERSION", &text)),
-        None => env_writes.push(EnvWrite::remove("FEACS_CLIENTDATAVERSION")),
+        Some(text) => env_writes.push(EnvWrite::set("CW_SOLVER_CLIENTDATAVERSION", &text)),
+        None => env_writes.push(EnvWrite::remove("CW_SOLVER_CLIENTDATAVERSION")),
     }
 
     // Step 13: `/nastran:` — the single character after the token, parsed
-    // with `wcstoul`, exported as `FEACS_Nastran`.
+    // with `wcstoul`, exported as `CW_SOLVER_Nastran`.
     if let Some(n) = single_char_mode(command_line, "/nastran:") {
         out.nastran = Some(n);
-        env_writes.push(EnvWrite::set("FEACS_Nastran", &n.to_string()));
+        env_writes.push(EnvWrite::set("CW_SOLVER_Nastran", &n.to_string()));
     }
 
     // Step 14: `/conforming`.
     if command_line.contains("/conforming") {
         out.conforming = true;
-        env_writes.push(EnvWrite::set("FEACS_ConformingMeshAtContacts", "1"));
+        env_writes.push(EnvWrite::set("CW_SOLVER_ConformingMeshAtContacts", "1"));
     }
 
     // Steps 15–17: the derived paths and the collector file path, from the
@@ -718,7 +718,7 @@ mod tests {
         let mut registry = std::collections::HashMap::new();
         registry.insert("ShowEdgeResults".to_owned(), 7);
         let env = |key: &str| match key {
-            "FEACS_ShowEdgeResults" => Some("100abc".to_owned()),
+            "CW_SOLVER_ShowEdgeResults" => Some("100abc".to_owned()),
             _ => None,
         };
         // The environment branch parses a decimal prefix with trailing text
@@ -729,7 +729,7 @@ mod tests {
         );
         // A failed extraction (no digits) leaves zero, never the registry.
         let env2 = |key: &str| {
-            if key == "FEACS_ShowEdgeResults" {
+            if key == "CW_SOLVER_ShowEdgeResults" {
                 Some(String::new())
             } else {
                 None
@@ -780,28 +780,28 @@ mod tests {
         map.insert("DataCollectorEnabled".to_owned(), 1);
         map.insert("GhostWorker".to_owned(), 2);
         let state = startup_state("/breps", &map_lookup(&map));
-        // InventorSim defaults to 0: the command line is exported.
+        // HostSim defaults to 0: the command line is exported.
         assert!(
             state
                 .env_writes
-                .contains(&EnvWrite::set("FEACS_CommandLine", "/breps"))
+                .contains(&EnvWrite::set("CW_SOLVER_CommandLine", "/breps"))
         );
         // VolMeshMode defaults to −1 (negative): reset to 4.
         assert!(
             state
                 .env_writes
-                .contains(&EnvWrite::set("FEACS_VolMeshMode", "4"))
+                .contains(&EnvWrite::set("CW_SOLVER_VolMeshMode", "4"))
         );
         assert!(state.adp_collector && state.default_collector);
         assert_eq!(state.ghost_worker, 2);
-        // InventorSim 1 suppresses the command-line export.
-        map.insert("InventorSim".to_owned(), 1);
+        // HostSim 1 suppresses the command-line export.
+        map.insert("HostSim".to_owned(), 1);
         let state = startup_state("/breps", &map_lookup(&map));
         assert!(
             !state
                 .env_writes
                 .iter()
-                .any(|w| w.key == "FEACS_CommandLine")
+                .any(|w| w.key == "CW_SOLVER_CommandLine")
         );
     }
 
@@ -890,7 +890,7 @@ mod tests {
         .unwrap();
         assert!(
             p.env_writes
-                .contains(&EnvWrite::set("FEACS_SurfaceMeshOnly", "1"))
+                .contains(&EnvWrite::set("CW_SOLVER_SurfaceMeshOnly", "1"))
         );
         assert_eq!(
             p.derived_paths.unwrap().mesh,
@@ -948,24 +948,27 @@ mod tests {
         .unwrap();
         assert!(
             p.env_writes
-                .contains(&EnvWrite::set("FEACS_CLIENTDATAVERSION", "2024.1"))
+                .contains(&EnvWrite::set("CW_SOLVER_CLIENTDATAVERSION", "2024.1"))
         );
         // Absent token: the removal form still runs.
         let p = parse("/breps", &[], &lookup, &|_: &str| false).unwrap();
         assert!(
             p.env_writes
-                .contains(&EnvWrite::remove("FEACS_CLIENTDATAVERSION"))
+                .contains(&EnvWrite::remove("CW_SOLVER_CLIENTDATAVERSION"))
         );
         // /nastran: the single character, exported.
         let p = parse("/nastran:2", &[], &lookup, &|_: &str| false).unwrap();
         assert_eq!(p.nastran, Some(2));
-        assert!(p.env_writes.contains(&EnvWrite::set("FEACS_Nastran", "2")));
+        assert!(
+            p.env_writes
+                .contains(&EnvWrite::set("CW_SOLVER_Nastran", "2"))
+        );
         // /conforming.
         let p = parse("/conforming", &[], &lookup, &|_: &str| false).unwrap();
         assert!(p.conforming);
         assert!(
             p.env_writes
-                .contains(&EnvWrite::set("FEACS_ConformingMeshAtContacts", "1"))
+                .contains(&EnvWrite::set("CW_SOLVER_ConformingMeshAtContacts", "1"))
         );
     }
 
