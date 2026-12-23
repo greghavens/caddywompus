@@ -75,6 +75,9 @@ pub struct InterferenceResult {
     pub volume: f64,
     /// `isCreateBody` (a flag for `createBodies`; off by default).
     pub is_create_body: bool,
+    /// The overlap as the kernel's B-Rep body, when a body of the pair has an exact B-Rep
+    /// (a curved body) and the kernel intersected the two (`body` is then empty).
+    pub kernel_body: Option<cw_brep::BRepBody>,
 }
 
 /// One body in the root context.
@@ -84,6 +87,41 @@ struct Placed {
     path: Vec<u64>,
     entity: InterferenceEntity,
     solid: BodySolid,
+    /// The exact B-Rep body in the root context, when the body has one.
+    brep: Option<cw_brep::BRepBody>,
+}
+
+/// A body's exact B-Rep moved by a placement.
+fn placed_brep(body: Option<cw_brep::BRepBody>, placement: &Transform) -> Option<cw_brep::BRepBody> {
+    let mut body = body?;
+    if *placement != IDENTITY {
+        let m = cw_math::Matrix4::from_array(placement).ok()?;
+        cw_brep::TemporaryBRepManager::get()
+            .transform(Some(&mut body), Some(m))
+            .ok()?;
+    }
+    Some(body)
+}
+
+/// The volume overlap of two placed bodies through the kernel: the intersection of their
+/// B-Rep bodies (the exact one, else the one built from the solid) and its volume.
+fn kernel_overlap(a: &Placed, b: &Placed) -> Option<(cw_brep::BRepBody, f64)> {
+    let operand = |p: &Placed| {
+        p.brep
+            .clone()
+            .or_else(|| crate::properties::brep::solid_body(&p.solid))
+    };
+    let mut target = operand(a)?;
+    let tool = operand(b)?;
+    cw_brep::TemporaryBRepManager::get()
+        .boolean_operation(
+            Some(&mut target),
+            Some(&tool),
+            cw_brep::BooleanType::Intersection.to_raw(),
+        )
+        .ok()?;
+    let volume = target.mass_properties(1e-6).ok()?.volume;
+    (volume > crate::properties::solid::PLANE_TOLERANCE).then_some((target, volume))
 }
 
 impl Design {
@@ -146,7 +184,9 @@ impl Design {
                 continue;
             }
             let key = self.body_key(b.source, b.ordinal);
-            if let Some(s) = source.body_solid(self, key) {
+            let solid = source.body_solid(self, key);
+            let brep = placed_brep(source.body_brep(self, key), placement);
+            if solid.is_some() || brep.is_some() {
                 out.push(Placed {
                     input,
                     path: path.to_vec(),
@@ -154,7 +194,8 @@ impl Design {
                         body: key,
                         context: None,
                     },
-                    solid: s.transformed(placement),
+                    solid: solid.map(|s| s.transformed(placement)).unwrap_or_default(),
+                    brep,
                 });
             }
         }
@@ -233,7 +274,9 @@ impl Design {
                             DesignError::internal("the occurrence path is not valid")
                         })?
                     };
-                    if let Some(s) = source.body_solid(self, *body) {
+                    let solid = source.body_solid(self, *body);
+                    let brep = placed_brep(source.body_brep(self, *body), &t);
+                    if solid.is_some() || brep.is_some() {
                         placed.push(Placed {
                             input: i,
                             path,
@@ -241,7 +284,8 @@ impl Design {
                                 body: *body,
                                 context: None,
                             },
-                            solid: s.transformed(&t),
+                            solid: solid.map(|s| s.transformed(&t)).unwrap_or_default(),
+                            brep,
                         });
                     }
                 }
@@ -257,14 +301,27 @@ impl Design {
             let mut out = Vec::new();
             for (a, pa) in placed.iter().enumerate() {
                 for pb in &placed[a + 1..] {
-                    let o = pa.solid.overlap(&pb.solid);
                     let result = |body, volume| InterferenceResult {
                         entity_one: pa.entity.clone(),
                         entity_two: pb.entity.clone(),
                         body,
                         volume,
                         is_create_body: false,
+                        kernel_body: None,
                     };
+                    // A curved body has no exact convex pieces: the kernel intersects it.
+                    if pa.brep.is_some() && pa.solid.is_empty()
+                        || pb.brep.is_some() && pb.solid.is_empty()
+                    {
+                        if let Some((body, volume)) = kernel_overlap(pa, pb) {
+                            out.push(InterferenceResult {
+                                kernel_body: Some(body),
+                                ..result(BodySolid::default(), volume)
+                            });
+                        }
+                        continue;
+                    }
+                    let o = pa.solid.overlap(&pb.solid);
                     if o.volume > 0.0 {
                         out.push(result(o.solid, o.volume));
                     } else if input.coincident_faces && o.contact_area > 0.0 {
