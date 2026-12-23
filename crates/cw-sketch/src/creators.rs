@@ -2309,7 +2309,7 @@ mod tests {
         );
         let curve = crate::spline_fit::fitted_spline_curve(c.geometry()).expect("curve");
         let at = |t: f64| {
-            let d = curve.eval_mapped(t, 1);
+            let d = curve.eval_at(t, 1);
             (
                 Point3::new(d[0][0], d[0][1], d[0][2]),
                 Vector3::new(d[1][0], d[1][1], d[1][2]),
@@ -2448,7 +2448,7 @@ mod tests {
             };
             assert_eq!(nurbs.degree(), 2);
             let w = rho / (1.0 - rho);
-            assert_eq!(nurbs.weights(), Some([1.0, w, 1.0].as_slice()));
+            assert_eq!(nurbs.weights(), Some(vec![1.0, w, 1.0]));
             let knots = nurbs.knots();
             assert_eq!(knots.len(), 6);
             assert_eq!(&knots[..3], &[0.0, 0.0, 0.0]);
