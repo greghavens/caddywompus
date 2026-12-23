@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use crate::interval::Interval;
 use crate::law::Law;
+use crate::transf::Transf;
 
 /// What a data item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,6 +58,7 @@ pub struct LawData {
     size: i32,
     range: (f64, f64),
     uv: (Interval, Interval),
+    transf: Option<Transf>,
     /// The item's identity: copies of one item share it, as the kernel shares one item.
     token: Rc<()>,
 }
@@ -73,7 +75,16 @@ impl LawData {
             size: 0,
             range: NO_RANGE,
             uv: NO_UV,
+            transf: None,
             token: Rc::new(()),
+        }
+    }
+
+    /// A transform item.
+    pub fn transform(t: Transf) -> Self {
+        Self {
+            transf: Some(t),
+            ..Self::new(DataKind::Transform)
         }
     }
 
@@ -85,6 +96,7 @@ impl LawData {
             size: 0,
             range: NO_RANGE,
             uv: NO_UV,
+            transf: None,
             token: Rc::new(()),
         }
     }
@@ -97,6 +109,7 @@ impl LawData {
             size: values,
             range: NO_RANGE,
             uv: NO_UV,
+            transf: None,
             token: Rc::new(()),
         }
     }
@@ -109,6 +122,7 @@ impl LawData {
             size: inputs,
             range: NO_RANGE,
             uv: NO_UV,
+            transf: None,
             token: Rc::new(()),
         }
     }
@@ -157,5 +171,10 @@ impl LawData {
     /// The law of a law item.
     pub fn held_law(&self) -> Option<&Law> {
         self.law.as_ref()
+    }
+
+    /// The transform of a transform item (`None` for an item made without one).
+    pub const fn transf(&self) -> Option<&Transf> {
+        self.transf.as_ref()
     }
 }
