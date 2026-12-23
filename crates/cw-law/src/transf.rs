@@ -166,7 +166,14 @@ impl Transf {
     /// The kernel's `rotate_transf` about an axis through the origin: a rotation by `angle`
     /// about `axis`, flagged as rotating when the angle is not zero.
     pub fn rotation(angle: f64, axis: [f64; 3]) -> Self {
-        Self::new(rotation(angle, axis), [0.0; 3], 1.0, angle != 0.0, false, false)
+        Self::new(
+            rotation(angle, axis),
+            [0.0; 3],
+            1.0,
+            angle != 0.0,
+            false,
+            false,
+        )
     }
 
     /// A position moved by the transform.
