@@ -52,6 +52,8 @@ pub(super) struct Helper {
     pub owner: usize,
     pub key: usize,
     pub body: RigidBody,
+    /// Made by a group constraint (a group helper in the body tree).
+    pub group: bool,
 }
 
 /// What the preparation pass knows of one constraint.
@@ -239,7 +241,12 @@ impl ConstraintSystem {
         self.next_helper_key += 1;
         let mut body = RigidBody::new(usize::MAX, 0.0, 0.0, 0.0);
         body.set_grounded(grounded);
-        self.helpers.push(Helper { owner, key, body });
+        self.helpers.push(Helper {
+            owner,
+            key,
+            body,
+            group: false,
+        });
         key
     }
 
