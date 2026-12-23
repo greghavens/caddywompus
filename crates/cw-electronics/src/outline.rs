@@ -306,9 +306,497 @@ pub fn thick_line(
     Contour::close(out)
 }
 
+/// Truncates toward zero to a whole internal unit; a value outside the 32-bit
+/// range (or not a number) gives `i32::MIN`, as the original's conversion does.
+#[must_use]
+pub fn trunc(v: f64) -> i32 {
+    if v.is_nan() || v >= 2_147_483_648.0 || v <= -2_147_483_649.0 {
+        return i32::MIN;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        v as i32
+    }
+}
+
+/// Appends `q` to a run of vertices as the outline engine does.
+///
+/// When the last two vertices and `q` lie on one vertical or horizontal line and
+/// `q` carries on in the same direction (a zero step counts as its own
+/// direction), `q` replaces the last vertex. Otherwise a `q` equal to the last
+/// vertex is dropped, and any other `q` is appended.
+pub fn push_point(pts: &mut Vec<(i32, i32)>, q: (i32, i32)) {
+    let n = pts.len();
+    if n >= 2 {
+        let last = pts[n - 1];
+        let prev = pts[n - 2];
+        if last.0 == q.0
+            && prev.0 == q.0
+            && last.1.wrapping_sub(q.1).signum() == prev.1.wrapping_sub(last.1).signum()
+        {
+            pts[n - 1] = q;
+            return;
+        }
+        if last.1 == q.1
+            && prev.1 == q.1
+            && last.0.wrapping_sub(q.0).signum() == prev.0.wrapping_sub(last.0).signum()
+        {
+            pts[n - 1] = q;
+            return;
+        }
+    }
+    if n >= 1 && pts[n - 1] == q {
+        return;
+    }
+    pts.push(q);
+}
+
+/// Finishes a run of vertices into a contour: a last vertex equal to the first
+/// is dropped, and a run of two vertices or fewer gives no contour.
+#[must_use]
+pub fn finish(mut pts: Vec<(i32, i32)>) -> Option<Contour> {
+    if pts.len() > 1 && pts[pts.len() - 1] == pts[0] {
+        pts.pop();
+    }
+    if pts.len() <= 2 {
+        return None;
+    }
+    Some(Contour::close(pts))
+}
+
+/// Appends a round cap of `radius` around `center`: an arc from `start` sweeping
+/// `sweep` radians clockwise.
+///
+/// A negative sweep is turned round (its magnitude, starting `pi - |sweep|`
+/// earlier). A half turn takes the first half of the [`circle`] of twice the
+/// radius at `start`; any other sweep takes [`segment_count`] steps, its end
+/// points included.
+pub fn cap(
+    pts: &mut Vec<(i32, i32)>,
+    (cx, cy): (i32, i32),
+    radius: i32,
+    mut start: f64,
+    code: i32,
+    mut sweep: f64,
+) {
+    if sweep < 0.0 {
+        sweep = -sweep;
+        start -= PI - sweep;
+    }
+    #[allow(clippy::float_cmp)]
+    if sweep == PI {
+        let c = circle(cx, cy, radius.wrapping_mul(2), code, start, 0);
+        // The original's count includes the closing vertex.
+        let half = c.points.len().div_ceil(2);
+        for &p in &c.points[..half] {
+            push_point(pts, p);
+        }
+        return;
+    }
+    let n = segment_count(f64::from(radius), code, Some(sweep));
+    let step = sweep / f64::from(n);
+    let r = f64::from(radius);
+    let mut a = start;
+    for _ in 0..=n {
+        let y = round(a.sin() * r).wrapping_add(cy);
+        let x = round(a.cos() * r).wrapping_add(cx);
+        push_point(pts, (x, y));
+        a -= step;
+    }
+}
+
+/// Appends the flat end of an arc band grown by `offset` along the arc: at the
+/// start (`at_start`) the outer then the inner corner, moved back along the arc;
+/// at the end the inner then the outer corner, moved on.
+///
+/// With no inner radius the start gives only its outer corner, and the end gives
+/// the point where its edge meets the start's edge (when the two are not
+/// parallel and the point is in range) before its outer corner.
+#[allow(clippy::too_many_arguments)]
+fn flat_end(
+    pts: &mut Vec<(i32, i32)>,
+    (cx, cy): (f64, f64),
+    outer: f64,
+    inner: f64,
+    start: f64,
+    sweep: f64,
+    at_start: bool,
+    offset: i32,
+) {
+    let theta = if at_start { start } else { start + sweep };
+    let (s, c) = (theta.sin(), theta.cos());
+    let o = f64::from(offset);
+    let (p, q) = if at_start {
+        (
+            (round(c * outer + cx + s * o), round(s * outer + cy - o * c)),
+            (round(c * inner + cx + s * o), round(s * inner + cy - o * c)),
+        )
+    } else {
+        (
+            (round(c * inner + cx - s * o), round(s * inner + cy + o * c)),
+            (round(c * outer + cx - s * o), round(s * outer + cy + o * c)),
+        )
+    };
+    if 0.0 < inner || inner.is_nan() {
+        push_point(pts, p);
+        push_point(pts, q);
+        return;
+    }
+    if at_start {
+        push_point(pts, p);
+        return;
+    }
+    let (s0, c0) = (start.sin(), start.cos());
+    let ya = round(s0 * inner + cy - c0 * o);
+    let xa = round(c0 * inner + cx + s0 * o);
+    let yb = round(s0 * outer + cy - c0 * o);
+    let xb = round(c0 * outer + cx + s0 * o);
+    let dxa = f64::from(xb.wrapping_sub(xa));
+    let dya = f64::from(yb.wrapping_sub(ya));
+    let dxb = f64::from(q.0.wrapping_sub(p.0));
+    let dyb = f64::from(q.1.wrapping_sub(p.1));
+    let den = dxa * dyb - dya * dxb;
+    if den != 0.0 {
+        let t =
+            (f64::from(ya.wrapping_sub(p.1)) * dxb - f64::from(xa.wrapping_sub(p.0)) * dyb) / den;
+        let x = t * dxa + f64::from(xa);
+        let y = t * dya + f64::from(ya);
+        let lo = -2_147_483_648.0;
+        let hi = 2_147_483_647.0;
+        // A coordinate not a number passes, as the original's comparisons let it.
+        let inside = |v: f64| {
+            v.partial_cmp(&lo) != Some(std::cmp::Ordering::Less)
+                && v.partial_cmp(&hi) != Some(std::cmp::Ordering::Greater)
+        };
+        if inside(x) && inside(y) {
+            push_point(pts, (trunc(x), trunc(y)));
+        }
+    }
+    push_point(pts, q);
+}
+
+/// A full ring around `(cx, cy)` with inner radii `(rix, riy)` and outer radii
+/// `(rox, roy)`, its vertex count [`segment_count`] of the outer x radius.
+///
+/// As `segments`, with an inner radius, every step is its own four-cornered
+/// contour (inner, next inner, next outer, outer). Otherwise one contour runs
+/// round the outer ring from the left, back to its first vertex, then round the
+/// inner ring and back to the outer ring's first vertex (only the outer ring with
+/// no inner radius). The original leaves these contours' orientation as it found
+/// it; they run clockwise, and are marked so.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn annulus(
+    cx: i32,
+    cy: i32,
+    rix: i32,
+    riy: i32,
+    rox: i32,
+    roy: i32,
+    segments: bool,
+    code: i32,
+) -> Vec<Contour> {
+    let n = segment_count(f64::from(rox), code, None);
+    let step = TAU / f64::from(n);
+    let at = |a: f64, rx: i32, ry: i32| {
+        (
+            round(a.cos() * f64::from(rx)).wrapping_add(cx),
+            round(a.sin() * f64::from(ry)).wrapping_add(cy),
+        )
+    };
+    if segments && rix > 0 {
+        let mut out = Vec::new();
+        let mut a = 0.0;
+        let mut prev = (at(a, rix, riy), at(a, rox, roy));
+        for k in 1..=n {
+            a += step;
+            if k == n {
+                a = 0.0;
+            }
+            let cur = (at(a, rix, riy), at(a, rox, roy));
+            out.push(Contour {
+                points: vec![prev.0, cur.0, cur.1, prev.1],
+                clockwise: true,
+            });
+            prev = cur;
+        }
+        return out;
+    }
+    let ring = |rx: i32, ry: i32| {
+        (0..n).map(move |k| {
+            let a = f64::from(k) * step;
+            (
+                cx.wrapping_sub(round(a.cos() * f64::from(rx))),
+                round(a.sin() * f64::from(ry)).wrapping_add(cy),
+            )
+        })
+    };
+    let mut points: Vec<(i32, i32)> = ring(rox, roy).collect();
+    if rix > 0 {
+        points.push(points[0]);
+        let first_inner = points.len();
+        points.extend(ring(rix, riy));
+        points.push(points[first_inner]);
+    }
+    vec![Contour {
+        points,
+        clockwise: true,
+    }]
+}
+
+/// The outline of an arc band: centre `(cx, cy)`, centre-line radius `r`, half
+/// width `half_width` grown by `offset` (radially and, at flat ends, along the
+/// arc), from `start` sweeping `sweep` radians anticlockwise, with the ends `caps`
+/// ([`Caps`]: bit 1 the start, bit 2 the end).
+///
+/// `code` is the tolerance code of the band's arcs (scaled to each radius when 0
+/// or more) and `cap_code` that of its round ends (halved when 0 or more). A
+/// half width plus offset below 2 is raised to 2. A sweep of a full turn or more
+/// is an [`annulus`]. Without `segments` the band is one contour: the start end,
+/// the inner arc, the end, then the outer arc back (its inner vertices on the
+/// circumscribing radius, its two end vertices on the outer radius). With no
+/// inner radius the round ends are shortened to meet at the centre and a flat
+/// end without offset runs through the centre. As `segments` every step of the
+/// outer arc is its own contour, and each round end too.
+#[must_use]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn arc_band(
+    (cx, cy): (f64, f64),
+    r: f64,
+    half_width: i32,
+    offset: i32,
+    start: f64,
+    sweep: f64,
+    segments: bool,
+    caps: Caps,
+    code: i32,
+    cap_code: i32,
+) -> Vec<Contour> {
+    let cap_code = if cap_code < 0 { cap_code } else { cap_code / 2 };
+    let mut hw = half_width;
+    if hw.wrapping_add(offset) < 2 {
+        hw = 2 - offset;
+    }
+    let r_cap = hw.wrapping_add(offset);
+    let inner_u = (r - f64::from(hw)) - f64::from(offset);
+    let outer = (f64::from(hw) + r) + f64::from(offset);
+    let inner = if 0.0 > inner_u { 0.0 } else { inner_u };
+    if sweep >= TAU {
+        let (i, o) = (trunc(inner), trunc(outer));
+        return annulus(trunc(cx), trunc(cy), i, i, o, o, segments, -1);
+    }
+    let (n_out, n_in) = if sweep > 0.0 {
+        let (ci, co) = if code >= 0 {
+            (
+                trunc(inner / r * f64::from(code)),
+                trunc(outer / r * f64::from(code)),
+            )
+        } else {
+            (code, code)
+        };
+        (
+            segment_count(outer, co, Some(sweep)),
+            segment_count(inner, ci, Some(sweep)),
+        )
+    } else {
+        (1, 1)
+    };
+    let step = sweep / f64::from(n_out);
+    let circ = outer / (step * 0.5).cos();
+    let centre_point = |a: f64| (round(a.cos() * r + cx), round(a.sin() * r + cy));
+    let at = |a: f64, rad: f64| (round(a.cos() * rad + cx), round(a.sin() * rad + cy));
+    let last = n_out + 1;
+    if segments {
+        return arc_segments(
+            (cx, cy),
+            r,
+            r_cap,
+            inner_u,
+            outer,
+            circ,
+            start,
+            sweep,
+            step,
+            last,
+            caps,
+            cap_code,
+        );
+    }
+    let cap_sweep = if 0.0 < inner || inner.is_nan() {
+        PI
+    } else {
+        let h = (PI - sweep * 0.5).sin() * (r + r) * 0.5;
+        let mut a = if r > h { (h / r).acos() } else { 0.0 };
+        let rc = f64::from(r_cap);
+        let b = if rc > h { (h / rc).acos() } else { 0.0 };
+        if PI > sweep {
+            a = -a;
+        }
+        PI - (b + a)
+    };
+    let inner_positive = 0.0 < inner || inner.is_nan();
+    let mut pts = Vec::new();
+    let mut merged = None;
+    if caps & 1 != 0 {
+        cap(
+            &mut pts,
+            centre_point(start),
+            r_cap,
+            start,
+            cap_code,
+            cap_sweep,
+        );
+        if !inner_positive && pts.len() == 4 {
+            merged = Some(pts[3]);
+            pts.truncate(3);
+        }
+    } else if offset != 0 {
+        flat_end(&mut pts, (cx, cy), outer, inner, start, sweep, true, offset);
+    }
+    if inner_positive {
+        let in_step = sweep / f64::from(n_in);
+        let mut a = start;
+        for _ in 0..=n_in {
+            push_point(&mut pts, at(a, inner));
+            a += in_step;
+        }
+    }
+    let end = start + sweep;
+    if caps & 2 != 0 {
+        cap(
+            &mut pts,
+            centre_point(end),
+            r_cap,
+            end + PI,
+            cap_code,
+            -cap_sweep,
+        );
+        if let Some(m) = merged
+            && pts.len() > 3
+        {
+            pts[3] = (
+                pts[3].0.wrapping_add(m.0) / 2,
+                pts[3].1.wrapping_add(m.1) / 2,
+            );
+        }
+    } else if offset != 0 {
+        flat_end(
+            &mut pts,
+            (cx, cy),
+            outer,
+            inner,
+            start,
+            sweep,
+            false,
+            offset,
+        );
+    } else if !inner_positive {
+        push_point(&mut pts, (trunc(cx), trunc(cy)));
+    }
+    push_point(&mut pts, at(end, outer));
+    let mut a = end - step * 0.5;
+    for _ in 1..=n_out {
+        push_point(&mut pts, at(a, circ));
+        a -= step;
+    }
+    push_point(&mut pts, at(start, outer));
+    finish(pts).into_iter().collect()
+}
+
+/// [`arc_band`] as `segments`: the outer arc's steps from the end back to the
+/// start, each joined to the inner arc (or the centre) as its own contour, then
+/// each round end as a contour of its own closed by a point just behind the end's
+/// centre-line point.
+#[allow(clippy::too_many_arguments)]
+fn arc_segments(
+    (cx, cy): (f64, f64),
+    r: f64,
+    r_cap: i32,
+    inner_u: f64,
+    outer: f64,
+    circ: f64,
+    start: f64,
+    sweep: f64,
+    step: f64,
+    last: i32,
+    caps: Caps,
+    cap_code: i32,
+) -> Vec<Contour> {
+    let mut out = Vec::new();
+    let reflect = |b: &[(i32, i32)], s: f64, c: f64| {
+        let mid = b[b.len() / 2];
+        let yc = s * r + cy;
+        let xc = c * r + cx;
+        (
+            round(xc - (f64::from(mid.0) - xc) * 0.125),
+            round(yc - (f64::from(mid.1) - yc) * 0.125),
+        )
+    };
+    let end = start + sweep;
+    let mut a = end;
+    let mut rad = outer;
+    let mut p_in = (0, 0);
+    let mut cur: Vec<(i32, i32)> = Vec::new();
+    let mut k = 0;
+    loop {
+        let (s, c) = (a.sin(), a.cos());
+        let p_out = (round(c * rad + cx), round(s * rad + cy));
+        if k == 0 {
+            p_in = (round(c * inner_u + cx), round(s * inner_u + cy));
+            if caps & 2 != 0 {
+                let mut b = Vec::new();
+                let centre = (round(c * r + cx), round(s * r + cy));
+                cap(&mut b, centre, r_cap, end + PI, cap_code, PI);
+                push_point(&mut b, p_out);
+                let m = reflect(&b, s, c);
+                push_point(&mut b, m);
+                push_point(&mut b, p_in);
+                out.extend(finish(b));
+            }
+            if !(0.0 < inner_u || inner_u.is_nan()) {
+                p_in = (trunc(cx), trunc(cy));
+            }
+            cur = vec![p_in];
+        }
+        push_point(&mut cur, p_out);
+        if 0.0 < inner_u || k == last {
+            p_in = (round(c * inner_u + cx), round(s * inner_u + cy));
+        }
+        if 0.0 < inner_u {
+            push_point(&mut cur, p_in);
+        }
+        out.extend(finish(std::mem::take(&mut cur)));
+        if k == last {
+            if caps & 1 != 0 {
+                let mut b = Vec::new();
+                let centre = (round(c * r + cx), round(s * r + cy));
+                cap(&mut b, centre, r_cap, start, cap_code, PI);
+                push_point(&mut b, p_in);
+                let m = reflect(&b, s, c);
+                push_point(&mut b, m);
+                push_point(&mut b, p_out);
+                out.extend(finish(b));
+            }
+            return out;
+        }
+        cur = vec![p_in];
+        if p_in != p_out {
+            cur.push(p_out);
+        }
+        k += 1;
+        if k == 1 || k == last {
+            a -= step * 0.5;
+            rad = if k == 1 { circ } else { outer };
+        } else {
+            a -= step;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::FRAC_PI_2;
 
     #[test]
     fn segment_counts_follow_the_gap_table() {
@@ -411,5 +899,132 @@ mod tests {
         assert_eq!(wire_caps(0, 1, 16, Some((true, false)), 0.0), 1);
         // A negative-curve arc swaps the ends.
         assert_eq!(wire_caps(0, 1, 16, Some((true, false)), -90.0), 2);
+    }
+
+    #[test]
+    fn points_merge_along_straight_runs() {
+        let mut p = vec![(0, 0), (0, 5)];
+        push_point(&mut p, (0, 10));
+        assert_eq!(p, [(0, 0), (0, 10)]);
+        push_point(&mut p, (0, 10));
+        assert_eq!(p, [(0, 0), (0, 10)]);
+        // Turning back on the line is a new vertex.
+        push_point(&mut p, (0, 5));
+        assert_eq!(p, [(0, 0), (0, 10), (0, 5)]);
+        let mut h = vec![(0, 0), (5, 0)];
+        push_point(&mut h, (9, 0));
+        assert_eq!(h, [(0, 0), (9, 0)]);
+        // A closing vertex equal to the first is dropped; two vertices are no contour.
+        assert_eq!(finish(vec![(0, 0), (1, 0), (0, 0)]), None);
+        assert_eq!(
+            finish(vec![(0, 0), (1, 0), (1, 1), (0, 0)]).map(|c| c.points),
+            Some(vec![(0, 0), (1, 0), (1, 1)])
+        );
+        assert_eq!(trunc(-2.9), -2);
+        assert_eq!(trunc(f64::NAN), i32::MIN);
+    }
+
+    #[test]
+    fn caps_step_clockwise_or_take_half_a_circle() {
+        let mut p = Vec::new();
+        cap(&mut p, (0, 0), 1000, 0.0, -1, FRAC_PI_2);
+        assert_eq!(p, [(1000, 0), (866, -500), (500, -866), (0, -1000)]);
+        // A negative sweep starts pi - |sweep| earlier.
+        let mut n = Vec::new();
+        cap(&mut n, (0, 0), 1000, 0.0, -1, -FRAC_PI_2);
+        assert_eq!(n, [(0, -1000), (-500, -866), (-866, -500), (-1000, 0)]);
+        // A half turn is the first half of the circle of twice the radius.
+        let mut h = Vec::new();
+        cap(&mut h, (5, 5), 1000, 0.3, -1, PI);
+        let c = circle(5, 5, 2000, -1, 0.3, 0);
+        assert_eq!(h, c.points[..c.points.len() / 2]);
+    }
+
+    #[test]
+    fn flat_arc_bands_run_inner_then_outer() {
+        // A quarter band of centre radius 1000 and half width 100: three steps on
+        // each arc, the outer one on the circumscribing radius between its ends.
+        let b = arc_band((0.0, 0.0), 1000.0, 100, 0, 0.0, FRAC_PI_2, false, 0, -1, -1);
+        assert_eq!(b.len(), 1);
+        assert_eq!(
+            b[0].points,
+            [
+                (900, 0),
+                (779, 450),
+                (450, 779),
+                (0, 900),
+                (0, 1100),
+                (295, 1100),
+                (805, 805),
+                (1100, 295),
+                (1100, 0)
+            ]
+        );
+        assert!(b[0].clockwise);
+        // An offset moves a flat end along the arc and grows the band.
+        let g = arc_band(
+            (0.0, 0.0),
+            1000.0,
+            100,
+            10,
+            0.0,
+            FRAC_PI_2,
+            false,
+            0,
+            -1,
+            -1,
+        );
+        assert_eq!(g[0].points[..3], [(1110, -10), (890, -10), (890, 0)]);
+        // No inner radius: the flat end runs through the centre.
+        let pie = arc_band((0.0, 0.0), 100.0, 100, 0, 0.0, FRAC_PI_2, false, 0, -1, -1);
+        assert_eq!(
+            pie[0].points,
+            [(0, 0), (0, 200), (54, 200), (146, 146), (200, 54), (200, 0)]
+        );
+        // A half width plus offset below 2 is raised to 2.
+        let thin = arc_band((0.0, 0.0), 1000.0, 0, 0, 0.0, FRAC_PI_2, false, 0, -1, -1);
+        assert_eq!(thin[0].points[0], (998, 0));
+    }
+
+    #[test]
+    fn round_ends_are_half_circles_on_the_centre_line() {
+        let b = arc_band((0.0, 0.0), 1000.0, 100, 0, 0.0, FRAC_PI_2, false, 3, -1, -1);
+        let start = circle(1000, 0, 200, -1, 0.0, 0);
+        assert_eq!(b[0].points[0], start.points[0]);
+        // Every vertex lies within the band grown by its round ends.
+        for p in &b[0].points {
+            let d = (f64::from(p.0).powi(2) + f64::from(p.1).powi(2)).sqrt();
+            assert!((880.0..=1150.0).contains(&d), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn full_turns_are_rings() {
+        let b = arc_band((0.0, 0.0), 1000.0, 100, 0, 0.0, TAU, false, 0, -1, -1);
+        let n = segment_count(1100.0, -1, None) as usize;
+        assert_eq!(b.len(), 1);
+        let p = &b[0].points;
+        assert_eq!(p.len(), 2 * n + 2);
+        assert_eq!(p[0], (-1100, 0));
+        assert_eq!(p[n], p[0]);
+        assert_eq!(p[n + 1], (-900, 0));
+        assert_eq!(p[2 * n + 1], p[n + 1]);
+        // As segments, one four-cornered contour a step.
+        let s = arc_band((0.0, 0.0), 1000.0, 100, 0, 0.0, TAU, true, 0, -1, -1);
+        assert_eq!(s.len(), n);
+        assert_eq!(s[0].points[0], (900, 0));
+        assert_eq!(s[0].points[3], (1100, 0));
+        assert_eq!(s[n - 1].points[1], (900, 0));
+    }
+
+    #[test]
+    fn segmented_bands_step_back_from_the_end() {
+        let s = arc_band((0.0, 0.0), 1000.0, 100, 0, 0.0, FRAC_PI_2, true, 0, -1, -1);
+        assert_eq!(s.len(), 4);
+        assert_eq!(s[0].points, [(0, 900), (0, 1100), (295, 1100), (233, 869)]);
+        assert_eq!(s[3].points, [(869, 233), (1100, 295), (1100, 0), (900, 0)]);
+        // Round ends as segments add a contour each.
+        let c = arc_band((0.0, 0.0), 1000.0, 100, 0, 0.0, FRAC_PI_2, true, 3, -1, -1);
+        assert_eq!(c.len(), 6);
     }
 }
