@@ -46,8 +46,8 @@ fn generated() -> Vec<Vec<u8>> {
                     Token::Pointer(1),
                     Token::SubtypeOpen,
                     Token::Ident(b"null_law"),
-                    Token::Double(0.5),
                     Token::SubtypeClose,
+                    Token::Double(0.5),
                 ],
             )
             .unwrap();
