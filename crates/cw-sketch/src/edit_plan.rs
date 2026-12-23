@@ -203,7 +203,7 @@ impl Sketch {
                 let sweep = (angle(now[2]) - start).rem_euclid(std::f64::consts::TAU);
                 let sweep = if sweep <= 0.0 { a.sweep() } else { sweep };
                 CurveGeometry::Arc(
-                    Arc3D::create_by_center(now[0], a.normal(), x, radius, start, start + sweep)
+                    Arc3D::create_proper(now[0], a.normal(), x, radius, start, start + sweep)
                         .map_err(|_| SketchError::EditInput("degenerate_transform"))?,
                 )
             }
@@ -228,7 +228,7 @@ impl Sketch {
                         let sweep = (param(now[2]) - start).rem_euclid(std::f64::consts::TAU);
                         let sweep = if sweep <= 0.0 { e.sweep() } else { sweep };
                         CurveGeometry::EllipticalArc(
-                            cw_geom::EllipticalArc3D::create(
+                            cw_geom::EllipticalArc3D::create_proper(
                                 e.center(),
                                 e.normal(),
                                 m,
@@ -646,7 +646,7 @@ impl Sketch {
         if radius.is_nan() || radius <= REF_TOL || end - start <= 0.0 {
             return Err(conflict());
         }
-        let reshaped = Arc3D::create_by_center(centre, arc.normal(), x, radius, start, end)
+        let reshaped = Arc3D::create_proper(centre, arc.normal(), x, radius, start, end)
             .map_err(|_| conflict())?;
         let other_at = if moved_start {
             reshaped.end_point()
