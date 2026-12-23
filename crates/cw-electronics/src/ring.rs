@@ -201,6 +201,40 @@ pub fn via_diameter(
     ring_size(rules, top, bottom, layer, input, None).map_or(0, |r| r.diameter)
 }
 
+/// The diameter of a pad on `layer`. On the `Pads` layer it is the pad's own
+/// diameter. Elsewhere it is the ring sizing's result, exact in a `library`, and
+/// a removed non-functional pad on an `inner` layer when rule 33 removes them and
+/// the pad is not `connected` to copper of its signal there.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn pad_diameter(
+    rules: &RuleSet,
+    top: i32,
+    bottom: i32,
+    layer: i32,
+    drill: i32,
+    diameter: i32,
+    library: bool,
+    inner: bool,
+    connected: bool,
+) -> i32 {
+    if layer == crate::outline::PADS_LAYER {
+        return diameter;
+    }
+    let removes = rules
+        .builtin(NF_RULE)
+        .and_then(|r| r.sizing.as_ref())
+        .and_then(|s| s.remove_nf_pads)
+        .unwrap_or(false);
+    let input = RingInput {
+        object: RingObject::Pad { exact: library },
+        drill,
+        diameter,
+        remove_nf: Some(inner && removes && !connected),
+    };
+    ring_size(rules, top, bottom, layer, input, None).map_or(0, |r| r.diameter)
+}
+
 /// The built-in annular ring rule for an object on a layer.
 fn builtin_rule(object: RingObject, top: i32, bottom: i32, layer: i32) -> u8 {
     match object {
@@ -359,6 +393,20 @@ mod tests {
         assert_eq!(d(&set, 2, true, false), 40 * MIL);
         assert_eq!(d(&set, 2, true, true), 60 * MIL);
         assert_eq!(d(&set, 1, false, false), 60 * MIL);
+    }
+
+    #[test]
+    fn a_pad_uses_its_own_diameter_on_the_pads_layer_and_in_a_library() {
+        let set = builtin_rule_set();
+        let d = |layer, library| {
+            pad_diameter(&set, 1, 16, layer, 40 * MIL, 70 * MIL, library, false, true)
+        };
+        assert_eq!(d(17, false), 70 * MIL);
+        assert_eq!(d(1, true), 70 * MIL);
+        // Rule 26: 25 % of 40 mil = 10 mil, 60 mil < 70 mil, so the own is kept.
+        assert_eq!(d(1, false), 70 * MIL);
+        // Rule 28 (inner) ignores the own diameter.
+        assert_eq!(d(2, false), 60 * MIL);
     }
 
     #[test]
