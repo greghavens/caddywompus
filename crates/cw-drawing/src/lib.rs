@@ -24,6 +24,7 @@ pub mod ade_loops;
 pub mod ade_modifiers;
 pub mod ade_ordinate;
 pub mod ade_overall;
+pub mod ade_region;
 pub mod ade_sections;
 pub mod ade_symmetric;
 pub mod ade_three_edges;
