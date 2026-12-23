@@ -479,6 +479,15 @@ impl SketchError {
                 "detach_not_a_curve" => {
                     "internal check failed: the entity to detach is not a sketch curve"
                 }
+                "intersections_curve" => {
+                    "internal check failed: the curve is not a sketch curve of this sketch"
+                }
+                "intersections_candidate" => {
+                    "internal check failed: an intersection candidate is not a sketch curve of this sketch"
+                }
+                "intersections_no_curves" => {
+                    "internal check failed: there are no curves to intersect with"
+                }
                 // The retired Sketch.offset's internal checks: an entry that is
                 // not a curve of this sketch, a line along the sketch normal.
                 "offset_entry" => "internal check failed: an entry is not a curve of this sketch",
