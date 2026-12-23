@@ -40,6 +40,7 @@ pub mod ops;
 pub(crate) mod refine;
 pub(crate) mod refiner;
 pub mod relations;
+pub(crate) mod repair;
 pub mod symmetry;
 pub mod texture;
 pub mod topology;
