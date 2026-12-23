@@ -28,6 +28,7 @@ pub mod feature_fillet;
 pub mod feature_hole;
 pub mod filter_options;
 pub mod fr_feature;
+pub mod fr_feature_manager;
 pub mod geometry;
 pub mod primitives;
 pub mod read;
