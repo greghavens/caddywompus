@@ -738,6 +738,51 @@ impl Refiner {
         Some((middle, tail))
     }
 
+    /// Applies the queued vertex extensions, vertex by vertex: a vertex with
+    /// a single grip line toward the extension grows a grip row there, its
+    /// new grips starting without a function, and then each function of the
+    /// vertex's grips moves to the grip whose knot vectors it fits best,
+    /// one move at a time.
+    fn apply_extensions(&mut self, cage: &mut Cage) -> Result<(), TsplineError> {
+        let list = std::mem::take(&mut self.extensions);
+        for (vertex, dir, _) in list {
+            let pos = DIRECTION_OF_OFFSET[dir] as i32;
+            let single = Groups::new(&self.view.surface).line_count(vertex, pos) == 1;
+            if single {
+                let created = crate::grip_rows::grow_rows(cage, &self.meta, vertex, pos, 1)?;
+                self.refresh(cage);
+                for slot in created {
+                    let g = cage.raw_grip(slot).expect("live grip").record() as i32;
+                    if !self.active.contains_key(&g) && !self.done.contains_key(&g) {
+                        self.done.insert(g, Vec::new());
+                    }
+                }
+            }
+            let grips = Groups::new(&self.view.surface).grips_of(vertex);
+            for g in grips {
+                loop {
+                    let Some(list) = self.active.get(&g) else {
+                        break;
+                    };
+                    let mut moved = None;
+                    for (i, r) in list.iter().enumerate() {
+                        let t = self.target_grip(g, &r.kv);
+                        if t != g {
+                            moved = Some((i, t));
+                            break;
+                        }
+                    }
+                    let Some((i, t)) = moved else {
+                        break;
+                    };
+                    let record = self.active.get_mut(&g).expect("pending").swap_remove(i);
+                    self.add_record(t, record)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn apply_edge_splits(&mut self, cage: &mut Cage) -> Result<(), TsplineError> {
         let tol = self.tol;
         let mut splits = std::mem::take(&mut self.edge_splits);
@@ -808,9 +853,7 @@ impl Refiner {
             self.apply_span_fixes();
             self.apply_record_splits()?;
             self.apply_edge_splits(cage)?;
-            if !self.extensions.is_empty() {
-                return Err(unsupported("a vertex extension"));
-            }
+            self.apply_extensions(cage)?;
             self.merge_duplicates();
             last = if quiet { Some(n) } else { None };
             if !more {
