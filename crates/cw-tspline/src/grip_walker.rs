@@ -225,7 +225,7 @@ impl<'s> Groups<'s> {
     /// The number of grips across the line at ring position `k`: those
     /// along `k + 1`, or 1 when sector `k` is cut short (its last grip
     /// missing).
-    fn cross_count(&self, vertex: i32, k: i32) -> i32 {
+    pub(crate) fn cross_count(&self, vertex: i32, k: i32) -> i32 {
         let Some(g) = self.group(vertex).filter(|g| g.n() != 0) else {
             return 1;
         };
