@@ -61,7 +61,8 @@ pub fn segment_count(radius: f64, code: i32, sweep: Option<f64>) -> i32 {
     }
 }
 
-/// Rounds half away from zero to a whole internal unit.
+/// Rounds half away from zero to a whole internal unit; a value outside the 32-bit
+/// range (or not a number) gives `i32::MIN`, as the original's conversion does.
 #[must_use]
 pub fn round(v: f64) -> i32 {
     let r = if v >= 0.0 {
@@ -69,6 +70,9 @@ pub fn round(v: f64) -> i32 {
     } else {
         (v - 0.5).ceil()
     };
+    if r.is_nan() || r >= 2_147_483_648.0 || r < -2_147_483_648.0 {
+        return i32::MIN;
+    }
     #[allow(clippy::cast_possible_truncation)]
     {
         r as i32
@@ -179,6 +183,95 @@ pub fn circle(cx: i32, cy: i32, diameter: i32, code: i32, start: f64, multiple: 
     Contour::close(pts)
 }
 
+/// How a thick line's ends are drawn.
+///
+/// `0` is a flat-ended box; `3` a single round-ended outline; otherwise bit 2
+/// rounds the end at the second point and bit 1 the end at the first point, a
+/// clear bit giving a flat end.
+pub type Caps = u32;
+
+/// The outline of a line from `(x1, y1)` to `(x2, y2)` of `width`, grown by
+/// `offset` on every side (lengthwise too), with the ends `caps`.
+///
+/// A line of no length is a circle of `width + 2 * offset` at its point. Round
+/// ends are halves of that circle, its start angle across the line; the circle is
+/// built with the tolerance code `code` halved (a negative code is kept).
+#[must_use]
+pub fn thick_line(
+    (x1, y1): (i32, i32),
+    (x2, y2): (i32, i32),
+    width: i32,
+    offset: i32,
+    caps: Caps,
+    code: i32,
+) -> Contour {
+    let half_code = if code < 0 { code } else { code / 2 };
+    let hw = width / 2;
+    let dx = x2.wrapping_sub(x1);
+    let dy = y2.wrapping_sub(y1);
+    let zero = dx == 0 && dy == 0;
+    let angle = if zero {
+        0.0
+    } else {
+        f64::from(dy).atan2(f64::from(dx)) + std::f64::consts::FRAC_PI_2
+    };
+    // The four corner offsets across and along the line.
+    let corners = |theta: f64| {
+        let (s, c) = (theta.sin(), theta.cos());
+        if offset == 0 {
+            let a = round(f64::from(hw) * s);
+            let d = round(f64::from(hw) * c);
+            (a, d, a, d)
+        } else {
+            let o = f64::from(offset);
+            let g = f64::from(offset + hw);
+            (
+                round(g * s + o * c),
+                round(g * c - o * s),
+                round(g * s - o * c),
+                round(g * c + o * s),
+            )
+        }
+    };
+    if !zero && caps == 0 {
+        let (a, b, c, d) = corners(angle - std::f64::consts::FRAC_PI_2);
+        return Contour::close(vec![
+            (x2 - c, d + y2),
+            (a + x2, y2 - b),
+            (c + x1, y1 - d),
+            (x1 - a, b + y1),
+        ]);
+    }
+    let circ = circle(x1, y1, width + offset * 2, half_code, angle, 0);
+    if zero {
+        return circ;
+    }
+    let n = circ.points.len();
+    let half = n / 2;
+    if caps == 3 {
+        let mut c = circ;
+        for p in &mut c.points[..half] {
+            *p = (p.0 + dx, p.1 + dy);
+        }
+        return c;
+    }
+    let (a, b, c, d) = corners(angle - std::f64::consts::FRAC_PI_2);
+    let mut out = Vec::with_capacity(n);
+    if caps & 2 != 0 {
+        out.extend(circ.points[..half].iter().map(|p| (p.0 + dx, p.1 + dy)));
+    } else {
+        out.push((x2 - c, d + y2));
+        out.push((a + x2, y2 - b));
+    }
+    if caps & 1 != 0 {
+        out.extend_from_slice(&circ.points[half..]);
+    } else {
+        out.push((c + x1, y1 - d));
+        out.push((x1 - a, b + y1));
+    }
+    Contour::close(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +333,36 @@ mod tests {
         // The leftmost vertex is on a straight run: the angle sum decides.
         let straight = Contour::close(vec![(0, 5), (0, 10), (10, 10), (10, 0), (0, 0)]);
         assert!(straight.clockwise);
+    }
+
+    #[test]
+    fn thick_lines_follow_their_caps() {
+        // A flat box 10 wide along x from (0,0) to (100,0).
+        let b = thick_line((0, 0), (100, 0), 10, 0, 0, -1);
+        assert_eq!(b.points, [(100, 5), (100, -5), (0, -5), (0, 5)]);
+        assert!(b.clockwise);
+        // An offset grows it on every side, lengthwise too.
+        let g = thick_line((0, 0), (100, 0), 10, 2, 0, -1);
+        assert_eq!(g.points, [(102, 7), (102, -7), (-2, -7), (-2, 7)]);
+        // Round both ends (3): one stadium made from the circle's halves.
+        let r = thick_line((0, 0), (100_000, 0), 20_000, 0, 3, -1);
+        let c = circle(0, 0, 20_000, -1, std::f64::consts::FRAC_PI_2, 0);
+        assert_eq!(r.points.len(), c.points.len());
+        assert!(r.points.iter().all(|p| p.0 >= -10_100 && p.0 <= 110_100));
+        // Bits 1 and 2 also give two round ends; clearing one flattens that end.
+        let both = thick_line((0, 0), (100_000, 0), 20_000, 0, 1 | 2, -1);
+        assert_eq!(both.points, r.points);
+        let start_round = thick_line((0, 0), (100_000, 0), 20_000, 0, 1, -1);
+        assert_eq!(
+            start_round.points[..2],
+            [(100_000, 10_000), (100_000, -10_000)]
+        );
+        assert!(start_round.points.iter().all(|p| p.0 <= 100_000));
+        // No length: the circle.
+        assert_eq!(
+            thick_line((5, 5), (5, 5), 20_000, 0, 0, -1),
+            circle(5, 5, 20_000, -1, 0.0, 0)
+        );
+        assert_eq!(round(1e12), i32::MIN);
     }
 }
