@@ -18,13 +18,13 @@
 
 use super::bbox::Bbox;
 use super::curve::KernelCurve;
+use super::cvec::{Cvec, RESMCH};
 use super::cvec::{NULL_VALUE, RESABS, normalise};
 use super::discontinuity::{discontinuities_up_to, discontinuous_at, spline_discontinuities};
-use super::para_span::{coincident, split_parameter};
-use super::spline_curve::Bs3;
-use super::cvec::{Cvec, RESMCH};
 use super::interval::Interval;
+use super::para_span::{coincident, split_parameter};
 use super::periodic::{MapSetting, map_near_target};
+use super::spline_curve::Bs3;
 
 /// A span's tangent cone: the axis, and the half-angles worked out for its lower and upper
 /// uses (`None` until asked for).
@@ -223,9 +223,10 @@ impl<'a> SpanTree<'a> {
             return Some(b);
         }
         let b = match self.spans[s].halves {
-            None if matches!(self.curve, KernelCurve::Spline { .. }) => {
-                self.spans[s].piece.as_ref()?.control_box(EXACT_FIT_TOLERANCE)
-            }
+            None if matches!(self.curve, KernelCurve::Spline { .. }) => self.spans[s]
+                .piece
+                .as_ref()?
+                .control_box(EXACT_FIT_TOLERANCE),
             None => self.curve.bound(Some(&self.range(s)))?,
             Some((a, c)) => {
                 let ba = self.bx(a)?;
@@ -565,7 +566,11 @@ mod tests {
         assert!((piece.knots.last().unwrap() - 1.5).abs() < 1e-12);
         let whole = SpanTree::new(&c, &Interval::new(0.0, 2.0));
         assert_eq!(whole.spans[0].piece.as_ref().unwrap().points.len(), 5);
-        assert!(SpanTree::new(&arc(), &Interval::new(0.0, 1.0)).spans[0].piece.is_none());
+        assert!(
+            SpanTree::new(&arc(), &Interval::new(0.0, 1.0)).spans[0]
+                .piece
+                .is_none()
+        );
     }
 
     #[test]
@@ -575,7 +580,10 @@ mod tests {
         let (a, b) = t.halves(0).unwrap();
         assert!(t.spans[0].piece.is_none());
         assert_eq!(t.points[t.spans[0].mid].t, 1.0);
-        let (pa, pb) = (t.spans[a].piece.clone().unwrap(), t.spans[b].piece.clone().unwrap());
+        let (pa, pb) = (
+            t.spans[a].piece.clone().unwrap(),
+            t.spans[b].piece.clone().unwrap(),
+        );
         assert_eq!(pa.spans().len(), 1);
         assert_eq!(pb.spans().len(), 1);
         assert_eq!(pa.points.last(), pb.points.first());
@@ -583,7 +591,10 @@ mod tests {
         let m = t.spans[a].mid;
         assert_eq!(t.points[m].t, 0.5);
         let joint = t.points[m].p();
-        assert_eq!(*t.spans[aa].piece.as_ref().unwrap().points.last().unwrap(), joint);
+        assert_eq!(
+            *t.spans[aa].piece.as_ref().unwrap().points.last().unwrap(),
+            joint
+        );
         assert_eq!(t.halves(0), Some((a, b)));
         let whole = t.turning_angle(0).unwrap();
         let parts = t.turning_angle(a).unwrap() + t.turning_angle(b).unwrap();
