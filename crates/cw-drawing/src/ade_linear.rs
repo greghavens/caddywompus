@@ -191,9 +191,72 @@ impl AxisAlignedHelper {
     }
 }
 
+/// The edges of a dimension point: its points' curves, each once, in the order met.
+#[must_use]
+pub fn dimension_point_edges(view: &EngineViewData, d: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    for &p in &view.dims[d].points {
+        let c = view.view.points[p].curve;
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether a dimension point is a tangency point, and the tangent there: a point on one
+/// circle or arc, or where every edge runs the same way. An arc's centre is none.
+#[must_use]
+pub fn tangency_point(view: &EngineViewData, d: usize) -> Option<cw_math::Vector2> {
+    let edges = dimension_point_edges(view, d);
+    if edges.is_empty() {
+        return None;
+    }
+    let dp = &view.dims[d];
+    if dp
+        .points
+        .iter()
+        .any(|&p| view.view.points[p].role == crate::ade::PointRole::Center)
+    {
+        return None;
+    }
+    let at = cw_math::Point2::new(dp.position[0], dp.position[1]);
+    let curves = &view.view.curves;
+    if edges.len() == 1 {
+        let c = &curves[edges[0]];
+        if c.geometry_type() != crate::ade::GeometryType::CircArc {
+            return None;
+        }
+        return c.tangent_on(at);
+    }
+    let t = curves[edges[0]].tangent_on(at)?;
+    for &e in &edges[1..] {
+        let u = curves[e].tangent_on(at)?;
+        if (t.x * u.y - t.y * u.x).abs() > 1e-10 * t.length() * u.length() {
+            return None;
+        }
+    }
+    Some(t)
+}
+
+/// Whether a dimension point can carry a dimension in tangency mode: it is no tangency
+/// point, or its tangent runs across the axis.
+fn usable_in_tangency_mode(view: &EngineViewData, axis: usize, d: usize) -> bool {
+    match tangency_point(view, d) {
+        None => true,
+        Some(t) => {
+            let across = if axis == 0 { (0.0, 1.0) } else { (1.0, 0.0) };
+            (t.x * across.1 - t.y * across.0).abs() <= 1e-10 * t.length()
+        }
+    }
+}
+
 /// Dimensions along the helper's axis between a loop's points: a chain between each pair
 /// of neighbouring coordinates, or a baseline from the first coordinate (or from `start`)
-/// to each other one. The walk starts at the datum side.
+/// to each other one. The walk starts at the datum side. In tangency mode a dimension
+/// runs from the first usable coordinate to each usable coordinate that follows a run of
+/// coordinates holding only tangency points.
+#[allow(clippy::too_many_arguments)]
 pub fn generate_dimensions(
     views: &[EngineViewData],
     recipe: &mut DimensionRecipe,
@@ -201,6 +264,7 @@ pub fn generate_dimensions(
     datum: i32,
     points: &[usize],
     chain: bool,
+    tangency: bool,
     start: &[usize],
 ) {
     if points.len() < 2 {
@@ -218,6 +282,31 @@ pub fn generate_dimensions(
         };
     if reverse {
         nodes.reverse();
+    }
+    if tangency {
+        let view = &views[helper.view];
+        let usable = |n: &(f64, Vec<usize>)| {
+            n.1.iter()
+                .any(|&d| usable_in_tangency_mode(view, helper.axis, d))
+        };
+        let Some(first) = nodes.iter().position(usable) else {
+            return;
+        };
+        let mut skipped = false;
+        for n in &nodes[first + 1..] {
+            if usable(n) {
+                if skipped {
+                    skipped = false;
+                    helper.create_and_add(views, recipe, &nodes[first].1, &n.1);
+                    if recipe.is_limit_reached() {
+                        return;
+                    }
+                }
+            } else {
+                skipped = true;
+            }
+        }
+        return;
     }
     let fixed = !(start.is_empty() || chain);
     let mut from_node = 0;
@@ -256,6 +345,11 @@ pub struct AxisStep {
     pub chain: bool,
     /// The step's footprint bit.
     pub footprint: u64,
+    /// Tangency mode (see [`generate_dimensions`]).
+    pub tangency: bool,
+    /// Whether a fixed-point datum starts at the recipe's fixed point of the view (else at
+    /// the origin).
+    pub fixed_point: bool,
 }
 
 /// The horizontal chain step.
@@ -263,24 +357,48 @@ pub const HORIZONTAL_CHAIN: AxisStep = AxisStep {
     horizontal: true,
     chain: true,
     footprint: 2,
+    tangency: false,
+    fixed_point: false,
 };
 /// The horizontal baseline step.
 pub const HORIZONTAL_BASELINE: AxisStep = AxisStep {
     horizontal: true,
     chain: false,
     footprint: 4,
+    tangency: false,
+    fixed_point: true,
 };
 /// The vertical chain step.
 pub const VERTICAL_CHAIN: AxisStep = AxisStep {
     horizontal: false,
     chain: true,
     footprint: 8,
+    tangency: false,
+    fixed_point: false,
 };
 /// The vertical baseline step.
 pub const VERTICAL_BASELINE: AxisStep = AxisStep {
     horizontal: false,
     chain: false,
     footprint: 0x10,
+    tangency: false,
+    fixed_point: true,
+};
+/// The tangency step along x.
+pub const TANGENCY_HORIZONTAL: AxisStep = AxisStep {
+    horizontal: true,
+    chain: true,
+    footprint: 0x40,
+    tangency: true,
+    fixed_point: true,
+};
+/// The tangency step along y.
+pub const TANGENCY_VERTICAL: AxisStep = AxisStep {
+    horizontal: false,
+    chain: true,
+    footprint: 0x40,
+    tangency: true,
+    fixed_point: true,
 };
 
 /// Dimensions along an axis for every loop of a view, loop group by loop group. With a
@@ -319,10 +437,33 @@ pub fn generate_view_dimensions(
         for &l in group {
             if let Some(lp) = loops.loops.get(l) {
                 generate_dimensions(
-                    views, recipe, &helper, datum, &lp.points, step.chain, &start,
+                    views,
+                    recipe,
+                    &helper,
+                    datum,
+                    &lp.points,
+                    step.chain,
+                    step.tangency,
+                    &start,
                 );
             }
         }
+    }
+}
+
+/// Run the tangency step: on each view, tangency-mode dimensions along x, then along y,
+/// each starting from the recipe's fixed point of the view when the datum is a fixed point.
+pub fn run_tangency_step(views: &[EngineViewData], recipe: &mut DimensionRecipe, priority: i64) {
+    for v in 0..views.len() {
+        if recipe.is_limit_reached() {
+            break;
+        }
+        let point = recipe
+            .fixed_point(v)
+            .map(|d| views[v].dims[d].position)
+            .unwrap_or([0.0; 3]);
+        generate_view_dimensions(views, recipe, v, TANGENCY_HORIZONTAL, point, priority);
+        generate_view_dimensions(views, recipe, v, TANGENCY_VERTICAL, point, priority);
     }
 }
 
@@ -338,7 +479,7 @@ pub fn run_axis_step(
         if recipe.is_limit_reached() {
             break;
         }
-        let point = if step.chain {
+        let point = if !step.fixed_point {
             [0.0; 3]
         } else {
             recipe
@@ -451,5 +592,133 @@ mod tests {
             crate::ade_constraint::position(&e.views, l.end),
         );
         assert!(a[0] < b[0], "the start stays at the lower coordinate");
+    }
+}
+
+#[cfg(test)]
+mod tangency_tests {
+    use super::*;
+    use crate::ade::{CurveShape, DimensionPoint, EngineView, PointRole, ViewCurve, ViewPoint};
+    use crate::ade_constraint::RecipeSettings;
+    use crate::projection::{CurveOrigin, EdgeCurve3};
+    use cw_math::{Point2, Vector3};
+
+    fn line(a: (f64, f64), b: (f64, f64)) -> ViewCurve {
+        ViewCurve {
+            origin: CurveOrigin::Silhouette {
+                body: 0,
+                face: cw_topology::FaceId::new(0),
+            },
+            shape: CurveShape::Line {
+                start: Point2::new(a.0, a.1),
+                end: Point2::new(b.0, b.1),
+            },
+            model: EdgeCurve3::Line {
+                start: [a.0, a.1, 0.0],
+                end: [b.0, b.1, 0.0],
+            },
+            visible: true,
+            center: None,
+            feature: None,
+        }
+    }
+
+    /// A corner at x = 0, a line running into a quarter arc at x = 5, and the arc ending
+    /// on a vertical line at x = 10.
+    fn view() -> EngineViewData {
+        let arc = ViewCurve {
+            origin: CurveOrigin::Silhouette {
+                body: 0,
+                face: cw_topology::FaceId::new(1),
+            },
+            shape: CurveShape::CircArc {
+                center: Point2::new(5.0, 5.0),
+                radius: 5.0,
+                start: Point2::new(5.0, 0.0),
+                end: Point2::new(10.0, 5.0),
+                closed: false,
+            },
+            model: EdgeCurve3::Line {
+                start: [5.0, 0.0, 0.0],
+                end: [10.0, 5.0, 0.0],
+            },
+            visible: true,
+            center: None,
+            feature: None,
+        };
+        let curves = vec![
+            line((0.0, 0.0), (0.0, 8.0)),
+            line((0.0, 0.0), (5.0, 0.0)),
+            arc,
+            line((10.0, 5.0), (10.0, 8.0)),
+        ];
+        let mut points = Vec::new();
+        for (i, c) in curves.iter().enumerate() {
+            let (s, e) = match &c.shape {
+                CurveShape::Line { start, end } | CurveShape::CircArc { start, end, .. } => {
+                    (*start, *end)
+                }
+                CurveShape::General(_) => unreachable!(),
+            };
+            for (p, role) in [(s, PointRole::Start), (e, PointRole::End)] {
+                points.push(ViewPoint {
+                    position: [p.x, p.y, 0.0],
+                    curve: i,
+                    role,
+                    vertex: None,
+                });
+            }
+        }
+        let ev = EngineView {
+            view: crate::drawing::ViewId(1),
+            children: Vec::new(),
+            curves,
+            points,
+            direction: Vector3::new(0.0, 0.0, -1.0),
+        };
+        let dims: Vec<DimensionPoint> = crate::ade::dimension_points(&ev);
+        EngineViewData {
+            view: ev,
+            parent: None,
+            dims,
+            loops: None,
+            sections: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_line_running_into_an_arc_is_a_tangency_point_and_a_corner_is_not() {
+        let v = view();
+        let at = |x: f64, y: f64| {
+            v.dims
+                .iter()
+                .position(|d| (d.position[0] - x).abs() < 1e-9 && (d.position[1] - y).abs() < 1e-9)
+                .unwrap()
+        };
+        assert!(tangency_point(&v, at(0.0, 0.0)).is_none());
+        let t = tangency_point(&v, at(5.0, 0.0)).unwrap();
+        assert!(t.y.abs() < 1e-9);
+        let t = tangency_point(&v, at(10.0, 5.0)).unwrap();
+        assert!(t.x.abs() < 1e-9);
+        assert!(tangency_point(&v, at(0.0, 8.0)).is_none());
+    }
+
+    #[test]
+    fn tangency_mode_spans_the_tangency_only_coordinate() {
+        let v = view();
+        let views = vec![v];
+        let all: Vec<usize> = (0..views[0].dims.len()).collect();
+        let helper = AxisAlignedHelper::new(&views, 0, 0, [0x40, 0, 0, 0], 1100);
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        generate_dimensions(&views, &mut r, &helper, 0, &all, true, true, &[]);
+        assert_eq!(r.groups.len(), 1);
+        let m = r.groups[0].members[0];
+        let ConstraintKind::Linear(l) = &r.constraints[m].kind else {
+            panic!("not linear");
+        };
+        assert!((l.measuring_distance(&views) - 10.0).abs() < 1e-9);
+        let mut plain = DimensionRecipe::new(RecipeSettings::default());
+        generate_dimensions(&views, &mut plain, &helper, 0, &all, true, false, &[]);
+        assert_eq!(plain.groups.len(), 2, "a plain chain stops at x = 5");
     }
 }
