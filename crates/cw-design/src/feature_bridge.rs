@@ -1,0 +1,189 @@
+//! Bodies from the feature layer's computes and the kernel's operations: a revolve and a
+//! shell through `cw-features`, and moving, copying and scaling bodies through the
+//! `cw-brep` transform.
+//!
+//! The feature layer computes in a component of its own: each build hands it the
+//! profile or body it needs and takes back the topology it settles.
+
+use cw_brep::{BRepBody, TemporaryBRepManager};
+use cw_features::component::Component;
+use cw_features::extent::ValueInput;
+use cw_features::extrude::{ProfileGeometry, ProfileShape};
+use cw_features::revolve::{
+    RevolveAxis, RevolveFeatures, RevolveProfileItem, compute_revolve_input,
+};
+use cw_features::shell::{ShellFeatures, ShellInputEntity, add_shell, compute_shell};
+use cw_math::{BoundingBox3, Matrix4, Point3, Vector3};
+use cw_topology::{BodyId, FaceId, Topology};
+
+use crate::geometry::{ProfileLoop, SketchPlane, SketchProfile, copy_body};
+
+fn point(p: [f64; 3]) -> Point3 {
+    Point3::new(p[0], p[1], p[2])
+}
+
+fn vector(v: [f64; 3]) -> Vector3 {
+    Vector3::new(v[0], v[1], v[2])
+}
+
+/// A body holding a settled topology, its extent from its vertices.
+pub(crate) fn body_of(topo: Topology) -> BRepBody {
+    let mut body = BRepBody::new_empty();
+    *body.topology_mut() = topo;
+    let points: Vec<Point3> = body
+        .vertices()
+        .into_iter()
+        .filter_map(|v| body.vertex(v).map(|v| v.point))
+        .collect();
+    if let Some(b) = BoundingBox3::from_points(&points) {
+        body.set_bounding_box(b);
+    }
+    body
+}
+
+/// The face of a body a model point lies on: of the faces whose surface passes through
+/// the point, the one whose vertices centre nearest it.
+pub(crate) fn face_at(body: &BRepBody, p: [f64; 3]) -> Option<FaceId> {
+    let p = point(p);
+    let topo = body.topology();
+    let centre = |f: FaceId| -> Option<Point3> {
+        let face = body.face(f)?;
+        let mut pts = Vec::new();
+        for l in &face.loops {
+            for c in &topo.loop_(*l)?.coedges {
+                let e = topo.edge(topo.coedge(*c)?.edge)?;
+                pts.push(topo.vertex(e.start)?.point);
+            }
+        }
+        let n = pts.len();
+        if n == 0 {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let k = 1.0 / n as f64;
+        let s = pts
+            .iter()
+            .fold(Vector3::new(0.0, 0.0, 0.0), |s, q| s + Point3::ORIGIN.vector_to(*q));
+        Some(Point3::ORIGIN + s * k)
+    };
+    body.faces()
+        .into_iter()
+        .filter_map(|f| {
+            let d = body.face(f)?.surface.distance_to(p);
+            (d <= 1e-6).then_some(f)
+        })
+        .min_by(|a, b| {
+            let da = centre(*a).map_or(f64::INFINITY, |c| c.distance_to(p));
+            let db = centre(*b).map_or(f64::INFINITY, |c| c.distance_to(p));
+            da.total_cmp(&db)
+        })
+}
+
+/// A sketch profile's outer loop as the feature layer's profile geometry, in model space.
+fn profile_geometry(plane: &SketchPlane, profile: &SketchProfile) -> ProfileGeometry {
+    let shape = match &profile.outer {
+        ProfileLoop::Polygon(points) => ProfileShape::Polygon {
+            points: points.iter().map(|q| point(plane.to_world(*q))).collect(),
+            closed: true,
+        },
+        ProfileLoop::Circle { center, radius } => ProfileShape::Circle {
+            center: point(plane.to_world(*center)),
+            radius: *radius,
+        },
+    };
+    ProfileGeometry {
+        normal: vector(plane.normal()),
+        origin: point(plane.origin),
+        shape,
+    }
+}
+
+/// The body a profile swept `angle` (rad) about an axis makes.
+pub(crate) fn revolve_body(
+    plane: &SketchPlane,
+    profile: &SketchProfile,
+    origin: [f64; 3],
+    axis: [f64; 3],
+    angle: f64,
+) -> Option<BRepBody> {
+    let mut comp = Component::new();
+    let pid = comp.add_profile(profile_geometry(plane, profile));
+    let start = point(origin);
+    let line = RevolveAxis::SketchLine {
+        id: 1,
+        start,
+        end: start + vector(axis),
+    };
+    let mut input =
+        RevolveFeatures::create_input(Some(vec![RevolveProfileItem::Profile(pid)]), Some(line), 3)
+            .ok()?;
+    input
+        .set_angle_extent(false, Some(ValueInput::Real(angle)))
+        .ok()?;
+    compute_revolve_input(&comp, &input).ok()?.topology.map(body_of)
+}
+
+/// The bodies a shell of a body leaves: the faces at the open points removed (none: a
+/// closed hollow body) and the walls `thickness` thick inward.
+pub(crate) fn shell_bodies(body: &BRepBody, open: &[[f64; 3]], thickness: f64) -> Option<Vec<BRepBody>> {
+    let mut comp = Component::new();
+    let id = BodyId::new(1);
+    comp.register_body_geometry(id, copy_body(body)?);
+    let g = comp.body_geometry(id)?;
+    let faces: Vec<FaceId> = open.iter().filter_map(|p| face_at(g, *p)).collect();
+    let entities = if faces.is_empty() {
+        vec![ShellInputEntity::Body(id)]
+    } else {
+        faces
+            .into_iter()
+            .map(|face| ShellInputEntity::Face { body: id, face })
+            .collect()
+    };
+    let mut input = ShellFeatures::create_input(Some(entities), true).ok()?;
+    input
+        .set_inside_thickness(Some(ValueInput::Real(thickness)))
+        .ok()?;
+    let fid = add_shell(&mut comp, &input).ok()?;
+    let out = compute_shell(&comp, fid).ok()?;
+    Some(out.bodies.into_iter().map(|b| body_of(b.topology)).collect())
+}
+
+/// A copy of a body moved by a 4×4 row-major transform.
+pub(crate) fn transformed(body: &BRepBody, matrix: &[f64; 16]) -> Option<BRepBody> {
+    let mut copy = copy_body(body)?;
+    let m = Matrix4::from_rows([
+        [matrix[0], matrix[1], matrix[2], matrix[3]],
+        [matrix[4], matrix[5], matrix[6], matrix[7]],
+        [matrix[8], matrix[9], matrix[10], matrix[11]],
+        [matrix[12], matrix[13], matrix[14], matrix[15]],
+    ]);
+    copy.set_is_transient(true);
+    TemporaryBRepManager::get()
+        .transform(Some(&mut copy), Some(m))
+        .ok()?;
+    Some(copy)
+}
+
+/// The row-major transform that scales by `factor` about `origin`.
+#[must_use]
+pub fn scale_matrix(origin: [f64; 3], factor: f64) -> [f64; 16] {
+    let t = |c: f64| c - c * factor;
+    [
+        factor,
+        0.0,
+        0.0,
+        t(origin[0]),
+        0.0,
+        factor,
+        0.0,
+        t(origin[1]),
+        0.0,
+        0.0,
+        factor,
+        t(origin[2]),
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    ]
+}
