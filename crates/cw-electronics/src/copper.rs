@@ -2407,15 +2407,65 @@ impl Board {
         }
     }
 
-    /// Whether each end of a copper wire meets another copper wire on its layer.
-    fn wire_ends_joined(&self, w: &CopperWire) -> (bool, bool) {
-        let meets = |p: EcadPoint2D| {
-            self.copper
-                .wires
-                .iter()
-                .any(|o| o.id != w.id && o.layer == w.layer && (o.start == p || o.end == p))
-        };
-        (meets(w.start), meets(w.end))
+    /// Whether each end of a wire meets another wire of the board on its layer, as
+    /// the board's point index answers it: any other wire, of any signal or none,
+    /// with an end at the point on the same layer (airwires are not wires here).
+    /// `skip` is the wire itself: `(true, i)` the i-th copper wire, `(false, i)`
+    /// the i-th board wire.
+    fn wire_ends_joined(
+        &self,
+        layer: usize,
+        start: EcadPoint2D,
+        end: EcadPoint2D,
+        skip: (bool, usize),
+    ) -> (bool, bool) {
+        let meets =
+            |p: EcadPoint2D| {
+                self.copper.wires.iter().enumerate().any(|(i, o)| {
+                    skip != (true, i) && o.layer == layer && (o.start == p || o.end == p)
+                }) || self.wires().iter().enumerate().any(|(i, o)| {
+                    skip != (false, i) && o.layer() == layer && (o.start() == p || o.end() == p)
+                })
+            };
+        (meets(start), meets(end))
+    }
+
+    /// The layers the Copper Width rule takes objects on: the stack's copper layers
+    /// and the Pads, Vias and Unrouted layers (17, 18, 19).
+    fn copper_width_layer(&self, layer: usize) -> bool {
+        (17..=19).contains(&layer) || self.copper_layers().contains(&layer)
+    }
+
+    /// A wire's Copper Width finding, when it fails `min`.
+    fn wire_width_finding(
+        &self,
+        shape: crate::outline::WireShape,
+        layer: usize,
+        curve: f64,
+        skip: (bool, usize),
+        min: i32,
+        truetype: bool,
+    ) -> Option<Finding> {
+        use crate::width::{WidthObject, WidthVerdict, copper_width};
+        if copper_width(min, &WidthObject::Wire(shape), truetype) != WidthVerdict::Fail {
+            return None;
+        }
+        let at = |p: (i32, i32)| EcadPoint2D::create(p.0, p.1);
+        let caps = crate::outline::wire_caps(
+            shape.styles.end_cap,
+            shape.styles.join,
+            shape.styles.setting,
+            Some(self.wire_ends_joined(layer, at(shape.start), at(shape.end), skip)),
+            curve,
+        );
+        let marks =
+            crate::drcpoly::marker_polygons(&crate::outline::wire_outline(&shape, 0, 2, caps));
+        Some(Finding::new(
+            rule::COPPER_WIDTH,
+            layer,
+            marks,
+            format!("{} < {}", shape.width, min),
+        ))
     }
 
     /// The SMD roundness the design rules ask for.
@@ -2427,10 +2477,15 @@ impl Board {
         }
     }
 
-    /// Copper Width: each copper wire and each placed SMD is measured against the
-    /// first Copper Width rule that applies to it ([`crate::width`]); a failure is
-    /// marked by the object's outline on its layer. The findings come out by layer,
-    /// ascending, as the original collects them.
+    /// Copper Width: each object is measured against the first Copper Width rule
+    /// that applies to it ([`crate::width`]); a failure is marked by the object's
+    /// outline on its layer.
+    ///
+    /// Objects are taken in the order the original's DRC visits the board: its
+    /// own drawing objects first (the board's wires), then each element's
+    /// children (its SMDs), then each signal's children (its wires, in the order
+    /// they were made). The rule takes only objects on the copper layers or on
+    /// layers 17 to 19.
     fn copper_width_findings(&self, out: &mut Vec<Finding>) {
         use crate::width::{WidthObject, WidthVerdict, copper_width};
         let kind = crate::rule::RuleKind(7);
@@ -2438,33 +2493,21 @@ impl Board {
         let truetype =
             |r: &crate::rule::Rule| r.options & crate::rules::RuleOption::APPLY_TO_TRUETYPE.0 != 0;
         let mut found: Vec<Finding> = Vec::new();
-        for w in &self.copper.wires {
-            let Some(sig) = self.copper.signal(w.signal) else {
+        for (i, w) in self.wires().iter().enumerate() {
+            if !self.copper_width_layer(w.layer()) {
                 continue;
-            };
-            let obj = scope_facts::wire(w, sig);
+            }
+            let obj = scope_facts::plain_wire(w);
             let Some(r) = self.rules.select_one(kind, &obj, &ctx) else {
                 continue;
             };
-            let min = r.value.unwrap_or(0);
-            let shape = w.shape();
-            if copper_width(min, &WidthObject::Wire(shape), truetype(r)) != WidthVerdict::Fail {
-                continue;
-            }
-            let caps = crate::outline::wire_caps(
-                shape.styles.end_cap,
-                shape.styles.join,
-                shape.styles.setting,
-                Some(self.wire_ends_joined(w)),
-                w.curve,
-            );
-            let marks =
-                crate::drcpoly::marker_polygons(&crate::outline::wire_outline(&shape, 0, 2, caps));
-            found.push(Finding::new(
-                rule::COPPER_WIDTH,
-                w.layer,
-                marks,
-                format!("{} < {}", w.width, min),
+            found.extend(self.wire_width_finding(
+                w.shape(),
+                w.layer(),
+                w.curve(),
+                (false, i),
+                r.value.unwrap_or(0),
+                truetype(r),
             ));
         }
         let roundness = self.smd_roundness_rules();
@@ -2475,6 +2518,10 @@ impl Board {
             let o = (f64::from(el.x()), f64::from(el.y()));
             let (ang, mir) = (el.angle(), el.mirror());
             for smd in pkg.smds() {
+                let layer = if (smd.layer() == 1) != mir { 1 } else { 16 };
+                if !self.copper_width_layer(layer) {
+                    continue;
+                }
                 let Some(obj) = self.contact_scope_facts(el.id(), smd.name()) else {
                     continue;
                 };
@@ -2499,7 +2546,6 @@ impl Board {
                     roundness: crate::outline::smd_roundness(&roundness, false, dx, dy, own),
                     flags,
                 };
-                let layer = if (smd.layer() == 1) != mir { 1 } else { 16 };
                 let marks = crate::drcpoly::marker_polygons(&crate::outline::smd_outline(
                     &geometry,
                     crate::outline::ContactLayer::Copper,
@@ -2514,7 +2560,25 @@ impl Board {
                 ));
             }
         }
-        found.sort_by_key(|f| f.layer);
+        for sig in &self.copper.signals {
+            for (i, w) in self.copper.wires.iter().enumerate() {
+                if w.signal != sig.id || !self.copper_width_layer(w.layer) {
+                    continue;
+                }
+                let obj = scope_facts::wire(w, sig);
+                let Some(r) = self.rules.select_one(kind, &obj, &ctx) else {
+                    continue;
+                };
+                found.extend(self.wire_width_finding(
+                    w.shape(),
+                    w.layer,
+                    w.curve,
+                    (true, i),
+                    r.value.unwrap_or(0),
+                    truetype(r),
+                ));
+            }
+        }
         out.extend(found);
     }
 }
@@ -2812,6 +2876,26 @@ pub mod scope_facts {
             ringless_layers: Vec::new(),
             bounds,
         }
+    }
+
+    /// A wire of the board's own drawing (no signal): on its layer, bounded by its
+    /// ends widened by half its width.
+    #[must_use]
+    pub fn plain_wire(w: &crate::board::BoardWire) -> ScopeObject {
+        let l = layer(w.layer());
+        let h = w.width() / 2;
+        let (a, b) = (w.start(), w.end());
+        plain(
+            ObjectKind::Wire,
+            56,
+            l,
+            (
+                a.x().min(b.x()) - h,
+                a.y().min(b.y()) - h,
+                a.x().max(b.x()) + h,
+                a.y().max(b.y()) + h,
+            ),
+        )
     }
 
     /// A free text on a layer with the bounds of its drawn box.
@@ -3169,12 +3253,12 @@ mod tests {
                 .cloned()
                 .collect()
         };
-        // Both are below the built-in 6 mil; layer 1 comes before layer 16.
+        // Both are below the built-in 6 mil; they come in the order they were made.
         let errs = width(&mut b);
-        assert_eq!(errs.iter().map(|e| e.layer).collect::<Vec<_>>(), [1, 16]);
+        assert_eq!(errs.iter().map(|e| e.layer).collect::<Vec<_>>(), [16, 1]);
         // The marker is the wire's own outline (flags 2), so its centre is the
         // wire's middle.
-        assert_eq!((errs[0].x, errs[0].y), (mil2u(250.0), mil2u(50.0)));
+        assert_eq!((errs[1].x, errs[1].y), (mil2u(250.0), mil2u(50.0)));
         // One unit of slack: a 6 mil rule passes a wire one unit narrower.
         assert_eq!(b.set_design_rule("msWidth", "5mil"), Some(true));
         let errs = width(&mut b);
@@ -3182,6 +3266,66 @@ mod tests {
         // A disabled rule applies to nothing.
         b.rules_mut().builtin_mut(14).unwrap().options &= !1;
         assert!(width(&mut b).is_empty());
+    }
+
+    #[test]
+    fn copper_width_visits_board_wires_first_and_only_on_its_layers() {
+        let (mut b, s, _, _) = board();
+        b.route_path(
+            s,
+            &[p(0, mil2u(200.0)), p(mil2u(100.0), mil2u(200.0))],
+            1,
+            mil2u(4.0),
+        )
+        .unwrap();
+        // A narrow board wire on copper comes before the signal's wire; one on
+        // tPlace (21) is not taken by the rule.
+        b.add_wire(
+            1,
+            p(0, mil2u(400.0)),
+            p(mil2u(100.0), mil2u(400.0)),
+            mil2u(4.0),
+            0.0,
+        )
+        .unwrap();
+        b.add_wire(
+            21,
+            p(0, mil2u(500.0)),
+            p(mil2u(100.0), mil2u(500.0)),
+            mil2u(4.0),
+            0.0,
+        )
+        .unwrap();
+        let ys: Vec<i32> = b
+            .run_drc()
+            .iter()
+            .filter(|e| e.code == rule::COPPER_WIDTH)
+            .map(|e| e.y)
+            .collect();
+        assert_eq!(ys, [mil2u(400.0), mil2u(200.0)]);
+    }
+
+    #[test]
+    fn wire_ends_join_any_other_wire_of_the_board_on_the_layer() {
+        let (mut b, s, _, _) = board();
+        b.route_path(
+            s,
+            &[p(0, mil2u(200.0)), p(mil2u(100.0), mil2u(200.0))],
+            1,
+            mil2u(4.0),
+        )
+        .unwrap();
+        let w = b.copper.wires.len() - 1;
+        let (a, e) = (b.copper.wires[w].start, b.copper.wires[w].end);
+        assert_eq!(b.wire_ends_joined(1, a, e, (true, w)), (false, false));
+        // A board wire (no signal) ending at the far end joins it; one on another
+        // layer does not.
+        b.add_wire(16, e, p(mil2u(100.0), mil2u(300.0)), mil2u(4.0), 0.0)
+            .unwrap();
+        assert_eq!(b.wire_ends_joined(1, a, e, (true, w)), (false, false));
+        b.add_wire(1, e, p(mil2u(100.0), mil2u(300.0)), mil2u(4.0), 0.0)
+            .unwrap();
+        assert_eq!(b.wire_ends_joined(1, a, e, (true, w)), (false, true));
     }
 
     #[test]
