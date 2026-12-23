@@ -170,7 +170,7 @@ fn point_sets_and_images() {
             Some(&coords(2)),
             &[],
             PointType::UserDefined,
-            Some("dot.png")
+            Some("no such dot.png")
         )
         .is_err()
     );
@@ -187,7 +187,10 @@ fn point_sets_and_images() {
     };
     assert_eq!(ps.point_indices(), vec![1]);
     assert!(ps.set_point_type(PointType::UserDefined).is_err());
-    assert!(g.set_point_image(p, Some("/nonexistent/dot.png")).is_err());
+    assert!(
+        g.set_point_image(p, Some("/nonexistent dir/dot.png"))
+            .is_err()
+    );
     let dir = std::env::temp_dir().join(format!("cw-render-cg-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let img = dir.join("dot.png");
@@ -369,13 +372,11 @@ fn infinite_line_assignment_and_screen_boxes() {
     // The box ignores view placement and view scale; an empty group gives a zero box at
     // the origin.
     let at = g.attributes_mut(c).unwrap();
-    at.view_placement = Some(
-        ViewPlacement::create(
-            Point3::ORIGIN,
-            crate::enums::ViewCorner::UpperLeft,
-            cw_math::Point2::new(5.0, 5.0),
-        ),
-    );
+    at.view_placement = Some(ViewPlacement::create(
+        Point3::ORIGIN,
+        crate::enums::ViewCorner::UpperLeft,
+        cw_math::Point2::new(5.0, 5.0),
+    ));
     at.view_scale = Some(ViewScale::create(10.0, Point3::ORIGIN).unwrap());
     let bb = g.bounding_box(c).unwrap();
     assert_eq!(
@@ -407,9 +408,15 @@ fn text_codes_and_point_image_resolution() {
             .unwrap();
     }
     assert_eq!(
-        g.add_point_set(a, Some(&pts), &[], PointType::UserDefined, Some("my dot.png"))
-            .unwrap_err()
-            .code_value(),
+        g.add_point_set(
+            a,
+            Some(&pts),
+            &[],
+            PointType::UserDefined,
+            Some("my dot.png")
+        )
+        .unwrap_err()
+        .code_value(),
         3
     );
     let dir = std::env::temp_dir().join(format!("cw-render-pt-{}", std::process::id()));
