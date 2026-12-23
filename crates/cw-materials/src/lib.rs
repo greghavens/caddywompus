@@ -32,5 +32,6 @@ pub mod model;
 pub mod physical;
 pub mod schema;
 pub mod spd;
+pub mod store;
 pub mod xmlcars;
 pub mod xmlmini;
