@@ -103,7 +103,154 @@ fn invalid(message: &str) -> DesignError {
     DesignError::bad_call(message)
 }
 
+/// The dependency selector suppression follows.
+const SUPPRESSION_SELECTOR: u32 = 3;
+
 impl Design {
+    /// Whether any table has a suppress column for an entry.
+    fn suppression_configured(&self, entry: u64) -> bool {
+        self.configs()
+            .tables
+            .iter()
+            .flat_map(|t| &t.columns)
+            .any(|c| c.target == Target::Suppress(entry))
+    }
+
+    /// The group an entry belongs to.
+    fn group_of_entry(&self, entry: u64) -> Option<u64> {
+        self.state().entries.iter().find_map(|e| match &e.data {
+            EntryData::Group { members, .. } if members.contains(&entry) => Some(e.index),
+            _ => None,
+        })
+    }
+
+    /// Whether an entry belongs to a group whose suppression is configured.
+    fn in_configured_group(&self, entry: u64) -> Option<u64> {
+        self.group_of_entry(entry)
+            .filter(|g| self.suppression_configured(*g))
+    }
+
+    /// The entries reached from `entry` through suppression dependencies, forward
+    /// (consumers) or backward (suppliers), transitively; `entry` itself is left out.
+    fn suppression_closure(&self, entry: u64, forward: bool) -> std::collections::BTreeSet<u64> {
+        let mask = crate::recompute::supported_dependencies(SUPPRESSION_SELECTOR);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stack = vec![entry];
+        while let Some(x) = stack.pop() {
+            let next = if forward {
+                self.state().consumers_with(x, mask)
+            } else {
+                self.state().suppliers_with(x, mask)
+            };
+            for n in next {
+                if n != entry && seen.insert(n) {
+                    stack.push(n);
+                }
+            }
+        }
+        seen
+    }
+
+    /// The configuration edits that go with removing a group but keeping its contents:
+    /// when the group's suppression is configured, each member whose suppression can be
+    /// configured gets a suppress column in the same table carrying the group column's
+    /// cells, and the group's column goes.
+    pub(crate) fn ungroup_configuration_ops(&self, group: u64) -> Vec<Op> {
+        let Some((ti, ci)) = self.configs().column_for(&Target::Suppress(group)) else {
+            return Vec::new();
+        };
+        let table = &self.configs().tables[ti];
+        let column = &table.columns[ci];
+        let Some(EntryData::Group { members, .. }) = self.state().entry(group).map(|e| &e.data)
+        else {
+            return Vec::new();
+        };
+        let mut ops = Vec::new();
+        for m in members {
+            let configurable = matches!(
+                self.state().entry(*m).map(|e| &e.data),
+                Some(
+                    EntryData::Feature { .. }
+                        | EntryData::Construction { .. }
+                        | EntryData::Ucs
+                        | EntryData::Assembly { .. }
+                )
+            );
+            if !configurable || self.configs().column_for(&Target::Suppress(*m)).is_some() {
+                continue;
+            }
+            let id = random_guid();
+            ops.push(Op::Config(ConfigOp::AddColumn {
+                table: table.id.clone(),
+                id: id.clone(),
+                target: Target::Suppress(*m),
+                snaps: Vec::new(),
+                original: None,
+            }));
+            for (row, cell) in table.rows.iter().zip(&column.cells) {
+                ops.push(Op::Config(ConfigOp::SetCell {
+                    column: id.clone(),
+                    row: row.id.clone(),
+                    cell: cell.clone(),
+                }));
+            }
+        }
+        ops.push(Op::Config(ConfigOp::DeleteColumn(column.id.clone())));
+        ops
+    }
+
+    /// Why an entry's suppression cannot be configured, if it cannot.
+    ///
+    /// A feature is blocked when its own group's suppression is configured, or when a
+    /// feature that depends on it sits in a group whose suppression is configured. A
+    /// group is blocked when a feature depending on one of its members sits in another
+    /// configured group, or when a feature one of its members depends on (outside the
+    /// group) has configured suppression of its own or through its group.
+    fn suppression_blocked(&self, entry: u64) -> Option<&'static str> {
+        let members = match self.state().entry(entry).map(|e| &e.data) {
+            Some(EntryData::Group { members, .. }) => members.clone(),
+            _ => {
+                if self.in_configured_group(entry).is_some() {
+                    return Some(
+                        "the feature's suppression follows its group, whose suppression is configured",
+                    );
+                }
+                if self
+                    .suppression_closure(entry, true)
+                    .into_iter()
+                    .any(|s| self.in_configured_group(s).is_some())
+                {
+                    return Some("a group that depends on this feature has configured suppression");
+                }
+                return None;
+            }
+        };
+        for m in &members {
+            for s in self.suppression_closure(*m, true) {
+                if self.in_configured_group(s).is_some_and(|g| g != entry) {
+                    return Some(
+                        "another group that depends on this group has configured suppression",
+                    );
+                }
+            }
+        }
+        for m in &members {
+            for p in self.suppression_closure(*m, false) {
+                let group = self.group_of_entry(p);
+                if self.suppression_configured(p) {
+                    if group == Some(entry) {
+                        continue;
+                    }
+                    return Some("a feature this group depends on has configured suppression");
+                }
+                if group.is_some_and(|g| g != entry && self.suppression_configured(g)) {
+                    return Some("a group this group depends on has configured suppression");
+                }
+            }
+        }
+        None
+    }
+
     // ------------------------------------------------------------------ resolution
 
     pub(crate) fn configs(&self) -> &ConfigStore {
@@ -883,25 +1030,8 @@ impl Design {
             ) {
                 return Err(invalid("the entity is not a timeline feature"));
             }
-            // A feature whose group is configured, or a group holding a configured
-            // feature, cannot be configured on its own.
-            for table in &self.configs().tables {
-                for c in &table.columns {
-                    let Target::Suppress(other) = c.target else {
-                        continue;
-                    };
-                    let group_of = |g: u64, m: u64| {
-                        matches!(
-                            self.state().entry(g).map(|x| &x.data),
-                            Some(EntryData::Group { members, .. }) if members.contains(&m)
-                        )
-                    };
-                    if group_of(other, i) || group_of(i, other) {
-                        return Err(invalid(
-                            "the suppression is already configured through a group",
-                        ));
-                    }
-                }
+            if let Some(why) = self.suppression_blocked(i) {
+                return Err(invalid(why));
             }
             self.add_config_column(k, Target::Suppress(i))
         })

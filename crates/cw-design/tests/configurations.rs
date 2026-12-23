@@ -886,3 +886,43 @@ fn columns_find_their_cells_and_customize_only_theme_and_parameter_columns() {
     assert!(d.undo().unwrap());
     assert!(!d.config_column_is_customized(&theme).unwrap());
 }
+
+#[test]
+fn group_suppression_blocks_members_and_passes_to_them_on_ungroup() {
+    let mut d = Design::new_parametric();
+    let a = feature(&mut d, FeatureClass::Extrude, &["1", "0"]);
+    let b = feature(&mut d, FeatureClass::Extrude, &["2", "0"]);
+    let g = d.add_timeline_group(0, 1).unwrap();
+    let top = d.create_configured_design().unwrap();
+    let gc = d
+        .add_config_suppress_column(&top, Entity::TimelineObject(g))
+        .unwrap();
+    // A member's suppression follows the configured group.
+    assert_eq!(
+        code(d.add_config_suppress_column(&top, Entity::Feature(a))),
+        3
+    );
+    let r2 = d.add_config_row(&top, "").unwrap();
+    let cell = d
+        .config_row_cell_by_id(&r2, &d.config_column_id(&gc).unwrap())
+        .unwrap()
+        .unwrap();
+    d.set_config_cell_is_suppressed(&cell, true).unwrap();
+    // Removing the group keeps its members and gives each one the group's cells.
+    d.delete_group(g, false).unwrap();
+    let cols = d.config_columns(&top).unwrap();
+    let members: Vec<_> = cols
+        .iter()
+        .filter_map(|c| d.config_column_feature(c).ok())
+        .collect();
+    assert_eq!(members, vec![a, b]);
+    for c in &cols {
+        if d.config_column_feature(c).is_err() {
+            continue;
+        }
+        let id = d.config_column_id(c).unwrap();
+        let cell = d.config_row_cell_by_id(&r2, &id).unwrap().unwrap();
+        assert!(d.config_cell_is_suppressed(&cell).unwrap());
+    }
+    assert!(d.is_suppressed(a).unwrap() && d.is_suppressed(b).unwrap());
+}

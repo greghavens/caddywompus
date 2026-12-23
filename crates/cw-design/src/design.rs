@@ -1735,7 +1735,10 @@ impl Design {
                 doomed.push(g);
                 self.commit("delete", true, vec![Op::DeleteEntries(doomed)])?;
             } else {
-                self.commit("ungroup", true, vec![Op::Ungroup(g)])?;
+                // A configured group hands its suppression column to its members.
+                let mut ops = self.ungroup_configuration_ops(g);
+                ops.push(Op::Ungroup(g));
+                self.commit("ungroup", true, ops)?;
             }
             Ok(true)
         })
