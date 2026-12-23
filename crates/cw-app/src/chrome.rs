@@ -76,7 +76,7 @@ pub const QAT_RIGHT_SHOWN: [&str; 5] = [
 
 /// The commands that need the vendor's cloud services: they show, and report that they are
 /// not available, as the reference does when it is offline.
-pub const CLOUD_COMMANDS: [&str; 21] = [
+pub const CLOUD_COMMANDS: [&str; 33] = [
     "ShowFusionHomeCmd",
     "UploadCommand",
     "PLM360SaveAsLatestOnQATCommand",
@@ -98,6 +98,18 @@ pub const CLOUD_COMMANDS: [&str; 21] = [
     "UpdateNowCommand",
     "WhatsNewCommand",
     "ReleaseNotesCommand",
+    "PIMAssignItemNumberCmd",
+    "PIMECOReleaseCmd",
+    "PIMGoToChangeOrderCmd",
+    "PIMGoToDashboardCmd",
+    "PIMGoToItemDetailsCmd",
+    "PIMQuickReleaseCmd",
+    "TaskManagementCreateTaskCmd",
+    "TaskManagementOpenTasksCmd",
+    "TaskManagementRelatedTasksCmd",
+    "InsertMcMasterCarrComponentCommand",
+    "DrawingShowChangeAwarenessToolbarCmd",
+    "FusionDocShowHistoryForDrawingToolbarCommand",
 ];
 
 /// Licence, entitlement and sign-in items: never shown, since every command, workspace
