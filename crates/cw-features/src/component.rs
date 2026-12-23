@@ -236,6 +236,9 @@ pub struct Component {
     /// strings registered in `UNCERTAIN.md`. Wide (u64) and checked on allocation
     /// (finding 14): an exhausted counter reports instead of wrapping.
     class_counters: [u64; FeatureClass::COUNT],
+    /// The running numbers of the default names a class picks by its input
+    /// (a Remove of a body or of an occurrence), one per name.
+    label_counters: HashMap<&'static str, u64>,
     /// The names in use, for the unique-name helper on `add` and rename.
     taken_names: HashSet<String>,
     /// The classes of deleted features: a stale handle still knows what it pointed at.
@@ -470,6 +473,7 @@ impl Component {
             extents: Vec::new(),
             params: ParameterRegistry::new(id),
             class_counters: [0; FeatureClass::COUNT],
+            label_counters: HashMap::new(),
             taken_names: HashSet::new(),
             deleted_classes: HashMap::new(),
             parametric: true,
@@ -603,6 +607,30 @@ impl Component {
         label: &str,
     ) -> FeatureId {
         self.add_feature_impl(class, roles, with_timeline, Some(label))
+    }
+
+    /// Adds a feature named `label` plus that name's own running number: a
+    /// class whose default name depends on its input keeps one counter per
+    /// name (a Remove names `RemoveBody1` and `RemoveInstance1`).
+    pub(crate) fn add_feature_with_counted_label(
+        &mut self,
+        class: FeatureClass,
+        roles: &[&'static str],
+        with_timeline: bool,
+        label: &'static str,
+    ) -> FeatureId {
+        let next = counter_next(self.label_counters.get(label).copied().unwrap_or(0), label);
+        self.label_counters.insert(label, next);
+        let id = self.add_feature_impl(class, roles, with_timeline, Some(label));
+        self.set_created_name(id, &format!("{label}{next}"));
+        id
+    }
+
+    /// Whether the topology layer has registered any body here: once it has,
+    /// a body handle it never registered names nothing.
+    #[must_use]
+    pub(crate) fn knows_bodies(&self) -> bool {
+        !self.bodies.is_empty()
     }
 
     /// The shared add body: name allocation, optional timeline node, parameter
