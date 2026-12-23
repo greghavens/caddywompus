@@ -378,6 +378,26 @@ impl ConstraintSystem {
             let local = to_local(self.pose_of(b), q);
             self.aux[*param] = ellipse.closest_param(V2::new(local.x, local.y), self.aux[*param]);
         }
+        // A point on a polyline farther than the linear tolerance from the polyline point
+        // at its parameter moves the parameter to the closest point.
+        if let Constraint2D::PointOnPolyline {
+            geom,
+            point,
+            polyline,
+            param,
+            ..
+        } = c
+            && let (Some(a), Some(b)) = (geom.body_a, geom.body_b)
+            && *param < self.aux.len()
+        {
+            let q = self.world_point(a, *point);
+            let on = polyline.point_at(self.aux[*param]);
+            let at = self.world_point(b, Local::pt(on.x, on.y));
+            if q.minus(at).len() > self.tol.linear_tolerance() {
+                let local = to_local(self.pose_of(b), q);
+                self.aux[*param] = polyline.closest_param(V2::new(local.x, local.y));
+            }
+        }
     }
 
     /// Whether every radius `c` reads counts as fixed: no radius is variable, or the
