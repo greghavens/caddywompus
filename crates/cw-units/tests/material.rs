@@ -837,3 +837,96 @@ fn catalog_key_symbols_display_and_parse_as_their_key() {
     assert_eq!(s, "1.00 ft_us_survey");
     assert_eq!(f.parse(&s, survey_foot).unwrap(), 1.0);
 }
+
+/// The text up to the first NUL code unit, as the display-name writers terminate their output.
+fn wide(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+#[test]
+fn display_names_use_the_catalog_strings() {
+    let f = UnitsFormatter::default();
+    // Group branch: the catalogue's spaced name, not the concatenated global name.
+    let mut buf = [0u16; 16];
+    f.display_name(0x1000, &mut buf).unwrap();
+    assert_eq!(wide(&buf), "Dimensionless");
+    // The one catalogue name carrying a non-ASCII codepoint (U+2010).
+    let mut buf = [0u16; 16];
+    f.display_name(0xc000, &mut buf).unwrap();
+    assert_eq!(wide(&buf), "Parts\u{2010}per");
+    // Unit branch.
+    let mut buf = [0u16; 8];
+    f.display_name(0x2001, &mut buf).unwrap();
+    assert_eq!(wide(&buf), "meter");
+    // Length rule: UTF-16 code-unit count, plus one for the terminator when non-empty.
+    assert_eq!(f.display_name_length(0x1000).unwrap(), 14);
+    assert_eq!(f.display_name_length(0xc000).unwrap(), 10);
+    assert_eq!(f.display_name_length(0x2001).unwrap(), 6);
+}
+
+#[test]
+fn display_name_miss_reads_empty_and_truncates() {
+    let f = UnitsFormatter::default();
+    // MetricTon (0x502c) is absent from the catalogue: a miss reads as an empty name and
+    // still succeeds.
+    let mut buf = [0xabcd_u16; 4];
+    f.display_name(0x502c, &mut buf).unwrap();
+    assert_eq!(buf[0], 0);
+    assert_eq!(f.display_name_length(0x502c).unwrap(), 0);
+    // Truncation: capacity-1 code units plus the terminator, silently successful.
+    let mut buf = [0u16; 3];
+    f.display_name(0x2001, &mut buf).unwrap();
+    assert_eq!(wide(&buf), "me");
+    // An exactly-fitting buffer keeps the terminator.
+    let mut buf = [0u16; 6];
+    f.display_name(0x2001, &mut buf).unwrap();
+    assert_eq!(wide(&buf), "meter");
+}
+
+#[test]
+fn display_name_symbol_branch_requires_a_fitting_catalog_text() {
+    let f = UnitsFormatter::default();
+    // A symbol with catalog text: kind 2 of meter is "m".
+    let mut buf = [0u16; 4];
+    f.display_name((2 << 20) | METER, &mut buf).unwrap();
+    assert_eq!(wide(&buf), "m");
+    assert_eq!(f.display_name_length((2 << 20) | METER).unwrap(), 2);
+    // The text plus the terminator must fit: a buffer the length of the text fails.
+    let mut buf = [0u16; 1];
+    assert_eq!(
+        f.display_name((2 << 20) | METER, &mut buf),
+        Err(ErrorCode::NotFound)
+    );
+    // A unit with no symbol at all fails.
+    let mut buf = [0u16; 4];
+    assert_eq!(
+        f.display_name((2 << 20) | 0x202b, &mut buf),
+        Err(ErrorCode::NotFound)
+    );
+    assert_eq!(
+        f.display_name_length((2 << 20) | 0x202b),
+        Err(ErrorCode::NotFound)
+    );
+}
+
+#[test]
+fn number_format_display_names_report_fit() {
+    let f = UnitsFormatter::default();
+    // "Exponential" is 11 code units; a 12-unit buffer fits it with the terminator.
+    let mut buf = [0u16; 12];
+    assert!(!f.number_format_display_name(NumberFormat::Exponential, &mut buf));
+    assert_eq!(wide(&buf), "Exponential");
+    // An 11-unit buffer truncates to capacity-1 and the flag reports it.
+    let mut buf = [0u16; 11];
+    assert!(f.number_format_display_name(NumberFormat::Exponential, &mut buf));
+    assert_eq!(wide(&buf), "Exponentia");
+    assert_eq!(
+        f.number_format_display_name_length(NumberFormat::Exponential),
+        12
+    );
+    assert_eq!(
+        f.number_format_display_name_length(NumberFormat::Fraction),
+        9
+    );
+}
