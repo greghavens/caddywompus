@@ -16,8 +16,10 @@ use cw_math::{Point3, Vector3};
 use super::cad::{
     CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, DEFAULT_MATERIAL,
     DEFAULT_MATERIALS, DEFAULT_VARIABLES, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES, LwVertex,
-    STANDARD_MLEADER_STYLE, VisualStyleDef, default_scales, standard_table_style,
+    STANDARD_MLEADER_STYLE, StyleColor, StyleValue, VisualStyleDef, default_scales,
+    standard_table_style,
 };
+use super::visual_styles::{PROPERTIES_2010, RECORDED_PROPERTIES};
 
 /// A real as the writer prints it: at most 16 decimal places, trailing zeros dropped but
 /// one kept after the point; non-finite values print as 0.
@@ -966,112 +968,92 @@ fn material(o: &mut Out, h: u64, owner: u64, name: &str) {
     o.pair(94, m.channel_flags);
 }
 
-/// A visual style in the layout of the release: the plain property list (2007), each
-/// property followed by its operation (2010), or the numbered property list (2013 and
-/// later, with the further properties of that format at their neutral values).
+/// A colour of a visual style: its index under `code` and, for a true colour, the colour
+/// value under the matching code from 420.
+fn style_color(o: &mut Out, code: i32, c: StyleColor) {
+    o.pair(code, c.index());
+    if let Some(rgb) = c.true_color() {
+        o.pair(code - 62 + 420, rgb);
+    }
+}
+
+/// A visual style in the layout of the release: the plain property list (2007), the first
+/// 28 properties under their own codes each followed by its operation (2010), or the
+/// numbered list of 58 properties under codes by kind (2013 and later).
 fn visual_style(o: &mut Out, h: u64, owner: u64, v: &VisualStyleDef, version: CadVersion) {
     owned_start(o, "VISUALSTYLE", h, owner, "AcDbVisualStyle");
     o.pair(2, v.name);
     o.pair(70, v.style_type);
-    // (2007 and 2010 code, 2013 code, value) of each property in order.
-    let props: [(i32, i32, String); 28] = [
-        (71, 90, v.face_lighting_model.to_string()),
-        (72, 90, v.face_lighting_quality.to_string()),
-        (73, 90, v.face_color_mode.to_string()),
-        (90, 90, "0".into()),
-        (40, 40, real(v.face_opacity)),
-        (41, 40, real(v.face_specular)),
-        (63, 62, "7".into()),
-        (74, 90, v.edge_model.to_string()),
-        (91, 90, v.edge_style.to_string()),
-        (64, 62, "7".into()),
-        (65, 62, "7".into()),
-        (75, 90, "0".into()),
-        (175, 90, "0".into()),
-        (42, 40, real(v.edge_crease_angle)),
-        (92, 90, "0".into()),
-        (66, 62, "7".into()),
-        (43, 40, real(v.edge_opacity)),
-        (76, 90, v.edge_width.to_string()),
-        (77, 90, v.edge_overhang.to_string()),
-        (78, 90, v.edge_jitter.to_string()),
-        (67, 62, "7".into()),
-        (79, 90, v.silhouette_width.to_string()),
-        (170, 90, "0".into()),
-        (171, 90, "0".into()),
-        (290, 290, "0".into()),
-        (93, 90, v.display_settings.to_string()),
-        (44, 40, "0.0".into()),
-        (173, 90, "0".into()),
-    ];
+    let pr = &v.props;
+    let internal = i32::from(v.internal_use);
     match version {
         CadVersion::R2007 => {
-            for (i, (code, _, value)) in props.iter().enumerate() {
-                if *code == 63 {
-                    o.pair(62, 5);
-                }
-                o.pair(*code, value);
-                if i == 24 {
-                    o.pair(174, 0); // edge style apply, after the hide precision
-                }
-            }
-            o.pair(291, 0);
+            let modifiers = pr[3].int();
+            let sign = |bit: i32| if modifiers & bit == 0 { -1.0 } else { 1.0 };
+            o.pair(71, pr[0].int());
+            o.pair(72, pr[1].int());
+            o.pair(73, pr[2].int());
+            o.pair(90, modifiers);
+            o.real(40, sign(1) * pr[4].real());
+            o.real(41, sign(2) * pr[5].real());
+            style_color(o, 62, StyleColor::ByLayer);
+            style_color(o, 63, pr[6].color());
+            o.pair(74, pr[7].int());
+            o.pair(91, pr[8].int());
+            style_color(o, 64, pr[9].color());
+            style_color(o, 65, pr[10].color());
+            o.pair(75, pr[11].int());
+            o.pair(175, pr[12].int());
+            o.real(42, pr[13].real());
+            o.pair(92, pr[14].int() & 0xff);
+            style_color(o, 66, pr[15].color());
+            o.real(43, pr[16].real());
+            o.pair(76, pr[17].int());
+            o.pair(77, pr[18].int());
+            o.pair(78, pr[19].int());
+            style_color(o, 67, pr[20].color());
+            o.pair(79, pr[21].int());
+            o.pair(170, pr[22].int());
+            o.pair(171, pr[23].int());
+            o.pair(290, i32::from(pr[24].flag()));
+            o.pair(174, 0);
+            o.pair(93, pr[25].int());
+            o.real(44, pr[26].real());
+            o.pair(173, pr[27].int());
+            o.pair(291, internal);
             o.real(45, 0.0);
         }
         CadVersion::R2010 => {
+            const CODES: [i32; PROPERTIES_2010] = [
+                71, 72, 73, 90, 40, 41, 63, 74, 91, 64, 65, 75, 175, 42, 92, 66, 43, 76, 77, 78,
+                67, 79, 170, 171, 290, 93, 44, 173,
+            ];
             o.pair(177, 2);
-            o.pair(291, 0);
-            for (code, _, value) in &props {
-                o.pair(*code, value);
-                o.pair(176, 1);
+            o.pair(291, internal);
+            for (i, &code) in CODES.iter().enumerate() {
+                match pr[i] {
+                    StyleValue::Bool(b) => o.pair(code, i32::from(b)),
+                    StyleValue::Int(n) => o.pair(code, if i == 14 { n & 0xff } else { n }),
+                    StyleValue::Real(x) => o.real(code, x),
+                    StyleValue::Color(c) => style_color(o, code, c),
+                    StyleValue::Text(t) => o.pair(code, t),
+                }
+                o.pair(176, v.ops[i]);
             }
         }
         CadVersion::R2013 | CadVersion::R2018 => {
-            o.pair(177, 2);
-            o.pair(291, 0);
-            o.pair(70, 58);
-            for (_, code, value) in &props {
-                o.pair(*code, value);
-                o.pair(176, 1);
-            }
-            // The further properties: (code, value, whether an operation follows).
-            let more: [(i32, &str, bool); 30] = [
-                (290, "0", true),
-                (290, "0", true),
-                (290, "0", true),
-                (290, "0", false),
-                (290, "0", true),
-                (290, "0", false),
-                (290, "0", true),
-                (290, "0", true),
-                (290, "0", true),
-                (90, "0", true),
-                (40, "0.0", true),
-                (40, "0.0", true),
-                (90, "0", true),
-                (62, "7", true),
-                (90, "0", true),
-                (90, "0", true),
-                (62, "7", true),
-                (290, "0", true),
-                (90, "0", true),
-                (90, "0", true),
-                (90, "0", true),
-                (290, "0", true),
-                (90, "0", true),
-                (62, "7", true),
-                (40, "0.0", true),
-                (90, "0", true),
-                (1, "", true),
-                (290, "0", true),
-                (40, "0.0", true),
-                (40, "0.0", true),
-            ];
-            for (code, value, op) in more {
-                o.pair(code, value);
-                if op {
-                    o.pair(176, 1);
+            o.pair(177, 3);
+            o.pair(291, internal);
+            o.pair(70, RECORDED_PROPERTIES);
+            for (i, value) in pr.iter().enumerate() {
+                match *value {
+                    StyleValue::Bool(b) => o.pair(290, i32::from(b)),
+                    StyleValue::Int(n) => o.pair(90, n),
+                    StyleValue::Real(x) => o.real(40, x),
+                    StyleValue::Color(c) => style_color(o, 62, c),
+                    StyleValue::Text(t) => o.pair(1, t),
                 }
+                o.pair(176, v.ops[i]);
             }
         }
     }
@@ -2343,7 +2325,7 @@ pub(crate) mod tests {
                 (
                     "ACAD_VISUALSTYLE",
                     "DICTIONARY",
-                    &["2dWireframe"],
+                    &crate::formats::visual_styles::SORTED_KEYS,
                     "VISUALSTYLE",
                 ),
                 (
@@ -2440,12 +2422,12 @@ pub(crate) mod tests {
             assert_eq!(text(ts, 3), Some("Standard"));
             assert_eq!(ts.iter().filter(|p| p.code == 7).count(), 3, "three rows");
             let vs = of("VISUALSTYLE")[0];
-            assert_eq!(text(vs, 2), Some("2dWireframe"));
+            assert_eq!(text(vs, 2), Some("Flat"));
             let props = vs.iter().filter(|p| p.code == 176).count();
             let want_props = match v {
                 CadVersion::R2007 => 0,
                 CadVersion::R2010 => 28,
-                _ => 28 + 28,
+                _ => 58,
             };
             assert_eq!(props, want_props, "{v:?} property operations");
         }
