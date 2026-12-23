@@ -1733,11 +1733,15 @@ impl Design {
     /// moves.
     ///
     /// # Errors
-    /// Code 3 for a non-rigid motion without a geometry, invalid occurrences or both
+    /// Code 3 in a direct-modelling design, for a non-rigid motion without a geometry,
+    /// invalid occurrences or both
     /// occurrences the same.
     pub fn add_as_built_joint(&mut self, input: &AsBuiltJointInput) -> DesignResult<AssemblyKey> {
         api(|| {
             let component = self.component_index(input.component)?;
+            if self.state.design_type == crate::types::DesignType::Direct {
+                return Err(bad("AsBuiltJointInput is only supported in parametric designs"));
+            }
             let p1 = self.path_indices(&input.occurrence_one)?;
             let p2 = self.path_indices(&input.occurrence_two)?;
             if p1 == p2 {
