@@ -764,6 +764,13 @@ pub enum Constraint2D {
     /// the scale becomes `±1/|C'|` (`1` when `|C'|` is at most `1e-9`), negative when the
     /// derivative points against the line. The met row is `½·|1 − |d̂·Ĉ'|| + ½·dist(line,
     /// C(t))`, met at or below the linear tolerance.
+    ///
+    /// With `end_bias` set the tangency is held at the curve end whose control point is
+    /// nearer `end_bias` (the first end on a tie goes to the last): built once as two
+    /// translation-only helpers, each coincident with one of the end's two control points
+    /// (the end point and its neighbour) and on the line. Its met row is then
+    /// `|1 − |û·d̂||`, `û` the unit vector from the end control point to its neighbour, met
+    /// at or below the linear tolerance; the parameter and scale are left alone.
     TangentLineBSpline {
         geom: BodyPair,
         line1: Local,
@@ -772,6 +779,7 @@ pub enum Constraint2D {
         aux: [usize; 3],
         bias: Local,
         foot: Local,
+        end_bias: Option<Local>,
     },
     /// Line `line1 → line2` on body A perpendicular to host curve `curve` (in body B's
     /// frame), solved as two pieces built once: the curve point at parameter `param` (a
@@ -2061,6 +2069,41 @@ impl Constraint2D {
                     };
                     let du = dir.scale(R::c(1.0) / dir.len());
                     out[0] = du.dot(tu).abs() * 0.5 + on.minus(l1).cross(du).abs() * 0.5;
+                }
+            }
+            Self::TangentLineBSpline {
+                geom,
+                line1,
+                line2,
+                curve,
+                end_bias: Some(eb),
+                ..
+            } => {
+                let (lb, cb) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let [i0, i1] = curve.end_pair(V2::new(eb.x, eb.y));
+                let cpose = ctx.pose(cb);
+                let p0 = cpose.point(Local::pt(curve.points[i0].x, curve.points[i0].y));
+                let p1 = cpose.point(Local::pt(curve.points[i1].x, curve.points[i1].y));
+                let u = p1.minus(p0);
+                let ul = u.len();
+                let u = if ul.v() > 0.0 {
+                    u.scale(R::c(1.0) / ul)
+                } else {
+                    u
+                };
+                let local = V2::<f64>::new(line2.x - line1.x, line2.y - line1.y).unit();
+                let lpose = ctx.pose(lb);
+                let l1 = lpose.point(*line1);
+                let dir = lpose
+                    .point(Local::pt(line1.x + local.x, line1.y + local.y))
+                    .minus(l1);
+                let du = dir.scale(R::c(1.0) / dir.len());
+                // Built as pieces: the equations are never read.
+                out[0] = (R::c(1.0) - u.dot(du).abs()).abs();
+                if equations {
+                    for o in out.iter_mut().skip(1).take(3) {
+                        *o = R::c(0.0);
+                    }
                 }
             }
             Self::TangentLineBSpline {
