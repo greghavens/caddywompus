@@ -1634,6 +1634,7 @@ mod tests {
         // is an input again.
         let mut comp = fixture();
         let gone = body(9);
+        comp.register_body(gone);
         let occurrence = comp.allocate_occurrence();
         let first = crate::direct_edit::add_remove(
             &mut comp,
