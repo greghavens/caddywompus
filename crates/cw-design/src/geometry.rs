@@ -342,6 +342,15 @@ pub enum FeatureGeometry {
         /// The edges.
         edges: Vec<BlendEdge>,
     },
+    /// A box, cylinder, sphere or torus standing on a plane, centred on its origin.
+    Primitive {
+        /// The shape.
+        shape: PrimitiveShape,
+        /// The plane it stands on.
+        plane: SketchPlane,
+        /// The body operation.
+        operation: BodyOperation,
+    },
     /// A circular pattern of feature entries around an axis.
     CircularPattern {
         /// The patterned feature entry indexes.
@@ -351,6 +360,34 @@ pub enum FeatureGeometry {
         /// The axis direction.
         axis: [f64; 3],
     },
+}
+
+/// The shape of a primitive and the parameter roles it reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrimitiveShape {
+    /// `Length` along the plane's X axis, `Width` along its Y axis and `Height` along
+    /// its normal.
+    Box,
+    /// `Diameter` and `Height` along the normal.
+    Cylinder,
+    /// `Diameter`, centred on the plane origin.
+    Sphere,
+    /// `Diameter` (of the circle through the tube's centre) and `TorusDiameter` (of the
+    /// tube), about the plane normal.
+    Torus,
+}
+
+impl PrimitiveShape {
+    /// The parameter roles, in creation order.
+    #[must_use]
+    pub const fn roles(self) -> &'static [&'static str] {
+        match self {
+            Self::Box => &["Length", "Width", "Height"],
+            Self::Cylinder => &["Diameter", "Height"],
+            Self::Sphere => &["Diameter"],
+            Self::Torus => &["Diameter", "TorusDiameter"],
+        }
+    }
 }
 
 /// A straight edge between two planar faces, as a blend reads it: its ends, each
@@ -436,6 +473,30 @@ pub(crate) fn build_bodies<'a>(
                     body,
                     padded: None,
                     operation: BodyOperation::Cut,
+                };
+                apply_tool(&mut bodies, &tool);
+                tools.push((f.index, tool));
+            }
+            FeatureGeometry::Primitive {
+                shape,
+                plane,
+                operation,
+            } => {
+                let values: Option<Vec<f64>> = shape
+                    .roles()
+                    .iter()
+                    .map(|r| role(&f.parameters, r))
+                    .collect();
+                let Some(values) = values else {
+                    continue;
+                };
+                let Some(body) = primitive_body(*shape, plane, &values) else {
+                    continue;
+                };
+                let tool = Tool {
+                    body,
+                    padded: None,
+                    operation: *operation,
                 };
                 apply_tool(&mut bodies, &tool);
                 tools.push((f.index, tool));
@@ -785,6 +846,40 @@ fn prism(polygon: &[Vector3], n: Vector3, start: f64, end: f64) -> Option<BRepBo
         co.add(ev[i].clone(), true);
     }
     def.create_body()
+}
+
+/// The solid of a primitive from its parameter values in role order.
+fn primitive_body(shape: PrimitiveShape, plane: &SketchPlane, v: &[f64]) -> Option<BRepBody> {
+    if v.iter().any(|x| !exceeds(*x, 1e-9)) {
+        return None;
+    }
+    let o = vec3(plane.origin);
+    let n = vec3(plane.normal());
+    let manager = TemporaryBRepManager::get();
+    match shape {
+        PrimitiveShape::Box => {
+            let (x, y) = (vec3(plane.x_axis), vec3(plane.y_axis));
+            let (hl, hw) = (v[0] / 2.0, v[1] / 2.0);
+            let corners = [
+                o - x * hl - y * hw,
+                o + x * hl - y * hw,
+                o + x * hl + y * hw,
+                o - x * hl + y * hw,
+            ];
+            prism(&corners, n, 0.0, v[2])
+        }
+        PrimitiveShape::Cylinder => manager
+            .create_cylinder_or_cone(point3v(o), v[0] / 2.0, point3v(o + n * v[1]), v[0] / 2.0)
+            .ok(),
+        PrimitiveShape::Sphere => manager.create_sphere(point3v(o), v[0] / 2.0).ok(),
+        PrimitiveShape::Torus => {
+            let (major, minor) = (v[0] / 2.0, v[1] / 2.0);
+            if minor >= major {
+                return None;
+            }
+            manager.create_torus(point3v(o), n, major, minor).ok()
+        }
+    }
 }
 
 /// The material a blend of a convex edge removes: for a chamfer the wedge between the
