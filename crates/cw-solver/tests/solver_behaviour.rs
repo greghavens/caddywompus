@@ -1029,3 +1029,23 @@ fn a_line_line_distance_solves_to_parallel_lines_at_the_distance() {
     assert!((y.abs() - 3.0).abs() < 1e-6, "y {y}");
     assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
 }
+
+#[test]
+fn a_signed_point_line_distance_puts_a_positive_value_on_the_left() {
+    for (value, y) in [(2.0, 2.0), (-2.0, -2.0)] {
+        let mut s = ConstraintSystem::new();
+        s.add_body(grounded(0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 1.0, 0.5, 0.0));
+        s.add_constraint(Constraint2D::SignedPointLineDistance {
+            geom: pair(1, 0),
+            point: Local::pt(0.0, 0.0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            value,
+        })
+        .unwrap();
+        s.solve().unwrap();
+        let (_, py, _) = pose(&s, 1);
+        assert!((py - y).abs() < 1e-6, "value {value}: y {py}");
+    }
+}
