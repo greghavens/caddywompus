@@ -1,0 +1,344 @@
+//! Laws: functions from a point in some number of inputs to a point in some number of outputs,
+//! built from expression text or by other laws.
+//!
+//! A [`Law`] is a shared node. Its input and output sizes ([`Law::take_dim`],
+//! [`Law::return_dim`]) are worked out the first time they are asked for and kept.
+
+use std::cell::Cell;
+use std::fmt;
+use std::rc::Rc;
+
+use crate::data::LawData;
+use crate::problem::{LawError, Result};
+use crate::registry::Class;
+
+/// A law.
+#[derive(Clone)]
+pub struct Law(pub(crate) Rc<Node>);
+
+pub(crate) struct Node {
+    pub(crate) kind: Kind,
+    take: Cell<Option<i32>>,
+    ret: Cell<Option<i32>>,
+}
+
+/// What a law node is and what it holds.
+#[derive(Clone)]
+pub(crate) enum Kind {
+    /// A constant (`2.5`), or a named constant class (`PI`, `E`, `TRUE`, `FALSE`).
+    Constant { class: Option<Class>, value: f64 },
+    /// One input coordinate: `X`, `Y`, `Z`, `T`, `U`, `V`, or a letter with a one-based number.
+    Identity { index: i32, letter: u8 },
+    /// What the kernel takes for a law when the text names the law of a data item that holds
+    /// none (`LAW1` over a curve): any use of it reaches memory that is not a law.
+    Foreign,
+    /// A class with one law argument.
+    Unary { class: Class, sub: Option<Law> },
+    /// A class with two law operands.
+    Binary {
+        class: Class,
+        left: Option<Law>,
+        right: Option<Law>,
+    },
+    /// A class with a list of law arguments (`None`: the class kept no list).
+    Multiple {
+        class: Class,
+        subs: Option<Vec<Option<Law>>>,
+    },
+    /// A class with one data argument.
+    UnaryData { class: Class, data: Option<LawData> },
+    /// A class with a list of data arguments.
+    MultipleData { class: Class, data: Vec<LawData> },
+}
+
+const MISSING: LawError = LawError::Crash("a missing law is used");
+const DATA_MISSING: LawError = LawError::Crash("a missing data item is used");
+
+pub(crate) fn need(law: &Option<Law>) -> Result<&Law> {
+    law.as_ref().ok_or(MISSING)
+}
+
+impl Law {
+    pub(crate) fn new(kind: Kind) -> Self {
+        Self(Rc::new(Node {
+            kind,
+            take: Cell::new(None),
+            ret: Cell::new(None),
+        }))
+    }
+
+    /// A constant law.
+    pub fn constant(value: f64) -> Self {
+        Self::new(Kind::Constant { class: None, value })
+    }
+
+    /// The law of input coordinate `index` (zero-based), written with `letter`.
+    pub fn identity(index: i32, letter: u8) -> Self {
+        Self::new(Kind::Identity { index, letter })
+    }
+
+    pub(crate) fn kind(&self) -> &Kind {
+        &self.0.kind
+    }
+
+    /// The law's class (`None` for constants, inputs and foreign values).
+    pub fn class(&self) -> Option<Class> {
+        match self.kind() {
+            Kind::Constant { class, .. } => *class,
+            Kind::Identity { .. } | Kind::Foreign => None,
+            Kind::Unary { class, .. }
+            | Kind::Binary { class, .. }
+            | Kind::Multiple { class, .. }
+            | Kind::UnaryData { class, .. }
+            | Kind::MultipleData { class, .. } => Some(*class),
+        }
+    }
+
+    /// The kernel's number for the law's class (constants written as numbers are 0x17, inputs
+    /// 0x3a). Laws check an argument's class by it.
+    pub fn id(&self) -> Result<i32> {
+        match self.kind() {
+            Kind::Foreign => Err(LawError::Crash("a data item is used as a law")),
+            Kind::Constant { class: None, .. } => Ok(0x17),
+            Kind::Identity { .. } => Ok(0x3a),
+            _ => Ok(self.class().map_or(0, Class::id)),
+        }
+    }
+
+    /// Whether the law is a constant (of any constant class).
+    pub fn is_constant(&self) -> Result<bool> {
+        match self.kind() {
+            Kind::Foreign => Err(LawError::Crash("a data item is used as a law")),
+            Kind::Constant { .. } => Ok(true),
+            _ => Ok(false),
+        }
+    }
+
+    /// How many inputs the law takes.
+    pub fn take_dim(&self) -> Result<i32> {
+        if let Some(v) = self.0.take.get() {
+            return Ok(v);
+        }
+        let v = self.take_size()?;
+        self.0.take.set(Some(v));
+        Ok(v)
+    }
+
+    /// How many outputs the law gives.
+    pub fn return_dim(&self) -> Result<i32> {
+        if let Some(v) = self.0.ret.get() {
+            return Ok(v);
+        }
+        let v = self.return_size()?;
+        self.0.ret.set(Some(v));
+        Ok(v)
+    }
+
+    fn take_size(&self) -> Result<i32> {
+        use Class as C;
+        Ok(match self.kind() {
+            Kind::Foreign => return Err(LawError::Crash("a data item is used as a law")),
+            Kind::Constant { .. } => 0,
+            Kind::Identity { index, .. } => index.wrapping_add(1),
+            Kind::Unary { sub, .. } => need(sub)?.take_dim()?,
+            Kind::Binary {
+                class, left, right, ..
+            } => {
+                if *class == C::Composite {
+                    need(right)?.take_dim()?
+                } else {
+                    need(left)?.take_dim()?.max(need(right)?.take_dim()?)
+                }
+            }
+            Kind::Multiple { class, subs } => multiple_take(*class, subs.as_deref())?,
+            Kind::UnaryData { class, data } => unary_data_take(*class, data.as_ref())?,
+            Kind::MultipleData { class, data } => multiple_data_take(*class, data)?,
+        })
+    }
+
+    fn return_size(&self) -> Result<i32> {
+        Ok(match self.kind() {
+            Kind::Foreign => return Err(LawError::Crash("a data item is used as a law")),
+            Kind::Constant { .. } | Kind::Identity { .. } => 1,
+            Kind::Unary { class, sub } => match class {
+                Class::Frenet | Class::Surfnorm => 3,
+                Class::Size => 1,
+                Class::Norm => match sub {
+                    None => 0,
+                    Some(s) => s.return_dim()?,
+                },
+                _ => need(sub)?.return_dim()?,
+            },
+            Kind::Binary {
+                class, left, right, ..
+            } => {
+                if *class == Class::Composite {
+                    need(left)?.return_dim()?
+                } else {
+                    need(left)?.return_dim()?.max(need(right)?.return_dim()?)
+                }
+            }
+            Kind::Multiple { class, subs } => multiple_return(*class, subs.as_deref())?,
+            Kind::UnaryData { class, data } => unary_data_return(*class, data.as_ref())?,
+            Kind::MultipleData { class, data } => multiple_data_return(*class, data)?,
+        })
+    }
+}
+
+fn sub(subs: Option<&[Option<Law>]>, i: usize) -> Result<&Law> {
+    subs.and_then(|s| s.get(i))
+        .and_then(Option::as_ref)
+        .ok_or(MISSING)
+}
+
+fn data_law(data: &[LawData], i: usize) -> Result<&Law> {
+    match data.get(i) {
+        None => Err(DATA_MISSING),
+        Some(d) => d
+            .held_law()
+            .ok_or(LawError::Crash("a data item without a law is used as one")),
+    }
+}
+
+fn multiple_take(class: Class, subs: Option<&[Option<Law>]>) -> Result<i32> {
+    use Class as C;
+    Ok(match class {
+        C::MultipleCurveperp | C::CyclidePerp | C::Unbend | C::Bend => 3,
+        C::Dcyclide | C::Cyclide => 2,
+        C::MultipleCurve | C::Step => 1,
+        C::PermanentDomain | C::Domain | C::Term | C::Derivative => sub(subs, 0)?.take_dim()?,
+        C::Surfvec => sub(subs, 1)?.take_dim()?.max(sub(subs, 2)?.take_dim()?),
+        // POSTRANS, VECTRANS, SCALETRANS, the conic lines, MINROT, PIECEWISE, TWIST, MOD, LOG,
+        // CROSS, ARCTAN, DOT, VEC, MIN, MAX, DRAFT: the largest of the arguments'.
+        _ => match subs {
+            None => 0,
+            Some(s) => {
+                let mut m = 0;
+                for l in s {
+                    m = m.max(need(l)?.take_dim()?);
+                }
+                m
+            }
+        },
+    })
+}
+
+fn multiple_return(class: Class, subs: Option<&[Option<Law>]>) -> Result<i32> {
+    use Class as C;
+    Ok(match class {
+        C::Postrans
+        | C::Vectrans
+        | C::MultipleCurve
+        | C::Dcyclide
+        | C::Cyclide
+        | C::Unbend
+        | C::Bend
+        | C::MinRotation
+        | C::Cross => 3,
+        C::MultipleCurveperp | C::Dot | C::Term => 1,
+        C::CyclidePerp => 2,
+        C::Surfvec => 4,
+        C::Vector => subs.map_or(0, |s| s.len() as i32),
+        C::Scaletrans | C::PermanentDomain | C::Domain => sub(subs, 0)?.return_dim()?,
+        C::Piecewise => sub(subs, 1)?.return_dim()?,
+        C::ConicLine | C::ConicTroughLine => return Err(LawError::Hard(0x1773b)),
+        // STEP, TWIST, MOD, LOG, ARCTAN, MIN, MAX, D, DRAFT: the first argument's.
+        _ => match subs {
+            None => 0,
+            Some(_) => sub(subs, 0)?.return_dim()?,
+        },
+    })
+}
+
+fn unary_data_take(class: Class, data: Option<&LawData>) -> Result<i32> {
+    use Class as C;
+    Ok(match class {
+        C::Surface
+        | C::DistanceI
+        | C::IntersectI
+        | C::Bs3Surface
+        | C::MinCurvature
+        | C::MaxCurvature
+        | C::MeanCurvature
+        | C::GaussianCurvature => 2,
+        C::Patterntrans => data.ok_or(DATA_MISSING)?.size(),
+        // SPLINE_LAW, PCUR, MTRAIL, CUR, CURC, WIRE.
+        _ => 1,
+    })
+}
+
+fn unary_data_return(class: Class, data: Option<&LawData>) -> Result<i32> {
+    use Class as C;
+    Ok(match class {
+        C::Curve | C::MinrotRail | C::Surface | C::Wire | C::Bs3Surface => 3,
+        C::Pcurve => 2,
+        C::Patterntrans => 13,
+        C::Spline => data.ok_or(DATA_MISSING)?.size(),
+        // CURD, CURI, CURC and the surface curvatures.
+        _ => 1,
+    })
+}
+
+fn multiple_data_take(class: Class, data: &[LawData]) -> Result<i32> {
+    use Class as C;
+    Ok(match class {
+        C::Dsurface => 2,
+        C::Dwire | C::Dpcurve | C::Dcurve | C::Map => 1,
+        C::Rotate | C::Transform => data_law(data, 0)?.take_dim()?,
+        C::Curveperp | C::Surfperp => {
+            let t = data_law(data, 1)?.take_dim()?;
+            if data.len() == 3 {
+                t.max(data_law(data, 2)?.take_dim()?)
+            } else {
+                t
+            }
+        }
+        C::LengthParam => data_law(data, 1)?
+            .take_dim()?
+            .max(data_law(data, 2)?.take_dim()?),
+        _ => unreachable!("not a multiple data class"),
+    })
+}
+
+fn multiple_data_return(class: Class, data: &[LawData]) -> Result<i32> {
+    use Class as C;
+    Ok(match class {
+        C::Rotate | C::Transform | C::Dsurface | C::Dwire | C::Dcurve => 3,
+        C::LengthParam | C::Curveperp => 1,
+        C::Surfperp | C::Dpcurve => 2,
+        C::Map => data_law(data, 0)?.return_dim()?,
+        _ => unreachable!("not a multiple data class"),
+    })
+}
+
+impl fmt::Debug for Law {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind() {
+            Kind::Constant { class, value } => match class {
+                Some(c) => write!(f, "{}", c.symbol()),
+                None => write!(f, "{value}"),
+            },
+            Kind::Identity { index, letter } => write!(f, "{}#{}", *letter as char, index + 1),
+            Kind::Foreign => write!(f, "<data>"),
+            Kind::Unary { class, sub } => write!(f, "{}({:?})", class.symbol(), sub),
+            Kind::Binary { class, left, right } => {
+                write!(f, "({:?}{}{:?})", left, class.symbol(), right)
+            }
+            Kind::Multiple { class, subs } => write!(f, "{}{:?}", class.symbol(), subs),
+            Kind::UnaryData { class, data } => {
+                write!(
+                    f,
+                    "{}({:?})",
+                    class.symbol(),
+                    data.as_ref().map(LawData::kind)
+                )
+            }
+            Kind::MultipleData { class, data } => write!(
+                f,
+                "{}{:?}",
+                class.symbol(),
+                data.iter().map(LawData::kind).collect::<Vec<_>>()
+            ),
+        }
+    }
+}
