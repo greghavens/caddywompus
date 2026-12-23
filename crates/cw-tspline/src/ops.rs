@@ -19,6 +19,7 @@ use crate::enums::FormEdgeInsertionSide;
 use crate::error::TsplineError;
 use crate::face_frame::FaceFrame;
 use crate::manager::SoftModification;
+use crate::refiner::Refiner;
 use crate::relations;
 use crate::tsm::{self, TsmSurface};
 
@@ -50,12 +51,18 @@ impl Pieces {
     fn split_with_tail(&mut self, cage: &mut Cage, edge: u32, from: u32, t: f64) -> (u32, u32) {
         let start = cage.raw_edge(edge).expect("live edge").start().index();
         let local = if start == from { t } else { 1.0 - t };
-        let group = self.group_of(edge);
         let (middle, tail) = cage.split_edge(edge, local);
+        self.adopt(edge, middle, tail);
+        (middle, tail)
+    }
+
+    /// Records a split made elsewhere: `edge` and its new piece `tail`
+    /// come from one original edge, and `middle` is new.
+    fn adopt(&mut self, edge: u32, middle: u32, tail: u32) {
+        let group = self.group_of(edge);
         self.group.insert(edge, group);
         self.group.insert(tail, group);
         self.created.push(middle);
-        (middle, tail)
     }
 
     /// Whether the vertex at loop position `at` of `face` lies inside one of
@@ -390,107 +397,69 @@ pub(crate) fn insert_edges(
     let mut pieces = Pieces::default();
     let mut rail_points: HashMap<u32, u32> = HashMap::new();
     let mut result = Inserted::default();
-    let mut lines: Vec<RailLine> = Vec::new();
-    for (&(rail, vertex), &t) in rails.iter().zip(&fractions) {
-        let (point, tail) = pieces.split_with_tail(cage, rail, vertex, t);
-        rail_points.insert(rail, point);
-        result.vertices.push(point);
-        result.edges.push(tail);
-        let touches = |edge: u32| {
-            let e = cage.raw_edge(edge).expect("live");
-            e.start().index() == vertex || e.end().index() == vertex
-        };
-        let (near, far) = if touches(rail) {
-            (rail, tail)
-        } else {
-            (tail, rail)
-        };
-        lines.push(RailLine {
-            chain: vertex,
-            point,
-            near,
-            far,
-        });
-    }
+    // Exact mode records every control point's blending function before the
+    // mesh changes, and its splits go through the refiner.
+    let mut refiner = if exact {
+        Some(Refiner::seed(cage, &TsmSurface::new())?)
+    } else {
+        None
+    };
+    let fraction_of: HashMap<u32, f64> = rails
+        .iter()
+        .zip(&fractions)
+        .map(|(&(rail, _), &t)| (rail, t))
+        .collect();
+    // Face by face along the chain: split the face's rails not split yet,
+    // then join the two new vertices across the face.
     for side_face in &plan {
+        for &(vertex, rail) in &side_face.rails {
+            if rail_points.contains_key(&rail) {
+                continue;
+            }
+            let (point, tail) = match refiner.as_mut() {
+                Some(r) => {
+                    let e = cage.raw_edge(rail).expect("live");
+                    let at = if e.start().index() == vertex {
+                        offset
+                    } else {
+                        e.knot_interval() - offset
+                    };
+                    let (point, tail) = r.split_edge(cage, rail, at).ok_or_else(|| {
+                        refuse("the insertion offset does not fall inside a rail")
+                    })?;
+                    pieces.adopt(rail, point, tail);
+                    (point, tail)
+                }
+                None => pieces.split_with_tail(cage, rail, vertex, fraction_of[&rail]),
+            };
+            rail_points.insert(rail, point);
+            result.vertices.push(point);
+            result.edges.push(tail);
+        }
         let a = rail_points[&side_face.rails[0].1];
         let b = rail_points[&side_face.rails[1].1];
-        let (edge, _) = cage.split_face(side_face.face, a, b);
-        let along = interval(cage, side_face.edge);
+        let along = if exact {
+            let vertices = cage.raw_face(side_face.face).expect("live").raw_vertices();
+            let at = |v: u32| vertices.iter().position(|&x| x == v).expect("on loop");
+            let (pa, pb) = (at(a), at(b));
+            pieces.mark_t_junctions(cage, &HashSet::new());
+            pieces.joining_interval(cage, side_face.face, pa, pb)
+        } else {
+            interval(cage, side_face.edge)
+        };
+        let (edge, _) = cage.connect(side_face.face, a, b);
         cage.set_knot_interval(edge, along);
         result.edges.push(edge);
+        if let Some(r) = refiner.as_mut() {
+            r.refresh(cage);
+        }
     }
     pieces.mark_t_junctions(cage, &HashSet::new());
-    if exact {
-        for line in &lines {
-            refine_line(cage, line);
-        }
+    if let Some(mut r) = refiner {
+        r.run(cage)?;
     }
     result.edges.sort_unstable();
     Ok(result)
-}
-
-/// A rail split by an exact insertion: the selected-edge vertex, the new
-/// vertex, and the pieces of the rail on either side of the new vertex.
-#[derive(Clone, Copy, Debug)]
-struct RailLine {
-    chain: u32,
-    point: u32,
-    near: u32,
-    far: u32,
-}
-
-/// The control point one step further along a straight line of edges from
-/// `edge` through `vertex`, with that step's knot interval; where the line
-/// stops (a vertex whose valence is not 4) the knot vector is cut: the point
-/// is `vertex` itself and the span is 0.
-fn step_along(cage: &Cage, edge: u32, vertex: u32) -> (u32, u32, f64) {
-    match relations::loop_continuation(cage, edge, vertex) {
-        Some(next) => {
-            let e = cage.raw_edge(next).expect("live");
-            (next, e.other(vertex), e.knot_interval())
-        }
-        None => (edge, vertex, 0.0),
-    }
-}
-
-/// Exact mode's local refinement along one split rail: cubic knot insertion
-/// on the line of control points through the rail. With the points
-/// `P(i−1), P(i)` (the selected-edge vertex), `P(i+1)` (the rail's far
-/// vertex), `P(i+2)`, the spans `d(i−2) … d(i+2)` (`d(i)` the rail's) and the
-/// offset `s` from `P(i)`:
-///
-/// * `P(i)' = [(d(i) − s)·P(i−1) + (d(i−2) + d(i−1) + s)·P(i)] / (d(i−2) + d(i−1) + d(i))`
-/// * new point `= [(d(i) + d(i+1) − s)·P(i) + (d(i−1) + s)·P(i+1)] / (d(i−1) + d(i) + d(i+1))`
-/// * `P(i+1)' = [(d(i) + d(i+1) + d(i+2) − s)·P(i+1) + s·P(i+2)] / (d(i) + d(i+1) + d(i+2))`
-///
-/// `P(i−1)` and `P(i+2)` stay. A cut knot vector (see [`step_along`])
-/// collapses the spans beyond it.
-fn refine_line(cage: &mut Cage, line: &RailLine) {
-    let interval = |cage: &Cage, edge: u32| cage.raw_edge(edge).expect("live").knot_interval();
-    let s = interval(cage, line.near);
-    let d = s + interval(cage, line.far);
-    let far_vertex = cage.raw_edge(line.far).expect("live").other(line.point);
-    let (e1, before, d1) = step_along(cage, line.near, line.chain);
-    let (_, _, d2) = if d1 > 0.0 {
-        step_along(cage, e1, before)
-    } else {
-        (e1, before, 0.0)
-    };
-    let (e3, after, d3) = step_along(cage, line.far, far_vertex);
-    let (_, _, d4) = if d3 > 0.0 {
-        step_along(cage, e3, after)
-    } else {
-        (e3, after, 0.0)
-    };
-    let at = |v: u32| cage.position_of(v).as_vector();
-    let (p0, p1, p2, p3) = (at(before), at(line.chain), at(far_vertex), at(after));
-    let chain = (p0 * (d - s) + p1 * (d2 + d1 + s)) * (1.0 / (d2 + d1 + d));
-    let point = (p1 * (d + d3 - s) + p2 * (d1 + s)) * (1.0 / (d1 + d + d3));
-    let far = (p2 * (d + d3 + d4 - s) + p3 * s) * (1.0 / (d + d3 + d4));
-    cage.set_vertex_position(line.chain, Point3::ORIGIN + chain);
-    cage.set_vertex_position(line.point, Point3::ORIGIN + point);
-    cage.set_vertex_position(far_vertex, Point3::ORIGIN + far);
 }
 
 // ---------------------------------------------------------------------------
@@ -1620,45 +1589,111 @@ mod tests {
         assert!(ys.iter().any(|y| (y - 0.75).abs() < 1e-12));
     }
 
-    #[test]
-    fn exact_insertion_refines_regular_lines_by_cubic_knot_insertion() {
-        let (mut cage, v) = grid(4, 6);
-        let chain = [cage.find_edge(v[3][2], v[3][3]).unwrap()];
-        let result =
-            insert_edges(&mut cage, &chain, FormEdgeInsertionSide::Single, 0.5, true).unwrap();
-        // The edge runs (3,3) → (2,3), so the positive side is the face
-        // below. Uniform spans and half a span: the weights 1/6–5/6, 1/2–1/2 and
-        // 5/6–1/6 along each rail line; the outer points stay.
-        for x in [2.0, 3.0] {
-            let at = |y: f64| Point3::new(x, y, 0.0);
-            let find = |p: Point3| cage.vertices().any(|c| c.position().distance_to(p) < 1e-12);
-            assert!(find(at(3.0 + 1.0 / 6.0)), "{x}");
-            assert!(find(at(2.5)), "{x}");
-            assert!(find(at(2.0 - 1.0 / 6.0)), "{x}");
-            assert!(find(at(1.0)) && find(at(4.0)), "{x}");
+    /// The lines of `expected` that `ours` lacks and the lines `ours` has
+    /// beyond it, counted as multisets.
+    fn line_differences(expected: &str, ours: &str) -> (Vec<String>, Vec<String>) {
+        let mut missing: Vec<String> = Vec::new();
+        let mut extra: Vec<String> = ours.lines().map(str::to_owned).collect();
+        for line in expected.lines() {
+            match extra.iter().position(|x| x == line) {
+                Some(i) => {
+                    extra.remove(i);
+                }
+                None => missing.push(line.to_owned()),
+            }
         }
-        assert_eq!(result.vertices.len(), 2);
-        // The split rails carry the offset and the rest.
-        for &p in &result.vertices {
-            let intervals: Vec<f64> = cage
-                .raw_vertex(p)
-                .unwrap()
-                .edges()
-                .iter()
-                .map(|e| cage.raw_edge(e.index()).unwrap().knot_interval())
-                .collect();
-            assert_eq!(intervals.iter().filter(|&&i| i == 0.5).count(), 2);
-        }
-        // A line that reaches the border is cut there: the far point blends
-        // only with what the line still holds.
-        let (mut cage, v) = grid(4, 4);
-        let chain = [cage.find_edge(v[2][1], v[2][2]).unwrap()];
-        insert_edges(&mut cage, &chain, FormEdgeInsertionSide::Single, 0.5, true).unwrap();
-        let far = Point3::new(1.0, 0.75, 0.0);
-        assert!(
+        (missing, extra)
+    }
+
+    /// Inserts beside the edges of row `y = 3` from `x = from` to `to` of the
+    /// six-by-six plane and returns the
+    /// description afterwards.
+    fn plane6_insertion(from: u32, to: u32, distance: f64, exact: bool) -> String {
+        let before = tsm::read_tsm(include_str!("../tests/data/plane6.tsm")).unwrap();
+        let mut cage = tsm::decode_cage(&before).unwrap();
+        let at = |cage: &Cage, x: u32| {
             cage.vertices()
-                .any(|c| c.position().distance_to(far) < 1e-12)
+                .find(|v| {
+                    v.position()
+                        .distance_to(Point3::new(f64::from(x), 3.0, 0.0))
+                        < 1e-9
+                })
+                .unwrap()
+                .id()
+                .index()
+        };
+        let chain: Vec<u32> = (from..to)
+            .map(|x| cage.find_edge(at(&cage, x), at(&cage, x + 1)).unwrap())
+            .collect();
+        insert_edges(
+            &mut cage,
+            &chain,
+            FormEdgeInsertionSide::Single,
+            distance,
+            exact,
+        )
+        .unwrap();
+        tsm::write_tsm(&tsm::encode_cage(&cage, &before))
+    }
+
+    /// Simple insertion beside one edge matches the expected description
+    /// line for line; only the surface's edit counter differs.
+    #[test]
+    fn simple_insertion_beside_one_edge_matches_the_expected_text() {
+        let ours = plane6_insertion(2, 3, 0.5, false);
+        let (missing, extra) = line_differences(
+            include_str!("../tests/data/plane6-one-edge-simple.tsm"),
+            &ours,
         );
+        assert_eq!(missing, ["ver 156"]);
+        assert_eq!(extra, ["ver 64"]);
+    }
+
+    /// Exact insertion beside one edge refines the surface as expected:
+    /// every link, edge, face, vertex and control point matches. Not
+    /// yet written: the border edge sets (extension 100002) and the edit
+    /// counter.
+    #[test]
+    fn exact_insertion_beside_one_edge_matches_the_expected_text() {
+        let ours = plane6_insertion(2, 3, 0.5, true);
+        let (missing, extra) = line_differences(
+            include_str!("../tests/data/plane6-one-edge-exact-half.tsm"),
+            &ours,
+        );
+        assert_eq!(
+            missing,
+            [
+                "100002rset 0 EDGE_INDEX_TYPE",
+                "100002rset 1 EDGE_INDEX_TYPE",
+                "100002rset 2 EDGE_INDEX_TYPE 0 1 2 3 4 5 78 79 80 81 82 83",
+                "100002rset 3 EDGE_INDEX_TYPE 36 37 38 39 40 41 42 43 44 45 46 47",
+                "ver 185",
+            ]
+        );
+        assert_eq!(extra, ["ver 64"]);
+    }
+
+    /// Across a whole row the refined control points match the expected ones;
+    /// the border vertices the row splits still lack their direction and
+    /// their clamped end grips.
+    #[test]
+    fn exact_insertion_across_a_row_matches_the_expected_points() {
+        let ours = plane6_insertion(0, 6, 0.5, true);
+        let (missing, extra) = line_differences(
+            include_str!("../tests/data/plane6-row-exact-half.tsm"),
+            &ours,
+        );
+        assert_eq!(missing.len(), 17, "{missing:?}");
+        assert!(missing.iter().all(|l| {
+            l.starts_with("v ")
+                || l.starts_with("0m ")
+                || l.starts_with("0g 0.333")
+                || l.starts_with("0g 5.666")
+                || l.starts_with("50000grip")
+                || l.starts_with("100002rset")
+                || l.starts_with("ver ")
+        }));
+        assert_eq!(extra.len(), 3, "{extra:?}");
     }
 
     #[test]
