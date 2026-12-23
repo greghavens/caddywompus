@@ -1,0 +1,913 @@
+//! Making tracking recipes from model entities: the kernel bridge, the track context, the
+//! trackables and the trackers.
+//!
+//! The trackers read the model through [`TrackingKernel`]: the attribute set on each
+//! entity and the topology queries the recipe builders need. An entity's own naming
+//! information is the first naming tag on it; its second naming information is the
+//! first naming tag owned by its first naming-tag attribute (a naming tag can carry naming
+//! tags of its own).
+//!
+//! Every builder lists naming information in the recipe's two lists with [`add_tag_info`]:
+//! information without entries gets index -1, information equal to an entry already
+//! listed reuses that index, and anything else is appended. One recipe build keeps the
+//! face, edge and vertex data it has made so far, so shared neighbours are made once.
+
+use std::collections::BTreeMap;
+
+use crate::recipe::Recipe;
+use crate::recipe_data::{
+    BodyRecipeData, BoundedFaceRecipeData, EdgeRecipeData, FaceRecipeData, RecipeData, UvOrderData,
+    VertexRecipeData,
+};
+use crate::tag_info::TagInfo;
+use crate::tags::CustomAttribute;
+use crate::topology::AttributeSet;
+use crate::uv_data::{FaceUvDataComputer, UvKernel};
+
+/// The model queries the trackers use.
+pub trait TrackingKernel: UvKernel {
+    /// The attributes on an entity.
+    fn attributes(&self, entity: Self::Entity) -> Option<&AttributeSet>;
+    /// The faces an edge bounds, in the kernel's order.
+    fn edge_faces(&self, edge: Self::Entity) -> Vec<Self::Entity>;
+    /// The vertices of an edge, in the kernel's order.
+    fn edge_vertices(&self, edge: Self::Entity) -> Vec<Self::Entity>;
+    /// The start vertex of an edge.
+    fn edge_start(&self, edge: Self::Entity) -> Self::Entity;
+    /// The end vertex of an edge.
+    fn edge_end(&self, edge: Self::Entity) -> Self::Entity;
+    /// Whether an edge is closed.
+    fn edge_is_closed(&self, edge: Self::Entity) -> bool;
+    /// Whether a face is planar.
+    fn face_is_planar(&self, face: Self::Entity) -> bool;
+    /// The edges of a face, in the kernel's order.
+    fn face_edges(&self, face: Self::Entity) -> Vec<Self::Entity>;
+    /// The edges at a vertex, in the kernel's order.
+    fn vertex_edges(&self, vertex: Self::Entity) -> Vec<Self::Entity>;
+    /// The faces around a vertex, fan by fan, each fan in order around the vertex.
+    fn vertex_face_fans(&self, vertex: Self::Entity) -> Vec<Vec<Self::Entity>>;
+}
+
+/// The own naming information of an entity: that of the first naming tag on it.
+pub fn entity_tag_info(attributes: &AttributeSet) -> Option<&TagInfo> {
+    attributes.naming().map(|g| &g.tag_info)
+}
+
+/// The second naming information of an entity: that of the first naming tag owned by the
+/// entity's first naming-tag attribute.
+pub fn entity_lwd_tag_info(attributes: &AttributeSet) -> Option<&TagInfo> {
+    let index = attributes
+        .attributes
+        .iter()
+        .position(|a| matches!(a, CustomAttribute::GenericTag(_)))?;
+    attributes.owned.get(&index)?.naming().map(|g| &g.tag_info)
+}
+
+/// Adds `info` to `list` and gives its index: -1 for no entries, the index of the first
+/// equal one already listed, or else the index it is appended at.
+pub fn add_tag_info(info: &TagInfo, list: &mut Vec<TagInfo>) -> i32 {
+    if info.is_empty() {
+        return -1;
+    }
+    if let Some(i) = list.iter().position(|l| l == info) {
+        return i as i32;
+    }
+    list.push(info.clone());
+    list.len() as i32 - 1
+}
+
+/// What recipe making runs under: the history the model lives in, a computer for
+/// parameter-direction orders, and whether faces are tracked with their bounding edges.
+#[derive(Debug)]
+pub struct TrackContext<'a, E> {
+    /// The history the model lives in; recipe making does not read it.
+    pub history_stream: Option<u64>,
+    /// The parameter-direction computer to use; without one each vertex uses a new one.
+    pub uv_computer: Option<&'a mut FaceUvDataComputer<E>>,
+    /// Whether faces are tracked together with their bounding edges.
+    pub bounded_face_tracking: bool,
+}
+
+impl<E> Default for TrackContext<'_, E> {
+    fn default() -> Self {
+        Self {
+            history_stream: None,
+            uv_computer: None,
+            bounded_face_tracking: false,
+        }
+    }
+}
+
+impl<'a, E> TrackContext<'a, E> {
+    /// A context for the given history.
+    pub fn with_history(history_stream: u64) -> Self {
+        Self {
+            history_stream: Some(history_stream),
+            ..Self::default()
+        }
+    }
+
+    /// Whether faces are tracked together with their bounding edges.
+    pub fn enable_bounded_face_tracking(&self) -> bool {
+        self.bounded_face_tracking
+    }
+
+    /// Sets whether faces are tracked together with their bounding edges.
+    pub fn set_enable_bounded_face_tracking(&mut self, on: bool) {
+        self.bounded_face_tracking = on;
+    }
+
+    /// Sets the parameter-direction computer.
+    pub fn set_uv_computer(&mut self, computer: Option<&'a mut FaceUvDataComputer<E>>) {
+        self.uv_computer = computer;
+    }
+}
+
+/// The naming lists and the data made so far while one recipe is built.
+#[derive(Debug)]
+pub struct RecipeBuild<E: Ord> {
+    /// The tag list.
+    pub tags: Vec<TagInfo>,
+    /// The second list.
+    pub lwd_tags: Vec<TagInfo>,
+    /// The face data made so far.
+    pub faces: BTreeMap<E, FaceRecipeData>,
+    /// The edge data made so far.
+    pub edges: BTreeMap<E, EdgeRecipeData>,
+    /// The vertex data made so far.
+    pub vertices: BTreeMap<E, VertexRecipeData>,
+}
+
+impl<E: Ord> Default for RecipeBuild<E> {
+    fn default() -> Self {
+        Self {
+            tags: Vec::new(),
+            lwd_tags: Vec::new(),
+            faces: BTreeMap::new(),
+            edges: BTreeMap::new(),
+            vertices: BTreeMap::new(),
+        }
+    }
+}
+
+impl<E: Ord> RecipeBuild<E> {
+    /// The recipe of the build with `data`.
+    fn into_recipe(self, data: RecipeData) -> Recipe {
+        Recipe::with(self.tags, self.lwd_tags, Some(data))
+    }
+}
+
+/// The index of `entity`'s own naming information and, when it has own information, of
+/// its second naming information.
+fn own_and_lwd<K: TrackingKernel>(
+    kernel: &K,
+    entity: K::Entity,
+    tags: &mut Vec<TagInfo>,
+    lwd_tags: &mut Vec<TagInfo>,
+) -> Option<(i32, i32)> {
+    let attrs = kernel.attributes(entity)?;
+    let own = add_tag_info(entity_tag_info(attrs)?, tags);
+    let lwd = entity_lwd_tag_info(attrs).map_or(-1, |l| add_tag_info(l, lwd_tags));
+    Some((own, lwd))
+}
+
+/// Makes the face data of `face` unless it is made already. A face without own naming
+/// information gets none. Whether the face has data.
+pub fn build_face<K: TrackingKernel>(
+    kernel: &K,
+    face: K::Entity,
+    build: &mut RecipeBuild<K::Entity>,
+) -> bool {
+    if build.faces.contains_key(&face) {
+        return true;
+    }
+    let Some((own, lwd)) = own_and_lwd(kernel, face, &mut build.tags, &mut build.lwd_tags) else {
+        return false;
+    };
+    build.faces.insert(face, FaceRecipeData::new(own, lwd));
+    true
+}
+
+/// Makes the edge data of `edge` unless it is made already. Whether the edge has data.
+///
+/// A neighbour edge (`neighbour`) needs own naming information and gets only its two
+/// indexes. Otherwise the edge lists the data of its faces (noting which is
+/// `reference_face`) and of its vertices; it needs own naming information or at least
+/// one face with data. A closed edge lists its vertices once for each non-planar face it
+/// bounds; an open edge lists its start and end.
+pub fn build_edge<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut TrackContext<'_, K::Entity>,
+    edge: K::Entity,
+    neighbour: bool,
+    build: &mut RecipeBuild<K::Entity>,
+    reference_face: Option<K::Entity>,
+) -> bool {
+    if build.edges.contains_key(&edge) {
+        return true;
+    }
+    let (own, lwd) =
+        own_and_lwd(kernel, edge, &mut build.tags, &mut build.lwd_tags).unwrap_or((-1, -1));
+    if neighbour {
+        if own == -1 {
+            return false;
+        }
+        build.edges.insert(
+            edge,
+            EdgeRecipeData::new(own, lwd, -1, Vec::new(), Vec::new()),
+        );
+        return true;
+    }
+    let mut faces = Vec::new();
+    let mut reference = -1;
+    for face in kernel.edge_faces(edge) {
+        if build_face(kernel, face, build) {
+            faces.push(build.faces[&face].clone());
+            if reference == -1 && Some(face) == reference_face {
+                reference = faces.len() as i32 - 1;
+            }
+        }
+    }
+    if own == -1 && faces.is_empty() {
+        return false;
+    }
+    let mut vertex_list = Vec::new();
+    if kernel.edge_is_closed(edge) {
+        for face in kernel.edge_faces(edge) {
+            if !kernel.face_is_planar(face) {
+                vertex_list.extend(kernel.edge_vertices(edge));
+            }
+        }
+    } else {
+        vertex_list.push(kernel.edge_start(edge));
+        vertex_list.push(kernel.edge_end(edge));
+    }
+    let mut vertices = Vec::new();
+    for vertex in vertex_list {
+        if build_vertex(kernel, ctx, vertex, build) {
+            vertices.push(build.vertices[&vertex].clone());
+        }
+    }
+    build.edges.insert(
+        edge,
+        EdgeRecipeData::new(own, lwd, reference, faces, vertices),
+    );
+    true
+}
+
+/// Where the greatest face naming information sits, the first of equal ones: the search
+/// moves to a later entry only when the current one is less.
+fn greatest_face_index(faces: &[FaceRecipeData], tags: &[TagInfo]) -> usize {
+    let n = faces.len();
+    let (mut i, mut k) = (0usize, 1usize);
+    while i + k < n {
+        let a = &tags[faces[i].base.tag_index as usize];
+        let b = &tags[faces[i + k].base.tag_index as usize];
+        if a.less_than(b) {
+            i += k;
+            k = 1;
+        } else {
+            k += 1;
+        }
+    }
+    i
+}
+
+/// Makes the vertex data of `vertex` unless it is made already. Whether the vertex has
+/// data.
+///
+/// The vertex lists the data of the faces around it, fan by fan, turned so the face with
+/// the greatest naming information comes first; the parameter-direction orders of each
+/// non-planar face by its place in that list; and the neighbour data of its edges. It
+/// needs own naming information or at least one face with data.
+pub fn build_vertex<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut TrackContext<'_, K::Entity>,
+    vertex: K::Entity,
+    build: &mut RecipeBuild<K::Entity>,
+) -> bool {
+    if build.vertices.contains_key(&vertex) {
+        return true;
+    }
+    let own = kernel
+        .attributes(vertex)
+        .and_then(entity_tag_info)
+        .map_or(-1, |i| add_tag_info(i, &mut build.tags));
+    let mut faces = Vec::new();
+    let mut kept = Vec::new();
+    for face in kernel.vertex_face_fans(vertex).into_iter().flatten() {
+        if build_face(kernel, face, build) {
+            faces.push(build.faces[&face].clone());
+            kept.push(face);
+        }
+    }
+    if own < 0 && faces.is_empty() {
+        return false;
+    }
+    if faces.len() > 1 {
+        let first = greatest_face_index(&faces, &build.tags);
+        faces.rotate_left(first);
+        kept.rotate_left(first);
+    }
+    let mut own_computer = FaceUvDataComputer::new();
+    let computer = match ctx.uv_computer.as_deref_mut() {
+        Some(c) => c,
+        None => &mut own_computer,
+    };
+    let mut uv_orders = BTreeMap::new();
+    for (j, &face) in kept.iter().enumerate() {
+        if !kernel.face_is_planar(face) {
+            let mut uv = UvOrderData::default();
+            computer.compute_uv_data_for_vertex(kernel, vertex, face, &mut uv);
+            uv_orders.insert(j as i32, uv);
+        }
+    }
+    let mut edges = Vec::new();
+    for edge in kernel.vertex_edges(vertex) {
+        if build_edge(kernel, ctx, edge, true, build, None) {
+            edges.push(build.edges[&edge].clone());
+        }
+    }
+    build
+        .vertices
+        .insert(vertex, VertexRecipeData::new(own, faces, edges, uv_orders));
+    true
+}
+
+/// Makes the bounded-face data of `face`: its own face data and the data of every edge
+/// it is bounded by, skipping seams (edges whose two faces are the same face). A face
+/// without own naming information gets none.
+pub fn build_bounded_face<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut TrackContext<'_, K::Entity>,
+    face: K::Entity,
+    tags: &mut Vec<TagInfo>,
+    lwd_tags: &mut Vec<TagInfo>,
+) -> Option<BoundedFaceRecipeData> {
+    let (own, lwd) = own_and_lwd(kernel, face, tags, lwd_tags)?;
+    let mut build = RecipeBuild {
+        tags: std::mem::take(tags),
+        lwd_tags: std::mem::take(lwd_tags),
+        ..RecipeBuild::default()
+    };
+    let mut edges = Vec::new();
+    for edge in kernel.face_edges(face) {
+        let around = kernel.edge_faces(edge);
+        let seam = around.len() == 2 && around[0] == around[1];
+        if !seam && build_edge(kernel, ctx, edge, false, &mut build, None) {
+            edges.push(build.edges[&edge].clone());
+        }
+    }
+    *tags = build.tags;
+    *lwd_tags = build.lwd_tags;
+    Some(BoundedFaceRecipeData {
+        face: FaceRecipeData::new(own, lwd),
+        adjacent_edges: edges,
+    })
+}
+
+/// A body to make a recipe for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BodyTrackable<E> {
+    /// The confidence the caller gives the tracking.
+    pub confidence: u32,
+    /// The body.
+    pub body: Option<E>,
+}
+
+/// A face to make a recipe for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaceTrackable<E> {
+    /// The confidence the caller gives the tracking.
+    pub confidence: u32,
+    /// The face.
+    pub face: Option<E>,
+}
+
+/// An edge to make a recipe for, seen from a reference face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EdgeTrackable<E> {
+    /// The confidence the caller gives the tracking.
+    pub confidence: u32,
+    /// The edge.
+    pub edge: Option<E>,
+    /// The reference face, if any.
+    pub ref_face: Option<E>,
+}
+
+/// A vertex to make a recipe for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VertexTrackable<E> {
+    /// The confidence the caller gives the tracking.
+    pub confidence: u32,
+    /// The vertex.
+    pub vertex: Option<E>,
+}
+
+macro_rules! trackable_common {
+    ($t:ident, $field:ident, $getter:ident) => {
+        impl<E: Copy> $t<E> {
+            /// The confidence the caller gives the tracking.
+            pub fn confidence(&self) -> u32 {
+                self.confidence
+            }
+
+            /// The entity.
+            pub fn $getter(&self) -> Option<E> {
+                self.$field
+            }
+        }
+
+        impl<E> Default for $t<E> {
+            fn default() -> Self {
+                Self {
+                    confidence: 0,
+                    $field: None,
+                }
+            }
+        }
+    };
+}
+
+trackable_common!(BodyTrackable, body, get_body_ptr);
+trackable_common!(FaceTrackable, face, get_face_ptr);
+trackable_common!(VertexTrackable, vertex, get_vertex_ptr);
+
+impl<E: Copy> BodyTrackable<E> {
+    /// A trackable for `body`.
+    pub fn new(body: E, confidence: u32) -> Self {
+        Self {
+            confidence,
+            body: Some(body),
+        }
+    }
+
+    /// The recipe of the body.
+    pub fn make_recipe<K: TrackingKernel<Entity = E>>(
+        &self,
+        kernel: &K,
+        ctx: &mut TrackContext<'_, E>,
+    ) -> Option<Recipe> {
+        BodyTrackerV1.track(kernel, ctx, self)
+    }
+}
+
+impl<E: Copy> FaceTrackable<E> {
+    /// A trackable for `face`.
+    pub fn new(face: E, confidence: u32) -> Self {
+        Self {
+            confidence,
+            face: Some(face),
+        }
+    }
+
+    /// The recipe of the face.
+    pub fn make_recipe<K: TrackingKernel<Entity = E>>(
+        &self,
+        kernel: &K,
+        ctx: &mut TrackContext<'_, E>,
+    ) -> Option<Recipe> {
+        FaceTrackerV1.track(kernel, ctx, self)
+    }
+}
+
+impl<E: Copy> EdgeTrackable<E> {
+    /// A trackable for `edge` seen from `ref_face`.
+    pub fn new(edge: E, ref_face: Option<E>, confidence: u32) -> Self {
+        Self {
+            confidence,
+            edge: Some(edge),
+            ref_face,
+        }
+    }
+
+    /// The confidence the caller gives the tracking.
+    pub fn confidence(&self) -> u32 {
+        self.confidence
+    }
+
+    /// The edge.
+    pub fn get_edge_ptr(&self) -> Option<E> {
+        self.edge
+    }
+
+    /// The reference face.
+    pub fn get_ref_face_ptr(&self) -> Option<E> {
+        self.ref_face
+    }
+
+    /// The recipe of the edge.
+    pub fn make_recipe<K: TrackingKernel<Entity = E>>(
+        &self,
+        kernel: &K,
+        ctx: &mut TrackContext<'_, E>,
+    ) -> Option<Recipe> {
+        EdgeTrackerV1.track(kernel, ctx, self)
+    }
+}
+
+impl<E> Default for EdgeTrackable<E> {
+    fn default() -> Self {
+        Self {
+            confidence: 0,
+            edge: None,
+            ref_face: None,
+        }
+    }
+}
+
+impl<E: Copy> VertexTrackable<E> {
+    /// A trackable for `vertex`.
+    pub fn new(vertex: E, confidence: u32) -> Self {
+        Self {
+            confidence,
+            vertex: Some(vertex),
+        }
+    }
+
+    /// The recipe of the vertex.
+    pub fn make_recipe<K: TrackingKernel<Entity = E>>(
+        &self,
+        kernel: &K,
+        ctx: &mut TrackContext<'_, E>,
+    ) -> Option<Recipe> {
+        VertexTrackerV1.track(kernel, ctx, self)
+    }
+}
+
+/// Makes the recipes of bodies.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BodyTrackerV1;
+
+impl BodyTrackerV1 {
+    /// The recipe of a body: its own naming information in the tag list and its second
+    /// naming information, if any, in the second list. A body without own naming
+    /// information has no recipe.
+    pub fn track<K: TrackingKernel>(
+        &self,
+        kernel: &K,
+        _ctx: &mut TrackContext<'_, K::Entity>,
+        trackable: &BodyTrackable<K::Entity>,
+    ) -> Option<Recipe> {
+        let body = trackable.body?;
+        let mut tags = Vec::new();
+        let mut lwd_tags = Vec::new();
+        let (own, lwd) = own_and_lwd(kernel, body, &mut tags, &mut lwd_tags)?;
+        Some(Recipe::with(
+            tags,
+            lwd_tags,
+            Some(RecipeData::Body(BodyRecipeData::new(own, lwd))),
+        ))
+    }
+}
+
+/// Makes the recipes of faces.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FaceTrackerV1;
+
+impl FaceTrackerV1 {
+    /// The recipe of a face: with bounded-face tracking on, the face with its bounding
+    /// edges; otherwise its own and second naming information. A face without own naming
+    /// information has no recipe.
+    pub fn track<K: TrackingKernel>(
+        &self,
+        kernel: &K,
+        ctx: &mut TrackContext<'_, K::Entity>,
+        trackable: &FaceTrackable<K::Entity>,
+    ) -> Option<Recipe> {
+        let face = trackable.face?;
+        let mut tags = Vec::new();
+        let mut lwd_tags = Vec::new();
+        let data = if ctx.enable_bounded_face_tracking() {
+            RecipeData::BoundedFace(build_bounded_face(
+                kernel,
+                ctx,
+                face,
+                &mut tags,
+                &mut lwd_tags,
+            )?)
+        } else {
+            let (own, lwd) = own_and_lwd(kernel, face, &mut tags, &mut lwd_tags)?;
+            RecipeData::Face(FaceRecipeData::new(own, lwd))
+        };
+        Some(Recipe::with(tags, lwd_tags, Some(data)))
+    }
+}
+
+/// Makes the recipes of edges.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EdgeTrackerV1;
+
+impl EdgeTrackerV1 {
+    /// The recipe of an edge seen from the trackable's reference face.
+    pub fn track<K: TrackingKernel>(
+        &self,
+        kernel: &K,
+        ctx: &mut TrackContext<'_, K::Entity>,
+        trackable: &EdgeTrackable<K::Entity>,
+    ) -> Option<Recipe> {
+        let edge = trackable.edge?;
+        let mut build = RecipeBuild::default();
+        if !build_edge(kernel, ctx, edge, false, &mut build, trackable.ref_face) {
+            return None;
+        }
+        let data = build.edges[&edge].clone();
+        Some(build.into_recipe(RecipeData::Edge(data)))
+    }
+}
+
+/// Makes the recipes of vertices.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VertexTrackerV1;
+
+impl VertexTrackerV1 {
+    /// The recipe of a vertex.
+    pub fn track<K: TrackingKernel>(
+        &self,
+        kernel: &K,
+        ctx: &mut TrackContext<'_, K::Entity>,
+        trackable: &VertexTrackable<K::Entity>,
+    ) -> Option<Recipe> {
+        let vertex = trackable.vertex?;
+        let mut build = RecipeBuild::default();
+        if !build_vertex(kernel, ctx, vertex, &mut build) {
+            return None;
+        }
+        let data = build.vertices[&vertex].clone();
+        Some(build.into_recipe(RecipeData::Vertex(data)))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::tags::{GenericTagAttribDef, TagData};
+
+    /// A small model: entities are numbers; adjacency is given by tables.
+    #[derive(Default)]
+    pub struct Model {
+        pub attrs: BTreeMap<u32, AttributeSet>,
+        pub edge_faces: BTreeMap<u32, Vec<u32>>,
+        pub edge_verts: BTreeMap<u32, (u32, u32)>,
+        pub closed: Vec<u32>,
+        pub planar: Vec<u32>,
+        pub face_edges: BTreeMap<u32, Vec<u32>>,
+        pub face_verts: BTreeMap<u32, Vec<u32>>,
+        pub params: BTreeMap<(u32, u32), (f64, f64)>,
+        pub vertex_edges: BTreeMap<u32, Vec<u32>>,
+        pub fans: BTreeMap<u32, Vec<Vec<u32>>>,
+    }
+
+    impl UvKernel for Model {
+        type Entity = u32;
+        fn face_vertices(&self, f: u32) -> Vec<u32> {
+            self.face_verts.get(&f).cloned().unwrap_or_default()
+        }
+        fn vertex_param_on_face(&self, v: u32, f: u32) -> Option<(f64, f64)> {
+            self.params.get(&(v, f)).copied()
+        }
+    }
+
+    impl TrackingKernel for Model {
+        fn attributes(&self, e: u32) -> Option<&AttributeSet> {
+            self.attrs.get(&e)
+        }
+        fn edge_faces(&self, e: u32) -> Vec<u32> {
+            self.edge_faces.get(&e).cloned().unwrap_or_default()
+        }
+        fn edge_vertices(&self, e: u32) -> Vec<u32> {
+            self.edge_verts
+                .get(&e)
+                .map(|&(a, b)| if a == b { vec![a] } else { vec![a, b] })
+                .unwrap_or_default()
+        }
+        fn edge_start(&self, e: u32) -> u32 {
+            self.edge_verts[&e].0
+        }
+        fn edge_end(&self, e: u32) -> u32 {
+            self.edge_verts[&e].1
+        }
+        fn edge_is_closed(&self, e: u32) -> bool {
+            self.closed.contains(&e)
+        }
+        fn face_is_planar(&self, f: u32) -> bool {
+            self.planar.contains(&f)
+        }
+        fn face_edges(&self, f: u32) -> Vec<u32> {
+            self.face_edges.get(&f).cloned().unwrap_or_default()
+        }
+        fn vertex_edges(&self, v: u32) -> Vec<u32> {
+            self.vertex_edges.get(&v).cloned().unwrap_or_default()
+        }
+        fn vertex_face_fans(&self, v: u32) -> Vec<Vec<u32>> {
+            self.fans.get(&v).cloned().unwrap_or_default()
+        }
+    }
+
+    pub fn info(name: &str) -> TagInfo {
+        TagInfo::from(vec![TagData::new(name.as_bytes(), 0, vec![1], 0)])
+    }
+
+    pub fn naming(name: &str) -> CustomAttribute {
+        let g = GenericTagAttribDef {
+            tag_info: info(name),
+            ..GenericTagAttribDef::default()
+        };
+        CustomAttribute::GenericTag(g)
+    }
+
+    /// Attributes with an own naming tag and, optionally, a second one carried on it.
+    pub fn tagged(own: &str, lwd: Option<&str>) -> AttributeSet {
+        let mut set = AttributeSet::new();
+        set.attributes.push(naming(own));
+        if let Some(l) = lwd {
+            let mut carried = AttributeSet::new();
+            carried.attributes.push(naming(l));
+            set.owned.insert(0, carried);
+        }
+        set
+    }
+
+    /// Two faces 10 and 11 meeting along edge 20 from vertex 30 to vertex 31; face 10 is
+    /// planar.
+    fn two_faces() -> Model {
+        let mut m = Model::default();
+        for (e, n) in [(10, "fa"), (11, "fb"), (20, "e"), (30, "va"), (31, "vb")] {
+            m.attrs.insert(e, tagged(n, None));
+        }
+        m.edge_faces.insert(20, vec![10, 11]);
+        m.edge_verts.insert(20, (30, 31));
+        m.planar.push(10);
+        m.vertex_edges.insert(30, vec![20]);
+        m.vertex_edges.insert(31, vec![20]);
+        m.fans.insert(30, vec![vec![10, 11]]);
+        m.fans.insert(31, vec![vec![11, 10]]);
+        m.face_verts.insert(11, vec![30, 31]);
+        m.params.insert((30, 11), (0.0, 0.0));
+        m.params.insert((31, 11), (1.0, 0.0));
+        m.face_edges.insert(10, vec![20]);
+        m
+    }
+
+    #[test]
+    fn the_second_naming_information_sits_on_the_first_naming_tag() {
+        let set = tagged("a", Some("b"));
+        assert_eq!(entity_tag_info(&set), Some(&info("a")));
+        assert_eq!(entity_lwd_tag_info(&set), Some(&info("b")));
+        assert!(entity_lwd_tag_info(&tagged("a", None)).is_none());
+    }
+
+    #[test]
+    fn listing_reuses_equal_information_and_skips_empty_information() {
+        let mut list = Vec::new();
+        assert_eq!(add_tag_info(&info("a"), &mut list), 0);
+        assert_eq!(add_tag_info(&info("b"), &mut list), 1);
+        assert_eq!(add_tag_info(&info("a"), &mut list), 0);
+        assert_eq!(add_tag_info(&TagInfo::new(), &mut list), -1);
+    }
+
+    #[test]
+    fn a_body_recipe_holds_its_own_and_second_information() {
+        let mut m = Model::default();
+        m.attrs.insert(1, tagged("body", Some("second")));
+        let r = BodyTrackable::new(1, 3)
+            .make_recipe(&m, &mut TrackContext::default())
+            .unwrap();
+        assert_eq!(r.get_tags().unwrap(), &vec![info("body")]);
+        assert_eq!(r.get_lwd_tags().unwrap(), &vec![info("second")]);
+        assert_eq!(r.data(), Some(&RecipeData::Body(BodyRecipeData::new(0, 0))));
+    }
+
+    #[test]
+    fn untagged_or_missing_entities_have_no_recipe() {
+        let mut m = Model::default();
+        m.attrs.insert(1, AttributeSet::new());
+        let mut ctx = TrackContext::default();
+        assert!(BodyTrackable::new(1, 0).make_recipe(&m, &mut ctx).is_none());
+        assert!(BodyTrackable::default().make_recipe(&m, &mut ctx).is_none());
+        assert!(FaceTrackable::new(1, 0).make_recipe(&m, &mut ctx).is_none());
+    }
+
+    #[test]
+    fn a_face_recipe_holds_its_two_indexes() {
+        let m = two_faces();
+        let r = FaceTrackable::new(11, 0)
+            .make_recipe(&m, &mut TrackContext::default())
+            .unwrap();
+        assert_eq!(
+            r.data(),
+            Some(&RecipeData::Face(FaceRecipeData::new(0, -1)))
+        );
+    }
+
+    #[test]
+    fn an_edge_recipe_lists_faces_vertices_and_the_reference_face() {
+        let m = two_faces();
+        let mut ctx = TrackContext::default();
+        let r = EdgeTrackable::new(20, Some(11), 0)
+            .make_recipe(&m, &mut ctx)
+            .unwrap();
+        let Some(RecipeData::Edge(e)) = r.data() else {
+            panic!("edge data");
+        };
+        assert_eq!(e.base.tag_index, 0);
+        assert_eq!(e.reference_face, 1);
+        assert_eq!(e.adjacent_faces.len(), 2);
+        assert_eq!(e.adjacent_vertices.len(), 2);
+        // Each vertex lists the edge as a neighbour with only its indexes.
+        let v = &e.adjacent_vertices[0];
+        assert_eq!(v.reference_edges.len(), 1);
+        assert!(v.reference_edges[0].adjacent_faces.is_empty());
+        assert_eq!(v.reference_edges[0].reference_face, -1);
+        // Only the non-planar face has orders, keyed by its place around the vertex.
+        assert_eq!(v.uv_orders.len(), 1);
+    }
+
+    #[test]
+    fn a_closed_edge_lists_its_vertices_once_per_non_planar_face() {
+        let mut m = two_faces();
+        m.closed.push(20);
+        m.edge_verts.insert(20, (30, 30));
+        let r = EdgeTrackable::new(20, None, 0)
+            .make_recipe(&m, &mut TrackContext::default())
+            .unwrap();
+        let Some(RecipeData::Edge(e)) = r.data() else {
+            panic!("edge data");
+        };
+        assert_eq!(e.adjacent_vertices.len(), 1);
+        assert_eq!(e.reference_face, -1);
+    }
+
+    #[test]
+    fn an_untagged_edge_without_tagged_faces_has_no_recipe() {
+        let mut m = Model::default();
+        m.edge_verts.insert(5, (1, 2));
+        assert!(
+            EdgeTrackable::new(5, None, 0)
+                .make_recipe(&m, &mut TrackContext::default())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn vertex_faces_start_at_the_greatest_naming_information() {
+        let mut m = two_faces();
+        // Make face 10's information greater: more entries order later.
+        let mut big = tagged("fa", None);
+        if let CustomAttribute::GenericTag(g) = &mut big.attributes[0] {
+            g.tag_info = TagInfo::from(vec![
+                TagData::new(b"fa", 0, vec![1], 0),
+                TagData::new(b"fz", 0, vec![1], 0),
+            ]);
+        }
+        m.attrs.insert(10, big);
+        let r = VertexTrackable::new(31, 0)
+            .make_recipe(&m, &mut TrackContext::default())
+            .unwrap();
+        let Some(RecipeData::Vertex(v)) = r.data() else {
+            panic!("vertex data");
+        };
+        // Fan order is 11, 10; face 10 is greatest, so it comes first.
+        let tags = r.get_tags().unwrap();
+        assert_eq!(tags[v.adjacent_faces[0].base.tag_index as usize].len(), 2);
+        // Face 11 is now second and non-planar.
+        assert_eq!(v.uv_orders.keys().copied().collect::<Vec<_>>(), vec![1]);
+        assert_eq!(v.uv_orders[&1].order, 2);
+        assert_eq!(v.uv_orders[&1].u, 2);
+    }
+
+    #[test]
+    fn a_shared_computer_is_used_when_given() {
+        let m = two_faces();
+        let mut computer = FaceUvDataComputer::new();
+        let mut ctx = TrackContext::default();
+        ctx.set_uv_computer(Some(&mut computer));
+        assert!(
+            VertexTrackable::new(30, 0)
+                .make_recipe(&m, &mut ctx)
+                .is_some()
+        );
+        let mut out = UvOrderData::default();
+        computer.compute_uv_data_for_vertex(&m, 30, 11, &mut out);
+        assert_eq!(out.u, 1);
+    }
+
+    #[test]
+    fn bounded_face_tracking_lists_bounding_edges_but_not_seams() {
+        let mut m = two_faces();
+        m.face_edges.insert(10, vec![20, 21]);
+        m.edge_faces.insert(21, vec![10, 10]);
+        m.edge_verts.insert(21, (30, 31));
+        m.attrs.insert(21, tagged("seam", None));
+        let mut ctx = TrackContext::default();
+        ctx.set_enable_bounded_face_tracking(true);
+        assert!(ctx.enable_bounded_face_tracking());
+        let r = FaceTrackable::new(10, 0).make_recipe(&m, &mut ctx).unwrap();
+        let Some(RecipeData::BoundedFace(b)) = r.data() else {
+            panic!("bounded face data");
+        };
+        assert_eq!(b.face, FaceRecipeData::new(0, -1));
+        assert_eq!(b.adjacent_edges.len(), 1);
+        assert!(r.is_bounded_face_recipe());
+    }
+}
