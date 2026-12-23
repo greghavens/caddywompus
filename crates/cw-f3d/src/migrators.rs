@@ -113,6 +113,13 @@ pub static RULES: &[Rule] = &[
         versions: (0, 1),
         action: Action::Set(Field::Slot(6), Initial::Bool(1)),
     },
+    // an occurrence stored before version 3 lists the references it stored in the list
+    // version 3 replaced them with
+    Rule {
+        id: "549FBB80-B890-473E-A5C0-415D3D9BF4E6",
+        versions: (0, 3),
+        action: Action::Copy(Field::Slot(0), Field::Slot(6)),
+    },
     // text stored before character spacing had a factor has a factor of 1
     Rule {
         id: "559FC9CE-EF4A-47D6-B91D-7780E11E2C77",
@@ -253,7 +260,13 @@ pub static RULES: &[Rule] = &[
 ///
 /// [`F3dError::Invalid`] when a rule names a member the type does not have, or copies between
 /// members whose encodings differ.
-pub fn apply(type_id: &str, from: u32, stored: &[Value], values: &mut [Value]) -> Result<()> {
+pub fn apply(
+    type_id: &str,
+    from: u32,
+    stored: &[Value],
+    values: &mut [Value],
+    versions: &dyn Fn(&str) -> Option<u32>,
+) -> Result<()> {
     let Some(s) = schema(type_id.as_bytes()) else {
         return Ok(());
     };
@@ -266,6 +279,7 @@ pub fn apply(type_id: &str, from: u32, stored: &[Value], values: &mut [Value]) -
         stored,
         new: layout,
         values,
+        versions,
     };
     for r in rules_of(RULES, type_id) {
         if from < r.versions.0 || from >= r.versions.1 {
@@ -285,7 +299,7 @@ pub fn apply(type_id: &str, from: u32, stored: &[Value], values: &mut [Value]) -
                         members.invalid(format!("{src:?} and {dst:?} have different encodings"))
                     );
                 }
-                members.values[k] = members.stored[j].clone();
+                members.values[k] = crate::migrate::nested(&members.stored[j], members.versions)?;
             }
         }
     }
@@ -299,7 +313,6 @@ pub fn apply(type_id: &str, from: u32, stored: &[Value], values: &mut [Value]) -
 pub type Migration = fn(&mut Members<'_>) -> Result<()>;
 
 /// The members of one object being migrated: as stored, and at the registered version.
-#[derive(Debug)]
 pub struct Members<'a> {
     /// The stored version.
     pub from: u32,
@@ -308,6 +321,18 @@ pub struct Members<'a> {
     stored: &'a [Value],
     new: &'a [Member],
     values: &'a mut [Value],
+    versions: &'a dyn Fn(&str) -> Option<u32>,
+}
+
+impl std::fmt::Debug for Members<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Members")
+            .field("from", &self.from)
+            .field("type_id", &self.type_id)
+            .field("stored", &self.stored)
+            .field("values", &self.values)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Members<'_> {
@@ -328,6 +353,17 @@ impl Members<'_> {
         position(self.old, f)
             .map(|j| &self.stored[j])
             .ok_or_else(|| self.invalid(format!("no stored member {f:?}")))
+    }
+
+    /// The stored value of member `f`, with the values of value types inside it migrated to
+    /// their registered versions, as a load reads it.
+    ///
+    /// # Errors
+    ///
+    /// [`F3dError::Invalid`] when the stored version has no such member, or a value inside it
+    /// cannot be migrated.
+    pub fn stored_migrated(&self, f: Field) -> Result<Value> {
+        crate::migrate::nested(self.stored(f)?, self.versions)
     }
 
     /// The value of member `f` at the registered version, as migrated so far.
@@ -376,7 +412,6 @@ impl Members<'_> {
 pub static FUNCTIONS: &[(&str, Migration)] = &[
     ("170E1C54-A23B-4197-8BFE-FAB42D06D2F8", split_face_body),
     ("26B67EF0-ACDA-4DCD-A34C-F7E2BEBE1B76", two_bend_corner),
-    ("27B2054B-CA98-495F-B764-2293678E83F2", joint_occurrence),
     ("30CFC86A-0E7D-4A66-A6DF-EADABB096D3A", hole_thread_note),
     ("3EF91258-FE47-45A5-957D-1295C3679496", pattern_data),
     (
@@ -384,6 +419,7 @@ pub static FUNCTIONS: &[(&str, Migration)] = &[
         joint_degree_of_freedom,
     ),
     (crate::member_sets::BASE_OCCURRENCE_PATH, occurrence_path),
+    ("549FBB80-B890-473E-A5C0-415D3D9BF4E6", occurrence),
     ("5988EB6C-011B-4012-B500-089A713F57BF", body_uuid_output),
     (
         "61E7AE7D-E41F-40C6-BDDE-673C774F8024",
@@ -484,14 +520,24 @@ fn entity_change_detector(m: &mut Members<'_>) -> Result<()> {
     m.set(Field::Slot(2), Value::Seq(entries))
 }
 
-/// A joint occurrence stored before version 3 keeps only the first of its stored states.
-fn joint_occurrence(m: &mut Members<'_>) -> Result<()> {
-    const STATES: Field = Field::Slot(4);
-    if m.from < 3
-        && let Value::Seq(states) = m.get(STATES)?
-    {
-        let first = states.iter().take(1).cloned().collect();
-        m.set(STATES, Value::Seq(first))?;
+/// An occurrence stored at version 1 keeps each transform it stored for a reference, marked as
+/// set, in the map version 2 replaced the stored one with.
+fn occurrence(m: &mut Members<'_>) -> Result<()> {
+    if m.from == 1 {
+        let Value::Seq(entries) = m.stored_migrated(Field::Slot(4))? else {
+            return Err(m.invalid("the stored transforms are not a list".into()));
+        };
+        let mut set = Vec::with_capacity(entries.len());
+        for e in entries {
+            let Value::Pair(key, transform) = e else {
+                return Err(m.invalid("a stored transform is not a pair".into()));
+            };
+            set.push(Value::Pair(
+                key,
+                Box::new(Value::Pair(transform, Box::new(Value::Bool(1)))),
+            ));
+        }
+        m.set(Field::Slot(5), Value::Seq(set))?;
     }
     Ok(())
 }
@@ -932,5 +978,47 @@ mod tests {
         assert_eq!(ids(0x400), ["None"]);
         assert_eq!(ids(0x14), ["PhysicalMaterial", "Properties"]);
         assert_eq!(ids(0x1_0001), ["Geometry", "DoNotChangeRevisionGUID"]);
+    }
+
+    #[test]
+    fn an_old_occurrence_keeps_its_references_and_marks_its_transforms_set() {
+        let id = "549FBB80-B890-473E-A5C0-415D3D9BF4E6";
+        let at = |n| crate::prefix::Reference::Object {
+            id: n,
+            type_id: None,
+            place: crate::prefix::Place::SameSegment,
+        };
+        let identity = Value::Object(crate::members::Object {
+            type_id: crate::member_sets::MATRIX_3D,
+            version: 1,
+            members: vec![("matrix", Value::Flagged(1, None))],
+            base: None,
+        });
+        let refs = Value::Seq(vec![Value::Strong(at(5))]);
+        let get = migrated(
+            id,
+            1,
+            &[
+                (Field::Slot(0), refs.clone()),
+                (
+                    Field::Slot(4),
+                    Value::Seq(vec![Value::Pair(
+                        Box::new(Value::Passive(at(6))),
+                        Box::new(identity.clone()),
+                    )]),
+                ),
+            ],
+        );
+        assert_eq!(get(Field::Slot(6)), refs);
+        assert_eq!(
+            get(Field::Slot(5)),
+            Value::Seq(vec![Value::Pair(
+                Box::new(Value::Passive(at(6))),
+                Box::new(Value::Pair(Box::new(identity), Box::new(Value::Bool(1)))),
+            )])
+        );
+        let get = migrated(id, 2, &[(Field::Slot(0), refs.clone())]);
+        assert_eq!(get(Field::Slot(6)), refs);
+        assert_eq!(get(Field::Slot(5)), Value::Seq(Vec::new()));
     }
 }

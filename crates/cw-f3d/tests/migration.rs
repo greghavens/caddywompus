@@ -592,7 +592,10 @@ fn migrated_records_match_the_reference_resave() {
             oparts.extend(ot.section.iter().flat_map(|(_, _, p)| p.iter()));
             let mut sparts: Vec<_> = st.parts.iter().collect();
             sparts.extend(st.section.iter().flat_map(|(_, _, p)| p.iter()));
-            for op in oparts {
+            // the parts stored at an older version, and the parts of the base types the
+            // record's types gained since, which it stored none of
+            let mut checks = Vec::new();
+            for op in &oparts {
                 let oe = &odz.types()[op.type_index as usize];
                 let Some(sp) = sparts
                     .iter()
@@ -600,14 +603,24 @@ fn migrated_records_match_the_reference_resave() {
                 else {
                     continue;
                 };
-                let to = sdz.types()[sp.type_index as usize].version;
-                if oe.version == to {
-                    continue;
+                if oe.version != sdz.types()[sp.type_index as usize].version {
+                    checks.push((oe.id.as_bytes(), *sp));
                 }
-                let id = String::from_utf8_lossy(oe.id.as_bytes()).into_owned();
+            }
+            for sp in &sparts {
+                let se = &sdz.types()[sp.type_index as usize];
+                let stored = oparts
+                    .iter()
+                    .any(|p| odz.types()[p.type_index as usize].id.as_bytes() == se.id.as_bytes());
+                if !stored {
+                    checks.push((se.id.as_bytes(), *sp));
+                }
+            }
+            for (id, sp) in checks {
+                let id = String::from_utf8_lossy(id).into_owned();
                 parts += 1;
                 let Some(m) = migrated.get(&r.id()).and_then(|m| m.part(&id)) else {
-                    failures.push(format!("{id} v{}: not migrated", oe.version));
+                    failures.push(format!("{id}: no migrated part in object {}", r.id()));
                     continue;
                 };
                 assert!(schema(id.as_bytes()).is_some());

@@ -2122,6 +2122,7 @@ dependencies = [
  "crc32fast",
  "criterion",
  "cw-c3d",
+ "cw-math",
  "cw-sab",
  "cw-zip",
  "proptest",

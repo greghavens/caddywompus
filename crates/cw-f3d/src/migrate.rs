@@ -169,7 +169,7 @@ pub fn migrate_part(
         out.push(v);
     }
     if from != to {
-        crate::migrators::apply(type_id, from, values, &mut out)?;
+        crate::migrators::apply(type_id, from, values, &mut out, versions)?;
     }
     Ok(Migrated {
         values: out,
@@ -193,7 +193,7 @@ pub fn migrate_object(object: &Object, versions: &dyn Fn(&str) -> Option<u32>) -
     let members = layout.iter().map(|m| m.name).zip(m.values).collect();
     let base = match (object.base.as_deref(), s.base) {
         (Some(b), _) => Some(Box::new(migrate_object(b, versions)?)),
-        (None, Some(b)) => Some(Box::new(gained_base(object, b)?)),
+        (None, Some(b)) => Some(Box::new(gained_base(object, b, &values, versions)?)),
         (None, None) => None,
     };
     Ok(Object {
@@ -204,13 +204,40 @@ pub fn migrate_object(object: &Object, versions: &dyn Fn(&str) -> Option<u32>) -
     })
 }
 
-/// A value type that gained its base type: the type, the first version stored with the base
-/// part, and the fields it stored itself until then that the base type now holds, as (stored
-/// slot, base slot).
+/// A type that gained its base type: the type, the first version stored with the base part,
+/// and the fields it stored itself until then that the base type now holds, as (stored slot,
+/// base slot).
 type MovedToBase = (&'static str, u32, &'static [(u16, u16)]);
 
-/// The value types that gained their base type ([`MovedToBase`]).
+/// The types that gained their base type ([`MovedToBase`]): value types, whose values then
+/// lack the base part, and object types, whose records lack it.
 const MOVED_TO_BASE: &[MovedToBase] = &[
+    // a joint occurrence: its feature, occurrence, component joint occurrence and state index
+    (
+        "27B2054B-CA98-495F-B764-2293678E83F2",
+        3,
+        &[(0, 0), (1, 2), (2, 1), (3, 3)],
+    ),
+    // sheet metal rules: the rules
+    ("4B904883-0C56-4CB6-B7E1-5F1551D3D154", 1, &[(0, 0)]),
+    // a component joint occurrence: its state number, flag, transform and occurrence
+    (
+        "8C188F11-5D1B-4E1C-8E87-AF7214CA3C83",
+        3,
+        &[(0, 0), (6, 1), (2, 2), (3, 3)],
+    ),
+    // a joint feature: its joint occurrences and joint
+    ("9DD3D1F9-3DAB-4230-937F-240074B40CE7", 3, &[(3, 0), (2, 1)]),
+    // a sheet metal rule: the features using it
+    ("B42ED662-8999-4C1B-A744-759D1D446D55", 1, &[(0, 0)]),
+    // a sheet metal feature: its kind and rule
+    ("E75C86D6-76D8-4F1F-BC16-AB8CB74958B0", 3, &[(0, 0), (3, 1)]),
+    // a component joint: its kind, occurrence, geometry and name
+    (
+        "7F5A0426-1D2A-4DC4-9F06-58631F69D2F5",
+        5,
+        &[(0, 0), (11, 1), (7, 2), (8, 3)],
+    ),
     // a sheet metal rule's flag, id and name
     (
         "7F771E57-6399-481E-BF51-D27B05D12788",
@@ -225,28 +252,75 @@ const MOVED_TO_BASE: &[MovedToBase] = &[
 
 /// The base part of type `base` for `object`, a value stored before its type had one: a new
 /// base part holding the fields the object stored itself ([`MOVED_TO_BASE`]).
-fn gained_base(object: &Object, base: &str) -> Result<Object> {
+fn gained_base(
+    object: &Object,
+    base: &str,
+    values: &[Value],
+    versions: &dyn Fn(&str) -> Option<u32>,
+) -> Result<Object> {
     let mut part = fresh(base)?;
-    let Some((_, _, moves)) = MOVED_TO_BASE
-        .iter()
-        .find(|(t, below, _)| *t == object.type_id && object.version < *below)
-    else {
-        return Ok(part);
-    };
-    let s = schema(object.type_id.as_bytes())
-        .ok_or_else(|| invalid(format!("type {} has no schema", object.type_id)))?;
-    let bs =
-        schema(base.as_bytes()).ok_or_else(|| invalid(format!("type {base} has no schema")))?;
-    for &(from, to) in *moves {
-        let j = (0..object.members.len())
-            .find(|&j| s.slot_at(object.version, j) == Some(from))
-            .ok_or_else(|| invalid(format!("{} has no stored slot {from}", object.type_id)))?;
-        let k = (0..part.members.len())
-            .find(|&k| bs.slot_at(part.version, k) == Some(to))
-            .ok_or_else(|| invalid(format!("{base} has no slot {to}")))?;
-        part.members[k].1 = object.members[j].1.clone();
+    if let Some((_, _, moved)) = gained_base_part(object.type_id, object.version, values, versions)?
+    {
+        for ((_, v), m) in part.members.iter_mut().zip(moved) {
+            *v = m;
+        }
     }
     Ok(part)
+}
+
+/// The base part a part of type `type_id`, stored at `version` with `values` before its type
+/// gained its base type, is migrated with: the base type, the version its members are laid out
+/// at, and the members, holding the fields the part stored itself ([`MOVED_TO_BASE`]) and the
+/// base type's defaults otherwise, as when a load writes the stored members into the object's
+/// fields. `None` for a type stored with its base part. Values of value types inside the moved
+/// fields are migrated from the versions `versions` gives.
+///
+/// # Errors
+///
+/// [`F3dError::Invalid`] for a type without a schema or member set, or a moved field whose
+/// encoding changed in a way the base field cannot hold.
+pub fn gained_base_part(
+    type_id: &str,
+    version: u32,
+    values: &[Value],
+    versions: &dyn Fn(&str) -> Option<u32>,
+) -> Result<Option<(&'static str, u32, Vec<Value>)>> {
+    let Some((_, _, moves)) = MOVED_TO_BASE
+        .iter()
+        .find(|(t, below, _)| *t == type_id && version < *below)
+    else {
+        return Ok(None);
+    };
+    let s = schema(type_id.as_bytes())
+        .ok_or_else(|| invalid(format!("type {type_id} has no schema")))?;
+    let base = s
+        .base
+        .ok_or_else(|| invalid(format!("type {type_id} has no base type")))?;
+    let old = s.layout(version).ok_or_else(|| {
+        invalid(format!(
+            "type {type_id} has no member set at version {version}"
+        ))
+    })?;
+    let bs =
+        schema(base.as_bytes()).ok_or_else(|| invalid(format!("type {base} has no schema")))?;
+    let (bv, mut part) = fresh_part(base)?;
+    let new = bs
+        .layout(bv)
+        .ok_or_else(|| invalid(format!("type {base} has no member set at version {bv}")))?;
+    for &(from, to) in *moves {
+        // a field the stored version does not have keeps its default
+        let Some(j) = (0..old.len()).find(|&j| s.slot_at(version, j) == Some(from)) else {
+            continue;
+        };
+        let k = (0..new.len())
+            .find(|&k| bs.slot_at(bv, k) == Some(to))
+            .ok_or_else(|| invalid(format!("{base} has no slot {to}")))?;
+        let v = values
+            .get(j)
+            .ok_or_else(|| invalid(format!("{type_id} has no stored value {j}")))?;
+        part[k] = carry(&old[j].encoding, &new[k].encoding, v, versions)?;
+    }
+    Ok(Some((base, bv, part)))
 }
 
 fn carry(
@@ -307,7 +381,7 @@ fn carry(
 }
 
 /// `v` with the value objects inside it migrated.
-fn nested(v: &Value, versions: &dyn Fn(&str) -> Option<u32>) -> Result<Value> {
+pub(crate) fn nested(v: &Value, versions: &dyn Fn(&str) -> Option<u32>) -> Result<Value> {
     Ok(match v {
         Value::Object(o) => {
             let at = versions(o.type_id).unwrap_or(o.version);
@@ -572,5 +646,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_record_that_gained_a_base_moves_its_fields_into_the_base_part() {
+        let id = "27B2054B-CA98-495F-B764-2293678E83F2";
+        let at = |n| Reference::Object {
+            id: n,
+            type_id: None,
+            place: crate::prefix::Place::SameSegment,
+        };
+        let stored = [
+            Value::Passive(at(1)),
+            Value::Passive(at(2)),
+            Value::Strong(at(3)),
+            Value::I32(4),
+            Value::Seq(Vec::new()),
+        ];
+        let (base, _, values) = gained_base_part(id, 2, &stored, &|_| None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(base, "65768890-8978-4981-9BCB-2E005E8E67CF");
+        assert_eq!(
+            values,
+            [
+                Value::Passive(at(1)),
+                Value::Strong(at(3)),
+                Value::Passive(at(2)),
+                Value::I32(4)
+            ]
+        );
+        let current = [Value::Seq(Vec::new())];
+        assert!(
+            gained_base_part(id, 3, &current, &|_| None)
+                .unwrap()
+                .is_none()
+        );
     }
 }

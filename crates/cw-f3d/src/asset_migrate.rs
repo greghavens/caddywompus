@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use crate::design::Design;
 use crate::error::{F3dError, Result};
-use crate::members::{Value, schema};
-use crate::migrate::{Field, migrate_part};
+use crate::members::{Object, Value, schema};
+use crate::migrate::{Field, gained_base_part, migrate_part};
 use crate::prefix::{Place, Reference};
 
 /// One type part of a migrated record.
@@ -91,12 +91,22 @@ pub fn migrate_design(design: &Design<'_>, manifest_revision: u32) -> Result<Mig
             let e = &types[p.type_index as usize];
             let id = String::from_utf8_lossy(e.id.as_bytes()).into_owned();
             let m = migrate_part(&id, e.version, &p.values, &stored)?;
+            let base = gained_base_part(&id, e.version, &p.values, &stored)?;
             parts.push(MigratedPart {
                 type_id: id,
                 from: e.version,
                 version: m.version,
                 values: m.values,
             });
+            // a record stored before its type gained its base type has no part of that type
+            if let Some((b, version, values)) = base {
+                parts.push(MigratedPart {
+                    type_id: b.to_owned(),
+                    from: version,
+                    version,
+                    values,
+                });
+            }
         }
         out.insert(t.id, MigratedRecord { parts });
     }
@@ -124,6 +134,8 @@ pub static ASSET_MIGRATIONS: &[AssetMigration] = &[
     assembly_tracking_identifiers,
     placement_rotation,
     custom_group_children,
+    occurrence_states,
+    joint_occurrence_states,
 ];
 
 /// The types whose objects stored before a version are given their assembly-tracking
@@ -296,6 +308,240 @@ fn placement_rotation(records: &mut MigratedRecords, _: &Segment) -> Result<()> 
         }
     }
     Ok(())
+}
+
+const JOINT_OCCURRENCE: &str = "27B2054B-CA98-495F-B764-2293678E83F2";
+const CONSTRAINT_OCCURRENCE: &str = "65768890-8978-4981-9BCB-2E005E8E67CF";
+
+/// A joint occurrence stored at versions 0 to 2 drops each state equal to the state kept
+/// before it, and its current state index moves to the kept state it fell on.
+fn joint_occurrence_states(records: &mut MigratedRecords, _: &Segment) -> Result<()> {
+    const STATES: Field = Field::Slot(4);
+    const INDEX: Field = Field::Slot(3);
+    for r in records.values_mut() {
+        if !r.part(JOINT_OCCURRENCE).is_some_and(|p| p.from <= 2) {
+            continue;
+        }
+        let Some(Value::Seq(states)) = r.part(JOINT_OCCURRENCE).and_then(|p| p.get(STATES)) else {
+            continue;
+        };
+        let mut states = states.clone();
+        let index = match r.part(CONSTRAINT_OCCURRENCE).and_then(|p| p.get(INDEX)) {
+            Some(Value::I32(i)) => Some(*i),
+            _ => None,
+        };
+        let index = remove_repeated_states(&mut states, index, same_joint_state);
+        if let Some(p) = r.part_mut(JOINT_OCCURRENCE) {
+            p.set(STATES, Value::Seq(states))?;
+        }
+        if let (Some(i), Some(p)) = (index, r.part_mut(CONSTRAINT_OCCURRENCE)) {
+            p.set(INDEX, Value::I32(i))?;
+        }
+    }
+    Ok(())
+}
+
+/// Drop each state the same as the last one kept, in order, and return the index `index` named,
+/// moved to the kept state it fell on.
+fn remove_repeated_states(
+    states: &mut Vec<Value>,
+    index: Option<i32>,
+    same: impl Fn(&Value, &Value) -> bool,
+) -> Option<i32> {
+    let mut index = index;
+    if states.is_empty() {
+        return index;
+    }
+    let mut kept = 0usize;
+    for i in 1..states.len() {
+        if !same(&states[i], &states[kept]) {
+            kept += 1;
+            if kept != i {
+                states[kept] = states[i].clone();
+            }
+        }
+        if index.is_some_and(|x| i64::from(x) == i as i64) {
+            index = i32::try_from(kept).ok();
+        }
+    }
+    states.truncate(kept + 1);
+    index
+}
+
+/// Whether two joint occurrence states are the same: both or neither have an entity, and both
+/// or neither have data, which [`state_data_equal`] then finds equal.
+fn same_joint_state(a: &Value, b: &Value) -> bool {
+    entity_is_null(a) == entity_is_null(b)
+        && match (state_data(a), state_data(b)) {
+            (None, None) => true,
+            (Some(x), Some(y)) => state_data_equal(x, y),
+            _ => false,
+        }
+}
+
+const OCCURRENCE: &str = "549FBB80-B890-473E-A5C0-415D3D9BF4E6";
+
+/// An occurrence stored at versions 0 to 3 drops each state the same as the state kept before
+/// it, and its current state index moves to the kept state it fell on.
+fn occurrence_states(records: &mut MigratedRecords, _: &Segment) -> Result<()> {
+    const INDEX: Field = Field::Slot(2);
+    const STATES: Field = Field::Slot(3);
+    for r in records.values_mut() {
+        let Some(p) = r.part_mut(OCCURRENCE).filter(|p| p.from <= 3) else {
+            continue;
+        };
+        let Some(Value::Seq(states)) = p.get(STATES) else {
+            continue;
+        };
+        let mut states = states.clone();
+        let index = match p.get(INDEX) {
+            Some(Value::I32(i)) => Some(*i),
+            _ => None,
+        };
+        let index = remove_repeated_states(&mut states, index, same_occurrence_state);
+        p.set(STATES, Value::Seq(states))?;
+        if let Some(i) = index {
+            p.set(INDEX, Value::I32(i))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether two occurrence states are the same: both or neither have an entity, both flags agree,
+/// and their transforms are equal under the global tolerance.
+fn same_occurrence_state(a: &Value, b: &Value) -> bool {
+    let (Value::Object(a), Value::Object(b)) = (a, b) else {
+        return false;
+    };
+    let entity_null = |o: &Object| {
+        !matches!(
+            slot_of(o, 2),
+            Some(Value::Passive(Reference::Object { .. }))
+        )
+    };
+    entity_null(a) == entity_null(b)
+        && slot_of(a, 0) == slot_of(b, 0)
+        && slot_of(a, 1) == slot_of(b, 1)
+        && match (transform(slot_of(a, 3)), transform(slot_of(b, 3))) {
+            (Some(x), Some(y)) => x.is_equal_to(&y),
+            _ => false,
+        }
+}
+
+/// The transform a 3-D transform value holds: the identity when its flag is set, otherwise its
+/// sixteen entries, row by row.
+fn transform(v: Option<&Value>) -> Option<cw_math::Matrix4> {
+    let Some(Value::Object(o)) = v else {
+        return None;
+    };
+    let entries = match o.members.first().map(|(_, v)| v) {
+        Some(Value::Flagged(1, _)) => return Some(cw_math::Matrix4::IDENTITY),
+        Some(Value::Flagged(_, Some(e))) => e.as_ref(),
+        Some(e @ Value::Record(_)) => e,
+        _ => return None,
+    };
+    let Value::Record(cells) = entries else {
+        return None;
+    };
+    let mut m = [[0.0; 4]; 4];
+    for (k, c) in cells.iter().enumerate().take(16) {
+        let Value::F64(bits) = c else {
+            return None;
+        };
+        m[k / 4][k % 4] = f64::from_bits(*bits);
+    }
+    Some(cw_math::Matrix4 { m })
+}
+
+/// The member stored in field `slot` of value `o`.
+fn slot_of(o: &Object, slot: u16) -> Option<&Value> {
+    let s = schema(o.type_id.as_bytes())?;
+    (0..o.members.len())
+        .find(|&k| s.slot_at(o.version, k) == Some(slot))
+        .map(|k| &o.members[k].1)
+}
+
+/// The single value of an optional value (a sequence of at most one).
+fn optional(v: Option<&Value>) -> Option<&Object> {
+    match v {
+        Some(Value::Seq(items)) => match items.first() {
+            Some(Value::Object(o)) => Some(o),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether a joint occurrence's state has no entity (its base part's reference is null).
+fn entity_is_null(state: &Value) -> bool {
+    let Value::Object(o) = state else {
+        return true;
+    };
+    !matches!(
+        o.base.as_deref().and_then(|b| slot_of(b, 0)),
+        Some(Value::Passive(Reference::Object { .. }))
+    )
+}
+
+/// A joint occurrence state's data, when it has any.
+fn state_data(state: &Value) -> Option<&Object> {
+    let Value::Object(o) = state else {
+        return None;
+    };
+    optional(slot_of(o, 1))
+}
+
+/// Whether two joint states are equal: each of the six degrees of freedom has no value in both
+/// or values [`joint_values_equal`] finds equal, both are suppressed or neither is, and both or
+/// neither have a conflict, of the same kind, angularity and system.
+fn state_data_equal(a: &Object, b: &Object) -> bool {
+    for slot in 1..=6 {
+        let equal = match (optional(slot_of(a, slot)), optional(slot_of(b, slot))) {
+            (None, None) => true,
+            (Some(x), Some(y)) => joint_values_equal(x, y),
+            _ => false,
+        };
+        if !equal {
+            return false;
+        }
+    }
+    let suppressed = |o: &Object| o.base.as_deref().and_then(|b| slot_of(b, 0)).cloned();
+    if suppressed(a) != suppressed(b) {
+        return false;
+    }
+    optional(slot_of(a, 0)) == optional(slot_of(b, 0))
+}
+
+/// Whether two joint values are equal: the same kind and lock, and values within the
+/// equal-point tolerance for a linear kind (above 5), or for an angular one equal on the
+/// circle within the equal-vector tolerance once both are brought into `[0, 2π]`.
+fn joint_values_equal(a: &Object, b: &Object) -> bool {
+    let f = |o: &Object, s| match slot_of(o, s) {
+        Some(Value::F64(bits)) => f64::from_bits(*bits),
+        _ => 0.0,
+    };
+    let kind = |o: &Object| match slot_of(o, 2) {
+        Some(Value::U32(k)) => *k,
+        _ => 0,
+    };
+    let (x, y) = (f(a, 3), f(b, 3));
+    let tol = cw_math::Tolerance::GLOBAL;
+    let value_equal = if kind(a) > 5 {
+        (x - y).abs() <= tol.equal_point
+    } else {
+        let wrap = |mut v: f64| {
+            while std::f64::consts::TAU < v {
+                v -= std::f64::consts::TAU;
+            }
+            while v < 0.0 {
+                v += std::f64::consts::TAU;
+            }
+            v
+        };
+        let d = (wrap(x) - wrap(y)).abs();
+        !(tol.equal_vector < d && d < std::f64::consts::TAU - tol.equal_vector)
+    };
+    value_equal && kind(a) == kind(b) && slot_of(a, 0) == slot_of(b, 0)
 }
 
 #[cfg(test)]
@@ -477,5 +723,81 @@ mod tests {
                 assert_eq!(holder, zero(&crate::members::Encoding::Passive).unwrap());
             }
         }
+    }
+
+    #[test]
+    fn repeated_states_are_dropped_and_the_index_follows_its_state() {
+        let states = || [1, 1, 2, 2, 1].map(Value::U32).to_vec();
+        let mut s = states();
+        assert_eq!(
+            remove_repeated_states(&mut s, Some(3), |a, b| a == b),
+            Some(1)
+        );
+        assert_eq!(s, [1, 2, 1].map(Value::U32));
+        // an index past the states is left as it is
+        for (from, to) in [(0, 0), (1, 0), (2, 1), (4, 2), (9, 9)] {
+            let mut s = states();
+            assert_eq!(
+                remove_repeated_states(&mut s, Some(from), |a, b| a == b),
+                Some(to)
+            );
+        }
+    }
+
+    fn joint_value(kind: u32, value: f64) -> Object {
+        let mut o = crate::migrate::fresh("731F329B-5800-4C8A-8509-9C3F056F64AF").unwrap();
+        let s = schema(o.type_id.as_bytes()).unwrap();
+        for k in 0..o.members.len() {
+            match s.slot_at(o.version, k) {
+                Some(2) => o.members[k].1 = Value::U32(kind),
+                Some(3) => o.members[k].1 = Value::F64(value.to_bits()),
+                _ => {}
+            }
+        }
+        o
+    }
+
+    #[test]
+    fn joint_values_compare_angles_on_the_circle_and_lengths_on_the_line() {
+        use std::f64::consts::TAU;
+        let eq = |k, a, b| joint_values_equal(&joint_value(k, a), &joint_value(k, b));
+        assert!(eq(0, 0.0, TAU));
+        assert!(eq(0, -1.0, TAU - 1.0));
+        assert!(eq(0, 1e-13, TAU - 1e-13));
+        assert!(!eq(0, 0.0, 1e-11));
+        assert!(eq(6, 1.0, 1.0 + 5e-11));
+        assert!(!eq(6, 1.0, 1.0 + 1e-9));
+        assert!(!eq(6, 0.0, TAU));
+        assert!(!joint_values_equal(
+            &joint_value(0, 1.0),
+            &joint_value(6, 1.0)
+        ));
+    }
+
+    #[test]
+    fn a_transform_reads_its_entries_row_by_row() {
+        let matrix = |m| {
+            Value::Object(Object {
+                type_id: crate::member_sets::MATRIX_3D,
+                version: 1,
+                members: vec![("matrix", m)],
+                base: None,
+            })
+        };
+        let identity = transform(Some(&matrix(Value::Flagged(1, None)))).unwrap();
+        assert!(identity.is_equal_to(&cw_math::Matrix4::IDENTITY));
+        let mut cells = [0.0_f64; 16];
+        for k in [0, 5, 10, 15] {
+            cells[k] = 1.0;
+        }
+        cells[3] = 10.0;
+        let cells = cells.map(|c| Value::F64(c.to_bits())).to_vec();
+        let moved = transform(Some(&matrix(Value::Flagged(
+            0,
+            Some(Box::new(Value::Record(cells))),
+        ))))
+        .unwrap();
+        assert_eq!(moved.m[0][3], 10.0);
+        assert!(!moved.is_equal_to(&cw_math::Matrix4::IDENTITY));
     }
 }
