@@ -354,13 +354,17 @@ impl ConstraintSystem {
             }
         }
         self.dim_limits = limits;
+        // A driven pattern's free variable joins too.
+        let pattern_vars = self.pattern_vars();
         let joins = |own: bool| {
             self.dim_vars.iter().any(|(id, &v)| {
                 matches!(v, DimVar::Own(_)) == own
                     && active.contains(id)
                     && !self.dim_reference.contains(id)
                     && !self.dim_constant(v)
-            })
+            }) || pattern_vars
+                .iter()
+                .any(|&v| matches!(v, DimVar::Own(_)) == own && !self.dim_constant(v))
         };
         self.dims_in_solve = PerSystem {
             host: joins(false),
