@@ -23,6 +23,7 @@ pub mod events;
 pub mod grid_dialogs;
 pub mod ground_dialog;
 pub mod icons;
+mod inspect;
 pub mod ids;
 pub mod inputs;
 pub mod labels;
