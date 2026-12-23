@@ -2814,3 +2814,42 @@ impl PatchMesh {
         self.set_span(2 * j + i, enc);
     }
 }
+
+impl PatchMesh {
+    /// Whether a border run (see [`PatchMesh::border_run`]) starts beside
+    /// a ring's current spoke: from the edge after an empty spoke (before
+    /// it on the last of two empty spokes), or for a real spoke from the
+    /// edge before it or, unless the spoke is the border, after it.
+    fn border_run_at(&self, ring: &NodeRing) -> bool {
+        if ring.sub != 0 || ring.cur == NONE {
+            let mut r = *ring;
+            if ring.pad != 1 && ring.sub != 1 {
+                r.forward(self);
+            } else if r.sub < 1 {
+                r.cur = self.next(PatchMesh::twin(r.cur));
+                if self.face_of(r.cur) == NONE {
+                    r.sub = r.pad;
+                }
+            } else {
+                r.sub -= 1;
+            }
+            let mut h = if r.sub == 0 { r.cur } else { NONE };
+            return self.border_run(&mut h);
+        }
+        let a = self.next(PatchMesh::twin(ring.cur));
+        let sa = if self.face_of(a) == NONE { ring.pad } else { 0 };
+        let skip_b = self.face_of(ring.cur) == NONE && ring.pad > 0;
+        if sa == 0 && a != NONE {
+            let mut h = a;
+            if self.border_run(&mut h) {
+                return true;
+            }
+        }
+        if skip_b {
+            return false;
+        }
+        let p = self.prev(ring.cur);
+        let mut b = if p == NONE { NONE } else { PatchMesh::twin(p) };
+        b != NONE && self.border_run(&mut b)
+    }
+}
