@@ -2,8 +2,12 @@
 //! rules are saved, opened and exported.
 //!
 //! - [`xml`]: the element tree with the engine's reader and writer layout;
-//! - [`number`]: exact millimetre text of internal units.
+//! - [`number`]: exact millimetre text of internal units;
+//! - [`dotnet`]: number and length text as the board-to-database export reads it;
+//! - [`edb`]: board export to a layout database for field simulation.
 
+pub mod dotnet;
+pub mod edb;
 pub mod number;
 pub mod xml;
 

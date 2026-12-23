@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+cw-zip = { path = "../cw-zip" }
 roxmltree = "0.21.2"
 
 [lints]
