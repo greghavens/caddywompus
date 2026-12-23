@@ -111,9 +111,7 @@ impl Shell {
         let mut failures = Vec::new();
         for t in targets {
             let r = match (kind, t) {
-                (MaterialKind::Physical, Target::Root(c)) => {
-                    design.set_component_material(c, name)
-                }
+                (MaterialKind::Physical, Target::Root(c)) => design.set_component_material(c, name),
                 (MaterialKind::Physical, Target::Occurrence(p)) => design
                     .occurrence_component(p)
                     .and_then(|c| design.set_component_material(c, name)),
@@ -125,10 +123,8 @@ impl Shell {
                     &AppearanceOwner::Occurrence(p.indices().to_vec()),
                     Some(name),
                 ),
-                (MaterialKind::Appearance, Target::Body(b)) => design.set_appearance(
-                    &AppearanceOwner::Body(b.source(), b.ordinal()),
-                    Some(name),
-                ),
+                (MaterialKind::Appearance, Target::Body(b)) => design
+                    .set_appearance(&AppearanceOwner::Body(b.source(), b.ordinal()), Some(name)),
             };
             if let Err(e) = r {
                 failures.push(e.message().to_owned());
