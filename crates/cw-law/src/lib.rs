@@ -18,6 +18,7 @@ mod interval;
 mod inverse;
 pub mod law;
 mod make;
+mod minrot;
 mod ndiff;
 pub mod parse;
 mod poly;
