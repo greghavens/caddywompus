@@ -24,6 +24,7 @@ use crate::ade_linear::{
 };
 use crate::ade_ordinate::{ORDINATE_FOOTPRINT, SYMMETRIC_ORDINATE_FOOTPRINT};
 use crate::ade_overall::OVERALL_FOOTPRINT;
+use crate::ade_sections::SectionDirection;
 use crate::ade_symmetric::{SYMMETRIC_BASELINE_FOOTPRINT, SYMMETRIC_FOOTPRINT};
 use crate::projection::EdgeCurve3;
 
@@ -981,6 +982,88 @@ pub fn run_different_xy(views: &[EngineViewData], recipe: &mut DimensionRecipe, 
     }
 }
 
+/// The unique-section priority step's footprint bit.
+pub const UNIQUE_SECTION_FOOTPRINT: u64 = 0x400_0000;
+
+/// The priority the unique-section step takes off by default.
+pub const UNIQUE_SECTION_PRIORITY: i64 = 50;
+
+/// The unique-section step: on a view whose loops each got their sections, a horizontal or
+/// vertical dimension of a loop that does not start and end on that loop's repeating part
+/// moves to the yellow zone and loses `by` priority. A horizontal section checks the
+/// horizontal dimensions, a vertical one the vertical, a round one both; a dimension can be
+/// marked down once per section it misses.
+pub fn run_unique_section_priority(
+    views: &[EngineViewData],
+    recipe: &mut DimensionRecipe,
+    by: i64,
+) {
+    for view in 0..views.len() {
+        let Some(data) = &views[view].loops else {
+            continue;
+        };
+        let sections = &views[view].sections;
+        if data.loops.is_empty() || sections.len() != data.loops.len() {
+            continue;
+        }
+        let mut across = Vec::new();
+        let mut down = Vec::new();
+        for g in 0..recipe.groups.len() {
+            for &m in &recipe.groups[g].members {
+                let ConstraintKind::Linear(l) = recipe.constraints[m].kind else {
+                    continue;
+                };
+                if !l.is_valid(views) || l.start.view != view {
+                    continue;
+                }
+                let d = v3(l.direction(views));
+                if d.is_parallel_to_with(Vector3::X, GLOBAL) {
+                    across.push(m);
+                } else if d.is_parallel_to_with(Vector3::Y, GLOBAL) {
+                    down.push(m);
+                }
+            }
+        }
+        let across = dimensions_per_loop(views, recipe, view, &across);
+        let down = dimensions_per_loop(views, recipe, view, &down);
+        for (i, found) in sections.iter().enumerate() {
+            let of = |dir: SectionDirection| found.iter().find(|(d, _)| *d == dir).map(|(_, s)| s);
+            if let Some(s) = of(SectionDirection::Horizontal) {
+                outside_section(views, recipe, &across[i], &s.points, by);
+            }
+            if let Some(s) = of(SectionDirection::Vertical) {
+                outside_section(views, recipe, &down[i], &s.points, by);
+            }
+            if let Some(s) = of(SectionDirection::Circular) {
+                outside_section(views, recipe, &across[i], &s.points, by);
+                outside_section(views, recipe, &down[i], &s.points, by);
+            }
+        }
+    }
+}
+
+/// Moves to yellow, with less priority, each dimension that does not start and end on the
+/// section's points.
+fn outside_section(
+    views: &[EngineViewData],
+    recipe: &mut DimensionRecipe,
+    dims: &[usize],
+    points: &[usize],
+    by: i64,
+) {
+    for &m in dims {
+        let Some(l) = linear_of(recipe, m) else {
+            continue;
+        };
+        let on = |p| dimension_point_of(views, p).is_some_and(|d| points.contains(&d));
+        if !(on(l.start) && on(l.end)) {
+            let c = &mut recipe.constraints[m];
+            c.set_zone(ZONE_YELLOW);
+            c.decrease_priority(by);
+            c.set_footprint(&[UNIQUE_SECTION_FOOTPRINT, 0, 0, 0]);
+        }
+    }
+}
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1337,5 +1420,33 @@ pub(crate) mod tests {
         assert_eq!(r.constraints[offset].footprint[0], DIFFERENT_XY_FOOTPRINT);
         assert_eq!(r.constraints[level].priority, 1);
         assert_eq!(r.constraints[level].footprint[0], 0);
+    }
+
+    #[test]
+    fn a_dimension_off_its_loop_s_repeating_part_goes_yellow() {
+        let mut views = vec![lines_view(&[
+            ((0.0, 0.0), (10.0, 0.0), [0.0; 3], [10.0, 0.0, 0.0]),
+            ((0.0, 5.0), (10.0, 5.0), [0.0, 5.0, 0.0], [10.0, 5.0, 0.0]),
+        ])];
+        one_loop(&mut views[0], 0);
+        let bottom: Vec<usize> = [0, 1]
+            .map(|point| dimension_point_of(&views, PointRef { view: 0, point }).unwrap())
+            .to_vec();
+        views[0].sections = vec![vec![(
+            SectionDirection::Horizontal,
+            crate::ade_sections::UniqueSection {
+                sections: vec![bottom.clone()],
+                points: bottom,
+            },
+        )]];
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let on = along_x(&views, &mut r, 0, 1);
+        let off = along_x(&views, &mut r, 2, 3);
+        run_unique_section_priority(&views, &mut r, UNIQUE_SECTION_PRIORITY);
+        assert_eq!(r.constraints[on].zone, ZONE_GREEN);
+        assert_eq!(r.constraints[on].priority, 1);
+        assert_eq!(r.constraints[off].zone, ZONE_GREEN | ZONE_YELLOW);
+        assert_eq!(r.constraints[off].priority, 1 - UNIQUE_SECTION_PRIORITY);
+        assert_eq!(r.constraints[off].footprint[0], UNIQUE_SECTION_FOOTPRINT);
     }
 }
