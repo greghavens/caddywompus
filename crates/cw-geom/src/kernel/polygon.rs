@@ -275,6 +275,142 @@ pub(crate) fn area_of_polygon(frame: &PsFrame, ring: &mut [PsLoc], restore: bool
     a
 }
 
+
+/// A crossing of the ring with an iso-parameter line: where it crosses, the step of the
+/// ring's edge there, and how: 0 inside the edge, 1 at its end, 2 at its start, 3 an end of
+/// an edge lying along the line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PsIntersect {
+    pub uv: [f64; 2],
+    pub d: [f64; 2],
+    pub kind: i32,
+}
+
+/// The ring's crossings with the iso line where parameter `k` (0 for u, 1 for v) is `c`, in
+/// ring order. Each edge runs from the point before to the point, starting with the first
+/// point against itself and stopping before the edge back to the first. An edge along the
+/// line gives both its ends as kind 3 when `add_tangent`. When `continuous`, each point is
+/// first taken into the surface's range and each edge made shorter than half a period in
+/// closed directions (moving the ring's points), the other parameter of a crossing taken
+/// back into range, and the ring taken back into range at the end.
+pub(crate) fn iso_intersect(
+    frame: &PsFrame,
+    ring: &mut [PsLoc],
+    k: usize,
+    c: f64,
+    add_tangent: bool,
+    continuous: bool,
+) -> Vec<PsIntersect> {
+    let mut out = Vec::new();
+    if ring.is_empty() {
+        return out;
+    }
+    let o = 1 - k;
+    let (closed_k, range_k, closed_o, range_o) = if k == 0 {
+        (frame.closed_u, frame.u_range, frame.closed_v, frame.v_range)
+    } else {
+        (frame.closed_v, frame.v_range, frame.closed_u, frame.u_range)
+    };
+    let half_k = range_k.length() * 0.5 - frame.tol;
+    let half_o = range_o.length() * 0.5 - frame.tol;
+    let mut prev = 0usize;
+    let mut cur = 0usize;
+    loop {
+        let (dk, d_o);
+        if continuous {
+            frame.adjust_closed_param(&mut ring[cur].uv);
+            let mut a = ring[cur].uv[k] - ring[prev].uv[k];
+            let mut b = ring[cur].uv[o] - ring[prev].uv[o];
+            if closed_k && half_k < a.abs() {
+                let ep = ring[prev].uv[k] - c;
+                let ec = ring[cur].uv[k] - c;
+                let l = range_k.length().abs();
+                if ec.abs() <= ep.abs() || ((ep - 0.0).abs() < frame.tol && ec <= 0.0) {
+                    if a <= 0.0 {
+                        ring[prev].uv[k] -= l;
+                    } else {
+                        ring[prev].uv[k] += l;
+                    }
+                } else if a <= 0.0 {
+                    ring[cur].uv[k] += l;
+                } else {
+                    ring[cur].uv[k] -= l;
+                }
+                a = ring[cur].uv[k] - ring[prev].uv[k];
+            }
+            if closed_o && half_o < b.abs() {
+                let l = range_o.length();
+                if b <= 0.0 {
+                    ring[prev].uv[o] -= l;
+                } else {
+                    ring[prev].uv[o] += l;
+                }
+                b = ring[cur].uv[o] - ring[prev].uv[o];
+            }
+            dk = a;
+            d_o = b;
+        } else {
+            dk = ring[cur].uv[k] - ring[prev].uv[k];
+            d_o = ring[cur].uv[o] - ring[prev].uv[o];
+        }
+        let mut d = [0.0; 2];
+        d[k] = dk;
+        d[o] = d_o;
+        let p = ring[prev].uv;
+        let q = ring[cur].uv;
+        let mut tangent = false;
+        if 1e-10 <= dk.abs() {
+            let s = (c - p[k]) / dk;
+            let e = (frame.tol / dk).abs();
+            if -e <= s && s <= e + 1.0 {
+                let (kind, w) = if s < e && 1.0 - e < s {
+                    (3, 0.0)
+                } else if s < 0.0 {
+                    (2, p[o])
+                } else if 1.0 < s {
+                    (1, q[o])
+                } else if s < e {
+                    (2, p[o])
+                } else if 1.0 - e < s {
+                    (1, q[o])
+                } else {
+                    (0, d_o * s + p[o])
+                };
+                if kind == 3 {
+                    tangent = true;
+                } else {
+                    let mut w = w;
+                    if closed_o && continuous {
+                        if range_o.hi + frame.tol < w {
+                            w -= range_o.length();
+                        } else if w < range_o.lo - frame.tol {
+                            w += range_o.length();
+                        }
+                    }
+                    let mut uv = [0.0; 2];
+                    uv[k] = c;
+                    uv[o] = w;
+                    out.push(PsIntersect { uv, d, kind });
+                }
+            }
+        } else if (c - p[k]).abs() < frame.tol && frame.tol <= d_o.abs() {
+            tangent = true;
+        }
+        if tangent && add_tangent {
+            out.push(PsIntersect { uv: p, d, kind: 3 });
+            out.push(PsIntersect { uv: q, d, kind: 3 });
+        }
+        prev = cur;
+        cur += 1;
+        if cur == ring.len() {
+            break;
+        }
+    }
+    if continuous {
+        frame.adjust_ring(ring, false);
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,5 +460,17 @@ mod tests {
         assert!((ring[1].uv[1] - (std::f64::consts::TAU - 3.0)).abs() < 1e-12);
         f.adjust_ring(&mut ring, false);
         assert!((ring[1].uv[1] + 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn iso_line_crosses_the_ring_edges_but_not_the_closing_one() {
+        let f = frame();
+        let mut ring = vec![loc(0.0, 0.0), loc(1.0, 0.0), loc(1.0, 1.0), loc(0.0, 1.0)];
+        let x = iso_intersect(&f, &mut ring, 0, 0.5, true, false);
+        assert_eq!(x.len(), 2);
+        assert_eq!((x[0].uv, x[0].kind), ([0.5, 0.0], 0));
+        assert_eq!((x[1].uv, x[1].kind), ([0.5, 1.0], 0));
+        let y = iso_intersect(&f, &mut ring, 0, 1.0, true, false);
+        assert_eq!(y.iter().map(|i| i.kind).collect::<Vec<_>>(), vec![1, 3, 3, 2]);
     }
 }
