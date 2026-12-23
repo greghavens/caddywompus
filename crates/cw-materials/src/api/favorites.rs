@@ -79,12 +79,15 @@ fn library_folder(container: &MatLib) -> Result<String> {
         .ok_or_else(|| MaterialsError::MatLib("favourites file has no library folder".into()))
 }
 
+/// Gives the bytes of a local file, none when it does not exist.
+pub type FileReader = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
+
 /// The favourites library file.
 pub struct PackageFavorites {
     path: PathBuf,
     schemas: BTreeMap<String, Schema>,
     committed: BTreeMap<String, ApiAsset>,
-    thumbnails: Box<dyn Fn(&str) -> Option<Vec<u8>>>,
+    thumbnails: FileReader,
 }
 
 impl std::fmt::Debug for PackageFavorites {
@@ -106,7 +109,7 @@ impl PackageFavorites {
     pub fn open_or_create(
         path: &Path,
         schemas: BTreeMap<String, Schema>,
-        thumbnails: Box<dyn Fn(&str) -> Option<Vec<u8>>>,
+        thumbnails: FileReader,
     ) -> Result<(Self, LibraryContent)> {
         if !path.exists() {
             let now = local_now();
