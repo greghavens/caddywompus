@@ -393,6 +393,55 @@ fn loop_points(
     pts
 }
 
+/// Opens the loop points that sit on a surface pole. The pole is one point of the
+/// surface but a whole line of the parameter plane, and the parameter its inversion
+/// answers along that line is arbitrary; a loop through it runs along the line, from the
+/// parameter it arrives with to the one it leaves with. Each such point becomes those two.
+fn open_poles(surface: &Surface, pts: &[Point3], uv: &[Point2]) -> (Vec<Point3>, Vec<Point2>) {
+    let n = pts.len();
+    if n < 3 {
+        return (pts.to_vec(), uv.to_vec());
+    }
+    let at = |q: Point2| eval_surface(surface, q).map(|x| x.0);
+    let size = pts
+        .iter()
+        .fold(0.0_f64, |m, p| m.max(p.distance_to(pts[0])))
+        .max(1e-9);
+    // Which parameter is free at a point: 1 when moving `v` leaves it in place, 0 for `u`.
+    let free = |q: Point2| -> Option<usize> {
+        let p = at(q)?;
+        let still = |d: Point2| at(d).is_some_and(|x| x.distance_to(p) <= size * 1e-9);
+        if still(Point2::new(q.x, q.y + 0.5)) && still(Point2::new(q.x, q.y - 0.5)) {
+            Some(1)
+        } else if still(Point2::new(q.x + 0.5, q.y)) && still(Point2::new(q.x - 0.5, q.y)) {
+            Some(0)
+        } else {
+            None
+        }
+    };
+    let (mut out_p, mut out_uv) = (Vec::with_capacity(n + 2), Vec::with_capacity(n + 2));
+    for i in 0..n {
+        let Some(k) = free(uv[i]) else {
+            out_p.push(pts[i]);
+            out_uv.push(uv[i]);
+            continue;
+        };
+        let (prev, next) = (uv[(i + n - 1) % n], uv[(i + 1) % n]);
+        let with = |q: Point2, from: Point2| {
+            if k == 1 {
+                Point2::new(q.x, from.y)
+            } else {
+                Point2::new(from.x, q.y)
+            }
+        };
+        out_p.push(pts[i]);
+        out_uv.push(with(uv[i], prev));
+        out_p.push(pts[i]);
+        out_uv.push(with(uv[i], next));
+    }
+    (out_p, out_uv)
+}
+
 fn build_domain(
     body: &BRepBody,
     face: FaceId,
@@ -421,13 +470,10 @@ fn build_domain(
         if pts.len() < 2 {
             continue;
         }
-        let mut us = Vec::with_capacity(pts.len());
-        let mut vs = Vec::with_capacity(pts.len());
-        for &p in &pts {
-            let uv = param(p)?;
-            us.push(uv.x);
-            vs.push(uv.y);
-        }
+        let raw: Vec<Point2> = pts.iter().map(|&p| param(p)).collect::<Result<_>>()?;
+        let (pts, raw) = open_poles(surface, &pts, &raw);
+        let mut us: Vec<f64> = raw.iter().map(|uv| uv.x).collect();
+        let mut vs: Vec<f64> = raw.iter().map(|uv| uv.y).collect();
         let wu = unwrap(&mut us, pu);
         let wv = unwrap(&mut vs, pv);
         let base = verts.len();
@@ -1645,6 +1691,44 @@ mod tests {
         assert_eq!(unwrap(&mut v, Some(tau)).abs(), 1);
         let mut w = vec![0.1, 0.2, 0.3, 0.2];
         assert_eq!(unwrap(&mut w, Some(tau)), 0);
+    }
+
+    #[test]
+    fn a_loop_through_a_pole_runs_along_the_pole_line() {
+        let body = TemporaryBRepManager::get()
+            .create_sphere(Point3::new(0.0, 0.0, 0.0), 1.0)
+            .unwrap();
+        let f = body.faces()[0];
+        let surface = &body.topology().face(f).unwrap().surface;
+        let (ur, vr) = (surface.u_range(), surface.v_range());
+        let at = |q: Point2| eval_surface(surface, q).unwrap().0;
+        // The sphere's latitude is its first parameter: the line u = start collapses to the
+        // south pole, and the free parameter there is the second (the longitude).
+        assert!(
+            at(Point2::new(ur.start, vr.start))
+                .distance_to(at(Point2::new(ur.start, vr.start + 1.0)))
+                < 1e-9
+        );
+        let pole = |v: f64| Point2::new(ur.start, v);
+        let mid = |v: f64| Point2::new(0.5 * (ur.start + ur.end), v);
+        let (v1, v2) = (vr.start + 0.2, vr.start + 1.2);
+        // A spherical triangle: the pole, then two points on the equator.
+        let uv = [pole(vr.start + 0.7), mid(v1), mid(v2)];
+        let pts: Vec<Point3> = uv.iter().map(|&q| at(q)).collect();
+        let (p2, uv2) = open_poles(surface, &pts, &uv);
+        assert_eq!(p2.len(), 4);
+        assert_eq!(uv2.len(), 4);
+        // The pole becomes two points: one with the parameter the loop arrives with (from
+        // the last point) and one with the parameter it leaves with (to the first).
+        assert_eq!(uv2[0], pole(v2));
+        assert_eq!(uv2[1], pole(v1));
+        assert_eq!(&uv2[2..], &uv[1..]);
+        assert_eq!(p2[0], pts[0]);
+        assert_eq!(p2[1], pts[0]);
+        // A loop away from any pole is left as it is.
+        let plain = [uv[1], uv[2], Point2::new(0.3, v1 + 0.5)];
+        let pp: Vec<Point3> = plain.iter().map(|&q| at(q)).collect();
+        assert_eq!(open_poles(surface, &pp, &plain).1, plain.to_vec());
     }
 
     #[test]
