@@ -5,10 +5,12 @@ use cw_math::{Point2, Tolerance, Vector3};
 
 use crate::ade::{CurveShape, PointRole};
 use crate::ade_constraint::{
-    ConstraintKind, DimensionRecipe, LinearDimension, LinearDirection, PointRef, dimension_point_of,
+    ConstraintKind, DimensionRecipe, LinearDimension, LinearDirection, PointRef,
+    dimension_point_of, position,
 };
 use crate::ade_engine::EngineViewData;
 use crate::ade_modifiers::{axis_aligned_dimensions, edge_shared_by};
+use crate::ade_ordinate::ORDINATE_FOOTPRINT;
 use crate::dimension::{AttachRole, Attachment, DimensionKind};
 use crate::drawing::{Drawing, ViewId};
 use crate::geometry2d::ViewGeometry;
@@ -206,6 +208,77 @@ fn measures_diameter_between_silhouettes(views: &[EngineViewData], l: &LinearDim
     })
 }
 
+/// Of the dimensions of a group spanning the same stretch, the one lying nearest the
+/// ordinate origin across its direction: horizontal dimensions compare their `y`, vertical
+/// ones their `x`, each by its end nearer the origin; the first wins a tie. The recipes of a
+/// drawing set no ordinate origin, so it is the sheet's origin.
+fn nearest_to_origin(views: &[EngineViewData], recipe: &DimensionRecipe, m: usize) -> usize {
+    let set = axis_aligned_dimensions(views, recipe, m);
+    if set.len() < 2 {
+        return m;
+    }
+    let ConstraintKind::Linear(l) = recipe.constraints[m].kind else {
+        return m;
+    };
+    let dir = l.direction(views);
+    let k =
+        usize::from(Vector3::new(dir[0], dir[1], dir[2]).is_parallel_to_with(Vector3::X, GLOBAL));
+    let reach = |o: usize| {
+        let ConstraintKind::Linear(ol) = recipe.constraints[o].kind else {
+            return f64::INFINITY;
+        };
+        let a = (position(views, ol.start)[k]).abs();
+        let b = (position(views, ol.end)[k]).abs();
+        if a <= b { a } else { b }
+    };
+    let mut best = set[0];
+    for &o in &set[1..] {
+        if reach(o) < reach(best) {
+            best = o;
+        }
+    }
+    best
+}
+
+/// An ordinate dimension from a linear one: the end lying on the origin's line (the sheet
+/// origin, within 1e-6) is the datum, else the end is; the leader ends at the horizontal
+/// anchor whichever axis it measures.
+fn ordinate(
+    drawing: &Drawing,
+    views: &[EngineViewData],
+    recipe: &DimensionRecipe,
+    m: usize,
+    ctx: OutputContext,
+) -> Option<CreatedDimension> {
+    let m = nearest_to_origin(views, recipe, m);
+    let ConstraintKind::Linear(l) = recipe.constraints[m].kind else {
+        return None;
+    };
+    let dir = l.direction(views);
+    let along_x = Vector3::new(dir[0], dir[1], dir[2]).is_parallel_to_with(Vector3::X, GLOBAL);
+    let k = if along_x { 0 } else { 1 };
+    let (first, second) = if position(views, l.start)[k].abs() <= 1e-6 {
+        (l.start, l.end)
+    } else {
+        (l.end, l.start)
+    };
+    let datum = attachment_of(drawing, views, representative(views, first))?;
+    let point = attachment_of(drawing, views, representative(views, second))?;
+    let view = views[l.start.view].view.view;
+    let (lo, hi) = drawing.view(view).ok()?.extent_mm()?;
+    let (h, _) = anchors(lo, hi, ctx.datum, ctx.spacing);
+    Some(CreatedDimension {
+        view,
+        kind: DimensionKind::Ordinate {
+            point,
+            datum,
+            along_x,
+        },
+        placement: h,
+        text: None,
+    })
+}
+
 fn linear(
     drawing: &Drawing,
     views: &[EngineViewData],
@@ -300,6 +373,11 @@ pub fn created_dimension(
     ctx: OutputContext,
 ) -> Option<CreatedDimension> {
     match &recipe.constraints[m].kind {
+        ConstraintKind::Linear(_)
+            if recipe.constraints[m].has_footprint_of(&[ORDINATE_FOOTPRINT, 0, 0, 0]) =>
+        {
+            ordinate(drawing, views, recipe, m, ctx)
+        }
         ConstraintKind::Linear(l) => linear(drawing, views, recipe, m, l, ctx),
         ConstraintKind::Circular(k) => {
             let curve = curve_of(drawing, views, k.view, k.curve)?;
@@ -408,5 +486,65 @@ mod tests {
             true,
         );
         assert!((p.distance_to(Point2::new(0.0, 0.0)) - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_ordinate_step_dimension_becomes_an_ordinate_dimension() {
+        use crate::ade::engine_view;
+        use crate::ade_constraint::RecipeSettings;
+        use crate::ade_engine::{DimensionEngine, DimensionRunSettings};
+        use crate::ade_ordinate::run_ordinate_step;
+        use crate::enums::{DrawingStandardTypes, DrawingUnitTypes, ViewOrientationTypes};
+        use crate::model::{ModelBody, StaticModel};
+        use crate::view::DrawingPoint;
+
+        let model = StaticModel::new("Part").with_body(ModelBody::new(
+            "b",
+            "c",
+            crate::test_support::block(10.0, 6.0, 2.0),
+        ));
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        d.set_model_reference(model.into_ref(), None);
+        let s = d.active_sheet();
+        let mut input = d.create_base_view_input();
+        input.placement_point = Some(DrawingPoint::create(Point2::new(200.0, 160.0)));
+        input
+            .view_parameters
+            .set_orientation(ViewOrientationTypes::Front)
+            .unwrap();
+        input.view_parameters.set_scale_value(1.0).unwrap();
+        let v = d.add_base_view(s, &input).unwrap();
+        let mut e = DimensionEngine::new(
+            &engine_view(&d, v).unwrap().unwrap(),
+            &DimensionRunSettings::defaults(true),
+        );
+        e.initialize();
+        let mut recipe = DimensionRecipe::new(RecipeSettings::default());
+        run_ordinate_step(&e.views, &mut recipe, 1);
+        let ctx = OutputContext {
+            datum: 0,
+            spacing: 10.0,
+            metric: true,
+        };
+        let made: Vec<_> = (0..recipe.constraints.len())
+            .filter_map(|m| created_dimension(&d, &e.views, &recipe, m, ctx))
+            .collect();
+        assert!(!made.is_empty());
+        for c in &made {
+            assert!(
+                matches!(c.kind, DimensionKind::Ordinate { .. }),
+                "{:?}",
+                c.kind
+            );
+            assert_eq!(c.view, v);
+        }
+        assert!(
+            made.iter()
+                .any(|c| matches!(c.kind, DimensionKind::Ordinate { along_x: true, .. }))
+        );
+        assert!(
+            made.iter()
+                .any(|c| matches!(c.kind, DimensionKind::Ordinate { along_x: false, .. }))
+        );
     }
 }
