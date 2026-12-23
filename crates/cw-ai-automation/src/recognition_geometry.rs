@@ -1130,6 +1130,90 @@ pub fn is_exterior_face(k: &dyn Kernel, face: usize) -> bool {
         _ => false,
     }
 }
+
+/// A rigid or mirroring transform: `p ↦ m·p + t`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine {
+    /// The linear part, row by row.
+    pub m: [[f64; 3]; 3],
+    /// The translation.
+    pub t: V3,
+}
+
+impl Affine {
+    /// The identity.
+    #[must_use]
+    pub fn identity() -> Self {
+        Self {
+            m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            t: [0.0; 3],
+        }
+    }
+
+    /// The rotation by `angle` (radians, right-handed) about the line through
+    /// `centre` along `axis`.
+    #[must_use]
+    pub fn rotation(angle: f64, axis: V3, centre: V3) -> Self {
+        let [x, y, z] = normalize(axis);
+        let (s, c) = angle.sin_cos();
+        let v = 1.0 - c;
+        let m = [
+            [c + x * x * v, x * y * v - z * s, x * z * v + y * s],
+            [y * x * v + z * s, c + y * y * v, y * z * v - x * s],
+            [z * x * v - y * s, z * y * v + x * s, c + z * z * v],
+        ];
+        let r = Self { m, t: [0.0; 3] };
+        Self {
+            m,
+            t: sub(centre, r.vector(centre)),
+        }
+    }
+
+    /// The mirror in the plane through `point` with `normal`.
+    #[must_use]
+    pub fn mirroring(point: V3, normal: V3) -> Self {
+        let n = normalize(normal);
+        let mut m = [[0.0; 3]; 3];
+        for (i, row) in m.iter_mut().enumerate() {
+            for (j, e) in row.iter_mut().enumerate() {
+                *e = f64::from(u8::from(i == j)) - 2.0 * n[i] * n[j];
+            }
+        }
+        Self {
+            m,
+            t: scale(n, 2.0 * dot(point, n)),
+        }
+    }
+
+    /// The transform of a direction.
+    #[must_use]
+    pub fn vector(&self, v: V3) -> V3 {
+        [dot(self.m[0], v), dot(self.m[1], v), dot(self.m[2], v)]
+    }
+
+    /// The transform of a point.
+    #[must_use]
+    pub fn point(&self, p: V3) -> V3 {
+        add(self.vector(p), self.t)
+    }
+
+    /// The inverse; the linear part of every transform made here is orthogonal.
+    #[must_use]
+    pub fn inverse(&self) -> Self {
+        let mut m = [[0.0; 3]; 3];
+        for (i, row) in m.iter_mut().enumerate() {
+            for (j, e) in row.iter_mut().enumerate() {
+                *e = self.m[j][i];
+            }
+        }
+        let r = Self { m, t: [0.0; 3] };
+        Self {
+            m,
+            t: scale(r.vector(self.t), -1.0),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
