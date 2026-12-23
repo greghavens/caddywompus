@@ -245,10 +245,14 @@ impl Prompter for DesktopPrompter {
 }
 
 /// A drag in the viewport.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Drag {
     /// A selection window from this screen point.
     Window([f64; 2]),
+    /// A freeform selection outline, in screen points.
+    Freeform(Vec<[f64; 2]>),
+    /// A paint selection in progress.
+    Paint,
 }
 
 /// The window's state.
@@ -303,6 +307,9 @@ pub struct Shell {
     pub(crate) design_dialog: Option<crate::design_cmds::DesignDialog>,
     pub(crate) construction_dialog: Option<crate::construction_cmds::ConstructionDialog>,
     pub(crate) inspect_dialog: Option<crate::inspect::InspectDialog>,
+    pub(crate) drag_mode: crate::select_tools::DragMode,
+    pub(crate) priority: crate::select_tools::Priority,
+    pub(crate) size_dialog: Option<crate::select_tools::SizeDialog>,
     /// The Change Active Units dialog while open.
     pub(crate) units_dialog: Option<crate::units_dialog::UnitsDialog>,
     /// The orbit centre set by Set Orbit Center (none: the camera target).
@@ -417,6 +424,9 @@ impl Shell {
             design_dialog: None,
             construction_dialog: None,
             inspect_dialog: None,
+            drag_mode: crate::select_tools::DragMode::Window,
+            priority: crate::select_tools::Priority::None,
+            size_dialog: None,
             picking_orbit_center: false,
             sketch: None,
             feature_dialog: None,
@@ -455,6 +465,7 @@ impl Shell {
             || crate::animation::IDS.contains(&id)
             || crate::construction_cmds::IDS.contains(&id)
             || crate::inspect::IDS.contains(&id)
+            || crate::select_tools::IDS.contains(&id)
             || is_chrome_command(id)
             || self.app.definitions.contains(id)
     }
@@ -587,6 +598,7 @@ impl Shell {
             other if self.run_design_command(other) => {}
             other if self.run_construction_command(other) => {}
             other if self.run_inspect_command(other) => {}
+            other if self.run_select_command(other) => {}
             other if self.run_modeling_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
             other if self.run_menu_command(other) => {}
@@ -868,6 +880,7 @@ impl Shell {
         self.design_dialog_window(&ctx, canvas);
         self.construction_dialog_window(&ctx, canvas);
         self.inspect_dialog_window(&ctx, canvas);
+        self.size_dialog_window(&ctx, canvas);
         self.feature_dialog_window(&ctx, canvas);
         self.material_dialog_window(&ctx, canvas);
         self.animation_dialog_window(&ctx, canvas);
