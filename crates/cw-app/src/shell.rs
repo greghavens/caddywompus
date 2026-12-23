@@ -330,6 +330,8 @@ pub struct Shell {
     pub(crate) data_panel: Option<crate::data_panel::DataPanel>,
     /// The folder the Data Panel last showed.
     pub(crate) data_folder: Option<PathBuf>,
+    /// The open Appearance or Physical Material palette.
+    pub(crate) material_dialog: Option<crate::material_dialogs::MaterialDialog>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -415,6 +417,7 @@ impl Shell {
             window_width: 0.0,
             data_panel: None,
             data_folder: None,
+            material_dialog: None,
         }
     }
 
@@ -435,6 +438,7 @@ impl Shell {
     pub fn is_available(&self, id: &str) -> bool {
         SHELL_COMMANDS.contains(&id)
             || crate::modeling::IDS.contains(&id)
+            || crate::material_dialogs::IDS.contains(&id)
             || is_chrome_command(id)
             || self.app.definitions.contains(id)
     }
@@ -562,6 +566,7 @@ impl Shell {
                     crate::labels::label(other)
                 );
             }
+            other if self.run_material_command(other) => {}
             other if self.run_design_command(other) => {}
             other if self.run_modeling_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
@@ -828,6 +833,7 @@ impl Shell {
         self.ground_dialog_window(&ctx, canvas);
         self.design_dialog_window(&ctx, canvas);
         self.feature_dialog_window(&ctx, canvas);
+        self.material_dialog_window(&ctx, canvas);
         self.menu_dialogs(&ctx, canvas);
         self.rename_dialog(&ctx);
         self.preferences_window(&ctx);
