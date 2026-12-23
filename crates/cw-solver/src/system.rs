@@ -1161,7 +1161,35 @@ impl ConstraintSystem {
             };
             self.aux.push(t);
         }
+        if let Constraint2D::PerpendicularLineBSpline {
+            curve,
+            param,
+            bias,
+            fixed,
+            ..
+        } = &mut c
+        {
+            // As for a point on a B-spline.
+            *param = self.aux.len();
+            let (lo, hi) = curve.range();
+            let t = match fixed {
+                Some(f) => (1.0 - *f) * lo + hi * *f,
+                None => curve.closest_param(
+                    crate::geom::V2::new(bias.x, bias.y),
+                    0.0,
+                    self.tol.linear_tolerance(),
+                ),
+            };
+            self.aux.push(t);
+        }
         if let Constraint2D::PointOnCurve {
+            curve,
+            param,
+            bias,
+            fixed,
+            ..
+        }
+        | Constraint2D::PerpendicularLineCurve {
             curve,
             param,
             bias,
@@ -2801,6 +2829,7 @@ impl ConstraintSystem {
                     | Constraint2D::PointOnBSpline { .. }
                     | Constraint2D::PointOnCurve { .. }
                     | Constraint2D::PerpendicularLineEllipse { .. }
+                    | Constraint2D::PerpendicularLineBSpline { .. }
             );
             rows[row].is_finite() && (rows[row].abs() < tol || inclusive && rows[row].abs() <= tol)
         })
@@ -3292,6 +3321,8 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointOnBSpline { geom, .. }
         | Constraint2D::PointOnCurve { geom, .. }
         | Constraint2D::PerpendicularLineEllipse { geom, .. }
+        | Constraint2D::PerpendicularLineBSpline { geom, .. }
+        | Constraint2D::PerpendicularLineCurve { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
         | Constraint2D::PointLineVarDistance { geom, .. }
         | Constraint2D::SignedPointLineVarDistance { geom, .. }
@@ -3594,7 +3625,31 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
                 args.push(JournalArg::Body(*b));
             }
         }
+        Constraint2D::PerpendicularLineBSpline {
+            geom,
+            curve,
+            bias,
+            fixed,
+            ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(curve.degree as f64));
+            for k in &curve.knots {
+                args.push(JournalArg::Number(*k));
+            }
+            for v in &curve.points {
+                args.push(JournalArg::Number(v.x));
+                args.push(JournalArg::Number(v.y));
+            }
+            args.push(JournalArg::Number(bias.x));
+            args.push(JournalArg::Number(bias.y));
+            args.push(JournalArg::Flag(fixed.is_some()));
+            args.push(JournalArg::Number(fixed.unwrap_or(0.0)));
+        }
         Constraint2D::PointOnCurve {
+            geom, bias, fixed, ..
+        }
+        | Constraint2D::PerpendicularLineCurve {
             geom, bias, fixed, ..
         } => {
             push_geom(*geom);
