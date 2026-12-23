@@ -225,7 +225,7 @@ pub fn run_same_circular_fungibility(
     recipe: &mut DimensionRecipe,
     tol: f64,
 ) {
-    for view in 0..views.len() {
+    for (view, data) in views.iter().enumerate() {
         let mut arcs: Vec<(f64, Vec<usize>)> = Vec::new();
         let mut circles: Vec<(f64, Vec<usize>)> = Vec::new();
         for g in 0..recipe.groups.len() {
@@ -236,7 +236,7 @@ pub fn run_same_circular_fungibility(
                 if c.view != view {
                     continue;
                 }
-                let curve = &views[view].view.curves[c.curve];
+                let curve = &data.view.curves[c.curve];
                 let CurveShape::CircArc { radius, .. } = curve.shape else {
                     continue;
                 };
@@ -409,6 +409,9 @@ fn end_coordinate(views: &[EngineViewData], l: &LinearDimension, start: bool, ax
     crate::ade_constraint::position(views, p)[axis]
 }
 
+/// Lists of dimensions.
+type DimensionLists = Vec<Vec<usize>>;
+
 /// Baseline dimensions of one loop by the coordinates they reach, when they share one origin
 /// coordinate: the lists below the origin and the lists above it, each in ascending order. A
 /// dimension running toward a lower coordinate is left out.
@@ -417,7 +420,7 @@ fn sort_baseline(
     recipe: &DimensionRecipe,
     dims: &[usize],
     horizontal: bool,
-) -> Option<(Vec<Vec<usize>>, Vec<Vec<usize>>)> {
+) -> Option<(DimensionLists, DimensionLists)> {
     if dims.len() < 2 {
         return None;
     }
