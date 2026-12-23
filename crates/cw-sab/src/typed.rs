@@ -601,15 +601,22 @@ impl<'a> TypedReader<'a> {
 
     /// A floating value read as a field must be finite: a non-finite one is a problem, an
     /// error when problems stop the restore and kept as read when it carries on.
-    fn finite(&self, v: f64, at: usize) -> Result<f64> {
-        if v.is_finite() || self.t.problems().carry_on() {
-            Ok(v)
-        } else {
-            Err(SabError::new(
-                ErrorKind::Inconsistent("non-finite number"),
-                at,
-            ))
+    fn finite(&mut self, v: f64, at: usize) -> Result<f64> {
+        if !v.is_finite() {
+            self.t.problem(true, "non-finite number", at)?;
         }
+        Ok(v)
+    }
+
+    /// Reports a problem the restore can carry on from (see [`Tokenizer::problem_found`]):
+    /// an [`ErrorKind::Inconsistent`] error when problems stop the restore.
+    pub(crate) fn problem(
+        &mut self,
+        recoverable: bool,
+        what: &'static str,
+        at: usize,
+    ) -> Result<()> {
+        self.t.problem(recoverable, what, at)
     }
 
     /// `N` doubles: tag `want` then `N` doubles, or `N` doubles parsed from the same text
@@ -797,21 +804,14 @@ impl<'a> TypedReader<'a> {
     /// [`ErrorKind::IdentifierTooLong`] and a large one is read); [`ErrorKind::UnexpectedEof`];
     /// [`ErrorKind::IntegerOutOfRange`].
     pub fn string(&mut self) -> Result<Str<'a>> {
-        let stop = !self.t.problems().carry_on();
-        let check = |len: i64, at: usize| -> Result<usize> {
-            if len < 0 && !stop {
+        let check = |t: &mut Tokenizer<'a>, len: i64, at: usize| -> Result<usize> {
+            if len < 0 {
+                t.problem(false, "negative string length", at)?;
                 Err(SabError::new(ErrorKind::IdentifierTooLong, at))
-            } else if len < 0 {
-                Err(SabError::new(
-                    ErrorKind::Inconsistent("negative string length"),
-                    at,
-                ))
-            } else if stop && len > MAX_WIDE_LEN as i64 {
-                Err(SabError::new(
-                    ErrorKind::Inconsistent("string length too large"),
-                    at,
-                ))
             } else {
+                if len > MAX_WIDE_LEN as i64 {
+                    t.problem(false, "string length too large", at)?;
+                }
                 Ok(len as usize)
             }
         };
@@ -819,7 +819,9 @@ impl<'a> TypedReader<'a> {
             Source::Text => {
                 let text = self.text_mut();
                 let at = text.offset();
-                let len = check(i64::from(text.long(ErrorKind::MissingInteger)? as i32), at)?;
+                let n = text.long(ErrorKind::MissingInteger)? as i32;
+                let len = check(&mut self.t, i64::from(n), at)?;
+                let text = self.text_mut();
                 // The block's bytes plus the appended zero byte.
                 let available = text.block.len() + 1 - text.pos.min(text.block.len() + 1);
                 if len > available {
@@ -847,7 +849,7 @@ impl<'a> TypedReader<'a> {
                     ),
                     _ => (StrForm::Long, self.width_int(at)?),
                 };
-                let len = check(len, at)?;
+                let len = check(&mut self.t, len, at)?;
                 let bytes = self
                     .t
                     .take_bytes(len)
