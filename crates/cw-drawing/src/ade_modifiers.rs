@@ -1503,6 +1503,8 @@ pub(crate) mod tests {
             points,
             direction: Vector3::new(0.0, 0.0, -1.0),
             features: std::collections::BTreeMap::new(),
+            frame: crate::ade::identity_frame().0,
+            placement: crate::ade::identity_frame().1,
         };
         let dims: Vec<DimensionPoint> = crate::ade::dimension_points(&ev);
         EngineViewData {
