@@ -17,7 +17,11 @@ pub struct StructuringElement {
 impl StructuringElement {
     /// An element from a cell map and its centre cell.
     pub fn new(map: Cellmap, cen_row: u32, cen_col: u32) -> StructuringElement {
-        StructuringElement { map, cen_row, cen_col }
+        StructuringElement {
+            map,
+            cen_row,
+            cen_col,
+        }
     }
 
     /// Row of the centre cell.
@@ -84,14 +88,20 @@ pub struct StructuringElementOperation {
 
 impl std::fmt::Debug for StructuringElementOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StructuringElementOperation").field("element", &self.element).finish()
+        f.debug_struct("StructuringElementOperation")
+            .field("element", &self.element)
+            .finish()
     }
 }
 
 impl StructuringElementOperation {
     /// An operation.
     pub fn new(element: StructuringElement, cell_op: CellOp, accumulate: AccumulateOp) -> Self {
-        StructuringElementOperation { element, cell_op, accumulate }
+        StructuringElementOperation {
+            element,
+            cell_op,
+            accumulate,
+        }
     }
 
     /// Combines each window cell with the element cell at the same place, then folds the
@@ -224,7 +234,11 @@ impl StructuringElementOperation {
         if map.rows() != other.rows() || map.cols() != other.cols() {
             return false;
         }
-        other.cells().iter().zip(map.cells()).any(|(a, b)| a.0 != 0 && b.0 != 0)
+        other
+            .cells()
+            .iter()
+            .zip(map.cells())
+            .any(|(a, b)| a.0 != 0 && b.0 != 0)
     }
 }
 
@@ -235,7 +249,8 @@ mod tests {
 
     fn op(rows: u32, cols: u32) -> StructuringElementOperation {
         let res = Resolution::new(1.0, MapStrategy::Ceil, 0);
-        let se = StructuringElement::new(Cellmap::with_size(res, rows, cols, 1), rows / 2, cols / 2);
+        let se =
+            StructuringElement::new(Cellmap::with_size(res, rows, cols, 1), rows / 2, cols / 2);
         StructuringElementOperation::new(
             se,
             Box::new(|m, s| Cell(m.0 & s.0)),
@@ -250,7 +265,10 @@ mod tests {
         *map.get_cell_mut(1, 1) = Cell(1);
         let out = op(3, 3).diff(&map, MaskStrategy::Full).unwrap();
         // Windows at rows and columns 0..=1, results placed at their centres 1..=2.
-        assert_eq!((out.rows(), out.cols(), out.min_x_loc(), out.min_y_loc()), (2, 2, 1, 1));
+        assert_eq!(
+            (out.rows(), out.cols(), out.min_x_loc(), out.min_y_loc()),
+            (2, 2, 1, 1)
+        );
         assert!(out.cells().iter().all(|c| c.0 == 1));
         assert!(op(3, 3).diff(&map, MaskStrategy::Row).is_err());
     }
