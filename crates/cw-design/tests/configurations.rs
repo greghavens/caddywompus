@@ -249,6 +249,23 @@ fn property_columns_and_titles() {
     assert_eq!(code(d.config_table_cell(&top, 5, 0)), 3);
     d.delete_config_column(&col).unwrap();
     assert_eq!(code(d.config_column_title(&col)), 4);
+
+    // Another component's description is configurable, and the active row's cell
+    // drives it.
+    let occ = d
+        .add_new_component(root, cw_design::types::translation(0.0, 0.0, 0.0))
+        .unwrap();
+    let comp = d.occurrence_component(occ.into()).unwrap();
+    let desc = d
+        .add_config_property_column(&top, comp, PropertyKind::Description)
+        .unwrap();
+    let cell = d
+        .config_row_cell_by_id(&r1, &d.config_column_id(&desc).unwrap())
+        .unwrap()
+        .unwrap();
+    d.set_config_cell_property(&cell, "bracket").unwrap();
+    assert_eq!(d.component_description(comp).unwrap(), "bracket");
+    assert_eq!(code(d.delete_config_column(&desc)), 2);
 }
 
 #[test]
