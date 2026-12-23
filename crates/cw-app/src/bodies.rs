@@ -415,3 +415,19 @@ fn in_triangle(p: Point3, t: &[Point3; 3], n: Vector3) -> bool {
     let (x, y, z) = (s(t[0], t[1]), s(t[1], t[2]), s(t[2], t[0]));
     (x >= 0.0 && y >= 0.0 && z >= 0.0) || (x <= 0.0 && y <= 0.0 && z <= 0.0)
 }
+
+/// The centres of a face's display triangles (cm), for a point on the face and its
+/// centroid.
+#[must_use]
+pub fn face_points(body: &BRepBody, face: FaceId) -> Vec<[f64; 3]> {
+    face_mesh(body.topology(), face, body.is_param_reversed(face))
+        .map(|(tris, _)| {
+            tris.iter()
+                .map(|t| {
+                    let c = |k: fn(&Point3) -> f64| (k(&t[0]) + k(&t[1]) + k(&t[2])) / 3.0;
+                    [c(|p| p.x), c(|p| p.y), c(|p| p.z)]
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
