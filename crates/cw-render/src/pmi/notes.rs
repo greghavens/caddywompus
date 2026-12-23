@@ -562,17 +562,26 @@ impl HoleNoteData {
         true
     }
 
-    /// A value with `hasValue` and 0 asks for the measured value when there is one.
-    fn resolve(v: GeometricValue, measured: Option<f64>) -> GeometricValue {
-        if v.has_value()
-            && v.value() == 0.0
-            && let Some(x) = measured
-        {
-            let mut m = GeometricValue::modeled(x);
-            m.tolerance = v.tolerance;
-            return m;
+    /// Stores a hole value the way every value setter does: a value with `hasValue` is
+    /// refused unless `allowed`; an essentially zero value with `hasValue` takes the modeled
+    /// one when `has_modeled`; a value not essentially the modeled one is flagged as
+    /// overridden. Resets the segments.
+    fn apply_value(
+        &mut self,
+        slot: fn(&mut Self) -> &mut GeometricValue,
+        mut v: GeometricValue,
+        allowed: bool,
+        has_modeled: bool,
+        modeled: Option<f64>,
+        refusal: &'static str,
+    ) -> ApiResult<bool> {
+        if v.has_value() && !allowed {
+            return Err(ApiError::bad_call(refusal));
         }
-        v
+        v.resolve_against(modeled.unwrap_or(0.0), has_modeled);
+        *slot(self) = v;
+        self.regenerate();
+        Ok(true)
     }
 
     /// `diameter`.
@@ -581,21 +590,29 @@ impl HoleNoteData {
         &self.diameter
     }
 
-    /// `diameter` (set): a value of 0 with `hasValue` uses the measured diameter; on the
-    /// input a shaft fit carried in the value's tolerance replaces `shaftTolerance`.
-    /// Resets the segments.
+    /// `diameter` (set): a value of 0 with `hasValue` takes the modeled diameter, and a
+    /// value that is not the modeled one is flagged as overridden. Resets the segments. A
+    /// limits-and-fits value with a shaft class then passes that class, with its limits at
+    /// the value, on as `shaftTolerance`.
     ///
     /// # Errors
-    /// Code 3 for geometry without a diameter.
+    /// Code 3 for a value on the conical part of a complex hole; code 2 when the shaft class
+    /// has no limits at the value (the diameter stays set).
     pub fn set_diameter(&mut self, v: GeometricValue) -> ApiResult<bool> {
-        if self.facts.diameter.is_none() {
-            return Err(ApiError::bad_call("the geometry has no diameter"));
+        let conical = self.facts.is_conical_part;
+        if v.has_value() && conical {
+            return Err(ApiError::bad_call("the hole has no diameter"));
         }
-        if !self.existing && v.tolerance.has_shaft_tolerance_class() {
-            self.shaft_tolerance = v.tolerance.clone();
-        }
-        self.diameter = Self::resolve(v, self.facts.diameter);
+        let mut v = v;
+        v.resolve_against(self.facts.diameter.unwrap_or(0.0), !conical);
+        self.diameter = v;
         self.regenerate();
+        let t = &self.diameter.tolerance;
+        if self.diameter.has_value() && t.has_shaft_tolerance_class() && t.is_limits_fits() {
+            self.shaft_tolerance = t
+                .shaft_fit_at(self.diameter.value())
+                .ok_or_else(|| ApiError::internal("the shaft fit has no limits at this size"))?;
+        }
         Ok(true)
     }
 
@@ -636,17 +653,14 @@ impl HoleNoteData {
         &self.depth
     }
 
-    /// `depth` (set): resets the segments.
+    /// `depth` (set).
     ///
     /// # Errors
-    /// Code 3 for geometry without a depth.
+    /// Code 3 for a value on the conical part of a complex hole.
     pub fn set_depth(&mut self, v: GeometricValue) -> ApiResult<bool> {
-        if self.facts.depth.is_none() {
-            return Err(ApiError::bad_call("the geometry has no depth"));
-        }
-        self.depth = Self::resolve(v, self.facts.depth);
-        self.regenerate();
-        Ok(true)
+        let conical = self.facts.is_conical_part;
+        let modeled = self.facts.depth;
+        self.apply_value(|d| &mut d.depth, v, !conical, !conical, modeled, "the hole has no depth")
     }
 
     /// `radius`.
@@ -655,17 +669,21 @@ impl HoleNoteData {
         &self.radius
     }
 
-    /// `radius` (set): holes that are not through only. Resets the segments.
+    /// `radius` (set).
     ///
     /// # Errors
-    /// Code 3 on a through hole.
+    /// Code 3 for a value while the hole is through.
     pub fn set_radius(&mut self, v: GeometricValue) -> ApiResult<bool> {
-        if self.facts.is_through || self.is_through {
-            return Err(ApiError::bad_call("a through hole has no bottom radius"));
-        }
-        self.radius = Self::resolve(v, self.facts.radius);
-        self.regenerate();
-        Ok(true)
+        let through = self.is_through;
+        let modeled = self.facts.radius;
+        self.apply_value(
+            |d| &mut d.radius,
+            v,
+            !through,
+            modeled.is_some(),
+            modeled,
+            "a through hole has no bottom radius",
+        )
     }
 
     fn no_conical(&self) -> ApiResult<()> {
@@ -744,25 +762,29 @@ impl HoleNoteData {
         &self.thread_depth
     }
 
-    /// `threadDepth` (set): resets the segments.
+    /// `threadDepth` (set): the modeled value is the thread's depth (the hole's depth for a
+    /// full-length thread).
     ///
     /// # Errors
-    /// Code 3 on a conical segment.
+    /// Code 3 for a value on the conical part of a complex hole.
     pub fn set_thread_depth(&mut self, v: GeometricValue) -> ApiResult<bool> {
-        self.no_conical()?;
-        self.thread_depth = Self::resolve(v, self.facts.thread_depth);
-        self.regenerate();
-        Ok(true)
+        let conical = self.facts.is_conical_part;
+        let threaded = self.facts.thread.is_some();
+        let modeled = self.facts.thread_depth;
+        self.apply_value(
+            |d| &mut d.thread_depth,
+            v,
+            !conical,
+            threaded,
+            modeled,
+            "a conical segment has no thread",
+        )
     }
 
-    fn need_kind(&self, kind: HoleType) -> ApiResult<()> {
-        let ok = self.facts.hole_type == Some(kind)
-            || (kind == HoleType::Countersink && self.facts.is_conical_part);
-        if ok {
-            Ok(())
-        } else {
-            Err(ApiError::bad_call("the hole does not have this feature"))
-        }
+    /// Whether the hole has countersink properties: a countersink hole or the conical part
+    /// of a complex hole.
+    fn has_countersink(&self) -> bool {
+        self.facts.hole_type == Some(HoleType::Countersink) || self.facts.is_conical_part
     }
 
     /// Counterbore values: 0 diameter, 1 depth, 2 radius.
@@ -775,23 +797,32 @@ impl HoleNoteData {
         }
     }
 
-    /// Sets a counterbore value (0 diameter, 1 depth, 2 radius); resets the segments.
+    /// Sets a counterbore value (0 diameter, 1 depth, 2 radius).
     ///
     /// # Errors
-    /// Code 3 when the hole is not a counterbore hole.
+    /// Code 3 for a value when the hole is not a counterbore hole (for the radius: has no
+    /// counterbore radius).
     pub fn set_counterbore(&mut self, which: usize, v: GeometricValue) -> ApiResult<bool> {
-        self.need_kind(HoleType::Counterbore)?;
-        let (slot, measured) = match which {
-            0 => (
-                &mut self.counterbore_diameter,
-                self.facts.counterbore_diameter,
-            ),
-            1 => (&mut self.counterbore_depth, self.facts.counterbore_depth),
-            _ => (&mut self.counterbore_radius, self.facts.counterbore_radius),
-        };
-        *slot = Self::resolve(v, measured);
-        self.regenerate();
-        Ok(true)
+        let counterbore = self.facts.hole_type == Some(HoleType::Counterbore);
+        let (slot, ok, modeled): (fn(&mut Self) -> &mut GeometricValue, bool, Option<f64>) =
+            match which {
+                0 => (
+                    |d| &mut d.counterbore_diameter,
+                    counterbore,
+                    self.facts.counterbore_diameter,
+                ),
+                1 => (
+                    |d| &mut d.counterbore_depth,
+                    counterbore,
+                    self.facts.counterbore_depth,
+                ),
+                _ => (
+                    |d| &mut d.counterbore_radius,
+                    self.facts.counterbore_radius.is_some(),
+                    self.facts.counterbore_radius,
+                ),
+            };
+        self.apply_value(slot, v, ok, ok, modeled, "the hole is not a counterbore hole")
     }
 
     /// `countersinkDiameter`.
@@ -800,15 +831,21 @@ impl HoleNoteData {
         &self.countersink_diameter
     }
 
-    /// `countersinkDiameter` (set): resets the segments.
+    /// `countersinkDiameter` (set).
     ///
     /// # Errors
-    /// Code 3 when the hole is not a countersink hole.
+    /// Code 3 for a value when the hole has no countersink.
     pub fn set_countersink_diameter(&mut self, v: GeometricValue) -> ApiResult<bool> {
-        self.need_kind(HoleType::Countersink)?;
-        self.countersink_diameter = Self::resolve(v, self.facts.countersink_diameter);
-        self.regenerate();
-        Ok(true)
+        let ok = self.has_countersink();
+        let modeled = self.facts.countersink_diameter;
+        self.apply_value(
+            |d| &mut d.countersink_diameter,
+            v,
+            ok,
+            ok,
+            modeled,
+            "the hole has no countersink",
+        )
     }
 
     /// `countersinkAngle` (rad).
@@ -817,16 +854,21 @@ impl HoleNoteData {
         &self.countersink_angle
     }
 
-    /// `countersinkAngle` (set): the tolerance is dropped. Resets the segments.
+    /// `countersinkAngle` (set).
     ///
     /// # Errors
-    /// Code 3 when the hole is not a countersink hole.
-    pub fn set_countersink_angle(&mut self, mut v: GeometricValue) -> ApiResult<bool> {
-        self.need_kind(HoleType::Countersink)?;
-        v.tolerance = GeometricValueTolerance::create();
-        self.countersink_angle = Self::resolve(v, self.facts.countersink_angle);
-        self.regenerate();
-        Ok(true)
+    /// Code 3 for a value when the hole has no countersink.
+    pub fn set_countersink_angle(&mut self, v: GeometricValue) -> ApiResult<bool> {
+        let ok = self.has_countersink();
+        let modeled = self.facts.countersink_angle;
+        self.apply_value(
+            |d| &mut d.countersink_angle,
+            v,
+            ok,
+            ok,
+            modeled,
+            "the hole has no countersink",
+        )
     }
 }
 
