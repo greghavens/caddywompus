@@ -775,10 +775,7 @@ impl Refiner {
             }
             let grips = Groups::new(&self.view.surface).grips_of(vertex);
             for g in grips {
-                loop {
-                    let Some(list) = self.active.get(&g) else {
-                        break;
-                    };
+                while let Some(list) = self.active.get(&g) {
                     let mut moved = None;
                     for (i, r) in list.iter().enumerate() {
                         let t = self.target_grip(g, &r.kv);
