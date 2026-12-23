@@ -25,6 +25,9 @@
 use std::collections::BTreeMap;
 
 use crate::error::{MaterialsError, Result};
+use crate::package_meta::{
+    LocalTime, PackageTree, file_fields, member_name, percent_decode, put_member,
+};
 use crate::store::{
     Connection, Reader, Schema, SchemaProperty, StoreProperty, StoreValue, UNSTORED, Writer,
     chain_properties, read_single, write_value,
@@ -582,14 +585,17 @@ impl PackageLibrary {
     }
 }
 
-/// A library package opened for editing: its container, its two record streams and its
-/// table of contents.
+/// A library package opened for editing: its container, its folder tree, its schemas, its
+/// two record streams and its table of contents.
 ///
 /// Writing an asset frees its old definition and instance records (when it had them), then
 /// writes the new definition record and the new instance record in that order, each into
-/// the first free run long enough for it. Closing chains the free blocks of each stream,
-/// writes the table of contents in id byte order and replaces the three members in the
-/// container; every other member is kept as it was.
+/// the first free run long enough for it; the asset's schema chain is registered with the
+/// package. Committing writes, in this order: every registered schema
+/// (`CarbonSchema` only when embodied carbon is enabled), the two streams with their free
+/// blocks chained, the table of contents in id byte order, the stream version table, and
+/// then the folder metadata (see [`crate::package_meta`]). A member that exists keeps its
+/// place; a new member is appended.
 #[derive(Debug, Clone)]
 pub struct PackageFile {
     container: crate::matlib::MatLib,
@@ -597,6 +603,34 @@ pub struct PackageFile {
     definitions: BlockStreamWriter,
     instances: BlockStreamWriter,
     toc: BTreeMap<String, TocEntry>,
+    tree: PackageTree,
+    schemas: BTreeMap<String, Vec<u8>>,
+    library_version: String,
+    embodied_carbon: bool,
+    new_package: bool,
+}
+
+/// The prefix of a value that names a file inside a package.
+pub const PACKAGE_URI_PREFIX: &str = "adp:?asset=";
+
+/// The `embed option` bit that turns resource embedding on.
+pub const EMBED_RESOURCES: u32 = 1;
+/// The `embed option` bit that limits embedding to `thumbnail` values.
+pub const EMBED_THUMBNAILS_ONLY: u32 = 4;
+
+/// The name a resource file gets inside a package: the file's name with `#` written as
+/// `%23` and its extension joined with `_` instead of `.`.
+#[must_use]
+pub fn resource_file_name(path: &str) -> String {
+    let file = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .replace('#', "%23");
+    match file.rsplit_once('.') {
+        Some((stem, ext)) => format!("{stem}_{ext}"),
+        None => format!("{file}_"),
+    }
 }
 
 impl PackageFile {
@@ -604,11 +638,45 @@ impl PackageFile {
         format!("{}/{m}", self.library_id)
     }
 
+    /// Create a new, empty package: package root `package_id`, library folder `library_id`
+    /// with the given `embed option`, and the two empty record streams written at once.
+    #[must_use]
+    pub fn create(
+        package_id: &str,
+        library_id: &str,
+        embed_option: u32,
+        embodied_carbon: bool,
+        now: &LocalTime,
+    ) -> Self {
+        let mut f = Self {
+            container: crate::matlib::MatLib {
+                members: Vec::new(),
+            },
+            library_id: library_id.to_owned(),
+            definitions: BlockStreamWriter::new(),
+            instances: BlockStreamWriter::new(),
+            toc: BTreeMap::new(),
+            tree: PackageTree::new(package_id, library_id, embed_option, now),
+            schemas: BTreeMap::new(),
+            library_version: crate::matlib::ASSET_LIB_VERSION.to_owned(),
+            embodied_carbon,
+            new_package: true,
+        };
+        for m in [members::DEFINITIONS, members::INSTANCES] {
+            f.write_data(m, BlockStreamWriter::new().finish(), now);
+        }
+        f
+    }
+
     /// Open the package whose library folder is `library_id`.
     ///
     /// # Errors
-    /// A stream or the table of contents is missing or malformed.
-    pub fn open(container: crate::matlib::MatLib, library_id: &str) -> Result<Self> {
+    /// A stream, the table of contents or a metadata member is missing or malformed.
+    pub fn open(
+        container: crate::matlib::MatLib,
+        library_id: &str,
+        embodied_carbon: bool,
+    ) -> Result<Self> {
         let get = |m: &str| {
             container
                 .member(&format!("{library_id}/{m}"))
@@ -621,13 +689,52 @@ impl PackageFile {
             .into_iter()
             .map(|e| (e.id.clone(), e))
             .collect();
+        let library_version = get(members::VERSION_TABLE)
+            .or_else(|_| get(members::VERSION_TABLE_OLD))
+            .ok()
+            .and_then(|v| {
+                String::from_utf8_lossy(&v)
+                    .lines()
+                    .find_map(|l| l.strip_prefix("AssetLibVersion:").map(str::to_owned))
+            })
+            .unwrap_or_else(|| crate::matlib::ASSET_LIB_VERSION.to_owned());
+        let prefix = format!("{library_id}/{}", members::SCHEMAS);
+        let schemas = container
+            .members
+            .iter()
+            .filter_map(|m| {
+                let name = percent_decode(m.name.strip_prefix(&prefix)?);
+                let uid = name.strip_suffix(".xml")?.to_owned();
+                (!uid.contains('/')).then(|| (uid, m.data.clone()))
+            })
+            .collect();
+        let tree = PackageTree::read(&container)?;
         Ok(Self {
             container,
             library_id: library_id.to_owned(),
             definitions,
             instances,
             toc,
+            tree,
+            schemas,
+            library_version,
+            embodied_carbon,
+            new_package: false,
         })
+    }
+
+    /// The library folder's `embed option`.
+    #[must_use]
+    pub fn embed_option(&self) -> u32 {
+        match self
+            .tree
+            .folders
+            .get(&self.library_id)
+            .and_then(|f| f.fields.get("embed option"))
+        {
+            Some(crate::package_meta::Field::Uint32(n)) => *n,
+            _ => 0,
+        }
     }
 
     /// The table-of-contents entries, in id byte order.
@@ -635,7 +742,72 @@ impl PackageFile {
         self.toc.values()
     }
 
-    /// Write `asset` (encoded with `schemas`), replacing any asset with the same id.
+    /// The folder tree.
+    #[must_use]
+    pub fn tree(&self) -> &PackageTree {
+        &self.tree
+    }
+
+    /// Write a data file `name` (relative to the library folder, `/`-separated, not
+    /// encoded) with its link fields.
+    fn write_data(&mut self, name: &str, data: Vec<u8>, now: &LocalTime) {
+        let full = self.member_name(name);
+        let (folder, file) = full.rsplit_once('/').unwrap_or(("", full.as_str()));
+        let fields = file_fields(file, now);
+        put_member(&mut self.container, member_name(folder, file), data);
+        let (folder, file) = (folder.to_owned(), file.to_owned());
+        self.tree.add_file(&folder, &file, Some(fields), now);
+    }
+
+    /// Embed the file of every `thumbnail` value of `asset` that is not already inside a
+    /// package, when the library's `embed option` turns embedding on: `resolve` gives the
+    /// bytes of a local file (none when it does not exist). The file goes to
+    /// `Resources/<asset id>/thumbnail/<value index>/<resource file name>` and the value
+    /// becomes the package path of it.
+    pub fn embed_thumbnails(
+        &mut self,
+        asset: &mut PackageAsset,
+        resolve: &dyn Fn(&str) -> Option<Vec<u8>>,
+        now: &LocalTime,
+    ) {
+        let flags = self.embed_option();
+        if flags & EMBED_RESOURCES == 0 || flags & EMBED_THUMBNAILS_ONLY == 0 {
+            return;
+        }
+        let id = asset.entry.id.clone();
+        for p in asset
+            .definition
+            .iter_mut()
+            .chain(asset.instance.iter_mut())
+            .filter(|p| p.id == "thumbnail")
+        {
+            let values = match &mut p.value {
+                Some(StoreValue::TextList(l) | StoreValue::PackageTexture(l)) => l,
+                _ => continue,
+            };
+            for (i, v) in values.iter_mut().enumerate() {
+                if v.is_empty() || v.starts_with(PACKAGE_URI_PREFIX) {
+                    continue;
+                }
+                let source = if v.contains("file:///") {
+                    v.get(8..).unwrap_or("").to_owned()
+                } else {
+                    v.clone()
+                };
+                let Some(bytes) = resolve(&source) else {
+                    continue;
+                };
+                let folder = format!("{}/Resources/{id}/thumbnail/{i}", self.library_id);
+                let file = resource_file_name(&source);
+                put_member(&mut self.container, member_name(&folder, &file), bytes);
+                self.tree.add_file(&folder, &file, None, now);
+                *v = format!("{PACKAGE_URI_PREFIX}/{folder}/{file}");
+            }
+        }
+    }
+
+    /// Write `asset` (encoded with `schemas`), replacing any asset with the same id, and
+    /// register its schema chain.
     ///
     /// # Errors
     /// The asset does not follow its schema chain, or an old record chain is broken.
@@ -654,6 +826,12 @@ impl PackageFile {
         entry.definition_block = self.definitions.write(&d);
         entry.instance_block = self.instances.write(&i);
         self.toc.insert(entry.id.clone(), entry);
+        let mut next = Some(asset.entry.schema.clone());
+        while let Some(name) = next.take() {
+            let Some(s) = schemas.get(&name) else { break };
+            self.schemas.entry(name).or_insert_with(|| s.source.clone());
+            next.clone_from(&s.base);
+        }
         Ok(())
     }
 
@@ -670,31 +848,43 @@ impl PackageFile {
         Ok(true)
     }
 
-    /// Close the streams and return the updated container.
+    /// Commit the package and return the container.
     ///
     /// # Errors
-    /// A table-of-contents string is too long.
-    pub fn finish(self) -> Result<crate::matlib::MatLib> {
-        let entries: Vec<TocEntry> = self.toc.values().cloned().collect();
-        let toc = encode_table_of_contents(&entries)?;
-        let names = [
-            self.member_name(members::DEFINITIONS),
-            self.member_name(members::INSTANCES),
-            self.member_name(members::TABLE_OF_CONTENTS),
-        ];
-        let data = [self.definitions.finish(), self.instances.finish(), toc];
-        let mut container = self.container;
-        for (name, bytes) in names.into_iter().zip(data) {
-            match container.members.iter_mut().find(|m| m.name == name) {
-                Some(m) => m.data = bytes,
-                None => container
-                    .members
-                    .push(crate::matlib::Member { name, data: bytes }),
-            }
+    /// A table-of-contents string is too long, or the schemas or streams cannot be written.
+    pub fn commit(mut self, now: &LocalTime) -> Result<crate::matlib::MatLib> {
+        let schemas: Vec<(String, Vec<u8>)> = self
+            .schemas
+            .iter()
+            .filter(|(n, _)| self.embodied_carbon || n.as_str() != "CarbonSchema")
+            .map(|(n, d)| (n.clone(), d.clone()))
+            .collect();
+        for (name, data) in schemas {
+            self.write_data(&format!("{}{name}.xml", members::SCHEMAS), data, now);
         }
-        Ok(container)
+        let entries: Vec<TocEntry> = self
+            .toc
+            .values()
+            .filter(|e| self.embodied_carbon || e.schema != "CarbonSchema")
+            .cloned()
+            .collect();
+        let toc = encode_table_of_contents(&entries)?;
+        let definitions = std::mem::take(&mut self.definitions).finish();
+        let instances = std::mem::take(&mut self.instances).finish();
+        self.write_data(members::DEFINITIONS, definitions, now);
+        self.write_data(members::INSTANCES, instances, now);
+        self.write_data(members::TABLE_OF_CONTENTS, toc, now);
+        let version = format!(
+            "AssetTableOfContents:{}.1,\nDefinitionIteratorProperties:3.2,\nInstanceProperties:3.2,\nAssetLibVersion:{}\n",
+            if self.embodied_carbon { 5 } else { 3 },
+            self.library_version
+        );
+        self.write_data(members::VERSION_TABLE, version.into_bytes(), now);
+        self.tree.write(&mut self.container, self.new_package);
+        Ok(self.container)
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -783,5 +973,119 @@ mod tests {
         let mut d = stream(&[(b"x", &[0])]);
         d[4..8].copy_from_slice(&0u32.to_le_bytes());
         assert!(stream_records(&d).is_err());
+    }
+
+    const NOW: LocalTime = LocalTime {
+        year: 2026,
+        month: 12,
+        day: 19,
+        hour: 10,
+        minute: 11,
+        second: 10,
+    };
+
+    #[test]
+    fn a_created_package_has_the_product_empty_favourites_members() {
+        let c = PackageFile::create("P", "L", 5, false, &NOW)
+            .commit(&NOW)
+            .unwrap();
+        let names: Vec<&str> = c.members.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "L/AssetData/DefinitionIteratorProperties.bin",
+                "L/AssetData/InstanceProperties.bin",
+                "L/AssetData/AssetTableOfContents.bin",
+                "L/AssetData/StreamVersionTable",
+                "L/AssetData/cnx.xml",
+                "L/cnx.xml",
+                "cnx.xml",
+                "[Content_Types].xml",
+                "design-package.xml",
+                "L/AssetData/core.xml",
+                "L/Schemas/core.xml",
+                "L/core.xml",
+                "core.xml",
+            ]
+        );
+        assert_eq!(
+            c.member("L/AssetData/InstanceProperties.bin").unwrap(),
+            crate::matlib::empty_property_stream()
+        );
+        assert!(
+            c.member("L/AssetData/AssetTableOfContents.bin")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            c.member("L/AssetData/StreamVersionTable").unwrap(),
+            b"AssetTableOfContents:3.1,\nDefinitionIteratorProperties:3.2,\nInstanceProperties:3.2,\nAssetLibVersion:1.0\n"
+        );
+        let cnx = String::from_utf8(c.member("L/AssetData/cnx.xml").unwrap().to_vec()).unwrap();
+        let class = crate::package_meta::RESOURCE_CLASS;
+        assert_eq!(
+            cnx,
+            format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\" ?><root version=\"1\" name=\"root\"><group name=\"default\">{}</group></root>",
+                [
+                    ("AssetTableOfContents", "AssetTableOfContents.bin"),
+                    ("DefinitionIteratorProperties", "DefinitionIteratorProperties.bin"),
+                    ("InstanceProperties", "InstanceProperties.bin"),
+                    ("StreamVersionTable", "StreamVersionTable"),
+                ]
+                .iter()
+                .map(|(l, f)| format!("<link name=\"{l}\" class=\"{class}\"><time name=\"created\">2026-12-19T10:11:10Z</time><bool name=\"interop%20content\">0</bool><uri name=\"name\">{f}</uri><string name=\"type\">application/octet-stream</string></link>"))
+                .collect::<String>()
+            )
+        );
+    }
+
+    #[test]
+    fn thumbnails_are_embedded_under_the_asset_property_and_index() {
+        let mut f = PackageFile::create("P", "L", 5, false, &NOW);
+        let mut a = PackageAsset {
+            entry: TocEntry {
+                id: "A_x:1".into(),
+                kind: "materialappearance".into(),
+                definition_block: u32::MAX,
+                instance_block: u32::MAX,
+                schema: "S".into(),
+            },
+            definition: vec![StoreProperty {
+                id: "thumbnail".into(),
+                value: Some(StoreValue::TextList(vec![
+                    "file:///C:/t/77ab Steel #2.png".into(),
+                    "adp:?asset=/X/y".into(),
+                    "/missing.png".into(),
+                ])),
+                connection: None,
+            }],
+            instance: Vec::new(),
+        };
+        let resolve = |p: &str| (p == "C:/t/77ab Steel #2.png").then(|| vec![1u8, 2]);
+        f.embed_thumbnails(&mut a, &resolve, &NOW);
+        let Some(StoreValue::TextList(v)) = &a.definition[0].value else {
+            panic!()
+        };
+        assert_eq!(
+            v,
+            &[
+                "adp:?asset=/L/Resources/A_x:1/thumbnail/0/77ab Steel %232_png",
+                "adp:?asset=/X/y",
+                "/missing.png"
+            ]
+        );
+        let c = f.commit(&NOW).unwrap();
+        let member = "L/Resources/A_x:1/thumbnail/0/77ab%20Steel%20%25232_png";
+        assert_eq!(c.member(member).unwrap(), [1, 2]);
+        let links = String::from_utf8(
+            c.member("L/Resources/A_x:1/thumbnail/0/cnx.xml")
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(links.contains("<link name=\"77ab%20Steel%20%25232_png\" class=\""));
+        assert!(links.ends_with("\"></link></group></root>"));
+        assert_eq!(c.members[2].name, member);
     }
 }
