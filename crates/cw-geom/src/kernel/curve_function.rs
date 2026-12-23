@@ -13,7 +13,8 @@ const SIDE_RIGHT: i32 = 0x52;
 
 /// A function along a curve.
 #[derive(Clone, Debug)]
-pub(crate) struct CurveFunction<'a> {
+pub struct CurveFunction<'a> {
+    /// The curve searched.
     pub curve: &'a KernelCurve,
     /// The parameter range searched.
     pub range: Interval,
@@ -30,7 +31,7 @@ pub(crate) struct CurveFunction<'a> {
 impl<'a> CurveFunction<'a> {
     /// The function along `curve` over `range`; an empty `range` stands for the curve's own
     /// range inside the cube `±10·resabs/resnor` about the origin.
-    pub(crate) fn new(curve: &'a KernelCurve, range: Interval) -> Self {
+    pub fn new(curve: &'a KernelCurve, range: Interval) -> Self {
         let bc = super::bounded::BoundedCurve::new(curve, range);
         Self {
             curve,
@@ -44,7 +45,7 @@ impl<'a> CurveFunction<'a> {
 
     /// The curve parameter and evaluation side for the function's parameter `t` and the
     /// root finder's side code.
-    pub(crate) fn curve_param(&self, t: f64, side: i32) -> (f64, i8) {
+    pub fn curve_param(&self, t: f64, side: i32) -> (f64, i8) {
         let s: i8 = match side {
             SIDE_LEFT => -1,
             SIDE_RIGHT => 1,
@@ -54,7 +55,7 @@ impl<'a> CurveFunction<'a> {
     }
 
     /// The curve point for the sample `v`.
-    pub(crate) fn cvec(&self, v: &Fval) -> Cvec<'a> {
+    pub fn cvec(&self, v: &Fval) -> Cvec<'a> {
         let t = if self.reversed { -v.t } else { v.t };
         Cvec::new(self.curve, t, v.side)
     }
@@ -62,7 +63,7 @@ impl<'a> CurveFunction<'a> {
     /// The kernel's test that two samples are the same: within `1e-11` in parameter, or
     /// within a parameter step of at most 1 over which the first point's speed moves less
     /// than the point tolerance and the two points lie within it.
-    pub(crate) fn fvals_equal(&self, a: &Fval, b: &Fval) -> bool {
+    pub fn fvals_equal(&self, a: &Fval, b: &Fval) -> bool {
         let dt = b.t - a.t;
         if dt < 1e-11 {
             return true;
@@ -94,7 +95,7 @@ impl<'a> CurveFunction<'a> {
     /// The kernel's test that the sample `v` and the parameter `t`, a step `dt` away, are the
     /// same: within `1e-11`, or within a step of at most 1 over which the point moves, to
     /// first and to second order, less than the point tolerance.
-    pub(crate) fn fval_equals_param(&self, v: &Fval, dt: f64) -> bool {
+    pub fn fval_equals_param(&self, v: &Fval, dt: f64) -> bool {
         if dt < 1e-11 {
             return true;
         }
@@ -113,7 +114,7 @@ impl<'a> CurveFunction<'a> {
     }
 
     /// Whether the range searched is one whole period of a periodic curve.
-    pub(crate) fn periodic(&mut self) -> bool {
+    pub fn periodic(&mut self) -> bool {
         if let Some(p) = self.periodic {
             return p;
         }
@@ -124,7 +125,7 @@ impl<'a> CurveFunction<'a> {
     }
 
     /// Whether the range searched closes on itself.
-    pub(crate) fn closed(&mut self) -> bool {
+    pub fn closed(&mut self) -> bool {
         if self.periodic() {
             return true;
         }
@@ -134,7 +135,7 @@ impl<'a> CurveFunction<'a> {
     }
 
     /// The function's period: the curve's, when the range searched is a whole period.
-    pub(crate) fn period(&mut self) -> f64 {
+    pub fn period(&mut self) -> f64 {
         if self.periodic() {
             self.curve.param_period()
         } else {
@@ -144,7 +145,7 @@ impl<'a> CurveFunction<'a> {
 
     /// How far the curve's direction turns over the range searched: none for a straight, the
     /// range's length for an ellipse.
-    pub(crate) fn turning_angle(&mut self) -> f64 {
+    pub fn turning_angle(&mut self) -> f64 {
         if let Some(a) = self.turning {
             return a;
         }
@@ -172,7 +173,7 @@ impl<'a> CurveFunction<'a> {
 
     /// Whether `[lo, hi]` (`hi` absent for the whole range) is short enough, or the curve
     /// straight enough over the range, for the root search to treat it in one piece.
-    pub(crate) fn safe_interval(&mut self, lo: &Fval, hi: Option<&Fval>) -> bool {
+    pub fn safe_interval(&mut self, lo: &Fval, hi: Option<&Fval>) -> bool {
         let whole = match hi {
             None => true,
             Some(h) => self.range.length() * 0.5 <= h.t - lo.t,
@@ -182,7 +183,7 @@ impl<'a> CurveFunction<'a> {
 }
 
 /// A root function along a curve: the kernel's `CURVE_FUNCTION` and the functions built on it.
-pub(crate) trait CurveRoot<'a>: RootFunction {
+pub trait CurveRoot<'a>: RootFunction {
     /// The curve function underneath.
     fn curve_fn(&self) -> &CurveFunction<'a>;
 
@@ -223,13 +224,13 @@ pub(crate) trait CurveRoot<'a>: RootFunction {
 }
 
 /// The length of a vector, as the kernel's `vector::len` sums it.
-pub(crate) fn vlen(a: [f64; 3]) -> f64 {
+pub fn vlen(a: [f64; 3]) -> f64 {
     ((a[0] * a[0] + a[1] * a[1]) + a[2] * a[2]).sqrt()
 }
 
 /// The SSE `minsd` and `maxsd`: the first operand when it compares below (above) the second,
 /// otherwise the second.
-pub(crate) fn minsd(a: f64, b: f64) -> f64 {
+pub fn minsd(a: f64, b: f64) -> f64 {
     if a < b { a } else { b }
 }
 fn maxsd(a: f64, b: f64) -> f64 {
@@ -267,7 +268,7 @@ fn cubic_inconsistent(a: &Fval, b: &Fval) -> bool {
 /// knots, and searches each step for roots; then post-processes the roots. `parts`, when
 /// positive, caps the step at that fraction of the span.
 #[allow(clippy::neg_cmp_op_on_partial_ord, clippy::too_many_lines)]
-pub(crate) fn seek<'a, F: CurveRoot<'a> + ?Sized>(f: &mut F, lo: &Fval, hi: &Fval, parts: i32) {
+pub fn seek<'a, F: CurveRoot<'a> + ?Sized>(f: &mut F, lo: &Fval, hi: &Fval, parts: i32) {
     if lo.t > hi.t - RESMCH {
         find_roots(f, lo, hi);
         return;
