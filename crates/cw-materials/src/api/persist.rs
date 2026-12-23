@@ -16,7 +16,9 @@ use std::path::Path;
 use cw_math::{Matrix4, Point3, Vector3};
 
 use super::appearance::texture_props;
-use super::asset::{ApiAsset, ApiProperty, AssetKind, Choice, Connection, PropKind, PropValue};
+use super::asset::{
+    ApiAsset, ApiProperty, Aspect, AssetKind, Choice, Connection, PropKind, PropValue,
+};
 use super::design::{BodyRecord, DesignEntry, DesignState};
 use super::texmap::{BodyKind, Layer2d, TextureMapping, WoodLayer};
 use super::wide::Wide;
@@ -124,6 +126,10 @@ fn w_value(out: &mut String, v: &PropValue) {
             out.push_str("{\"colors\":");
             w_list(out, v, |o, c| w_list(o, c, |o2, f| w_f64(o2, *f)));
         }
+        PropValue::Vectors(v) => {
+            out.push_str("{\"vectors\":");
+            w_list(out, v, |o, c| w_list(o, c, |o2, f| w_f64(o2, *f)));
+        }
         PropValue::Choice(c) => {
             let _ = write!(out, "{{\"choice\":{c}");
         }
@@ -213,6 +219,13 @@ fn w_asset(out: &mut String, a: &ApiAsset) {
     w_list(out, &a.properties, w_property);
     out.push_str(",\"parts\":");
     w_list(out, &a.parts, w_asset);
+    out.push_str(",\"aspects\":");
+    w_list(out, &a.aspects, |o, x| match x {
+        Aspect::Appearance => o.push_str("\"appearance\""),
+        Aspect::Part(i) => {
+            let _ = write!(o, "{i}");
+        }
+    });
     out.push_str(",\"appearance\":");
     match &a.appearance {
         Some(app) => w_asset(out, app),
@@ -488,6 +501,19 @@ fn r_value(j: &Json) -> Result<PropValue> {
             .collect::<Result<_>>()?;
         return Ok(PropValue::Colors(colors));
     }
+    if let Some(v) = j.get("vectors") {
+        let vectors = as_arr(v)?
+            .iter()
+            .map(|c| {
+                let c = as_arr(c)?;
+                if c.len() != 3 {
+                    return Err(err("vector needs three components"));
+                }
+                Ok([num(&c[0])?, num(&c[1])?, num(&c[2])?])
+            })
+            .collect::<Result<_>>()?;
+        return Ok(PropValue::Vectors(vectors));
+    }
     if let Some(v) = j.get("choice") {
         return Ok(PropValue::Choice(int(v)?));
     }
@@ -591,6 +617,15 @@ fn r_asset(j: &Json) -> Result<ApiAsset> {
             .map(r_asset)
             .collect::<Result<_>>()?,
         appearance,
+        aspects: arr(j, "aspects")?
+            .iter()
+            .map(|x| match x {
+                Json::Str(s) if s == "appearance" => Ok(Aspect::Appearance),
+                n => Ok(Aspect::Part(
+                    usize::try_from(int(n)?).map_err(|_| err("aspect"))?,
+                )),
+            })
+            .collect::<Result<_>>()?,
     })
 }
 
