@@ -70,6 +70,9 @@ pub(super) struct Prepared {
 pub(super) enum Shape {
     /// No pieces: the constraint is solved as itself.
     Direct,
+    /// No pieces and never met: it contributes no rows (a symmetry of two points on one
+    /// body).
+    Empty,
     /// Pieces that are never re-snapped.
     Single,
     /// Point-point stick: `[A ~ stick, stick end ~ B]`.
@@ -397,6 +400,20 @@ impl ConstraintSystem {
                     (self.next_seq(), coincidence(s, lp(end), b, *local2)),
                 ];
                 (Shape::Stick { value: v }, pieces)
+            }
+            Constraint2D::MirroredPoints {
+                geom,
+                local1,
+                local2,
+                line1,
+                line1_body,
+                line2,
+                line2_body,
+            } if line1_body == line2_body => {
+                let (Some(b1), Some(b2)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                self.mirrored_points(id, b1, *local1, b2, *local2, *line1_body, *line1, *line2)
             }
             Constraint2D::PointLineDistance {
                 point,
@@ -1049,6 +1066,7 @@ impl ConstraintSystem {
                 continue;
             }
             match self.prepared.get(&id) {
+                Some(p) if p.shape == Shape::Empty => {}
                 Some(p) if !p.pieces.is_empty() => {
                     for (seq, piece) in &p.pieces {
                         let mut piece = piece.clone();
@@ -1074,14 +1092,166 @@ impl ConstraintSystem {
         out
     }
 
+    /// The symmetry of point `l1` on `b1` and point `l2` on `b2` about line `a → b` on
+    /// body `lb` (its value is zero). Both points on one body: no pieces, never met. A
+    /// point on the line's body: the other point coincides with its mirror image, fixed
+    /// on that body. Otherwise a helper stick keeps both points on one line
+    /// perpendicular to the symmetry line (parallel to its normal, through the points'
+    /// midpoint), unless each point already sits on such a line by a zero point-line
+    /// distance to the line's body; and the points are equally far from the line, on
+    /// opposite sides.
+    #[allow(clippy::too_many_arguments)]
+    fn mirrored_points(
+        &mut self,
+        id: usize,
+        b1: usize,
+        l1: Local,
+        b2: usize,
+        l2: Local,
+        lb: usize,
+        a: Local,
+        b: Local,
+    ) -> (Shape, Vec<(u64, Constraint2D)>) {
+        if b1 == b2 {
+            return (Shape::Empty, Vec::new());
+        }
+        let (p1, p2) = (self.world_point(b1, l1), self.world_point(b2, l2));
+        let la = self.world_point(lb, a);
+        let dir = self.world_point(lb, b).minus(la).unit();
+        let n = V2::new(-dir.y, dir.x);
+        let mirror = |p: V2<f64>| p.minus(n.scale(2.0 * dir.cross(p.minus(la))));
+        if b1 == lb || b2 == lb {
+            let (on, local, other, image) = if b1 == lb {
+                (b2, l2, b1, mirror(p1))
+            } else {
+                (b1, l1, b2, mirror(p2))
+            };
+            let fixed = to_local(self.pose_of(other), image);
+            let piece = coincidence(on, local, other, fixed);
+            return (Shape::Single, vec![(self.next_seq(), piece)]);
+        }
+        let mut pieces = Vec::new();
+        if !self.points_on_perpendiculars(b1, p1, b2, p2, lb, dir) {
+            let s = HELPER_BASE + self.new_helper(id, false);
+            // The helper sits at the identity pose: its local frame is the world's.
+            let mid = p1.plus(p2).scale(0.5);
+            let along = Local::dir(n.x, n.y);
+            let line_dir = dir_to_local(self.pose_of(lb), n);
+            pieces.push((
+                self.next_seq(),
+                Constraint2D::Parallel {
+                    geom: pair(s, lb),
+                    dir1: along,
+                    dir2: line_dir,
+                },
+            ));
+            for (body, local) in [(b1, l1), (b2, l2)] {
+                pieces.push((
+                    self.next_seq(),
+                    Constraint2D::PointOnLine {
+                        geom: pair(body, s),
+                        point: local,
+                        line1: lp(mid),
+                        line2: lp(mid.plus(n)),
+                    },
+                ));
+            }
+        }
+        // The second point against the line reversed.
+        let back = Local::pt(2.0 * a.x - b.x, 2.0 * a.y - b.y);
+        pieces.push((
+            self.next_seq(),
+            Constraint2D::EqualPointLineDistances {
+                geom: pair(b1, lb),
+                point1: l1,
+                point1_body: b1,
+                line1a: a,
+                line1b: b,
+                line1_body: lb,
+                point2: l2,
+                point2_body: b2,
+                line2a: a,
+                line2b: back,
+                line2_body: lb,
+                absolute: false,
+            },
+        ));
+        (Shape::Single, pieces)
+    }
+
+    /// Whether each point already sits on a line perpendicular to direction `dir`: the
+    /// first zero point-line distance between the point's body and body `lb` (no dimension
+    /// variable) has its point within the linear tolerance of the point and its line
+    /// perpendicular to `dir`.
+    fn points_on_perpendiculars(
+        &self,
+        b1: usize,
+        p1: V2<f64>,
+        b2: usize,
+        p2: V2<f64>,
+        lb: usize,
+        dir: V2<f64>,
+    ) -> bool {
+        let lin = self.tol.linear_tolerance();
+        let ang = self.tol.angular_tolerance();
+        let on_one = |body: usize, at: V2<f64>| {
+            let found = self.constraints.iter().find_map(|(h, c)| match c {
+                Constraint2D::PointLineDistance {
+                    point,
+                    point_body,
+                    line1,
+                    line1_body,
+                    line2,
+                    value,
+                    ..
+                } if value.abs() < lin
+                    && !self.dim_vars.contains_key(&h.id)
+                    && ((*point_body == body && *line1_body == lb)
+                        || (*point_body == lb && *line1_body == body)) =>
+                {
+                    Some((*point, *point_body, *line1, *line2, *line1_body))
+                }
+                _ => None,
+            });
+            let Some((point, pb, line1, line2, line_b)) = found else {
+                return false;
+            };
+            let q = self.world_point(pb, point);
+            let d = self
+                .world_point(line_b, line2)
+                .minus(self.world_point(line_b, line1))
+                .unit();
+            q.minus(at).len() <= lin && d.dot(dir).abs() <= ang
+        };
+        on_one(b1, p1) && on_one(b2, p2)
+    }
+
     /// The attach order of a user constraint.
     pub(super) fn seq_of(&self, id: usize) -> u64 {
         self.seqs.get(&id).copied().unwrap_or(u64::MAX)
     }
 
+    /// Whether an active constraint was built as never met (see [`Shape::Empty`]).
+    pub(super) fn has_never_met(&self) -> bool {
+        self.constraints.iter().any(|(h, _)| {
+            h.active
+                && self
+                    .prepared
+                    .get(&h.id)
+                    .is_some_and(|p| p.shape == Shape::Empty)
+        })
+    }
+
     /// Whether the constraint behind handle `id` is met: every piece of a compound, or the
-    /// constraint itself.
+    /// constraint itself; never for one built as never met.
     pub(super) fn handle_met(&self, id: usize, c: &Constraint2D) -> bool {
+        if self
+            .prepared
+            .get(&id)
+            .is_some_and(|p| p.shape == Shape::Empty)
+        {
+            return false;
+        }
         self.expand([(id, c)])
             .iter()
             .all(|(_, p)| self.constraint_met(p))
