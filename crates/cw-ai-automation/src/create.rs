@@ -115,12 +115,23 @@ fn feature_class(feature_type: &str) -> Option<FeatureClass> {
     }
 }
 
-/// Runs one Create call (§4).
+/// Runs one Create call (§4) with no geometry kernel attached.
 pub fn run(
     design: &mut Design,
     args: &Value,
     tokens: &mut TokenCache,
     buffers: &TokenBufferStore,
+) -> Value {
+    run_with_geometry(design, args, tokens, buffers, None)
+}
+
+/// Runs one Create call (§4); `geometry` answers for the body, face and edge tokens.
+pub fn run_with_geometry(
+    design: &mut Design,
+    args: &Value,
+    tokens: &mut TokenCache,
+    buffers: &TokenBufferStore,
+    geometry: Option<&dyn crate::geometry::GeometrySeam>,
 ) -> Value {
     let Some(feature_type) = arg_str(args, "featureType") else {
         return failure_object("missing required property featureType");
@@ -157,9 +168,10 @@ pub fn run(
             "constructionPlane is unavailable: the design layer has no construction-plane class",
         ),
         "shell" => failure_object("shell is unavailable: the design layer has no shell class"),
-        "selectionSet" => {
-            failure_object("selectionSet is unavailable: the design layer has no selection-set API")
-        }
+        "selectionSet" => match object.as_object() {
+            Some(map) => crate::selection_sets::create(design, args, map, tokens, geometry),
+            None => unreachable!("the object is built as a map"),
+        },
         "material" => {
             failure_object("material is unavailable: the design layer has no material system")
         }
