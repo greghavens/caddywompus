@@ -50,7 +50,7 @@ fn position(p: &mut dyn Problems, law: &Law, t: f64, side: Option<i32>) -> Resul
 }
 
 /// The law's first derivative at `t` as a vector (the kernel's `evaluateDR_V`).
-fn tangent(p: &mut dyn Problems, law: &Law, t: f64) -> Result<[f64; 3]> {
+pub(crate) fn tangent(p: &mut dyn Problems, law: &Law, t: f64) -> Result<[f64; 3]> {
     let d = derivative(p, law, 0)?;
     if d.return_dim()? == 1 {
         let v = eval_p(p, &d, &[PROBE], None)?;
