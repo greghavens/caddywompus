@@ -12,6 +12,8 @@ pub const MIN_DIST: f64 = 1.0000000000000002e-06;
 /// Its square.
 pub const MIN_DIST_SQ: f64 = MIN_DIST * MIN_DIST;
 
+pub mod subdivision;
+
 type V3 = [f64; 3];
 type V2 = [f64; 2];
 
@@ -85,7 +87,7 @@ pub fn dist_point_segment(p: V2, a: V2, b: V2) -> f64 {
     } else {
         let da = ((a[1] - p[1]).powi(2) + (a[0] - p[0]).powi(2)).sqrt();
         let db = ((b[1] - p[1]).powi(2) + (b[0] - p[0]).powi(2)).sqrt();
-        da.min(db)
+        if db <= da { db } else { da }
     }
 }
 
