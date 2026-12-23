@@ -119,11 +119,11 @@ impl Group {
         for p in &mut self.0 {
             match p {
                 Piece::Line(a, b, _) => {
-                    *a = *a + d;
-                    *b = *b + d;
+                    *a += d;
+                    *b += d;
                 }
-                Piece::Arc { center, .. } | Piece::Circle(center, _) => *center = *center + d,
-                Piece::Text { at, .. } => *at = *at + d,
+                Piece::Arc { center, .. } | Piece::Circle(center, _) => *center += d,
+                Piece::Text { at, .. } => *at += d,
             }
         }
     }
