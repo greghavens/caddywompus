@@ -739,6 +739,185 @@ pub(crate) fn get_root<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval) 
     Some(cur)
 }
 
+/// The kernel's search for where the function's derivative vanishes between `a` and `b`,
+/// whose derivatives have opposite signs: steps from the quadratic or cubic fit of the
+/// derivative, secant steps on the derivative and bisection. With `direction` set, a sample
+/// that crosses zero towards the side the stretch does not lie on ends the search at once.
+/// The result is marked a tangency, unless the search ended on such a crossing.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+pub(crate) fn extreme<F: RootFunction + ?Sized>(
+    f: &mut F,
+    a: &Fval,
+    b: &Fval,
+    direction: bool,
+) -> Option<Fval> {
+    let (mut x0, mut f0, mut g0, mut x1, mut f1, mut g1);
+    let start = if a.f[1].abs() > b.f[1].abs() {
+        (x0, f0, g0, x1, f1, g1) = (b.t, b.f[0], b.f[1], a.t, a.f[0], a.f[1]);
+        *b
+    } else {
+        (x0, f0, g0, x1, f1, g1) = (a.t, a.f[0], a.f[1], b.t, b.f[0], b.f[1]);
+        *a
+    };
+    let lo_lim = RESNOR + a.t;
+    let hi_lim = b.t - RESNOR;
+    let eps = f.epsilon();
+    let (mut up, mut down) = (false, false);
+    if direction {
+        if f0 > eps && f1 > eps {
+            up = true;
+        } else if -eps > f0 && -eps > f1 {
+            down = true;
+        }
+    }
+    let mut mode = 4;
+    if a.f[2] != NULL_VALUE
+        && !(a.f[2].abs() > (RESNOR * a.f[1]).abs())
+        && b.f[2] != NULL_VALUE
+        && !big(b.f[2], b.f[1])
+    {
+        mode = 6;
+    }
+    let mut best: Option<Fval> = None;
+    let mut stall = 0;
+    let mut cur = start;
+    let mut iter = 0;
+    let finish = |r: Option<Fval>, best: Option<Fval>| -> Option<Fval> {
+        let mut r = r?;
+        if let Some(bst) = best
+            && r.f[1] != NULL_VALUE
+            && bst.t != r.t
+            && r.f[1].abs() > bst.f[1].abs()
+        {
+            r = bst;
+        }
+        r.set_tangent();
+        Some(r)
+    };
+    loop {
+        if g0 == 0.0 {
+            return finish(Some(cur), best);
+        }
+        let dx = x1 - x0;
+        let mut w = 0.5;
+        if mode == 6 {
+            let q = (g0 - g1) * dx;
+            if RESMCH > q.abs() {
+                mode = 4;
+            } else {
+                w = ((f1 - f0) - dx * g1) / q;
+                if 0.0 > w || w > 1.0 {
+                    mode = 4;
+                    w = 0.5;
+                }
+            }
+        }
+        if mode == 4 {
+            let pa = dx * g0;
+            let pb = dx * g1;
+            let c = (pa + pb) * 3.0 + (f0 - f1) * 6.0;
+            if !(c.abs() > RESNOR) {
+                mode = 1;
+            } else {
+                let mut d = (c - pa) - pb;
+                d *= d;
+                d -= pa * 4.0 * pb;
+                let mut sq = if d > 0.0 { d.sqrt() } else { 0.0 };
+                if 0.0 > pb {
+                    sq = -sq;
+                }
+                let e = (c + pa) - pb;
+                w = if e * sq > 0.0 {
+                    ((e + sq) * 0.5) / c
+                } else {
+                    (pa + pa) / (e - sq)
+                };
+                if 0.0 > w || w > 1.0 {
+                    mode = 1;
+                    w = 0.5;
+                }
+            }
+        }
+        if mode == 1 {
+            let den = g0 - g1;
+            if den == 0.0 {
+                w = 0.5;
+            } else {
+                w = g0 / den;
+                if 0.0 > w || w > 1.0 {
+                    mode = 2;
+                    w = 0.5;
+                }
+            }
+        }
+        let st = dx * w;
+        let t = st + x0;
+        if t == cur.t {
+            return finish(Some(cur), best);
+        }
+        let side = if lo_lim > t {
+            SIDE_RIGHT
+        } else if t > hi_lim {
+            SIDE_LEFT
+        } else {
+            SIDE_ANY
+        };
+        let new = f.fval(t, side);
+        if f.state().abort != 0 {
+            return None;
+        }
+        let new = new?;
+        if new.f[1] == NULL_VALUE {
+            return finish(Some(new), best);
+        }
+        if !(st.abs() > RESNOR) {
+            return finish(Some(new), best);
+        }
+        if (down && new.f[0] > eps) || (up && -eps > new.f[0]) {
+            return Some(new);
+        }
+        if (down && new.f[0] > -eps) || (up && eps > new.f[0]) {
+            best = Some(new);
+        }
+        let sgn = (f1 - f0) * g0 * st;
+        let r = if sgn > 0.0 { g1 } else { g0 };
+        if new.f[1].abs() > r.abs() * 0.2 {
+            stall += 1;
+        } else {
+            stall = 0;
+        }
+        if mode == 2 || mode == 6 || (mode == 1 && iter % 3 == 0) {
+            mode = 4;
+            stall = 0;
+        } else if stall == 2 {
+            mode = if mode == 1 || iter % 4 == 0 { 2 } else { 1 };
+            stall = 0;
+        } else if iter > 30 && iter % 5 == 0 {
+            mode = 2;
+        }
+        let (fn_, g) = (new.f[0], new.f[1]);
+        if 0.0 > g * g0 {
+            if g0.abs() > g.abs() {
+                (x1, f1, g1) = (x0, f0, g0);
+                (x0, f0, g0) = (t, fn_, g);
+                best = Some(new);
+            } else {
+                (x1, f1, g1) = (t, fn_, g);
+            }
+        } else if g.abs() > g1.abs() {
+            (x0, f0, g0) = (x1, f1, g1);
+            (x1, f1, g1) = (t, fn_, g);
+        } else {
+            (x0, f0, g0) = (t, fn_, g);
+        }
+        cur = new;
+        iter += 1;
+        if iter >= 100 {
+            return finish(Some(cur), best);
+        }
+    }
+}
+
 /// [`monotonic`] where both ends are flat: `df` is the change in value across the stretch.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
 fn monotonic_flat_ends<F: RootFunction + ?Sized>(
