@@ -34,13 +34,13 @@ const KNOT_DIFFERENCE_TOLERANCE: f64 = 1e-11;
 /// Evaluates a non-periodic curve at `t`: the point and derivatives up to `order`, in the
 /// kernel's arithmetic, looking from the side facing the middle of the range. `None` for a
 /// periodic curve.
-pub(crate) fn evaluate(c: &NurbsCurve<Point3>, t: f64, order: usize) -> Option<Vec<[f64; 3]>> {
+pub fn evaluate(c: &NurbsCurve<Point3>, t: f64, order: usize) -> Option<Vec<[f64; 3]>> {
     evaluate_sided(c, t, order, 0)
 }
 
 /// As [`evaluate`], looking from above (`side` `1`), from below (`-1`) or, for `0`, from the
 /// side facing the middle of the range.
-pub(crate) fn evaluate_sided(
+pub fn evaluate_sided(
     c: &NurbsCurve<Point3>,
     t: f64,
     order: usize,
@@ -57,10 +57,7 @@ pub(crate) fn evaluate_sided(
 /// first leg runs from the first control point to the second and each later leg from the
 /// point the previous leg started after to the next point (so the second leg starts at the
 /// first point).
-pub(crate) fn turning_angle(
-    curve: &super::curve::KernelCurve,
-    range: &super::interval::Interval,
-) -> f64 {
+pub fn turning_angle(curve: &super::curve::KernelCurve, range: &super::interval::Interval) -> f64 {
     let super::curve::KernelCurve::Spline { curve, .. } = curve else {
         return 0.0;
     };
@@ -101,7 +98,7 @@ pub(crate) fn turning_angle(
 /// knot range and period, and the step is first moved by whole periods so that `prev` lies
 /// in the range. Returns whether `*t` is at a knot afterwards: moved back onto the first knot
 /// more than `1e-10` past `prev`, or already within `1e-10` of one.
-pub(crate) fn pull_back_to_knot(
+pub fn pull_back_to_knot(
     reversed: bool,
     periodic: Option<(Interval, f64)>,
     prev: f64,
@@ -156,7 +153,7 @@ pub(crate) fn pull_back_to_knot(
 /// `hi = hi > p ? hi : p`). The weights play no part: the kernel only looks at them, and
 /// splits the curve where one is not positive, for curves it stores weighted, which a
 /// converted curve is not.
-pub(crate) fn control_box(c: &NurbsCurve<Point3>, tol: f64) -> Bbox {
+pub fn control_box(c: &NurbsCurve<Point3>, tol: f64) -> Bbox {
     let rational = c.is_rational();
     let hw = c.homogeneous_points();
     let mut lo = [0.0; 3];
@@ -187,17 +184,21 @@ pub(crate) fn control_box(c: &NurbsCurve<Point3>, tol: f64) -> Bbox {
 /// A spline curve as the kernel holds it: unweighted control points with their weights
 /// beside them (none for a polynomial curve), its knots and its degree.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Bs3 {
+pub struct Bs3 {
+    /// The degree.
     pub degree: usize,
+    /// The knots.
     pub knots: Vec<f64>,
+    /// The control points, unweighted.
     pub points: Vec<[f64; 3]>,
+    /// The weights, for a rational curve.
     pub weights: Option<Vec<f64>>,
 }
 
 impl Bs3 {
     /// The kernel's copy of a curve: each control point taken back from its weighted form as
     /// `Pw·(1/w)`.
-    pub(crate) fn from_nurbs(c: &NurbsCurve<Point3>) -> Self {
+    pub fn from_nurbs(c: &NurbsCurve<Point3>) -> Self {
         let rational = c.is_rational();
         let hw = c.homogeneous_points();
         let points = hw
@@ -220,7 +221,7 @@ impl Bs3 {
     }
 
     /// The point and derivatives up to `order` at `t`, as [`evaluate_sided`] works them out.
-    pub(crate) fn evaluate_sided(&self, t: f64, order: usize, side: i8) -> Vec<[f64; 3]> {
+    pub fn evaluate_sided(&self, t: f64, order: usize, side: i8) -> Vec<[f64; 3]> {
         let p = self.degree;
         let n = self.points.len();
         let kn = &self.knots[..];
@@ -332,7 +333,7 @@ impl Bs3 {
     ///   `α' = (α·w[i+1]) / w`.
     /// - Reaching multiplicity `p + 1` duplicates the point the curve passes through at `t`.
     #[allow(clippy::neg_cmp_op_on_partial_ord, clippy::needless_range_loop)] // The kernel's NaN outcome; parallel arrays.
-    pub(crate) fn insert_knot(&mut self, t: f64, mult: usize, tol: f64) -> (usize, f64) {
+    pub fn insert_knot(&mut self, t: f64, mult: usize, tol: f64) -> (usize, f64) {
         let n = self.knots.len();
         let (first, last) = (self.knots[0], self.knots[n - 1]);
         if tol > t - first || tol > last - t {
@@ -439,7 +440,7 @@ impl Bs3 {
     ///   distances to the ends when it exceeds `0.001`, and never below `1e-10`; `1e-10`
     ///   when `|P'(t)|` is not above the absolute resolution.
     #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
-    pub(crate) fn kernel_split(self, t: f64) -> (Option<Self>, Option<Self>) {
+    pub fn kernel_split(self, t: f64) -> (Option<Self>, Option<Self>) {
         let (lo, hi, _) = self.kernel_split_free(t, None);
         (lo, hi)
     }
@@ -450,7 +451,7 @@ impl Bs3 {
     /// tangent line at its old distance `d` from the replaced end — `point − d·T` below the
     /// cut, `d·T + point` above it.
     #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
-    pub(crate) fn kernel_split_meeting(
+    pub fn kernel_split_meeting(
         self,
         t: f64,
         end: Option<([f64; 3], [f64; 3])>,
@@ -737,7 +738,7 @@ impl Bs3 {
 
     /// The curve's spans, between successive distinct knots of its parameter range, in
     /// order.
-    pub(crate) fn spans(&self) -> Vec<Interval> {
+    pub fn spans(&self) -> Vec<Interval> {
         let p = self.degree;
         let range = &self.knots[p..self.knots.len() - p];
         let mut out = Vec::new();
@@ -759,7 +760,7 @@ impl Bs3 {
     ///   within `tol`) and the curve is cut there; if it already had that multiplicity
     ///   there is no piece below and nothing above.
     #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
-    pub(crate) fn split(mut self, t: f64, tol: f64) -> (Option<Self>, Option<Self>) {
+    pub fn split(mut self, t: f64, tol: f64) -> (Option<Self>, Option<Self>) {
         let first = self.knots[0];
         let last = self.knots[self.knots.len() - 1];
         if !(first + tol < t) {
