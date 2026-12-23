@@ -66,7 +66,7 @@ pub struct MatchContext<E: Ord> {
 
 /// Naming information as a map key, ordered the way naming information orders.
 #[derive(Clone, Debug)]
-struct TagInfoKey(TagInfo);
+pub(crate) struct TagInfoKey(pub(crate) TagInfo);
 
 impl PartialEq for TagInfoKey {
     fn eq(&self, other: &Self) -> bool {
