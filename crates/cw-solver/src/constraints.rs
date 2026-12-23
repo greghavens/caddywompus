@@ -344,8 +344,14 @@ pub enum Constraint2D {
     },
     /// Tangency of two circles, external (centres `r1 + r2` apart) or internal (`|r1 − r2|`
     /// apart). With fixed radii it is solved through the pieces of that centre distance;
-    /// with a variable radius its one row is the centre distance minus the target.
-    TangentCircles { geom: BodyPair, internal: bool },
+    /// with a variable radius its one row is the centre distance minus the target. A
+    /// `gap` beyond the linear tolerance moves the circles that far apart (inward for a
+    /// negative gap) at their tangent points.
+    TangentCircles {
+        geom: BodyPair,
+        internal: bool,
+        gap: f64,
+    },
     /// Tangency of the line `line1 line2` on body a and the circle carried by body b (centred
     /// on its origin). With a fixed radius it is solved through pieces on a helper stick
     /// (see the compound build); with a variable radius its one row is the distance from
@@ -698,6 +704,7 @@ impl Constraint2D {
             | Self::CircleDistance { value, .. }
             | Self::SignedCircleDistance { value, .. }
             | Self::OffsetCircles { value, .. }
+            | Self::TangentCircles { gap: value, .. }
             | Self::DirectionAngle { value, .. } => Some(*value),
             _ => None,
         }
@@ -713,6 +720,7 @@ impl Constraint2D {
             | Self::SignedPointLineDistance { value, .. }
             | Self::CircleDistance { value, .. }
             | Self::SignedCircleDistance { value, .. }
+            | Self::TangentCircles { gap: value, .. }
             | Self::OffsetCircles { value, .. }
             | Self::DirectionAngle { value, .. } => Some(value),
             _ => None,
@@ -774,6 +782,7 @@ impl Constraint2D {
                 | Self::SignedPointLineDistance { .. }
                 | Self::CircleDistance { .. }
                 | Self::SignedCircleDistance { .. }
+                | Self::TangentCircles { .. }
                 | Self::OffsetCircles { .. }
                 | Self::DirectionAngle { .. }
         )
@@ -1401,7 +1410,7 @@ impl Constraint2D {
                     w1.dot(w2) - target.cos()
                 };
             }
-            Self::TangentCircles { geom, internal } => {
+            Self::TangentCircles { geom, internal, .. } => {
                 let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
                 let c1 = ctx.pose(a).origin();
                 let c2 = ctx.pose(b).origin();
@@ -1873,6 +1882,7 @@ mod tests {
                 body_b: Some(1),
             },
             internal: false,
+            gap: 0.0,
         };
         let mut out = Vec::new();
         ext.residuals(0, pose_fn(&bs, &rs), &mut out);
@@ -1883,6 +1893,7 @@ mod tests {
                 body_b: Some(1),
             },
             internal: true,
+            gap: 0.0,
         };
         int.residuals(0, pose_fn(&bs, &rs), &mut out);
         assert!((out[0] - 2.0).abs() < 1e-12); // 3 - |1-2| = 2
