@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::tag_info::TagInfo;
+use crate::uv_data::FaceUvDataComputer;
 
 /// The match options of a context made without bodies.
 pub const DEFAULT_MATCH_OPTIONS: u32 = 5;
@@ -25,8 +26,8 @@ pub struct RichMatchResult<E> {
     pub confidence: u32,
 }
 
-/// What matching runs under.
-#[derive(Debug)]
+/// What matching runs under. A copy carries every field, the caches included.
+#[derive(Clone, Debug)]
 pub struct MatchContext<E: Ord> {
     /// The history the model lives in.
     pub hs: Option<u64>,
@@ -58,6 +59,9 @@ pub struct MatchContext<E: Ord> {
     pub tag_index_result_map: BTreeMap<i32, Vec<RichMatchResult<E>>>,
     /// The edges found for each face.
     face_edges: BTreeMap<E, BTreeSet<E>>,
+    /// The parameter-direction computer vertex matching uses; without one, each vertex
+    /// match makes its own.
+    pub uv_computer: Option<FaceUvDataComputer<E>>,
 }
 
 /// Naming information as a map key, ordered the way naming information orders.
@@ -108,6 +112,7 @@ impl<E: Ord + Copy> Default for MatchContext<E> {
             tag_info_results: BTreeMap::new(),
             tag_index_result_map: BTreeMap::new(),
             face_edges: BTreeMap::new(),
+            uv_computer: None,
         }
     }
 }
@@ -256,6 +261,22 @@ impl<E: Ord + Copy> MatchContext<E> {
             .map(Vec::as_slice)
     }
 
+    /// Records the results for a tag index. Index -1 is not recorded; an index already
+    /// recorded keeps its first results.
+    pub fn record_tag_index_result_map(&mut self, index: i32, results: &[RichMatchResult<E>]) {
+        if index == -1 {
+            return;
+        }
+        self.tag_index_result_map
+            .entry(index)
+            .or_insert_with(|| results.to_vec());
+    }
+
+    /// The results recorded for a tag index.
+    pub fn find_tag_index_result_map(&self, index: i32) -> Option<&[RichMatchResult<E>]> {
+        self.tag_index_result_map.get(&index).map(Vec::as_slice)
+    }
+
     /// The results recorded for each tag index.
     pub fn tag_index_result_map(&mut self) -> &mut BTreeMap<i32, Vec<RichMatchResult<E>>> {
         &mut self.tag_index_result_map
@@ -311,5 +332,21 @@ mod tests {
         assert_eq!(c.find_entity_info(1), Some((2, 3)));
         c.find_face_edges(7).insert(8);
         assert!(c.find_face_edges(7).contains(&8));
+    }
+
+    #[test]
+    fn tag_index_results_skip_minus_one_and_keep_the_first() {
+        let mut c: MatchContext<u32> = MatchContext::default();
+        let r = |e| RichMatchResult {
+            entity: e,
+            confidence: 1,
+        };
+        c.record_tag_index_result_map(-1, &[r(1)]);
+        assert!(c.find_tag_index_result_map(-1).is_none());
+        c.record_tag_index_result_map(3, &[r(1)]);
+        c.record_tag_index_result_map(3, &[r(2)]);
+        assert_eq!(c.find_tag_index_result_map(3), Some(&[r(1)][..]));
+        let copy = c.clone();
+        assert_eq!(copy.find_tag_index_result_map(3), Some(&[r(1)][..]));
     }
 }
