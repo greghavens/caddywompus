@@ -298,8 +298,16 @@ impl Kernel for TableKernel {
     }
     fn edge_point_distance(&self, edge: usize, point: V3) -> f64 {
         let e = &self.edges[edge];
-        let d = [e.end[0] - e.start[0], e.end[1] - e.start[1], e.end[2] - e.start[2]];
-        let w = [point[0] - e.start[0], point[1] - e.start[1], point[2] - e.start[2]];
+        let d = [
+            e.end[0] - e.start[0],
+            e.end[1] - e.start[1],
+            e.end[2] - e.start[2],
+        ];
+        let w = [
+            point[0] - e.start[0],
+            point[1] - e.start[1],
+            point[2] - e.start[2],
+        ];
         let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
         let t = if dd > 0.0 {
             ((w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / dd).clamp(0.0, 1.0)
