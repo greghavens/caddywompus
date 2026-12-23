@@ -1618,3 +1618,64 @@ fn a_constant_variable_past_its_bound_fails_the_solve() {
         assert!((x.hypot(y) - 3.0).abs() < 1e-9, "body {b}");
     }
 }
+
+fn mirrored(a: usize, b: usize) -> Constraint2D {
+    // About the x axis of grounded body 0.
+    Constraint2D::MirroredPoints {
+        geom: pair(a, b),
+        local1: Local::pt(0.0, 0.0),
+        local2: Local::pt(0.0, 0.0),
+        line1: Local::pt(0.0, 0.0),
+        line1_body: 0,
+        line2: Local::pt(1.0, 0.0),
+        line2_body: 0,
+    }
+}
+
+#[test]
+fn mirrored_points_on_two_bodies_end_mirror_images() {
+    let mut s = anchored_pair();
+    s.add_body(RigidBody::new(2, 1.0, -3.0, 0.0));
+    s.add_constraint(mirrored(1, 2)).unwrap();
+    s.solve().unwrap();
+    let (x1, y1, _) = pose(&s, 1);
+    let (x2, y2, _) = pose(&s, 2);
+    assert!(
+        (x1 - x2).abs() < 1e-9 && (y1 + y2).abs() < 1e-9,
+        "({x1}, {y1}) ({x2}, {y2})"
+    );
+}
+
+#[test]
+fn a_point_on_the_line_body_pins_the_other_to_its_image() {
+    // The first point is (3, 4) on the grounded line body itself.
+    let mut s = anchored_pair();
+    s.add_constraint(Constraint2D::MirroredPoints {
+        geom: pair(0, 1),
+        local1: Local::pt(3.0, 4.0),
+        local2: Local::pt(0.0, 0.0),
+        line1: Local::pt(0.0, 0.0),
+        line1_body: 0,
+        line2: Local::pt(1.0, 0.0),
+        line2_body: 0,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    assert!(close(pose(&s, 1), (3.0, -4.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn mirrored_points_on_one_body_are_never_met() {
+    let mut s = anchored_pair();
+    s.add_constraint(Constraint2D::MirroredPoints {
+        geom: pair(1, 1),
+        local1: Local::pt(0.0, 1.0),
+        local2: Local::pt(0.0, -1.0),
+        line1: Local::pt(0.0, 0.0),
+        line1_body: 0,
+        line2: Local::pt(1.0, 0.0),
+        line2_body: 0,
+    })
+    .unwrap();
+    assert!(s.solve().is_err());
+}
