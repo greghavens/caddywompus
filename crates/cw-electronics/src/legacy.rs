@@ -523,13 +523,19 @@ mod tests {
             set_rule_value_by_name(&mut set, &mut d, "rlMinPadInner", "1mm", 2),
             Some(true)
         );
-        assert_eq!(set.builtin(28).unwrap().sizing, None);
+        assert_eq!(
+            set.builtin(28).unwrap().sizing,
+            crate::rule::Sizing::for_kind(crate::rule::RuleKind(15))
+        );
         // A bad useDiameter fails at the first holder; the second is not tried.
         assert_eq!(
             set_rule_value_by_name(&mut set, &mut d, "useDiameter", "x", 0),
             Some(false)
         );
-        assert_eq!(set.builtin(30).unwrap().sizing, None);
+        assert_eq!(
+            set.builtin(30).unwrap().sizing,
+            crate::rule::Sizing::for_kind(RuleKind(15))
+        );
     }
 
     #[test]
