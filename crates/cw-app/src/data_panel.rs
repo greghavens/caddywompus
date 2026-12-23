@@ -202,10 +202,10 @@ impl Shell {
         // The header: the folder name and Close Data Panel.
         let header = Rect::from_min_size(full.min, vec2(full.width(), size::APP_BAR));
         ui.painter().rect_filled(header, 0.0, pal.surface_300);
-        let title = panel
-            .folder
-            .file_name()
-            .map_or_else(|| panel.folder.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let title = panel.folder.file_name().map_or_else(
+            || panel.folder.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
         ui.painter().text(
             pos2(header.left() + 12.0, header.center().y),
             Align2::LEFT_CENTER,
@@ -213,7 +213,10 @@ impl Shell {
             FontId::proportional(font::BODY),
             pal.text,
         );
-        let close = Rect::from_center_size(pos2(header.right() - 16.0, header.center().y), vec2(16.0, 16.0));
+        let close = Rect::from_center_size(
+            pos2(header.right() - 16.0, header.center().y),
+            vec2(16.0, 16.0),
+        );
         icons::paint(ui.painter(), close, Icon::Close, pal.icon);
         if ui
             .interact(close, ui.scope_id().with("dp-close"), Sense::click())
@@ -283,8 +286,7 @@ impl Shell {
                 {
                     acts.push(Act::MakeFolder(name.clone()));
                 }
-                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                {
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     acts.push(Act::MakeFolder(String::new()));
                 }
             });
@@ -351,7 +353,11 @@ impl Shell {
                             Stroke::new(1.0, pal.palette_border()),
                             egui::StrokeKind::Inside,
                         );
-                        let icon = if e.is_folder { Icon::Folder } else { Icon::Component };
+                        let icon = if e.is_folder {
+                            Icon::Folder
+                        } else {
+                            Icon::Component
+                        };
                         icons::paint(ui.painter(), icons::centred(thumb, 32.0), icon, pal.icon);
                         ui.painter().text(
                             pos2(r.center().x, thumb.bottom() + 4.0),
@@ -388,10 +394,17 @@ impl Shell {
                     if resp.hovered() {
                         ui.painter().rect_filled(r, 0.0, pal.hover);
                     }
-                    let icon = if e.is_folder { Icon::Folder } else { Icon::Component };
+                    let icon = if e.is_folder {
+                        Icon::Folder
+                    } else {
+                        Icon::Component
+                    };
                     icons::paint(
                         ui.painter(),
-                        Rect::from_min_size(pos2(r.left() + 6.0, r.center().y - 12.0), vec2(24.0, 24.0)),
+                        Rect::from_min_size(
+                            pos2(r.left() + 6.0, r.center().y - 12.0),
+                            vec2(24.0, 24.0),
+                        ),
                         icon,
                         pal.icon,
                     );
@@ -427,7 +440,12 @@ impl Shell {
                 Act::Choose => {
                     if let Some(f) = rfd::FileDialog::new()
                         .set_title("Open Folder")
-                        .set_directory(&self.data_panel.as_ref().map_or_else(default_folder, |p| p.folder.clone()))
+                        .set_directory(
+                            &self
+                                .data_panel
+                                .as_ref()
+                                .map_or_else(default_folder, |p| p.folder.clone()),
+                        )
                         .pick_folder()
                         && let Some(p) = self.data_panel.as_mut()
                     {
