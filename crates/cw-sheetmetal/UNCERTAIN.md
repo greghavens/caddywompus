@@ -211,15 +211,21 @@ thickness 0.0015 cm) is asserted by the active pin.
 §22.1: an empty rename fails with code 3 and preserves the name; the message is not in the
 dumped string table (the null-name literal `"Invalid sheetmetalrule name"` is a different
 throw site).
-**Modeled:** the null-check literal `"Invalid name"` (code 3).
-**Checked (2026-12-21, decompiled):** no empty-name validation exists anywhere in the dumped
-rename chain — the raw name path throws only on a NULL name (`"Invalid name"`,
-code 3, line 0x40) and on duplicates; the by-name lookup returns null for `""`; the Na-side
-`ruleName` setter copies unconditionally. §22.1's "empty rename fails code 3" is
-not reproducible from the dumped bodies; the working hypothesis is that an empty string
-arrives as NULL through the JSON bridge. The pin stands on the modeled null-check literal.
-**Needs:** oracle capture of the empty-rename message.
-**Pin:** `empty_rename_message`.
+**Settled (2026-12-22, decompiled): the empty rename SUCCEEDS.** The rename setter
+(`Xl::Fusion::SheetMetalRule::name_raw`) rejects a name only on a NULL pointer
+(`"Invalid name"`, code 3, line 0x40) and on duplicates (`"Invalid name, rule already
+exists"`, code 3, line 0x41). An empty string is a valid non-NULL pointer on every bridge:
+the C++ wrapper passes `value.c_str()`, the JS binding (`name__set`) extracts into an SSO
+buffer, and the JSON/RPC string extraction (`Ns::JSONRef::asHString`) fills a `std::string`
+— all yield a valid empty pointer, never NULL. The by-name lookup (`itemByName`, vtable
+slot 0xd0) compares lengths and finds no empty-named rule, so the duplicate check passes and
+the rename commits, leaving the rule named `""`. The Na-side `ruleName` setter copies
+unconditionally and the Na layers carry no `"Invalid name"` literal. §22.1's "empty rename
+fails code 3" is not reproducible from the dumped bodies; the JSON-bridge NULL hypothesis is
+refuted. The model accepts an empty rename; the NULL gate is unreachable from the `&str`
+API.
+**Needs:** nothing further.
+**Pin:** `empty_rename_succeeds` (active regression test, no longer ignored).
 
 ### SM-13 — rename does not move the default preference
 §4.2 residue: whether renaming the rule that holds the library's active-rule preference moves
