@@ -50,9 +50,20 @@ pub struct TableKernel {
     pub loops: Vec<TLoop>,
     pub edges: Vec<TEdge>,
     pub normals_at: HashMap<usize, V3>,
+    pub fillet_radii: HashMap<usize, f64>,
 }
 
 impl TableKernel {
+    /// The edge `step` places from `edge` around the partner loop of `edge`.
+    fn partner_neighbour(&self, edge: usize, step: isize) -> Option<usize> {
+        let lp = self.edges.get(edge)?.partner_loop?;
+        let edges = &self.loops[lp].edges;
+        let i = edges.iter().position(|e| *e == edge)?;
+        let n = isize::try_from(edges.len()).ok()?;
+        let j = (isize::try_from(i).ok()? + step).rem_euclid(n);
+        edges.get(usize::try_from(j).ok()?).copied()
+    }
+
     /// Adds a face with one outer loop over `edges` and returns its index; the edges
     /// get the loop as coedge loop, or as partner loop when they already have one.
     pub fn face(&mut self, surface: i32, edges: &[usize]) -> usize {
@@ -294,6 +305,18 @@ impl Kernel for TableKernel {
                     .into_iter()
                     .any(|e| self.edge_vertices(e).contains(&vertex))
             })
+            .collect()
+    }
+    fn edge_partner_next_edge(&self, edge: usize) -> Option<usize> {
+        self.partner_neighbour(edge, 1)
+    }
+    fn edge_partner_previous_edge(&self, edge: usize) -> Option<usize> {
+        self.partner_neighbour(edge, -1)
+    }
+    fn fillet_radius(&self, faces: &[usize]) -> HashMap<usize, f64> {
+        faces
+            .iter()
+            .filter_map(|f| self.fillet_radii.get(f).map(|r| (*f, *r)))
             .collect()
     }
     fn vertex_edges(&self, vertex: usize) -> Vec<usize> {
