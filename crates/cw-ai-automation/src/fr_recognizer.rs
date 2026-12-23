@@ -193,6 +193,128 @@ pub fn recognize_feature(
     }
 }
 
+/// `areFeaturesIntersecting`: whether the features' faces share a vertex.
+#[must_use]
+pub fn are_features_intersecting(
+    k: &dyn Kernel,
+    a: &crate::fr_feature::FrFeature,
+    b: &crate::fr_feature::FrFeature,
+) -> bool {
+    let mine: Vec<usize> = a.faces.iter().flat_map(|f| k.face_vertices(*f)).collect();
+    b.faces
+        .iter()
+        .any(|f| k.face_vertices(*f).iter().any(|v| mine.contains(v)))
+}
+
+/// `mergeFeatures`: adds the faces of `from`, with their roles, to `into`.
+pub fn merge_features(
+    into: &mut crate::fr_feature::FrFeature,
+    from: &crate::fr_feature::FrFeature,
+) {
+    for (face, role) in &from.face_roles {
+        into.add_face(*face, *role);
+    }
+}
+
+/// Folds each feature selected by `pick` into the first earlier kept one `same`
+/// matches and whose faces it does not touch; the folded features leave the list.
+fn combine_kind(
+    k: &dyn Kernel,
+    features: &mut Vec<FoundFeature>,
+    pick: impl Fn(&FoundFeature) -> bool,
+    same: impl Fn(&FoundFeature, &FoundFeature) -> bool,
+    check_touch: bool,
+) {
+    let mut kept: Vec<usize> = Vec::new();
+    let mut dropped: Vec<usize> = Vec::new();
+    for i in 0..features.len() {
+        if !pick(&features[i]) {
+            continue;
+        }
+        let target = kept.iter().copied().find(|&g| {
+            same(&features[g], &features[i])
+                && (!check_touch
+                    || !are_features_intersecting(k, features[g].base(), features[i].base()))
+        });
+        match target {
+            Some(g) => {
+                let from = features[i].base().clone();
+                merge_features(features[g].base_mut(), &from);
+                dropped.push(i);
+            }
+            None => kept.push(i),
+        }
+    }
+    for i in dropped.into_iter().rev() {
+        features.remove(i);
+    }
+}
+
+/// `combineFeatures`: for each targeted kind, joins features that are one feature
+/// in the model: constant fillets of the same radius, chamfers of the same type
+/// and distances (two-distance chamfers either way round), when they do not touch;
+/// and simple flat-bottomed holes of one diameter on one axis.
+pub fn combine_features(k: &dyn Kernel, m: &mut FrFeatureManager) {
+    use crate::feature_hole::hole_types;
+    use crate::recognition_geometry::{biparallel, equivalent_double_values, sub};
+    let near = equivalent_double_values;
+    if m.is_in_target_features_map(flags::FILLET as i32) {
+        combine_kind(
+            k,
+            &mut m.features,
+            |f| matches!(f, FoundFeature::Fillet(x) if x.get_fillet_type() == 0),
+            |g, f| match (g, f) {
+                (FoundFeature::Fillet(g), FoundFeature::Fillet(f)) => {
+                    let r = f.get_radius_vec().first().copied().unwrap_or(0.0);
+                    g.get_radius_vec().first().is_some_and(|gr| near(*gr, r))
+                }
+                _ => false,
+            },
+            true,
+        );
+    }
+    if m.is_in_target_features_map(flags::CHAMFER as i32) {
+        combine_kind(
+            k,
+            &mut m.features,
+            |f| matches!(f, FoundFeature::Chamfer(c) if c.chamfer_type == 0 || c.chamfer_type == 2),
+            |g, f| match (g, f) {
+                (FoundFeature::Chamfer(g), FoundFeature::Chamfer(f)) => {
+                    if g.chamfer_type != f.chamfer_type {
+                        return false;
+                    }
+                    if f.chamfer_type == 0 {
+                        return near(f.major_dist, g.major_dist);
+                    }
+                    (near(f.major_dist, g.major_dist) && near(f.minor_dist, g.minor_dist))
+                        || (near(f.major_dist, g.minor_dist) && near(f.minor_dist, g.major_dist))
+                }
+                _ => false,
+            },
+            true,
+        );
+    }
+    if m.is_in_target_features_map(types::HOLE) {
+        combine_kind(
+            k,
+            &mut m.features,
+            |f| {
+                matches!(f, FoundFeature::Hole(h)
+                    if h.hole_type == hole_types::SIMPLE && h.tip_angle == 0.0)
+            },
+            |g, f| match (g, f) {
+                (FoundFeature::Hole(g), FoundFeature::Hole(f)) => {
+                    near(f.diameter, g.diameter)
+                        && biparallel(f.direction, g.direction, 1e-6)
+                        && biparallel(sub(f.center, g.center), g.direction, 1e-6)
+                }
+                _ => false,
+            },
+            false,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +402,41 @@ mod tests {
         let r = recognize_feature(&mut body, &mut m, 0, types::SWEEP);
         assert_eq!(r, RecognitionResult::Done);
         assert!(m.features.is_empty());
+    }
+
+    fn hole(face: usize, center: [f64; 3]) -> FoundFeature {
+        let mut h = crate::feature_hole::FeatureHole::new();
+        h.base.add_face(face, 101);
+        h.center = center;
+        h.direction = [0.0, 0.0, 1.0];
+        h.diameter = 0.5;
+        FoundFeature::Hole(h)
+    }
+
+    #[test]
+    fn simple_holes_on_one_axis_are_combined_into_the_first() {
+        let k = TableKernel::default();
+        let mut m = FrFeatureManager::default();
+        m.add_target_feature_type(types::HOLE);
+        m.features = vec![
+            hole(1, [0.0, 0.0, 0.0]),
+            hole(2, [3.0, 0.0, 0.0]),
+            hole(3, [0.0, 0.0, 5.0]),
+        ];
+        combine_features(&k, &mut m);
+        assert_eq!(m.features.len(), 2);
+        assert_eq!(m.features[0].base().faces, vec![1, 3]);
+        assert_eq!(m.features[1].base().faces, vec![2]);
+    }
+
+    #[test]
+    fn untargeted_kinds_are_not_combined() {
+        let k = TableKernel::default();
+        let mut m = FrFeatureManager {
+            features: vec![hole(1, [0.0, 0.0, 0.0]), hole(3, [0.0, 0.0, 5.0])],
+            ..FrFeatureManager::default()
+        };
+        combine_features(&k, &mut m);
+        assert_eq!(m.features.len(), 2);
     }
 }
