@@ -11,6 +11,7 @@
 // The kernel's comparisons are negated ones in places, and NaN goes where they send it.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use crate::cyclide::{self, Cyc};
 use crate::law::{Kind, Law};
 use crate::problem::{LawError, Result, truncate};
 use crate::registry::Class;
@@ -22,10 +23,11 @@ pub(crate) const RESNOR: f64 = 1e-10;
 const PI: f64 = std::f64::consts::PI;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 
-const PAST_INPUTS: LawError = LawError::Crash("a law reads more inputs than it is given");
+pub(crate) const PAST_INPUTS: LawError =
+    LawError::Crash("a law reads more inputs than it is given");
 const NO_LAW: LawError = LawError::Crash("a missing law is used");
 
-fn hard(code: u32) -> LawError {
+pub(crate) fn hard(code: u32) -> LawError {
     LawError::Hard(code)
 }
 
@@ -595,6 +597,20 @@ fn multiple(
             Ok(out)
         }
         C::ConicTroughLine => Err(hard(96000)),
+        C::ConicLine => {
+            let p = m_p(nth(subs, 0)?, x, side)?;
+            let v = m_v(nth(subs, 1)?, x, side)?;
+            let e = first(nth(subs, 2)?, x, side)?;
+            let f = first(nth(subs, 3)?, x, side)?;
+            Ok(crate::roots::conic_line(p, v, e, f)?.to_vec())
+        }
+        C::Cyclide => Ok(Cyc::of(subs.ok_or(NO_LAW)?)?.point(x)?.to_vec()),
+        C::CyclidePerp => Ok(cyclide::perp(&Cyc::of(subs.ok_or(NO_LAW)?)?, count > 3, x)?.to_vec()),
+        C::Dcyclide => {
+            let subs = subs.ok_or(NO_LAW)?;
+            let (n1, n2) = cyclide::orders(subs)?;
+            Ok(cyclide::dcyclide(&Cyc::of(subs)?, n1, n2, x)?.to_vec())
+        }
         _ => Err(LawError::Unported("evaluating this multiple class")),
     }
 }
