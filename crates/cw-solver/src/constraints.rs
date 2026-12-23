@@ -534,6 +534,22 @@ pub enum Constraint2D {
         param: usize,
         bias: Option<Local>,
     },
+    /// Point `point` on body A on B-spline `curve` (in body B's frame), at the curve
+    /// parameter held by auxiliary variable `param`. Two equation rows, the point minus the
+    /// curve point at the parameter; the met row is their distance, met at or below the
+    /// linear tolerance. The parameter starts at the curve point closest to `bias` (in the
+    /// curve's frame) and is re-snapped to the point's closest curve point before each
+    /// solve when the point is farther than the linear tolerance from it. With `fixed` set
+    /// to a fraction `f`, the parameter is pinned at `(1 − f)·lo + f·hi` of the curve's
+    /// range: it is never moved and has no column.
+    PointOnBSpline {
+        geom: BodyPair,
+        point: Local,
+        curve: crate::geom::BSpline,
+        param: usize,
+        bias: Local,
+        fixed: Option<f64>,
+    },
     /// Point-point distance driven by dimension variable `var`: one row `d − |v|`, none
     /// while `d²` is below `1e-18`. Its derivative along the variable is taken as `−1`
     /// whatever the variable's sign.
@@ -634,6 +650,7 @@ impl Constraint2D {
             | Self::SymmetricLines { geom, .. }
             | Self::PointOnEllipse { geom, .. }
             | Self::PointOnPolyline { geom, .. }
+            | Self::PointOnBSpline { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
             | Self::PointLineVarDistance { geom, .. }
             | Self::SignedPointLineVarDistance { geom, .. }
@@ -706,7 +723,7 @@ impl Constraint2D {
             | Self::OffsetCirclesVar { .. } => 2,
             Self::SignedCircleDistance { .. } => 3,
             Self::PointOnEllipse { .. } => 2,
-            Self::PointOnPolyline { .. } => 2,
+            Self::PointOnPolyline { .. } | Self::PointOnBSpline { .. } => 2,
             _ => 1,
         }
     }
@@ -797,7 +814,9 @@ impl Constraint2D {
         match self {
             Self::SignedCircleDistance { sqrt, .. } => sqrt,
             Self::PointOnEllipse { param, .. } => std::slice::from_ref(param),
-            Self::PointOnPolyline { param, .. } => std::slice::from_ref(param),
+            Self::PointOnPolyline { param, .. } | Self::PointOnBSpline { param, .. } => {
+                std::slice::from_ref(param)
+            }
             _ => &[],
         }
     }
@@ -866,7 +885,7 @@ impl Constraint2D {
             | Self::PointOnEllipse { .. } => 14,
             Self::OffsetCircles { .. } | Self::OffsetCirclesVar { .. } => 3,
             Self::EqualPointLineDistances { .. } => 13,
-            Self::PointOnPolyline { .. } => 10,
+            Self::PointOnPolyline { .. } | Self::PointOnBSpline { .. } => 10,
         }
     }
 
@@ -903,6 +922,7 @@ impl Constraint2D {
             Self::SymmetricLines { .. } => "SymmetricLines",
             Self::PointOnEllipse { .. } => "PointOnEllipse",
             Self::PointOnPolyline { .. } => "PointOnPolyline",
+            Self::PointOnBSpline { .. } => "PointOnBSpline",
             Self::AngleLimit { .. } => "AngleLimit",
             Self::PointPointVarDistance { .. } => "PointPointVarDistance",
             Self::PointLineVarDistance { .. } => "PointLineVarDistance",
@@ -1018,6 +1038,7 @@ impl Constraint2D {
             | Self::AngleLimit { geom, .. }
             | Self::PointOnEllipse { geom, .. }
             | Self::PointOnPolyline { geom, .. }
+            | Self::PointOnBSpline { geom, .. }
             | Self::SymmetricLines { geom, .. }
             | Self::SymmetricDirections { geom, .. }
             | Self::SymmetricCircles { geom, .. }
@@ -1647,6 +1668,32 @@ impl Constraint2D {
                 let t = R::c(ctx.aux(*param).v());
                 let p = pt(geom.body_a.unwrap(), *point);
                 let e = ctx.pose(geom.body_b.unwrap()).point_r(polyline.point_at(t));
+                let d = p.minus(e);
+                if equations {
+                    out[0] = d.x;
+                    out[1] = d.y;
+                } else {
+                    out[0] = d.len();
+                }
+            }
+            Self::PointOnBSpline {
+                geom,
+                point,
+                curve,
+                param,
+                fixed,
+                ..
+            } => {
+                // A pinned parameter enters as a constant: it has no column.
+                let t = if fixed.is_some() {
+                    R::c(ctx.aux(*param).v())
+                } else {
+                    ctx.aux(*param)
+                };
+                let p = pt(geom.body_a.unwrap(), *point);
+                let e = ctx
+                    .pose(geom.body_b.unwrap())
+                    .point_r(curve.eval(t, ctx.lin())[0]);
                 let d = p.minus(e);
                 if equations {
                     out[0] = d.x;
