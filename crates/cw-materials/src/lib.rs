@@ -1,4 +1,4 @@
-//! Material and appearance libraries for Fusion design archives: the SPD container format
+//! Material and appearance libraries for design archives: the SPD container format
 //! (`library.spdc`, `prism_library.spdc`), the asset/property data model it carries, and the
 //! behaviors of the small XML side-cars and `MaterialLibraryMigrator`.
 //!
@@ -8,7 +8,7 @@
 //! reader/writer.
 //!
 //! ```
-//! // The checksum of a stored segment, computed with the primary/secondary seeds Fusion uses.
+//! // The checksum of a stored segment, computed with the container's primary/secondary seeds.
 //! let hash = cw_materials::checksum::checksum(b"some stored segment bytes");
 //! // An independent vector from the verified model: the empty input finalizes to this
 //! // constant (seeds 0xdeadbeef/0 plus length 0).
@@ -17,10 +17,14 @@
 //! assert_ne!(hash, cw_materials::checksum::checksum(b"some stored segment beyts"));
 //! ```
 
+pub mod api;
 pub mod atom;
 pub mod checksum;
+pub mod content;
 pub mod document;
 pub mod error;
+pub mod interop;
+pub mod json_float;
 pub mod matlib;
 pub mod migrator;
 pub mod model;
