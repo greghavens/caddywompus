@@ -10,8 +10,8 @@
 //!   `physmat_aspects` connections give its appearance and its Structural, Thermal and
 //!   Fatigue parts (in that order); connections of other properties give texture assets;
 //! - the name is the stored UI name translated through the language's table; the
-//!   description is the stored text; keywords and categories are the stored lists joined
-//!   with `,`;
+//!   description is the stored text; keywords and categories are the stored lists, in stored
+//!   order;
 //! - the schema is the stored schema name without its `Schema` suffix;
 //! - properties are every declaration of the schema chain except the header fields, in byte
 //!   order of their ids, with the stored value, or the declared default for a property that
@@ -245,10 +245,6 @@ fn limits(p: &SchemaProperty) -> (Option<(f64, f64)>, bool) {
     )
 }
 
-fn joined(list: &[String]) -> String {
-    list.join(",")
-}
-
 impl<'a> Converter<'a> {
     fn translate(&self, text: &'a str) -> &'a str {
         match self.language {
@@ -267,8 +263,8 @@ impl<'a> Converter<'a> {
         );
         a.name = Wide::from(self.translate(src.ui_name));
         a.description = src.description.to_owned();
-        a.keywords = joined(src.keywords);
-        a.category = joined(src.categories);
+        a.keywords = src.keywords.to_vec();
+        a.categories = src.categories.to_vec();
         a.version_guid = src.version_guid.to_owned();
         a.library_id = self.library_id.to_owned();
         a.thumbnail = src.thumbnail.map(<[u8]>::to_vec);
