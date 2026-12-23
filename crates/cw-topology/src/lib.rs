@@ -45,6 +45,7 @@
 #![warn(missing_docs)]
 
 mod collections;
+pub mod convexity;
 mod entities;
 mod error;
 mod face_checks;
