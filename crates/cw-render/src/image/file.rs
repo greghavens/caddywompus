@@ -82,7 +82,9 @@ fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-fn tiff_size(b: &[u8]) -> Option<(u32, u32)> {
+/// The values of the given IFD0 tags of a TIFF block (`None` for a tag that is absent);
+/// `None` when the bytes are not a TIFF block.
+fn tiff_tags<const N: usize>(b: &[u8], tags: [u16; N]) -> Option<[Option<u32>; N]> {
     let le = match b.get(..4)? {
         [b'I', b'I', 42, 0] => true,
         [b'M', b'M', 0, 42] => false,
@@ -106,7 +108,7 @@ fn tiff_size(b: &[u8]) -> Option<(u32, u32)> {
     };
     let ifd = u32_at(4)? as usize;
     let n = u16_at(ifd)? as usize;
-    let (mut w, mut h) = (None, None);
+    let mut out = [None; N];
     for k in 0..n {
         let e = ifd + 2 + k * 12;
         let tag = u16_at(e)?;
@@ -116,13 +118,41 @@ fn tiff_size(b: &[u8]) -> Option<(u32, u32)> {
         } else {
             u32_at(e + 8)?
         };
-        match tag {
-            256 => w = Some(value),
-            257 => h = Some(value),
-            _ => {}
+        for (slot, want) in out.iter_mut().zip(tags) {
+            if u32::from(want) == tag {
+                *slot = Some(value);
+            }
         }
     }
+    Some(out)
+}
+
+fn tiff_size(b: &[u8]) -> Option<(u32, u32)> {
+    let [w, h] = tiff_tags(b, [256, 257])?;
     Some((w?, h?))
+}
+
+/// The EXIF orientation (1..8) of a JPEG (its `Exif` APP1 block) or TIFF image; `None`
+/// when the image carries none.
+fn exif_orientation(b: &[u8]) -> Option<u32> {
+    if b.get(..2)? != [0xFF, 0xD8] {
+        return tiff_tags(b, [274])?[0];
+    }
+    let mut i = 2;
+    loop {
+        if *b.get(i)? != 0xFF {
+            return None;
+        }
+        let marker = *b.get(i + 1)?;
+        if matches!(marker, 0xD9 | 0xDA) {
+            return None;
+        }
+        let len = be16(b, i + 2)? as usize;
+        if marker == 0xE1 && b.get(i + 4..i + 10)? == b"Exif\0\0" {
+            return tiff_tags(b.get(i + 10..i + 2 + len)?, [274])?[0];
+        }
+        i += 2 + len;
+    }
 }
 
 /// The raster format and pixel size (width, height) read from an image's header; `None`
@@ -185,6 +215,16 @@ impl EmbeddedImage {
             width,
             height,
         })
+    }
+
+    /// The image's size as displayed (width, height): the stored size, swapped when the EXIF
+    /// orientation is 5 to 8 (a quarter turn).
+    #[must_use]
+    pub fn display_size(&self) -> (u32, u32) {
+        match exif_orientation(&self.bytes) {
+            Some(5..=8) => (self.height, self.width),
+            _ => (self.width, self.height),
+        }
     }
 
     /// The file `saveImage` writes: a name ending in `.png`, `.jpg`, `.tif` or `.tiff` (any
