@@ -94,7 +94,7 @@ struct Converter<'a> {
     language: Option<&'a Localization>,
 }
 
-fn schema_type(schemas: &BTreeMap<String, Schema>, name: &str) -> String {
+pub(crate) fn schema_type(schemas: &BTreeMap<String, Schema>, name: &str) -> String {
     let mut next = Some(name.to_owned());
     while let Some(n) = next.take() {
         let Some(s) = schemas.get(&n) else { break };
@@ -366,11 +366,17 @@ impl<'a> Converter<'a> {
                     a.parts.push(part);
                 }
             }
-            // The links in their stored order.
-            a.aspects = aspects
-                .iter()
-                .filter_map(|n| used.iter().find(|(u, _)| *u == n).map(|(_, x)| *x))
-                .collect();
+            // The links in their stored order; the rest are kept as other aspects.
+            let mut order = Vec::new();
+            for n in &aspects {
+                if let Some((_, x)) = used.iter().find(|(u, _)| std::ptr::eq(*u, n)) {
+                    order.push(*x);
+                } else if let Some(o) = self.convert(n, AssetKind::Material, depth + 1) {
+                    order.push(Aspect::Other(a.other_aspects.len()));
+                    a.other_aspects.push(o);
+                }
+            }
+            a.aspects = order;
         }
         Some(a)
     }
