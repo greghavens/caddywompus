@@ -175,3 +175,50 @@ mod tests {
         assert!((m.area - 10.0).abs() < 1e-9);
     }
 }
+
+/// A B-Rep body held inside the design, saved with it as the kernel's body-file bytes.
+/// It carries the bodies of direct designs that have exact geometry but no convex
+/// pieces, such as a curved interference body that `createBodies` keeps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineBrep(pub BRepBody);
+
+impl InlineBrep {
+    /// The size box of the body.
+    #[must_use]
+    pub fn extent(&self) -> crate::recompute::BodyExtent {
+        let b = self.0.bounding_box();
+        crate::recompute::BodyExtent {
+            min: [b.min.x, b.min.y, b.min.z],
+            max: [b.max.x, b.max.y, b.max.z],
+        }
+    }
+}
+
+impl serde::Serialize for InlineBrep {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let bytes = cw_brep::bodies_to_bytes(std::slice::from_ref(&self.0))
+            .map_err(|_| serde::ser::Error::custom("the body could not be encoded"))?;
+        s.serialize_bytes(&bytes)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for InlineBrep {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let bytes: Vec<u8> = serde::Deserialize::deserialize(d)?;
+        let mut bodies = cw_brep::bodies_from_bytes(&bytes)
+            .map_err(|_| serde::de::Error::custom("the stored body could not be read"))?;
+        match (bodies.pop(), bodies.is_empty()) {
+            (Some(body), true) => Ok(Self(body)),
+            _ => Err(serde::de::Error::custom("the stored body is not one body")),
+        }
+    }
+}
+
+/// The geometry of one body added to a direct design without history.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum DirectSolid {
+    /// A union of convex pieces.
+    Pieces(BodySolid),
+    /// An exact B-Rep body.
+    Exact(InlineBrep),
+}
