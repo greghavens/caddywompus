@@ -145,19 +145,26 @@ impl Studies {
             sims.record_last_error(error.clone());
             return Err(error);
         }
-        // §5.2 step 4 (S-21 included): the local solve pipeline (§6).
-        // Without a configured solver the submission fails with code 3 and
-        // the study keeps its state. With one, the study enters
-        // SolvingResultState and the pipeline runs the solver to a terminal
-        // state; the returned future reflects the outcome.
-        if sims.local_solver().is_none() {
+        // §5.2 step 4 (S-21 included): the local solve pipeline (§6). With a
+        // configured external solver the pipeline runs it; without one, the
+        // study types the in-process solver supports run in process. Either
+        // way the study enters SolvingResultState and the run ends in a
+        // terminal state that the returned future reflects. Any other study
+        // type without a configured solver fails with code 3 and keeps its
+        // state.
+        let in_process = sims.local_solver().is_none();
+        if in_process && !crate::insolve::solves_in_process(sims.study_at(pos).study_type()) {
             let error = bad_api(NO_SOLVER_MESSAGE);
             sims.record_last_error(error.clone());
             return Err(error);
         }
         sims.study_at_mut(pos)
             .set_result_state(StudyResultStates::SolvingResultState);
-        Ok(crate::localsolve::run_local_pipeline(sims, pos, false))
+        Ok(if in_process {
+            crate::localsolve::run_in_process_pipeline(sims, pos, false)
+        } else {
+            crate::localsolve::run_local_pipeline(sims, pos, false)
+        })
     }
 
     /// `generateMesh()` (§5.2): meshes the study at `index` in this view's
@@ -209,18 +216,18 @@ impl Studies {
             sims.record_last_error(error);
             return Ok(None);
         }
-        // The §5.2 pipeline (§6): without a configured solver the request
-        // fails with code 3. With one, meshState enters MeshingMeshState and
-        // the pipeline runs the meshing stages to UpToDateMeshState or
-        // FailedMeshState; the returned future reflects the outcome.
-        if sims.local_solver().is_none() {
-            let error = bad_api(NO_SOLVER_MESSAGE);
-            sims.record_last_error(error.clone());
-            return Err(error);
-        }
+        // The §5.2 pipeline (§6): meshState enters MeshingMeshState and the
+        // meshing stages run to UpToDateMeshState or FailedMeshState; the
+        // returned future reflects the outcome. A configured external solver
+        // meshes; without one the in-process mesher does, for every study
+        // type that meshes.
         sims.study_at_mut(pos)
             .set_mesh_state(StudyMeshStates::MeshingMeshState);
-        Ok(Some(crate::localsolve::run_local_pipeline(sims, pos, true)))
+        Ok(Some(if sims.local_solver().is_none() {
+            crate::localsolve::run_in_process_pipeline(sims, pos, true)
+        } else {
+            crate::localsolve::run_local_pipeline(sims, pos, true)
+        }))
     }
 }
 
@@ -354,7 +361,7 @@ mod tests {
     use crate::precheck::rules;
     use crate::reference::EntityRef;
     use crate::reference::{EntityKind, EntityRegistry, FaceSurface};
-    use crate::study::PrecheckMessage;
+    use crate::study::{PrecheckMessage, SolveDetailsMessage};
     use std::path::{Path, PathBuf};
 
     fn owner() -> OwnerId {
@@ -457,7 +464,7 @@ mod tests {
         assert!(messages.is_empty(), "unexpected: {messages:?}");
     }
 
-    /// A non-positive heat power fires SimInternalHeatAttributeNegative; an
+    /// A non-positive heat power fires the heat-power rule; an
     /// unset power does not (the factory always sets one, so the rule is
     /// exercised through the stored value).
     #[test]
@@ -612,33 +619,63 @@ mod tests {
         0
     }
 
-    /// A solvable static-stress study passes the type, result-state and
-    /// pre-check gates — the pre-check runs and is committed as ready — and
-    /// then the §5.2 step-4 job submission rejects it: code 3, recorded as
-    /// the last error, and the study keeps its state (no result-state
-    /// transition, no solve details, no last-solve time; the mesh state is
-    /// untouched too).
+    /// Without a configured solver a static-stress study runs in process. A
+    /// study whose body has no tessellation passes the type, result-state and
+    /// pre-check gates (the pre-check is committed as ready), then fails in
+    /// the mesher. The future fails with that reason, the last error is code
+    /// 5, the result state is Failed and the solve details carry the error.
     #[test]
-    fn solve_fails_without_a_solver() {
+    fn solve_without_a_solver_runs_in_process() {
         let (mut sims, face) = sim_fixture();
         let pos = sims_with_solvable_study(&mut sims, face);
         let initial_mesh = sims.study_at(pos).mesh_state();
-        let error = Studies::model(0).solve(&mut sims, 0).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::BadApiCall);
-        assert_eq!(error.message(), NO_SOLVER_MESSAGE);
+        let future = Studies::model(0).solve(&mut sims, 0).expect("submitted");
+        assert!(future.is_complete());
+        assert!(!future.is_succeeded());
+        assert_eq!(future.errors(), "body 0 has no tessellation to mesh");
         let last = sims.last_error().get().expect("last error recorded");
-        assert_eq!(last.code(), ErrorCode::BadApiCall);
-        assert_eq!(last.message(), NO_SOLVER_MESSAGE);
+        assert_eq!(last.code(), ErrorCode::OperationFailed);
         let study = sims.study_at(pos);
-        assert_eq!(study.result_state(), StudyResultStates::NoResultState);
+        assert_eq!(study.result_state(), StudyResultStates::FailedResultState);
         assert_eq!(study.mesh_state(), initial_mesh, "solve does not mesh");
         assert_eq!(study.last_solve_time(), 0);
-        assert!(study.solve_details().is_none());
-        // The pre-check ran and was committed: the study was ready.
+        let details = study.solve_details().expect("solve details");
+        assert_eq!(
+            details.messages().last().map(SolveDetailsMessage::message),
+            Some("body 0 has no tessellation to mesh")
+        );
         assert_eq!(
             study.precheck_state(),
             PrecheckStates::ReadyToSolvePrecheckState
         );
+    }
+
+    /// A study type the in-process solver does not run still needs a
+    /// configured solver: code 3, recorded as the last error, and the study
+    /// keeps its state.
+    #[test]
+    fn solve_of_a_type_without_in_process_support_needs_a_solver() {
+        let (mut sims, face) = sim_fixture();
+        Studies::model(0)
+            .add(StudyTypes::InjectionMoldingStudyType, "", &mut sims)
+            .expect("add study");
+        let reg = sims.registry().clone();
+        let cs = sims.study_at_mut(0).load_cases_mut().items_mut()[0].constraints_mut();
+        let input = cs.create_fixed_constraint_input(vec![face], None);
+        cs.add(Some(&input), &reg).expect("fixed constraint");
+        assert!(!crate::insolve::solves_in_process(
+            StudyTypes::InjectionMoldingStudyType
+        ));
+        let error = Studies::model(0).solve(&mut sims, 0).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::BadApiCall);
+        assert_eq!(error.message(), NO_SOLVER_MESSAGE);
+        assert_eq!(
+            sims.last_error().get().expect("recorded").message(),
+            NO_SOLVER_MESSAGE
+        );
+        let study = sims.study_at(0);
+        assert_eq!(study.result_state(), StudyResultStates::NoResultState);
+        assert!(study.solve_details().is_none());
     }
 
     /// Every rejecting result state is rejected in the §5.2 order, each with
@@ -686,24 +723,20 @@ mod tests {
     }
 
     /// A study in OutOfDateResultState passes the §5.2 state gate too: the
-    /// pre-check runs and commits, and the step-4 rejection leaves the state
-    /// out of date — no run is recorded and no solve details appear.
+    /// pre-check runs and commits, and the in-process run starts (and here
+    /// fails in the mesher, the body having no tessellation).
     #[test]
-    fn solve_from_out_of_date_is_rejected_without_solver() {
+    fn solve_from_out_of_date_runs() {
         let (mut sims, face) = sim_fixture();
         let pos = sims_with_solvable_study(&mut sims, face);
         sims.study_at_mut(pos)
             .set_result_state(StudyResultStates::OutOfDateResultState);
-        let error = Studies::model(0).solve(&mut sims, 0).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::BadApiCall);
-        assert_eq!(error.message(), NO_SOLVER_MESSAGE);
+        let future = Studies::model(0).solve(&mut sims, 0).expect("submitted");
+        assert!(!future.is_succeeded());
         let study = sims.study_at(pos);
-        assert_eq!(
-            study.result_state(),
-            StudyResultStates::OutOfDateResultState
-        );
+        assert_eq!(study.result_state(), StudyResultStates::FailedResultState);
         assert_eq!(study.last_solve_time(), 0);
-        assert!(study.solve_details().is_none());
+        assert!(study.solve_details().is_some());
         assert_eq!(
             study.precheck_state(),
             PrecheckStates::ReadyToSolvePrecheckState
@@ -892,12 +925,12 @@ mod tests {
         assert_eq!(flags, ["/breps", "/contacts", "/meshes", "/meshoutput:3"]);
     }
 
-    /// Without a configured solver the mesh request fails with code 3: the
-    /// mesh state stays as it was (a fresh solvable study starts at
-    /// `NoMeshState`), nothing is recorded beyond the rejection, and the
-    /// study keeps its result state, solve details and last-solve time.
+    /// Without a configured solver the in-process mesher meshes. A body
+    /// without a tessellation fails it: the future fails with the reason, the
+    /// mesh state ends Failed, and the result state, solve details and
+    /// last-solve time are untouched.
     #[test]
-    fn generate_mesh_fails_without_a_solver() {
+    fn generate_mesh_without_a_solver_meshes_in_process() {
         let (mut sims, _face) = sim_fixture();
         Studies::model(0)
             .add(StudyTypes::LinearStaticStressStudyType, "", &mut sims)
@@ -907,14 +940,20 @@ mod tests {
             StudyMeshStates::NoMeshState,
             "a fresh meshable study starts at NoMeshState"
         );
-        let error = Studies::model(0).generate_mesh(&mut sims, 0).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::BadApiCall);
-        assert_eq!(error.message(), NO_SOLVER_MESSAGE);
+        let future = Studies::model(0)
+            .generate_mesh(&mut sims, 0)
+            .expect("submitted")
+            .expect("a future");
+        assert!(!future.is_succeeded());
+        assert_eq!(future.errors(), "body 0 has no tessellation to mesh");
         assert_eq!(
-            sims.last_error().get().expect("recorded").message(),
-            NO_SOLVER_MESSAGE
+            sims.study_at(0).mesh_state(),
+            StudyMeshStates::FailedMeshState
         );
-        assert_eq!(sims.study_at(0).mesh_state(), StudyMeshStates::NoMeshState);
+        assert_eq!(
+            sims.study_at(0).result_state(),
+            StudyResultStates::NoResultState
+        );
         assert_eq!(sims.study_at(0).last_solve_time(), 0);
         assert!(sims.study_at(0).solve_details().is_none());
     }
@@ -928,7 +967,7 @@ mod tests {
         // (1) The study does not support meshing: electronics cooling.
         let (mut sims, _face) = sim_fixture();
         Studies::model(0)
-            .add(StudyTypes::ElectronicsCoolingStudyType, "", &mut sims)
+            .add(StudyTypes::InjectionMoldingStudyType, "", &mut sims)
             .expect("add study");
         assert!(
             Studies::model(0)
@@ -1039,16 +1078,8 @@ mod tests {
     /// A fresh directory under the system temp dir for one test: the solver
     /// script, its captured argv and its markers. The name carries the
     /// process id and a per-call sequence, so tests never share one.
-    fn fresh_solver_dir(label: &str) -> PathBuf {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static SEQ: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "cw-simulation-test-{label}-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).expect("fresh test dir");
-        dir
+    fn fresh_solver_dir(label: &str) -> crate::testdir::TestDir {
+        crate::testdir::TestDir::new(&format!("test-{label}"))
     }
 
     /// Writes a `#!/bin/sh` solver script with mode 755 into `dir` and
@@ -1146,7 +1177,7 @@ done";
         );
     }
 
-    /// The error-file failure (ext §6.4): the solver writes `feacsErrors.xml`
+    /// The error-file failure (ext §6.4): the solver writes `solverErrors.xml`
     /// and exits non-zero — the study ends `FailedResultState`, the solve
     /// details carry the error file's descriptions (entities unescaped) at
     /// error severity, the last-solve time is not recorded, the future is
@@ -1163,7 +1194,7 @@ done";
                  {loop}\n\
                  printf '%s\\n' '<?xml version=\"1.0\" encoding=\"UTF-8\"?>' '<Errors>' \
                    '  <error code=\"5015\" description=\"mesh failed &amp; contacts stuck\" warning=\"0\"/>' \
-                   '</Errors>' > \"$folder/feacsErrors.xml\"\n\
+                   '</Errors>' > \"$folder/solverErrors.xml\"\n\
                  exit 7\n",
                 dir = dir.display(),
                 loop = FIND_FOLDER
@@ -1268,7 +1299,7 @@ done";
                  {loop}\n\
                  printf '%s\\n' '<Errors>' \
                    '  <error code=\"5026\" description=\"a warning only\" warning=\"1\"/>' \
-                   '</Errors>' > \"$folder/feacsErrors.xml\"\n\
+                   '</Errors>' > \"$folder/solverErrors.xml\"\n\
                  printf '\\016\\000\\000\\000\\014\\000\\000\\000\\002\\000\\000\\000\\110\\000\\151\\000\\000\\000\\000\\000'\n\
                  exit 0\n",
                 dir = dir.display(),
@@ -1306,7 +1337,7 @@ done";
             &dir,
             "solver.sh",
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}/argv.txt\"\nexit 0\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{0}/argv.txt\"\nls \"$2\" > \"{0}/listing.txt\"\nexit 0\n",
                 dir.display()
             ),
         );
@@ -1340,7 +1371,14 @@ done";
                 "/meshoutput:3"
             ]
         );
-        // The six job XML files of §6.1 are in the solve folder.
+        // The six job XML files of §6.1 are in the solve folder while the
+        // solver runs, and the folder is removed once the run is over.
+        let listing = std::fs::read_to_string(dir.join("listing.txt")).expect("listing");
+        let listed: Vec<&str> = listing.lines().collect();
+        assert!(
+            !folder.exists(),
+            "the solve folder is removed after the run"
+        );
         for name in [
             crate::jobxml::SOLVER_CONTACTS_FILE,
             crate::jobxml::RESULTS_ATTRIBS_FILE,
@@ -1349,9 +1387,8 @@ done";
             crate::jobxml::MESH_SETTINGS_FILE,
             crate::jobxml::MODEL_ATTRIBS_FILE,
         ] {
-            assert!(folder.join(name).is_file(), "{name} is written");
+            assert!(listed.contains(&name), "{name} is written");
         }
-        std::fs::remove_dir_all(&folder).expect("solve folder removed");
         assert_eq!(
             sims.study_at(pos).result_state(),
             StudyResultStates::UpToDateResultState
@@ -1399,7 +1436,7 @@ done";
         // generateMesh(): the meshing-support gate fires first.
         let mut sims = Simulations::new();
         Studies::model(0)
-            .add(StudyTypes::ElectronicsCoolingStudyType, "", &mut sims)
+            .add(StudyTypes::InjectionMoldingStudyType, "", &mut sims)
             .expect("add study");
         sims.set_local_solver(LocalSolver::new(&script));
         assert!(

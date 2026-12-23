@@ -1,6 +1,6 @@
-//! The 35 enumerations of `SimTypeDefs.h` (§20).
+//! The 35 enumerations of the simulation API (§20).
 //!
-//! None of the enums assigns an explicit value in the header, so the ordinals are
+//! None of the enums assigns an explicit value, so the ordinals are
 //! sequential from 0 in declaration order; those ordinals are the integer values the
 //! bindings expose, and [`from_api`](enums-from-api) recovers them.
 //!

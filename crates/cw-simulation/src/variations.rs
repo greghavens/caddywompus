@@ -119,7 +119,7 @@ pub fn working_model_name(number: u32) -> String {
 /// model name of the same sub-type commits one increment and tries the next
 /// number — the 4.4 rule-5 search. Port fixture: how the counter starts,
 /// when the final value is committed and what deletion does to it are not
-/// traced (U-4); the port leaves the counter at the number used, like the
+/// specified; the port leaves the counter at the number used, like the
 /// study naming helper.
 pub fn next_working_model_name(
     counter: &mut Option<u32>,

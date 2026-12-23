@@ -1,6 +1,6 @@
 //! The solver error file and its error codes (ext §6.4).
 //!
-//! The solver writes `feacsErrors.xml` into the solve folder only when it has at least
+//! The solver writes `solverErrors.xml` into the solve folder only when it has at least
 //! one record and the folder exists. An existing file is read first and the new
 //! records are appended to it. The document has the root `Errors` with one `error`
 //! child per record; the attributes are written in the order `code` (decimal),
@@ -24,7 +24,7 @@
 use crate::error::{ErrorCode, SimError};
 
 /// The error file name inside the solve folder.
-pub const ERROR_FILE: &str = "feacsErrors.xml";
+pub const ERROR_FILE: &str = "solverErrors.xml";
 
 /// The fixed texts of the known solver error codes (in our own words).
 pub const CODE_TEXT: [(u32, &str); 14] = [

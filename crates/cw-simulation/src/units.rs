@@ -315,7 +315,7 @@ impl SimDefaultUnits {
     }
 
     /// The orphan case: a copy obtained from a closed document. Setting a unit system
-    /// on it fails (test `SimUnits`).
+    /// on it fails.
     #[must_use]
     pub fn from_closed_document(doc: &SimUnitsState) -> Self {
         Self {

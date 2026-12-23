@@ -1,0 +1,592 @@
+//! A tetrahedral mesher for closed triangulated bodies.
+//!
+//! The body is sampled on a cubic lattice of the requested element size.
+//! Lattice nodes are classified inside or outside by ray parity against the
+//! surface; every cube whose eight corners are inside is split into six
+//! tetrahedra. The nodes on the outer layer of that cube set are then moved
+//! onto the nearest point of the surface (a node move that would invert an
+//! element is undone), and every boundary triangle of the result is tagged
+//! with the face of the nearest surface triangle, so loads and constraints
+//! defined on faces can be applied to the mesh.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::fem::{TetMesh, orient};
+
+/// A closed triangulated body: vertices, triangles and the face tag of each
+/// triangle.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Surface {
+    /// The vertex coordinates.
+    pub vertices: Vec<[f64; 3]>,
+    /// The triangles, three vertex indices each, outward wound.
+    pub triangles: Vec<[usize; 3]>,
+    /// The face tag of each triangle.
+    pub face_of: Vec<u32>,
+}
+
+/// A tetrahedral mesh with its tagged boundary.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodyMesh {
+    /// The elements.
+    pub mesh: TetMesh,
+    /// The boundary triangles of the mesh with the face tag of each.
+    pub boundary: Vec<([usize; 3], u32)>,
+}
+
+impl BodyMesh {
+    /// The nodes on the boundary triangles tagged `face`.
+    #[must_use]
+    pub fn nodes_of_face(&self, face: u32) -> BTreeSet<usize> {
+        self.boundary
+            .iter()
+            .filter(|(_, f)| *f == face)
+            .flat_map(|(t, _)| t.iter().copied())
+            .collect()
+    }
+
+    /// The consistent nodal forces of a uniform traction `t` (force per
+    /// area) over the triangles tagged `face`.
+    #[must_use]
+    pub fn traction_loads(&self, face: u32, t: [f64; 3]) -> Vec<(usize, [f64; 3])> {
+        let mut out = Vec::new();
+        for (tri, f) in &self.boundary {
+            if *f != face {
+                continue;
+            }
+            let a = triangle_area(tri.map(|n| self.mesh.nodes[n]));
+            for &n in tri {
+                out.push((n, t.map(|c| c * a / 3.0)));
+            }
+        }
+        out
+    }
+
+    /// The total area of the triangles tagged `face`.
+    #[must_use]
+    pub fn face_area(&self, face: u32) -> f64 {
+        self.boundary
+            .iter()
+            .filter(|(_, f)| *f == face)
+            .map(|(t, _)| triangle_area(t.map(|n| self.mesh.nodes[n])))
+            .sum()
+    }
+
+    /// The area-weighted outward normal of the triangles tagged `face`.
+    #[must_use]
+    pub fn face_normal(&self, face: u32) -> [f64; 3] {
+        let mut n = [0.0; 3];
+        for (t, f) in &self.boundary {
+            if *f == face {
+                let [a, b, c] = t.map(|i| self.mesh.nodes[i]);
+                let cr = cross(sub(b, a), sub(c, a));
+                for k in 0..3 {
+                    n[k] += cr[k];
+                }
+            }
+        }
+        let l = dot(n, n).sqrt();
+        if l > 0.0 { n.map(|c| c / l) } else { n }
+    }
+}
+
+/// A meshing failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeshError {
+    /// The surface has no triangles or the element size is not positive.
+    BadInput,
+    /// The body is too thin for the element size: no element fits inside.
+    NoElements,
+    /// The lattice would exceed the node limit.
+    TooManyNodes,
+}
+
+impl std::fmt::Display for MeshError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadInput => write!(f, "the body or the element size is not usable"),
+            Self::NoElements => write!(f, "no element fits inside the body"),
+            Self::TooManyNodes => write!(f, "the mesh would have too many nodes"),
+        }
+    }
+}
+
+impl std::error::Error for MeshError {}
+
+/// The most lattice nodes one body may produce.
+const MAX_LATTICE_NODES: usize = 4_000_000;
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The area of the triangle `p`.
+pub(crate) fn triangle_area(p: [[f64; 3]; 3]) -> f64 {
+    let c = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+    dot(c, c).sqrt() / 2.0
+}
+
+/// The closest point to `p` on the triangle `abc`.
+pub(crate) fn closest_on_triangle(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return add(a, scale(ab, d1 / (d1 - d3)));
+    }
+    let cp = sub(p, c);
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return add(a, scale(ac, d2 / (d2 - d6)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        return add(b, scale(sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    add(a, add(scale(ab, vb * denom), scale(ac, vc * denom)))
+}
+
+impl Surface {
+    fn tri(&self, t: usize) -> [[f64; 3]; 3] {
+        self.triangles[t].map(|i| self.vertices[i])
+    }
+
+    /// The nearest point to `p` on the triangles tagged `face` (`p` itself
+    /// when the face has none).
+    fn nearest_on_face(&self, p: [f64; 3], face: u32) -> [f64; 3] {
+        let mut best = (p, f64::INFINITY);
+        for (t, &f) in self.face_of.iter().enumerate() {
+            if f != face {
+                continue;
+            }
+            let [a, b, c] = self.tri(t);
+            let q = closest_on_triangle(p, a, b, c);
+            let d = sub(q, p);
+            let dist = dot(d, d);
+            if dist < best.1 {
+                best = (q, dist);
+            }
+        }
+        best.0
+    }
+
+    /// The nearest surface point to `p`, its distance and the triangle.
+    fn nearest(&self, p: [f64; 3]) -> ([f64; 3], f64, usize) {
+        let mut best = ([0.0; 3], f64::INFINITY, 0);
+        for t in 0..self.triangles.len() {
+            let [a, b, c] = self.tri(t);
+            let q = closest_on_triangle(p, a, b, c);
+            let d = sub(q, p);
+            let dist = dot(d, d);
+            if dist < best.1 {
+                best = (q, dist, t);
+            }
+        }
+        (best.0, best.1.sqrt(), best.2)
+    }
+
+    /// Whether `p` lies inside the closed surface: the parity of the
+    /// crossings of a ray in a fixed oblique direction.
+    fn contains(&self, p: [f64; 3]) -> bool {
+        // An oblique direction avoids rays running along lattice-aligned
+        // edges and faces.
+        let dir = [0.571_428_571_3, 0.314_159_271_7, 0.758_241_758_2];
+        let mut crossings = 0;
+        for t in 0..self.triangles.len() {
+            let [a, b, c] = self.tri(t);
+            // Möller–Trumbore.
+            let e1 = sub(b, a);
+            let e2 = sub(c, a);
+            let h = cross(dir, e2);
+            let det = dot(e1, h);
+            if det.abs() < 1e-14 {
+                continue;
+            }
+            let inv = 1.0 / det;
+            let s = sub(p, a);
+            let u = inv * dot(s, h);
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            let q = cross(s, e1);
+            let v = inv * dot(dir, q);
+            if v < 0.0 || u + v > 1.0 {
+                continue;
+            }
+            if inv * dot(e2, q) > 0.0 {
+                crossings += 1;
+            }
+        }
+        crossings % 2 == 1
+    }
+}
+
+/// Mesh `surface` with elements of edge length about `size`.
+///
+/// # Errors
+/// [`MeshError`] for unusable input, a body too thin for the size or a
+/// lattice above the node limit.
+pub fn mesh_body(surface: &Surface, size: f64) -> Result<BodyMesh, MeshError> {
+    if surface.triangles.is_empty() || size.is_nan() || size <= 0.0 {
+        return Err(MeshError::BadInput);
+    }
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for v in &surface.vertices {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v[k]);
+            hi[k] = hi[k].max(v[k]);
+        }
+    }
+    // The lattice is offset by a quarter cell so its nodes do not sit on
+    // axis-aligned faces of the body.
+    let origin = lo.map(|v| v - 0.75 * size);
+    let n: Vec<usize> = (0..3)
+        .map(|k| ((hi[k] - origin[k]) / size).ceil() as usize + 2)
+        .collect();
+    let (nx, ny, nz) = (n[0], n[1], n[2]);
+    if nx.saturating_mul(ny).saturating_mul(nz) > MAX_LATTICE_NODES {
+        return Err(MeshError::TooManyNodes);
+    }
+    let lattice = |i: usize, j: usize, k: usize| i + nx * (j + ny * k);
+    let point = |i: usize, j: usize, k: usize| {
+        [
+            origin[0] + i as f64 * size,
+            origin[1] + j as f64 * size,
+            origin[2] + k as f64 * size,
+        ]
+    };
+    let mut inside = vec![false; nx * ny * nz];
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                inside[lattice(i, j, k)] = surface.contains(point(i, j, k));
+            }
+        }
+    }
+    // Cubes with all corners inside become six tetrahedra.
+    let mut node_id: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut nodes = Vec::new();
+    let mut tets = Vec::new();
+    for k in 0..nz - 1 {
+        for j in 0..ny - 1 {
+            for i in 0..nx - 1 {
+                let c = [
+                    (i, j, k),
+                    (i + 1, j, k),
+                    (i + 1, j + 1, k),
+                    (i, j + 1, k),
+                    (i, j, k + 1),
+                    (i + 1, j, k + 1),
+                    (i + 1, j + 1, k + 1),
+                    (i, j + 1, k + 1),
+                ];
+                if !c.iter().all(|&(a, b, d)| inside[lattice(a, b, d)]) {
+                    continue;
+                }
+                let ids = c.map(|(a, b, d)| {
+                    let key = lattice(a, b, d);
+                    *node_id.entry(key).or_insert_with(|| {
+                        nodes.push(point(a, b, d));
+                        nodes.len() - 1
+                    })
+                });
+                for t in [
+                    [0, 1, 2, 6],
+                    [0, 2, 3, 6],
+                    [0, 3, 7, 6],
+                    [0, 7, 4, 6],
+                    [0, 4, 5, 6],
+                    [0, 5, 1, 6],
+                ] {
+                    tets.push(t.map(|v| ids[v]));
+                }
+            }
+        }
+    }
+    if tets.is_empty() {
+        return Err(MeshError::NoElements);
+    }
+    let mut mesh = TetMesh {
+        material: vec![0; tets.len()],
+        nodes,
+        tets,
+    };
+    orient(&mut mesh);
+    let boundary = boundary_faces(&mesh);
+    snap_to_surface(&mut mesh, &boundary, surface, size);
+    let tagged = boundary
+        .into_iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|n| mesh.nodes[n]);
+            let centroid = scale(add(add(a, b), c), 1.0 / 3.0);
+            let (_, _, tri) = surface.nearest(centroid);
+            (t, surface.face_of.get(tri).copied().unwrap_or(0))
+        })
+        .collect();
+    Ok(BodyMesh {
+        mesh,
+        boundary: tagged,
+    })
+}
+
+/// The triangles that belong to one element only, wound outward.
+fn boundary_faces(mesh: &TetMesh) -> Vec<[usize; 3]> {
+    let mut count: BTreeMap<[usize; 3], (usize, [usize; 3])> = BTreeMap::new();
+    for tet in &mesh.tets {
+        // Faces opposite each node, wound so the normal points away from it.
+        for f in [[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]] {
+            let tri = f.map(|k| tet[k]);
+            let mut key = tri;
+            key.sort_unstable();
+            let entry = count.entry(key).or_insert((0, tri));
+            entry.0 += 1;
+        }
+    }
+    count
+        .into_values()
+        .filter(|(c, _)| *c == 1)
+        .map(|(_, t)| t)
+        .collect()
+}
+
+/// Moves the boundary nodes onto the surface; a move that inverts or
+/// flattens an element is undone. A node near several faces (at an edge or
+/// a corner of the body) is projected onto each of them in turn, a few
+/// rounds, which converges on their common edge or corner.
+fn snap_to_surface(mesh: &mut TetMesh, boundary: &[[usize; 3]], surface: &Surface, size: f64) {
+    let nodes: BTreeSet<usize> = boundary.iter().flat_map(|t| t.iter().copied()).collect();
+    let mut elements_of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (e, tet) in mesh.tets.iter().enumerate() {
+        for &n in tet {
+            elements_of.entry(n).or_default().push(e);
+        }
+    }
+    // The distinct outward directions of the boundary triangles at each
+    // node (lattice axes before the snap).
+    let mut directions: BTreeMap<usize, Vec<[f64; 3]>> = BTreeMap::new();
+    for t in boundary {
+        let [a, b, c] = t.map(|k| mesh.nodes[k]);
+        let nrm = cross(sub(b, a), sub(c, a));
+        let len = dot(nrm, nrm).sqrt();
+        if len == 0.0 {
+            continue;
+        }
+        let dir = nrm.map(|v| (v / len).round());
+        for &k in t {
+            let list = directions.entry(k).or_default();
+            if !list.contains(&dir) {
+                list.push(dir);
+            }
+        }
+    }
+    let min_volume = size.powi(3) / 6.0 * 0.05;
+    for n in nodes {
+        let old = mesh.nodes[n];
+        let (_, dist, _) = surface.nearest(old);
+        if dist > 1.5 * size {
+            continue;
+        }
+        // One face per outward direction of the node's boundary triangles:
+        // the nearest face among the triangles turned that way.
+        let mut near: Vec<(f64, u32)> = Vec::new();
+        for dir in directions.get(&n).into_iter().flatten() {
+            let mut best: Option<(f64, u32)> = None;
+            for (t, &f) in surface.face_of.iter().enumerate() {
+                let [a, b, c] = surface.tri(t);
+                let nrm = cross(sub(b, a), sub(c, a));
+                let len = dot(nrm, nrm).sqrt();
+                if len == 0.0 || dot(nrm, *dir) / len <= 0.3 {
+                    continue;
+                }
+                let d = sub(closest_on_triangle(old, a, b, c), old);
+                let d = dot(d, d).sqrt();
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, f));
+                }
+            }
+            if let Some((d, f)) = best
+                && d <= 1.5 * size
+                && !near.iter().any(|(_, g)| *g == f)
+            {
+                near.push((d, f));
+            }
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut p = old;
+        for _ in 0..4 {
+            for &(_, f) in &near {
+                p = surface.nearest_on_face(p, f);
+            }
+        }
+        mesh.nodes[n] = p;
+        let ok = elements_of
+            .get(&n)
+            .is_none_or(|es| es.iter().all(|&e| mesh.volume(e) > min_volume));
+        if !ok {
+            mesh.nodes[n] = old;
+        }
+    }
+}
+
+/// The twelve triangles of an axis-aligned box, outward wound, each face
+/// tagged 0 (−x), 1 (+x), 2 (−y), 3 (+y), 4 (−z), 5 (+z).
+#[must_use]
+pub fn box_surface(min: [f64; 3], max: [f64; 3]) -> Surface {
+    let c = |x: usize, y: usize, z: usize| {
+        [
+            if x == 0 { min[0] } else { max[0] },
+            if y == 0 { min[1] } else { max[1] },
+            if z == 0 { min[2] } else { max[2] },
+        ]
+    };
+    let mut vertices = Vec::new();
+    for z in 0..2 {
+        for y in 0..2 {
+            for x in 0..2 {
+                vertices.push(c(x, y, z));
+            }
+        }
+    }
+    let v = |x: usize, y: usize, z: usize| x + 2 * (y + 2 * z);
+    let quads = [
+        [v(0, 0, 0), v(0, 0, 1), v(0, 1, 1), v(0, 1, 0)],
+        [v(1, 0, 0), v(1, 1, 0), v(1, 1, 1), v(1, 0, 1)],
+        [v(0, 0, 0), v(1, 0, 0), v(1, 0, 1), v(0, 0, 1)],
+        [v(0, 1, 0), v(0, 1, 1), v(1, 1, 1), v(1, 1, 0)],
+        [v(0, 0, 0), v(0, 1, 0), v(1, 1, 0), v(1, 0, 0)],
+        [v(0, 0, 1), v(1, 0, 1), v(1, 1, 1), v(0, 1, 1)],
+    ];
+    let mut triangles = Vec::new();
+    let mut face_of = Vec::new();
+    for (f, q) in quads.iter().enumerate() {
+        triangles.push([q[0], q[1], q[2]]);
+        triangles.push([q[0], q[2], q[3]]);
+        face_of.push(f as u32);
+        face_of.push(f as u32);
+    }
+    Surface {
+        vertices,
+        triangles,
+        face_of,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fem::{Elastic, StaticCase, solve_static};
+
+    #[test]
+    fn closest_point_regions() {
+        let (a, b, c) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let q = closest_on_triangle([0.2, 0.2, 5.0], a, b, c);
+        assert!((q[0] - 0.2).abs() < 1e-12 && (q[1] - 0.2).abs() < 1e-12 && q[2] == 0.0);
+        assert_eq!(closest_on_triangle([-1.0, -1.0, 0.0], a, b, c), a);
+        assert_eq!(
+            closest_on_triangle([0.5, -1.0, 0.0], a, b, c),
+            [0.5, 0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn box_mesh_fills_the_body_and_tags_its_faces() {
+        let s = box_surface([0.0, 0.0, 0.0], [1.0, 0.4, 0.2]);
+        assert!(s.contains([0.5, 0.2, 0.1]));
+        assert!(!s.contains([1.5, 0.2, 0.1]));
+        let m = mesh_body(&s, 0.05).unwrap();
+        // Every element has positive volume, and the volume is close to
+        // the body's 0.08 m³ after the snap.
+        let vol: f64 = (0..m.mesh.tets.len()).map(|e| m.mesh.volume(e)).sum();
+        assert!((0..m.mesh.tets.len()).all(|e| m.mesh.volume(e) > 0.0));
+        assert!((vol - 0.08).abs() < 0.08 * 0.05, "volume {vol}");
+        // All six faces are found, with about their areas.
+        let areas = [0.08, 0.08, 0.2, 0.2, 0.4, 0.4];
+        for (f, a) in areas.iter().enumerate() {
+            let got = m.face_area(f as u32);
+            assert!((got - a).abs() < 0.15 * a, "face {f}: {got} vs {a}");
+        }
+        // The +x face normal points along +x.
+        assert!(m.face_normal(1)[0] > 0.99);
+    }
+
+    #[test]
+    fn meshed_bar_in_tension_matches_hand_calculation() {
+        let s = box_surface([0.0, 0.0, 0.0], [1.0, 0.1, 0.1]);
+        let m = mesh_body(&s, 0.025).unwrap();
+        let steel = Elastic {
+            youngs_modulus: 200e9,
+            poisson_ratio: 0.3,
+            density: 7850.0,
+            yield_strength: 250e6,
+        };
+        let mut case = StaticCase::default();
+        for n in m.nodes_of_face(0) {
+            for a in 0..3 {
+                case.fixed.insert((n, a), 0.0);
+            }
+        }
+        let area = m.face_area(1);
+        let force = 1.0e5;
+        case.forces = m.traction_loads(1, [force / area, 0.0, 0.0]);
+        let r = solve_static(&m.mesh, &[steel], &case).unwrap();
+        let tip: Vec<usize> = m.nodes_of_face(1).into_iter().collect();
+        let ux = tip.iter().map(|&n| r.displacement[n][0]).sum::<f64>() / tip.len() as f64;
+        // σL/E with the full section, within the mesh's approximation (the
+        // fixed end also blocks the lateral contraction).
+        let expected = force / 0.01 * 1.0 / 200e9;
+        assert!((ux - expected).abs() < 0.1 * expected, "{ux} vs {expected}");
+    }
+
+    #[test]
+    fn bad_input() {
+        let s = box_surface([0.0; 3], [1.0; 3]);
+        assert_eq!(
+            mesh_body(&Surface::default(), 0.1),
+            Err(MeshError::BadInput)
+        );
+        assert_eq!(mesh_body(&s, 0.0), Err(MeshError::BadInput));
+        // A plate far thinner than the element size has no element.
+        let thin = box_surface([0.0; 3], [1.0, 1.0, 0.001]);
+        assert_eq!(mesh_body(&thin, 0.1), Err(MeshError::NoElements));
+        assert_eq!(mesh_body(&s, 1e-4), Err(MeshError::TooManyNodes));
+    }
+}

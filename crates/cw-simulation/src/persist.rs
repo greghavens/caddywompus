@@ -72,8 +72,12 @@ use crate::values::{AxisMaskDefinition, OptionalDouble};
 
 /// The magic header every stream starts with.
 const MAGIC: [u8; 5] = *b"CWSIM";
-/// The only supported format version.
-const FORMAT_VERSION: u32 = 1;
+/// The format version the writer produces. Version 2 adds each override
+/// material's Poisson's ratio, thermal conductivity and thermal expansion.
+const FORMAT_VERSION: u32 = 2;
+/// The oldest format version the reader accepts; a version-1 override
+/// material gets the default Poisson's ratio, conductivity and expansion.
+const OLDEST_FORMAT_VERSION: u32 = 1;
 
 /// Builds the error a corrupt stream fails with (code 1).
 fn corrupt(message: impl Into<String>) -> SimError {
@@ -204,11 +208,17 @@ impl Writer {
 struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
+    /// The format version of the stream (set once the header is read).
+    version: u32,
 }
 
 impl<'a> Reader<'a> {
     fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+        Self {
+            data,
+            pos: 0,
+            version: FORMAT_VERSION,
+        }
     }
 
     fn take(&mut self, n: usize) -> Result<&'a [u8], SimError> {
@@ -691,6 +701,9 @@ fn encode_material_assignments(w: &mut Writer, ma: &MaterialAssignments) {
                 w.f64(m.youngs_modulus);
                 w.f64(m.yield_strength);
                 w.f64(m.ultimate_tensile_strength);
+                w.f64(m.poisson_ratio);
+                w.f64(m.thermal_conductivity);
+                w.f64(m.thermal_expansion);
             }
         }
         w.i32(item.safety_factor_type.api_value());
@@ -767,11 +780,13 @@ pub fn load(bytes: &[u8]) -> Result<Simulations, SimError> {
         ));
     }
     let version = r.u32()?;
-    if version != FORMAT_VERSION {
+    if !(OLDEST_FORMAT_VERSION..=FORMAT_VERSION).contains(&version) {
         return Err(corrupt(format!(
-            "the stream holds format version {version}; only {FORMAT_VERSION} is supported"
+            "the stream holds format version {version}; versions \
+             {OLDEST_FORMAT_VERSION} to {FORMAT_VERSION} are supported"
         )));
     }
+    r.version = version;
 
     let mut sims = Simulations::new();
 
@@ -1217,6 +1232,21 @@ fn decode_material_assignments(
                 youngs_modulus: r.f64()?,
                 yield_strength: r.f64()?,
                 ultimate_tensile_strength: r.f64()?,
+                poisson_ratio: if r.version >= 2 {
+                    r.f64()?
+                } else {
+                    crate::materials::DEFAULT_POISSON_RATIO
+                },
+                thermal_conductivity: if r.version >= 2 {
+                    r.f64()?
+                } else {
+                    crate::materials::DEFAULT_THERMAL_CONDUCTIVITY
+                },
+                thermal_expansion: if r.version >= 2 {
+                    r.f64()?
+                } else {
+                    crate::materials::DEFAULT_THERMAL_EXPANSION
+                },
             })
         } else {
             None
@@ -1455,7 +1485,10 @@ mod tests {
             2.0e9,
             2.5e6,
             4.0e6,
-        );
+        )
+        .with_poisson_ratio(0.27)
+        .with_thermal_conductivity(4300.0)
+        .with_thermal_expansion(1.7e-5);
         let assignment = material_assignments
             .items_mut()
             .iter_mut()
@@ -1605,6 +1638,9 @@ mod tests {
         assert_eq!(m.name(), "Custom Steel");
         assert_eq!(m.density, 7.85e-3);
         assert_eq!(m.youngs_modulus, 2.0e9);
+        assert_eq!(m.poisson_ratio(), 0.27);
+        assert_eq!(m.thermal_conductivity(), 4300.0);
+        assert_eq!(m.thermal_expansion(), 1.7e-5);
 
         // The bolt connector.
         let conn = s.connectors.as_ref().unwrap();
@@ -1803,7 +1839,7 @@ mod tests {
 
         // Wrong version.
         let mut bad = bytes.clone();
-        bad[5..9].copy_from_slice(&2u32.to_le_bytes());
+        bad[5..9].copy_from_slice(&3u32.to_le_bytes());
         assert_eq!(load(&bad).unwrap_err().code(), ErrorCode::Unexpected);
 
         // An enum value the enum does not hold: a hand-built stream whose
@@ -1830,20 +1866,9 @@ mod tests {
         assert_eq!(err.code(), ErrorCode::Unexpected);
     }
 
-    static SCRATCH_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
     /// A unique scratch directory under the temp dir for the file tests.
-    fn scratch_dir(tag: &str) -> std::path::PathBuf {
-        use std::sync::atomic::Ordering;
-        let mut dir = std::env::temp_dir();
-        dir.push(format!(
-            "cw-simulation-persist-{}-{}-{}",
-            tag,
-            std::process::id(),
-            SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn scratch_dir(tag: &str) -> crate::testdir::TestDir {
+        crate::testdir::TestDir::new(&format!("persist-{tag}"))
     }
 
     /// The file wrappers: a saved document reloads from disk byte-identically
@@ -1860,7 +1885,5 @@ mod tests {
 
         let err = load_from_file(dir.join("missing.cwsim")).unwrap_err();
         assert_eq!(err.code(), ErrorCode::OperationFailed);
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

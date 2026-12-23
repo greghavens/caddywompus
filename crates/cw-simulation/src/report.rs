@@ -125,7 +125,7 @@ pub struct ConditionPass {
 /// names are trimmed before exact matching. Kept blocks lose the
 /// opening marker with its condition and the closing marker; removed
 /// blocks lose everything, markers included. When the condition has no
-/// closing `)` (not traced), the condition runs to the close marker and
+/// closing `)` (not specified), the condition runs to the close marker and
 /// the block content is empty.
 #[must_use]
 pub fn solve_conditions(text: &str, resolve: impl Fn(&str) -> bool) -> ConditionPass {
@@ -142,7 +142,7 @@ pub fn solve_conditions(text: &str, resolve: impl Fn(&str) -> bool) -> Condition
             (None, None) => break,
             (Some(_), None) => {
                 // An opening marker with no later closing marker: the
-                // pass reports failure. The output is not traced; the
+                // pass reports failure. The output is not specified; the
                 // text is kept as is.
                 failed = true;
                 break;
@@ -202,7 +202,7 @@ pub fn solve_conditions(text: &str, resolve: impl Fn(&str) -> bool) -> Condition
 /// blocks remove the opening marker with its condition and the closing
 /// marker; removed blocks remove everything. A closing marker without
 /// an opening marker is not an error and stays in the output (whether
-/// it stays is not traced).
+/// it stays is not specified).
 fn resolve_close(
     pos: usize,
     close_off: usize,
@@ -853,7 +853,7 @@ mod tests {
         assert!(extract_variables("$$Unclosed").is_empty());
         assert_eq!(extract_variables("$$A$ and $$B$"), ["A", "B"]);
         // Underscores and digits are name characters.
-        assert_eq!(extract_variables("$$SimReportItem_1$"), ["SimReportItem_1"]);
+        assert_eq!(extract_variables("$$ReportItem_1$"), ["ReportItem_1"]);
     }
 
     #[test]
@@ -933,7 +933,7 @@ mod tests {
         let stray = solve_conditions("A iif--> B", |_| true);
         assert!(!stray.failed);
         assert!(stray.text.contains("iif-->"));
-        // Unclosed condition (no closing paren, not traced): the
+        // Unclosed condition (no closing paren, not specified): the
         // condition runs to the close marker and the content is empty.
         let malformed = solve_conditions("<!--iif(FOO X iif-->Y", |_| true);
         assert!(!malformed.failed);

@@ -607,7 +607,7 @@ impl LoadCases {
     /// from every existing load case name).
     ///
     /// The spec also suppresses in the copy the loads that may only be active
-    /// in one load case (`SimCloneLCOnlyOneAttributeAllowed`); it fixes no
+    /// in one load case; it fixes no
     /// load kind the study type refuses, so the port's fixture refuses
     /// none and the copy never suppresses (open spec question).
     ///

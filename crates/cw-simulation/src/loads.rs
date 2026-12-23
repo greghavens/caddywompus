@@ -1716,7 +1716,7 @@ impl Loads {
 
     /// `createLinearGlobalLoadInput(linearAcceleration)`: acceleration in
     /// cm/s^2; the same rules as gravity, and only one linear global load per
-    /// load case (`SimBodyLoadAlreadyExists`).
+    /// load case.
     #[must_use]
     pub fn create_linear_global_load_input(&self, acceleration: Vector3) -> Option<LoadInput> {
         if !finite(acceleration) {
@@ -1898,7 +1898,7 @@ impl Loads {
     /// force/moment, zero acceleration, thermal ranges); an invalid
     /// `VectorDefinition` reference (§8.3); a non-coaxial bearing pair; a second
     /// linear global load in the same load case
-    /// (`SimBodyLoadAlreadyExists`); and every angular global rule (§8.1/§8.2).
+    ///; and every angular global rule (§8.1/§8.2).
     pub fn add(
         &mut self,
         input: Option<&LoadInput>,
@@ -2003,7 +2003,7 @@ impl Loads {
                 return Err(bad_api("the load kind has no API class"));
             }
         }
-        // Only one linear global load per load case (SimBodyLoadAlreadyExists);
+        // Only one linear global load per load case;
         // another load case may hold its own.
         if kind == LoadTypes::LinearGlobalLoadType
             && self
@@ -2576,7 +2576,7 @@ mod tests {
     }
 
     /// Only one linear global load per load case; another load case may hold its
-    /// own (`SimBodyLoadAlreadyExists`).
+    /// own.
     #[test]
     fn second_linear_global_in_same_case_fails() {
         let r = EntityRegistry::new();

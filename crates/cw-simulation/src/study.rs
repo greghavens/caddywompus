@@ -14,7 +14,7 @@
 //! that has never been renamed computes its name on every read from the
 //! type's default-name format and its stored name index (§5.1); a renamed
 //! study keeps its text. The product's English default texts live in the
-//! string tables (§22.5 lists the format keys `SimCaseNameLSS` and siblings),
+//! string tables (§22.5),
 //! which are out of scope for the port, so [`DEFAULT_NAME_FORMATS`] is the
 //! port's documented fixture: the word for study, the running number, a
 //! spaced hyphen and the type label (§4.4), with one `%1%` placeholder each
@@ -622,8 +622,8 @@ impl Study {
                 .then(|| Connectors::new(owner, source.model)),
             // A cloned study gets a fresh mesh DB: the clone-support path
             // recreates the per-type setup containers, and results are not
-            // part of the setup clone (§5.1 clone; the reference does not
-            // trace result carrying — open spec question).
+            // part of the setup clone (§5.1 clone; the specification does not
+            // cover result carrying — open spec question).
             mesh_db: MeshDb::new(),
             load_cases,
             deleted: false,
@@ -1034,16 +1034,17 @@ fn status_severity(h: HealthStatuses) -> u8 {
     }
 }
 
-/// Whether the study type supports meshing (§5.2 `generateMesh`). The spec
-/// decides this per study type by an overrule, not by a fixed list; the port's
-/// fixture is the structural/thermal-stress set that has local mesh controls
-/// (open spec question).
+/// Whether the study type supports meshing (§5.2 `generateMesh`): the five
+/// study types the local solver runs, which are the types with a job-file
+/// study tag (§6.6). The spec decides this per study type by a per-type
+/// hook rather than a fixed list.
 pub const fn supports_meshing(study_type: StudyTypes) -> bool {
     matches!(
         study_type,
         StudyTypes::LinearStaticStressStudyType
             | StudyTypes::ModalFrequenciesStudyType
             | StudyTypes::ThermalStressStudyType
+            | StudyTypes::ThermalStudyType
             | StudyTypes::StructuralBucklingStudyType
     )
 }
@@ -1088,7 +1089,7 @@ pub const fn auto_contacts_supported(study_type: StudyTypes) -> bool {
     supports_meshing(study_type)
 }
 
-/// The default automatic-contact type for a new study (§9.1): `SimBonded`
+/// The default automatic-contact type for a new study (§9.1): bonded
 /// unless the study's general settings provide a default (open spec question
 /// U-12: which study types carry a non-Bonded default).
 pub const fn default_auto_contact_type() -> ContactTypes {

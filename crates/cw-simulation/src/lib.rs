@@ -6,7 +6,7 @@
 //! (settings, constraints, loads, contacts, connectors, point masses, local mesh controls,
 //! material assignments, units), the enumerations, the local solve pipeline
 //! (command line, solve folder, error file, progress pipe, job XML), result
-//! post-processing, the Krypton mouldability engine, the Scalaris data model,
+//! post-processing, the mouldability engine, the Scalaris data model,
 //! Design Variations and the persistence contract of the Simulations
 //! product.
 //!
@@ -29,17 +29,21 @@ pub mod connectors;
 pub mod constraints;
 pub mod contacts;
 pub mod document;
+pub mod eigen;
 pub mod enums;
 pub mod errfile;
 pub mod error;
+pub mod fem;
+pub mod heat;
+pub mod insolve;
 pub mod jobxml;
 pub mod json;
-pub mod krypton;
 pub mod loadcase;
 pub mod loads;
 pub mod localsolve;
 pub mod materials;
 pub mod meshcontrols;
+pub mod mouldcheck;
 pub mod persist;
 pub mod pointmass;
 pub mod precheck;
@@ -54,9 +58,13 @@ pub mod simpkg;
 pub mod solve;
 pub mod solvefolder;
 pub mod study;
+#[cfg(test)]
+mod testdir;
+pub mod tetmesh;
 pub mod units;
 pub mod values;
 pub mod variations;
+pub mod voxeliser;
 pub mod vtkio;
 
 pub use connectors::{
@@ -77,16 +85,16 @@ pub use jobxml::{
     write_auto_contacts, write_contact_settings, write_mesh_settings, write_model_attributes,
     write_solver_contacts,
 };
-pub use krypton::{
-    DesignAdvice, Engine, EngineResults, EntityGroup, InspectorConfig, MouldInput, MouldResultsExt,
-    RuleBase, RuleCollection, RuleInput, RulesManager, RunResult, ThicknessSampleGroup,
-    UndercutScan, VoxelGrid, execute_rules, mould_rules,
-};
 pub use loadcase::{ActiveLoadCase, LoadCase, LoadCases};
 pub use localsolve::{ERROR_FILE, LocalSolver};
 pub use materials::{Material, MaterialAssignment, MaterialAssignments};
 pub use meshcontrols::{
     LocalMeshControl, LocalMeshControlInput, LocalMeshControls, size_type_from_raw,
+};
+pub use mouldcheck::{
+    DesignAdvice, Engine, EngineResults, EntityGroup, InspectorConfig, MouldInput, MouldResultsExt,
+    RuleBase, RuleCollection, RuleInput, RulesManager, RunResult, ThicknessSampleGroup,
+    UndercutScan, VoxelGrid, execute_rules, mould_rules,
 };
 pub use pointmass::{PointMass, PointMassInput, PointMasses};
 pub use ranges::{BoundKind, DblRange, IntRange};
@@ -114,6 +122,6 @@ pub use units::{
 pub use values::{AxisMaskDefinition, AxisSelectionDefinition, OptionalDouble};
 pub use vtkio::{
     PolyData, UnstructuredGrid, read_pd, read_pd_from_file, read_ug, read_ug_from_file,
-    save_mesh_data_to_xml_format, save_results_data_to_xml_format, vtu_path_for, write_pd,
-    write_pd_to_file, write_ug, write_ug_to_file, write_vtu,
+    save_mesh_vtu, save_results_vtu, vtu_path_for, write_pd, write_pd_to_file, write_ug,
+    write_ug_to_file, write_vtu,
 };
