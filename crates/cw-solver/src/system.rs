@@ -1190,6 +1190,7 @@ impl ConstraintSystem {
             aux,
             bias,
             foot,
+            end_bias,
         } = &mut c
             && let Some(lb) = geom.body_a
             && lb < self.bodies.len()
@@ -1208,10 +1209,16 @@ impl ConstraintSystem {
                 a
             };
             *foot = compound::to_local(self.pose_of(lb), f);
-            let t = curve.closest_param(q, 0.0, lin);
+            // At an end the parameter and the scale are never read.
+            let t = if end_bias.is_some() {
+                curve.range().0
+            } else {
+                curve.closest_param(q, 0.0, lin)
+            };
             // The tangent scale: ±1/|C'| at the parameter, negative against the line.
             let mut scale = 1.0;
-            if let Some(cb) = geom.body_b
+            if end_bias.is_none()
+                && let Some(cb) = geom.body_b
                 && cb < self.bodies.len()
             {
                 let (lo, hi) = curve.range();
