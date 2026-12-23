@@ -369,6 +369,229 @@ fn obviously_unrestrained(case: &StaticCase) -> bool {
     case.fixed.len() + case.constraints.len() < 6 || nodes.len() < 3
 }
 
+/// An element's strain–displacement and elasticity matrices.
+pub(crate) type ElementMatrices = ([[f64; 12]; 6], [[f64; 6]; 6]);
+
+/// The assembled element and block stiffness of a mesh.
+pub(crate) struct Assembly {
+    /// The stiffness rows, one per dof.
+    pub(crate) rows: Vec<BTreeMap<usize, f64>>,
+    /// Each element's strain–displacement and elasticity matrices.
+    pub(crate) elements: Vec<ElementMatrices>,
+    /// Each element's volume.
+    pub(crate) volumes: Vec<f64>,
+}
+
+/// Assembles the element stiffnesses of `mesh` and the extra `blocks`.
+///
+/// # Errors
+/// [`FemError::BadMaterial`] or [`FemError::DegenerateElement`] for an
+/// unusable element.
+pub(crate) fn assemble(
+    mesh: &TetMesh,
+    materials: &[Elastic],
+    blocks: &[(Vec<usize>, Vec<Vec<f64>>)],
+) -> Result<Assembly, FemError> {
+    let ndof = 3 * mesh.nodes.len();
+    let mut rows: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); ndof];
+    let mut elements = Vec::with_capacity(mesh.tets.len());
+    let mut volumes = Vec::with_capacity(mesh.tets.len());
+    for (e, tet) in mesh.tets.iter().enumerate() {
+        let m = materials
+            .get(*mesh.material.get(e).unwrap_or(&usize::MAX))
+            .filter(|m| m.youngs_modulus > 0.0 && (0.0..0.5).contains(&m.poisson_ratio))
+            .ok_or(FemError::BadMaterial(e))?;
+        let (g, vol) = gradients(tet.map(|i| mesh.nodes[i]));
+        if vol.is_nan() || vol <= 0.0 {
+            return Err(FemError::DegenerateElement(e));
+        }
+        let b = b_matrix(&g);
+        let d = m.d_matrix();
+        let ke = element_stiffness(&b, &d, vol);
+        let dofs: Vec<usize> = tet
+            .iter()
+            .flat_map(|&n| [3 * n, 3 * n + 1, 3 * n + 2])
+            .collect();
+        for i in 0..12 {
+            for j in 0..12 {
+                *rows[dofs[i]].entry(dofs[j]).or_insert(0.0) += ke[i][j];
+            }
+        }
+        elements.push((b, d));
+        volumes.push(vol);
+    }
+    for (dofs, k) in blocks {
+        if k.len() != dofs.len()
+            || k.iter().any(|row| row.len() != dofs.len())
+            || dofs.iter().any(|&d| d >= ndof)
+        {
+            continue;
+        }
+        for (i, &di) in dofs.iter().enumerate() {
+            for (j, &dj) in dofs.iter().enumerate() {
+                *rows[di].entry(dj).or_insert(0.0) += k[i][j];
+            }
+        }
+    }
+    Ok(Assembly {
+        rows,
+        elements,
+        volumes,
+    })
+}
+
+/// An assembled stiffness with its prescribed components and linear
+/// constraints applied, ready to be solved for any right-hand side.
+///
+/// The prescribed rows become identity rows; their known columns move to
+/// the right-hand side as a fixed lift. The linear constraints, normalised
+/// to unit coefficient length, are enforced by an augmented Lagrangian: a
+/// penalty stiffness plus a multiplier per constraint, updated until the
+/// constraints hold.
+pub(crate) struct ConstrainedSystem {
+    pub(crate) k: Csr,
+    cons: Vec<Vec<(usize, f64)>>,
+    cons_index: Vec<usize>,
+    constraint_count: usize,
+    penalty: f64,
+    prescribed: Vec<Option<f64>>,
+    /// `Σ K_ij·val_j` over the prescribed columns, per free row.
+    lift: Vec<f64>,
+}
+
+impl ConstrainedSystem {
+    /// Applies the prescribed components and the linear constraints of
+    /// `case` to the assembled `rows` of a mesh of `nodes` nodes.
+    pub(crate) fn new(
+        mut rows: Vec<BTreeMap<usize, f64>>,
+        case: &StaticCase,
+        nodes: usize,
+    ) -> Self {
+        let ndof = rows.len();
+        let max_diag = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| r.get(&i).copied())
+            .fold(0.0_f64, f64::max);
+        let penalty = PENALTY_SCALE * max_diag;
+        let mut cons: Vec<Vec<(usize, f64)>> = Vec::new();
+        let mut cons_index: Vec<usize> = Vec::new();
+        for (index, c) in case.constraints.iter().enumerate() {
+            let norm = c.iter().map(|(_, v)| v * v).sum::<f64>().sqrt();
+            if norm == 0.0 || !norm.is_finite() || c.iter().any(|&(d, _)| d >= ndof) {
+                continue;
+            }
+            let c: Vec<(usize, f64)> = c.iter().map(|&(d, v)| (d, v / norm)).collect();
+            for &(i, ci) in &c {
+                for &(j, cj) in &c {
+                    *rows[i].entry(j).or_insert(0.0) += penalty * ci * cj;
+                }
+            }
+            cons.push(c);
+            cons_index.push(index);
+        }
+        let mut prescribed = vec![None; ndof];
+        for (&(n, a), &val) in &case.fixed {
+            if n < nodes && a < 3 {
+                prescribed[3 * n + a] = Some(val);
+            }
+        }
+        let mut lift = vec![0.0; ndof];
+        for (i, row) in rows.iter().enumerate() {
+            if prescribed[i].is_some() {
+                continue;
+            }
+            for (&j, &kij) in row {
+                if let Some(val) = prescribed[j] {
+                    lift[i] += kij * val;
+                }
+            }
+        }
+        for (i, row) in rows.iter_mut().enumerate() {
+            if prescribed[i].is_some() {
+                row.clear();
+                row.insert(i, 1.0);
+            } else {
+                row.retain(|j, _| prescribed[*j].is_none());
+            }
+        }
+        Self {
+            k: Csr::from_rows(rows),
+            cons,
+            cons_index,
+            constraint_count: case.constraints.len(),
+            penalty,
+            prescribed,
+            lift,
+        }
+    }
+
+    /// Whether dof `d` is prescribed.
+    pub(crate) fn is_prescribed(&self, d: usize) -> bool {
+        self.prescribed[d].is_some()
+    }
+
+    /// Solves for the load `f`. With `homogeneous` the prescribed components
+    /// are held at zero instead of their values (the eigenvalue solves).
+    /// Returns the solution, the multiplier of each constraint of the case
+    /// (in its order) and the iterations used.
+    pub(crate) fn solve(
+        &self,
+        f: &[f64],
+        homogeneous: bool,
+    ) -> Result<(Vec<f64>, Vec<f64>, usize), FemError> {
+        let ndof = f.len();
+        let mut base = f.to_vec();
+        for i in 0..ndof {
+            match self.prescribed[i] {
+                Some(val) => base[i] = if homogeneous { 0.0 } else { val },
+                None if !homogeneous => base[i] -= self.lift[i],
+                None => {}
+            }
+        }
+        let max_iter = 20 * ndof + 100;
+        let mut lambda = vec![0.0; self.cons.len()];
+        let mut u = vec![0.0; ndof];
+        let mut iterations = 0;
+        let mut settled = self.cons.is_empty();
+        for _ in 0..MAX_MULTIPLIER_UPDATES {
+            let mut rhs = base.clone();
+            for (c, l) in self.cons.iter().zip(&lambda) {
+                for &(d, v) in c {
+                    if self.prescribed[d].is_none() {
+                        rhs[d] -= l * v;
+                    }
+                }
+            }
+            let (x, it) = pcg(&self.k, &rhs, &u, 1e-12, max_iter)?;
+            u = x;
+            iterations += it;
+            if self.cons.is_empty() {
+                break;
+            }
+            let umax = u.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            let mut worst = 0.0_f64;
+            for (c, l) in self.cons.iter().zip(&mut lambda) {
+                let g: f64 = c.iter().map(|&(d, v)| v * u[d]).sum();
+                *l += self.penalty * g;
+                worst = worst.max(g.abs());
+            }
+            if worst <= CONSTRAINT_TOLERANCE * umax || umax == 0.0 {
+                settled = true;
+                break;
+            }
+        }
+        if !settled {
+            return Err(FemError::NoConvergence);
+        }
+        let mut multipliers = vec![0.0; self.constraint_count];
+        for (&index, &l) in self.cons_index.iter().zip(&lambda) {
+            multipliers[index] = l;
+        }
+        Ok((u, multipliers, iterations))
+    }
+}
+
 /// Solve one linear static case.
 ///
 /// # Errors
@@ -386,33 +609,16 @@ pub fn solve_static(
         return Err(FemError::Unrestrained);
     }
     let ndof = 3 * mesh.nodes.len();
-    let mut rows: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); ndof];
+    let assembly = assemble(mesh, materials, &case.blocks)?;
+    let rows = assembly.rows;
+    let bmats = assembly.elements;
+    let vols = assembly.volumes;
     let mut f = vec![0.0; ndof];
     // The initial-strain loads, kept apart for the reactions.
     let mut f_initial = vec![0.0; ndof];
-    let mut bmats = Vec::with_capacity(mesh.tets.len());
-    let mut vols = Vec::with_capacity(mesh.tets.len());
     for (e, tet) in mesh.tets.iter().enumerate() {
-        let m = materials
-            .get(*mesh.material.get(e).unwrap_or(&usize::MAX))
-            .filter(|m| m.youngs_modulus > 0.0 && (0.0..0.5).contains(&m.poisson_ratio))
-            .ok_or(FemError::BadMaterial(e))?;
-        let p = tet.map(|i| mesh.nodes[i]);
-        let (g, vol) = gradients(p);
-        if vol.is_nan() || vol <= 0.0 {
-            return Err(FemError::DegenerateElement(e));
-        }
-        let b = b_matrix(&g);
-        let ke = element_stiffness(&b, &m.d_matrix(), vol);
-        let dofs: Vec<usize> = tet
-            .iter()
-            .flat_map(|&n| [3 * n, 3 * n + 1, 3 * n + 2])
-            .collect();
-        for i in 0..12 {
-            for j in 0..12 {
-                *rows[dofs[i]].entry(dofs[j]).or_insert(0.0) += ke[i][j];
-            }
-        }
+        let m = &materials[mesh.material[e]];
+        let vol = vols[e];
         if let Some(acc) = case.acceleration {
             // Lumped body force: a quarter of the element mass per node.
             let w = m.density * vol / 4.0;
@@ -424,132 +630,30 @@ pub fn solve_static(
         }
         if let Some(eps0) = case.initial_strain.get(e) {
             // The equivalent load of an initial strain: V Bᵀ D ε₀.
-            let d = m.d_matrix();
+            let (b, d) = &bmats[e];
             let s0: Vec<f64> = (0..6)
                 .map(|i| (0..6).map(|j| d[i][j] * eps0[j]).sum())
                 .collect();
-            for i in 0..12 {
-                let fi = vol * (0..6).map(|k| b[k][i] * s0[k]).sum::<f64>();
-                f[dofs[i]] += fi;
-                f_initial[dofs[i]] += fi;
+            for (i, &node) in tet.iter().enumerate() {
+                for a in 0..3 {
+                    let col = 3 * i + a;
+                    let fi = vol * (0..6).map(|k| b[k][col] * s0[k]).sum::<f64>();
+                    f[3 * node + a] += fi;
+                    f_initial[3 * node + a] += fi;
+                }
             }
         }
-        bmats.push((b, m.d_matrix()));
-        vols.push(vol);
     }
     for (n, force) in &case.forces {
         for a in 0..3 {
             f[3 * n + a] += force[a];
         }
     }
-    // The extra stiffness blocks.
-    for (dofs, k) in &case.blocks {
-        if k.len() != dofs.len()
-            || k.iter().any(|row| row.len() != dofs.len())
-            || dofs.iter().any(|&d| d >= ndof)
-        {
-            continue;
-        }
-        for (i, &di) in dofs.iter().enumerate() {
-            for (j, &dj) in dofs.iter().enumerate() {
-                *rows[di].entry(dj).or_insert(0.0) += k[i][j];
-            }
-        }
-    }
+
     // Keep the unconstrained rows for the reactions.
     let full = Csr::from_rows(rows.clone());
-    // The linear constraints, normalised to unit coefficient length, enforced
-    // by an augmented Lagrangian: a penalty stiffness plus a multiplier per
-    // constraint, updated until the constraints hold.
-    let max_diag = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(i, r)| r.get(&i).copied())
-        .fold(0.0_f64, f64::max);
-    let penalty = PENALTY_SCALE * max_diag;
-    let mut cons: Vec<Vec<(usize, f64)>> = Vec::new();
-    let mut cons_index: Vec<usize> = Vec::new();
-    for (index, c) in case.constraints.iter().enumerate() {
-        let norm = c.iter().map(|(_, v)| v * v).sum::<f64>().sqrt();
-        if norm == 0.0 || !norm.is_finite() || c.iter().any(|&(d, _)| d >= ndof) {
-            continue;
-        }
-        let c: Vec<(usize, f64)> = c.iter().map(|&(d, v)| (d, v / norm)).collect();
-        for &(i, ci) in &c {
-            for &(j, cj) in &c {
-                *rows[i].entry(j).or_insert(0.0) += penalty * ci * cj;
-            }
-        }
-        cons.push(c);
-        cons_index.push(index);
-    }
-    // Eliminate the prescribed components.
-    let mut prescribed = vec![None; ndof];
-    for (&(n, a), &val) in &case.fixed {
-        if n < mesh.nodes.len() && a < 3 {
-            prescribed[3 * n + a] = Some(val);
-        }
-    }
-    // Move the known columns to the right-hand side.
-    for (i, row) in rows.iter().enumerate() {
-        if prescribed[i].is_some() {
-            continue;
-        }
-        for (&j, &kij) in row {
-            if let Some(val) = prescribed[j] {
-                f[i] -= kij * val;
-            }
-        }
-    }
-    for (i, row) in rows.iter_mut().enumerate() {
-        if let Some(val) = prescribed[i] {
-            row.clear();
-            row.insert(i, 1.0);
-            f[i] = val;
-        } else {
-            row.retain(|j, _| prescribed[*j].is_none());
-        }
-    }
-    let k = Csr::from_rows(rows);
-    let max_iter = 20 * ndof + 100;
-    let mut lambda = vec![0.0; cons.len()];
-    let mut u = vec![0.0; ndof];
-    let mut iterations = 0;
-    let mut settled = cons.is_empty();
-    for _ in 0..MAX_MULTIPLIER_UPDATES {
-        let mut rhs = f.clone();
-        for (c, l) in cons.iter().zip(&lambda) {
-            for &(d, v) in c {
-                if prescribed[d].is_none() {
-                    rhs[d] -= l * v;
-                }
-            }
-        }
-        let (x, it) = pcg(&k, &rhs, &u, 1e-12, max_iter)?;
-        u = x;
-        iterations += it;
-        if cons.is_empty() {
-            break;
-        }
-        let umax = u.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-        let mut worst = 0.0_f64;
-        for (c, l) in cons.iter().zip(&mut lambda) {
-            let g: f64 = c.iter().map(|&(d, v)| v * u[d]).sum();
-            *l += penalty * g;
-            worst = worst.max(g.abs());
-        }
-        if worst <= CONSTRAINT_TOLERANCE * umax || umax == 0.0 {
-            settled = true;
-            break;
-        }
-    }
-    if !settled {
-        return Err(FemError::NoConvergence);
-    }
-    let mut multipliers = vec![0.0; case.constraints.len()];
-    for (&index, &l) in cons_index.iter().zip(&lambda) {
-        multipliers[index] = l;
-    }
+    let system = ConstrainedSystem::new(rows, case, mesh.nodes.len());
+    let (u, multipliers, iterations) = system.solve(&f, false)?;
     let displacement: Vec<[f64; 3]> = (0..mesh.nodes.len())
         .map(|n| [u[3 * n], u[3 * n + 1], u[3 * n + 2]])
         .collect();
