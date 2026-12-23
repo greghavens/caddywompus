@@ -13,6 +13,7 @@ pub mod data;
 mod deriv;
 mod domain;
 mod eval;
+pub mod fit;
 mod frame;
 mod interval;
 mod inverse;
