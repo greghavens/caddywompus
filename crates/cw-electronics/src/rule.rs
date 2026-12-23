@@ -247,6 +247,40 @@ pub struct Sizing {
     pub variant: Option<RingVariant>,
 }
 
+impl Sizing {
+    /// The sizing a new rule of `kind` starts with, as the engine constructs it:
+    /// an annular ring absolute 8 mil (a quarter of the drill, 8 to 20 mil when
+    /// calculated); a solder mask of undefined type, all of the size clamped to
+    /// 4 mil, tenting below 9 999 mil; a stencil of undefined type and no size.
+    /// Other kinds have no sizing.
+    #[must_use]
+    pub fn for_kind(kind: RuleKind) -> Option<Self> {
+        const MIL: i32 = 8128;
+        Some(match kind.0 {
+            15 => Self {
+                absolute: 8 * MIL,
+                percentage: 0.25,
+                minimum: 8 * MIL,
+                maximum: 20 * MIL,
+                ..Self::default()
+            },
+            16 => Self {
+                parameter_type: SizingType::Undefined,
+                percentage: 1.0,
+                minimum: 4 * MIL,
+                maximum: 4 * MIL,
+                tent_vias: Some(9_999 * MIL),
+                ..Self::default()
+            },
+            17 => Self {
+                parameter_type: SizingType::Undefined,
+                ..Self::default()
+            },
+            _ => return None,
+        })
+    }
+}
+
 /// How a sizing rule gives its size, numbered as the engine numbers it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SizingType {
@@ -364,7 +398,7 @@ impl Rule {
             preferred: None,
             gap_factor: None,
             teardrop: [None; 4],
-            sizing: None,
+            sizing: Sizing::for_kind(kind),
         }
     }
 
