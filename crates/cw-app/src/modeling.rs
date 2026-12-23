@@ -125,6 +125,36 @@ fn edge_id(body: usize, edge: usize) -> String {
     format!("edge:{body}:{edge}")
 }
 
+/// Screen distance (px) within which a vertex is picked.
+const VERTEX_PICK_PIXELS: f64 = 6.0;
+
+/// The body vertex under a screen point.
+#[must_use]
+pub fn pick_vertex(
+    meshes: &BodyMeshes,
+    camera: &crate::camera::Camera,
+    rect: ViewRect,
+    px: [f64; 2],
+) -> Option<Selection> {
+    let mut best: Option<(usize, f64)> = None;
+    for (i, p) in meshes.vertices.iter().enumerate() {
+        if let Some(q) = viewport::project(camera, rect, *p) {
+            let d = ((q[0] - px[0]).powi(2) + (q[1] - px[1]).powi(2)).sqrt();
+            if d <= VERTEX_PICK_PIXELS && best.is_none_or(|(_, b)| d < b) {
+                best = Some((i, d));
+            }
+        }
+    }
+    let (i, _) = best?;
+    Some(Selection::new(
+        EntityRef::new(
+            "Vertices",
+            format!("vertex:{}:{}", meshes.vertex_bodies[i], meshes.vertex_ids[i]),
+        ),
+        None,
+    ))
+}
+
 /// Screen distance (px) within which an edge is picked.
 const EDGE_PICK_PIXELS: f64 = 5.0;
 
