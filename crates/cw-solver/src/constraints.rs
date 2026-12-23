@@ -422,7 +422,8 @@ pub enum Constraint2D {
         line2_body: usize,
     },
     /// Point-point distance driven by dimension variable `var`: one row `d − |v|`, none
-    /// while `d²` is below `1e-18`.
+    /// while `d²` is below `1e-18`. Its derivative along the variable is taken as `−1`
+    /// whatever the variable's sign.
     PointPointVarDistance {
         geom: BodyPair,
         local1: Local,
@@ -1277,7 +1278,11 @@ impl Constraint2D {
                 out[0] = if d2.v() < 1e-18 {
                     R::c(0.0)
                 } else {
-                    abs_if(d2.sqrt() - ctx.dim(*var, 1.0).abs())
+                    // The derivative along the variable is taken as −1 whatever its
+                    // sign (the slope flips with the sign so that |v| keeps slope 1).
+                    let v = ctx.dim(*var, 1.0);
+                    let slope = if v.v() < 0.0 { -1.0 } else { 1.0 };
+                    abs_if(d2.sqrt() - ctx.dim(*var, slope).abs())
                 };
             }
             Self::PointLineVarDistance {
