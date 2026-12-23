@@ -31,6 +31,7 @@
 
 pub mod attributes;
 pub mod board;
+pub mod builtin;
 pub mod bus;
 pub mod clipper;
 pub mod command;
