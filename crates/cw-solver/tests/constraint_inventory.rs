@@ -54,6 +54,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::PointOnPolyline { .. } => "PointOnPolyline",
         Constraint2D::PointOnBSpline { .. } => "PointOnBSpline",
         Constraint2D::PointOnCurve { .. } => "PointOnCurve",
+        Constraint2D::PerpendicularLineEllipse { .. } => "PerpendicularLineEllipse",
     }
 }
 
@@ -368,6 +369,23 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         (
+            "PerpendicularLineEllipse",
+            Constraint2D::PerpendicularLineEllipse {
+                geom: geom(),
+                line1: Local::pt(0.0, 0.0),
+                line2: Local::pt(1.0, 0.0),
+                ellipse: cw_solver::geom::Ellipse::new(
+                    cw_solver::geom::V2::new(0.0, 0.0),
+                    cw_solver::geom::V2::new(1.0, 0.0),
+                    3.0,
+                    2.0,
+                ),
+                mate: None,
+                angle: 0.0,
+                aux: [0, 0],
+            },
+        ),
+        (
             "PointOnPolyline",
             Constraint2D::PointOnPolyline {
                 geom: geom(),
@@ -494,10 +512,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 37);
+    assert_eq!(names.len(), 38);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 37);
+    assert_eq!(names.len(), 38);
 }
 
 #[test]
