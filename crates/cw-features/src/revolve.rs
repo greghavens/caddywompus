@@ -605,7 +605,7 @@ fn resolve_axis(comp: &Component, axis: RevolveAxis) -> Option<AxisLine> {
         RevolveAxis::BRepEdge(edge) => {
             let topo = comp.body_geometry(edge.body)?.topology();
             let e = topo.edge(edge.edge)?;
-            if !matches!(e.curve, cw_geom::Curve3D::Line(_)) {
+            if !matches!(e.curve, Some(cw_geom::Curve3D::Line(_))) {
                 return None;
             }
             let a = topo.vertex(e.start)?.point;
