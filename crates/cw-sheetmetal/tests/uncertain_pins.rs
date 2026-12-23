@@ -207,14 +207,15 @@ fn built_in_names_are_locid_keys() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rule_value_internal_literal() {
-    // SM-16: the modeled internal-inconsistency path — a stored expression that cannot be
-    // evaluated at read time surfaces as "InternalValidationError : ruleValue" (code 2);
-    // the literal is source-pinned in rules.rs (`eval_with`) because the path is
-    // unreachable through the public API. The reachable sibling pins the shape it rides
-    // on: a detached rule's setter fails with the InternalValidation format and a verified
-    // condition literal.
+    // SM-16 settled 2026-12-22: the product's read path never evaluates — the set routine
+    // stores the evaluated `ParameterValue<double>` (value plus expression) and `value()`
+    // returns the stored parameter, so no read-time evaluation-failure literal exists
+    // ("ruleValue" is refuted: no dumped throw site carries it). The read path's only
+    // internal-validation literals are `rule_` (value object without a rule) and `0`
+    // (unknown kind), both unrepresentable in this model. The reachable sibling pins the
+    // detached shape it rides on: a detached rule's setter fails with the verified
+    // collection literal (code 2).
     let detached = SheetMetalRule::fail_safe();
     let err = detached.set_name("X").expect_err("detached rule");
     assert_eq!(
@@ -222,6 +223,13 @@ fn rule_value_internal_literal() {
         "InternalValidationError : parentRuleCollection_"
     );
     assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+
+    // Reads return the stored evaluated value: BuiltInRule1 thickness 2.50 mm = 0.25 cm,
+    // and its Thickness-referencing bend radius reads the same stored 0.25 cm.
+    let library = SheetMetalRules::library();
+    let rule = library.item(0).expect("BuiltInRule1");
+    assert!((rule.thickness().value().expect("stored value") - 0.25).abs() < 1e-12);
+    assert!((rule.bend_radius().value().expect("stored value") - 0.25).abs() < 1e-12);
 }
 
 #[test]
