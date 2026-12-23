@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use cw_math::Matrix4;
 
 use super::mesh::{MeshCollector, MeshItem};
-use crate::atf::model::{AtfData, AtfMesh, Camera, NodeId, RenderStyle, Universe};
+use crate::atf::model::{AtfData, AtfMesh, NodeId, RenderStyle, Universe};
 use crate::atf::processor::{ConsumeContext, Consumer, ConsumptionReturn, EventManager};
 use crate::error::{FileErrorCode, Result, TranslatorError};
 use crate::options::UsdConsumerOptions;
@@ -883,7 +883,7 @@ impl Consumer for UsdConsumer {
 mod tests {
     use super::*;
     use crate::atf::filter::ProcessorOptions;
-    use crate::atf::model::{AtfNode, Rgba};
+    use crate::atf::model::{AtfNode, Camera, Rgba};
     use crate::atf::processor::{HostProductInfo, Producer, TranslationProcessor};
     use cw_math::{Point3, Vector3};
 
