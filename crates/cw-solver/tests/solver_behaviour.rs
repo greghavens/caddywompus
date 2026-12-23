@@ -1029,3 +1029,111 @@ fn a_line_line_distance_solves_to_parallel_lines_at_the_distance() {
     assert!((y.abs() - 3.0).abs() < 1e-6, "y {y}");
     assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
 }
+
+#[test]
+fn a_signed_point_line_distance_puts_a_positive_value_on_the_left() {
+    for (value, y) in [(2.0, 2.0), (-2.0, -2.0)] {
+        let mut s = ConstraintSystem::new();
+        s.add_body(grounded(0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 1.0, 0.5, 0.0));
+        s.add_constraint(Constraint2D::SignedPointLineDistance {
+            geom: pair(1, 0),
+            point: Local::pt(0.0, 0.0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            value,
+        })
+        .unwrap();
+        s.solve().unwrap();
+        let (_, py, _) = pose(&s, 1);
+        assert!((py - y).abs() < 1e-6, "value {value}: y {py}");
+    }
+}
+
+#[test]
+fn a_signed_line_line_distance_puts_line_b_on_the_left_of_line_a() {
+    // Line b moves (body 1) or is grounded (body 0 moves instead): either way a positive
+    // value ends with line b on the left of line a.
+    for b_grounded in [false, true] {
+        for value in [2.0, -2.0] {
+            let mut s = ConstraintSystem::new();
+            let (a_body, b_body) = if b_grounded { (1, 0) } else { (0, 1) };
+            s.add_body(grounded(0, 0.0, 0.0));
+            s.add_body(RigidBody::new(1, 0.3, 0.5, 0.1));
+            s.add_constraint(Constraint2D::SignedLineLineDistance {
+                geom: pair(a_body, b_body),
+                a1: Local::pt(0.0, 0.0),
+                a2: Local::pt(1.0, 0.0),
+                b1: Local::pt(0.0, 0.0),
+                b2: Local::pt(1.0, 0.0),
+                value,
+            })
+            .unwrap();
+            s.solve().unwrap();
+            let (_, y, angle) = pose(&s, 1);
+            assert!(angle.sin().abs() < 1e-6, "angle {angle}");
+            // Body 1 carries line a when line b is grounded: line b at y = 0 sits on
+            // line a's left at `value`, so line a is at -value along its own normal.
+            let left = if b_grounded {
+                -y * angle.cos().signum()
+            } else {
+                y
+            };
+            assert!(
+                (left - value).abs() < 1e-6,
+                "grounded {b_grounded} value {value}: y {y}"
+            );
+        }
+    }
+}
+
+/// Two circles on body 0 (grounded, radius `ra`) and body 1 (free at (3, 4), variable
+/// radius `rb`).
+fn circle_pair(ra: f64, rb: f64) -> ConstraintSystem {
+    let mut s = anchored_pair();
+    s.set_radius(0, ra).unwrap();
+    s.set_radius(1, rb).unwrap();
+    s.set_radius_variable(1, true).unwrap();
+    s
+}
+
+fn signed_circles(value: f64) -> Constraint2D {
+    Constraint2D::SignedCircleDistance {
+        geom: pair(0, 1),
+        value,
+        sqrt: [0, 0],
+    }
+}
+
+#[test]
+fn a_signed_circle_distance_sets_the_radius_difference() {
+    let mut s = circle_pair(5.0, 2.0);
+    s.add_constraint(signed_circles(1.0)).unwrap();
+    s.solve().unwrap();
+    assert!((s.radius(1).unwrap() - 4.0).abs() < 1e-9);
+    // The radii alone are tied: the centre does not move.
+    assert!(close(pose(&s, 1), (3.0, 4.0, 0.0)));
+    // A difference that would leave the circle with a negative radius cannot be met:
+    // the square-root row keeps the radius from crossing zero, and the radius comes back.
+    let mut s = circle_pair(1.0, 0.5);
+    s.add_constraint(signed_circles(1.5)).unwrap();
+    assert!(s.solve().is_err());
+    assert_eq!(s.radius(1), Some(0.5));
+}
+
+#[test]
+fn an_offset_makes_two_circles_concentric_at_the_radius_difference() {
+    for (swap, rb) in [(false, 4.0), (true, 6.0)] {
+        let mut s = circle_pair(5.0, 2.0);
+        s.add_constraint(Constraint2D::OffsetCircles {
+            geom: pair(0, 1),
+            value: 1.0,
+            swap,
+        })
+        .unwrap();
+        s.solve().unwrap();
+        let (x, y, _) = pose(&s, 1);
+        assert!(x.hypot(y) < 1e-9, "centres apart: ({x}, {y})");
+        assert!((s.radius(1).unwrap() - rb).abs() < 1e-9, "swap {swap}");
+    }
+}

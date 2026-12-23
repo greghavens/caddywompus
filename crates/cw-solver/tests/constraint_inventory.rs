@@ -20,6 +20,8 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::PointPointDistance { .. } => "PointPointDistance",
         Constraint2D::PointLineDistance { .. } => "PointLineDistance",
         Constraint2D::LineLineDistance { .. } => "LineLineDistance",
+        Constraint2D::SignedLineLineDistance { .. } => "SignedLineLineDistance",
+        Constraint2D::SignedPointLineDistance { .. } => "SignedPointLineDistance",
         Constraint2D::DirectionAngle { .. } => "DirectionAngle",
         Constraint2D::EqualRadii { .. } => "EqualRadii",
         Constraint2D::CoincidentPoints { .. } => "CoincidentPoints",
@@ -28,6 +30,9 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::TangentCircles { .. } => "TangentCircles",
         Constraint2D::PointOnLine { .. } => "PointOnLine",
         Constraint2D::MirroredPoints { .. } => "MirroredPoints",
+        Constraint2D::CircleDistance { .. } => "CircleDistance",
+        Constraint2D::SignedCircleDistance { .. } => "SignedCircleDistance",
+        Constraint2D::OffsetCircles { .. } => "OffsetCircles",
         Constraint2D::AngleLimit { .. } => "AngleLimit",
     }
 }
@@ -68,6 +73,27 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 line1_body: 1,
                 line2: Local::pt(1.0, 0.0),
                 line2_body: 1,
+                value: 1.0,
+            },
+        ),
+        (
+            "SignedPointLineDistance",
+            Constraint2D::SignedPointLineDistance {
+                geom: geom(),
+                point: Local::pt(0.0, 1.0),
+                line1: Local::pt(0.0, 0.0),
+                line2: Local::pt(1.0, 0.0),
+                value: 1.0,
+            },
+        ),
+        (
+            "SignedLineLineDistance",
+            Constraint2D::SignedLineLineDistance {
+                geom: geom(),
+                a1: Local::pt(0.0, 0.0),
+                a2: Local::pt(1.0, 0.0),
+                b1: Local::pt(0.0, 0.0),
+                b2: Local::pt(1.0, 0.0),
                 value: 1.0,
             },
         ),
@@ -144,6 +170,30 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 line2_body: 2,
             },
         ),
+        (
+            "CircleDistance",
+            Constraint2D::CircleDistance {
+                geom: geom(),
+                value: 1.0,
+                swap: false,
+            },
+        ),
+        (
+            "SignedCircleDistance",
+            Constraint2D::SignedCircleDistance {
+                geom: geom(),
+                value: 1.0,
+                sqrt: [0, 1],
+            },
+        ),
+        (
+            "OffsetCircles",
+            Constraint2D::OffsetCircles {
+                geom: geom(),
+                value: 1.0,
+                swap: false,
+            },
+        ),
     ]
 }
 
@@ -158,24 +208,27 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 12);
+    assert_eq!(names.len(), 17);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 12);
+    assert_eq!(names.len(), 17);
 }
 
 #[test]
 fn row_counts_and_bodies() {
-    // Mirrored points and line-line distances carry two rows; every other kind one (a
+    // Mirrored points, line-line distances and circle offsets carry two rows; every other kind one (a
     // coincidence is measured as one distance row).
     for (name, c) in modelled_reps() {
         let rows = match name {
-            "MirroredPoints" | "LineLineDistance" => 2,
+            "MirroredPoints" | "LineLineDistance" | "SignedLineLineDistance" | "OffsetCircles" => 2,
             _ => 1,
         };
         assert_eq!(c.rows(), rows, "{name} row count");
     }
-    let (_, mirrored) = modelled_reps().pop().unwrap();
+    let (_, mirrored) = modelled_reps()
+        .into_iter()
+        .find(|(n, _)| *n == "MirroredPoints")
+        .unwrap();
     let bodies = mirrored.bodies();
     for b in [0, 1, 2] {
         assert!(bodies.contains(&b), "body {b} missing from {bodies:?}");

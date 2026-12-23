@@ -56,6 +56,8 @@ pub(super) struct Prepared {
     pub value: f64,
     /// The sense at the last build.
     pub sense: bool,
+    /// The kind of the constraint built (a compound may stand in for another kind).
+    pub kind: &'static str,
     /// The pieces with their attach order; empty for a constraint solved as itself.
     pub pieces: Vec<(u64, Constraint2D)>,
     pub shape: Shape,
@@ -66,7 +68,7 @@ pub(super) struct Prepared {
 pub(super) enum Shape {
     /// No pieces: the constraint is solved as itself.
     Direct,
-    /// One piece that is never re-snapped.
+    /// Pieces that are never re-snapped.
     Single,
     /// Point-point stick: `[A ~ stick, stick end ~ B]`.
     Stick { value: f64 },
@@ -174,11 +176,13 @@ impl ConstraintSystem {
             .map(|(h, c)| (h.id, c.clone(), h.sense))
             .collect();
         for (id, c, sense) in items {
+            let c = self.effective(&c);
             let value = c.value().unwrap_or(0.0);
+            let kind = c.kind_name();
             // A constraint never built compares against the sentinel value.
             let rebuild = match self.prepared.get(&id) {
                 None => (UNBUILT - value).abs() >= lin,
-                Some(p) => (p.value - value).abs() >= lin || p.sense != sense,
+                Some(p) => (p.value - value).abs() >= lin || p.sense != sense || p.kind != kind,
             };
             if rebuild {
                 self.helpers.retain(|h| h.owner != id);
@@ -188,6 +192,7 @@ impl ConstraintSystem {
                     Prepared {
                         value,
                         sense,
+                        kind,
                         pieces,
                         shape,
                     },
@@ -195,6 +200,34 @@ impl ConstraintSystem {
             }
             self.reproject(id, &c);
         }
+    }
+
+    /// The constraint a compound is built as. A tangency of two circles with fixed radii
+    /// (or with every radius treated as fixed by
+    /// [`RADII_AS_FIXED`](crate::system::solve_mode::RADII_AS_FIXED)) is a distance
+    /// between the centres, `r1 + r2` for an external tangency and `|r1 − r2|` for an
+    /// internal one, taken again from the current radii at every preparation; with a
+    /// variable radius it is solved as itself.
+    fn effective(&self, c: &Constraint2D) -> Constraint2D {
+        if let Constraint2D::TangentCircles { geom, internal } = c
+            && let (Some(a), Some(b)) = (geom.body_a, geom.body_b)
+        {
+            let fixed = self.solve_mode & crate::system::solve_mode::RADII_AS_FIXED != 0
+                || !(self.is_radius_variable(a) || self.is_radius_variable(b));
+            if fixed {
+                let (r1, r2) = (self.radius(a).unwrap_or(0.0), self.radius(b).unwrap_or(0.0));
+                let origin = Local::pt(0.0, 0.0);
+                return Constraint2D::PointPointDistance {
+                    geom: *geom,
+                    local1: origin,
+                    local2: origin,
+                    value: if *internal { (r1 - r2).abs() } else { r1 + r2 },
+                    signed: false,
+                    dir: Local::pt(1.0, 0.0),
+                };
+            }
+        }
+        c.clone()
     }
 
     /// Builds the pieces of constraint `id`.
@@ -337,6 +370,102 @@ impl ConstraintSystem {
                     pieces,
                 )
             }
+            Constraint2D::SignedLineLineDistance {
+                geom,
+                a1,
+                a2,
+                b1,
+                b2,
+                value,
+            } => {
+                let (Some(ba), Some(bb)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let v = *value;
+                let parallel = Constraint2D::Parallel {
+                    geom: pair(ba, bb),
+                    dir1: Local::dir(a2.x - a1.x, a2.y - a1.y),
+                    dir2: Local::dir(b2.x - b1.x, b2.y - b1.y),
+                };
+                let pa1 = self.world_point(ba, *a1);
+                let da = self.world_point(ba, *a2).minus(pa1);
+                let pb1 = self.world_point(bb, *b1);
+                let pb2 = self.world_point(bb, *b2);
+                let db = pb2.minus(pb1);
+                if v.abs() < lin {
+                    let foot = pa1.plus(da.scale(pb1.minus(pa1).dot(da) / da.dot(da)));
+                    let on = Constraint2D::PointOnLine {
+                        geom: pair(ba, bb),
+                        point: to_local(self.pose_of(ba), foot),
+                        line1: *b1,
+                        line2: *b2,
+                    };
+                    let pieces = vec![(self.next_seq(), parallel), (self.next_seq(), on)];
+                    return (Shape::Single, pieces);
+                }
+                // The reference points: with no sense set, the centroid of each line's
+                // points (projected onto its line); with the sense set, each line's first
+                // point.
+                let sense = self
+                    .constraints
+                    .iter()
+                    .find(|(h, _)| h.id == id)
+                    .is_some_and(|(h, _)| h.sense);
+                let (p1, p2) = if sense {
+                    (pa1, pb1)
+                } else {
+                    let pa2 = self.world_point(ba, *a2);
+                    let c1 = pa1.plus(pa2).scale(0.5);
+                    let c2 = pb1.plus(pb2).scale(0.5);
+                    (c1, pb1.plus(db.scale(c2.minus(pb1).dot(db) / db.dot(db))))
+                };
+                let piece = if self.bodies[bb].grounded {
+                    // Line b cannot move: line a's point is measured from line b turned to
+                    // face against line a, so the sign stays that of line b on line a's left.
+                    let foot = pa1.plus(da.scale(p1.minus(pa1).dot(da) / da.dot(da)));
+                    let ua = da.unit();
+                    let mut ub = db.unit();
+                    if ub.dot(ua) > 0.0 {
+                        ub = ub.scale(-1.0);
+                    }
+                    let pose_b = self.pose_of(bb);
+                    Constraint2D::SignedPointLineDistance {
+                        geom: pair(ba, bb),
+                        point: to_local(self.pose_of(ba), foot),
+                        line1: to_local(pose_b, pb1),
+                        line2: to_local(pose_b, pb1.plus(ub)),
+                        value: v,
+                    }
+                } else {
+                    Constraint2D::SignedPointLineDistance {
+                        geom: pair(bb, ba),
+                        point: to_local(self.pose_of(bb), p2),
+                        line1: *a1,
+                        line2: *a2,
+                        value: v,
+                    }
+                };
+                let pieces = vec![(self.next_seq(), piece), (self.next_seq(), parallel)];
+                (Shape::Single, pieces)
+            }
+            // The offset of two circles: their radius difference, then their centres (the
+            // body origins) at distance zero, which is a coincidence.
+            Constraint2D::OffsetCircles { geom, value, swap } => {
+                let (Some(a), Some(b)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let origin = Local::pt(0.0, 0.0);
+                let radii = Constraint2D::CircleDistance {
+                    geom: *geom,
+                    value: *value,
+                    swap: *swap,
+                };
+                let pieces = vec![
+                    (self.next_seq(), radii),
+                    (self.next_seq(), coincidence(a, origin, b, origin)),
+                ];
+                (Shape::Single, pieces)
+            }
             _ => (Shape::Direct, Vec::new()),
         }
     }
@@ -422,18 +551,32 @@ impl ConstraintSystem {
                 if !h.active || !k.bodies().contains(&body) {
                     continue;
                 }
-                let Constraint2D::PointLineDistance {
-                    point,
-                    point_body,
-                    line1,
-                    line1_body,
-                    line2,
-                    line2_body,
-                    value,
-                    ..
-                } = k
-                else {
-                    continue;
+                // Unsigned and signed point-line distances both count.
+                let (point, point_body, line1, line1_body, line2, line2_body, value) = match k {
+                    Constraint2D::PointLineDistance {
+                        point,
+                        point_body,
+                        line1,
+                        line1_body,
+                        line2,
+                        line2_body,
+                        value,
+                        ..
+                    } => (
+                        point, point_body, line1, line1_body, line2, line2_body, value,
+                    ),
+                    Constraint2D::SignedPointLineDistance {
+                        geom:
+                            BodyPair {
+                                body_a: Some(a),
+                                body_b: Some(b),
+                            },
+                        point,
+                        line1,
+                        line2,
+                        value,
+                    } => (point, a, line1, b, line2, b, value),
+                    _ => continue,
                 };
                 if value.abs() >= lin {
                     continue;
@@ -794,5 +937,35 @@ mod tests {
         let h = s.add_constraint(lines(0.0)).unwrap();
         s.prepare();
         assert_eq!(kinds(&s, h.id), ["Parallel"]);
+    }
+
+    #[test]
+    fn a_fixed_radius_circle_tangency_is_a_centre_distance() {
+        let mut s = system();
+        s.set_radius(1, 1.0).unwrap();
+        s.set_radius(2, 2.0).unwrap();
+        let tangent = |internal| Constraint2D::TangentCircles {
+            geom: BodyPair {
+                body_a: Some(1),
+                body_b: Some(2),
+            },
+            internal,
+        };
+        let ext = s.add_constraint(tangent(false)).unwrap();
+        let int = s.add_constraint(tangent(true)).unwrap();
+        s.prepare();
+        // External: a stick of r1 + r2 between the centres.
+        assert_eq!(kinds(&s, ext.id), ["CoincidentPoints", "CoincidentPoints"]);
+        assert!(matches!(s.prepared[&ext.id].shape, Shape::Stick { value } if value == 3.0));
+        assert!(matches!(s.prepared[&int.id].shape, Shape::Stick { value } if value == 1.0));
+        // Equal radii make the internal tangency a centre coincidence; a variable radius
+        // solves the tangency as itself.
+        s.set_radius(2, 1.0).unwrap();
+        s.set_radius_variable(1, true).unwrap();
+        s.prepare();
+        assert!(s.prepared[&ext.id].pieces.is_empty());
+        s.set_radius_variable(1, false).unwrap();
+        s.prepare();
+        assert_eq!(kinds(&s, int.id), ["CoincidentPoints"]);
     }
 }

@@ -101,6 +101,21 @@ pub trait Ctx<R: Real> {
     fn ang(&self) -> f64 {
         crate::tol::Tolerances::default().angular_tolerance()
     }
+    /// The auxiliary solve variable `id` (a circle's square-root variable, see
+    /// [`Constraint2D::SignedCircleDistance`]). A context without auxiliary variables
+    /// reads zero.
+    fn aux(&self, _id: usize) -> R {
+        R::c(0.0)
+    }
+    /// Whether the radius of the circle carried by `body` is a solve variable.
+    fn radius_variable(&self, _body: usize) -> bool {
+        false
+    }
+    /// Whether the least-motion solve is running: it leaves the square-root terms out of
+    /// the signed circle distance's error.
+    fn least_motion(&self) -> bool {
+        false
+    }
 }
 
 /// A pose closure `body -> (x, y, angle, radius)` is a plain-value context.
@@ -173,6 +188,29 @@ pub enum Constraint2D {
         line2_body: usize,
         value: f64,
     },
+    /// Signed point-line distance: the point on body a lies on the line `line1 line2` of
+    /// body b shifted by `value` along the line's left normal, so the point's signed
+    /// distance (positive on the left of `line1 → line2`) equals `value`. One row: the
+    /// point-on-line row against the shifted line, `(p − l1) × d̂ + value`.
+    SignedPointLineDistance {
+        geom: BodyPair,
+        point: Local,
+        line1: Local,
+        line2: Local,
+        value: f64,
+    },
+    /// Signed line-line distance: line `b1 b2` on body b lies on the left of line `a1 a2`
+    /// on body a at `value` (negative on the right), the lines parallel. Solved through
+    /// pieces (a signed point-line distance and a parallel); its own two residual rows are
+    /// the signed point-line row of `b1` against line a and the angle from parallel.
+    SignedLineLineDistance {
+        geom: BodyPair,
+        a1: Local,
+        a2: Local,
+        b1: Local,
+        b2: Local,
+        value: f64,
+    },
     /// Line-line distance between line `a1 a2` on body a and line `b1 b2` on body b,
     /// compared by absolute value. It is solved through pieces: the two lines parallel and
     /// the distance from `a1` to line b (see the compound build). Its own two residual rows
@@ -193,6 +231,37 @@ pub enum Constraint2D {
         dir1: Local,
         dir2: Local,
         value: f64,
+    },
+    /// Radius difference of two circles, a piece of [`Self::OffsetCircles`]: one row
+    /// `r_a − r_b − value` (`r_b − r_a − value` when `swap`), met while its magnitude is
+    /// below the linear tolerance. The circles' centres are not constrained.
+    CircleDistance {
+        geom: BodyPair,
+        value: f64,
+        swap: bool,
+    },
+    /// Signed circle distance: `r_a − r_b = value`. Each circle carries a square-root
+    /// variable `s` (the auxiliary variables `sqrt`, assigned by the system when the
+    /// constraint is added and set to `√|r|` then and after every successful solve). The
+    /// equation rows are `r_a − r_b − value` and, for each variable radius, `r − s²` while
+    /// the radius is at most the linear tolerance (otherwise the row is zero and `s` is
+    /// reset to `√r` before the step), which keeps a shrinking radius from crossing zero.
+    /// The one residual row is `|r_a − r_b − value| + |r_a − s_a²| + |r_b − s_b²|`
+    /// (a fixed radius uses `s² = |r|`); the least-motion solve leaves the two
+    /// square-root terms out.
+    SignedCircleDistance {
+        geom: BodyPair,
+        value: f64,
+        sqrt: [usize; 2],
+    },
+    /// Offset of two circles: concentric, their radii differing by `value` (in the sense
+    /// [`Self::CircleDistance`] gives `swap`). Solved through pieces, a circle distance and
+    /// the two centres coincident; its own two rows are the circle distance row and the
+    /// distance between the centres.
+    OffsetCircles {
+        geom: BodyPair,
+        value: f64,
+        swap: bool,
     },
     /// Circle-circle equality — one row, `|r1 − r2|`. Before a solve the system rewires
     /// variable radii so the pair agrees (see
@@ -219,7 +288,9 @@ pub enum Constraint2D {
         dir1: Local,
         dir2: Local,
     },
-    /// Tangency of two circles: external (`value` = r1 + r2 sense) or internal.
+    /// Tangency of two circles, external (centres `r1 + r2` apart) or internal (`|r1 − r2|`
+    /// apart). With fixed radii it is solved through the pieces of that centre distance;
+    /// with a variable radius its one row is the centre distance minus the target.
     TangentCircles { geom: BodyPair, internal: bool },
     /// A point of body1 lies on the line through two points of body2.
     PointOnLine {
@@ -267,8 +338,13 @@ impl Constraint2D {
             Self::PointPointDistance { geom, .. }
             | Self::PointLineDistance { geom, .. }
             | Self::LineLineDistance { geom, .. }
+            | Self::SignedLineLineDistance { geom, .. }
+            | Self::SignedPointLineDistance { geom, .. }
             | Self::DirectionAngle { geom, .. }
             | Self::EqualRadii { geom }
+            | Self::CircleDistance { geom, .. }
+            | Self::SignedCircleDistance { geom, .. }
+            | Self::OffsetCircles { geom, .. }
             | Self::CoincidentPoints { geom, .. }
             | Self::Perpendicular { geom, .. }
             | Self::Parallel { geom, .. }
@@ -298,7 +374,10 @@ impl Constraint2D {
     #[must_use]
     pub fn rows(&self) -> usize {
         match self {
-            Self::MirroredPoints { .. } | Self::LineLineDistance { .. } => 2,
+            Self::MirroredPoints { .. }
+            | Self::LineLineDistance { .. }
+            | Self::SignedLineLineDistance { .. }
+            | Self::OffsetCircles { .. } => 2,
             _ => 1,
         }
     }
@@ -315,7 +394,10 @@ impl Constraint2D {
                 | Self::Perpendicular { .. }
                 | Self::AngleLimit { .. }
         ) && row == 0
-            || matches!(self, Self::LineLineDistance { .. }) && row == 1
+            || matches!(
+                self,
+                Self::LineLineDistance { .. } | Self::SignedLineLineDistance { .. }
+            ) && row == 1
     }
 
     /// Number of equation rows the numeric solver drives to zero ([`Self::equations`]).
@@ -327,7 +409,10 @@ impl Constraint2D {
         match self {
             Self::CoincidentPoints { .. }
             | Self::MirroredPoints { .. }
-            | Self::LineLineDistance { .. } => 2,
+            | Self::LineLineDistance { .. }
+            | Self::SignedLineLineDistance { .. }
+            | Self::OffsetCircles { .. } => 2,
+            Self::SignedCircleDistance { .. } => 3,
             _ => 1,
         }
     }
@@ -336,7 +421,10 @@ impl Constraint2D {
     #[must_use]
     pub fn eq_row_is_angular(&self, row: usize) -> bool {
         matches!(self, Self::DirectionAngle { .. }) && row == 0
-            || matches!(self, Self::LineLineDistance { .. }) && row == 1
+            || matches!(
+                self,
+                Self::LineLineDistance { .. } | Self::SignedLineLineDistance { .. }
+            ) && row == 1
     }
 
     /// The target value of a value-carrying constraint.
@@ -346,7 +434,28 @@ impl Constraint2D {
             Self::PointPointDistance { value, .. }
             | Self::PointLineDistance { value, .. }
             | Self::LineLineDistance { value, .. }
+            | Self::SignedLineLineDistance { value, .. }
+            | Self::SignedPointLineDistance { value, .. }
+            | Self::CircleDistance { value, .. }
+            | Self::SignedCircleDistance { value, .. }
+            | Self::OffsetCircles { value, .. }
             | Self::DirectionAngle { value, .. } => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The target value of a value-carrying constraint, for writing.
+    pub fn value_mut(&mut self) -> Option<&mut f64> {
+        match self {
+            Self::PointPointDistance { value, .. }
+            | Self::PointLineDistance { value, .. }
+            | Self::LineLineDistance { value, .. }
+            | Self::SignedLineLineDistance { value, .. }
+            | Self::SignedPointLineDistance { value, .. }
+            | Self::CircleDistance { value, .. }
+            | Self::SignedCircleDistance { value, .. }
+            | Self::OffsetCircles { value, .. }
+            | Self::DirectionAngle { value, .. } => Some(value),
             _ => None,
         }
     }
@@ -354,7 +463,23 @@ impl Constraint2D {
     /// Whether the equations read circle radii (and so depend on variable radii).
     #[must_use]
     pub fn uses_radius(&self) -> bool {
-        matches!(self, Self::EqualRadii { .. } | Self::TangentCircles { .. })
+        matches!(
+            self,
+            Self::EqualRadii { .. }
+                | Self::TangentCircles { .. }
+                | Self::CircleDistance { .. }
+                | Self::SignedCircleDistance { .. }
+                | Self::OffsetCircles { .. }
+        )
+    }
+
+    /// The auxiliary solve variables the equations read.
+    #[must_use]
+    pub fn aux_ids(&self) -> &[usize] {
+        match self {
+            Self::SignedCircleDistance { sqrt, .. } => sqrt,
+            _ => &[],
+        }
     }
 
     /// Whether the constraint carries a target value (distances and angles).
@@ -365,6 +490,11 @@ impl Constraint2D {
             Self::PointPointDistance { .. }
                 | Self::PointLineDistance { .. }
                 | Self::LineLineDistance { .. }
+                | Self::SignedLineLineDistance { .. }
+                | Self::SignedPointLineDistance { .. }
+                | Self::CircleDistance { .. }
+                | Self::SignedCircleDistance { .. }
+                | Self::OffsetCircles { .. }
                 | Self::DirectionAngle { .. }
         )
     }
@@ -388,9 +518,14 @@ impl Constraint2D {
             | Self::PointPointDistance { .. }
             | Self::PointLineDistance { .. }
             | Self::LineLineDistance { .. }
+            | Self::SignedLineLineDistance { .. }
+            | Self::SignedPointLineDistance { .. }
             | Self::TangentCircles { .. } => 3,
             Self::PointOnLine { .. } => 6,
-            Self::EqualRadii { .. } => 14,
+            Self::EqualRadii { .. }
+            | Self::CircleDistance { .. }
+            | Self::SignedCircleDistance { .. } => 14,
+            Self::OffsetCircles { .. } => 3,
         }
     }
 
@@ -402,8 +537,13 @@ impl Constraint2D {
             Self::PointPointDistance { .. } => "PointPointDistance",
             Self::PointLineDistance { .. } => "PointLineDistance",
             Self::LineLineDistance { .. } => "LineLineDistance",
+            Self::SignedLineLineDistance { .. } => "SignedLineLineDistance",
+            Self::SignedPointLineDistance { .. } => "SignedPointLineDistance",
             Self::DirectionAngle { .. } => "DirectionAngle",
             Self::EqualRadii { .. } => "EqualRadii",
+            Self::CircleDistance { .. } => "CircleDistance",
+            Self::SignedCircleDistance { .. } => "SignedCircleDistance",
+            Self::OffsetCircles { .. } => "OffsetCircles",
             Self::CoincidentPoints { .. } => "CoincidentPoints",
             Self::Perpendicular { .. } => "Perpendicular",
             Self::Parallel { .. } => "Parallel",
@@ -458,8 +598,13 @@ impl Constraint2D {
             Self::PointPointDistance { geom, .. }
             | Self::PointLineDistance { geom, .. }
             | Self::LineLineDistance { geom, .. }
+            | Self::SignedLineLineDistance { geom, .. }
+            | Self::SignedPointLineDistance { geom, .. }
             | Self::DirectionAngle { geom, .. }
             | Self::EqualRadii { geom }
+            | Self::CircleDistance { geom, .. }
+            | Self::SignedCircleDistance { geom, .. }
+            | Self::OffsetCircles { geom, .. }
             | Self::CoincidentPoints { geom, .. }
             | Self::Perpendicular { geom, .. }
             | Self::Parallel { geom, .. }
@@ -596,6 +741,53 @@ impl Constraint2D {
                 // The target compares by absolute value, like the point-point distance.
                 out[0] = abs_if(measured - value.abs());
             }
+            Self::SignedLineLineDistance {
+                geom,
+                a1,
+                a2,
+                b1,
+                b2,
+                value,
+            } => {
+                let (ba, bb) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let l1 = pt(ba, *a1);
+                let da = pt(ba, *a2).minus(l1);
+                let q = pt(bb, *b1);
+                let db = pt(bb, *b2).minus(q);
+                let len = da.len();
+                let e = if len.v() > 0.0 {
+                    q.minus(l1).cross(da) / len + *value
+                } else {
+                    q.minus(l1).len()
+                };
+                out[0] = abs_if(e);
+                let (ua, ub) = (da.unit(), db.unit());
+                out[1] = if equations {
+                    ua.cross(ub)
+                } else {
+                    let a = ua.cross(ub).atan2(ua.dot(ub)).abs();
+                    let to_pi = (R::c(pi) - a).abs();
+                    if a.v() <= to_pi.v() { a } else { to_pi }
+                };
+            }
+            Self::SignedPointLineDistance {
+                geom,
+                point,
+                line1,
+                line2,
+                value,
+            } => {
+                let p = pt(geom.body_a.unwrap(), *point);
+                let l1 = pt(geom.body_b.unwrap(), *line1);
+                let d = pt(geom.body_b.unwrap(), *line2).minus(l1);
+                let len = d.len();
+                let e = if len.v() > 0.0 {
+                    p.minus(l1).cross(d) / len + *value
+                } else {
+                    p.minus(l1).len()
+                };
+                out[0] = abs_if(e);
+            }
             Self::LineLineDistance {
                 geom,
                 a1,
@@ -657,6 +849,49 @@ impl Constraint2D {
                 let r1 = ctx.radius(geom.body_a.unwrap());
                 let r2 = ctx.radius(geom.body_b.unwrap());
                 out[0] = abs_if(r1 - r2);
+            }
+            Self::CircleDistance { geom, value, swap } => {
+                let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let (r1, r2) = (ctx.radius(a), ctx.radius(b));
+                let e = if *swap { r2 - r1 } else { r1 - r2 };
+                out[0] = abs_if(e - *value);
+            }
+            Self::SignedCircleDistance { geom, value, sqrt } => {
+                let bodies = [geom.body_a.unwrap(), geom.body_b.unwrap()];
+                let r = [ctx.radius(bodies[0]), ctx.radius(bodies[1])];
+                let main = r[0] - r[1] - *value;
+                if equations {
+                    out[0] = main;
+                    for k in 0..2 {
+                        out[1 + k] = if ctx.radius_variable(bodies[k]) && r[k].v() <= ctx.lin() {
+                            let s = ctx.aux(sqrt[k]);
+                            r[k] - s * s
+                        } else {
+                            R::c(0.0)
+                        };
+                    }
+                } else {
+                    let mut e = main.abs();
+                    if !ctx.least_motion() {
+                        for k in 0..2 {
+                            let s2 = if ctx.radius_variable(bodies[k]) {
+                                let s = ctx.aux(sqrt[k]);
+                                s * s
+                            } else {
+                                r[k].abs()
+                            };
+                            e = e + (r[k] - s2).abs();
+                        }
+                    }
+                    out[0] = e;
+                }
+            }
+            Self::OffsetCircles { geom, value, swap } => {
+                let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let (r1, r2) = (ctx.radius(a), ctx.radius(b));
+                let e = if *swap { r2 - r1 } else { r1 - r2 };
+                out[0] = abs_if(e - *value);
+                out[1] = ctx.pose(b).origin().minus(ctx.pose(a).origin()).len();
             }
             Self::CoincidentPoints {
                 geom,

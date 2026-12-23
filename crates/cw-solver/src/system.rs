@@ -62,6 +62,9 @@ pub mod solve_mode {
     /// still counts its body as solved and reports
     /// [`SolverError::BodyNotPlaced`](super::SolverError::BodyNotPlaced).
     pub const CONTINUE_PAST_INCONSISTENT: u32 = 4;
+    /// The compound constraints treat every variable radius as fixed when they choose
+    /// their pieces.
+    pub const RADII_AS_FIXED: u32 = 128;
     /// Several bodies are driven at once (stored and journaled; the solve stages this
     /// mode skips are not part of this solver).
     pub const MULTI_DRIVEN: u32 = 1024;
@@ -418,6 +421,11 @@ pub struct ConstraintSystem {
     radius_variable: Vec<bool>,
     /// A radius merged into another body's: the two share one value.
     radius_link: Vec<Option<usize>>,
+    /// The auxiliary solve variables (the circles' square-root variables of the signed
+    /// circle distances), by id.
+    aux: Vec<f64>,
+    /// A least-motion solve is running (see [`Ctx::least_motion`]).
+    least_motion_active: bool,
     constraints: Vec<(ConstraintHandle, Constraint2D)>,
     tol: Tolerances,
     next_handle: usize,
@@ -479,6 +487,8 @@ impl ConstraintSystem {
             radii: Vec::new(),
             radius_variable: Vec::new(),
             radius_link: Vec::new(),
+            aux: Vec::new(),
+            least_motion_active: false,
             constraints: Vec::new(),
             tol: Tolerances::default(),
             next_handle: 0,
@@ -1021,6 +1031,15 @@ impl ConstraintSystem {
         );
         self.next_seq += 1;
         self.seqs.insert(id, self.next_seq);
+        let mut c = c;
+        if let Constraint2D::SignedCircleDistance { geom, sqrt, .. } = &mut c {
+            // Each circle's square-root variable starts at the root of its radius.
+            for (slot, body) in sqrt.iter_mut().zip([geom.body_a, geom.body_b]) {
+                *slot = self.aux.len();
+                let r = body.map_or(0.0, |b| self.radii[b]);
+                self.aux.push(r.abs().sqrt());
+            }
+        }
         if let Constraint2D::LineLineDistance { value, .. } = &c
             && value.abs() < self.tol.linear_tolerance()
         {
@@ -1148,12 +1167,8 @@ impl ConstraintSystem {
             .iter_mut()
             .find(|(h, _)| h.id == id)
             .ok_or(SolverError::InvalidHandle)?;
-        match c {
-            Constraint2D::PointPointDistance { value: v, .. }
-            | Constraint2D::PointLineDistance { value: v, .. }
-            | Constraint2D::LineLineDistance { value: v, .. }
-            | Constraint2D::DirectionAngle { value: v, .. } => *v = value,
-            _ => {}
+        if let Some(v) = c.value_mut() {
+            *v = value;
         }
         h.value_changed = true;
         self.journal_call(
@@ -1168,13 +1183,7 @@ impl ConstraintSystem {
     /// The target value of a value-carrying constraint (distance or angle).
     #[must_use]
     pub fn value(&self, id: usize) -> Option<f64> {
-        match self.constraint(id)? {
-            Constraint2D::PointPointDistance { value, .. }
-            | Constraint2D::PointLineDistance { value, .. }
-            | Constraint2D::LineLineDistance { value, .. }
-            | Constraint2D::DirectionAngle { value, .. } => Some(*value),
-            _ => None,
-        }
+        self.constraint(id)?.value()
     }
 
     /// Flips the sign convention of a value constraint.
@@ -1509,6 +1518,7 @@ impl ConstraintSystem {
                 .collect(),
             radii: self.radii.clone(),
             helpers: self.helper_poses(),
+            aux: self.aux.clone(),
         }
     }
 
@@ -1522,6 +1532,9 @@ impl ConstraintSystem {
         }
         for (r, &v) in self.radii.iter_mut().zip(&snap.radii) {
             *r = v;
+        }
+        for (a, &v) in self.aux.iter_mut().zip(&snap.aux) {
+            *a = v;
         }
         self.restore_helper_poses(snap);
     }
@@ -1553,6 +1566,11 @@ impl ConstraintSystem {
                     }
                 })
                 .collect(),
+            variable: (0..n)
+                .map(|i| self.radius_variable.get(i).copied().unwrap_or(false))
+                .collect(),
+            aux: self.aux.clone(),
+            least_motion: self.least_motion_active,
             lin: self.tol.linear_tolerance(),
             ang: self.tol.angular_tolerance(),
         }
@@ -1604,6 +1622,7 @@ impl ConstraintSystem {
                     self.radii[root] = st.radii[root];
                     self.sync_linked_radii();
                 }
+                Unknown::Aux(id) => self.aux[id] = st.aux[id],
                 Unknown::P1(_) | Unknown::Angle(_) => {}
             }
         }
@@ -1692,13 +1711,53 @@ impl ConstraintSystem {
         if !still.is_empty() {
             let layout = self.solve_layout(cons, &seqs, movable, &still);
             match self.solve_over(cons, &layout, priority) {
-                Ok(report) => return Ok(report),
+                Ok(report) => {
+                    self.reset_square_roots(cons);
+                    return Ok(report);
+                }
                 Err(SolverError::Inconsistent { .. }) => {}
                 Err(e) => return Err(e),
             }
         }
         let layout = self.solve_layout(cons, &seqs, movable, &[]);
-        self.solve_over(cons, &layout, priority)
+        let result = self.solve_over(cons, &layout, priority);
+        if result.is_ok() {
+            self.reset_square_roots(cons);
+        }
+        result
+    }
+
+    /// After a successful solve every square-root variable of the signed circle distances
+    /// solved is set to the root of its circle's radius magnitude.
+    fn reset_square_roots(&mut self, cons: &[Constraint2D]) {
+        for c in cons {
+            if let Constraint2D::SignedCircleDistance { geom, sqrt, .. } = c {
+                for (&id, body) in sqrt.iter().zip([geom.body_a, geom.body_b]) {
+                    if let Some(b) = body
+                        && id < self.aux.len()
+                    {
+                        let r = self.radii.get(b).copied().unwrap_or(0.0);
+                        self.aux[id] = r.abs().sqrt();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Before each Newton step every variable-radius circle of a signed circle distance
+    /// whose radius is above the linear tolerance has its square-root variable reset to
+    /// the root of the radius (its row is empty then).
+    fn refresh_square_roots(st: &mut State, cons: &[Constraint2D]) {
+        for c in cons {
+            if let Constraint2D::SignedCircleDistance { geom, sqrt, .. } = c {
+                for (&id, body) in sqrt.iter().zip([geom.body_a, geom.body_b]) {
+                    let Some(b) = body else { continue };
+                    if st.variable.get(b).copied().unwrap_or(false) && st.radii[b] > st.lin {
+                        st.aux[id] = st.radii[b].sqrt();
+                    }
+                }
+            }
+        }
     }
 
     /// The unknowns and the row order of one Newton solve of `cons`.
@@ -1812,6 +1871,17 @@ impl ConstraintSystem {
                     let u = Unknown::Radius(self.radius_root(b));
                     if !unknowns.contains(&u) {
                         unknowns.push(u);
+                    }
+                }
+            }
+            // A variable-radius circle of a signed circle distance brings its square-root
+            // variable.
+            if let Constraint2D::SignedCircleDistance { geom, sqrt, .. } = &cons[i] {
+                for (&id, body) in sqrt.iter().zip([geom.body_a, geom.body_b]) {
+                    if body.is_some_and(|b| b < self.radii.len() && self.radius_variable[b])
+                        && id < self.aux.len()
+                    {
+                        unknowns.push(Unknown::Aux(id));
                     }
                 }
             }
@@ -2904,8 +2974,13 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         Constraint2D::PointPointDistance { geom, .. }
         | Constraint2D::PointLineDistance { geom, .. }
         | Constraint2D::LineLineDistance { geom, .. }
+        | Constraint2D::SignedLineLineDistance { geom, .. }
+        | Constraint2D::SignedPointLineDistance { geom, .. }
         | Constraint2D::DirectionAngle { geom, .. }
         | Constraint2D::EqualRadii { geom }
+        | Constraint2D::CircleDistance { geom, .. }
+        | Constraint2D::SignedCircleDistance { geom, .. }
+        | Constraint2D::OffsetCircles { geom, .. }
         | Constraint2D::CoincidentPoints { geom, .. }
         | Constraint2D::Perpendicular { geom, .. }
         | Constraint2D::Parallel { geom, .. }
@@ -3015,7 +3090,9 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Body(*line2_body));
             args.push(JournalArg::Number(*value));
         }
-        Constraint2D::LineLineDistance { geom, value, .. } => {
+        Constraint2D::LineLineDistance { geom, value, .. }
+        | Constraint2D::SignedLineLineDistance { geom, value, .. }
+        | Constraint2D::SignedPointLineDistance { geom, value, .. } => {
             push_geom(*geom);
             args.push(JournalArg::Number(*value));
         }
@@ -3053,6 +3130,16 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             push_geom(*geom);
             args.push(JournalArg::Body(*line1_body));
             args.push(JournalArg::Body(*line2_body));
+        }
+        Constraint2D::CircleDistance { geom, value, swap }
+        | Constraint2D::OffsetCircles { geom, value, swap } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(*value));
+            args.push(JournalArg::Flag(*swap));
+        }
+        Constraint2D::SignedCircleDistance { geom, value, .. } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(*value));
         }
     }
     args
@@ -3131,6 +3218,9 @@ trait AttemptProblem {
     fn step_at(&mut self, x: &[f64]) -> Result<Option<Vec<f64>>, SolverError>;
     /// Whether every constraint passes the strict met test at `x`.
     fn accepted_at(&mut self, x: &[f64]) -> bool;
+    /// Resets the unknowns the row build overwrites before a step (the square-root
+    /// variables of the signed circle distances).
+    fn refresh(&mut self, _x: &mut [f64]) {}
 }
 
 /// One Newton unknown.
@@ -3147,14 +3237,16 @@ enum Unknown {
     Angle(usize),
     /// A variable radius, by the body whose value it is (the root of a merged set).
     Radius(usize),
+    /// An auxiliary variable, by id.
+    Aux(usize),
 }
 
 impl Unknown {
-    /// The body the unknown belongs to (none for a radius).
+    /// The body the unknown belongs to (none for a radius or an auxiliary variable).
     fn body(self) -> Option<usize> {
         match self {
             Self::P0(b) | Self::P1(b) | Self::X(b) | Self::Y(b) | Self::Angle(b) => Some(b),
-            Self::Radius(_) => None,
+            Self::Radius(_) | Self::Aux(_) => None,
         }
     }
 
@@ -3191,6 +3283,8 @@ struct Snapshot {
     radii: Vec<f64>,
     /// The helper bodies' poses.
     helpers: Vec<(f64, f64, f64, f64)>,
+    /// The auxiliary variables.
+    aux: Vec<f64>,
 }
 
 /// The values the equations are evaluated at: per body the unknowns `(p0, p1, tx, ty)`,
@@ -3200,6 +3294,10 @@ struct State {
     poses: Vec<[f64; 4]>,
     radii: Vec<f64>,
     roots: Vec<usize>,
+    /// Whether each body's radius is a solve variable.
+    variable: Vec<bool>,
+    aux: Vec<f64>,
+    least_motion: bool,
     lin: f64,
     ang: f64,
 }
@@ -3213,6 +3311,7 @@ impl State {
             Unknown::Y(b) => self.poses[b][3],
             Unknown::Angle(b) => (-self.poses[b][1]).atan2(self.poses[b][0]),
             Unknown::Radius(r) => self.radii[r],
+            Unknown::Aux(id) => self.aux[id],
         }
     }
 
@@ -3234,6 +3333,7 @@ impl State {
                     }
                 }
             }
+            Unknown::Aux(id) => self.aux[id] = v,
         }
     }
 
@@ -3283,6 +3383,19 @@ impl<R: Real> Ctx<R> for EvalCtx<'_> {
     fn ang(&self) -> f64 {
         self.st.ang
     }
+
+    fn aux(&self, id: usize) -> R {
+        let seeded = self.seed == Some(Unknown::Aux(id));
+        R::dual(self.st.aux[id], if seeded { 1.0 } else { 0.0 })
+    }
+
+    fn radius_variable(&self, body: usize) -> bool {
+        self.st.variable.get(body).copied().unwrap_or(false)
+    }
+
+    fn least_motion(&self) -> bool {
+        self.st.least_motion
+    }
 }
 
 /// Whether the equations of `c` depend on the unknown `u`.
@@ -3294,6 +3407,7 @@ fn depends_on(c: &Constraint2D, u: Unknown, st: &State) -> bool {
                     .iter()
                     .any(|&b| st.roots.get(b).is_some_and(|&root| root == r))
         }
+        Unknown::Aux(id) => c.aux_ids().contains(&id),
         other => other.body().is_some_and(|b| c.bodies().contains(&b)),
     }
 }
@@ -3478,6 +3592,16 @@ impl AttemptProblem for SystemProblem<'_> {
         }
     }
 
+    fn refresh(&mut self, x: &mut [f64]) {
+        let mut st = self.state_at(x);
+        ConstraintSystem::refresh_square_roots(&mut st, self.cons);
+        for (&u, v) in self.layout.unknowns.iter().zip(x.iter_mut()) {
+            if let Unknown::Aux(id) = u {
+                *v = st.aux[id];
+            }
+        }
+    }
+
     fn accepted_at(&mut self, x: &[f64]) -> bool {
         let mut st = self.state_at(x);
         // The met test runs after every solved body's rotation is re-orthogonalised to
@@ -3547,6 +3671,7 @@ fn run_attempt<P: AttemptProblem>(
     let mut steps = 0;
     let mut converged = false;
     while steps < STEP_LIMIT {
+        p.refresh(&mut x);
         let Some(mut dx) = p.step_at(&x)? else {
             break;
         };

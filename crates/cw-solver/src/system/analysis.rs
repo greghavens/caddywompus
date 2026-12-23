@@ -474,7 +474,8 @@ fn remove_freedoms(
         }
         // The lines parallel take the rotation, the distance one translation (a
         // collinearity below the linear tolerance slides like a point on a line).
-        Constraint2D::LineLineDistance { value, .. } => {
+        Constraint2D::LineLineDistance { value, .. }
+        | Constraint2D::SignedLineLineDistance { value, .. } => {
             if *rot > 0 {
                 *rot = 0;
             }
@@ -484,6 +485,8 @@ fn remove_freedoms(
                 *trans -= 1;
             }
         }
+        // The signed form is a point on a line: one translation.
+        Constraint2D::SignedPointLineDistance { .. } => slide(rot, trans),
         Constraint2D::PointLineDistance { value, .. } => {
             if value.abs() < lin {
                 slide(rot, trans);
@@ -497,6 +500,11 @@ fn remove_freedoms(
                 *trans = 0;
             }
         }
-        Constraint2D::EqualRadii { .. } => {}
+        // The concentric pair pins the centres, which are the body origins.
+        Constraint2D::OffsetCircles { .. } => pin(rot, trans, (0.0, 0.0)),
+        // Radius relations take no body freedom.
+        Constraint2D::EqualRadii { .. }
+        | Constraint2D::CircleDistance { .. }
+        | Constraint2D::SignedCircleDistance { .. } => {}
     }
 }
