@@ -134,7 +134,8 @@ fn naming(primary: &[u8]) -> cw_pim::tags::GenericTagAttribDef {
             primary_id: primary.to_vec(),
             operation_ids: vec![1],
             ..cw_pim::tags::TagData::default()
-        }],
+        }]
+        .into(),
         ..cw_pim::tags::GenericTagAttribDef::default()
     };
     tag.generate_shared_string();
