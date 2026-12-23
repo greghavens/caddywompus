@@ -1275,14 +1275,20 @@ fn pattern_query(design: &Design, args: &Value, kind: &str, tokens: &mut TokenCa
         "healthState".to_owned(),
         json!(if healthy { "Healthy" } else { "Error" }),
     );
-    // The names of the feature's bodies; the design layer reports no body names.
-    object.insert("bodies".to_owned(), json!([]));
-    // The timeline fields appear only when the feature has a timeline object.
-    if let Some(key) = design
+    let entry = design
         .entries()
         .into_iter()
-        .find(|k| design.feature_id(*k) == Some(feature_id))
-    {
+        .find(|k| design.feature_id(*k) == Some(feature_id));
+    // The names of the feature's bodies, in order.
+    let bodies: Vec<String> = entry
+        .and_then(|key| design.feature_bodies(key).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|body| design.body_name(body).ok())
+        .collect();
+    object.insert("bodies".to_owned(), json!(bodies));
+    // The timeline fields appear only when the feature has a timeline object.
+    if let Some(key) = entry {
         object.insert(
             "timelineIndex".to_owned(),
             json!(timeline_index_of(design, key)),
