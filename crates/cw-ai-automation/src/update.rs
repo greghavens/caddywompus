@@ -211,12 +211,23 @@ fn find_feature(design: &Design, args: &Value, tokens: &TokenCache) -> Result<En
     Err("feature not found".to_owned())
 }
 
-/// Runs one Update call (§5).
+/// Runs one Update call (§5) with no geometry kernel attached.
 pub fn run(
     design: &mut Design,
     args: &Value,
     tokens: &mut TokenCache,
     buffers: &TokenBufferStore,
+) -> Value {
+    run_with_geometry(design, args, tokens, buffers, None)
+}
+
+/// Runs one Update call (§5); `geometry` answers for the body, face and edge tokens.
+pub fn run_with_geometry(
+    design: &mut Design,
+    args: &Value,
+    tokens: &mut TokenCache,
+    buffers: &TokenBufferStore,
+    geometry: Option<&dyn crate::geometry::GeometrySeam>,
 ) -> Value {
     // §5.1: before anything else, `entityTokenBuffer` in the modifications becomes
     // `entityTokens`; a buffer that cannot expand answers with its error object.
@@ -259,7 +270,7 @@ pub fn run(
             "materialAppearance is unavailable: the design layer has no material or appearance system",
         ),
         "selectionSet" => {
-            failure_object("selectionSet is unavailable: the design layer has no selection-set API")
+            crate::selection_sets::update(design, args.get("modifications"), tokens, geometry)
         }
         "activeSelection" => failure_object(
             "activeSelection is unavailable: there is no active selection in a headless session",
@@ -1623,12 +1634,7 @@ mod tests {
     fn display_and_selection_types_are_pins() {
         let mut tokens = TokenCache::new();
         let buffers = TokenBufferStore::new();
-        for qt in [
-            "highlight",
-            "materialAppearance",
-            "selectionSet",
-            "activeSelection",
-        ] {
+        for qt in ["highlight", "materialAppearance", "activeSelection"] {
             let value = run(
                 &mut design(),
                 &json!({"featureType": qt}),

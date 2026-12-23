@@ -421,8 +421,8 @@ pub fn run(
         "materialLibraries" => error(
             "material library queries are unavailable: the design layer has no material system",
         ),
-        "selectionSets" => selection_sets(),
-        "selectionSet" => selection_set(args),
+        "selectionSets" => crate::selection_sets::list(design, geometry),
+        "selectionSet" => crate::selection_sets::get(design, args, tokens, geometry),
         "userParameters" => user_parameters(design, args),
         "circularPattern" => pattern_query(design, args, "circular", tokens),
         "feature" => feature_query(design, args, tokens),
@@ -435,10 +435,8 @@ pub fn run(
         "sketchCircularPattern" | "sketchRectangularPattern" => error(
             "sketch pattern constraints are unavailable: the design layer has no sketch constraint API",
         ),
-        "sketches" => sketches(design, args),
-        "sketchProfiles" => {
-            error("sketch profiles are unavailable: the design layer has no sketch profile API")
-        }
+        "sketches" => sketches(design, tokens),
+        "sketchProfiles" => sketch_profiles(design, tokens),
         // The catalog lives on the server, which answers this query itself.
         "apiDocumentation" => error("no API catalog is available"),
         "screenshot" => crate::screenshot::run(args, graphics),
@@ -771,22 +769,6 @@ fn edges_by_type(
         })
         .collect();
     maybe_compress("edgesByType", "edges", items, buffers)
-}
-
-// =================================================================== §3.3 selection sets
-
-fn selection_sets() -> Value {
-    // The design holds no named selection sets: discovery returns the empty list.
-    json!({"selectionSets": []})
-}
-
-fn selection_set(args: &Value) -> Value {
-    let Some(name) = arg_str(args, "setName") else {
-        return error("missing required parameter setName");
-    };
-    // The design holds no named selection sets, so every name is unknown: an error
-    // naming the set.
-    error(format!("unknown selection set {name}"))
 }
 
 // =================================================================== §3.6 parameters
@@ -1275,14 +1257,20 @@ fn pattern_query(design: &Design, args: &Value, kind: &str, tokens: &mut TokenCa
         "healthState".to_owned(),
         json!(if healthy { "Healthy" } else { "Error" }),
     );
-    // The names of the feature's bodies; the design layer reports no body names.
-    object.insert("bodies".to_owned(), json!([]));
-    // The timeline fields appear only when the feature has a timeline object.
-    if let Some(key) = design
+    let entry = design
         .entries()
         .into_iter()
-        .find(|k| design.feature_id(*k) == Some(feature_id))
-    {
+        .find(|k| design.feature_id(*k) == Some(feature_id));
+    // The names of the feature's bodies, in order.
+    let bodies: Vec<String> = entry
+        .and_then(|key| design.feature_bodies(key).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|body| design.body_name(body).ok())
+        .collect();
+    object.insert("bodies".to_owned(), json!(bodies));
+    // The timeline fields appear only when the feature has a timeline object.
+    if let Some(key) = entry {
         object.insert(
             "timelineIndex".to_owned(),
             json!(timeline_index_of(design, key)),
@@ -1320,24 +1308,78 @@ fn compute_type_name(option: Option<cw_features::PatternComputeOptions>) -> &'st
 
 // =================================================================== §3.3 sketches
 
-fn sketches(design: &Design, args: &Value) -> Value {
-    let _ = args;
+/// The sketches of the root component, in timeline order.
+fn root_sketches(design: &Design) -> Vec<cw_design::EntryKey> {
+    design
+        .entries()
+        .into_iter()
+        .filter(|key| matches!(design.entry_kind(*key), Some(EntryKind::Sketch)))
+        .collect()
+}
+
+/// The owning component's name and token, as every sketch and profile reports them.
+fn insert_component(object: &mut Map<String, Value>, design: &Design, tokens: &mut TokenCache) {
+    let root = design.root_component_key();
+    object.insert(
+        "componentName".to_owned(),
+        json!(design.component_name(root).unwrap_or_default()),
+    );
+    if let Some(token) = design.component_token(root) {
+        object.insert("componentToken".to_owned(), json!(tokens.encode(&token)));
+    }
+}
+
+/// Every sketch of the root component: its name, token, component and profile count.
+fn sketches(design: &Design, tokens: &mut TokenCache) -> Value {
     let mut items = Vec::new();
-    for key in design.entries() {
-        if !matches!(design.entry_kind(key), Some(EntryKind::Sketch)) {
-            continue;
-        }
+    for key in root_sketches(design) {
         let mut object = Map::new();
         object.insert(
             "name".to_owned(),
             json!(design.entry_name(key).unwrap_or_default()),
         );
-        // The design layer gives sketches no token, owning component or profiles, so
-        // only the name is reported.
+        if let Some(token) = design.entry_token(key) {
+            object.insert("entityToken".to_owned(), json!(tokens.encode(&token)));
+        }
+        insert_component(&mut object, design, tokens);
+        // A sketch without a plane has no profiles.
+        object.insert(
+            "profileCount".to_owned(),
+            json!(design.sketch_profile_count(key).unwrap_or(0)),
+        );
         items.push(Value::Object(object));
     }
     let count = items.len();
     json!({"sketches": items, "count": count})
+}
+
+/// Every profile of every sketch of the root component: its token, sketch, component
+/// and area.
+fn sketch_profiles(design: &Design, tokens: &mut TokenCache) -> Value {
+    let mut items = Vec::new();
+    for sketch in root_sketches(design) {
+        let count = design.sketch_profile_count(sketch).unwrap_or(0);
+        for index in 0..count {
+            let mut object = Map::new();
+            if let Some(token) = design.sketch_profile_token(sketch, index) {
+                object.insert("entityToken".to_owned(), json!(tokens.encode(&token)));
+            }
+            object.insert(
+                "sketchName".to_owned(),
+                json!(design.entry_name(sketch).unwrap_or_default()),
+            );
+            if let Some(token) = design.entry_token(sketch) {
+                object.insert("sketchToken".to_owned(), json!(tokens.encode(&token)));
+            }
+            insert_component(&mut object, design, tokens);
+            if let Ok(area) = design.sketch_profile_area(sketch, index) {
+                object.insert("area".to_owned(), json!(area));
+            }
+            items.push(Value::Object(object));
+        }
+    }
+    let count = items.len();
+    json!({"sketchProfiles": items, "count": count})
 }
 
 // =================================================================== §3.7 documents
@@ -2073,6 +2115,44 @@ mod tests {
         assert_eq!(query("hole")["count"], 1);
         // The word must match exactly.
         assert!(query("Hole")["error"].is_string());
+    }
+
+    #[test]
+    fn a_box_sketch_lists_with_its_token_component_and_profile() {
+        let mut design = design();
+        let mut tokens = TokenCache::new();
+        let mut buffers = TokenBufferStore::new();
+        let made = crate::primitives::create_box(&mut design, &json!({}), &mut tokens);
+        assert_eq!(made["success"], true, "{made}");
+        let value = run(
+            &design,
+            &json!({"queryType": "sketches"}),
+            &mut tokens,
+            &mut buffers,
+            None,
+            None,
+        );
+        assert_eq!(value["count"], 1);
+        let sketch = &value["sketches"][0];
+        assert_eq!(sketch["name"], "Sketch1");
+        assert!(sketch["entityToken"].as_u64().is_some());
+        assert!(sketch["componentToken"].as_u64().is_some());
+        assert_eq!(sketch["profileCount"], 1);
+        let value = run(
+            &design,
+            &json!({"queryType": "sketchProfiles"}),
+            &mut tokens,
+            &mut buffers,
+            None,
+            None,
+        );
+        assert_eq!(value["count"], 1);
+        let profile = &value["sketchProfiles"][0];
+        assert_eq!(profile["sketchName"], "Sketch1");
+        assert_eq!(profile["sketchToken"], sketch["entityToken"]);
+        assert_ne!(profile["entityToken"], sketch["entityToken"]);
+        // The default box sketch is a 5 cm square.
+        assert!((profile["area"].as_f64().unwrap() - 25.0).abs() < 1e-9);
     }
 
     #[test]

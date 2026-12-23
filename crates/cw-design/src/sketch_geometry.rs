@@ -721,6 +721,24 @@ impl Design {
         api(|| Ok(self.placed_sketch(sketch)?.1.sketch.profiles().count()))
     }
 
+    /// `Profile.areaProperties().area` of the profile at `index`, at the default
+    /// accuracy (cm²).
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle, a sketch without a plane or an index out of range.
+    pub fn sketch_profile_area(&self, sketch: EntryKey, index: usize) -> DesignResult<f64> {
+        api(|| {
+            let (_, g) = self.placed_sketch(sketch)?;
+            let profiles = g.sketch.profiles();
+            let profile = profiles
+                .item(index)
+                .ok_or_else(|| DesignError::bad_call("profile index out of range"))?;
+            Ok(profile
+                .area_properties(cw_sketch::CalculationAccuracy::default())
+                .area())
+        })
+    }
+
     /// `ExtrudeFeatures.addSimple(profile, distance, operation)`: an extrude of one sketch
     /// profile by a distance expression, with an operation (API value), at the marker.
     ///
@@ -900,5 +918,24 @@ mod tests {
         let sketch = d.add_sketch_on_plane(None, &xy).expect("sketch");
         assert_eq!(d.sketch_profile_count(sketch), Ok(0));
         assert!(d.add_extrude_simple(sketch, 0, "1 cm", 3).is_err());
+        assert!(d.sketch_profile_area(sketch, 0).is_err());
+    }
+
+    #[test]
+    fn a_sketch_and_its_profile_carry_tokens_and_the_profile_its_area() {
+        let mut d = Design::new(NewDesignOptions::default());
+        let root = d.root_component_key();
+        let xy = d
+            .origin_construction(root, OriginItem::XyPlane)
+            .expect("xy");
+        let sketch = d.add_sketch_on_plane(None, &xy).expect("sketch");
+        rectangle(&mut d, sketch);
+        let area = d.sketch_profile_area(sketch, 0).expect("area");
+        assert!((area - 12.0).abs() < 1e-9, "{area}");
+        let token = d.entry_token(sketch).expect("token");
+        assert_eq!(d.find_entity_by_token(Some(&token)), Ok(vec![sketch]));
+        let profile = d.sketch_profile_token(sketch, 0).expect("profile token");
+        assert_ne!(profile, token);
+        assert!(d.component_token(root).is_some());
     }
 }

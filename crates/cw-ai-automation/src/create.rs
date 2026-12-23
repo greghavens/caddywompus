@@ -15,6 +15,7 @@
 
 use serde_json::{Map, Value, json};
 
+use cw_design::construction::{ConstructionEntity, ConstructionKey, ConstructionKind, OriginItem};
 use cw_design::{Design, ValueInput};
 use cw_features::FeatureClass;
 
@@ -114,12 +115,23 @@ fn feature_class(feature_type: &str) -> Option<FeatureClass> {
     }
 }
 
-/// Runs one Create call (§4).
+/// Runs one Create call (§4) with no geometry kernel attached.
 pub fn run(
     design: &mut Design,
     args: &Value,
     tokens: &mut TokenCache,
     buffers: &TokenBufferStore,
+) -> Value {
+    run_with_geometry(design, args, tokens, buffers, None)
+}
+
+/// Runs one Create call (§4); `geometry` answers for the body, face and edge tokens.
+pub fn run_with_geometry(
+    design: &mut Design,
+    args: &Value,
+    tokens: &mut TokenCache,
+    buffers: &TokenBufferStore,
+    geometry: Option<&dyn crate::geometry::GeometrySeam>,
 ) -> Value {
     let Some(feature_type) = arg_str(args, "featureType") else {
         return failure_object("missing required property featureType");
@@ -144,7 +156,7 @@ pub fn run(
         "chamfer" => crate::blends::create_chamfer(design, &object, tokens),
         "sphere" | "torus" | "coil" | "extrude" | "revolve" | "hole" | "circularPattern"
         | "rectangularPattern" | "split" => create_feature(design, feature_type, &object, tokens),
-        "sketch" => create_sketch(design, &object, tokens),
+        "sketch" => create_sketch(design, args, &object, tokens),
         "userParameter" => create_user_parameters(design, &object),
         "sketchEntity"
         | "projectToSketch"
@@ -156,9 +168,10 @@ pub fn run(
             "constructionPlane is unavailable: the design layer has no construction-plane class",
         ),
         "shell" => failure_object("shell is unavailable: the design layer has no shell class"),
-        "selectionSet" => {
-            failure_object("selectionSet is unavailable: the design layer has no selection-set API")
-        }
+        "selectionSet" => match object.as_object() {
+            Some(map) => crate::selection_sets::create(design, args, map, tokens, geometry),
+            None => unreachable!("the object is built as a map"),
+        },
         "material" => {
             failure_object("material is unavailable: the design layer has no material system")
         }
@@ -199,36 +212,195 @@ fn create_feature(
     }
 }
 
-/// Creates a sketch at the marker (§4.4). The base-plane inputs (`basePlaneType`,
-/// `planeName`, `planeToken`, `faceToken`, `offsetDistance`) select the plane the
-/// original binds; the design layer has no sketch plane API, so the sketch is created
-/// by name only.
-fn create_sketch(design: &mut Design, object: &Value, tokens: &mut TokenCache) -> Value {
-    let Some(plane_type) = arg_str(object, "basePlaneType") else {
-        return failure_object("missing required property basePlaneType");
+/// Where a new sketch goes, as read from the create object.
+enum SketchPlaneInput {
+    /// `constructionPlane`: `XY`, `XZ` or `YZ` in any case, or a user plane by name.
+    ConstructionPlane(String),
+    /// `plane` by token.
+    PlaneToken(u32),
+    /// `plane` by user plane name.
+    PlaneName(String),
+    /// `planarFace` by token.
+    FaceToken(u32),
+}
+
+/// A compressed token id: an unsigned 32-bit integer other than 0.
+fn token_id(object: &Value, key: &str) -> Result<u32, String> {
+    let Some(value) = object[key].as_u64() else {
+        return Err(format!(
+            "'{key}' has to be a compressed token id (a whole number)"
+        ));
     };
-    if !matches!(plane_type, "constructionPlane" | "plane" | "planarFace") {
-        return failure_object(format!("invalid basePlaneType {plane_type}"));
+    if value == 0 {
+        return Err(format!("'{key}' is 0, which is not a token id"));
     }
-    let name = arg_str(object, "sketchName").unwrap_or("");
-    let created = if name.is_empty() {
-        design.add_sketch(None)
-    } else {
-        design.add_sketch(Some(name))
+    u32::try_from(value).map_err(|_| format!("'{key}' is {value}, beyond the largest token id"))
+}
+
+/// Reads the plane inputs of a sketch: `basePlaneType` (any case) and the plane it
+/// needs.
+fn sketch_plane_input(object: &Value) -> Result<SketchPlaneInput, String> {
+    let Some(raw) = object.get("basePlaneType") else {
+        return Err("'basePlaneType' is required".to_owned());
     };
-    match created {
-        Ok(key) => {
-            let sketch_name = design.entry_name(key).unwrap_or_default();
-            let mut result = Map::new();
-            result.insert("success".to_owned(), json!(true));
-            result.insert("sketchName".to_owned(), json!(sketch_name));
-            // entityToken: the design layer gives sketches no token.
-            result.insert("entityToken".to_owned(), Value::Null);
-            let _ = tokens;
-            Value::Object(result)
+    let Some(raw) = raw.as_str() else {
+        return Err("'basePlaneType' has to be text".to_owned());
+    };
+    if raw.is_empty() {
+        return Err("'basePlaneType' may not be empty".to_owned());
+    }
+    let text = |key: &str| object.get(key).and_then(Value::as_str).map(str::to_owned);
+    match raw.to_ascii_lowercase().as_str() {
+        "constructionplane" => text("planeName")
+            .map(SketchPlaneInput::ConstructionPlane)
+            .ok_or_else(|| "a constructionPlane sketch needs 'planeName'".to_owned()),
+        "plane" => {
+            if object.get("planeToken").is_some() {
+                return token_id(object, "planeToken").map(SketchPlaneInput::PlaneToken);
+            }
+            text("planeName")
+                .map(SketchPlaneInput::PlaneName)
+                .ok_or_else(|| "a plane sketch needs 'planeToken' or 'planeName'".to_owned())
         }
-        Err(error) => failure_object(error.to_string()),
+        "planarface" => {
+            if object.get("faceToken").is_none() {
+                return Err("a planarFace sketch needs 'faceToken'".to_owned());
+            }
+            token_id(object, "faceToken").map(SketchPlaneInput::FaceToken)
+        }
+        _ => Err(format!(
+            "basePlaneType '{raw}' is not supported; use constructionPlane, plane or planarFace"
+        )),
     }
+}
+
+/// The user construction plane of the root component whose entry token is `token`.
+fn plane_by_token(design: &Design, token: &str) -> Option<ConstructionKey> {
+    let root = design.root_component_key();
+    design
+        .constructions(root, ConstructionKind::Plane)
+        .ok()?
+        .into_iter()
+        .find(|plane| {
+            design
+                .construction_timeline_object(plane)
+                .ok()
+                .flatten()
+                .and_then(|entry| design.entry_token(entry))
+                .is_some_and(|t| t == token)
+        })
+}
+
+/// Resolves the sketch plane.
+fn resolve_sketch_plane(
+    design: &Design,
+    input: &SketchPlaneInput,
+    tokens: &TokenCache,
+) -> Result<ConstructionKey, String> {
+    let root = design.root_component_key();
+    let by_name = |name: &str| {
+        design
+            .construction_item_by_name(root, ConstructionKind::Plane, name)
+            .ok()
+            .flatten()
+    };
+    match input {
+        SketchPlaneInput::ConstructionPlane(name) => {
+            let origin = match name.to_lowercase().as_str() {
+                "xy" => Some(OriginItem::XyPlane),
+                "xz" => Some(OriginItem::XzPlane),
+                "yz" => Some(OriginItem::YzPlane),
+                _ => None,
+            };
+            if let Some(item) = origin {
+                return design
+                    .origin_construction(root, item)
+                    .map_err(|e| e.to_string());
+            }
+            by_name(name).ok_or_else(|| {
+                format!("no construction plane is named '{name}'; use XY, XZ, YZ or a plane's name")
+            })
+        }
+        SketchPlaneInput::PlaneToken(id) => tokens
+            .peek(*id)
+            .and_then(|token| plane_by_token(design, token))
+            .ok_or_else(|| format!("planeToken {id} does not name a construction plane")),
+        SketchPlaneInput::PlaneName(name) => {
+            by_name(name).ok_or_else(|| format!("no construction plane is named '{name}'"))
+        }
+        // The design holds no B-rep faces, so no token names a planar face.
+        SketchPlaneInput::FaceToken(id) => Err(format!("faceToken {id} does not name a face")),
+    }
+}
+
+/// Creates a sketch at the marker (§4.4) on the plane `basePlaneType` selects, or on a
+/// new construction plane `offsetDistance` (an expression) away from it. The sketch is
+/// named `sketchName`; without one it is named after the offset plane
+/// (`AA_Sketch_` and the plane's name), or `AA_Sketch`.
+fn create_sketch(
+    design: &mut Design,
+    args: &Value,
+    object: &Value,
+    tokens: &mut TokenCache,
+) -> Value {
+    if !args.get("object").is_some_and(Value::is_object) {
+        return failure_object("'object' is required and has to be an object");
+    }
+    let input = match sketch_plane_input(object) {
+        Ok(input) => input,
+        Err(message) => return failure_object(message),
+    };
+    let offset = arg_str(object, "offsetDistance").map(str::to_owned);
+    let sketch_name = arg_str(object, "sketchName").map(str::to_owned);
+    let base = match resolve_sketch_plane(design, &input, tokens) {
+        Ok(plane) => plane,
+        Err(message) => return failure_object(message),
+    };
+    let (plane, offset_plane_name) = match offset {
+        None => (base, None),
+        Some(distance) => {
+            let made = (|| {
+                let root = design.root_component_key();
+                let mut plane_input = design.create_construction_plane_input(root, None).ok()?;
+                plane_input
+                    .set_by_offset(
+                        design,
+                        &ConstructionEntity::Construction(base.clone()),
+                        &ValueInput::Expression(distance.clone()),
+                    )
+                    .ok()?;
+                design.add_construction_plane(&plane_input).ok()
+            })();
+            let Some(plane) = made else {
+                return failure_object(format!(
+                    "the construction plane offset by {distance} could not be made"
+                ));
+            };
+            let name = design.construction_name(&plane).unwrap_or_default();
+            (plane, Some(name))
+        }
+    };
+    let name = match (sketch_name, offset_plane_name) {
+        (Some(name), _) => name,
+        (None, Some(plane)) => format!("AA_Sketch_{plane}"),
+        (None, None) => "AA_Sketch".to_owned(),
+    };
+    let key = match design.add_sketch_on_plane(Some(&name), &plane) {
+        Ok(key) => key,
+        Err(_) => return failure_object("the sketch could not be made"),
+    };
+    let sketch_name = design.entry_name(key).unwrap_or_default();
+    let mut result = Map::new();
+    result.insert("success".to_owned(), json!(true));
+    result.insert(
+        "message".to_owned(),
+        json!(format!("Made the sketch '{sketch_name}'")),
+    );
+    result.insert("sketchName".to_owned(), json!(sketch_name));
+    if let Some(token) = design.entry_token(key) {
+        result.insert("entityToken".to_owned(), json!(tokens.encode(&token)));
+    }
+    Value::Object(result)
 }
 
 /// Creates user parameters (§4): the `parameters` array of `{name, expression?, unit?,
@@ -342,44 +514,67 @@ mod tests {
     fn sketch_requires_base_plane_type() {
         let mut tokens = TokenCache::new();
         let buffers = TokenBufferStore::new();
-        let value = run(
-            &mut design(),
-            &json!({"featureType": "sketch"}),
-            &mut tokens,
-            &buffers,
-        );
-        assert_eq!(value["error"], "missing required property basePlaneType");
-        let value = run(
-            &mut design(),
-            &json!({"featureType": "sketch", "object": {"basePlaneType": "bogus"}}),
-            &mut tokens,
-            &buffers,
-        );
+        let mut sketch = |object: Value| {
+            run(
+                &mut design(),
+                &json!({"featureType": "sketch", "object": object}),
+                &mut tokens,
+                &buffers,
+            )
+        };
         assert!(
-            value["error"]
+            sketch(Value::Null)["error"]
                 .as_str()
                 .unwrap()
-                .contains("invalid basePlaneType")
+                .contains("'object'")
         );
+        assert!(
+            sketch(json!({}))["error"]
+                .as_str()
+                .unwrap()
+                .contains("basePlaneType")
+        );
+        assert!(sketch(json!({"basePlaneType": "bogus"}))["error"].is_string());
+        // The type matches in any case; each type needs its own plane input.
+        let value = sketch(json!({"basePlaneType": "CONSTRUCTIONPLANE"}));
+        assert!(value["error"].as_str().unwrap().contains("planeName"));
+        let value = sketch(json!({"basePlaneType": "plane", "planeToken": 0}));
+        assert!(value["error"].as_str().unwrap().contains("planeToken"));
+        let value = sketch(json!({"basePlaneType": "constructionPlane", "planeName": "Top"}));
+        assert!(value["error"].as_str().unwrap().contains("Top"));
     }
 
     #[test]
-    fn sketch_creation_reports_the_name() {
+    fn sketch_creation_names_the_sketch_and_returns_its_token() {
         let mut tokens = TokenCache::new();
         let buffers = TokenBufferStore::new();
-        let value = run(
-            &mut design(),
-            &json!({
-                "featureType": "sketch",
-                "object": {"basePlaneType": "constructionPlane", "planeName": "XY", "sketchName": "Sketch1"}
-            }),
-            &mut tokens,
-            &buffers,
+        let mut design = design();
+        let mut sketch = |object: Value| {
+            run(
+                &mut design,
+                &json!({"featureType": "sketch", "object": object}),
+                &mut tokens,
+                &buffers,
+            )
+        };
+        let value = sketch(
+            json!({"basePlaneType": "constructionPlane", "planeName": "xy",
+            "sketchName": "Mine"}),
         );
-        assert_eq!(value["success"], true);
-        assert_eq!(value["sketchName"], "Sketch1");
-        // entityToken: the design layer gives sketches no token.
-        assert!(value["entityToken"].is_null());
+        assert_eq!(value["success"], true, "{value}");
+        assert_eq!(value["sketchName"], "Mine");
+        assert!(value["entityToken"].as_u64().is_some());
+        // Without a name: AA_Sketch, or after the offset plane it made.
+        let value = sketch(json!({"basePlaneType": "constructionPlane", "planeName": "XZ"}));
+        assert_eq!(value["sketchName"], "AA_Sketch");
+        let value = sketch(
+            json!({"basePlaneType": "constructionPlane", "planeName": "YZ",
+            "offsetDistance": "2 cm"}),
+        );
+        assert_eq!(value["sketchName"], "AA_Sketch_Plane1", "{value}");
+        // A user plane is found by name.
+        let value = sketch(json!({"basePlaneType": "plane", "planeName": "Plane1"}));
+        assert_eq!(value["success"], true, "{value}");
     }
 
     #[test]

@@ -30,9 +30,9 @@ use crate::recompute::{
 };
 use crate::state::{EntryData, Node, State};
 use crate::types::{
-    DesignIntent, DesignType, Entity, EntryKey, EntryKind, HealthState, OccurrenceKey, ParamKey,
-    ParameterValueType, SketchDimensionKind, Transform, ValueInput, VisibilityFlag,
-    next_design_uid,
+    ComponentKey, DesignIntent, DesignType, Entity, EntryKey, EntryKind, HealthState,
+    OccurrenceKey, ParamKey, ParameterValueType, SketchDimensionKind, Transform, ValueInput,
+    VisibilityFlag, next_design_uid,
 };
 use crate::units::{DefaultUnitsPreferences, check_unit_system};
 
@@ -2074,7 +2074,8 @@ impl Design {
         self.state.compute_earliest_for_project_face = on;
     }
 
-    /// `Design.findEntityByToken`: the entries whose feature carries the token.
+    /// `Design.findEntityByToken`: the entries whose `entityToken` is the token — a
+    /// feature's own token, or the token of a sketch, construction or other entry.
     ///
     /// # Errors
     /// Code 3 for a null or empty token.
@@ -2093,11 +2094,71 @@ impl Design {
                         .component
                         .feature(fid)
                         .is_some_and(|f| f.entity_token() == token),
-                    _ => false,
+                    _ => entry_token_of(e.index) == token,
                 })
                 .map(|e| self.state.entry_key(e.index))
                 .collect())
         })
+    }
+
+    /// `entityToken` of any timeline entry: a feature's own token, or for a sketch,
+    /// construction or other entry a token naming the entry. `None` for a stale handle.
+    #[must_use]
+    pub fn entry_token(&self, key: EntryKey) -> Option<String> {
+        if let Some(token) = self.entity_token(key) {
+            return Some(token);
+        }
+        self.entry_index(key).ok().map(entry_token_of)
+    }
+
+    /// `Component.entityToken`. `None` for a component that no longer exists.
+    #[must_use]
+    pub fn component_token(&self, component: ComponentKey) -> Option<String> {
+        self.component_index(component)
+            .ok()
+            .map(|index| format!("component-{index}"))
+    }
+
+    /// Whether `token` names a live design entity: a timeline entry, a component or a
+    /// profile of a placed sketch. B-rep tokens are not the design's to answer.
+    #[must_use]
+    pub fn is_design_token_live(&self, token: &str) -> bool {
+        if !self
+            .find_entity_by_token(Some(token))
+            .unwrap_or_default()
+            .is_empty()
+        {
+            return true;
+        }
+        if self
+            .all_components()
+            .into_iter()
+            .any(|c| self.component_token(c).as_deref() == Some(token))
+        {
+            return true;
+        }
+        let Some((sketch, index)) = token.rsplit_once("/profile-") else {
+            return false;
+        };
+        let Ok(index) = index.parse::<usize>() else {
+            return false;
+        };
+        self.find_entity_by_token(Some(sketch))
+            .unwrap_or_default()
+            .into_iter()
+            .any(|key| {
+                self.sketch_profile_count(key)
+                    .is_ok_and(|count| index < count)
+                    && self.sketch_profile_token(key, index).as_deref() == Some(token)
+            })
+    }
+
+    /// `Profile.entityToken` of the sketch's profile at `index`. `None` for a stale
+    /// sketch handle.
+    #[must_use]
+    pub fn sketch_profile_token(&self, sketch: EntryKey, index: usize) -> Option<String> {
+        self.entry_token(sketch)
+            .map(|token| format!("{token}/profile-{index}"))
     }
 
     /// The entity token of a feature entry.
@@ -2744,4 +2805,9 @@ pub enum EditedNode {
     Entry(EntryKey),
     /// A parameter.
     Parameter(ParamKey),
+}
+
+/// The `entityToken` of a non-feature timeline entry: it names the entry.
+fn entry_token_of(index: u64) -> String {
+    format!("entry-{index}")
 }
