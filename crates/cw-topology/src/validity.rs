@@ -969,7 +969,7 @@ fn check_face_loops(
             if part.coedges.is_empty() {
                 return None;
             }
-            UvLoop::build(topo, id).map(|uv| (id, Some(uv)))
+            UvLoop::build_checked(topo, id).map(|uv| (id, Some(uv)))
         })
         .collect();
     let Some(built) = built else {
@@ -1020,7 +1020,7 @@ fn check_face_loops(
     }
     let mut lone_rim = false;
     if outers.is_empty() && !separations.is_empty() {
-        match separation_rules(face, &separations, &holes) {
+        match separation_rules(topo, face, &separations, &holes) {
             SeparationVerdict::Pass => {}
             SeparationVerdict::Fail(problem) => fail(problem),
             SeparationVerdict::LoneRim => lone_rim = true,
@@ -1060,6 +1060,17 @@ fn check_face_loops(
     passed
 }
 
+/// A cylinder, or a cone whose half-angle's sine is within the normal
+/// resolution.
+fn is_cylindrical(surface: &Surface) -> bool {
+    match surface {
+        Surface::Cylinder(_) | Surface::EllipticalCylinder(_) => true,
+        Surface::Cone(c) => c.half_angle().sin().abs() <= crate::loops::NORMAL_RESOLUTION,
+        Surface::EllipticalCone(c) => c.half_angle().sin().abs() <= crate::loops::NORMAL_RESOLUTION,
+        _ => false,
+    }
+}
+
 /// The outcome of the rules for a face's separating loops.
 enum SeparationVerdict {
     Pass,
@@ -1081,8 +1092,9 @@ enum SeparationVerdict {
 /// around the tube fail on a degenerate torus; otherwise their pair tests
 /// must agree, and when both fail the face may hold no hole. Two loops
 /// around the axis must both pass the pair test on a degenerate torus and
-/// agree otherwise.
+/// agree otherwise, and may not run the same way around the axis.
 fn separation_rules(
+    topo: &Topology,
     face: &crate::entities::Face,
     separations: &[&UvLoop],
     holes: &[&UvLoop],
@@ -1118,7 +1130,14 @@ fn separation_rules(
             (2, 0) => {
                 let (x, y) = in_u[0].pair_test(in_u[1]);
                 let ok = if degenerate { x && y } else { x == y };
-                if ok {
+                let same_way = matches!(
+                    (
+                        in_u[0].axis_direction(topo, &face.surface),
+                        in_u[1].axis_direction(topo, &face.surface),
+                    ),
+                    (Some(a), Some(b)) if a == b
+                );
+                if ok && !same_way {
                     Pass
                 } else {
                     Fail(FaceLoopProblem::SeparationContainment)
@@ -1128,11 +1147,7 @@ fn separation_rules(
         };
     }
     // Elsewhere the rims are the loops separating in u (around the axis).
-    if matches!(
-        face.surface,
-        Surface::Cylinder(_) | Surface::EllipticalCylinder(_)
-    ) && in_u.len() == 1
-    {
+    if is_cylindrical(&face.surface) && in_u.len() == 1 {
         return LoneRim;
     }
     if in_u
@@ -1307,6 +1322,10 @@ fn check_cone_apex(
         Surface::EllipticalCone(c) => c.origin(),
         _ => return,
     };
+    // A cone opening by less than the normal resolution is a cylinder.
+    if is_cylindrical(&face.surface) {
+        return;
+    }
     let singular = cw_math::eval::SurfaceEvaluator::singularities_v(&face.surface);
     let Some(&apex_v) = singular.as_slice().first() else {
         return;
