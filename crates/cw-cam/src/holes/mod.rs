@@ -5,6 +5,7 @@ pub mod dimension;
 pub mod fillet;
 pub mod filters;
 pub mod hole_signature;
+pub mod operation;
 pub mod pmi;
 pub mod recognition;
 pub mod segment;
