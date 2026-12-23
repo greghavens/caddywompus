@@ -286,18 +286,37 @@ fn run_pipeline(
     };
     let ind = (reader.as_fd().as_raw_fd(), writer.as_fd().as_raw_fd());
     let args = solver_args(&folder, ind, mesh_only);
-    let mut child = match Command::new(executable)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(writer))
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(e) => {
-            return failure(format!("the solver could not be started: {e}"));
+    // A start that fails with "text file busy" (the executable was just
+    // written and another process still holds it open for writing during a
+    // fork) is retried a bounded number of times before it is reported.
+    const TEXT_FILE_BUSY: i32 = 26;
+    const START_ATTEMPTS: u32 = 20;
+    let mut attempt = 0;
+    let mut child = loop {
+        let out = match writer.try_clone() {
+            Ok(out) => out,
+            Err(e) => return failure(format!("the progress pipe could not be shared: {e}")),
+        };
+        match Command::new(executable)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => break child,
+            Err(e) if e.raw_os_error() == Some(TEXT_FILE_BUSY) && attempt + 1 < START_ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10 * u64::from(attempt)));
+            }
+            Err(e) => {
+                return failure(format!("the solver could not be started: {e}"));
+            }
         }
     };
+    // The parent's write end is closed so the pipe reaches EOF when the child
+    // exits.
+    drop(writer);
     // 4. The progress pipe (ext §6.5): read to EOF — which arrives when the
     // child exits — then parse the frames. A malformed frame stops the
     // parsing (advisory, non-fatal); a pipe read error keeps the bytes read
