@@ -23,6 +23,9 @@ pub(crate) struct Fval {
     pub f: [f64; 3],
     /// The [`FVAL_ROOT`], [`FVAL_TANGENT`] and [`FVAL_BOUND`] flags.
     pub kind: u32,
+    /// For a sample of a function along a curve, the side the curve point was evaluated
+    /// from (`1` above, `-1` below, `0` neither); `0` otherwise.
+    pub side: i8,
 }
 
 impl Fval {
@@ -32,6 +35,7 @@ impl Fval {
             t: 0.0,
             f: [0.0; 3],
             kind: 0,
+            side: 0,
         }
     }
 
@@ -41,6 +45,7 @@ impl Fval {
             t,
             f: [f, df, ddf],
             kind,
+            side: 0,
         }
     }
 
