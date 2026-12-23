@@ -12,9 +12,9 @@
 //!    collections that is missing. (A component stored before version 10, whose migration
 //!    creates more, and collections other than the annotations are reported as unsupported.)
 //! 2. The migrations that run once the whole asset has loaded: a thread feature stored before
-//!    version 3 gets two parameters, each with its double parameter and update data. They need
-//!    the design model, so their ids are reserved ([`Reservation`]) for the design crate to
-//!    fill.
+//!    version 3 without its length and offset parameters gets them, each with its double
+//!    parameter and update data (one that already holds them keeps them). They need the design
+//!    model, so their ids are reserved ([`Reservation`]) for the design crate to fill.
 //! 3. The segment's special serializers, each when the segment has no root of its name: the
 //!    scene serializer, the component post office, and for a design asset of the default
 //!    subtype the design configuration table and rule serializer triggers.
@@ -147,6 +147,8 @@ const WORK_GEOMETRIES: &str = "A8635B5F-1E2C-45FD-8BA9-0173B0FEB75E";
 const SKETCH_CUSTOM_GROUPS: &str = "0C5DAB90-715E-49EA-A56E-E30F2328F43E";
 const WORK_GEOMETRY_CUSTOM_GROUPS: &str = "47C245A2-2DBE-4B1F-9C56-762F373BB0C8";
 const THREAD: &str = "584D9526-EF22-4F6F-9FE1-5FCF1F3CE575";
+const THREAD_LENGTH: Field = Field::Slot(13);
+const THREAD_OFFSET: Field = Field::Slot(14);
 const SETTINGS: &str = "23FD63FB-4EBE-4c85-A42B-5D9809AA3499";
 const PMI_SETTINGS: &str = "D572415C-6C2C-460B-8C84-265C52D89EDF";
 const NAMED_LIGHTS: &str = "CC039B2C-C546-4F97-B1EA-2EFF4470D3E6";
@@ -311,15 +313,27 @@ pub fn create_after_load(
     }
 
     // 2. the migrations run once the asset has loaded
-    for (id, r) in records.iter() {
-        if r.part(THREAD).is_some_and(|p| p.from < 3) {
+    let ids: Vec<u64> = records.keys().copied().collect();
+    for id in ids {
+        if records[&id].part(THREAD).is_some_and(|p| p.from < 3) {
+            // a thread that already holds its parameters keeps them
+            let missing = [THREAD_OFFSET, THREAD_LENGTH].map(|f| is_null(records, id, THREAD, f));
+            match missing {
+                [false, false] => continue,
+                [true, true] => {}
+                _ => {
+                    return Err(unsupported(format!(
+                        "thread {id} stored at an older version with one of its two parameters"
+                    )));
+                }
+            }
             let first = take();
             for _ in 1..6 {
                 take();
             }
             out.reservations.push(Reservation {
                 purpose: Purpose::ThreadParameters,
-                owner_id: *id,
+                owner_id: id,
                 first_id: first,
                 count: 6,
             });

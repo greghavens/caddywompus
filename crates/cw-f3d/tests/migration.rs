@@ -7,9 +7,10 @@
 //!
 //! Some members are set by work done after the whole document has loaded (new objects, the
 //! assembly-tracking and browser segments) or by the session that saved it (the view, the
-//! document's name); [`AFTER_LOAD`], [`SESSION`] and [`MODEL`] list them. The test fails when any
-//! other member differs, and also when a listed member no longer differs, so the list only
-//! ever shrinks.
+//! document's name), and some are never initialised by the reference, which saves whatever its
+//! memory held; [`AFTER_LOAD`], [`SESSION`], [`MODEL`] and [`UNINITIALISED`] list them. The test
+//! fails when any other member differs, and also when a listed member no longer differs, so the
+//! list only ever shrinks.
 
 mod common;
 
@@ -49,6 +50,14 @@ const MODEL: &[(&str, usize)] = &[
     ("6EEAFDE5-59C4-424D-8EBE-77CDBC562017", 0),
     // parameter table: the numbering of the parameters created
     ("B0556F58-EE09-46A7-B18F-E296F48E5B13", 3),
+];
+
+/// Members the reference never initialises in an object migrated from before they existed: it
+/// saves whatever its memory held, so they cannot match.
+const UNINITIALISED: &[(&str, usize)] = &[
+    // design point reference: the integer added at version 2; the documents the reference
+    // wrote at version 2 and 3 hold 72, -1109837532, 2140854520 and 0 in it
+    ("69EE2FA7-BCC7-449E-9CA9-976CEFDFED44", 0),
 ];
 
 /// Members, by type id and position in the registered member set, set after the whole document
@@ -494,6 +503,7 @@ fn migrated_records_match_the_reference_resave() {
         .iter()
         .chain(SESSION)
         .chain(MODEL)
+        .chain(UNINITIALISED)
         .map(|(t, i)| ((*t).to_owned(), *i))
         .collect();
     for k in differing.difference(&listed) {

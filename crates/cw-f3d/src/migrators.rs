@@ -376,6 +376,7 @@ impl Members<'_> {
 pub static FUNCTIONS: &[(&str, Migration)] = &[
     ("170E1C54-A23B-4197-8BFE-FAB42D06D2F8", split_face_body),
     ("26B67EF0-ACDA-4DCD-A34C-F7E2BEBE1B76", two_bend_corner),
+    ("27B2054B-CA98-495F-B764-2293678E83F2", joint_occurrence),
     ("30CFC86A-0E7D-4A66-A6DF-EADABB096D3A", hole_thread_note),
     ("3EF91258-FE47-45A5-957D-1295C3679496", pattern_data),
     (
@@ -384,8 +385,31 @@ pub static FUNCTIONS: &[(&str, Migration)] = &[
     ),
     (crate::member_sets::BASE_OCCURRENCE_PATH, occurrence_path),
     ("5988EB6C-011B-4012-B500-089A713F57BF", body_uuid_output),
+    ("9FF71F46-205F-484B-A2B5-A245D0D8FE33", curve_3d),
     ("D26351F0-5940-4D23-AA20-2C35475A6D9E", captured_body),
 ];
+
+/// A joint occurrence stored before version 3 keeps only the first of its stored states.
+fn joint_occurrence(m: &mut Members<'_>) -> Result<()> {
+    const STATES: Field = Field::Slot(4);
+    if m.from < 3
+        && let Value::Seq(states) = m.get(STATES)?
+    {
+        let first = states.iter().take(1).cloned().collect();
+        m.set(STATES, Value::Seq(first))?;
+    }
+    Ok(())
+}
+
+/// A 3-D curve stored at versions 1 to 7 keeps the flag it stored first, which version 8
+/// replaced by a number, as 1 when it was set and 0 otherwise.
+fn curve_3d(m: &mut Members<'_>) -> Result<()> {
+    if (1..=7).contains(&m.from) {
+        let set = matches!(m.stored(Field::Slot(2))?, Value::Bool(b) if *b != 0);
+        m.set(Field::Slot(8), Value::U32(u32::from(set)))?;
+    }
+    Ok(())
+}
 
 /// The text a body id stored as a binary UUID is kept as from version 1: 36 lowercase
 /// characters, dashed (a malformed id reads as the all-zero UUID).
