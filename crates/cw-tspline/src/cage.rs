@@ -1515,6 +1515,21 @@ impl Cage {
         }
     }
 
+    /// Sets one control point outright, its weight included: a position
+    /// grip moves its vertex but not the vertex's other grips.
+    pub(crate) fn place_grip(&mut self, grip: u32, position: Point3, weight: f64) {
+        let (vertex, is_tangency) = {
+            let g = self.raw_grip(grip).expect("live grip");
+            (g.vertex, g.is_tangency)
+        };
+        if !is_tangency {
+            self.vertex_mut(vertex).position = position;
+        }
+        let g = self.grip_mut(grip);
+        g.position = position;
+        g.weight = weight;
+    }
+
     pub(crate) fn set_grip_linked(&mut self, grip: u32, value: bool) {
         self.grip_mut(grip).is_linked = value;
     }
@@ -1747,6 +1762,27 @@ impl Cage {
             flags,
         }));
         (new_edge, new_face)
+    }
+
+    /// Joins two vertices of a face by a new edge the way edge insertion
+    /// does: the face splits as in [`Self::split_face`], but the new edge
+    /// starts at the second corner `c2`, on the new face's side, and the new
+    /// face starts with it. The links keep their numbers. Returns the new
+    /// edge and the new face.
+    pub(crate) fn connect(&mut self, face: u32, a: u32, b: u32) -> (u32, u32) {
+        let (edge, new_face) = self.split_face(face, a, b);
+        let start = {
+            let e = self.edge_mut(edge);
+            std::mem::swap(&mut e.start, &mut e.end);
+            e.links.swap(0, 1);
+            e.start
+        };
+        let f = self.face_mut(new_face);
+        if let Some(shift) = f.vertices.iter().position(|&v| v == start) {
+            f.vertices.rotate_left(shift);
+            f.edges.rotate_left(shift);
+        }
+        (edge, new_face)
     }
 
     /// Appends another cage's entities after this cage's tables: every slot
