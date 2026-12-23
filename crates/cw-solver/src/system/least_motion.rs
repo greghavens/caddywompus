@@ -975,6 +975,96 @@ impl ConstraintSystem {
         }
         picked
     }
+
+    /// The minimum-movement solve of the new constraint `new`: every body starts held
+    /// except the start body, and each failed solve frees one more ring of the bodies
+    /// sharing an active constraint with a free one (at most 20 rings, 5 when the system
+    /// holds more than 249 bodies). The first trial starts from the constraint's second
+    /// body with its first body held; when that fails the second trial starts from the
+    /// first body with the second held; when both fail the whole system is solved once.
+    /// Grounded and externally driven bodies never move. On failure every body is back at
+    /// its pose from before the call.
+    ///
+    /// # Errors
+    /// [`SolverError::InvalidHandle`] for an unknown handle; numerical failures of the
+    /// solve.
+    pub fn min_movement_solve(&mut self, new: usize) -> Result<ConstraintStatus, SolverError> {
+        let bodies = self
+            .constraint(new)
+            .ok_or(SolverError::InvalidHandle)?
+            .bodies();
+        self.validate_poses(None)?;
+        let start = self.poses();
+        let cons = self.active_solve_list();
+        let first = bodies.first().copied();
+        let second = bodies.last().copied();
+        let max_rings = if self.bodies.len() > 249 { 5 } else { 20 };
+        let mut trials: Vec<(usize, Option<usize>)> = Vec::new();
+        if let Some(b) = second {
+            trials.push((b, first.filter(|&f| f != b)));
+        }
+        if let Some(b) = first
+            && Some(b) != second
+        {
+            trials.push((b, second));
+        }
+        for (from, held) in trials {
+            if !self.movable_body(from) {
+                continue;
+            }
+            let mut free: Vec<usize> = vec![from];
+            for _ in 0..=max_rings {
+                match self.newton_solve_with(&cons, Some(&free), None) {
+                    Ok(_) if self.all_constraints_met() => {
+                        self.mark_region(&free);
+                        return Ok(ConstraintStatus::Solved);
+                    }
+                    Ok(_) | Err(SolverError::Inconsistent { .. }) => self.restore_poses(&start),
+                    Err(e) => {
+                        self.restore_poses(&start);
+                        return Err(e);
+                    }
+                }
+                let mut ring: Vec<usize> = Vec::new();
+                for (_, c) in self.active_iter(&[]) {
+                    let bs = c.bodies();
+                    if !bs.iter().any(|b| free.contains(b)) {
+                        continue;
+                    }
+                    for b in bs {
+                        if !free.contains(&b)
+                            && !ring.contains(&b)
+                            && Some(b) != held
+                            && self.movable_body(b)
+                        {
+                            ring.push(b);
+                        }
+                    }
+                }
+                if ring.is_empty() {
+                    break;
+                }
+                ring.sort_unstable();
+                free.extend(ring);
+                free.sort_unstable();
+            }
+        }
+        match self.newton_solve_with(&cons, None, None) {
+            Ok(_) if self.all_constraints_met() => {
+                let all: Vec<usize> = (0..self.bodies.len()).collect();
+                self.mark_region(&all);
+                Ok(ConstraintStatus::Solved)
+            }
+            Ok(_) | Err(SolverError::Inconsistent { .. }) => {
+                self.restore_poses(&start);
+                Ok(ConstraintStatus::Inconsistent)
+            }
+            Err(e) => {
+                self.restore_poses(&start);
+                Err(e)
+            }
+        }
+    }
 }
 
 /// The status of a solve result.
