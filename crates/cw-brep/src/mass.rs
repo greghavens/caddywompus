@@ -717,6 +717,27 @@ impl BRepBody {
         Ok(about_model_origin(&raw, projection.origin, weighted_error))
     }
 
+    /// The body's surface area in cm²: the sum of its face areas as the kernel's area
+    /// routine gives them, each face once whether single- or double-sided, on the native
+    /// faces. A body without faces has no area; a total just below zero (above
+    /// −1e-12 cm²) is zero.
+    ///
+    /// # Errors
+    /// Internal failure (code 2) when a face area cannot be computed or the total is at
+    /// or below −1e-12 cm².
+    pub fn area(&self) -> Result<f64, BRepError> {
+        let fail = || BRepError::internal("the area could not be computed");
+        let mut total = 0.0;
+        for face in self.faces() {
+            let evaluator = self.face_evaluator(face).ok_or_else(fail)?;
+            total += evaluator.raw_area().map_err(|_| fail())?;
+        }
+        if total <= -1e-12 {
+            return Err(fail());
+        }
+        Ok(total.max(0.0))
+    }
+
     /// The body's volume per [`Self::mass_properties`].
     ///
     /// # Errors
