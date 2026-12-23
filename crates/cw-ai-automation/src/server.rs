@@ -246,11 +246,12 @@ impl Server {
         let mut document = document.lock().expect("design lock poisoned");
         let before = document.design().undo_labels().len();
         document.design_mut().begin_transaction(LABEL_CREATE);
-        let value = create::run(
+        let value = create::run_with_geometry(
             document.design_mut(),
             arguments,
             &mut self.state.tokens,
             &self.state.buffers,
+            self.state.geometry.as_deref(),
         );
         end_transaction(document.design_mut(), value["success"] == true);
         self.track_new_transactions(document.design(), before);
@@ -278,11 +279,12 @@ impl Server {
         if grouped {
             document.design_mut().begin_transaction(LABEL_UPDATE);
         }
-        let mut value = update::run(
+        let mut value = update::run_with_geometry(
             document.design_mut(),
             arguments,
             &mut self.state.tokens,
             &self.state.buffers,
+            self.state.geometry.as_deref(),
         );
         // The update tool keeps what a call did whether or not it succeeded.
         if grouped {
