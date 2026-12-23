@@ -6518,27 +6518,67 @@ fn path_collection_end_to_end() {
     assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 }
 
-/// CF-146: Stitch is not in the §23.3 name-key table; the model follows the
-/// Revolve precedent (provisional key and display name).
-#[test]
-#[ignore = "needs differential confirmation"]
-fn stitch_default_name_key() {
-    use cw_features::FeatureClass;
+/// The 4 × 4 × 2 box split into its open five-face body and its top face.
+fn box_split_at_top() -> (cw_brep::BRepBody, cw_brep::BRepBody) {
+    let body = z_box(0.0, 2.0);
+    let top: Vec<cw_topology::FaceId> = body
+        .faces()
+        .into_iter()
+        .filter(|f| {
+            let topo = body.topology();
+            topo.face_loops(*f).iter().all(|l| {
+                topo.loop_coedges(*l).iter().all(|c| {
+                    let edge = topo.edge(topo.coedge(*c).unwrap().edge).unwrap();
+                    [edge.start, edge.end]
+                        .iter()
+                        .all(|v| (topo.vertex(*v).unwrap().point.z - 2.0).abs() < 1e-9)
+                })
+            })
+        })
+        .collect();
+    assert_eq!(top.len(), 1);
+    let others: Vec<cw_topology::FaceId> = body
+        .faces()
+        .into_iter()
+        .filter(|f| !top.contains(f))
+        .collect();
+    let mut open = body.clone();
+    open.remove_faces(&top);
+    let mut lid = body;
+    lid.remove_faces(&others);
+    (open, lid)
+}
 
-    assert_eq!(FeatureClass::Stitch.default_name_key(), "FeatureStitch");
+/// The stitch name key and display name.
+#[test]
+fn stitch_default_name_key() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, FeatureClass, StitchFeatures, ValueInput, add_stitch};
+    use cw_topology::BodyId;
+
+    assert_eq!(
+        FeatureClass::Stitch.default_name_key(),
+        "FeatureSurfaceStitch"
+    );
     assert_eq!(
         FeatureClass::Stitch.class_type(),
         "cw::fusion::StitchFeature"
     );
-    assert_eq!(FeatureClass::Stitch.default_name(), "Stitch");
+    assert_eq!(FeatureClass::Stitch.default_name(), "SurfaceStitch");
     assert!(FeatureClass::Stitch.is_proxyable());
+    let mut comp = Component::new();
+    let input = StitchFeatures::create_input(
+        vec![BodyId::new(0)],
+        ValueInput::Real(0.01),
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    let id = add_stitch(&mut comp, &input).unwrap().unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "SurfaceStitch1");
 }
 
-/// CF-147: §24.6 has no stitch row; the model allocates the tolerance
-/// ModelParameter with the provisional role "stitchingTol" (the §21.2
-/// persisted field name of the stitch feature).
+/// The tolerance is one length parameter with role `StitchingTolerence`; a
+/// direct design creates no feature.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn stitch_tolerance_role_provisional() {
     use cw_features::extrude::FeatureOperations;
     use cw_features::{Component, StitchFeatures, ValueInput, add_stitch};
@@ -6550,23 +6590,32 @@ fn stitch_tolerance_role_provisional() {
         ValueInput::Real(0.01),
         FeatureOperations::NewBodyFeatureOperation,
     );
-    add_stitch(&mut comp, &input).unwrap();
+    let id = add_stitch(&mut comp, &input).unwrap().unwrap();
+    assert_eq!(comp.feature(id).unwrap().parameters().len(), 1);
     let feature = StitchFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.tolerance().unwrap().role(), "stitchingTol");
+    let tolerance = feature.tolerance().unwrap();
+    assert_eq!(tolerance.role(), "StitchingTolerence");
+    assert_eq!(tolerance.units(), "cm");
+
+    let mut direct = Component::new_direct();
+    assert_eq!(add_stitch(&mut direct, &input).unwrap(), None);
+    assert_eq!(StitchFeatures::new(&direct).count(), 0);
 }
 
-/// CF-148: §11.1 documents no value filter for the stitch operation (unlike
-/// the §5.1 offset rule); the model stores any raw integer and defaults the
-/// bare input to 0.
+/// The operation is range-checked at createInput and both setters; the input
+/// defaults to new body; the feature setter needs a solid result.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn stitch_operation_filter_unconfirmed() {
-    use cw_features::{Component, StitchFeatureInput, StitchFeatures, ValueInput, add_stitch};
+    use cw_features::error::FeatureErrorCode;
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{
+        Component, StitchFeature, StitchFeatureInput, StitchFeatures, ValueInput, add_stitch,
+    };
     use cw_topology::BodyId;
 
-    // The bare input carries the constructor default 0 through add.
     let mut comp = Component::new();
     let mut input = StitchFeatureInput::new();
+    assert_eq!(input.operation(), 3);
     input
         .set_stitch_surfaces(Some(vec![BodyId::new(0)]))
         .unwrap();
@@ -6574,31 +6623,93 @@ fn stitch_operation_filter_unconfirmed() {
     add_stitch(&mut comp, &input).unwrap();
     assert_eq!(
         StitchFeatures::new(&comp).item(0).unwrap().operation(),
-        Some(0)
+        Ok(3)
     );
 
-    // An out-of-range operation passes the raw createInput and add untouched.
+    let raw = |surfaces, tolerance, op| StitchFeatures::create_input_raw(surfaces, tolerance, op);
+    let err = raw(Some(vec![BodyId::new(0)]), Some(ValueInput::Real(0.01)), 9).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert!(matches!(
+        raw(None, None, 9).unwrap_err(),
+        cw_features::error::FeatureError::NullArgument("stitchSurfaces")
+    ));
+    assert!(matches!(
+        raw(Some(vec![]), None, 9).unwrap_err(),
+        cw_features::error::FeatureError::NullArgument("tolerance")
+    ));
+    for bad in [5, -1] {
+        assert_eq!(
+            input.set_operation_raw(bad).unwrap_err().code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(input.operation(), 3);
+    }
+    for good in 0..=4 {
+        assert_eq!(input.set_operation_raw(good), Ok(true));
+    }
+
+    // Two surfaces that sew shut make a solid: the operation can be changed
+    // once the timeline is rolled to the feature.
+    let (open, lid) = box_split_at_top();
     let mut comp = Component::new();
-    let input = StitchFeatures::create_input_raw(
-        Some(vec![BodyId::new(0)]),
-        Some(ValueInput::Real(0.01)),
-        9,
-    )
-    .unwrap();
-    add_stitch(&mut comp, &input).unwrap();
+    comp.register_body_geometry(BodyId::new(1), open);
+    comp.register_body_geometry(BodyId::new(2), lid);
+    let input = StitchFeatures::create_input(
+        vec![BodyId::new(1), BodyId::new(2)],
+        ValueInput::Real(0.01),
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    let solid = add_stitch(&mut comp, &input).unwrap().unwrap();
+    let err = StitchFeature::set_operation_raw(&mut comp, solid, 0).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    comp.roll_to(solid).unwrap();
+    assert_eq!(
+        StitchFeature::set_operation_raw(&mut comp, solid, 5)
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        StitchFeature::set_operation_raw(&mut comp, solid, 4)
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        StitchFeature::set_operation_raw(&mut comp, solid, 0),
+        Ok(true)
+    );
     assert_eq!(
         StitchFeatures::new(&comp).item(0).unwrap().operation(),
-        Some(9)
+        Ok(0)
     );
+
+    // A stitch that stays open cannot change its operation.
+    let mut comp = Component::new();
+    let (open, _) = box_split_at_top();
+    comp.register_body_geometry(BodyId::new(1), open);
+    let input = StitchFeatures::create_input(
+        vec![BodyId::new(1)],
+        ValueInput::Real(0.01),
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    let id = add_stitch(&mut comp, &input).unwrap().unwrap();
+    comp.roll_to(id).unwrap();
+    let err = StitchFeature::set_operation_raw(&mut comp, id, 0).unwrap_err();
+    assert!(matches!(
+        err,
+        cw_features::error::FeatureError::InvalidArgument("cannot perform operation")
+    ));
 }
 
-/// CF-149: §11.1 states no empty-list rule for the stitch family; the model
-/// accepts an empty surface list at createInput and add.
+/// An empty surface list is stored by createInput and fails `add` with code
+/// 2; a solid body fails with code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn stitch_add_empty_surfaces() {
+    use cw_features::error::FeatureErrorCode;
     use cw_features::extrude::FeatureOperations;
     use cw_features::{Component, StitchFeatures, ValueInput, add_stitch};
+    use cw_topology::BodyId;
 
     let mut comp = Component::new();
     let input = StitchFeatures::create_input(
@@ -6606,14 +6717,19 @@ fn stitch_add_empty_surfaces() {
         ValueInput::Real(0.01),
         FeatureOperations::NewBodyFeatureOperation,
     );
-    add_stitch(&mut comp, &input).unwrap();
-    assert_eq!(
-        StitchFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .stitch_surfaces(),
-        Some(&[][..])
+    let err = add_stitch(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(StitchFeatures::new(&comp).count(), 0);
+
+    comp.register_body_geometry(BodyId::new(3), z_box(0.0, 2.0));
+    let input = StitchFeatures::create_input(
+        vec![BodyId::new(3)],
+        ValueInput::Real(0.01),
+        FeatureOperations::NewBodyFeatureOperation,
     );
+    let err = add_stitch(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(StitchFeatures::new(&comp).count(), 0);
 }
 
 /// CF-150: Thicken is not in the §23.3 name-key table; the model follows the
@@ -8806,7 +8922,7 @@ fn surface_utilities_have_no_compute() {
         ValueInput::Real(0.01),
         FeatureOperations::NewBodyFeatureOperation,
     );
-    let stitch_id = add_stitch(&mut comp, &stitch).unwrap();
+    let stitch_id = add_stitch(&mut comp, &stitch).unwrap().unwrap();
     let thicken = ThickenFeatures::create_input(
         vec![face],
         ValueInput::Real(0.5),
