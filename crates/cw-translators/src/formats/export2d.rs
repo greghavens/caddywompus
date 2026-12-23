@@ -563,6 +563,14 @@ pub fn layer_name(name: &str, number: usize) -> String {
     }
 }
 
+/// Whether the format takes a layer name once its characters are repaired: spaces may
+/// lead, but none may follow the last other character (a name of spaces only is taken).
+#[must_use]
+pub fn layer_name_is_valid(name: &str) -> bool {
+    let trimmed = name.trim_end_matches(' ');
+    trimmed.is_empty() || trimmed.len() == name.len()
+}
+
 /// The length unit of an Export2D document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Export2DUnit {
@@ -1479,6 +1487,11 @@ impl Document {
         let mut layer_map = Vec::with_capacity(self.layers.len());
         for (number, l) in self.layers.iter().enumerate() {
             let name = layer_name(&l.name, number);
+            if !layer_name_is_valid(&name) {
+                // The layer cannot be made; what was to go on it goes on layer 0.
+                layer_map.push(db.layer("0"));
+                continue;
+            }
             if let Some(i) = db.find_layer(&name) {
                 layer_map.push(i);
             } else {
@@ -1838,6 +1851,12 @@ mod tests {
         assert_eq!(layer_name("", 3), "3");
         assert_eq!(layer_name("A/B:C", 0), "A$B$C");
         assert_eq!(layer_name("Bend Extent", 0), "Bend Extent");
+        // Trailing spaces are not repaired, and such a name is refused; leading spaces
+        // and a name of spaces only are taken.
+        assert_eq!(layer_name("Outer ", 0), "Outer ");
+        assert!(!layer_name_is_valid("Outer "));
+        assert!(layer_name_is_valid("  Outer"));
+        assert!(layer_name_is_valid("   "));
     }
 
     #[test]
@@ -2244,6 +2263,24 @@ mod tests {
             closed: false,
         };
         assert_eq!(bad.to_database(), Err(WriteError::GeometryDropped));
+    }
+
+    /// A layer whose name keeps trailing spaces is not made: its geometry goes on
+    /// layer 0.
+    #[test]
+    fn a_refused_layer_name_puts_its_geometry_on_layer_zero() {
+        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let line = Curve3D::Line(cw_geom::Line3D::create(p(0.0, 0.0), p(1.0, 0.0)).unwrap());
+        let mut d = Document::default();
+        d.apply_template(&LayerTemplate::builtin("Fusion Default").unwrap());
+        let outer = d
+            .layer_for_category(GeometryCategory::OuterProfile)
+            .unwrap();
+        d.layers[outer].name = "OUTER ".into();
+        d.add_curves(&[line], outer).unwrap();
+        let db = d.to_database().unwrap();
+        assert!(db.layers.iter().all(|l| l.name != "OUTER "));
+        assert_eq!(db.layers[db.entities[0].layer].name, "0");
     }
 
     #[test]
