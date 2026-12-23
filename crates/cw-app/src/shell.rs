@@ -368,6 +368,8 @@ pub struct Shell {
     pub(crate) sketch_edit: Option<crate::sketch_tools::EditDialog>,
     /// The click edit in use in the sketch (Trim or Break).
     pub(crate) click_edit: Option<&'static str>,
+    /// The open body command.
+    pub(crate) body_dialog: Option<crate::body_cmds::BodyDialog>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -467,6 +469,7 @@ impl Shell {
             animation_dialog: None,
             sketch_edit: None,
             click_edit: None,
+            body_dialog: None,
         }
     }
 
@@ -496,6 +499,7 @@ impl Shell {
             || crate::inspect::IDS.contains(&id)
             || crate::select_tools::IDS.contains(&id)
             || crate::sketch_tools::IDS.contains(&id)
+            || crate::body_cmds::IDS.contains(&id)
             || id == crate::params_dialog::ID
             || id == "MaterialCommand"
             || id == "FusionViewColorCyclingToggleCmd"
@@ -644,6 +648,7 @@ impl Shell {
                 self.chrome.component_drag = !self.chrome.component_drag;
             }
             other if self.run_sketch_tool_command(other) => {}
+            other if self.run_body_command(other) => {}
             other if self.run_modeling_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
             other if self.run_menu_command(other) => {}
@@ -930,6 +935,7 @@ impl Shell {
         self.params_dialog_window(&ctx);
         self.feature_dialog_window(&ctx, canvas);
         self.sketch_edit_window(&ctx, canvas);
+        self.body_dialog_window(&ctx, canvas);
         self.material_dialog_window(&ctx, canvas);
         self.animation_dialog_window(&ctx, canvas);
         self.animation_tick(&ctx);
