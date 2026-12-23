@@ -764,7 +764,27 @@ pub(crate) fn multiple(
                 toxic(p)?;
                 return Err(LawError::Hard(0x17710));
             }
-            unported("the frame a TWIST builds for itself")
+            // The constructor takes the first three arguments; with no first argument it keeps
+            // no list and builds nothing.
+            let Some(a0) = laws[0].clone() else {
+                return Ok(Some(Law::new(Kind::Multiple { class, subs: None })));
+            };
+            let (a1, a2) = (arg_of(&laws, 1)?, arg_of(&laws, 2)?);
+            let tangent = norm_of(crate::deriv::derivative(p, &a1, 0)?);
+            let helper = build::plus(
+                build::times(
+                    build::un(C::Sin, a2.clone()),
+                    two(C::Cross, Some(tangent), Some(a0.clone())),
+                ),
+                build::times(build::un(C::Cos, a2), a0),
+            );
+            Ok(Some(Law::with_helper(
+                Kind::Multiple {
+                    class,
+                    subs: Some(laws),
+                },
+                Some(helper),
+            )))
         }
         C::Unbend => {
             if !(4..=5).contains(&n) {
