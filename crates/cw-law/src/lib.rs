@@ -18,9 +18,11 @@ pub mod law;
 mod make;
 pub mod parse;
 pub mod problem;
+mod poly;
 mod props;
 pub mod registry;
 mod roots;
+mod same;
 mod simplify;
 pub mod transf;
 
