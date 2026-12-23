@@ -301,6 +301,52 @@ pub struct SceneSettings {
     saved_defaults: Option<Box<SceneSettings>>,
 }
 
+/// The view's ground manipulator, as the ground position setter reads it: the
+/// manipulator's position and its first and third axes, and the ground centre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundManipulatorFrame {
+    /// Translation of the position manipulator transform.
+    pub position: Point3,
+    /// First axis of the manipulator transform.
+    pub x_axis: Vector3,
+    /// Third axis of the manipulator transform.
+    pub z_axis: Vector3,
+    /// Ground centre of the view.
+    pub ground_center: Point3,
+}
+
+impl GroundManipulatorFrame {
+    fn moved_position(&self, a: f64, b: f64) -> Point3 {
+        let scale = |v: Vector3, k: f64| [v.x * k, v.y * k, v.z * k];
+        let tiny = |v: f64| v.abs() < 1e-6;
+        let mv = if tiny(b) {
+            scale(self.x_axis, a)
+        } else if tiny(a) {
+            scale(self.z_axis, b)
+        } else {
+            // Product of translation(zAxis·a) and translation(xAxis·b).
+            let first = scale(self.z_axis, a);
+            let second = scale(self.x_axis, b);
+            [
+                second[0] + first[0],
+                second[1] + first[1],
+                second[2] + first[2],
+            ]
+        };
+        let t = [self.position.x, self.position.y, self.position.z];
+        let g = [
+            self.ground_center.x,
+            self.ground_center.y,
+            self.ground_center.z,
+        ];
+        let out: [f64; 3] = std::array::from_fn(|i| {
+            let d = g[i] - t[i];
+            ((t[i] + d) + mv[i]) + -d
+        });
+        Point3::new(out[0], out[1], out[2])
+    }
+}
+
 impl SceneSettings {
     /// The record's constructor values. `up` is the design's up axis; the ground projection
     /// position is 150 cm along it.
@@ -405,18 +451,24 @@ impl SceneSettings {
         Ok(self.ground_position)
     }
 
-    /// `groundPosition` (set): only while the ground is flattened.
+    /// `groundPosition` (set): only while the ground is flattened. Only the point's `x`
+    /// and `y` are used, as offsets along the view's ground manipulator: with
+    /// `a = y` and `b = x`, the move is `xAxis·a` when `|b| < 1e-6`, else `zAxis·b` when
+    /// `|a| < 1e-6`, else `xAxis·b + zAxis·a`. The stored point is the manipulator
+    /// position moved by it, evaluated as `((t + d) + move) - d` with
+    /// `d = groundCenter - t`.
     ///
     /// # Errors
-    /// Code 3 when not flattened or for a non-finite point.
-    pub fn set_ground_position(&mut self, p: Point3) -> ApiResult<bool> {
+    /// Code 3 when not flattened.
+    pub fn set_ground_position(
+        &mut self,
+        p: Point3,
+        frame: &GroundManipulatorFrame,
+    ) -> ApiResult<bool> {
         if !self.ground_flattened {
             return Err(ApiError::bad_call("the ground is not flattened"));
         }
-        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
-            return Err(ApiError::bad_call("invalid point"));
-        }
-        self.ground_position = p;
+        self.ground_position = frame.moved_position(p.y, p.x);
         Ok(true)
     }
 
@@ -781,10 +833,30 @@ mod tests {
     fn gated_members() {
         let mut s = SceneSettings::constructed(Vector3::Z);
         assert!(s.ground_position().is_err());
-        assert!(s.set_ground_position(Point3::ORIGIN).is_err());
+        let frame = GroundManipulatorFrame {
+            position: Point3::new(10.0, 20.0, 30.0),
+            x_axis: Vector3::new(1.0, 0.0, 0.0),
+            z_axis: Vector3::new(0.0, 0.0, 1.0),
+            ground_center: Point3::new(4.0, 5.0, 6.0),
+        };
+        assert!(s.set_ground_position(Point3::ORIGIN, &frame).is_err());
         s.set_ground_flattened(true);
-        s.set_ground_position(Point3::new(1.0, 1.0, 1.0)).unwrap();
-        assert_eq!(s.ground_position().unwrap(), Point3::new(1.0, 1.0, 1.0));
+        // Both offsets: x along the first axis, y along the third; z is ignored.
+        s.set_ground_position(Point3::new(2.0, 3.0, 99.0), &frame)
+            .unwrap();
+        assert_eq!(s.ground_position().unwrap(), Point3::new(12.0, 20.0, 33.0));
+        // A tiny x moves along the first axis by y.
+        s.set_ground_position(Point3::new(0.0, 3.0, 0.0), &frame)
+            .unwrap();
+        assert_eq!(s.ground_position().unwrap(), Point3::new(13.0, 20.0, 30.0));
+        // A tiny y moves along the third axis by x.
+        s.set_ground_position(Point3::new(2.0, 0.0, 0.0), &frame)
+            .unwrap();
+        assert_eq!(s.ground_position().unwrap(), Point3::new(10.0, 20.0, 32.0));
+        // No range check: a non-finite offset is stored as computed.
+        s.set_ground_position(Point3::new(f64::NAN, 1.0, 0.0), &frame)
+            .unwrap();
+        assert!(s.ground_position().unwrap().z.is_nan());
         assert!(s.set_ground_roughness(0.5).is_err());
         s.set_ground_reflections(true);
         s.set_ground_roughness(0.5).unwrap();
