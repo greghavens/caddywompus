@@ -132,9 +132,30 @@ pub struct BoardWire {
     pub(crate) end: EcadPoint2D,
     pub(crate) width: i32,
     pub(crate) curve: f64,
+    pub(crate) cap_styles: crate::outline::CapStyles,
 }
 
 impl BoardWire {
+    /// End styles (round end and join, automatic caps for a new wire).
+    #[must_use]
+    pub fn cap_styles(&self) -> crate::outline::CapStyles {
+        self.cap_styles
+    }
+    /// Sets the end styles.
+    pub fn set_cap_styles(&mut self, styles: crate::outline::CapStyles) {
+        self.cap_styles = styles;
+    }
+    /// The wire as its outline needs it (its curve in millionths of a degree).
+    #[must_use]
+    pub fn shape(&self) -> crate::outline::WireShape {
+        crate::outline::WireShape {
+            start: (self.start.x(), self.start.y()),
+            end: (self.end.x(), self.end.y()),
+            width: self.width,
+            curve: crate::outline::round(self.curve * 1_000_000.0),
+            styles: self.cap_styles,
+        }
+    }
     /// The wire's id.
     #[must_use]
     pub fn id(&self) -> WireId {
@@ -690,6 +711,7 @@ impl Board {
             end,
             width,
             curve,
+            cap_styles: crate::outline::CapStyles::default(),
         };
         let id = w.id;
         self.wires.push(w);
@@ -858,6 +880,19 @@ mod tests {
         assert!(b.delete_element(ids[0]).is_err());
         assert!(b.insert_element("R9", "", "", true, p(0, 0)).is_err());
         assert!(b.add_variant_def("Lite").is_err());
+    }
+
+    #[test]
+    fn board_wires_carry_end_styles_into_their_outline_shape() {
+        let mut b = Board::new("b.brd");
+        b.add_wire(21, p(0, 0), p(1000, 0), 40_000, 30.0).unwrap();
+        let w = &b.wires()[0];
+        assert_eq!(w.cap_styles(), crate::outline::CapStyles::default());
+        let s = w.shape();
+        assert_eq!(
+            (s.start, s.end, s.width, s.curve),
+            ((0, 0), (1000, 0), 40_000, 30_000_000)
+        );
     }
 
     #[test]
