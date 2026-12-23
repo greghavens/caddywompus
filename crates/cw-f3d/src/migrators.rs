@@ -411,6 +411,7 @@ impl Members<'_> {
 /// The migrations written as code, sorted by type id (byte-wise).
 pub static FUNCTIONS: &[(&str, Migration)] = &[
     ("170E1C54-A23B-4197-8BFE-FAB42D06D2F8", split_face_body),
+    ("1C037A07-4A15-43F6-ABFC-BBF61B9038D4", hole_feature),
     ("26B67EF0-ACDA-4DCD-A34C-F7E2BEBE1B76", two_bend_corner),
     ("30CFC86A-0E7D-4A66-A6DF-EADABB096D3A", hole_thread_note),
     ("3EF91258-FE47-45A5-957D-1295C3679496", pattern_data),
@@ -518,6 +519,19 @@ fn entity_change_detector(m: &mut Members<'_>) -> Result<()> {
         ));
     }
     m.set(Field::Slot(2), Value::Seq(entries))
+}
+
+/// A hole stored at versions 2 to 6 keeps the single entity it went to, when it had one, as
+/// the only entry of the list of entities version 7 replaced it with.
+fn hole_feature(m: &mut Members<'_>) -> Result<()> {
+    if (2..=6).contains(&m.from) {
+        let to = m.stored(Field::Slot(22))?;
+        if matches!(to, Value::Strong(crate::prefix::Reference::Object { .. })) {
+            let to = to.clone();
+            m.set(Field::Slot(33), Value::Seq(vec![to]))?;
+        }
+    }
+    Ok(())
 }
 
 /// An occurrence stored at version 1 keeps each transform it stored for a reference, marked as
@@ -1020,5 +1034,19 @@ mod tests {
         let get = migrated(id, 2, &[(Field::Slot(0), refs.clone())]);
         assert_eq!(get(Field::Slot(6)), refs);
         assert_eq!(get(Field::Slot(5)), Value::Seq(Vec::new()));
+    }
+
+    #[test]
+    fn an_old_hole_lists_the_entity_it_went_to() {
+        let id = "1C037A07-4A15-43F6-ABFC-BBF61B9038D4";
+        let to = Value::Strong(crate::prefix::Reference::Object {
+            id: 9,
+            type_id: None,
+            place: crate::prefix::Place::SameSegment,
+        });
+        let get = migrated(id, 5, &[(Field::Slot(22), to.clone())]);
+        assert_eq!(get(Field::Slot(33)), Value::Seq(vec![to]));
+        let get = migrated(id, 5, &[]);
+        assert_eq!(get(Field::Slot(33)), Value::Seq(Vec::new()));
     }
 }

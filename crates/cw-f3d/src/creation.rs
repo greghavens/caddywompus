@@ -26,8 +26,14 @@
 //!    when missing, and the root component's arrangements container when missing. (Missing
 //!    named views, render setting or visual analyses, which it would also create, are reported
 //!    as unsupported.)
-//! 6. The design configuration manager's table container and rules data. Their contents go to
-//!    the triggers' blob parts, not to the bulk stream ([`Unsaved`]).
+//! 6. The design configuration manager's table container, the replacement references the table
+//!    container creates once it is created, and the rules data. Their contents go to the
+//!    triggers' blob parts, not to the bulk stream ([`Unsaved`]).
+//! 7. The document migrators the document's module versions call for: in a document whose
+//!    ParaMesh module version is below [`PARA_MESH_MIGRATOR_VERSION`] (or missing), the
+//!    migrator of the legacy mesh bodies takes one id, without an object, unless the segment's
+//!    highest-id object is a document transactor entity ([`Creation::skipped`]). (A segment
+//!    with legacy mesh bodies, which it converts, is reported as unsupported.)
 
 use std::collections::BTreeMap;
 
@@ -104,6 +110,8 @@ pub struct Creation {
     pub unsaved: Vec<Unsaved>,
     /// The blob parts written for created objects.
     pub blobs: Vec<CreatedBlob>,
+    /// The ids taken without an object, in id order.
+    pub skipped: Vec<u64>,
     /// The allocator's value afterwards: the next object id.
     pub next_object_id: u64,
 }
@@ -130,7 +138,7 @@ pub struct AnnotationDefaults {
     pub general_note_custom_size: f64,
 }
 
-/// What the creation needs to know of the application and the asset.
+/// What the creation needs to know of the application, the document and the asset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
     /// The annotation defaults.
@@ -138,7 +146,14 @@ pub struct Options {
     /// Whether the asset is a design asset of the default subtype whose adapter supports design
     /// configurations: then the configuration triggers and manager are created.
     pub design_configurations: bool,
+    /// The ParaMesh module's data version in the document manifest's module versions
+    /// ([`crate::manifest::Manifest::modules`]), `None` when it records none.
+    pub para_mesh_version: Option<u32>,
 }
+
+/// The ParaMesh module version from which documents no longer need the migrator of the legacy
+/// mesh bodies: it runs in documents whose ParaMesh module version is lower.
+pub const PARA_MESH_MIGRATOR_VERSION: u32 = 7;
 
 const ENTITY_ROOT: &str = "98542EB9-A4F2-4137-A808-DBB5B3CD6159";
 const MANAGED_ENTITY: &str = "CB844AB6-240D-4fc9-9C9F-3679DC896D6F";
@@ -162,6 +177,9 @@ const POST_OFFICE: &str = "8A348869-9B0E-442C-A795-8F446256F157";
 const TABLE_TRIGGER: &str = "49B2AA69-7655-4C36-A14E-9582CCF1283C";
 const RULE_TRIGGER: &str = "3185B924-6C84-4804-BE77-9105B09209DA";
 const TABLE_CONTAINER: &str = "41499235-0535-489a-a07a-3b5859cf7d0e";
+const REPLACEMENT_REFS: &str = "8F4825E8-10CD-4BC6-9377-AB3602BA2A3E";
+const DOC_TRANSACTOR: &str = "60927A6B-07AB-4179-8E13-EB27A0F2D138";
+const LEGACY_MESH_BODY: &str = "A8D4060F-FDFA-4149-B877-5D651339221E";
 const RULES_DATA: &str = "8BDA44B4-9199-4F35-BC15-8E147C50095D";
 
 /// A sheet metal rule, a value type: stored before [`RULE_UNFOLD_METHOD_VERSION`] it holds its
@@ -505,11 +523,28 @@ pub fn create_after_load(
 
     // 6. the design configuration manager
     if options.design_configurations {
-        for type_id in [TABLE_CONTAINER, RULES_DATA] {
+        for type_id in [TABLE_CONTAINER, REPLACEMENT_REFS, RULES_DATA] {
             out.unsaved.push(Unsaved {
                 id: take(),
                 type_id,
             });
+        }
+    }
+
+    // 7. the document migrators
+    if options
+        .para_mesh_version
+        .is_none_or(|v| v < PARA_MESH_MIGRATOR_VERSION)
+    {
+        if let Some(r) = design.records().find(|r| {
+            design
+                .type_of(r.id())
+                .is_some_and(|t| t.id.as_bytes() == LEGACY_MESH_BODY.as_bytes())
+        }) {
+            return Err(unsupported(format!("legacy mesh body {}", r.id())));
+        }
+        if highest_object_type(design, records, &out).as_deref() != Some(DOC_TRANSACTOR) {
+            out.skipped.push(take());
         }
     }
     out.next_object_id = next;
@@ -780,6 +815,40 @@ fn trim_zeros(s: &str) -> &str {
     } else {
         s
     }
+}
+
+/// The type id of the segment's highest-id object once the creation has run: a stored or
+/// created object, a reserved id's (none of which is of a known type here) or an unsaved one.
+fn highest_object_type(
+    design: &Design<'_>,
+    records: &MigratedRecords,
+    out: &Creation,
+) -> Option<String> {
+    let stored = records.keys().next_back().map(|&id| {
+        let t = design
+            .type_of(id)
+            .map(|t| String::from_utf8_lossy(t.id.as_bytes()).into_owned());
+        (id, t)
+    });
+    let created = out
+        .created
+        .iter()
+        .map(|c| (c.id, c.record.parts.first().map(|p| p.type_id.to_string())));
+    let reserved = out
+        .reservations
+        .iter()
+        .map(|r| (r.first_id + r.count - 1, None));
+    let unsaved = out
+        .unsaved
+        .iter()
+        .map(|u| (u.id, Some(u.type_id.to_string())));
+    stored
+        .into_iter()
+        .chain(created)
+        .chain(reserved)
+        .chain(unsaved)
+        .max_by_key(|(id, _)| *id)
+        .and_then(|(_, t)| t)
 }
 
 fn unsupported(what: String) -> F3dError {

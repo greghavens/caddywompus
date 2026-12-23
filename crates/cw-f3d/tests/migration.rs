@@ -52,6 +52,13 @@ const MODEL: &[(&str, usize)] = &[
     ("B0556F58-EE09-46A7-B18F-E296F48E5B13", 3),
 ];
 
+/// Members that are maps keyed by references, which the reference orders by where their targets
+/// happen to be in memory: their entries are compared in any order.
+const ADDRESS_ORDERED: &[(&str, usize)] = &[
+    // hole: the operation id of each origin
+    ("1C037A07-4A15-43F6-ABFC-BBF61B9038D4", 13),
+];
+
 /// Members the reference never initialises in an object migrated from before they existed: it
 /// saves whatever its memory held, so they cannot match.
 const UNINITIALISED: &[(&str, usize)] = &[
@@ -65,7 +72,8 @@ const UNINITIALISED: &[(&str, usize)] = &[
 const AFTER_LOAD: &[(&str, usize)] = &[];
 
 /// The options the reference documents were re-saved with: the application's default
-/// annotation settings, and a design asset that supports configurations.
+/// annotation settings, and a design asset that supports configurations; each document's
+/// ParaMesh module version is its own.
 const OPTIONS: Options = Options {
     annotations: AnnotationDefaults {
         drawing_standard: 0,
@@ -78,12 +86,8 @@ const OPTIONS: Options = Options {
         general_note_custom_size: 0.0,
     },
     design_configurations: true,
+    para_mesh_version: None,
 };
-
-/// Ids 2707 allocates after the design configuration manager's objects for objects it does not
-/// save, whose source is not traced yet: the reference's next object id is this much above the
-/// creation's.
-const UNTRACED_ALLOCATIONS: u64 = 1;
 
 /// The objects created after load are the reference re-save's, with the same ids, roots and
 /// members, except the triggers' random blob part names; the reserved ids hold no object of ours
@@ -158,7 +162,7 @@ fn check_created(
             failures.push(format!("{name}: unsaved object {} is in the re-save", u.id));
         }
     }
-    if c.next_object_id + UNTRACED_ALLOCATIONS != sdz.meta().next_object_id {
+    if c.next_object_id != sdz.meta().next_object_id {
         failures.push(format!(
             "{name}: next object id {} against the re-save's {}",
             c.next_object_id,
@@ -553,7 +557,11 @@ fn migrated_records_match_the_reference_resave() {
                 continue;
             }
         };
-        let creation = match create_after_load(odz, orev, &mut migrated, &OPTIONS) {
+        let options = Options {
+            para_mesh_version: o.manifest().unwrap().modules.get("ParaMesh"),
+            ..OPTIONS
+        };
+        let creation = match create_after_load(odz, orev, &mut migrated, &options) {
             Ok(c) => c,
             Err(e) => {
                 failures.push(format!("{}: {e}", original.display()));
@@ -635,7 +643,11 @@ fn migrated_records_match_the_reference_resave() {
                         } else {
                             theirs.clone()
                         };
-                    if ours == *theirs || ours == without(theirs, &reserved) {
+                    let unordered = ADDRESS_ORDERED.contains(&(id.as_str(), i));
+                    if ours == *theirs
+                        || ours == without(theirs, &reserved)
+                        || (unordered && same_entries(&ours, theirs))
+                    {
                         e.0 += 1;
                     } else {
                         e.1 += 1;
@@ -667,7 +679,7 @@ fn migrated_records_match_the_reference_resave() {
     }
     for k in listed.difference(&differing) {
         failures.push(format!(
-            "{} member {} now matches: remove it from AFTER_LOAD",
+            "{} member {} now matches: remove it from its list (AFTER_LOAD, SESSION, MODEL or UNINITIALISED)",
             k.0, k.1
         ));
     }
@@ -676,4 +688,16 @@ fn migrated_records_match_the_reference_resave() {
     }
     eprintln!("{} documents, {parts} migrated type parts", pairs.len());
     assert!(failures.is_empty(), "{} migration failures", failures.len());
+}
+
+/// Whether two lists hold the same entries, in any order.
+fn same_entries(a: &Value, b: &Value) -> bool {
+    let (Value::Seq(a), Value::Seq(b)) = (a, b) else {
+        return false;
+    };
+    let mut a: Vec<String> = a.iter().map(|v| format!("{v:?}")).collect();
+    let mut b: Vec<String> = b.iter().map(|v| format!("{v:?}")).collect();
+    a.sort();
+    b.sort();
+    a == b
 }
