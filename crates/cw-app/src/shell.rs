@@ -373,6 +373,8 @@ pub struct Shell {
     pub(crate) click_edit: Option<&'static str>,
     /// The open body command.
     pub(crate) body_dialog: Option<crate::body_cmds::BodyDialog>,
+    /// The scripting, MCP and compute services, once started.
+    pub services: Option<crate::services::Services>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -398,11 +400,18 @@ pub fn run() -> eframe::Result {
     eframe::run_native(
         "caddywompus",
         options,
-        Box::new(|_cc| {
+        Box::new(|cc| {
             let mut shell = Shell::new(Application::start(UserFiles::for_user()));
             let recovery = crate::recovery::Recovery::default_root()
                 .and_then(|root| crate::recovery::Recovery::start(&root).ok());
             shell.start_recovery(recovery);
+            if let Some(folders) = crate::services::ServiceFolders::for_user() {
+                let args: Vec<String> = std::env::args().skip(1).collect();
+                let ctx = cc.egui_ctx.clone();
+                let wake: std::sync::Arc<dyn Fn() + Send + Sync> =
+                    std::sync::Arc::new(move || ctx.request_repaint());
+                shell.services = Some(crate::services::Services::start(folders, &args, Some(wake)));
+            }
             Ok(Box::new(shell))
         }),
     )
@@ -473,6 +482,7 @@ impl Shell {
             sketch_edit: None,
             click_edit: None,
             body_dialog: None,
+            services: None,
         }
     }
 
@@ -949,6 +959,9 @@ impl Shell {
         self.close_prompt_window(&ctx);
         if let Some(wait) = self.recovery_tick(std::time::Instant::now()) {
             ctx.request_repaint_after(wait);
+        }
+        if let Some(services) = self.services.as_mut() {
+            services.idle(&mut self.app.documents);
         }
     }
 }

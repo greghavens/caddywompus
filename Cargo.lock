@@ -1999,7 +1999,10 @@ dependencies = [
 name = "cw-app"
 version = "0.1.0"
 dependencies = [
+ "cw-addins",
+ "cw-ai-automation",
  "cw-brep",
+ "cw-compute",
  "cw-design",
  "cw-expr",
  "cw-features",
@@ -2014,6 +2017,7 @@ dependencies = [
  "jiff",
  "rfd",
  "serde_json",
+ "tempfile",
  "xml-rs",
 ]
 

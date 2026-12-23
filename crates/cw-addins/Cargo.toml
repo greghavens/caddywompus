@@ -4,6 +4,9 @@ description = "The script and add-in host: discovery, manifests, the run/stop li
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+# Publishes the embedded interpreter's library folder to dependent build scripts
+# (DEP_CW_PYTHON_LIB_DIR), which add it to their binaries' run-time search path.
+links = "cw_python"
 
 [dependencies]
 cw-design = { path = "../cw-design" }

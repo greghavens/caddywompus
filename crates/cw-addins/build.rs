@@ -18,6 +18,7 @@ fn main() {
     };
     if let Some(lib_dir) = &lib_dir {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{lib_dir}");
+        println!("cargo:lib_dir={lib_dir}");
     }
     let home = home.map_or_else(
         || {

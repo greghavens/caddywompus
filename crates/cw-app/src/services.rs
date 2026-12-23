@@ -1,0 +1,489 @@
+//! The application services that run beside the window: the script and add-in manager with
+//! its language hosts, the local MCP server, and the compute backend.
+//!
+//! [`Services::start`] runs once when the window opens:
+//!
+//! 1. The compute backend is selected for automatic targets and reported in the log.
+//! 2. The embedded Python interpreter starts, the API class table and the host session are
+//!    installed, and the script manager is built with the Python and native hosts (a
+//!    failed interpreter start leaves Python programs unloadable and is logged).
+//! 3. The program table is built from every root, the run-on-startup pass runs, start-up
+//!    is marked complete and the UI-ready notification fires.
+//! 4. The MCP server settings are read from their file, the command-line switches are
+//!    applied on top, and the listener starts when the server is enabled.
+//!
+//! [`Services::idle`] runs on every frame: the manager's idle tasks (queued runs, custom
+//! events, terminations), then the MCP requests queued since the last frame. A request
+//! works on the active document itself: the document is lent to the server for the
+//! request and handed back afterwards, so the user interface, scripts and the MCP tools
+//! share one document and one history.
+//!
+//! Dropping the services stops every running program (the closing-down pass), stops the
+//! MCP listener and shuts the interpreter down.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use cw_addins::core_api::{HostSession, LogSink, core_schema, install_session};
+use cw_addins::discovery::ScanScope;
+use cw_addins::dispatch::install_schema;
+use cw_addins::enums::{HostType, LogLevel};
+use cw_addins::hosts::ModuleLoader;
+use cw_addins::manager::{ScriptManager, SharedManager};
+use cw_addins::manifest::ReaderSettings;
+use cw_addins::native::native_loaders;
+use cw_addins::paths::{HostPaths, SampleRoots};
+use cw_addins::python::{self, PythonLayout, PythonLoader};
+use cw_ai_automation::server::Server;
+use cw_ai_automation::settings::{MCPServerSettings, apply_command_line};
+use cw_ai_automation::transport;
+use cw_design::{Design, Document};
+use serde_json::{Value, json};
+
+use crate::documents::Documents;
+
+/// The file the MCP server settings are kept in, in the configuration folder.
+pub const MCP_SETTINGS_FILE: &str = "mcp-server.json";
+/// The application log file, in the data folder.
+pub const LOG_FILE: &str = "caddywompus.log";
+
+/// The folders the services use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceFolders {
+    /// The installation folder (the executable's folder).
+    pub install: PathBuf,
+    /// The per-user data folder.
+    pub data: PathBuf,
+    /// The per-user configuration folder.
+    pub config: PathBuf,
+}
+
+impl ServiceFolders {
+    /// The folders of the running executable and the current user; `None` when the user's
+    /// folders cannot be determined.
+    #[must_use]
+    pub fn for_user() -> Option<Self> {
+        let install = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))?;
+        Some(Self {
+            install,
+            data: crate::preferences::data_dir()?,
+            config: crate::preferences::config_dir()?,
+        })
+    }
+
+    /// The script manager's folders: the user's programs and bookkeeping under the data
+    /// folder, the delivered programs, samples and templates under the installation.
+    #[must_use]
+    pub fn host_paths(&self) -> HostPaths {
+        let api = self.install.join("API");
+        let samples = api.join("Samples");
+        let programs = self.data.join("API");
+        HostPaths {
+            user_data: self.data.clone(),
+            api_data: programs.clone(),
+            default_programs: programs,
+            internal_addins: api.join("InternalAddins"),
+            app_store: self.data.join("ApplicationPlugins"),
+            standard_installed: api.join("AddIns"),
+            samples: SampleRoots {
+                python_scripts: samples.join("Python").join("Scripts"),
+                python_addins: samples.join("Python").join("AddIns"),
+                cpp_scripts: samples.join("CPP").join("Scripts"),
+                cpp_addins: samples.join("CPP").join("AddIns"),
+                typescript: samples.join("TypeScript"),
+            },
+            test_data: self.data.join("TestData"),
+            templates: api.join("Templates"),
+            typescript_api: api.join("TypeScript"),
+        }
+    }
+
+    /// The interpreter layout: the installed interpreter when the installation carries one
+    /// (`<install>/Python`), otherwise the interpreter the build bundles.
+    #[must_use]
+    pub fn python_layout(&self, argv: Vec<String>) -> PythonLayout {
+        let installed = self.install.join("Python");
+        let mut layout = if installed.is_dir() {
+            PythonLayout {
+                home: installed,
+                executable_dir: self.install.clone(),
+                resources_dir: self.install.join("resources"),
+                core_addin_dir: self.install.join("API").join("AddIns"),
+                api_packages_dir: self.install.join("API").join("Python").join("packages"),
+                argv: Vec::new(),
+            }
+        } else {
+            PythonLayout::development(&self.install)
+        };
+        layout.argv = argv;
+        layout
+    }
+}
+
+/// Appends one line to the application log file.
+fn append_log(path: &Path, level: LogLevel, message: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "[{level:?}] {message}");
+    }
+}
+
+/// Reads the MCP server settings; a missing or unreadable file gives the defaults
+/// (server off, port 27182), and each member keeps its default when it is absent or of the
+/// wrong type or range.
+#[must_use]
+pub fn read_mcp_settings(path: &Path) -> MCPServerSettings {
+    let mut settings = MCPServerSettings::default();
+    let Some(object) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    else {
+        return settings;
+    };
+    if let Some(enabled) = object.get("MCPServerEnabled").and_then(Value::as_bool) {
+        settings.enabled = enabled;
+    }
+    if let Some(port) = object
+        .get("MCPServerPort")
+        .and_then(Value::as_u64)
+        .and_then(|port| u32::try_from(port).ok())
+        .filter(|port| *port <= cw_ai_automation::settings::MCP_PORT_MAX)
+    {
+        settings.port = port;
+    }
+    settings
+}
+
+/// Writes the MCP server settings.
+///
+/// # Errors
+/// The file system's error.
+pub fn write_mcp_settings(path: &Path, settings: &MCPServerSettings) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(&json!({
+        "MCPServerEnabled": settings.enabled,
+        "MCPServerPort": settings.port,
+    }))
+    .map_err(std::io::Error::other)?;
+    std::fs::write(path, text)
+}
+
+/// The running services.
+pub struct Services {
+    /// The script and add-in manager.
+    pub manager: SharedManager,
+    /// The local MCP server.
+    pub mcp: Server,
+    /// The backend automatic compute targets resolve to, or why selection failed.
+    pub compute: Result<cw_compute::Backend, cw_compute::ComputeError>,
+    /// Whether the embedded interpreter started, or why not.
+    pub python: Result<(), String>,
+    folders: ServiceFolders,
+    log: LogSink,
+}
+
+impl std::fmt::Debug for Services {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Services")
+            .field("mcp", &self.mcp.settings)
+            .field("compute", &self.compute)
+            .field("python", &self.python)
+            .field("folders", &self.folders)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Services {
+    /// Starts the services (see the module documentation). `args` are the process
+    /// arguments after the program name; `wake` is called from other threads when work
+    /// for the idle loop arrives.
+    #[must_use]
+    pub fn start(
+        folders: ServiceFolders,
+        args: &[String],
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        let log_path = folders.data.join("logs").join(LOG_FILE);
+        let log: LogSink =
+            Rc::new(move |message: &str, level| append_log(&log_path, level, message));
+
+        let compute = cw_compute::select(cw_compute::Target::Auto).map(|selected| selected.backend);
+        match &compute {
+            Ok(backend) => log(&format!("compute backend: {backend}"), LogLevel::Info),
+            Err(error) => log(
+                &format!("compute backend selection failed: {error}"),
+                LogLevel::Warning,
+            ),
+        }
+
+        let mut argv = vec!["caddywompus".to_owned()];
+        argv.extend(args.iter().cloned());
+        let python = python::start(&folders.python_layout(argv));
+        if let Err(error) = &python {
+            log(
+                &format!("the Python interpreter did not start: {error}"),
+                LogLevel::Error,
+            );
+        }
+        let mut loaders: HashMap<HostType, Rc<dyn ModuleLoader>> = native_loaders();
+        if python.is_ok() {
+            loaders.insert(HostType::Python, Rc::new(PythonLoader));
+        }
+        let manager: SharedManager = Rc::new(RefCell::new(ScriptManager::new(
+            folders.host_paths(),
+            ReaderSettings::default(),
+            loaders,
+        )));
+        install_schema(core_schema());
+        let mut session = HostSession::new(Rc::clone(&manager), env!("CARGO_PKG_VERSION"));
+        session.log_file = Some(Rc::clone(&log));
+        install_session(session);
+        if python.is_ok() {
+            let console = manager.borrow().console().clone();
+            python::native::set_report(Some(Rc::new(move |text: &str| console.write(text))));
+        }
+
+        manager.borrow_mut().load(ScanScope::Full);
+        let ran = manager.borrow_mut().run_scripts_on_startup();
+        log(&format!("{ran} programs ran on start-up"), LogLevel::Info);
+        manager.borrow_mut().finish_startup();
+        manager.borrow_mut().fire_ui_ready();
+
+        let settings_path = folders.config.join(MCP_SETTINGS_FILE);
+        let mut settings = read_mcp_settings(&settings_path);
+        for line in apply_command_line(&mut settings, args) {
+            log(&line, LogLevel::Info);
+        }
+        let mut mcp = Server::new();
+        mcp.state.transport.set_waker(wake);
+        for event in mcp.apply_settings(settings) {
+            log(&format!("MCP server: {event:?}"), LogLevel::Info);
+        }
+
+        Self {
+            manager,
+            mcp,
+            compute,
+            python,
+            folders,
+            log,
+        }
+    }
+
+    /// Changes the MCP server settings: they are stored and applied to the listener.
+    pub fn set_mcp_settings(&mut self, settings: MCPServerSettings) {
+        let path = self.folders.config.join(MCP_SETTINGS_FILE);
+        if let Err(error) = write_mcp_settings(&path, &settings) {
+            (self.log)(
+                &format!("the MCP server settings could not be saved: {error}"),
+                LogLevel::Error,
+            );
+        }
+        for event in self.mcp.apply_settings(settings) {
+            (self.log)(&format!("MCP server: {event:?}"), LogLevel::Info);
+        }
+    }
+
+    /// One idle turn: the manager's idle tasks, then the queued MCP requests against the
+    /// active document. Returns the number of MCP requests run.
+    pub fn idle(&mut self, documents: &mut Documents) -> usize {
+        ScriptManager::process_idle_shared(&self.manager);
+        ScriptManager::stop_terminated_shared(&self.manager);
+        serve_mcp(&mut self.mcp, documents)
+    }
+}
+
+/// Runs the queued MCP requests with the active document lent to the server; without an
+/// active document the server has no design and its tools report that.
+pub fn serve_mcp(server: &mut Server, documents: &mut Documents) -> usize {
+    let Some(active) = documents.active_mut() else {
+        server.state.design = None;
+        return transport::poll(server);
+    };
+    let placeholder = Document::new(Design::default());
+    let lent = std::mem::replace(&mut active.doc, placeholder);
+    #[allow(clippy::arc_with_non_send_sync)]
+    let shared = Arc::new(Mutex::new(lent));
+    server.state.design = Some(Arc::clone(&shared));
+    let count = transport::poll(server);
+    server.state.design = None;
+    match Arc::try_unwrap(shared) {
+        Ok(mutex) => {
+            active.doc = mutex
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        Err(shared) => {
+            // A tool kept a reference to the document: take its contents back out.
+            let mut guard = shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            active.doc = std::mem::replace(&mut *guard, Document::new(Design::default()));
+        }
+    }
+    count
+}
+
+impl Drop for Services {
+    fn drop(&mut self) {
+        ScriptManager::fire_closing_down_shared(&self.manager);
+        self.mcp.apply_settings(MCPServerSettings {
+            enabled: false,
+            ..self.mcp.settings.clone()
+        });
+        cw_addins::core_api::clear_session();
+        if self.python.is_ok() {
+            python::native::set_report(None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_settings_round_trip_and_fall_back_member_by_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MCP_SETTINGS_FILE);
+        assert_eq!(read_mcp_settings(&path), MCPServerSettings::default());
+        let settings = MCPServerSettings {
+            enabled: true,
+            port: 0,
+        };
+        write_mcp_settings(&path, &settings).unwrap();
+        assert_eq!(read_mcp_settings(&path), settings);
+        std::fs::write(
+            &path,
+            r#"{"MCPServerEnabled": "yes", "MCPServerPort": 70000}"#,
+        )
+        .unwrap();
+        assert_eq!(read_mcp_settings(&path), MCPServerSettings::default());
+        std::fs::write(&path, r#"{"MCPServerPort": 1234}"#).unwrap();
+        assert_eq!(read_mcp_settings(&path).port, 1234);
+    }
+
+    #[test]
+    fn host_paths_put_user_programs_in_the_data_folder() {
+        let folders = ServiceFolders {
+            install: PathBuf::from("/opt/cw"),
+            data: PathBuf::from("/data"),
+            config: PathBuf::from("/config"),
+        };
+        let paths = folders.host_paths();
+        assert_eq!(paths.default_programs, PathBuf::from("/data/API"));
+        assert_eq!(
+            paths.internal_addins,
+            PathBuf::from("/opt/cw/API/InternalAddins")
+        );
+    }
+
+    /// One HTTP request to the MCP endpoint on its own connection; returns the response
+    /// headers (lower-cased names) and the body.
+    fn request(port: u32, session: Option<&str>, body: &str) -> (Vec<(String, String)>, Value) {
+        use std::io::{BufRead, BufReader, Read};
+        let mut stream =
+            std::net::TcpStream::connect(("127.0.0.1", u16::try_from(port).unwrap())).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+            .unwrap();
+        let mut text = format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+        if let Some(session) = session {
+            text.push_str(&format!("Mcp-Session-Id: {session}\r\n"));
+        }
+        text.push_str("Content-Type: application/json\r\nAccept: application/json\r\n");
+        text.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+        stream.write_all(text.as_bytes()).unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let mut headers = Vec::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                headers.push((name.trim().to_lowercase(), value.trim().to_owned()));
+            }
+        }
+        let length: usize = headers
+            .iter()
+            .find(|(name, _)| name == "content-length")
+            .map_or(0, |(_, value)| value.parse().unwrap());
+        let mut body = vec![0u8; length];
+        reader.read_exact(&mut body).unwrap();
+        let value = if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap()
+        };
+        (headers, value)
+    }
+
+    #[test]
+    fn mcp_requests_work_on_the_active_document_and_hand_it_back() {
+        let mut documents = Documents::new();
+        // Nothing queued and nothing open: nothing runs.
+        let mut server = Server::new();
+        assert_eq!(serve_mcp(&mut server, &mut documents), 0);
+        assert!(server.state.design.is_none());
+
+        let id = documents.add(Design::default());
+        let port = server.state.transport.bind(0).unwrap();
+        let client = std::thread::spawn(move || {
+            let (headers, _) = request(
+                port,
+                None,
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+            );
+            let session = headers
+                .into_iter()
+                .find(|(name, _)| name == "mcp-session-id")
+                .unwrap()
+                .1;
+            request(
+                port,
+                Some(&session),
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            );
+            request(
+                port,
+                Some(&session),
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fusion_mcp_create","arguments":{"featureType":"userParameter","object":{"parameters":[{"name":"width","expression":"12mm","comment":""}]}}}}"#,
+            )
+            .1
+        });
+        let mut served = 0;
+        while !client.is_finished() {
+            served += serve_mcp(&mut server, &mut documents);
+            std::thread::yield_now();
+        }
+        let reply = client.join().unwrap();
+        assert_eq!(served, 1);
+        assert!(server.state.design.is_none());
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("width"), "{reply}");
+        let design = documents.get(id).unwrap().design();
+        let names: Vec<String> = design
+            .user_parameters()
+            .into_iter()
+            .filter_map(|key| design.parameter_name(key).ok())
+            .collect();
+        assert_eq!(names, ["width"]);
+    }
+}

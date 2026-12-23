@@ -42,6 +42,7 @@ pub mod recovery_ui;
 pub mod save_prompt;
 mod select_tools;
 pub mod selection;
+pub mod services;
 pub mod shell;
 pub mod shortcuts;
 pub mod sketch_tools;
