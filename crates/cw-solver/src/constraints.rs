@@ -288,7 +288,9 @@ pub enum Constraint2D {
         dir1: Local,
         dir2: Local,
     },
-    /// Tangency of two circles: external (`value` = r1 + r2 sense) or internal.
+    /// Tangency of two circles, external (centres `r1 + r2` apart) or internal (`|r1 − r2|`
+    /// apart). With fixed radii it is solved through the pieces of that centre distance;
+    /// with a variable radius its one row is the centre distance minus the target.
     TangentCircles { geom: BodyPair, internal: bool },
     /// A point of body1 lies on the line through two points of body2.
     PointOnLine {
