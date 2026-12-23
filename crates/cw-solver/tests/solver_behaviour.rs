@@ -2136,3 +2136,48 @@ fn an_at_least_tangency_lets_the_circle_stay_off_the_line() {
     // The stick and the centre share the move: the centre drops to 2, still clear.
     assert!((x - 2.0).abs() < 1e-9 && (y - 2.0).abs() < 1e-9, "{x} {y}");
 }
+
+fn polyline_l() -> cw_solver::geom::Polyline {
+    use cw_solver::geom::V2;
+    cw_solver::geom::Polyline::new(
+        vec![V2::new(0.0, 0.0), V2::new(4.0, 0.0), V2::new(4.0, 4.0)],
+        false,
+    )
+}
+
+#[test]
+fn a_point_on_a_polyline_snaps_to_its_closest_point() {
+    // The parameter moves to the closest point (2, 0) before the solve; the point follows.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 2.0, 1.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnPolyline {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        polyline: polyline_l(),
+        param: 0,
+        bias: None,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    assert!(close(pose(&s, 1), (2.0, 0.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn a_point_on_a_polyline_keeps_its_parameter_within_the_tolerance() {
+    // A point already on the polyline at the bias keeps the bias parameter: nothing
+    // moves.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 4.0, 2.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnPolyline {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        polyline: polyline_l(),
+        param: 0,
+        bias: Some(Local::pt(4.0, 2.0)),
+    })
+    .unwrap();
+    s.solve().unwrap();
+    assert!(close(pose(&s, 1), (4.0, 2.0, 0.0)), "{:?}", pose(&s, 1));
+}
