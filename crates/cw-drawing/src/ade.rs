@@ -514,6 +514,40 @@ pub struct EngineView {
     pub frame: crate::projection::ViewFrame,
     /// How the view's coordinates sit on the sheet.
     pub placement: crate::geometry2d::Placement,
+    /// The box around its curves, once measured.
+    pub extent_cache: ExtentCache,
+}
+
+/// The box around a view's curves, kept with the number of curves it was measured over
+/// (curves are only ever added). Views compare equal whatever it holds.
+#[derive(Clone, Debug, Default)]
+pub struct ExtentCache(std::cell::Cell<Option<MeasuredExtent>>);
+
+/// A curve count with the box's low and high corners measured over that many curves.
+type MeasuredExtent = (usize, [f64; 3], [f64; 3]);
+
+impl PartialEq for ExtentCache {
+    fn eq(&self, _: &ExtentCache) -> bool {
+        true
+    }
+}
+
+impl ExtentCache {
+    /// The box measured over `count` curves, or `measure`'s result, kept for next time.
+    pub fn get_or(
+        &self,
+        count: usize,
+        measure: impl FnOnce() -> ([f64; 3], [f64; 3]),
+    ) -> ([f64; 3], [f64; 3]) {
+        if let Some((n, lo, hi)) = self.0.get()
+            && n == count
+        {
+            return (lo, hi);
+        }
+        let (lo, hi) = measure();
+        self.0.set(Some((count, lo, hi)));
+        (lo, hi)
+    }
 }
 
 impl EngineView {
@@ -589,6 +623,7 @@ pub fn engine_view(drawing: &Drawing, view: ViewId) -> DrawingResult<Option<Engi
             origin: v.center,
             k: 10.0 * v.effective_scale(),
         },
+        extent_cache: ExtentCache::default(),
     };
     for e in &v.edges {
         // Tangent edges carry no dimension.
@@ -868,6 +903,7 @@ mod tests {
             features: std::collections::BTreeMap::new(),
             frame: crate::ade::identity_frame().0,
             placement: crate::ade::identity_frame().1,
+            extent_cache: Default::default(),
         };
         let dp = dimension_points(&ev);
         let groups: Vec<Vec<usize>> = dp.iter().map(|p| p.points.clone()).collect();
