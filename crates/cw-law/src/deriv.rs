@@ -350,7 +350,10 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
                 if which != 0 {
                     return Ok(Some(konst(0.0)));
                 }
-                return Err(LawError::Unported("the derivative of MINROT"));
+                // The kernel differentiates a MINROT made afresh from the same laws, which
+                // starts again without the correction.
+                let fresh = make::min_rotation(p, list(subs)?.to_vec())?;
+                build::dlaw(p, fresh, 0, 1)?
             }
             C::MultipleCurve => {
                 let s = list(subs)?;
