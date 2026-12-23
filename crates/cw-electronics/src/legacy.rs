@@ -28,9 +28,13 @@
 //! Once one rule fails, the later rules holding the same parameter are not tried.
 //! A `skip` mask leaves kinds alone: 1 lengths and factors, 2 annular rings,
 //! 4 solder masks, 8 stencils.
+//!
+//! Writing a rule file back goes the other way for lengths and the gap factor
+//! only ([`legacy_params`]): lengths carry their unit, so they read back as
+//! written; sizing parameters live in the rules themselves and are not written.
 
 use crate::rule::{Rule, RuleSet, Sizing};
-use crate::scope::{LengthUnit, parse_length};
+use crate::scope::{LengthUnit, format_length, parse_length};
 use crate::stackup::DesignRules;
 
 /// How a legacy parameter is held by its rule.
@@ -274,6 +278,91 @@ pub fn set_rule_value_by_name(
     Some(ok)
 }
 
+/// The built-in identities whose legacy parameters are written back, in the order
+/// a rule file writes them. Sizing parameters are never written back.
+pub const WRITE_ORDER: [u8; 18] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 14, 15, 20, 22, 23, 24, 25];
+
+/// A legacy parameter value as a rule file writes it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LegacyValue {
+    /// A length in internal units (an unset main value is 0).
+    Length(i32),
+    /// The matched-lengths gap factor.
+    Factor(f64),
+}
+
+/// The legacy parameters the built-in rules hold, in write order: each length
+/// parameter of a present built-in rule, and the gap factor of a matched-lengths
+/// rule that has one.
+#[must_use]
+pub fn legacy_params(set: &RuleSet) -> Vec<(&'static str, LegacyValue)> {
+    let mut out = Vec::new();
+    for id in WRITE_ORDER {
+        let Some(rule) = set.builtin(id) else {
+            continue;
+        };
+        let Some((_, params)) = LEGACY_PARAMS.iter().find(|(i, _)| *i == id) else {
+            continue;
+        };
+        for (name, kind) in *params {
+            match kind {
+                Length => out.push((*name, LegacyValue::Length(rule.value.unwrap_or(0)))),
+                Factor if rule.kind.0 == 12 => {
+                    if let Some(g) = rule.gap_factor {
+                        out.push((*name, LegacyValue::Factor(g)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The legacy parameter lines of a text rule file: `name = value`, lengths in
+/// millimetres or mils as [`format_length`] writes them, the gap factor with six
+/// decimals.
+#[must_use]
+pub fn write_text_params(set: &RuleSet) -> String {
+    legacy_params(set)
+        .into_iter()
+        .map(|(n, v)| match v {
+            LegacyValue::Length(l) => format!("{n} = {}\n", format_length(l)),
+            LegacyValue::Factor(g) => format!("{n} = {g:.6}\n"),
+        })
+        .collect()
+}
+
+/// The legacy `<param>` entries of an XML rule file; the gap factor is written with
+/// six decimals and its trailing zeros (and a bare point) dropped.
+#[must_use]
+pub fn write_xml_params(set: &RuleSet) -> String {
+    legacy_params(set)
+        .into_iter()
+        .map(|(n, v)| {
+            let value = match v {
+                LegacyValue::Length(l) => format_length(l),
+                LegacyValue::Factor(g) => trim_decimals(&format!("{g:.6}")),
+            };
+            format!("<param name=\"{n}\" value=\"{value}\"/>\n")
+        })
+        .collect()
+}
+
+fn trim_decimals(s: &str) -> String {
+    match s.rfind('.') {
+        Some(dot) => {
+            let t = s.trim_end_matches('0');
+            if t.len() == dot + 1 {
+                s[..dot].to_owned()
+            } else {
+                t.to_owned()
+            }
+        }
+        None => s.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,5 +530,37 @@ mod tests {
             Some(false)
         );
         assert_eq!(set.builtin(30).unwrap().sizing, None);
+    }
+
+    #[test]
+    fn write_back_lists_lengths_and_the_gap_factor_in_order() {
+        let mut set = set_with(&[(12, 20), (0, 3), (0, 0), (15, 30)]);
+        let mut d = DesignRules::new();
+        set_rule_value_by_name(&mut set, &mut d, "mdPadPad", "8mil", 0);
+        set_rule_value_by_name(&mut set, &mut d, "dpMaxLengthDifference", "10mm", 0);
+        set_rule_value_by_name(&mut set, &mut d, "dpGapFactor", "2.5", 0);
+        assert_eq!(
+            write_text_params(&set),
+            "mdWireWire = 0mil\nmdPadPad = 8mil\ndpMaxLengthDifference = 10mm\ndpGapFactor = 2.500000\n"
+        );
+        assert_eq!(
+            write_xml_params(&set),
+            "<param name=\"mdWireWire\" value=\"0mil\"/>\n\
+             <param name=\"mdPadPad\" value=\"8mil\"/>\n\
+             <param name=\"dpMaxLengthDifference\" value=\"10mm\"/>\n\
+             <param name=\"dpGapFactor\" value=\"2.5\"/>\n"
+        );
+        assert_eq!(trim_decimals("3.000000"), "3");
+        // What is written reads back to the same values.
+        let mut again = set_with(&[(12, 20), (0, 3), (0, 0)]);
+        for line in write_text_params(&set).lines() {
+            let (n, v) = line.split_once(" = ").unwrap();
+            assert_eq!(
+                set_rule_value_by_name(&mut again, &mut d, n, v, 0),
+                Some(true)
+            );
+        }
+        assert_eq!(again.builtin(3).unwrap().value, Some(65_024));
+        assert_eq!(again.builtin(20).unwrap().gap_factor, Some(2.5));
     }
 }
