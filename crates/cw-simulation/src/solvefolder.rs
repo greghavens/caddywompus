@@ -160,7 +160,7 @@ pub const INVENTORY: [Entry; 24] = [
 /// The remaining §6.3 output-only names that follow the inventory table.
 pub const TRAILING_OUTPUTS: [(&str, &str); 4] = [
     ("summary.xml", "solve summary"),
-    ("feacsErrors.xml", "error list (§6.4)"),
+    ("solverErrors.xml", "error list (§6.4)"),
     (
         "dbg-adaptivity.json",
         "written only when DebugFullReturn is non-zero",
@@ -315,7 +315,7 @@ mod tests {
         assert!(
             TRAILING_OUTPUTS
                 .iter()
-                .any(|(n, _)| *n == "feacsErrors.xml")
+                .any(|(n, _)| *n == "solverErrors.xml")
         );
         assert!(TRAILING_OUTPUTS.iter().any(|(n, _)| *n == "summary.xml"));
     }
