@@ -173,8 +173,8 @@ pub(crate) fn monotonic_estimate(a: &Fval, b: &Fval) -> f64 {
             };
         }
         let qa = (df * 120.0 - sum * 60.0) + cdif * 10.0;
-        let qb = ((((sum * 45.0 - df * 90.0) - dif * 3.0) - cdif * 7.5) + csum * 1.5);
-        let qc = ((((df * 60.0 - sum * 30.0) + dif * 6.0) + cdif * 6.0) - csum * 3.0);
+        let qb = (((sum * 45.0 - df * 90.0) - dif * 3.0) - cdif * 7.5) + csum * 1.5;
+        let qc = (((df * 60.0 - sum * 30.0) + dif * 6.0) + cdif * 6.0) - csum * 3.0;
         return unit_quadratic_root(qa, qb, qc, sum, cb);
     }
     let lin = df * 120.0 - sum * 60.0;
