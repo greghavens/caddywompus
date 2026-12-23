@@ -499,17 +499,25 @@ bendPositionType argument") and the rolled radius check ("Invalid radius
 argument"); the open/teardrop/rope/double setters expose no literal. The
 add path carries the "Invalid length/gap/radius/angle/setback distance" family, and "Invalid edge." has ambiguous
 attribution.
-**Modeled:** every setter rejects null values with the "Invalid … distance" family —
-including the rolled null radius, where the verified setter literal says "Invalid radius
-argument" — and the add path re-checks with the same family.
-**Checked (2026-12-21, decompiled):** every literal named here is confirmed in the dumped
-string table — `"Invalid bendPositionType argument"`, `"Invalid radius
-argument"`, `"Invalid edge."` and the family `"Invalid length
-distance"` / `"Invalid gap distance"` / `"Invalid radius distance"` / `"Invalid angle
-distance"` / `"Invalid setback distance"` — but no dumped body maps a
-throw site for any of them, so the per-setter attribution stays unsettled.
-**Needs:** oracle capture of each setter's null-value and null-edge literals.
-**Pin:** `hem_null_value_literal_attribution`.
+**Settled (2026-12-22, decompiled): all six setters throw the "Invalid …
+argument" family, and `redefineAs*Hem` delegates to the setters.** Every
+`set*Hem` vfunction checks edge→each value→bend position with the literals
+`"Invalid edge argument"`, `"Invalid length argument"`, `"Invalid gap
+argument"`, `"Invalid radius argument"` and `"Invalid angle argument"` (code
+3 each; e.g. setFlatHem edge at source line 0x1b2, setDoubleHem edge/gap/length
+at 0x261–0x263). The double-hem setback slot reuses `"Invalid length
+argument"` (0x264) — no `"Invalid setback argument"` literal exists.
+setTeardropHem is checked edge→length→gap→radius (0x217–0x21a), not the
+argument order. `HemFeature::redefineAs*Hem` (XLayerHemFeature.cpp) calls the
+input's `set*Hem` vfunctions, so the redefine path throws the same family.
+The `"Invalid … distance"` family belongs to the input→definition conversion
+path (same source file, source lines 0x2c4–0x2e9), which the model collapses
+into the setters (all input fields private; values resolve at set time), so
+the model carries only the argument family. The open setter's raw edge
+resolution failure ("InternalValidationError : brepEdge->edge()", code 2)
+needs a raw pointer the typed model cannot represent.
+**Needs:** nothing further.
+**Pin:** `hem_null_value_literal_attribution` (active regression test, no longer ignored).
 
 ### SM-30 — hem definition members are ModelParameters
 The per-type definition members (§8.4) are read-only ModelParameters (named `d<N>`,
