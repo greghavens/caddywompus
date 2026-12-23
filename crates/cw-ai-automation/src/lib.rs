@@ -31,6 +31,7 @@ pub mod read;
 pub mod recognition;
 pub mod registry;
 pub mod screenshot;
+pub mod selection_sets;
 pub mod server;
 pub mod settings;
 pub mod stl_sort;
