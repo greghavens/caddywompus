@@ -2745,6 +2745,48 @@ impl Component {
         self.axis_geometries.insert(axis, geometry);
     }
 
+    /// Adds a sketch curve with its model-space geometry and returns its id.
+    pub fn add_sketch_curve(&mut self, geometry: cw_geom::Curve3D) -> crate::loft::SketchCurveId {
+        let index = self
+            .sketch_curve_geometries
+            .keys()
+            .map(|k| k.1 + 1)
+            .max()
+            .unwrap_or(0);
+        let id = crate::loft::SketchCurveId(self.id, index);
+        self.sketch_curve_geometries.insert(id, geometry);
+        id
+    }
+
+    /// Adds a sketch point at a model-space position and returns its id.
+    pub fn add_sketch_point(&mut self, position: cw_math::Point3) -> crate::loft::SketchPointId {
+        let index = self
+            .sketch_point_positions
+            .keys()
+            .map(|k| k.1 + 1)
+            .max()
+            .unwrap_or(0);
+        let id = crate::loft::SketchPointId(self.id, index);
+        self.sketch_point_positions.insert(id, position);
+        id
+    }
+
+    /// Adds a construction point at a position and returns its id.
+    pub fn add_construction_point(
+        &mut self,
+        position: cw_math::Point3,
+    ) -> crate::loft::ConstructionPointId {
+        let index = self
+            .construction_point_positions
+            .keys()
+            .map(|k| k.1 + 1)
+            .max()
+            .unwrap_or(0);
+        let id = crate::loft::ConstructionPointId(self.id, index);
+        self.construction_point_positions.insert(id, position);
+        id
+    }
+
     /// Registers the model-space geometry of a sketch curve.
     pub fn register_sketch_curve_geometry(
         &mut self,
