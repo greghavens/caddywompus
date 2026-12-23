@@ -4,11 +4,13 @@
 //! of its kind. Nodes and arcs are added in the order the original adds them, so the
 //! first template node, where the matcher starts, is the same.
 
+use crate::feature_hole::{FeatureHole, hole_types};
 use crate::recognition::{
     TEMPLATE_CHAMFER, TEMPLATE_EXTRUDE_CUT, TEMPLATE_EXTRUDE_CUT_SIDE,
     TEMPLATE_EXTRUDE_CUT_THROUGH, TEMPLATE_EXTRUDE_JOIN, TEMPLATE_EXTRUDE_JOIN_SIDE,
     TEMPLATE_FILLET, TEMPLATE_REVOLVE_ANGLE, TEMPLATE_REVOLVE_FULL,
 };
+use crate::recognition_geometry::{Kernel, is_two_cones_co_axis};
 use crate::recognition_graph::{Arc, ArcKind, EdgeArc, FaceGraph, FaceNode, Id, Node, NodeKind};
 use crate::recognition_templates::roles;
 
@@ -304,6 +306,95 @@ fn build_hole(g: &mut FaceGraph, head: Head, end: End) {
     }
 }
 
+/// The last matched node, in id order, with each role.
+fn matched_by_role(matched: &FaceGraph) -> std::collections::HashMap<i32, FaceNode> {
+    let mut out = std::collections::HashMap::new();
+    for n in matched.nodes.values() {
+        out.insert(n.data.role, n.data.clone());
+    }
+    out
+}
+
+/// Whether a matched face's edges are all convex or concave.
+fn edges_all_counted(k: &dyn Kernel, n: &FaceNode) -> bool {
+    let edges = n.face.map_or(0, |f| k.face_edges(f).len());
+    usize::try_from(n.convex_count + n.concave_count).ok() == Some(edges)
+}
+
+impl Template {
+    /// Builds the hole a hole template's match describes, or `None` when the match
+    /// fails the template's own checks or the template is not a hole template.
+    #[must_use]
+    pub fn build_hole(self, k: &dyn Kernel, matched: &FaceGraph) -> Option<FeatureHole> {
+        let (head, end) = self.hole()?;
+        let by = matched_by_role(matched);
+        let main = by.get(&roles::HOLE_MAIN)?;
+        let (head_nodes, hole_type) = match head {
+            Head::Drilled => (vec![], hole_types::SIMPLE),
+            Head::CBore => (
+                vec![
+                    by.get(&roles::HOLE_CBORE)?.clone(),
+                    by.get(&roles::HOLE_CBORE_SHOULDER)?.clone(),
+                ],
+                hole_types::CBORE,
+            ),
+            Head::CSink => (vec![by.get(&roles::HOLE_CSINK)?.clone()], hole_types::CSINK),
+        };
+        let end_node = match end {
+            End::Flat => Some(by.get(&roles::HOLE_FLAT_BOTTOM)?.clone()),
+            End::Angle => Some(by.get(&roles::HOLE_CONE_TIP)?.clone()),
+            End::ToNext => None,
+        };
+        let face = |n: &FaceNode| n.face.unwrap_or(usize::MAX);
+        let accepted = match (head, end) {
+            (Head::CBore, End::Flat) => {
+                let flat = end_node.as_ref()?;
+                flat.concave_count == main.concave_count
+                    && edges_all_counted(k, flat)
+                    && flat.concave_count == 1
+                    && head_nodes[1].concave_count == 1
+                    && is_two_cones_co_axis(k, face(main), face(&head_nodes[0]))
+            }
+            (Head::CBore, End::Angle) => {
+                head_nodes[1].concave_count == 1
+                    && end_node.as_ref()?.concave_count == 1
+                    && is_two_cones_co_axis(k, face(main), face(&head_nodes[0]))
+            }
+            (Head::CBore, End::ToNext) => {
+                main.concave_count == 0 && head_nodes[1].concave_count < 2
+            }
+            (Head::CSink | Head::Drilled, End::Flat) => {
+                let flat = end_node.as_ref()?;
+                flat.concave_count == main.concave_count
+                    && edges_all_counted(k, flat)
+                    && flat.concave_count == 1
+            }
+            (Head::CSink | Head::Drilled, End::Angle) => end_node.as_ref()?.concave_count == 1,
+            (Head::CSink, End::ToNext) => main.concave_count == 0,
+            (Head::Drilled, End::ToNext) => {
+                main.concave_count == 0
+                    && usize::try_from(main.convex_count).ok()
+                        == Some(main.face.map_or(0, |f| k.face_edges(f).len()))
+            }
+        };
+        if !accepted {
+            return None;
+        }
+        let mut hole = FeatureHole::new();
+        hole.hole_type = hole_type;
+        let mut add = |n: &FaceNode| hole.base.add_face(face(n), n.role);
+        add(main);
+        for n in &head_nodes {
+            add(n);
+        }
+        if let Some(n) = &end_node {
+            add(n);
+        }
+        hole.parameterize(k);
+        Some(hole)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,5 +496,37 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, catalog);
+    }
+
+    /// A matched node for `face` with `role` and edge counts.
+    fn matched(g: &mut FaceGraph, face: usize, role: i32, concave: i32, convex: i32) {
+        g.add_node(Node::new(FaceNode {
+            face: Some(face),
+            role,
+            concave_count: concave,
+            convex_count: convex,
+            ..FaceNode::default()
+        }));
+    }
+
+    #[test]
+    fn a_flat_drilled_hole_needs_its_floor_bounded_by_one_concave_edge() {
+        let mut k = crate::recognition_testkit::TableKernel::default();
+        let e = k.line([0.0; 3], [1.0, 0.0, 0.0]);
+        let wall = k.face(1, &[e]);
+        let floor = k.face(0, &[e]);
+        let mut g = FaceGraph::default();
+        matched(&mut g, wall, roles::HOLE_MAIN, 1, 1);
+        matched(&mut g, floor, roles::HOLE_FLAT_BOTTOM, 1, 0);
+        let hole = Template::HoleDrilledFlat.build_hole(&k, &g).expect("hole");
+        assert_eq!(hole.hole_type, hole_types::SIMPLE);
+        assert_eq!(hole.base.faces, vec![wall, floor]);
+        assert_eq!(hole.base.face_roles[&floor], roles::HOLE_FLAT_BOTTOM);
+        let mut g2 = FaceGraph::default();
+        matched(&mut g2, wall, roles::HOLE_MAIN, 2, 1);
+        matched(&mut g2, floor, roles::HOLE_FLAT_BOTTOM, 1, 0);
+        assert!(Template::HoleDrilledFlat.build_hole(&k, &g2).is_none());
+        assert!(Template::HoleCSinkFlat.build_hole(&k, &g).is_none());
+        assert!(Template::ExtrudeCut.build_hole(&k, &g).is_none());
     }
 }

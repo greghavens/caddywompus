@@ -1,5 +1,6 @@
-//! The recogniser's geometry layer (§11.3, §11.4): the kernel queries it asks of a
-//! body, the vector tests it uses and the geometry helpers built on them.
+//! The geometry layer of the feature validation library (§11.3, §11.4), which the
+//! recogniser and the recognised features share: the kernel queries they ask of a
+//! body, the vector tests they use and the geometry helpers built on them.
 //!
 //! Faces, edges and loops are indices into the caller's lists. The kernel queries
 //! are a trait so a B-rep can answer them; the helpers are free functions over it.
@@ -146,6 +147,26 @@ pub trait Kernel {
     fn torus_info(&self, face: usize) -> Option<TorusInfo>;
     /// The sphere centre and radius of a face.
     fn sphere_info(&self, face: usize) -> (V3, f64);
+    /// The point of an edge that lies furthest along `direction`.
+    fn entity_extrema(&self, edge: usize, direction: V3) -> V3;
+    /// Whether a position lies on a face.
+    fn check_position_on_face(&self, point: V3, face: usize) -> bool;
+    /// The vertices of a face, in the kernel's order.
+    fn face_vertices(&self, face: usize) -> Vec<usize>;
+    /// The vertices of an edge: start then end, one for a closed edge.
+    fn edge_vertices(&self, edge: usize) -> Vec<usize>;
+    /// The position of a vertex.
+    fn vertex_position(&self, vertex: usize) -> V3;
+    /// The faces that meet at a vertex.
+    fn vertex_faces(&self, vertex: usize) -> Vec<usize>;
+    /// The distance from a point to the nearest point of an edge.
+    fn edge_point_distance(&self, edge: usize, point: V3) -> f64;
+}
+
+/// The angle between two vectors, in `[0, π]`.
+#[must_use]
+pub fn angle_to(a: V3, b: V3) -> f64 {
+    dot(normalize(a), normalize(b)).clamp(-1.0, 1.0).acos()
 }
 
 /// `a · b`.
@@ -747,6 +768,147 @@ fn plane_meets(k: &dyn Kernel, plane: usize, other: usize) -> bool {
     }
 }
 
+/// `getConeBasePointAndAxis`: the base point and axis of a cylinder or cone.
+#[must_use]
+pub fn cone_base_point_and_axis(k: &dyn Kernel, face: usize) -> Option<(V3, V3)> {
+    k.cone_info(face).map(|c| (c.base, c.axis))
+}
+
+/// `getCylinderRadius`: the base radius of a cylinder or cone.
+#[must_use]
+pub fn cylinder_radius(k: &dyn Kernel, face: usize) -> Option<f64> {
+    k.cone_info(face).map(|c| length(c.major_axis))
+}
+
+/// `getConeHalfAngle`: the half angle of a cone, from the sine of its half angle.
+#[must_use]
+pub fn cone_half_angle(k: &dyn Kernel, face: usize) -> Option<f64> {
+    k.cone_info(face).map(|c| c.sine.asin())
+}
+
+/// `getExtremePointsProjectToAxis`: the lowest and highest points of the faces' edges
+/// along the axis through `origin` along `axis`, projected onto it.
+#[must_use]
+pub fn extreme_points_project_to_axis(
+    k: &dyn Kernel,
+    faces: &[usize],
+    origin: V3,
+    axis: V3,
+) -> (V3, V3) {
+    let mut low = [0.0; 3];
+    let mut high = [0.0; 3];
+    let mut first = true;
+    for f in faces {
+        for e in k.face_edges(*f) {
+            let top = k.entity_extrema(e, axis);
+            let bottom = k.entity_extrema(e, scale(axis, -1.0));
+            let top = project_point_on_line(top, origin, axis);
+            let bottom = project_point_on_line(bottom, origin, axis);
+            if first {
+                low = bottom;
+                high = top;
+                first = false;
+            } else {
+                if dot(sub(low, bottom), axis) > 1e-6 {
+                    low = bottom;
+                }
+                if dot(sub(high, top), axis) < -1e-6 {
+                    high = top;
+                }
+            }
+        }
+    }
+    (low, high)
+}
+
+/// `isTwoConesCoAxis`: whether two cylinders or cones share their axis line.
+#[must_use]
+pub fn is_two_cones_co_axis(k: &dyn Kernel, a: usize, b: usize) -> bool {
+    let (pa, da) = cone_base_point_and_axis(k, a).unwrap_or_default();
+    let (pb, db) = cone_base_point_and_axis(k, b).unwrap_or_default();
+    if points_equal(pa, pb, EQUAL_POINT) {
+        is_parallel_to(da, db, EQUAL_VECTOR)
+    } else {
+        is_parallel_to(da, db, EQUAL_VECTOR) && is_parallel_to(sub(pa, pb), db, EQUAL_VECTOR)
+    }
+}
+
+/// `isExteriorConeFace`: whether a cylinder or cone face's normal points away from
+/// its axis base.
+#[must_use]
+pub fn is_exterior_cone_face(k: &dyn Kernel, face: usize) -> bool {
+    let Some(c) = k.cone_info(face) else {
+        return false;
+    };
+    let p = k.face_point(face);
+    dot(sub(p, c.base), k.face_normal_at(face, p)) > 0.0
+}
+
+/// `isExteriorCylinderFace`: as for a cone.
+#[must_use]
+pub fn is_exterior_cylinder_face(k: &dyn Kernel, face: usize) -> bool {
+    is_exterior_cone_face(k, face)
+}
+
+/// `isExteriorSphereFace`: whether a sphere face's normal points away from its
+/// centre.
+#[must_use]
+pub fn is_exterior_sphere_face(k: &dyn Kernel, face: usize) -> bool {
+    if !k.is_face_spherical(face) {
+        return false;
+    }
+    let (centre, _) = k.sphere_info(face);
+    let p = k.face_point(face);
+    dot(sub(p, centre), k.face_normal_at(face, p)) > 0.0
+}
+
+/// `isExteriorTorusFace`: whether a torus face bulges outward, judged at its
+/// reference point (or, where the normal there vanishes, at a point on its outer or
+/// inner equator).
+#[must_use]
+pub fn is_exterior_torus_face(k: &dyn Kernel, face: usize) -> bool {
+    let Some(t) = k.torus_info(face) else {
+        return false;
+    };
+    let mut p = k.face_point(face);
+    let mut n = k.face_normal_at(face, p);
+    if length(n) < 1e-6 {
+        let reference = if is_parallel_to([0.0, 0.0, 1.0], t.axis, EQUAL_VECTOR) {
+            [0.0, 1.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let d = cross(t.axis, reference);
+        let ring = add(t.centre, scale(d, t.major));
+        p = add(ring, scale(d, t.minor));
+        if !k.check_position_on_face(p, face) {
+            p = sub(ring, scale(d, t.minor));
+        }
+        n = k.face_normal_at(face, p);
+    }
+    let v = sub(p, t.centre);
+    let along = dot(v, n);
+    let dist = length(v);
+    if t.minor >= 0.0 && t.major >= 0.0 && t.minor.abs() <= t.major.abs() {
+        let reach = (t.major * t.major - t.minor * t.minor).sqrt();
+        if reach - dist >= 1e-6 {
+            return along > 0.0;
+        }
+    }
+    along < 0.0
+}
+
+/// `isExteriorFace`: the exterior test of the face's surface type; false for other
+/// surfaces.
+#[must_use]
+pub fn is_exterior_face(k: &dyn Kernel, face: usize) -> bool {
+    match surface_type(k, face) {
+        1 | 3 => is_exterior_cone_face(k, face),
+        5 => is_exterior_torus_face(k, face),
+        6 => is_exterior_sphere_face(k, face),
+        _ => false,
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

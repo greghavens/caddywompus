@@ -237,7 +237,7 @@ pub trait Elements<N, A> {
 }
 
 /// A result clone of a data node: same id and flag, free, no arcs.
-fn clone_node<N: Clone>(data: &Node<N>) -> Node<N> {
+pub fn clone_node<N: Clone>(data: &Node<N>) -> Node<N> {
     Node {
         id: data.id,
         matched: 0,
@@ -248,7 +248,7 @@ fn clone_node<N: Clone>(data: &Node<N>) -> Node<N> {
 }
 
 /// A result clone of a data arc: same id and flag, free, no nodes.
-fn clone_arc<A: Clone>(data: &Arc<A>) -> Arc<A> {
+pub fn clone_arc<A: Clone>(data: &Arc<A>) -> Arc<A> {
     Arc {
         id: data.id,
         matched: 0,
