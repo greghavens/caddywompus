@@ -238,6 +238,28 @@ impl ConstraintSystem {
                 );
             }
             self.reproject(id, &c);
+            self.resnap_param(&c);
+        }
+    }
+
+    /// The re-snap of a curve parameter before the solve: a point on an ellipse (not at
+    /// its vertex, the radii fixed) moves its parameter to the closest point, searching
+    /// from the current parameter.
+    fn resnap_param(&mut self, c: &Constraint2D) {
+        if let Constraint2D::PointOnEllipse {
+            geom,
+            point,
+            ellipse,
+            param,
+            at_vertex: false,
+        } = c
+            && self.radii_fixed(c)
+            && let (Some(a), Some(b)) = (geom.body_a, geom.body_b)
+            && *param < self.aux.len()
+        {
+            let q = self.world_point(a, *point);
+            let local = to_local(self.pose_of(b), q);
+            self.aux[*param] = ellipse.closest_param(V2::new(local.x, local.y), self.aux[*param]);
         }
     }
 
@@ -434,6 +456,21 @@ impl ConstraintSystem {
                     return (Shape::Kept, pieces);
                 }
                 self.mirrored_points(id, b1, o, b2, o, *line_body, *line1, *line2)
+            }
+            Constraint2D::PointOnEllipse {
+                geom,
+                point,
+                ellipse,
+                at_vertex: true,
+                ..
+            } if self.radii_fixed(c) => {
+                let (Some(a), Some(b)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                // The major vertex, fixed on the ellipse's body.
+                let v = ellipse.point(0.0);
+                let piece = coincidence(a, *point, b, Local::pt(v.x, v.y));
+                (Shape::Single, vec![(self.next_seq(), piece)])
             }
             Constraint2D::SymmetricLines {
                 geom,
