@@ -418,6 +418,8 @@ pub enum Op {
     Sketch(crate::sketch_geometry::SketchOp),
     /// A fillet or chamfer definition operation.
     Blend(crate::blends::BlendOp),
+    /// A selection-set operation.
+    SelectionSet(crate::selection_sets::SelectionSetOp),
 }
 
 /// Serializes an `f32` as its bit pattern.
