@@ -691,6 +691,169 @@ impl SegmentSignature {
         }
     }
 
+    /// `FlatSegmentSignature(id, above, below, radialChange)`: a flat from the bottom radius
+    /// of the segment above to the top radius of the one below. Its radial change follows
+    /// the radii when both have nominals that differ, else it is `rc` (kept as inferred when
+    /// the nominals are equal).
+    #[must_use]
+    pub fn flat_between(segment_id: u64, above: &Self, below: &Self, rc: RadialChange) -> Self {
+        let mut s = Self::flat(segment_id);
+        let (t, b) = (above.bottom_radius(), below.top_radius());
+        s.set_top_radius(&t);
+        s.set_bottom_radius(&b);
+        let rc = if t.has_nominal_value() && b.has_nominal_value() {
+            let (tv, bv) = (t.exact_or_nominal_value(), b.exact_or_nominal_value());
+            if tv > bv {
+                Some(RadialChange::Decreasing)
+            } else if bv > tv {
+                Some(RadialChange::Increasing)
+            } else {
+                None
+            }
+        } else {
+            Some(rc)
+        };
+        if let (Some(rc), SegmentKind::Flat(r)) = (rc, &mut s.kind) {
+            r.radial_change = rc;
+        }
+        s
+    }
+
+    /// `ConeSegmentSignature::inferRadialChange`: the base inference, keeping a known change
+    /// when the radii come out equal.
+    fn cone_infer_radial_change(c: &mut ConeData) {
+        let old = c.radii.radial_change;
+        c.radii.infer_radial_change();
+        if c.radii.radial_change == RadialChange::Constant && old != RadialChange::Undefined {
+            c.radii.radial_change = old;
+        }
+    }
+
+    /// The plain cone `setTopRadius`/`setBottomRadius`: store, infer the change, then work out
+    /// the derived value.
+    fn cone_set_radius(&mut self, top: bool, p: &Dc) {
+        {
+            let c = self.cone_data_mut();
+            if top {
+                c.radii.top = *p;
+            } else {
+                c.radii.bottom = *p;
+            }
+            Self::cone_infer_radial_change(c);
+        }
+        let valid = self.is_valid();
+        self.cone_data_mut().compute_dependent_value(valid);
+    }
+
+    /// `setTopRadius` (virtual): flats and cones store it and infer their change; a chamfer
+    /// moves its bottom radius by its width; a fillet follows its own rule. Cylinders and
+    /// tori have no such setter and are left alone.
+    pub fn set_top_radius(&mut self, p: &Dc) {
+        match &mut self.kind {
+            SegmentKind::Flat(r) => {
+                r.top = *p;
+                r.infer_radial_change();
+            }
+            SegmentKind::Cone(_) => self.cone_set_radius(true, p),
+            SegmentKind::Chamfer { .. } => {
+                let expanding = self.is_expanding();
+                self.cone_set_radius(true, p);
+                let h = self.height();
+                let b = if expanding { p.add(&h) } else { p.subtract(&h) };
+                self.cone_set_radius(false, &b);
+            }
+            SegmentKind::Fillet(f) => f.set_top_radius(p),
+            SegmentKind::Cylinder(_) | SegmentKind::Torus(_) => {}
+        }
+    }
+
+    /// `setBottomRadius` (virtual), the mirror of [`Self::set_top_radius`].
+    pub fn set_bottom_radius(&mut self, p: &Dc) {
+        match &mut self.kind {
+            SegmentKind::Flat(r) => {
+                r.bottom = *p;
+                r.infer_radial_change();
+            }
+            SegmentKind::Cone(_) => self.cone_set_radius(false, p),
+            SegmentKind::Chamfer { .. } => {
+                let contracting = self.is_contracting();
+                self.cone_set_radius(false, p);
+                let h = self.height();
+                let t = if contracting { p.add(&h) } else { p.subtract(&h) };
+                self.cone_set_radius(true, &t);
+            }
+            SegmentKind::Fillet(f) => f.set_bottom_radius(p),
+            SegmentKind::Cylinder(_) | SegmentKind::Torus(_) => {}
+        }
+    }
+
+    /// `setIsExpanding`: flats and cones take Increasing or Decreasing; a chamfer that
+    /// changes direction moves its far radius by its width; a fillet follows its own rule.
+    pub fn set_is_expanding(&mut self, expanding: bool) {
+        let rc = if expanding { RadialChange::Increasing } else { RadialChange::Decreasing };
+        match &mut self.kind {
+            SegmentKind::Flat(r) => r.radial_change = rc,
+            SegmentKind::Cone(c) => c.radii.radial_change = rc,
+            SegmentKind::Chamfer { .. } => {
+                let old = self.radial_change();
+                let h = self.height();
+                self.cone_data_mut().radii.radial_change = rc;
+                if expanding == (old == RadialChange::Increasing) {
+                    return;
+                }
+                match self.fillet_type() {
+                    FilletType::Upper => {
+                        let b = self.bottom_radius();
+                        let t = if expanding { b.subtract(&h) } else { b.add(&h) };
+                        self.cone_set_radius(true, &t);
+                    }
+                    FilletType::Lower => {
+                        let t = self.top_radius();
+                        let b = if expanding { t.add(&h) } else { t.subtract(&h) };
+                        self.cone_set_radius(false, &b);
+                    }
+                    FilletType::None => {}
+                }
+            }
+            SegmentKind::Fillet(f) => f.set_is_expanding(expanding),
+            SegmentKind::Cylinder(_) | SegmentKind::Torus(_) => {}
+        }
+    }
+
+    /// `isUpperFillet`: a fillet or chamfer on the top edge.
+    #[must_use]
+    pub fn is_upper_fillet(&self) -> bool {
+        self.fillet_type() == FilletType::Upper
+    }
+
+    /// `isLowerFillet`: a fillet or chamfer on the bottom edge.
+    #[must_use]
+    pub fn is_lower_fillet(&self) -> bool {
+        self.fillet_type() == FilletType::Lower
+    }
+
+    /// `clearSourceGeometry`.
+    pub fn clear_source_geometry(&mut self) {
+        self.base.geometry = None;
+    }
+
+    /// The cylinder values of a cylinder.
+    #[must_use]
+    pub fn cylinder_data(&self) -> Option<&CylinderData> {
+        match &self.kind {
+            SegmentKind::Cylinder(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The cylinder values of a cylinder, for editing.
+    pub fn cylinder_data_mut(&mut self) -> Option<&mut CylinderData> {
+        match &mut self.kind {
+            SegmentKind::Cylinder(c) => Some(c),
+            _ => None,
+        }
+    }
+
     /// The cone values of a cone or chamfer.
     #[must_use]
     pub fn cone_data(&self) -> Option<&ConeData> {
