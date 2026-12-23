@@ -9828,8 +9828,14 @@ fn sphere_and_torus_parameters() {
     assert_eq!(roles(torus), vec![cm("MinorDiameter"), cm("MajorDiameter")]);
     assert_eq!(comp.feature(sphere).unwrap().name(), "SpherePrimitive1");
     assert_eq!(comp.feature(torus).unwrap().name(), "TorusPrimitive1");
-    assert_eq!(FeatureClass::Sphere.default_name_key(), "FeatureSpherePrimitive");
-    assert_eq!(FeatureClass::Torus.default_name_key(), "FeatureTorusPrimitive");
+    assert_eq!(
+        FeatureClass::Sphere.default_name_key(),
+        "FeatureSpherePrimitive"
+    );
+    assert_eq!(
+        FeatureClass::Torus.default_name_key(),
+        "FeatureTorusPrimitive"
+    );
 }
 
 /// Every entity of a path built by `create` carries its curve.
@@ -9873,47 +9879,66 @@ fn every_path_entity_carries_its_curve() {
     }
 }
 
-/// CF-229: §4.6 `PatternElement.transform` (Matrix3D — the element's position
-/// relative to the parent objects). The first element is always identity
-/// (settled): the readback returns the identity matrix. The matrix values of
-/// the remaining elements are kernel output the model layer cannot settle
-/// from opaque entity handles: the readback returns `None` there (the same
-/// capture-item position as `faces` and `occurrences`).
+/// A circular pattern places element k by a right-hand rotation of k steps
+/// about its axis: a full turn shares the angle among all elements, any
+/// other angle spans from the first element to the last.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn pattern_element_transform_values() {
     use cw_features::circular_pattern::{
         CircularPatternEntity, CircularPatternFeatures, PatternAxis,
     };
+    use cw_features::sweep::ConstructionAxisId;
     use cw_features::{Component, add_circular_pattern};
-    use cw_math::Matrix4;
-    use cw_topology::{BodyId, EdgeId};
+    use cw_geom::InfiniteLine3D;
+    use cw_math::{Matrix4, Point3, Vector3};
+    use cw_topology::BodyId;
 
-    let mut comp = Component::new();
-    let mut input = CircularPatternFeatures::create_input(
-        vec![CircularPatternEntity::BRepBody(BodyId::new(0))],
-        PatternAxis::BRepEdge(EdgeId::new(1)),
-    )
-    .unwrap();
-    input.set_quantity(ValueInput::Real(3.0)).unwrap();
-    let id = add_circular_pattern(&mut comp, &input).unwrap();
-    let feature = CircularPatternFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.id(), id);
-    let elements = feature.pattern_elements().unwrap();
-    // The modelled state: the first element reads the identity matrix, the
-    // rest read None (the kernel matrix values are not modelled).
-    assert_eq!(
-        elements.item(0).unwrap().transform(),
-        Some(Matrix4::IDENTITY)
-    );
-    assert!(elements.item(1).unwrap().transform().is_none());
-    assert!(elements.item(2).unwrap().transform().is_none());
-    assert_eq!(elements.by_id(1).unwrap().parent_feature(), id);
-
-    // The open question (differential confirmation): the Matrix3D values the
-    // original returns for elements 1..n of a circular-pattern fixture
-    // (position relative to the parent objects, composed through the
-    // pattern's base transform).
+    let axis = ConstructionAxisId::new(1);
+    let rotated = |angle: f64, quarter: bool| {
+        let mut comp = Component::new();
+        comp.register_axis_geometry(
+            axis,
+            InfiniteLine3D::create(Point3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0))
+                .unwrap(),
+        );
+        let mut input = CircularPatternFeatures::create_input(
+            vec![CircularPatternEntity::BRepBody(BodyId::new(0))],
+            PatternAxis::ConstructionAxis(axis),
+        )
+        .unwrap();
+        input.set_quantity(ValueInput::Real(3.0)).unwrap();
+        if quarter {
+            input.set_total_angle(ValueInput::Real(angle)).unwrap();
+        }
+        let id = add_circular_pattern(&mut comp, &input).unwrap();
+        let feature = CircularPatternFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(feature.id(), id);
+        let elements = feature.pattern_elements().unwrap();
+        assert_eq!(
+            elements.item(0).unwrap().transform(),
+            Some(Matrix4::IDENTITY)
+        );
+        (1..3)
+            .map(|i| elements.item(i).unwrap().transform().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let about = |angle: f64| {
+        Matrix4::rotation(
+            angle,
+            Vector3::new(0.0, 0.0, 1.0),
+            Point3::new(1.0, 0.0, 0.0),
+        )
+    };
+    let turn = rotated(std::f64::consts::TAU, false);
+    let third = std::f64::consts::TAU / 3.0;
+    assert!(turn[0].is_equal_to(&about(third)));
+    assert!(turn[1].is_equal_to(&about(2.0 * third)));
+    let quarter = rotated(std::f64::consts::FRAC_PI_2, true);
+    let step = std::f64::consts::FRAC_PI_4;
+    assert!(quarter[0].is_equal_to(&about(step)));
+    assert!(quarter[1].is_equal_to(&about(2.0 * step)));
+    let p = quarter[1].transform_point(Point3::new(2.0, 0.0, 0.0));
+    assert!((p.x - 1.0).abs() < 1e-9 && (p.y - 1.0).abs() < 1e-9);
 }
 
 /// With no body geometry registered, replace face keeps its face handles as
