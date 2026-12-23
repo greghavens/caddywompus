@@ -9,7 +9,8 @@
 //! 1. The migrations of the loaded objects, in id order: a component stored before version 14
 //!    gets its sketch custom groups, one stored before version 15 its construction-geometry
 //!    custom groups, and a design component stored before its current version each of its
-//!    collections that is missing.
+//!    collections that is missing. (A component stored before version 10, whose migration
+//!    creates more, and collections other than the annotations are reported as unsupported.)
 //! 2. The migrations that run once the whole asset has loaded: a thread feature stored before
 //!    version 3 gets two parameters, each with its double parameter and update data. They need
 //!    the design model, so their ids are reserved ([`Reservation`]) for the design crate to
@@ -18,7 +19,9 @@
 //!    scene serializer, the component post office, and for a design asset of the default
 //!    subtype the design configuration table and rule serializer triggers.
 //! 4. The segment's set-up: the annotation settings and named lights of the document settings
-//!    when missing, and the root component's arrangements container when missing.
+//!    when missing, and the root component's arrangements container when missing. (Missing
+//!    named views, render setting or visual analyses, which it would also create, are reported
+//!    as unsupported.)
 //! 5. The design configuration manager's table container and rules data. Their contents go to
 //!    the triggers' blob parts, not to the bulk stream ([`Unsaved`]).
 
@@ -166,6 +169,12 @@ const SKETCHES_CUSTOM_GROUPS: Field = Field::Slot(4);
 const WORK_GEOMETRIES_CUSTOM_GROUPS: Field = Field::Slot(6);
 /// A managed entity's parent.
 const PARENT: Field = Field::Slot(0);
+/// The document settings' named views and render setting, created when missing with contents
+/// this crate does not build.
+const SETTINGS_NAMED_VIEWS: Field = Field::Slot(25);
+const SETTINGS_RENDER: Field = Field::Slot(34);
+/// The root name of the visual analyses, created when missing.
+const VISUAL_ANALYSES: &str = "VisualAnalyses";
 /// The document settings' annotation settings and named lights.
 const SETTINGS_PMI: Field = Field::Slot(43);
 const SETTINGS_LIGHTS: Field = Field::Slot(45);
@@ -374,6 +383,16 @@ pub fn create_after_load(
         .find(|(_, r)| r.part(SETTINGS).is_some())
         .map(|(id, _)| *id);
     if let Some(s) = settings {
+        for (field, what) in [
+            (SETTINGS_NAMED_VIEWS, "named views"),
+            (SETTINGS_RENDER, "render setting"),
+        ] {
+            if is_null(records, s, SETTINGS, field) {
+                return Err(unsupported(format!(
+                    "document settings {s} without its {what}"
+                )));
+            }
+        }
         if is_null(records, s, SETTINGS, SETTINGS_PMI) {
             let id = take();
             out.created.push(CreatedObject {
@@ -382,6 +401,11 @@ pub fn create_after_load(
                 record: annotation_settings(&options.annotations)?,
             });
             set(records, s, SETTINGS, SETTINGS_PMI, strong_to(id))?;
+        }
+        if !roots.contains_key(VISUAL_ANALYSES.as_bytes()) {
+            return Err(unsupported(
+                "a segment without its visual analyses".to_owned(),
+            ));
         }
         if is_null(records, s, SETTINGS, SETTINGS_LIGHTS) {
             let id = take();
