@@ -186,8 +186,27 @@ pub struct Member {
     /// member sets taken from Fusion's registrations; for fixed layouts the names are this
     /// crate's own.
     pub name: &'static str,
+    /// The object field the member is stored in, numbered per type; [`NAMED`] when the member
+    /// has a name, which then identifies the field. Members of different versions with the same
+    /// field carry the same value when a record is migrated.
+    pub slot: u16,
     /// How the member is encoded.
     pub encoding: Encoding,
+}
+
+/// The [`Member::slot`] of a member whose name identifies its field.
+pub const NAMED: u16 = u16::MAX;
+
+impl Member {
+    /// Whether `self` and `other` (of two versions of one type) are stored in the same field.
+    #[must_use]
+    pub fn same_field(&self, other: &Self) -> bool {
+        if self.slot == NAMED || other.slot == NAMED {
+            self.slot == other.slot && self.name == other.name
+        } else {
+            self.slot == other.slot
+        }
+    }
 }
 
 /// The member set of one version of a type, in wire order.
