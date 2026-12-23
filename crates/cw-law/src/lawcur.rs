@@ -48,7 +48,7 @@ pub struct LawCurve {
 }
 
 /// Whether `a` and `b` point the same way within the angle whose sine is `tol`.
-fn same_direction(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+pub(crate) fn same_direction(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
     let dot = b[0] * a[0] + a[1] * b[1] + a[2] * b[2];
     let la = len_sq(a);
     let lb = len_sq(b);
@@ -78,24 +78,31 @@ fn contains(lo: f64, hi: f64, x: f64, tol: f64) -> bool {
     !(tol + hi < x)
 }
 
+/// How the curve of `law` over `[lo, hi]` meets itself: open when its ends lie apart (within
+/// `resabs`, box then distance), periodic when the tangents there also point the same way,
+/// closed otherwise.
+pub(crate) fn end_form(p: &mut dyn Problems, law: &Law, lo: f64, hi: f64) -> Result<Form> {
+    let a = crate::frame::vector_side(p, law, lo, None)?;
+    let b = crate::frame::vector_side(p, law, hi, None)?;
+    let r = RESABS;
+    let mut form = Form::Open;
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    if d.iter().all(|&c| r >= c && c >= -r) && r * r >= d[1] * d[1] + d[0] * d[0] + d[2] * d[2] {
+        let ta = crate::multicur::tangent(p, law, lo)?;
+        let tb = crate::multicur::tangent(p, law, hi)?;
+        form = if same_direction(ta, tb, RESNOR) {
+            Form::Periodic
+        } else {
+            Form::Closed
+        };
+    }
+    Ok(form)
+}
+
 impl LawCurve {
     /// The curve of `law` over `[lo, hi]`.
     pub fn new(p: &mut dyn Problems, law: Law, lo: f64, hi: f64) -> Result<Self> {
-        let a = crate::frame::vector_side(p, &law, lo, None)?;
-        let b = crate::frame::vector_side(p, &law, hi, None)?;
-        let r = RESABS;
-        let mut form = Form::Open;
-        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-        if d.iter().all(|&c| r >= c && c >= -r) && r * r >= d[1] * d[1] + d[0] * d[0] + d[2] * d[2]
-        {
-            let ta = crate::multicur::tangent(p, &law, lo)?;
-            let tb = crate::multicur::tangent(p, &law, hi)?;
-            form = if same_direction(ta, tb, RESNOR) {
-                Form::Periodic
-            } else {
-                Form::Closed
-            };
-        }
+        let form = end_form(p, &law, lo, hi)?;
         Ok(Self { law, lo, hi, form })
     }
 
