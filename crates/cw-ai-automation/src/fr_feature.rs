@@ -20,6 +20,12 @@ pub mod types {
     pub const SHELL: i32 = 0x100;
     /// Sweep.
     pub const SWEEP: i32 = 0x200;
+    /// Rectangular pattern.
+    pub const RECTANGULAR_PATTERN: i32 = 0x400;
+    /// Circular pattern.
+    pub const CIRCULAR_PATTERN: i32 = 0x800;
+    /// Mirror pattern.
+    pub const MIRROR_PATTERN: i32 = 0x1000;
     /// Loft.
     pub const LOFT: i32 = 0x2000;
     /// Path pattern.
