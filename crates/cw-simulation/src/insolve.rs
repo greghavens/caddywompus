@@ -177,7 +177,7 @@ fn run_inner(
     }
     let study = sims.study_at(pos);
     let registry = sims.registry();
-    let study_type = study.study_type();
+    let study_type = study.setup_type();
     if !solves_in_process(study_type) {
         return Err("the in-process solver does not run this study type".to_string());
     }
@@ -197,9 +197,12 @@ fn run_inner(
             StudyTypes::LinearStaticStressStudyType => {
                 static_case(study, registry, &model, lc, messages)
             }
-            StudyTypes::ThermalStudyType => {
-                thermal_only_case(study, registry, &model, lc, messages)
-            }
+            StudyTypes::ThermalStudyType => match study.thermal_transient_settings() {
+                Some(settings) => {
+                    thermal_transient_case(study, registry, &model, lc, settings, messages)
+                }
+                None => thermal_only_case(study, registry, &model, lc, messages),
+            },
             StudyTypes::ThermalStressStudyType => {
                 thermal_stress_case(study, registry, &model, lc, messages)
             }
@@ -278,6 +281,46 @@ fn thermal_only_case(
         r.iterations
     )));
     Ok(thermal_fields(lc.name(), &r))
+}
+
+/// The transient thermal solution of load case `lc`
+/// ([`crate::transient`]): the temperatures, heat flux and gradient at each
+/// output time, named `<case> @ <time> s: <quantity>`.
+fn thermal_transient_case(
+    study: &Study,
+    registry: &EntityRegistry,
+    model: &Model,
+    lc: &LoadCase,
+    settings: &crate::transient::ThermalTransientGeneralSettings,
+    messages: &mut Vec<SolveDetailsMessage>,
+) -> Result<Vec<Field>, String> {
+    let times = settings.output_times();
+    if times.is_empty() {
+        return Err("the transient settings give no output time".to_string());
+    }
+    let case = thermal_case(study, registry, model, lc)?;
+    let results = heat::solve_thermal_transient(
+        &model.mesh,
+        &model.conductivity,
+        &model.capacity,
+        &case,
+        settings.initial_temperature(),
+        &times,
+    )
+    .map_err(|e| e.to_string())?;
+    let iterations: usize = results.iter().map(|r| r.iterations).sum();
+    messages.push(log(format!(
+        "Load case {}: transient thermal solve to {} s, {} outputs, {} iterations",
+        lc.name(),
+        settings.end_time(),
+        times.len(),
+        iterations
+    )));
+    let mut fields = Vec::new();
+    for (r, time) in results.iter().zip(&times) {
+        fields.extend(thermal_fields(&format!("{} @ {time} s", lc.name()), r));
+    }
+    Ok(fields)
 }
 
 fn thermal_stress_case(
@@ -478,7 +521,16 @@ fn thermal_case(
             let Some((tri, w)) = closest_point(&model.mesh.nodes, s, &primary, tol) else {
                 continue;
             };
-            let g = contact.thermal_conductance.map_or(perfect, |c| c * a);
+            // A contact without its own conductance takes a transient
+            // study's general heat conductance, when set; otherwise the
+            // sides join perfectly.
+            let general = study
+                .thermal_transient_settings()
+                .and_then(crate::transient::ThermalTransientGeneralSettings::heat_conductance);
+            let g = contact
+                .thermal_conductance
+                .or(general)
+                .map_or(perfect, |c| c * a);
             let mut row = vec![(s, 1.0)];
             for (i, &m) in tri.iter().enumerate() {
                 row.push((m, -w[i]));
@@ -560,6 +612,9 @@ struct Model {
     conductivity: Vec<f64>,
     /// Each material's thermal expansion coefficient.
     expansion: Vec<f64>,
+    /// Each material's heat capacity per volume, density times specific
+    /// heat.
+    capacity: Vec<f64>,
     /// The global element size.
     size: f64,
 }
@@ -650,6 +705,7 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
     let mut materials = Vec::new();
     let mut conductivity = Vec::new();
     let mut expansion = Vec::new();
+    let mut capacity = Vec::new();
     for (&body, tess) in bodies.iter().zip(tessellations) {
         let material = body_material(study, registry, body)
             .ok_or_else(|| format!("body {body} has no material"))?;
@@ -681,6 +737,7 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
         let index = materials.len();
         conductivity.push(material.thermal_conductivity());
         expansion.push(material.thermal_expansion());
+        capacity.push(material.density() * material.specific_heat());
         materials.push(Elastic {
             youngs_modulus: material.youngs_modulus(),
             poisson_ratio: material.poisson_ratio(),
@@ -709,6 +766,7 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
         materials,
         conductivity,
         expansion,
+        capacity,
         size,
     })
 }
@@ -2895,6 +2953,59 @@ mod tests {
         for n in 0..model.node_count {
             let exact = 400.0 - 10.0 * model.mesh.nodes[n][0];
             assert!((t[n] - exact).abs() < 1e-6, "{n}: {} {exact}", t[n]);
+        }
+    }
+
+    /// A transient thermal study made by the workspace command and solved by
+    /// the local-solve command: the API reports no type and refuses to
+    /// solve it; the local solve reports each output time, the bar heats
+    /// from its initial temperature towards the steady profile, and the last
+    /// output long after the diffusion time is that profile.
+    #[test]
+    fn thermal_transient_study_solves_locally() {
+        let mut sims = Simulations::new();
+        let (_, f) = add_box(&mut sims, [0.0; 3], [10.0, 1.0, 1.0]);
+        let study = Studies::model(0)
+            .add_thermal_transient("", &mut sims)
+            .expect("add study");
+        assert_eq!(study.study_type(), StudyTypes::UnknownStudyType);
+        assert_eq!(study.name(), "Study 1 - Transient Thermal");
+        let pos = sims.studies.len() - 1;
+        for l in &mut sims.study_at_mut(pos).load_cases_mut().items_mut()[0]
+            .loads_mut()
+            .items
+        {
+            l.suppressed = true;
+        }
+        set_absolute_size(&mut sims, pos, 0.5);
+        add_load(&mut sims, pos, |l| {
+            l.create_applied_temperature_load_input(vec![f[0]], 400.0)
+        });
+        add_load(&mut sims, pos, |l| {
+            l.create_applied_temperature_load_input(vec![f[1]], 300.0)
+        });
+        // Steel: the diffusion time L²·ρ·c/k is about 2.6e3 s for 10 cm.
+        {
+            let t = sims
+                .study_at_mut(pos)
+                .thermal_transient_settings_mut()
+                .unwrap();
+            t.set_initial_temperature(300.0);
+            t.set_output_interval_type(crate::transient::OutputIntervalType::TotalNumber);
+            t.set_output_count(2);
+            t.set_end_time(1.0e5);
+        }
+        assert!(Studies::model(0).solve(&mut sims, 0).is_err());
+        let future = Studies::model(0).solve_locally(&mut sims, 0).unwrap();
+        assert!(future.is_succeeded(), "{}", future.errors());
+        let model = model_of(&sims, pos);
+        let name = case_name(&sims, pos);
+        let early = scalar(&sims, pos, &format!("{name} @ 50000 s: Temperature"));
+        let late = scalar(&sims, pos, &format!("{name} @ 100000 s: Temperature"));
+        for n in 0..model.node_count {
+            let exact = 400.0 - 10.0 * model.mesh.nodes[n][0];
+            assert!((late[n] - exact).abs() < 1e-3, "{n}: {} {exact}", late[n]);
+            assert!(early[n] >= 300.0 - 1e-9 && early[n] <= 400.0 + 1e-9);
         }
     }
 

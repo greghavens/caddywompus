@@ -254,10 +254,28 @@ pub fn write_analysis_setup(study: &Study) -> Result<String, SimError> {
     out.push_str(&format!(
         "<resultsAttribs clientname=\"{CLIENT_NAME}\" solverType=\"cw-solver\">\n"
     ));
-    if let Some(tag) = study_case_tag(study.study_type()) {
+    if let Some(t) = study.thermal_transient_settings() {
+        // A transient thermal study: its tag carries the initial
+        // temperature, the end time and the output interval (an output
+        // count becomes the interval that spaces that many outputs over the
+        // end time).
+        let interval = match t.output_interval_type() {
+            crate::transient::OutputIntervalType::ActualTime => t.output_interval(),
+            crate::transient::OutputIntervalType::TotalNumber => {
+                t.end_time() / f64::from(t.output_count().max(1))
+            }
+        };
+        out.push_str(&format!(
+            "  <{} globalInitialTemperature=\"{}\" EndTime=\"{}\" OutputInterval=\"{}\"/>\n",
+            crate::transient::CASE_TAG,
+            t.initial_temperature(),
+            t.end_time(),
+            interval
+        ));
+    } else if let Some(tag) = study_case_tag(study.study_type()) {
         out.push_str(&format!("  <{tag}/>\n"));
     }
-    if settings::has_adaptive_refinement(study.study_type()) {
+    if settings::has_adaptive_refinement(study.setup_type()) {
         let settings = study.settings();
         let adaptive = settings.adaptive_mesh_refinement_settings()?;
         out.push_str("  <convergenceSettings>\n");

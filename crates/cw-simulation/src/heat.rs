@@ -86,27 +86,26 @@ fn add_film(
     }
 }
 
-/// Solve one steady thermal case.
-///
-/// # Errors
-/// [`FemError`] for an empty or degenerate mesh, an element without a
-/// positive conductivity, a model with nothing setting its temperature
-/// level (no prescribed temperature, convection or radiation), or a solve
-/// that does not converge.
-pub fn solve_thermal(
+/// The assembled conduction problem of a case: the conductance rows with
+/// the links and convection films, the heat-and-film right-hand side, and
+/// each element's shape-function gradients, conductivity and volume.
+struct Assembly {
+    rows: Vec<BTreeMap<usize, f64>>,
+    rhs: Vec<f64>,
+    elements: Vec<([[f64; 3]; 4], f64, f64)>,
+}
+
+fn assemble(
     mesh: &TetMesh,
     conductivity: &[f64],
     case: &ThermalCase,
-) -> Result<ThermalResult, FemError> {
+) -> Result<Assembly, FemError> {
     if mesh.tets.is_empty() {
         return Err(FemError::EmptyMesh);
     }
-    if case.fixed.is_empty() && case.convection.is_empty() && case.radiation.is_empty() {
-        return Err(FemError::Unrestrained);
-    }
     let n = mesh.nodes.len();
-    let mut base: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); n];
-    let mut grads = Vec::with_capacity(mesh.tets.len());
+    let mut rows: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); n];
+    let mut elements = Vec::with_capacity(mesh.tets.len());
     for (e, tet) in mesh.tets.iter().enumerate() {
         let k = conductivity
             .get(*mesh.material.get(e).unwrap_or(&usize::MAX))
@@ -120,15 +119,15 @@ pub fn solve_thermal(
         for i in 0..4 {
             for j in 0..4 {
                 let c = k * vol * (g[i][0] * g[j][0] + g[i][1] * g[j][1] + g[i][2] * g[j][2]);
-                *base[tet[i]].entry(tet[j]).or_insert(0.0) += c;
+                *rows[tet[i]].entry(tet[j]).or_insert(0.0) += c;
             }
         }
-        grads.push((g, k));
+        elements.push((g, k, vol));
     }
-    let mut base_rhs = vec![0.0; n];
+    let mut rhs = vec![0.0; n];
     for &(node, q) in &case.heat {
         if node < n {
-            base_rhs[node] += q;
+            rhs[node] += q;
         }
     }
     for (c, g) in &case.links {
@@ -137,32 +136,41 @@ pub fn solve_thermal(
         }
         for &(i, ci) in c {
             for &(j, cj) in c {
-                *base[i].entry(j).or_insert(0.0) += g * ci * cj;
+                *rows[i].entry(j).or_insert(0.0) += g * ci * cj;
             }
         }
     }
     for &(tri, h, t_inf) in &case.convection {
-        add_film(&mut base, &mut base_rhs, &mesh.nodes, tri, h, t_inf);
+        add_film(&mut rows, &mut rhs, &mesh.nodes, tri, h, t_inf);
     }
-    // The first radiation pass linearises about the ambient temperatures.
-    let mut t = vec![
-        case.radiation
-            .iter()
-            .map(|r| r.2)
-            .chain(case.fixed.values().copied())
-            .fold(0.0_f64, f64::max);
-        n
-    ];
+    Ok(Assembly {
+        rows,
+        rhs,
+        elements,
+    })
+}
+
+/// Solves `rows · T = rhs` plus the case's radiation, linearised about the
+/// last iterate and repeated until the temperatures settle, with the case's
+/// prescribed temperatures held. `t` is the starting iterate and receives
+/// the solution; the conjugate-gradient iterations are returned.
+fn solve_with_radiation(
+    mesh: &TetMesh,
+    rows: &[BTreeMap<usize, f64>],
+    rhs: &[f64],
+    case: &ThermalCase,
+    t: &mut Vec<f64>,
+) -> Result<usize, FemError> {
+    let n = mesh.nodes.len();
     let mut iterations = 0;
     let passes = if case.radiation.is_empty() {
         1
     } else {
         MAX_RADIATION_PASSES
     };
-    let mut settled = false;
     for _ in 0..passes {
-        let mut rows = base.clone();
-        let mut rhs = base_rhs.clone();
+        let mut rows = rows.to_vec();
+        let mut rhs = rhs.to_vec();
         for &(tri, eps, t_inf) in &case.radiation {
             // ε σ (T⁴ − T∞⁴) = h_r (T − T∞), h_r = ε σ (T² + T∞²)(T + T∞).
             let tm = tri.iter().map(|&i| t[i]).sum::<f64>() / 3.0;
@@ -190,25 +198,30 @@ pub fn solve_thermal(
             }
         }
         let k = Csr::from_rows(rows);
-        let (next, it) = pcg(&k, &rhs, &t, 1e-12, 20 * n + 100)?;
+        let (next, it) = pcg(&k, &rhs, &t[..], 1e-12, 20 * n + 100)?;
         iterations += it;
         let change = next
             .iter()
-            .zip(&t)
+            .zip(t.iter())
             .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
         let level = next.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-        t = next;
+        *t = next;
         if change <= 1e-10 * level.max(1.0) || case.radiation.is_empty() {
-            settled = true;
-            break;
+            return Ok(iterations);
         }
     }
-    if !settled {
-        return Err(FemError::NoConvergence);
-    }
+    Err(FemError::NoConvergence)
+}
+
+/// The element gradients and fluxes of temperatures `t`.
+fn element_fields(
+    mesh: &TetMesh,
+    elements: &[([[f64; 3]; 4], f64, f64)],
+    t: &[f64],
+) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
     let mut gradient = Vec::with_capacity(mesh.tets.len());
     let mut flux = Vec::with_capacity(mesh.tets.len());
-    for (tet, (g, k)) in mesh.tets.iter().zip(&grads) {
+    for (tet, (g, k, _)) in mesh.tets.iter().zip(elements) {
         let mut gr = [0.0; 3];
         for (i, &node) in tet.iter().enumerate() {
             for a in 0..3 {
@@ -218,12 +231,133 @@ pub fn solve_thermal(
         gradient.push(gr);
         flux.push(gr.map(|c| -k * c));
     }
+    (gradient, flux)
+}
+
+/// Solve one steady thermal case.
+///
+/// # Errors
+/// [`FemError`] for an empty or degenerate mesh, an element without a
+/// positive conductivity, a model with nothing setting its temperature
+/// level (no prescribed temperature, convection or radiation), or a solve
+/// that does not converge.
+pub fn solve_thermal(
+    mesh: &TetMesh,
+    conductivity: &[f64],
+    case: &ThermalCase,
+) -> Result<ThermalResult, FemError> {
+    if mesh.tets.is_empty() {
+        return Err(FemError::EmptyMesh);
+    }
+    if case.fixed.is_empty() && case.convection.is_empty() && case.radiation.is_empty() {
+        return Err(FemError::Unrestrained);
+    }
+    let a = assemble(mesh, conductivity, case)?;
+    // The first radiation pass linearises about the ambient temperatures.
+    let mut t = vec![
+        case.radiation
+            .iter()
+            .map(|r| r.2)
+            .chain(case.fixed.values().copied())
+            .fold(0.0_f64, f64::max);
+        mesh.nodes.len()
+    ];
+    let iterations = solve_with_radiation(mesh, &a.rows, &a.rhs, case, &mut t)?;
+    let (gradient, flux) = element_fields(mesh, &a.elements, &t);
     Ok(ThermalResult {
         temperature: t,
         gradient,
         flux,
         iterations,
     })
+}
+
+/// The fewest time steps a transient solve takes over its whole duration.
+pub const MIN_TRANSIENT_STEPS: usize = 100;
+
+/// Solve one transient thermal case.
+///
+/// The temperatures start uniform at `initial` at time 0 and are carried
+/// to each of `times` (ascending, positive) by implicit Euler steps on the
+/// lumped heat capacity: each element's `ρ·c·V` (from `capacity`, by
+/// material) is shared equally by its four nodes, and a step of length
+/// `Δt` solves `(C/Δt + K)·Tₙ₊₁ = C/Δt·Tₙ + Q`, with the radiation
+/// linearised about the latest iterate as in the steady solve. Prescribed
+/// temperatures hold from the first step on. Each interval between output
+/// times is split into equal steps no longer than the whole duration over
+/// [`MIN_TRANSIENT_STEPS`].
+///
+/// Returns one result per output time.
+///
+/// # Errors
+/// [`FemError`] for an empty or degenerate mesh, an element without a
+/// positive conductivity or heat capacity, output times that are not
+/// positive and ascending, or a step that does not converge.
+pub fn solve_thermal_transient(
+    mesh: &TetMesh,
+    conductivity: &[f64],
+    capacity: &[f64],
+    case: &ThermalCase,
+    initial: f64,
+    times: &[f64],
+) -> Result<Vec<ThermalResult>, FemError> {
+    let a = assemble(mesh, conductivity, case)?;
+    let n = mesh.nodes.len();
+    let mut lumped = vec![0.0; n];
+    for (e, tet) in mesh.tets.iter().enumerate() {
+        let c = capacity
+            .get(mesh.material[e])
+            .copied()
+            .filter(|c| *c > 0.0 && c.is_finite())
+            .ok_or(FemError::BadMaterial(e))?;
+        let share = c * a.elements[e].2 / 4.0;
+        for &node in tet {
+            lumped[node] += share;
+        }
+    }
+    let mut previous = 0.0_f64;
+    for &time in times {
+        if !time.is_finite() || time <= previous {
+            return Err(FemError::BadTimes);
+        }
+        previous = time;
+    }
+    let duration = times.last().copied().unwrap_or(0.0);
+    let longest = duration / MIN_TRANSIENT_STEPS as f64;
+    let mut t = vec![initial; n];
+    let mut now = 0.0_f64;
+    let mut out = Vec::with_capacity(times.len());
+    for &time in times {
+        let gap = time - now;
+        let steps = ((gap / longest).ceil() as usize).max(1);
+        let dt = gap / steps as f64;
+        let mut rows = a.rows.clone();
+        for (i, row) in rows.iter_mut().enumerate() {
+            if lumped[i] > 0.0 {
+                *row.entry(i).or_insert(0.0) += lumped[i] / dt;
+            }
+        }
+        let mut iterations = 0;
+        for _ in 0..steps {
+            let rhs: Vec<f64> = a
+                .rhs
+                .iter()
+                .zip(&lumped)
+                .zip(&t)
+                .map(|((q, c), ti)| q + c / dt * ti)
+                .collect();
+            iterations += solve_with_radiation(mesh, &rows, &rhs, case, &mut t)?;
+        }
+        now = time;
+        let (gradient, flux) = element_fields(mesh, &a.elements, &t);
+        out.push(ThermalResult {
+            temperature: t.clone(),
+            gradient,
+            flux,
+            iterations,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -384,6 +518,83 @@ mod tests {
                 r.temperature[n]
             );
         }
+    }
+
+    /// A body cooled only by a uniform film with a high conductivity stays
+    /// near uniform and follows the lumped decay
+    /// `T∞ + (T₀ − T∞)·exp(−h·A·t/(ρ·c·V))`.
+    #[test]
+    fn lumped_cooling_follows_exponential_decay() {
+        let mesh = box_mesh([1.0, 1.0, 1.0], [2, 2, 2]);
+        let mut case = ThermalCase::default();
+        let (h, t_inf) = (2.0, 300.0);
+        for (axis, value) in [(0, 0.0), (0, 1.0), (1, 0.0), (1, 1.0), (2, 0.0), (2, 1.0)] {
+            for tri in face(&mesh, axis, value) {
+                case.convection.push((tri, h, t_inf));
+            }
+        }
+        let rho_c = 100.0;
+        let times = [2.0, 5.0, 10.0];
+        let r = solve_thermal_transient(&mesh, &[1.0e6], &[rho_c], &case, 400.0, &times).unwrap();
+        assert_eq!(r.len(), 3);
+        let tau = rho_c * 1.0 / (h * 6.0);
+        for (res, &time) in r.iter().zip(&times) {
+            let exact = t_inf + 100.0 * (-time / tau).exp();
+            for &v in &res.temperature {
+                // Implicit Euler with steps of an eighty-third of the time
+                // constant: within half a percent of the initial excess.
+                assert!((v - exact).abs() < 0.5, "{time}: {v} {exact}");
+            }
+        }
+        // Long after the time constant the body is at the ambient.
+        let late = solve_thermal_transient(&mesh, &[1.0e6], &[rho_c], &case, 400.0, &[50.0 * tau])
+            .unwrap();
+        assert!(late[0].temperature.iter().all(|v| (v - t_inf).abs() < 1e-6));
+    }
+
+    /// A prescribed face temperature drives the slab towards the steady
+    /// linear profile, monotonically.
+    #[test]
+    fn prescribed_temperature_reaches_steady_state() {
+        let mesh = box_mesh([2.0, 1.0, 1.0], [4, 2, 2]);
+        let mut case = ThermalCase::default();
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            if p[0] == 0.0 {
+                case.fixed.insert(n, 400.0);
+            }
+            if p[0] == 2.0 {
+                case.fixed.insert(n, 300.0);
+            }
+        }
+        let r =
+            solve_thermal_transient(&mesh, &[50.0], &[10.0], &case, 300.0, &[0.05, 20.0]).unwrap();
+        let mid = mesh
+            .nodes
+            .iter()
+            .position(|p| p[0] == 1.0 && p[1] == 0.5 && p[2] == 0.5)
+            .unwrap();
+        assert!(r[0].temperature[mid] > 300.0 && r[0].temperature[mid] < 350.0);
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            let exact = 400.0 - 50.0 * p[0];
+            assert!((r[1].temperature[n] - exact).abs() < 1e-6, "{n}");
+        }
+    }
+
+    #[test]
+    fn transient_failures() {
+        let mesh = box_mesh([1.0, 1.0, 1.0], [1, 1, 1]);
+        let case = ThermalCase::default();
+        assert_eq!(
+            solve_thermal_transient(&mesh, &[1.0], &[0.0], &case, 300.0, &[1.0]),
+            Err(FemError::BadMaterial(0))
+        );
+        assert_eq!(
+            solve_thermal_transient(&mesh, &[1.0], &[1.0], &case, 300.0, &[2.0, 1.0]),
+            Err(FemError::BadTimes)
+        );
+        // Without any boundary exchange the temperature stays put.
+        let r = solve_thermal_transient(&mesh, &[1.0], &[1.0], &case, 300.0, &[1.0]).unwrap();
+        assert!(r[0].temperature.iter().all(|v| (v - 300.0).abs() < 1e-9));
     }
 
     #[test]

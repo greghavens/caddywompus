@@ -91,14 +91,47 @@ impl Studies {
     /// missing solver configuration; a solver run itself never fails the
     /// call — the failed future carries the outcome.
     pub fn solve(&mut self, sims: &mut Simulations, index: usize) -> Result<SolveFuture, SimError> {
+        self.solve_with(sims, index, true)
+    }
+
+    /// The Simulation workspace's local-solve command (§5.2, solver target 1)
+    /// on the study at `index`: [`Self::solve`] without the API's study
+    /// type check, so a study the API cannot solve because it has no API
+    /// type (a transient thermal study, [`crate::transient`]) solves
+    /// locally too. Every other step is the same.
+    ///
+    /// # Errors
+    /// As [`Self::solve`], except that the type check only refuses a
+    /// generative study and a study the local solver does not run.
+    pub fn solve_locally(
+        &mut self,
+        sims: &mut Simulations,
+        index: usize,
+    ) -> Result<SolveFuture, SimError> {
+        self.solve_with(sims, index, false)
+    }
+
+    fn solve_with(
+        &mut self,
+        sims: &mut Simulations,
+        index: usize,
+        api: bool,
+    ) -> Result<SolveFuture, SimError> {
         let pos = self
             .resolve_pos(index, sims)
             .ok_or_else(|| self.out_of_range(index, sims))?;
+        let api_type = if api {
+            sims.study_at(pos).study_type()
+        } else if sims.study_at(pos).study_type() == StudyTypes::GenerativeStudyType {
+            StudyTypes::GenerativeStudyType
+        } else {
+            sims.study_at(pos).setup_type()
+        };
         // §5.2 step 1: the accepted-type helper accepts every study type
         // except the unknown one. A generative study has its own override
         // whose message points to GenerativeStudy.generate(); the unknown
         // type is refused by the helper.
-        match sims.study_at(pos).study_type() {
+        match api_type {
             StudyTypes::GenerativeStudyType => {
                 let error =
                     bad_api("a generative study is solved through GenerativeStudy.generate()");
@@ -153,7 +186,7 @@ impl Studies {
         // type without a configured solver fails with code 3 and keeps its
         // state.
         let in_process = sims.local_solver().is_none();
-        if in_process && !crate::insolve::solves_in_process(sims.study_at(pos).study_type()) {
+        if in_process && !crate::insolve::solves_in_process(sims.study_at(pos).setup_type()) {
             let error = bad_api(NO_SOLVER_MESSAGE);
             sims.record_last_error(error.clone());
             return Err(error);
@@ -196,7 +229,7 @@ impl Studies {
             return Err(error);
         }
         // The §5.2 null conditions, in order.
-        let reason = if !supports_meshing(sims.study_at(pos).study_type()) {
+        let reason = if !supports_meshing(sims.study_at(pos).setup_type()) {
             Some("the study does not support meshing")
         } else if sims.study_at(pos).mesh_state() == StudyMeshStates::UpToDateMeshState {
             Some("the mesh is already up to date")

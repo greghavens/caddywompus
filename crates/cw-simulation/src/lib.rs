@@ -61,6 +61,7 @@ pub mod study;
 #[cfg(test)]
 mod testdir;
 pub mod tetmesh;
+pub mod transient;
 pub mod units;
 pub mod values;
 pub mod variations;

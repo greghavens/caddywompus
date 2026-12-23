@@ -155,6 +155,9 @@ pub enum FemError {
     Unrestrained,
     /// The iteration did not converge.
     NoConvergence,
+    /// The output times of a transient solve are not positive and
+    /// ascending.
+    BadTimes,
 }
 
 impl std::fmt::Display for FemError {
@@ -165,6 +168,7 @@ impl std::fmt::Display for FemError {
             Self::BadMaterial(e) => write!(f, "element {e} has no usable material"),
             Self::Unrestrained => write!(f, "the model is not restrained"),
             Self::NoConvergence => write!(f, "the solver did not converge"),
+            Self::BadTimes => write!(f, "the output times are not positive and ascending"),
         }
     }
 }
