@@ -1,5 +1,8 @@
-//! Dimension variables: distances whose value is a variable of the system's equation
-//! system.
+//! Dimension variables: distances whose value is a variable of an equation system.
+//!
+//! A distance's variable comes from the host's equation system, or from the system's own
+//! one: an offset of two circles always gets a variable of its own (shared with its
+//! partner offset when it has one), which no equation names.
 //!
 //! Before every solve the variables are sorted into determined ones and free ones. A
 //! variable that no equation names and that never drove a distance is a plain
@@ -8,22 +11,72 @@
 //! system of equations that determines every variable is solved directly. Those
 //! variables count as constants for this solve, and a distance they drive is an equal
 //! distance at the variable's value. A free variable that no equation names and that
-//! drives a single distance only measures it: the distance sits out the solve and the
-//! variable takes its measure after a successful solve. A distance driven by any other
-//! free variable is solved with the variable as an extra unknown, and the equations then
-//! join the solve as rows. An equation system none of whose free variables drives a
-//! distance is solved on its own. After the solve the variables get their constant flags
-//! back; a failed solve also puts their values back.
+//! drives a single constraint only measures it: the constraint sits out the solve and
+//! the variable takes its measure after a successful solve (an offset measures zero). A
+//! constraint driven by any other free variable is solved with the variable as an extra
+//! unknown, and that variable's equations then join the solve as rows. An equation
+//! system none of whose free variables drives a constraint is solved on its own. After
+//! the solve the variables get their constant flags back; a failed solve also puts their
+//! values back.
 
 use super::{ConstraintSystem, SolverError};
-use crate::constraints::Constraint2D;
+use crate::constraints::{Constraint2D, DimVar};
 use crate::equations::{DeterminedStatus, EquationSystem, VarId};
+
+/// One value for the host's equation system and one for the system's own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct PerSystem<T> {
+    pub(super) host: T,
+    pub(super) own: T,
+}
+
+impl PerSystem<Vec<f64>> {
+    /// The value of variable `d`.
+    pub(super) fn read(&self, d: DimVar) -> f64 {
+        let (values, v) = match d {
+            DimVar::Host(v) => (&self.host, v),
+            DimVar::Own(v) => (&self.own, v),
+        };
+        values.get(v).copied().unwrap_or(0.0)
+    }
+
+    /// Sets the value of variable `d`.
+    pub(super) fn write(&mut self, d: DimVar, x: f64) {
+        let (values, v) = match d {
+            DimVar::Host(v) => (&mut self.host, v),
+            DimVar::Own(v) => (&mut self.own, v),
+        };
+        if let Some(slot) = values.get_mut(v) {
+            *slot = x;
+        }
+    }
+}
 
 /// The variables' values and constant flags before the solve.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Saved {
     values: Vec<f64>,
     constant: Vec<bool>,
+}
+
+impl Saved {
+    fn of(eqs: &EquationSystem) -> Self {
+        let n = eqs.variable_count();
+        Self {
+            values: (0..n).map(|v| eqs.value(v).unwrap_or(0.0)).collect(),
+            constant: (0..n).map(|v| eqs.is_constant(v)).collect(),
+        }
+    }
+
+    /// Puts the constant flags back, and the values too after a failed solve.
+    fn restore(&self, eqs: &mut EquationSystem, solved: bool) {
+        for (v, (&value, &constant)) in self.values.iter().zip(&self.constant).enumerate() {
+            if !solved {
+                eqs.set_value(v, value);
+            }
+            eqs.set_constant(v, constant);
+        }
+    }
 }
 
 impl ConstraintSystem {
@@ -36,6 +89,18 @@ impl ConstraintSystem {
     /// The equation system, for creating variables and adding equations.
     pub fn equations_mut(&mut self) -> &mut EquationSystem {
         &mut self.equations
+    }
+
+    /// The system's own equation system: the variables it creates for offsets.
+    #[must_use]
+    pub fn own_equations(&self) -> &EquationSystem {
+        &self.own_equations
+    }
+
+    /// The system's own equation system, for setting an offset variable's value or
+    /// constant flag.
+    pub fn own_equations_mut(&mut self) -> &mut EquationSystem {
+        &mut self.own_equations
     }
 
     /// Lets variable `var` of the equation system drive the value of distance `id` (an
@@ -62,7 +127,7 @@ impl ConstraintSystem {
                 return Err(SolverError::InvalidHandle);
             }
             Some(v) => {
-                self.dim_vars.insert(id, v);
+                self.dim_vars.insert(id, DimVar::Host(v));
                 self.equations.mark_drives(v);
             }
             None => {
@@ -74,41 +139,135 @@ impl ConstraintSystem {
 
     /// The dimension variable driving constraint `id`.
     #[must_use]
-    pub fn dimension_variable(&self, id: usize) -> Option<VarId> {
+    pub fn dimension_variable(&self, id: usize) -> Option<DimVar> {
         self.dim_vars.get(&id).copied()
     }
 
-    /// The pre-solve pass over the dimension variables (see the module docs).
+    /// Gives offset `id` its variable: the variable of constraint `partner` when given,
+    /// otherwise a new variable of the system's own equation system holding `value`.
+    ///
+    /// # Errors
+    /// [`SolverError::InvalidHandle`] when `partner` has no dimension variable.
+    pub(super) fn attach_offset_variable(
+        &mut self,
+        id: usize,
+        value: f64,
+        partner: Option<usize>,
+    ) -> Result<(), SolverError> {
+        let var = match partner {
+            Some(p) => self
+                .dim_vars
+                .get(&p)
+                .copied()
+                .ok_or(SolverError::InvalidHandle)?,
+            None => {
+                let name = format!("v{}", self.own_equations.variable_count());
+                let (v, _) = self.own_equations.create_variable(&name, 0.0);
+                self.own_equations.set_value(v, value);
+                DimVar::Own(v)
+            }
+        };
+        self.mark_dim_drives(var);
+        self.dim_vars.insert(id, var);
+        Ok(())
+    }
+
+    fn system(&self, d: DimVar) -> (&EquationSystem, VarId) {
+        match d {
+            DimVar::Host(v) => (&self.equations, v),
+            DimVar::Own(v) => (&self.own_equations, v),
+        }
+    }
+
+    fn system_mut(&mut self, d: DimVar) -> (&mut EquationSystem, VarId) {
+        match d {
+            DimVar::Host(v) => (&mut self.equations, v),
+            DimVar::Own(v) => (&mut self.own_equations, v),
+        }
+    }
+
+    /// The value of dimension variable `d`.
+    pub(super) fn dim_value(&self, d: DimVar) -> f64 {
+        let (e, v) = self.system(d);
+        e.value(v).unwrap_or(0.0)
+    }
+
+    /// Sets the value of dimension variable `d`.
+    pub(super) fn set_dim_value(&mut self, d: DimVar, x: f64) {
+        let (e, v) = self.system_mut(d);
+        e.set_value(v, x);
+    }
+
+    fn dim_constant(&self, d: DimVar) -> bool {
+        let (e, v) = self.system(d);
+        e.is_constant(v)
+    }
+
+    fn set_dim_constant(&mut self, d: DimVar, constant: bool) {
+        let (e, v) = self.system_mut(d);
+        e.set_constant(v, constant);
+    }
+
+    fn mark_dim_drives(&mut self, d: DimVar) {
+        let (e, v) = self.system_mut(d);
+        e.mark_drives(v);
+    }
+
+    /// Every variable of both equation systems, the host's first.
+    fn all_dims(&self) -> Vec<DimVar> {
+        (0..self.equations.variable_count())
+            .map(DimVar::Host)
+            .chain((0..self.own_equations.variable_count()).map(DimVar::Own))
+            .collect()
+    }
+
+    /// The free variables of both equation systems, the host's first.
+    fn free_dims(&self) -> Vec<DimVar> {
+        self.equations
+            .free_variables()
+            .into_iter()
+            .map(DimVar::Host)
+            .chain(
+                self.own_equations
+                    .free_variables()
+                    .into_iter()
+                    .map(DimVar::Own),
+            )
+            .collect()
+    }
+
+    /// The pre-solve pass: settle what can be settled, then decide what joins the solve.
     pub(super) fn prepare_dimensions(&mut self) {
-        self.dims_in_solve = false;
-        if self.equations.variable_count() == 0 {
+        self.dims_in_solve = PerSystem::default();
+        if self.equations.variable_count() == 0 && self.own_equations.variable_count() == 0 {
             return;
         }
         let lin = self.tol.linear_tolerance();
         self.equations.set_linear_tolerance(lin);
+        self.own_equations.set_linear_tolerance(lin);
         if self.dims_saved.is_none() {
-            let n = self.equations.variable_count();
-            self.dims_saved = Some(Saved {
-                values: (0..n)
-                    .map(|v| self.equations.value(v).unwrap_or(0.0))
-                    .collect(),
-                constant: (0..n).map(|v| self.equations.is_constant(v)).collect(),
+            self.dims_saved = Some(PerSystem {
+                host: Saved::of(&self.equations),
+                own: Saved::of(&self.own_equations),
             });
         }
         loop {
             let mut changed = false;
-            for v in self.equations.free_variables() {
-                if (!self.equations.in_equation(v) && !self.equations.drives(v))
+            for v in self.free_dims() {
+                let (e, i) = self.system(v);
+                if (!e.in_equation(i) && !e.drives(i))
                     || self.copy_same_kind(v)
                     || self.settle_from_geometry(v)
                 {
-                    self.equations.set_constant(v, true);
+                    self.set_dim_constant(v, true);
                     changed = true;
                 }
             }
-            if self.equations.solve_determined(true) == DeterminedStatus::Unique {
-                for v in self.equations.free_variables() {
-                    self.equations.set_constant(v, true);
+            for eqs in [&mut self.equations, &mut self.own_equations] {
+                if eqs.solve_determined(true) == DeterminedStatus::Unique {
+                    for v in eqs.free_variables() {
+                        eqs.set_constant(v, true);
+                    }
                 }
             }
             if !changed {
@@ -121,63 +280,70 @@ impl ConstraintSystem {
             .filter(|(h, _)| h.active)
             .map(|(h, _)| h.id)
             .collect();
-        // A free variable no equation names that drives one distance only measures it:
-        // the distance sits out the solve and the variable takes its measure after.
+        // A free variable no equation names that drives one constraint only measures it:
+        // the constraint sits out the solve and the variable takes its measure after.
         self.dim_reference = self
             .dim_vars
             .iter()
             .filter(|&(_, &v)| {
-                !self.equations.is_constant(v)
-                    && !self.equations.in_equation(v)
+                let (e, i) = self.system(v);
+                !e.is_constant(i)
+                    && !e.in_equation(i)
                     && self.dim_vars.values().filter(|&&w| w == v).count() == 1
             })
             .map(|(&id, _)| id)
             .collect();
-        self.dims_in_solve = self.dim_vars.iter().any(|(id, &v)| {
-            active.contains(id)
-                && !self.modes.contains_key(id)
-                && !self.dim_reference.contains(id)
-                && !self.equations.is_constant(v)
-        });
-        if !self.dims_in_solve {
+        let joins = |own: bool| {
+            self.dim_vars.iter().any(|(id, &v)| {
+                matches!(v, DimVar::Own(_)) == own
+                    && active.contains(id)
+                    && !self.modes.contains_key(id)
+                    && !self.dim_reference.contains(id)
+                    && !self.dim_constant(v)
+            })
+        };
+        self.dims_in_solve = PerSystem {
+            host: joins(false),
+            own: joins(true),
+        };
+        if !self.dims_in_solve.host {
             self.equations.solve();
+        }
+        if !self.dims_in_solve.own {
+            self.own_equations.solve();
         }
     }
 
     /// The post-solve pass: the constant flags come back, and after a failed solve the
     /// values too.
     pub(super) fn finish_dimensions(&mut self, solved: bool) {
-        self.dims_in_solve = false;
+        self.dims_in_solve = PerSystem::default();
         let reference = std::mem::take(&mut self.dim_reference);
         let Some(saved) = self.dims_saved.take() else {
             return;
         };
-        for (v, (&value, &constant)) in saved.values.iter().zip(&saved.constant).enumerate() {
-            if !solved {
-                self.equations.set_value(v, value);
-            }
-            self.equations.set_constant(v, constant);
-        }
+        saved.host.restore(&mut self.equations, solved);
+        saved.own.restore(&mut self.own_equations, solved);
         if solved {
             for id in reference {
                 if let (Some(&v), Some(m)) = (
                     self.dim_vars.get(&id),
                     self.constraint(id).and_then(|c| self.measure(c)),
                 ) {
-                    self.equations.set_value(v, m);
+                    self.set_dim_value(v, m);
                 }
             }
         }
     }
 
-    /// Whether distance `id` sits out the current solve (a reference distance without an
-    /// at-most or at-least mode).
+    /// Whether constraint `id` sits out the current solve (a reference constraint without
+    /// an at-most or at-least mode).
     pub(super) fn dimension_disabled(&self, id: usize) -> bool {
         self.dim_reference.contains(&id) && !self.modes.contains_key(&id)
     }
 
     /// The current measure of a distance: the point-point or point-line distance, or the
-    /// signed distance (positive on the left of the line).
+    /// signed distance (positive on the left of the line). An offset measures zero.
     fn measure(&self, c: &Constraint2D) -> Option<f64> {
         let st = self.state();
         let ctx = st.ctx();
@@ -222,6 +388,7 @@ impl ConstraintSystem {
                 let u = pt(b, *line2).minus(l1).unit();
                 Some(u.cross(p.minus(l1)))
             }
+            Constraint2D::OffsetCircles { .. } => Some(0.0),
             _ => None,
         }
     }
@@ -256,7 +423,7 @@ impl ConstraintSystem {
     /// two points, a point-point distance whose variable counts as a constant, or (for a
     /// signed point-line distance) a plain equal signed point-line distance from the same
     /// point to a collinear line.
-    fn settle_from_geometry(&mut self, v: VarId) -> bool {
+    fn settle_from_geometry(&mut self, v: DimVar) -> bool {
         let lin = self.tol.linear_tolerance();
         let st = self.state();
         let ctx = st.ctx();
@@ -287,7 +454,7 @@ impl ConstraintSystem {
                 && self.bodies.get(b15).is_some_and(|b| b.grounded)
             {
                 if let Some(m) = self.measure(c) {
-                    self.equations.set_value(v, m);
+                    self.set_dim_value(v, m);
                     return true;
                 }
                 continue;
@@ -356,7 +523,7 @@ impl ConstraintSystem {
                             (y14.is_some_and(|y| same(x14, y)) && y15.is_some_and(|y| same(x15, y)))
                                 .then_some(*value)
                         }
-                        Some(w) if self.equations.is_constant(w) => self.equations.value(w),
+                        Some(w) if self.dim_constant(w) => Some(self.dim_value(w)),
                         _ => None,
                     },
                     (
@@ -394,7 +561,7 @@ impl ConstraintSystem {
                     _ => None,
                 };
                 if let Some(value) = copied {
-                    self.equations.set_value(v, value);
+                    self.set_dim_value(v, value);
                     return true;
                 }
             }
@@ -405,8 +572,8 @@ impl ConstraintSystem {
     /// The copy rule for free variable `v`: when another variable that counts as a
     /// constant drives an active distance of the same kind between the same two leaf
     /// bodies as an active distance `v` drives, `v` takes that variable's value.
-    fn copy_same_kind(&mut self, v: VarId) -> bool {
-        let driven = |var: VarId| -> Vec<(&'static str, (usize, usize))> {
+    fn copy_same_kind(&mut self, v: DimVar) -> bool {
+        let driven = |var: DimVar| -> Vec<(&'static str, (usize, usize))> {
             self.dim_vars
                 .iter()
                 .filter(|&(_, &w)| w == var)
@@ -424,8 +591,8 @@ impl ConstraintSystem {
         if mine.is_empty() {
             return false;
         }
-        for w in 0..self.equations.variable_count() {
-            if w == v || !self.equations.is_constant(w) {
+        for w in self.all_dims() {
+            if w == v || !self.dim_constant(w) {
                 continue;
             }
             let theirs = driven(w);
@@ -435,8 +602,8 @@ impl ConstraintSystem {
                     .any(|(k2, (c, d))| k == k2 && ((a == c && b == d) || (a == d && b == c)))
             });
             if hit {
-                let value = self.equations.value(w).unwrap_or(0.0);
-                self.equations.set_value(v, value);
+                let value = self.dim_value(w);
+                self.set_dim_value(v, value);
                 return true;
             }
         }
@@ -449,11 +616,11 @@ impl ConstraintSystem {
     /// distance, or a free variable's distance with an at-most or at-least mode.
     pub(super) fn dimensioned(&self, id: usize, c: &Constraint2D) -> Option<Constraint2D> {
         let &var = self.dim_vars.get(&id)?;
-        if self.equations.is_constant(var) {
+        if self.dim_constant(var) {
             // A variable that counts as a constant gives the distance its value, as an
             // equal distance whatever its mode.
             let mut c = c.clone();
-            *c.value_mut()? = self.equations.value(var)?;
+            *c.value_mut()? = self.dim_value(var);
             return Some(c);
         }
         if self.modes.contains_key(&id) || self.dim_reference.contains(&id) {
@@ -504,6 +671,9 @@ impl ConstraintSystem {
                 line2,
                 var,
             },
+            Constraint2D::OffsetCircles { geom, swap, .. } => {
+                Constraint2D::OffsetCirclesVar { geom, swap, var }
+            }
             _ => return None,
         })
     }
