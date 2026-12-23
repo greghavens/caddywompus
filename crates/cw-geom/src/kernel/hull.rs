@@ -127,6 +127,20 @@ impl Hull {
         }
     }
 
+    /// The kernel's `SPAN::hull_clash` with a chord: a span with no hull (a spline's) clashes
+    /// with everything; otherwise the chord is trimmed to the span's hull.
+    pub(crate) fn span_clash_chord(
+        tree: &mut SpanTree,
+        s: usize,
+        chord: &mut Chord<'_>,
+        tol: f64,
+    ) -> bool {
+        match Self::of_span(tree, s) {
+            Some(h) => h.clash_chord(chord, tol),
+            None => true,
+        }
+    }
+
     /// Whether the box comes within `tol` of the inside of every plane.
     pub(crate) fn clash_box(&self, b: &Bbox, tol: f64) -> bool {
         for i in 0..6 {
