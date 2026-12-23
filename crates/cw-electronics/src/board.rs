@@ -223,6 +223,7 @@ pub struct Board {
     pub(crate) stackup: LayerStackup,
     pub(crate) copper: crate::copper::Copper,
     pub(crate) rules: crate::rule::RuleSet,
+    pub(crate) class_width_rules: std::collections::BTreeMap<usize, i32>,
 }
 
 /// Validates and stores an element name: upper case; not empty, no whitespace, `;`
@@ -263,6 +264,7 @@ impl Board {
             stackup: LayerStackup::default(),
             copper: crate::copper::Copper::default(),
             rules: crate::builtin::builtin_rule_set(),
+            class_width_rules: std::collections::BTreeMap::new(),
         }
     }
 
@@ -388,6 +390,66 @@ impl Board {
     /// The board's rules, mutably.
     pub fn rules_mut(&mut self) -> &mut crate::rule::RuleSet {
         &mut self.rules
+    }
+
+    /// A net class's minimum width as the original reads it: the main value of the
+    /// class's own Copper Width rule, 0 when it has none.
+    #[must_use]
+    pub fn class_width(&self, class: usize) -> i32 {
+        self.class_width_rules
+            .get(&class)
+            .and_then(|id| self.rules.by_id(*id))
+            .and_then(|r| r.value)
+            .unwrap_or(0)
+    }
+
+    /// Sets a net class's minimum width (`Class.width`), as the original keeps it:
+    /// as a user Copper Width rule scoped to the class.
+    ///
+    /// - A class with its rule: a width above 0 that differs becomes the rule's
+    ///   value (its priority cleared, the kind re-sorted); a width of 0 or less
+    ///   removes the rule.
+    /// - A class without one: a width above 0 makes a new unnamed rule scoped
+    ///   `class=N` with that value and no priority, appended to the kind and the
+    ///   kind re-sorted.
+    ///
+    /// Returns whether anything changed. The class's own width field follows.
+    pub fn set_class_width(&mut self, class: usize, width: i32) -> Result<bool, EcadError> {
+        self.classes.set_width(class, width.max(0))?;
+        let kind = crate::rule::RuleKind(7);
+        if let Some(&id) = self.class_width_rules.get(&class)
+            && self.rules.by_id(id).is_some()
+        {
+            if width > 0 {
+                let r = self.rules.by_id_mut(id).expect("present");
+                if r.value == Some(width) {
+                    return Ok(false);
+                }
+                r.value = Some(width);
+                r.priority = -1;
+                self.rules.resort(kind);
+                return Ok(true);
+            }
+            if self.rules.by_id(id).is_some_and(|r| r.builtin.is_none()) {
+                self.rules.remove_id(id);
+            }
+            self.class_width_rules.remove(&class);
+            return Ok(true);
+        }
+        if width < 1 {
+            return Ok(false);
+        }
+        let mut r = crate::rule::Rule::new(kind, kind.is_unary());
+        r.value = Some(width);
+        let mut term = crate::scope::Term::new(crate::scope::Predicate::CLASS, false);
+        term.value = crate::scope::ScopeValue::Int(i32::try_from(class).unwrap_or(i32::MAX));
+        r.scope1 = Some(vec![term]);
+        r.derive_class_options();
+        let id = r.id;
+        self.rules.push(r);
+        self.class_width_rules.insert(class, id);
+        self.rules.resort(kind);
+        Ok(true)
     }
 
     /// Sets a legacy design-rule parameter the way a rule file line does: the
