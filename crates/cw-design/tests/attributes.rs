@@ -111,10 +111,13 @@ fn faces_and_edges_carry_attributes_by_their_naming() {
     drop(doc);
     let mut doc = Document::open(&path).unwrap();
     let d = doc.design_mut();
+    let body = d.component_bodies(d.root_component_key()).unwrap()[0];
+    let face = AttributeTarget::Face { body, id: 2 };
     let a = d.attribute_by_name(&face, "g", "n").unwrap().unwrap();
     assert_eq!(d.attribute_value(a).unwrap(), "face");
     // Without its body the face is gone: the attribute stays, with no parent.
-    assert!(d.delete_object(b).unwrap());
+    let entry = d.timeline_item(0).unwrap().unwrap();
+    assert!(d.delete_object(entry).unwrap());
     assert_eq!(d.attribute_parent(a).unwrap(), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
