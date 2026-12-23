@@ -156,6 +156,24 @@ pub trait PmiGeometryHost {
     ) -> Option<PlaneFrame>;
 }
 
+/// The point tolerance of the on-plane test (cm).
+const POINT_TOLERANCE: f64 = 1e-10;
+
+/// The coordinates of an on-plane point along the plane's axes; `None` off the plane.
+fn plane_offset(pl: &PlaneFrame, p: Point3) -> Option<(f64, f64)> {
+    let d = p - pl.origin;
+    let n = pl.normal.length();
+    let distance = if n > 0.0 { d.dot(pl.normal) / n } else { f64::NAN };
+    if !(distance.abs() <= POINT_TOLERANCE) {
+        return None;
+    }
+    let (u, v) = (pl.x_axis, pl.y_axis);
+    let (uu, uv, vv) = (u.dot(u), u.dot(v), v.dot(v));
+    let (du, dv) = (d.dot(u), d.dot(v));
+    let det = uu * vv - uv * uv;
+    Some(((du * vv - dv * uv) / det, (dv * uu - du * uv) / det))
+}
+
 fn finite(p: Point3) -> ApiResult<Point3> {
     if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
         Ok(p)
@@ -174,7 +192,8 @@ pub struct AnnotationLayout {
     /// `verticalAlignment`.
     pub vertical_alignment: VerticalAlignment,
     plane: Option<PlaneFrame>,
-    text_point: Option<Point3>,
+    /// The text point as coordinates along the plane's axes.
+    text_offset: Option<(f64, f64)>,
     /// `leaderLineExtension` (cm).
     pub leader_line_extension: f64,
     segments: Vec<PmiSegment>,
@@ -189,7 +208,7 @@ impl Default for AnnotationLayout {
             horizontal_alignment: HorizontalAlignment::Left,
             vertical_alignment: VerticalAlignment::Middle,
             plane: None,
-            text_point: None,
+            text_offset: None,
             leader_line_extension: 0.0,
             segments: Vec::new(),
             show_imported_geometry: false,
@@ -208,18 +227,33 @@ impl AnnotationLayout {
             .ok_or_else(|| ApiError::bad_call("the annotation plane is not set"))
     }
 
-    /// `annotationTextPoint`.
-    #[must_use]
-    pub const fn annotation_text_point(&self) -> Option<Point3> {
-        self.text_point
-    }
-
-    /// `annotationTextPoint` (set).
+    /// `annotationTextPoint`: the stored offset along the current plane's axes, so the
+    /// point follows the plane.
     ///
     /// # Errors
-    /// Code 3 for a non-finite point.
+    /// Code 3 when the point has not been set; code 2 without a plane.
+    pub fn annotation_text_point(&self) -> ApiResult<Point3> {
+        let (a, b) = self
+            .text_offset
+            .ok_or_else(|| ApiError::bad_call("the text point has not been set"))?;
+        let pl = self
+            .plane
+            .ok_or_else(|| ApiError::internal("the annotation plane is not set"))?;
+        Ok(pl.origin + pl.x_axis * a + pl.y_axis * b)
+    }
+
+    /// `annotationTextPoint` (set): the point must lie on the annotation plane (within the
+    /// point tolerance); it is kept as its offset along the plane's axes.
+    ///
+    /// # Errors
+    /// Code 3 for a point off the plane; code 2 without a plane.
     pub fn set_annotation_text_point(&mut self, p: Point3) -> ApiResult<bool> {
-        self.text_point = Some(finite(p)?);
+        let pl = self
+            .plane
+            .ok_or_else(|| ApiError::internal("the annotation plane is not set"))?;
+        let offset = plane_offset(&pl, p)
+            .ok_or_else(|| ApiError::bad_call("the text point must be on the annotation plane"))?;
+        self.text_offset = Some(offset);
         Ok(true)
     }
 
@@ -366,9 +400,12 @@ impl HoleNoteData {
     ) -> Self {
         let mut layout = AnnotationLayout {
             plane: facts.plane,
-            text_point: facts.text_point,
             ..AnnotationLayout::default()
         };
+        if let Some(t) = facts.text_point {
+            // The default text point lies on the default plane.
+            let _ = layout.set_annotation_text_point(t);
+        }
         layout.segments.clear();
         let mut d = Self {
             existing: false,
