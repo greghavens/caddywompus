@@ -59,3 +59,19 @@ fn a_cone_apart_from_the_box_does_not_touch() {
         .expect("frustum");
     assert!(sheet_area(&cone, &slab()).is_none());
 }
+
+#[test]
+fn a_ball_in_a_matching_cavity_touches_over_its_whole_sphere() {
+    let manager = TemporaryBRepManager::get();
+    let ball = manager.create_sphere(Point3::ORIGIN, 1.0).expect("sphere");
+    let obb = OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 4.0, 4.0, 4.0)
+        .expect("box");
+    let mut block = manager.create_box(&obb).expect("box body");
+    assert!(manager
+        .boolean_operation(Some(&mut block), Some(&ball), 0)
+        .expect("subtract"));
+    let a = sheet_area(&ball, &block).expect("touching");
+    assert!((a - 4.0 * PI).abs() < 1e-6, "ball first: {a}");
+    let b = sheet_area(&block, &ball).expect("touching");
+    assert!((b - 4.0 * PI).abs() < 1e-6, "block first: {b}");
+}
