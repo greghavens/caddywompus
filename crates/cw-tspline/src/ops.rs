@@ -21,7 +21,7 @@ use crate::face_frame::FaceFrame;
 use crate::manager::SoftModification;
 use crate::refiner::Refiner;
 use crate::relations;
-use crate::tsm::{self, TsmSurface};
+use crate::tsm::{self, TsmSurface, VertexDirection};
 
 fn refuse(message: &str) -> TsplineError {
     TsplineError::validation_message(message)
@@ -529,9 +529,35 @@ pub(crate) fn add_points_face(cage: &mut Cage, corners: &[Point3]) -> u32 {
     let edges: Vec<u32> = (0..n)
         .map(|i| cage.push_edge(vertices[i], vertices[(i + 1) % n]))
         .collect();
-    let face = cage.push_face_on(vertices, edges);
+    let face = cage.push_face_on(vertices.clone(), edges.clone());
+    orient_face_corners(cage, &vertices, &edges);
     cage.set_appending(false);
     face
+}
+
+/// The direction that follows `d` round a new face's corners.
+const NEXT_CORNER_DIRECTION: [VertexDirection; 4] = [
+    VertexDirection::West,
+    VertexDirection::North,
+    VertexDirection::East,
+    VertexDirection::South,
+];
+
+/// Orients the corners of a face built from new vertices: each vertex takes
+/// the face's link leaving it, the first `EAST` and each next one the
+/// direction after its predecessor's (`EAST`, `NORTH`, `WEST`, `SOUTH`, …).
+fn orient_face_corners(cage: &mut Cage, vertices: &[u32], edges: &[u32]) {
+    let mut direction = VertexDirection::East;
+    for (&v, &e) in vertices.iter().zip(edges) {
+        let edge = cage.raw_edge(e).expect("live edge");
+        let link = if edge.start().index() == v {
+            edge.links()[0]
+        } else {
+            edge.links()[1]
+        };
+        cage.set_orientation(v, Some(link), direction);
+        direction = NEXT_CORNER_DIRECTION[direction as usize];
+    }
 }
 
 /// The body of [`add_merged_face`], with the record pools appending.
