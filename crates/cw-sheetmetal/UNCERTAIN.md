@@ -306,21 +306,25 @@ the only activating case — it has no shape to gate on.
 **Pin:** `value_setter_activates` (active; the bend-radius activating case).
 
 ### SM-19 — never-activated override placeholders and the ineffective placement set
-The shape/placement values a never-activated override reads before its first `setOverride`
-are unsettled, and the exact return of `TwoBendCornerOverride.setPlacement` when the override
-is off or the shape is not Round/Square is unsettled.
-**Modeled:** the first enum value of each kind (BendReliefShapes Straight, TwoBendReliefShapes
-Round, TwoBendCornerOverridePlacements Tangent, ThreeBendReliefShapes NoReplacement);
-`setPlacement` returns true and changes nothing in the ineffective states.
-**Checked (2026-12-21, decompiled):** the Python API docstrings confirm the no-effect reading:
-the two-bend placement setter "has no effect unless isOverridden is true and the current shape
-is Round or Square", and both corner shape setters have "no effect" when no
-override is active. The placeholder values a never-activated override
-reads before its first `setOverride`, and the `setPlacement` return value, are not answered by
-any dumped body.
-**Needs:** oracle: read the accessors before the first `setOverride`; call `setPlacement` in
-both ineffective states.
-**Pin:** `override_placeholders_and_placement_return`.
+**Settled (2026-12-22, decompiled).** The placeholders are the constructor defaults, *not*
+the first enum value: `BendReliefOverride` initialises its shape field to 1 (`Tear`),
+`TwoBendCornerOverride` to shape 2 (`Tear`) and placement 1 (`Intersection`),
+`ThreeBendCornerOverride` to shape 0 (`NoReplacement`). The shape/placement getters read the
+stored field raw in the input context (`offset_0x48`/`offset_0x4c`; the feature-context
+default is the same number), and the field stores API enum values (`setOverride` stores the
+raw argument; the feature-context conversion `FUN_180756a10` is the identity for 0–6, and the
+header enum orderings match the internal ones). So a never-activated input override reads
+`Tear` / `Tear`+`Intersection` / `NoReplacement`. The modelled "first enum value" reading
+(Straight, Round, Tangent) is refuted for BendRelief and TwoBend; ThreeBend's NoReplacement
+happens to coincide.
+`setPlacement` (and `shape`) follow the same three-way body in every override class: the
+input context stores the value unconditionally and returns true; the feature context does
+nothing when `isOverridden` is false and otherwise stores and propagates. There is **no
+shape gate** — the "has no effect unless ... the current shape is Round or Square" docstring
+describes the visible geometry, not the stored value; the placement is stored even for Tear.
+The modelled shape/override gate on `setPlacement` is refuted.
+**Needs:** nothing further.
+**Pin:** `override_placeholders_and_placement_return` (active).
 ### SM-20 — to-object extent: negative offset, wrong kinds, rejection timing (map U-68)
 What a negative `toEntityOffset` does (shorter flange or rejection), what an entity of the
 wrong kind does at set time versus add time, and whether `setToObjectExtent` or `add`
