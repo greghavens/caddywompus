@@ -212,21 +212,21 @@ pub const fn extraction_allowed(study_in_manifest: bool, pid_scheme_global: bool
 /// The environment entries the controller assembles for the package solver:
 /// it forwards its environment entries and adds `AllowMfMesher=1`, then
 /// `DebugFullReturn=1` only while the test manager is testing, then
-/// `SCAResults=1` when the study overrule's `viewResultsInDora()` is true;
+/// `SCAResults=1` when the study overrule's `view-results-in-new-viewer flag` is true;
 /// elsewhere it sets `FEACS_SCAResults=1` and `FEACS_AllowMfMesher=1`
 /// directly.
 #[must_use]
 pub fn controller_env(
     forwarded: &[(String, String)],
     testing: bool,
-    view_results_in_dora: bool,
+    view_results_in_new_viewer: bool,
 ) -> Vec<(String, String)> {
     let mut env = forwarded.to_vec();
     env.push(("AllowMfMesher".to_owned(), "1".to_owned()));
     if testing {
         env.push(("DebugFullReturn".to_owned(), "1".to_owned()));
     }
-    if view_results_in_dora {
+    if view_results_in_new_viewer {
         env.push(("SCAResults".to_owned(), "1".to_owned()));
     } else {
         env.push(("FEACS_SCAResults".to_owned(), "1".to_owned()));
@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn controller_env_assembly() {
         let forwarded = vec![("INHERITED".to_owned(), "1".to_owned())];
-        // Not testing, not viewResultsInDora: AllowMfMesher plus the direct
+        // Not testing, not the new-viewer flag: AllowMfMesher plus the direct
         // FEACS_ pair.
         let env = controller_env(&forwarded, false, false);
         assert!(env.contains(&("AllowMfMesher".to_owned(), "1".to_owned())));
@@ -345,7 +345,7 @@ mod tests {
         // Testing adds DebugFullReturn.
         let env = controller_env(&forwarded, true, false);
         assert!(env.contains(&("DebugFullReturn".to_owned(), "1".to_owned())));
-        // viewResultsInDora adds SCAResults instead of the direct pair.
+        // the new-viewer flag adds SCAResults instead of the direct pair.
         let env = controller_env(&forwarded, false, true);
         assert!(env.contains(&("SCAResults".to_owned(), "1".to_owned())));
         assert!(!env.iter().any(|(k, _)| k == "FEACS_SCAResults"));
