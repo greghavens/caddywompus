@@ -255,19 +255,21 @@ fn corner_undefined_message() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn value_setter_does_not_activate() {
-    // SM-18: the modeled reading — setting an `*Value` on an inactive input override only
-    // stores the value; the override stays off and the value accessor reads null until
-    // `setOverride` turns it on.
+fn value_setter_activates() {
+    // SM-18 settled 2026-12-22: the decompiled *Value setter stores the value and then
+    // writes the overridden flag (`field_0x40 = 1`), which `isOverridden` reads in the input
+    // context — so setting an *Value on an inactive input override turns the override on and
+    // the value accessor reads it back. The modeled "stores without activating" reading is
+    // refuted. (The shape-gated relief setters behave differently — `widthValue` does not set
+    // the flag — but this pin is the bend-radius case.)
     let mut radius = BendRadiusOverride::input();
     assert!(
         radius
             .set_bend_radius_value(ValueInput::Real(0.5))
             .expect("input context")
     );
-    assert!(!radius.is_overridden());
-    assert!(radius.bend_radius_value().is_none());
+    assert!(radius.is_overridden());
+    assert_eq!(radius.bend_radius_value(), Some(&ValueInput::Real(0.5)));
     assert!(radius.set_override(Some(ValueInput::Real(0.25))));
     assert!(radius.is_overridden());
     assert_eq!(radius.bend_radius_value(), Some(&ValueInput::Real(0.25)));
