@@ -10,7 +10,7 @@ use cw_features::FeatureClass;
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::geometry::{
-    BodyOperation, FeatureGeometry, LiveFeature, SketchPlane, SketchProfile, SketchShapes,
+    BlendEdge, BodyOperation, FeatureGeometry, LiveFeature, SketchPlane, SketchProfile, SketchShapes,
     build_bodies, curve_shape, exceeds, profiles_of,
 };
 use crate::journal::Op;
@@ -153,6 +153,77 @@ impl Design {
                 &[depth, diameter, "118 deg"],
                 FeatureGeometry::Hole { point, direction },
             )
+        })
+    }
+
+    /// Adds a constant-radius fillet (`chamfer` false, `size` the radius) or an
+    /// equal-distance chamfer (`size` the distance) of straight edges between planar
+    /// faces, as one edge set: one undo step. `tokens` name the edges for the blend's
+    /// definition.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design, for no edges, or for a size that does not evaluate.
+    pub fn add_edge_blend(
+        &mut self,
+        chamfer: bool,
+        edges: Vec<BlendEdge>,
+        tokens: Vec<String>,
+        size: &str,
+    ) -> DesignResult<EntryKey> {
+        use crate::blends::{
+            BlendDef, BlendOp, ChamferDef, ChamferEdgeSetDef, FilletBody, FilletDef,
+            FilletEdgeSetDef, FilletEdgeSetKind,
+        };
+        api(|| {
+            self.timeline_check()?;
+            if edges.is_empty() {
+                return Err(DesignError::bad_call("a blend needs edges"));
+            }
+            let (class, roles, expressions, def) = if chamfer {
+                (
+                    FeatureClass::Chamfer,
+                    vec!["Distance"],
+                    vec![size.to_owned()],
+                    BlendDef::Chamfer(ChamferDef {
+                        edge_sets: vec![ChamferEdgeSetDef {
+                            edges: tokens,
+                            is_tangent_chain: true,
+                        }],
+                    }),
+                )
+            } else {
+                (
+                    FeatureClass::Fillet,
+                    vec!["TangencyWeight", "Radius"],
+                    vec!["1".to_owned(), size.to_owned()],
+                    BlendDef::Fillet(FilletDef {
+                        is_rolling_ball_corner: true,
+                        body: FilletBody::EdgeSets(vec![FilletEdgeSetDef {
+                            kind: FilletEdgeSetKind::ConstantRadius,
+                            edges: tokens,
+                            is_tangent_chain: true,
+                            continuity: 1,
+                            is_flipped: false,
+                            mid_count: 0,
+                        }]),
+                    }),
+                )
+            };
+            let feature = self.state.next_index;
+            self.commit(
+                &format!("create {}", class.default_name()),
+                true,
+                vec![
+                    Op::AddFeature {
+                        class: class.index(),
+                        roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+                        expressions,
+                    },
+                    Op::Blend(BlendOp::Define { feature, def }),
+                    Op::AttachGeometry(FeatureGeometry::EdgeBlend { chamfer, edges }),
+                ],
+            )?;
+            Ok(self.state.entry_key(feature))
         })
     }
 
