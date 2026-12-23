@@ -35,9 +35,12 @@ use crate::overrides::{
     BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
 };
 
-/// §1.10/§8: the null-edge literal of the hem setters (shared string; attribution
-/// UNCERTAIN SM-29).
+/// §8 add/conversion path: the null-edge literal (source line 0x292). The setters and
+/// redefine methods use the distinct "Invalid edge argument" literal below.
 const INVALID_EDGE_MSG: &str = "Invalid edge.";
+/// §8.2/§8.3: the null-edge literal of every `set*Hem` and `redefineAs*` — verified on
+/// all six input setters (flat `180727bf0`, source line 0x1b2).
+const INVALID_EDGE_ARG_MSG: &str = "Invalid edge argument";
 /// §1.10/§8.2: the bend-position literal — every `set*Hem` refuses every value
 /// except StartEdge (3) and TangentToSide (4). Verified on the flat setter
 /// (`180b05170`).
@@ -48,13 +51,16 @@ const UNSUPPORTED_BEND_LOCATION_MSG: &str = "Unsupported Bend Location Type";
 /// `HemFeature` string region (`180b04550`); §8.1 confirms the failure, the exact
 /// add-path message is UNCERTAIN SM-28.
 const UNSUPPORTED_DEFINITION_MSG: &str = "Unsupported Hem Feature Definition Type";
-/// §8 add path null-value literals (`180b05488`–`180b054e8`; shared with the setters,
-/// per-setter attribution UNCERTAIN SM-29).
-const INVALID_LENGTH_MSG: &str = "Invalid length distance";
-const INVALID_GAP_MSG: &str = "Invalid gap distance";
-const INVALID_RADIUS_MSG: &str = "Invalid radius distance";
-const INVALID_ANGLE_MSG: &str = "Invalid angle distance";
-const INVALID_SETBACK_MSG: &str = "Invalid setback distance";
+/// §8.2/§8.3: the per-value null literals of every `set*Hem` and `redefineAs*` —
+/// verified on all six input setters. The product's input→definition conversion
+/// re-checks the stored values with an "Invalid … distance" family (source lines
+/// 0x2c4–0x2e9); this model resolves values in the setters, so the distance family
+/// has no modeled use. The double-hem setback reuses the length literal — there is
+/// no "Invalid setback argument" string.
+const INVALID_LENGTH_ARG_MSG: &str = "Invalid length argument";
+const INVALID_GAP_ARG_MSG: &str = "Invalid gap argument";
+const INVALID_RADIUS_ARG_MSG: &str = "Invalid radius argument";
+const INVALID_ANGLE_ARG_MSG: &str = "Invalid angle argument";
 /// §8.5: the fixed flat-hem gap the compute writes (not a parameter).
 const FLAT_HEM_GAP_CM: f64 = 0.002;
 /// §8.4: the per-type definition member guards.
@@ -340,8 +346,8 @@ impl HemFeatureInput {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
+        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_ARG_MSG))?;
+        let length = check_value(length, INVALID_LENGTH_ARG_MSG)?;
         check_bend_position(bend_position)?;
         self.hem_type = HemFeatureDefinitionTypes::Flat;
         self.edge = Some(edge);
@@ -351,10 +357,11 @@ impl HemFeatureInput {
         Ok(true)
     }
 
-    /// `setOpenHem(edge, length, gap, isFlipped, bendPositionType)` (§8.2). The
-    /// verified open-setter literal "InternalValidationError : brepEdge->edge()"
-    /// (code 2) is the edge-resolution failure of the raw setter; the typed model
-    /// cannot represent it (UNCERTAIN SM-29).
+    /// `setOpenHem(edge, length, gap, isFlipped, bendPositionType)` (§8.2): the null
+    /// edge/length/gap and bend-position rejections use the verified "Invalid …
+    /// argument" family. The raw setter additionally has an edge-resolution failure
+    /// ("InternalValidationError : brepEdge->edge()", code 2) that needs a raw pointer
+    /// the typed model cannot represent.
     pub fn set_open_hem(
         &mut self,
         edge: Option<EdgeId>,
@@ -363,9 +370,9 @@ impl HemFeatureInput {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
+        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_ARG_MSG))?;
+        let length = check_value(length, INVALID_LENGTH_ARG_MSG)?;
+        let gap = check_value(gap, INVALID_GAP_ARG_MSG)?;
         check_bend_position(bend_position)?;
         self.hem_type = HemFeatureDefinitionTypes::Open;
         self.edge = Some(edge);
@@ -375,10 +382,9 @@ impl HemFeatureInput {
         Ok(true)
     }
 
-    /// `setRolledHem(edge, radius, angle, isFlipped, bendPositionType)` (§8.2). The
-    /// rolled cluster carries the verified literal "Invalid radius argument"
-    /// (`180b05268`); the modeled null-radius rejection uses the "Invalid … distance"
-    /// family instead (UNCERTAIN SM-29).
+    /// `setRolledHem(edge, radius, angle, isFlipped, bendPositionType)` (§8.2): the
+    /// null radius/angle rejections use the verified "Invalid radius argument"
+    /// (`180b05268`) and "Invalid angle argument" literals.
     pub fn set_rolled_hem(
         &mut self,
         edge: Option<EdgeId>,
@@ -387,9 +393,9 @@ impl HemFeatureInput {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        let radius = check_value(radius, INVALID_RADIUS_MSG)?;
-        let angle = check_value(angle, INVALID_ANGLE_MSG)?;
+        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_ARG_MSG))?;
+        let radius = check_value(radius, INVALID_RADIUS_ARG_MSG)?;
+        let angle = check_value(angle, INVALID_ANGLE_ARG_MSG)?;
         check_bend_position(bend_position)?;
         self.hem_type = HemFeatureDefinitionTypes::Rolled;
         self.edge = Some(edge);
@@ -410,10 +416,10 @@ impl HemFeatureInput {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
-        let radius = check_value(radius, INVALID_RADIUS_MSG)?;
+        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_ARG_MSG))?;
+        let length = check_value(length, INVALID_LENGTH_ARG_MSG)?;
+        let gap = check_value(gap, INVALID_GAP_ARG_MSG)?;
+        let radius = check_value(radius, INVALID_RADIUS_ARG_MSG)?;
         check_bend_position(bend_position)?;
         self.hem_type = HemFeatureDefinitionTypes::Rope;
         self.edge = Some(edge);
@@ -438,10 +444,12 @@ impl HemFeatureInput {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        let radius = check_value(radius, INVALID_RADIUS_MSG)?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
+        // The product checks length, gap, then radius (source lines 0x218–0x21a),
+        // not the argument order.
+        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_ARG_MSG))?;
+        let length = check_value(length, INVALID_LENGTH_ARG_MSG)?;
+        let gap = check_value(gap, INVALID_GAP_ARG_MSG)?;
+        let radius = check_value(radius, INVALID_RADIUS_ARG_MSG)?;
         check_bend_position(bend_position)?;
         self.hem_type = HemFeatureDefinitionTypes::Teardrop;
         self.edge = Some(edge);
@@ -466,10 +474,11 @@ impl HemFeatureInput {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let setback = check_value(setback, INVALID_SETBACK_MSG)?;
+        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_ARG_MSG))?;
+        let gap = check_value(gap, INVALID_GAP_ARG_MSG)?;
+        let length = check_value(length, INVALID_LENGTH_ARG_MSG)?;
+        // The product reuses the length literal for the setback slot (line 0x264).
+        let setback = check_value(setback, INVALID_LENGTH_ARG_MSG)?;
         check_bend_position(bend_position)?;
         self.hem_type = HemFeatureDefinitionTypes::Double;
         self.edge = Some(edge);
@@ -794,7 +803,7 @@ impl HemFeature {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
+        let length = check_value(length, INVALID_LENGTH_ARG_MSG)?;
         check_bend_position(bend_position)?;
         self.definition.parameters = Some(HemParameters::Flat { length });
         self.definition.hem_type = HemFeatureDefinitionTypes::Flat;
@@ -811,8 +820,8 @@ impl HemFeature {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
+        let length = check_value(length, INVALID_LENGTH_ARG_MSG)?;
+        let gap = check_value(gap, INVALID_GAP_ARG_MSG)?;
         check_bend_position(bend_position)?;
         self.definition.parameters = Some(HemParameters::Open { gap, length });
         self.definition.hem_type = HemFeatureDefinitionTypes::Open;
@@ -829,8 +838,8 @@ impl HemFeature {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let radius = check_value(radius, INVALID_RADIUS_MSG)?;
-        let angle = check_value(angle, INVALID_ANGLE_MSG)?;
+        let radius = check_value(radius, INVALID_RADIUS_ARG_MSG)?;
+        let angle = check_value(angle, INVALID_ANGLE_ARG_MSG)?;
         check_bend_position(bend_position)?;
         self.definition.parameters = Some(HemParameters::Rolled { radius, angle });
         self.definition.hem_type = HemFeatureDefinitionTypes::Rolled;
@@ -848,9 +857,9 @@ impl HemFeature {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
-        let radius = check_value(radius, INVALID_RADIUS_MSG)?;
+        let length = check_value(length, INVALID_LENGTH_ARG_MSG)?;
+        let gap = check_value(gap, INVALID_GAP_ARG_MSG)?;
+        let radius = check_value(radius, INVALID_RADIUS_ARG_MSG)?;
         check_bend_position(bend_position)?;
         self.definition.parameters = Some(HemParameters::Rope {
             radius,
@@ -873,9 +882,11 @@ impl HemFeature {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let radius = check_value(radius, INVALID_RADIUS_MSG)?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
+        // The product checks length, gap, then radius (setTeardropHem source lines
+        // 0x218–0x21a); the edge slot is the kept hemEdge, never null here.
+        let length = check_value(length, INVALID_LENGTH_ARG_MSG)?;
+        let gap = check_value(gap, INVALID_GAP_ARG_MSG)?;
+        let radius = check_value(radius, INVALID_RADIUS_ARG_MSG)?;
         check_bend_position(bend_position)?;
         self.definition.parameters = Some(HemParameters::Teardrop {
             radius,
@@ -898,9 +909,10 @@ impl HemFeature {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let setback = check_value(setback, INVALID_SETBACK_MSG)?;
+        let gap = check_value(gap, INVALID_GAP_ARG_MSG)?;
+        let length = check_value(length, INVALID_LENGTH_ARG_MSG)?;
+        // The product reuses the length literal for the setback slot (line 0x264).
+        let setback = check_value(setback, INVALID_LENGTH_ARG_MSG)?;
         check_bend_position(bend_position)?;
         self.definition.parameters = Some(HemParameters::Double {
             gap,
@@ -1194,14 +1206,14 @@ mod tests {
 
     #[test]
     fn null_values_are_rejected_with_their_literals() {
-        // §1.10: each set*Hem rejects null value arguments. The modeled literals are
-        // the "Invalid … distance" family (per-setter attribution UNCERTAIN SM-29).
+        // §1.10/§8.2: each set*Hem rejects null value arguments with the verified
+        // "Invalid … argument" family (decompiled setter bodies, e.g. flat 180727bf0).
         let mut input = HemFeatureInput::new();
         let err = input
             .set_flat_hem(Some(edge()), None, false, BendPositionTypes::StartEdge)
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Invalid length distance");
+        assert_eq!(err.message(), "Invalid length argument");
 
         let err = input
             .set_open_hem(
@@ -1212,7 +1224,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
             )
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid gap distance");
+        assert_eq!(err.message(), "Invalid gap argument");
 
         let err = input
             .set_rolled_hem(
@@ -1223,7 +1235,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
             )
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid radius distance");
+        assert_eq!(err.message(), "Invalid radius argument");
 
         let err = input
             .set_rolled_hem(
@@ -1234,7 +1246,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
             )
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid angle distance");
+        assert_eq!(err.message(), "Invalid angle argument");
 
         let err = input
             .set_double_hem(
@@ -1246,14 +1258,14 @@ mod tests {
                 BendPositionTypes::StartEdge,
             )
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid setback distance");
+        // The setback slot reuses the length literal (source line 0x264).
+        assert_eq!(err.message(), "Invalid length argument");
 
-        // A null edge is rejected too ("Invalid edge."; unrepresentable through the
-        // typed setter path is modeled with Option, so it is reachable here).
+        // A null edge is rejected with the setter's "Invalid edge argument" literal.
         let err = input
             .set_flat_hem(None, Some(real(2.0)), false, BendPositionTypes::StartEdge)
             .unwrap_err();
-        assert_eq!(err.message(), "Invalid edge.");
+        assert_eq!(err.message(), "Invalid edge argument");
     }
 
     #[test]
@@ -1350,7 +1362,7 @@ mod tests {
             .redefine_as_open_hem(None, Some(real(0.2)), false, BendPositionTypes::StartEdge)
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Invalid length distance");
+        assert_eq!(err.message(), "Invalid length argument");
         // Still flat after the failed redefine.
         assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Flat);
 
