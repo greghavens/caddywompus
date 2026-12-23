@@ -22,6 +22,7 @@ pub mod body_tree;
 mod compound;
 mod dimensions;
 mod do_solve;
+mod edges;
 mod groups;
 mod least_motion;
 pub(crate) mod linsolve;
@@ -519,6 +520,8 @@ pub struct ConstraintSystem {
     dim_reference: std::collections::BTreeSet<usize>,
     /// The geometry kind each body was given by [`Self::initialize`], by body index.
     body_kinds: HashMap<usize, body_kinds::BodyKind>,
+    /// The precedence of each system constraint as last built, by handle id.
+    precedences: HashMap<usize, u8>,
 }
 
 impl Default for ConstraintSystem {
@@ -594,6 +597,7 @@ impl ConstraintSystem {
             dims_saved: None,
             dim_reference: std::collections::BTreeSet::new(),
             body_kinds: HashMap::new(),
+            precedences: HashMap::new(),
         }
     }
 

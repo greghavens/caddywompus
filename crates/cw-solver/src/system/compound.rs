@@ -60,6 +60,8 @@ pub(super) struct Helper {
     pub stands_for: Vec<usize>,
     /// Its creation stamp, on the same count as the user bodies'.
     pub born: u64,
+    /// Its geometry kind (see [`ConstraintSystem::initialize`]).
+    pub kind: super::body_kinds::BodyKind,
 }
 
 /// What the preparation pass knows of one constraint.
@@ -256,6 +258,7 @@ impl ConstraintSystem {
             group: false,
             stands_for: Vec::new(),
             born,
+            kind: super::body_kinds::BodyKind::None,
         });
         key
     }
@@ -306,6 +309,18 @@ impl ConstraintSystem {
         for id in zeroed {
             self.modes.remove(&id);
         }
+        self.build_all();
+    }
+
+    /// Builds again every group and constraint that changed since its last build (see
+    /// [`Self::build_all`]).
+    pub fn rebuild(&mut self) {
+        self.build_all();
+    }
+
+    /// Builds every group, then every constraint (see [`Self::prepare_one`]), then updates
+    /// the precedences.
+    pub(super) fn build_all(&mut self) {
         // Groups are built before any constraint is prepared.
         self.build_groups();
         let items: Vec<(usize, Constraint2D, bool)> = self
@@ -316,6 +331,7 @@ impl ConstraintSystem {
         for (id, c, sense) in items {
             self.prepare_one(id, &c, sense);
         }
+        self.update_precedences();
     }
 
     /// Prepares one constraint (a handle, or a compound nested in another under its
