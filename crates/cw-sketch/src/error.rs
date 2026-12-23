@@ -213,6 +213,7 @@ impl SketchError {
                 "radius" => "radius has an unacceptable value",
                 "normal" => "normal has an unacceptable value",
                 "angle" => "angle has an unacceptable value",
+                "fullFilename" => "the file name is empty",
                 // The §8 curve creators' argument checks: ellipse-arc axes and sweep,
                 // endpoints, conic rho and apex, control-point-spline degree.
                 "majorAxis" => "majorAxis has an unacceptable value",
