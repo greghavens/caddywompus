@@ -114,9 +114,30 @@ pub struct CopperWire {
     pub(crate) width: i32,
     pub(crate) curve: f64,
     pub(crate) locked: bool,
+    pub(crate) cap_styles: crate::outline::CapStyles,
 }
 
 impl CopperWire {
+    /// End styles (round end and join, automatic caps for a new wire).
+    #[must_use]
+    pub fn cap_styles(&self) -> crate::outline::CapStyles {
+        self.cap_styles
+    }
+    /// Sets the end styles.
+    pub fn set_cap_styles(&mut self, styles: crate::outline::CapStyles) {
+        self.cap_styles = styles;
+    }
+    /// The wire as its outline needs it (its curve in millionths of a degree).
+    #[must_use]
+    pub fn shape(&self) -> crate::outline::WireShape {
+        crate::outline::WireShape {
+            start: (self.start.x(), self.start.y()),
+            end: (self.end.x(), self.end.y()),
+            width: self.width,
+            curve: crate::outline::round(self.curve * 1_000_000.0),
+            styles: self.cap_styles,
+        }
+    }
     /// The wire's id.
     #[must_use]
     pub fn id(&self) -> WireId {
@@ -1628,6 +1649,7 @@ impl Board {
             width,
             curve,
             locked: false,
+            cap_styles: crate::outline::CapStyles::default(),
         });
         id
     }
@@ -2856,6 +2878,27 @@ mod tests {
             .unwrap();
         assert_eq!(r.split_wires.len(), 2);
         assert_eq!(b.copper().signal_wires(s).len(), 3);
+    }
+
+    #[test]
+    fn copper_wires_carry_end_styles_into_their_outline_shape() {
+        let (mut b, s, _, _) = board();
+        b.route_path(s, &[p(mil2u(50.0), 0), p(mil2u(450.0), 0)], 1, mil2u(10.0))
+            .unwrap();
+        let w = b.copper().signal_wires(s)[0].clone();
+        assert_eq!(w.cap_styles(), crate::outline::CapStyles::default());
+        let mut c = w.clone();
+        c.curve = -45.5;
+        let shape = c.shape();
+        assert_eq!(shape.curve, -45_500_000);
+        assert_eq!(shape.start, (mil2u(50.0), 0));
+        assert_eq!(shape.width, mil2u(10.0));
+        c.set_cap_styles(crate::outline::CapStyles {
+            end_cap: 0,
+            join: 1,
+            setting: 2,
+        });
+        assert_eq!(c.shape().styles.setting, 2);
     }
 
     #[test]

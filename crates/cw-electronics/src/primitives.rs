@@ -99,6 +99,7 @@ pub struct DrawWire {
     pub(crate) style: WireStyles,
     pub(crate) curve: f64,
     pub(crate) locked: bool,
+    pub(crate) cap_styles: crate::outline::CapStyles,
 }
 
 /// The arc of a curved wire (§13.10).
@@ -161,6 +162,27 @@ fn arc_geometry(a: EcadPoint2D, b: EcadPoint2D, curve: f64) -> (f64, f64, f64) {
 }
 
 impl DrawWire {
+    /// End styles for the outline (round end and join, automatic caps for a new
+    /// wire); kept apart from [`DrawWire::cap`].
+    #[must_use]
+    pub fn cap_styles(&self) -> crate::outline::CapStyles {
+        self.cap_styles
+    }
+    /// Sets the end styles.
+    pub fn set_cap_styles(&mut self, styles: crate::outline::CapStyles) {
+        self.cap_styles = styles;
+    }
+    /// The wire as its outline needs it (its curve in millionths of a degree).
+    #[must_use]
+    pub fn shape(&self) -> crate::outline::WireShape {
+        crate::outline::WireShape {
+            start: (self.start.x(), self.start.y()),
+            end: (self.end.x(), self.end.y()),
+            width: self.width,
+            curve: crate::outline::round(self.curve * 1_000_000.0),
+            styles: self.cap_styles,
+        }
+    }
     /// Id.
     #[must_use]
     pub fn id(&self) -> WireId {
@@ -611,6 +633,7 @@ fn edges_of(
             style: WireStyles::ContinuousWireStyle,
             curve: curves.get(i).copied().unwrap_or(0.0),
             locked: false,
+            cap_styles: crate::outline::CapStyles::default(),
         })
         .collect()
 }
@@ -1128,6 +1151,7 @@ impl Drawing {
             style: WireStyles::ContinuousWireStyle,
             curve: 0.0,
             locked: false,
+            cap_styles: crate::outline::CapStyles::default(),
         });
         Ok(id)
     }
@@ -1166,6 +1190,7 @@ impl Drawing {
                 style: WireStyles::ContinuousWireStyle,
                 curve: 0.0,
                 locked: false,
+                cap_styles: crate::outline::CapStyles::default(),
             });
             ids.push(id);
         }
@@ -2598,6 +2623,12 @@ mod tests {
         assert_eq!(
             (w.width(), w.cap(), w.style()),
             (SIX_MIL_U, Caps::RoundCap, WireStyles::ContinuousWireStyle)
+        );
+        assert_eq!(w.cap_styles(), crate::outline::CapStyles::default());
+        let shape = w.shape();
+        assert_eq!(
+            (shape.start, shape.end, shape.width, shape.curve),
+            ((0, 0), (100, 0), SIX_MIL_U, 0)
         );
         assert!(d.add_wire(&l, p(0, 0), p(0, 0), 21).is_err(), "ends differ");
         assert!(
