@@ -730,6 +730,24 @@ pub fn dimension_points(view: &EngineView) -> Vec<DimensionPoint> {
     out
 }
 
+/// The front view frame on an unscaled placement at the origin, for building engine views by
+/// hand in tests.
+#[cfg(test)]
+pub(crate) fn identity_frame() -> (crate::projection::ViewFrame, crate::geometry2d::Placement) {
+    (
+        crate::projection::ViewFrame {
+            x: Vector3::new(1.0, 0.0, 0.0),
+            y: Vector3::new(0.0, 1.0, 0.0),
+            z: Vector3::new(0.0, 0.0, 1.0),
+        },
+        crate::geometry2d::Placement {
+            anchor: Point2::ORIGIN,
+            origin: Point2::ORIGIN,
+            k: 1.0,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,22 +873,4 @@ mod tests {
         let groups: Vec<Vec<usize>> = dp.iter().map(|p| p.points.clone()).collect();
         assert_eq!(groups, vec![vec![1], vec![3], vec![0, 2]]);
     }
-}
-
-/// The front view frame on an unscaled placement at the origin, for building engine views by
-/// hand in tests.
-#[cfg(test)]
-pub(crate) fn identity_frame() -> (crate::projection::ViewFrame, crate::geometry2d::Placement) {
-    (
-        crate::projection::ViewFrame {
-            x: Vector3::new(1.0, 0.0, 0.0),
-            y: Vector3::new(0.0, 1.0, 0.0),
-            z: Vector3::new(0.0, 0.0, 1.0),
-        },
-        crate::geometry2d::Placement {
-            anchor: Point2::ORIGIN,
-            origin: Point2::ORIGIN,
-            k: 1.0,
-        },
-    )
 }
