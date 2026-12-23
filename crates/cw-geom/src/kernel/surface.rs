@@ -104,39 +104,68 @@ type V = [f64; 3];
 
 /// A surface as the kernel holds it.
 #[derive(Clone, Debug)]
-pub(crate) enum KernelSurface<'a> {
+pub enum KernelSurface<'a> {
+    /// A plane.
     Plane {
+        /// A point of the plane, at parameters `(0, 0)`.
         root: V,
+        /// The unit normal.
         normal: V,
+        /// The u derivative.
         u_deriv: V,
+        /// Whether v runs along `u × normal` rather than `normal × u`.
         reverse_v: bool,
     },
+    /// A cone, cylinder or one of their elliptical forms.
     Cone {
+        /// The centre of the base ellipse.
         centre: V,
+        /// The unit axis.
         normal: V,
+        /// The base ellipse's major axis, its length the major radius.
         major: V,
+        /// The ratio of the base ellipse's minor radius to its major.
         ratio: f64,
+        /// The sine of the half-angle.
         sine: f64,
+        /// The cosine of the half-angle.
         cosine: f64,
+        /// The u parameter scale.
         scale: f64,
+        /// Whether u runs the other way.
         reverse_u: bool,
     },
+    /// A sphere.
     Sphere {
+        /// The centre.
         centre: V,
+        /// The radius, negative for a sphere facing inwards.
         radius: f64,
+        /// The direction of the point at parameters `(0, 0)`.
         uv_oridir: V,
+        /// The direction of the pole at `u = π/2`.
         pole_dir: V,
+        /// Whether v runs the other way.
         reverse_v: bool,
     },
+    /// A torus.
     Torus {
+        /// The centre.
         centre: V,
+        /// The unit axis.
         normal: V,
+        /// The radius of the core circle.
         major_radius: f64,
+        /// The tube radius, negative for a torus facing inwards.
         minor_radius: f64,
+        /// The direction of the point at parameters `(0, 0)`.
         uv_oridir: V,
+        /// Whether v runs the other way.
         reverse_v: bool,
     },
+    /// A spline surface.
     Spline {
+        /// The spline.
         surface: &'a NurbsSurface,
     },
 }
@@ -144,8 +173,10 @@ pub(crate) enum KernelSurface<'a> {
 /// A point and its derivatives: `derivs[n - 1]` holds the `n + 1` derivatives of order `n`,
 /// from `∂ⁿ/∂uⁿ` to `∂ⁿ/∂vⁿ`.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SurfaceDerivs {
+pub struct SurfaceDerivs {
+    /// The point.
     pub point: V,
+    /// The derivatives, order by order.
     pub derivs: Vec<Vec<V>>,
 }
 
@@ -168,7 +199,7 @@ fn scale(a: V, s: f64) -> V {
 
 impl<'a> KernelSurface<'a> {
     /// The kernel's form of `surface`.
-    pub(crate) fn from_surface(surface: &'a Surface) -> Self {
+    pub fn from_surface(surface: &'a Surface) -> Self {
         match surface {
             Surface::Plane(p) => {
                 let (u, v) = p.param_axes();
@@ -225,7 +256,7 @@ impl<'a> KernelSurface<'a> {
     }
 
     /// The kernel's type number: 1 plane, 2 cone, 3 sphere, 4 torus, 5 spline.
-    pub(crate) fn type_id(&self) -> i32 {
+    pub fn type_id(&self) -> i32 {
         match self {
             Self::Plane { .. } => 1,
             Self::Cone { .. } => 2,
@@ -275,7 +306,7 @@ impl<'a> KernelSurface<'a> {
     }
 
     /// Whether `u` is periodic.
-    pub(crate) fn periodic_u(&self) -> bool {
+    pub fn periodic_u(&self) -> bool {
         match self {
             Self::Torus {
                 major_radius,
@@ -288,7 +319,7 @@ impl<'a> KernelSurface<'a> {
     }
 
     /// Whether `v` is periodic.
-    pub(crate) fn periodic_v(&self) -> bool {
+    pub fn periodic_v(&self) -> bool {
         match self {
             Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => true,
             Self::Spline { surface } => surface.is_periodic_v(),
@@ -297,7 +328,7 @@ impl<'a> KernelSurface<'a> {
     }
 
     /// The period in `u`, 0 when not periodic.
-    pub(crate) fn param_period_u(&self) -> f64 {
+    pub fn param_period_u(&self) -> f64 {
         match self {
             Self::Torus { .. } => {
                 if self.periodic_u() {
@@ -312,7 +343,7 @@ impl<'a> KernelSurface<'a> {
     }
 
     /// The period in `v`, 0 when not periodic.
-    pub(crate) fn param_period_v(&self) -> f64 {
+    pub fn param_period_v(&self) -> f64 {
         match self {
             Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => TAU,
             Self::Spline { surface } => surface.period_v().unwrap_or(0.0),
@@ -321,7 +352,7 @@ impl<'a> KernelSurface<'a> {
     }
 
     /// Whether `u` is closed.
-    pub(crate) fn closed_u(&self) -> bool {
+    pub fn closed_u(&self) -> bool {
         match self {
             Self::Torus {
                 major_radius,
@@ -334,7 +365,7 @@ impl<'a> KernelSurface<'a> {
     }
 
     /// Whether `v` is closed.
-    pub(crate) fn closed_v(&self) -> bool {
+    pub fn closed_v(&self) -> bool {
         match self {
             Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => true,
             Self::Spline { surface } => surface.is_closed_v(),
@@ -343,7 +374,7 @@ impl<'a> KernelSurface<'a> {
     }
 
     /// The `u` range (with no bounding box).
-    pub(crate) fn param_range_u(&self) -> Interval {
+    pub fn param_range_u(&self) -> Interval {
         match self {
             Self::Plane { .. } => Interval::unbounded(),
             Self::Cone {
@@ -385,7 +416,7 @@ impl<'a> KernelSurface<'a> {
     }
 
     /// The `v` range (with no bounding box).
-    pub(crate) fn param_range_v(&self) -> Interval {
+    pub fn param_range_v(&self) -> Interval {
         match self {
             Self::Plane { .. } => Interval::unbounded(),
             Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => Interval::new(-PI, PI),
@@ -447,7 +478,7 @@ impl<'a> KernelSurface<'a> {
     }
 
     /// The parameters of `pos` (a point on or near the surface), near `guess` when given.
-    pub(crate) fn param(&self, pos: V, guess: Option<[f64; 2]>) -> [f64; 2] {
+    pub fn param(&self, pos: V, guess: Option<[f64; 2]>) -> [f64; 2] {
         match self {
             Self::Plane {
                 root,
@@ -729,7 +760,7 @@ impl<'a> KernelSurface<'a> {
     /// The foot of the perpendicular from `pos` to the surface and the unit normal there,
     /// choosing among several feet the one near `guess` when given. `None` for the surfaces
     /// whose feet are found through the point cache instead.
-    pub(crate) fn point_perp(&self, pos: V, guess: Option<[f64; 2]>) -> Option<(V, V)> {
+    pub fn point_perp(&self, pos: V, guess: Option<[f64; 2]>) -> Option<(V, V)> {
         match self {
             Self::Plane {
                 root, normal: n, ..
@@ -952,7 +983,7 @@ impl<'a> KernelSurface<'a> {
     /// its radial direction and the torus the normal at its point. The other surfaces take the
     /// cross product of the first derivatives (of the unit first derivatives where that
     /// vanishes), reversed on a left-handed surface.
-    pub(crate) fn eval_normal(&self, uv: [f64; 2]) -> Option<V> {
+    pub fn eval_normal(&self, uv: [f64; 2]) -> Option<V> {
         match self {
             Self::Plane { normal, .. } => Some(*normal),
             Self::Sphere {
@@ -1008,9 +1039,86 @@ impl<'a> KernelSurface<'a> {
         }
     }
 
+    /// The point and its first `nd` (at most 2) orders of derivatives at `(u, v)` by the
+    /// kernel's shorter evaluator, the one a law over a surface reads. It rounds as
+    /// [`Self::evaluate`] does on every surface but the torus, which folds its radii first:
+    /// with `A′ = |ρ|·cos u + A`, `P = E·A′ + C + (|ρ| sin u)·N`, `P_u = (E·(−sin u) +
+    /// cos u·N)·|ρ|`, `P_v = E′·A′`, `P_uu = (E·(−cos u) − sin u·N)·|ρ|`,
+    /// `P_uv = (E′·(−sin u))·|ρ|` and `P_vv = E·(−A′)`.
+    pub fn eval(&self, uv: [f64; 2], nd: usize) -> Option<SurfaceDerivs> {
+        let nd = nd.min(2);
+        match self {
+            Self::Torus {
+                centre,
+                normal: n,
+                major_radius,
+                minor_radius,
+                uv_oridir,
+                reverse_v,
+            } => {
+                let (su, cu) = (uv[0].sin(), uv[0].cos());
+                let (sv, cv) = (uv[1].sin(), uv[1].cos());
+                let o = super::cvec::normalise(*uv_oridir);
+                let mut w = [
+                    o[2] * n[1] - o[1] * n[2],
+                    o[0] * n[2] - o[2] * n[0],
+                    o[1] * n[0] - o[0] * n[1],
+                ];
+                if *reverse_v {
+                    w = neg(w);
+                }
+                let r = minor_radius.abs();
+                let e = [
+                    o[0] * cv + w[0] * sv,
+                    o[1] * cv + w[1] * sv,
+                    o[2] * cv + w[2] * sv,
+                ];
+                let a = r * cu + major_radius;
+                let msv = -sv;
+                let ep = [
+                    o[0] * msv + w[0] * cv,
+                    o[1] * msv + w[1] * cv,
+                    o[2] * msv + w[2] * cv,
+                ];
+                let h = r * su;
+                let point = [
+                    e[0] * a + centre[0] + h * n[0],
+                    e[1] * a + centre[1] + h * n[1],
+                    e[2] * a + centre[2] + h * n[2],
+                ];
+                let mut derivs = Vec::new();
+                if nd >= 1 {
+                    let msu = -su;
+                    derivs.push(vec![
+                        [
+                            (e[0] * msu + cu * n[0]) * r,
+                            (e[1] * msu + cu * n[1]) * r,
+                            (e[2] * msu + cu * n[2]) * r,
+                        ],
+                        [ep[0] * a, ep[1] * a, ep[2] * a],
+                    ]);
+                }
+                if nd >= 2 {
+                    let (mcu, msu, ma) = (-cu, -su, -a);
+                    derivs.push(vec![
+                        [
+                            (e[0] * mcu - su * n[0]) * r,
+                            (e[1] * mcu - su * n[1]) * r,
+                            (e[2] * mcu - su * n[2]) * r,
+                        ],
+                        [ep[0] * msu * r, ep[1] * msu * r, ep[2] * msu * r],
+                        [e[0] * ma, e[1] * ma, e[2] * ma],
+                    ]);
+                }
+                Some(SurfaceDerivs { point, derivs })
+            }
+            _ => self.evaluate(uv, nd).map(|(d, _)| d),
+        }
+    }
+
     /// The point and its first `nd` orders of derivatives at `(u, v)`; returns the number of
     /// orders evaluated, `None` when the surface cannot be evaluated.
-    pub(crate) fn evaluate(&self, uv: [f64; 2], nd: usize) -> Option<(SurfaceDerivs, usize)> {
+    pub fn evaluate(&self, uv: [f64; 2], nd: usize) -> Option<(SurfaceDerivs, usize)> {
         match self {
             Self::Plane {
                 root,

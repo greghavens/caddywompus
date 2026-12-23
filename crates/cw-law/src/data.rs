@@ -7,6 +7,9 @@
 
 use std::rc::Rc;
 
+use cw_geom::Surface;
+use cw_geom::kernel::curve::KernelCurve;
+
 use crate::interval::Interval;
 use crate::law::Law;
 use crate::transf::Transf;
@@ -50,6 +53,15 @@ impl DataKind {
     }
 }
 
+/// The geometry a curve or surface item holds.
+#[derive(Debug, Clone)]
+pub enum Geometry {
+    /// A curve.
+    Curve(Rc<KernelCurve>),
+    /// A surface.
+    Surface(Rc<Surface>),
+}
+
 /// One data item.
 #[derive(Debug, Clone)]
 pub struct LawData {
@@ -59,6 +71,7 @@ pub struct LawData {
     range: (f64, f64),
     uv: (Interval, Interval),
     transf: Option<Transf>,
+    geometry: Option<Geometry>,
     /// The item's identity: copies of one item share it, as the kernel shares one item.
     token: Rc<()>,
 }
@@ -76,6 +89,7 @@ impl LawData {
             range: NO_RANGE,
             uv: NO_UV,
             transf: None,
+            geometry: None,
             token: Rc::new(()),
         }
     }
@@ -97,6 +111,7 @@ impl LawData {
             range: NO_RANGE,
             uv: NO_UV,
             transf: None,
+            geometry: None,
             token: Rc::new(()),
         }
     }
@@ -110,6 +125,7 @@ impl LawData {
             range: NO_RANGE,
             uv: NO_UV,
             transf: None,
+            geometry: None,
             token: Rc::new(()),
         }
     }
@@ -123,6 +139,7 @@ impl LawData {
             range: NO_RANGE,
             uv: NO_UV,
             transf: None,
+            geometry: None,
             token: Rc::new(()),
         }
     }
@@ -141,6 +158,28 @@ impl LawData {
             uv: (u, v),
             ..Self::new(DataKind::Surface)
         }
+    }
+
+    /// A curve item (`EDGE`, or a swept edge) holding `curve` over the parameter range
+    /// `start` to `end`.
+    pub fn with_curve(kind: DataKind, curve: KernelCurve, start: f64, end: f64) -> Self {
+        Self {
+            geometry: Some(Geometry::Curve(Rc::new(curve))),
+            ..Self::curve(kind, start, end)
+        }
+    }
+
+    /// A surface item holding `surface` over the parameter intervals `u` and `v`.
+    pub fn with_surface(surface: Surface, u: Interval, v: Interval) -> Self {
+        Self {
+            geometry: Some(Geometry::Surface(Rc::new(surface))),
+            ..Self::surface(u, v)
+        }
+    }
+
+    /// The geometry the item holds, if any.
+    pub const fn geometry(&self) -> Option<&Geometry> {
+        self.geometry.as_ref()
     }
 
     /// For spline data, the coordinates of its values; for a pattern, its laws' inputs.

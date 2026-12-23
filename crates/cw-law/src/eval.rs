@@ -12,6 +12,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use crate::cyclide::{self, Cyc};
+use crate::data::{DataKind, LawData};
 use crate::law::{Kind, Law};
 use crate::problem::{LawError, Problems, Result, Session, truncate};
 use crate::registry::Class;
@@ -161,9 +162,98 @@ pub(crate) fn eval_p(
                 (Some(t), false) => t.position(v).to_vec(),
             })
         }
-        Kind::UnaryData { .. } | Kind::MultipleData { .. } => {
-            Err(LawError::Unported("evaluating a law over geometry"))
+        Kind::UnaryData { class, data } => unary_data(*class, data.as_ref(), x, side),
+        Kind::MultipleData { class, data } => multiple_data(p, *class, data, x, side),
+    }
+}
+
+const NO_DATA: LawError = LawError::Crash("a missing data item is used");
+
+/// The side a data law passes on to its item: the caller's, or none (0).
+fn side_of(side: Option<i32>) -> i32 {
+    side.unwrap_or(0)
+}
+
+/// The laws over one data item.
+fn unary_data(
+    class: Class,
+    data: Option<&LawData>,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
+    use crate::geometry as g;
+    let item = data.ok_or(NO_DATA)?;
+    match class {
+        Class::Curve | Class::MinrotRail if item.kind() != DataKind::Wire => {
+            Ok(g::curve_eval(item, input(x, 0)?, 0, side_of(side))?.to_vec())
         }
+        Class::DistanceI | Class::IntersectI if item.kind() != DataKind::Wire => {
+            let (a, b) = (input(x, 0)?, input(x, 1)?);
+            let p = g::curve_eval(item, a, 0, side_of(side))?;
+            let q = g::curve_eval(item, b, 0, side_of(side))?;
+            let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+            if class == Class::DistanceI {
+                Ok(vec![(d[1] * d[1] + d[0] * d[0] + d[2] * d[2]).sqrt()])
+            } else {
+                let dt = a - b;
+                // The negated comparison keeps the kernel's outcome for NaN.
+                #[allow(clippy::neg_cmp_op_on_partial_ord)]
+                let close = !(crate::interval::RESABS <= dt.abs());
+                if close {
+                    Ok(vec![10_000_000_000.0])
+                } else {
+                    Ok(vec![(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / (dt * dt)])
+                }
+            }
+        }
+        Class::Surface if item.kind() == DataKind::Surface => {
+            Ok(g::surface_eval(item, [input(x, 0)?, input(x, 1)?])?
+                .point
+                .to_vec())
+        }
+        Class::Bs3Surface if item.kind() == DataKind::Surface => {
+            Ok(g::surface_spline_position(item, [input(x, 0)?, input(x, 1)?])?.to_vec())
+        }
+        _ => Err(LawError::Unported(
+            "evaluating a law over this kind of item",
+        )),
+    }
+}
+
+/// The laws over a data item and laws (the order of a derivative, a parameter law).
+fn multiple_data(
+    p: &mut dyn Problems,
+    class: Class,
+    data: &[LawData],
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
+    use crate::geometry as g;
+    let item = data.first().ok_or(NO_DATA)?;
+    let held = |i: usize| -> Result<&Law> { data.get(i).and_then(LawData::held_law).ok_or(NO_LAW) };
+    match class {
+        Class::Dcurve if item.kind() != DataKind::Wire => {
+            let which = truncate(eval1(p, held(1)?, 1.0)?);
+            Ok(g::curve_eval(item, input(x, 0)?, which, side_of(side))?.to_vec())
+        }
+        Class::Dsurface if item.kind() == DataKind::Surface => {
+            let du = truncate(eval1(p, held(1)?, 0.0)?);
+            let dv = truncate(eval1(p, held(2)?, 0.0)?);
+            let d = g::surface_eval(item, [input(x, 0)?, input(x, 1)?])?;
+            let v = match (du, dv) {
+                (0, 0) => d.point,
+                (0, 1) => d.derivs[0][1],
+                (0, 2) => d.derivs[1][2],
+                (1, 0) => d.derivs[0][0],
+                (1, 1) => d.derivs[1][1],
+                (2, 0) => d.derivs[1][0],
+                _ => return Err(hard(0x17701)),
+            };
+            Ok(v.to_vec())
+        }
+        _ => Err(LawError::Unported(
+            "evaluating a law over this kind of item",
+        )),
     }
 }
 
