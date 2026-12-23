@@ -761,6 +761,9 @@ impl Sketch {
         if is_driving && self.has_driving_twin(&kind, None) {
             return Err(SketchError::InvalidGeometry("dimension_duplicate"));
         }
+        if is_driving && let Some(Err(e)) = self.clone().solve_new_dimension(None, &kind, value) {
+            return Err(e);
+        }
         let id = self.next_dimension_id;
         self.next_dimension_id += 1;
         let dimension = SketchDimension {
@@ -1098,6 +1101,9 @@ impl Sketch {
         if !value.is_finite() || value <= 0.0 {
             return Err(SketchError::InvalidArgument("dimensionValue"));
         }
+        if let Some(Err(e)) = self.clone().solve_dimension_value(id, value) {
+            return Err(e);
+        }
         self.drive_dimension(id, &kind, value)?;
         if let Some(d) = self.dimensions.iter_mut().find(|d| d.id == id) {
             d.value = value;
@@ -1116,17 +1122,21 @@ impl Sketch {
         id: DimensionId,
         is_driving: bool,
     ) -> Result<(), SketchError> {
-        let (kind, current) = self
+        let (kind, current, value) = self
             .dimensions
             .iter()
             .find(|d| d.id == id)
-            .map(|d| (d.kind.clone(), d.is_driving))
+            .map(|d| (d.kind.clone(), d.is_driving, d.value))
             .ok_or(SketchError::Deleted)?;
         if current == is_driving {
             return Ok(());
         }
         if is_driving && self.has_driving_twin(&kind, Some(id)) {
             return Err(SketchError::InvalidGeometry("dimension_over_constrained"));
+        }
+        if is_driving && let Some(Err(e)) = self.clone().solve_new_dimension(Some(id), &kind, value)
+        {
+            return Err(e);
         }
         match self.dimensions.iter_mut().find(|d| d.id == id) {
             None => Err(SketchError::Deleted),
@@ -1244,8 +1254,14 @@ mod tests {
             .add_distance_dimension(a, b, DimensionOrientations::Horizontal, ORIGIN, true)
             .expect("horizontal");
         assert_eq!(horizontal.value(), 3.0);
+        // With the aligned and horizontal distances driving, the vertical one is implied
+        // (over-constrained); as a driven dimension it measures.
+        assert_eq!(
+            s.add_distance_dimension(a, b, DimensionOrientations::Vertical, ORIGIN, true),
+            Err(SketchError::InvalidGeometry("over_constrained"))
+        );
         let vertical = s
-            .add_distance_dimension(a, b, DimensionOrientations::Vertical, ORIGIN, true)
+            .add_distance_dimension(a, b, DimensionOrientations::Vertical, ORIGIN, false)
             .expect("vertical");
         assert_eq!(vertical.value(), 4.0);
         // §10.3 accessors.
@@ -1776,7 +1792,7 @@ mod tests {
     fn dimensions_collection_view() {
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
-        let b = push_point(&mut s, Point3::new(1.0, 0.0, 0.0));
+        let b = push_point(&mut s, Point3::new(1.0, 2.0, 0.0));
         s.add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, true)
             .expect("d1");
         s.add_distance_dimension(a, b, DimensionOrientations::Horizontal, ORIGIN, true)
@@ -2030,7 +2046,7 @@ mod tests {
     fn duplicate_check_compares_class_and_geometry() {
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
-        let b = push_point(&mut s, Point3::new(1.0, 0.0, 0.0));
+        let b = push_point(&mut s, Point3::new(1.0, 2.0, 0.0));
         s.add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, true)
             .expect("aligned");
         // Horizontal is a different class.
