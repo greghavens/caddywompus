@@ -892,11 +892,12 @@ fn hem_redefine_residue_u70() {
     assert!(feature.definition().is_flipped());
 }
 
-/// SM-32: the rip naming convention is flange/hem analogy — no rip-name
-/// measurement exists (the §22.1 runs measure `BaseFlange2`/`EdgeFlange2`, not
-/// rips).
+/// SM-32 settled: the rip base name is "Rip" — verified from the rip feature
+/// constructor (immediate in the `DcRipFeature` constructor, string-table key
+/// "FeatureSheetMetalRip", stored in the same name member as the flange names).
+/// The per-metatype counter composition yields "Rip2", … for later instances;
+/// the first instance is plain, matching the flange/hem convention.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rip_default_naming() {
     use cw_sheetmetal::rip::RipFeatures;
 
