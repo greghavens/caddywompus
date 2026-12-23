@@ -280,7 +280,6 @@ impl Shell {
                 // The product starts a hole at 0.2 cm for both.
                 let unit = crate::grid_dialogs::active_unit(self).unit();
                 let start = short(unit.from_internal(0.2));
-                self.hole_sized = false;
                 self.feature_dialog = Some(FeatureDialog::Hole {
                     diameter: start.clone(),
                     depth: start,
@@ -440,10 +439,12 @@ impl Shell {
             .collect()
     }
 
-    /// The starting hole size (cm) for the first selected planar face.
-    fn first_hole_size(&mut self) -> Option<f64> {
+    /// The starting hole size (cm) for the first selected planar face, with a third of the
+    /// face's box diagonal.
+    fn first_hole_size(&mut self) -> Option<(f64, f64)> {
         let meshes = self.body_meshes();
         let rect = self.rect;
+        let pixels = (self.window_width as i64 / 10) as f64;
         let doc = self.app.documents.active()?;
         let picked = doc.selection.iter().find_map(|s| {
             meshes
@@ -451,7 +452,6 @@ impl Shell {
                 .iter()
                 .find(|f| f.plane.is_some() && face_id(f.body, f.face) == s.entity.id())
         })?;
-        let pixels = (rect.height / 10.0).floor();
         let size = viewport::pixel_size(&doc.camera, rect) * pixels;
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
@@ -462,11 +462,16 @@ impl Shell {
             }
         }
         let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
-        Some(if diagonal / 3.0 < size {
-            diagonal / 3.0
-        } else {
-            size
-        })
+        Some((size, diagonal / 3.0))
+    }
+
+    /// The design's distance increment in display units: the fixed Set Increments value, or
+    /// the snap ruler's adaptive step.
+    pub(crate) fn snap_increment(&self) -> f64 {
+        let unit = crate::grid_dialogs::active_unit(self);
+        let grid = &self.app.preferences.grid;
+        self.snap
+            .increment(grid.fixed_increments.then(|| grid.distance_increment(unit)))
     }
 
     /// The selected timeline features.
@@ -583,16 +588,21 @@ impl Shell {
         }
         let profiles = self.selected_profiles();
         let faces = self.selected_planar_faces();
-        // The product sizes a new hole when its face is first picked: a tenth of the view's
-        // height in pixels at the picked point, at most a third of the face's diagonal; the
-        // depth starts equal to the diameter.
+        // The product sizes a hole when a face is picked while its diameter is zero: the
+        // model length of a tenth of the main window's width in pixels at the picked point,
+        // rounded to the snap increment; the depth takes the rounded diameter; a diameter
+        // over a third of the face's box diagonal becomes that third, rounded.
         if let FeatureDialog::Hole { diameter, depth } = &mut dialog
-            && !self.hole_sized
-            && let Some(size) = self.first_hole_size()
+            && diameter.trim().parse::<f64>().is_ok_and(|d| d.abs() < 1e-6)
+            && let Some((size, third)) = self.first_hole_size()
         {
-            self.hole_sized = true;
-            let unit = crate::grid_dialogs::active_unit(self).unit();
-            *diameter = short(unit.from_internal(size));
+            let unit = crate::grid_dialogs::active_unit(self);
+            let increment = self.snap_increment();
+            let mut d = crate::snap::round_off(unit, increment, size);
+            if third < d {
+                d = crate::snap::round_off(unit, increment, third);
+            }
+            *diameter = short(unit.unit().from_internal(d));
             depth.clone_from(diameter);
         }
         let features = self.selected_features();

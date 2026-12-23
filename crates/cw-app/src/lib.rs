@@ -36,6 +36,7 @@ pub mod save_prompt;
 pub mod selection;
 pub mod shell;
 pub mod shortcuts;
+pub mod snap;
 pub mod theme;
 pub mod timeline;
 pub mod toolbars;

@@ -1014,6 +1014,11 @@ impl Shell {
             height: f64::from(canvas.height()),
         };
         let rect = self.rect;
+        if let Some(doc) = self.app.documents.active() {
+            let pixel = viewport::pixel_size(&doc.camera, rect);
+            let unit = doc.design().distance_display_units();
+            self.snap.view_changed(unit, pixel);
+        }
         painter.rect_filled(canvas, 0.0, env.background);
         let reversed = self.app.preferences.general.is_zoom_direction_reversed;
         let constrained =
