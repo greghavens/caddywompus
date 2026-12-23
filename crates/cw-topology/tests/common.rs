@@ -237,7 +237,7 @@ pub fn parts_from(
     bodies: &[Vec<u32>],
 ) -> TopologyParts {
     TopologyParts {
-        vertices: vertices.iter().map(|p| Vertex { point: *p }).collect(),
+        vertices: vertices.iter().map(|p| Vertex::new(*p)).collect(),
         edges: edges
             .iter()
             .map(|c| Edge {
@@ -246,6 +246,7 @@ pub fn parts_from(
                 end: VertexId::new(0),
                 reversed: false,
                 range: None,
+                coedge: None,
             })
             .collect(),
         coedges: coedges
