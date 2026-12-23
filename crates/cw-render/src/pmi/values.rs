@@ -531,12 +531,81 @@ impl DisplaySettings {
     }
 }
 
+/// The tolerance of the settings' "essentially" comparisons.
+const ESSENTIAL: f64 = 1e-8;
+
+fn essentially_equal(a: f64, b: f64) -> bool {
+    (a - b).abs() < ESSENTIAL
+}
+
+fn essentially_zero(a: f64) -> bool {
+    a.abs() <= ESSENTIAL && a.abs() != ESSENTIAL
+}
+
+fn essentially_greater(a: f64, b: f64) -> bool {
+    ESSENTIAL <= (a - b).abs() && b < a
+}
+
+fn essentially_less(a: f64, b: f64) -> bool {
+    ESSENTIAL <= (a - b).abs() && a < b
+}
+
+/// The application's PMI preferences a design's settings are seeded from when its first
+/// annotation is made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PmiPreferences {
+    /// Whether the annotation size follows the design's size.
+    pub use_automatic_annotation_size: bool,
+    /// The annotation size used otherwise (cm).
+    pub default_annotation_size: f64,
+    /// The default tolerance (cm).
+    pub default_annotation_tolerance: f64,
+}
+
+impl Default for PmiPreferences {
+    /// Automatic size on, 0.5 cm otherwise, tolerance 0.01 cm.
+    fn default() -> Self {
+        Self {
+            use_automatic_annotation_size: true,
+            default_annotation_size: 0.5,
+            default_annotation_tolerance: 0.01,
+        }
+    }
+}
+
+/// The automatic annotation size of a design (cm): 0.5 when it has no bodies, else 2.5 %
+/// of the diameter of their bounding box, rounded in the document's length unit
+/// (`cm_per_unit` cm each) to one significant digit and a tenth, with halves kept outside
+/// 1..2.
+#[must_use]
+pub fn automatic_annotation_size(box_diameter: Option<f64>, cm_per_unit: f64) -> f64 {
+    let Some(d) = box_diameter else {
+        return 0.5;
+    };
+    let x = d * 0.025 / cm_per_unit;
+    let p = 10.0_f64.powf(x.log10().floor());
+    let whole = (x / p).round();
+    let tenth = ((x / p) * 10.0).round() / 10.0;
+    let mut r = tenth;
+    if !(essentially_greater(x, 1.0) && essentially_less(x, 2.0))
+        && !essentially_equal((whole - tenth).abs(), 0.5)
+    {
+        r = whole;
+        if essentially_greater(tenth - 0.25, whole) && essentially_less(tenth - 0.5, whole) {
+            r = whole + 0.5;
+        }
+    }
+    p * r * cm_per_unit
+}
+
 /// `Design.pmiSettings`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PmiSettings {
-    /// `pmiStandardType`.
-    pub standard: PmiStandardType,
+    /// The standard set explicitly; `None` while it is inferred from the unit system.
+    standard: Option<PmiStandardType>,
     annotation_size: f64,
+    use_automatic_annotation_size: bool,
+    automatic_annotation_size: f64,
     default_tolerance: f64,
     default_precision: i32,
     /// `isLeadingZeroShown`.
@@ -546,12 +615,16 @@ pub struct PmiSettings {
 }
 
 impl Default for PmiSettings {
+    /// A new design's settings: the standard inferred, size 3 cm with automatic sizing on,
+    /// tolerance 0.01 cm, precision 3, leading zeros shown, trailing zeros hidden.
     fn default() -> Self {
         Self {
-            standard: PmiStandardType::Asme,
-            annotation_size: 0.35,
+            standard: None,
+            annotation_size: 3.0,
+            use_automatic_annotation_size: true,
+            automatic_annotation_size: 0.0,
             default_tolerance: 0.01,
-            default_precision: 2,
+            default_precision: 3,
             is_leading_zero_shown: true,
             is_trailing_zero_shown: false,
         }
@@ -559,22 +632,96 @@ impl Default for PmiSettings {
 }
 
 impl PmiSettings {
+    /// `pmiStandardType`: the standard set explicitly, else ASME for a design in an
+    /// imperial unit system and ISO otherwise.
+    #[must_use]
+    pub fn pmi_standard_type(&self, imperial: bool) -> PmiStandardType {
+        self.standard.unwrap_or(if imperial {
+            PmiStandardType::Asme
+        } else {
+            PmiStandardType::Iso
+        })
+    }
+
+    /// `pmiStandardType` (set): stops the inference.
+    pub fn set_pmi_standard_type(&mut self, v: PmiStandardType) -> bool {
+        self.standard = Some(v);
+        true
+    }
+
     /// `annotationSize` (cm).
     #[must_use]
     pub const fn annotation_size(&self) -> f64 {
         self.annotation_size
     }
 
-    /// `annotationSize` (set).
+    /// `annotationSize` (set): a size given turns automatic sizing off; a size essentially
+    /// equal to the current one changes nothing.
     ///
     /// # Errors
-    /// Code 3 for a size that is not positive.
+    /// Code 3 for a size that is not essentially greater than zero.
     pub fn set_annotation_size(&mut self, v: f64) -> ApiResult<bool> {
-        if !(v > 0.0) {
-            return Err(ApiError::bad_call("the annotation size must be positive"));
+        if v <= 0.0 || !essentially_greater(v, 0.0) {
+            return Err(ApiError::bad_call("the annotation size must be greater than zero"));
         }
-        self.annotation_size = v;
+        self.use_automatic_annotation_size = false;
+        if !essentially_equal(v, self.annotation_size) {
+            self.annotation_size = v;
+        }
         Ok(true)
+    }
+
+    /// Whether the annotation size follows the design's size.
+    #[must_use]
+    pub const fn use_automatic_annotation_size(&self) -> bool {
+        self.use_automatic_annotation_size
+    }
+
+    /// Turns automatic sizing on or off; either way the size becomes the automatic size,
+    /// unless it is already on and the sizes are essentially equal.
+    pub fn set_use_automatic_annotation_size(&mut self, on: bool) {
+        if on == self.use_automatic_annotation_size
+            && (!on || essentially_equal(self.annotation_size, self.automatic_annotation_size))
+        {
+            return;
+        }
+        self.annotation_size = self.automatic_annotation_size;
+        self.use_automatic_annotation_size = on;
+    }
+
+    /// Records the design's automatic size (cm); it becomes the size while automatic
+    /// sizing is on. A size essentially equal to the recorded one, or essentially zero, is
+    /// ignored.
+    pub fn set_automatic_annotation_size(&mut self, v: f64) {
+        if essentially_equal(v, self.automatic_annotation_size) || essentially_zero(v) {
+            return;
+        }
+        self.automatic_annotation_size = v;
+        if self.use_automatic_annotation_size {
+            self.annotation_size = v;
+        }
+    }
+
+    /// Seeds the settings when the design's first annotation is made: automatic sizing
+    /// from the preferences, the automatic size, the preferred size when automatic sizing
+    /// is off, and the preferred tolerance.
+    pub fn initialize_for_first_annotation(
+        &mut self,
+        preferences: PmiPreferences,
+        automatic_size: f64,
+    ) {
+        self.set_use_automatic_annotation_size(preferences.use_automatic_annotation_size);
+        self.set_automatic_annotation_size(automatic_size);
+        if !self.use_automatic_annotation_size {
+            let v = preferences.default_annotation_size;
+            if !essentially_equal(v, self.annotation_size) && !essentially_zero(v) {
+                self.annotation_size = v;
+            }
+        }
+        let t = preferences.default_annotation_tolerance;
+        if !essentially_equal(t, self.default_tolerance) {
+            self.default_tolerance = t;
+        }
     }
 
     /// `defaultTolerance` (cm).
@@ -583,15 +730,18 @@ impl PmiSettings {
         self.default_tolerance
     }
 
-    /// `defaultTolerance` (set).
+    /// `defaultTolerance` (set): a tolerance essentially equal to the current one changes
+    /// nothing.
     ///
     /// # Errors
-    /// Code 3 for a tolerance that is not positive.
+    /// Code 3 for a tolerance that is not essentially greater than zero.
     pub fn set_default_tolerance(&mut self, v: f64) -> ApiResult<bool> {
-        if !(v > 0.0) {
-            return Err(ApiError::bad_call("the default tolerance must be positive"));
+        if v <= 0.0 || !essentially_greater(v, 0.0) {
+            return Err(ApiError::bad_call("the default tolerance must be greater than zero"));
         }
-        self.default_tolerance = v;
+        if !essentially_equal(v, self.default_tolerance) {
+            self.default_tolerance = v;
+        }
         Ok(true)
     }
 
