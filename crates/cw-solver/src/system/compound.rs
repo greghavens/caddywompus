@@ -947,6 +947,107 @@ impl ConstraintSystem {
             // the unit normal `e` towards the centre (the line's left normal when the centre
             // is on the line). With a fixed radius: `Q` on the line, the stick's point
             // `Q + r·e` on the centre, and the stick kept parallel to the line.
+            // Construction 1 or 2: the line `L′` (the line turned so the centre is on its
+            // left). With a variable radius the centre's signed distance from `L′` moved
+            // the gap to its left is the radius (and never negative), against that line's
+            // reverse for construction 2. With fixed radii the centre's signed distance
+            // from `L′` is `r + gap` (construction 1) or `gap − r` (construction 2); a
+            // dimension variable on construction 1 measures from `L′` moved through the
+            // circle's point nearest it, the centre never right of `L′`.
+            Constraint2D::TangentLineCircle {
+                geom,
+                line1,
+                line2,
+                gap,
+                con_type: k @ (1 | 2),
+                mode,
+                ..
+            } => {
+                let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let r = self.radius(cb).unwrap_or(0.0);
+                let o = self.world_point(lb, *line1);
+                let mut d = self.world_point(lb, *line2).minus(o).unit();
+                let centre = self.world_point(cb, Local::pt(0.0, 0.0));
+                if d.cross(centre.minus(o)) < 0.0 {
+                    d = d.scale(-1.0).unit();
+                }
+                let pose = self.pose_of(lb);
+                let origin = Local::pt(0.0, 0.0);
+                let on =
+                    |p: V2<f64>, dir: V2<f64>| (to_local(pose, p), to_local(pose, p.plus(dir)));
+                let (l1, l2) = on(o, d);
+                if !self.radii_fixed(c) {
+                    let shifted = o.plus(perp_unit(d).scale(*gap));
+                    let dir = if *k == 1 { d } else { d.scale(-1.0).unit() };
+                    let (m1, m2) = on(shifted, dir);
+                    let pieces = vec![
+                        (
+                            self.next_seq(),
+                            Constraint2D::SignedPointLineRadius {
+                                geom: pair(cb, lb),
+                                point: origin,
+                                line1: m1,
+                                line2: m2,
+                            },
+                        ),
+                        (
+                            self.next_seq(),
+                            Constraint2D::SignedPointLineLimit {
+                                geom: pair(cb, lb),
+                                point: origin,
+                                line1: m1,
+                                line2: m2,
+                                value: 0.0,
+                                at_most: false,
+                            },
+                        ),
+                    ];
+                    return (Shape::Single, pieces);
+                }
+                let var = self.dimension_variable(id).filter(|_| *k == 1);
+                let Some(var) = var else {
+                    let value = if *k == 1 { r + gap } else { gap - r };
+                    let piece = signed_piece(pair(cb, lb), origin, l1, l2, value, *mode);
+                    return (Shape::Single, vec![(self.next_seq(), piece)]);
+                };
+                let foot = line_closest(o, d, centre);
+                let near = foot.plus(centre.minus(foot).unit().scale(r));
+                let (p1, p2) = on(near, d);
+                let measured = if self.dim_constant(var) {
+                    Constraint2D::SignedPointLineDistance {
+                        geom: pair(cb, lb),
+                        point: origin,
+                        line1: p1,
+                        line2: p2,
+                        value: *gap,
+                    }
+                } else {
+                    Constraint2D::SignedPointLineVarDistance {
+                        geom: pair(cb, lb),
+                        point: origin,
+                        line1: p1,
+                        line2: p2,
+                        var,
+                    }
+                };
+                let pieces = vec![
+                    (self.next_seq(), measured),
+                    (
+                        self.next_seq(),
+                        Constraint2D::SignedPointLineLimit {
+                            geom: pair(cb, lb),
+                            point: origin,
+                            line1: l1,
+                            line2: l2,
+                            value: 0.0,
+                            at_most: false,
+                        },
+                    ),
+                ];
+                (Shape::Single, pieces)
+            }
             // A line-circle tangency with a gap and a fixed radius: the centre's signed
             // distance from the line, turned so the centre is on its left, is the radius
             // less the gap. A tangent point lies on the line, and a helper placed (and
@@ -959,6 +1060,8 @@ impl ConstraintSystem {
                 line2,
                 gap,
                 tangent_point,
+                mode,
+                ..
             } if gap.abs() > lin && self.radii_fixed(c) => {
                 let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
                     return (Shape::Direct, Vec::new());
@@ -975,13 +1078,7 @@ impl ConstraintSystem {
                 } else {
                     (*line1, *line2)
                 };
-                let piece = Constraint2D::SignedPointLineDistance {
-                    geom: pair(cb, lb),
-                    point: Local::pt(0.0, 0.0),
-                    line1: a,
-                    line2: b,
-                    value: r - gap,
-                };
+                let piece = signed_piece(pair(cb, lb), Local::pt(0.0, 0.0), a, b, r - gap, *mode);
                 let mut pieces = vec![(self.next_seq(), piece)];
                 if let Some((tb, tl)) = *tangent_point {
                     pieces.push((
@@ -994,7 +1091,7 @@ impl ConstraintSystem {
                         },
                     ));
                     let du = d.unit();
-                    let foot = |p: V2<f64>| o.plus(du.scale(p.minus(o).dot(du)));
+                    let foot = |p: V2<f64>| line_closest(o, du, p);
                     let s = (r * r - (r - gap) * (r - gap)).sqrt();
                     let t = foot(self.world_point(tb, tl)).minus(du.scale(s));
                     let h = centre.plus(foot(centre).minus(centre).unit().scale(*gap));
@@ -1017,6 +1114,7 @@ impl ConstraintSystem {
                 line2,
                 gap,
                 tangent_point,
+                ..
             } if gap.abs() > lin => {
                 let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
                     return (Shape::Direct, Vec::new());
@@ -1027,7 +1125,7 @@ impl ConstraintSystem {
                 if u.cross(centre.minus(o)) < 0.0 {
                     u = u.scale(-1.0);
                 }
-                let shifted = o.minus(V2::new(-u.y, u.x).scale(*gap));
+                let shifted = o.minus(perp_unit(u).scale(*gap));
                 let pose = self.pose_of(lb);
                 let piece = Constraint2D::SignedPointLineRadius {
                     geom: pair(cb, lb),
@@ -1061,6 +1159,8 @@ impl ConstraintSystem {
                 line1,
                 line2,
                 tangent_point,
+                con_type,
+                mode,
                 ..
             } => {
                 let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
@@ -1069,22 +1169,31 @@ impl ConstraintSystem {
                 let r = self.radius(cb).unwrap_or(0.0);
                 let o = self.world_point(lb, *line1);
                 let d = self.world_point(lb, *line2).minus(o);
+                let du = d.unit();
                 let centre = self.world_point(cb, Local::pt(0.0, 0.0));
-                let q = o.plus(d.scale(centre.minus(o).dot(d) / d.dot(d)));
+                // `Q` the centre's foot; `e` toward the centre, the line's left normal when
+                // the centre is within the angular tolerance of the line or for
+                // construction 4.
+                let q = line_closest(o, du, centre);
                 let qc = centre.minus(q);
-                let e = if qc.len() == 0.0 {
-                    V2::new(-d.y, d.x).scale(1.0 / d.len())
+                let e = if zero_length(qc, ang) || *con_type == 4 {
+                    perp_unit(du).unit()
                 } else {
                     qc.unit()
                 };
                 let s = helper(self.new_helper(id, false));
-                let on_line = Constraint2D::SignedPointLineDistance {
-                    geom: pair(s, lb),
-                    point: lp(q),
-                    line1: *line1,
-                    line2: *line2,
-                    value: 0.0,
-                };
+                // `Q` stays on the line through `Q` with normal `e`, fixed on the line's
+                // body (a bound for an at-most or at-least mode).
+                let la = perp_unit(e.unit()).scale(-1.0);
+                let pose = self.pose_of(lb);
+                let on_line = signed_piece(
+                    pair(s, lb),
+                    lp(q),
+                    to_local(pose, q),
+                    to_local(pose, q.plus(la)),
+                    0.0,
+                    *mode,
+                );
                 // The stick's copy of the line direction keeps a zero angle to it (the same
                 // sense).
                 let parallel = Constraint2D::DirectionAngle {
@@ -2054,6 +2163,53 @@ impl ConstraintSystem {
 /// pairs the nearest is taken, an earlier pair winning a tie within `lin`.
 /// Whether two directions are parallel either way: their unit vectors (the second
 /// flipped onto the first's side) within `tol` of each other.
+/// The foot of `p` on the line through `o` with unit direction `du`.
+fn line_closest(o: V2<f64>, du: V2<f64>, p: V2<f64>) -> V2<f64> {
+    let t = (p.y - o.y) * du.y + (p.x - o.x) * du.x;
+    V2::new(t * du.x + o.x, t * du.y + o.y)
+}
+
+/// The unit left normal `(−y, x)/|v|` of `v` (zero for a zero vector).
+fn perp_unit(v: V2<f64>) -> V2<f64> {
+    let l = (v.x * v.x + -v.y * -v.y).sqrt();
+    let k = if l == 0.0 { 0.0 } else { 1.0 / l };
+    V2::new(-v.y * k, v.x * k)
+}
+
+/// Whether `v` is no longer than `tol`.
+fn zero_length(v: V2<f64>, tol: f64) -> bool {
+    v.y * v.y + v.x * v.x <= tol * tol
+}
+
+/// The signed point-line distance piece for `mode`: equal (0), at most (1) or at least
+/// (2) `value`.
+fn signed_piece(
+    geom: BodyPair,
+    point: Local,
+    line1: Local,
+    line2: Local,
+    value: f64,
+    mode: u8,
+) -> Constraint2D {
+    match mode {
+        1 | 2 => Constraint2D::SignedPointLineLimit {
+            geom,
+            point,
+            line1,
+            line2,
+            value,
+            at_most: mode == 1,
+        },
+        _ => Constraint2D::SignedPointLineDistance {
+            geom,
+            point,
+            line1,
+            line2,
+            value,
+        },
+    }
+}
+
 /// Whether a piece of that kind is a compound itself, prepared (built, re-projected) on
 /// its own after its parent.
 fn nests(c: &Constraint2D) -> bool {
