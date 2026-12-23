@@ -5,6 +5,8 @@
 //!   parser does, reporting problems to a [`Problems`].
 //! * [`Law`] gives a law's input and output sizes.
 
+#[allow(dead_code)] // the spline build and hull test that use it are ported next
+mod approx;
 mod base;
 mod build;
 mod copy;
