@@ -58,7 +58,11 @@
 //!   it succeeds (API observable; the model returns the feature view — pin,
 //!   `UNCERTAIN.md`).
 
+use cw_geom::Curve3D;
+use cw_math::{Matrix4, Point3, Vector3};
 use cw_topology::{BodyId, EdgeId, FaceId, VertexId};
+
+use crate::compute::Computed;
 
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
@@ -749,6 +753,7 @@ fn create_move(comp: &mut Component, input: &MoveFeatureInput) -> Result<Feature
             param_ids,
         },
     );
+    compute_move(comp, id)?;
     Ok(id)
 }
 
@@ -802,6 +807,7 @@ fn redefine(
         s.definition = definition;
     }
     comp.record_undo_label("Edit move");
+    compute_move(comp, feature)?;
     Ok(true)
 }
 
@@ -1191,6 +1197,191 @@ impl<'a> MoveFeature<'a> {
             },
         )
     }
+}
+
+// ---------------------------------------------------------------------------
+// The compute
+// ---------------------------------------------------------------------------
+
+/// A move value in internal units (`cm` or `rad`).
+fn move_value(comp: &Component, value: &ValueInput, units: &str) -> Result<f64, FeatureError> {
+    match value {
+        ValueInput::Real(v) => Ok(*v),
+        ValueInput::Expression(text) => comp.params().evaluate(text, units, comp.document_units()),
+    }
+}
+
+/// The line of a linear entity in its natural direction, when its geometry
+/// is registered.
+fn linear_entity_line(comp: &Component, entity: MoveLinearEntity) -> Option<(Point3, Vector3)> {
+    match entity {
+        MoveLinearEntity::BRepEdge(edge) => {
+            let (_, body) = comp.edge_owner(edge)?;
+            let topo = body.topology();
+            let e = topo.edge(edge)?;
+            let start = topo.vertex(e.start)?.point;
+            let end = topo.vertex(e.end)?.point;
+            Some((start, end - start))
+        }
+        MoveLinearEntity::ConstructionAxis(axis) => {
+            let line = comp.axis_geometry(axis)?;
+            Some((line.origin(), line.direction()))
+        }
+        MoveLinearEntity::SketchLine(curve) => match comp.sketch_curve_geometry(curve)? {
+            Curve3D::Line(line) => {
+                Some((line.start_point(), line.end_point() - line.start_point()))
+            }
+            _ => None,
+        },
+    }
+}
+
+/// The position a point entity stands for, when its geometry is registered:
+/// a sketch line gives its midpoint, a sketch arc or circle its centre.
+fn point_position(comp: &Component, point: MovePointEntity) -> Option<Point3> {
+    match point {
+        MovePointEntity::SketchPoint(p) => comp.sketch_point_position(p),
+        MovePointEntity::ConstructionPoint(p) => comp.construction_point_position(p),
+        MovePointEntity::BRepVertex(v) => {
+            let (_, body) = comp.vertex_owner(v)?;
+            Some(body.topology().vertex(v)?.point)
+        }
+        MovePointEntity::SketchLine(curve) => match comp.sketch_curve_geometry(curve)? {
+            Curve3D::Line(line) => {
+                let (a, b) = (line.start_point(), line.end_point());
+                Some(Point3::new(
+                    (a.x + b.x) / 2.0,
+                    (a.y + b.y) / 2.0,
+                    (a.z + b.z) / 2.0,
+                ))
+            }
+            _ => None,
+        },
+        MovePointEntity::SketchArc(curve) => match comp.sketch_curve_geometry(curve)? {
+            Curve3D::Arc(arc) => Some(arc.center()),
+            Curve3D::Circle(circle) => Some(circle.center()),
+            _ => None,
+        },
+    }
+}
+
+/// The rigid motion a move definition applies, when the geometry it refers
+/// to is registered.
+///
+/// # Errors
+/// Code 6 for a value expression that does not evaluate.
+pub(crate) fn move_matrix(
+    comp: &Component,
+    definition: &MoveFeatureDefinition,
+) -> Result<Option<Matrix4>, FeatureError> {
+    let translation = |v: Vector3| Some(Matrix4::from_translation(v));
+    Ok(match definition {
+        MoveFeatureDefinition::FreeMove { transform } => {
+            let r = transform.rows();
+            Some(Matrix4::from_rows([r[0], r[1], r[2], [0.0, 0.0, 0.0, 1.0]]))
+        }
+        MoveFeatureDefinition::TranslateXYZ { x, y, z, .. } => translation(Vector3::new(
+            move_value(comp, x, "cm")?,
+            move_value(comp, y, "cm")?,
+            move_value(comp, z, "cm")?,
+        )),
+        MoveFeatureDefinition::TranslateAlongEntity {
+            linear_entity,
+            distance,
+        } => {
+            let d = move_value(comp, distance, "cm")?;
+            match linear_entity_line(comp, *linear_entity) {
+                Some((_, dir)) if !dir.is_zero_length() => translation(dir.normalized() * d),
+                _ => None,
+            }
+        }
+        MoveFeatureDefinition::Rotate { axis_entity, angle } => {
+            let a = move_value(comp, angle, "rad")?;
+            match linear_entity_line(comp, *axis_entity) {
+                Some((origin, dir)) if !dir.is_zero_length() => {
+                    Some(Matrix4::rotation(a, dir.normalized(), origin))
+                }
+                _ => None,
+            }
+        }
+        MoveFeatureDefinition::PointToPoint {
+            origin_point,
+            target_point,
+        } => match (
+            point_position(comp, *origin_point),
+            point_position(comp, *target_point),
+        ) {
+            (Some(from), Some(to)) => translation(to - from),
+            _ => None,
+        },
+        MoveFeatureDefinition::PointToPosition { point, x, y, z, .. } => {
+            let target = Point3::new(
+                move_value(comp, x, "cm")?,
+                move_value(comp, y, "cm")?,
+                move_value(comp, z, "cm")?,
+            );
+            point_position(comp, *point).and_then(|from| translation(target - from))
+        }
+    })
+}
+
+/// The bodies a move carries: its bodies, and the bodies of its edges.
+fn moved_bodies(comp: &Component, entities: &[MoveEntity]) -> Vec<BodyId> {
+    let mut out: Vec<BodyId> = Vec::new();
+    for entity in entities {
+        let body = match entity {
+            MoveEntity::BRepBody(body) => Some(*body),
+            MoveEntity::BRepEdge(edge) => comp.edge_owner(*edge).map(|(body, _)| body),
+            _ => None,
+        };
+        if let Some(body) = body
+            && !out.contains(&body)
+        {
+            out.push(body);
+        }
+    }
+    out
+}
+
+/// Applies a move to the registered geometry of its bodies.
+///
+/// # Errors
+/// Code 6 for a value expression that does not evaluate.
+fn compute_move(comp: &mut Component, feature: FeatureId) -> Result<(), FeatureError> {
+    let Some(state) = comp.move_state(feature) else {
+        return Ok(());
+    };
+    let Some(matrix) = move_matrix(comp, &state.definition)? else {
+        return Ok(());
+    };
+    let bodies = moved_bodies(comp, &state.input_entities);
+    let mut volume = 0.0;
+    for body in bodies {
+        let Some(geometry) = comp.body_geometry(body) else {
+            continue;
+        };
+        let mut moved = geometry.clone();
+        cw_brep::TemporaryBRepManager::get()
+            .transform(Some(&mut moved), Some(matrix))
+            .map_err(|_| FeatureError::InternalValidation("the body could not be moved"))?;
+        volume += crate::polyhedral::signed_volume(moved.topology()).unwrap_or(0.0);
+        comp.replace_body_geometry(body, moved);
+    }
+    comp.store_computed(
+        feature,
+        Computed {
+            volume,
+            radii: Vec::new(),
+            start_faces: Vec::new(),
+            end_faces: Vec::new(),
+            side_faces: Vec::new(),
+            face_areas: Vec::new(),
+            topology: None,
+        },
+        crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+        String::new(),
+    );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
