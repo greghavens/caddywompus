@@ -58,6 +58,8 @@ pub(super) struct Prepared {
     pub sense: bool,
     /// The kind of the constraint built (a compound may stand in for another kind).
     pub kind: &'static str,
+    /// Whether the radii counted as fixed at the last build.
+    pub fixed: bool,
     /// The pieces with their attach order; empty for a constraint solved as itself.
     pub pieces: Vec<(u64, Constraint2D)>,
     pub shape: Shape,
@@ -176,13 +178,19 @@ impl ConstraintSystem {
             .map(|(h, c)| (h.id, c.clone(), h.sense))
             .collect();
         for (id, c, sense) in items {
+            let fixed = self.radii_fixed(&c);
             let c = self.effective(&c);
             let value = c.value().unwrap_or(0.0);
             let kind = c.kind_name();
             // A constraint never built compares against the sentinel value.
             let rebuild = match self.prepared.get(&id) {
                 None => (UNBUILT - value).abs() >= lin,
-                Some(p) => (p.value - value).abs() >= lin || p.sense != sense || p.kind != kind,
+                Some(p) => {
+                    (p.value - value).abs() >= lin
+                        || p.sense != sense
+                        || p.kind != kind
+                        || p.fixed != fixed
+                }
             };
             if rebuild {
                 self.helpers.retain(|h| h.owner != id);
@@ -193,6 +201,7 @@ impl ConstraintSystem {
                         value,
                         sense,
                         kind,
+                        fixed,
                         pieces,
                         shape,
                     },
@@ -200,6 +209,17 @@ impl ConstraintSystem {
             }
             self.reproject(id, &c);
         }
+    }
+
+    /// Whether every radius `c` reads counts as fixed: no radius is variable, or the
+    /// [`RADII_AS_FIXED`](crate::system::solve_mode::RADII_AS_FIXED) mode is set. A
+    /// change of this state rebuilds the compound.
+    fn radii_fixed(&self, c: &Constraint2D) -> bool {
+        self.solve_mode & crate::system::solve_mode::RADII_AS_FIXED != 0
+            || !c
+                .bodies()
+                .iter()
+                .any(|&b| c.uses_radius() && self.is_radius_variable(b))
     }
 
     /// The constraint a compound is built as. A tangency of two circles with fixed radii
@@ -212,8 +232,7 @@ impl ConstraintSystem {
         if let Constraint2D::TangentCircles { geom, internal } = c
             && let (Some(a), Some(b)) = (geom.body_a, geom.body_b)
         {
-            let fixed = self.solve_mode & crate::system::solve_mode::RADII_AS_FIXED != 0
-                || !(self.is_radius_variable(a) || self.is_radius_variable(b));
+            let fixed = self.radii_fixed(c);
             if fixed {
                 let (r1, r2) = (self.radius(a).unwrap_or(0.0), self.radius(b).unwrap_or(0.0));
                 let origin = Local::pt(0.0, 0.0);
@@ -463,6 +482,56 @@ impl ConstraintSystem {
                 let pieces = vec![
                     (self.next_seq(), radii),
                     (self.next_seq(), coincidence(a, origin, b, origin)),
+                ];
+                (Shape::Single, pieces)
+            }
+            // A line-circle tangency with a fixed radius: a stick from the centre's foot `Q`
+            // on the line along the unit normal `e` towards the centre (the line's left
+            // normal when the centre is on the line), `Q` on the line, the stick's point
+            // `Q + r·e` on the centre, and the stick kept parallel to the line.
+            Constraint2D::TangentLineCircle { geom, line1, line2 } => {
+                let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let fixed = self.radii_fixed(c);
+                if !fixed {
+                    return (Shape::Direct, Vec::new());
+                }
+                let r = self.radius(cb).unwrap_or(0.0);
+                let o = self.world_point(lb, *line1);
+                let d = self.world_point(lb, *line2).minus(o);
+                let c = self.world_point(cb, Local::pt(0.0, 0.0));
+                let q = o.plus(d.scale(c.minus(o).dot(d) / d.dot(d)));
+                let qc = c.minus(q);
+                let e = if qc.len() == 0.0 {
+                    V2::new(-d.y, d.x).scale(1.0 / d.len())
+                } else {
+                    qc.unit()
+                };
+                let s = helper(self.new_helper(id, false));
+                let pieces = vec![
+                    (
+                        self.next_seq(),
+                        Constraint2D::SignedPointLineDistance {
+                            geom: pair(s, lb),
+                            point: lp(q),
+                            line1: *line1,
+                            line2: *line2,
+                            value: 0.0,
+                        },
+                    ),
+                    (
+                        self.next_seq(),
+                        coincidence(s, lp(q.plus(e.scale(r))), cb, Local::pt(0.0, 0.0)),
+                    ),
+                    (
+                        self.next_seq(),
+                        Constraint2D::Parallel {
+                            geom: pair(lb, s),
+                            dir1: Local::dir(line2.x - line1.x, line2.y - line1.y),
+                            dir2: lp(d.unit()),
+                        },
+                    ),
                 ];
                 (Shape::Single, pieces)
             }
