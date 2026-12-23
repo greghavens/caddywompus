@@ -149,6 +149,8 @@ pub trait Kernel {
     fn sphere_info(&self, face: usize) -> (V3, f64);
     /// The point of an edge that lies furthest along `direction`.
     fn entity_extrema(&self, edge: usize, direction: V3) -> V3;
+    /// Whether a position lies on a face.
+    fn check_position_on_face(&self, point: V3, face: usize) -> bool;
 }
 
 /// `a · b`.
@@ -815,6 +817,82 @@ pub fn is_two_cones_co_axis(k: &dyn Kernel, a: usize, b: usize) -> bool {
     }
 }
 
+/// `isExteriorConeFace`: whether a cylinder or cone face's normal points away from
+/// its axis base.
+#[must_use]
+pub fn is_exterior_cone_face(k: &dyn Kernel, face: usize) -> bool {
+    let Some(c) = k.cone_info(face) else {
+        return false;
+    };
+    let p = k.face_point(face);
+    dot(sub(p, c.base), k.face_normal_at(face, p)) > 0.0
+}
+
+/// `isExteriorCylinderFace`: as for a cone.
+#[must_use]
+pub fn is_exterior_cylinder_face(k: &dyn Kernel, face: usize) -> bool {
+    is_exterior_cone_face(k, face)
+}
+
+/// `isExteriorSphereFace`: whether a sphere face's normal points away from its
+/// centre.
+#[must_use]
+pub fn is_exterior_sphere_face(k: &dyn Kernel, face: usize) -> bool {
+    if !k.is_face_spherical(face) {
+        return false;
+    }
+    let (centre, _) = k.sphere_info(face);
+    let p = k.face_point(face);
+    dot(sub(p, centre), k.face_normal_at(face, p)) > 0.0
+}
+
+/// `isExteriorTorusFace`: whether a torus face bulges outward, judged at its
+/// reference point (or, where the normal there vanishes, at a point on its outer or
+/// inner equator).
+#[must_use]
+pub fn is_exterior_torus_face(k: &dyn Kernel, face: usize) -> bool {
+    let Some(t) = k.torus_info(face) else {
+        return false;
+    };
+    let mut p = k.face_point(face);
+    let mut n = k.face_normal_at(face, p);
+    if length(n) < 1e-6 {
+        let reference = if is_parallel_to([0.0, 0.0, 1.0], t.axis, EQUAL_VECTOR) {
+            [0.0, 1.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let d = cross(t.axis, reference);
+        let ring = add(t.centre, scale(d, t.major));
+        p = add(ring, scale(d, t.minor));
+        if !k.check_position_on_face(p, face) {
+            p = sub(ring, scale(d, t.minor));
+        }
+        n = k.face_normal_at(face, p);
+    }
+    let v = sub(p, t.centre);
+    let along = dot(v, n);
+    let dist = length(v);
+    if t.minor >= 0.0 && t.major >= 0.0 && t.minor.abs() <= t.major.abs() {
+        let reach = (t.major * t.major - t.minor * t.minor).sqrt();
+        if reach - dist >= 1e-6 {
+            return along > 0.0;
+        }
+    }
+    along < 0.0
+}
+
+/// `isExteriorFace`: the exterior test of the face's surface type; false for other
+/// surfaces.
+#[must_use]
+pub fn is_exterior_face(k: &dyn Kernel, face: usize) -> bool {
+    match surface_type(k, face) {
+        1 | 3 => is_exterior_cone_face(k, face),
+        5 => is_exterior_torus_face(k, face),
+        6 => is_exterior_sphere_face(k, face),
+        _ => false,
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
