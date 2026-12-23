@@ -217,7 +217,7 @@ fn direction_vector(
 fn straight_edge(comp: &Component, edge: BRepEdgeRef) -> Option<(Point3, Point3)> {
     let topo = comp.body_geometry(edge.body)?.topology();
     let e = topo.edge(edge.edge)?;
-    if !matches!(e.curve, cw_geom::Curve3D::Line(_)) {
+    if !matches!(e.curve, Some(cw_geom::Curve3D::Line(_))) {
         return None;
     }
     Some((topo.vertex(e.start)?.point, topo.vertex(e.end)?.point))
@@ -230,7 +230,7 @@ pub(crate) fn ordered_edge_faces(topo: &Topology, edge: EdgeId) -> Vec<FaceId> {
     let coedges = topo.edge_coedges(edge);
     let face_of = |c: cw_topology::CoEdgeId| {
         let coedge = topo.coedge(c)?;
-        Some(topo.loop_(coedge.in_loop)?.face)
+        Some(topo.loop_(coedge.in_loop()?)?.face)
     };
     let mut faces: Vec<FaceId> = coedges.iter().filter_map(|&c| face_of(c)).collect();
     if coedges.len() == 2 && faces.len() == 2 && topo.coedge(coedges[0]).is_some_and(|c| !c.forward)
@@ -1214,14 +1214,14 @@ fn brep_edge_frame(
     let start = topo.vertex(e.start).ok_or_else(not_settled)?.point;
     let end = topo.vertex(e.end).ok_or_else(not_settled)?.point;
     let arc = match &e.curve {
-        cw_geom::Curve3D::Line(_) => None,
-        cw_geom::Curve3D::Arc(a) => Some(ArcShape {
+        Some(cw_geom::Curve3D::Line(_)) => None,
+        Some(cw_geom::Curve3D::Arc(a)) => Some(ArcShape {
             center: a.center(),
             axis: a.normal().normalized(),
             radius: a.radius(),
             sweep: a.sweep(),
         }),
-        cw_geom::Curve3D::Circle(c) => Some(ArcShape {
+        Some(cw_geom::Curve3D::Circle(c)) => Some(ArcShape {
             center: c.center(),
             axis: c.normal().normalized(),
             radius: c.radius(),
@@ -1239,7 +1239,10 @@ fn brep_edge_frame(
     let (coedge, loop_id) = topo
         .edge_coedges(edge.edge)
         .iter()
-        .filter_map(|&c| topo.coedge(c).map(|co| (co, co.in_loop)))
+        .filter_map(|&c| {
+            let co = topo.coedge(c)?;
+            Some((co, co.in_loop()?))
+        })
         .find(|(_, l)| topo.loop_(*l).is_some_and(|lp| lp.face == face))
         .ok_or_else(not_settled)?;
     let geometric = RuledEdge {
@@ -1320,20 +1323,24 @@ fn sampled_face_loops(topo: &Topology, face: FaceId) -> Option<Vec<Vec<Point3>>>
         for &coedge_id in topo.loop_coedges(loop_id) {
             let coedge = topo.coedge(coedge_id)?;
             let edge = topo.edge(coedge.edge)?;
-            if matches!(edge.curve, cw_geom::Curve3D::Line(_)) {
-                let from = if coedge.forward { edge.start } else { edge.end };
-                points.push(topo.vertex(from)?.point);
-                continue;
-            }
-            let range = edge.curve.parameter_range();
+            let from = if coedge.forward { edge.start } else { edge.end };
+            // A straight edge adds its start; a degenerate edge (no curve) its one point.
+            let (curve, range) = match (&edge.curve, edge.parameter_range()) {
+                (Some(cw_geom::Curve3D::Line(_)) | None, _) | (_, None) => {
+                    points.push(topo.vertex(from)?.point);
+                    continue;
+                }
+                (Some(curve), Some(range)) => (curve, range),
+            };
             let mut samples = Vec::with_capacity(16);
             for k in 0..16 {
                 let t = range.start + (range.end - range.start) * f64::from(k) / 16.0;
-                samples.push(edge.curve.point_at(t).ok()?);
+                samples.push(curve.point_at(t).ok()?);
             }
-            if !coedge.forward {
+            // The co-edge runs along the curve when its sense and the edge's agree.
+            if coedge.forward == edge.reversed {
                 // Run from the curve's end back toward its start.
-                let end = edge.curve.point_at(range.end).ok()?;
+                let end = curve.point_at(range.end).ok()?;
                 samples.remove(0);
                 samples.push(end);
                 samples.reverse();
