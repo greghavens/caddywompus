@@ -5,7 +5,11 @@
 //! the symbol only says what kind of reference it is. Laws that take data check the item's
 //! [`DataKind::type_id`].
 
+use std::rc::Rc;
+
+use crate::interval::Interval;
 use crate::law::Law;
+use crate::transf::Transf;
 
 /// What a data item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,7 +56,15 @@ pub struct LawData {
     kind: DataKind,
     law: Option<Law>,
     size: i32,
+    range: (f64, f64),
+    uv: (Interval, Interval),
+    transf: Option<Transf>,
+    /// The item's identity: copies of one item share it, as the kernel shares one item.
+    token: Rc<()>,
 }
+
+const NO_RANGE: (f64, f64) = (0.0, 0.0);
+const NO_UV: (Interval, Interval) = (Interval::EMPTY, Interval::EMPTY);
 
 impl LawData {
     /// A data item of `kind` (not a law, spline or pattern).
@@ -61,6 +73,18 @@ impl LawData {
             kind,
             law: None,
             size: 0,
+            range: NO_RANGE,
+            uv: NO_UV,
+            transf: None,
+            token: Rc::new(()),
+        }
+    }
+
+    /// A transform item.
+    pub fn transform(t: Transf) -> Self {
+        Self {
+            transf: Some(t),
+            ..Self::new(DataKind::Transform)
         }
     }
 
@@ -70,6 +94,10 @@ impl LawData {
             kind: DataKind::Law,
             law,
             size: 0,
+            range: NO_RANGE,
+            uv: NO_UV,
+            transf: None,
+            token: Rc::new(()),
         }
     }
 
@@ -79,6 +107,10 @@ impl LawData {
             kind: DataKind::Spline,
             law: None,
             size: values,
+            range: NO_RANGE,
+            uv: NO_UV,
+            transf: None,
+            token: Rc::new(()),
         }
     }
 
@@ -88,6 +120,26 @@ impl LawData {
             kind: DataKind::Pattern,
             law: None,
             size: inputs,
+            range: NO_RANGE,
+            uv: NO_UV,
+            transf: None,
+            token: Rc::new(()),
+        }
+    }
+
+    /// A curve, wire or parameter curve item over the parameter range `start` to `end`.
+    pub fn curve(kind: DataKind, start: f64, end: f64) -> Self {
+        Self {
+            range: (start, end),
+            ..Self::new(kind)
+        }
+    }
+
+    /// A surface item over the parameter intervals `u` and `v`.
+    pub fn surface(u: Interval, v: Interval) -> Self {
+        Self {
+            uv: (u, v),
+            ..Self::new(DataKind::Surface)
         }
     }
 
@@ -96,13 +148,33 @@ impl LawData {
         self.size
     }
 
+    /// A curve item's parameter range.
+    pub const fn range(&self) -> (f64, f64) {
+        self.range
+    }
+
+    /// A surface item's parameter interval for input `term` (0 for u, any other for v).
+    pub const fn surface_range(&self, term: i32) -> Interval {
+        if term == 0 { self.uv.0 } else { self.uv.1 }
+    }
+
     /// What the item is.
     pub const fn kind(&self) -> DataKind {
         self.kind
     }
 
+    /// Whether `self` and `other` are copies of one item.
+    pub fn same_item(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.token, &other.token)
+    }
+
     /// The law of a law item.
     pub fn held_law(&self) -> Option<&Law> {
         self.law.as_ref()
+    }
+
+    /// The transform of a transform item (`None` for an item made without one).
+    pub const fn transf(&self) -> Option<&Transf> {
+        self.transf.as_ref()
     }
 }

@@ -4,7 +4,7 @@
 //! A [`Law`] is a shared node. Its input and output sizes ([`Law::take_dim`],
 //! [`Law::return_dim`]) are worked out the first time they are asked for and kept.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
@@ -20,6 +20,23 @@ pub(crate) struct Node {
     pub(crate) kind: Kind,
     take: Cell<Option<i32>>,
     ret: Cell<Option<i32>>,
+    /// What the law is known not to be: 1 zero, 3 constant, 4 linear (0: nothing known).
+    pub(crate) not_level: Cell<i32>,
+    /// What the law is known to be, on the same scale.
+    pub(crate) is_level: Cell<i32>,
+    /// The law's simplified form and the level it was simplified to.
+    pub(crate) simplified: RefCell<Option<(Simplified, i32)>>,
+    /// The derivatives worked out so far, by input.
+    pub(crate) derivatives: RefCell<Vec<Option<Law>>>,
+    /// The inverse, once one has been found.
+    pub(crate) inverse: RefCell<Option<Law>>,
+}
+
+/// A law's simplified form: the law itself or another.
+#[derive(Clone)]
+pub(crate) enum Simplified {
+    Itself,
+    Other(Law),
 }
 
 /// What a law node is and what it holds.
@@ -64,7 +81,53 @@ impl Law {
             kind,
             take: Cell::new(None),
             ret: Cell::new(None),
+            not_level: Cell::new(0),
+            is_level: Cell::new(0),
+            simplified: RefCell::new(None),
+            derivatives: RefCell::new(Vec::new()),
+            inverse: RefCell::new(None),
         }))
+    }
+
+    /// Whether `self` and `other` are the same node.
+    pub fn same_node(&self, other: &Law) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Whether the law is of the class numbered `id`, of its category (unary 0x78, binary
+    /// 0x10, multiple 0x4f, unary data 0x77, multiple data 0x4e, constant 0x17), or a law at
+    /// all (0xe).
+    pub fn isa(&self, id: i32) -> Result<bool> {
+        if id == 0xe {
+            return Ok(true);
+        }
+        Ok(match self.kind() {
+            Kind::Foreign => return Err(LawError::Crash("a data item is used as a law")),
+            Kind::Constant { class, .. } => id == 0x17 || class.is_some_and(|c| c.id() == id),
+            Kind::Identity { .. } => id == 0x3a,
+            _ => {
+                let class = self.class().expect("a class law");
+                let category = match self.kind() {
+                    Kind::Unary { .. } => 0x78,
+                    Kind::Binary { .. } => 0x10,
+                    Kind::Multiple { .. } => 0x4f,
+                    Kind::UnaryData { .. } => 0x77,
+                    _ => 0x4e,
+                };
+                id == class.id() || id == category
+            }
+        })
+    }
+
+    /// The law simplified as the kernel simplifies it, problems going to `problems`. The law
+    /// keeps its simplified form, so asking again gives the same law.
+    pub fn simplified(&self, problems: &mut dyn crate::Problems) -> Result<Law> {
+        crate::simplify::simplify(problems, self, 1)
+    }
+
+    /// The law's derivative by input `which` (zero-based), simplified and kept on the law.
+    pub fn derivative(&self, problems: &mut dyn crate::Problems, which: i32) -> Result<Law> {
+        crate::deriv::derivative(problems, self, which)
     }
 
     /// A constant law.
