@@ -61,3 +61,37 @@ fn conditions_and_pieces() {
 fn too_few_inputs_is_a_crash() {
     assert!(matches!(at("X+Y", &[1.0]), Err(LawError::Crash(_))));
 }
+
+#[test]
+fn transforms() {
+    let frame = "VEC(0,1,0,-1,0,0,0,0,1,5,6,7,2)";
+    // The x axis goes to y; the scale applies before the translation.
+    assert_eq!(
+        at(&format!("POSTRANS(VEC(X,0,0),{frame})"), &[1.0]).unwrap(),
+        vec![5.0, 8.0, 7.0]
+    );
+    assert_eq!(
+        at(&format!("VECTRANS(VEC(X,0,0),{frame})"), &[1.0]).unwrap(),
+        vec![0.0, 2.0, 0.0]
+    );
+    assert_eq!(
+        at(&format!("SCALETRANS(X,{frame})"), &[3.0]).unwrap(),
+        vec![6.0]
+    );
+    // A scalar transform law is the identity.
+    assert_eq!(at("SCALETRANS(X,2)", &[3.0]).unwrap(), vec![3.0]);
+    // A scalar position that is not zero at the kernel's probe point is an error.
+    assert_eq!(
+        at(&format!("POSTRANS(X,{frame})"), &[1.0]).unwrap_err(),
+        LawError::Hard(0x17703)
+    );
+    // CROSS takes scalars as zero vectors.
+    assert_eq!(
+        at("CROSS(X,VEC(1,0,0))", &[1.0]).unwrap(),
+        vec![0.0, 0.0, 0.0]
+    );
+    assert_eq!(
+        at("CROSS(VEC(1,0,0),VEC(0,1,0))", &[0.0]).unwrap(),
+        vec![0.0, 0.0, 1.0]
+    );
+}
