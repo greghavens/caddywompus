@@ -155,3 +155,27 @@ fn ellipse_spans_meet_the_tolerances() {
         assert!(cos >= (15.0f64).to_radians().cos() - 1e-12);
     }
 }
+
+/// A uniform periodic cubic is C2 everywhere, its third derivative jumping at every knot;
+/// only the knots strictly inside its range are reported (order 3), never the seam.
+#[test]
+fn periodic_seam_is_not_a_discontinuity() {
+    let pts: Vec<Point3> = (0..6)
+        .map(|i| {
+            let a = f64::from(i) * TAU / 6.0;
+            Point3::new(a.cos(), a.sin(), 0.0)
+        })
+        .collect();
+    let knots = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+    let c = NurbsCurve3::create_non_rational(&pts, 3, &knots, true).expect("periodic");
+    let r = c.parameter_range();
+    let d = discontinuities(&Curve3D::Nurbs(c));
+    assert!(!d.is_empty());
+    for x in &d {
+        assert_eq!(x.order, 3);
+        assert!(r.start < x.parameter && x.parameter < r.end);
+        assert!((x.parameter - x.parameter.round()).abs() < 1e-12);
+    }
+    let n = (r.end - r.start).round() as usize;
+    assert_eq!(d.len(), n - 1);
+}
