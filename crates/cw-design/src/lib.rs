@@ -37,6 +37,7 @@ pub mod properties;
 pub mod recompute;
 pub mod selection_sets;
 pub mod sketch_geometry;
+pub mod sketch_edits;
 pub(crate) mod state;
 pub(crate) mod timeline;
 pub mod types;
