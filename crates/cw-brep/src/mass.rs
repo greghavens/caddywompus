@@ -751,3 +751,137 @@ fn about_model_origin(raw: &Moments, o: Point3, error: f64) -> MassProperties {
         relative_error: error / v.abs(),
     }
 }
+
+/// The principal moments of inertia about the centroid and their axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrincipalMoments {
+    /// The principal moments, in the order the eigen solver leaves them (unsorted).
+    pub moments: [f64; 3],
+    /// The unit axis of each moment.
+    pub axes: [Vector3; 3],
+}
+
+/// The value a principal moment just at or below zero (above −1e-5) is replaced by.
+const NEAR_ZERO_MOMENT: f64 = 7.7777e-06;
+
+/// The principal moments and axes of a solid of the given mass, centroid and inertia
+/// about the model origin, as the kernel computes them: the inertia is moved to the
+/// centroid, the cyclic Jacobi rotation diagonalises it, and each eigenvector column
+/// becomes an axis (+X when it vanishes). A moment in (−1e-5, 0] becomes 7.7777e-6.
+///
+/// # Errors
+/// Internal failure (code 2) when the rotation does not converge in 50 sweeps, a moment
+/// is at or below −1e-5, or the first axis is not perpendicular to the other two.
+pub fn principal_moments_of_inertia(
+    mass: f64,
+    centroid: Point3,
+    moments: [f64; 3],
+    products: [f64; 3],
+) -> Result<PrincipalMoments, BRepError> {
+    let fail = || BRepError::internal("the principal moments could not be computed");
+    let (x, y, z) = (centroid.x, centroid.y, centroid.z);
+    let r2 = x * x + y * y + z * z;
+    let shift_diag = [r2 - x * x, r2 - y * y, r2 - z * z];
+    let shift_off = [-x * y, -x * z, -y * z];
+    let d: [f64; 3] = std::array::from_fn(|k| moments[k] - mass * shift_diag[k]);
+    let o: [f64; 3] = std::array::from_fn(|k| products[k] - mass * shift_off[k]);
+    let mut a = [d[0], o[0], o[1], o[0], d[1], o[2], o[1], o[2], d[2]];
+    let (mut values, v) = jacobi(&mut a).ok_or_else(fail)?;
+    let axes: [Vector3; 3] = std::array::from_fn(|j| {
+        let c = Vector3::new(v[j], v[3 + j], v[6 + j]);
+        if c.x.abs() <= RESNOR && c.y.abs() <= RESNOR && c.z.abs() <= RESNOR {
+            Vector3::new(1.0, 0.0, 0.0)
+        } else {
+            c.normalized()
+        }
+    });
+    let mut ok = true;
+    for m in &mut values {
+        if *m <= 0.0 {
+            if *m <= -1e-5 {
+                ok = false;
+            } else {
+                *m = NEAR_ZERO_MOMENT;
+            }
+        }
+    }
+    let d01 = axes[0].dot(axes[1]);
+    let d02 = axes[0].dot(axes[2]);
+    if !ok || d01 * d01 >= RESNOR * RESNOR || d02 * d02 >= RESNOR * RESNOR {
+        return Err(fail());
+    }
+    Ok(PrincipalMoments {
+        moments: values,
+        axes,
+    })
+}
+
+/// The cyclic Jacobi rotation of a symmetric 3 × 3 matrix (row-major, upper triangle
+/// used): the eigenvalues and the row-major eigenvector matrix (eigenvectors in its
+/// columns), or `None` after 50 sweeps without convergence.
+fn jacobi(a: &mut [f64; 9]) -> Option<([f64; 3], [f64; 9])> {
+    let mut v = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let mut b = [a[0], a[4], a[8]];
+    let mut d = b;
+    let mut sweep = 0;
+    loop {
+        let mut z = [0.0; 3];
+        let sm: f64 = a[1].abs() + a[2].abs() + a[5].abs();
+        if sm == 0.0 {
+            return Some((d, v));
+        }
+        let tresh = if sweep < 4 { sm * 0.2 / 9.0 } else { 0.0 };
+        for p in 0..2 {
+            for q in p + 1..3 {
+                let apq = a[3 * p + q];
+                let g = apq.abs() * 100.0;
+                if sweep >= 5 && d[p].abs() + g == d[p].abs() && d[q].abs() + g == d[q].abs() {
+                    a[3 * p + q] = 0.0;
+                } else if apq.abs() > tresh {
+                    let h = d[q] - d[p];
+                    let t = if h.abs() + g == h.abs() {
+                        apq / h
+                    } else {
+                        let theta = h * 0.5 / apq;
+                        let t = 1.0 / (theta.abs() + (theta * theta + 1.0).sqrt());
+                        if theta < 0.0 { -t } else { t }
+                    };
+                    let c = 1.0 / (t * t + 1.0).sqrt();
+                    let s = t * c;
+                    let tau = s / (c + 1.0);
+                    let h = t * apq;
+                    z[p] -= h;
+                    z[q] += h;
+                    d[p] -= h;
+                    d[q] += h;
+                    a[3 * p + q] = 0.0;
+                    let rotate = |a: &mut [f64; 9], i: usize, j: usize| {
+                        let (g, h) = (a[i], a[j]);
+                        a[i] = g - s * (h + g * tau);
+                        a[j] = h + s * (g - h * tau);
+                    };
+                    for j in 0..p {
+                        rotate(a, 3 * j + p, 3 * j + q);
+                    }
+                    for j in p + 1..q {
+                        rotate(a, 3 * p + j, 3 * j + q);
+                    }
+                    for j in q + 1..3 {
+                        rotate(a, 3 * p + j, 3 * q + j);
+                    }
+                    for j in 0..3 {
+                        rotate(&mut v, 3 * j + p, 3 * j + q);
+                    }
+                }
+            }
+        }
+        for k in 0..3 {
+            b[k] += z[k];
+            d[k] = b[k];
+        }
+        sweep += 1;
+        if sweep > 49 {
+            return None;
+        }
+    }
+}
