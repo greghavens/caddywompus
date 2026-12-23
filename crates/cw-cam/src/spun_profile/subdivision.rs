@@ -836,6 +836,233 @@ impl PlanarSubdivision {
     }
 }
 
+fn is_improper(v: V2) -> bool {
+    let s = v[1] * v[1] + v[0] * v[0];
+    -1e-18 < s && s < 1e-18
+}
+
+/// The crossing of the segments `p1 p2` and `q1 q2`, each end tolerating `tol` (a squared
+/// distance).
+#[must_use]
+pub fn intersect_segment_segment_simple(p1: V2, p2: V2, q1: V2, q2: V2, tol: f64) -> Option<V2> {
+    let (ip, _) = super::intersect_line_line(p1, p2, q1, q2)?;
+    let within = |a: V2, b: V2| {
+        let (ax, ay) = (a[0] - ip[0], a[1] - ip[1]);
+        ay * ay + ax * ax <= tol
+            || d2(b, ip) <= tol
+            || 0.0 <= (ip[1] - b[1]) * ay + (ip[0] - b[0]) * ax
+    };
+    (within(p1, p2) && within(q1, q2)).then_some(ip)
+}
+
+/// The crossings of the segment `p1 p2` with the arc from `s` to `e` about `c`.
+#[must_use]
+pub fn intersect_segment_arc_simple(p1: V2, p2: V2, s: V2, e: V2, c: V2) -> Vec<V2> {
+    let r = d2(s, c).sqrt();
+    if is_improper([p1[0] - p2[0], p1[1] - p2[1]]) {
+        if r <= -1e-9 || 1e-9 <= r {
+            return if arc_contains_point(s, e, c, p1, 1e-18, true) {
+                vec![p1]
+            } else {
+                Vec::new()
+            };
+        }
+        return if is_improper([p1[0] - c[0], p1[1] - c[1]]) {
+            vec![c]
+        } else {
+            Vec::new()
+        };
+    }
+    if -1e-9 < r && r < 1e-9 {
+        return if segment_contains_point(p1, p2, c, 1e-18, true) {
+            vec![c]
+        } else {
+            Vec::new()
+        };
+    }
+    let (mut far, mut near) = (p1, p2);
+    if (p1[1] - s[1]) * (e[1] - s[1]) + (p1[0] - s[0]) * (e[0] - s[0])
+        < (p2[1] - s[1]) * (e[1] - s[1]) + (p2[0] - s[0]) * (e[0] - s[0])
+    {
+        far = p2;
+        near = p1;
+    }
+    let u = normalized2([far[0] - near[0], far[1] - near[1]]);
+    let t = (c[1] - near[1]) * u[1] + (c[0] - near[0]) * u[0];
+    let fy = t * u[1] + near[1];
+    let fx = t * u[0] + near[0];
+    let h2 = (fy - c[1]) * (fy - c[1]) + (fx - c[0]) * (fx - c[0]);
+    if r * r < h2 {
+        return Vec::new();
+    }
+    let m = (r * r - h2).sqrt();
+    let x1 = [fx + u[0] * m, fy + u[1] * m];
+    let x2 = [fx - u[0] * m, fy - u[1] * m];
+    let mut out = Vec::new();
+    for x in [x1, x2] {
+        let (nx, ny) = (near[0] - x[0], near[1] - x[1]);
+        let outside = 0.0 < ny * ny + nx * nx
+            && 0.0 < d2(far, x)
+            && (x[1] - far[1]) * ny + (x[0] - far[0]) * nx < 0.0;
+        if outside {
+            if x == x1 {
+                continue;
+            }
+            break;
+        }
+        if arc_contains_point(s, e, c, x, 0.0, false) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// The crossings of the arc `s1 e1` about `c1` with the arc `s2 e2` about `c2`.
+#[must_use]
+pub fn intersect_arc_arc_simple(s1: V2, e1: V2, c1: V2, s2: V2, e2: V2, c2: V2) -> Vec<V2> {
+    let r1sq = d2(s1, c1);
+    let r1 = r1sq.sqrt();
+    let r2sq = d2(s2, c2);
+    let r2 = r2sq.sqrt();
+    let big1 = r1 <= -1e-9 || 1e-9 <= r1;
+    let big2 = r2 <= -1e-9 || 1e-9 <= r2;
+    if big1 && big2 {
+        let v = [c1[0] - c2[0], c1[1] - c2[1]];
+        let dsq = v[1] * v[1] + v[0] * v[0];
+        if (r2 + r1) * (r2 + r1) < dsq || is_improper(v) {
+            return Vec::new();
+        }
+        let d = dsq.sqrt();
+        if d + r1 < r2 || d + r2 < r1 {
+            return Vec::new();
+        }
+        let n = normalized2(v);
+        let k = ((r1sq - (r2sq + dsq)) / (d * -2.0 * r2)) * r2;
+        let fx = k * n[0] + c2[0];
+        let fy = k * n[1] + c2[1];
+        let h = (r2sq - k * k).max(0.0).sqrt();
+        let x1 = [fx + h * n[1], -n[0] * h + fy];
+        let x2 = [fx - h * n[1], fy - -n[0] * h];
+        let mut out = Vec::new();
+        for x in [x1, x2] {
+            if arc_contains_point(s1, e1, c1, x, 0.0, false)
+                && arc_contains_point(s2, e2, c2, x, 0.0, false)
+            {
+                out.push(x);
+            }
+        }
+        return out;
+    }
+    if big1 {
+        return if arc_contains_point(s1, e1, c1, c2, 1e-18, true) {
+            vec![c2]
+        } else {
+            Vec::new()
+        };
+    }
+    if big2 {
+        return if arc_contains_point(s2, e2, c2, c1, 1e-18, true) {
+            vec![c1]
+        } else {
+            Vec::new()
+        };
+    }
+    if is_improper([c1[0] - c2[0], c1[1] - c2[1]]) {
+        vec![c1]
+    } else {
+        Vec::new()
+    }
+}
+
+/// An input curve: a straight segment or a counter-clockwise arc.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InputCurve {
+    /// Start point.
+    pub start: V2,
+    /// End point.
+    pub end: V2,
+    /// Arc centre (unused for a line).
+    pub center: V2,
+    /// Arc rather than line.
+    pub is_arc: bool,
+}
+
+impl InputCurve {
+    /// A straight segment.
+    #[must_use]
+    pub fn line(start: V2, end: V2) -> Self {
+        InputCurve {
+            start,
+            end,
+            center: [0.0, 0.0],
+            is_arc: false,
+        }
+    }
+
+    /// An arc; with `adjust`, a centre that does not keep both ends on one circle is moved
+    /// so that it does.
+    #[must_use]
+    pub fn arc(start: V2, end: V2, center: V2, adjust: bool) -> Self {
+        let mut c = InputCurve {
+            start,
+            end,
+            center,
+            is_arc: true,
+        };
+        if adjust && !arc_is_consistent(start, end, center) {
+            c.center = adjusted_center(start, end, center);
+        }
+        c
+    }
+}
+
+impl PlanarSubdivision {
+    /// True when segment `s` crosses the part of `curve` between its start and `p`, away from
+    /// both ends.
+    #[must_use]
+    pub fn in_shadow_of(&self, curve: &InputCurve, p: V2, s: SegId) -> bool {
+        if curve.start == p {
+            return false;
+        }
+        let seg = &self.segments[s];
+        let (ss, se) = (self.start_of(s), self.end_of(s));
+        let away = |hits: Vec<V2>| {
+            hits.iter()
+                .any(|h| MIN_DIST_SQ < d2(*h, curve.start) && MIN_DIST_SQ < d2(*h, p))
+        };
+        if !curve.is_arc {
+            if !seg.is_arc {
+                if curve.start == ss || curve.start == se || p == ss || p == se {
+                    return false;
+                }
+                return intersect_segment_segment_simple(curve.start, p, ss, se, 0.0).is_some();
+            }
+            return away(intersect_segment_arc_simple(
+                curve.start,
+                p,
+                ss,
+                se,
+                seg.center,
+            ));
+        }
+        let mut c = curve.center;
+        if !arc_is_consistent(curve.start, p, c) {
+            c = adjusted_center(curve.start, p, c);
+        }
+        if !seg.is_arc {
+            return away(intersect_segment_arc_simple(ss, se, curve.start, p, c));
+        }
+        away(intersect_arc_arc_simple(
+            ss,
+            se,
+            seg.center,
+            curve.start,
+            p,
+            c,
+        ))
+    }
+}
+
 /// The four edges of a box in the order the box tests visit them: left, right, bottom, top.
 fn box_edges(bx: &PsBox) -> [(V2, V2); 4] {
     [
