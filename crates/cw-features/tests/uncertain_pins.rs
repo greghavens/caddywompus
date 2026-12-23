@@ -5562,9 +5562,7 @@ fn move_add_null_direct() {
 /// parameters.
 #[test]
 fn move_initial_method_type() {
-    use cw_features::{
-        MoveEntity, MoveFeature, MoveFeatureDefinition, MoveFeatures, MoveTransform, add_move,
-    };
+    use cw_features::{MoveEntity, MoveFeatureDefinition, MoveFeatures, MoveTransform, add_move};
     let mut comp = Component::new();
     let input = MoveFeatures::new(&comp)
         .create_input2(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))])
@@ -5746,9 +5744,7 @@ fn move_point_to_point_point_set() {
 /// FreeMove matrix for the face tweak.
 #[test]
 fn move_direct_tweak_faces_unmodelled() {
-    use cw_features::{
-        FeatureErrorCode, MoveEntity, MoveFeature, MoveFeatures, MoveTransform, add_move,
-    };
+    use cw_features::{FeatureErrorCode, MoveEntity, MoveFeatures, MoveTransform, add_move};
     use cw_topology::{BodyId, FaceId};
     let face = MoveEntity::BRepFace(FaceId::new(0));
     let body = MoveEntity::BRepBody(BodyId::new(0));
@@ -6213,101 +6209,313 @@ fn patch_add_without_boundary_curve() {
     assert_eq!(PatchFeatures::new(&comp).count(), 0);
 }
 
-/// CF-142: §6.1 states that a single-curve input with a chaining option
-/// gathers connected/tangent neighbours (searching only inside the same
-/// sketch or among open edges of the same open body). The model stores the
-/// input entities alone. The externally constructible edge case: option 2
-/// on a BRep edge returns the edge alone. (The sketch-curve rule — options
-/// 1/2 store the curve alone — is covered by the module test
-/// `create_sketch_curve_options`.)
+/// Registers a line from `a` to `b` on `entity`, with its free-edge flag and
+/// an optional owner, and returns the entity.
+fn register_path_line(
+    entity: cw_features::PathEntity,
+    a: (f64, f64),
+    b: (f64, f64),
+    free: bool,
+    owner: Option<u64>,
+) -> cw_features::PathEntity {
+    use cw_features::{PathEntityGeometry, record_path_entity_geometry};
+    use cw_geom::{Curve3D, Line3D};
+    use cw_math::Point3;
+    let line = Line3D::create_proper(Point3::new(a.0, a.1, 0.0), Point3::new(b.0, b.1, 0.0))
+        .map(Curve3D::Line)
+        .unwrap();
+    let mut geometry = PathEntityGeometry::new(line, free);
+    if let Some(owner) = owner {
+        geometry = geometry.with_owner(owner);
+    }
+    record_path_entity_geometry(entity, geometry);
+    entity
+}
+
+/// Registers a closed unit circle on `entity` and returns it.
+fn register_path_circle(entity: cw_features::PathEntity, free: bool) -> cw_features::PathEntity {
+    use cw_features::{PathEntityGeometry, record_path_entity_geometry};
+    use cw_geom::{Circle3D, Curve3D};
+    use cw_math::{Point3, Vector3};
+    let circle =
+        Circle3D::create_proper(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0), 1.0)
+            .map(Curve3D::Circle)
+            .unwrap();
+    record_path_entity_geometry(entity, PathEntityGeometry::new(circle, free));
+    entity
+}
+
+/// A single curve or edge with a chaining option gathers its neighbours
+/// within its owner; an isolated or unregistered entity gives itself.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn path_chained_neighbour_results() {
-    use cw_features::{ChainedCurveOptions, ChainedCurveSource, PathEntity, create_path};
+    use cw_features::{
+        ChainedCurveOptions, ChainedCurveSource, Component, PathEntity, create_path,
+    };
+    use cw_geom::{Curve3D, Line3D};
+    use cw_math::Point3;
     use cw_topology::EdgeId;
 
-    // The original gathers tangent-connected edges; the model returns the
-    // input edge alone.
     let path = create_path(
         ChainedCurveSource::BRepEdge(EdgeId::new(3)),
         ChainedCurveOptions::TangentChainedCurves,
     )
     .unwrap();
     assert_eq!(path.entities(), &[PathEntity::BRepEdge(EdgeId::new(3))]);
-}
 
-/// CF-143: §6.1 states that a BRep edge whose curve is closed ignores the
-/// option (the edge alone is used, never a failure); option 1 otherwise
-/// fails with code 3. The model settles the exception from the registered
-/// curve geometry; the pin's edge is unregistered, so the settled
-/// handle-layer assumption (non-closed) applies and option 1 fails with
-/// code 3 unconditionally there.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn path_closed_edge_option_one() {
-    use cw_features::error::FeatureErrorCode;
-    use cw_features::{ChainedCurveOptions, ChainedCurveSource, create_path};
-    use cw_topology::EdgeId;
+    // Two collinear edges of one body chain tangentially; a corner edge does
+    // not.
+    let e1 = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(961_001)),
+        (0.0, 0.0),
+        (1.0, 0.0),
+        false,
+        Some(961),
+    );
+    let e2 = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(961_002)),
+        (1.0, 0.0),
+        (2.0, 0.0),
+        false,
+        Some(961),
+    );
+    let _e3 = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(961_003)),
+        (2.0, 0.0),
+        (2.0, 1.0),
+        false,
+        Some(961),
+    );
+    let PathEntity::BRepEdge(seed) = e1 else {
+        unreachable!()
+    };
+    let path = create_path(
+        ChainedCurveSource::BRepEdge(seed),
+        ChainedCurveOptions::TangentChainedCurves,
+    )
+    .unwrap();
+    assert_eq!(path.entities(), &[e1, e2]);
 
-    let err = create_path(
-        ChainedCurveSource::BRepEdge(EdgeId::new(0)),
+    // A sketch walk with option 1 stops at a point used by three curves.
+    let mut comp = Component::new();
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        Curve3D::Line(
+            Line3D::create_proper(Point3::new(a.0, a.1, 0.0), Point3::new(b.0, b.1, 0.0)).unwrap(),
+        )
+    };
+    let a = comp.add_sketch_curve(line((0.0, 0.0), (1.0, 0.0)));
+    let b = comp.add_sketch_curve(line((1.0, 0.0), (1.0, 1.0)));
+    let c = comp.add_sketch_curve(line((1.0, 1.0), (2.0, 1.0)));
+    let d = comp.add_sketch_curve(line((1.0, 1.0), (1.0, 2.0)));
+    for (curve, ends) in [
+        (a, ((0.0, 0.0), (1.0, 0.0))),
+        (b, ((1.0, 0.0), (1.0, 1.0))),
+        (c, ((1.0, 1.0), (2.0, 1.0))),
+        (d, ((1.0, 1.0), (1.0, 2.0))),
+    ] {
+        register_path_line(
+            PathEntity::SketchCurve(curve),
+            ends.0,
+            ends.1,
+            false,
+            Some(962),
+        );
+    }
+    let path = create_path(
+        ChainedCurveSource::SketchCurve(a),
         ChainedCurveOptions::ConnectedChainedCurves,
     )
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        cw_features::error::FeatureError::InvalidArgument("chainOptions")
-    ));
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    // The original's closed-curve exception needs the registered curve
-    // geometry; the pin's unregistered edge keeps the settled assumption.
+    .unwrap();
+    assert_eq!(
+        path.entities(),
+        &[PathEntity::SketchCurve(a), PathEntity::SketchCurve(b)]
+    );
+    // Option 2 needs tangency, so the corner stops the walk at once.
+    let path = create_path(
+        ChainedCurveSource::SketchCurve(a),
+        ChainedCurveOptions::TangentChainedCurves,
+    )
+    .unwrap();
+    assert_eq!(path.entities(), &[PathEntity::SketchCurve(a)]);
 }
 
-/// CF-144: §6.1 states that options 3/4 require the edge to be a free
-/// (boundary) edge of an open BRepBody, otherwise code 3. The model settles
-/// the precondition from the registered geometry's free-edge flag; the pin's
-/// edge is unregistered, so the settled assumption (accepted) applies.
+/// A closed edge, or option 0, gives the edge alone for any option value; an
+/// open edge fails option 1 and out-of-range values with code 3; a
+/// collection ignores the option.
 #[test]
-#[ignore = "needs differential confirmation"]
+fn path_closed_edge_option_one() {
+    use cw_features::error::{FeatureError, FeatureErrorCode};
+    use cw_features::{ChainedCurveSource, PathEntity, create_path_raw};
+    use cw_topology::EdgeId;
+
+    let err = create_path_raw(Some(ChainedCurveSource::BRepEdge(EdgeId::new(0))), 1).unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument("chainOptions")));
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let closed = register_path_circle(PathEntity::BRepEdge(EdgeId::new(963_001)), false);
+    for options in [1, 3, 4, 7] {
+        let path = create_path_raw(
+            Some(ChainedCurveSource::BRepEdge(EdgeId::new(963_001))),
+            options,
+        )
+        .unwrap();
+        assert_eq!(path.entities(), &[closed]);
+    }
+    register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(963_002)),
+        (0.0, 0.0),
+        (1.0, 0.0),
+        false,
+        None,
+    );
+    let err =
+        create_path_raw(Some(ChainedCurveSource::BRepEdge(EdgeId::new(963_002))), 1).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert!(
+        create_path_raw(
+            Some(ChainedCurveSource::Collection(vec![PathEntity::BRepEdge(
+                EdgeId::new(0)
+            )])),
+            9
+        )
+        .is_ok()
+    );
+    let err = create_path_raw(None, 0).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+/// Options 3 and 4 need a free edge, after the closed-edge exception; an
+/// unregistered edge counts as free.
+#[test]
 fn path_free_edge_precondition() {
+    use cw_features::error::FeatureErrorCode;
     use cw_features::{ChainedCurveOptions, ChainedCurveSource, PathEntity, create_path};
     use cw_topology::EdgeId;
 
-    // The original would reject a non-free edge with code 3; the model
-    // accepts it for both options (the precondition needs the registered
-    // geometry, which the pin's edge lacks).
-    for options in [
+    let options = [
         ChainedCurveOptions::OpenEdgesChainedCurves,
         ChainedCurveOptions::TangentAndOpenEdgesChainedCurves,
-    ] {
-        let path = create_path(ChainedCurveSource::BRepEdge(EdgeId::new(1)), options).unwrap();
+    ];
+    for option in options {
+        let path = create_path(ChainedCurveSource::BRepEdge(EdgeId::new(1)), option).unwrap();
         assert_eq!(path.entities(), &[PathEntity::BRepEdge(EdgeId::new(1))]);
+    }
+    register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(964_001)),
+        (0.0, 0.0),
+        (1.0, 0.0),
+        false,
+        None,
+    );
+    let closed = register_path_circle(PathEntity::BRepEdge(EdgeId::new(964_002)), false);
+    let free = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(964_003)),
+        (0.0, 0.0),
+        (1.0, 0.0),
+        true,
+        None,
+    );
+    for option in options {
+        let err =
+            create_path(ChainedCurveSource::BRepEdge(EdgeId::new(964_001)), option).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let path = create_path(ChainedCurveSource::BRepEdge(EdgeId::new(964_002)), option).unwrap();
+        assert_eq!(path.entities(), &[closed]);
+        let path = create_path(ChainedCurveSource::BRepEdge(EdgeId::new(964_003)), option).unwrap();
+        assert_eq!(path.entities(), &[free]);
     }
 }
 
-/// CF-145: §6.1 states that an ObjectCollection input uses exactly the given
-/// curves, which must meet end to end. The model settles the endpoint
-/// agreement from the registered geometry; the pin's edges are unregistered,
-/// so the settled assumption (accepted verbatim) applies.
+/// A collection is chained in one pass in input order: items are reversed,
+/// prepended or appended to meet the chain, and an item meeting neither end
+/// is dropped.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn path_collection_end_to_end() {
-    use cw_features::{ChainedCurveOptions, ChainedCurveSource, PathEntity, create_path};
+    use cw_features::error::FeatureErrorCode;
+    use cw_features::{
+        ChainedCurveOptions, ChainedCurveSource, PathEntity, add_curves, create_path,
+    };
     use cw_topology::EdgeId;
 
-    // Two edges that the original would reject unless they meet end to end;
-    // the model stores them verbatim (the end-to-end check needs the
-    // registered geometry, which the pin's edges lack).
-    let entities = vec![
+    let collection = |entities: Vec<PathEntity>| {
+        create_path(
+            ChainedCurveSource::Collection(entities),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap()
+    };
+    let a = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(965_001)),
+        (0.0, 0.0),
+        (1.0, 0.0),
+        false,
+        None,
+    );
+    let b = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(965_002)),
+        (1.0, 0.0),
+        (2.0, 0.0),
+        false,
+        None,
+    );
+    let c = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(965_003)),
+        (5.0, 5.0),
+        (6.0, 5.0),
+        false,
+        None,
+    );
+    let b_rev = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(965_004)),
+        (2.0, 0.0),
+        (1.0, 0.0),
+        false,
+        None,
+    );
+
+    assert_eq!(collection(vec![a, c, b]).entities(), &[a, b]);
+    let path = collection(vec![b, a]);
+    assert_eq!(path.entities(), &[a, b]);
+    assert!((0..2).all(|i| !path.entity_view(i).unwrap().is_opposed_to_entity()));
+    let path = collection(vec![a, b_rev]);
+    assert_eq!(path.entities(), &[a, b_rev]);
+    assert!(path.entity_view(1).unwrap().is_opposed_to_entity());
+    assert_eq!(collection(vec![a, c]).entities(), &[a]);
+
+    let err = create_path(
+        ChainedCurveSource::Collection(vec![]),
+        ChainedCurveOptions::NoChainedCurves,
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+
+    let unregistered = vec![
         PathEntity::BRepEdge(EdgeId::new(0)),
         PathEntity::BRepEdge(EdgeId::new(1)),
     ];
-    let path = create_path(
-        ChainedCurveSource::Collection(entities.clone()),
+    assert_eq!(
+        collection(unregistered.clone()).entities(),
+        unregistered.as_slice()
+    );
+
+    // addCurves chains the existing entities and the new ones again.
+    let mut path = collection(vec![b]);
+    assert!(
+        add_curves(
+            &mut path,
+            ChainedCurveSource::Collection(vec![a]),
+            ChainedCurveOptions::NoChainedCurves
+        )
+        .unwrap()
+    );
+    assert_eq!(path.entities(), &[a, b]);
+    let err = add_curves(
+        &mut path,
+        ChainedCurveSource::Collection(vec![]),
         ChainedCurveOptions::NoChainedCurves,
     )
-    .unwrap();
-    assert_eq!(path.entities(), entities.as_slice());
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 }
 
 /// CF-146: Stitch is not in the §23.3 name-key table; the model follows the
@@ -8614,11 +8822,12 @@ fn surface_utilities_have_no_compute() {
         false,
     );
     let offset_id = add_offset(&mut comp, &offset).unwrap();
-    let patch = PatchFeatures::new(&comp).create_input(
-        PatchBoundaryCurve::BRepEdge(EdgeId::new(1)),
-        FeatureOperations::NewBodyFeatureOperation,
-    )
-    .unwrap();
+    let patch = PatchFeatures::new(&comp)
+        .create_input(
+            PatchBoundaryCurve::BRepEdge(EdgeId::new(1)),
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
     let patch_id = add_patch(&mut comp, &patch).unwrap();
     let delete_id = add_surface_delete_face(&mut comp, vec![face]).unwrap();
 
