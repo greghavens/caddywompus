@@ -257,34 +257,46 @@ fn closed_ring(b: &mut Builder, ring: &[[f64; 2]], z: f64, i: &GenerationInput, 
 }
 
 fn face(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
+    use super::face::{FaceContour, FaceError, FaceParams, generate_passes};
+    // The facing kernel works in millimetres.
+    let mm = 10.0;
+    let mut p = FaceParams::kernel_defaults(i.tool_diameter / 2.0 * mm, 0.01);
+    p.maximum_stepover = i.stepover * mm;
+    p.reduce_machining_area = p.maximum_stepover * 0.01;
+    p.maximum_stepdown = i.stepdown * mm;
+    p.stock_height = (i.top_height - i.bottom_height) * mm;
     let s = &i.stock;
-    let r = i.tool_diameter / 2.0;
-    let (x0, x1) = (s.min.x - r, s.max.x + r);
+    let z = i.bottom_height * mm;
+    let stock = FaceContour {
+        z,
+        points: vec![
+            [s.min.x * mm, s.min.y * mm],
+            [s.max.x * mm, s.min.y * mm],
+            [s.max.x * mm, s.max.y * mm],
+            [s.min.x * mm, s.max.y * mm],
+        ],
+    };
+    let passes = generate_passes(&[stock], &p).map_err(|e| match e {
+        FaceError::NoContours => GenerationError::NoGeometry,
+        FaceError::EmptyOffset => GenerationError::EmptyToolpath,
+        FaceError::InvalidParameters | FaceError::ExtendEndPassesUnsupported => {
+            GenerationError::InvalidParameter("face")
+        }
+    })?;
+    let first = passes.passes.first().map_or([s.min.x, s.min.y], |q| {
+        [q.start[0] / mm, q.start[1] / mm]
+    });
     let mut b = Builder::new(
-        [x0, s.min.y, i.clearance_height],
+        [first[0], first[1], i.clearance_height],
         i.tool_axis,
         i.spindle_speed,
     );
-    for z in levels(i.top_height, i.bottom_height, i.stepdown) {
-        let mut y = s.min.y + r - i.stepover;
-        let mut forward = true;
-        let mut first = true;
-        while y < s.max.y + r - 1e-12 {
-            y = (y + i.stepover).min(s.max.y);
-            let (a, c) = if forward { (x0, x1) } else { (x1, x0) };
-            if first {
-                b.reposition([a, y], i.clearance_height, i.retract_height);
-                b.feed([a, y, z], i.plunge_feed.max(1e-9), movement::PLUNGE);
-                first = false;
-            } else {
-                b.feed([a, y, z], i.cutting_feed, movement::LINK_TRANSITION);
-            }
-            b.feed([c, y, z], i.cutting_feed, movement::CUTTING);
-            forward = !forward;
-            if y >= s.max.y {
-                break;
-            }
-        }
+    for q in &passes.passes {
+        let st = [q.start[0] / mm, q.start[1] / mm, q.start[2] / mm];
+        let en = [q.end[0] / mm, q.end[1] / mm, q.end[2] / mm];
+        b.reposition([st[0], st[1]], i.clearance_height, i.retract_height);
+        b.feed(st, i.plunge_feed.max(1e-9), movement::PLUNGE);
+        b.feed(en, i.cutting_feed, q.movement);
     }
     b.rapid([b.pos[0], b.pos[1], i.clearance_height]);
     Ok(b.tp)
@@ -657,9 +669,9 @@ mod tests {
         let tp = generate(&input("face")).unwrap();
         let pts = feed_points(&tp);
         assert!(pts.iter().all(|p| p[2] >= -1.0 - 1e-12));
-        let ys: Vec<f64> = pts.iter().map(|p| p[1]).collect();
-        assert!(ys.iter().any(|y| (*y - 5.0).abs() < 1e-12));
-        assert!(pts.iter().any(|p| p[0] <= -0.5 + 1e-12));
+        // Passes run across the stock from +X to X 0.
+        assert!(pts.iter().any(|p| (p[0] - 10.0).abs() < 1e-9));
+        assert!(pts.iter().any(|p| p[0].abs() < 1e-9));
         assert_eq!(tp.moves.last().unwrap().target[2], 5.0);
     }
 
