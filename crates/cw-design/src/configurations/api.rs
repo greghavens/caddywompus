@@ -1620,38 +1620,42 @@ impl Design {
         })
     }
 
-    /// `ConfigurationColumn.deleteMe()`. Deleting a property column of a component other
-    /// than the root removes all of that component's property columns; deleting a theme
-    /// column deletes its theme table and the table's columns. The model keeps the
-    /// active row's values.
+    /// `ConfigurationColumn.deleteMe()`. Deleting a theme column deletes its theme table
+    /// and the table's columns. The model keeps the active row's values.
     ///
     /// # Errors
-    /// Code 3 for the root component's property column or the root column of a built-in
-    /// theme table that has other columns; code 4 for a deleted or moved column.
+    /// Code 2 for a property column; code 3 for the root column of a built-in theme table
+    /// that has other columns, or an aspect column while a column of an aspect that drives
+    /// it (of the same feature, in the same table) remains; code 4 for a deleted or moved
+    /// column.
     pub fn delete_config_column(&mut self, k: &ConfigColumnKey) -> DesignResult<bool> {
         api(|| {
             let (t, c) = self.config_column(k)?;
             let col = &t.columns[c];
-            let mut ids = vec![col.id.clone()];
+            let ids = vec![col.id.clone()];
             match &col.target {
-                Target::Property(ROOT, _) => {
-                    return Err(invalid(
-                        "the root component's property column cannot be deleted",
+                Target::Property(..) => {
+                    return Err(DesignError::internal(
+                        "a property column cannot be deleted",
                     ));
-                }
-                Target::Property(component, _) => {
-                    ids = t
-                        .columns
-                        .iter()
-                        .filter(|x| matches!(x.target, Target::Property(o, _) if o == *component))
-                        .map(|x| x.id.clone())
-                        .collect();
                 }
                 Target::Appearance(super::table::AssetTarget::Root)
                 | Target::Material(super::table::AssetTarget::Root)
                     if t.columns.len() > 1 =>
                 {
                     return Err(invalid("the root column goes last"));
+                }
+                Target::Aspect(feature, aspect) => {
+                    let driven = aspect.driving().iter().any(|d| {
+                        t.columns
+                            .iter()
+                            .any(|x| x.target == Target::Aspect(*feature, *d))
+                    });
+                    if driven {
+                        return Err(invalid(
+                            "the column is driven by other columns and cannot be deleted",
+                        ));
+                    }
                 }
                 _ => {}
             }
