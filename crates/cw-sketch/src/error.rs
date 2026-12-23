@@ -488,6 +488,7 @@ impl SketchError {
                 "intersections_no_curves" => {
                     "internal check failed: there are no curves to intersect with"
                 }
+                "curve_role_point" => "internal check failed: the curve has no point in that role",
                 // The retired Sketch.offset's internal checks: an entry that is
                 // not a curve of this sketch, a line along the sketch normal.
                 "offset_entry" => "internal check failed: an entry is not a curve of this sketch",
