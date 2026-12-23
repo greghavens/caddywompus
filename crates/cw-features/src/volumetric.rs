@@ -2040,9 +2040,9 @@ mod tests {
             &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(boundary)),
         )
         .unwrap();
-        assert_eq!(comp.feature(id).unwrap().name(), "Volumetric Custom1");
+        assert_eq!(comp.feature(id).unwrap().name(), "Custom Volumetric Model Feature1");
         let views = VolumetricCustomFeatures::new(&comp);
-        assert!(views.item_by_name("Volumetric Custom1").is_some());
+        assert!(views.item_by_name("Custom Volumetric Model Feature1").is_some());
         // Case-sensitive, exact match only (§24.7).
         assert!(views.item_by_name("volumetric custom1").is_none());
         assert!(views.item_by_name("nope").is_none());
