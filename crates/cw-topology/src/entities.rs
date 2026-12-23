@@ -20,6 +20,24 @@ use crate::ids::{BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, Vert
 pub struct Vertex {
     /// The vertex point.
     pub point: Point3,
+    /// The edges the vertex stores, one per fan of edges meeting there: the
+    /// first edge built at the vertex unless an operation set or added
+    /// others ([`Topology::set_vertex_edge`](crate::Topology::set_vertex_edge),
+    /// [`Topology::add_vertex_edge`](crate::Topology::add_vertex_edge)).
+    /// Empty in parts built by hand; the topology then takes the first edge
+    /// in arena order.
+    pub edges: Vec<EdgeId>,
+}
+
+impl Vertex {
+    /// A vertex at `point` storing no edge yet.
+    #[must_use]
+    pub fn new(point: Point3) -> Self {
+        Self {
+            point,
+            edges: Vec::new(),
+        }
+    }
 }
 
 /// A topological edge: a bounded piece of 3D curve between two vertices
@@ -49,6 +67,10 @@ pub struct Edge {
     /// The bounded sub-range of the curve's parameters the edge uses, low to
     /// high; `None` for the curve's whole range.
     pub range: Option<Interval>,
+    /// The co-edge the edge stores, where its ring of co-edges starts: the
+    /// first co-edge attached. `None` before any is attached (and in parts
+    /// built by hand, where the topology takes the first in arena order).
+    pub coedge: Option<CoEdgeId>,
 }
 
 impl Edge {
@@ -62,6 +84,7 @@ impl Edge {
             end,
             reversed: false,
             range: None,
+            coedge: None,
         }
     }
 
@@ -74,6 +97,7 @@ impl Edge {
             end: vertex,
             reversed: false,
             range: None,
+            coedge: None,
         }
     }
 
