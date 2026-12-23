@@ -86,6 +86,18 @@ pub trait CurveEvaluator: std::fmt::Debug + Send + Sync {
     /// The knots the marching search pulls its steps back to and whether it checks each
     /// step against a cubic, or `None` when it does neither.
     fn seek_knots(&self) -> Option<(Vec<f64>, bool)>;
+    /// The spline approximating the curve, which the kernel's spans of an interpolated curve
+    /// work from (their boxes, cones, turning angles and first parameter guesses), or `None`
+    /// for a curve without one; its spans then answer "not available".
+    fn approximation(&self) -> Option<super::spline_curve::Bs3> {
+        None
+    }
+    /// The curve's discontinuities, as parameter and order (`1` tangent, `2` curvature, `3`
+    /// rate of curvature) in parameter order, which the kernel's spans halve at; `None` where
+    /// the kernel reports an error.
+    fn discontinuities(&self) -> Option<Vec<(f64, u32)>> {
+        Some(Vec::new())
+    }
 }
 
 /// Takes an angle by whole turns into the turn centred on the middle of `subset` (on 0 when
@@ -131,6 +143,26 @@ fn v(a: Vector3) -> [f64; 3] {
 }
 
 impl KernelCurve {
+    /// The spline the kernel's spans of this curve work from: a spline curve's own, an
+    /// evaluated curve's approximation, and `None` for other curves.
+    pub(crate) fn span_spline(&self) -> Option<super::spline_curve::Bs3> {
+        match self {
+            Self::Spline { curve, .. } => Some(super::spline_curve::Bs3::from_nurbs(curve)),
+            Self::Evaluated { curve, .. } => curve.approximation(),
+            _ => None,
+        }
+    }
+
+    /// The discontinuities a span halves at, as [`CurveEvaluator::discontinuities`] gives
+    /// them; `None` where the kernel reports an error.
+    pub(crate) fn span_discontinuities(&self) -> Option<Vec<(f64, u32)>> {
+        match self {
+            Self::Spline { curve, .. } => super::discontinuity::spline_discontinuities(curve),
+            Self::Evaluated { curve, .. } => curve.discontinuities(),
+            _ => Some(Vec::new()),
+        }
+    }
+
     /// The part of the parameter line the curve is limited to.
     pub fn subset(&self) -> &Interval {
         match self {
