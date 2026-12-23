@@ -17,8 +17,10 @@ use crate::body::FormFeatureHandle;
 use crate::cage::{Cage, centroid};
 use crate::enums::FormEdgeInsertionSide;
 use crate::error::TsplineError;
+use crate::face_frame::FaceFrame;
 use crate::manager::SoftModification;
 use crate::relations;
+use crate::tsm::{self, TsmSurface};
 
 fn refuse(message: &str) -> TsplineError {
     TsplineError::validation_message(message)
@@ -54,6 +56,56 @@ impl Pieces {
         self.group.insert(tail, group);
         self.created.push(middle);
         (middle, tail)
+    }
+
+    /// Whether the vertex at loop position `at` of `face` lies inside one of
+    /// the face's sides rather than at a corner: it is a marked T-junction of
+    /// the face, or a created vertex whose two loop edges are pieces of the
+    /// same original edge.
+    fn is_mid_side(&self, cage: &Cage, face: u32, at: usize) -> bool {
+        let f = cage.raw_face(face).expect("live face");
+        let (vertices, edges) = (f.raw_vertices(), f.raw_edges());
+        let n = vertices.len();
+        let vertex = vertices[at];
+        f.raw_t_junctions().contains(&vertex)
+            || (self.created.contains(&vertex)
+                && self.group_of(edges[(at + n - 1) % n]) == self.group_of(edges[at]))
+    }
+
+    /// The knot interval of a new edge joining loop positions `a` and `b` of
+    /// `face`. When both ends lie inside sides of a four-sided face it is the
+    /// mean length of the two sides next to `b`'s side; otherwise it is the
+    /// face's perimeter over its corner count.
+    ///
+    /// The face is measured through its parameter frame on the encoded
+    /// surface, with each loop link flagged as lying inside a side or not,
+    /// so the sums run in the frame's own order: the perimeter from `b`'s
+    /// link, a side from its first link (or the carried lengths).
+    fn joining_interval(&self, cage: &Cage, face: u32, a: usize, b: usize) -> f64 {
+        let mut surface = tsm::encode_cage(cage, &TsmSurface::new());
+        let f = cage.raw_face(face).expect("live face");
+        let (vertices, edges) = (f.raw_vertices(), f.raw_edges());
+        let n = vertices.len();
+        let link_at = |i: usize| tsm::link_leaving(cage, edges[i], vertices[i]) as usize;
+        let mid_side: Vec<bool> = (0..n).map(|i| self.is_mid_side(cage, face, i)).collect();
+        for (i, &inside) in mid_side.iter().enumerate() {
+            let cells = surface.links[link_at(i)].as_mut().expect("encoded link");
+            cells[6] = i32::from(inside);
+        }
+        let mut frame = FaceFrame::new(&surface, f.record() as usize).expect("encoded face");
+        frame.seek_link(link_at(b));
+        if frame.sides == 4 && mid_side[a] && mid_side[b] {
+            return (frame.length(1) + frame.length(-1)) * 0.5;
+        }
+        let (mut perimeter, mut corners) = (0.0, 0i32);
+        for k in 0..frame.links as i64 {
+            frame.move_by(k);
+            perimeter += frame.interval(frame.link);
+            if frame.turn_flags(frame.link) == 0 {
+                corners += 1;
+            }
+        }
+        perimeter / f64::from(corners)
     }
 
     /// Marks every created vertex as a T-junction of each face where both of
@@ -630,7 +682,12 @@ pub(crate) fn insert_points_simple(cage: &mut Cage, locations: &[PointLocation])
     }
     for pair in sequence.windows(2) {
         if let Some(face) = joining_face(cage, pair[0], pair[1]) {
+            let vertices = cage.raw_face(face).expect("live").raw_vertices();
+            let at = |v: u32| vertices.iter().position(|&x| x == v).expect("on loop");
+            let (a, b) = (at(pair[0]), at(pair[1]));
+            let interval = pieces.joining_interval(cage, face, a, b);
             let (edge, _) = cage.split_face(face, pair[0], pair[1]);
+            cage.set_knot_interval(edge, interval);
             result.edges.push(edge);
         }
     }
@@ -1649,6 +1706,58 @@ mod tests {
         assert_eq!(result.vertices.len(), 2);
         assert_eq!(result.edges.len(), 1);
         assert_eq!(cage.face_count(), 2);
+    }
+
+    /// A unit quad with sides of intervals 2 (bottom), 5 (right), 2 (top)
+    /// and 3 (left), and its four edges.
+    fn measured_quad() -> (Cage, Vec<Vec<u32>>, [u32; 4]) {
+        let (mut cage, v) = grid(1, 1);
+        let bottom = cage.find_edge(v[0][0], v[0][1]).unwrap();
+        let right = cage.find_edge(v[0][1], v[1][1]).unwrap();
+        let top = cage.find_edge(v[1][0], v[1][1]).unwrap();
+        let left = cage.find_edge(v[0][0], v[1][0]).unwrap();
+        for (edge, value) in [(bottom, 2.0), (right, 5.0), (top, 2.0), (left, 3.0)] {
+            cage.set_knot_interval(edge, value);
+        }
+        (cage, v, [bottom, right, top, left])
+    }
+
+    #[test]
+    fn a_joining_edge_between_two_side_points_takes_the_mean_of_the_crossed_sides() {
+        let (mut cage, _, [bottom, _, top, _]) = measured_quad();
+        let result = insert_points_simple(
+            &mut cage,
+            &[
+                PointLocation::Edge {
+                    edge: bottom,
+                    fraction: 0.5,
+                },
+                PointLocation::Edge {
+                    edge: top,
+                    fraction: 0.5,
+                },
+            ],
+        );
+        let joined = cage.raw_edge(result.edges[0]).unwrap().knot_interval();
+        assert_eq!(joined, (5.0 + 3.0) * 0.5);
+    }
+
+    #[test]
+    fn a_joining_edge_from_a_corner_takes_the_perimeter_over_the_corner_count() {
+        let (mut cage, v, [_, _, top, _]) = measured_quad();
+        let result = insert_points_simple(
+            &mut cage,
+            &[
+                PointLocation::Vertex(v[0][0]),
+                PointLocation::Edge {
+                    edge: top,
+                    fraction: 0.5,
+                },
+            ],
+        );
+        let joined = cage.raw_edge(result.edges[0]).unwrap().knot_interval();
+        // 2 + 5 + (1 + 1) + 3 round the loop, over its four corners.
+        assert_eq!(joined, 12.0 / 4.0);
     }
 
     #[test]
