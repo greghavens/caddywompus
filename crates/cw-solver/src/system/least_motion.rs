@@ -1026,10 +1026,8 @@ impl ConstraintSystem {
                     }
                 }
                 let mut ring: Vec<usize> = Vec::new();
-                for (h, c) in self.active_iter(&[]) {
-                    if c.value().is_some_and(|v| v != 0.0) && h.id != new {
-                        continue;
-                    }
+                // Two bodies are neighbours when an active constraint joins them.
+                for (_, c) in self.active_iter(&[]) {
                     let bs = c.bodies();
                     if !bs.iter().any(|b| free.contains(b)) {
                         continue;
