@@ -1269,7 +1269,10 @@ impl Shell {
         if let Some(Drag::Freeform(outline)) = &mut self.drag {
             if let Some(p) = response.interact_pointer_pos() {
                 let q = local(p);
-                if outline.last().is_none_or(|l| (l[0] - q[0]).hypot(l[1] - q[1]) > 2.0) {
+                if outline
+                    .last()
+                    .is_none_or(|l| (l[0] - q[0]).hypot(l[1] - q[1]) > 2.0)
+                {
                     outline.push(q);
                 }
             }
@@ -1290,14 +1293,16 @@ impl Shell {
                     .filter(|p| {
                         let pts = viewport::shape_points(&p.shape);
                         !pts.is_empty()
-                            && pts.iter().all(|w| {
-                                viewport::project(&camera, rect, *w).is_some_and(inside)
-                            })
+                            && pts
+                                .iter()
+                                .all(|w| viewport::project(&camera, rect, *w).is_some_and(inside))
                     })
                     .filter_map(|p| p.entity.clone())
                     .map(|e| Selection::new(e, None))
                     .collect();
-                hits.extend(crate::select_tools::area_hits(&meshes, &camera, rect, false, &inside));
+                hits.extend(crate::select_tools::area_hits(
+                    &meshes, &camera, rect, false, &inside,
+                ));
                 viewport::window_select(
                     &mut doc.selection,
                     hits,
@@ -1354,11 +1359,12 @@ impl Shell {
                         let mid = [rect.width / 2.0, rect.height / 2.0];
                         viewport::zoom_at(&mut doc.camera, rect, f, mid);
                     } else {
-                        let mut hits: Vec<Selection> = viewport::window(&prims, &camera, rect, a, b)
-                            .into_iter()
-                            .filter_map(|h| h.entity.clone())
-                            .map(|e| Selection::new(e, None))
-                            .collect();
+                        let mut hits: Vec<Selection> =
+                            viewport::window(&prims, &camera, rect, a, b)
+                                .into_iter()
+                                .filter_map(|h| h.entity.clone())
+                                .map(|e| Selection::new(e, None))
+                                .collect();
                         let (lo, hi) = (
                             [a[0].min(b[0]), a[1].min(b[1])],
                             [a[0].max(b[0]), a[1].max(b[1])],
