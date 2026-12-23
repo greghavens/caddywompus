@@ -100,7 +100,7 @@ pub(super) enum Shape {
 }
 
 /// The inverse of a pose `(p0, p1, tx, ty)` applied to a world point.
-fn to_local(pose: [f64; 4], w: V2<f64>) -> Local {
+pub(super) fn to_local(pose: [f64; 4], w: V2<f64>) -> Local {
     let [p0, p1, tx, ty] = pose;
     // [[p0, p1], [−p1, p0]]⁻¹ = [[p0, −p1], [p1, p0]] / (p0² + p1²).
     let det = p0 * p0 + p1 * p1;
@@ -142,7 +142,7 @@ fn lp(v: V2<f64>) -> Local {
 
 impl ConstraintSystem {
     /// The world position of a local point on a user body or a helper (by global index).
-    fn world_point(&self, body: usize, l: Local) -> V2<f64> {
+    pub(super) fn world_point(&self, body: usize, l: Local) -> V2<f64> {
         let Some(g) = self.global_body(body) else {
             return V2::new(l.x, l.y);
         };
@@ -151,7 +151,7 @@ impl ConstraintSystem {
 
     /// The pose unknowns of a body or helper (a helper by key; a helper just made sits at
     /// the identity pose).
-    fn pose_of(&self, body: usize) -> [f64; 4] {
+    pub(super) fn pose_of(&self, body: usize) -> [f64; 4] {
         let Some(g) = self.global_body(body) else {
             return [1.0, 0.0, 0.0, 0.0];
         };
@@ -403,6 +403,46 @@ impl ConstraintSystem {
                 let local = to_local(self.pose_of(b), q);
                 self.aux[*param] =
                     curve.closest_param(V2::new(local.x, local.y), self.aux[*param], lin);
+            }
+        }
+        // A line tangent to a B-spline records whether the curve's body is grounded; when its
+        // line point is farther than the linear tolerance from the curve point, the
+        // parameter moves to the curve point closest to the line point and the tangent
+        // scale is reset from the derivative there.
+        if let Constraint2D::TangentLineBSpline {
+            geom,
+            line1,
+            line2,
+            curve,
+            aux,
+            foot,
+            ..
+        } = c
+            && let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b)
+            && aux[2] < self.aux.len()
+        {
+            let lin = self.tol.linear_tolerance();
+            self.aux[aux[2]] = if self.any_body(cb).grounded { 1.0 } else { 0.0 };
+            let (lo, hi) = curve.range();
+            let q = self.world_point(lb, *foot);
+            let on = curve.eval(self.aux[aux[0]].clamp(lo, hi), lin)[0];
+            let at = self.world_point(cb, Local::pt(on.x, on.y));
+            if q.minus(at).len() > lin {
+                let local = to_local(self.pose_of(cb), q);
+                let t = curve.closest_param(V2::new(local.x, local.y), self.aux[aux[0]], lin);
+                self.aux[aux[0]] = t;
+                let d1 = curve.eval(t.clamp(lo, hi), lin)[1];
+                let o = self.world_point(cb, Local::pt(0.0, 0.0));
+                let w = self.world_point(cb, Local::pt(d1.x, d1.y)).minus(o);
+                let dir = self
+                    .world_point(lb, *line2)
+                    .minus(self.world_point(lb, *line1));
+                let len = w.len();
+                let mut s = if len > 1e-9 { 1.0 / len } else { 1.0 };
+                if dir.dot(w) < 0.0 {
+                    s = -s;
+                }
+                self.aux[aux[1]] = s;
             }
         }
         // A line perpendicular to a B-spline, its parameter free, moves the parameter to the
