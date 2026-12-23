@@ -16,7 +16,9 @@ pub use lights::{LightId, LightRecord, Lights, MAX_LIGHTS, NamedLight};
 pub use rendering::{
     ImageFormat, JobStatus, LocalRenderRequest, RenderFuture, Rendering, validate_render_path,
 };
-pub use scene::{RenderEnvironment, RenderEnvironments, RenderPreferences, SceneSettings};
+pub use scene::{
+    GroundManipulatorFrame, RenderEnvironment, RenderEnvironments, RenderPreferences, SceneSettings,
+};
 
 use cw_math::Vector3;
 
