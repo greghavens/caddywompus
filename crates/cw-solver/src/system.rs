@@ -2986,6 +2986,10 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::Parallel { geom, .. }
         | Constraint2D::TangentCircles { geom, .. }
         | Constraint2D::TangentLineCircle { geom, .. }
+        | Constraint2D::PointOnCircle { geom, .. }
+        | Constraint2D::RadiusDistance { geom, .. }
+        | Constraint2D::SignedPointLineRadius { geom, .. }
+        | Constraint2D::SignedPointLineLimit { geom, .. }
         | Constraint2D::PointOnLine { geom, .. }
         | Constraint2D::AngleLimit { geom, .. }
         | Constraint2D::MirroredPoints { geom, .. } => *geom = g,
@@ -3109,8 +3113,25 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             push_geom(*geom);
             args.push(JournalArg::Flag(*internal));
         }
-        Constraint2D::PointOnLine { geom, .. } | Constraint2D::TangentLineCircle { geom, .. } => {
-            push_geom(*geom)
+        Constraint2D::PointOnLine { geom, .. }
+        | Constraint2D::TangentLineCircle { geom, .. }
+        | Constraint2D::PointOnCircle { geom, .. }
+        | Constraint2D::SignedPointLineRadius { geom, .. } => push_geom(*geom),
+        Constraint2D::RadiusDistance {
+            geom, radius_body, ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Body(*radius_body));
+        }
+        Constraint2D::SignedPointLineLimit {
+            geom,
+            value,
+            at_most,
+            ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(*value));
+            args.push(JournalArg::Flag(*at_most));
         }
         Constraint2D::AngleLimit {
             geom,
