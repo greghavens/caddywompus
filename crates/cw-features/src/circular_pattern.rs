@@ -75,7 +75,7 @@ use crate::extent::{PlaneId, ValueInput};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::loft::{ConstructionPointId, SketchCurveId};
 use crate::parameter::ModelParameter;
-use crate::pattern_elements::PatternElements;
+use crate::pattern_elements::{PatternElements, SpanRotation};
 use crate::sweep::ConstructionAxisId;
 
 /// The default total angle the request builder uses while `totalAngle` is unset:
@@ -725,11 +725,22 @@ impl<'a> CircularPatternFeature<'a> {
     #[must_use]
     pub fn pattern_elements(&self) -> Option<PatternElements> {
         let state = self.state()?;
-        Some(PatternElements::span(
-            self.feature,
-            state.quantity.max(0) as u64,
-            state.suppressed_element_ids.clone(),
-        ))
+        let count = state.quantity.max(0) as u64;
+        let suppressed = state.suppressed_element_ids.clone();
+        Some(match resolve_pattern_axis(self.comp, state.axis) {
+            Some((point, direction)) => PatternElements::rotated_span(
+                self.feature,
+                count,
+                suppressed,
+                SpanRotation {
+                    point,
+                    direction,
+                    step: element_step(state.total_angle, state.quantity),
+                    source: if state.is_symmetric { count / 2 } else { 0 },
+                },
+            ),
+            None => PatternElements::span(self.feature, count, suppressed),
+        })
     }
 
     /// `resultFeatures -> ObjectCollection`: null for a parametric pattern. A
@@ -1272,6 +1283,70 @@ pub fn compute_circular_pattern(
         total_angle: angle,
         element_angles,
     })
+}
+
+/// The angle between neighbouring elements: a full turn shares the angle
+/// among all `quantity` elements, any other angle spans from the first
+/// element to the last.
+fn element_step(total_angle: f64, quantity: i64) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let n = quantity as f64;
+    if (total_angle - std::f64::consts::TAU).abs() <= 1e-6 {
+        if quantity <= 0 { 0.0 } else { total_angle / n }
+    } else if quantity <= 1 {
+        0.0
+    } else {
+        total_angle / (n - 1.0)
+    }
+}
+
+/// The line a pattern axis stands for, when its geometry is registered: a
+/// sketch or construction line, a straight edge, the centre and normal of a
+/// circle or arc, or the axis of a cylinder, cone or torus face.
+pub(crate) fn resolve_pattern_axis(
+    comp: &Component,
+    axis: PatternAxis,
+) -> Option<(cw_math::Point3, cw_math::Vector3)> {
+    use cw_geom::{Curve3D, Surface};
+    let curve_axis = |curve: &Curve3D| match curve {
+        Curve3D::Line(line) => Some((line.start_point(), line.end_point() - line.start_point())),
+        Curve3D::InfiniteLine(line) => Some((line.origin(), line.direction())),
+        Curve3D::Circle(circle) => Some((circle.center(), circle.normal())),
+        Curve3D::Arc(arc) => Some((arc.center(), arc.normal())),
+        _ => None,
+    };
+    let (point, direction) = match axis {
+        PatternAxis::SketchLine(curve) | PatternAxis::AxisImplyingCurve(curve) => {
+            curve_axis(comp.sketch_curve_geometry(curve)?)?
+        }
+        PatternAxis::ConstructionAxis(id) => {
+            let line = comp.axis_geometry(id)?;
+            (line.origin(), line.direction())
+        }
+        PatternAxis::BRepEdge(edge) => {
+            let (_, body) = comp.edge_owner(edge)?;
+            let topo = body.topology();
+            let e = topo.edge(edge)?;
+            match &e.curve {
+                Curve3D::Line(_) => {
+                    let a = topo.vertex(e.start)?.point;
+                    let b = topo.vertex(e.end)?.point;
+                    (a, b - a)
+                }
+                other => curve_axis(other)?,
+            }
+        }
+        PatternAxis::AxisImplyingFace(face) => {
+            let (_, body) = comp.face_owner(face)?;
+            match &body.face(face)?.surface {
+                Surface::Cylinder(c) => (c.origin(), c.axis()),
+                Surface::Cone(c) => (c.origin(), c.axis()),
+                Surface::Torus(t) => (t.origin(), t.axis()),
+                _ => return None,
+            }
+        }
+    };
+    Some((point, direction.try_normalized()?))
 }
 
 #[cfg(test)]
