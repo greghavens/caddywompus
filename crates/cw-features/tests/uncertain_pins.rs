@@ -3561,7 +3561,12 @@ fn split_face_direction_must_be_straight_or_flat() {
     let circular_edge = cylinder
         .edges()
         .into_iter()
-        .find(|e| !matches!(cylinder.edge(*e).unwrap().curve, cw_geom::Curve3D::Line(_)))
+        .find(|e| {
+            !matches!(
+                cylinder.edge(*e).unwrap().curve,
+                Some(cw_geom::Curve3D::Line(_))
+            )
+        })
         .expect("the cylinder has a circular edge");
     let cylinder_face = cylinder
         .faces()
@@ -3577,7 +3582,7 @@ fn split_face_direction_must_be_straight_or_flat() {
     let planar_face = cube.faces()[0];
     assert!(matches!(
         cube.edge(straight_edge).unwrap().curve,
-        cw_geom::Curve3D::Line(_)
+        Some(cw_geom::Curve3D::Line(_))
     ));
 
     let input_with = |direction: SplitFaceDirection| {
