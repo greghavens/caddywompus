@@ -2,11 +2,11 @@
 //! measures them from its faces.
 
 use crate::feature_fillet::is_valid_face as is_valid_fillet_face;
-use crate::feature_validation_geometry::{
-    cone_base_point_and_axis, cone_half_angle, cylinder_radius, extreme_points_project_to_axis,
-};
 use crate::fr_feature::{FrFeature, types};
 use crate::recognition_geometry::{EQUAL_POINT, Kernel, V3, distance, points_equal, scale};
+use crate::recognition_geometry::{
+    cone_base_point_and_axis, cone_half_angle, cylinder_radius, extreme_points_project_to_axis,
+};
 use crate::recognition_templates::roles;
 
 /// Hole types.
