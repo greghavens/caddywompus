@@ -15,7 +15,7 @@ use cw_f3d::document::save_order;
 use cw_f3d::manifest::{
     DOCUMENT_TYPE_DESCRIPTION, DOCUMENT_TYPE_NAME, segment_folder, segment_folders,
 };
-use cw_f3d::meta::{MetaHeader, MetaStream, MetaTrailer, NIL_GUID};
+use cw_f3d::meta::{MetaHeader, MetaStream, NIL_GUID};
 use cw_f3d::preview::{PreviewPatterns, PreviewSize, choose_filter, preview_match_ignores_case};
 use cw_f3d::properties::{
     ComponentReference, ComponentReferenceData, default_properties_json, reference_json,
@@ -330,7 +330,8 @@ fn meta_2707_uuid_list() {
         primary: vec![],
         secondary: vec![],
         next_object_id: 0,
-        trailer: Some(MetaTrailer::default()),
+        cross_references: vec![],
+        migrators: vec![],
     };
     let bytes = m.to_vec().unwrap();
     let canonical = "035d3711-1234-5678-9abc-def012345678";
