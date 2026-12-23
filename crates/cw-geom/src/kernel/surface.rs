@@ -692,6 +692,40 @@ impl<'a> KernelSurface<'a> {
         }
     }
 
+    /// The unit outward direction at `pos`, a point on the surface: the normal, except where
+    /// the normal is exactly zero. `None` for a spline, whose direction goes through the
+    /// surface point record.
+    ///
+    /// - **Cone:** where the normal is zero (the apex), the axis, reversed unless the sine of
+    ///   the half-angle is negative.
+    /// - **Torus:** where the normal is zero, the unit `P − C`; where that is zero within
+    ///   resabs, the axis. Either is reversed when the minor radius is negative.
+    pub(crate) fn point_outdir(&self, pos: V) -> Option<V> {
+        let n = self.point_normal(pos);
+        let exactly_zero = n == [0.0; 3];
+        match self {
+            Self::Spline { .. } => None,
+            Self::Cone { normal, sine, .. } if exactly_zero => {
+                // A NaN sine reverses, as the kernel's `0 > sine` test fails for it.
+                let keep = 0.0 > *sine;
+                Some(if keep { *normal } else { neg(*normal) })
+            }
+            Self::Torus {
+                centre,
+                normal,
+                minor_radius,
+                ..
+            } if exactly_zero => {
+                let mut d = normalise([pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]]);
+                if is_zero(d, RESABS) {
+                    d = *normal;
+                }
+                Some(if 0.0 > *minor_radius { neg(d) } else { d })
+            }
+            _ => Some(n),
+        }
+    }
+
     /// The foot of the perpendicular from `pos` to the surface and the unit normal there,
     /// choosing among several feet the one near `guess` when given. `None` for the surfaces
     /// whose feet are found through the point cache instead.
