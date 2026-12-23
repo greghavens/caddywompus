@@ -163,6 +163,9 @@ pub struct FungibleConstraint {
     pub driven: bool,
     /// Where its text goes, once set.
     pub text_position: Option<[f64; 3]>,
+    /// The drawing dimension standing for it: one found on the sheet before the run, or one
+    /// the command created for it.
+    pub entity: Option<crate::drawing::EntityId>,
 }
 
 impl FungibleConstraint {
@@ -178,6 +181,7 @@ impl FungibleConstraint {
             group: None,
             driven: false,
             text_position: None,
+            entity: None,
         }
     }
 
