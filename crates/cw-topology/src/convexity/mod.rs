@@ -4,9 +4,11 @@
 
 mod cvty;
 mod point;
+mod triple;
 
 pub use cvty::{Cvty, EdgeConvexity};
 pub use point::{CURVATURE_TOL, PointCvty, USE_DEFAULT};
+pub use triple::{FunctionValue, NULL, TripleProduct};
 
 /// The default tangent tolerance: faces whose normals differ by less than
 /// this (the sine of one degree) meet tangentially.
