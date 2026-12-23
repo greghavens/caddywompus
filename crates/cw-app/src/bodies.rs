@@ -35,6 +35,8 @@ pub struct BodyMeshes {
     pub edges: Vec<Vec<Point3>>,
     /// The body index of each edge polyline.
     pub edge_bodies: Vec<usize>,
+    /// The index of each edge polyline in its body's edge list.
+    pub edge_ids: Vec<usize>,
 }
 
 /// `m` (row-major 4x4, translation in the last column) applied to a point.
@@ -73,7 +75,7 @@ impl BodyMeshes {
                     });
                 }
             }
-            for e in body.edges() {
+            for (n, e) in body.edges().into_iter().enumerate() {
                 if let Some(edge) = topo.edge(e) {
                     let (Some(a), Some(z)) = (topo.vertex(edge.start), topo.vertex(edge.end))
                     else {
@@ -81,6 +83,7 @@ impl BodyMeshes {
                     };
                     out.edges.push(sample_curve(&edge.curve, a.point, z.point));
                     out.edge_bodies.push(b);
+                    out.edge_ids.push(n);
                 }
             }
         }
@@ -332,4 +335,57 @@ fn ray_triangle(o: Point3, d: Vector3, t: &[Point3; 3]) -> Option<f64> {
     }
     let dist = e2.dot(q) * inv;
     (dist > 0.0).then_some(dist)
+}
+
+/// The blend input of edge `edge` (its index in the body's edge list): a straight edge
+/// between two planar faces, with each face's outward normal and a point inside it
+/// beside the edge. `None` for any other edge.
+#[must_use]
+pub fn blend_edge(body: &BRepBody, edge: usize) -> Option<cw_design::geometry::BlendEdge> {
+    let topo = body.topology();
+    let id = *body.edges().get(edge)?;
+    let e = topo.edge(id)?;
+    if !matches!(e.curve, Curve3D::Line(_)) {
+        return None;
+    }
+    let (a, z) = (topo.vertex(e.start)?.point, topo.vertex(e.end)?.point);
+    let along = z - a;
+    let length = along.length();
+    if length <= 1e-12 {
+        return None;
+    }
+    let dir = along * (1.0 / length);
+    let mid = a + along * 0.5;
+    let faces = topo.edge_faces(id);
+    let [f1, f2] = faces.as_slice() else {
+        return None;
+    };
+    let side = |face: FaceId| -> Option<([f64; 3], [f64; 3])> {
+        let (tris, plane) = face_mesh(topo, face, body.is_param_reversed(face))?;
+        let (_, n) = plane?;
+        let across = dir.cross(n);
+        let step = length.min(1.0) * 1e-3;
+        for sign in [1.0, -1.0] {
+            let p = mid + across * (sign * step);
+            if tris.iter().any(|t| in_triangle(p, t, n)) {
+                return Some(([n.x, n.y, n.z], [p.x, p.y, p.z]));
+            }
+        }
+        None
+    };
+    let (n1, p1) = side(*f1)?;
+    let (n2, p2) = side(*f2)?;
+    Some(cw_design::geometry::BlendEdge {
+        start: [a.x, a.y, a.z],
+        end: [z.x, z.y, z.z],
+        normals: [n1, n2],
+        inside: [p1, p2],
+    })
+}
+
+/// Whether `p`, on the plane of a triangle with normal `n`, lies inside it.
+fn in_triangle(p: Point3, t: &[Point3; 3], n: Vector3) -> bool {
+    let s = |a: Point3, b: Point3| (b - a).cross(p - a).dot(n);
+    let (x, y, z) = (s(t[0], t[1]), s(t[1], t[2]), s(t[2], t[0]));
+    (x >= 0.0 && y >= 0.0 && z >= 0.0) || (x <= 0.0 && y <= 0.0 && z <= 0.0)
 }
