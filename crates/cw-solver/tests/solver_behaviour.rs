@@ -2740,6 +2740,7 @@ fn a_line_tangent_to_a_grounded_b_spline_meets_it_at_unit_scaled_derivative() {
             aux: [0; 3],
             bias: Local::pt(2.0, 1.3),
             foot: Local::pt(0.0, 0.0),
+            end_bias: None,
         })
         .unwrap();
     s.solve().unwrap();
@@ -2761,9 +2762,36 @@ fn a_b_spline_on_a_free_body_moves_its_apex_onto_a_grounded_tangent_line() {
             aux: [0; 3],
             bias: Local::pt(2.0, 0.5),
             foot: Local::pt(0.0, 0.0),
+            end_bias: None,
         })
         .unwrap();
     s.solve().unwrap();
     assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
     assert!(close(pose(&s, 1), (0.0, -1.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn a_line_tangent_at_a_b_spline_end_runs_through_the_end_control_points() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.3, 0.1, 0.0));
+    let h = s
+        .add_constraint(Constraint2D::TangentLineBSpline {
+            geom: pair(1, 0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            curve: arch(),
+            aux: [0; 3],
+            bias: Local::pt(0.3, 0.1),
+            foot: Local::pt(0.0, 0.0),
+            end_bias: Some(Local::pt(0.1, 0.0)),
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The first end: the line runs through (0, 0) and (2, 2).
+    let (x, y, a) = pose(&s, 1);
+    let dir = (a.cos(), a.sin());
+    assert!((dir.0 - dir.1).abs() < 1e-7, "{:?}", pose(&s, 1));
+    assert!((x * dir.1 - y * dir.0).abs() < 1e-7, "{:?}", pose(&s, 1));
 }
