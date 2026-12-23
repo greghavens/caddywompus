@@ -151,6 +151,54 @@ impl Design {
         seen
     }
 
+    /// The configuration edits that go with removing a group but keeping its contents:
+    /// when the group's suppression is configured, each member whose suppression can be
+    /// configured gets a suppress column in the same table carrying the group column's
+    /// cells, and the group's column goes.
+    pub(crate) fn ungroup_configuration_ops(&self, group: u64) -> Vec<Op> {
+        let Some((ti, ci)) = self.configs().column_for(&Target::Suppress(group)) else {
+            return Vec::new();
+        };
+        let table = &self.configs().tables[ti];
+        let column = &table.columns[ci];
+        let Some(EntryData::Group { members, .. }) = self.state().entry(group).map(|e| &e.data)
+        else {
+            return Vec::new();
+        };
+        let mut ops = Vec::new();
+        for m in members {
+            let configurable = matches!(
+                self.state().entry(*m).map(|e| &e.data),
+                Some(
+                    EntryData::Feature { .. }
+                        | EntryData::Construction { .. }
+                        | EntryData::Ucs
+                        | EntryData::Assembly { .. }
+                )
+            );
+            if !configurable || self.configs().column_for(&Target::Suppress(*m)).is_some() {
+                continue;
+            }
+            let id = random_guid();
+            ops.push(Op::Config(ConfigOp::AddColumn {
+                table: table.id.clone(),
+                id: id.clone(),
+                target: Target::Suppress(*m),
+                snaps: Vec::new(),
+                original: None,
+            }));
+            for (row, cell) in table.rows.iter().zip(&column.cells) {
+                ops.push(Op::Config(ConfigOp::SetCell {
+                    column: id.clone(),
+                    row: row.id.clone(),
+                    cell: cell.clone(),
+                }));
+            }
+        }
+        ops.push(Op::Config(ConfigOp::DeleteColumn(column.id.clone())));
+        ops
+    }
+
     /// Why an entry's suppression cannot be configured, if it cannot.
     ///
     /// A feature is blocked when its own group's suppression is configured, or when a
