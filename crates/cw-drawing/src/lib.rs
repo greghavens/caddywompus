@@ -27,6 +27,7 @@ pub mod ade_overall;
 pub mod ade_sections;
 pub mod ade_symmetric;
 pub mod ade_three_edges;
+pub mod ade_zone_moves;
 pub mod auto_dimension;
 pub mod cellmap;
 pub mod cellmap_debug;
