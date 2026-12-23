@@ -334,6 +334,23 @@ impl Sketch {
         &self.placement
     }
 
+    /// Sets the sketch placement (the `transform` setter; also what a redefinition onto a
+    /// new plane applies). The geometry keeps its sketch-space coordinates and moves with
+    /// the sketch.
+    ///
+    /// The matrix must be a rigid transform: with its translation removed, its three axes
+    /// pairwise perpendicular and equally long, the longest one unit length, and X × Y
+    /// equal to Z, all under the global tolerance. Any other matrix fails with code 2 and
+    /// leaves the placement unchanged. Whether the sketch may be moved at all (a parametric
+    /// sketch may not) is the owning design's check.
+    pub fn set_placement(&mut self, placement: Matrix4) -> Result<(), SketchError> {
+        if !is_valid_non_scaled_transform(&placement) {
+            return Err(SketchError::InternalValidation("transform_not_rigid"));
+        }
+        self.placement = placement;
+        Ok(())
+    }
+
     /// A sketch-space point in world space.
     #[must_use]
     pub fn world_point(&self, p: Point3) -> Point3 {
@@ -2498,6 +2515,39 @@ fn remap_constraint(
     c.map_entities(|e| remap_of(remap, e).expect("all references copied"))
 }
 
+/// Whether `m` is a rigid transform: its 3×3 part (the translation removed) has pairwise
+/// perpendicular columns of equal length, the longest column is unit length, and X × Y
+/// equals Z, all under the global tolerance.
+fn is_valid_non_scaled_transform(m: &Matrix4) -> bool {
+    let tol = Tolerance::GLOBAL;
+    let column = |c: usize| Vector3::new(m.m[0][c], m.m[1][c], m.m[2][c]);
+    let (x, y, z) = (column(0), column(1), column(2));
+    // Every pair of columns perpendicular and equally long.
+    for (p, q) in [(y, z), (x, z), (x, y)] {
+        if !p.is_perpendicular_to_with(q, tol) {
+            return false;
+        }
+        if (q.length() - p.length()).abs() > tol.equal_vector {
+            return false;
+        }
+    }
+    // The scale: the longest column.
+    let mut longest = x.length_squared();
+    if longest <= 0.0 {
+        longest = 0.0;
+    }
+    let mut second = y.length_squared();
+    if second <= longest {
+        second = longest;
+    }
+    let mut third = z.length_squared();
+    if third <= second {
+        third = second;
+    }
+    let longest = third.sqrt();
+    (longest - 1.0).abs() <= tol.equal_vector && x.cross(y).is_equal_to_with(z, tol)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2507,6 +2557,35 @@ mod tests {
         Sketch::new("Draft", Matrix4::IDENTITY)
     }
 
+    #[test]
+    fn set_placement_takes_only_rigid_transforms() {
+        let mut s = sketch();
+        let p = s.add_point(Some(Point3::new(1.0, 2.0, 0.0))).unwrap();
+        let mut moved = Matrix4::rotation_about_axis(std::f64::consts::FRAC_PI_2, Vector3::Z);
+        moved.m[0][3] = 5.0;
+        assert_eq!(s.set_placement(moved), Ok(()));
+        assert_eq!(s.placement(), &moved);
+        // The geometry keeps its sketch-space position and moves with the sketch.
+        let Some(SketchEntity::Point(q)) = s.entity_by_id(p) else {
+            panic!("point")
+        };
+        assert_eq!(q.geometry(), Point3::new(1.0, 2.0, 0.0));
+        let mut scaled = Matrix4::IDENTITY;
+        scaled.m[0][0] = 2.0;
+        scaled.m[1][1] = 2.0;
+        scaled.m[2][2] = 2.0;
+        let mut mirrored = Matrix4::IDENTITY;
+        mirrored.m[2][2] = -1.0;
+        let mut sheared = Matrix4::IDENTITY;
+        sheared.m[0][1] = 0.5;
+        for bad in [scaled, mirrored, sheared] {
+            assert_eq!(
+                s.set_placement(bad),
+                Err(SketchError::InternalValidation("transform_not_rigid"))
+            );
+            assert_eq!(s.placement(), &moved);
+        }
+    }
     fn raw(x: f64, y: f64) -> PointArg {
         PointArg::Raw(Point3::new(x, y, 0.0))
     }
