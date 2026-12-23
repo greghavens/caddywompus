@@ -4562,7 +4562,7 @@ fn mirror_default_name_key() {
     );
     assert_eq!(
         FeatureClass::Mirror.class_type(),
-        "cw::features::MirrorFeature"
+        "cw::fusion::MirrorFeature"
     );
     assert_eq!(FeatureClass::Mirror.default_name(), "Mirror");
     assert!(FeatureClass::Mirror.is_proxyable());
@@ -4804,7 +4804,7 @@ fn path_pattern_default_name_key() {
     );
     assert_eq!(
         FeatureClass::PathPattern.class_type(),
-        "cw::features::PathPatternFeature"
+        "cw::fusion::PathPatternFeature"
     );
     assert_eq!(FeatureClass::PathPattern.default_name(), "PathPattern");
     assert!(FeatureClass::PathPattern.is_proxyable());
@@ -5102,7 +5102,7 @@ fn rectangular_pattern_is_named_r_pattern() {
     assert_eq!(FeatureClass::RectangularPattern.default_name(), "R-Pattern");
     assert_eq!(
         FeatureClass::RectangularPattern.class_type(),
-        "cw::features::RectangularPatternFeature"
+        "cw::fusion::RectangularPatternFeature"
     );
     assert!(FeatureClass::RectangularPattern.is_proxyable());
     let mut comp = Component::new();
@@ -5998,7 +5998,7 @@ fn stitch_default_name_key() {
     assert_eq!(FeatureClass::Stitch.default_name_key(), "FeatureStitch");
     assert_eq!(
         FeatureClass::Stitch.class_type(),
-        "cw::features::StitchFeature"
+        "cw::fusion::StitchFeature"
     );
     assert_eq!(FeatureClass::Stitch.default_name(), "Stitch");
     assert!(FeatureClass::Stitch.is_proxyable());
@@ -6096,7 +6096,7 @@ fn thicken_default_name_key() {
     assert_eq!(FeatureClass::Thicken.default_name_key(), "FeatureThicken");
     assert_eq!(
         FeatureClass::Thicken.class_type(),
-        "cw::features::ThickenFeature"
+        "cw::fusion::ThickenFeature"
     );
     assert_eq!(FeatureClass::Thicken.default_name(), "Thicken");
     assert!(FeatureClass::Thicken.is_proxyable());
