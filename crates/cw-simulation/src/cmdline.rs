@@ -763,7 +763,7 @@ mod tests {
 
     #[test]
     fn switch_defaults_table() {
-        // The twelve traced defaults (ext §6.2).
+        // The twelve specified defaults (ext §6.2).
         assert_eq!(SWITCH_DEFAULTS.len(), 12);
         assert!(SWITCH_DEFAULTS.contains(&("SCAResults", -1)));
         assert!(SWITCH_DEFAULTS.contains(&("VolMeshMode", -1)));
