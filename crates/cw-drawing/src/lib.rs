@@ -24,6 +24,7 @@ pub mod ade_linear;
 pub mod ade_loops;
 pub mod ade_modifiers;
 pub mod ade_ordinate;
+pub mod ade_output;
 pub mod ade_overall;
 pub mod ade_redundant;
 pub mod ade_region;
