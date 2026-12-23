@@ -13,7 +13,7 @@
 //! - [`measure`]: the volume, area, centre and extent the computes report.
 
 use cw_brep::{BRepBody, BooleanType, TemporaryBRepManager};
-use cw_math::{Matrix4, Point3};
+use cw_math::{Matrix4, Point3, Vector3};
 use cw_topology::{
     BodyId, CoEdgeId, CoEdgeOwner, EdgeId, FaceId, FaceSides, LoopId, LumpId, ShellId, Topology,
     TopologyParts, VertexId,
@@ -413,20 +413,9 @@ pub(crate) fn apply_outcome(
         volume += measure(body)?.volume;
     }
     let first = outcome.bodies.first().map(|(_, b)| b.clone());
-    // Fresh ids are allocated before the consumed bodies go, so an id is
-    // never reused.
-    let mut ids = Vec::with_capacity(outcome.bodies.len());
-    for (id, body) in outcome.bodies {
-        let id = id.unwrap_or_else(|| comp.allocate_body_id());
-        comp.register_body_geometry(id, body);
-        ids.push(id);
-    }
-    for body in &outcome.removed {
-        if !ids.contains(body) {
-            comp.unregister_body(*body);
-        }
-    }
-    if outcome.new_component {
+    let new_component = outcome.new_component;
+    let ids = apply_bodies(comp, outcome);
+    if new_component {
         let occurrence = comp.allocate_occurrence();
         comp.set_new_component_result(feature, occurrence, ids.clone());
     }
@@ -446,6 +435,27 @@ pub(crate) fn apply_outcome(
         message,
     );
     Ok(ids)
+}
+
+/// Applies the bodies of an outcome alone (a direct design's compute, which
+/// has no feature to record them on): the consumed bodies are unregistered
+/// and every result body is registered, a fresh one under a new id.
+/// Returns the result body ids in result order.
+pub(crate) fn apply_bodies(comp: &mut Component, outcome: BodyOutcome) -> Vec<BodyId> {
+    // Fresh ids are allocated before the consumed bodies go, so an id is
+    // never reused.
+    let mut ids = Vec::with_capacity(outcome.bodies.len());
+    for (id, body) in outcome.bodies {
+        let id = id.unwrap_or_else(|| comp.allocate_body_id());
+        comp.register_body_geometry(id, body);
+        ids.push(id);
+    }
+    for body in &outcome.removed {
+        if !ids.contains(body) {
+            comp.unregister_body(*body);
+        }
+    }
+    ids
 }
 
 /// The geometry a body-editing feature read at its timeline position: the
@@ -471,6 +481,23 @@ impl InputSnapshot {
             }
         }
         Self { bodies: out }
+    }
+
+    /// Captures every body that resolves with geometry, in id order.
+    pub(crate) fn capture_all(comp: &Component) -> Self {
+        Self {
+            bodies: comp
+                .resolved_body_geometries()
+                .into_iter()
+                .map(|(id, b)| (id, b.clone()))
+                .collect(),
+        }
+    }
+
+    /// The captured bodies, in capture order.
+    #[must_use]
+    pub fn bodies(&self) -> &[(BodyId, BRepBody)] {
+        &self.bodies
     }
 
     /// The captured geometry of a body.
@@ -582,4 +609,76 @@ fn span(points: &[Point3]) -> f64 {
         }
     }
     best
+}
+
+/// Applies a planned outcome to a fresh feature: the result is stored as
+/// healthy. Nothing happens for a plan without an outcome (the handle-only
+/// model).
+///
+/// # Errors
+/// As [`apply_outcome`].
+pub(crate) fn apply_planned(
+    comp: &mut Component,
+    feature: crate::feature::FeatureId,
+    planned: Option<BodyOutcome>,
+) -> Result<(), FeatureError> {
+    if let Some(outcome) = planned {
+        apply_outcome(
+            comp,
+            feature,
+            outcome,
+            crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+            String::new(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Recomputes a body-editing feature after an edit: the inputs it read are
+/// put back and `plan` runs again on them; a feature that no longer builds
+/// is marked failed with the error's message.
+pub(crate) fn recompute_with(
+    comp: &mut Component,
+    feature: crate::feature::FeatureId,
+    plan: impl FnOnce(&Component, &InputSnapshot) -> Result<Option<BodyOutcome>, FeatureError>,
+) {
+    let Some(inputs) = comp.feature_inputs(feature).cloned() else {
+        return;
+    };
+    inputs.restore(comp, feature);
+    match plan(comp, &inputs) {
+        Ok(planned) => {
+            let _ = apply_planned(comp, feature, planned);
+        }
+        Err(err) => {
+            comp.set_result_bodies(feature, Vec::new());
+            if let Some(f) = comp.feature_mut(feature) {
+                f.compute_health = crate::feature::FeatureHealthState::ErrorFeatureHealthState;
+                f.error_or_warning_message = err.message();
+            }
+        }
+    }
+}
+
+/// The Newell normal of a closed polygon (unnormalised: its length is twice
+/// the enclosed area) and the mean of its points.
+#[must_use]
+pub fn newell(points: &[Point3]) -> (Vector3, Point3) {
+    let mut normal = Vector3::new(0.0, 0.0, 0.0);
+    let mut sum = Vector3::new(0.0, 0.0, 0.0);
+    for (k, p) in points.iter().enumerate() {
+        let q = points[(k + 1) % points.len()];
+        normal += Vector3::new(
+            (p.y - q.y) * (p.z + q.z),
+            (p.z - q.z) * (p.x + q.x),
+            (p.x - q.x) * (p.y + q.y),
+        );
+        sum += *p - Point3::ORIGIN;
+    }
+    let mean = if points.is_empty() {
+        Point3::ORIGIN
+    } else {
+        Point3::ORIGIN + sum / points.len() as f64
+    };
+    (normal, mean)
 }

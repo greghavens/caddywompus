@@ -111,7 +111,7 @@ fn long_cylinder(
 
 /// The outward normal of a planar face (the plane normal, flipped for a
 /// reversed face).
-fn face_plane(body: &BRepBody, face: FaceId) -> Option<(Point3, Vector3)> {
+pub(crate) fn face_plane(body: &BRepBody, face: FaceId) -> Option<(Point3, Vector3)> {
     let f = body.face(face)?;
     let Surface::Plane(p) = &f.surface else {
         return None;

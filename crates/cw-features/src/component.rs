@@ -195,6 +195,8 @@ pub struct Component {
     /// The bodies each body-editing feature left as its result, in result
     /// order (the edited body first, then the bodies it created).
     result_bodies: HashMap<FeatureId, Vec<BodyId>>,
+    /// The bodies a body-editing feature read at its timeline position.
+    feature_inputs: HashMap<FeatureId, crate::body_ops::InputSnapshot>,
     /// The plane normal of the sketch each registered sketch curve lies in.
     sketch_curve_normals: HashMap<crate::loft::SketchCurveId, cw_math::Vector3>,
     /// The bodies a feature placed in the new component it created, with
@@ -469,6 +471,7 @@ impl Component {
             bodies: HashSet::new(),
             body_geometries: HashMap::new(),
             result_bodies: HashMap::new(),
+            feature_inputs: HashMap::new(),
             sketch_curve_normals: HashMap::new(),
             new_component_results: HashMap::new(),
             plane_geometries: HashMap::new(),
@@ -644,6 +647,31 @@ impl Component {
     #[must_use]
     pub(crate) fn knows_bodies(&self) -> bool {
         !self.bodies.is_empty()
+    }
+
+    /// The name the next feature of `class` would take (its default name with
+    /// the next running number), without taking it.
+    pub(crate) fn next_feature_name(&self, class: FeatureClass) -> String {
+        let counter = counter_next(self.class_counters[class.index()], class.default_name());
+        crate::feature::unique_name(
+            &format!("{}{counter}", class.default_name()),
+            &self.taken_names,
+        )
+    }
+
+    /// The failure of a compute that runs as part of an `add`: code 3 with
+    /// the text `<feature name> / Compute Failed // <key> - <message>`, the
+    /// name the feature would have taken.
+    pub(crate) fn compute_failed(
+        &self,
+        class: FeatureClass,
+        key: &str,
+        message: &str,
+    ) -> FeatureError {
+        FeatureError::RequestFailedRuntime(format!(
+            "{} / Compute Failed // {key} - {message}",
+            self.next_feature_name(class)
+        ))
     }
 
     /// The shared add body: name allocation, optional timeline node, parameter
@@ -2824,6 +2852,21 @@ impl Component {
         geometry: cw_geom::Curve3D,
     ) {
         self.sketch_curve_geometries.insert(curve, geometry);
+    }
+
+    /// Records the bodies a body-editing feature read at its timeline
+    /// position.
+    pub(crate) fn set_feature_inputs(
+        &mut self,
+        id: FeatureId,
+        inputs: crate::body_ops::InputSnapshot,
+    ) {
+        self.feature_inputs.insert(id, inputs);
+    }
+
+    /// The bodies a body-editing feature read at its timeline position.
+    pub(crate) fn feature_inputs(&self, id: FeatureId) -> Option<&crate::body_ops::InputSnapshot> {
+        self.feature_inputs.get(&id)
     }
 
     /// Registers the plane normal of the sketch a sketch curve lies in.

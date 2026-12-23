@@ -1049,11 +1049,19 @@ fn create_reverse_normal(
     };
     let surfaces: Vec<BodyId> = surfaces.into_iter().flatten().collect();
     check_surfaces(comp, &surfaces)?;
+    // The faces are turned over as part of the request.
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = crate::surface_ops::plan_reverse_normal(&inputs, &surfaces);
     if !comp.is_parametric_component() {
+        if let Some(outcome) = planned {
+            crate::body_ops::apply_bodies(comp, outcome);
+        }
         return Ok(None);
     }
     let id = comp.add_feature_with_roles(FeatureClass::ReverseNormal, &[]);
     comp.set_reverse_normal_state(id, ReverseNormalState { surfaces });
+    comp.set_feature_inputs(id, inputs);
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(Some(id))
 }
 
@@ -1144,8 +1152,11 @@ impl<'a> ReverseNormalFeature<'a> {
         comp.rollback_state(feature).check()?;
         check_surfaces(comp, &surfaces)?;
         if let Some(s) = comp.reverse_normal_state_mut(feature) {
-            s.surfaces = surfaces;
+            s.surfaces.clone_from(&surfaces);
         }
+        crate::body_ops::recompute_with(comp, feature, |_, inputs| {
+            Ok(crate::surface_ops::plan_reverse_normal(inputs, &surfaces))
+        });
         Ok(())
     }
 }

@@ -9490,26 +9490,73 @@ fn surface_utilities_have_no_compute() {
     }
 }
 
-/// CF-219: delete face has no compute seam — creation records face handles
-/// only (`add_delete_face` takes a plain `Vec<FaceId>`); the healing output
-/// (the remove-and-repair delete) needs
-/// resolved geometry.
+/// CF-219: delete face computes on registered bodies, checked against the
+/// reference results: deleting the walls of a pocket in the 4 × 4 × 2 box
+/// heals it back to the plain box (32 cm³, 64 cm², 6/12/8), and deleting
+/// the top of the box cannot heal (code 3, "DeleteFace1 / Compute Failed //
+/// DELETE_FACES_FAILED_TO_FILL_GAP - …"), leaving no feature behind.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn delete_face_have_no_compute() {
+fn delete_face_computes() {
+    use cw_brep::{BooleanType, OrientedBoundingBox3D, TemporaryBRepManager};
     use cw_features::add_delete_face;
-    use cw_topology::FaceId;
+    use cw_features::body_ops::{boolean, face_outer_polyline, measure};
+    use cw_topology::{BodyId, FaceId};
 
-    let mut comp = Component::new();
-    let id = add_delete_face(&mut comp, vec![FaceId::new(1)])
-        .unwrap()
+    let block = |lo: [f64; 3], hi: [f64; 3]| {
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(
+                0.5 * (lo[0] + hi[0]),
+                0.5 * (lo[1] + hi[1]),
+                0.5 * (lo[2] + hi[2]),
+            ),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            hi[0] - lo[0],
+            hi[1] - lo[1],
+            hi[2] - lo[2],
+        )
         .unwrap();
+        TemporaryBRepManager::get().create_box(&obb).unwrap()
+    };
+    let faces_where = |body: &cw_brep::BRepBody, keep: &dyn Fn(&Point3) -> bool| -> Vec<FaceId> {
+        body.faces()
+            .into_iter()
+            .filter(|f| face_outer_polyline(body, *f).is_some_and(|p| p.iter().all(keep)))
+            .collect()
+    };
 
-    comp.roll_to(id).unwrap();
-    assert!(
-        comp.computed(id).is_none(),
-        "the compute layer models no delete face"
-    );
+    let pocketed = boolean(
+        &block([-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]),
+        &block([-1.0, -1.0, 1.0], [1.0, 1.0, 2.0]),
+        BooleanType::Difference,
+    )
+    .unwrap()
+    .unwrap();
+    let pocket = faces_where(&pocketed, &|q| {
+        q.x.abs() <= 1.0 && q.y.abs() <= 1.0 && (1.0..=2.0).contains(&q.z)
+    });
+    assert_eq!(pocket.len(), 5);
+    let mut comp = Component::new();
+    comp.register_body_geometry(BodyId::new(0), pocketed);
+    let id = add_delete_face(&mut comp, pocket).unwrap().unwrap();
+    assert!(comp.computed(id).is_some());
+    let healed = comp.resolved_body_geometries();
+    assert_eq!(healed.len(), 1);
+    let m = measure(healed[0].1).unwrap();
+    assert!(m.is_solid);
+    assert!((m.volume - 32.0).abs() < 1e-9 && (m.area - 64.0).abs() < 1e-9);
+    assert_eq!([m.faces, m.edges, m.vertices], [6, 12, 8]);
+
+    let plain = block([-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]);
+    let top = faces_where(&plain, &|q| q.z == 2.0);
+    let mut comp = Component::new();
+    comp.register_body_geometry(BodyId::new(0), plain);
+    let err = add_delete_face(&mut comp, top).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert!(err.message().starts_with(
+        "DeleteFace1 / Compute Failed // DELETE_FACES_FAILED_TO_FILL_GAP - "
+    ));
+    assert_eq!(comp.iter_creation_order().count(), 0);
 }
 
 /// CF-220: unstitch and untrim have no compute seam — untrim computes through

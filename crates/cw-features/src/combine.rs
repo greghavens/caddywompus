@@ -536,6 +536,9 @@ fn recompute_combine(comp: &mut Component, id: FeatureId) {
     }
 }
 
+/// The status of a combine that leaves no body.
+const NOTHING_LEFT: &str = "the combine leaves no body";
+
 /// The combine compute: the target joined with every tool in turn, cut by
 /// every tool in turn, or intersected with the union of the tools. A result
 /// in disconnected pieces becomes one body per piece, the first keeping the
@@ -566,7 +569,7 @@ pub(crate) fn plan_combine(
             None => return Ok(None),
         }
     }
-    let nothing_left = || FeatureError::RequestFailed("the combine leaves no body");
+    let nothing_left = || FeatureError::RequestFailed(NOTHING_LEFT);
     let result: BRepBody = match operation {
         FeatureOperations::CutFeatureOperation => {
             let mut acc = target_geometry.clone();
@@ -777,7 +780,16 @@ fn create_combine(
         state.operation,
         state.is_keep_tool_bodies,
         state.is_new_component,
-    )?;
+    )
+    .map_err(|err| match err {
+        // The reference names the feature the add would have created.
+        FeatureError::RequestFailed(NOTHING_LEFT) => comp.compute_failed(
+            FeatureClass::Combine,
+            "FEATURE_FAILED_TO_CREATE",
+            "Failed to create feature",
+        ),
+        other => other,
+    })?;
 
     let id = comp.add_feature_with_roles(FeatureClass::Combine, &[]);
     if comp.feature(id).is_none() {

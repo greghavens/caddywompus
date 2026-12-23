@@ -76,6 +76,8 @@ pub struct DeleteFaceState {
     deleted_faces: Vec<FaceId>,
     /// Always empty (§24.6: no role parameters for the family).
     param_ids: Vec<crate::parameter::ParamId>,
+    /// The bodies at the feature's timeline position.
+    inputs: crate::body_ops::InputSnapshot,
 }
 
 impl DeleteFaceState {
@@ -83,6 +85,7 @@ impl DeleteFaceState {
         Self {
             deleted_faces: deleted_faces.to_vec(),
             param_ids: Vec::new(),
+            inputs: crate::body_ops::InputSnapshot::default(),
         }
     }
 
@@ -203,6 +206,18 @@ pub fn add_delete_face(
 /// state pattern): a direct feature has no timeline object, so its state
 /// readbacks return null.
 fn create_delete_face(comp: &mut Component, faces: &[FaceId]) -> Result<FeatureId, FeatureError> {
+    // The delete runs as part of the creation: a gap that cannot be healed
+    // fails the add (code 3) and leaves no feature behind.
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = plan_delete_face(&inputs, faces).map_err(|err| match err {
+        crate::heal::HealError::CannotFill => comp.compute_failed(
+            FeatureClass::DeleteFace,
+            "DELETE_FACES_FAILED_TO_FILL_GAP",
+            CANNOT_FILL,
+        ),
+        crate::heal::HealError::Kernel(e) => e,
+    })?;
+
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::DeleteFace, &[])
     } else {
@@ -220,10 +235,102 @@ fn create_delete_face(comp: &mut Component, faces: &[FaceId]) -> Result<FeatureI
         };
         let mut state = DeleteFaceState::new(faces);
         state.set_param_ids(param_ids);
+        state.inputs = inputs;
         comp.set_delete_face_state(id, state);
+    }
+    if let Some(outcome) = planned {
+        crate::body_ops::apply_outcome(
+            comp,
+            id,
+            outcome,
+            crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+            String::new(),
+        )?;
     }
 
     Ok(id)
+}
+
+/// The text of a delete whose gap cannot be healed.
+const CANNOT_FILL: &str = "Cannot delete individual faces. To delete the whole body, please use the Browser or Selection Filters.";
+
+/// The delete face compute: each body holding deleted faces loses them and
+/// is healed. `None` when no face resolves to a body (the handle-only
+/// model).
+///
+/// # Errors
+/// As [`crate::heal::heal_delete`].
+fn plan_delete_face(
+    inputs: &crate::body_ops::InputSnapshot,
+    faces: &[FaceId],
+) -> Result<Option<crate::body_ops::BodyOutcome>, crate::heal::HealError> {
+    let mut groups: Vec<(cw_topology::BodyId, Vec<FaceId>)> = Vec::new();
+    for face in faces {
+        let mut owners = inputs
+            .bodies()
+            .iter()
+            .filter(|(_, b)| b.face(*face).is_some());
+        let Some((owner, _)) = owners.next() else {
+            continue;
+        };
+        if owners.next().is_some() {
+            continue;
+        }
+        match groups.iter_mut().find(|(o, _)| o == owner) {
+            Some((_, f)) => {
+                if !f.contains(face) {
+                    f.push(*face);
+                }
+            }
+            None => groups.push((*owner, vec![*face])),
+        }
+    }
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    let mut outcome = crate::body_ops::BodyOutcome::default();
+    for (owner, faces) in groups {
+        let Some(body) = inputs.body(owner) else {
+            continue;
+        };
+        let healed = crate::heal::heal_delete(body, &faces)?;
+        outcome.bodies.push((Some(owner), healed));
+    }
+    Ok(Some(outcome))
+}
+
+/// Recomputes a delete face after an edit: the captured inputs are put back
+/// and the delete runs again; one that no longer heals is marked failed.
+fn recompute_delete_face(comp: &mut Component, id: FeatureId) {
+    let Some(state) = comp.delete_face_state(id).cloned() else {
+        return;
+    };
+    if state.inputs.is_empty() {
+        return;
+    }
+    state.inputs.restore(comp, id);
+    match plan_delete_face(&state.inputs, &state.deleted_faces) {
+        Ok(Some(outcome)) => {
+            let _ = crate::body_ops::apply_outcome(
+                comp,
+                id,
+                outcome,
+                crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+                String::new(),
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            comp.set_result_bodies(id, Vec::new());
+            if let Some(f) = comp.feature_mut(id) {
+                f.compute_health = crate::feature::FeatureHealthState::ErrorFeatureHealthState;
+                f.error_or_warning_message = match err {
+                    crate::heal::HealError::CannotFill => CANNOT_FILL.to_owned(),
+                    crate::heal::HealError::Kernel(e) => e.message(),
+                };
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -307,4 +414,5 @@ fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(f) = comp.feature_mut(id) {
         f.recompute_pending = true;
     }
+    recompute_delete_face(comp, id);
 }

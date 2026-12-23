@@ -379,10 +379,14 @@ fn free_edge_points(body: &cw_brep::BRepBody) -> Vec<(Point3, Point3, Point3)> {
 
 /// Whether sewing the surfaces within `tolerance` closes a volume: every free
 /// edge meets another free edge end to end and along its middle.
-fn sewing_closes(comp: &Component, surfaces: &[BodyId], tolerance: f64) -> bool {
+fn sewing_closes<'b>(
+    geometry_of: impl Fn(BodyId) -> Option<&'b cw_brep::BRepBody>,
+    surfaces: &[BodyId],
+    tolerance: f64,
+) -> bool {
     let mut edges = Vec::new();
     for body in surfaces {
-        let Some(geometry) = comp.body_geometry(*body) else {
+        let Some(geometry) = geometry_of(*body) else {
             return false;
         };
         edges.extend(free_edge_points(geometry));
@@ -442,17 +446,33 @@ fn create_stitch(
     {
         return Err(FeatureError::InvalidArgument("invalid operation type"));
     }
-    let solid = sewing_closes(comp, &surfaces, tolerance);
     if let Some(id) = editing {
+        // The edit reads the surfaces the feature read at its position.
+        let inputs = comp.feature_inputs(id).cloned().unwrap_or_default();
+        let solid = if inputs.is_empty() {
+            sewing_closes(|b| comp.body_geometry(b), &surfaces, tolerance)
+        } else {
+            sewing_closes(|b| inputs.body(b), &surfaces, tolerance)
+        };
         if let Some(state) = comp.stitch_state_mut(id) {
-            state.stitch_surfaces = surfaces;
+            state.stitch_surfaces.clone_from(&surfaces);
             state.tolerance = input.tolerance.clone();
             state.operation = input.operation;
             state.solid_operation = solid;
         }
+        crate::body_ops::recompute_with(comp, id, |_, inputs| {
+            plan_stitch(inputs, &surfaces, tolerance)
+        });
         return Ok(Some(id));
     }
+    let solid = sewing_closes(|b| comp.body_geometry(b), &surfaces, tolerance);
+    // The sewing runs as part of the creation.
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = plan_stitch(&inputs, &surfaces, tolerance)?;
     if !comp.is_parametric_component() {
+        if let Some(outcome) = planned {
+            crate::body_ops::apply_bodies(comp, outcome);
+        }
         return Ok(None);
     }
     let id = comp.add_feature_with_roles(FeatureClass::Stitch, STITCH_ROLES);
@@ -466,7 +486,32 @@ fn create_stitch(
     let mut state = StitchState::new(input, surfaces, solid);
     state.param_ids = param_ids;
     comp.set_stitch_state(id, state);
+    comp.set_feature_inputs(id, inputs);
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(Some(id))
+}
+
+/// The stitch compute: the surfaces are sewn within the tolerance into one
+/// new body, which replaces them. `None` when no surface has geometry (the
+/// handle-only model).
+///
+/// # Errors
+/// As [`crate::surface_ops::sew`].
+fn plan_stitch(
+    inputs: &crate::body_ops::InputSnapshot,
+    surfaces: &[BodyId],
+    tolerance: f64,
+) -> Result<Option<crate::body_ops::BodyOutcome>, FeatureError> {
+    let sheets: Vec<&cw_brep::BRepBody> = surfaces.iter().filter_map(|b| inputs.body(*b)).collect();
+    if sheets.is_empty() {
+        return Ok(None);
+    }
+    let sewn = crate::surface_ops::sew(&sheets, tolerance)?;
+    Ok(Some(crate::body_ops::BodyOutcome {
+        bodies: vec![(None, sewn)],
+        removed: surfaces.to_vec(),
+        new_component: false,
+    }))
 }
 
 // ---------------------------------------------------------------------------

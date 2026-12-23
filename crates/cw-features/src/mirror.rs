@@ -288,6 +288,8 @@ pub struct MirrorState {
     is_combine: bool,
     /// The stitch-tolerance role parameter(s) allocated at `add`.
     param_ids: Vec<crate::parameter::ParamId>,
+    /// The bodies at the feature's timeline position.
+    inputs: crate::body_ops::InputSnapshot,
 }
 
 impl MirrorState {
@@ -298,6 +300,7 @@ impl MirrorState {
             pattern_compute_option: input.pattern_compute_option,
             is_combine: input.is_combine,
             param_ids: Vec::new(),
+            inputs: crate::body_ops::InputSnapshot::default(),
         }
     }
 
@@ -536,6 +539,18 @@ fn create_mirror(
     validate_mirror_entity_kinds(&input.input_entities)?;
     check_removed_entities(comp, &input.input_entities)?;
 
+    // The mirror runs as part of the creation (parametric designs, where it
+    // has a state): a mirror whose geometry cannot be built fails the add
+    // and leaves no feature behind.
+    let mut planned_state = None;
+    let mut planned = None;
+    if comp.is_parametric_component() {
+        let mut state = MirrorState::new(input);
+        state.inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+        planned = plan_mirror(comp, &state)?;
+        planned_state = Some(state);
+    }
+
     let owns_tolerance = comp.is_parametric_component()
         && matches!(
             first,
@@ -564,13 +579,211 @@ fn create_mirror(
     // The state is stored on parametric designs only (the §6.3 state pattern):
     // a direct feature has no timeline object, so its state readbacks return
     // null.
-    if comp.is_parametric_component() {
-        let mut state = MirrorState::new(input);
+    if let Some(mut state) = planned_state {
         state.set_param_ids(param_ids);
         comp.set_mirror_state(id, state);
+        if let Some((outcome, warn)) = planned {
+            apply_mirror(comp, id, outcome, warn)?;
+        }
     }
 
     Ok(id)
+}
+
+// ---------------------------------------------------------------------------
+// The compute
+// ---------------------------------------------------------------------------
+
+/// The mirror plane: a construction plane's geometry, or the plane through
+/// the centre of a face with the face normal at the middle of its parameter
+/// range (reversed for a reversed face). `None` when it does not resolve.
+fn resolve_mirror_plane(
+    comp: &Component,
+    inputs: &crate::body_ops::InputSnapshot,
+    plane: MirrorPlane,
+) -> Option<(cw_math::Point3, cw_math::Vector3)> {
+    use cw_math::eval::SurfaceEvaluator;
+    match plane {
+        MirrorPlane::ConstructionPlane(id) => {
+            let p = comp.plane_geometry(id)?;
+            Some((p.origin(), p.normal()))
+        }
+        MirrorPlane::BRepFace(face) => {
+            let mut owners = inputs
+                .bodies()
+                .iter()
+                .filter(|(_, b)| b.face(face).is_some());
+            let (_, body) = owners.next()?;
+            if owners.next().is_some() {
+                return None;
+            }
+            let eval = body.face_evaluator(face)?;
+            let range = eval.parametric_range();
+            let mid = cw_math::Point2::new(
+                0.5 * (range.min.x + range.max.x),
+                0.5 * (range.min.y + range.max.y),
+            );
+            let point = eval.evaluate(mid, 0).ok()?.point;
+            let normal = eval.normal_at_parameter(mid).ok()?;
+            Some((point, normal))
+        }
+    }
+}
+
+/// The mirror compute: each input body copied in the plane (joined to its
+/// source with `isCombine`, kept apart with a warning when the two do not
+/// form one body), and each input feature or face set replayed in the
+/// plane. `None` when no input resolves to geometry or the plane does not
+/// resolve (the handle-only model). The warning message, when one is due,
+/// comes back with the outcome.
+///
+/// # Errors
+/// Code 2 when the kernel cannot mirror or combine the geometry.
+fn plan_mirror(
+    comp: &Component,
+    state: &MirrorState,
+) -> Result<Option<(crate::body_ops::BodyOutcome, bool)>, FeatureError> {
+    use crate::copy_ops::{Placement, Work, faces_tool, feature_tool};
+    let inputs = &state.inputs;
+    let Some((origin, normal)) = resolve_mirror_plane(comp, inputs, state.mirror_plane) else {
+        return Ok(None);
+    };
+    let placement = Placement::Mirror(origin, normal);
+    let mut work = Work::new(inputs);
+    let mut sources = Vec::new();
+    let mut warning = false;
+    let mut any = false;
+    // Faces are replayed per owning body, in the order the bodies first
+    // appear.
+    let mut face_groups: Vec<(BodyId, Vec<FaceId>)> = Vec::new();
+    for entity in &state.input_entities {
+        match entity {
+            MirrorEntity::BRepBody(b) => {
+                let Some(src) = work.body(*b).cloned() else {
+                    continue;
+                };
+                any = true;
+                let copy = placement.apply(&src)?;
+                if state.is_combine {
+                    let joined =
+                        crate::body_ops::boolean(&src, &copy, cw_brep::BooleanType::Union)?;
+                    match joined {
+                        Some(j) if crate::body_ops::lumps(&j).len() == 1 => work.set(*b, &j),
+                        _ => {
+                            work.add(copy);
+                            sources.push(*b);
+                            warning = true;
+                        }
+                    }
+                } else {
+                    work.add(copy);
+                    sources.push(*b);
+                }
+            }
+            MirrorEntity::Feature(f) => {
+                let Some(tool) = feature_tool(comp, *f) else {
+                    continue;
+                };
+                any = true;
+                let copy = placement.apply(&tool.body)?;
+                work.apply(&copy, tool.operation, &tool.targets)?;
+            }
+            MirrorEntity::BRepFace(face) => {
+                let mut owners = inputs
+                    .bodies()
+                    .iter()
+                    .filter(|(_, b)| b.face(*face).is_some());
+                let Some((owner, _)) = owners.next() else {
+                    continue;
+                };
+                if owners.next().is_some() {
+                    continue;
+                }
+                match face_groups.iter_mut().find(|(o, _)| o == owner) {
+                    Some((_, faces)) => faces.push(*face),
+                    None => face_groups.push((*owner, vec![*face])),
+                }
+            }
+            _ => {}
+        }
+    }
+    for (owner, faces) in face_groups {
+        let Some(body) = inputs.body(owner) else {
+            continue;
+        };
+        any = true;
+        let tool = faces_tool(body, owner, &faces)?;
+        let copy = placement.apply(&tool.body)?;
+        work.apply(&copy, tool.operation, &tool.targets)?;
+    }
+    if !any {
+        return Ok(None);
+    }
+    Ok(Some((work.outcome(&sources), warning)))
+}
+
+/// Applies a planned mirror: a mirror whose combined copy stayed apart
+/// carries the warning, naming the feature.
+///
+/// # Errors
+/// Code 2 when a result body cannot be measured.
+fn apply_mirror(
+    comp: &mut Component,
+    id: FeatureId,
+    outcome: crate::body_ops::BodyOutcome,
+    warn: bool,
+) -> Result<(), FeatureError> {
+    let (health, message) = if warn {
+        let name = comp
+            .feature(id)
+            .map(|f| f.name().to_string())
+            .unwrap_or_default();
+        (
+            crate::feature::FeatureHealthState::WarningFeatureHealthState,
+            format!("Could not join, multiple bodies created.Compute Failed{name}"),
+        )
+    } else {
+        (
+            crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+            String::new(),
+        )
+    };
+    crate::body_ops::apply_outcome(comp, id, outcome, health, message)?;
+    Ok(())
+}
+
+/// Runs the mirror compute for a feature from its captured inputs and
+/// applies the result.
+///
+/// # Errors
+/// As [`plan_mirror`].
+fn run_mirror(comp: &mut Component, id: FeatureId) -> Result<(), FeatureError> {
+    let Some(state) = comp.mirror_state(id).cloned() else {
+        return Ok(());
+    };
+    if let Some((outcome, warn)) = plan_mirror(comp, &state)? {
+        apply_mirror(comp, id, outcome, warn)?;
+    }
+    Ok(())
+}
+
+/// Recomputes a mirror after an edit: the captured inputs are put back and
+/// the mirror runs again; a mirror that no longer builds is marked failed.
+fn recompute_mirror(comp: &mut Component, id: FeatureId) {
+    let Some(state) = comp.mirror_state(id).cloned() else {
+        return;
+    };
+    if state.inputs.is_empty() {
+        return;
+    }
+    state.inputs.restore(comp, id);
+    if let Err(err) = run_mirror(comp, id) {
+        comp.set_result_bodies(id, Vec::new());
+        if let Some(f) = comp.feature_mut(id) {
+            f.compute_health = crate::feature::FeatureHealthState::ErrorFeatureHealthState;
+            f.error_or_warning_message = err.message();
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -659,11 +872,20 @@ impl<'a> MirrorFeature<'a> {
     /// are enumerated; the first (id 0) carries the identity transform.
     #[must_use]
     pub fn pattern_elements(&self) -> Option<PatternElements> {
-        self.state()?;
+        let state = self.state()?;
         let mut elements = Vec::new();
-        // The pattern count of 2 (original + mirror) §4.1 storage note.
+        // The pattern count of 2 (original + mirror) §4.1 storage note; the
+        // mirror element is placed by the reflection in the mirror plane
+        // when the plane resolves.
+        let plane = resolve_mirror_plane(self.comp, &state.inputs, state.mirror_plane);
         for id in 0..2u64 {
-            elements.push(PatternElement::new(id, self.feature, String::new()));
+            let mut element = PatternElement::new(id, self.feature, String::new());
+            if id == 1
+                && let Some((origin, normal)) = plane
+            {
+                element = element.with_placement(crate::copy_ops::mirror_matrix(origin, normal));
+            }
+            elements.push(element);
         }
         Some(PatternElements::new(elements))
     }
@@ -702,6 +924,7 @@ impl<'a> MirrorFeature<'a> {
         if let Some(s) = comp.mirror_state_mut(feature) {
             s.set_input_entities(entities);
         }
+        recompute_mirror(comp, feature);
         Ok(())
     }
 
@@ -717,6 +940,7 @@ impl<'a> MirrorFeature<'a> {
         if let Some(s) = comp.mirror_state_mut(feature) {
             s.set_mirror_plane(plane);
         }
+        recompute_mirror(comp, feature);
         Ok(())
     }
 
@@ -750,6 +974,7 @@ impl<'a> MirrorFeature<'a> {
         if let Some(s) = comp.mirror_state_mut(feature) {
             s.set_pattern_compute_option(option);
         }
+        recompute_mirror(comp, feature);
         Ok(())
     }
 
@@ -763,6 +988,7 @@ impl<'a> MirrorFeature<'a> {
         if let Some(s) = comp.mirror_state_mut(feature) {
             s.set_is_combine(is_combine);
         }
+        recompute_mirror(comp, feature);
         Ok(())
     }
 }
