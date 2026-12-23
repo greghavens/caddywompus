@@ -1206,6 +1206,8 @@ fn a_line_circle_tangency_puts_the_centre_a_radius_from_the_line() {
             line2: Local::pt(1.0, 0.0),
             gap: 0.0,
             tangent_point: None,
+            con_type: 0,
+            mode: 0,
         })
         .unwrap();
         s.solve().unwrap();
@@ -1906,6 +1908,8 @@ fn a_line_circle_tangency_gap_keeps_the_circle_off_the_line() {
         line2: Local::pt(1.0, 0.0),
         gap: 0.5,
         tangent_point: None,
+        con_type: 0,
+        mode: 0,
     })
     .unwrap();
     s.solve().unwrap();
@@ -1928,6 +1932,8 @@ fn a_line_circle_tangency_gap_with_a_variable_radius_holds_the_radius_offset() {
         line2: Local::pt(1.0, 0.0),
         gap: 0.5,
         tangent_point: None,
+        con_type: 0,
+        mode: 0,
     })
     .unwrap();
     s.solve().unwrap();
@@ -1957,6 +1963,8 @@ fn tangency_at_point(gap: f64) -> Constraint2D {
         line2: Local::pt(1.0, 0.0),
         gap,
         tangent_point: Some((2, Local::pt(0.0, 0.0))),
+        con_type: 0,
+        mode: 0,
     }
 }
 
@@ -2037,4 +2045,94 @@ fn radii_held_fixed_put_a_free_tangent_point_on_the_line_and_the_circle() {
         "{px} {py}"
     );
     assert!((cy - 1.0).abs() < 1e-9, "{cy}");
+}
+
+/// A grounded x axis (body 0) and a circle of radius `r` (body 1) at `c`, grounded or free.
+fn line_and_circle(r: f64, c: (f64, f64), circle_grounded: bool) -> ConstraintSystem {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(if circle_grounded {
+        grounded(1, c.0, c.1)
+    } else {
+        RigidBody::new(1, c.0, c.1, 0.0)
+    });
+    s.set_radius(1, r).unwrap();
+    s
+}
+
+fn tangency_kind(gap: f64, con_type: u8, mode: u8) -> Constraint2D {
+    Constraint2D::TangentLineCircle {
+        geom: pair(0, 1),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        gap,
+        tangent_point: None,
+        con_type,
+        mode,
+    }
+}
+
+#[test]
+fn construction_one_keeps_the_circle_the_gap_clear_of_the_line() {
+    let mut s = line_and_circle(1.0, (2.0, 3.0), false);
+    s.add_constraint(tangency_kind(0.5, 1, 0)).unwrap();
+    s.solve().unwrap();
+    assert!((pose(&s, 1).1 - 1.5).abs() < 1e-9);
+}
+
+#[test]
+fn construction_two_puts_the_centre_the_gap_less_the_radius_from_the_line() {
+    let mut s = line_and_circle(1.0, (2.0, 3.0), false);
+    s.add_constraint(tangency_kind(3.0, 2, 0)).unwrap();
+    s.solve().unwrap();
+    assert!((pose(&s, 1).1 - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn variable_radius_constructions_measure_from_the_line_moved_by_the_gap() {
+    // Construction 1: the line moved 0.5 toward the centre (1, 4), radius 3.5.
+    let mut s = line_and_circle(2.0, (1.0, 4.0), true);
+    s.set_radius_variable(1, true).unwrap();
+    s.add_constraint(tangency_kind(0.5, 1, 0)).unwrap();
+    s.solve().unwrap();
+    assert!((s.radius(1).unwrap() - 3.5).abs() < 1e-9);
+    // Construction 2: against the reverse of the line moved 6 up, radius 2.
+    let mut s = line_and_circle(1.0, (1.0, 4.0), true);
+    s.set_radius_variable(1, true).unwrap();
+    s.add_constraint(tangency_kind(6.0, 2, 0)).unwrap();
+    s.solve().unwrap();
+    assert!((s.radius(1).unwrap() - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_construction_one_gap_variable_measures_from_the_circle_point_nearest_the_line() {
+    // The variable is fixed by its equation: the centre ends r + a above the line.
+    let mut s = line_and_circle(1.0, (2.0, 3.0), false);
+    let id = s.add_constraint(tangency_kind(0.0, 1, 0)).unwrap().id;
+    let (a, _) = s.equations_mut().create_variable("a", 0.0);
+    s.equations_mut().add_equation("a = 0.5").unwrap();
+    s.set_dimension_variable(id, Some(a)).unwrap();
+    s.solve().unwrap();
+    assert!((pose(&s, 1).1 - 1.5).abs() < 1e-9, "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn construction_four_keeps_the_stick_on_the_line_normal() {
+    // The centre straight above its foot: the plain tangency.
+    let mut s = line_and_circle(1.0, (2.0, 3.0), false);
+    s.add_constraint(tangency_kind(0.0, 4, 0)).unwrap();
+    s.solve().unwrap();
+    assert!((pose(&s, 1).1 - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn an_at_least_tangency_lets_the_circle_stay_off_the_line() {
+    // Mode 2 bounds the stick foot's distance from the line through it: a circle clear
+    // of the line keeps its place.
+    let mut s = line_and_circle(1.0, (2.0, 3.0), false);
+    s.add_constraint(tangency_kind(0.0, 0, 2)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    // The stick and the centre share the move: the centre drops to 2, still clear.
+    assert!((x - 2.0).abs() < 1e-9 && (y - 2.0).abs() < 1e-9, "{x} {y}");
 }
