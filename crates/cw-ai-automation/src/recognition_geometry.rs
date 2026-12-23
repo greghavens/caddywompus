@@ -146,6 +146,8 @@ pub trait Kernel {
     fn torus_info(&self, face: usize) -> Option<TorusInfo>;
     /// The sphere centre and radius of a face.
     fn sphere_info(&self, face: usize) -> (V3, f64);
+    /// The point of an edge that lies furthest along `direction`.
+    fn entity_extrema(&self, edge: usize, direction: V3) -> V3;
 }
 
 /// `a · b`.
