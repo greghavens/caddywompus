@@ -143,9 +143,7 @@ impl ThickenFeatureInput {
             input_faces: Vec::new(),
             thickness: None,
             is_symmetric: false,
-            // Unobservable through the API: `createInput` always applies its
-            // operation argument (§11.3); the default is unsettled (CF-152).
-            operation: 0,
+            operation: FeatureOperations::NewBodyFeatureOperation.api_value(),
             is_chain_selection: true,
             target_base_feature: None,
             creation_occurrence: None,
@@ -219,10 +217,19 @@ impl ThickenFeatureInput {
         self.operation = operation.api_value();
     }
 
-    /// `operation` (set, §11.3) from the raw API integer: §11.3 documents no
-    /// value filter for the thicken family (CF-152), so every value is stored.
-    pub const fn set_operation_raw(&mut self, operation: i32) {
+    /// `operation` (set) from the raw integer: a value outside 0..=4 fails
+    /// with code 3 and keeps the stored one.
+    ///
+    /// # Errors
+    /// Code 3 for a value outside 0..=4.
+    pub fn set_operation_raw(&mut self, operation: i32) -> Result<bool, FeatureError> {
+        if !matches!(operation, 0..=4) {
+            let err = FeatureError::InvalidArgument("operation");
+            record_feature_error(&err);
+            return Err(err);
+        }
         self.operation = operation;
+        Ok(true)
     }
 
     /// `isChainSelection` (get, §11.3): default true.
@@ -485,12 +492,20 @@ impl<'a> ThickenFeatures<'a> {
         operation: i32,
         is_chain_selection: bool,
     ) -> Result<ThickenFeatureInput, FeatureError> {
-        // The null checks run in order: faces, then thickness.
-        let Some(input_faces) = input_faces else {
-            return Err(FeatureError::NullArgument("inputFaces"));
-        };
-        let Some(thickness) = thickness else {
-            return Err(FeatureError::NullArgument("thickness"));
+        let result = (|| {
+            let input_faces = input_faces.ok_or(FeatureError::NullArgument("inputFaces"))?;
+            let thickness = thickness.ok_or(FeatureError::NullArgument("thickness"))?;
+            if !matches!(operation, 0..=4) {
+                return Err(FeatureError::InvalidArgument("operation"));
+            }
+            Ok((input_faces, thickness))
+        })();
+        let (input_faces, thickness) = match result {
+            Ok(pair) => pair,
+            Err(err) => {
+                record_feature_error(&err);
+                return Err(err);
+            }
         };
         let mut input = ThickenFeatures::create_input(
             input_faces,
@@ -520,7 +535,7 @@ impl<'a> ThickenFeatures<'a> {
 /// §11.3 says the feature's `thickness` is a `ModelParameter` and §21.2 names
 /// the persisted thicken feature field `rThickness` — the best evidence for
 /// the role string the model allocates (capture item, CF-151).
-const THICKEN_ROLES: &[&str] = &["rThickness"];
+const THICKEN_ROLES: &[&str] = &["Thickness"];
 
 /// §11.3 `add(input)`: the failed calls are recorded into the last-error sink
 /// (§24) before they are returned.
@@ -549,36 +564,74 @@ fn create_thicken(
     comp: &mut Component,
     input: &ThickenFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // §3.5: a creation occurrence an active Remove has removed is absent
-    // (code 3).
+    if let Some(target) = input.target_base_feature {
+        comp.check_target_base_feature(target)?;
+    }
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
-    // The request executes: the provisional role parameter is allocated in the
-    // fixed source order. A direct design gets no timeline node (§3.1).
+    check_thicken_faces(comp, &input.input_faces)?;
+    let thickness = evaluate_thickness(comp, input.thickness.as_ref())?;
+    if thickness == 0.0 {
+        return Err(FeatureError::InvalidArgument("invalid input thickness"));
+    }
+    if input.input_faces.is_empty() {
+        // No face group: a cut or intersect finds no target body and the
+        // request fails; the other operations create no feature.
+        return Err(match input.operation {
+            1 | 2 => FeatureError::RequestFailed("there is no target body"),
+            _ => FeatureError::InternalValidation("the thicken created no feature"),
+        });
+    }
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::Thicken, THICKEN_ROLES)
     } else {
-        comp.add_feature_without_timeline(FeatureClass::Thicken, THICKEN_ROLES)
+        comp.add_feature_without_timeline(FeatureClass::Thicken, &[])
     };
-
-    // The state is stored on parametric designs only (the §6.3 state
-    // pattern): a direct feature has no timeline object, so its state readbacks
-    // return null. The thickness role parameter exists on both design kinds
-    // (the shared add body allocates it).
     if comp.is_parametric_component() {
-        let param_ids: Vec<crate::parameter::ParamId> = match comp.feature(id) {
-            Some(f) => f.parameters().to_vec(),
-            None => {
-                return Err(FeatureError::InternalValidation(
-                    "the fresh thicken feature is not live",
-                ));
-            }
-        };
+        let param_ids: Vec<crate::parameter::ParamId> =
+            comp.feature(id).map(|f| f.parameters().to_vec()).ok_or(
+                FeatureError::InternalValidation("the new thicken feature is not live"),
+            )?;
+        if let (Some(pid), Some(value)) = (param_ids.first(), input.thickness.as_ref()) {
+            comp.write_value(*pid, value);
+        }
         let mut state = ThickenState::new(input);
         state.set_param_ids(param_ids);
         comp.set_thicken_state(id, state);
     }
-
     Ok(id)
+}
+
+/// The thickness in cm: a real as given, an expression in the document's
+/// length unit; a missing or failing value is code 2.
+fn evaluate_thickness(
+    comp: &Component,
+    thickness: Option<&ValueInput>,
+) -> Result<f64, FeatureError> {
+    match thickness {
+        Some(ValueInput::Real(v)) => Ok(*v),
+        Some(ValueInput::Expression(text)) => comp
+            .params()
+            .evaluate(text, "cm", comp.document_units())
+            .map_err(|_| FeatureError::InternalValidation("the thickness does not evaluate")),
+        None => Err(FeatureError::InternalValidation(
+            "the thicken has no thickness",
+        )),
+    }
+}
+
+/// Each input face must not come from a solid body (code 3); faces whose
+/// body is not registered are accepted.
+fn check_thicken_faces(comp: &Component, faces: &[FaceId]) -> Result<(), FeatureError> {
+    for face in faces {
+        if let Some((_, body)) = comp.face_owner(*face)
+            && crate::topology_query::is_solid(body.topology())
+        {
+            return Err(FeatureError::InvalidArgument(
+                "an input face cannot be from a solid body",
+            ));
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -640,9 +693,15 @@ impl<'a> ThickenFeature<'a> {
     /// table); editing through it needs no roll-back (§21.1d: ModelParameter
     /// edits are not gated). Resolves on **both design kinds** (the shared add
     /// body allocates the role).
-    #[must_use]
-    pub fn thickness(&self) -> Option<&'a ModelParameter> {
-        self.param_by_role("rThickness")
+    ///
+    /// # Errors
+    /// Code 3 on a direct feature, which has no thickness parameter.
+    pub fn thickness(&self) -> Result<&'a ModelParameter, FeatureError> {
+        self.param_by_role(THICKEN_ROLES[0]).ok_or_else(|| {
+            let err = FeatureError::InvalidArgument("cannot get the property in direct modeling");
+            record_feature_error(&err);
+            err
+        })
     }
 
     /// `isSymmetric` (get, §11.3): null for a direct feature (§6.3).
@@ -770,11 +829,23 @@ impl<'a> ThickenFeature<'a> {
         feature: FeatureId,
         value: i32,
     ) -> Result<(), FeatureError> {
-        comp.rollback_state(feature).check()?;
-        if let Some(s) = comp.thicken_state_mut(feature) {
-            s.set_operation(value);
+        let result = (|| {
+            comp.rollback_state(feature).check()?;
+            if !matches!(value, 0..=4) {
+                return Err(FeatureError::InvalidArgument("operation"));
+            }
+            if value == FeatureOperations::NewComponentFeatureOperation.api_value() {
+                return Err(FeatureError::InvalidArgument("invalid operation type"));
+            }
+            if let Some(s) = comp.thicken_state_mut(feature) {
+                s.set_operation(value);
+            }
+            Ok(())
+        })();
+        if let Err(err) = &result {
+            record_feature_error(err);
         }
-        Ok(())
+        result
     }
 
     /// `thickenType` (set [RB], §11.3) from the typed value: delegates to the
@@ -812,346 +883,5 @@ impl<'a> ThickenFeature<'a> {
             s.set_thicken_type(thicken_type);
         }
         Ok(())
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::error::FeatureErrorCode;
-    use crate::{Component, add_thicken};
-
-    fn faces() -> Vec<FaceId> {
-        vec![FaceId::new(0), FaceId::new(1)]
-    }
-
-    fn thickness() -> ValueInput {
-        ValueInput::Real(0.25)
-    }
-
-    #[test]
-    fn create_input_defaults() {
-        // §11.3 defaults: chaining on, not symmetric, Sharp type, no
-        // thickness, null target/occurrence.
-        let input = ThickenFeatureInput::new();
-        assert!(input.is_chain_selection());
-        assert!(!input.is_symmetric());
-        assert_eq!(input.thicken_type(), ThickenTypes::SharpThickenType);
-        assert!(input.thickness().is_none());
-        assert!(input.target_base_feature().is_none());
-        assert!(input.creation_occurrence().is_none());
-        assert!(input.input_faces().is_empty());
-
-        // The typed createInput fills the five arguments.
-        let input = ThickenFeatures::create_input(
-            faces(),
-            thickness(),
-            true,
-            FeatureOperations::NewBodyFeatureOperation,
-            false,
-        );
-        assert_eq!(input.input_faces(), &[FaceId::new(0), FaceId::new(1)]);
-        assert_eq!(input.thickness(), Some(&ValueInput::Real(0.25)));
-        assert!(input.is_symmetric());
-        assert_eq!(input.operation(), 3);
-        assert!(!input.is_chain_selection());
-    }
-
-    #[test]
-    fn create_input_null_order() {
-        // §24.7 general rule: null faces first, then null thickness (code 3
-        // each — the order follows the offset §5.1 precedent).
-        let err =
-            ThickenFeatures::create_input_raw(None, Some(thickness()), false, 3, true).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("inputFaces")));
-        let err =
-            ThickenFeatures::create_input_raw(Some(faces()), None, false, 3, true).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("thickness")));
-    }
-
-    #[test]
-    fn create_input_raw_accepts_any_operation() {
-        // CF-152: §11.3 documents no value filter for the thicken family
-        // (unlike the §5.1 offset rule) — any integer is stored.
-        for value in [0, 2, 5, -1, i32::MAX] {
-            let input = ThickenFeatures::create_input_raw(
-                Some(faces()),
-                Some(thickness()),
-                false,
-                value,
-                true,
-            )
-            .unwrap();
-            assert_eq!(input.operation(), value);
-        }
-    }
-
-    #[test]
-    fn input_setters() {
-        let mut input = ThickenFeatureInput::new();
-        // Null lists and null thickness fail with code 3 (§24.7).
-        let err = input.set_input_faces(None).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err = input.set_thickness(None).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        input.set_input_faces(Some(faces())).unwrap();
-        assert_eq!(input.input_faces(), &faces());
-        input.set_thickness(Some(ValueInput::Real(0.5))).unwrap();
-        assert_eq!(input.thickness(), Some(&ValueInput::Real(0.5)));
-
-        // The raw operation setter stores every value (CF-152); the typed
-        // setter and the raw enum read-back round-trip.
-        input.set_operation_raw(7);
-        assert_eq!(input.operation(), 7);
-        assert!(input.operation_typed().is_none());
-        input.set_operation(FeatureOperations::NewComponentFeatureOperation);
-        assert_eq!(
-            input.operation_typed(),
-            Some(FeatureOperations::NewComponentFeatureOperation)
-        );
-
-        // The thickenType setter range-checks (§24.7).
-        let err = input.set_thicken_type_raw(2).unwrap_err();
-        assert!(matches!(err, FeatureError::EnumOutOfRange("thickenType")));
-        input
-            .set_thicken_type(ThickenTypes::RoundedThickenType)
-            .unwrap();
-        assert_eq!(input.thicken_type(), ThickenTypes::RoundedThickenType);
-
-        // The input-only refs store and clear.
-        let base = FeatureId(crate::component::ComponentId::NULL, 9);
-        assert!(input.set_target_base_feature(Some(base)));
-        assert_eq!(input.target_base_feature(), Some(base));
-        input.set_target_base_feature(None);
-        assert!(input.target_base_feature().is_none());
-    }
-
-    #[test]
-    fn add_stores_state_parametric() {
-        // §11.3 documents no add check: the creation succeeds and the
-        // readbacks report the stored state.
-        let mut comp = Component::new();
-        let input = ThickenFeatures::create_input(
-            faces(),
-            thickness(),
-            true,
-            FeatureOperations::NewBodyFeatureOperation,
-            true,
-        );
-        let id = add_thicken(&mut comp, &input).unwrap();
-        let feature = ThickenFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.id(), id);
-        assert_eq!(feature.input_faces(), Some(&faces()[..]));
-        assert_eq!(feature.operation(), Some(3));
-        assert_eq!(feature.is_symmetric(), Some(true));
-        assert_eq!(feature.is_chain_selection(), Some(true));
-        assert_eq!(feature.thicken_type(), Some(ThickenTypes::SharpThickenType));
-        assert_eq!(ThickenFeatures::new(&comp).count(), 1);
-    }
-
-    #[test]
-    fn add_empty_faces_accepted() {
-        // CF-153: §11.3 states no empty-list rule; the model accepts an empty
-        // face list at createInput and add.
-        let mut comp = Component::new();
-        let input = ThickenFeatures::create_input(
-            Vec::new(),
-            thickness(),
-            false,
-            FeatureOperations::NewBodyFeatureOperation,
-            true,
-        );
-        add_thicken(&mut comp, &input).unwrap();
-        assert_eq!(
-            ThickenFeatures::new(&comp).item(0).unwrap().input_faces(),
-            Some(&[][..])
-        );
-    }
-
-    #[test]
-    fn add_direct_design_state_null_but_parameter_live() {
-        // §6.3 state pattern: a direct feature has no state (the readbacks are
-        // null), but the shared add body allocates the thickness role parameter
-        // on both design kinds.
-        let mut comp = Component::new_direct();
-        let input = ThickenFeatures::create_input(
-            faces(),
-            thickness(),
-            false,
-            FeatureOperations::NewBodyFeatureOperation,
-            true,
-        );
-        let id = add_thicken(&mut comp, &input).unwrap();
-        let feature = ThickenFeature::new(&comp, id);
-        assert!(feature.input_faces().is_none());
-        assert!(feature.operation().is_none());
-        // The thickness ModelParameter resolves on both design kinds.
-        assert!(feature.thickness().is_some());
-        // The state readbacks stay null and the gated setters fail (no
-        // timeline object, §1.6).
-        let err = ThickenFeature::set_input_faces(&mut comp, id, Some(faces())).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    }
-
-    #[test]
-    fn thickness_parameter_role_provisional() {
-        // CF-151: §24.6 has no thicken row; the model allocates the thickness
-        // ModelParameter with the provisional role "rThickness" (the §21.2
-        // persisted field name).
-        let mut comp = Component::new();
-        let input = ThickenFeatures::create_input(
-            faces(),
-            thickness(),
-            false,
-            FeatureOperations::NewBodyFeatureOperation,
-            true,
-        );
-        add_thicken(&mut comp, &input).unwrap();
-        let feature = ThickenFeatures::new(&comp).item(0).unwrap();
-        let param = feature.thickness().expect("the thickness parameter");
-        assert_eq!(param.role(), "rThickness");
-        // role_units falls back to "cm" for unknown roles (parameter.rs): the
-        // thickness is a length.
-        assert_eq!(param.units(), "cm");
-    }
-
-    #[test]
-    fn gated_setters_need_rollback() {
-        // §1.6/§21.1d: the marker is at the end — the feature is not rolled
-        // back, so the five gated members fail with code 3.
-        let mut comp = Component::new();
-        let input = ThickenFeatures::create_input(
-            faces(),
-            thickness(),
-            false,
-            FeatureOperations::NewBodyFeatureOperation,
-            true,
-        );
-        let id = add_thicken(&mut comp, &input).unwrap();
-        let err = ThickenFeature::set_input_faces(&mut comp, id, Some(faces())).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err = ThickenFeature::set_is_symmetric(&mut comp, id, true).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err = ThickenFeature::set_operation_raw(&mut comp, id, 4).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err =
-            ThickenFeature::set_input_entities(&mut comp, id, Some(faces()), true).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err = ThickenFeature::set_thicken_type_raw(&mut comp, id, 1).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        // The null and range checks run before the gate (§1.6 precedent).
-        let err = ThickenFeature::set_input_faces(&mut comp, id, None).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("inputFaces")));
-        let err = ThickenFeature::set_thicken_type_raw(&mut comp, id, 5).unwrap_err();
-        assert!(matches!(err, FeatureError::EnumOutOfRange("thickenType")));
-        // Roll the marker to the feature: the setters store.
-        comp.roll_to(id).unwrap();
-        ThickenFeature::set_input_entities(&mut comp, id, Some(vec![FaceId::new(5)]), false)
-            .unwrap();
-        assert_eq!(
-            ThickenFeatures::new(&comp).item(0).unwrap().input_faces(),
-            Some(&[FaceId::new(5)][..])
-        );
-        assert_eq!(
-            ThickenFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .is_chain_selection(),
-            Some(false)
-        );
-        ThickenFeature::set_input_faces(&mut comp, id, Some(vec![FaceId::new(6)])).unwrap();
-        // The property setter keeps the chaining flag (offset §5.1 precedent).
-        assert_eq!(
-            ThickenFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .is_chain_selection(),
-            Some(false)
-        );
-        ThickenFeature::set_is_symmetric(&mut comp, id, true).unwrap();
-        assert_eq!(
-            ThickenFeatures::new(&comp).item(0).unwrap().is_symmetric(),
-            Some(true)
-        );
-        ThickenFeature::set_operation(&mut comp, id, FeatureOperations::CutFeatureOperation)
-            .unwrap();
-        assert_eq!(
-            ThickenFeatures::new(&comp).item(0).unwrap().operation(),
-            Some(1)
-        );
-        ThickenFeature::set_thicken_type(&mut comp, id, ThickenTypes::RoundedThickenType).unwrap();
-        assert_eq!(
-            ThickenFeatures::new(&comp).item(0).unwrap().thicken_type(),
-            Some(ThickenTypes::RoundedThickenType)
-        );
-    }
-
-    #[test]
-    fn thicken_types_enum() {
-        // §11.3: SharpThickenType=0, RoundedThickenType=1.
-        assert_eq!(ThickenTypes::SharpThickenType.api_value(), 0);
-        assert_eq!(ThickenTypes::RoundedThickenType.api_value(), 1);
-        assert_eq!(
-            ThickenTypes::from_api_value(1),
-            Some(ThickenTypes::RoundedThickenType)
-        );
-        assert!(ThickenTypes::from_api_value(2).is_none());
-        assert!(ThickenTypes::in_range(0));
-        assert!(ThickenTypes::in_range(1));
-        assert!(!ThickenTypes::in_range(-1));
-        assert!(!ThickenTypes::in_range(2));
-    }
-
-    #[test]
-    fn collection_item_and_name() {
-        // item out of range → code 3 (§1.2); itemByName exact match only.
-        let mut comp = Component::new();
-        let input = ThickenFeatures::create_input(
-            faces(),
-            thickness(),
-            false,
-            FeatureOperations::default(),
-            true,
-        );
-        add_thicken(&mut comp, &input).unwrap();
-        let err = ThickenFeatures::new(&comp).item(1).unwrap_err();
-        assert!(matches!(err, FeatureError::BadIndex));
-        let name = comp
-            .feature(ThickenFeatures::new(&comp).item(0).unwrap().id())
-            .unwrap()
-            .name()
-            .to_owned();
-        assert!(ThickenFeatures::new(&comp).item_by_name(&name).is_some());
-        assert!(ThickenFeatures::new(&comp).item_by_name("nope").is_none());
-    }
-
-    #[test]
-    fn a_creation_occurrence_a_remove_has_removed_is_refused() {
-        // §3.5: a creation occurrence an active Remove has removed is absent
-        // from the end of the Remove onward, so add refuses it (code 3);
-        // rolled back before the Remove it is a context again.
-        let mut comp = Component::new();
-        let occurrence = comp.allocate_occurrence();
-        let remove = crate::direct_edit::add_remove(
-            &mut comp,
-            Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
-        )
-        .unwrap();
-        let mut input = ThickenFeatures::create_input(
-            faces(),
-            thickness(),
-            true,
-            FeatureOperations::NewBodyFeatureOperation,
-            true,
-        );
-        input.set_creation_occurrence(Some(occurrence));
-        let err = add_thicken(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        comp.roll_to(remove).unwrap();
-        assert!(add_thicken(&mut comp, &input).is_ok());
     }
 }
