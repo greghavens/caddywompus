@@ -64,20 +64,21 @@ pub(crate) fn face_traversals(topo: &Topology, face: FaceId) -> Vec<Traversal<'_
             let Some(edge) = topo.edge(coedge.edge) else {
                 continue;
             };
-            if edge.is_degenerate() {
+            let (Some(curve), Some(range)) = (edge.curve.as_ref(), edge.parameter_range()) else {
                 continue;
-            }
-            let range = edge.curve.parameter_range();
-            let (lo, hi) = if coedge.forward {
+            };
+            // The co-edge runs along the curve when its sense and the edge's agree.
+            let along = coedge.forward != edge.reversed;
+            let (lo, hi) = if along {
                 (range.start, range.end)
             } else {
                 (-range.end, -range.start)
             };
             out.push(Traversal {
-                curve: &edge.curve,
+                curve,
                 lo,
                 hi,
-                forward: coedge.forward,
+                forward: along,
             });
         }
     }
