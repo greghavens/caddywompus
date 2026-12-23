@@ -338,10 +338,19 @@ impl FaceSides {
 
 impl Face {
     /// True when the face's normal runs against its surface's parameter
-    /// normal (`BRepFace.isParamReversed`).
+    /// normal (`BRepFace.isParamReversed`): the face's own sense, turned
+    /// over again when the surface is a cylinder or cone stored with its
+    /// normals toward its axis.
     #[must_use]
     pub fn is_param_reversed(&self) -> bool {
-        self.reversed
+        let inward = match &self.surface {
+            cw_geom::Surface::Cylinder(s) => s.is_inward(),
+            cw_geom::Surface::Cone(s) => s.is_inward(),
+            cw_geom::Surface::EllipticalCylinder(s) => s.is_inward(),
+            cw_geom::Surface::EllipticalCone(s) => s.is_inward(),
+            _ => false,
+        };
+        self.reversed != inward
     }
 }
 
