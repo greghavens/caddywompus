@@ -100,17 +100,78 @@ pub fn migrate_design(design: &Design<'_>, manifest_revision: u32) -> Result<Mig
         }
         out.insert(t.id, MigratedRecord { parts });
     }
+    let segment = Segment {
+        id: design.meta().header.segment_id,
+    };
     for m in ASSET_MIGRATIONS {
-        m(&mut out)?;
+        m(&mut out, &segment)?;
     }
     Ok(out)
 }
 
+/// What an asset migration knows of the segment it migrates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Segment {
+    /// The segment's id in its asset.
+    pub id: u32,
+}
+
 /// A migration that runs once the whole asset has loaded.
-pub type AssetMigration = fn(&mut MigratedRecords) -> Result<()>;
+pub type AssetMigration = fn(&mut MigratedRecords, &Segment) -> Result<()>;
 
 /// The asset migrations, in the order they run.
-pub static ASSET_MIGRATIONS: &[AssetMigration] = &[placement_rotation];
+pub static ASSET_MIGRATIONS: &[AssetMigration] =
+    &[assembly_tracking_identifiers, placement_rotation];
+
+/// The types whose objects stored before a version are given their assembly-tracking
+/// identifier when migrated: type id, the version, the identifier's field, and a flag that
+/// turns assembly tracking off for the object (the origin's construction geometry).
+const IDENTIFIED: &[(&str, u32, Field, Option<Field>)] = &[
+    // a construction geometry, unless it is one of the origin's
+    (
+        "1E5F6CE7-7544-4DE1-8C7B-6BACF6DC8E40",
+        5,
+        Field::Slot(8),
+        Some(Field::Slot(1)),
+    ),
+    // a sketch
+    (
+        "44A64366-4BD3-4B24-881A-F94C206E8F2D",
+        18,
+        Field::Slot(21),
+        None,
+    ),
+    // a body
+    (
+        "D3937028-C20C-4E65-B010-94AD418A5C20",
+        19,
+        Field::Slot(28),
+        None,
+    ),
+];
+
+/// An object's assembly-tracking identifier: its segment's id and its own, joined by `_`.
+#[must_use]
+pub fn assembly_tracking_identifier(segment: u32, object: u64) -> String {
+    format!("{segment}_{object}")
+}
+
+/// Objects of the [`IDENTIFIED`] types stored before their version get their identifier.
+fn assembly_tracking_identifiers(records: &mut MigratedRecords, segment: &Segment) -> Result<()> {
+    for (id, r) in records.iter_mut() {
+        for (type_id, below, field, disabled) in IDENTIFIED {
+            let Some(p) = r.part_mut(type_id).filter(|p| p.from < *below) else {
+                continue;
+            };
+            let off = disabled.is_some_and(|f| matches!(p.get(f), Some(Value::Bool(b)) if *b != 0));
+            if !off {
+                let text = assembly_tracking_identifier(segment.id, *id);
+                p.set(*field, Value::Wide(text.into()))?;
+            }
+        }
+    }
+    Ok(())
+}
 
 /// The object a same-segment reference names.
 fn target(v: Option<&Value>) -> Option<u64> {
@@ -130,7 +191,7 @@ const DOUBLE_PARAMETER: &str = "D91D429C-1BB5-4640-B49F-69AF14F463E9";
 /// A placement of reference type 3 or 4 stored before version 7 (other than one stored at
 /// version 2 with reference type 13, which another migration handles) keeps the value of its
 /// first parameter as its old rotation.
-fn placement_rotation(records: &mut MigratedRecords) -> Result<()> {
+fn placement_rotation(records: &mut MigratedRecords, _: &Segment) -> Result<()> {
     const REF_TYPE: Field = Field::Slot(8);
     const PARAMETERS: Field = Field::Slot(9);
     const OLD_ROTATION: Field = Field::Slot(15);
@@ -232,14 +293,71 @@ mod tests {
     }
 
     #[test]
+    fn old_bodies_sketches_and_construction_geometry_get_identifiers() {
+        let body = "D3937028-C20C-4E65-B010-94AD418A5C20";
+        let mut r = MigratedRecords::from([
+            (
+                12,
+                MigratedRecord {
+                    parts: vec![part(body, 18, &[])],
+                },
+            ),
+            (
+                13,
+                MigratedRecord {
+                    parts: vec![part(body, 19, &[])],
+                },
+            ),
+        ]);
+        assembly_tracking_identifiers(&mut r, &Segment { id: 4 }).unwrap();
+        let get = |id: u64| {
+            r[&id]
+                .part(body)
+                .unwrap()
+                .get(Field::Slot(28))
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(get(12), Value::Wide("4_12".into()));
+        assert_eq!(get(13), Value::Wide("".into()));
+        let geometry = "1E5F6CE7-7544-4DE1-8C7B-6BACF6DC8E40";
+        let origin = [(Field::Slot(1), Value::Bool(1))];
+        let mut r = MigratedRecords::from([
+            (
+                5,
+                MigratedRecord {
+                    parts: vec![part(geometry, 4, &[])],
+                },
+            ),
+            (
+                6,
+                MigratedRecord {
+                    parts: vec![part(geometry, 4, &origin)],
+                },
+            ),
+        ]);
+        assembly_tracking_identifiers(&mut r, &Segment { id: 0 }).unwrap();
+        let get = |id: u64| {
+            r[&id]
+                .part(geometry)
+                .unwrap()
+                .get(Field::Slot(8))
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(get(5), Value::Wide("0_5".into()));
+        assert_eq!(get(6), Value::Wide("".into()));
+    }
+
+    #[test]
     fn a_placement_keeps_its_first_parameter_as_its_old_rotation() {
         let mut r = records(6, 3);
-        placement_rotation(&mut r).unwrap();
+        placement_rotation(&mut r, &Segment { id: 0 }).unwrap();
         assert_eq!(rotation(&r), Value::F64(1.25f64.to_bits()));
         // only reference types 3 and 4, and only before version 7
         for (from, ref_type) in [(6, 5), (7, 4), (2, 13)] {
             let mut r = records(from, ref_type);
-            placement_rotation(&mut r).unwrap();
+            placement_rotation(&mut r, &Segment { id: 0 }).unwrap();
             assert_eq!(rotation(&r), Value::F64(0), "{from} {ref_type}");
         }
     }
