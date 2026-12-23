@@ -469,7 +469,7 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                     1.0,
                 ),
                 param: 0,
-                at_vertex: false,
+                fixed: false,
             },
         ),
         (
