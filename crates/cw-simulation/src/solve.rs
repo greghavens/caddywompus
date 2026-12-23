@@ -657,14 +657,14 @@ mod tests {
     fn solve_of_a_type_without_in_process_support_needs_a_solver() {
         let (mut sims, face) = sim_fixture();
         Studies::model(0)
-            .add(StudyTypes::ModalFrequenciesStudyType, "", &mut sims)
+            .add(StudyTypes::InjectionMoldingStudyType, "", &mut sims)
             .expect("add study");
         let reg = sims.registry().clone();
         let cs = sims.study_at_mut(0).load_cases_mut().items_mut()[0].constraints_mut();
         let input = cs.create_fixed_constraint_input(vec![face], None);
         cs.add(Some(&input), &reg).expect("fixed constraint");
         assert!(!crate::insolve::solves_in_process(
-            StudyTypes::ModalFrequenciesStudyType
+            StudyTypes::InjectionMoldingStudyType
         ));
         let error = Studies::model(0).solve(&mut sims, 0).unwrap_err();
         assert_eq!(error.code(), ErrorCode::BadApiCall);
@@ -967,7 +967,7 @@ mod tests {
         // (1) The study does not support meshing: electronics cooling.
         let (mut sims, _face) = sim_fixture();
         Studies::model(0)
-            .add(StudyTypes::ElectronicsCoolingStudyType, "", &mut sims)
+            .add(StudyTypes::InjectionMoldingStudyType, "", &mut sims)
             .expect("add study");
         assert!(
             Studies::model(0)
@@ -1438,7 +1438,7 @@ done";
         // generateMesh(): the meshing-support gate fires first.
         let mut sims = Simulations::new();
         Studies::model(0)
-            .add(StudyTypes::ElectronicsCoolingStudyType, "", &mut sims)
+            .add(StudyTypes::InjectionMoldingStudyType, "", &mut sims)
             .expect("add study");
         sims.set_local_solver(LocalSolver::new(&script));
         assert!(
