@@ -1767,3 +1767,46 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod snapshot_tests {
+    use crate::constraints::OwnerId;
+    use crate::enums::{PrecheckStates, StudyTypes};
+    use crate::precheck::rules;
+    use crate::reference::{EntityRegistry, FaceSurface};
+    use crate::study::Study;
+
+    /// Reading the messages takes a snapshot; a later change shows only on
+    /// the next read.
+    #[test]
+    fn reading_the_precheck_takes_a_new_snapshot() {
+        let mut r = EntityRegistry::new();
+        let body = r.add_body();
+        let face = r.add_face_with_surface(body, FaceSurface::Planar).unwrap();
+        let mut s = Study::new(
+            1,
+            StudyTypes::LinearStaticStressStudyType,
+            None,
+            1,
+            OwnerId(7),
+            0,
+            &r,
+        )
+        .unwrap();
+        assert_eq!(s.precheck_state(), PrecheckStates::UnknownPrecheckState);
+        assert_eq!(
+            s.evaluate_precheck_messages(&r)[0].rule(),
+            rules::NO_CONSTRAINT
+        );
+        let cs = s.load_cases_mut().items_mut()[0].constraints_mut();
+        let input = cs.create_fixed_constraint_input(vec![face], None);
+        cs.add(Some(&input), &r).unwrap();
+        // The stored snapshot still shows the old finding.
+        assert_eq!(s.precheck_messages()[0].rule(), rules::NO_CONSTRAINT);
+        assert_eq!(
+            s.evaluate_precheck_state(&r),
+            PrecheckStates::ReadyToSolvePrecheckState
+        );
+        assert!(s.precheck_messages().is_empty());
+    }
+}
