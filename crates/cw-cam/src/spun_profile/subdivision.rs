@@ -5,6 +5,14 @@
 //! segments is split into a grid of child boxes, and every segment is listed in each leaf box
 //! it touches. Vertices, segments and faces live in arenas and refer to each other by index.
 
+// The kernel's literal constants and negated comparisons are kept as written so rounding and
+// NaN handling match it exactly; branches that read alike follow its decision order.
+#![allow(
+    clippy::approx_constant,
+    clippy::neg_cmp_op_on_partial_ord,
+    clippy::if_same_then_else
+)]
+
 use super::{MIN_DIST, MIN_DIST_SQ};
 
 type V2 = [f64; 2];
@@ -2900,6 +2908,763 @@ impl PlanarSubdivision {
     }
 }
 
+impl PlanarSubdivision {
+    /// Walk the boundary cycle that leaves `v` along `s` (turning by successors when `left`,
+    /// predecessors otherwise) and give every segment on it `face` on the walked side.
+    /// Segments not bordering the root face are appended to `walked`.
+    pub fn redefine_containing_face(
+        &mut self,
+        s: SegId,
+        v: VertId,
+        left: bool,
+        face: FaceId,
+        walked: &mut Vec<SegId>,
+    ) {
+        let (mut cur, mut cv) = (s, v);
+        loop {
+            let (next, nv) = self.get_next_segment(cur, cv, left);
+            let Some(next) = next else {
+                return;
+            };
+            let root = self.root_face;
+            let n = &mut self.segments[next];
+            if (n.start == nv) == left {
+                n.right_face = Some(face);
+            } else {
+                n.left_face = Some(face);
+            }
+            if n.left_face != Some(root) && n.right_face != Some(root) {
+                walked.push(next);
+            }
+            if next == s && nv == v {
+                return;
+            }
+            cur = next;
+            cv = nv;
+        }
+    }
+
+    /// True when vertex `rep` lies inside the cycle that leaves `v` along `s`: the summed
+    /// turning seen from `rep` is not zero.
+    #[must_use]
+    pub fn is_representative_contained_in_cycle(
+        &self,
+        s: SegId,
+        v: VertId,
+        left: bool,
+        rep: VertId,
+    ) -> bool {
+        let two_pi = 6.283185307179586;
+        let p = self.vertices[rep].pos;
+        let (mut cur, mut cv) = (s, v);
+        let mut n = 0;
+        let mut sum = 0.0;
+        loop {
+            let (next, nv) = self.get_next_segment(cur, cv, left);
+            let Some(next) = next else {
+                return false;
+            };
+            let seg = &self.segments[next];
+            let far_v = if seg.start == nv { seg.end } else { seg.start };
+            let far = self.vertices[far_v].pos;
+            let q = self.vertices[nv].pos;
+            let (fx, fy) = (far[0] - p[0], far[1] - p[1]);
+            let mut a1 = (q[1] - p[1]).atan2(q[0] - p[0]);
+            if a1 < 0.0 {
+                a1 += two_pi;
+            }
+            let mut a2 = fy.atan2(fx);
+            if a2 < 0.0 {
+                a2 += two_pi;
+            }
+            let mut d;
+            if (p[0] - q[0]) * fy - (p[1] - q[1]) * fx < 0.0 {
+                d = a2 - a1;
+                if d < 0.0 {
+                    d += two_pi;
+                }
+                d = -d;
+            } else {
+                d = (two_pi - a2) - (two_pi - a1);
+                if d < 0.0 {
+                    d += two_pi;
+                }
+            }
+            if seg.is_arc {
+                let c = seg.center;
+                let (qx, qy) = (q[0] - c[0], q[1] - c[1]);
+                let (px, py) = (p[0] - c[0], p[1] - c[1]);
+                if py * py + px * px < qy * qy + qx * qx {
+                    let a = self.vertices[seg.start].pos;
+                    let b = self.vertices[seg.end].pos;
+                    if 0.0 <= (a[0] - b[0]) * (p[1] - a[1]) - (a[1] - b[1]) * (p[0] - a[0]) {
+                        if nv == seg.start {
+                            d += -two_pi;
+                        } else {
+                            d += two_pi;
+                        }
+                    }
+                }
+            }
+            if 3.141592653589793 <= d.abs() && !seg.is_arc {
+                d = 0.0;
+            }
+            n += 1;
+            sum += d;
+            if next == s && nv == v {
+                return f64::from(n) * 1e-9 <= sum.abs();
+            }
+            cur = next;
+            cv = nv;
+        }
+    }
+
+    /// Remove `s`, first merging the faces on its two sides into one (the root face when it
+    /// is one of them, else the left face). With `hint`, face pointers to `s` move to it.
+    pub fn remove_segment_and_handle_faces(&mut self, s: SegId, hint: Option<SegId>) {
+        let (lf, rf) = (self.segments[s].left_face, self.segments[s].right_face);
+        if lf != rf {
+            let root = Some(self.root_face);
+            let keep = if lf != root && rf != root { lf } else { root };
+            let left = lf == keep;
+            let gone = if left { rf } else { lf };
+            if let Some(keep) = keep {
+                let start = self.segments[s].start;
+                let mut walked = Vec::new();
+                self.redefine_containing_face(s, start, left, keep, &mut walked);
+                if let Some(gone) = gone {
+                    let iso = self.faces[gone].isolated.clone();
+                    for &i in &iso {
+                        let mut w = Vec::new();
+                        let st = self.segments[i].start;
+                        let side = self.segments[i].right_face == Some(gone);
+                        self.redefine_containing_face(i, st, side, keep, &mut w);
+                    }
+                    let mut kl = std::mem::take(&mut self.faces[keep].isolated);
+                    for i in iso {
+                        self.insert_segment_sorted(&mut kl, i);
+                    }
+                    self.faces[keep].isolated = kl;
+                }
+            }
+        }
+        let vhint = match hint {
+            Some(h) => {
+                if let Some(f) = self.segments[s].left_face {
+                    self.change_face_segment_pointer_if_necessary(s, Some(h), f);
+                }
+                Some(self.segments[h].start)
+            }
+            None => None,
+        };
+        self.remove_segment(s, vhint);
+    }
+
+    /// New segment `s` closed a cycle through `v`: split the face on the `left` (or right)
+    /// side into the face kept and a new face bounded by the cycle.
+    pub fn split_face_along_edge(&mut self, s: SegId, v: VertId, left: bool) {
+        let f = if left {
+            self.segments[s].left_face
+        } else {
+            self.segments[s].right_face
+        };
+        let Some(f) = f else {
+            return;
+        };
+        let rf = if f == self.root_face {
+            None
+        } else {
+            self.faces[f].representative.map(|r| {
+                let st = self.segments[r].start;
+                self.find_component(st)
+            })
+        };
+        let rv = self.find_component(v);
+        if rf.is_none() || rf != Some(rv) {
+            let iso = self.faces[f].isolated.clone();
+            for i in iso {
+                let st = self.segments[i].start;
+                if self.find_component(st) == rv {
+                    let mut list = std::mem::take(&mut self.faces[f].isolated);
+                    if let Some(k) = list.iter().position(|&x| x == i) {
+                        list.remove(k);
+                    }
+                    self.insert_segment_sorted(&mut list, s);
+                    self.faces[f].isolated = list;
+                    break;
+                }
+            }
+        } else {
+            self.faces[f].representative = Some(s);
+        }
+        let nf = self.make_new_face(Some(s));
+        let mut walked = Vec::new();
+        self.redefine_containing_face(s, v, left, nf, &mut walked);
+        let iso = self.faces[f].isolated.clone();
+        if !self.unindexed_faces {
+            for i in iso {
+                let st = self.segments[i].start;
+                if self.find_component(st) != rv
+                    && self.is_representative_contained_in_cycle(s, v, left, st)
+                {
+                    let mut w = Vec::new();
+                    let side = self.segments[i].right_face == Some(f);
+                    self.redefine_containing_face(i, st, side, nf, &mut w);
+                    let mut nl = std::mem::take(&mut self.faces[nf].isolated);
+                    self.insert_segment_sorted(&mut nl, i);
+                    self.faces[nf].isolated = nl;
+                    let mut fl = std::mem::take(&mut self.faces[f].isolated);
+                    if let Some(k) = fl.iter().position(|&x| x == i) {
+                        fl.remove(k);
+                    }
+                    self.faces[f].isolated = fl;
+                }
+            }
+            return;
+        }
+        for i in iso {
+            let st = self.segments[i].start;
+            if self.find_component(st) != rv
+                && self.is_representative_contained_in_cycle(s, v, left, st)
+            {
+                let mut fl = std::mem::take(&mut self.faces[f].isolated);
+                if let Some(k) = fl.iter().position(|&x| x == i) {
+                    fl.remove(k);
+                }
+                self.faces[f].isolated = fl;
+                self.remove_component(st);
+            }
+        }
+        let root = Some(self.root_face);
+        let (mut cur, mut cv) = (s, v);
+        let hint = loop {
+            let (next, nv) = self.get_next_segment(cur, cv, left);
+            let Some(next) = next else {
+                return;
+            };
+            if self.segments[next].left_face == root || self.segments[next].right_face == root {
+                break next;
+            }
+            cur = next;
+            cv = nv;
+        };
+        let mut verts = Vec::new();
+        for s2 in walked {
+            verts.push(self.segments[s2].start);
+            verts.push(self.segments[s2].end);
+            self.remove_segment_and_handle_faces(s2, Some(hint));
+        }
+        for v in verts {
+            self.check_redundant_vertex(v, MIN_DIST_SQ * 0.01);
+        }
+    }
+}
+
+impl PlanarSubdivision {
+    /// True when vertex `v` already holds a segment equal to `s` in its angular order.
+    fn holds_at_vertex(&self, v: VertId, s: SegId) -> bool {
+        let sv = self.view(s);
+        let list = &self.vertices[v].segments;
+        let at = list.partition_point(|&x| self.angular_less(&self.view(x), &sv, v));
+        list.get(at)
+            .is_some_and(|&x| !self.angular_less(&sv, &self.view(x), v))
+    }
+
+    /// Store a segment from `v1` to `v2` along `curve`, link it into the arc list, the
+    /// vertices and `boxes`, and with `link` either split the face it closes or join the
+    /// components it connects. With `check_arcs`, a line lying on an existing arc is not
+    /// stored. The new segment is returned even when an equal one was already linked.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_segment(
+        &mut self,
+        v1: VertId,
+        v2: VertId,
+        curve: &InputCurve,
+        boxes: &[BoxId],
+        face: Option<FaceId>,
+        link: bool,
+        check_arcs: bool,
+    ) -> Option<SegId> {
+        let (p1, p2) = (self.vertices[v1].pos, self.vertices[v2].pos);
+        if check_arcs && !curve.is_arc && self.some_arc_contains_segment(p1, p2) {
+            return None;
+        }
+        let mut center = curve.center;
+        if curve.is_arc && !arc_is_consistent(p1, p2, center) {
+            center = adjusted_center(p1, p2, center);
+        }
+        let s = self.segments.len();
+        self.segments.push(PsSegment {
+            center: if curve.is_arc { center } else { [0.0, 0.0] },
+            start: v1,
+            end: v2,
+            is_arc: curve.is_arc,
+            boxes: Vec::new(),
+            left_face: face,
+            right_face: face,
+            base: None,
+            base_index: 0,
+            flag: false,
+        });
+        if self.holds_at_vertex(v1, s) {
+            return Some(s);
+        }
+        if curve.is_arc {
+            let mut arcs = std::mem::take(&mut self.arcs);
+            self.insert_segment_sorted(&mut arcs, s);
+            self.arcs = arcs;
+        }
+        if let Some(f) = face
+            && self.vertices[v1].segments.is_empty()
+            && self.vertices[v2].segments.is_empty()
+        {
+            let mut iso = std::mem::take(&mut self.faces[f].isolated);
+            self.insert_segment_sorted(&mut iso, s);
+            self.faces[f].isolated = iso;
+        }
+        self.insert_at_vertex(v1, s);
+        self.insert_at_vertex(v2, s);
+        self.segments[s].boxes = boxes.to_vec();
+        for &b in boxes {
+            let mut list = std::mem::take(&mut self.boxes[b].segments);
+            self.insert_segment_sorted(&mut list, s);
+            self.boxes[b].segments = list;
+            self.split_box(b);
+        }
+        if link {
+            let r1 = self.find_component(v1);
+            let r2 = self.find_component(v2);
+            if r1 == r2 {
+                let left = !self.is_left_side_of_segment_interior(s, v1);
+                self.split_face_along_edge(s, v1, left);
+            } else {
+                self.make_union_of_components_and_handle_extreme_roots(r1, r2, face);
+            }
+        }
+        Some(s)
+    }
+
+    /// Join the components rooted at `ra` and `rb` that a new segment in `face` connects:
+    /// drop the isolated entry of `face` the join makes redundant, merge the axis extents
+    /// and, when the joined extent reaches past both, add the axis line spanning it.
+    pub fn make_union_of_components_and_handle_extreme_roots(
+        &mut self,
+        ra: VertId,
+        rb: VertId,
+        face: Option<FaceId>,
+    ) {
+        let rf = face.and_then(|f| self.faces[f].representative).map(|r| {
+            let st = self.segments[r].start;
+            self.find_component(st)
+        });
+        if let Some(f) = face {
+            let iso = self.faces[f].isolated.clone();
+            let roots: Vec<VertId> = iso
+                .iter()
+                .map(|&i| {
+                    let st = self.segments[i].start;
+                    self.find_component(st)
+                })
+                .collect();
+            let pair = |x: Option<VertId>, y: Option<VertId>| {
+                (x == Some(ra) && y == Some(rb)) || (x == Some(rb) && y == Some(ra))
+            };
+            let mut drop = Vec::new();
+            for k in 0..iso.len() {
+                let ri = Some(roots[k]);
+                if pair(ri, rf) {
+                    drop.push(iso[k]);
+                    break;
+                }
+                if roots[k + 1..].iter().any(|&rj| pair(ri, Some(rj))) {
+                    drop.push(iso[k]);
+                }
+            }
+            let mut list = std::mem::take(&mut self.faces[f].isolated);
+            for d in drop {
+                if let Some(k) = list.iter().position(|&x| x == d) {
+                    list.remove(k);
+                }
+            }
+            self.faces[f].isolated = list;
+        }
+        let extent = |ps: &Self, v: VertId| {
+            ps.component_at(ps.vertices[v].pos)
+                .map_or((false, 0.0, 0.0), |i| {
+                    let c = &ps.components[i];
+                    (c.has_extent, c.min_x, c.max_x)
+                })
+        };
+        let (ha, mina, maxa) = extent(self, ra);
+        let (hb, minb, maxb) = extent(self, rb);
+        let (res, extend, mn, mx) = if !ha || !hb {
+            (
+                if ha {
+                    (ha, mina, maxa)
+                } else {
+                    (hb, minb, maxb)
+                },
+                false,
+                0.0,
+                0.0,
+            )
+        } else {
+            let mn = if mina < minb { mina } else { minb };
+            let mx = if maxb < maxa { maxa } else { maxb };
+            let inside_a = mina <= mn && mx <= maxa;
+            let inside_b = minb < mn || (minb == mn && mx <= maxb);
+            ((true, mn, mx), !(inside_a || inside_b), mn, mx)
+        };
+        let root = self.make_union_of_components(ra, rb);
+        if let Some(i) = self.component_at(self.vertices[root].pos) {
+            let c = &mut self.components[i];
+            c.has_extent = res.0;
+            c.min_x = res.1;
+            c.max_x = res.2;
+        }
+        if extend {
+            let mut line = InputCurve {
+                start: [mn, 0.0],
+                end: [mx, 0.0],
+                center: [0.0, 0.0],
+                is_arc: false,
+            };
+            self.add_segment(&mut line, None, 0, true);
+        }
+    }
+
+    /// Merge the two segments meeting at a vertex `v` of degree two into one when they run
+    /// on (within `tol_sq`) the same line, or on the same circle within half a turn.
+    pub fn check_redundant_vertex(&mut self, v: VertId, tol_sq: f64) {
+        if self.vertices[v].segments.len() != 2 {
+            return;
+        }
+        let (s1, s2) = (self.vertices[v].segments[0], self.vertices[v].segments[1]);
+        let (a, b) = if self.segments[s1].end == self.segments[s2].start {
+            (s1, s2)
+        } else {
+            (s2, s1)
+        };
+        let other = |ps: &Self, s: SegId| {
+            if ps.segments[s].start == v {
+                ps.segments[s].end
+            } else {
+                ps.segments[s].start
+            }
+        };
+        let (pv, qv) = (other(self, a), other(self, b));
+        let (p, q, x) = (
+            self.vertices[pv].pos,
+            self.vertices[qv].pos,
+            self.vertices[v].pos,
+        );
+        let (sa, sb) = (&self.segments[a], &self.segments[b]);
+        if !sa.is_arc {
+            if sb.is_arc {
+                return;
+            }
+            let d1 = sub(x, p);
+            let d2v = sub(q, x);
+            let d = sub(q, p);
+            let cos = dot(d2v, d1) / (dot(d2v, d2v).sqrt() * dot(d1, d1).sqrt());
+            if cos <= 0.9 {
+                return;
+            }
+            let t = dot(sub(x, p), d) / dot(d, d);
+            let f = [d[0] * t + p[0], d[1] * t + p[1]];
+            let (ex, ey) = (x[0] - f[0], x[1] - f[1]);
+            if tol_sq <= ey * ey + ex * ex {
+                return;
+            }
+        } else {
+            if !sb.is_arc {
+                return;
+            }
+            let (ca, cb) = (sa.center, sb.center);
+            let (dx, dy) = (ca[0] - cb[0], ca[1] - cb[1]);
+            if tol_sq <= dy * dy + dx * dx {
+                return;
+            }
+            let (ra, rb) = (self.radius_of(a), self.radius_of(b));
+            if tol_sq <= (ra - rb) * (ra - rb) {
+                return;
+            }
+            let ab = sa.end == sb.start;
+            if !ab && sa.start != sb.end {
+                return;
+            }
+            let (first, second) = if ab { (a, b) } else { (b, a) };
+            let fs = self.start_of(first);
+            let fc = self.segments[first].center;
+            let ang1 = (fs[1] - fc[1]).atan2(fs[0] - fc[0]);
+            let se = self.end_of(second);
+            let sc = self.segments[second].center;
+            let mut ang2 = (se[1] - sc[1]).atan2(se[0] - sc[0]);
+            if ang2 <= ang1 {
+                ang2 += 6.283185307179586;
+            }
+            if 3.141592653589793 < ang2 - ang1 {
+                return;
+            }
+        }
+        let mut boxes = self.segments[a].boxes.clone();
+        for bx in self.segments[b].boxes.clone() {
+            self.insert_box(&mut boxes, bx);
+        }
+        self.remove_segment(a, Some(pv));
+        self.remove_segment(b, Some(qv));
+        let sa = &self.segments[a];
+        let curve = InputCurve {
+            start: p,
+            end: q,
+            center: if sa.is_arc { sa.center } else { [0.0, 0.0] },
+            is_arc: sa.is_arc,
+        };
+        let Some(n) = self.create_segment(pv, qv, &curve, &boxes, None, false, false) else {
+            return;
+        };
+        for (old, f) in [
+            (a, self.segments[a].left_face),
+            (a, self.segments[a].right_face),
+            (b, self.segments[b].left_face),
+            (b, self.segments[b].right_face),
+        ] {
+            if let Some(f) = f {
+                self.change_face_segment_pointer_if_necessary(old, Some(n), f);
+            }
+        }
+        let (lf, rf) = (self.segments[a].left_face, self.segments[a].right_face);
+        if self.segments[a].start == v {
+            self.segments[n].right_face = lf;
+            self.segments[n].left_face = rf;
+        } else {
+            self.segments[n].left_face = lf;
+            self.segments[n].right_face = rf;
+        }
+    }
+
+    /// Snap the end of a line within the tolerance of arc `a` onto the arc: onto an arc end
+    /// the line passes near, else radially onto the circle.
+    fn snap_onto_arc(&self, curve: &InputCurve, a: SegId, p: V2) -> V2 {
+        let tol = self.tolerance;
+        let (s, e) = (self.start_of(a), self.end_of(a));
+        if super::dist_point_segment(s, curve.start, curve.end) < tol {
+            return s;
+        }
+        if super::dist_point_segment(e, curve.start, curve.end) < tol {
+            return e;
+        }
+        let r = self.radius_of(a);
+        let c = self.segments[a].center;
+        let n = normalized2(sub(p, c));
+        [c[0] + r * n[0], c[1] + r * n[1]]
+    }
+
+    /// Insert `curve` into the arrangement: split it and the segments it meets at every
+    /// meeting point, store the pieces with `base`, `base_index` and `flag`, and maintain
+    /// the faces. A line end near an arc snaps onto it when snapping is on.
+    pub fn add_segment(
+        &mut self,
+        curve: &mut InputCurve,
+        base: Option<usize>,
+        base_index: i32,
+        flag: bool,
+    ) {
+        let rb = &self.boxes[Self::ROOT];
+        if !(rb.contains(curve.start) && rb.contains(curve.end)) {
+            return;
+        }
+        if self.snap_to_arcs && !curve.is_arc {
+            for k in 0..self.arcs.len() {
+                let a = self.arcs[k];
+                let (s, e, c) = (self.start_of(a), self.end_of(a), self.segments[a].center);
+                let c = if self.segments[a].is_arc {
+                    c
+                } else {
+                    [0.0, 0.0]
+                };
+                let ds = dist_point_arc(curve.start, s, e, c);
+                let de = dist_point_arc(curve.end, s, e, c);
+                if ds <= de && ds < self.tolerance {
+                    curve.start = self.snap_onto_arc(curve, a, curve.start);
+                    break;
+                }
+                if de < self.tolerance {
+                    curve.end = self.snap_onto_arc(curve, a, curve.end);
+                    break;
+                }
+            }
+            if self.some_arc_contains_segment(curve.start, curve.end) {
+                return;
+            }
+        }
+        if d2(curve.start, curve.end) < MIN_DIST_SQ {
+            return;
+        }
+        let Some(mut bx) = self.locate_box(curve.start, None) else {
+            return;
+        };
+        let root_face = self.root_face;
+        let mut touched: Vec<VertId> = Vec::new();
+        let touch = |t: &mut Vec<VertId>, v: VertId| {
+            if let Err(k) = t.binary_search(&v) {
+                t.insert(k, v);
+            }
+        };
+        let mut cur = *curve;
+        let mut vprev: Option<VertId> = None;
+        let unindexed = self.unindexed_faces;
+        let skip = |face: Option<FaceId>| (unindexed || face.is_none()) && face != Some(root_face);
+        loop {
+            if !self.boxes[bx].children.is_empty() || !self.boxes[bx].contains(cur.start) {
+                match self.locate_box(cur.start, Some(bx)) {
+                    Some(b) => bx = b,
+                    None => return,
+                }
+            }
+            let mut done = false;
+            let mut visited = Vec::new();
+            let hit = self.find_first_intersecting_segment(&cur, vprev, bx, &mut visited, None);
+            let mut point = hit.map_or([0.0, 0.0], |h| h.point);
+            let overlap = hit.is_some_and(|h| h.overlap);
+            if let Some(h) = hit {
+                bx = h.next_box;
+            }
+            let face: Option<FaceId>;
+            // Whether the piece up to the meeting point is considered for storing.
+            let mut consider = true;
+            if let Some(vp) = vprev {
+                face = match hit {
+                    None => {
+                        let first = self.vertices[vp].segments.first().copied();
+                        match first {
+                            Some(f) => {
+                                self.decide_face_at_cross(&cur, self.vertices[vp].pos, f, false)
+                            }
+                            None => None,
+                        }
+                    }
+                    Some(_) => self.decide_face_from_vertex(&cur, vp, point),
+                };
+                if overlap {
+                    consider = false;
+                }
+            } else {
+                let mut f = match hit {
+                    None => {
+                        let rbx = &self.boxes[Self::ROOT];
+                        let l = ((rbx.ymax - rbx.ymin) * (rbx.ymax - rbx.ymin)
+                            + (rbx.xmax - rbx.xmin) * (rbx.xmax - rbx.xmin))
+                            .sqrt();
+                        let n = normalized2(sub(cur.end, cur.start));
+                        let ray = InputCurve {
+                            start: cur.start,
+                            end: [l * n[0] + cur.end[0], l * n[1] + cur.end[1]],
+                            center: [0.0, 0.0],
+                            is_arc: false,
+                        };
+                        let mut vis2 = Vec::new();
+                        match self.find_first_intersecting_segment(&ray, None, bx, &mut vis2, None)
+                        {
+                            Some(h2) => self.decide_face_at_cross(&ray, h2.point, h2.segment, true),
+                            None => Some(root_face),
+                        }
+                    }
+                    Some(_) => None,
+                };
+                let mut go_b35 = true;
+                if let Some(h) = hit {
+                    if d2(cur.start, point) <= MIN_DIST_SQ || overlap {
+                        f = None;
+                        if overlap {
+                            go_b35 = false;
+                            consider = false;
+                        }
+                    } else {
+                        f = self.decide_face_at_cross(&cur, point, h.segment, true);
+                    }
+                }
+                if go_b35 && !skip(f) {
+                    vprev = self.make_new_component(cur.start);
+                    if let Some(vp) = vprev {
+                        let vpos = self.vertices[vp].pos;
+                        if vpos != cur.start {
+                            cur.start = vpos;
+                            if cur.is_arc && !arc_is_consistent(cur.start, cur.end, cur.center) {
+                                cur.center = adjusted_center(cur.start, cur.end, cur.center);
+                            }
+                        }
+                    }
+                }
+                face = f;
+            }
+            if consider && !skip(face) {
+                let Some(vp) = vprev else {
+                    break;
+                };
+                let vend = match hit {
+                    None => match self.make_new_component(cur.end) {
+                        Some(v) => v,
+                        None => return,
+                    },
+                    Some(h) => {
+                        let v = self.split_segment(h.segment, point);
+                        point = self.vertices[v].pos;
+                        v
+                    }
+                };
+                touch(&mut touched, vp);
+                touch(&mut touched, vend);
+                if let Some(s) =
+                    self.create_segment(vp, vend, &cur, &visited, face, true, self.snap_to_arcs)
+                {
+                    self.segments[s].base = base;
+                    self.segments[s].base_index = base_index;
+                    self.segments[s].flag = flag;
+                }
+                vprev = Some(vend);
+                if self.vertices[vend].segments.is_empty() {
+                    let r = match self.vertices[vend].parent {
+                        None => vend,
+                        Some(p) => {
+                            let r = self.find_component(p);
+                            self.vertices[vend].parent = Some(r);
+                            r
+                        }
+                    };
+                    if r == vend {
+                        self.erase_component(vend);
+                    }
+                    vprev = None;
+                    done = true;
+                }
+            }
+            let Some(h) = hit else {
+                break;
+            };
+            let close = d2(point, cur.end) < MIN_DIST_SQ;
+            if vprev.is_none_or(|v| self.vertices[v].pos != point) && !done {
+                let v = self.split_segment(h.segment, point);
+                touch(&mut touched, v);
+                point = self.vertices[v].pos;
+                vprev = Some(v);
+            }
+            if close {
+                break;
+            }
+            cur.start = point;
+            if cur.is_arc && !arc_is_consistent(cur.start, cur.end, cur.center) {
+                cur.center = adjusted_center(cur.start, cur.end, cur.center);
+            }
+        }
+        if self.unindexed_faces {
+            for v in touched {
+                self.check_redundant_vertex(v, MIN_DIST_SQ * 0.01);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3015,5 +3780,50 @@ mod tests {
         let v = ps.make_new_component([1.0, 5e-7]).unwrap();
         assert_eq!(ps.vertices[v].pos, [1.0, 0.0]);
         assert_eq!(ps.make_new_component([1.0, 0.0]), None);
+    }
+
+    fn line(a: V2, b: V2) -> InputCurve {
+        InputCurve {
+            start: a,
+            end: b,
+            center: [0.0, 0.0],
+            is_arc: false,
+        }
+    }
+
+    #[test]
+    fn a_closed_square_splits_off_one_face_bounded_by_its_four_sides() {
+        let mut ps = PlanarSubdivision::new([-1.0, -1.0], [3.0, 3.0], 0.001, false);
+        let c = [[0.0, 0.5], [2.0, 0.5], [2.0, 2.0], [0.0, 2.0]];
+        for i in 0..4 {
+            ps.add_segment(&mut line(c[i], c[(i + 1) % 4]), None, 0, false);
+        }
+        let live: Vec<SegId> = (0..ps.segments.len())
+            .filter(|&s| ps.vertices[ps.segments[s].start].segments.contains(&s))
+            .collect();
+        assert_eq!(live.len(), 4);
+        assert_eq!(ps.faces.len(), 2);
+        let inner = 1;
+        for s in live {
+            let (l, r) = (ps.segments[s].left_face, ps.segments[s].right_face);
+            assert!(
+                (l == Some(inner) && r == Some(ps.root_face))
+                    || (r == Some(inner) && l == Some(ps.root_face))
+            );
+        }
+        assert_eq!(ps.components.len(), 1);
+    }
+
+    #[test]
+    fn collinear_pieces_merge_back_into_one_segment_without_face_indexing() {
+        let mut ps = PlanarSubdivision::new([-1.0, -1.0], [3.0, 3.0], 0.001, true);
+        ps.add_segment(&mut line([0.0, 1.0], [1.0, 1.0]), None, 0, false);
+        ps.add_segment(&mut line([1.0, 1.0], [2.0, 1.0]), None, 0, false);
+        let live: Vec<SegId> = (0..ps.segments.len())
+            .filter(|&s| ps.vertices[ps.segments[s].start].segments.contains(&s))
+            .collect();
+        assert_eq!(live.len(), 1);
+        assert_eq!(ps.start_of(live[0]), [0.0, 1.0]);
+        assert_eq!(ps.end_of(live[0]), [2.0, 1.0]);
     }
 }
