@@ -1,16 +1,21 @@
 //! Build the native library catalogue from an installed `slib/content` folder:
 //!
 //! `cargo run -p cw-materials --example build_native -- <content folder> <info folder>
-//! <output .matlib> [<replacement table>]`
+//! <packages folder> <output .matlib> [<replacement table>]`
 //!
 //! `<content folder>` holds one folder per store, each with `data` and `localization/`.
 //! `<info folder>` holds, per store, `<store>/master.json` and `<store>/detail.json`: the
 //! two info index tables exported as JSON arrays of row objects, for example with
 //! `sqlite3 -json infostore.db 'select * from infomaster'` (and `infodetail order by id`).
+//! `<packages folder>` holds the library package files; each is stored under its file name.
 //! The optional replacement table holds one `old<TAB>new` pair per line.
 
+use cw_materials::libpackage::PackageLibrary;
 use cw_materials::localization::{LANGUAGE_CODES, Localization, find_table};
-use cw_materials::native::{InfoDetail, InfoIndex, InfoMaster, NativeCatalog, NativeStore};
+use cw_materials::matlib::MatLib;
+use cw_materials::native::{
+    InfoDetail, InfoIndex, InfoMaster, NativeCatalog, NativePackage, NativeStore,
+};
 use cw_materials::physical::json::{self, Json};
 use cw_materials::store::Store;
 use std::path::Path;
@@ -51,12 +56,12 @@ fn int(row: &Json, k: &str) -> Result<i64, Box<dyn std::error::Error>> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let (content, info, output, table) = match args.as_slice() {
-        [_, c, i, o] => (c, i, o, None),
-        [_, c, i, o, t] => (c, i, o, Some(t)),
+    let (content, info, packages, output, table) = match args.as_slice() {
+        [_, c, i, p, o] => (c, i, p, o, None),
+        [_, c, i, p, o, t] => (c, i, p, o, Some(t)),
         _ => {
             return Err(
-                "usage: build_native <content folder> <info folder> <output .matlib> \
+                "usage: build_native <content folder> <info folder> <packages folder> <output .matlib> \
                         [<replacement table>]"
                     .into(),
             );
@@ -98,6 +103,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             store,
             info: index,
             localizations,
+        });
+    }
+    let mut files: Vec<_> = std::fs::read_dir(packages)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    files.sort();
+    for file in files {
+        let zip = MatLib::parse(&std::fs::read(&file)?)?;
+        let id = zip
+            .members
+            .iter()
+            .find_map(|m| {
+                m.name
+                    .split_once("/AssetData/")
+                    .map(|(id, _)| id.to_owned())
+            })
+            .ok_or("no library folder")?;
+        let library = PackageLibrary::decode(&id, |n| {
+            zip.member(&format!("{id}/{n}")).map(<[u8]>::to_vec)
+        })?;
+        let prefix = format!("{id}/Resources/");
+        let resources = zip
+            .members
+            .iter()
+            .filter(|m| !m.name.ends_with('/'))
+            // The package bookkeeping members (relations and timestamps) are not resources.
+            .filter(|m| !m.name.ends_with("/core.xml") && !m.name.ends_with("/cnx.xml"))
+            .filter_map(|m| {
+                m.name
+                    .strip_prefix(&prefix)
+                    .map(|r| (r.to_owned(), m.data.clone()))
+            })
+            .collect();
+        let name = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("package name is not text")?
+            .to_owned();
+        catalog.packages.push(NativePackage {
+            name,
+            library,
+            resources,
         });
     }
     if let Some(table) = table {
