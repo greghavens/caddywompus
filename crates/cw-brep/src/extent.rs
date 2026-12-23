@@ -67,7 +67,11 @@ pub(crate) fn topology_extent(topo: &Topology, reversed: &dyn Fn(FaceId) -> bool
 /// The exact extent of one face: its edges and the interior extremes of its surface
 /// inside its loops. `None` for a face whose geometry has no extent (no loops on an
 /// unbounded surface).
-pub(crate) fn face_extent(topo: &Topology, face_id: FaceId, reversed: bool) -> Option<BoundingBox3> {
+pub(crate) fn face_extent(
+    topo: &Topology,
+    face_id: FaceId,
+    reversed: bool,
+) -> Option<BoundingBox3> {
     let mut extent: Option<BoundingBox3> = None;
     let mut add = |b: BoundingBox3| match &mut extent {
         Some(e) => e.combine(&b),
