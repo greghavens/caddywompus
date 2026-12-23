@@ -222,11 +222,11 @@ impl ISurf {
         let (Some(p), Some(n)) = (self.eval(u, v), self.normal(u, v)) else {
             return true;
         };
-        let Ok(uv) = self.surface.parameter_at_point(p) else {
+        let Ok(uv) = crate::tess::surface_param(&self.surface, p) else {
             return true;
         };
-        match self.surface.evaluate(uv, 1) {
-            Ok(d) => d.du.cross(d.dv).dot(n) >= 0.0,
+        match self.surface.normal_at_parameter(uv) {
+            Ok(k) => k.dot(n) >= 0.0,
             Err(_) => true,
         }
     }
