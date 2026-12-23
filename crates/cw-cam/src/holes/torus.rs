@@ -151,6 +151,17 @@ impl Default for TorusData {
 }
 
 impl TorusData {
+    /// A new torus (`TorusSegmentSignature(id)`): top angle a right angle, sweep any half turn
+    /// with a nominal of minus a right angle, radii Undefined.
+    #[must_use]
+    pub fn new() -> Self {
+        let mut t = Self::default();
+        t.set_top_angle(&Dc::exact(FRAC_PI_2));
+        t.set_sweep_angle(&Dc::range_nominal(-FRAC_PI_2, -PI, PI));
+        t.update_radial_change();
+        t
+    }
+
     /// `invalidateTorusCache`.
     pub fn invalidate_cache(&mut self) {
         self.height_cache = OnceCell::new();
