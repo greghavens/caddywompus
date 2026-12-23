@@ -3025,6 +3025,7 @@ impl ConstraintSystem {
                 Constraint2D::PointOnEllipse { .. }
                     | Constraint2D::PointOnPolyline { .. }
                     | Constraint2D::PointOnBSpline { .. }
+                    | Constraint2D::PatternSlot { .. }
                     | Constraint2D::PointOnCurve { .. }
                     | Constraint2D::PerpendicularLineEllipse { .. }
                     | Constraint2D::TangentLineEllipse { .. }
@@ -3526,6 +3527,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointOnEllipse { geom, .. }
         | Constraint2D::PointOnPolyline { geom, .. }
         | Constraint2D::PointOnBSpline { geom, .. }
+        | Constraint2D::PatternSlot { geom, .. }
         | Constraint2D::PointOnCurve { geom, .. }
         | Constraint2D::PerpendicularLineEllipse { geom, .. }
         | Constraint2D::TangentLineEllipse { geom, .. }
@@ -3797,6 +3799,19 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
                 args.push(JournalArg::Number(v.y));
             }
             args.push(JournalArg::Flag(polyline.closed));
+        }
+        Constraint2D::PatternSlot {
+            geom,
+            point,
+            centre,
+            k,
+            radius,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [point.x, point.y, centre.x, centre.y, *k, *radius] {
+                args.push(JournalArg::Number(v));
+            }
         }
         Constraint2D::PointOnBSpline {
             geom,
