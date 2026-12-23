@@ -31,6 +31,8 @@ pub(crate) mod hull;
 #[allow(dead_code)]
 pub mod interval;
 #[allow(dead_code)]
+pub(crate) mod nmin;
+#[allow(dead_code)]
 pub(crate) mod para_span;
 #[allow(dead_code)]
 pub(crate) mod pcurve;
