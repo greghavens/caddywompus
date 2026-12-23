@@ -96,6 +96,10 @@ pub enum SketchError {
     /// not form a simple chain, a curve vanishes, nothing is left). Code
     /// [`SketchErrorCode::BadApiCallError`].
     OffsetInput(&'static str),
+    /// A slot creator rejected its input (a width, length, radius or angle out of range, an
+    /// end point missing where the other inputs do not fix it, coincident or collinear
+    /// defining points). Code [`SketchErrorCode::BadApiCallError`].
+    SlotInput(&'static str),
     /// An internal consistency check failed, code
     /// [`SketchErrorCode::InternalValidationError`]. The payload is the crate's key for the
     /// check.
@@ -122,7 +126,8 @@ impl SketchError {
             | Self::AutoConstrainInput(_)
             | Self::InvalidExpression
             | Self::PatternInput(_)
-            | Self::OffsetInput(_) => SketchErrorCode::BadApiCallError,
+            | Self::OffsetInput(_)
+            | Self::SlotInput(_) => SketchErrorCode::BadApiCallError,
             Self::InternalValidation(_) => SketchErrorCode::InternalValidationError,
             Self::Deleted => SketchErrorCode::UnderlyingObjectDeletedError,
         }
@@ -465,6 +470,24 @@ impl SketchError {
                     "failed to create constraint: offset profile must be a simple (possibly closed) chain of curves"
                 }
                 _ => "the offset input is not usable",
+            },
+            Self::SlotInput(cond) => match *cond {
+                "startPoint" => "the slot needs a start point",
+                "centerPoint" => "the slot needs a center point",
+                "endPoint" => "the slot needs an end point unless its length and angle are given",
+                "width" => "the slot needs a width",
+                "width_not_positive" => "the slot width must be greater than zero",
+                "length_not_positive" => "the slot length must be greater than zero",
+                "half_length_not_positive" => "the slot half length must be greater than zero",
+                "radius_not_positive" => "the slot radius must be greater than zero",
+                "angle_out_of_range" => {
+                    "the slot angle must lie strictly between zero and the limit"
+                }
+                "start_not_on_sketch" => "the slot start point is not on this sketch",
+                "end_not_on_sketch" => "the slot end point is not on this sketch",
+                "center_not_on_sketch" => "the slot center point is not on this sketch",
+                "creation_failed" => "the slot could not be created",
+                _ => "the slot input is not usable",
             },
             Self::InternalValidation(cond) => match *cond {
                 "tangent_not_line" => {
