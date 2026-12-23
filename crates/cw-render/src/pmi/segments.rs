@@ -112,7 +112,7 @@ pub const fn symbol_glyph(kind: PmiSymbolType) -> &'static str {
         S::Perpendicularity => "\u{27C2}",
         S::Concentricity => "\u{25CE}",
         S::TotalRunout => "\u{2330}",
-        S::Circularity => "\u{25CB}",
+        S::Circularity => "\u{25EF}",
         S::SurfaceProfile => "\u{2313}",
         S::Parallelism => "\u{2225}",
         S::CircularRunout => "\u{2197}",
