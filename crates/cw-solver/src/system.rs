@@ -1161,6 +1161,21 @@ impl ConstraintSystem {
             };
             self.aux.push(t);
         }
+        if let Constraint2D::PointOnCurve {
+            curve,
+            param,
+            bias,
+            fixed,
+            ..
+        } = &mut c
+        {
+            // A pinned parameter takes its value; a free one starts at the curve's closest
+            // point to the bias point.
+            *param = self.aux.len();
+            let t = fixed
+                .unwrap_or_else(|| curve.closest_param(crate::geom::V2::new(bias.x, bias.y), 0.0));
+            self.aux.push(t);
+        }
         if let Constraint2D::LineLineDistance { value, .. } = &c
             && value.abs() < self.tol.linear_tolerance()
         {
@@ -2073,6 +2088,9 @@ impl ConstraintSystem {
             // A point on a B-spline brings its curve parameter unless it is pinned.
             if let Constraint2D::PointOnBSpline {
                 param, fixed: None, ..
+            }
+            | Constraint2D::PointOnCurve {
+                param, fixed: None, ..
             } = &cons[i]
                 && *param < self.aux.len()
                 && !unknowns.contains(&Unknown::Aux(*param))
@@ -2758,6 +2776,7 @@ impl ConstraintSystem {
                 Constraint2D::PointOnEllipse { .. }
                     | Constraint2D::PointOnPolyline { .. }
                     | Constraint2D::PointOnBSpline { .. }
+                    | Constraint2D::PointOnCurve { .. }
             );
             rows[row].is_finite() && (rows[row].abs() < tol || inclusive && rows[row].abs() <= tol)
         })
@@ -3247,6 +3266,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointOnEllipse { geom, .. }
         | Constraint2D::PointOnPolyline { geom, .. }
         | Constraint2D::PointOnBSpline { geom, .. }
+        | Constraint2D::PointOnCurve { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
         | Constraint2D::PointLineVarDistance { geom, .. }
         | Constraint2D::SignedPointLineVarDistance { geom, .. }
@@ -3514,6 +3534,15 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             for w in &curve.weights {
                 args.push(JournalArg::Number(*w));
             }
+            args.push(JournalArg::Number(bias.x));
+            args.push(JournalArg::Number(bias.y));
+            args.push(JournalArg::Flag(fixed.is_some()));
+            args.push(JournalArg::Number(fixed.unwrap_or(0.0)));
+        }
+        Constraint2D::PointOnCurve {
+            geom, bias, fixed, ..
+        } => {
+            push_geom(*geom);
             args.push(JournalArg::Number(bias.x));
             args.push(JournalArg::Number(bias.y));
             args.push(JournalArg::Flag(fixed.is_some()));
@@ -3905,6 +3934,22 @@ impl SystemProblem<'_> {
         let mut st = self.base.clone();
         for (&u, &v) in self.layout.unknowns.iter().zip(x) {
             st.write(u, v);
+        }
+        // A free parameter on a closed host curve is wrapped into the range as it is
+        // written to the curve.
+        for c in self.cons {
+            if let Constraint2D::PointOnCurve {
+                curve,
+                param,
+                fixed: None,
+                ..
+            } = c
+                && self.layout.unknowns.contains(&Unknown::Aux(*param))
+            {
+                let (lo, hi) = curve.range();
+                st.aux[*param] =
+                    crate::geom::wrap_host_param(st.aux[*param], lo, hi, curve.is_closed(), st.lin);
+            }
         }
         st
     }
