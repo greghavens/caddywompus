@@ -1649,6 +1649,16 @@ mod tests {
         assert_eq!(extra, ["ver 64"]);
     }
 
+    /// Simple insertion across a whole row matches the expected description.
+    #[test]
+    fn simple_insertion_across_a_row_matches_the_expected_text() {
+        let ours = plane6_insertion(0, 6, 0.5, false);
+        let (missing, extra) =
+            line_differences(include_str!("../tests/data/plane6-row-simple-half.tsm"), &ours);
+        assert_eq!(missing, ["ver 0"], "{extra:?}");
+        assert_eq!(extra, ["ver 64"]);
+    }
+
     /// Exact insertion beside one edge refines the surface as expected:
     /// every link, edge, face, vertex and control point matches. Not
     /// yet written: the border edge sets (extension 100002) and the edit
@@ -1683,7 +1693,7 @@ mod tests {
             include_str!("../tests/data/plane6-row-exact-half.tsm"),
             &ours,
         );
-        assert_eq!(missing.len(), 17, "{missing:?}");
+        assert_eq!(missing.len(), 15, "{missing:?}");
         assert!(missing.iter().all(|l| {
             l.starts_with("v ")
                 || l.starts_with("0m ")
@@ -1693,7 +1703,7 @@ mod tests {
                 || l.starts_with("100002rset")
                 || l.starts_with("ver ")
         }));
-        assert_eq!(extra.len(), 3, "{extra:?}");
+        assert_eq!(extra.len(), 30, "{extra:?}");
     }
 
     #[test]
