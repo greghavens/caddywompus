@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::asm_interface::TextIn;
-use crate::recipe_data::{IRECIPE_LATEST_VERSION, RecipeData};
+use crate::recipe_data::{FaceRecipeData, IRECIPE_LATEST_VERSION, RecipeData};
 use crate::restore_context::RestoreContext;
 use crate::tag_info::{TagInfo, to_int_id};
 use crate::tags::{GENERIC_TAG_ATTRIB_DEF_VERSION, IRecipeStream, TagData, TagError};
@@ -500,6 +500,287 @@ impl Recipe {
             out.push_str(&d.debug());
         }
         out
+    }
+}
+
+/// The operation ids of a recipe's main and second tag lists; `false` without a recipe.
+pub fn get_operation_ids_from_recipe(
+    recipe: Option<&Recipe>,
+    ids: &mut Vec<i32>,
+    lwd_ids: &mut Vec<i32>,
+) -> bool {
+    match recipe {
+        Some(r) => {
+            r.get_operation_ids(ids, lwd_ids);
+            true
+        }
+        None => false,
+    }
+}
+
+/// The secondary operation ids of a recipe; nothing without a recipe.
+pub fn get_secondary_operation_ids_from_recipe(recipe: Option<&Recipe>, ids: &mut Vec<i32>) {
+    if let Some(r) = recipe {
+        r.get_secondary_operation_ids(ids);
+    }
+}
+
+/// Every entry of every naming information in the recipe's main tag list, in order.
+pub fn get_tagdata_from_recipe(recipe: &Recipe, out: &mut Vec<TagData>) {
+    for info in recipe.get_tags().into_iter().flatten() {
+        out.extend(info.iter().cloned());
+    }
+}
+
+/// Moves each entry's secondary id of the recipe's main tag list into its approach id and
+/// clears the secondary id.
+pub fn migrate_secondary_id_to_approach_id(recipe: &mut Recipe) {
+    if let Some(s) = recipe.storage_mut() {
+        for info in &mut s.tags {
+            for entry in info.iter_mut() {
+                entry.approach_id = entry.secondary_id;
+                entry.secondary_id = 0;
+            }
+        }
+    }
+}
+
+/// Prepends `id` to the operation ids of the recipe.
+pub fn prepend_operation_id(recipe: &mut Recipe, id: i32) {
+    recipe.prepend_operation_id(id);
+}
+
+/// Strips `id` from the operation ids of the recipe.
+pub fn strip_operation_id(recipe: &mut Recipe, id: i32) {
+    recipe.strip_operation_id(id);
+}
+
+/// Strips `ids` from the operation ids of the recipe; nothing without a recipe.
+pub fn strip_operation_ids(recipe: Option<&mut Recipe>, ids: &BTreeSet<i32>) {
+    if let Some(r) = recipe {
+        r.strip_operation_ids(ids);
+    }
+}
+
+/// Changes operation id `from` to `to` throughout the recipe.
+pub fn update_operation_id(recipe: &mut Recipe, from: i32, to: i32) {
+    recipe.update_operation_id(from, to);
+}
+
+/// Changes operation ids by `map` throughout the recipe; nothing without a recipe.
+pub fn update_operation_ids(recipe: Option<&mut Recipe>, map: &BTreeMap<i32, i32>, keep: bool) {
+    if let Some(r) = recipe {
+        r.update_operation_ids(map, keep);
+    }
+}
+
+/// Changes primary id `from` to `to` throughout the recipe.
+pub fn update_primary_id(recipe: &mut Recipe, from: &[u8], to: &[u8]) {
+    recipe.update_primary_id(from, to);
+}
+
+/// Whether `recipe` is a body recipe.
+pub fn is_body_recipe(recipe: Option<&Recipe>) -> bool {
+    recipe.is_some_and(Recipe::is_body_recipe)
+}
+
+/// Whether `recipe` is an edge recipe.
+pub fn is_edge_recipe(recipe: Option<&Recipe>) -> bool {
+    recipe.is_some_and(Recipe::is_edge_recipe)
+}
+
+/// Whether `recipe` is a face recipe.
+pub fn is_face_recipe(recipe: Option<&Recipe>) -> bool {
+    recipe.is_some_and(Recipe::is_face_recipe)
+}
+
+/// Whether `recipe` is a vertex recipe.
+pub fn is_vertex_recipe(recipe: Option<&Recipe>) -> bool {
+    recipe.is_some_and(Recipe::is_vertex_recipe)
+}
+
+/// The text form of `recipe` into `out`; without a recipe `out` is cleared and the answer
+/// is `false`.
+pub fn save_to_string(out: &mut Option<Vec<u8>>, recipe: Option<&Recipe>) -> bool {
+    match recipe {
+        Some(r) => {
+            *out = r.save_text().ok();
+            true
+        }
+        None => {
+            *out = None;
+            false
+        }
+    }
+}
+
+/// A recipe read from `text` without repairing operation ids. With text the answer is
+/// `true` and a recipe comes back however much of it could be read; without text the
+/// answer is `false`.
+pub fn restore_from_string(text: Option<&[u8]>) -> (bool, Option<Recipe>) {
+    let Some(text) = text else {
+        return (false, None);
+    };
+    let mut ctx = RestoreContext::new();
+    ctx.set_need_repair_oper_id_on_load(false);
+    let mut recipe = Recipe::new();
+    let _ = recipe.restore_text(text, &mut ctx);
+    (true, Some(recipe))
+}
+
+/// Whether two recipes describe the same entity. `confidence` is set to how: 1 an exact
+/// match, 2 an edge whose vertices matched, 3 a partial match of a face's naming
+/// information or an edge's faces; it stays 0 when they are not the same. With
+/// `positive_only`, face naming information compares positive operation ids only.
+pub fn is_same_recipe(a: &Recipe, b: &Recipe, confidence: &mut i32, positive_only: bool) -> bool {
+    *confidence = 0;
+    let (Some(da), Some(db)) = (a.data(), b.data()) else {
+        return false;
+    };
+    if std::mem::discriminant(da) != std::mem::discriminant(db) {
+        return false;
+    }
+    let empty = Vec::new();
+    let ta = a.get_tags().unwrap_or(&empty);
+    let tb = b.get_tags().unwrap_or(&empty);
+    same_recipe_data(ta, da, tb, db, Some(confidence), positive_only)
+}
+
+/// Whether the naming information at `ia` of `ta` and at `ib` of `tb` match fully.
+fn tags_match_fully(ta: &[TagInfo], ia: i32, tb: &[TagInfo], ib: i32) -> bool {
+    let (Some(x), Some(y)) = (ta.get(ia as usize), tb.get(ib as usize)) else {
+        return false;
+    };
+    let n = x.match_tag_info(y, 7, false, false) as usize;
+    n == x.get_number_of_tag_data() && n == y.get_number_of_tag_data()
+}
+
+/// The face part of recipe data, for faces and bounded faces.
+fn face_part(d: &RecipeData) -> Option<&FaceRecipeData> {
+    match d {
+        RecipeData::Face(f) => Some(f),
+        RecipeData::BoundedFace(b) => Some(&b.face),
+        _ => None,
+    }
+}
+
+fn same_recipe_data(
+    ta: &[TagInfo],
+    da: &RecipeData,
+    tb: &[TagInfo],
+    db: &RecipeData,
+    confidence: Option<&mut i32>,
+    positive_only: bool,
+) -> bool {
+    if std::mem::discriminant(da) != std::mem::discriminant(db) {
+        return false;
+    }
+    if let (Some(fa), Some(fb)) = (face_part(da), face_part(db)) {
+        let (Some(x), Some(y)) = (
+            ta.get(fa.base.tag_index as usize),
+            tb.get(fb.base.tag_index as usize),
+        ) else {
+            return false;
+        };
+        let n = x.match_tag_info(y, 7, positive_only, confidence.is_none()) as usize;
+        if let Some(c) = confidence {
+            if n == x.get_number_of_tag_data() && n == y.get_number_of_tag_data() {
+                *c = 1;
+            } else if n >= 1 {
+                *c = 3;
+            }
+        }
+        return n > 0;
+    }
+    match (da, db) {
+        (RecipeData::Edge(ea), RecipeData::Edge(eb)) => {
+            let (ia, ib) = (ea.base.tag_index, eb.base.tag_index);
+            if ia != -1 && ib != -1 && !tags_match_fully(ta, ia, tb, ib) {
+                return false;
+            }
+            if ea.adjacent_faces.len() != eb.adjacent_faces.len() {
+                return false;
+            }
+            for fa in &ea.adjacent_faces {
+                let fa = RecipeData::Face(fa.clone());
+                if !eb.adjacent_faces.iter().any(|fb| {
+                    same_recipe_data(
+                        ta,
+                        &fa,
+                        tb,
+                        &RecipeData::Face(fb.clone()),
+                        None,
+                        positive_only,
+                    )
+                }) {
+                    return false;
+                }
+            }
+            let mut confidence = confidence;
+            if let Some(c) = confidence.as_deref_mut() {
+                *c = 3;
+            }
+            let (va, vb) = (&ea.adjacent_vertices, &eb.adjacent_vertices);
+            if !va.is_empty() && !vb.is_empty() {
+                if va.len() != vb.len() {
+                    return false;
+                }
+                for x in va {
+                    let x = RecipeData::Vertex(x.clone());
+                    if !vb.iter().any(|y| {
+                        same_recipe_data(
+                            ta,
+                            &x,
+                            tb,
+                            &RecipeData::Vertex(y.clone()),
+                            None,
+                            positive_only,
+                        )
+                    }) {
+                        return false;
+                    }
+                    if let Some(c) = confidence.as_deref_mut() {
+                        *c = 2;
+                    }
+                }
+            }
+            if let Some(c) = confidence {
+                *c = 1;
+            }
+            true
+        }
+        (RecipeData::Vertex(xa), RecipeData::Vertex(xb)) => {
+            let (ia, ib) = (xa.base.tag_index, xb.base.tag_index);
+            if ia != ib {
+                return false;
+            }
+            if ia != -1 && ib != -1 && !tags_match_fully(ta, ia, tb, ib) {
+                return false;
+            }
+            if xa.adjacent_faces.len() != xb.adjacent_faces.len() {
+                return false;
+            }
+            for (fa, fb) in xa.adjacent_faces.iter().zip(&xb.adjacent_faces) {
+                let (fa, fb) = (RecipeData::Face(fa.clone()), RecipeData::Face(fb.clone()));
+                if !same_recipe_data(ta, &fa, tb, &fb, None, positive_only) {
+                    return false;
+                }
+            }
+            if xa.reference_edges.len() != xb.reference_edges.len() {
+                return false;
+            }
+            for (ea, eb) in xa.reference_edges.iter().zip(&xb.reference_edges) {
+                let (ea, eb) = (RecipeData::Edge(ea.clone()), RecipeData::Edge(eb.clone()));
+                if !same_recipe_data(ta, &ea, tb, &eb, None, positive_only) {
+                    return false;
+                }
+            }
+            if let Some(c) = confidence {
+                *c = 1;
+            }
+            true
+        }
+        _ => false,
     }
 }
 
