@@ -519,6 +519,9 @@ impl SketchError {
                 "circle_not_computed" => "internal check failed: the circle could not be computed",
                 "state_entry" => "internal check failed: an entry is not a curve of this sketch",
                 "project_nothing" => "internal check failed: the projection produced no geometry",
+                "transform_not_rigid" => {
+                    "internal check failed: the sketch transform must be a rigid, unscaled transform"
+                }
                 "detach_point" => {
                     "internal check failed: the point is not a sketch point of this sketch"
                 }
