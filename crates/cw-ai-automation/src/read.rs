@@ -16,7 +16,9 @@ use serde_json::{Map, Value, json};
 use cw_design::{Design, EntryKind, ParameterValueType};
 use cw_features::FeatureClass;
 
-use crate::filter_options::{Property, filter_and_paginate};
+use crate::filter_options::{
+    BODY_RULES, EDGE_RULES, FACE_RULES, FEATURE_RULES, ListRules, Property, filter_and_paginate,
+};
 use crate::geometry::{EdgeType, GeometrySeam};
 use crate::screenshot::GraphicsView;
 use crate::tokens::{
@@ -324,20 +326,55 @@ fn maybe_compress(
     })
 }
 
-/// Attaches the pagination metadata to an inline page; a page that compresses into a
-/// TokenBuffer is replaced by the buffer object alone, without the metadata (§3.5).
-fn paged_compress(
-    query_type: &str,
-    array_key: &str,
-    page: Vec<Value>,
-    pagination: Option<Value>,
+/// Filters, sorts and pages a model-wide geometry list by its rules; `key` is the
+/// item key holding the measurement the rules' registry names. The page carries
+/// `pagination` and `truncationReason` only when `limit` or `offset` was given or the
+/// list was paged automatically; filters alone leave the plain list. An inline page
+/// also carries the success flag and a message.
+fn geometry_list(
+    name: &str,
+    items: Vec<Value>,
+    args: &Value,
+    rules: ListRules<'_>,
+    key: &str,
     buffers: &mut TokenBufferStore,
 ) -> Value {
-    let mut value = maybe_compress(query_type, array_key, page, buffers);
-    if let (Some(pagination), Some(object)) = (pagination, value.as_object_mut())
-        && object.contains_key(array_key)
+    let measured = |_: Property, item: &Value| item[key].as_f64().unwrap_or_default();
+    let page = match filter_and_paginate(items, args, rules, measured) {
+        Ok(page) => page,
+        Err(message) => return error(message),
+    };
+    let returned = page.items.len();
+    let paged = page.has_pagination || page.auto_paginated;
+    let mut value = maybe_compress(name, name, page.items, buffers);
+    if let Some(object) = value.as_object_mut()
+        && object.contains_key(name)
     {
-        object.insert("pagination".to_owned(), pagination);
+        let message = if page.auto_paginated {
+            format!("Listed the {name}; the long list was paged automatically")
+        } else {
+            format!("Listed the {name}")
+        };
+        object.insert("message".to_owned(), json!(message));
+        if paged {
+            object.insert(
+                "pagination".to_owned(),
+                json!({
+                    "hasMore": page.has_more,
+                    "limit": page.limit,
+                    "offset": page.offset,
+                    "returnedCount": returned,
+                    "totalAvailable": page.total,
+                }),
+            );
+            let reason = if page.has_more {
+                format!("The page holds at most {} items", page.limit)
+            } else {
+                String::new()
+            };
+            object.insert("truncationReason".to_owned(), json!(reason));
+        }
+        object.insert("success".to_owned(), json!(true));
     }
     value
 }
@@ -503,16 +540,7 @@ fn edges(
                     })
                 })
                 .collect();
-            let (page, pagination) = match paginate(
-                items,
-                args,
-                range(args, "minLength", "maxLength"),
-                Some(("length", "length")),
-            ) {
-                Ok(pair) => pair,
-                Err(message) => return error(message),
-            };
-            paged_compress("edges", "edges", page, pagination, buffers)
+            geometry_list("edges", items, args, EDGE_RULES, "length", buffers)
         }
         TokenInput::Single(_) | TokenInput::Batch(_) => {
             // A body token yields its edges; a face token its bounding edges. Filtering,
@@ -667,16 +695,7 @@ fn faces(
         .into_iter()
         .map(|f| json!({"entityToken": tokens.encode(&f.token), "area": f.area_cm2}))
         .collect();
-    let (page, pagination) = match paginate(
-        items,
-        args,
-        range(args, "minArea", "maxArea"),
-        Some(("area", "area")),
-    ) {
-        Ok(pair) => pair,
-        Err(message) => return error(message),
-    };
-    paged_compress("faces", "faces", page, pagination, buffers)
+    geometry_list("faces", items, args, FACE_RULES, "area", buffers)
 }
 
 fn bodies(
@@ -699,16 +718,7 @@ fn bodies(
             })
         })
         .collect();
-    let (page, pagination) = match paginate(
-        items,
-        args,
-        range(args, "minVolume", "maxVolume"),
-        Some(("volume", "volume")),
-    ) {
-        Ok(pair) => pair,
-        Err(message) => return error(message),
-    };
-    paged_compress("bodies", "bodies", page, pagination, buffers)
+    geometry_list("bodies", items, args, BODY_RULES, "volume", buffers)
 }
 
 fn selection(buffers: &mut TokenBufferStore) -> Value {
@@ -761,12 +771,6 @@ fn edges_by_type(
         })
         .collect();
     maybe_compress("edgesByType", "edges", items, buffers)
-}
-
-fn range(args: &Value, min_key: &str, max_key: &str) -> Option<(f64, f64)> {
-    let min = arg_f64(args, min_key)?;
-    let max = arg_f64(args, max_key).unwrap_or(f64::INFINITY);
-    Some((min, max))
 }
 
 // =================================================================== §3.3 selection sets
@@ -1132,16 +1136,13 @@ fn feature_summary(
     Value::Object(object)
 }
 
-/// The properties a feature list filters and sorts on.
-const FEATURE_REGISTRY: [Property; 1] = [Property::TimelineIndex];
-
 /// Filters, sorts and pages the collected features. A short list asked for without
 /// list controls comes back whole as `features` and `count`; any other list also
 /// carries `pagination`, and `count` is the number returned.
 fn feature_page(features: Vec<Value>, args: &Value, feature_type: &str) -> Value {
     let timeline_index =
         |_: Property, feature: &Value| feature["summary"]["timelineIndex"].as_f64().unwrap_or(-1.0);
-    let page = match filter_and_paginate(features, args, &FEATURE_REGISTRY, timeline_index) {
+    let page = match filter_and_paginate(features, args, FEATURE_RULES, timeline_index) {
         Ok(page) => page,
         Err(message) => return error(message),
     };
@@ -1879,7 +1880,8 @@ mod tests {
         assert_eq!(value["pagination"]["totalAvailable"], 2);
         assert_eq!(value["pagination"]["hasMore"], true);
         assert_eq!(value["pagination"]["returnedCount"], 1);
-        // The limit guard clamps at 10000.
+        assert!(!value["truncationReason"].as_str().unwrap().is_empty());
+        // A limit above 10000 is refused, not clamped.
         let value = run(
             &design(),
             &json!({"queryType": "faces", "limit": 99999}),
@@ -1888,7 +1890,18 @@ mod tests {
             Some(&seam),
             None,
         );
-        assert_eq!(value["pagination"]["limit"], 10000);
+        assert!(value["error"].is_string());
+        // A filter alone keeps the plain shape.
+        let value = run(
+            &design(),
+            &json!({"queryType": "faces", "minArea": 15}),
+            &mut tokens,
+            &mut buffers,
+            Some(&seam),
+            None,
+        );
+        assert!(value.get("pagination").is_none());
+        assert_eq!(value["faces"].as_array().unwrap().len(), 1);
     }
 
     #[test]
