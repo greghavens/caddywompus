@@ -98,6 +98,19 @@ impl Law {
         }))
     }
 
+    /// Sets the law's derivative by input `which`, as the kernel's `set_derivative` keeps one a
+    /// law made for itself.
+    pub(crate) fn set_derivative(&self, which: i32, d: Law) {
+        let Ok(slot) = usize::try_from(which) else {
+            return;
+        };
+        let mut cache = self.0.derivatives.borrow_mut();
+        if cache.len() <= slot {
+            cache.resize(slot + 1, None);
+        }
+        cache[slot] = Some(d);
+    }
+
     /// The law the node built for itself, if any.
     pub(crate) fn helper(&self) -> Option<&Law> {
         self.0.helper.as_ref()
