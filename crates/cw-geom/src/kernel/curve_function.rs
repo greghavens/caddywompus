@@ -216,13 +216,13 @@ pub(crate) trait CurveRoot<'a>: RootFunction {
 }
 
 /// The length of a vector, as the kernel's `vector::len` sums it.
-fn vlen(a: [f64; 3]) -> f64 {
+pub(crate) fn vlen(a: [f64; 3]) -> f64 {
     ((a[0] * a[0] + a[1] * a[1]) + a[2] * a[2]).sqrt()
 }
 
 /// The SSE `minsd` and `maxsd`: the first operand when it compares below (above) the second,
 /// otherwise the second.
-fn minsd(a: f64, b: f64) -> f64 {
+pub(crate) fn minsd(a: f64, b: f64) -> f64 {
     if a < b { a } else { b }
 }
 fn maxsd(a: f64, b: f64) -> f64 {
