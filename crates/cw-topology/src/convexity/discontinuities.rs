@@ -46,7 +46,9 @@ fn of_nurbs(n: &NurbsCurve3) -> Vec<f64> {
     while i + degree + 1 < knots.len() {
         let (k, next) = (knots[i], knots[i + 1]);
         if KNOT_TOL < (k - next).abs() {
-            if let (Some(l), Some(r)) = (one_sided(n, k, order, true), one_sided(n, k, order, false)) {
+            if let (Some(l), Some(r)) =
+                (one_sided(n, k, order, true), one_sided(n, k, order, false))
+            {
                 let test = test_discontinuity(&l, &r, order, [RESNOR * 100.0; 3]);
                 if 0 < test {
                     let level = test.max(degree.saturating_sub(repeats));
@@ -108,7 +110,8 @@ fn test_discontinuity(a: &[Vector3], b: &[Vector3], n: usize, tol: [f64; 3]) -> 
     let sb = 1.0 / qq.sqrt();
     let ra = (ka * 4.0 * ka) / sa - ((a[1].dot(a[1]) + a[2].dot(p)) * sa) / (pp * pp);
     let rb = (kb * 4.0 * kb) / sb - ((b[2].dot(q) + b[1].dot(b[1])) * sb) / (qq * qq);
-    let third = ((a[2] / pp + a[1] * (ka * 3.0)) * sa + p * ra) - ((b[2] / qq + b[1] * (kb * 3.0)) * sb + q * rb);
+    let third = ((a[2] / pp + a[1] * (ka * 3.0)) * sa + p * ra)
+        - ((b[2] / qq + b[1] * (kb * 3.0)) * sb + q * rb);
     if outside(third, tol[2]) { 3 } else { 0 }
 }
 
@@ -127,14 +130,22 @@ mod tests {
     #[test]
     fn a_curvature_jump_is_a_second_order_discontinuity() {
         let a = [Vector3::new(1.0, 0.0, 0.0), Vector3::ZERO, Vector3::ZERO];
-        let b = [Vector3::new(2.0, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0), Vector3::ZERO];
+        let b = [
+            Vector3::new(2.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            Vector3::ZERO,
+        ];
         assert_eq!(test_discontinuity(&a, &b, 3, [1e-8; 3]), 2);
     }
 
     #[test]
     fn a_reparameterised_line_is_continuous() {
         let a = [Vector3::new(1.0, 0.0, 0.0), Vector3::ZERO, Vector3::ZERO];
-        let b = [Vector3::new(3.0, 0.0, 0.0), Vector3::new(2.0, 0.0, 0.0), Vector3::ZERO];
+        let b = [
+            Vector3::new(3.0, 0.0, 0.0),
+            Vector3::new(2.0, 0.0, 0.0),
+            Vector3::ZERO,
+        ];
         assert_eq!(test_discontinuity(&a, &b, 3, [1e-8; 3]), 0);
     }
 }
