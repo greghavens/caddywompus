@@ -33,6 +33,24 @@ pub(crate) struct Node {
     /// The law a FRENET, NORM, SIZE or SURFNORM builds for itself when it is made, and
     /// evaluates, differentiates and simplifies through.
     pub(crate) helper: Option<Law>,
+    /// What a class works out for itself when it is made, apart from a law.
+    pub(crate) state: RefCell<State>,
+}
+
+/// What a D or a MINROT keeps from when it was made.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum State {
+    #[default]
+    None,
+    /// A D by its first input: the range of the law it differentiates, or `(MAX, -MAX)` when
+    /// that has none or is unbounded.
+    Range(f64, f64),
+    /// A MINROT: the frames worked out at evenly spaced samples, and whether it steps with the
+    /// rotation-minimising correction.
+    MinRotation {
+        frames: Vec<[f64; 3]>,
+        corrected: bool,
+    },
 }
 
 /// A law's simplified form: the law itself or another.
@@ -95,7 +113,18 @@ impl Law {
             simplified: RefCell::new(None),
             derivatives: RefCell::new(Vec::new()),
             inverse: RefCell::new(None),
+            state: RefCell::new(State::None),
         }))
+    }
+
+    /// Keeps what the class worked out for itself when it was made.
+    pub(crate) fn set_state(&self, state: State) {
+        *self.0.state.borrow_mut() = state;
+    }
+
+    /// What the class worked out for itself when it was made.
+    pub(crate) fn state(&self) -> std::cell::Ref<'_, State> {
+        self.0.state.borrow()
     }
 
     /// Sets the law's derivative by input `which`, as the kernel's `set_derivative` keeps one a
