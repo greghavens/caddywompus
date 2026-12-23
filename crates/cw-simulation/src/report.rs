@@ -25,10 +25,17 @@
 //! marker is a failure; a closing marker without an opening marker is
 //! not an error. Flag names are trimmed before exact matching.
 //!
-//! Flag resolution (§23.5): the study level first asks the generic
-//! rules; otherwise the flag name is matched against the case-type and
-//! attribute tables below; any other name is unsolved. The load-case
-//! level adds nothing and forwards.
+//! Flag resolution (§23.5): [`study_flag`] and [`load_case_flag`] answer
+//! from the study itself (type, contacts, model) and the report items the
+//! user picked; any other name is unsolved and counts as false.
+//!
+//! Rendering (§23.6, [`render_template`]): conditions first, then the
+//! level's localized messages (rescanned after each insertion), then the
+//! data values one name at a time (inserted raw, not rescanned).
+
+use crate::enums::{ContactTypes, HealthStatuses, StudyTypes};
+use crate::reference::EntityRegistry;
+use crate::study::Study;
 
 // ---------------------------------------------------------------------------
 // §23.1 variable substitution
@@ -350,38 +357,6 @@ pub const CONTACT_TABLE_GATES: [&str; 7] = [
     "ROUGH",
 ];
 
-/// The report table slot a server key routes to (§23.3); `None` for any
-/// other key (no row).
-#[must_use]
-pub fn route_table_slot(server_key: &str) -> Option<&'static str> {
-    match server_key {
-        "SimBonded" => Some("Bonded"),
-        "SimOffsetBonded" => Some("OffsetBonded"),
-        "SimGeneral" => Some("GeneralContact"),
-        "SimSliding" => Some("Sliding"),
-        "SimRough" => Some("Rough"),
-        "SimFreeContact" => Some("FreeContact"),
-        "SimRBE3" => Some("RBE3"),
-        _ => None,
-    }
-}
-
-/// The health statuses for which the contact filler emits a row (§23.3).
-pub const CONTACT_ROW_HEALTH_STATUSES: [u8; 2] = [1, 5];
-
-/// The four cell width styles of a contact row, in percent (§23.3):
-/// name, penetration type and the two body/entity cells.
-pub const CONTACT_CELL_WIDTHS: [u8; 4] = [15, 15, 35, 20];
-
-/// The manual-contact name prefix key and the two penetration-type keys
-/// (§23.3). The exact split of the body/entity names between the two
-/// cells needs a captured report.
-pub const CONTACT_MANUAL_PREFIX_KEY: &str = "SimContactManualPrefix";
-pub const PENETRATION_TYPE_KEYS: [&str; 2] = [
-    "SimSymmetricPenetrationType",
-    "SimUnsymmetricPenetrationType",
-];
-
 /// The results-view content-pane element id of a result inside a load case
 /// (§23.3): the ids are built from `ModelID`, `StudyId`, `LoadCaseId`
 /// and `ResultId`, e.g. `<ResultId>_<LoadCaseId>_CONTENT`.
@@ -505,62 +480,46 @@ pub const FIM_RECYCLE_TCODE: u32 = 1930;
 pub const FIM_ENERGY_TCODE: u32 = 1931;
 
 // ---------------------------------------------------------------------------
-// §23.5 producer split and flag logic
+// §23.3 contact rows
 // ---------------------------------------------------------------------------
 
-/// The study case-type flag table (§23.5): flag name and the case-type
-/// key it is set when.
-pub const STUDY_CASE_TYPE_FLAGS: [(&str, &str); 7] = [
-    ("LSS", "SimCaseLSS"),
-    ("THERMAL", "SimCaseThermalSteady"),
-    ("MODAL", "SimCaseModalFrequencies"),
-    ("BUCKLING", "SimCaseStructuralBuckling"),
-    ("THERMALSTRESS", "SimCaseThermalStress"),
-    ("FATIGUE", "SimCaseFatigue"),
-    ("TOPOLOGY", "SimCaseTopOpt"),
-];
-
-/// The study XML-attribute flag table (§23.5): flag name and the study
-/// XML node attribute it is set when.
-pub const STUDY_XML_ATTRIBUTE_FLAGS: [(&str, &str); 5] = [
-    ("FATIGUECASES", "SimFatigueCases"),
-    ("OUTOPTIONS", "SimOutputOptions"),
-    ("CALCOPTIONS", "SimCalculationOptions"),
-    ("LIFEFACTORS", "SimFatigueLifeFactors"),
-    ("CYCLEHISTORY", "SimFatigueCycleHistory"),
-];
-
-/// The study-level flag logic (§23.5): the base class is asked first and
-/// settles the flag when it can; otherwise the normalized flag name is
-/// matched against the case-type and attribute tables. Any other name
-/// goes to the generic solve condition; when that cannot solve it
-/// either, the flag is cleared and the call reports failure (`None`).
-/// The load-case class adds nothing and forwards.
+/// The contact table a contact's row goes to (§23.3).
 #[must_use]
-pub fn study_on_solve_condition(
-    flag: &str,
-    case_type_key: &str,
-    node_has_attribute: impl Fn(&str) -> bool,
-) -> Option<bool> {
-    for (name, key) in STUDY_CASE_TYPE_FLAGS {
-        if flag == name {
-            return Some(case_type_key == key);
-        }
+pub const fn contact_table_slot(kind: ContactTypes) -> Option<&'static str> {
+    match kind {
+        ContactTypes::BondedContactType => Some("Bonded"),
+        ContactTypes::OffsetBondedContactType => Some("OffsetBonded"),
+        ContactTypes::SeparationContactType => Some("GeneralContact"),
+        ContactTypes::SlidingContactType => Some("Sliding"),
+        ContactTypes::RoughContactType => Some("Rough"),
+        ContactTypes::FreeContactType => Some("FreeContact"),
+        ContactTypes::UnknownContactType => None,
     }
-    for (name, attr) in STUDY_XML_ATTRIBUTE_FLAGS {
-        if flag == name {
-            return Some(node_has_attribute(attr));
-        }
-    }
-    None
 }
 
-/// The root template (`Main.htm`) flag rules (§23.5): `JAVA` is a stored
-/// boolean of the report request (interactive script); `LOGO` and
-/// `SIMSUMMARY` are set when the corresponding stored value of the
-/// report request is non-empty; `REPORT_PROPERTIES` and
-/// `PROJECT_PROPERTIES` are set when their property lists are non-empty.
-/// Any other name is unsolved (`None`).
+/// Whether a contact gets a row: only up-to-date contacts and contacts with
+/// some lost references are listed (§23.3).
+#[must_use]
+pub const fn contact_gets_row(health: HealthStatuses) -> bool {
+    matches!(
+        health,
+        HealthStatuses::UpToDateHealthStatus | HealthStatuses::LostReferenceHealthStatus
+    )
+}
+
+/// The four cell widths of a contact row, in percent (§23.3): name,
+/// penetration type and the two body/entity cells.
+pub const CONTACT_CELL_WIDTHS: [u8; 4] = [15, 15, 35, 20];
+
+// ---------------------------------------------------------------------------
+// §23.5 flags
+// ---------------------------------------------------------------------------
+
+/// The main-template flags (§23.5): `JAVA` is the report request's
+/// interactive-script switch; `LOGO` and `SIMSUMMARY` are set when the
+/// request's logo and summary are not empty; `REPORT_PROPERTIES` and
+/// `PROJECT_PROPERTIES` when their property lists are not empty. Any other
+/// name is unsolved (`None`).
 #[must_use]
 pub fn root_template_flag(
     flag: &str,
@@ -580,77 +539,296 @@ pub fn root_template_flag(
     }
 }
 
-/// The study template attribute-driven flags (§23.5): the item flags are
-/// set when the report's options node for the study has the attribute of
-/// the report item the user ticked.
-pub const STUDY_ATTRIBUTE_FLAGS: [(&str, &str); 8] = [
-    ("SETTINGS", "SimSettings"),
-    ("MATERIALS", "SimMaterial"),
-    ("SHELLS", "SimShells"),
-    ("POINTMASSES", "SimPointMasses"),
-    ("POINTMASSPARAMS", "SimPointMassParameters"),
-    ("POINTMASSVIEW", "SimPointMassView"),
-    ("CONTACTS", "SimContacts"),
-    ("CONTACTSVIEW", "SimContactsView"),
-];
+/// The items the user picked for the report (the report options of one
+/// study). Each item turns on the template flag of the same name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct ReportItems {
+    /// `SETTINGS`.
+    pub settings: bool,
+    /// `MESH`.
+    pub mesh: bool,
+    /// `MESHPARAMS`.
+    pub mesh_params: bool,
+    /// `MESHVIEW`.
+    pub mesh_view: bool,
+    /// `LOCALMESH`.
+    pub local_mesh: bool,
+    /// `LOCALMESHPARAMS`.
+    pub local_mesh_params: bool,
+    /// `LOCALMESHVIEW`.
+    pub local_mesh_view: bool,
+    /// `MATERIALS`.
+    pub materials: bool,
+    /// `SHELLS`.
+    pub shells: bool,
+    /// `ELEMENTDELETIONS`.
+    pub element_deletions: bool,
+    /// `POINTMASSES`.
+    pub point_masses: bool,
+    /// `POINTMASSPARAMS`.
+    pub point_mass_params: bool,
+    /// `POINTMASSVIEW`.
+    pub point_mass_view: bool,
+    /// `CONTACTS`.
+    pub contacts: bool,
+    /// `CONTACTSVIEW`.
+    pub contacts_view: bool,
+    /// `CONNECTORS`.
+    pub connectors: bool,
+    /// `CONNECTORSPARAMS`.
+    pub connectors_params: bool,
+    /// `CONNECTORSVIEW`.
+    pub connectors_view: bool,
+    /// `LOADS`.
+    pub loads: bool,
+    /// `LOADSPARAMS`.
+    pub loads_params: bool,
+    /// `LOADSVIEW`.
+    pub loads_view: bool,
+    /// `CONSTRAINTS`.
+    pub constraints: bool,
+    /// `CONSTRAINTSPARAMS`.
+    pub constraints_params: bool,
+    /// `CONSTRAINTSVIEW`.
+    pub constraints_view: bool,
+    /// `RESULTS`.
+    pub results: bool,
+    /// `REACTIONFORCES`.
+    pub reaction_forces: bool,
+    /// `RESULTSUMMARY` (and the per-type summaries).
+    pub result_summary: bool,
+    /// `PRESERVEDBOUNDARIES`.
+    pub preserved_boundaries: bool,
+    /// `SYMMETRYPLANES`.
+    pub symmetry_planes: bool,
+    /// `SYMMETRYPLANEPARAMS`.
+    pub symmetry_plane_params: bool,
+    /// `SYMMETRYPLANEVIEW`.
+    pub symmetry_plane_view: bool,
+    /// `TOCRITERIA`.
+    pub shape_criteria: bool,
+    /// `TOGOALS`.
+    pub shape_goals: bool,
+    /// `GUIDEDRESULTS`.
+    pub guided_results: bool,
+    /// `CENTEROFMASS`.
+    pub center_of_mass: bool,
+}
 
-/// The study-template flags the same function also answers, for which
-/// the data each one tests was not written up item by item (§23.5).
-pub const STUDY_ALSO_ANSWERED_FLAGS: [&str; 16] = [
-    "BONDED",
-    "SLIDING",
-    "GENERALCONTACT",
-    "OFFSETBONDED",
-    "FREECONTACT",
-    "ROUGH",
-    "CONNECTORS",
-    "CONNECTORSPARAMS",
-    "CONNECTORSVIEW",
-    "MESHPARAMS",
-    "MESHVIEW",
-    "LOCALMESH",
-    "LOCALMESHPARAMS",
-    "LOCALMESHVIEW",
-    "ELEMENTDELETIONS",
-    "DAMPING",
-];
+/// A study-template flag (§23.5): the study type flags, the contact-type
+/// flags (any live contact of that type), the report items, `PART` (the
+/// model is not an assembly) and `DAMPING` (explicit dynamics only, which
+/// the port does not have). Fatigue and shape-optimisation flags are false:
+/// the port has neither study type. Any other name is unsolved (`None`).
+#[must_use]
+pub fn study_flag(
+    flag: &str,
+    study: &Study,
+    registry: &EntityRegistry,
+    items: &ReportItems,
+) -> Option<bool> {
+    let t = study.study_type();
+    let has_contact = |kind: ContactTypes| study.contacts().items().any(|c| c.kind() == kind);
+    Some(match flag {
+        "LSS" => t == StudyTypes::LinearStaticStressStudyType,
+        "THERMAL" => t == StudyTypes::ThermalStudyType,
+        "MODAL" => t == StudyTypes::ModalFrequenciesStudyType,
+        "BUCKLING" => t == StudyTypes::StructuralBucklingStudyType,
+        "THERMALSTRESS" => t == StudyTypes::ThermalStressStudyType,
+        "FATIGUE" | "TOPOLOGY" | "FATIGUECASES" | "OUTOPTIONS" | "CALCOPTIONS" | "LIFEFACTORS"
+        | "CYCLEHISTORY" | "DAMPING" | "RBE3" => false,
+        "BONDED" => has_contact(ContactTypes::BondedContactType),
+        "OFFSETBONDED" => has_contact(ContactTypes::OffsetBondedContactType),
+        "GENERALCONTACT" => has_contact(ContactTypes::SeparationContactType),
+        "SLIDING" => has_contact(ContactTypes::SlidingContactType),
+        "ROUGH" => has_contact(ContactTypes::RoughContactType),
+        "FREECONTACT" => has_contact(ContactTypes::FreeContactType),
+        "PART" => !registry.is_assembly_model(study.model()),
+        "SETTINGS" => items.settings,
+        "MESH" => items.mesh,
+        "MESHPARAMS" => items.mesh_params,
+        "MESHVIEW" => items.mesh_view,
+        "LOCALMESH" => items.local_mesh,
+        "LOCALMESHPARAMS" => items.local_mesh_params,
+        "LOCALMESHVIEW" => items.local_mesh_view,
+        "MATERIALS" => items.materials,
+        "SHELLS" => items.shells,
+        "ELEMENTDELETIONS" => items.element_deletions,
+        "POINTMASSES" => items.point_masses,
+        "POINTMASSPARAMS" => items.point_mass_params,
+        "POINTMASSVIEW" => items.point_mass_view,
+        "CONTACTS" => items.contacts,
+        "CONTACTSVIEW" => items.contacts_view,
+        "CONNECTORS" => items.connectors,
+        "CONNECTORSPARAMS" => items.connectors_params,
+        "CONNECTORSVIEW" => items.connectors_view,
+        _ => return None,
+    })
+}
 
-/// The load-case template attribute-driven flags (§23.5).
-pub const LOAD_CASE_ATTRIBUTE_FLAGS: [(&str, &str); 10] = [
-    ("LOADS", "SimLoads"),
-    ("LOADSPARAMS", "SimLoadsParameters"),
-    ("LOADSVIEW", "SimLoadsView"),
-    ("CONSTRAINTS", "SimConstraints"),
-    ("CONSTRAINTSPARAMS", "SimConstraintsParameters"),
-    ("CONSTRAINTSVIEW", "SimConstraintsView"),
-    ("RESULTS", "SimResults"),
-    ("REACTIONFORCES", "SimResultsReactionForces"),
-    ("RESULTSUMMARY", "SimResultsSummary"),
-    ("STATICRESULTSUMMARY", "SimResultsSummary"),
-];
+/// Whether reaction-force data (a JSON array) holds at least one record
+/// whose `entityType` is exactly `entity_type`. Unreadable data is false.
+#[must_use]
+pub fn reaction_data_has(data: Option<&str>, entity_type: &str) -> bool {
+    let Some(Ok(parsed)) = data.map(crate::json::parse) else {
+        return false;
+    };
+    parsed.as_array().is_some_and(|records| {
+        records.iter().any(|r| {
+            r.get("entityType")
+                .and_then(crate::json::Json::text)
+                .is_some_and(|t| t == entity_type)
+        })
+    })
+}
 
-/// `MODALRESULTSUMMARY` and `BUCKLINGRESULTSUMMARY` also depend on the
-/// study's case type (`SimCaseModalFrequencies`,
-/// `SimCaseStructuralBuckling`) (§23.5).
-pub const CASE_TYPE_DEPENDENT_LOAD_CASE_FLAGS: [(&str, &str); 2] = [
-    ("MODALRESULTSUMMARY", "SimCaseModalFrequencies"),
-    ("BUCKLINGRESULTSUMMARY", "SimCaseStructuralBuckling"),
-];
+/// A load-case-template flag (§23.5): the report items, the per-type result
+/// summaries, and the reaction-force data flags. `reaction_data` is the
+/// load case's reaction-force data when it could be loaded. Any other name
+/// is unsolved (`None`).
+#[must_use]
+pub fn load_case_flag(
+    flag: &str,
+    study: &Study,
+    items: &ReportItems,
+    reaction_data: Option<&str>,
+) -> Option<bool> {
+    let t = study.study_type();
+    Some(match flag {
+        "LOADS" => items.loads,
+        "LOADSPARAMS" => items.loads_params,
+        "LOADSVIEW" => items.loads_view,
+        "CONSTRAINTS" => items.constraints,
+        "CONSTRAINTSPARAMS" => items.constraints_params,
+        "CONSTRAINTSVIEW" => items.constraints_view,
+        "RESULTS" => items.results,
+        "REACTIONFORCES" => items.reaction_forces,
+        "RESULTSUMMARY" | "STATICRESULTSUMMARY" => items.result_summary,
+        "MODALRESULTSUMMARY" => items.result_summary && t == StudyTypes::ModalFrequenciesStudyType,
+        "BUCKLINGRESULTSUMMARY" => {
+            items.result_summary && t == StudyTypes::StructuralBucklingStudyType
+        }
+        "PRESERVEDBOUNDARIES" => items.preserved_boundaries,
+        "SYMMETRYPLANES" => items.symmetry_planes,
+        "SYMMETRYPLANEPARAMS" => items.symmetry_plane_params,
+        "SYMMETRYPLANEVIEW" => items.symmetry_plane_view,
+        "TOCRITERIA" => items.shape_criteria,
+        "TOGOALS" => items.shape_goals,
+        "GUIDEDRESULTS" => items.guided_results,
+        "CENTEROFMASS" => items.center_of_mass,
+        "REACTIONFORCESDATA" => items.reaction_forces && reaction_data.is_some(),
+        "HAS_CONSTRAINTS_DATA" => reaction_data_has(reaction_data, "Constraint"),
+        "HAS_CONTACTS_DATA" => reaction_data_has(reaction_data, "Contact"),
+        _ => return None,
+    })
+}
 
-/// The load-case flags whose exact tests were not written up (§23.5).
-pub const LOAD_CASE_ALSO_ANSWERED_FLAGS: [&str; 11] = [
-    "PRESERVEDBOUNDARIES",
-    "SYMMETRYPLANES",
-    "SYMMETRYPLANEPARAMS",
-    "SYMMETRYPLANEVIEW",
-    "TOCRITERIA",
-    "TOGOALS",
-    "GUIDEDRESULTS",
-    "REACTIONFORCESDATA",
-    "CENTEROFMASS",
-    "HAS_CONSTRAINTS_DATA",
-    "HAS_CONTACTS_DATA",
-];
+// ---------------------------------------------------------------------------
+// §23.6 message and data replacement
+// ---------------------------------------------------------------------------
+
+/// The message prefixes of the three template levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplateLevel {
+    /// The main template (`nm`).
+    Main,
+    /// A study template (`ns`).
+    Study,
+    /// A load-case template (`nlc`).
+    LoadCase,
+}
+
+impl TemplateLevel {
+    /// The message prefix of the level.
+    #[must_use]
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::Main => "nm",
+            Self::Study => "ns",
+            Self::LoadCase => "nlc",
+        }
+    }
+}
+
+/// The most replacements one message pass makes; a message that contains
+/// its own token would otherwise never end.
+pub const MESSAGE_REPLACEMENT_LIMIT: usize = 100_000;
+
+/// Replaces the localized messages of one template level: every
+/// `$$<prefix>Id$` becomes the message for `<prefix>Id`. The scan resumes at
+/// the start of the inserted text, so a message may itself contain tokens. A
+/// token without its closing `$` ends the pass and leaves the rest as it is.
+/// In the main template an unknown id is replaced by the id itself; on the
+/// other levels by nothing.
+#[must_use]
+pub fn replace_messages(
+    text: &str,
+    level: TemplateLevel,
+    message: impl Fn(&str) -> Option<String>,
+) -> String {
+    let marker = format!("$${}", level.prefix());
+    let mut out = text.to_owned();
+    let mut from = 0;
+    for _ in 0..MESSAGE_REPLACEMENT_LIMIT {
+        let Some(found) = out[from..].find(&marker) else {
+            break;
+        };
+        let start = from + found;
+        let id_start = start + 2;
+        let Some(len) = out[id_start..].find('$') else {
+            break;
+        };
+        let id = out[id_start..id_start + len].to_owned();
+        let replacement = match message(&id) {
+            Some(text) => text,
+            None if level == TemplateLevel::Main => id.clone(),
+            None => String::new(),
+        };
+        out.replace_range(start..=id_start + len, &replacement);
+        from = start;
+    }
+    out
+}
+
+/// Replaces every `$$name$` with `value`, inserted as it is (no escaping);
+/// the scan resumes after the inserted value.
+#[must_use]
+pub fn replace_data(text: &str, name: &str, value: &str) -> String {
+    let token = format!("$${name}$");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(&token) {
+        out.push_str(&rest[..at]);
+        out.push_str(value);
+        rest = &rest[at + token.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Renders one template (§23.6): conditions first, then the level's
+/// messages, then the data values one name at a time in the given order.
+///
+/// # Errors
+/// Fails when a condition block is not closed.
+pub fn render_template(
+    template: &str,
+    level: TemplateLevel,
+    flag: impl Fn(&str) -> bool,
+    message: impl Fn(&str) -> Option<String>,
+    data: &[(&str, String)],
+) -> Result<String, String> {
+    let pass = solve_conditions(template, flag);
+    if pass.failed {
+        return Err("a condition block is not closed".to_owned());
+    }
+    let mut text = replace_messages(&pass.text, level, message);
+    for (name, value) in data {
+        text = replace_data(&text, name, value);
+    }
+    Ok(text)
+}
 
 #[cfg(test)]
 mod tests {
@@ -794,35 +972,6 @@ mod tests {
     }
 
     #[test]
-    fn contact_routing_table() {
-        for (key, slot) in [
-            ("SimBonded", "Bonded"),
-            ("SimOffsetBonded", "OffsetBonded"),
-            ("SimSliding", "Sliding"),
-            ("SimRough", "Rough"),
-            ("SimFreeContact", "FreeContact"),
-        ] {
-            assert_eq!(route_table_slot(key), Some(slot));
-        }
-        // A Separation contact is reported in the general-contact table.
-        assert_eq!(route_table_slot("SimGeneral"), Some("GeneralContact"));
-        // The RBE3 table holds contacts the API cannot name.
-        assert_eq!(route_table_slot("SimRBE3"), Some("RBE3"));
-        // Any other key: unknown, no row.
-        assert_eq!(route_table_slot("SimUnknownKey"), None);
-    }
-
-    #[test]
-    fn contact_row_facts() {
-        assert_eq!(CONTACT_ROW_HEALTH_STATUSES, [1, 5]);
-        assert_eq!(CONTACT_CELL_WIDTHS, [15, 15, 35, 20]);
-        assert_eq!(CONTACT_MANUAL_PREFIX_KEY, "SimContactManualPrefix");
-        assert_eq!(PENETRATION_TYPE_KEYS.len(), 2);
-        // The localized type name replaces the table's title placeholder;
-        // offset-bonded rows also fill the OffsetBondedData block.
-    }
-
-    #[test]
     fn fim_flag_list() {
         assert_eq!(FIM_FLAGS.len(), FIM_FLAG_COUNT);
         assert_eq!(FIM_FLAGS.len(), 83);
@@ -843,35 +992,6 @@ mod tests {
         assert_eq!(FIM_ENERGY_TCODE, 1931);
         assert_eq!(FIM_FLATNESS_FALLBACK_KEY, "nsFlatnessNotAvailable");
         assert_eq!(FIM_RESULT_UNAVAILABLE_KEY, "nsResultUnavailable");
-    }
-
-    #[test]
-    fn study_flag_logic() {
-        // Case-type flags.
-        assert_eq!(
-            study_on_solve_condition("LSS", "SimCaseLSS", |_| false),
-            Some(true)
-        );
-        assert_eq!(
-            study_on_solve_condition("LSS", "SimCaseThermalSteady", |_| false),
-            Some(false)
-        );
-        assert_eq!(
-            study_on_solve_condition("MODAL", "SimCaseModalFrequencies", |_| false),
-            Some(true)
-        );
-        // XML-attribute flags.
-        assert_eq!(
-            study_on_solve_condition("FATIGUECASES", "", |a| a == "SimFatigueCases"),
-            Some(true)
-        );
-        assert_eq!(
-            study_on_solve_condition("CYCLEHISTORY", "", |_| false),
-            Some(false)
-        );
-        // Any other name: unsolved, goes to the generic solve condition.
-        assert_eq!(study_on_solve_condition("JAVA", "", |_| true), None);
-        assert_eq!(study_on_solve_condition("SETTINGS", "", |_| true), None);
     }
 
     #[test]
@@ -904,18 +1024,128 @@ mod tests {
     }
 
     #[test]
-    fn attribute_flag_maps() {
-        assert_eq!(STUDY_ATTRIBUTE_FLAGS.len(), 8);
-        assert!(STUDY_ATTRIBUTE_FLAGS.contains(&("SETTINGS", "SimSettings")));
-        assert!(STUDY_ATTRIBUTE_FLAGS.contains(&("CONTACTSVIEW", "SimContactsView")));
-        assert_eq!(STUDY_ALSO_ANSWERED_FLAGS.len(), 16);
-        assert!(STUDY_ALSO_ANSWERED_FLAGS.contains(&"DAMPING"));
-        assert_eq!(LOAD_CASE_ATTRIBUTE_FLAGS.len(), 10);
-        // RESULTSUMMARY and STATICRESULTSUMMARY share one attribute.
-        assert!(LOAD_CASE_ATTRIBUTE_FLAGS.contains(&("RESULTSUMMARY", "SimResultsSummary")));
-        assert!(LOAD_CASE_ATTRIBUTE_FLAGS.contains(&("STATICRESULTSUMMARY", "SimResultsSummary")));
-        assert_eq!(CASE_TYPE_DEPENDENT_LOAD_CASE_FLAGS.len(), 2);
-        assert_eq!(LOAD_CASE_ALSO_ANSWERED_FLAGS.len(), 11);
-        assert!(LOAD_CASE_ALSO_ANSWERED_FLAGS.contains(&"HAS_CONTACTS_DATA"));
+    fn contact_rows_route_by_type_and_health() {
+        assert_eq!(
+            contact_table_slot(ContactTypes::SeparationContactType),
+            Some("GeneralContact")
+        );
+        assert_eq!(contact_table_slot(ContactTypes::UnknownContactType), None);
+        assert!(contact_gets_row(HealthStatuses::LostReferenceHealthStatus));
+        assert!(!contact_gets_row(HealthStatuses::InvalidHealthStatus));
+    }
+
+    #[test]
+    fn messages_are_rescanned_and_data_is_not() {
+        let lookup = |id: &str| match id {
+            "nmTitle" => Some("Report $$nmSub$".to_owned()),
+            "nmSub" => Some("one".to_owned()),
+            _ => None,
+        };
+        // The inserted message is scanned again; an unknown id in the main
+        // template becomes the id itself.
+        assert_eq!(
+            replace_messages("<$$nmTitle$|$$nmMissing$>", TemplateLevel::Main, lookup),
+            "<Report one|nmMissing>"
+        );
+        // On other levels an unknown id disappears; other prefixes stay.
+        assert_eq!(
+            replace_messages("[$$nsGone$][$$nmTitle$]", TemplateLevel::Study, lookup),
+            "[][$$nmTitle$]"
+        );
+        // A token without its closing dollar ends the pass.
+        assert_eq!(
+            replace_messages("$$nmSub$ $$nmSub", TemplateLevel::Main, lookup),
+            "one $$nmSub"
+        );
+        // Data is inserted raw and not rescanned.
+        assert_eq!(
+            replace_data("$$A$-$$A$-$$B$", "A", "<$$B$>"),
+            "<$$B$>-<$$B$>-$$B$"
+        );
+    }
+
+    #[test]
+    fn rendering_runs_conditions_then_messages_then_data() {
+        let text = render_template(
+            "<!--iif(SHOW)$$nsLabel$: $$Value$iif--><!--iif(HIDE)x iif-->",
+            TemplateLevel::Study,
+            |f| f == "SHOW",
+            |id| (id == "nsLabel").then(|| "Mass".to_owned()),
+            &[("Value", "3 kg".to_owned())],
+        )
+        .unwrap();
+        assert_eq!(text, "Mass: 3 kg");
+        assert!(
+            render_template(
+                "<!--iif(SHOW) open",
+                TemplateLevel::Main,
+                |_| true,
+                |_| None,
+                &[]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn flags_follow_the_study() {
+        use crate::constraints::OwnerId;
+        let mut r = EntityRegistry::new();
+        let body = r.add_body();
+        let a = r
+            .add_face_with_surface(body, crate::reference::FaceSurface::Planar)
+            .unwrap();
+        let other = r.add_body();
+        let b = r
+            .add_face_with_surface(other, crate::reference::FaceSurface::Planar)
+            .unwrap();
+        let mut s = Study::new(
+            1,
+            StudyTypes::ModalFrequenciesStudyType,
+            None,
+            1,
+            OwnerId(7),
+            0,
+            &r,
+        )
+        .unwrap();
+        let items = ReportItems {
+            contacts: true,
+            result_summary: true,
+            ..ReportItems::default()
+        };
+        assert_eq!(study_flag("MODAL", &s, &r, &items), Some(true));
+        assert_eq!(study_flag("LSS", &s, &r, &items), Some(false));
+        assert_eq!(study_flag("CONTACTS", &s, &r, &items), Some(true));
+        assert_eq!(study_flag("BONDED", &s, &r, &items), Some(false));
+        assert_eq!(study_flag("PART", &s, &r, &items), Some(true));
+        assert_eq!(study_flag("NOSUCHFLAG", &s, &r, &items), None);
+        let contacts = s.contacts_mut();
+        let mut input = contacts.create_bonded_contact_input(false, None);
+        input.set_primary_entities(vec![a], &r).unwrap();
+        input.set_secondary_entities(vec![b], &r).unwrap();
+        contacts.add(&input, &r).unwrap();
+        assert_eq!(study_flag("BONDED", &s, &r, &items), Some(true));
+        assert_eq!(
+            load_case_flag("MODALRESULTSUMMARY", &s, &items, None),
+            Some(true)
+        );
+        assert_eq!(
+            load_case_flag("BUCKLINGRESULTSUMMARY", &s, &items, None),
+            Some(false)
+        );
+        let data = r#"[{"entityType":"Contact","id":3}]"#;
+        assert_eq!(
+            load_case_flag("HAS_CONTACTS_DATA", &s, &items, Some(data)),
+            Some(true)
+        );
+        assert_eq!(
+            load_case_flag("HAS_CONSTRAINTS_DATA", &s, &items, Some(data)),
+            Some(false)
+        );
+        assert_eq!(
+            load_case_flag("HAS_CONTACTS_DATA", &s, &items, Some("not json")),
+            Some(false)
+        );
     }
 }
