@@ -2,9 +2,11 @@
 //! around an edge, wire walks, face adjacency and flood fill.
 //!
 //! `coedge_next`/`coedge_previous` are the cyclic next/previous neighbours of
-//! a co-edge in its loop. The co-edges of an edge form a ring
-//! ([`coedge_ring`]): two uses simply pair up; three or more uses of an edge
-//! bounding faces are sorted by angle around the edge. `coedge_partner` is
+//! a co-edge in its loop, or along its wire (where a free end of an open
+//! wire is its own neighbour). The co-edges of an edge form a ring
+//! ([`coedge_ring`]) starting at the edge's stored co-edge, each later use
+//! entering right after it; three or more uses of an edge bounding faces are
+//! sorted by angle around the edge. `coedge_partner` is
 //! the next co-edge in that ring (`None` for an edge used once).
 //! `wire_coedges` walks a wire. `adjacent_faces` collects the faces next to a
 //! face across its edges (the full adjacency; the public
@@ -23,32 +25,64 @@ use crate::topology::Topology;
 /// Angles closer than this (radians) count as equal when sorting the ring.
 const ANGLE_TOL: f64 = 1e-10;
 
-/// The next co-edge in the loop (cyclic), or `None` when the co-edge or its
-/// loop dangles, or the co-edge belongs to a wire. A loop holding a single
-/// co-edge has it as its own next.
+/// The next co-edge in the loop (cyclic) or along the wire, or `None` when
+/// the co-edge or its owner dangles. A loop holding a single co-edge has it
+/// as its own next; the last co-edge of an open wire (one whose last
+/// co-edge does not end where its first starts) is its own next.
 #[must_use]
 pub fn coedge_next(topo: &Topology, id: CoEdgeId) -> Option<CoEdgeId> {
     neighbour(topo, id, 1)
 }
 
-/// The previous co-edge in the loop (cyclic), or `None` when the co-edge or
-/// its loop dangles, or the co-edge belongs to a wire.
+/// The previous co-edge in the loop (cyclic) or along the wire, or `None`
+/// when the co-edge or its owner dangles. The first co-edge of an open wire
+/// is its own previous.
 #[must_use]
 pub fn coedge_previous(topo: &Topology, id: CoEdgeId) -> Option<CoEdgeId> {
     neighbour(topo, id, -1)
 }
 
-/// Steps `step` positions through the co-edge's loop, cyclically.
+/// Steps `step` positions through the co-edge's loop, cyclically, or along
+/// its wire's chain, stopping at an open wire's ends.
 fn neighbour(topo: &Topology, id: CoEdgeId, step: isize) -> Option<CoEdgeId> {
     let coedge = topo.coedge(id)?;
-    let loop_ = topo.loop_(coedge.in_loop()?)?;
-    let n = loop_.coedges.len();
+    let (chain, closed) = match coedge.owner {
+        crate::entities::CoEdgeOwner::Loop(l) => (&topo.loop_(l)?.coedges, true),
+        crate::entities::CoEdgeOwner::Wire(w) => {
+            let chain = &topo.wire(w)?.coedges;
+            (chain, wire_is_closed(topo, chain))
+        }
+    };
+    let n = chain.len();
     if n == 0 {
         return None;
     }
-    let position = loop_.coedges.iter().position(|&c| c == id)?;
-    let next = (position as isize + step).rem_euclid(n as isize) as usize;
-    Some(loop_.coedges[next])
+    let position = chain.iter().position(|&c| c == id)?;
+    let next = position as isize + step;
+    if !closed && !(0..n as isize).contains(&next) {
+        return Some(id);
+    }
+    Some(chain[next.rem_euclid(n as isize) as usize])
+}
+
+/// Whether a wire's chain closes: its last co-edge ends where its first
+/// starts.
+fn wire_is_closed(topo: &Topology, chain: &[CoEdgeId]) -> bool {
+    let end_of = |id: CoEdgeId, at_end: bool| {
+        let coedge = topo.coedge(id)?;
+        let edge = topo.edge(coedge.edge)?;
+        Some(if coedge.forward == at_end {
+            edge.end
+        } else {
+            edge.start
+        })
+    };
+    match (chain.first(), chain.last()) {
+        (Some(&first), Some(&last)) => {
+            end_of(first, false).is_some() && end_of(first, false) == end_of(last, true)
+        }
+        _ => false,
+    }
 }
 
 /// The co-edge's partner (`BRepCoEdge.partner`): the next co-edge in the
@@ -66,7 +100,9 @@ pub fn coedge_partner(topo: &Topology, id: CoEdgeId) -> Option<CoEdgeId> {
 }
 
 /// The co-edges of an edge in ring order (`BRepEdge.coEdges`), starting at
-/// the edge's first co-edge.
+/// the edge's stored co-edge. Each use attached later enters the ring right
+/// after the stored one, so the ring runs: stored, last attached, ...,
+/// second attached.
 ///
 /// With three or more uses, and the first use bounding a face, the ring is
 /// sorted by angle around the edge: at the curve point halfway along the
@@ -76,16 +112,22 @@ pub fn coedge_partner(topo: &Topology, id: CoEdgeId) -> Option<CoEdgeId> {
 /// ordered by the face's normal curvature across the edge, smaller first,
 /// then a co-edge running along the edge before one opposed to it. A
 /// co-edge whose direction cannot be evaluated (a wire co-edge, a dangling
-/// face) keeps its place after the sorted ones. Otherwise the ring is the
-/// co-edges in the order they were added.
+/// face) keeps its place after the sorted ones.
 #[must_use]
 pub fn coedge_ring(topo: &Topology, edge: EdgeId) -> Vec<CoEdgeId> {
-    let uses: Vec<CoEdgeId> = topo
+    let attached: Vec<CoEdgeId> = topo
         .edge_coedges(edge)
         .iter()
         .copied()
         .filter(|&c| topo.coedge(c).is_some())
         .collect();
+    let stored = topo
+        .edge(edge)
+        .and_then(|e| e.coedge)
+        .filter(|c| attached.contains(c))
+        .or_else(|| attached.first().copied());
+    let mut uses: Vec<CoEdgeId> = stored.into_iter().collect();
+    uses.extend(attached.iter().rev().filter(|&&c| Some(c) != stored));
     if uses.len() < 3 {
         return uses;
     }
