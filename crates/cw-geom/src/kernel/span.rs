@@ -5,8 +5,8 @@
 //! halves by index. Halving a span makes two spans that share its end points and its middle
 //! point. What a span works out it keeps:
 //!
-//! - **Box:** for a span not yet halved, the curve's box over the span; once halved, the
-//!   union of its halves' boxes.
+//! - **Box:** for a span not yet halved, the curve's box over the span (for a spline, the
+//!   box of the span's piece); once halved, the union of its halves' boxes.
 //! - **Cone:** the curve's tangent cone over the span, its half-angle no wider than π/2.
 //! - **Turning angle:** zero for a straight, the parameter length for an ellipse.
 //! - **Parameter estimate** for a point: direct for a straight; for an ellipse, the angle
@@ -34,6 +34,9 @@ pub(crate) struct SpanCone {
     pub lower: Option<f64>,
     pub upper: Option<f64>,
 }
+
+/// The fit tolerance of a spline the kernel holds exactly, which grows a spline span's box.
+const EXACT_FIT_TOLERANCE: f64 = 0.0;
 
 /// One span.
 #[derive(Clone, Debug)]
@@ -209,6 +212,9 @@ impl<'a> SpanTree<'a> {
             return Some(b);
         }
         let b = match self.spans[s].halves {
+            None if matches!(self.curve, KernelCurve::Spline { .. }) => {
+                self.spans[s].piece.as_ref()?.control_box(EXACT_FIT_TOLERANCE)
+            }
             None => self.curve.bound(Some(&self.range(s)))?,
             Some((a, c)) => {
                 let ba = self.bx(a)?;
@@ -446,6 +452,9 @@ mod tests {
         let parts = t.turning_angle(a).unwrap() + t.turning_angle(b).unwrap();
         assert_eq!(whole, parts);
         assert_eq!(t.turning_angle(b), Some(pb.angle()));
+        assert_eq!(t.bx(b), Some(pb.control_box(0.0)));
+        let united = t.bx(0).unwrap();
+        assert_eq!(united, Bbox::union(&t.bx(a).unwrap(), &t.bx(b).unwrap()));
     }
 
     #[test]
