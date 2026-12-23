@@ -24,7 +24,7 @@ use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::journal::Op;
 use crate::state::State;
-use crate::types::{ComponentKey, EntryKey};
+use crate::types::{ComponentKey, EntryKey, OccurrenceKey};
 
 /// An object that can carry attributes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +35,8 @@ pub enum AttributeTarget {
     Component(ComponentKey),
     /// A timeline entry or the feature, sketch or other object behind it.
     Entry(EntryKey),
+    /// An occurrence.
+    Occurrence(OccurrenceKey),
     /// A joint origin.
     JointOrigin(JointOriginKey),
     /// A joint, as-built joint, rigid group, motion link, tangent relationship or
@@ -62,6 +64,8 @@ pub enum StoredOwner {
     Component(u64),
     /// A timeline entry, by index.
     Entry(u64),
+    /// An occurrence, by index.
+    Occurrence(u64),
     /// A joint origin, by index.
     JointOrigin(u64),
     /// An assembly object, by index.
@@ -221,6 +225,9 @@ impl Design {
                 StoredOwner::Component(self.component_index(*c).map_err(invalid)?)
             }
             AttributeTarget::Entry(e) => StoredOwner::Entry(self.entry_index(*e).map_err(invalid)?),
+            AttributeTarget::Occurrence(o) => {
+                StoredOwner::Occurrence(self.occurrence_index(*o).map_err(invalid)?)
+            }
             AttributeTarget::JointOrigin(o) => {
                 StoredOwner::JointOrigin(self.origin_index(*o).map_err(invalid)?)
             }
@@ -272,6 +279,12 @@ impl Design {
             StoredOwner::Entry(i) => {
                 let k = state.entry_key(*i);
                 self.entry_index(k).ok().map(|_| AttributeTarget::Entry(k))
+            }
+            StoredOwner::Occurrence(i) => {
+                let k = state.occurrence_key(*i);
+                self.occurrence_index(k)
+                    .ok()
+                    .map(|_| AttributeTarget::Occurrence(k))
             }
             StoredOwner::JointOrigin(i) => (state.assemblies.kind(*i)
                 == Some(AssemblyKind::JointOrigin))
