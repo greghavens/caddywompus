@@ -73,10 +73,10 @@ use crate::values::{AxisMaskDefinition, OptionalDouble};
 /// The magic header every stream starts with.
 const MAGIC: [u8; 5] = *b"CWSIM";
 /// The format version the writer produces. Version 2 adds each override
-/// material's Poisson's ratio and thermal conductivity.
+/// material's Poisson's ratio, thermal conductivity and thermal expansion.
 const FORMAT_VERSION: u32 = 2;
 /// The oldest format version the reader accepts; a version-1 override
-/// material gets the default Poisson's ratio and thermal conductivity.
+/// material gets the default Poisson's ratio, conductivity and expansion.
 const OLDEST_FORMAT_VERSION: u32 = 1;
 
 /// Builds the error a corrupt stream fails with (code 1).
@@ -703,6 +703,7 @@ fn encode_material_assignments(w: &mut Writer, ma: &MaterialAssignments) {
                 w.f64(m.ultimate_tensile_strength);
                 w.f64(m.poisson_ratio);
                 w.f64(m.thermal_conductivity);
+                w.f64(m.thermal_expansion);
             }
         }
         w.i32(item.safety_factor_type.api_value());
@@ -1241,6 +1242,11 @@ fn decode_material_assignments(
                 } else {
                     crate::materials::DEFAULT_THERMAL_CONDUCTIVITY
                 },
+                thermal_expansion: if r.version >= 2 {
+                    r.f64()?
+                } else {
+                    crate::materials::DEFAULT_THERMAL_EXPANSION
+                },
             })
         } else {
             None
@@ -1481,7 +1487,8 @@ mod tests {
             4.0e6,
         )
         .with_poisson_ratio(0.27)
-        .with_thermal_conductivity(4300.0);
+        .with_thermal_conductivity(4300.0)
+        .with_thermal_expansion(1.7e-5);
         let assignment = material_assignments
             .items_mut()
             .iter_mut()
@@ -1633,6 +1640,7 @@ mod tests {
         assert_eq!(m.youngs_modulus, 2.0e9);
         assert_eq!(m.poisson_ratio(), 0.27);
         assert_eq!(m.thermal_conductivity(), 4300.0);
+        assert_eq!(m.thermal_expansion(), 1.7e-5);
 
         // The bolt connector.
         let conn = s.connectors.as_ref().unwrap();
