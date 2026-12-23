@@ -593,6 +593,12 @@ impl Shell {
                             self.status = format!("{}: {}", display_label(other), e.message());
                         }
                     }
+                } else if self.app.layout.active_workspace() == Some("SimulationEnvironment") {
+                    // Studies, their setup and the solver come with the simulation crate.
+                    self.status = format!(
+                        "{} needs the simulation solver, which is not built yet",
+                        crate::labels::label(other)
+                    );
                 } else {
                     self.status = format!("{} is not available yet", crate::labels::label(other));
                 }
