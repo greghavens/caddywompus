@@ -639,10 +639,10 @@ pub fn looks_like_uri(s: &str) -> bool {
     }
     starts.into_iter().any(|i| {
         let mut after_user = vec![i];
-        if let Some(at) = b[i..].iter().position(|&c| c == b'@' || c == b'?') {
-            if b[i + at] == b'@' {
-                after_user.push(i + at + 1);
-            }
+        if let Some(at) = b[i..].iter().position(|&c| c == b'@' || c == b'?')
+            && b[i + at] == b'@'
+        {
+            after_user.push(i + at + 1);
         }
         after_user.into_iter().any(|j| uri_tail(&b[j..]))
     })
@@ -662,7 +662,10 @@ fn uri_tail(b: &[u8]) -> bool {
         i += 1 + digits;
     }
     if matches!(b.get(i), Some(b'/' | b'\\')) {
-        i += b[i..].iter().take_while(|&&c| c != b'?' && c != b'#').count();
+        i += b[i..]
+            .iter()
+            .take_while(|&&c| c != b'?' && c != b'#')
+            .count();
     }
     if b.get(i) == Some(&b'?') {
         i += b[i..].iter().take_while(|&&c| c != b'#').count();
