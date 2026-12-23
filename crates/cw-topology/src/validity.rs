@@ -1082,12 +1082,13 @@ enum SeparationVerdict {
 /// The rules for a face with separating loops and no outer loop. A spline
 /// face may not have one. At most two loops separate in a single direction
 /// (loops separating in both directions are not counted). On a torus the
-/// rules depend on the direction (below). Elsewhere a cylinder face needs
-/// two rims, every rim must hold every hole on its material side, and two
-/// rims must each lie on the other's material side by the pair test.
+/// rules depend on the direction (below). Elsewhere the rims are the loops
+/// separating in v (around the axis): a cylinder face needs two, every rim
+/// must hold every hole on its material side, and two rims must each lie on
+/// the other's material side by the pair test.
 ///
-/// On a torus a loop separating in u runs around the axis and one
-/// separating in v runs around the tube. One such loop alone fails, except
+/// On a torus a loop separating in u runs around the tube and one
+/// separating in v runs around the axis. One such loop alone fails, except
 /// a loop around the axis lying on the torus's singular circle. Two loops
 /// around the tube fail on a degenerate torus; otherwise their pair tests
 /// must agree, and when both fail the face may hold no hole. Two loops
@@ -1117,23 +1118,23 @@ fn separation_rules(
     if let Surface::Torus(_) = &face.surface {
         let degenerate = is_degenerate_torus(&face.surface);
         return match (in_u.len(), in_v.len()) {
-            (1, 0) if in_u[0].lies_on_singular_line(&face.surface) => Pass,
+            (0, 1) if in_v[0].lies_on_singular_line(&face.surface) => Pass,
             (1, 0) | (0, 1) => Fail(FaceLoopProblem::LoneSeparation),
-            (0, 2) => {
-                let (x, y) = in_v[0].pair_test(in_v[1]);
+            (2, 0) => {
+                let (x, y) = in_u[0].pair_test(in_u[1]);
                 if degenerate || x != y || (!x && !holes.is_empty()) {
                     Fail(FaceLoopProblem::SeparationContainment)
                 } else {
                     Pass
                 }
             }
-            (2, 0) => {
-                let (x, y) = in_u[0].pair_test(in_u[1]);
+            (0, 2) => {
+                let (x, y) = in_v[0].pair_test(in_v[1]);
                 let ok = if degenerate { x && y } else { x == y };
                 let same_way = matches!(
                     (
-                        in_u[0].axis_direction(topo, &face.surface),
-                        in_u[1].axis_direction(topo, &face.surface),
+                        in_v[0].axis_direction(topo, &face.surface),
+                        in_v[1].axis_direction(topo, &face.surface),
                     ),
                     (Some(a), Some(b)) if a == b
                 );
@@ -1146,18 +1147,18 @@ fn separation_rules(
             _ => Pass,
         };
     }
-    // Elsewhere the rims are the loops separating in u (around the axis).
-    if is_cylindrical(&face.surface) && in_u.len() == 1 {
+    // Elsewhere the rims are the loops separating in v (around the axis).
+    if is_cylindrical(&face.surface) && in_v.len() == 1 {
         return LoneRim;
     }
-    if in_u
+    if in_v
         .iter()
         .any(|rim| holes.iter().any(|h| !rim.contains_loop(h)))
     {
         return Fail(FaceLoopProblem::SeparationContainment);
     }
-    if in_u.len() == 2 {
-        let (x, y) = in_u[0].pair_test(in_u[1]);
+    if in_v.len() == 2 {
+        let (x, y) = in_v[0].pair_test(in_v[1]);
         if !(x && y) {
             return Fail(FaceLoopProblem::SeparationContainment);
         }
@@ -1326,13 +1327,7 @@ fn check_cone_apex(
     if is_cylindrical(&face.surface) {
         return;
     }
-    let singular = cw_math::eval::SurfaceEvaluator::singularities_v(&face.surface);
-    let Some(&apex_v) = singular.as_slice().first() else {
-        return;
-    };
-    let Ok(apex) =
-        cw_math::eval::SurfaceEvaluator::point_at(&face.surface, cw_math::Point2::new(0.0, apex_v))
-    else {
+    let Some((apex_u, apex)) = crate::loops::cone_apex(&face.surface) else {
         return;
     };
     if apex.distance_to(base) > APEX_RANGE {
@@ -1360,7 +1355,7 @@ fn check_cone_apex(
         }
     }
     if let [only] = separations.as_slice() {
-        let probe = cw_math::Point2::new(only.first_point().x, apex_v);
+        let probe = cw_math::Point2::new(apex_u, only.first_point().y);
         if only.side_of(probe) == Some(true) {
             problems.push(TopologyError::ConeApexMissing { face: face_index });
         }
