@@ -285,15 +285,54 @@ fn wrap(t: f64, range: cw_math::Interval, period: Option<f64>) -> f64 {
     }
 }
 
+/// The parameters of a point on or near a surface. A spline surface answers its closest
+/// point's parameters (its own lookup refuses a point off the surface by more than the
+/// point tolerance, and boundary points sampled from edge curves can be); the analytic
+/// surfaces project.
+pub(crate) fn surface_param(
+    surface: &Surface,
+    p: Point3,
+) -> std::result::Result<Point2, cw_math::eval::EvalError> {
+    match surface {
+        Surface::Nurbs(n) => Ok(n.closest_parameters(p)),
+        other => other.parameter_at_point(p),
+    }
+}
+
 fn eval_surface(surface: &Surface, uv: Point2) -> Option<(Point3, Vector3)> {
     let u = wrap(uv.x, surface.u_range(), period_u(surface));
     let v = wrap(uv.y, surface.v_range(), period_v(surface));
-    let d = surface.evaluate(Point2::new(u, v), 1).ok()?;
-    let n =
-        d.du.cross(d.dv)
-            .try_normalized()
-            .unwrap_or(Vector3::new(0.0, 0.0, 0.0));
+    let p = Point2::new(u, v);
+    let d = surface.evaluate(p, 1).ok()?;
+    let n = surface
+        .normal_at_parameter(p)
+        .ok()
+        .and_then(|n| n.try_normalized())
+        .unwrap_or(Vector3::new(0.0, 0.0, 0.0));
     Some((d.point, n))
+}
+
+/// Whether the surface's normal is `∂S/∂u × ∂S/∂v` (true) or the opposite (false): the
+/// kernel's surfaces of revolution and ruled surfaces take their normal the other way
+/// round from planes and splines. Sampled at `uv` and, where the derivatives vanish
+/// there (a pole), at points around it.
+pub(crate) fn uv_is_right_handed(surface: &Surface, uv: Point2) -> bool {
+    let probe = |uv: Point2| -> Option<f64> {
+        let u = wrap(uv.x, surface.u_range(), period_u(surface));
+        let v = wrap(uv.y, surface.v_range(), period_v(surface));
+        let p = Point2::new(u, v);
+        let d = surface.evaluate(p, 1).ok()?;
+        let n = surface.normal_at_parameter(p).ok()?;
+        let x = d.du.cross(d.dv).dot(n);
+        (x.abs() > 1e-300 && x.is_finite()).then_some(x)
+    };
+    let mut tries = vec![uv];
+    for k in 1..=8 {
+        let a = f64::from(k) * 0.37;
+        let r = 1e-3 * f64::from(k);
+        tries.push(Point2::new(uv.x + r * a.cos(), uv.y + r * a.sin()));
+    }
+    tries.into_iter().find_map(probe).is_none_or(|x| x > 0.0)
 }
 
 /// Unwraps a closed list of parameters in place; returns the total winding (in periods).
@@ -364,8 +403,7 @@ fn build_domain(
     let topo = body.topology();
     let (pu, pv) = (period_u(surface), period_v(surface));
     let param = |p: Point3| {
-        surface
-            .parameter_at_point(p)
+        surface_param(surface, p)
             .map_err(|e| TranslatorError::failed(format!("surface parameter: {e:?}")))
     };
     let mut verts: Vec<Vtx> = Vec::new();
@@ -1144,6 +1182,7 @@ fn tessellate_face(
     let scale = surface.evaluate(wrapped, 1).ok().map_or((1.0, 1.0), |d| {
         (d.du.length().max(1e-9), d.dv.length().max(1e-9))
     });
+    let right_handed = uv_is_right_handed(surface, wrapped);
     let normals = domain
         .verts
         .iter()
@@ -1172,7 +1211,11 @@ fn tessellate_face(
                 mesh.normals.push(r.normals[i]);
             }
         }
-        let tri = t.map(|i| remap[i]);
+        let mut tri = t.map(|i| remap[i]);
+        if !right_handed {
+            // Counter-clockwise in the parameter plane is clockwise about the normal.
+            tri.swap(1, 2);
+        }
         // Drop triangles that collapse in 3D (pole fans).
         let [a, b, c] = tri.map(|k| mesh.positions[k as usize]);
         if (b - a).cross(c - a).length() > 1e-20 {
@@ -1260,7 +1303,7 @@ pub fn loop_senses(body: &BRepBody, face: FaceId) -> Result<Vec<bool>> {
         let pts = loop_points(body, l, &strokes);
         if pts.len() < 2 {
             if let Some(p) = pts.first()
-                && let Ok(uv) = surface.parameter_at_point(*p)
+                && let Ok(uv) = surface_param(surface, *p)
             {
                 poles.push(uv);
             }
@@ -1270,8 +1313,7 @@ pub fn loop_senses(body: &BRepBody, face: FaceId) -> Result<Vec<bool>> {
         let mut us = Vec::with_capacity(pts.len());
         let mut vs = Vec::with_capacity(pts.len());
         for &p in &pts {
-            let uv = surface
-                .parameter_at_point(p)
+            let uv = surface_param(surface, p)
                 .map_err(|e| TranslatorError::failed(format!("surface parameter: {e:?}")))?;
             us.push(uv.x);
             vs.push(uv.y);
@@ -1298,6 +1340,14 @@ pub fn loop_senses(body: &BRepBody, face: FaceId) -> Result<Vec<bool>> {
     let winding: Vec<usize> = (0..info.len())
         .filter(|&i| info[i].is_some_and(|x| x.1 != 0 || x.2 != 0))
         .collect();
+    // The rules below read "left" in the parameter plane, which is left about the normal
+    // only when the parameters are right-handed with it.
+    let probe = info
+        .iter()
+        .flatten()
+        .next()
+        .map_or(Point2::new(0.0, 0.0), |x| Point2::new(x.3, x.4));
+    let right_handed = uv_is_right_handed(surface, probe);
     let mut out = Vec::with_capacity(info.len());
     for (i, x) in info.iter().enumerate() {
         let Some((area, wu, wv, mu, mv)) = *x else {
@@ -1306,7 +1356,7 @@ pub fn loop_senses(body: &BRepBody, face: FaceId) -> Result<Vec<bool>> {
         };
         if wu == 0 && wv == 0 {
             let is_outer = winding.is_empty() && Some(i) == outer;
-            out.push((area > 0.0) == is_outer);
+            out.push(((area > 0.0) == is_outer) == right_handed);
             continue;
         }
         let in_u = wu != 0;
@@ -1332,7 +1382,7 @@ pub fn loop_senses(body: &BRepBody, face: FaceId) -> Result<Vec<bool>> {
         let face_higher = other > c_self;
         // Increasing u has +v on its left; increasing v has -u on its left.
         let left_is_higher = if in_u { w > 0 } else { w < 0 };
-        out.push(face_higher == left_is_higher);
+        out.push((face_higher == left_is_higher) == right_handed);
     }
     Ok(out)
 }
