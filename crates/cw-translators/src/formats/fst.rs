@@ -6,8 +6,12 @@
 //! sketch the first time it is met; geometry inside block references goes into the sketch
 //! of the top-level reference's layer, mapped by the accumulated block transforms. Lines,
 //! circles, arcs, ellipses and splines keep their form (a fit-point spline is interpolated
-//! through its fit points). Lightweight and 2D polylines are split into line segments and
-//! arcs. 3D polylines become line segments, and 2D solids their outlines. Points go to the
+//! through its fit points; a periodic spline is written clamped over its range; an
+//! elliptical arc is bounded by its start and end angles taken as parameters).
+//! Lightweight polylines and plain or curve-fit 2D polylines are split into line segments
+//! and arcs; spline-fit 2D polylines give nothing. 3D polylines become line segments
+//! through their simple vertices (control vertices when spline-fit), and 2D solids their
+//! outlines. A multiple insert counts as one insert. Points go to the
 //! sketch's point list in their own coordinates, untouched by block transforms. Text and
 //! multiline text (only when asked for) become text fragments. 3D solids and surfaces give
 //! nothing but mark the file as holding 3D content; other kinds are passed over. Sketches
@@ -1028,14 +1032,26 @@ impl Walk<'_, '_> {
                 if a <= 0.0 {
                     return;
                 }
+                // The arc is bounded by the ellipse's start and end angles (not its
+                // parameters), each taken as an angle at the parameter it stands for.
+                let p0 = num(g, 41).unwrap_or(0.0);
+                let mut p1 = num(g, 42).unwrap_or(std::f64::consts::TAU);
+                while p1 < p0 {
+                    p1 += std::f64::consts::TAU;
+                }
+                let start = angle_at_parameter(ratio, p0);
+                let mut end = angle_at_parameter(ratio, p1);
+                while end < start {
+                    end += std::f64::consts::TAU;
+                }
                 let c = FstCurve::EllipticalArc {
                     center: point(g, 10),
                     major_axis: major.normalized(),
                     minor_axis: n.cross(major).normalized(),
                     major_radius: a,
                     minor_radius: a * ratio,
-                    start: num(g, 41).unwrap_or(0.0),
-                    end: num(g, 42).unwrap_or(std::f64::consts::TAU),
+                    start,
+                    end,
                 };
                 self.curve(s, c, xf, h);
             }
@@ -1096,11 +1112,17 @@ impl Walk<'_, '_> {
                     for (a, b) in segs {
                         self.curve(s, FstCurve::Line { start: a, end: b }, xf, h);
                     }
-                } else if flags & (2 | 4 | 16 | 64) == 0 {
-                    // A plain 2D polyline: split like a lightweight one, from a copy that
-                    // has no handle.
+                } else if flags & (4 | 16 | 64) == 0 {
+                    // A plain or curve-fit 2D polyline: split like a lightweight one, from
+                    // a copy that has no handle. Spline control vertices are left out; a
+                    // vertex carrying extended data makes the copy fail, so the polyline
+                    // gives nothing.
+                    if verts.iter().any(|v| v.iter().any(|p| p.code == 1001)) {
+                        return;
+                    }
                     let vs: Vec<(f64, f64, f64)> = verts
                         .iter()
+                        .filter(|v| int(v, 70).unwrap_or(0) & 16 == 0)
                         .map(|v| {
                             (
                                 num(v, 10).unwrap_or(0.0),
@@ -1145,6 +1167,8 @@ impl Walk<'_, '_> {
                 let p = self.inverse[s].transform_point(p);
                 self.sketches[s].points.push((p, h));
             }
+            // A multiple insert (column and row counts) is one insert: only its first
+            // instance is taken, its rows and columns are not repeated.
             "INSERT" => {
                 if depth > 64 {
                     return;
@@ -1228,6 +1252,21 @@ impl Walk<'_, '_> {
             _ => {}
         }
     }
+}
+
+/// The geometric angle from the major axis of the point at parameter `t` of an ellipse
+/// with minor-to-major ratio `ratio`, taken within half a turn of `t`.
+#[must_use]
+pub fn angle_at_parameter(ratio: f64, t: f64) -> f64 {
+    use std::f64::consts::{PI, TAU};
+    let mut a = (ratio * t.sin()).atan2(t.cos());
+    while t + PI < a {
+        a -= TAU;
+    }
+    while a < t - PI {
+        a += TAU;
+    }
+    a
 }
 
 fn scale_matrix(x: f64, y: f64, z: f64) -> Matrix4 {
@@ -1322,16 +1361,51 @@ fn spline(g: &[DxfPair]) -> Option<FstCurve> {
         .filter_map(|p| p.value.parse().ok())
         .collect();
     let degree = u32::try_from(int(g, 71).unwrap_or(3)).ok()?;
-    let rational = int(g, 70).unwrap_or(0) & 4 != 0 || !weights.is_empty();
+    let flags = int(g, 70).unwrap_or(0);
+    let rational = flags & 4 != 0 || !weights.is_empty();
+    let weights = if rational && weights.len() == cps.len() {
+        weights
+    } else {
+        Vec::new()
+    };
+    if flags & 2 != 0 {
+        // A periodic spline is written as its non-periodic copy: the same curve, clamped
+        // over its range.
+        if let Some(c) = non_periodic(&cps, degree as usize, &knots, &weights) {
+            return Some(c);
+        }
+    }
     Some(FstCurve::Nurbs {
         degree,
         knots,
-        weights: if rational && weights.len() == cps.len() {
-            weights
-        } else {
-            Vec::new()
-        },
+        weights,
         control_points: cps,
+    })
+}
+
+/// The clamped, non-periodic form of a periodic spline's data: knots in the expanded
+/// layout (one more than control points plus degree) or one knot per control point.
+fn non_periodic(cps: &[Point3], degree: usize, knots: &[f64], weights: &[f64]) -> Option<FstCurve> {
+    use cw_nurbs::NurbsCurve;
+    let periodic_layout = knots.len() == cps.len();
+    if !periodic_layout && knots.len() != cps.len() + degree + 1 {
+        return None;
+    }
+    let curve = if weights.is_empty() {
+        NurbsCurve::create_non_rational(cps, degree, knots, periodic_layout).ok()?
+    } else {
+        NurbsCurve::create_rational(cps, degree, knots, weights, periodic_layout).ok()?
+    };
+    let d = curve.to_clamped().get_data();
+    Some(FstCurve::Nurbs {
+        degree: u32::try_from(d.degree).ok()?,
+        knots: d.knots,
+        weights: if weights.is_empty() {
+            Vec::new()
+        } else {
+            d.weights
+        },
+        control_points: d.control_points,
     })
 }
 
@@ -2263,6 +2337,189 @@ mod tests {
             panic!("{c:?}")
         };
         (*start, *end)
+    }
+
+    /// Model-space entities on layer E only, in centimetres.
+    fn entities(body: &[&[(i32, &str)]]) -> String {
+        let mut s =
+            String::from("  0\nSECTION\n  2\nHEADER\n  9\n$INSUNITS\n 70\n5\n  0\nENDSEC\n");
+        s += "  0\nSECTION\n  2\nENTITIES\n";
+        for e in body {
+            for (c, v) in *e {
+                s += &format!("{c:>3}\n{v}\n");
+            }
+        }
+        s += "  0\nENDSEC\n  0\nEOF\n";
+        s
+    }
+
+    #[test]
+    fn curves_as_the_translator_takes_them() {
+        let vertex =
+            |x: &'static str, y: &'static str, f: &'static str| -> Vec<(i32, &'static str)> {
+                vec![
+                    (0, "VERTEX"),
+                    (8, "E"),
+                    (10, x),
+                    (20, y),
+                    (30, "0"),
+                    (70, f),
+                ]
+            };
+        // A curve-fit 2D polyline: its fit vertices are kept, its control vertex is not.
+        let mut fit: Vec<(i32, &str)> =
+            vec![(0, "POLYLINE"), (5, "11"), (8, "E"), (66, "1"), (70, "2")];
+        fit.extend(vertex("0", "0", "0"));
+        fit.extend(vertex("1", "1", "1"));
+        fit.extend(vertex("9", "9", "16"));
+        fit.extend(vertex("2", "0", "0"));
+        fit.push((0, "SEQEND"));
+        // A spline-fit 2D polyline gives nothing.
+        let mut spl: Vec<(i32, &str)> =
+            vec![(0, "POLYLINE"), (5, "12"), (8, "E"), (66, "1"), (70, "4")];
+        spl.extend(vertex("0", "0", "16"));
+        spl.extend(vertex("5", "5", "8"));
+        spl.push((0, "SEQEND"));
+        // A plain 2D polyline whose vertex carries extended data gives nothing.
+        let mut xd: Vec<(i32, &str)> =
+            vec![(0, "POLYLINE"), (5, "13"), (8, "E"), (66, "1"), (70, "0")];
+        xd.extend(vertex("0", "0", "0"));
+        xd.extend([(1001, "APP"), (1000, "x")]);
+        xd.extend(vertex("3", "0", "0"));
+        xd.push((0, "SEQEND"));
+        // A quarter of an ellipse with ratio 1/2, from parameter 0.3 to 1.2.
+        let ell: &[(i32, &str)] = &[
+            (0, "ELLIPSE"),
+            (5, "14"),
+            (8, "E"),
+            (10, "0"),
+            (20, "0"),
+            (30, "0"),
+            (11, "4"),
+            (21, "0"),
+            (31, "0"),
+            (40, "0.5"),
+            (41, "0.3"),
+            (42, "1.2"),
+        ];
+        // A periodic cubic in the expanded layout: seven control points (the first three
+        // repeated at the end) over uniform knots.
+        let per: &[(i32, &str)] = &[
+            (0, "SPLINE"),
+            (5, "15"),
+            (8, "E"),
+            (70, "11"),
+            (71, "3"),
+            (72, "11"),
+            (73, "7"),
+            (40, "0"),
+            (40, "1"),
+            (40, "2"),
+            (40, "3"),
+            (40, "4"),
+            (40, "5"),
+            (40, "6"),
+            (40, "7"),
+            (40, "8"),
+            (40, "9"),
+            (40, "10"),
+            (10, "0"),
+            (20, "0"),
+            (30, "0"),
+            (10, "4"),
+            (20, "0"),
+            (30, "0"),
+            (10, "4"),
+            (20, "4"),
+            (30, "0"),
+            (10, "0"),
+            (20, "4"),
+            (30, "0"),
+            (10, "0"),
+            (20, "0"),
+            (30, "0"),
+            (10, "4"),
+            (20, "0"),
+            (30, "0"),
+            (10, "4"),
+            (20, "4"),
+            (30, "0"),
+        ];
+        let d = entities(&[&fit, &spl, &xd, ell, per]);
+        let fst = translate(d.as_bytes(), &[5], 5, false).unwrap();
+        let e = &fst.sketches[0];
+        let by = |h: u64| -> Vec<&FstCurve> {
+            e.curves.iter().filter(|c| c.1 == h).map(|c| &c.0).collect()
+        };
+        // The curve-fit polyline's pieces carry no handle: three vertices, two lines.
+        let pieces = by(0);
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(
+            line(pieces[0]),
+            (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0))
+        );
+        assert_eq!(
+            line(pieces[1]),
+            (Point3::new(1.0, 1.0, 0.0), Point3::new(2.0, 0.0, 0.0))
+        );
+        assert!(by(0x12).is_empty() && by(0x13).is_empty());
+        // The ellipse is bounded by its angles, used as parameters.
+        let [FstCurve::EllipticalArc { start, end, .. }] = by(0x14)[..] else {
+            panic!("{:?}", by(0x14))
+        };
+        assert!((start - (0.5 * 0.3f64.sin()).atan2(0.3f64.cos())).abs() < 1e-15);
+        assert!((end - (0.5 * 1.2f64.sin()).atan2(1.2f64.cos())).abs() < 1e-15);
+        // The periodic spline is clamped over its range [3, 7] and keeps its shape.
+        let [
+            FstCurve::Nurbs {
+                degree,
+                knots,
+                control_points,
+                ..
+            },
+        ] = by(0x15)[..]
+        else {
+            panic!("{:?}", by(0x15))
+        };
+        assert_eq!(*degree, 3);
+        assert_eq!((knots[0], knots[3], knots[4]), (3.0, 3.0, 4.0));
+        assert_eq!(knots[knots.len() - 4..], [7.0; 4]);
+        let clamped =
+            cw_nurbs::NurbsCurve::<Point3>::create_non_rational(control_points, 3, knots, false)
+                .unwrap();
+        let src: Vec<Point3> = [
+            (0., 0.),
+            (4., 0.),
+            (4., 4.),
+            (0., 4.),
+            (0., 0.),
+            (4., 0.),
+            (4., 4.),
+        ]
+        .iter()
+        .map(|&(x, y)| Point3::new(x, y, 0.0))
+        .collect();
+        let raw = cw_nurbs::NurbsCurve::<Point3>::create_non_rational(
+            &src,
+            3,
+            &(0..11).map(f64::from).collect::<Vec<_>>(),
+            false,
+        )
+        .unwrap();
+        for t in [3.0, 4.5, 5.0, 6.25, 7.0] {
+            assert!(close(at(&clamped, t), at(&raw, t)));
+        }
+        assert!(close(at(&clamped, 3.0), at(&clamped, 7.0)));
+    }
+
+    #[test]
+    fn angles_at_parameters() {
+        use std::f64::consts::{PI, TAU};
+        assert_eq!(angle_at_parameter(0.5, 0.0), 0.0);
+        assert!((angle_at_parameter(0.5, PI / 2.0) - PI / 2.0).abs() < 1e-15);
+        // A whole turn stays a whole turn.
+        assert!((angle_at_parameter(0.5, TAU) - TAU).abs() < 1e-12);
+        assert!(angle_at_parameter(0.5, 3.0 * PI / 4.0) < 3.0 * PI / 4.0 + 0.5);
     }
 
     #[test]
