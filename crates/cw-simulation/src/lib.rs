@@ -29,6 +29,7 @@ pub mod connectors;
 pub mod constraints;
 pub mod contacts;
 pub mod document;
+pub mod eigen;
 pub mod enums;
 pub mod errfile;
 pub mod error;
