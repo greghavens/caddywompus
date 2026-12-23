@@ -6,7 +6,7 @@ use cw_math::{Tolerance, Vector3};
 use crate::ade::{CurveShape, PointRole};
 use crate::ade_aligned::ALIGNED_FOOTPRINT;
 use crate::ade_angular::ANGULAR_FOOTPRINT;
-use crate::ade_chamfer::CHAMFER_FOOTPRINT;
+use crate::ade_chamfer::{CHAMFER_FOOTPRINT, chamfer_groups};
 use crate::ade_circular::CIRCULAR_FOOTPRINT;
 use crate::ade_constraint::{
     ConstraintKind, DimensionRecipe, LinearDimension, ZONE_LOCKED, ZONE_RED, ZONE_YELLOW,
@@ -738,6 +738,21 @@ impl GroupIds {
     }
 }
 
+/// Adds a pair of group ids to a list of sets: every set holding either joins the pair,
+/// and the joined set goes last.
+fn join_sets(sets: &mut Vec<Vec<usize>>, pair: [usize; 2]) {
+    let mut joined = pair.to_vec();
+    sets.retain(|set| {
+        if set.iter().any(|x| pair.contains(x)) {
+            joined.extend_from_slice(set);
+            false
+        } else {
+            true
+        }
+    });
+    sets.push(joined);
+}
+
 /// The position of the dimension point a sheet point belongs to (the point's own when none).
 fn merged_position(views: &[EngineViewData], p: crate::ade_constraint::PointRef) -> [f64; 3] {
     dimension_point_of(views, p).map_or_else(
@@ -828,17 +843,7 @@ fn symmetric_mirror_merge(
             for c in [m, twin] {
                 recipe.constraints[c].set_footprint(&[SYMMETRY_FUNGIBILITY_FOOTPRINT, 0, 0, 0]);
             }
-            let pair = [ids.id(gm), ids.id(gt)];
-            let mut joined = pair.to_vec();
-            sets.retain(|set| {
-                if set.iter().any(|x| pair.contains(x)) {
-                    joined.extend_from_slice(set);
-                    false
-                } else {
-                    true
-                }
-            });
-            sets.push(joined);
+            join_sets(&mut sets, [ids.id(gm), ids.id(gt)]);
         }
     }
     for set in &sets {
@@ -1061,6 +1066,170 @@ fn outside_section(
             c.set_zone(ZONE_YELLOW);
             c.decrease_priority(by);
             c.set_footprint(&[UNIQUE_SECTION_FOOTPRINT, 0, 0, 0]);
+        }
+    }
+}
+
+/// The chamfer priority step's footprint bit.
+pub const CHAMFER_PRIORITY_FOOTPRINT: u64 = 0x1000_0000;
+
+/// The priority the chamfer priority step takes off by default.
+pub const CHAMFER_DIM_PRIORITY: i64 = 80;
+
+/// One end of a chamfer: the dimension point there and the direction of the leg it meets.
+type ChamferEnd = (Option<usize>, [f64; 3]);
+
+/// The ends of each chamfer of a view whose two ends both meet a leg. A chamfer end's leg is
+/// the first of the chamfer's two neighbouring edges with an end at that point.
+fn chamfer_ends(view: &EngineViewData) -> Vec<(ChamferEnd, ChamferEnd)> {
+    let at = |g: &crate::ade_chamfer::ChamferGroup, role: PointRole| -> Option<ChamferEnd> {
+        let p = curve_end_point(view, g[1], role)?;
+        let here = view.view.points[p].position;
+        let leg = [g[0], g[2]].into_iter().find(|&e| {
+            [PointRole::Start, PointRole::End].into_iter().any(|r| {
+                curve_end_point(view, e, r)
+                    .is_some_and(|q| same_point(view.view.points[q].position, here))
+            })
+        })?;
+        let d = view.dims.iter().position(|d| d.points.contains(&p));
+        Some((d, crate::ade_chamfer::edge_direction(view, leg)))
+    };
+    chamfer_groups(view)
+        .iter()
+        .filter_map(|g| Some((at(g, PointRole::Start)?, at(g, PointRole::End)?)))
+        .collect()
+}
+
+/// Whether two points lie together within the engine's general tolerance.
+fn same_point(a: [f64; 3], b: [f64; 3]) -> bool {
+    v3([a[0] - b[0], a[1] - b[1], a[2] - b[2]]).length() <= GLOBAL.equal_point
+}
+
+/// When dimension point `d` is a chamfer end whose leg does not run across the dimension,
+/// the chamfer's other end.
+fn other_chamfer_end(
+    ends: &[(usize, (ChamferEnd, ChamferEnd))],
+    view: usize,
+    d: usize,
+    across: Vector3,
+) -> Option<Option<usize>> {
+    let (dir, other) = ends
+        .iter()
+        .filter(|(v, _)| *v == view)
+        .find_map(|(_, (a, b))| {
+            if a.0 == Some(d) {
+                Some((a.1, b.0))
+            } else if b.0 == Some(d) {
+                Some((b.1, a.0))
+            } else {
+                None
+            }
+        })?;
+    if v3(dir).is_parallel_to_with(across, GLOBAL) {
+        None
+    } else {
+        Some(other)
+    }
+}
+
+/// The first linear dimension, over every group's members in order, from `a` to `b`: one
+/// along the axis asked for (x when `horizontal`) may also run from `a` to `b`, any may run
+/// from `b` to `a`.
+fn find_dimension(
+    views: &[EngineViewData],
+    recipe: &DimensionRecipe,
+    view: usize,
+    (a, b): (Option<usize>, Option<usize>),
+    horizontal: bool,
+) -> Option<usize> {
+    let axis = if horizontal { Vector3::X } else { Vector3::Y };
+    let dim = |p| dimension_point_of(views, p);
+    recipe
+        .groups
+        .iter()
+        .flat_map(|g| &g.members)
+        .copied()
+        .find(|&m| {
+            let Some(l) = linear_of(recipe, m) else {
+                return false;
+            };
+            if l.start.view != view {
+                return false;
+            }
+            let (s, e) = (dim(l.start), dim(l.end));
+            let forward = v3(l.direction(views)).is_parallel_to_with(axis, GLOBAL)
+                && s.is_some()
+                && s == a
+                && e.is_some()
+                && e == b;
+            forward || (e.is_some() && e == a && s.is_some() && s == b)
+        })
+}
+
+/// The chamfer priority step. A linear dimension not made by the chamfer step with an end on
+/// a chamfer, where the chamfer's leg there does not run across it, is marked. When both ends
+/// are on chamfers and it is horizontal or vertical, the dimension between the chamfers'
+/// other ends (if any) loses `by` priority, joins its group and this one goes yellow;
+/// otherwise this one goes red. Groups to join are joined once each view is done.
+pub fn run_chamfer_dim_priority(views: &[EngineViewData], recipe: &mut DimensionRecipe, by: i64) {
+    let mut ends = Vec::new();
+    let mut ids = GroupIds::new(recipe);
+    for view in 0..views.len() {
+        ends.extend(chamfer_ends(&views[view]).into_iter().map(|e| (view, e)));
+        let mut sets: Vec<Vec<usize>> = Vec::new();
+        for g in 0..recipe.groups.len() {
+            for k in 0..recipe.groups[g].members.len() {
+                let m = recipe.groups[g].members[k];
+                let ConstraintKind::Linear(l) = recipe.constraints[m].kind else {
+                    continue;
+                };
+                if !l.is_valid(views) || l.start.view != view {
+                    continue;
+                }
+                if recipe.constraints[m].has_footprint_of(&[CHAMFER_FOOTPRINT, 0, 0, 0]) {
+                    continue;
+                }
+                let dir = v3(l.direction(views));
+                let across = dir.cross(Vector3::Z);
+                let mut start = dimension_point_of(views, l.start);
+                let mut end = dimension_point_of(views, l.end);
+                let on_start = start
+                    .and_then(|d| other_chamfer_end(&ends, view, d, across))
+                    .inspect(|&o| start = o)
+                    .is_some();
+                let on_end = end
+                    .and_then(|d| other_chamfer_end(&ends, view, d, across))
+                    .inspect(|&o| end = o)
+                    .is_some();
+                if !on_start && !on_end {
+                    continue;
+                }
+                let horizontal = dir.is_parallel_to_with(Vector3::X, GLOBAL);
+                let vertical = dir.is_parallel_to_with(Vector3::Y, GLOBAL);
+                let found = if on_start && on_end && (horizontal || vertical) {
+                    find_dimension(views, recipe, view, (start, end), horizontal)
+                } else {
+                    None
+                };
+                match found {
+                    Some(f) => {
+                        if let (Some(gf), Some(gm)) =
+                            (recipe.constraints[f].group, recipe.constraints[m].group)
+                        {
+                            join_sets(&mut sets, [ids.id(gf), ids.id(gm)]);
+                        }
+                        recipe.constraints[f].decrease_priority(by);
+                        recipe.constraints[m].set_zone(ZONE_YELLOW);
+                    }
+                    None => recipe.constraints[m].set_zone(ZONE_RED),
+                }
+                recipe.constraints[m].set_footprint(&[CHAMFER_PRIORITY_FOOTPRINT, 0, 0, 0]);
+            }
+        }
+        for set in &sets {
+            for &x in &set[1..] {
+                ids.merge(recipe, set[0], x);
+            }
         }
     }
 }
@@ -1448,5 +1617,66 @@ pub(crate) mod tests {
         assert_eq!(r.constraints[off].zone, ZONE_GREEN | ZONE_YELLOW);
         assert_eq!(r.constraints[off].priority, 1 - UNIQUE_SECTION_PRIORITY);
         assert_eq!(r.constraints[off].footprint[0], UNIQUE_SECTION_FOOTPRINT);
+    }
+
+    /// A straight edge from `a` to `b` lying in the sheet plane.
+    fn flat(a: (f64, f64), b: (f64, f64)) -> TestLine {
+        (a, b, [a.0, a.1, 0.0], [b.0, b.1, 0.0])
+    }
+
+    /// The view point at the given end of a test line.
+    fn line_point(views: &[EngineViewData], line: usize, end: bool) -> usize {
+        let role = if end {
+            PointRole::End
+        } else {
+            PointRole::Start
+        };
+        curve_end_point(&views[0], line, role).unwrap()
+    }
+
+    #[test]
+    fn a_dimension_to_one_chamfer_goes_red() {
+        let views = vec![lines_view(&[
+            flat((0.0, 0.0), (10.0, 0.0)),
+            flat((10.0, 0.0), (12.0, 2.0)),
+            flat((12.0, 2.0), (12.0, 12.0)),
+        ])];
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let (a, b) = (line_point(&views, 0, false), line_point(&views, 0, true));
+        let d = along_x(&views, &mut r, a, b);
+        run_chamfer_dim_priority(&views, &mut r, CHAMFER_DIM_PRIORITY);
+        assert_eq!(r.constraints[d].zone, ZONE_GREEN | ZONE_RED);
+        assert_eq!(r.constraints[d].footprint[0], CHAMFER_PRIORITY_FOOTPRINT);
+    }
+
+    #[test]
+    fn a_dimension_between_two_chamfers_joins_the_one_between_their_far_ends() {
+        let views = vec![lines_view(&[
+            flat((0.0, 12.0), (0.0, 2.0)),
+            flat((0.0, 2.0), (2.0, 0.0)),
+            flat((2.0, 0.0), (10.0, 0.0)),
+            flat((10.0, 0.0), (12.0, 2.0)),
+            flat((12.0, 2.0), (12.0, 12.0)),
+        ])];
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let near = along_x(
+            &views,
+            &mut r,
+            line_point(&views, 2, false),
+            line_point(&views, 2, true),
+        );
+        let far = along_x(
+            &views,
+            &mut r,
+            line_point(&views, 1, false),
+            line_point(&views, 3, true),
+        );
+        run_chamfer_dim_priority(&views, &mut r, CHAMFER_DIM_PRIORITY);
+        assert_eq!(r.constraints[near].zone, ZONE_GREEN | ZONE_YELLOW);
+        assert_eq!(r.constraints[near].footprint[0], CHAMFER_PRIORITY_FOOTPRINT);
+        assert_eq!(r.constraints[far].priority, 1 - CHAMFER_DIM_PRIORITY);
+        assert_eq!(r.constraints[far].zone, ZONE_GREEN);
+        assert_eq!(r.groups.len(), 1);
+        assert_eq!(r.constraints[near].group, r.constraints[far].group);
     }
 }
