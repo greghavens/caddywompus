@@ -406,7 +406,9 @@ mod tests {
             let c = &r.constraints[m];
             assert_eq!(c.priority, 100);
             assert_eq!(c.footprint, [2, 0, 0, 0]);
-            let ConstraintKind::Linear(l) = &c.kind;
+            let ConstraintKind::Linear(l) = &c.kind else {
+                panic!("not linear");
+            };
             assert!((l.measuring_distance(&e.views) - 100.0).abs() < 1e-9);
             let (a, b) = (
                 crate::ade_constraint::position(&e.views, l.start),
@@ -427,7 +429,9 @@ mod tests {
         assert_eq!(r.constraints[0].footprint, [6, 0, 0, 0]);
         run_axis_step(&e.views, &mut r, VERTICAL_CHAIN, 100);
         assert_eq!(r.groups.len(), 2);
-        let ConstraintKind::Linear(l) = &r.constraints[r.groups[1].members[0]].kind;
+        let ConstraintKind::Linear(l) = &r.constraints[r.groups[1].members[0]].kind else {
+            panic!("not linear");
+        };
         assert!((l.measuring_distance(&e.views) - 60.0).abs() < 1e-9);
     }
 
@@ -439,7 +443,9 @@ mod tests {
             ..RecipeSettings::default()
         });
         run_axis_step(&e.views, &mut r, HORIZONTAL_CHAIN, 100);
-        let ConstraintKind::Linear(l) = &r.constraints[0].kind;
+        let ConstraintKind::Linear(l) = &r.constraints[0].kind else {
+            panic!("not linear");
+        };
         let (a, b) = (
             crate::ade_constraint::position(&e.views, l.start),
             crate::ade_constraint::position(&e.views, l.end),
