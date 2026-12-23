@@ -561,6 +561,19 @@ pub enum Constraint2D {
         param: usize,
         bias: Option<Local>,
     },
+    /// Point `point` on body A at a slot of a circle on body B (a pattern helper): the
+    /// slot is the circle point turned by `k·v` from the circle's reference axis (body B's
+    /// x axis), `v` the value of dimension variable `var`, about centre `centre` at radius
+    /// `radius`. Two equation rows, the point minus the slot; the met row is their
+    /// distance, met at or below the linear tolerance.
+    PatternSlot {
+        geom: BodyPair,
+        point: Local,
+        centre: Local,
+        k: f64,
+        radius: f64,
+        var: DimVar,
+    },
     /// Point `point` on body A on B-spline `curve` (in body B's frame), at the curve
     /// parameter held by auxiliary variable `param`. Two equation rows, the point minus the
     /// curve point at the parameter; the met row is their distance, met at or below the
@@ -934,6 +947,7 @@ impl Constraint2D {
             | Self::PointOnEllipse { geom, .. }
             | Self::PointOnPolyline { geom, .. }
             | Self::PointOnBSpline { geom, .. }
+            | Self::PatternSlot { geom, .. }
             | Self::PointOnCurve { geom, .. }
             | Self::PerpendicularLineEllipse { geom, .. }
             | Self::TangentLineEllipse { geom, .. }
@@ -1024,6 +1038,7 @@ impl Constraint2D {
             Self::PointOnEllipse { .. } => 2,
             Self::PointOnPolyline { .. }
             | Self::PointOnBSpline { .. }
+            | Self::PatternSlot { .. }
             | Self::PointOnCurve { .. } => 2,
             Self::PerpendicularLineBSpline { .. } => 3,
             Self::TangentLineBSpline { .. } => 4,
@@ -1130,7 +1145,8 @@ impl Constraint2D {
             | Self::PointLineVarDistance { var, .. }
             | Self::SignedPointLineVarDistance { var, .. }
             | Self::CircleVarDistance { var, .. }
-            | Self::OffsetCirclesVar { var, .. } => Some(*var),
+            | Self::OffsetCirclesVar { var, .. }
+            | Self::PatternSlot { var, .. } => Some(*var),
             _ => None,
         }
     }
@@ -1231,6 +1247,7 @@ impl Constraint2D {
             Self::EqualPointLineDistances { .. } => 13,
             Self::PointOnPolyline { .. }
             | Self::PointOnBSpline { .. }
+            | Self::PatternSlot { .. }
             | Self::PointOnCurve { .. }
             | Self::PerpendicularLineEllipse { .. }
             | Self::TangentLineEllipse { .. }
@@ -1279,6 +1296,7 @@ impl Constraint2D {
             Self::PointOnEllipse { .. } => "PointOnEllipse",
             Self::PointOnPolyline { .. } => "PointOnPolyline",
             Self::PointOnBSpline { .. } => "PointOnBSpline",
+            Self::PatternSlot { .. } => "PatternSlot",
             Self::PointOnCurve { .. } => "PointOnCurve",
             Self::PerpendicularLineEllipse { .. } => "PerpendicularLineEllipse",
             Self::TangentLineEllipse { .. } => "TangentLineEllipse",
@@ -1425,6 +1443,7 @@ impl Constraint2D {
             | Self::PointOnEllipse { geom, .. }
             | Self::PointOnPolyline { geom, .. }
             | Self::PointOnBSpline { geom, .. }
+            | Self::PatternSlot { geom, .. }
             | Self::PointOnCurve { geom, .. }
             | Self::PerpendicularLineEllipse { geom, .. }
             | Self::TangentLineEllipse { geom, .. }
@@ -2235,6 +2254,31 @@ impl Constraint2D {
                     .pose(geom.body_b.unwrap())
                     .point_r(curve.eval(t, ctx.lin())[0]);
                 let d = p.minus(e);
+                if equations {
+                    out[0] = d.x;
+                    out[1] = d.y;
+                } else {
+                    out[0] = d.len();
+                }
+            }
+            Self::PatternSlot {
+                geom,
+                point,
+                centre,
+                k,
+                radius,
+                var,
+            } => {
+                let p = pt(geom.body_a.unwrap(), *point);
+                let pose = ctx.pose(geom.body_b.unwrap());
+                let c = pose.point(*centre);
+                // The reference axis turned by the body (its rotation as is).
+                let x = pose.point(Local::pt(centre.x + 1.0, centre.y)).minus(c);
+                let a = ctx.dim(*var, 1.0) * R::c(*k);
+                let (s, co) = (a.sin(), a.cos());
+                let r = R::c(*radius);
+                let q = c.plus(x.scale(co * r)).plus(x.perp().scale(s * r));
+                let d = p.minus(q);
                 if equations {
                     out[0] = d.x;
                     out[1] = d.y;
