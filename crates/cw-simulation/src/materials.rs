@@ -79,7 +79,19 @@ pub struct Material {
     pub(crate) yield_strength: f64,
     /// kg/(cm·s²).
     pub(crate) ultimate_tensile_strength: f64,
+    /// Poisson's ratio (dimensionless), in `[0, 0.5)`; the local solver's
+    /// elasticity uses it.
+    pub(crate) poisson_ratio: f64,
+    /// Thermal conductivity, kg·cm/(s³·K); the local thermal solve uses it.
+    pub(crate) thermal_conductivity: f64,
 }
+
+/// The Poisson's ratio a material gets when none is given.
+pub const DEFAULT_POISSON_RATIO: f64 = 0.3;
+
+/// The thermal conductivity a material gets when none is given, in
+/// kg·cm/(s³·K) (about 50 W/(m·K), a carbon steel).
+pub const DEFAULT_THERMAL_CONDUCTIVITY: f64 = 5000.0;
 
 impl Material {
     /// A material with the given identity and values; the validity rules are
@@ -102,7 +114,35 @@ impl Material {
             youngs_modulus,
             yield_strength,
             ultimate_tensile_strength,
+            poisson_ratio: DEFAULT_POISSON_RATIO,
+            thermal_conductivity: DEFAULT_THERMAL_CONDUCTIVITY,
         }
+    }
+
+    /// This material with Poisson's ratio `nu`.
+    #[must_use]
+    pub const fn with_poisson_ratio(mut self, nu: f64) -> Self {
+        self.poisson_ratio = nu;
+        self
+    }
+
+    /// This material with thermal conductivity `k`, kg·cm/(s³·K).
+    #[must_use]
+    pub const fn with_thermal_conductivity(mut self, k: f64) -> Self {
+        self.thermal_conductivity = k;
+        self
+    }
+
+    /// Poisson's ratio.
+    #[must_use]
+    pub const fn poisson_ratio(&self) -> f64 {
+        self.poisson_ratio
+    }
+
+    /// The thermal conductivity, kg·cm/(s³·K).
+    #[must_use]
+    pub const fn thermal_conductivity(&self) -> f64 {
+        self.thermal_conductivity
     }
 
     /// The material name; readable back verbatim after an assignment.
@@ -152,6 +192,9 @@ impl Material {
             && self.youngs_modulus.is_finite()
             && self.yield_strength.is_finite()
             && self.ultimate_tensile_strength.is_finite()
+            && (0.0..0.5).contains(&self.poisson_ratio)
+            && self.thermal_conductivity.is_finite()
+            && self.thermal_conductivity >= 0.0
     }
 
     /// Whether the material is valid for simulation at all: the air-like
