@@ -219,6 +219,70 @@ pub struct UvOrderData {
 }
 
 impl UvOrderData {
+    /// Compares this stored order with one computed for a candidate vertex. Returns
+    /// whether the candidate fits and how: 1 same order and within the stored ranges, 2
+    /// another order with one direction and its range equal, 3 another order with one
+    /// direction and its range shifted by the order difference, 4 anything else.
+    pub fn compare_with_computed(&self, c: &UvOrderData) -> (bool, i32) {
+        let s = self;
+        if s.order == 0 || s.u < 0 || s.v < 0 || c.order == 0 || c.u < 0 || c.v < 0 {
+            return (false, 4);
+        }
+        if c.order == s.order {
+            if c.u == s.u {
+                if c.v == s.v {
+                    return (true, 1);
+                }
+                if c.v < s.v_left {
+                    return (false, 4);
+                }
+                return (true, if c.v > s.v_right { 4 } else { 1 });
+            }
+            if (c.v != s.v && (c.v < s.v_left || s.v_right < c.v)) || c.u < s.u_left {
+                return (false, 4);
+            }
+            return (true, if c.u > s.u_right { 4 } else { 1 });
+        }
+        if c.u == s.u || c.v == s.v {
+            if (c.u_left == s.u_left && c.u_right == s.u_right)
+                || (c.v_left == s.v_left && c.v_right == s.v_right)
+            {
+                return (true, 2);
+            }
+            return (false, 4);
+        }
+        let fits = if c.order < s.order {
+            let d = s.order - c.order;
+            if c.u + d == s.u {
+                c.u_left + d == s.u_left && c.u_right + d == s.u_right
+            } else {
+                c.v + d == s.v && c.v_left + d == s.v_left && c.v_right + d == s.v_right
+            }
+        } else {
+            let d = c.order - s.order;
+            let by_u = if s.u < c.u {
+                (c.u == s.u + d).then(|| c.u_left == s.u_left + d && c.u_right == s.u_right + d)
+            } else if s.u > c.u && c.u == s.u - d {
+                Some(c.u_left == s.u_left - d && c.u_right == s.u_right - d)
+            } else {
+                None
+            };
+            match by_u {
+                Some(f) => f,
+                None if s.v < c.v => {
+                    c.v == s.v + d && c.v_left == s.v_left + d && c.v_right == s.v_right + d
+                }
+                None => {
+                    c.v < s.v
+                        && c.v == s.v - d
+                        && c.v_left == s.v_left - d
+                        && c.v_right == s.v_right - d
+                }
+            }
+        };
+        if fits { (true, 3) } else { (false, 4) }
+    }
+
     fn values_mut(&mut self) -> [&mut i32; 7] {
         [
             &mut self.order,
@@ -876,6 +940,35 @@ impl RecipeData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn uvo(order: i32, u: [i32; 3], v: [i32; 3]) -> UvOrderData {
+        UvOrderData {
+            order,
+            u: u[0],
+            u_left: u[1],
+            u_right: u[2],
+            v: v[0],
+            v_left: v[1],
+            v_right: v[2],
+        }
+    }
+
+    #[test]
+    fn uv_orders_compare_by_order_range_and_shift() {
+        let s = uvo(4, [1, 0, 2], [2, 1, 3]);
+        assert_eq!(s.compare_with_computed(&uvo(0, [1, 0, 2], [2, 1, 3])), (false, 4));
+        assert_eq!(s.compare_with_computed(&uvo(4, [1, 9, 9], [2, 9, 9])), (true, 1));
+        assert_eq!(s.compare_with_computed(&uvo(4, [1, 0, 2], [0, 0, 0])), (false, 4));
+        assert_eq!(s.compare_with_computed(&uvo(4, [1, 0, 2], [5, 0, 0])), (true, 4));
+        assert_eq!(s.compare_with_computed(&uvo(4, [3, 0, 0], [2, 0, 0])), (true, 4));
+        assert_eq!(s.compare_with_computed(&uvo(4, [-1, 0, 0], [2, 0, 0])), (false, 4));
+        assert_eq!(s.compare_with_computed(&uvo(5, [1, 0, 2], [7, 7, 7])), (true, 2));
+        assert_eq!(s.compare_with_computed(&uvo(5, [1, 5, 2], [7, 7, 7])), (false, 4));
+        assert_eq!(s.compare_with_computed(&uvo(3, [0, -1, 1], [9, 9, 9])), (true, 3));
+        assert_eq!(s.compare_with_computed(&uvo(6, [3, 2, 4], [9, 9, 9])), (true, 3));
+        assert_eq!(s.compare_with_computed(&uvo(6, [8, 2, 4], [4, 3, 5])), (true, 3));
+        assert_eq!(s.compare_with_computed(&uvo(6, [8, 2, 4], [4, 3, 6])), (false, 4));
+    }
 
     #[derive(Default)]
     pub(crate) struct IntStream {
