@@ -22,8 +22,8 @@
 use std::collections::HashMap;
 
 use crate::codec::{
-    NarrowString, Reader, WideString, capacity_for, put_count, put_narrow, put_u32,
-    put_u64, put_wide,
+    NarrowString, Reader, WideString, capacity_for, put_count, put_narrow, put_u32, put_u64,
+    put_wide,
 };
 use crate::error::{F3dError, Result};
 use crate::registry::registered_version;
@@ -144,8 +144,7 @@ pub fn check_type_version(id: &NarrowString, version: u32, cx: LoadContext<'_>) 
         )));
     }
     if version < registered
-        && ((id.as_bytes() == NOT_MIGRATABLE_TYPE.0.as_bytes()
-            && version == NOT_MIGRATABLE_TYPE.1)
+        && ((id.as_bytes() == NOT_MIGRATABLE_TYPE.0.as_bytes() && version == NOT_MIGRATABLE_TYPE.1)
             || migration_disallowed(cx.asset_type, cx.build_version))
     {
         return Err(F3dError::NotMigratable(format!(
@@ -1031,7 +1030,10 @@ mod tests {
         // migrators.
         let t = m.encoded_len() - (4 + 8 + 4 + 76 + 4 + 76 + 4 + 4 + 19);
         assert_eq!(&bytes[t..t + 4], &1u32.to_le_bytes());
-        assert_eq!(&bytes[t + 4..t + 12], &0x8000_0000_474E_FA52u64.to_le_bytes());
+        assert_eq!(
+            &bytes[t + 4..t + 12],
+            &0x8000_0000_474E_FA52u64.to_le_bytes()
+        );
         assert_eq!(&bytes[t + 12..t + 16], &0u32.to_le_bytes());
         assert_eq!(&bytes[t + 16..t + 20], &36u32.to_le_bytes());
         // Strings are kept as read, whatever they hold.
@@ -1073,7 +1075,12 @@ mod tests {
         };
         assert_eq!(m.to_vec().unwrap().len() + 8, with_id);
         m.next_object_id = 6;
-        assert_eq!(MetaStream::parse(&m.to_vec().unwrap()).unwrap().next_object_id, 6);
+        assert_eq!(
+            MetaStream::parse(&m.to_vec().unwrap())
+                .unwrap()
+                .next_object_id,
+            6
+        );
     }
 
     #[test]
