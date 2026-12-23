@@ -269,9 +269,16 @@ impl SketchVcsInterface {
             .ok_or(SolverError::InvalidHandle)?;
         self.system
             .set_tolerances(SKETCH_SOLVE_TOLERANCE, SKETCH_SOLVE_TOLERANCE);
-        let status = self
-            .system
-            .least_motion_solve(Some(handle), DISTURBANCE_TOLERANCE, true);
+        // A constraint already met goes through the redundancy check and moves nothing;
+        // an unmet one is moved in by the minimum-movement solve.
+        let status = if self.system.check_constraint(handle) == ConstraintStatus::Solved {
+            self.system
+                .least_motion_solve(Some(handle), DISTURBANCE_TOLERANCE, true)
+        } else {
+            self.system
+                .min_movement_solve(handle)
+                .unwrap_or(ConstraintStatus::Failed)
+        };
         let (lin, ang) = SKETCH_RESTORED_TOLERANCES;
         self.system.set_tolerances(lin, ang);
         Ok(if status.is_success() {
