@@ -26,7 +26,7 @@
 //! object": it is skipped (`ReadingFutureObject`), carried forward for
 //! re-saving when a known base class can be created (`FutureObjectLoaded`),
 //! and skipped with a warning when no base class can be created. An object
-//! whose JSON type does not match the expected C++ type is skipped with a
+//! whose JSON type does not match the expected object type is skipped with a
 //! warning, not an error. A `BinarySerializer` can be loaded and saved
 //! directly, not only through a project.
 //!
@@ -289,7 +289,7 @@ pub const fn future_object_outcome(
     }
 }
 
-/// Whether a JSON/C++ type mismatch is an error (§4.2): it is not — the
+/// Whether a JSON/object type mismatch is an error (§4.2): it is not — the
 /// object is skipped with a warning.
 pub const TYPE_MISMATCH_IS_ERROR: bool = false;
 
@@ -2029,7 +2029,7 @@ mod tests {
     }
 
     #[test]
-    fn version_fields_use_strtol_semantics() {
+    fn version_fields_use_signed_prefix_parsing() {
         // A decimal prefix suffices even with trailing text.
         assert_eq!(parse_version("14.160.6beta").unwrap(), [14, 160, 6]);
         assert_eq!(parse_version("14.160beta.6").unwrap(), [14, 160, 6]);
@@ -2123,7 +2123,7 @@ mod tests {
             future_object_outcome(false, false),
             FutureObjectOutcome::SkippedWithWarning
         );
-        // A JSON/C++ type mismatch is skipped with a warning, not an error.
+        // A JSON/object type mismatch is skipped with a warning, not an error.
         const { assert!(!TYPE_MISMATCH_IS_ERROR) };
     }
 
