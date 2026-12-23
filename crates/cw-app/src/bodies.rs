@@ -174,7 +174,33 @@ impl BodyMeshes {
 /// The triangles of a face and its plane when planar.
 type Mesh = (Vec<[Point3; 3]>, Option<(Point3, Vector3)>);
 
+/// The triangles of a face, each wound so its normal points out of the material (the
+/// surface normal, against it for a reversed face).
 fn face_mesh(topo: &Topology, face: FaceId, reversed: bool) -> Option<Mesh> {
+    let (mut tris, plane) = face_mesh_unoriented(topo, face, reversed)?;
+    let surface = &topo.face(face)?.surface;
+    for t in &mut tris {
+        let centre = Point3::new(
+            (t[0].x + t[1].x + t[2].x) / 3.0,
+            (t[0].y + t[1].y + t[2].y) / 3.0,
+            (t[0].z + t[1].z + t[2].z) / 3.0,
+        );
+        let outward = match plane {
+            Some((_, n)) => Some(n),
+            None => surface
+                .normal_at_point(centre)
+                .ok()
+                .map(|n| if reversed { n * -1.0 } else { n }),
+        };
+        let normal = (t[1] - t[0]).cross(t[2] - t[0]);
+        if outward.is_some_and(|n| normal.dot(n) < 0.0) {
+            t.swap(1, 2);
+        }
+    }
+    Some((tris, plane))
+}
+
+fn face_mesh_unoriented(topo: &Topology, face: FaceId, reversed: bool) -> Option<Mesh> {
     let f = topo.face(face)?;
     let loops: Vec<Vec<Point3>> = f
         .loops
@@ -216,7 +242,16 @@ fn face_mesh(topo: &Topology, face: FaceId, reversed: bool) -> Option<Mesh> {
             let (origin, axis, radius) = cylinder.get_data();
             let axis = axis.try_normalized()?;
             // The common hole or boss side: two closed circles.
-            if loops.len() == 2 && loops.iter().all(|l| is_closed(l)) {
+            // Each loop is a circle: all its points at one height along the axis (its
+            // closing point is left out, so a loop is never closed as a polyline).
+            let flat = |l: &[Point3]| {
+                let hs: Vec<f64> = l.iter().map(|p| (*p - origin).dot(axis)).collect();
+                let (lo, hi) = hs
+                    .iter()
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), h| (a.min(*h), b.max(*h)));
+                l.len() >= 3 && hi - lo < 1e-6
+            };
+            if loops.len() == 2 && loops.iter().all(|l| flat(l)) {
                 let ring = |l: &[Point3]| -> Option<(f64, Vector3)> {
                     let c = l
                         .iter()
@@ -248,8 +283,37 @@ fn face_mesh(topo: &Topology, face: FaceId, reversed: bool) -> Option<Mesh> {
     }
 }
 
-/// Triangulates a face in its surface's parameter space.
+/// Segments of each direction of a face with no boundary (a whole sphere or torus).
+const CLOSED_SEGMENTS: usize = 32;
+
+/// Triangulates a face in its surface's parameter space; a face with no boundary covers
+/// the surface's whole parameter range.
 fn param_mesh(surface: &Surface, loops: &[Vec<Point3>]) -> Option<Mesh> {
+    if loops.is_empty() {
+        let (u, v) = (surface.u_range(), surface.v_range());
+        if !(u.start.is_finite() && u.end.is_finite() && v.start.is_finite() && v.end.is_finite())
+        {
+            return None;
+        }
+        let n = CLOSED_SEGMENTS;
+        let at = |i: usize, j: usize| {
+            surface
+                .point_at(cw_math::Point2::new(
+                    u.start + (u.end - u.start) * i as f64 / n as f64,
+                    v.start + (v.end - v.start) * j as f64 / n as f64,
+                ))
+                .ok()
+        };
+        let mut out = Vec::with_capacity(n * n * 2);
+        for i in 0..n {
+            for j in 0..n {
+                let (a, b, c, d) = (at(i, j)?, at(i + 1, j)?, at(i + 1, j + 1)?, at(i, j + 1)?);
+                out.push([a, b, c]);
+                out.push([a, c, d]);
+            }
+        }
+        return Some((out, None));
+    }
     let uv: Vec<Vec<[f64; 2]>> = loops
         .iter()
         .map(|l| {
@@ -287,11 +351,6 @@ fn triangulate(loops: &[Vec<[f64; 2]>]) -> Option<Vec<[usize; 3]>> {
     }
     let idx = earcutr::earcut(&coords, &holes, 2).ok()?;
     Some(idx.as_chunks::<3>().0.to_vec())
-}
-
-/// Whether a polyline closes on itself.
-fn is_closed(l: &[Point3]) -> bool {
-    l.len() >= 3 && (l[0] - l[l.len() - 1]).length() < 1e-6
 }
 
 /// The points of a loop in order (the closing point left out).
