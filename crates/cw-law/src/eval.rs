@@ -13,7 +13,7 @@
 
 use crate::cyclide::{self, Cyc};
 use crate::law::{Kind, Law};
-use crate::problem::{LawError, Result, truncate};
+use crate::problem::{LawError, Problems, Result, Session, truncate};
 use crate::registry::Class;
 use crate::transf::{Transf, unit};
 
@@ -32,21 +32,26 @@ pub(crate) fn hard(code: u32) -> LawError {
 }
 
 /// The law's first output at the one-input point `x` (the kernel's `eval`).
-pub(crate) fn eval1(law: &Law, x: f64) -> Result<f64> {
-    first(law, &[x], None)
+pub(crate) fn eval1(p: &mut dyn Problems, law: &Law, x: f64) -> Result<f64> {
+    first(p, law, &[x], None)
 }
 
 /// The law's first output at `x`.
-pub(crate) fn first(law: &Law, x: &[f64], side: Option<i32>) -> Result<f64> {
-    Ok(*evaluate(law, x, side)?.first().ok_or(NO_LAW)?)
+pub(crate) fn first(p: &mut dyn Problems, law: &Law, x: &[f64], side: Option<i32>) -> Result<f64> {
+    Ok(*eval_p(p, law, x, side)?.first().ok_or(NO_LAW)?)
 }
 
-fn sub_first(law: &Option<Law>, x: &[f64], side: Option<i32>) -> Result<f64> {
-    first(law.as_ref().ok_or(NO_LAW)?, x, side)
+fn sub_first(p: &mut dyn Problems, law: &Option<Law>, x: &[f64], side: Option<i32>) -> Result<f64> {
+    first(p, law.as_ref().ok_or(NO_LAW)?, x, side)
 }
 
-fn sub_all(law: &Option<Law>, x: &[f64], side: Option<i32>) -> Result<Vec<f64>> {
-    evaluate(law.as_ref().ok_or(NO_LAW)?, x, side)
+fn sub_all(
+    p: &mut dyn Problems,
+    law: &Option<Law>,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
+    eval_p(p, law.as_ref().ok_or(NO_LAW)?, x, side)
 }
 
 fn input(x: &[f64], i: usize) -> Result<f64> {
@@ -54,8 +59,30 @@ fn input(x: &[f64], i: usize) -> Result<f64> {
 }
 
 /// The law's outputs at `x`; `side` is the side a law with a jump is evaluated from (`-1`
-/// below, `1` above).
+/// below, `1` above). Problems met on the way stop the evaluation.
 pub fn evaluate(law: &Law, x: &[f64], side: Option<i32>) -> Result<Vec<f64>> {
+    let mut session = Session::STOP;
+    eval_p(&mut session, law, x, side)
+}
+
+/// [`evaluate`], reporting problems met on the way to `problems`.
+pub fn evaluate_with(
+    problems: &mut dyn Problems,
+    law: &Law,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
+    eval_p(problems, law, x, side)
+}
+
+/// The law's outputs at `x`; `side` is the side a law with a jump is evaluated from (`-1`
+/// below, `1` above).
+pub(crate) fn eval_p(
+    p: &mut dyn Problems,
+    law: &Law,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
     match law.kind() {
         Kind::Foreign => Err(LawError::Crash("a data item is used as a law")),
         Kind::Constant { value, .. } => Ok(vec![*value]),
@@ -63,30 +90,36 @@ pub fn evaluate(law: &Law, x: &[f64], side: Option<i32>) -> Result<Vec<f64>> {
             let i = usize::try_from(*index).map_err(|_| PAST_INPUTS)?;
             Ok(vec![input(x, i)?])
         }
-        Kind::Unary { class, sub } => unary(*class, sub, x, side),
-        Kind::Binary { class, left, right } => binary(law, *class, left, right, x, side),
-        Kind::Multiple { class, subs } => multiple(*class, subs.as_deref(), x, side),
+        Kind::Unary { class, sub } => unary(p, *class, sub, x, side),
+        Kind::Binary { class, left, right } => binary(p, law, *class, left, right, x, side),
+        Kind::Multiple { class, subs } => multiple(p, *class, subs.as_deref(), x, side),
         Kind::UnaryData { .. } | Kind::MultipleData { .. } => {
             Err(LawError::Unported("evaluating a law over geometry"))
         }
     }
 }
 
-fn unary(class: Class, sub: &Option<Law>, x: &[f64], side: Option<i32>) -> Result<Vec<f64>> {
+fn unary(
+    p: &mut dyn Problems,
+    class: Class,
+    sub: &Option<Law>,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
     use Class as C;
     if class == C::Negate {
         let s = sub.as_ref().ok_or(NO_LAW)?;
         if s.return_dim()? == 1 {
-            return Ok(vec![-first(s, x, side)?]);
+            return Ok(vec![-first(p, s, x, side)?]);
         }
-        return Ok(evaluate(s, x, side)?.into_iter().map(|v| -v).collect());
+        return Ok(eval_p(p, s, x, side)?.into_iter().map(|v| -v).collect());
     }
     if matches!(class, C::Frenet | C::Norm | C::Size | C::Surfnorm) {
         return Err(LawError::Unported(
             "the laws a FRENET, NORM, SIZE or SURFNORM builds",
         ));
     }
-    let v = sub_first(sub, x, side)?;
+    let v = sub_first(p, sub, x, side)?;
     let small = |a: f64, t: f64| a.abs() <= t && a.abs() != t;
     let out = match class {
         C::Abs => v.abs(),
@@ -309,6 +342,7 @@ fn prime(v: f64) -> f64 {
 }
 
 fn binary(
+    p: &mut dyn Problems,
     law: &Law,
     class: Class,
     left: &Option<Law>,
@@ -321,17 +355,17 @@ fn binary(
         (Some(a), Some(b)) => std::rc::Rc::ptr_eq(&a.0, &b.0),
         _ => false,
     };
-    let compare = |f: fn(f64, f64) -> bool| -> Result<Vec<f64>> {
-        let a = sub_first(left, x, side)?;
-        let b = sub_first(right, x, side)?;
+    let mut compare = |f: fn(f64, f64) -> bool| -> Result<Vec<f64>> {
+        let a = sub_first(p, left, x, side)?;
+        let b = sub_first(p, right, x, side)?;
         Ok(vec![bool_value(f(a, b))])
     };
     match class {
         C::And => {
-            let mut a = sub_first(left, x, side)?;
+            let mut a = sub_first(p, left, x, side)?;
             if a != 0.0 {
                 if !same {
-                    a = sub_first(right, x, side)?;
+                    a = sub_first(p, right, x, side)?;
                 }
                 if a != 0.0 {
                     return Ok(vec![1.0]);
@@ -340,8 +374,8 @@ fn binary(
             Ok(vec![0.0])
         }
         C::Or => {
-            let a = sub_first(left, x, side)?;
-            let b = sub_first(right, x, side)?;
+            let a = sub_first(p, left, x, side)?;
+            let b = sub_first(p, right, x, side)?;
             Ok(vec![bool_value(!(a == 0.0 && b == 0.0))])
         }
         C::Equal => compare(|a, b| a == b),
@@ -351,10 +385,10 @@ fn binary(
         C::LessThan => compare(|a, b| !(b <= a)),
         C::LessThanOrEqual => compare(|a, b| !(b < a)),
         C::Exponent => {
-            let base = sub_first(left, x, side)?;
+            let base = sub_first(p, left, x, side)?;
             let mut power = base;
             if !same {
-                power = sub_first(right, x, side)?;
+                power = sub_first(p, right, x, side)?;
             }
             if base == 0.0 && power <= 0.0 {
                 return Err(hard(0x1773e));
@@ -370,17 +404,18 @@ fn binary(
             Ok(vec![base.powf(power)])
         }
         C::Composite => {
-            let inner = sub_all(right, x, side)?;
-            sub_all(left, &inner, side)
+            let inner = sub_all(p, right, x, side)?;
+            sub_all(p, left, &inner, side)
         }
-        C::Division => division(left, right, x, side),
-        C::Plus | C::Minus => sum(law, class == C::Plus, left, right, same, x, side),
-        C::Times => times(left, right, same, x, side),
+        C::Division => division(p, left, right, x, side),
+        C::Plus | C::Minus => sum(p, law, class == C::Plus, left, right, same, x, side),
+        C::Times => times(p, left, right, same, x, side),
         _ => unreachable!("not a binary class"),
     }
 }
 
 fn division(
+    p: &mut dyn Problems,
     left: &Option<Law>,
     right: &Option<Law>,
     x: &[f64],
@@ -388,8 +423,8 @@ fn division(
 ) -> Result<Vec<f64>> {
     let l = left.as_ref().ok_or(NO_LAW)?;
     if l.return_dim()? == 1 {
-        let a = sub_first(left, x, side)?;
-        let b = sub_first(right, x, side)?;
+        let a = sub_first(p, left, x, side)?;
+        let b = sub_first(p, right, x, side)?;
         if 1e-15 <= a.abs() || 1e-15 <= b.abs() {
             if 1e-11 <= b.abs() {
                 return Ok(vec![a / b]);
@@ -400,8 +435,8 @@ fn division(
             "the limit of a division of two small values",
         ));
     }
-    let num = evaluate(l, x, side)?;
-    let mut d = sub_first(right, x, side)?;
+    let num = eval_p(p, l, x, side)?;
+    let mut d = sub_first(p, right, x, side)?;
     let mut out = Vec::with_capacity(num.len());
     for v in num {
         if (0.0..1e-15).contains(&d) {
@@ -416,6 +451,7 @@ fn division(
 }
 
 fn sum(
+    p: &mut dyn Problems,
     law: &Law,
     plus: bool,
     left: &Option<Law>,
@@ -427,19 +463,19 @@ fn sum(
     let (l, r) = (left.as_ref().ok_or(NO_LAW)?, right.as_ref().ok_or(NO_LAW)?);
     let (nl, nr) = (l.return_dim()?, r.return_dim()?);
     if nl == 1 && nr == 1 {
-        let a = first(l, x, side)?;
+        let a = first(p, l, x, side)?;
         if plus && same {
             return Ok(vec![a + a]);
         }
-        let b = first(r, x, side)?;
+        let b = first(p, r, x, side)?;
         return Ok(vec![if plus { a + b } else { a - b }]);
     }
     let n = usize::try_from(law.return_dim()?).unwrap_or(0);
     let mut out = vec![0.0; n];
     let at = |v: &[f64], i: usize| v.get(i).copied().unwrap_or(0.0);
     if nl == 1 {
-        let a = first(l, x, side)?;
-        let b = evaluate(r, x, side)?;
+        let a = first(p, l, x, side)?;
+        let b = eval_p(p, r, x, side)?;
         if n > 0 {
             out[0] = if plus { a + b[0] } else { a - b[0] };
         }
@@ -447,8 +483,8 @@ fn sum(
             *o = if plus { at(&b, i) } else { -at(&b, i) };
         }
     } else if nr == 1 {
-        let a = evaluate(l, x, side)?;
-        let b = first(r, x, side)?;
+        let a = eval_p(p, l, x, side)?;
+        let b = first(p, r, x, side)?;
         if n > 0 {
             out[0] = if plus { a[0] + b } else { a[0] - b };
         }
@@ -456,8 +492,8 @@ fn sum(
             *o = at(&a, i);
         }
     } else {
-        let a = evaluate(l, x, side)?;
-        let b = evaluate(r, x, side)?;
+        let a = eval_p(p, l, x, side)?;
+        let b = eval_p(p, r, x, side)?;
         for (i, o) in out.iter_mut().enumerate() {
             *o = if plus {
                 at(&a, i) + at(&b, i)
@@ -470,6 +506,7 @@ fn sum(
 }
 
 fn times(
+    p: &mut dyn Problems,
     left: &Option<Law>,
     right: &Option<Law>,
     same: bool,
@@ -479,19 +516,19 @@ fn times(
     let (l, r) = (left.as_ref().ok_or(NO_LAW)?, right.as_ref().ok_or(NO_LAW)?);
     let (nl, nr) = (l.return_dim()?, r.return_dim()?);
     if nl == 1 && nr == 1 {
-        let a = first(l, x, side)?;
+        let a = first(p, l, x, side)?;
         if same {
             return Ok(vec![a * a]);
         }
-        return Ok(vec![a * first(r, x, side)?]);
+        return Ok(vec![a * first(p, r, x, side)?]);
     }
     if nl == 1 {
-        let a = first(l, x, side)?;
-        return Ok(evaluate(r, x, side)?.into_iter().map(|v| a * v).collect());
+        let a = first(p, l, x, side)?;
+        return Ok(eval_p(p, r, x, side)?.into_iter().map(|v| a * v).collect());
     }
     if nr == 1 {
-        let a = evaluate(l, x, side)?;
-        let b = first(r, x, side)?;
+        let a = eval_p(p, l, x, side)?;
+        let b = first(p, r, x, side)?;
         return Ok(a.into_iter().map(|v| b * v).collect());
     }
     Err(hard(0x1771a))
@@ -504,6 +541,7 @@ fn nth(subs: Option<&[Option<Law>]>, i: usize) -> Result<&Law> {
 }
 
 fn multiple(
+    p: &mut dyn Problems,
     class: Class,
     subs: Option<&[Option<Law>]>,
     x: &[f64],
@@ -514,10 +552,10 @@ fn multiple(
     match class {
         C::Arctan => {
             if count == 1 {
-                return Ok(vec![first(nth(subs, 0)?, x, side)?.atan()]);
+                return Ok(vec![first(p, nth(subs, 0)?, x, side)?.atan()]);
             }
-            let b = first(nth(subs, 1)?, x, side)?;
-            let a = first(nth(subs, 0)?, x, side)?;
+            let b = first(p, nth(subs, 1)?, x, side)?;
+            let a = first(p, nth(subs, 0)?, x, side)?;
             if a == 0.0 && b == 0.0 {
                 return Err(hard(5000));
             }
@@ -528,19 +566,19 @@ fn multiple(
             if std::rc::Rc::ptr_eq(&a.0, &b.0) {
                 return Ok(vec![0.0, 0.0, 0.0]);
             }
-            let u = m_v(a, x, side)?;
-            let v = m_v(b, x, side)?;
+            let u = m_v(p, a, x, side)?;
+            let v = m_v(p, b, x, side)?;
             Ok(vec![
                 u[1] * v[2] - v[1] * u[2],
                 v[0] * u[2] - u[0] * v[2],
                 u[0] * v[1] - v[0] * u[1],
             ])
         }
-        C::Domain | C::PermanentDomain => evaluate(nth(subs, 0)?, x, side),
-        C::Dot => dot(nth(subs, 0)?, nth(subs, 1)?, x, side),
+        C::Domain | C::PermanentDomain => eval_p(p, nth(subs, 0)?, x, side),
+        C::Dot => dot(p, nth(subs, 0)?, nth(subs, 1)?, x, side),
         C::Log => {
-            let base = first(nth(subs, 1)?, x, side)?;
-            let v = first(nth(subs, 0)?, x, side)?;
+            let base = first(p, nth(subs, 1)?, x, side)?;
+            let v = first(p, nth(subs, 0)?, x, side)?;
             if base <= 0.0 || (base - 1.0).abs() < 1e-11 {
                 return Err(hard(0x17712));
             }
@@ -550,9 +588,9 @@ fn multiple(
             Ok(vec![v.ln() / base.ln()])
         }
         C::Max | C::Min => {
-            let mut m = first(nth(subs, 0)?, x, side)?;
+            let mut m = first(p, nth(subs, 0)?, x, side)?;
             for i in 1..count {
-                let v = first(nth(subs, i)?, x, side)?;
+                let v = first(p, nth(subs, i)?, x, side)?;
                 let better = if class == C::Max { m < v } else { v < m };
                 if better {
                     m = v;
@@ -561,27 +599,27 @@ fn multiple(
             Ok(vec![m])
         }
         C::Mod => {
-            let a = first(nth(subs, 0)?, x, side)?;
-            let b = first(nth(subs, 1)?, x, side)?;
+            let a = first(p, nth(subs, 0)?, x, side)?;
+            let b = first(p, nth(subs, 1)?, x, side)?;
             Ok(vec![a - (a / b).floor() * b])
         }
         C::Piecewise => {
             let mut chosen = nth(subs, count.wrapping_sub(1))?;
             let mut i = 0;
             while i + 1 < count {
-                if first(nth(subs, i)?, x, side)? != 0.0 {
+                if first(p, nth(subs, i)?, x, side)? != 0.0 {
                     chosen = nth(subs, i + 1)?;
                     break;
                 }
                 i += 2;
             }
-            evaluate(chosen, x, side)
+            eval_p(p, chosen, x, side)
         }
-        C::Postrans | C::Scaletrans | C::Vectrans => transform_law(class, subs, x, side),
-        C::Step => step(subs, count, x, side),
+        C::Postrans | C::Scaletrans | C::Vectrans => transform_law(p, class, subs, x, side),
+        C::Step => step(p, subs, count, x, side),
         C::Term => {
-            let values = evaluate(nth(subs, 0)?, x, side)?;
-            let k = eval1(nth(subs, 1)?, 1.0)?;
+            let values = eval_p(p, nth(subs, 0)?, x, side)?;
+            let k = eval1(p, nth(subs, 1)?, 1.0)?;
             let i = truncate(k - 1.0);
             let v = usize::try_from(i)
                 .ok()
@@ -592,24 +630,26 @@ fn multiple(
         C::Vector => {
             let mut out = Vec::with_capacity(count);
             for i in 0..count {
-                out.push(first(nth(subs, i)?, x, side)?);
+                out.push(first(p, nth(subs, i)?, x, side)?);
             }
             Ok(out)
         }
         C::ConicTroughLine => Err(hard(96000)),
         C::ConicLine => {
-            let p = m_p(nth(subs, 0)?, x, side)?;
-            let v = m_v(nth(subs, 1)?, x, side)?;
-            let e = first(nth(subs, 2)?, x, side)?;
-            let f = first(nth(subs, 3)?, x, side)?;
-            Ok(crate::roots::conic_line(p, v, e, f)?.to_vec())
+            let pt = m_p(p, nth(subs, 0)?, x, side)?;
+            let v = m_v(p, nth(subs, 1)?, x, side)?;
+            let e = first(p, nth(subs, 2)?, x, side)?;
+            let f = first(p, nth(subs, 3)?, x, side)?;
+            Ok(crate::roots::conic_line(pt, v, e, f)?.to_vec())
         }
-        C::Cyclide => Ok(Cyc::of(subs.ok_or(NO_LAW)?)?.point(x)?.to_vec()),
-        C::CyclidePerp => Ok(cyclide::perp(&Cyc::of(subs.ok_or(NO_LAW)?)?, count > 3, x)?.to_vec()),
+        C::Cyclide => Ok(Cyc::of(p, subs.ok_or(NO_LAW)?)?.point(x)?.to_vec()),
+        C::CyclidePerp => {
+            Ok(cyclide::perp(&Cyc::of(p, subs.ok_or(NO_LAW)?)?, count > 3, x)?.to_vec())
+        }
         C::Dcyclide => {
             let subs = subs.ok_or(NO_LAW)?;
-            let (n1, n2) = cyclide::orders(subs)?;
-            Ok(cyclide::dcyclide(&Cyc::of(subs)?, n1, n2, x)?.to_vec())
+            let (n1, n2) = cyclide::orders(p, subs)?;
+            Ok(cyclide::dcyclide(&Cyc::of(p, subs)?, n1, n2, x)?.to_vec())
         }
         _ => Err(LawError::Unported("evaluating this multiple class")),
     }
@@ -624,27 +664,27 @@ fn three(v: Vec<f64>) -> Result<[f64; 3]> {
 
 /// The kernel's DOT: two scalars give their sum, a scalar and a vector the product with the
 /// vector's first value, two vectors the dot product over the longer, padding with zeros.
-fn dot(a: &Law, b: &Law, x: &[f64], side: Option<i32>) -> Result<Vec<f64>> {
+fn dot(p: &mut dyn Problems, a: &Law, b: &Law, x: &[f64], side: Option<i32>) -> Result<Vec<f64>> {
     let (na, nb) = (a.return_dim()?, b.return_dim()?);
     if na == 1 && nb == 1 {
-        let u = first(a, x, side)?;
-        let v = first(b, x, side)?;
+        let u = first(p, a, x, side)?;
+        let v = first(p, b, x, side)?;
         return Ok(vec![u + v]);
     }
     if na == 1 {
-        let u = first(a, x, side)?;
-        let v = evaluate(b, x, side)?;
+        let u = first(p, a, x, side)?;
+        let v = eval_p(p, b, x, side)?;
         return Ok(vec![u * v[0]]);
     }
-    let u = evaluate(a, x, side)?;
+    let u = eval_p(p, a, x, side)?;
     if nb == 1 {
-        let v = first(b, x, side)?;
+        let v = first(p, b, x, side)?;
         return Ok(vec![v * u[0]]);
     }
     let v = if std::rc::Rc::ptr_eq(&a.0, &b.0) {
         u.clone()
     } else {
-        evaluate(b, x, side)?
+        eval_p(p, b, x, side)?
     };
     let mut acc = 0.0;
     for i in 0..u.len().max(v.len()) {
@@ -656,6 +696,7 @@ fn dot(a: &Law, b: &Law, x: &[f64], side: Option<i32>) -> Result<Vec<f64>> {
 }
 
 fn step(
+    p: &mut dyn Problems,
     subs: Option<&[Option<Law>]>,
     count: usize,
     x: &[f64],
@@ -665,12 +706,12 @@ fn step(
     let mut chosen = nth(subs, count.wrapping_sub(1))?;
     let mut i = 1;
     while i < count {
-        let at = eval1(nth(subs, i)?, 0.0)?;
+        let at = eval1(p, nth(subs, i)?, 0.0)?;
         let above = match side {
             None => !(at < t) && at != t,
             Some(s) => {
                 if RESNOR <= (t - at).abs() {
-                    let at = eval1(nth(subs, i)?, 0.0)?;
+                    let at = eval1(p, nth(subs, i)?, 0.0)?;
                     !(at < t) && at != t
                 } else if s == -1 {
                     true
@@ -688,61 +729,45 @@ fn step(
         }
         i += 2;
     }
-    evaluate(chosen, x, side)
+    eval_p(p, chosen, x, side)
 }
-
-/// The range a law's input `term` is defined on.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Domain {
-    pub(crate) low: f64,
-    pub(crate) high: f64,
-    /// The kernel's interval kind: 1 is what the caller starts with, and stays 1 when the law
-    /// sets no range.
-    pub(crate) kind: i32,
-}
-
-/// The law's range for input `term`, from a caller's starting interval.
-pub(crate) fn term_domain(law: &Law, term: i32, start: Domain) -> Result<(bool, Domain)> {
-    let _ = (term, start);
-    match law.kind() {
-        Kind::Foreign => Err(LawError::Crash("a data item is used as a law")),
-        _ => Err(LawError::Unported("the range a law is defined on")),
-    }
-}
-
-/// The starting interval the kernel's callers pass: `[1, 0]` of kind 1.
-pub(crate) const START: Domain = Domain {
-    low: 1.0,
-    high: 0.0,
-    kind: 1,
-};
 
 /// A law's value as a position (the kernel's `evaluateM_P`): a scalar law that is zero at
 /// 0.896543 is the origin, any other scalar law an error.
-pub(crate) fn m_p(law: &Law, x: &[f64], side: Option<i32>) -> Result<[f64; 3]> {
-    if law.return_dim()? == 1 && first(law, &[0.896543], None)? == 0.0 {
+pub(crate) fn m_p(
+    p: &mut dyn Problems,
+    law: &Law,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<[f64; 3]> {
+    if law.return_dim()? == 1 && first(p, law, &[0.896543], None)? == 0.0 {
         return Ok([0.0; 3]);
     }
     if law.return_dim()? != 3 {
         return Err(hard(0x17703));
     }
-    three(evaluate(law, x, side)?)
+    three(eval_p(p, law, x, side)?)
 }
 
 /// A law's value as a vector (the kernel's `evaluateM_V`): a scalar law is the zero vector.
-pub(crate) fn m_v(law: &Law, x: &[f64], side: Option<i32>) -> Result<[f64; 3]> {
+pub(crate) fn m_v(
+    p: &mut dyn Problems,
+    law: &Law,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<[f64; 3]> {
     if law.return_dim()? == 1 {
         return Ok([0.0; 3]);
     }
     if law.return_dim()? != 3 {
         return Err(hard(0x17705));
     }
-    three(evaluate(law, x, side)?)
+    three(eval_p(p, law, x, side)?)
 }
 
 /// A law's value as a transform (the kernel's `evaluateM_T`): a scalar law is the identity; a
 /// law of 13 values gives three axes, an origin and a scale.
-pub(crate) fn m_t(law: &Law, x: &[f64], side: Option<i32>) -> Result<Transf> {
+pub(crate) fn m_t(p: &mut dyn Problems, law: &Law, x: &[f64], side: Option<i32>) -> Result<Transf> {
     let n = law.return_dim()?;
     if n == 1 {
         return Ok(Transf::IDENTITY);
@@ -750,7 +775,7 @@ pub(crate) fn m_t(law: &Law, x: &[f64], side: Option<i32>) -> Result<Transf> {
     if n != 13 {
         return Err(hard(0x17709));
     }
-    let v = evaluate(law, x, side)?;
+    let v = eval_p(p, law, x, side)?;
     let a = unit([v[0], v[1], v[2]]);
     let b = unit([v[3], v[4], v[5]]);
     let c = unit([v[6], v[7], v[8]]);
@@ -770,6 +795,7 @@ pub(crate) fn m_t(law: &Law, x: &[f64], side: Option<i32>) -> Result<Transf> {
 }
 
 fn transform_law(
+    p: &mut dyn Problems,
     class: Class,
     subs: Option<&[Option<Law>]>,
     x: &[f64],
@@ -778,18 +804,18 @@ fn transform_law(
     let (what, by) = (nth(subs, 0)?, nth(subs, 1)?);
     match class {
         Class::Postrans => {
-            let p = m_p(what, x, side)?;
-            Ok(m_t(by, x, side)?.position(p).to_vec())
+            let pt = m_p(p, what, x, side)?;
+            Ok(m_t(p, by, x, side)?.position(pt).to_vec())
         }
         Class::Vectrans => {
-            let v = m_v(what, x, side)?;
-            Ok(m_t(by, x, side)?.vector(v).to_vec())
+            let v = m_v(p, what, x, side)?;
+            Ok(m_t(p, by, x, side)?.vector(v).to_vec())
         }
         _ => {
-            let t = m_t(by, x, side)?;
+            let t = m_t(p, by, x, side)?;
             match what.return_dim()? {
-                1 => Ok(vec![t.scale * first(what, x, side)?]),
-                3 => Ok(m_v(what, x, side)?.iter().map(|c| c * t.scale).collect()),
+                1 => Ok(vec![t.scale * first(p, what, x, side)?]),
+                3 => Ok(m_v(p, what, x, side)?.iter().map(|c| c * t.scale).collect()),
                 _ => Err(hard(0x17742)),
             }
         }
