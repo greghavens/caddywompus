@@ -49,7 +49,7 @@ pub struct SchemaProperty {
 }
 
 impl SchemaProperty {
-    fn attr(&self, key: &str) -> Option<&str> {
+    pub(crate) fn attr(&self, key: &str) -> Option<&str> {
         self.attrs
             .iter()
             .find(|(k, _)| k == key)
@@ -72,6 +72,12 @@ impl SchemaProperty {
     #[must_use]
     pub fn is_multiple(&self) -> bool {
         self.attr("allowmultiplevalues") == Some("true")
+    }
+
+    /// Whether the property belongs to the definition data (the header fields).
+    #[must_use]
+    pub fn is_definition_data(&self) -> bool {
+        self.attr("definitionIteratorData") == Some("true")
     }
 
     /// Whether a numeric value is stored with a unit code.
@@ -168,6 +174,8 @@ pub enum StoreValue {
     Vector([f64; 3]),
     /// A multi-valued property.
     Multi(Vec<StoreValue>),
+    /// A texture value in a library package: a one-byte count, then that many paths.
+    PackageTexture(Vec<String>),
 }
 
 /// A property's connected assets.
@@ -241,13 +249,13 @@ pub struct Store {
     pub records: Vec<Record>,
 }
 
-struct Reader<'a> {
-    data: &'a [u8],
-    pos: usize,
+pub(crate) struct Reader<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) pos: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self
             .pos
             .checked_add(n)
@@ -262,32 +270,32 @@ impl<'a> Reader<'a> {
         self.pos = end;
         Ok(s)
     }
-    fn u8(&mut self) -> Result<u8> {
+    pub(crate) fn u8(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
     }
-    fn u32(&mut self) -> Result<u32> {
+    pub(crate) fn u32(&mut self) -> Result<u32> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
-    fn f64(&mut self) -> Result<f64> {
+    pub(crate) fn f64(&mut self) -> Result<f64> {
         let mut a = [0u8; 8];
         a.copy_from_slice(self.take(8)?);
         Ok(f64::from_le_bytes(a))
     }
-    fn bytes(&mut self) -> Result<&'a [u8]> {
+    pub(crate) fn bytes(&mut self) -> Result<&'a [u8]> {
         let n = self.u32()? as usize;
         self.take(n)
     }
-    fn string(&mut self) -> Result<String> {
+    pub(crate) fn string(&mut self) -> Result<String> {
         let b = self.bytes()?;
         String::from_utf8(b.to_vec())
             .map_err(|e| MaterialsError::MalformedDocument(format!("store text is not UTF-8: {e}")))
     }
-    fn strings(&mut self) -> Result<Vec<String>> {
+    pub(crate) fn strings(&mut self) -> Result<Vec<String>> {
         let n = self.u32()?;
         (0..n).map(|_| self.string()).collect()
     }
-    fn done(&self) -> bool {
+    pub(crate) fn done(&self) -> bool {
         self.pos == self.data.len()
     }
 }
@@ -330,6 +338,25 @@ pub fn stored_properties<'s>(
     schemas: &'s BTreeMap<String, Schema>,
     name: &str,
 ) -> Result<Vec<&'s SchemaProperty>> {
+    Ok(chain_properties(schemas, name)?
+        .into_iter()
+        .filter(|p| {
+            !HEADER_FIELDS.contains(&p.id.as_str())
+                && !UNSTORED.contains(&p.id.as_str())
+                && !p.is_read_only()
+        })
+        .collect())
+}
+
+/// Every property declaration of a schema chain, a derived declaration replacing the one
+/// it extends, in byte order of the ids.
+///
+/// # Errors
+/// A schema of the chain is missing, or the chain loops.
+pub fn chain_properties<'s>(
+    schemas: &'s BTreeMap<String, Schema>,
+    name: &str,
+) -> Result<Vec<&'s SchemaProperty>> {
     let mut chain = Vec::new();
     let mut next = Some(name.to_owned());
     while let Some(n) = next.take().filter(|n| !n.is_empty()) {
@@ -351,17 +378,10 @@ pub fn stored_properties<'s>(
             merged.insert(p.id.as_bytes(), p);
         }
     }
-    Ok(merged
-        .into_values()
-        .filter(|p| {
-            !HEADER_FIELDS.contains(&p.id.as_str())
-                && !UNSTORED.contains(&p.id.as_str())
-                && !p.is_read_only()
-        })
-        .collect())
+    Ok(merged.into_values().collect())
 }
 
-fn read_single(r: &mut Reader<'_>, p: &SchemaProperty) -> Result<StoreValue> {
+pub(crate) fn read_single(r: &mut Reader<'_>, p: &SchemaProperty) -> Result<StoreValue> {
     Ok(match p.kind.as_str() {
         "String" | "Uuid" | "URL" | "ui" | "implementation" => StoreValue::Text(r.string()?),
         "TextureURI" => StoreValue::TextList(r.strings()?),
@@ -382,7 +402,7 @@ fn read_single(r: &mut Reader<'_>, p: &SchemaProperty) -> Result<StoreValue> {
     })
 }
 
-fn read_value(r: &mut Reader<'_>, p: &SchemaProperty) -> Result<StoreValue> {
+pub(crate) fn read_value(r: &mut Reader<'_>, p: &SchemaProperty) -> Result<StoreValue> {
     if p.is_multiple() && p.kind != "TextureURI" {
         let n = r.u32()?;
         Ok(StoreValue::Multi(
@@ -406,6 +426,15 @@ fn write_value(w: &mut Writer, v: &StoreValue) -> Result<()> {
         }
         StoreValue::Color(c) => c.iter().for_each(|f| w.f64(*f)),
         StoreValue::Vector(c) => c.iter().for_each(|f| w.f64(*f)),
+        StoreValue::PackageTexture(l) => {
+            w.0.push(
+                u8::try_from(l.len())
+                    .map_err(|_| MaterialsError::MalformedDocument("too many paths".into()))?,
+            );
+            for s in l {
+                w.bytes(s.as_bytes())?;
+            }
+        }
         StoreValue::Multi(l) => {
             w.len(l.len())?;
             for x in l {
