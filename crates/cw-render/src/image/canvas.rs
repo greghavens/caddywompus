@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use cw_math::{Matrix3, Point2, Vector2};
 
-use super::file::{EmbeddedImage, ImageCodec};
+use super::file::EmbeddedImage;
 use super::{DEFAULT_CM_PER_PIXEL, ImageGeometryHost, PlaneFrame, default_feature_name};
 use crate::error::{ApiError, ApiResult};
 use crate::host::{EntityRef, OccurrencePath};
@@ -329,12 +329,12 @@ impl Canvas {
         &self.image
     }
 
-    /// `saveImage(filename)`.
+    /// `saveImage(filename)`: copies the original image file.
     ///
     /// # Errors
-    /// As [`EmbeddedImage::save`].
-    pub fn save_image(&self, filename: &str, codec: Option<&dyn ImageCodec>) -> ApiResult<PathBuf> {
-        self.image.save(filename, codec)
+    /// As [`EmbeddedImage::copy_to`].
+    pub fn save_image(&self, filename: &str) -> ApiResult<PathBuf> {
+        self.image.copy_to(filename)
     }
 
     /// `planarEntity`.
@@ -620,7 +620,7 @@ pub(crate) mod tests {
         assert!(c.set_image_filename(Some("/nonexistent.png")).is_err());
         assert_eq!(c.image_filename(), img);
         let out = c
-            .save_image(dir.join("out").to_str().unwrap(), None)
+            .save_image(dir.join("out").to_str().unwrap())
             .unwrap();
         assert_eq!(out, dir.join("out.png"));
         cs.get_mut(id).unwrap().is_derived = true;
