@@ -61,7 +61,7 @@ enum FitSide {
 }
 
 impl GeometricValueTolerance {
-    /// `create()`: no tolerances.
+    /// `create()`: every field zero, so the type reads as symmetric with none set.
     #[must_use]
     pub fn create() -> Self {
         Self::default()
@@ -73,13 +73,9 @@ impl GeometricValueTolerance {
         self.has_tolerances
     }
 
-    /// `hasTolerances` (set): turning it off clears every tolerance, the type included.
+    /// `hasTolerances` (set): only the flag changes.
     pub fn set_has_tolerances(&mut self, v: bool) -> bool {
-        if v {
-            self.has_tolerances = true;
-        } else {
-            *self = Self::default();
-        }
+        self.has_tolerances = v;
         true
     }
 
@@ -89,10 +85,10 @@ impl GeometricValueTolerance {
         self.has_lower
     }
 
-    /// `lowerTolerance` (cm, 0 when absent).
+    /// `lowerTolerance` (cm): the stored value, whatever the flags say.
     #[must_use]
-    pub fn lower_tolerance(&self) -> f64 {
-        if self.has_lower { self.lower } else { 0.0 }
+    pub const fn lower_tolerance(&self) -> f64 {
+        self.lower
     }
 
     /// `hasUpperTolerance`.
@@ -101,10 +97,10 @@ impl GeometricValueTolerance {
         self.has_upper
     }
 
-    /// `upperTolerance` (cm, 0 when absent).
+    /// `upperTolerance` (cm): the stored value, whatever the flags say.
     #[must_use]
-    pub fn upper_tolerance(&self) -> f64 {
-        if self.has_upper { self.upper } else { 0.0 }
+    pub const fn upper_tolerance(&self) -> f64 {
+        self.upper
     }
 
     /// `hasToleranceClass`.
@@ -149,81 +145,90 @@ impl GeometricValueTolerance {
         self.has_type
     }
 
-    /// `toleranceType`.
+    /// `toleranceType`: the stored type, whatever `hasToleranceType` says.
     #[must_use]
-    pub fn tolerance_type(&self) -> Option<PmiToleranceType> {
-        if self.has_type {
-            PmiToleranceType::from_value(self.tolerance_type)
-        } else {
-            None
-        }
+    pub fn tolerance_type(&self) -> PmiToleranceType {
+        PmiToleranceType::from_value(self.tolerance_type).unwrap_or(PmiToleranceType::Symmetric)
     }
 
     fn set_type(&mut self, t: PmiToleranceType) {
-        self.has_tolerances = true;
         self.has_type = true;
         self.tolerance_type = t.value();
     }
 
+    /// Clears the tolerances, limits and fit classes, keeping the type.
+    fn reset(&mut self) {
+        *self = Self {
+            has_type: self.has_type,
+            tolerance_type: self.tolerance_type,
+            ..Self::default()
+        };
+    }
+
     fn set_limits(&mut self, lower: f64, upper: f64) {
+        self.has_tolerances = true;
         self.has_lower = true;
         self.lower = lower;
         self.has_upper = true;
         self.upper = upper;
     }
 
-    /// `setSymmetric(t)`: upper `+t`, lower `−t`.
+    /// `setSymmetric(t)`: upper `+t`, lower `−t`; earlier fit classes are kept.
     pub fn set_symmetric(&mut self, t: f64) -> bool {
         self.set_limits(-t, t);
         self.set_type(PmiToleranceType::Symmetric);
         true
     }
 
-    /// `setDeviation(upper, lower)`: stored as given.
+    /// `setDeviation(upper, lower)`: stored as given; earlier fit classes are kept.
     pub fn set_deviation(&mut self, upper: f64, lower: f64) -> bool {
         self.set_limits(lower, upper);
         self.set_type(PmiToleranceType::Deviation);
         true
     }
 
-    /// `setLimitsStacked(min, max)`: the limits are stored as given (lower = min,
-    /// upper = max).
+    /// `setLimitsStacked(min, max)`: after a reset, the limits are stored as given
+    /// (lower = min, upper = max).
     pub fn set_limits_stacked(&mut self, min: f64, max: f64) -> bool {
+        self.reset();
         self.set_limits(min, max);
         self.set_type(PmiToleranceType::LimitsStacked);
         true
     }
 
-    /// `setLimitsLinear(min, max)`.
+    /// `setLimitsLinear(min, max)`: as [`Self::set_limits_stacked`].
     pub fn set_limits_linear(&mut self, min: f64, max: f64) -> bool {
+        self.reset();
         self.set_limits(min, max);
         self.set_type(PmiToleranceType::LimitsLinear);
         true
     }
 
-    /// `setMAX()`.
+    fn set_flag_type(&mut self, t: PmiToleranceType) -> bool {
+        self.reset();
+        self.has_tolerances = true;
+        self.set_type(t);
+        true
+    }
+
+    /// `setMAX()`: after a reset, tolerances on with no limits.
     pub fn set_max(&mut self) -> bool {
-        self.set_type(PmiToleranceType::Max);
-        true
+        self.set_flag_type(PmiToleranceType::Max)
     }
 
-    /// `setMIN()`.
+    /// `setMIN()`: as [`Self::set_max`].
     pub fn set_min(&mut self) -> bool {
-        self.set_type(PmiToleranceType::Min);
-        true
+        self.set_flag_type(PmiToleranceType::Min)
     }
 
-    /// `setBasic()`.
+    /// `setBasic()`: as [`Self::set_max`].
     pub fn set_basic(&mut self) -> bool {
-        self.set_type(PmiToleranceType::Basic);
-        true
+        self.set_flag_type(PmiToleranceType::Basic)
     }
 
     fn reset_for_fit(&mut self) {
-        *self = Self {
-            has_tolerances: true,
-            ..Self::default()
-        };
+        self.reset();
+        self.has_tolerances = true;
     }
 
     fn resolve_side(class: &ToleranceClass, size_mm: f64, hole: bool) -> Option<FitSide> {
