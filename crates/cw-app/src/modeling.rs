@@ -991,7 +991,7 @@ impl Shell {
     }
 
     /// The selected sketch profiles: (sketch, profile index).
-    fn selected_profiles(&self) -> Vec<(EntryKey, usize)> {
+    pub(crate) fn selected_profiles(&self) -> Vec<(EntryKey, usize)> {
         let Some(doc) = self.app.documents.active() else {
             return Vec::new();
         };
@@ -1105,7 +1105,7 @@ impl Shell {
     }
 
     /// The selected construction axis: (origin, direction).
-    fn selected_axis(&self) -> Option<([f64; 3], [f64; 3])> {
+    pub(crate) fn selected_axis(&self) -> Option<([f64; 3], [f64; 3])> {
         self.selected_lines().into_iter().next()
     }
 
