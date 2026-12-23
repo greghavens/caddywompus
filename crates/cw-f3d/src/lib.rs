@@ -103,6 +103,7 @@ pub mod member_sets_generated;
 pub mod members;
 pub mod meta;
 pub mod migrate;
+pub mod migrators;
 pub mod prefix;
 pub mod preview;
 pub mod properties;
