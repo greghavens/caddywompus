@@ -87,6 +87,23 @@ impl TemporaryBRepManager {
         Ok(true)
     }
 
+    /// Mirrors a temporary body in the plane through `origin` with `normal`,
+    /// in place: every point maps to its mirror image and the body keeps its
+    /// sense (a solid stays a solid with outward normals). See
+    /// [`crate::kernel`]'s `mirror_body` for how each surface is carried.
+    ///
+    /// # Errors
+    /// An internal error (code 2) for a zero normal or a surface or curve
+    /// that refuses the reflection.
+    pub fn mirror(
+        &self,
+        body: &mut BRepBody,
+        origin: Point3,
+        normal: Vector3,
+    ) -> Result<(), BRepError> {
+        kernel::mirror_body(body, origin, normal)
+    }
+
     /// `deleteFaces(faces, deleteSpecifiedFaces)` (§8), the validation half: checks the
     /// array and returns the ids of the faces to delete from the single owning body. An
     /// element that is not a face cannot be expressed at this layer (the array carries

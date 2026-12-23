@@ -75,6 +75,26 @@ impl BRepBody {
         }
     }
 
+    /// A temporary body over a built topology whose slot 0 is the body: each
+    /// face marked reversed in the topology runs opposite its surface's
+    /// normal (`isParamReversed`), each sheet face is double-sided, and the
+    /// extent is the exact extent of the geometry.
+    #[must_use]
+    pub fn from_built_topology(topo: Topology) -> Self {
+        let mut body = Self::from_topology(topo, BoundingBox3::EMPTY);
+        for (slot, face) in body.topo.parts().faces.iter().enumerate() {
+            let slot = FaceId::new(slot as u32);
+            if face.reversed {
+                body.param_reversed.push(slot);
+            }
+            if face.sides == FaceSides::Sheet {
+                body.double_sided.push(slot);
+            }
+        }
+        body.extent = crate::extent::body_extent(&body);
+        body
+    }
+
     /// Replaces the whole topology (an operation that rebuilds the body): the face
     /// handles start over from the new topology's slots and the double-sided marks are
     /// dropped.
@@ -123,6 +143,29 @@ impl BRepBody {
         }
         // The topology's checker reads the face's own sense.
         let _ = self.topo.set_face_reversed(slot, true);
+    }
+
+    /// Turns a face over (handle): its normal runs the other way, so its
+    /// `isParamReversed` flag flips and each of its loops runs the other way
+    /// round. The surface is unchanged. Returns whether the handle resolved.
+    pub fn reverse_face_sense(&mut self, face: FaceId) -> bool {
+        let Some(slot) = self.face_slot(face) else {
+            return false;
+        };
+        let reversed = self.param_reversed.contains(&slot);
+        if reversed {
+            self.param_reversed.retain(|s| *s != slot);
+        } else {
+            self.param_reversed.push(slot);
+        }
+        let _ = self.topo.set_face_reversed(slot, !reversed);
+        let loops = self.topo.face_loops(slot).to_vec();
+        for l in loops {
+            cw_topology::repair::reverse_loop(&mut self.topo, l);
+        }
+        let parts = self.topo.parts().clone();
+        self.topo = Topology::from_parts(parts);
+        true
     }
 
     /// True when the face in topology slot `slot` runs opposite its surface's normal.
