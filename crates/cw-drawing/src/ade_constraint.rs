@@ -567,7 +567,7 @@ impl DimensionRecipe {
         self.settings.limit < self.groups.len() as u64
     }
 
-    fn is_valid_constraint(views: &[EngineViewData], c: &FungibleConstraint) -> bool {
+    pub(crate) fn is_valid_constraint(views: &[EngineViewData], c: &FungibleConstraint) -> bool {
         match &c.kind {
             ConstraintKind::Linear(l) => l.is_valid(views),
             ConstraintKind::Circular(_) => true,
