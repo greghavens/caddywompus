@@ -99,6 +99,11 @@ impl Interval {
         }
     }
 
+    /// The point a fraction `t` of the way from the low end to the high end.
+    pub fn interpolate(&self, t: f64) -> f64 {
+        (1.0 - t) * self.low + t * self.high
+    }
+
     /// The middle of the two ends.
     pub fn mid(&self) -> f64 {
         (self.high + self.low) * 0.5
