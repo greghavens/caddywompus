@@ -84,6 +84,9 @@ pub struct Material {
     pub(crate) poisson_ratio: f64,
     /// Thermal conductivity, kg·cm/(s³·K); the local thermal solve uses it.
     pub(crate) thermal_conductivity: f64,
+    /// The thermal expansion coefficient, 1/K; the local thermal stress
+    /// solve uses it.
+    pub(crate) thermal_expansion: f64,
 }
 
 /// The Poisson's ratio a material gets when none is given.
@@ -92,6 +95,10 @@ pub const DEFAULT_POISSON_RATIO: f64 = 0.3;
 /// The thermal conductivity a material gets when none is given, in
 /// kg·cm/(s³·K) (about 50 W/(m·K), a carbon steel).
 pub const DEFAULT_THERMAL_CONDUCTIVITY: f64 = 5000.0;
+
+/// The thermal expansion coefficient a material gets when none is given,
+/// 1/K (a carbon steel).
+pub const DEFAULT_THERMAL_EXPANSION: f64 = 1.2e-5;
 
 impl Material {
     /// A material with the given identity and values; the validity rules are
@@ -116,6 +123,7 @@ impl Material {
             ultimate_tensile_strength,
             poisson_ratio: DEFAULT_POISSON_RATIO,
             thermal_conductivity: DEFAULT_THERMAL_CONDUCTIVITY,
+            thermal_expansion: DEFAULT_THERMAL_EXPANSION,
         }
     }
 
@@ -143,6 +151,19 @@ impl Material {
     #[must_use]
     pub const fn thermal_conductivity(&self) -> f64 {
         self.thermal_conductivity
+    }
+
+    /// This material with thermal expansion coefficient `alpha`, 1/K.
+    #[must_use]
+    pub const fn with_thermal_expansion(mut self, alpha: f64) -> Self {
+        self.thermal_expansion = alpha;
+        self
+    }
+
+    /// The thermal expansion coefficient, 1/K.
+    #[must_use]
+    pub const fn thermal_expansion(&self) -> f64 {
+        self.thermal_expansion
     }
 
     /// The material name; readable back verbatim after an assignment.
@@ -195,6 +216,8 @@ impl Material {
             && (0.0..0.5).contains(&self.poisson_ratio)
             && self.thermal_conductivity.is_finite()
             && self.thermal_conductivity >= 0.0
+            && self.thermal_expansion.is_finite()
+            && self.thermal_expansion >= 0.0
     }
 
     /// Whether the material is valid for simulation at all: the air-like
