@@ -33,6 +33,8 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::RadiusDistance { .. } => "RadiusDistance",
         Constraint2D::SignedPointLineRadius { .. } => "SignedPointLineRadius",
         Constraint2D::SignedPointLineLimit { .. } => "SignedPointLineLimit",
+        Constraint2D::PointPointLimit { .. } => "PointPointLimit",
+        Constraint2D::PointLineLimit { .. } => "PointLineLimit",
         Constraint2D::PointOnLine { .. } => "PointOnLine",
         Constraint2D::MirroredPoints { .. } => "MirroredPoints",
         Constraint2D::CircleDistance { .. } => "CircleDistance",
@@ -243,6 +245,30 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 at_most: false,
             },
         ),
+        (
+            "PointPointLimit",
+            Constraint2D::PointPointLimit {
+                geom: geom(),
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(1.0, 0.0),
+                value: 2.0,
+                at_most: true,
+            },
+        ),
+        (
+            "PointLineLimit",
+            Constraint2D::PointLineLimit {
+                geom: geom(),
+                point: Local::pt(0.0, 1.0),
+                point_body: 0,
+                line1: Local::pt(0.0, 0.0),
+                line1_body: 1,
+                line2: Local::pt(1.0, 0.0),
+                line2_body: 1,
+                value: 2.0,
+                at_most: false,
+            },
+        ),
     ]
 }
 
@@ -257,10 +283,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 22);
+    assert_eq!(names.len(), 24);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 22);
+    assert_eq!(names.len(), 24);
 }
 
 #[test]
