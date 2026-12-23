@@ -46,13 +46,7 @@ fn need(law: Option<&Option<Law>>) -> Result<&Law> {
 
 /// The law's value at `t` as a position (the kernel's `evaluateR_P`).
 fn position(p: &mut dyn Problems, law: &Law, t: f64, side: Option<i32>) -> Result<[f64; 3]> {
-    if law.return_dim()? == 1 {
-        eval_p(p, law, &[PROBE], None)?;
-    }
-    if law.return_dim()? != 3 {
-        return Err(hard(0x17703));
-    }
-    three(&eval_p(p, law, &[t], side)?)
+    crate::frame::position_side(p, law, t, side)
 }
 
 /// The law's first derivative at `t` as a vector (the kernel's `evaluateDR_V`).
