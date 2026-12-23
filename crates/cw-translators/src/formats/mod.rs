@@ -19,6 +19,7 @@ pub mod preview;
 pub mod raster;
 pub mod sat;
 pub mod sketch_dxf;
+pub mod sketch_save_dxf;
 pub mod step;
 pub mod stl;
 pub mod system_fonts;
