@@ -21,7 +21,9 @@
 
 use std::collections::BTreeMap;
 
-use super::asset::{ApiAsset, ApiProperty, AssetKind, Choice, Connection, PropKind, PropValue};
+use super::asset::{
+    ApiAsset, ApiProperty, Aspect, AssetKind, Choice, Connection, PropKind, PropValue,
+};
 use super::library::{LibraryContent, MaterialLibraries, ids};
 use super::wide::Wide;
 use crate::error::Result;
@@ -80,6 +82,8 @@ struct Source<'a> {
     version_guid: &'a str,
     properties: Vec<&'a StoreProperty>,
     thumbnail: Option<&'a [u8]>,
+    thumbnail_paths: &'a [String],
+    hidden: bool,
 }
 
 struct Converter<'a> {
@@ -90,7 +94,7 @@ struct Converter<'a> {
     language: Option<&'a Localization>,
 }
 
-fn schema_type(schemas: &BTreeMap<String, Schema>, name: &str) -> String {
+pub(crate) fn schema_type(schemas: &BTreeMap<String, Schema>, name: &str) -> String {
     let mut next = Some(name.to_owned());
     while let Some(n) = next.take() {
         let Some(s) = schemas.get(&n) else { break };
@@ -186,6 +190,7 @@ fn stored_value(v: &StoreValue, kind: PropKind) -> (PropValue, Option<String>) {
     let mut floats = Vec::new();
     let mut ints = Vec::new();
     let mut colors = Vec::new();
+    let mut vectors = Vec::new();
     let mut text = None;
     let mut boolean = None;
     for x in &items {
@@ -208,7 +213,8 @@ fn stored_value(v: &StoreValue, kind: PropKind) -> (PropValue, Option<String>) {
                 floats.push(*value);
             }
             StoreValue::Color(c) => colors.push(*c),
-            StoreValue::Vector(_) | StoreValue::Multi(_) => {}
+            StoreValue::Vector(v) => vectors.push(*v),
+            StoreValue::Multi(_) => {}
         }
     }
     let value = match kind {
@@ -220,6 +226,7 @@ fn stored_value(v: &StoreValue, kind: PropKind) -> (PropValue, Option<String>) {
         PropKind::Color => PropValue::Colors(colors),
         PropKind::Texture | PropKind::Hidden => match text {
             Some(t) => PropValue::Str(t),
+            None if !vectors.is_empty() => PropValue::Vectors(vectors),
             None => PropValue::None,
         },
     };
@@ -268,6 +275,8 @@ impl<'a> Converter<'a> {
         a.version_guid = src.version_guid.to_owned();
         a.library_id = self.library_id.to_owned();
         a.thumbnail = src.thumbnail.map(<[u8]>::to_vec);
+        a.thumbnail_paths = src.thumbnail_paths.to_vec();
+        a.hidden = src.hidden;
         let stored: BTreeMap<&str, &StoreProperty> =
             src.properties.iter().map(|p| (p.id.as_str(), *p)).collect();
         let decls = chain_properties(self.schemas, src.schema).unwrap_or_default();
@@ -340,18 +349,34 @@ impl<'a> Converter<'a> {
                     .filter(|n| self.types.get(n.as_str()).is_some_and(|x| x == t))
                     .collect::<Vec<_>>()
             };
+            let mut used: Vec<(&String, Aspect)> = Vec::new();
             if let Some(n) = typed("materialappearance").first() {
                 a.appearance = self
                     .convert(n, AssetKind::Appearance, depth + 1)
                     .map(Box::new);
+                if a.appearance.is_some() {
+                    used.push((n, Aspect::Appearance));
+                }
             }
             for t in ["Structural", "Thermal", "Fatigue"] {
                 if let Some(n) = typed(t).first()
                     && let Some(part) = self.convert(n, AssetKind::Material, depth + 1)
                 {
+                    used.push((n, Aspect::Part(a.parts.len())));
                     a.parts.push(part);
                 }
             }
+            // The links in their stored order; the rest are kept as other aspects.
+            let mut order = Vec::new();
+            for n in &aspects {
+                if let Some((_, x)) = used.iter().find(|(u, _)| std::ptr::eq(*u, n)) {
+                    order.push(*x);
+                } else if let Some(o) = self.convert(n, AssetKind::Material, depth + 1) {
+                    order.push(Aspect::Other(a.other_aspects.len()));
+                    a.other_aspects.push(o);
+                }
+            }
+            a.aspects = order;
         }
         Some(a)
     }
@@ -387,6 +412,8 @@ fn store_source(a: &StoreAsset) -> Source<'_> {
         version_guid: &a.version_guid,
         properties: a.properties.iter().collect(),
         thumbnail: None,
+        thumbnail_paths: &a.thumbnails,
+        hidden: a.hidden != 0,
     }
 }
 
@@ -508,6 +535,11 @@ pub fn package_content(pkg: &NativePackage, display_name: &str) -> LibraryConten
                 version_guid: text_of(a, "VersionGUID"),
                 properties: a.instance.iter().collect(),
                 thumbnail,
+                thumbnail_paths: &l[2],
+                hidden: matches!(
+                    a.property("Hidden").and_then(|p| p.value.as_ref()),
+                    Some(StoreValue::Bool(b)) if *b != 0
+                ),
             },
         );
         order.push(a.entry.id.as_str());

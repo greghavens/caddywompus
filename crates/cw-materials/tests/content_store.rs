@@ -197,3 +197,40 @@ fn library_package_records_and_contents_encode_to_their_bytes() {
         );
     }
 }
+
+#[test]
+fn library_packages_reopen_rewrite_and_decode_the_same() {
+    use cw_materials::libpackage::{PackageFile, PackageLibrary};
+    use cw_materials::matlib::MatLib;
+    let Some(dir) = std::env::var_os("CW_TEST_LIBRARY_PACKAGES") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let id = "3C7662D2-1441-4D2C-8CF9-1EC6E8BBF2FB";
+    let zip =
+        MatLib::parse(&std::fs::read(dir.join("Nonlinear Material Library")).unwrap()).unwrap();
+    // Closing an untouched package gives back the same container.
+    let same = PackageFile::open(zip.clone(), id)
+        .unwrap()
+        .finish()
+        .unwrap();
+    assert_eq!(same, zip);
+    let decode = |z: &MatLib| {
+        PackageLibrary::decode(id, |m| z.member(&format!("{id}/{m}")).map(<[u8]>::to_vec)).unwrap()
+    };
+    let lib = decode(&zip);
+    let mut file = PackageFile::open(zip, id).unwrap();
+    for a in &lib.assets {
+        file.put(a, &lib.schemas).unwrap();
+    }
+    let first = lib.assets[0].entry.id.clone();
+    assert!(file.remove(&first).unwrap());
+    let back = decode(&file.finish().unwrap());
+    assert_eq!(back.assets.len(), lib.assets.len() - 1);
+    for (a, b) in lib.assets[1..].iter().zip(&back.assets) {
+        assert_eq!(
+            (&a.entry.id, &a.definition, &a.instance),
+            (&b.entry.id, &b.definition, &b.instance)
+        );
+    }
+}

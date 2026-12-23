@@ -55,6 +55,8 @@ pub enum PropValue {
     Floats(Vec<f64>),
     /// Colours as RGBA channels in 0..1.
     Colors(Vec<[f64; 4]>),
+    /// Three-component vectors (stored, never shown).
+    Vectors(Vec<[f64; 3]>),
     /// The stored integer of a choice.
     Choice(i64),
     /// No value (texture slots, hidden kinds).
@@ -248,6 +250,10 @@ pub struct ApiAsset {
     pub library_id: String,
     /// Thumbnail image bytes.
     pub thumbnail: Option<Vec<u8>>,
+    /// The stored thumbnail paths, in stored order.
+    pub thumbnail_paths: Vec<String>,
+    /// The stored hidden flag.
+    pub hidden: bool,
     /// Properties in table order.
     pub properties: Vec<ApiProperty>,
     /// For a material: the linked Structural, Thermal and Fatigue sub-assets, in that order
@@ -255,6 +261,24 @@ pub struct ApiAsset {
     pub parts: Vec<ApiAsset>,
     /// For a material: its linked appearance.
     pub appearance: Option<Box<ApiAsset>>,
+    /// For a material: the stored order of its `physmat_aspects` links, naming the
+    /// appearance and the parts (by index into [`Self::parts`]).
+    pub aspects: Vec<Aspect>,
+    /// For a material: linked assets that are neither its appearance nor one of its parts
+    /// (a second link of a part's type, or a type such as `Nonlinear`), in stored order.
+    pub other_aspects: Vec<ApiAsset>,
+}
+
+/// One link of a material's `physmat_aspects` list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aspect {
+    /// The linked appearance.
+    Appearance,
+    /// A part, by index into the material's parts.
+    Part(usize),
+    /// Another linked asset (one the API does not list as a part), by index into the
+    /// material's other aspects.
+    Other(usize),
 }
 
 impl ApiAsset {
@@ -274,9 +298,13 @@ impl ApiAsset {
             revision: 1,
             library_id: String::new(),
             thumbnail: None,
+            thumbnail_paths: Vec::new(),
+            hidden: false,
             properties: Vec::new(),
             parts: Vec::new(),
             appearance: None,
+            aspects: Vec::new(),
+            other_aspects: Vec::new(),
         }
     }
 

@@ -582,6 +582,119 @@ impl PackageLibrary {
     }
 }
 
+/// A library package opened for editing: its container, its two record streams and its
+/// table of contents.
+///
+/// Writing an asset frees its old definition and instance records (when it had them), then
+/// writes the new definition record and the new instance record in that order, each into
+/// the first free run long enough for it. Closing chains the free blocks of each stream,
+/// writes the table of contents in id byte order and replaces the three members in the
+/// container; every other member is kept as it was.
+#[derive(Debug, Clone)]
+pub struct PackageFile {
+    container: crate::matlib::MatLib,
+    library_id: String,
+    definitions: BlockStreamWriter,
+    instances: BlockStreamWriter,
+    toc: BTreeMap<String, TocEntry>,
+}
+
+impl PackageFile {
+    fn member_name(&self, m: &str) -> String {
+        format!("{}/{m}", self.library_id)
+    }
+
+    /// Open the package whose library folder is `library_id`.
+    ///
+    /// # Errors
+    /// A stream or the table of contents is missing or malformed.
+    pub fn open(container: crate::matlib::MatLib, library_id: &str) -> Result<Self> {
+        let get = |m: &str| {
+            container
+                .member(&format!("{library_id}/{m}"))
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| bad(&format!("no {m} member")))
+        };
+        let definitions = BlockStreamWriter::open(get(members::DEFINITIONS)?)?;
+        let instances = BlockStreamWriter::open(get(members::INSTANCES)?)?;
+        let toc = table_of_contents(&get(members::TABLE_OF_CONTENTS)?)?
+            .into_iter()
+            .map(|e| (e.id.clone(), e))
+            .collect();
+        Ok(Self {
+            container,
+            library_id: library_id.to_owned(),
+            definitions,
+            instances,
+            toc,
+        })
+    }
+
+    /// The table-of-contents entries, in id byte order.
+    pub fn entries(&self) -> impl Iterator<Item = &TocEntry> {
+        self.toc.values()
+    }
+
+    /// Write `asset` (encoded with `schemas`), replacing any asset with the same id.
+    ///
+    /// # Errors
+    /// The asset does not follow its schema chain, or an old record chain is broken.
+    pub fn put(&mut self, asset: &PackageAsset, schemas: &BTreeMap<String, Schema>) -> Result<()> {
+        let (d, i) = asset.encode(schemas)?;
+        if let Some(old) = self.toc.get(&asset.entry.id) {
+            let (od, oi) = (old.definition_block, old.instance_block);
+            if od != u32::MAX {
+                self.definitions.free(od)?;
+            }
+            if oi != u32::MAX {
+                self.instances.free(oi)?;
+            }
+        }
+        let mut entry = asset.entry.clone();
+        entry.definition_block = self.definitions.write(&d);
+        entry.instance_block = self.instances.write(&i);
+        self.toc.insert(entry.id.clone(), entry);
+        Ok(())
+    }
+
+    /// Remove the asset `id`, freeing its records; false when there is none.
+    ///
+    /// # Errors
+    /// A record chain is broken.
+    pub fn remove(&mut self, id: &str) -> Result<bool> {
+        let Some(old) = self.toc.remove(id) else {
+            return Ok(false);
+        };
+        self.definitions.free(old.definition_block)?;
+        self.instances.free(old.instance_block)?;
+        Ok(true)
+    }
+
+    /// Close the streams and return the updated container.
+    ///
+    /// # Errors
+    /// A table-of-contents string is too long.
+    pub fn finish(self) -> Result<crate::matlib::MatLib> {
+        let entries: Vec<TocEntry> = self.toc.values().cloned().collect();
+        let toc = encode_table_of_contents(&entries)?;
+        let names = [
+            self.member_name(members::DEFINITIONS),
+            self.member_name(members::INSTANCES),
+            self.member_name(members::TABLE_OF_CONTENTS),
+        ];
+        let data = [self.definitions.finish(), self.instances.finish(), toc];
+        let mut container = self.container;
+        for (name, bytes) in names.into_iter().zip(data) {
+            match container.members.iter_mut().find(|m| m.name == name) {
+                Some(m) => m.data = bytes,
+                None => container
+                    .members
+                    .push(crate::matlib::Member { name, data: bytes }),
+            }
+        }
+        Ok(container)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

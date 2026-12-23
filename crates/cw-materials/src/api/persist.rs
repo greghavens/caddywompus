@@ -16,7 +16,9 @@ use std::path::Path;
 use cw_math::{Matrix4, Point3, Vector3};
 
 use super::appearance::texture_props;
-use super::asset::{ApiAsset, ApiProperty, AssetKind, Choice, Connection, PropKind, PropValue};
+use super::asset::{
+    ApiAsset, ApiProperty, Aspect, AssetKind, Choice, Connection, PropKind, PropValue,
+};
 use super::design::{BodyRecord, DesignEntry, DesignState};
 use super::texmap::{BodyKind, Layer2d, TextureMapping, WoodLayer};
 use super::wide::Wide;
@@ -124,6 +126,10 @@ fn w_value(out: &mut String, v: &PropValue) {
             out.push_str("{\"colors\":");
             w_list(out, v, |o, c| w_list(o, c, |o2, f| w_f64(o2, *f)));
         }
+        PropValue::Vectors(v) => {
+            out.push_str("{\"vectors\":");
+            w_list(out, v, |o, c| w_list(o, c, |o2, f| w_f64(o2, *f)));
+        }
         PropValue::Choice(c) => {
             let _ = write!(out, "{{\"choice\":{c}");
         }
@@ -189,7 +195,11 @@ fn w_asset(out: &mut String, a: &ApiAsset) {
         let _ = write!(out, ",\"{k}\":");
         w_str(out, v);
     }
-    for (k, list) in [("keywords", &a.keywords), ("categories", &a.categories)] {
+    for (k, list) in [
+        ("keywords", &a.keywords),
+        ("categories", &a.categories),
+        ("thumbnail_paths", &a.thumbnail_paths),
+    ] {
         let _ = write!(out, ",\"{k}\":");
         w_list(out, list, |o, s| w_str(o, s));
     }
@@ -201,8 +211,8 @@ fn w_asset(out: &mut String, a: &ApiAsset) {
     });
     let _ = write!(
         out,
-        ",\"version\":{},\"revision\":{}",
-        a.version, a.revision
+        ",\"version\":{},\"revision\":{},\"hidden\":{}",
+        a.version, a.revision, a.hidden
     );
     out.push_str(",\"thumbnail\":");
     match &a.thumbnail {
@@ -211,8 +221,20 @@ fn w_asset(out: &mut String, a: &ApiAsset) {
     }
     out.push_str(",\"properties\":");
     w_list(out, &a.properties, w_property);
+    out.push_str(",\"other_aspects\":");
+    w_list(out, &a.other_aspects, w_asset);
     out.push_str(",\"parts\":");
     w_list(out, &a.parts, w_asset);
+    out.push_str(",\"aspects\":");
+    w_list(out, &a.aspects, |o, x| match x {
+        Aspect::Appearance => o.push_str("\"appearance\""),
+        Aspect::Part(i) => {
+            let _ = write!(o, "{i}");
+        }
+        Aspect::Other(i) => {
+            let _ = write!(o, "\"other:{i}\"");
+        }
+    });
     out.push_str(",\"appearance\":");
     match &a.appearance {
         Some(app) => w_asset(out, app),
@@ -284,7 +306,7 @@ fn collect_images(a: &ApiAsset, paths: &mut Vec<String>) {
             }
         }
     }
-    for part in &a.parts {
+    for part in a.parts.iter().chain(&a.other_aspects) {
         collect_images(part, paths);
     }
     if let Some(app) = &a.appearance {
@@ -488,6 +510,19 @@ fn r_value(j: &Json) -> Result<PropValue> {
             .collect::<Result<_>>()?;
         return Ok(PropValue::Colors(colors));
     }
+    if let Some(v) = j.get("vectors") {
+        let vectors = as_arr(v)?
+            .iter()
+            .map(|c| {
+                let c = as_arr(c)?;
+                if c.len() != 3 {
+                    return Err(err("vector needs three components"));
+                }
+                Ok([num(&c[0])?, num(&c[1])?, num(&c[2])?])
+            })
+            .collect::<Result<_>>()?;
+        return Ok(PropValue::Vectors(vectors));
+    }
     if let Some(v) = j.get("choice") {
         return Ok(PropValue::Choice(int(v)?));
     }
@@ -582,15 +617,33 @@ fn r_asset(j: &Json) -> Result<ApiAsset> {
         revision: r_u32(j, "revision")?,
         library_id: r_str(j, "library_id")?,
         thumbnail,
+        thumbnail_paths: r_strs(j, "thumbnail_paths")?,
+        hidden: matches!(get(j, "hidden")?, Json::Bool(true)),
         properties: arr(j, "properties")?
             .iter()
             .map(r_property)
+            .collect::<Result<_>>()?,
+        other_aspects: arr(j, "other_aspects")?
+            .iter()
+            .map(r_asset)
             .collect::<Result<_>>()?,
         parts: arr(j, "parts")?
             .iter()
             .map(r_asset)
             .collect::<Result<_>>()?,
         appearance,
+        aspects: arr(j, "aspects")?
+            .iter()
+            .map(|x| match x {
+                Json::Str(s) if s == "appearance" => Ok(Aspect::Appearance),
+                Json::Str(s) if s.starts_with("other:") => {
+                    Ok(Aspect::Other(s[6..].parse().map_err(|_| err("aspect"))?))
+                }
+                n => Ok(Aspect::Part(
+                    usize::try_from(int(n)?).map_err(|_| err("aspect"))?,
+                )),
+            })
+            .collect::<Result<_>>()?,
     })
 }
 
@@ -658,7 +711,7 @@ fn rewrite_images(a: &mut ApiAsset, map: &BTreeMap<String, String>) {
             }
         }
     }
-    for part in &mut a.parts {
+    for part in a.parts.iter_mut().chain(&mut a.other_aspects) {
         rewrite_images(part, map);
     }
     if let Some(app) = &mut a.appearance {
