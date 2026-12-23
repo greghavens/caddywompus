@@ -1055,11 +1055,11 @@ fn rip_geometry_checks_unmodeled() {
     assert!(features.add(input).is_ok());
 }
 
-/// SM-36: corner closure naming is modeled by convention — first plain
-/// `Corner`, nth `Corner{n}` — the flange/hem analogy; no corner-name
-/// measurement exists.
+/// SM-36: corner closure default naming — base name `Corner Closure` verified
+/// (the `DcCornerFeature::make` factory resolves the string-table key
+/// `CornerFeature` with the built-in fallback `Corner Closure`); first plain,
+/// nth `Corner Closure{n}` per the inherited per-metatype counter.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn corner_default_naming() {
     use cw_sheetmetal::corner::CornerClosureFeatures;
     use cw_sheetmetal::enums::CornerClosureTypes;
@@ -1072,14 +1072,14 @@ fn corner_default_naming() {
     let mut input = input;
     input.set_closure_type(CornerClosureTypes::TwoBend);
     let first = features.add(input).unwrap();
-    assert_eq!(first.name(), "Corner");
+    assert_eq!(first.name(), "Corner Closure");
 
     let mut input = features
         .create_corner_closure_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
         .unwrap();
     input.set_closure_type(CornerClosureTypes::TwoBend);
     let second = features.add(input).unwrap();
-    assert_eq!(second.name(), "Corner2");
+    assert_eq!(second.name(), "Corner Closure2");
 }
 
 /// SM-37: the corner geometry checks and the kind recompute are unmodeled —
@@ -1202,10 +1202,11 @@ fn join_toolkit_kind_mapping() {
     assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Round), 2);
 }
 
-/// SM-41: join naming is modeled by convention — first plain `JoinByBend`, nth
-/// `JoinByBend{n}` — the flange/hem analogy; no join-name measurement exists.
+/// SM-41: join default naming — base name `Join by bend` verified (the
+/// `DcJoinByBendFeature::make` factory resolves the string-table key
+/// `JoinByBendFeature` with the built-in fallback `Join by bend`); first plain,
+/// nth `Join by bend{n}` per the inherited per-metatype counter.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn join_default_naming() {
     use cw_sheetmetal::join::JoinByBendFeatures;
     use cw_topology::EdgeId;
@@ -1215,18 +1216,19 @@ fn join_default_naming() {
         .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
         .unwrap();
     let first = features.add(input).unwrap();
-    assert_eq!(first.name(), "JoinByBend");
+    assert_eq!(first.name(), "Join by bend");
     let input = features
         .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
         .unwrap();
     let second = features.add(input).unwrap();
-    assert_eq!(second.name(), "JoinByBend2");
+    assert_eq!(second.name(), "Join by bend2");
 }
 
-/// SM-42: fold naming is modeled by convention — first plain `Fold`, nth
-/// `Fold{n}` — the flange/hem analogy; no fold-name measurement exists.
+/// SM-42: fold default naming — base name `Fold` verified (the
+/// `DcSheetMetalFoldFeature::make` factory resolves the string-table key
+/// `FeatureSheetmetalSheetMetalFold` with the built-in fallback `Fold`); first
+/// plain, nth `Fold{n}` per the inherited per-metatype counter.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn fold_default_naming() {
     use cw_sheetmetal::enums::FoldBendLinePositionTypes;
     use cw_sheetmetal::fold::{FoldFeatures, FoldSketchLineId};
