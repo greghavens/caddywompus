@@ -1299,6 +1299,18 @@ impl Shell {
         } else {
             Color32::BLACK
         };
+        // Bodies show the root component's appearance, or its material's.
+        let body_color = self.app.documents.active().and_then(|d| {
+            let design = d.design();
+            let material = design
+                .component_material(design.root_component_key())
+                .unwrap_or_default();
+            let appearance = design
+                .appearance(&cw_design::assets::AppearanceOwner::Root)
+                .ok()
+                .flatten();
+            crate::materials::libraries().body_color(&material, appearance.as_deref())
+        });
         crate::modeling::paint_bodies(
             &painter,
             &meshes,
@@ -1308,6 +1320,7 @@ impl Shell {
             &selected,
             hovered.as_deref(),
             model_edge,
+            body_color,
         );
         for (i, prim) in prims.iter().enumerate() {
             let id = prim.entity.as_ref().map(|e| e.id().to_owned());
