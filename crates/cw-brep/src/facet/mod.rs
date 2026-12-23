@@ -5,6 +5,7 @@ pub mod discontinuity;
 pub mod edge;
 pub mod grid;
 pub mod refinement;
+pub mod spline_grid;
 pub mod stdsort;
 pub mod subdivide;
 
