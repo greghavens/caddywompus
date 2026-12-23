@@ -2078,6 +2078,7 @@ dependencies = [
  "cw-math",
  "cw-pim",
  "cw-sketch",
+ "cw-topology",
  "cw-units",
  "fancy-regex",
  "serde",
