@@ -315,7 +315,8 @@ impl JoinBendFeature {
         self.id
     }
 
-    /// The timeline name (modeled by convention — UNCERTAIN SM-41).
+    /// The timeline name (base name "Join by bend" verified; first plain, nth
+    /// "Join by bend{n}" per the per-metatype counter).
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -464,12 +465,15 @@ impl JoinByBendFeatures {
             );
         }
         self.count += 1;
-        // Naming by the flange/hem convention (first plain, nth "JoinByBend{n}")
-        // — unmeasured for joins (UNCERTAIN SM-41).
+        // Base name "Join by bend" verified: the `DcJoinByBendFeature::make`
+        // factory resolves the string-table key "JoinByBendFeature" with the
+        // built-in fallback "Join by bend" and writes it to the feature's name
+        // member; the inherited `featureBaseName(true)` composes it with the
+        // per-metatype counter (first plain, nth "Join by bend{n}").
         let name = if self.count <= 1 {
-            "JoinByBend".to_owned()
+            "Join by bend".to_owned()
         } else {
-            format!("JoinByBend{}", self.count)
+            format!("Join by bend{}", self.count)
         };
         let feature = JoinBendFeature {
             id: JoinBendId::new(self.features.len() as u32),
@@ -527,8 +531,9 @@ mod tests {
 
     #[test]
     fn add_copies_edges_and_naming() {
-        // §11: the feature carries the input's edges; naming by convention
-        // (UNCERTAIN SM-41).
+        // §11: the feature carries the input's edges; base name "Join by bend"
+        // verified (the make-factory fallback for the "JoinByBendFeature" key),
+        // first plain, nth "Join by bend{n}".
         let mut features = JoinByBendFeatures::new();
         let input = features
             .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
@@ -536,15 +541,15 @@ mod tests {
         let first = features.add(input).unwrap();
         assert_eq!(first.edge_one(), EdgeId::new(1));
         assert_eq!(first.edge_two(), EdgeId::new(2));
-        assert_eq!(first.name(), "JoinByBend");
+        assert_eq!(first.name(), "Join by bend");
         assert_eq!(first.id(), JoinBendId::new(0));
         let input = features
             .create_join_by_bend_feature_input(Some(EdgeId::new(3)), Some(EdgeId::new(4)))
             .unwrap();
         let second = features.add(input).unwrap();
-        assert_eq!(second.name(), "JoinByBend2");
+        assert_eq!(second.name(), "Join by bend2");
         assert_eq!(features.count(), 2);
-        assert!(features.item_by_name("JoinByBend2").is_some());
+        assert!(features.item_by_name("Join by bend2").is_some());
         // The edge setters apply immediately (the roll-back is Fusion-side).
         let mut feature = features
             .add(
