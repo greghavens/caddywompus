@@ -787,7 +787,9 @@ fn same_recipe_data(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recipe_data::{BodyRecipeData, BoundedFaceRecipeData, FaceRecipeData};
+    use crate::recipe_data::{
+        BodyRecipeData, BoundedFaceRecipeData, EdgeRecipeData, FaceRecipeData, VertexRecipeData,
+    };
 
     #[derive(Default)]
     struct Stream {
@@ -962,5 +964,148 @@ mod tests {
         assert_eq!(tags[0][0].operation_ids, vec![1, 2]);
         assert_eq!(tags[1][0].operation_ids, vec![3, 50]);
         assert!(!r.prepend_operation_ids(&[50], &BTreeSet::from([77])));
+    }
+
+    fn edge_recipe(faces: Vec<(&str, &[i32])>, vertex_tags: Vec<(&str, &[i32])>) -> Recipe {
+        let mut tags = vec![info(vec![entry("e", &[1])])];
+        let mut adjacent_faces = Vec::new();
+        for (p, ops) in faces {
+            adjacent_faces.push(FaceRecipeData::new(tags.len() as i32, -1));
+            tags.push(info(vec![entry(p, ops)]));
+        }
+        let mut adjacent_vertices = Vec::new();
+        for (p, ops) in vertex_tags {
+            adjacent_vertices.push(VertexRecipeData::new(
+                tags.len() as i32,
+                Vec::new(),
+                Vec::new(),
+                BTreeMap::new(),
+            ));
+            tags.push(info(vec![entry(p, ops)]));
+        }
+        let data = EdgeRecipeData::new(0, -1, -1, adjacent_faces, adjacent_vertices);
+        Recipe::with(tags, Vec::new(), Some(RecipeData::Edge(data)))
+    }
+
+    #[test]
+    fn faces_are_the_same_fully_or_partly() {
+        let a = face_recipe();
+        let mut c = -1;
+        assert!(is_same_recipe(&a, &face_recipe(), &mut c, false));
+        assert_eq!(c, 1);
+        let b = Recipe::with(
+            vec![info(vec![entry("7", &[1, 2]), entry("x", &[9])])],
+            Vec::new(),
+            Some(RecipeData::Face(FaceRecipeData::new(0, 0))),
+        );
+        assert!(is_same_recipe(&a, &b, &mut c, false));
+        assert_eq!(c, 3);
+        let d = Recipe::with(
+            vec![info(vec![entry("z", &[9])])],
+            Vec::new(),
+            Some(RecipeData::Face(FaceRecipeData::new(0, 0))),
+        );
+        assert!(!is_same_recipe(&a, &d, &mut c, false));
+        assert_eq!(c, 0);
+    }
+
+    #[test]
+    fn kinds_must_agree_and_bodies_are_never_the_same() {
+        let mut c = 5;
+        let e = edge_recipe(vec![("f", &[2])], vec![]);
+        assert!(!is_same_recipe(&face_recipe(), &e, &mut c, false));
+        assert_eq!(c, 0);
+        let body = || {
+            Recipe::with(
+                vec![info(vec![entry("1", &[1])])],
+                Vec::new(),
+                Some(RecipeData::Body(BodyRecipeData::new(0, -1))),
+            )
+        };
+        assert!(!is_same_recipe(&body(), &body(), &mut c, false));
+        assert!(!is_same_recipe(
+            &Recipe::new(),
+            &Recipe::new(),
+            &mut c,
+            false
+        ));
+    }
+
+    #[test]
+    fn edges_match_faces_in_any_order_and_vertices_too() {
+        let a = edge_recipe(
+            vec![("f", &[2]), ("g", &[3])],
+            vec![("v", &[4]), ("w", &[5])],
+        );
+        let b = edge_recipe(
+            vec![("g", &[3]), ("f", &[2])],
+            vec![("v", &[4]), ("w", &[5])],
+        );
+        let swapped = edge_recipe(
+            vec![("f", &[2]), ("g", &[3])],
+            vec![("w", &[5]), ("v", &[4])],
+        );
+        let mut c = 0;
+        assert!(is_same_recipe(&a, &b, &mut c, false));
+        assert_eq!(c, 1);
+        // A vertex is only compared with the vertex at the same tag index.
+        assert!(!is_same_recipe(&a, &swapped, &mut c, false));
+        let fewer = edge_recipe(vec![("f", &[2])], vec![("v", &[4]), ("w", &[5])]);
+        assert!(!is_same_recipe(&a, &fewer, &mut c, false));
+        let no_vertices = edge_recipe(vec![("f", &[2]), ("g", &[3])], vec![]);
+        assert!(is_same_recipe(&a, &no_vertices, &mut c, false));
+        assert_eq!(c, 1);
+        let other_vertex = edge_recipe(
+            vec![("f", &[2]), ("g", &[3])],
+            vec![("v", &[4]), ("q", &[6])],
+        );
+        assert!(!is_same_recipe(&a, &other_vertex, &mut c, false));
+    }
+
+    #[test]
+    fn an_edge_whose_own_tag_differs_is_not_the_same() {
+        let a = edge_recipe(vec![("f", &[2])], vec![]);
+        let mut b = edge_recipe(vec![("f", &[2])], vec![]);
+        if let Some(s) = b.storage_mut() {
+            s.tags[0] = info(vec![entry("e", &[1]), entry("extra", &[8])]);
+        }
+        let mut c = 0;
+        assert!(!is_same_recipe(&a, &b, &mut c, false));
+    }
+
+    #[test]
+    fn the_free_functions_forward_and_handle_no_recipe() {
+        let mut ids = Vec::new();
+        let mut lwd = Vec::new();
+        assert!(!get_operation_ids_from_recipe(None, &mut ids, &mut lwd));
+        let r = face_recipe();
+        assert!(get_operation_ids_from_recipe(Some(&r), &mut ids, &mut lwd));
+        assert!(!ids.is_empty());
+        let mut all = Vec::new();
+        get_tagdata_from_recipe(&r, &mut all);
+        assert_eq!(all.len(), 2);
+        assert!(is_face_recipe(Some(&r)) && !is_face_recipe(None) && !is_edge_recipe(Some(&r)));
+        let mut out = Some(b"stale".to_vec());
+        assert!(!save_to_string(&mut out, None));
+        assert!(out.is_none());
+        assert!(save_to_string(&mut out, Some(&r)));
+        let text = out.unwrap();
+        let (ok, back) = restore_from_string(Some(&text));
+        assert!(ok);
+        assert_eq!(back.unwrap(), r);
+        assert_eq!(restore_from_string(None), (false, None));
+    }
+
+    #[test]
+    fn migrating_moves_secondary_ids_into_approach_ids() {
+        let mut r = Recipe::with(
+            vec![info(vec![TagData::new(b"7", 42, vec![1], 3)])],
+            vec![info(vec![TagData::new(b"8", 9, vec![1], 0)])],
+            Some(RecipeData::Face(FaceRecipeData::new(0, 0))),
+        );
+        migrate_secondary_id_to_approach_id(&mut r);
+        let tags = r.get_tags().unwrap();
+        assert_eq!((tags[0][0].secondary_id, tags[0][0].approach_id), (0, 42));
+        assert_eq!(r.get_lwd_tags().unwrap()[0][0].secondary_id, 9);
     }
 }
