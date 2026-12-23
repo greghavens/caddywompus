@@ -853,10 +853,13 @@ impl ConstraintSystem {
                     line2: *line2,
                     value: 0.0,
                 };
-                let parallel = Constraint2D::Parallel {
+                // The stick's copy of the line direction keeps a zero angle to it (the same
+                // sense).
+                let parallel = Constraint2D::DirectionAngle {
                     geom: pair(lb, s),
                     dir1: Local::dir(line2.x - line1.x, line2.y - line1.y),
                     dir2: lp(d.unit()),
+                    value: 0.0,
                 };
                 let origin = Local::pt(0.0, 0.0);
                 if self.radii_fixed(c) {
