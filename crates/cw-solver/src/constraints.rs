@@ -173,6 +173,18 @@ pub enum Constraint2D {
         line2_body: usize,
         value: f64,
     },
+    /// Line-line distance between line `a1 a2` on body a and line `b1 b2` on body b,
+    /// compared by absolute value. It is solved through pieces: the two lines parallel and
+    /// the distance from `a1` to line b (see the compound build). Its own two residual rows
+    /// are that distance minus `|value|` and the lines' angle from parallel (angular).
+    LineLineDistance {
+        geom: BodyPair,
+        a1: Local,
+        a2: Local,
+        b1: Local,
+        b2: Local,
+        value: f64,
+    },
     /// Angle between two directions over `(body1, dir1, body2, dir2, value)`. The residual
     /// is the unsigned angle between the unit directions minus the magnitude of the target
     /// normalised into (-π, π]: the sense of the turn is not checked.
@@ -254,6 +266,7 @@ impl Constraint2D {
         match self {
             Self::PointPointDistance { geom, .. }
             | Self::PointLineDistance { geom, .. }
+            | Self::LineLineDistance { geom, .. }
             | Self::DirectionAngle { geom, .. }
             | Self::EqualRadii { geom }
             | Self::CoincidentPoints { geom, .. }
@@ -285,7 +298,7 @@ impl Constraint2D {
     #[must_use]
     pub fn rows(&self) -> usize {
         match self {
-            Self::MirroredPoints { .. } => 2,
+            Self::MirroredPoints { .. } | Self::LineLineDistance { .. } => 2,
             _ => 1,
         }
     }
@@ -302,6 +315,7 @@ impl Constraint2D {
                 | Self::Perpendicular { .. }
                 | Self::AngleLimit { .. }
         ) && row == 0
+            || matches!(self, Self::LineLineDistance { .. }) && row == 1
     }
 
     /// Number of equation rows the numeric solver drives to zero ([`Self::equations`]).
@@ -311,7 +325,9 @@ impl Constraint2D {
     #[must_use]
     pub fn eq_rows(&self) -> usize {
         match self {
-            Self::CoincidentPoints { .. } | Self::MirroredPoints { .. } => 2,
+            Self::CoincidentPoints { .. }
+            | Self::MirroredPoints { .. }
+            | Self::LineLineDistance { .. } => 2,
             _ => 1,
         }
     }
@@ -320,6 +336,7 @@ impl Constraint2D {
     #[must_use]
     pub fn eq_row_is_angular(&self, row: usize) -> bool {
         matches!(self, Self::DirectionAngle { .. }) && row == 0
+            || matches!(self, Self::LineLineDistance { .. }) && row == 1
     }
 
     /// The target value of a value-carrying constraint.
@@ -328,6 +345,7 @@ impl Constraint2D {
         match self {
             Self::PointPointDistance { value, .. }
             | Self::PointLineDistance { value, .. }
+            | Self::LineLineDistance { value, .. }
             | Self::DirectionAngle { value, .. } => Some(*value),
             _ => None,
         }
@@ -346,6 +364,7 @@ impl Constraint2D {
             self,
             Self::PointPointDistance { .. }
                 | Self::PointLineDistance { .. }
+                | Self::LineLineDistance { .. }
                 | Self::DirectionAngle { .. }
         )
     }
@@ -368,6 +387,7 @@ impl Constraint2D {
             Self::CoincidentPoints { .. }
             | Self::PointPointDistance { .. }
             | Self::PointLineDistance { .. }
+            | Self::LineLineDistance { .. }
             | Self::TangentCircles { .. } => 3,
             Self::PointOnLine { .. } => 6,
             Self::EqualRadii { .. } => 14,
@@ -381,6 +401,7 @@ impl Constraint2D {
         match self {
             Self::PointPointDistance { .. } => "PointPointDistance",
             Self::PointLineDistance { .. } => "PointLineDistance",
+            Self::LineLineDistance { .. } => "LineLineDistance",
             Self::DirectionAngle { .. } => "DirectionAngle",
             Self::EqualRadii { .. } => "EqualRadii",
             Self::CoincidentPoints { .. } => "CoincidentPoints",
@@ -436,6 +457,7 @@ impl Constraint2D {
         let g = match self {
             Self::PointPointDistance { geom, .. }
             | Self::PointLineDistance { geom, .. }
+            | Self::LineLineDistance { geom, .. }
             | Self::DirectionAngle { geom, .. }
             | Self::EqualRadii { geom }
             | Self::CoincidentPoints { geom, .. }
@@ -573,6 +595,35 @@ impl Constraint2D {
                 };
                 // The target compares by absolute value, like the point-point distance.
                 out[0] = abs_if(measured - value.abs());
+            }
+            Self::LineLineDistance {
+                geom,
+                a1,
+                a2,
+                b1,
+                b2,
+                value,
+            } => {
+                let (ba, bb) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let p = pt(ba, *a1);
+                let da = pt(ba, *a2).minus(p);
+                let q = pt(bb, *b1);
+                let d = pt(bb, *b2).minus(q);
+                let len = d.len();
+                let measured = if len.v() > 0.0 {
+                    p.minus(q).cross(d).abs() / len
+                } else {
+                    p.minus(q).len()
+                };
+                out[0] = abs_if(measured - value.abs());
+                let (ua, ub) = (da.unit(), d.unit());
+                out[1] = if equations {
+                    ua.cross(ub)
+                } else {
+                    let a = ua.cross(ub).atan2(ua.dot(ub)).abs();
+                    let to_pi = (R::c(pi) - a).abs();
+                    if a.v() <= to_pi.v() { a } else { to_pi }
+                };
             }
             Self::DirectionAngle {
                 geom,
