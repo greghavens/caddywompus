@@ -46,6 +46,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::SignedPointLineVarDistance { .. } => "SignedPointLineVarDistance",
         Constraint2D::CircleVarDistance { .. } => "CircleVarDistance",
         Constraint2D::OffsetCirclesVar { .. } => "OffsetCirclesVar",
+        Constraint2D::EqualPointLineDistances { .. } => "EqualPointLineDistances",
     }
 }
 
@@ -322,7 +323,57 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 var: DimVar::Own(0),
             },
         ),
+        ("EqualPointLineDistances", equal_point_line(false)),
     ]
+}
+
+/// Point (0, 2) of body 0 and point (0, −2) of body 1 against the x axis of body 0, the
+/// second against the axis reversed.
+fn equal_point_line(absolute: bool) -> Constraint2D {
+    Constraint2D::EqualPointLineDistances {
+        geom: geom(),
+        point1: Local::pt(0.0, 2.0),
+        point1_body: 0,
+        line1a: Local::pt(0.0, 0.0),
+        line1b: Local::pt(1.0, 0.0),
+        line1_body: 0,
+        point2: Local::pt(0.0, -2.0),
+        point2_body: 1,
+        line2a: Local::pt(0.0, 0.0),
+        line2b: Local::pt(-1.0, 0.0),
+        line2_body: 0,
+        absolute,
+    }
+}
+
+/// Equal point-line distances compare the signed distances (left of each line positive),
+/// or their sizes when absolute.
+#[test]
+fn equal_point_line_distances_compare_signed_distances() {
+    let bs = vec![
+        RigidBody::new(0, 0.0, 0.0, 0.0),
+        RigidBody::new(1, 0.0, 0.0, 0.0),
+    ];
+    let mut out = Vec::new();
+    // Mirrored across the axis, against the reversed axis: both on the left at 2.
+    equal_point_line(false).residuals(0, pose_fn(&bs, &[0.0, 0.0]), &mut out);
+    assert!(out[0].abs() < 1e-12, "residual {}", out[0]);
+    // Body 1 lifted by 1: the second point is 1 from the reversed axis, on its left.
+    let bs = vec![
+        RigidBody::new(0, 0.0, 0.0, 0.0),
+        RigidBody::new(1, 0.0, 1.0, 0.0),
+    ];
+    equal_point_line(false).residuals(0, pose_fn(&bs, &[0.0, 0.0]), &mut out);
+    assert!((out[0] - 1.0).abs() < 1e-12, "residual {}", out[0]);
+    // Lifted by 4 the second point crosses to the right at −2: equal only in size.
+    let bs = vec![
+        RigidBody::new(0, 0.0, 0.0, 0.0),
+        RigidBody::new(1, 0.0, 4.0, 0.0),
+    ];
+    equal_point_line(false).residuals(0, pose_fn(&bs, &[0.0, 0.0]), &mut out);
+    assert!((out[0] - 4.0).abs() < 1e-12, "residual {}", out[0]);
+    equal_point_line(true).residuals(0, pose_fn(&bs, &[0.0, 0.0]), &mut out);
+    assert!(out[0].abs() < 1e-12, "residual {}", out[0]);
 }
 
 #[test]
@@ -336,10 +387,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 29);
+    assert_eq!(names.len(), 30);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 29);
+    assert_eq!(names.len(), 30);
 }
 
 #[test]
