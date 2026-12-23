@@ -99,6 +99,18 @@ fn embedded_native_catalog_loads() {
     }
     let info = &catalog.store("advancedphysical").unwrap().info;
     assert_eq!((info.master.len(), info.detail.len()), (327, 90));
+    for (name, id, assets) in [
+        ("Additive", "37F4D96F-FA9A-42A9-B954-B4E6A53A2515", 100),
+        (
+            "Nonlinear Material Library",
+            "3C7662D2-1441-4D2C-8CF9-1EC6E8BBF2FB",
+            49,
+        ),
+    ] {
+        let p = catalog.package(name).unwrap();
+        assert_eq!(p.library.library_id, id);
+        assert_eq!(p.library.assets.len(), assets, "{name}");
+    }
 }
 
 #[test]
