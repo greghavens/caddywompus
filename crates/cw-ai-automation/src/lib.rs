@@ -29,6 +29,7 @@ pub mod geometry;
 pub mod primitives;
 pub mod read;
 pub mod recognition;
+pub mod recognition_graph;
 pub mod registry;
 pub mod screenshot;
 pub mod selection_sets;
