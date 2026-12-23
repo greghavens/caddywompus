@@ -1,0 +1,615 @@
+//! Eigenvalue analyses on four-node tetrahedra: natural frequencies and
+//! linear buckling.
+//!
+//! Both are the generalised symmetric problem `B·x = μ·A·x` with `A`
+//! positive definite, solved for the largest `μ` by subspace iteration:
+//! each pass applies `A⁻¹·B` to a block of vectors (one constrained solve
+//! per vector, through [`crate::fem::ConstrainedSystem`]) and then takes the
+//! Rayleigh–Ritz solution of the block's projected problem, until the wanted
+//! values settle.
+//!
+//! * **Modes.** `K·φ = ω²·M·φ` with the lumped mass `M` (a quarter of each
+//!   element's mass at each node). The stiffness is shifted, `A = K + s·M`
+//!   with a small `s`, so a model with free rigid motions still solves: its
+//!   rigid modes come out at (near) zero frequency. `μ = 1/(ω² + s)`.
+//! * **Buckling.** `K·φ = λ·(−K_σ)·φ` with the geometric stiffness `K_σ` of
+//!   the static stress state, `K_σ = Σ V·(∇Nₐ)ᵀ·S·(∇N_b)` on each component.
+//!   `μ = 1/λ`; the positive load multipliers λ are reported, smallest
+//!   first.
+
+// The small dense matrices read most clearly with explicit row and column
+// indices.
+#![allow(clippy::needless_range_loop)]
+
+use std::collections::BTreeMap;
+
+use crate::fem::{self, ConstrainedSystem, Elastic, FemError, StaticCase, TetMesh};
+
+/// The most subspace passes.
+const MAX_PASSES: usize = 300;
+
+/// The relative change of every wanted eigenvalue accepted as settled.
+const TOLERANCE: f64 = 1.0e-9;
+
+/// The eigenvalues and eigenvectors of a symmetric matrix by cyclic Jacobi
+/// rotations, sorted by decreasing eigenvalue; `vectors[k]` belongs to
+/// `values[k]`.
+#[must_use]
+pub fn symmetric_eigen(a: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
+    let n = a.len();
+    let mut m: Vec<Vec<f64>> = a.to_vec();
+    let mut v: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
+        .collect();
+    for _ in 0..100 {
+        let off: f64 = (0..n)
+            .flat_map(|i| (0..n).filter(move |&j| j != i).map(move |j| (i, j)))
+            .map(|(i, j)| m[i][j] * m[i][j])
+            .sum();
+        let scale: f64 = (0..n)
+            .map(|i| m[i][i] * m[i][i])
+            .sum::<f64>()
+            .max(f64::MIN_POSITIVE);
+        if off <= 1e-30 * scale {
+            break;
+        }
+        for p in 0..n {
+            for q in p + 1..n {
+                if m[p][q].abs() <= f64::MIN_POSITIVE {
+                    continue;
+                }
+                let theta = (m[q][q] - m[p][p]) / (2.0 * m[p][q]);
+                let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+                let t = if theta == 0.0 { 1.0 } else { t };
+                let c = 1.0 / (t * t + 1.0).sqrt();
+                let s = t * c;
+                for k in 0..n {
+                    let (mkp, mkq) = (m[k][p], m[k][q]);
+                    m[k][p] = c * mkp - s * mkq;
+                    m[k][q] = s * mkp + c * mkq;
+                }
+                for k in 0..n {
+                    let (mpk, mqk) = (m[p][k], m[q][k]);
+                    m[p][k] = c * mpk - s * mqk;
+                    m[q][k] = s * mpk + c * mqk;
+                }
+                for k in 0..n {
+                    let (vkp, vkq) = (v[k][p], v[k][q]);
+                    v[k][p] = c * vkp - s * vkq;
+                    v[k][q] = s * vkp + c * vkq;
+                }
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&x, &y| m[y][y].total_cmp(&m[x][x]));
+    let values = order.iter().map(|&k| m[k][k]).collect();
+    let vectors = order
+        .iter()
+        .map(|&k| (0..n).map(|i| v[i][k]).collect())
+        .collect();
+    (values, vectors)
+}
+
+/// The lower Cholesky factor of a symmetric positive definite matrix.
+fn cholesky(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let n = a.len();
+    let mut l = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        for j in 0..=i {
+            let s: f64 = (0..j).map(|k| l[i][k] * l[j][k]).sum();
+            if i == j {
+                let d = a[i][i] - s;
+                if d.is_nan() || d <= 0.0 {
+                    return None;
+                }
+                l[i][i] = d.sqrt();
+            } else {
+                l[i][j] = (a[i][j] - s) / l[j][j];
+            }
+        }
+    }
+    Some(l)
+}
+
+/// The generalised eigenpairs of `B·y = μ·A·y` (`A` positive definite) of a
+/// small dense problem, by decreasing `μ`, with `A`-orthonormal vectors.
+fn dense_generalized(a: &[Vec<f64>], b: &[Vec<f64>]) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
+    let n = a.len();
+    let l = cholesky(a)?;
+    // L⁻¹ applied to the columns of a matrix, by forward substitution.
+    let forward = |m: &[Vec<f64>]| -> Vec<Vec<f64>> {
+        let mut out = vec![vec![0.0; n]; n];
+        for col in 0..n {
+            for i in 0..n {
+                let s: f64 = (0..i).map(|k| l[i][k] * out[k][col]).sum();
+                out[i][col] = (m[i][col] - s) / l[i][i];
+            }
+        }
+        out
+    };
+    // C = L⁻¹ B L⁻ᵀ.
+    let lb = forward(b);
+    let lbt: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| lb[j][i]).collect()).collect();
+    let c0 = forward(&lbt);
+    let c: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| 0.5 * (c0[i][j] + c0[j][i])).collect())
+        .collect();
+    let (values, z) = symmetric_eigen(&c);
+    // y = L⁻ᵀ z, by back substitution.
+    let vectors = z
+        .iter()
+        .map(|zk| {
+            let mut y = vec![0.0; n];
+            for i in (0..n).rev() {
+                let s: f64 = (i + 1..n).map(|k| l[k][i] * y[k]).sum();
+                y[i] = (zk[i] - s) / l[i][i];
+            }
+            y
+        })
+        .collect();
+    Some((values, vectors))
+}
+
+/// A constrained linear solve, `x = A⁻¹·b`.
+type Solver<'a> = &'a dyn Fn(&[f64]) -> Result<Vec<f64>, FemError>;
+
+/// The largest `count` eigenvalues `μ` of `B·x = μ·A·x` and their vectors,
+/// by subspace iteration. `solve` applies `A⁻¹`, `apply_a` and `apply_b`
+/// apply the matrices, `start` gives the starting block.
+fn subspace(
+    count: usize,
+    start: Vec<Vec<f64>>,
+    solve: Solver<'_>,
+    apply_a: &dyn Fn(&[f64]) -> Vec<f64>,
+    apply_b: &dyn Fn(&[f64]) -> Vec<f64>,
+) -> Result<(Vec<f64>, Vec<Vec<f64>>), FemError> {
+    let q = start.len();
+    let mut x = start;
+    let mut previous: Option<Vec<f64>> = None;
+    let dotv = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    for _ in 0..MAX_PASSES {
+        // y = A⁻¹ B x.
+        let mut y = Vec::with_capacity(q);
+        for v in &x {
+            y.push(solve(&apply_b(v))?);
+        }
+        let ay: Vec<Vec<f64>> = y.iter().map(|v| apply_a(v)).collect();
+        let by: Vec<Vec<f64>> = y.iter().map(|v| apply_b(v)).collect();
+        let ar: Vec<Vec<f64>> = (0..q)
+            .map(|i| (0..q).map(|j| dotv(&y[i], &ay[j])).collect())
+            .collect();
+        let br: Vec<Vec<f64>> = (0..q)
+            .map(|i| (0..q).map(|j| dotv(&y[i], &by[j])).collect())
+            .collect();
+        let (mu, z) = dense_generalized(&ar, &br).ok_or(FemError::Unrestrained)?;
+        x = z
+            .iter()
+            .map(|zk| {
+                let mut v = vec![0.0; y[0].len()];
+                for (c, yc) in zk.iter().zip(&y) {
+                    for (vi, yi) in v.iter_mut().zip(yc) {
+                        *vi += c * yi;
+                    }
+                }
+                v
+            })
+            .collect();
+        let wanted: Vec<f64> = mu[..count.min(q)].to_vec();
+        if let Some(prev) = &previous {
+            let settled = wanted
+                .iter()
+                .zip(prev)
+                .all(|(a, b)| (a - b).abs() <= TOLERANCE * a.abs().max(f64::MIN_POSITIVE));
+            if settled {
+                return Ok((wanted, x[..count.min(q)].to_vec()));
+            }
+        }
+        previous = Some(wanted);
+    }
+    Err(FemError::NoConvergence)
+}
+
+/// A deterministic starting block: smooth varied patterns over the free
+/// dofs (zero on the prescribed ones).
+fn start_block(ndof: usize, q: usize, free: &dyn Fn(usize) -> bool) -> Vec<Vec<f64>> {
+    (0..q)
+        .map(|j| {
+            (0..ndof)
+                .map(|i| {
+                    if free(i) {
+                        let t = (i as f64 + 1.0) * (j as f64 + 1.0) * 0.618_033_988_75;
+                        t.sin() + 0.5 * (1.7 * t).cos() + if j == 0 { 1.0 } else { 0.0 }
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The block size for `count` wanted values.
+fn block_size(count: usize, ndof: usize) -> usize {
+    (2 * count).min(count + 8).max(count + 1).min(ndof)
+}
+
+/// The natural modes of one analysis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModalResult {
+    /// The natural frequencies (cycles per unit time), lowest first.
+    pub frequencies: Vec<f64>,
+    /// The mass-normalised mode shapes: nodal displacements per mode.
+    pub shapes: Vec<Vec<[f64; 3]>>,
+}
+
+/// The lumped mass of each dof: a quarter of each element's mass at each
+/// of its nodes, on all three components.
+fn lumped_mass(mesh: &TetMesh, materials: &[Elastic], volumes: &[f64]) -> Vec<f64> {
+    let mut m = vec![0.0; 3 * mesh.nodes.len()];
+    for (e, tet) in mesh.tets.iter().enumerate() {
+        let w = materials[mesh.material[e]].density * volumes[e] / 4.0;
+        for &n in tet {
+            for a in 0..3 {
+                m[3 * n + a] += w;
+            }
+        }
+    }
+    m
+}
+
+fn mul_rows(rows: &[BTreeMap<usize, f64>], x: &[f64]) -> Vec<f64> {
+    rows.iter()
+        .map(|r| r.iter().map(|(&j, &v)| v * x[j]).sum())
+        .collect()
+}
+
+fn shapes_of(vectors: &[Vec<f64>], nodes: usize) -> Vec<Vec<[f64; 3]>> {
+    vectors
+        .iter()
+        .map(|v| {
+            (0..nodes)
+                .map(|n| [v[3 * n], v[3 * n + 1], v[3 * n + 2]])
+                .collect()
+        })
+        .collect()
+}
+
+/// The lowest `count` natural modes of the mesh under the supports, ties and
+/// blocks of `case` (its loads are ignored). Masses at extra nodes with no
+/// elements (coupling points) are zero.
+///
+/// # Errors
+/// [`FemError`] for an unusable mesh or a solve that does not converge.
+pub fn solve_modes(
+    mesh: &TetMesh,
+    materials: &[Elastic],
+    case: &StaticCase,
+    count: usize,
+) -> Result<ModalResult, FemError> {
+    if mesh.tets.is_empty() {
+        return Err(FemError::EmptyMesh);
+    }
+    let assembly = fem::assemble(mesh, materials, &case.blocks)?;
+    let ndof = 3 * mesh.nodes.len();
+    let mass = lumped_mass(mesh, materials, &assembly.volumes);
+    let k_rows = assembly.rows;
+    // The shift s, small against the stiffness-to-mass ratio.
+    let kd: f64 = (0..ndof)
+        .map(|i| k_rows[i].get(&i).copied().unwrap_or(0.0))
+        .sum();
+    let md: f64 = mass.iter().sum();
+    let s = if md > 0.0 { 1e-6 * kd / md } else { 0.0 };
+    let mut shifted = k_rows.clone();
+    for (i, row) in shifted.iter_mut().enumerate() {
+        *row.entry(i).or_insert(0.0) += s * mass[i];
+    }
+    let system = ConstrainedSystem::new(shifted.clone(), case, mesh.nodes.len());
+    let free = |i: usize| !system.is_prescribed(i) && mass[i] > 0.0;
+    let mass_free: Vec<f64> = (0..ndof)
+        .map(|i| if free(i) { mass[i] } else { 0.0 })
+        .collect();
+    let count = count.min(ndof);
+    if count == 0 {
+        return Ok(ModalResult {
+            frequencies: Vec::new(),
+            shapes: Vec::new(),
+        });
+    }
+    let q = block_size(count, ndof);
+    let solve = |b: &[f64]| system.solve(b, true).map(|r| r.0);
+    let apply_a = |x: &[f64]| mul_rows(&shifted, x);
+    let apply_b = |x: &[f64]| x.iter().zip(&mass_free).map(|(a, m)| a * m).collect();
+    let (mu, vectors) = subspace(
+        count,
+        start_block(ndof, q, &free),
+        &solve,
+        &apply_a,
+        &apply_b,
+    )?;
+    let mut frequencies = Vec::with_capacity(count);
+    let mut normalised = Vec::with_capacity(count);
+    for (m, v) in mu.iter().zip(&vectors) {
+        let omega2 = (1.0 / m - s).max(0.0);
+        frequencies.push(omega2.sqrt() / (2.0 * std::f64::consts::PI));
+        let norm: f64 = v
+            .iter()
+            .zip(&mass_free)
+            .map(|(x, m)| m * x * x)
+            .sum::<f64>()
+            .sqrt();
+        normalised.push(
+            v.iter()
+                .map(|x| if norm > 0.0 { x / norm } else { *x })
+                .collect(),
+        );
+    }
+    Ok(ModalResult {
+        frequencies,
+        shapes: shapes_of(&normalised, mesh.nodes.len()),
+    })
+}
+
+/// The geometric stiffness rows of a stress state (one Voigt stress per
+/// element), with the rows and columns of prescribed dofs left out.
+fn geometric_rows(
+    mesh: &TetMesh,
+    stress: &[[f64; 6]],
+    prescribed: &dyn Fn(usize) -> bool,
+) -> Vec<BTreeMap<usize, f64>> {
+    let mut rows = vec![BTreeMap::new(); 3 * mesh.nodes.len()];
+    for (e, tet) in mesh.tets.iter().enumerate() {
+        let (g, vol) = fem::gradients(tet.map(|i| mesh.nodes[i]));
+        let s = stress[e];
+        let st = [[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]];
+        for a in 0..4 {
+            for b in 0..4 {
+                let mut v = 0.0;
+                for i in 0..3 {
+                    for j in 0..3 {
+                        v += g[a][i] * st[i][j] * g[b][j];
+                    }
+                }
+                let v = v * vol;
+                for k in 0..3 {
+                    let (da, db) = (3 * tet[a] + k, 3 * tet[b] + k);
+                    if !prescribed(da) && !prescribed(db) {
+                        *rows[da].entry(db).or_insert(0.0) += v;
+                    }
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// The buckling modes of one analysis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BucklingResult {
+    /// The positive load multipliers, smallest first.
+    pub load_factors: Vec<f64>,
+    /// The mode shapes (normalised to a largest component of 1).
+    pub shapes: Vec<Vec<[f64; 3]>>,
+}
+
+/// The lowest `count` positive buckling load multipliers of the static
+/// stress state `stress` (one per element) under the supports, ties and
+/// blocks of `case`.
+///
+/// # Errors
+/// [`FemError`] for an unusable mesh, an unrestrained model or a solve that
+/// does not converge.
+pub fn solve_buckling(
+    mesh: &TetMesh,
+    materials: &[Elastic],
+    case: &StaticCase,
+    stress: &[[f64; 6]],
+    count: usize,
+) -> Result<BucklingResult, FemError> {
+    if mesh.tets.is_empty() {
+        return Err(FemError::EmptyMesh);
+    }
+    let assembly = fem::assemble(mesh, materials, &case.blocks)?;
+    let ndof = 3 * mesh.nodes.len();
+    let k_rows = assembly.rows;
+    let system = ConstrainedSystem::new(k_rows.clone(), case, mesh.nodes.len());
+    let prescribed = |i: usize| system.is_prescribed(i);
+    let g_rows = geometric_rows(mesh, stress, &prescribed);
+    let count = count.min(ndof);
+    if count == 0 {
+        return Ok(BucklingResult {
+            load_factors: Vec::new(),
+            shapes: Vec::new(),
+        });
+    }
+    // Ask for extra values: negative multipliers (load reversal) can rank
+    // above the positive ones.
+    let wanted = (2 * count).min(ndof);
+    let q = block_size(wanted, ndof);
+    let solve = |b: &[f64]| system.solve(b, true).map(|r| r.0);
+    let apply_a = |x: &[f64]| mul_rows(&k_rows, x);
+    let apply_b = |x: &[f64]| mul_rows(&g_rows, x).iter().map(|v| -v).collect();
+    let free = |i: usize| !system.is_prescribed(i);
+    let (mu, vectors) = subspace(
+        wanted,
+        start_block(ndof, q, &free),
+        &solve,
+        &apply_a,
+        &apply_b,
+    )?;
+    let mut pairs: Vec<(f64, Vec<f64>)> = mu
+        .into_iter()
+        .zip(vectors)
+        .filter(|(m, _)| *m > 0.0)
+        .map(|(m, v)| (1.0 / m, v))
+        .collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    pairs.truncate(count);
+    let load_factors = pairs.iter().map(|p| p.0).collect();
+    let normalised: Vec<Vec<f64>> = pairs
+        .iter()
+        .map(|(_, v)| {
+            let m = v.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+            v.iter().map(|x| if m > 0.0 { x / m } else { *x }).collect()
+        })
+        .collect();
+    Ok(BucklingResult {
+        load_factors,
+        shapes: shapes_of(&normalised, mesh.nodes.len()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fem::box_mesh;
+
+    const STEEL: Elastic = Elastic {
+        youngs_modulus: 200e9,
+        poisson_ratio: 0.3,
+        density: 7850.0,
+        yield_strength: 250e6,
+    };
+
+    #[test]
+    fn jacobi_diagonalises_a_symmetric_matrix() {
+        let a = vec![
+            vec![4.0, 1.0, 0.5],
+            vec![1.0, 3.0, 0.2],
+            vec![0.5, 0.2, 1.0],
+        ];
+        let (values, vectors) = symmetric_eigen(&a);
+        assert!(values.windows(2).all(|w| w[0] >= w[1]));
+        for (l, v) in values.iter().zip(&vectors) {
+            for i in 0..3 {
+                let av: f64 = (0..3).map(|j| a[i][j] * v[j]).sum();
+                assert!((av - l * v[i]).abs() < 1e-12);
+            }
+        }
+        let trace: f64 = values.iter().sum();
+        assert!((trace - 8.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn dense_generalized_matches_a_diagonal_pair() {
+        let a = vec![vec![2.0, 0.0], vec![0.0, 4.0]];
+        let b = vec![vec![6.0, 0.0], vec![0.0, 4.0]];
+        let (mu, y) = dense_generalized(&a, &b).unwrap();
+        assert!((mu[0] - 3.0).abs() < 1e-12 && (mu[1] - 1.0).abs() < 1e-12);
+        // A-orthonormal.
+        assert!((2.0 * y[0][0] * y[0][0] + 4.0 * y[0][1] * y[0][1] - 1.0).abs() < 1e-12);
+        assert!(dense_generalized(&[vec![-1.0]], &[vec![1.0]]).is_none());
+    }
+
+    /// The first axial mode of a fixed–free bar is √(M/ρ)/(4L). The lateral
+    /// motion is held everywhere, so the bar responds with the constrained
+    /// modulus M = E(1−ν)/((1+ν)(1−2ν)) rather than E.
+    #[test]
+    fn axial_mode_of_a_fixed_free_bar() {
+        let l = 10.0;
+        let mesh = box_mesh([l, 0.5, 0.5], [40, 1, 1]);
+        let mut case = StaticCase::default();
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            if p[0] == 0.0 {
+                for a in 0..3 {
+                    case.fixed.insert((n, a), 0.0);
+                }
+            }
+            // Hold the lateral motion everywhere so only axial modes remain.
+            case.fixed.insert((n, 1), 0.0);
+            case.fixed.insert((n, 2), 0.0);
+        }
+        let r = solve_modes(&mesh, &[STEEL], &case, 2).unwrap();
+        let nu = STEEL.poisson_ratio;
+        let modulus = STEEL.youngs_modulus * (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu));
+        let exact = (modulus / STEEL.density).sqrt() / (4.0 * l);
+        assert!(
+            (r.frequencies[0] - exact).abs() < 0.01 * exact,
+            "{} {exact}",
+            r.frequencies[0]
+        );
+        // The second axial mode is three times the first.
+        assert!((r.frequencies[1] / r.frequencies[0] - 3.0).abs() < 0.05);
+        // Mass-normalised.
+        let mass = lumped_mass(
+            &mesh,
+            &[STEEL],
+            &(0..mesh.tets.len())
+                .map(|e| mesh.volume(e))
+                .collect::<Vec<_>>(),
+        );
+        let m: f64 = r.shapes[0]
+            .iter()
+            .enumerate()
+            .map(|(n, u)| mass[3 * n] * u[0] * u[0])
+            .sum();
+        assert!((m - 1.0).abs() < 1e-9, "{m}");
+    }
+
+    /// A free body has six rigid modes at zero frequency before its first
+    /// elastic mode.
+    #[test]
+    fn free_body_has_six_rigid_modes() {
+        let mesh = box_mesh([2.0, 1.0, 1.0], [4, 2, 2]);
+        let r = solve_modes(&mesh, &[STEEL], &StaticCase::default(), 7).unwrap();
+        let elastic = r.frequencies[6];
+        assert!(elastic > 0.0);
+        for f in &r.frequencies[..6] {
+            assert!(*f < 1e-3 * elastic, "{f} {elastic}");
+        }
+    }
+
+    /// The geometric stiffness of a uniform σxx gives uᵀ·K_σ·u = V·σ·θ² for
+    /// a small rotation θ about z.
+    #[test]
+    fn geometric_stiffness_energy_of_a_rotation() {
+        let mesh = box_mesh([1.0, 1.0, 1.0], [2, 2, 2]);
+        let sigma = 1000.0;
+        let stress = vec![[sigma, 0.0, 0.0, 0.0, 0.0, 0.0]; mesh.tets.len()];
+        let rows = geometric_rows(&mesh, &stress, &|_| false);
+        let theta = 1e-3;
+        let u: Vec<f64> = mesh
+            .nodes
+            .iter()
+            .flat_map(|p| [-theta * p[1], theta * p[0], 0.0])
+            .collect();
+        let ku = mul_rows(&rows, &u);
+        let e: f64 = u.iter().zip(&ku).map(|(a, b)| a * b).sum();
+        assert!((e - sigma * theta * theta).abs() < 1e-12, "{e}");
+    }
+
+    /// An axially compressed fixed–free column: linear tetrahedra are stiff
+    /// in bending, so the multiplier lies above Euler's π²EI/(4L²P) and
+    /// approaches it as the mesh is refined. Tension gives no positive
+    /// multiplier below the compressive one.
+    #[test]
+    fn column_buckling_approaches_euler() {
+        let (l, b): (f64, f64) = (10.0, 0.5);
+        let p = 1.0e3;
+        let euler = std::f64::consts::PI.powi(2) * STEEL.youngs_modulus * b.powi(4)
+            / 12.0
+            / (4.0 * l * l * p);
+        let factor = |div: [usize; 3]| {
+            let mesh = box_mesh([l, b, b], div);
+            let mut case = StaticCase::default();
+            for (n, q) in mesh.nodes.iter().enumerate() {
+                if q[0] == 0.0 {
+                    for a in 0..3 {
+                        case.fixed.insert((n, a), 0.0);
+                    }
+                }
+            }
+            // A uniform compressive stress −P/A in every element, the
+            // state of an end-loaded column away from the ends.
+            let stress = vec![[-p / (b * b), 0.0, 0.0, 0.0, 0.0, 0.0]; mesh.tets.len()];
+            solve_buckling(&mesh, &[STEEL], &case, &stress, 1)
+                .unwrap()
+                .load_factors[0]
+        };
+        let coarse = factor([20, 1, 1]);
+        let fine = factor([40, 2, 2]);
+        assert!(coarse > euler && fine > euler, "{coarse} {fine} {euler}");
+        assert!(fine < coarse, "{fine} {coarse}");
+        assert!(fine < 3.0 * euler, "{fine} {euler}");
+    }
+}
