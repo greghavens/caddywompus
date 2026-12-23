@@ -864,7 +864,8 @@ impl<'a> Manager<'a> {
     ///   merged into one cage (the newest keeps its numbering, the rest are
     ///   appended newest first, then the new face), which the first corner's
     ///   body takes; the others leave the collection;
-    /// * points only: into a new blank body of the collection.
+    /// * points only: built alone in a new blank body of the collection, one
+    ///   vertex per corner (coincident points stay separate vertices).
     ///
     /// A face that cannot be built (two corners on one vertex) is code 3.
     /// Nothing changes on failure.
@@ -917,9 +918,9 @@ impl<'a> Manager<'a> {
                 ));
             };
             let index = collection.add_blank_body();
-            return match self.bodies[index]
-                .edit_cage(transaction, |cage| ops::add_merged_face(cage, &positions))
-            {
+            return match self.bodies[index].edit_cage(transaction, |cage| {
+                Ok(ops::add_points_face(cage, &positions))
+            }) {
                 Ok(face) => {
                     let cage = self.bodies[index].cage();
                     Ok(Entity::face(cage.face_id(face).expect("new face")))
