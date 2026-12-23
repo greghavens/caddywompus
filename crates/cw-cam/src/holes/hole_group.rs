@@ -492,7 +492,7 @@ impl HoleGroup {
     }
 
     fn template_options(&self) -> HoleMatchingOptions {
-        HoleMatchingOptions { color: self.matching_color, ..HoleMatchingOptions::default() }
+        HoleMatchingOptions { color: self.matching_color, check_split_face: true, ..HoleMatchingOptions::default() }
     }
 
     /// `setTemplates`.
@@ -915,16 +915,12 @@ mod tests {
     }
 
     fn library() -> ThreadDataLibrary {
-        let dir = std::env::temp_dir().join(format!("cw-match-threads-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("m.csv"),
-            "Units,mm\nCategory,Metric\nh\nM6x1,6H,4.917,5.153,6,1\nM7x1,6H,5.917,6.153,7,1\nM8x1.25,6H,6.647,6.912,8,1.25\n",
+        let set = super::super::thread_data::ThreadDataSet::from_bytes(
+            b"Units,mm\nCategory,Metric\nh\nM6x1,6H,4.917,5.153,6,1\nM7x1,6H,5.917,6.153,7,1\nM8x1.25,6H,6.647,6.912,8,1.25\n",
+            std::path::Path::new("m.csv"),
         )
         .unwrap();
-        let lib = ThreadDataLibrary::load_folder(&dir).unwrap();
-        std::fs::remove_dir_all(&dir).ok();
-        lib
+        ThreadDataLibrary::from_sets(vec![set])
     }
 
     #[test]
