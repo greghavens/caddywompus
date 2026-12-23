@@ -34,6 +34,7 @@ pub mod feature_hole_finder;
 pub mod feature_revolve;
 pub mod feature_revolve_finder;
 pub mod filter_options;
+pub mod found_feature;
 pub mod fr_feature;
 pub mod fr_feature_manager;
 pub mod geometry;
