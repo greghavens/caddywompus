@@ -337,11 +337,11 @@ pub const TEMPLATE_EXTRUDE_CUT: &str = "PatternExtrudeCut";
 /// See `TEMPLATE_EXTRUDE_CUT`.
 pub const TEMPLATE_EXTRUDE_CUT_THROUGH: &str = "PatternExtrudeCutThrough";
 /// See `TEMPLATE_EXTRUDE_CUT`.
-pub const TEMPLATE_EXTRUDE_CUT_SIDE: &str = "PatternExtrudeCutSide";
+pub const TEMPLATE_EXTRUDE_CUT_SIDE: &str = "PatternExtrudeCutSideInteraction";
 /// See `TEMPLATE_EXTRUDE_CUT`.
 pub const TEMPLATE_EXTRUDE_JOIN: &str = "PatternExtrudeJoin";
 /// See `TEMPLATE_EXTRUDE_CUT`.
-pub const TEMPLATE_EXTRUDE_JOIN_SIDE: &str = "PatternExtrudeJoinSide";
+pub const TEMPLATE_EXTRUDE_JOIN_SIDE: &str = "PatternExtrudeJoinSideInteraction";
 /// Revolve by angle (`PatternRevolveAngle`).
 pub const TEMPLATE_REVOLVE_ANGLE: &str = "PatternRevolveAngle";
 /// Revolve full (`PatternRevolveFull`).
