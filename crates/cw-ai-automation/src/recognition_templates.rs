@@ -27,6 +27,14 @@ pub mod roles {
     pub const HOLE_MAIN: i32 = 101;
     /// Hole flat bottom.
     pub const HOLE_FLAT_BOTTOM: i32 = 102;
+    /// Hole cone tip.
+    pub const HOLE_CONE_TIP: i32 = 103;
+    /// Counterbore cylinder.
+    pub const HOLE_CBORE: i32 = 104;
+    /// Counterbore shoulder.
+    pub const HOLE_CBORE_SHOULDER: i32 = 105;
+    /// Countersink cone.
+    pub const HOLE_CSINK: i32 = 106;
     /// Hole top edge.
     pub const HOLE_TOP_EDGE: i32 = 107;
     /// Hole bottom edge.
