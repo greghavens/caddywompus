@@ -1,0 +1,453 @@
+//! Spun profile: the silhouette a triangulated body sweeps when it turns about an axis,
+//! expressed in the profile half-plane (axial position, radius).
+//!
+//! This is the facet front end of the profile service: every triangle is cut where its plane
+//! meets the projected axis and where the axis pierces it, each resulting edge is turned into
+//! the profile plane and linearised to the tolerance, and the pieces are collected as raw
+//! profile segments. Arranging the raw segments into closed outer profiles is done by the
+//! planar subdivision stage.
+
+/// Minimum distance of the planar subdivision.
+pub const MIN_DIST: f64 = 1.0000000000000002e-06;
+/// Its square.
+pub const MIN_DIST_SQ: f64 = MIN_DIST * MIN_DIST;
+
+type V3 = [f64; 3];
+type V2 = [f64; 2];
+
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: V3, b: V3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn sq(a: V3) -> f64 {
+    dot(a, a)
+}
+fn is_proper(a: V3) -> bool {
+    let s = sq(a);
+    !(-1e-18 < s && s < 1e-18)
+}
+fn normalized(a: V3) -> V3 {
+    let s = sq(a);
+    if s < 1e-18 {
+        return [0.0, 0.0, 1.0];
+    }
+    let k = 1.0 / s.sqrt();
+    [k * a[0], k * a[1], k * a[2]]
+}
+
+/// True when `c` is a left turn (or straight) from `a` through `b`.
+#[must_use]
+pub fn left_turn(a: V2, b: V2, c: V2) -> bool {
+    0.0 <= (c[1] - b[1]) * (b[0] - a[0]) - (b[1] - a[1]) * (c[0] - b[0])
+}
+
+/// Intersection of the line `a1 a2` with the line `b1 b2`: the point and its parameter on
+/// the first line, or `None` when they are parallel.
+#[must_use]
+pub fn intersect_line_line(a1: V2, a2: V2, b1: V2, b2: V2) -> Option<(V2, f64)> {
+    let den = (b2[1] - b1[1]) * (a2[0] - a1[0]) - (b2[0] - b1[0]) * (a2[1] - a1[1]);
+    if den == 0.0 {
+        return None;
+    }
+    if a1 == b1 || a1 == b2 {
+        return Some((a1, 0.0));
+    }
+    if a2 == b1 || a2 == b2 {
+        return Some((a2, 1.0));
+    }
+    let t = ((b1[0] - a1[0]) * (b2[1] - b1[1]) - (b1[1] - a1[1]) * (b2[0] - b1[0])) / den;
+    Some((
+        [t * (a2[0] - a1[0]) + a1[0], t * (a2[1] - a1[1]) + a1[1]],
+        t,
+    ))
+}
+
+/// Distance from `p` to the segment `a b`.
+#[must_use]
+pub fn dist_point_segment(p: V2, a: V2, b: V2) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let t = ((p[1] - a[1]) * dy + (p[0] - a[0]) * dx) / (dy * dy + dx * dx);
+    let f = [t * dx + a[0], t * dy + a[1]];
+    let (ax, ay) = (a[0] - f[0], a[1] - f[1]);
+    let at_a = ay * ay + ax * ax <= 0.0;
+    let at_b = (b[1] - f[1]) * (b[1] - f[1]) + (b[0] - f[0]) * (b[0] - f[0]) <= 0.0;
+    if at_a || at_b || 0.0 <= (f[1] - b[1]) * ay + (f[0] - b[0]) * ax {
+        ((f[1] - p[1]).powi(2) + (f[0] - p[0]).powi(2)).sqrt()
+    } else {
+        let da = ((a[1] - p[1]).powi(2) + (a[0] - p[0]).powi(2)).sqrt();
+        let db = ((b[1] - p[1]).powi(2) + (b[0] - p[0]).powi(2)).sqrt();
+        da.min(db)
+    }
+}
+
+/// True when `q` lies on the segment `a b` (inclusive).
+fn on_segment(a: V2, b: V2, q: V2) -> bool {
+    let (dx, dy) = (a[0] - q[0], a[1] - q[1]);
+    if dy * dy + dx * dx <= 0.0 || (b[1] - q[1]).powi(2) + (b[0] - q[0]).powi(2) <= 0.0 {
+        return true;
+    }
+    0.0 <= (q[1] - b[1]) * dy + (q[0] - b[0]) * dx
+}
+
+/// One raw profile segment, its ends ordered by axial position then radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RawSegment {
+    /// Lower end.
+    pub a: V2,
+    /// Upper end.
+    pub b: V2,
+    /// Insertion index.
+    pub index: usize,
+}
+
+/// The spun-profile accumulator.
+#[derive(Clone, Debug)]
+pub struct SpunProfile {
+    /// Axis origin.
+    pub origin: V3,
+    /// Axis direction (unit).
+    pub axis: V3,
+    /// Tolerance.
+    pub tolerance: f64,
+    /// Mirror the profile about the axis when closing.
+    pub mirror: bool,
+    /// Keep a straight chord where the turned edge stays within the tolerance of it.
+    pub avoid_hyperbolas: bool,
+    segments: Vec<RawSegment>,
+}
+
+impl SpunProfile {
+    /// A profile about the axis through `origin` along `axis`.
+    #[must_use]
+    pub fn new(origin: V3, axis: V3, tolerance: f64, mirror: bool, avoid_hyperbolas: bool) -> Self {
+        SpunProfile {
+            origin,
+            axis,
+            tolerance,
+            mirror,
+            avoid_hyperbolas,
+            segments: Vec::new(),
+        }
+    }
+
+    /// The raw segments collected so far.
+    #[must_use]
+    pub fn raw_segments(&self) -> &[RawSegment] {
+        &self.segments
+    }
+
+    /// A point in the profile plane: axial position and distance from the axis.
+    #[must_use]
+    pub fn projected(&self, p: V3) -> V2 {
+        let d = sub(p, self.origin);
+        let t = dot(d, self.axis);
+        let foot = [
+            t * self.axis[0] + self.origin[0],
+            t * self.axis[1] + self.origin[1],
+            t * self.axis[2] + self.origin[2],
+        ];
+        [t, sq(sub(p, foot)).sqrt()]
+    }
+
+    fn add_raw_segment(&mut self, a: V2, b: V2) {
+        if a == b {
+            return;
+        }
+        let (lo, hi) = if a[0] < b[0] || (a[0] == b[0] && a[1] < b[1]) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let index = self.segments.len();
+        self.segments.push(RawSegment {
+            a: lo,
+            b: hi,
+            index,
+        });
+    }
+
+    /// Turns the 3D segment `p q` into the profile plane, subdividing it until the turned
+    /// curve stays within a tenth of the tolerance of its chords.
+    pub fn linearize_and_rotate_segment(&mut self, p: V3, q: V3) {
+        // Entries are (3D point, profile point).
+        let mut done: Vec<(V3, V2)> = vec![(q, self.projected(q))];
+        let mut todo: Vec<(V3, V2)> = vec![(p, self.projected(p))];
+        let tol2 = (self.tolerance * 0.1) * (self.tolerance * 0.1);
+        while let Some(&(a3, a2)) = todo.last() {
+            let (b3, b2) = *done.last().expect("done is never empty");
+            let m3 = [
+                (b3[0] + a3[0]) * 0.5,
+                (b3[1] + a3[1]) * 0.5,
+                (b3[2] + a3[2]) * 0.5,
+            ];
+            let t = (m3[1] - self.origin[1]) * self.axis[1]
+                + (m3[0] - self.origin[0]) * self.axis[0]
+                + (m3[2] - self.origin[2]) * self.axis[2];
+            let off = [
+                m3[0] - (t * self.axis[0] + self.origin[0]),
+                m3[1] - (t * self.axis[1] + self.origin[1]),
+                m3[2] - (t * self.axis[2] + self.origin[2]),
+            ];
+            let r = sq(off).sqrt();
+            let (du, dv) = ((a2[0] + b2[0]) * 0.5 - t, (b2[1] + a2[1]) * 0.5 - r);
+            let flat = dv * dv + du * du <= tol2
+                || (b2[1] - r).powi(2) + (b2[0] - t).powi(2) <= MIN_DIST_SQ * 1.1
+                || (a2[1] - r).powi(2) + (a2[0] - t).powi(2) <= MIN_DIST_SQ * 1.1;
+            if flat {
+                done.push(todo.pop().expect("checked above"));
+            } else {
+                todo.push((m3, [t, r]));
+            }
+        }
+        let pp = self.projected(p);
+        let pq = self.projected(q);
+        if !self.avoid_hyperbolas {
+            let mut prev = done.pop().expect("non-empty").1;
+            while let Some((_, cur)) = done.pop() {
+                self.add_raw_segment(prev, cur);
+                prev = cur;
+            }
+            return;
+        }
+        // Keep the chord unless a subdivision point strays beyond the tolerance.
+        let mut stack = vec![*done.last().expect("non-empty")];
+        done.pop();
+        let mut curved = false;
+        while let Some(e) = done.pop() {
+            stack.push(e);
+            if dist_point_segment(e.1, pp, pq) > self.tolerance {
+                curved = true;
+            }
+        }
+        if curved {
+            let mut prev = stack.pop().expect("non-empty").1;
+            while let Some((_, cur)) = stack.pop() {
+                self.add_raw_segment(prev, cur);
+                prev = cur;
+            }
+        } else {
+            self.add_raw_segment(pp, pq);
+        }
+    }
+
+    /// Adds one facet.
+    pub fn add_triangle(&mut self, p1: V3, p2: V3, p3: V3) {
+        let e1 = sub(p2, p1);
+        let e2 = sub(p3, p1);
+        let n = cross(e1, e2);
+        if !is_proper(n) {
+            self.linearize_and_rotate_segment(p1, p2);
+            self.linearize_and_rotate_segment(p2, p3);
+            self.linearize_and_rotate_segment(p3, p1);
+            return;
+        }
+        let u = normalized(e1);
+        let n = normalized(n);
+        let w = normalized(cross(n, u));
+        let to2 = |p: V3| {
+            let d = sub(p, p1);
+            [dot(d, u), dot(d, w)]
+        };
+        let to3 = |q: V2| {
+            [
+                u[0] * q[0] + p1[0] + w[0] * q[1],
+                u[1] * q[0] + p1[1] + w[1] * q[1],
+                u[2] * q[0] + p1[2] + w[2] * q[1],
+            ]
+        };
+        let a = [0.0, 0.0];
+        let b = to2(p2);
+        let c = to2(p3);
+        let d = dot(n, self.axis);
+        let mut pierce = None;
+        if d <= -1e-9 || 1e-9 <= d {
+            let t = dot(sub(p1, self.origin), n) / d;
+            let p = [
+                t * self.axis[0] + self.origin[0],
+                t * self.axis[1] + self.origin[1],
+                t * self.axis[2] + self.origin[2],
+            ];
+            let q = to2(p);
+            let inside = (left_turn(q, a, b) && left_turn(q, b, c) && left_turn(q, c, a))
+                || (left_turn(q, b, a) && left_turn(q, c, b) && left_turn(q, a, c));
+            if inside {
+                pierce = Some(p);
+            }
+        }
+        let k = dot(self.axis, n) / sq(n);
+        let ap = [
+            self.axis[0] - k * n[0],
+            self.axis[1] - k * n[1],
+            self.axis[2] - k * n[2],
+        ];
+        if !is_proper(ap) {
+            if let Some(p) = pierce {
+                self.linearize_and_rotate_segment(p, p1);
+                self.linearize_and_rotate_segment(p, p2);
+                self.linearize_and_rotate_segment(p, p3);
+            }
+            self.linearize_and_rotate_segment(p1, p2);
+            self.linearize_and_rotate_segment(p2, p3);
+            self.linearize_and_rotate_segment(p3, p1);
+            return;
+        }
+        let k = dot(sub(self.origin, p1), n) / sq(n);
+        let o = [
+            self.origin[0] - n[0] * k,
+            self.origin[1] - n[1] * k,
+            self.origin[2] - n[2] * k,
+        ];
+        let o2 = to2(o);
+        let l1 = o2;
+        let l2 = [dot(ap, u) + o2[0], dot(ap, w) + o2[1]];
+        // A crossing of an edge with the projected axis splits that edge, unless the turned
+        // edge stays within the tolerance of its chord.
+        let crossing = |me: &Self, s: V2, e: V2, s3: V3, e3: V3, first: Option<V2>| {
+            let (q, _) = intersect_line_line(s, e, l1, l2)?;
+            if !on_segment(s, e, q) {
+                return None;
+            }
+            if let Some(f) = first
+                && (q[1] - f[1]).powi(2) + (q[0] - f[0]).powi(2) <= MIN_DIST_SQ
+            {
+                return None;
+            }
+            let q3 = to3(q);
+            if me.avoid_hyperbolas {
+                let dist = dist_point_segment(me.projected(q3), me.projected(s3), me.projected(e3));
+                if dist <= me.tolerance {
+                    return None;
+                }
+            }
+            Some((q, q3))
+        };
+        let mut first: Option<(V2, V3)> = None;
+        let mut second: Option<V3> = None;
+        if let Some((q, q3)) = crossing(self, a, b, p1, p2, None) {
+            self.linearize_and_rotate_segment(p1, q3);
+            self.linearize_and_rotate_segment(q3, p2);
+            first = Some((q, q3));
+        } else {
+            self.linearize_and_rotate_segment(p1, p2);
+        }
+        if let Some((q, q3)) = crossing(self, b, c, p2, p3, first.map(|f| f.0)) {
+            self.linearize_and_rotate_segment(p2, q3);
+            self.linearize_and_rotate_segment(q3, p3);
+            if first.is_none() {
+                first = Some((q, q3));
+            } else {
+                second = Some(q3);
+            }
+        } else {
+            self.linearize_and_rotate_segment(p2, p3);
+        }
+        // A third crossing replaces the second.
+        if let Some((_, q3)) = crossing(self, c, a, p3, p1, first.map(|f| f.0)) {
+            self.linearize_and_rotate_segment(p3, q3);
+            self.linearize_and_rotate_segment(q3, p1);
+            if first.is_none() {
+                return;
+            }
+            second = Some(q3);
+        } else {
+            self.linearize_and_rotate_segment(p3, p1);
+        }
+        let (Some((_, f3)), Some(s3)) = (first, second) else {
+            return;
+        };
+        match pierce {
+            Some(p) => {
+                self.linearize_and_rotate_segment(f3, p);
+                self.linearize_and_rotate_segment(p, s3);
+            }
+            None => self.linearize_and_rotate_segment(f3, s3),
+        }
+    }
+}
+
+/// Raw spun-profile segments of a triangulated body about an axis.
+#[must_use]
+pub fn spun_profile_segments(
+    triangles: &[[V3; 3]],
+    axis_point: V3,
+    axis_direction: V3,
+    tolerance: f64,
+) -> Vec<RawSegment> {
+    let mut sp = SpunProfile::new(
+        axis_point,
+        normalized(axis_direction),
+        tolerance,
+        true,
+        true,
+    );
+    for t in triangles {
+        sp.add_triangle(t[0], t[1], t[2]);
+    }
+    sp.segments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projection_is_axial_position_and_radius() {
+        let sp = SpunProfile::new([0.0; 3], [0.0, 0.0, 1.0], 0.001, true, true);
+        assert_eq!(sp.projected([3.0, 4.0, 2.0]), [2.0, 5.0]);
+    }
+
+    #[test]
+    fn segment_parallel_to_axis_stays_straight() {
+        let mut sp = SpunProfile::new([0.0; 3], [0.0, 0.0, 1.0], 0.001, true, true);
+        sp.linearize_and_rotate_segment([1.0, 0.0, 0.0], [1.0, 0.0, 5.0]);
+        assert_eq!(sp.raw_segments().len(), 1);
+        assert_eq!(sp.raw_segments()[0].a, [0.0, 1.0]);
+        assert_eq!(sp.raw_segments()[0].b, [5.0, 1.0]);
+    }
+
+    #[test]
+    fn skew_segment_is_linearised_as_a_hyperbola() {
+        // A segment passing the axis at distance 1 turns into a hyperbola r^2 = 1 + s^2.
+        let mut sp = SpunProfile::new([0.0; 3], [0.0, 0.0, 1.0], 0.001, true, true);
+        sp.linearize_and_rotate_segment([1.0, -5.0, -5.0], [1.0, 5.0, 5.0]);
+        let segs = sp.raw_segments();
+        assert!(segs.len() > 4);
+        for s in segs {
+            for p in [s.a, s.b] {
+                let expect = (1.0 + p[0] * p[0]).sqrt();
+                assert!((p[1] - expect).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn line_line_and_point_segment_helpers() {
+        let (q, t) = intersect_line_line([0.0, 0.0], [2.0, 0.0], [1.0, -1.0], [1.0, 1.0]).unwrap();
+        assert_eq!((q, t), ([1.0, 0.0], 0.5));
+        assert!(intersect_line_line([0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]).is_none());
+        assert_eq!(dist_point_segment([1.0, 1.0], [0.0, 0.0], [2.0, 0.0]), 1.0);
+        assert_eq!(dist_point_segment([3.0, 0.0], [0.0, 0.0], [2.0, 0.0]), 1.0);
+    }
+
+    #[test]
+    fn triangle_crossing_the_axis_plane_is_split() {
+        // A triangle in the plane y = 0 straddling the axis: its silhouette reaches r = 0.
+        let segs = spun_profile_segments(
+            &[[[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 2.0]]],
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            0.001,
+        );
+        assert!(!segs.is_empty());
+        assert!(segs.iter().all(|s| s.a[1] >= 0.0 && s.b[1] >= 0.0));
+    }
+}
