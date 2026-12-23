@@ -31,6 +31,8 @@ pub(crate) mod interval;
 #[allow(dead_code)]
 pub(crate) mod para_span;
 #[allow(dead_code)]
+pub(crate) mod pcurve;
+#[allow(dead_code)]
 pub(crate) mod periodic;
 #[allow(dead_code)]
 pub(crate) mod span;
