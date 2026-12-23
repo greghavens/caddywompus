@@ -264,6 +264,9 @@ pub struct ApiAsset {
     /// For a material: the stored order of its `physmat_aspects` links, naming the
     /// appearance and the parts (by index into [`Self::parts`]).
     pub aspects: Vec<Aspect>,
+    /// For a material: linked assets that are neither its appearance nor one of its parts
+    /// (a second link of a part's type, or a type such as `Nonlinear`), in stored order.
+    pub other_aspects: Vec<ApiAsset>,
 }
 
 /// One link of a material's `physmat_aspects` list.
@@ -273,6 +276,9 @@ pub enum Aspect {
     Appearance,
     /// A part, by index into the material's parts.
     Part(usize),
+    /// Another linked asset (one the API does not list as a part), by index into the
+    /// material's other aspects.
+    Other(usize),
 }
 
 impl ApiAsset {
@@ -298,6 +304,7 @@ impl ApiAsset {
             parts: Vec::new(),
             appearance: None,
             aspects: Vec::new(),
+            other_aspects: Vec::new(),
         }
     }
 
