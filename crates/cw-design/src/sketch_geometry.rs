@@ -122,6 +122,13 @@ pub enum SketchOp {
         /// The new state.
         construction: bool,
     },
+    /// Removes sketch curves (their creation indexes stay taken).
+    DeleteCurves {
+        /// The sketch entry index.
+        sketch: u64,
+        /// The curves' creation indexes.
+        curves: Vec<usize>,
+    },
     /// A geometric constraint.
     Constraint {
         /// The sketch entry index.
@@ -317,6 +324,16 @@ impl State {
                         cw_sketch::sketch::SketchCurveConstructionState::Normal
                     },
                 );
+            }
+            SketchOp::DeleteCurves { sketch, curves } => {
+                let g = self.sketch_geometry_mut(*sketch)?;
+                let ids = curves
+                    .iter()
+                    .map(|c| g.curve_id(*c))
+                    .collect::<DesignResult<Vec<_>>>()?;
+                for id in ids {
+                    g.sketch.delete_entity(id);
+                }
             }
             SketchOp::Constraint { sketch, constraint } => {
                 let g = self.sketch_geometry_mut(*sketch)?;
@@ -616,6 +633,34 @@ impl Design {
                     sketch: index,
                     curve,
                     construction,
+                },
+            )
+        })
+    }
+
+    /// Removes sketch curves by creation index, as one undo step; the other curves keep
+    /// their indexes.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle, a sketch without a plane, no curves or an unknown or
+    /// already removed curve.
+    pub fn delete_sketch_curves(&mut self, sketch: EntryKey, curves: &[usize]) -> DesignResult<()> {
+        api(|| {
+            let (index, g) = self.placed_sketch(sketch)?;
+            if curves.is_empty() {
+                return Err(DesignError::bad_call("no curves to remove"));
+            }
+            for c in curves {
+                let id = g.curve_id(*c)?;
+                if g.sketch.entity_by_id(id).is_none() {
+                    return Err(DesignError::bad_call("the sketch curve does not exist"));
+                }
+            }
+            self.sketch_op(
+                "delete curves",
+                SketchOp::DeleteCurves {
+                    sketch: index,
+                    curves: curves.to_vec(),
                 },
             )
         })
