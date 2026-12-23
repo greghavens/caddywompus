@@ -8,6 +8,7 @@
 //!
 //! All lengths are in centimetres, the body files' model unit.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use cw_math::Point3;
@@ -1637,13 +1638,49 @@ pub struct TagData {
     pub partial_matching: bool,
 }
 
+/// The process-wide reparent operation ids naming entries are compared with.
+static REPARENT_OPERATION_IDS: std::sync::RwLock<BTreeSet<u64>> =
+    std::sync::RwLock::new(BTreeSet::new());
+
 impl PartialEq for TagData {
+    /// Equal secondary ids, approach ids and names, and either equal operation lists or
+    /// one reparent operation id present (as a non-negative id) in both lists.
     fn eq(&self, other: &Self) -> bool {
-        self.primary_id == other.primary_id
-            && self.primary_id_len == other.primary_id_len
-            && self.secondary_id == other.secondary_id
-            && self.operation_ids == other.operation_ids
-            && self.approach_id == other.approach_id
+        if self.secondary_id != other.secondary_id
+            || self.approach_id != other.approach_id
+            || self.primary_id_len != other.primary_id_len
+            || self.primary_id != other.primary_id
+        {
+            return false;
+        }
+        if self.operation_ids == other.operation_ids {
+            return true;
+        }
+        let reparent = REPARENT_OPERATION_IDS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let holds = |ops: &[i32], id: u64| ops.iter().any(|&op| op >= 0 && op as u64 == id);
+        reparent
+            .iter()
+            .any(|&id| holds(&self.operation_ids, id) && holds(&other.operation_ids, id))
+    }
+}
+
+/// Sets the reparent operation ids for as long as it lives, and clears them when dropped.
+#[derive(Debug)]
+pub struct ReparentOperationIdsScope(());
+
+impl ReparentOperationIdsScope {
+    /// Sets the reparent operation ids to `ids`.
+    pub fn new(ids: &BTreeSet<u64>) -> Self {
+        TagData::set_reparent_operation_ids(ids);
+        Self(())
+    }
+}
+
+impl Drop for ReparentOperationIdsScope {
+    fn drop(&mut self) {
+        TagData::clear_reparent_operation_ids();
     }
 }
 
@@ -1681,6 +1718,163 @@ impl TagData {
             approach_id,
             partial_matching: false,
         }
+    }
+
+    /// Replaces the process-wide reparent operation ids.
+    pub fn set_reparent_operation_ids(ids: &BTreeSet<u64>) {
+        *REPARENT_OPERATION_IDS
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ids.clone();
+    }
+
+    /// Clears the process-wide reparent operation ids.
+    pub fn clear_reparent_operation_ids() {
+        REPARENT_OPERATION_IDS
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Whether any reparent operation ids are set.
+    pub fn has_reparent_operation_ids() -> bool {
+        !REPARENT_OPERATION_IDS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
+    /// The primary id.
+    pub fn get_primary_id(&self) -> &[u8] {
+        &self.primary_id
+    }
+
+    /// Replaces the primary id; the stored length becomes its length.
+    pub fn set_primary_id(&mut self, id: &[u8]) {
+        self.primary_id = id.to_vec();
+        self.primary_id_len = id.len() as i32;
+    }
+
+    /// The secondary id.
+    pub fn get_secondary_id(&self) -> i32 {
+        self.secondary_id
+    }
+
+    /// Sets the secondary id.
+    pub fn set_secondary_id(&mut self, id: i32) {
+        self.secondary_id = id;
+    }
+
+    /// The approach id.
+    pub fn get_approach_id(&self) -> i32 {
+        self.approach_id
+    }
+
+    /// Sets the approach id.
+    pub fn set_approach_id(&mut self, id: i32) {
+        self.approach_id = id;
+    }
+
+    /// The operation ids.
+    pub fn get_operation_ids(&self) -> &[i32] {
+        &self.operation_ids
+    }
+
+    /// Replaces the operation ids.
+    pub fn set_operation_id(&mut self, ids: &[i32]) {
+        self.operation_ids = ids.to_vec();
+    }
+
+    /// Whether the partial-matching mark is set.
+    pub fn is_partial_matching_on(&self) -> bool {
+        self.partial_matching
+    }
+
+    /// Sets the partial-matching mark.
+    pub fn set_partial_matching(&mut self, on: bool) {
+        self.partial_matching = on;
+    }
+
+    /// Adds an operation id at the end of the list (despite the name).
+    pub fn prepend_operation_id(&mut self, id: i32) {
+        self.operation_ids.push(id);
+    }
+
+    /// Removes the first occurrence of an operation id.
+    pub fn strip_operation_id(&mut self, id: i32) {
+        if let Some(i) = self.operation_ids.iter().position(|&op| op == id) {
+            self.operation_ids.remove(i);
+        }
+    }
+
+    /// Replaces every occurrence of `from` with `to`.
+    pub fn update_operation_id(&mut self, from: i32, to: i32) {
+        for op in &mut self.operation_ids {
+            if *op == from {
+                *op = to;
+            }
+        }
+    }
+
+    /// Maps each operation id by its magnitude, keeping its sign; ids with no mapping are
+    /// left as they are.
+    pub fn update_operation_ids(&mut self, map: &BTreeMap<i32, i32>) {
+        for op in &mut self.operation_ids {
+            if let Some(&to) = map.get(&op.wrapping_abs()) {
+                *op = if *op < 0 { to.wrapping_neg() } else { to };
+            }
+        }
+    }
+
+    /// Replaces the primary id with `to` when it equals `from`.
+    pub fn update_primary_id(&mut self, from: &[u8], to: &[u8]) {
+        if self.primary_id_len as usize == from.len() && self.primary_id == from {
+            self.set_primary_id(to);
+        }
+    }
+
+    /// Replaces the primary id by the first pair whose first part equals it.
+    pub fn update_primary_id_pairs(&mut self, pairs: &[(Vec<u8>, Vec<u8>)]) {
+        let len = self.primary_id_len as usize;
+        if let Some((_, to)) = pairs
+            .iter()
+            .find(|(from, _)| from.len() == len && *from == self.primary_id)
+        {
+            self.set_primary_id(&to.clone());
+        }
+    }
+
+    /// The entry order: name length, the name's bytes as signed values, the secondary id,
+    /// the approach id, the operation-id count, then the operation ids in turn.
+    pub fn less_than(&self, other: &Self) -> bool {
+        if self.primary_id_len != other.primary_id_len {
+            return (self.primary_id_len as u32) < (other.primary_id_len as u32);
+        }
+        for (x, y) in self.primary_id.iter().zip(&other.primary_id) {
+            if (*x as i8) != (*y as i8) {
+                return (*x as i8) < (*y as i8);
+            }
+        }
+        if self.secondary_id != other.secondary_id {
+            return self.secondary_id < other.secondary_id;
+        }
+        if self.approach_id != other.approach_id {
+            return self.approach_id < other.approach_id;
+        }
+        let (a, b) = (&self.operation_ids, &other.operation_ids);
+        if a.len() != b.len() {
+            return a.len() < b.len();
+        }
+        for (x, y) in a.iter().zip(b) {
+            if x != y {
+                return x < y;
+            }
+        }
+        false
+    }
+
+    /// Neither equal nor ordered before.
+    pub fn greater_than(&self, other: &Self) -> bool {
+        self != other && !self.less_than(other)
     }
 
     /// Writes the stored primary id length, the primary id (up to its first zero byte),
@@ -1734,60 +1928,75 @@ impl TagData {
         Ok(tag)
     }
 
-    /// Writes the entry in the tracking-recipe form (not used in body files): the primary id
-    /// as a length and that many raw bytes, the secondary id, the operation-id count and the
-    /// ids as one raw block, then the approach id when the recipe version is above 2. Raw
-    /// blocks are little-endian.
-    pub fn save_recipe(&self, out: &mut Vec<u8>, recipe_version: i32) {
-        out.extend_from_slice(&(self.primary_id.len() as i32).to_le_bytes());
-        out.extend_from_slice(&self.primary_id);
-        out.extend_from_slice(&self.secondary_id.to_le_bytes());
-        out.extend_from_slice(&(self.operation_ids.len() as i32).to_le_bytes());
-        for id in &self.operation_ids {
-            out.extend_from_slice(&id.to_le_bytes());
+    /// Writes the entry to a recipe stream: the name length, the name as raw bytes, the
+    /// secondary id, the operation-id count, the operation ids as one raw block
+    /// (little-endian, only when there are any), then the approach id.
+    pub fn save_recipe(&self, stream: &mut dyn IRecipeStream) {
+        stream.write_int(self.primary_id.len() as i32);
+        stream.write_bytes(&self.primary_id);
+        stream.write_int(self.secondary_id);
+        let count = self.operation_ids.len() as i32;
+        stream.write_int(count);
+        if count > 0 {
+            let raw: Vec<u8> = self
+                .operation_ids
+                .iter()
+                .flat_map(|id| id.to_le_bytes())
+                .collect();
+            stream.write_bytes(&raw);
         }
-        if recipe_version > 2 {
-            out.extend_from_slice(&self.approach_id.to_le_bytes());
-        }
+        stream.write_int(self.approach_id);
     }
 
-    /// Reads the tracking-recipe form; a primary id length or operation count of zero or
-    /// below reads nothing. Returns the entry and the bytes consumed.
-    pub fn restore_recipe(bytes: &[u8], recipe_version: i32) -> Result<(Self, usize), TagError> {
-        let mut pos = 0usize;
-        let int = |pos: &mut usize| -> Result<i32, TagError> {
-            let b = bytes.get(*pos..*pos + 4).ok_or(TagError::Truncated)?;
-            *pos += 4;
-            Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        };
-        let len = int(&mut pos)?.max(0) as usize;
-        let primary_id = bytes
-            .get(pos..pos + len)
-            .ok_or(TagError::Truncated)?
-            .to_vec();
-        pos += len;
-        let secondary_id = int(&mut pos)?;
-        let count = int(&mut pos)?.max(0);
-        let mut operation_ids = Vec::new();
-        for _ in 0..count {
-            operation_ids.push(int(&mut pos)?);
-        }
-        let approach_id = if recipe_version > 2 {
-            int(&mut pos)?
+    /// Reads the entry from a recipe stream into this one: a name length (zero or below
+    /// reads an empty name) and that many raw bytes, the secondary id, the operation-id
+    /// count (zero or below clears the list) and that many ids as one raw block, then the
+    /// approach id when the stream's version is above 2.
+    pub fn restore_recipe(&mut self, stream: &mut dyn IRecipeStream) {
+        let mut len = 0i32;
+        stream.read_int(&mut len);
+        let len = len.max(0) as usize;
+        self.primary_id = vec![0; len];
+        stream.read_bytes(&mut self.primary_id);
+        self.primary_id_len = len as i32;
+        stream.read_int(&mut self.secondary_id);
+        let mut count = 0i32;
+        stream.read_int(&mut count);
+        if count < 1 {
+            self.operation_ids.clear();
         } else {
-            0
-        };
-        Ok((
-            Self {
-                primary_id_len: primary_id.len() as i32,
-                primary_id,
-                secondary_id,
-                operation_ids,
-                approach_id,
-                partial_matching: false,
-            },
-            pos,
-        ))
+            let mut raw = vec![0u8; count as usize * 4];
+            stream.read_bytes(&mut raw);
+            self.operation_ids = raw
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| i32::from_le_bytes(*c))
+                .collect();
+        }
+        if stream.version() > 2 {
+            stream.read_int(&mut self.approach_id);
+        }
+    }
+}
+
+/// The stream tracking recipes are saved to and restored from. The design data model
+/// supplies it; each read leaves its target unchanged when it fails.
+pub trait IRecipeStream {
+    /// Reads a signed 32-bit value.
+    fn read_int(&mut self, value: &mut i32);
+    /// Writes a signed 32-bit value.
+    fn write_int(&mut self, value: i32);
+    /// Reads raw bytes into the buffer; whether all were read.
+    fn read_bytes(&mut self, buf: &mut [u8]) -> bool;
+    /// Writes raw bytes; whether all were written.
+    fn write_bytes(&mut self, bytes: &[u8]) -> bool;
+    /// The version of the recipe being read.
+    fn version(&self) -> u32;
+    /// Reads a version value.
+    fn read_version(&mut self, version: &mut i32) -> bool {
+        self.read_int(version);
+        true
     }
 }
 
@@ -2990,24 +3199,123 @@ mod tests {
         assert_eq!(double_to_primary_id(two_63 * 4.0), i64::MIN);
     }
 
+    /// A recipe stream over bytes: values little-endian, bytes as they are.
+    #[derive(Default)]
+    struct ByteRecipe {
+        bytes: Vec<u8>,
+        pos: usize,
+        version: u32,
+    }
+
+    impl IRecipeStream for ByteRecipe {
+        fn read_int(&mut self, value: &mut i32) {
+            if let Some(b) = self.bytes.get(self.pos..self.pos + 4) {
+                *value = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                self.pos += 4;
+            }
+        }
+        fn write_int(&mut self, value: i32) {
+            self.bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        fn read_bytes(&mut self, buf: &mut [u8]) -> bool {
+            match self.bytes.get(self.pos..self.pos + buf.len()) {
+                Some(b) => {
+                    buf.copy_from_slice(b);
+                    self.pos += buf.len();
+                    true
+                }
+                None => false,
+            }
+        }
+        fn write_bytes(&mut self, bytes: &[u8]) -> bool {
+            self.bytes.extend_from_slice(bytes);
+            true
+        }
+        fn version(&self) -> u32 {
+            self.version
+        }
+    }
+
     #[test]
-    fn recipe_form_round_trips_and_omits_approach_id_below_version_3() {
+    fn recipe_form_always_writes_the_approach_id_and_reads_it_from_version_3() {
         let tag = TagData::new(b"17", 2, vec![5, 6], 9);
-        let mut v3 = Vec::new();
-        tag.save_recipe(&mut v3, 3);
-        assert_eq!(v3.len(), 4 + 2 + 4 + 4 + 8 + 4);
-        assert_eq!(
-            TagData::restore_recipe(&v3, 3).unwrap(),
-            (tag.clone(), v3.len())
-        );
-        let mut v2 = Vec::new();
-        tag.save_recipe(&mut v2, 2);
-        let (back, used) = TagData::restore_recipe(&v2, 2).unwrap();
-        assert_eq!(used, v2.len());
-        assert_eq!(back.approach_id, 0);
-        let negative = [0xffu8, 0xff, 0xff, 0xff, 1, 0, 0, 0, 0, 0, 0, 0];
-        let (empty, _) = TagData::restore_recipe(&negative, 2).unwrap();
+        let mut out = ByteRecipe::default();
+        tag.save_recipe(&mut out);
+        assert_eq!(out.bytes.len(), 4 + 2 + 4 + 4 + 8 + 4);
+        let mut v3 = ByteRecipe {
+            bytes: out.bytes.clone(),
+            version: 3,
+            ..Default::default()
+        };
+        let mut back = TagData::default();
+        back.restore_recipe(&mut v3);
+        assert_eq!(back, tag);
+        let mut v2 = ByteRecipe {
+            bytes: out.bytes,
+            version: 2,
+            ..Default::default()
+        };
+        let mut old = TagData::default();
+        old.restore_recipe(&mut v2);
+        assert_eq!(old.approach_id, 0);
+        assert_eq!(v2.pos, 4 + 2 + 4 + 4 + 8);
+        let mut negative = ByteRecipe {
+            bytes: vec![0xff, 0xff, 0xff, 0xff, 1, 0, 0, 0, 0, 0, 0, 0],
+            ..Default::default()
+        };
+        let mut empty = TagData::new(b"x", 0, vec![4], 0);
+        empty.restore_recipe(&mut negative);
         assert!(empty.primary_id.is_empty());
+        assert!(empty.operation_ids.is_empty());
+        assert_eq!(empty.secondary_id, 1);
+    }
+
+    #[test]
+    fn naming_entries_match_through_a_shared_reparent_operation_id() {
+        let a = TagData::new(b"3", 1, vec![10, 987_654], 0);
+        let b = TagData::new(b"3", 1, vec![30, 987_654], 0);
+        let c = TagData::new(b"3", 1, vec![30, -987_654], 0);
+        assert_ne!(a, b);
+        {
+            let _scope = ReparentOperationIdsScope::new(&BTreeSet::from([987_654]));
+            assert!(TagData::has_reparent_operation_ids());
+            assert_eq!(a, b);
+            assert_ne!(a, c);
+        }
+        assert!(!TagData::has_reparent_operation_ids());
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn naming_entry_order_and_edits() {
+        let a = TagData::new(b"12", 0, vec![], 0);
+        let b = TagData::new(b"3", 9, vec![], 0);
+        assert!(b.less_than(&a));
+        assert!(a.greater_than(&b));
+        assert!(!a.less_than(&a) && !a.greater_than(&a));
+        let hi = TagData::new(&[0x80], 0, vec![], 0);
+        let lo = TagData::new(b"1", 0, vec![], 0);
+        assert!(hi.less_than(&lo));
+        let mut ops = TagData::new(b"1", 0, vec![1], 0);
+        let more = TagData::new(b"1", 0, vec![1, 0], 0);
+        assert!(ops.less_than(&more));
+
+        ops.set_operation_id(&[4, -7, 4]);
+        ops.prepend_operation_id(9);
+        assert_eq!(ops.get_operation_ids(), &[4, -7, 4, 9]);
+        ops.strip_operation_id(4);
+        assert_eq!(ops.get_operation_ids(), &[-7, 4, 9]);
+        ops.update_operation_id(4, 5);
+        ops.update_operation_ids(&BTreeMap::from([(7, 70), (9, 90)]));
+        assert_eq!(ops.get_operation_ids(), &[-70, 5, 90]);
+        ops.update_primary_id(b"2", b"x");
+        assert_eq!(ops.get_primary_id(), b"1");
+        ops.update_primary_id_pairs(&[
+            (b"1".to_vec(), b"44".to_vec()),
+            (b"1".to_vec(), b"z".to_vec()),
+        ]);
+        assert_eq!(ops.get_primary_id(), b"44");
+        assert_eq!(ops.primary_id_len, 2);
     }
 
     #[test]
