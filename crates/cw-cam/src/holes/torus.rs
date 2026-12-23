@@ -890,12 +890,11 @@ impl TorusData {
             && self.sweep.is_equal(&o.sweep, EPS)
     }
 
-    /// `TorusSegmentSignature::dimensionsMatch`: the same radial change, then every value
-    /// within the tolerance, the major radius within half of it.
+    /// The torus part of `TorusSegmentSignature::dimensionsMatch` (after the face types
+    /// agree): every value within the tolerance, the major radius within half of it.
     #[must_use]
     pub fn dimensions_match(&self, vm: &Dc, o: &Self, tol: f64) -> bool {
-        self.radial_change == o.radial_change
-            && vm.matches(&o.minor, tol)
+        vm.matches(&o.minor, tol)
             && self.major.matches(&o.major, tol * 0.5)
             && self.top_angle.matches(&o.top_angle, tol)
             && self.sweep.matches(&o.sweep, tol)
