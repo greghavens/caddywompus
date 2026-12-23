@@ -216,7 +216,7 @@ impl ConstraintSystem {
     }
 
     /// Appends a helper body for `owner` placed at `at` (unturned); returns its key.
-    fn new_helper_at(&mut self, owner: usize, grounded: bool, at: V2<f64>) -> usize {
+    pub(super) fn new_helper_at(&mut self, owner: usize, grounded: bool, at: V2<f64>) -> usize {
         let key = self.new_helper(owner, grounded);
         if let Some(h) = self.helpers.iter_mut().find(|h| h.key == key) {
             h.body.x = at.x;
